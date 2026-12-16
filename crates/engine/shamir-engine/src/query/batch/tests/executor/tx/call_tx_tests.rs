@@ -23,7 +23,7 @@ use shamir_query_types::batch::{
     BatchLimits, BatchOp, BatchRequest, QueryEntry, ResultEncoding, TransactionStatus,
 };
 use shamir_query_types::call::CallOp;
-use shamir_query_types::read::{FieldId, OpSlot};
+use shamir_query_types::read::{FieldId, OpSlot, ScopeTable};
 use shamir_query_types::wire::{WireFault, WireFaultCode};
 use shamir_query_types::write::{DVal, InsertOp};
 use shamir_types::access::Actor;
@@ -118,7 +118,26 @@ fn call_batch() -> BatchRequest {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: Default::default(),
-        result_encoding: ResultEncoding::default(),
+        scopes: Vec::new(),
+    }
+}
+
+/// The live dictionary scope for the batch's operations: every request here
+/// routes via the default wire repo `main` (`TableRef::new("users")` defaults
+/// to repo `"main"` per `shamir-query-types/src/ops/table_ref.rs`, and
+/// `CallOp.repo` is `"main"`), so the scope's logical wire route must be
+/// `"main"` even though the resolver maps that route onto the in-memory
+/// `RepoInstance` named `test`. The incarnation is still sourced from THAT
+/// test repo: the server-issued 16-byte `Inc` fence minted from the durable
+/// repo identity under write admission
+/// ([`crate::repo::meta::repo_identity::DictionaryFence`]) — the write domain
+/// is the single source of the dictionary incarnation.
+async fn test_repo_scope(repo: &RepoInstance) -> ScopeTable {
+    let permit = repo.write_domain().admit().await.unwrap();
+    let fence = repo.dictionary_incarnation_admitted(&permit).await.unwrap();
+    ScopeTable {
+        repo: "main".to_string(),
+        incarnation: fence.incarnation.to_vec(),
     }
 }
 
@@ -221,7 +240,7 @@ async fn call_in_transactional_batch_rejected() {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: Default::default(),
-        result_encoding: ResultEncoding::default(),
+        scopes: vec![test_repo_scope(&repo).await],
     };
 
     // Execute through the batch entry point (execute_batch).
@@ -297,7 +316,7 @@ async fn transactional_abort_carries_the_failing_op_stable_code() {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: Default::default(),
-        result_encoding: ResultEncoding::default(),
+        scopes: vec![test_repo_scope(&repo).await],
     };
 
     let resp = crate::query::batch::execute_batch_unchecked(

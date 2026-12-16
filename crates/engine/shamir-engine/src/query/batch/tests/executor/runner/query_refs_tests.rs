@@ -18,9 +18,13 @@ use shamir_query_builder::val::{qref, NavStepInput};
 use shamir_query_builder::write::{self, doc, FieldResolver, LocalFieldDictionary};
 use shamir_query_types::read::{FieldId, OpSlot};
 use shamir_types::access::Actor;
+use shamir_types::codecs::interned::record_view_to_query_value;
 use shamir_types::core::interner::TouchInd;
+use shamir_types::record_view::RecordView;
+use shamir_types::types::common::new_map;
 
 use crate::query::batch::execute_batch_unchecked as execute_batch;
+use crate::query::read::QueryRecord;
 
 use super::super::common::setup_resolver;
 
@@ -59,10 +63,53 @@ fn first_row_field(
     .expect("reference resolves in interner-backed test scope")
 }
 
-// ============================================================================
-// Dependent queries: $query ref
-// ============================================================================
+/// Assert one client-facing slot record IS the `IdBytes` row shape
+/// (`Batch::build` always negotiates `ResultEncoding::Id`, FK1 §B) and
+/// de-intern it through the REAL `users` table interner, returning its
+/// name-keyed `QueryValue` — the actual-value assertion on the referenced
+/// row (`QueryRecord::IdBytes` has no named-field view locally, so the
+/// record type only permits value access via de-interning).
+async fn de_intern_id_row(
+    resolver: &super::super::common::TestResolver,
+    record: &QueryRecord,
+) -> shamir_types::types::value::QueryValue {
+    let id_bytes = match record {
+        QueryRecord::IdBytes(b) => b,
+        other => panic!("Id-negotiated client-facing row must be IdBytes, got {other:?}"),
+    };
+    let repo = resolver.db.get_repo(&resolver.repo).unwrap();
+    let table = repo.get_table("users").await.unwrap();
+    let interner = table.interner().get().await.unwrap();
+    let view = RecordView::new(id_bytes).expect("IdBytes must be valid id-keyed msgpack");
+    record_view_to_query_value(&view, interner).expect("de-interning IdBytes must succeed")
+}
 
+// ============================================================================
+// Positive oracle: dependent $query ref under the negotiated encoding
+// ============================================================================
+//
+// Design contract (`docs/dev-artifacts/design/field-id-wire.md:128`):
+// dependency evaluation must retain navigable ID-native rows until all
+// references are evaluated. `Batch::build` always negotiates
+// `ResultEncoding::Id` (FK1 §B: the numeric grammar is id-keyed), so the
+// engine keeps the slot-0 intermediate in a navigable ID-native form for
+// dependency resolution; only the final, client-facing slot results are
+// `QueryRecord::IdBytes`.
+//
+// There is deliberately NO second, Name-encoding twin of this oracle:
+// `result_encoding` is a retired tombstone on the wire `BatchRequest`
+// (ops/batch/req/batch_request.rs §14, member 12 refused), so no public
+// Name-vs-ID selector exists to parameterize the oracle against — a second
+// copy would only duplicate this builder path byte-for-byte. This single
+// test IS the Id-encoded path; it asserts the actual referenced row value,
+// not just a row count.
+/// Positive oracle for numeric `$query` refs: op slot 1 filters
+/// `name == op-slot-0's first row's name` via a typed `QueryRef`, and must
+/// return exactly Alice's row. Because `Batch::build` always negotiates
+/// `ResultEncoding::Id` (FK1 §B), this exercises the field-id-wire.md:128
+/// contract directly: the engine retains navigable ID-native rows for
+/// dependency evaluation, while the client-facing slot results themselves
+/// come back as `QueryRecord::IdBytes`.
 #[tokio::test]
 async fn test_dependent_query_ref() {
     let resolver = setup_resolver().await;
@@ -132,101 +179,16 @@ async fn test_dependent_query_ref() {
     assert_eq!(resp.execution_plan.len(), 2);
     assert_eq!(resp.results[&OpSlot(0)].records.len(), 2); // Alice + Carol
     assert_eq!(resp.results[&OpSlot(1)].records.len(), 1); // Alice
-}
-
-// ============================================================================
-// Finding 1.4 — $query ref resolution under ResultEncoding::Id
-// ============================================================================
-//
-// Design contract (`docs/dev-artifacts/design/field-id-wire.md:128`):
-// dependency evaluation must retain navigable ID-native rows until all
-// references are evaluated. `Batch::build` always negotiates
-// `ResultEncoding::Id` (FK1 §B: the numeric grammar is id-keyed), so the
-// engine keeps the slot-0 intermediate in a navigable ID-native form for
-// dependency resolution; only the final, client-facing slot results are
-// `QueryRecord::IdBytes`. Both client batches therefore still pass and
-// produce the same rows as the name-keyed (Name encoding) case — see the
-// positive companion `test_dependent_query_ref`.
-
-/// Characterises the Finding-1.4 design contract: a $query-ref batch run
-/// with `ResultEncoding::Id` still resolves its ref (the engine retains
-/// navigable ID-native rows for dependency evaluation), so the dependent
-/// query returns the same single row as under the default (Name) encoding.
-///
-/// The positive companion is `test_dependent_query_ref`.
-#[tokio::test]
-async fn query_ref_resolves_under_id_encoding() {
-    let resolver = setup_resolver().await;
-    let scope = users_scope(&resolver).await;
-
-    // Seed users (lowered through the interner-backed scope).
-    let mut b = Batch::new();
-    b.id(1);
-    b.try_insert(
-        "seed",
-        write::insert("users")
-            .row(
-                doc()
-                    .set("name", "Alice")
-                    .unwrap()
-                    .set("status", "active")
-                    .unwrap(),
-            )
-            .row(
-                doc()
-                    .set("name", "Bob")
-                    .unwrap()
-                    .set("status", "inactive")
-                    .unwrap(),
-            )
-            .row(
-                doc()
-                    .set("name", "Carol")
-                    .unwrap()
-                    .set("status", "active")
-                    .unwrap(),
-            ),
-        scope.as_ref(),
-    )
-    .expect("seed insert lowers in test scope");
-    let seed_req = b.build();
-    execute_batch(&seed_req, &resolver, None, None, Actor::System, "test")
-        .await
-        .unwrap();
-
-    let mut b = Batch::new();
-    b.id(1);
-    // `Batch::build` always negotiates `ResultEncoding::Id` (FK1 §B: the
-    // numeric grammar is id-keyed), so this batch IS the Id-encoded
-    // smart-write path the clients use on v2 servers.
-    b.try_query(
-        "active",
-        Query::from("users")
-            .with_scope(Rc::clone(&scope))
-            .where_eq("status", "active"),
-    )
-    .expect("active query lowers in test scope");
-    b.try_query(
-        "first_active",
-        Query::from("users")
-            .with_scope(Rc::clone(&scope))
-            .where_eq("name", first_row_field(0, &*scope, "name")),
-    )
-    .expect("first_active query lowers in test scope");
-    let req = b.build();
-
-    let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
-        .await
-        .unwrap();
-
-    // The engine retains navigable ID-native rows until all references are
-    // evaluated (field-id-wire.md:128), so the ref resolves and slot 1
-    // returns exactly Alice's row — same behavior as the Name-encoded case.
+                                                           // Assert the ACTUAL referenced row value: slot 1's client-facing row is
+                                                           // IdBytes (Id negotiation); de-intern it through the real interner and
+                                                           // check it is Alice's record — proving the numeric $query ref resolved
+                                                           // slot 0's first active row, not just any row.
+    let dependent_qv = de_intern_id_row(&resolver, &resp.results[&OpSlot(1)].records[0]).await;
     assert_eq!(
-        resp.results[&OpSlot(1)].records.len(),
-        1,
-        "under ResultEncoding::Id the $query ref must resolve (engine keeps \
-         navigable ID-native rows for dependency evaluation, field-id-wire.md:128)"
+        dependent_qv.get("name").and_then(|v| v.as_str()),
+        Some("Alice"),
+        "dependent query must return the row its numeric $query ref resolved \
+         to (field-id-wire.md:128 navigable ID-native dependency evaluation)"
     );
 }
 
@@ -349,10 +311,19 @@ async fn after_only_dep_does_not_resolve_query_ref() {
         "marker (slot 1) must run after active (slot 0) (Explicit ordering)"
     );
 
-    // The DataFlow control resolves correctly (proves $query refs still work).
+    // The DataFlow control resolves correctly (proves $query refs still
+    // work) AND to the right value: slot 0's first active row is Alice.
     assert_eq!(
         resp.results[&OpSlot(2)].records.len(),
         1,
         "leak_probe's own $query ref to op slot 0 must resolve (DataFlow edge)"
+    );
+    assert_eq!(
+        de_intern_id_row(&resolver, &resp.results[&OpSlot(2)].records[0])
+            .await
+            .get("name")
+            .and_then(|v| v.as_str()),
+        Some("Alice"),
+        "leak_probe must resolve slot 0's first row's name (positive DataFlow oracle)"
     );
 }

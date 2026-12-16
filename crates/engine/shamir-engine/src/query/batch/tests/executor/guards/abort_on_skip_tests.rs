@@ -124,6 +124,19 @@ fn id_row_view(record: &QueryRecord) -> RecordView<'_> {
     }
 }
 
+/// Insert (write) results are `QueryRecord::Inserted`: the `fields` payload
+/// is a name-keyed `QueryValue::Map`, not an id-keyed `RecordView` row, so
+/// read the field straight from the map instead of forcing the id path.
+fn inserted_name(record: &QueryRecord) -> Option<&str> {
+    match record {
+        QueryRecord::Inserted(inserted) => match &inserted.fields {
+            QueryValue::Map(fields) => fields.get("name").and_then(|v| v.as_str()),
+            other => panic!("Inserted fields must be a name-keyed map, got {other:?}"),
+        },
+        other => panic!("insert result must be QueryRecord::Inserted, got {other:?}"),
+    }
+}
+
 /// ID-aware string read: resolve `field` to its real [`FieldId`] via the
 /// interner-backed scope, then read that id-keyed slot from the decoded row.
 fn id_row_str<'a>(
@@ -489,15 +502,14 @@ async fn true_condition_commits_with_unflagged_result_parity() {
     let (unflagged, _) = run_true_when_case(false).await;
     assert_eq!(flagged, unflagged);
     assert_eq!(flagged.results[&OpSlot(0)].records.len(), 1);
-    let flagged_view = id_row_view(&flagged.results[&OpSlot(0)].records[0]);
     assert_eq!(
-        id_row_str(&flagged_view, scope.as_ref(), "name"),
+        inserted_name(&flagged.results[&OpSlot(0)].records[0]),
         Some("committed_row")
     );
     assert_eq!(flagged.results[&OpSlot(1)].records.len(), 1);
-    let inserted_view = id_row_view(&flagged.results[&OpSlot(1)].records[0]);
+    let flagged_view = id_row_view(&flagged.results[&OpSlot(1)].records[0]);
     assert_eq!(
-        id_row_str(&inserted_view, scope.as_ref(), "name"),
+        id_row_str(&flagged_view, scope.as_ref(), "name"),
         Some("committed_row")
     );
 }

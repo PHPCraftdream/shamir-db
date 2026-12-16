@@ -6,18 +6,15 @@ use shamir_query_builder::dict::{DictError, FieldResolver};
 use shamir_query_builder::query::Query;
 use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
-use shamir_query_types::read::{
-    FieldId, FieldTarget, IdPath, OpSlot, QueryRecord,
-};
+use shamir_query_types::read::{FieldId, FieldTarget, IdPath, OpSlot, QueryRecord, QueryValue};
 use shamir_storage::storage_in_memory::InMemoryRepo;
 use shamir_types::access::Actor;
-use shamir_types::core::interner::{InternerKey, TouchInd};
-use shamir_types::record_view::RecordView;
+use shamir_types::core::interner::TouchInd;
 use std::sync::Arc;
 
 use crate::query::batch::{
-    BatchError, commit_interactive_tx, execute_batch_unchecked as execute_batch,
-    execute_in_open_tx_unchecked as execute_in_open_tx, open_interactive_tx,
+    commit_interactive_tx, execute_batch_unchecked as execute_batch,
+    execute_in_open_tx_unchecked as execute_in_open_tx, open_interactive_tx, BatchError,
 };
 
 use super::super::common::TxTestResolver;
@@ -32,40 +29,48 @@ fn target(scope: &dyn FieldResolver, field: &str) -> FieldTarget {
     FieldTarget::Source(IdPath::new(vec![id]).expect("single-segment path"))
 }
 
-// `Batch::build` negotiates `ResultEncoding::Id`, so SIMPLE field projections
-// (`SELECT name,qty`, with or without `where_`/`order_by`) come back as
-// `QueryRecord::IdBytes` — opaque id-keyed msgpack. The name-keyed getters on
-// `QueryRecord::Direct` would return `None` on every such row. Decode through
-// the real [`RecordView`] and look fields up by their actual [`FieldId`] from
-// the same interner-backed [`InternerScope`] that built the request.
-// Aggregate / GROUP BY / computed selects fall back to the Name path
-// (`is_select_simple` returns false in read/execution/dispatch.rs), so those
-// rows stay `QueryRecord::Direct` and keep the name-keyed getters.
-fn id_view(record: &QueryRecord) -> RecordView<'_> {
+// The merged collecting read path emits `QueryRecord::Direct` rows: the
+// projected fields arrive name-keyed inside the row's `QueryValue` map, so
+// the name-keyed getters resolve directly. Aggregate / GROUP BY / computed
+// selects take the same Name path (`is_select_simple` returns false in
+// read/execution/dispatch.rs), so those rows are `Direct` too. The interner-
+// backed [`InternerScope`] stays load-bearing on the WRITE side: it maps the
+// builder's textual spellings to the real [`FieldId`]s the rows are stored
+// under. Every other `QueryRecord` variant has no name-keyed view here and
+// is refused explicitly — never silently read as empty.
+fn direct_row(record: &QueryRecord) -> &QueryValue {
     match record {
-        QueryRecord::IdBytes(bytes) => {
-            RecordView::new(bytes).expect("IdBytes row must be valid id-keyed msgpack")
+        QueryRecord::Direct(value) => value,
+        QueryRecord::Inserted(_) => {
+            panic!("the collecting read path emits Direct rows, got Inserted")
         }
-        other => panic!(
-            "ResultEncoding::Id rows must be QueryRecord::IdBytes, got {other:?}"
-        ),
+        QueryRecord::IdBytes(_) => {
+            panic!("the collecting read path emits Direct rows, got IdBytes")
+        }
+        QueryRecord::TypedReply(_) => {
+            panic!("the collecting read path emits Direct rows, got TypedReply")
+        }
+        QueryRecord::Full(_, _) => {
+            panic!("the collecting read path emits Direct rows, got Full")
+        }
+        QueryRecord::Projection(_, _) => {
+            panic!("the collecting read path emits Direct rows, got Projection")
+        }
+        QueryRecord::Result(_, _) => {
+            panic!("the collecting read path emits Direct rows, got Result")
+        }
     }
 }
 
-fn id_row_str(record: &QueryRecord, scope: &InternerScope, field: &str) -> Option<String> {
-    let id = scope
-        .field(field)
-        .expect("spelling registered in fixture scope")
-        .get();
-    id_view(record).get_str(InternerKey::new(id)).map(str::to_owned)
+fn row_str(record: &QueryRecord, field: &str) -> Option<String> {
+    direct_row(record)
+        .get(field)
+        .and_then(QueryValue::as_str)
+        .map(str::to_owned)
 }
 
-fn id_row_i64(record: &QueryRecord, scope: &InternerScope, field: &str) -> Option<i64> {
-    let id = scope
-        .field(field)
-        .expect("spelling registered in fixture scope")
-        .get();
-    id_view(record).get_int(InternerKey::new(id))
+fn row_i64(record: &QueryRecord, field: &str) -> Option<i64> {
+    direct_row(record).get(field).and_then(QueryValue::as_i64)
 }
 
 /// Field dictionary bound to the REAL interner ids of the underlying table:
@@ -210,8 +215,8 @@ async fn interactive_tx_read_resolves_overlay_interned_field_names() {
         .iter()
         .map(|record| {
             (
-                id_row_str(record, scope.as_ref(), "name").unwrap_or_default(),
-                id_row_i64(record, scope.as_ref(), "qty").unwrap_or_default(),
+                row_str(record, "name").unwrap_or_default(),
+                row_i64(record, "qty").unwrap_or_default(),
             )
         })
         .collect::<Vec<_>>();
@@ -288,44 +293,44 @@ async fn interactive_tx_read_resolves_overlay_interned_field_names() {
     let rows = &response.results[&OpSlot(ordered_h.slot())].records;
     assert_eq!(rows.len(), 3);
     assert_eq!(
-        id_row_str(&rows[0], scope.as_ref(), "name"),
+        row_str(&rows[0], "name"),
         Some("overlay-name-25".to_string())
     );
-    assert_eq!(id_row_i64(&rows[0], scope.as_ref(), "qty"), Some(7));
+    assert_eq!(row_i64(&rows[0], "qty"), Some(7));
     assert_eq!(
-        id_row_str(&rows[1], scope.as_ref(), "name"),
+        row_str(&rows[1], "name"),
         Some("overlay-name-12".to_string())
     );
-    assert_eq!(id_row_i64(&rows[1], scope.as_ref(), "qty"), Some(12));
+    assert_eq!(row_i64(&rows[1], "qty"), Some(12));
     assert_eq!(
-        id_row_str(&rows[2], scope.as_ref(), "name"),
+        row_str(&rows[2], "name"),
         Some("overlay-name-37".to_string())
     );
-    assert_eq!(id_row_i64(&rows[2], scope.as_ref(), "qty"), Some(37));
+    assert_eq!(row_i64(&rows[2], "qty"), Some(37));
     let rows = &response.results[&OpSlot(condition_false_h.slot())].records;
     assert_eq!(rows.len(), 2);
-    assert_eq!(id_row_i64(&rows[0], scope.as_ref(), "qty"), Some(12));
-    assert_eq!(id_row_i64(&rows[1], scope.as_ref(), "qty"), Some(37));
+    assert_eq!(row_i64(&rows[0], "qty"), Some(12));
+    assert_eq!(row_i64(&rows[1], "qty"), Some(37));
     let rows = &response.results[&OpSlot(condition_true_h.slot())].records;
     assert_eq!(rows.len(), 1);
-    assert_eq!(id_row_i64(&rows[0], scope.as_ref(), "qty"), Some(7));
+    assert_eq!(row_i64(&rows[0], "qty"), Some(7));
     let descending = &response.results[&OpSlot(descending_h.slot())].records;
     assert_eq!(descending.len(), 3);
     assert_eq!(
-        id_row_str(&descending[0], scope.as_ref(), "name"),
+        row_str(&descending[0], "name"),
         Some("overlay-name-37".to_string())
     );
-    assert_eq!(id_row_i64(&descending[0], scope.as_ref(), "qty"), Some(37));
+    assert_eq!(row_i64(&descending[0], "qty"), Some(37));
     assert_eq!(
-        id_row_str(&descending[1], scope.as_ref(), "name"),
+        row_str(&descending[1], "name"),
         Some("overlay-name-12".to_string())
     );
-    assert_eq!(id_row_i64(&descending[1], scope.as_ref(), "qty"), Some(12));
+    assert_eq!(row_i64(&descending[1], "qty"), Some(12));
     assert_eq!(
-        id_row_str(&descending[2], scope.as_ref(), "name"),
+        row_str(&descending[2], "name"),
         Some("overlay-name-25".to_string())
     );
-    assert_eq!(id_row_i64(&descending[2], scope.as_ref(), "qty"), Some(7));
+    assert_eq!(row_i64(&descending[2], "qty"), Some(7));
 
     let mut aggregates = Batch::new();
     let grouped = aggregates
@@ -970,7 +975,6 @@ async fn crash_mid_interactive_tx_leaves_no_durable_footprint() {
 /// for scope/helper access.
 #[path = "../ops/overflow/interactive_tx_filter_depth_tests.rs"]
 mod filter_depth_overflow;
-
 
 /// Overflow seam: the `execute_batch` depth-guard parity regression lives
 /// in `ops/overflow/` (that folder had room under its entry cap; `tx/`

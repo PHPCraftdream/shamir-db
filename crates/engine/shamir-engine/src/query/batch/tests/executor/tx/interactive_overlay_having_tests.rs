@@ -8,6 +8,7 @@ use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
 use shamir_query_types::read::{FieldId, OpSlot};
 use shamir_types::access::Actor;
+use shamir_types::core::interner::TouchInd;
 
 use crate::query::batch::{
     execute_in_open_tx_unchecked as execute_in_open_tx, open_interactive_tx,
@@ -16,9 +17,11 @@ use crate::query::batch::{
 use super::super::common::TxTestResolver;
 
 /// Field dictionary bound to the REAL interner IDs the inserted table rows
-/// carry: every spelling is resolved through the `users` table's interner
-/// after the seed inserts have interned the field names, so the scoped
-/// builder lowers to exactly the `InternerKey` ids the stored rows use.
+/// carry: the fixture needs the scope before the seed inserts run, so each
+/// spelling is interned up front via `touch_ind` against the `users` table's
+/// interner (idempotent, so any seed-interned mapping is preserved) and
+/// persisted; the scoped builder then lowers to exactly the `InternerKey`
+/// ids the stored rows use.
 struct RowInternerDict {
     name: FieldId,
     qty: FieldId,
@@ -26,23 +29,23 @@ struct RowInternerDict {
 }
 
 impl RowInternerDict {
-    /// Read the registered interner id for each seeded field spelling.
+    /// Touch and persist the required spellings in the REAL interner, then
+    /// read back their registered ids.
     async fn from_table(table: &crate::table::TableManager) -> Self {
         let interner = table.interner().get().await.unwrap();
         let interned = |spelling: &str| -> FieldId {
-            let id = interner
-                .get_ind(spelling)
-                .unwrap_or_else(|| {
-                    panic!("field '{spelling}' must be interned by the seed inserts")
-                })
-                .id();
+            let id = match interner.touch_ind(spelling).unwrap() {
+                TouchInd::Exists(key) | TouchInd::New(key) => key.id(),
+            };
             FieldId::new(id).expect("interner ids are nonzero")
         };
-        Self {
+        let dict = Self {
             name: interned("name"),
             qty: interned("qty"),
             overlay_group: interned("overlay_group"),
-        }
+        };
+        table.interner().persist().await.unwrap();
+        dict
     }
 }
 
