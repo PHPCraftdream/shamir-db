@@ -78,10 +78,12 @@ fn value_requires_bindings(value: &FilterValue) -> bool {
         | FilterValue::String(_)
         | FilterValue::FieldRef { .. }
         // Row-10 reflective / literal-document operands bind no external
-        // scope.
+        // scope. Reactive built-ins (wire tag 16) are event-scope fields,
+        // never evaluated here: typed refusal, no binding either.
         | FilterValue::LiteralKey { .. }
         | FilterValue::Navigation { .. }
-        | FilterValue::LiteralDocument { .. } => false,
+        | FilterValue::LiteralDocument { .. }
+        | FilterValue::Reactive { .. } => false,
     }
 }
 

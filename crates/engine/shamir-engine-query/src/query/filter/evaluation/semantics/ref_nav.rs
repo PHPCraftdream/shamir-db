@@ -403,6 +403,10 @@ pub(crate) fn dval_to_query_value(value: &DVal, interner: &Interner) -> Option<Q
         DVal::Null => Some(QueryValue::Null),
         DVal::Bool(b) => Some(QueryValue::Bool(*b)),
         DVal::Int(i) => Some(QueryValue::Int(*i)),
+        // Canonical unsigned literal (> i64::MAX): exact conversion into
+        // the arbitrary-precision integer — never a lossy float or a
+        // decimal string cast.
+        DVal::Uint(v) => Some(QueryValue::Big(num_bigint::BigInt::from(*v))),
         DVal::Float(f) => Some(QueryValue::F64(*f)),
         DVal::Binary(b) => Some(QueryValue::Bin(b.clone())),
         DVal::String(s) => Some(QueryValue::Str(s.clone())),
