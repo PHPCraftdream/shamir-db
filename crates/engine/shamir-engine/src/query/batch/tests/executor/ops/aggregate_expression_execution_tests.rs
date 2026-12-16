@@ -58,41 +58,38 @@ fn colf(scope: &dyn FieldResolver, name: &str) -> FilterValue {
     val::col(scope, name).expect("field must resolve in the interner-backed scope")
 }
 
-/// Op-slot reference to row 0's field, resolved through the scope
-/// (the textual `"[0].m"` form's numeric-slot equivalent).
+/// Op-slot reference to row 0's projected output column 0 (the producing
+/// query's explicit single-field projection), resolved through the scope.
 ///
-/// Row-shape note (proven, not assumed): under `Batch::build`'s
-/// `ResultEncoding::Id`, a plain `select::field` producer row comes back as
-/// `QueryRecord::IdBytes` (`read/dispatch/paged.rs` — both the Borrowed and
-/// the re-encoded Owned branch; the Owned branch re-encodes to the same
-/// id-keyed msgpack, so borrowed vs owned storage makes no difference); no
-/// production batch-read path constructs `QueryRecord::Projection`.
-/// `ref_nav` refuses IdBytes for every step, so in-process ID-wire
-/// navigation over these rows yields typed absence today; the field-keyed
-/// tail documents the intended ID-wire design — the design requires
-/// ID-native producer rows to be navigable — so this is a production
-/// defect forwarded to the read path, not a test overreach.
-fn qref_row0_field(slot: u64, scope: &dyn FieldResolver, field: &str) -> FilterValue {
+/// Step-shape note (design §C, `field-id-wire.md`): selected projected
+/// columns are referenced through [`NavStepInput::Output`] — projected
+/// columns live in the output-slot namespace, which `Field` (field-spelling)
+/// steps must never scan across; `ref_nav` reaches them only through
+/// `NavStep::ProjectedColumn`. The engine keeps producer rows navigable
+/// until all refs finish and only chooses the row BIN at the final wire
+/// projection.
+fn qref_row0_output(slot: u64, scope: &dyn FieldResolver) -> FilterValue {
     val::qref(
         slot,
         scope,
-        [NavStepInput::Index(0), NavStepInput::Key(field.to_string())],
+        [NavStepInput::Index(0), NavStepInput::Output(0)],
     )
     .expect("field must resolve in the interner-backed scope")
 }
 
-/// Aggregate / computed SELECT items make `is_select_simple` false in the
-/// read dispatch (`read/execution/dispatch.rs`), so `Batch::build`'s
-/// `ResultEncoding::Id` negotiation falls back to the Name path: these rows
-/// must arrive name-keyed ([`QueryRecord::Direct`]) and the named getters
-/// below are valid. An `IdBytes` row here would mean the fallback silently
-/// changed.
+/// Aggregate / computed SELECT items are not selectable field projections,
+/// so their local result rows are the engine's name-keyed
+/// [`QueryRecord::Direct`] values (design §C: in-process results stay local
+/// `Direct` rows; the row BIN is only chosen at the final wire projection —
+/// there is no selectable named wire encoding) and the named getters below
+/// are valid. An `IdBytes` row here would mean the wire envelope leaked
+/// into the in-process result map.
 fn name_row(record: &QueryRecord) -> &QueryRecord {
     match record {
         record @ QueryRecord::Direct(_) => record,
         other => panic!(
-            "aggregate/function output must fall back to name-keyed rows \
-             (is_select_simple=false), got {other:?}"
+            "aggregate/function output rows must be local Direct values, \
+             got {other:?}"
         ),
     }
 }
@@ -153,7 +150,7 @@ async fn sum_input_query_ref_is_ordered_and_resolved_grouped_and_ungrouped() {
         // slot 1 of this fresh batch — slots are assigned in declaration
         // order, so the consumer can name its producer before registration.
         let mut query = q("rows", &scope).select([select::sum_of(
-            val::mul(colf(&*scope, "v"), qref_row0_field(1, &*scope, "m")),
+            val::mul(colf(&*scope, "v"), qref_row0_output(1, &*scope)),
             0,
         )]);
         if grouped {
@@ -328,7 +325,7 @@ async fn funclib_input_is_separate_from_factory_args() {
             "q2",
             q("rows", &scope).select([select::agg_fn_with_args_of(
                 "percentile",
-                val::mul(colf(&*scope, "v"), qref_row0_field(1, &*scope, "m")),
+                val::mul(colf(&*scope, "v"), qref_row0_output(1, &*scope)),
                 0,
                 [val::lit(0.5)],
             )]),

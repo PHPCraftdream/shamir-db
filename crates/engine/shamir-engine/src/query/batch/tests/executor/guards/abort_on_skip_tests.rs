@@ -13,8 +13,6 @@ use shamir_query_types::filter::{Filter, FilterValue};
 use shamir_query_types::read::{FieldId, OpSlot, QueryRecord};
 use shamir_query_types::wire::{WireFault, WireFaultCode};
 use shamir_types::access::Actor;
-use shamir_types::core::interner::InternerKey;
-use shamir_types::record_view::RecordView;
 use shamir_types::types::value::QueryValue;
 
 use crate::query::batch::{
@@ -112,20 +110,19 @@ fn assert_validation(err: BatchError) {
     }
 }
 
-/// Decode a result row into its id-keyed [`RecordView`]: `Batch::build`
-/// negotiates `ResultEncoding::Id`, so rows arrive as `QueryRecord::IdBytes`
-/// and the named getters would always read `None`.
-fn id_row_view(record: &QueryRecord) -> RecordView<'_> {
+/// Assert a result row is the engine's LOCAL [`QueryRecord::Direct`] row
+/// (design §C, `field-id-wire.md`: the engine keeps ID-native rows navigable
+/// until all refs finish and only chooses the row BIN at the final wire
+/// projection, so in-process results are never `QueryRecord::IdBytes`).
+fn direct_row(record: &QueryRecord) -> &QueryRecord {
     match record {
-        QueryRecord::IdBytes(bytes) => {
-            RecordView::new(bytes).expect("IdBytes row must be valid id-keyed msgpack")
-        }
-        other => panic!("ResultEncoding::Id rows must be QueryRecord::IdBytes, got {other:?}"),
+        record @ QueryRecord::Direct(_) => record,
+        other => panic!("in-process results must be local Direct rows (design §C), got {other:?}"),
     }
 }
 
 /// Insert (write) results are `QueryRecord::Inserted`: the `fields` payload
-/// is a name-keyed `QueryValue::Map`, not an id-keyed `RecordView` row, so
+/// is a name-keyed `QueryValue::Map`, so
 /// read the field straight from the map instead of forcing the id path.
 fn inserted_name(record: &QueryRecord) -> Option<&str> {
     match record {
@@ -137,27 +134,14 @@ fn inserted_name(record: &QueryRecord) -> Option<&str> {
     }
 }
 
-/// ID-aware string read: resolve `field` to its real [`FieldId`] via the
-/// interner-backed scope, then read that id-keyed slot from the decoded row.
-fn id_row_str<'a>(
-    view: &'a RecordView<'_>,
-    scope: &dyn FieldResolver,
-    field: &str,
-) -> Option<&'a str> {
-    let key = scope
-        .field(field)
-        .expect("field must resolve in the interner-backed scope")
-        .get();
-    view.get_str(InternerKey::new(key))
+/// Named string read on a local [`QueryRecord::Direct`] row.
+fn direct_row_str<'a>(record: &'a QueryRecord, field: &str) -> Option<&'a str> {
+    direct_row(record).get_value_str(field)
 }
 
-/// ID-aware integer read — same contract as [`id_row_str`].
-fn id_row_i64(view: &RecordView<'_>, scope: &dyn FieldResolver, field: &str) -> Option<i64> {
-    let key = scope
-        .field(field)
-        .expect("field must resolve in the interner-backed scope")
-        .get();
-    view.get_int(InternerKey::new(key))
+/// Named integer read on a local [`QueryRecord::Direct`] row.
+fn direct_row_i64(record: &QueryRecord, field: &str) -> Option<i64> {
+    direct_row(record).get_value_i64(field)
 }
 
 async fn read_names(resolver: &TestResolver, scope: &Rc<dyn FieldResolver>) -> Vec<String> {
@@ -169,9 +153,7 @@ async fn read_names(resolver: &TestResolver, scope: &Rc<dyn FieldResolver>) -> V
     let mut names = response.results[&OpSlot(0)]
         .records
         .iter()
-        .filter_map(|record| {
-            id_row_str(&id_row_view(record), scope.as_ref(), "name").map(str::to_owned)
-        })
+        .filter_map(|record| direct_row_str(record, "name").map(str::to_owned))
         .collect::<Vec<_>>();
     names.sort();
     names
@@ -507,9 +489,8 @@ async fn true_condition_commits_with_unflagged_result_parity() {
         Some("committed_row")
     );
     assert_eq!(flagged.results[&OpSlot(1)].records.len(), 1);
-    let flagged_view = id_row_view(&flagged.results[&OpSlot(1)].records[0]);
     assert_eq!(
-        id_row_str(&flagged_view, scope.as_ref(), "name"),
+        direct_row_str(&flagged.results[&OpSlot(1)].records[0], "name"),
         Some("committed_row")
     );
 }
@@ -645,6 +626,8 @@ async fn pessimistic_abort_releases_locks_for_a_followup_transaction() {
         .await
         .expect("observer should read the committed follow-up update");
     assert_eq!(response.results[&OpSlot(0)].records.len(), 1);
-    let view = id_row_view(&response.results[&OpSlot(0)].records[0]);
-    assert_eq!(id_row_i64(&view, scope.as_ref(), "value"), Some(2));
+    assert_eq!(
+        direct_row_i64(&response.results[&OpSlot(0)].records[0], "value"),
+        Some(2)
+    );
 }

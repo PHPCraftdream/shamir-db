@@ -18,10 +18,7 @@ use shamir_query_builder::val::{qref, NavStepInput};
 use shamir_query_builder::write::{self, doc, FieldResolver, LocalFieldDictionary};
 use shamir_query_types::read::{FieldId, OpSlot};
 use shamir_types::access::Actor;
-use shamir_types::codecs::interned::record_view_to_query_value;
 use shamir_types::core::interner::TouchInd;
-use shamir_types::record_view::RecordView;
-use shamir_types::types::common::new_map;
 
 use crate::query::batch::execute_batch_unchecked as execute_batch;
 use crate::query::read::QueryRecord;
@@ -63,38 +60,27 @@ fn first_row_field(
     .expect("reference resolves in interner-backed test scope")
 }
 
-/// Assert one client-facing slot record IS the `IdBytes` row shape
-/// (`Batch::build` always negotiates `ResultEncoding::Id`, FK1 §B) and
-/// de-intern it through the REAL `users` table interner, returning its
-/// name-keyed `QueryValue` — the actual-value assertion on the referenced
-/// row (`QueryRecord::IdBytes` has no named-field view locally, so the
-/// record type only permits value access via de-interning).
-async fn de_intern_id_row(
-    resolver: &super::super::common::TestResolver,
-    record: &QueryRecord,
-) -> shamir_types::types::value::QueryValue {
-    let id_bytes = match record {
-        QueryRecord::IdBytes(b) => b,
-        other => panic!("Id-negotiated client-facing row must be IdBytes, got {other:?}"),
-    };
-    let repo = resolver.db.get_repo(&resolver.repo).unwrap();
-    let table = repo.get_table("users").await.unwrap();
-    let interner = table.interner().get().await.unwrap();
-    let view = RecordView::new(id_bytes).expect("IdBytes must be valid id-keyed msgpack");
-    record_view_to_query_value(&view, interner).expect("de-interning IdBytes must succeed")
+/// Assert the slot record is the engine's LOCAL [`QueryRecord::Direct`] row
+/// and return its `name` value. Design §C (`field-id-wire.md`): the engine
+/// keeps ID-native rows navigable until all references are evaluated and
+/// only chooses the row BIN at the final wire projection, so in-process
+/// execution exposes local name-keyed `Direct` rows — never the wire
+/// `IdBytes` envelope.
+fn direct_row_name(record: &QueryRecord) -> Option<String> {
+    match record {
+        QueryRecord::Direct(value) => value.get("name").and_then(|v| v.as_str()).map(String::from),
+        other => panic!("in-process results must be local Direct rows (design §C), got {other:?}"),
+    }
 }
 
 // ============================================================================
 // Positive oracle: dependent $query ref under the negotiated encoding
 // ============================================================================
 //
-// Design contract (`docs/dev-artifacts/design/field-id-wire.md:128`):
-// dependency evaluation must retain navigable ID-native rows until all
-// references are evaluated. `Batch::build` always negotiates
-// `ResultEncoding::Id` (FK1 §B: the numeric grammar is id-keyed), so the
-// engine keeps the slot-0 intermediate in a navigable ID-native form for
-// dependency resolution; only the final, client-facing slot results are
-// `QueryRecord::IdBytes`.
+// Design contract (`docs/dev-artifacts/design/field-id-wire.md:128` / §C):
+// the engine retains navigable ID-native rows until all references are
+// evaluated and only chooses the row BIN at the final wire projection, so
+// in-process slot results are the engine's local `QueryRecord::Direct` rows.
 //
 // There is deliberately NO second, Name-encoding twin of this oracle:
 // `result_encoding` is a retired tombstone on the wire `BatchRequest`
@@ -105,11 +91,11 @@ async fn de_intern_id_row(
 // not just a row count.
 /// Positive oracle for numeric `$query` refs: op slot 1 filters
 /// `name == op-slot-0's first row's name` via a typed `QueryRef`, and must
-/// return exactly Alice's row. Because `Batch::build` always negotiates
-/// `ResultEncoding::Id` (FK1 §B), this exercises the field-id-wire.md:128
+/// return exactly Alice's row. This exercises the field-id-wire.md:128/§C
 /// contract directly: the engine retains navigable ID-native rows for
-/// dependency evaluation, while the client-facing slot results themselves
-/// come back as `QueryRecord::IdBytes`.
+/// dependency evaluation, while the in-process slot results stay local
+/// `QueryRecord::Direct` rows (the row BIN is chosen only at final wire
+/// projection).
 #[tokio::test]
 async fn test_dependent_query_ref() {
     let resolver = setup_resolver().await;
@@ -179,13 +165,11 @@ async fn test_dependent_query_ref() {
     assert_eq!(resp.execution_plan.len(), 2);
     assert_eq!(resp.results[&OpSlot(0)].records.len(), 2); // Alice + Carol
     assert_eq!(resp.results[&OpSlot(1)].records.len(), 1); // Alice
-                                                           // Assert the ACTUAL referenced row value: slot 1's client-facing row is
-                                                           // IdBytes (Id negotiation); de-intern it through the real interner and
-                                                           // check it is Alice's record — proving the numeric $query ref resolved
-                                                           // slot 0's first active row, not just any row.
-    let dependent_qv = de_intern_id_row(&resolver, &resp.results[&OpSlot(1)].records[0]).await;
+                                                           // Assert the ACTUAL referenced row value: slot 1's in-process row is a
+                                                           // local Direct row (design §C); check it is Alice's record — proving the
+                                                           // numeric $query ref resolved slot 0's first active row, not just any row.
     assert_eq!(
-        dependent_qv.get("name").and_then(|v| v.as_str()),
+        direct_row_name(&resp.results[&OpSlot(1)].records[0]).as_deref(),
         Some("Alice"),
         "dependent query must return the row its numeric $query ref resolved \
          to (field-id-wire.md:128 navigable ID-native dependency evaluation)"
@@ -319,10 +303,7 @@ async fn after_only_dep_does_not_resolve_query_ref() {
         "leak_probe's own $query ref to op slot 0 must resolve (DataFlow edge)"
     );
     assert_eq!(
-        de_intern_id_row(&resolver, &resp.results[&OpSlot(2)].records[0])
-            .await
-            .get("name")
-            .and_then(|v| v.as_str()),
+        direct_row_name(&resp.results[&OpSlot(2)].records[0]).as_deref(),
         Some("Alice"),
         "leak_probe must resolve slot 0's first row's name (positive DataFlow oracle)"
     );

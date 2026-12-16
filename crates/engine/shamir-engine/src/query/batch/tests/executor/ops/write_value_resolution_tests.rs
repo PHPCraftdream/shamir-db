@@ -20,6 +20,8 @@
 
 use std::rc::Rc;
 
+use serde_bytes::ByteBuf;
+use shamir_collections::new_map;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::dict::FieldResolver;
 use shamir_query_builder::filter;
@@ -28,9 +30,11 @@ use shamir_query_builder::val::{self, add, col, cond, func, param, NavStepInput}
 use shamir_query_builder::write::{self, doc, LocalFieldDictionary};
 use shamir_query_types::filter::FilterValue;
 use shamir_query_types::read::{BindingSlot, FieldId, OpSlot, QueryRecord};
+use shamir_query_types::write::DVal;
 use shamir_types::access::Actor;
-use shamir_types::core::interner::{Interner, InternerKey};
-use shamir_types::record_view::RecordView;
+use shamir_types::core::interner::Interner;
+use shamir_types::mpack;
+use shamir_types::types::value::{InnerValue, QueryValue};
 
 use crate::query::batch::execute_batch_unchecked as execute_batch;
 use crate::query::batch::param_subst::{resolve_write_value, WriteValueError};
@@ -62,50 +66,36 @@ async fn table_scope(
 }
 
 // ---------------------------------------------------------------------------
-// ID-aware result decoding helpers (shared with the extracted `overflow/`
-// sibling modules via `use super::*;`).
+// Local-result decode helpers (shared with the extracted `overflow/` sibling
+// modules via `use super::*;`).
 //
-// `Batch::build` always negotiates `ResultEncoding::Id`, so every result row
-// arrives as `QueryRecord::IdBytes` — opaque id-keyed msgpack. The named
-// getters (`get_value_str`/`get_value_i64`) read name-keyed rows and return
-// `None` on every ID row; these helpers match the real `QueryRecord` variant
-// and look values up by the field's actual [`FieldId`] from the same
-// interner-backed scope that built the request.
+// In-process batch execution never produces the wire row BIN: per design §C
+// (`docs/dev-artifacts/design/field-id-wire.md`), the engine keeps ID-native
+// rows navigable until all refs finish and only chooses the row BIN at the
+// FINAL wire projection. Rows asserted here are therefore the engine's local
+// [`QueryRecord::Direct`] name-keyed rows, read with the standard named
+// getters; an `IdBytes` row here would mean the wire envelope leaked into the
+// in-process result map.
 // ---------------------------------------------------------------------------
 
-/// Decode a result row into its id-keyed [`RecordView`], asserting the real
-/// wire representation: `ResultEncoding::Id` rows must be
-/// [`QueryRecord::IdBytes`] and the bytes must be valid id-keyed msgpack.
-fn id_row_view(record: &QueryRecord) -> RecordView<'_> {
+/// Assert a result row is the engine's local [`QueryRecord::Direct`] row
+/// (design §C: the row BIN is only chosen at the final wire projection, so
+/// in-process results must never be [`QueryRecord::IdBytes`]).
+fn direct_row(record: &QueryRecord) -> &QueryRecord {
     match record {
-        QueryRecord::IdBytes(bytes) => {
-            RecordView::new(bytes).expect("IdBytes row must be valid id-keyed msgpack")
-        }
-        other => panic!("ResultEncoding::Id rows must be QueryRecord::IdBytes, got {other:?}"),
+        record @ QueryRecord::Direct(_) => record,
+        other => panic!("in-process results must be local Direct rows (design §C), got {other:?}"),
     }
 }
 
-/// ID-aware string read: resolve `field` to its real [`FieldId`] via the
-/// interner-backed scope, then read that id-keyed slot from the decoded row.
-fn id_row_str<'a>(
-    view: &'a RecordView<'_>,
-    scope: &dyn FieldResolver,
-    field: &str,
-) -> Option<&'a str> {
-    let key = scope
-        .field(field)
-        .expect("field must resolve in the interner-backed scope")
-        .get();
-    view.get_str(InternerKey::new(key))
+/// Named string read on a local [`QueryRecord::Direct`] row.
+fn direct_row_str<'a>(record: &'a QueryRecord, field: &str) -> Option<&'a str> {
+    direct_row(record).get_value_str(field)
 }
 
-/// ID-aware integer read — same contract as [`id_row_str`].
-fn id_row_i64(view: &RecordView<'_>, scope: &dyn FieldResolver, field: &str) -> Option<i64> {
-    let key = scope
-        .field(field)
-        .expect("field must resolve in the interner-backed scope")
-        .get();
-    view.get_int(InternerKey::new(key))
+/// Named integer read on a local [`QueryRecord::Direct`] row.
+fn direct_row_i64(record: &QueryRecord, field: &str) -> Option<i64> {
+    direct_row(record).get_value_i64(field)
 }
 
 // ============================================================================
@@ -186,9 +176,8 @@ async fn insert_value_with_query_ref_resolves_to_real_value() {
 
     let rows = &resp.results[&OpSlot(check.slot())].records;
     assert_eq!(rows.len(), 1);
-    let view = id_row_view(&rows[0]);
     assert_eq!(
-        id_row_str(&view, &*orders_scope, "owner"),
+        direct_row_str(&rows[0], "owner"),
         Some("Alice"),
         "the $query ref inside the INSERT value must resolve to the REAL \
          value it points to, not be stored as the literal marker map"
@@ -274,9 +263,8 @@ async fn update_set_value_with_query_ref_resolves_to_real_value() {
 
     let rows = &resp.results[&OpSlot(check.slot())].records;
     assert_eq!(rows.len(), 1);
-    let view = id_row_view(&rows[0]);
     assert_eq!(
-        id_row_str(&view, &*users_scope, "name"),
+        direct_row_str(&rows[0], "name"),
         Some("Bob"),
         "UPDATE's `set` document must resolve an embedded $query ref to the \
          real value, not store the literal marker map"
@@ -350,9 +338,8 @@ async fn upsert_value_with_query_ref_resolves_to_real_value() {
 
     let rows = &resp.results[&OpSlot(check.slot())].records;
     assert_eq!(rows.len(), 1);
-    let view = id_row_view(&rows[0]);
     assert_eq!(
-        id_row_str(&view, &*orders_scope, "owner"),
+        direct_row_str(&rows[0], "owner"),
         Some("Carol"),
         "SET(upsert)'s `value` must resolve an embedded $query ref to the \
          real value, not store the literal marker map"
@@ -402,9 +389,8 @@ async fn insert_value_with_fn_call_literal_arg_resolves() {
 
     let rows = &resp.results[&OpSlot(check.slot())].records;
     assert_eq!(rows.len(), 1);
-    let view = id_row_view(&rows[0]);
     assert_eq!(
-        id_row_str(&view, &*users_scope, "name_norm"),
+        direct_row_str(&rows[0], "name_norm"),
         Some("eve"),
         "the $fn marker inside the INSERT value must resolve to the REAL \
          computed value, not be stored as the literal marker map"

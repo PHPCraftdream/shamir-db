@@ -3,12 +3,11 @@
 //! FK1 migration note: field spellings are lowered through a
 //! [`LocalFieldDictionary`] backed by the `rows` table's REAL interner
 //! (`touch_ind`), so every [`FieldId`] carried by seed rows, query/filter
-//! refs and projections matches the table's published dictionary. Under
-//! `Batch::build`'s `ResultEncoding::Id`, plain field projections come back
-//! as `QueryRecord::IdBytes` (opaque id-keyed msgpack), so assertions decode
-//! rows through [`RecordView`] with the actual interner IDs; aggregates and
-//! scalar functions fall back to name-keyed rows, which keep the named
-//! getters working.
+//! refs and projections matches the table's published dictionary. Per design
+//! §C (`field-id-wire.md`), in-process results stay the engine's local
+//! name-keyed [`QueryRecord::Direct`] rows — the row BIN is only chosen at
+//! the final wire projection — so assertions use the standard named
+//! getters.
 
 use std::rc::Rc;
 
@@ -21,8 +20,6 @@ use shamir_query_types::read::query_result::{QueryResultValue, QueryResultValueK
 use shamir_query_types::read::{FieldId, OpSlot, QueryRecord};
 use shamir_storage::error::{DbError, DbResult};
 use shamir_types::access::Actor;
-use shamir_types::core::interner::InternerKey;
-use shamir_types::record_view::RecordView;
 use shamir_types::types::value::QueryValue;
 
 use crate::db_instance::db_instance::DbInstance;
@@ -62,51 +59,29 @@ fn colf(scope: &dyn FieldResolver, name: &str) -> shamir_query_types::filter::Fi
     val::col(scope, name).expect("field must resolve in the interner-backed scope")
 }
 
-/// Op-slot reference to row 0's field, resolved through the scope
-/// (the textual `"[0].m"` form's numeric-slot equivalent).
+/// Op-slot reference to row 0's projected output column 0 (the producing
+/// query's explicit single-field projection), resolved through the scope.
 ///
-/// Row-shape note (proven, not assumed): under `Batch::build`'s
-/// `ResultEncoding::Id`, a plain `select::field` producer row comes back as
-/// `QueryRecord::IdBytes` (`read/dispatch/paged.rs` — both the Borrowed and
-/// the re-encoded Owned branch); no production batch-read path constructs
-/// `QueryRecord::Projection`. `ref_nav` refuses IdBytes for every step, so
-/// in-process ID-wire navigation over these rows yields typed absence today;
-/// the field-keyed tail documents the intended ID-wire design — the design
-/// requires ID-native producer rows to be navigable — so this is a
-/// production defect forwarded to the read path, not a test overreach.
-fn qref_row0_field(
-    op: u64,
-    scope: &dyn FieldResolver,
-    field: &str,
-) -> shamir_query_types::filter::FilterValue {
-    val::qref(
-        op,
-        scope,
-        [NavStepInput::Index(0), NavStepInput::Key(field.to_string())],
-    )
-    .expect("field must resolve in the interner-backed scope")
-}
-
-/// Decode a result row into its id-keyed [`RecordView`], asserting the real
-/// wire representation: `ResultEncoding::Id` rows must be
-/// [`QueryRecord::IdBytes`] and the bytes must be valid id-keyed msgpack.
-fn id_row_view(record: &QueryRecord) -> RecordView<'_> {
-    match record {
-        QueryRecord::IdBytes(bytes) => {
-            RecordView::new(bytes.as_ref()).expect("IdBytes row must be valid id-keyed msgpack")
-        }
-        other => panic!("ResultEncoding::Id rows must be QueryRecord::IdBytes, got {other:?}"),
-    }
-}
-
-/// ID-aware integer read: resolve `field` to its real [`FieldId`] via the
-/// interner-backed scope, then read that id-keyed slot from the decoded row.
-fn id_row_i64(view: &RecordView<'_>, scope: &dyn FieldResolver, field: &str) -> Option<i64> {
-    let key = scope
-        .field(field)
+/// Step-shape note (design §C, `field-id-wire.md`): selected projected
+/// columns are referenced through [`NavStepInput::Output`] — projected
+/// columns live in the output-slot namespace, which `Field` (field-spelling)
+/// steps must never scan across; `ref_nav` reaches them only through
+/// `NavStep::ProjectedColumn`. The engine keeps producer rows navigable
+/// until all refs finish and only chooses the row BIN at the final wire
+/// projection.
+fn qref_row0_output(op: u64, scope: &dyn FieldResolver) -> shamir_query_types::filter::FilterValue {
+    val::qref(op, scope, [NavStepInput::Index(0), NavStepInput::Output(0)])
         .expect("field must resolve in the interner-backed scope")
-        .get();
-    view.get_int(InternerKey::new(key))
+}
+
+/// Assert a result row is the engine's local [`QueryRecord::Direct`] row
+/// (design §C: the row BIN is only chosen at the final wire projection, so
+/// in-process results must never be [`QueryRecord::IdBytes`]).
+fn direct_row(record: &QueryRecord) -> &QueryRecord {
+    match record {
+        record @ QueryRecord::Direct(_) => record,
+        other => panic!("in-process results must be local Direct rows (design §C), got {other:?}"),
+    }
 }
 
 struct Resolver {
@@ -155,9 +130,10 @@ async fn setup() -> (Resolver, Rc<dyn FieldResolver>) {
 }
 
 /// Red before B14: SELECT contributes no DAG edge and evaluates with empty
-/// refs. Function SELECT items are not id-native, so their rows stay
-/// name-keyed under the function's own name; q1's plain field projection
-/// comes back id-keyed and is decoded through `RecordView`.
+/// refs. Function SELECT rows are name-keyed under the function's own name;
+/// q1's plain field projection stays a local Direct (name-keyed) row
+/// in-process (design §C: the row BIN is chosen only at final wire
+/// projection).
 #[tokio::test]
 async fn select_arithmetic_ref_is_staged_and_resolved() {
     let (resolver, scope) = setup().await;
@@ -170,10 +146,7 @@ async fn select_arithmetic_ref_is_staged_and_resolved() {
             "q2",
             q("rows", &scope).select([select::func(
                 "math/max",
-                [val::add(
-                    colf(&*scope, "v"),
-                    qref_row0_field(1, &*scope, "m"),
-                )],
+                [val::add(colf(&*scope, "v"), qref_row0_output(1, &*scope))],
                 0,
             )]),
         )
@@ -202,9 +175,11 @@ async fn select_arithmetic_ref_is_staged_and_resolved() {
         response.results[&OpSlot(q2.slot())].records[0].get_value_i64("math/max"),
         Some(10)
     );
-    // q1's field projection is id-native: decode through the real interner id.
-    let view = id_row_view(&response.results[&OpSlot(q1.slot())].records[0]);
-    assert_eq!(id_row_i64(&view, &*scope, "m"), Some(7));
+    // q1's projection row stays a local Direct (name-keyed) row in-process.
+    assert_eq!(
+        direct_row(&response.results[&OpSlot(q1.slot())].records[0]).get_value_i64("m"),
+        Some(7)
+    );
 }
 
 #[tokio::test]
@@ -217,7 +192,7 @@ async fn repeated_batch_select_query_ref_uses_current_execution() {
                 "q2",
                 q("rows", &scope).select([select::func(
                     "math/max",
-                    [qref_row0_field(1, &*scope, field)],
+                    [qref_row0_output(1, &*scope)],
                     0,
                 )]),
             )
@@ -233,10 +208,11 @@ async fn repeated_batch_select_query_ref_uses_current_execution() {
             execute_batch_unchecked(&batch.build(), &resolver, None, None, Actor::System, "test")
                 .await
                 .unwrap();
-        // q1's field projection is id-native: decode through the real
-        // interner id of the projected field.
-        let view = id_row_view(&response.results[&OpSlot(q1.slot())].records[0]);
-        assert_eq!(id_row_i64(&view, &*scope, field), Some(expected));
+        // q1's projection row stays a local Direct (name-keyed) row.
+        assert_eq!(
+            direct_row(&response.results[&OpSlot(q1.slot())].records[0]).get_value_i64(field),
+            Some(expected)
+        );
         assert_eq!(response.results[&OpSlot(q2.slot())].records.len(), 1);
         assert_eq!(
             response.results[&OpSlot(q2.slot())].records[0].get_value_i64("math/max"),
@@ -298,7 +274,7 @@ async fn aggregate_select_function_argument_resolves_query_ref() {
         let mut batch = Batch::new();
         let mut query = q("rows", &scope).select([
             select::count_all(0),
-            select::func("math/max", [qref_row0_field(1, &*scope, "m")], 1),
+            select::func("math/max", [qref_row0_output(1, &*scope)], 1),
         ]);
         if grouped {
             query = query.group_by("v");
@@ -336,7 +312,7 @@ async fn aggregate_parameters_contribute_select_dependencies() {
                 "percentile",
                 "v",
                 0,
-                [qref_row0_field(1, &*scope, "m")],
+                [qref_row0_output(1, &*scope)],
             )
             .unwrap()]),
         )
