@@ -25,13 +25,17 @@ fn nested_filter_unknown_key_is_rejected() {
 fn filter_named_grammar_is_refused_on_serialize_and_deserialize() {
     let filters = [
         Filter::IsNull {
-            field: IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap(),
+            field: crate::read::FieldTarget::Source(
+                IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap(),
+            ),
         },
         Filter::And {
             filters: vec![Filter::Not {
                 filter: Box::new(Filter::Eq {
-                    field: IdPath::new(vec![FieldId::new(2).unwrap(), FieldId::new(3).unwrap()])
-                        .unwrap(),
+                    field: crate::read::FieldTarget::Source(
+                        IdPath::new(vec![FieldId::new(2).unwrap(), FieldId::new(3).unwrap()])
+                            .unwrap(),
+                    ),
                     value: FilterValue::Int(7),
                 }),
             }],
@@ -80,7 +84,9 @@ fn persisted_conditional_filter_rejects_unknown_filter_fields() {
 #[test]
 fn fts_serde_round_trip() {
     let f = Filter::Fts {
-        field: IdPath::new(vec![FieldId::new(9).unwrap()]).unwrap(),
+        field: crate::read::FieldTarget::Source(
+            IdPath::new(vec![FieldId::new(9).unwrap()]).unwrap(),
+        ),
         query: "hello world".to_string(),
         mode: "and".to_string(),
         limit: None,
@@ -92,7 +98,12 @@ fn fts_serde_round_trip() {
             mode,
             limit,
         } => {
-            assert_eq!(field, &IdPath::new(vec![FieldId::new(9).unwrap()]).unwrap());
+            assert_eq!(
+                field,
+                &crate::read::FieldTarget::Source(
+                    IdPath::new(vec![FieldId::new(9).unwrap()]).unwrap()
+                )
+            );
             assert_eq!(query, "hello world");
             assert_eq!(mode, "and");
             assert_eq!(*limit, None);
@@ -122,7 +133,9 @@ fn fts_default_mode_is_and() {
 #[test]
 fn vector_similarity_serde_round_trip() {
     let f = Filter::VectorSimilarity {
-        field: IdPath::new(vec![FieldId::new(10).unwrap()]).unwrap(),
+        field: crate::read::FieldTarget::Source(
+            IdPath::new(vec![FieldId::new(10).unwrap()]).unwrap(),
+        ),
         query: vec![1.0, 0.0, 0.5],
         k: 10,
         ef_search: None,
@@ -134,7 +147,9 @@ fn vector_similarity_serde_round_trip() {
         } => {
             assert_eq!(
                 field,
-                &IdPath::new(vec![FieldId::new(10).unwrap()]).unwrap()
+                &crate::read::FieldTarget::Source(
+                    IdPath::new(vec![FieldId::new(10).unwrap()]).unwrap()
+                )
             );
             assert_eq!(query.len(), 3);
             assert_eq!(*k, 10);
@@ -157,7 +172,9 @@ fn vector_similarity_serde_round_trip() {
 #[test]
 fn vector_similarity_back_compat_old_payload_without_ef_fields() {
     let bare = Filter::VectorSimilarity {
-        field: IdPath::new(vec![FieldId::new(10).unwrap()]).unwrap(),
+        field: crate::read::FieldTarget::Source(
+            IdPath::new(vec![FieldId::new(10).unwrap()]).unwrap(),
+        ),
         query: vec![1.0, 0.0, 0.5],
         k: 10,
         ef_search: None,
@@ -194,7 +211,9 @@ fn vector_similarity_back_compat_old_payload_without_ef_fields() {
 #[test]
 fn vector_similarity_with_ef_and_oversample_round_trip() {
     let f = Filter::VectorSimilarity {
-        field: IdPath::new(vec![FieldId::new(10).unwrap()]).unwrap(),
+        field: crate::read::FieldTarget::Source(
+            IdPath::new(vec![FieldId::new(10).unwrap()]).unwrap(),
+        ),
         query: vec![1.0, 0.0],
         k: 5,
         ef_search: Some(400),
@@ -210,7 +229,9 @@ fn vector_similarity_with_ef_and_oversample_round_trip() {
 #[test]
 fn vector_similarity_none_fields_omitted_from_wire() {
     let f = Filter::VectorSimilarity {
-        field: IdPath::new(vec![FieldId::new(11).unwrap()]).unwrap(),
+        field: crate::read::FieldTarget::Source(
+            IdPath::new(vec![FieldId::new(11).unwrap()]).unwrap(),
+        ),
         query: vec![0.0],
         k: 1,
         ef_search: None,
@@ -232,7 +253,9 @@ fn vector_similarity_none_fields_omitted_from_wire() {
 fn computed_serde_round_trip() {
     let f = Filter::Computed {
         expr_op: "lower".to_string(),
-        field: IdPath::new(vec![FieldId::new(12).unwrap()]).unwrap(),
+        field: crate::read::FieldTarget::Source(
+            IdPath::new(vec![FieldId::new(12).unwrap()]).unwrap(),
+        ),
         cmp: "eq".to_string(),
         value: FilterValue::String("alice".into()),
         expr_args: None,
@@ -248,7 +271,9 @@ fn computed_serde_round_trip() {
             assert_eq!(expr_op, "lower");
             assert_eq!(
                 field,
-                &IdPath::new(vec![FieldId::new(12).unwrap()]).unwrap()
+                &crate::read::FieldTarget::Source(
+                    IdPath::new(vec![FieldId::new(12).unwrap()]).unwrap()
+                )
             );
             assert_eq!(cmp, "eq");
             assert_eq!(value, &FilterValue::String("alice".into()));
@@ -263,7 +288,9 @@ fn computed_serde_round_trip() {
 #[test]
 fn existing_eq_still_works() {
     let f = Filter::Eq {
-        field: IdPath::new(vec![FieldId::new(13).unwrap()]).unwrap(),
+        field: crate::read::FieldTarget::Source(
+            IdPath::new(vec![FieldId::new(13).unwrap()]).unwrap(),
+        ),
         value: FilterValue::Int(30),
     };
     assert!(matches!(f, Filter::Eq { .. }));
@@ -284,13 +311,17 @@ fn field_refuses_text_map_empty_and_zero_paths() {
 #[test]
 fn field_accepts_nested_path_array() {
     let f = Filter::Eq {
-        field: IdPath::new(vec![FieldId::new(14).unwrap(), FieldId::new(15).unwrap()]).unwrap(),
+        field: crate::read::FieldTarget::Source(
+            IdPath::new(vec![FieldId::new(14).unwrap(), FieldId::new(15).unwrap()]).unwrap(),
+        ),
         value: FilterValue::String("NY".into()),
     };
     match &f {
         Filter::Eq { field, .. } => assert_eq!(
             field,
-            &IdPath::new(vec![FieldId::new(14).unwrap(), FieldId::new(15).unwrap()]).unwrap()
+            &crate::read::FieldTarget::Source(
+                IdPath::new(vec![FieldId::new(14).unwrap(), FieldId::new(15).unwrap()]).unwrap()
+            )
         ),
         _ => panic!("expected Eq"),
     }
@@ -300,7 +331,9 @@ fn field_accepts_nested_path_array() {
 /// The leaf sits at depth `levels` (the root is depth 1).
 fn not_chain(levels: usize) -> Filter {
     let mut f = Filter::IsNull {
-        field: IdPath::new(vec![FieldId::new(16).unwrap()]).unwrap(),
+        field: crate::read::FieldTarget::Source(
+            IdPath::new(vec![FieldId::new(16).unwrap()]).unwrap(),
+        ),
     };
     for _ in 1..levels {
         f = Filter::Not {
@@ -324,7 +357,9 @@ fn rv_query_types_3bfd1858_depth_cap_rejects_max_plus_one() {
 fn deep_filter_rejected_by_depth_check() {
     // Build a deeply nested Not chain: Not(Not(Not(...(Eq)...)))
     let mut f = Filter::Eq {
-        field: IdPath::new(vec![FieldId::new(16).unwrap()]).unwrap(),
+        field: crate::read::FieldTarget::Source(
+            IdPath::new(vec![FieldId::new(16).unwrap()]).unwrap(),
+        ),
         value: FilterValue::String("x".into()),
     };
     for _ in 0..100 {
@@ -350,7 +385,9 @@ fn deep_filter_value_array_rejected_by_depth_check() {
         value = FilterValue::Array(vec![value]);
     }
     let f = Filter::Eq {
-        field: IdPath::new(vec![FieldId::new(16).unwrap()]).unwrap(),
+        field: crate::read::FieldTarget::Source(
+            IdPath::new(vec![FieldId::new(16).unwrap()]).unwrap(),
+        ),
         value,
     };
     assert!(
@@ -370,7 +407,9 @@ fn deep_cond_chain_in_filter_value_rejected_by_depth_check() {
         value = FilterValue::Cond {
             cond: Box::new(Cond::new(
                 Filter::IsNotNull {
-                    field: IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap(),
+                    field: crate::read::FieldTarget::Source(
+                        IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap(),
+                    ),
                 },
                 value,
                 FilterValue::Null,
@@ -378,7 +417,9 @@ fn deep_cond_chain_in_filter_value_rejected_by_depth_check() {
         };
     }
     let f = Filter::Eq {
-        field: IdPath::new(vec![FieldId::new(16).unwrap()]).unwrap(),
+        field: crate::read::FieldTarget::Source(
+            IdPath::new(vec![FieldId::new(16).unwrap()]).unwrap(),
+        ),
         value,
     };
     assert!(
@@ -393,12 +434,16 @@ fn normal_filter_depth_passes() {
     let f = Filter::And {
         filters: vec![
             Filter::Eq {
-                field: IdPath::new(vec![FieldId::new(8).unwrap()]).unwrap(),
+                field: crate::read::FieldTarget::Source(
+                    IdPath::new(vec![FieldId::new(8).unwrap()]).unwrap(),
+                ),
                 value: FilterValue::String("b".into()),
             },
             Filter::Not {
                 filter: Box::new(Filter::Eq {
-                    field: IdPath::new(vec![FieldId::new(18).unwrap()]).unwrap(),
+                    field: crate::read::FieldTarget::Source(
+                        IdPath::new(vec![FieldId::new(18).unwrap()]).unwrap(),
+                    ),
                     value: FilterValue::Int(1),
                 }),
             },

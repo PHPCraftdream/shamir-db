@@ -14,20 +14,30 @@ fn table_ref() -> TableRef {
 
 #[test]
 fn insert_select_fields_roundtrip_as_numeric_field_targets_and_refuse_named_form() {
+    // Design row 5: RETURNING projections carry ONE-SEGMENT source paths or
+    // supported record identity — never dotted traversal or output aliases.
     let projection = InsertSelect {
         fields: Some(vec![FieldTarget::Source(
-            IdPath::new(vec![FieldId::new(17).unwrap(), FieldId::new(300).unwrap()]).unwrap(),
+            IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap(),
         )]),
     };
     // InsertSelect.fields is member 0; each Source target is its numeric
-    // FieldId path [17, 300], with no named path segments.
-    let golden = [0x81, 0x00, 0x91, 0x92, 0x11, 0xcd, 0x01, 0x2c];
+    // FieldId path [17], with no named path segments.
+    let golden = [0x81, 0x00, 0x91, 0x91, 0x11];
     assert_eq!(wire_encode(&projection).unwrap(), golden);
     assert_eq!(wire_decode::<InsertSelect>(&golden).unwrap(), projection);
     assert_eq!(
         wire_encode(&wire_decode::<InsertSelect>(&golden).unwrap()).unwrap(),
         golden
     );
+
+    // A dotted traversal path [17, 300] is refused on decode. 8 bytes.
+    let multi_segment = [0x81, 0x00, 0x91, 0x92, 0x11, 0xcd, 0x01, 0x2c];
+    assert!(wire_decode::<InsertSelect>(&multi_segment).is_err());
+
+    // An output-alias target {0:0} is refused on decode. 6 bytes.
+    let output_alias = [0x81, 0x00, 0x91, 0x81, 0x00, 0x00];
+    assert!(wire_decode::<InsertSelect>(&output_alias).is_err());
 
     let named = rmp_serde::to_vec_named(&mpack!({
         "fields": ["address.city"]
@@ -178,4 +188,30 @@ fn insert_op_named_wire_is_not_a_strict_entry_point() {
     }))
     .unwrap();
     assert!(wire_decode::<InsertOp>(&named).is_err());
+}
+
+#[test]
+fn insert_select_serialize_refuses_invalid_returning_fields_and_keeps_valid() {
+    // Design row 5 (encode side): the InsertSelect serializer refuses the
+    // same shapes its decoder refuses.
+    let multi_segment = InsertSelect {
+        fields: Some(vec![FieldTarget::Source(
+            IdPath::new(vec![FieldId::new(1).unwrap(), FieldId::new(2).unwrap()]).unwrap(),
+        )]),
+    };
+    assert!(wire_encode(&multi_segment).is_err());
+
+    let output_alias = InsertSelect {
+        fields: Some(vec![FieldTarget::Output(crate::read::OutputSlot(0))]),
+    };
+    assert!(wire_encode(&output_alias).is_err());
+
+    let valid = InsertSelect {
+        fields: Some(vec![
+            FieldTarget::Source(IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap()),
+            FieldTarget::RecordIdentity,
+        ]),
+    };
+    let bytes = wire_encode(&valid).unwrap();
+    assert_eq!(wire_decode::<InsertSelect>(&bytes).unwrap(), valid);
 }

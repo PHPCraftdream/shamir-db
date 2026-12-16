@@ -135,7 +135,9 @@ fn execute_and_batch_production_dtos_match_ci_fixture_bytes() {
         QueryEntry {
             op: BatchOp::Read(ReadQuery {
                 r#where: Some(Filter::Eq {
-                    field: IdPath::new(vec![FieldId::new(2).unwrap()]).unwrap(),
+                    field: crate::read::FieldTarget::Source(
+                        IdPath::new(vec![FieldId::new(2).unwrap()]).unwrap(),
+                    ),
                     value: FilterValue::String("active".into()),
                 }),
                 ..ReadQuery::new("events")

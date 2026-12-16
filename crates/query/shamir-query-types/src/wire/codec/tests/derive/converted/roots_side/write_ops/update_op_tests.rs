@@ -7,7 +7,9 @@ use crate::TableRef;
 
 fn filter_eq() -> Filter {
     Filter::Eq {
-        field: IdPath::new(vec![FieldId::new(2).unwrap()]).unwrap(),
+        field: crate::read::FieldTarget::Source(
+            IdPath::new(vec![FieldId::new(2).unwrap()]).unwrap(),
+        ),
         value: FilterValue::String("active".into()),
     }
 }
@@ -284,4 +286,36 @@ fn update_op_rejects_frames_with_derived_decode_classes() {
     assert_rejected(&trailing, Expected::Decode);
     // A scalar where the struct map is expected -> Decode.
     assert_rejected(&[0xc0], Expected::Decode);
+}
+
+#[test]
+fn update_select_serialize_refuses_invalid_returning_fields_and_keeps_valid() {
+    // Design row 5 (encode side): the serializer must refuse the same shapes
+    // the decoder refuses — multi-segment Source paths and output-alias
+    // targets {0:slot}.
+    let multi_segment = UpdateSelect {
+        return_mode: UpdateReturnMode::Changed,
+        fields: Some(vec![FieldTarget::Source(
+            IdPath::new(vec![FieldId::new(1).unwrap(), FieldId::new(2).unwrap()]).unwrap(),
+        )]),
+    };
+    assert!(wire_encode(&multi_segment).is_err());
+
+    let output_alias = UpdateSelect {
+        return_mode: UpdateReturnMode::Changed,
+        fields: Some(vec![FieldTarget::Output(crate::read::OutputSlot(0))]),
+    };
+    assert!(wire_encode(&output_alias).is_err());
+
+    // One-segment Source and RecordIdentity targets keep encoding and
+    // round-tripping exactly as before.
+    let valid = UpdateSelect {
+        return_mode: UpdateReturnMode::Changed,
+        fields: Some(vec![
+            FieldTarget::Source(IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap()),
+            FieldTarget::RecordIdentity,
+        ]),
+    };
+    let bytes = wire_encode(&valid).unwrap();
+    assert_eq!(wire_decode::<UpdateSelect>(&bytes).unwrap(), valid);
 }

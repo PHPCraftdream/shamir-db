@@ -9,10 +9,14 @@ use crate::TableRef;
 
 fn nested_query() -> ReadQuery {
     let condition = Filter::IsNull {
-        field: IdPath::new(vec![FieldId::new(21).unwrap()]).unwrap(),
+        field: crate::read::FieldTarget::Source(
+            IdPath::new(vec![FieldId::new(21).unwrap()]).unwrap(),
+        ),
     };
     let predicate = Filter::Eq {
-        field: IdPath::new(vec![FieldId::new(2).unwrap()]).unwrap(),
+        field: crate::read::FieldTarget::Source(
+            IdPath::new(vec![FieldId::new(2).unwrap()]).unwrap(),
+        ),
         value: FilterValue::Cond {
             cond: Box::new(Cond::new(
                 condition,
@@ -96,13 +100,17 @@ fn populated_query() -> ReadQuery {
             distinct: true,
         },
         r#where: Some(Filter::Eq {
-            field: IdPath::new(vec![FieldId::new(2).unwrap()]).unwrap(),
+            field: crate::read::FieldTarget::Source(
+                IdPath::new(vec![FieldId::new(2).unwrap()]).unwrap(),
+            ),
             value: FilterValue::Int(1),
         }),
         group_by: Some(crate::read::GroupBy {
             fields: vec![IdPath::new(vec![FieldId::new(3).unwrap()]).unwrap()],
             having: Some(Filter::Eq {
-                field: IdPath::new(vec![FieldId::new(22).unwrap()]).unwrap(),
+                field: crate::read::FieldTarget::Source(
+                    IdPath::new(vec![FieldId::new(22).unwrap()]).unwrap(),
+                ),
                 value: FilterValue::String("eu".into()),
             }),
             output_slots: vec![OutputSlot(3)],

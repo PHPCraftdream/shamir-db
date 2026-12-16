@@ -30,7 +30,9 @@ fn delete_op_full_frame_exact_bytes_round_trip_and_named_refusal() {
     let value = DeleteOp {
         delete_from: crate::TableRef::new("users"),
         where_clause: Filter::Eq {
-            field: IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap(),
+            field: crate::read::FieldTarget::Source(
+                IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap(),
+            ),
             value: FilterValue::String("y".into()),
         },
         select: Some(DeleteSelect {
@@ -59,7 +61,9 @@ fn delete_op_expected_version_boundaries_exact_frames_and_round_trips() {
     let make = |v: Option<u64>| DeleteOp {
         delete_from: crate::TableRef::new("users"),
         where_clause: Filter::Eq {
-            field: IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap(),
+            field: crate::read::FieldTarget::Source(
+                IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap(),
+            ),
             value: FilterValue::String("y".into()),
         },
         select: None,
@@ -115,7 +119,9 @@ fn delete_op_skip_holes_encode_correctly_sized_maps_and_round_trip() {
     let value = DeleteOp {
         delete_from: crate::TableRef::new("users"),
         where_clause: Filter::Eq {
-            field: IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap(),
+            field: crate::read::FieldTarget::Source(
+                IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap(),
+            ),
             value: FilterValue::String("y".into()),
         },
         select: None,
@@ -182,7 +188,9 @@ fn delete_op_skip_holes_encode_correctly_sized_maps_and_round_trip() {
     let fields_none = DeleteOp {
         delete_from: crate::TableRef::new("users"),
         where_clause: Filter::Eq {
-            field: IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap(),
+            field: crate::read::FieldTarget::Source(
+                IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap(),
+            ),
             value: FilterValue::String("y".into()),
         },
         select: Some(DeleteSelect { fields: None }),
@@ -258,3 +266,29 @@ fn delete_op_reject_frames_derive_their_classes_from_the_real_paths() {
 // `where` rename; select and expected_version default+skip; DeleteSelect at
 // ops/write/types.rs:50-57); indexed struct keys via
 // wire/codec/indexed_keys.rs:74-97.
+
+#[test]
+fn delete_select_serialize_refuses_invalid_returning_fields_and_keeps_valid() {
+    // Design row 5 (encode side): the DeleteSelect serializer refuses the
+    // same shapes its decoder refuses.
+    let multi_segment = DeleteSelect {
+        fields: Some(vec![FieldTarget::Source(
+            IdPath::new(vec![FieldId::new(1).unwrap(), FieldId::new(2).unwrap()]).unwrap(),
+        )]),
+    };
+    assert!(wire_encode(&multi_segment).is_err());
+
+    let output_alias = DeleteSelect {
+        fields: Some(vec![FieldTarget::Output(crate::read::OutputSlot(0))]),
+    };
+    assert!(wire_encode(&output_alias).is_err());
+
+    let valid = DeleteSelect {
+        fields: Some(vec![
+            FieldTarget::Source(IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap()),
+            FieldTarget::RecordIdentity,
+        ]),
+    };
+    let bytes = wire_encode(&valid).unwrap();
+    assert_eq!(wire_decode::<DeleteSelect>(&bytes).unwrap(), valid);
+}

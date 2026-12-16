@@ -1,5 +1,5 @@
 use crate::read::filter::Filter;
-use crate::read::{FieldId, GroupBy, IdPath, OutputSlot};
+use crate::read::{FieldId, FieldTarget, GroupBy, IdPath, OutputSlot};
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{wire_decode, wire_encode};
 use shamir_types::mpack;
@@ -50,7 +50,9 @@ fn group_by_empty_and_numeric_paths_have_exact_bytes() {
 #[test]
 fn group_by_numeric_paths_roundtrip_with_having() {
     let having = Filter::Eq {
-        field: IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap(),
+        field: crate::read::FieldTarget::Source(
+            IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap(),
+        ),
         value: crate::read::filter::FilterValue::String("y".into()),
     };
     let with_having = GroupBy {
@@ -65,6 +67,123 @@ fn group_by_numeric_paths_roundtrip_with_having() {
     );
     // Filter field id remains 1; named Filter bytes are refused by the strict wire entry.
     assert!(wire_decode::<Filter>(&[0x81, 0xa2, b'o', b'p', 0xa2, b'e', b'q']).is_err());
+}
+
+// Design row 6: HAVING resolves a visible output label to `{0:C_o}` — the
+// filter field itself is a `FieldTarget::Output(slot)` map, not a path.
+// 20 bytes: map header (1) + fields id/[[1]] (4) + having id/Eq-on-{0:{0:0}}
+// /{1:{1:true}} (11) + output_slots id/[0] (3).
+const GROUP_ID_1_HAVING_OUTPUT_SLOT: &[u8] = &[
+    0x83, 0x00, 0x91, 0x91, 0x01, 0x01, 0x81, 0x00, 0x82, 0x00, 0x81, 0x00, 0x00, 0x01, 0x81, 0x01,
+    0xc3, 0x02, 0x91, 0x00,
+];
+
+#[test]
+fn group_by_having_addresses_select_output_slot() {
+    let with_having = GroupBy {
+        fields: vec![IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap()],
+        having: Some(Filter::Eq {
+            field: FieldTarget::Output(OutputSlot(0)),
+            value: crate::read::filter::FilterValue::Bool(true),
+        }),
+        output_slots: vec![OutputSlot(0)],
+    };
+    assert_eq!(
+        wire_encode(&with_having).unwrap(),
+        GROUP_ID_1_HAVING_OUTPUT_SLOT
+    );
+    assert_eq!(
+        wire_decode::<GroupBy>(GROUP_ID_1_HAVING_OUTPUT_SLOT).unwrap(),
+        with_having
+    );
+}
+
+#[test]
+fn group_by_rejects_misaligned_and_duplicate_output_slots() {
+    // One field ([1]) but ZERO declared slots: design row 6 requires the
+    // one-to-one alignment, so this frame is refused. 7 bytes.
+    assert_error(
+        &[0x82, 0x00, 0x91, 0x91, 0x01, 0x02, 0x90],
+        Expected::Decode,
+    );
+    // Two fields ([1] and [2]) declaring the SAME slot 0 twice: design row 6
+    // prohibits duplicate output slots outright. 11 bytes.
+    assert_error(
+        &[
+            0x83, 0x00, 0x92, 0x91, 0x01, 0x91, 0x02, 0x02, 0x92, 0x00, 0x00,
+        ],
+        Expected::Decode,
+    );
+    // The SAME field path ([1]) with the SAME slot 0 twice is likewise a
+    // duplicate slot and must be refused on both decode and encode sides.
+    assert_error(
+        &[
+            0x82, 0x00, 0x92, 0x91, 0x01, 0x91, 0x01, 0x02, 0x92, 0x00, 0x00,
+        ],
+        Expected::Decode,
+    );
+    let duplicate_same_path = GroupBy {
+        fields: vec![
+            IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap(),
+            IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap(),
+        ],
+        having: None,
+        output_slots: vec![OutputSlot(0), OutputSlot(0)],
+    };
+    assert!(wire_encode(&duplicate_same_path).is_err());
+    // Distinct slots aligned one-to-one with distinct fields still roundtrip.
+    let aligned = GroupBy {
+        fields: vec![
+            IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap(),
+            IdPath::new(vec![FieldId::new(2).unwrap()]).unwrap(),
+        ],
+        having: None,
+        output_slots: vec![OutputSlot(0), OutputSlot(1)],
+    };
+    let bytes = wire_encode(&aligned).unwrap();
+    assert_eq!(wire_decode::<GroupBy>(&bytes).unwrap(), aligned);
+}
+
+#[test]
+fn group_by_rejects_duplicate_member_zero() {
+    // Map {0: [[1]], 0: [[2]], 2: [0]} — the fields member 0 appears twice;
+    // design row "all new DTOs are closed" refuses duplicate decoded keys.
+    // 12 bytes.
+    assert_error(
+        &[
+            0x83, 0x00, 0x91, 0x91, 0x01, 0x00, 0x91, 0x91, 0x02, 0x02, 0x91, 0x00,
+        ],
+        Expected::Decode,
+    );
+}
+
+#[test]
+fn group_by_serialize_refuses_misaligned_and_slot_reuse_but_keeps_aligned() {
+    // `GroupBy::new` has no Select-list/ordinal context, so it cannot invent
+    // output slots: a nonempty group-by with empty `output_slots` is exactly
+    // the misaligned DTO design row 6 forbids — wire_encode must refuse it.
+    let unaligned = GroupBy::new(vec![IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap()]);
+    assert!(wire_encode(&unaligned).is_err());
+
+    // Slot reused for a DIFFERENT field is refused on encode too.
+    let reused_differently = GroupBy {
+        fields: vec![
+            IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap(),
+            IdPath::new(vec![FieldId::new(2).unwrap()]).unwrap(),
+        ],
+        having: None,
+        output_slots: vec![OutputSlot(0), OutputSlot(0)],
+    };
+    assert!(wire_encode(&reused_differently).is_err());
+
+    // The same shape once aligned (one slot per field) encodes and round-trips.
+    let aligned = GroupBy {
+        fields: reused_differently.fields,
+        having: None,
+        output_slots: vec![OutputSlot(0), OutputSlot(1)],
+    };
+    let bytes = wire_encode(&aligned).unwrap();
+    assert_eq!(wire_decode::<GroupBy>(&bytes).unwrap(), aligned);
 }
 
 fn assert_error(bytes: &[u8], expected: Expected) {

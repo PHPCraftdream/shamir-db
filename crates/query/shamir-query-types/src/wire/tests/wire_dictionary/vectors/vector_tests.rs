@@ -45,7 +45,9 @@ use crate::wire::{
     DbRequest, DbResponse, ReplRequest, ReplResponse, StatusReplication, StatusRole,
     StatusStampOutcome, StatusWal, WireFault,
 };
-use crate::write::{DeleteOp, InsertOp, InsertedRecord, UpdateReturnMode, UpdateSelect};
+use crate::write::{
+    DeleteOp, DeleteSelect, InsertOp, InsertSelect, InsertedRecord, UpdateReturnMode, UpdateSelect,
+};
 // Round SW6a: the subscription families ride the sibling dispatch tables.
 use super::subscription_vectors;
 use super::write_vectors;
@@ -350,6 +352,12 @@ const TABLE: &[(&str, RoundtripFn)] = &[
     //   UPDATE_UNCHANGED lines 74-81).
     ("UpdateSelect", roundtrip::<UpdateSelect>),
     ("UpdateReturnMode", roundtrip::<UpdateReturnMode>),
+    // Design row 5: the Insert/Delete RETURNING selectors share the
+    // `fields`-only shape (member id 0); the positive bytes are the
+    // hand-derived `{0: [Source([17]), RecordIdentity]}` frame from
+    // `update_op_tests.rs::update_select_serialize_refuses_invalid_returning_fields_and_keeps_valid`.
+    ("DeleteSelect", roundtrip::<DeleteSelect>),
+    ("InsertSelect", roundtrip::<InsertSelect>),
     // - `SchemaMigrationStatusRequest` (the STATUS_NUMERIC payload, bytes
     //   2.., `schema_migration_admin_op_tests.rs` lines 158-163, asserted
     //   184-190).
@@ -653,6 +661,13 @@ const REJECT_TABLE: &[(&str, ObserveFn)] = &[
         "SchemaMigrationStatusRequest",
         observe_reject::<SchemaMigrationStatusRequest>,
     ),
+    // Design row 5 (task-scoped completeness): the RETURNING selectors refuse
+    // the multi-segment Source path and the output-alias target `{0: slot}`
+    // as Decode — the exact oracle cases of
+    // `update_op_tests.rs::update_select_serialize_refuses_invalid_returning_fields_and_keeps_valid`.
+    ("UpdateSelect", observe_reject::<UpdateSelect>),
+    ("DeleteSelect", observe_reject::<DeleteSelect>),
+    ("InsertSelect", observe_reject::<InsertSelect>),
     // Round 373 (`InsertOp.on_conflict` wire closure): the typed refusals of
     // the conflict clause — the unknown `ConflictAction` action id (id 1
     // beyond the single declared `Select`, a plain-enum unknown unsigned

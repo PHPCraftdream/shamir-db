@@ -2566,11 +2566,11 @@
     "hex": "8100cfffffffffffffffff"
   },
   {
-    "name": "order-by-item-asc-field-x",
+    "name": "order-by-item-asc-field-id-1",
     "family": "OrderByItem",
     "type": "OrderByItem",
     "kind": "accept",
-    "hex": "820091a1780100"
+    "hex": "820091010100"
   },
   {
     "name": "order-by-empty",
@@ -2584,7 +2584,7 @@
     "family": "GroupBy",
     "type": "GroupBy",
     "kind": "accept",
-    "hex": "810090"
+    "hex": "8200900290"
   },
   {
     "name": "buffer-config-dto-minimal",
@@ -2656,7 +2656,7 @@
   {"name": "updateop-executable-param-p", "family": "UpdateOp", "type": "UpdateOp", "kind": "accept", "hex": "8200a5757365727302c70501810c810001"},
   {"name": "updateop-map-field1-int1", "family": "UpdateOp", "type": "UpdateOp", "kind": "accept", "hex": "8200a575736572730281c4010101"},
   {"name": "updateop-minimal", "family": "UpdateOp", "type": "UpdateOp", "kind": "accept", "hex": "8300a575736572730207"},
-  {"name": "updateop-select", "family": "UpdateOp", "type": "UpdateOp", "kind": "accept", "hex": "8400a575736572730207038200010191a161"},
+  {"name": "updateop-select", "family": "UpdateOp", "type": "UpdateOp", "kind": "accept", "hex": "8400a5757365727302070382000101919101"},
   {"name": "dval-map-field1-int1", "family": "DVal", "type": "DVal", "kind": "accept", "hex": "81c4010101"},
   {"name": "dval-executable-param-p", "family": "DVal", "type": "DVal", "kind": "accept", "hex": "c70501810c810001"},
   {"name": "dval-reflective-key-ext-plus2", "family": "DVal", "type": "DVal", "kind": "accept", "hex": "c70302920101"},
@@ -2903,7 +2903,7 @@
     "family": "DeleteOp",
     "type": "DeleteOp",
     "kind": "accept",
-    "hex": "8400a57573657273018100820091a178018105a17902810091a1610307"
+    "hex": "8400a57573657273018100820091a178018105a1790281009191010307"
   },
   {
     "name": "call-op-canonical",
@@ -3659,19 +3659,51 @@
     "hex": "8200a2666e02a761726368697665"
   },
   {
-    "name": "group-by-team",
+    "name": "group-by-field-id-1",
     "family": "GroupBy",
     "type": "GroupBy",
     "kind": "accept",
-    "hex": "81009191a47465616d"
+    "hex": "8200919101029100"
   },
   {
-    "name": "group-by-team-having-eq",
+    "name": "group-by-field-id-1-having-eq",
     "family": "GroupBy",
     "type": "GroupBy",
     "kind": "accept",
-    "hex": "82009191a47465616d018100820091a178018105a179"
+    "hex": "830091910101810082009101018105a179029100"
   },
+  {
+    "name": "group-by-having-output-slot",
+    "family": "GroupBy",
+    "type": "GroupBy",
+    "kind": "accept",
+    "hex": "83009191010181008200810000018101c3029100"
+  },
+  {
+    "name": "reject-group-by-misaligned-output-slots",
+    "family": "GroupBy",
+    "type": "GroupBy",
+    "kind": "reject",
+    "hex": "82009191010290",
+    "error": "decode"
+  },
+  {
+    "name": "reject-group-by-duplicate-slot-different-fields",
+    "family": "GroupBy",
+    "type": "GroupBy",
+    "kind": "reject",
+    "hex": "8300929101910202920000",
+    "error": "decode"
+  },
+  {
+    "name": "reject-group-by-duplicate-member",
+    "family": "GroupBy",
+    "type": "GroupBy",
+    "kind": "reject",
+    "hex": "830091910100919102029100",
+    "error": "decode"
+  },
+
   {
     "name": "create-repo-op-tables",
     "family": "CreateRepoOp",
@@ -3726,7 +3758,7 @@
     "family": "DeleteOp",
     "type": "DeleteOp",
     "kind": "accept",
-    "hex": "8300a57573657273018100820091a178018105a17902810091a161"
+    "hex": "8300a57573657273018100820091a178018105a179028100919101"
   },
   {
     "name": "create-repo-op-if-not-exists",
@@ -3971,35 +4003,35 @@
     "family": "SelectExpr",
     "type": "SelectExpr",
     "kind": "accept",
-    "hex": "810082008104810091a178018104810091a179"
+    "hex": "8100820081048100910101810481009102"
   },
   {
     "name": "select-expr-sub-fields",
     "family": "SelectExpr",
     "type": "SelectExpr",
     "kind": "accept",
-    "hex": "810182008104810091a178018104810091a179"
+    "hex": "8101820081048100910101810481009102"
   },
   {
     "name": "select-expr-mul-fields",
     "family": "SelectExpr",
     "type": "SelectExpr",
     "kind": "accept",
-    "hex": "810282008104810091a178018104810091a179"
+    "hex": "8102820081048100910101810481009102"
   },
   {
     "name": "select-expr-div-fields",
     "family": "SelectExpr",
     "type": "SelectExpr",
     "kind": "accept",
-    "hex": "810382008104810091a178018104810091a179"
+    "hex": "8103820081048100910101810481009102"
   },
   {
     "name": "select-expr-field",
     "family": "SelectExpr",
     "type": "SelectExpr",
     "kind": "accept",
-    "hex": "8104810091a178"
+    "hex": "810481009101"
   },
   {
     "name": "select-expr-literal-null",
@@ -4041,7 +4073,7 @@
     "family": "SelectExpr",
     "type": "SelectExpr",
     "kind": "accept",
-    "hex": "810082008104810091a17801810182008104810091a179018104810091a178"
+    "hex": "81008200810481009101018101820081048100910201810481009101"
   },
   {
     "name": "status-repository-sample",
@@ -4304,8 +4336,24 @@
     "family": "UpdateSelect",
     "type": "UpdateSelect",
     "kind": "accept",
-    "hex": "8200010191a161"
+    "hex": "82000101919101"
+  },  {
+    "name": "reject-update-select-multi-segment-returning-path",
+    "family": "UpdateSelect",
+    "type": "UpdateSelect",
+    "kind": "reject",
+    "hex": "82000101919211cd012c",
+    "error": "decode"
   },
+  {
+    "name": "reject-update-select-output-alias-returning-target",
+    "family": "UpdateSelect",
+    "type": "UpdateSelect",
+    "kind": "reject",
+    "hex": "8200010191810000",
+    "error": "decode"
+  },
+
   {
     "name": "update-select-all-mode",
     "family": "UpdateSelect",
@@ -4319,6 +4367,52 @@
     "type": "UpdateSelect",
     "kind": "accept",
     "hex": "810002"
+  },
+  {
+    "name": "delete-select-source-and-record-identity",
+    "family": "DeleteSelect",
+    "type": "DeleteSelect",
+    "kind": "accept",
+    "hex": "81009291118101c0"
+  },
+  {
+    "name": "reject-delete-select-multi-segment-returning-path",
+    "family": "DeleteSelect",
+    "type": "DeleteSelect",
+    "kind": "reject",
+    "hex": "81009211cd012c",
+    "error": "decode"
+  },
+  {
+    "name": "reject-delete-select-output-alias-returning-target",
+    "family": "DeleteSelect",
+    "type": "DeleteSelect",
+    "kind": "reject",
+    "hex": "8100810000",
+    "error": "decode"
+  },
+  {
+    "name": "insert-select-source-and-record-identity",
+    "family": "InsertSelect",
+    "type": "InsertSelect",
+    "kind": "accept",
+    "hex": "81009291118101c0"
+  },
+  {
+    "name": "reject-insert-select-multi-segment-returning-path",
+    "family": "InsertSelect",
+    "type": "InsertSelect",
+    "kind": "reject",
+    "hex": "81009211cd012c",
+    "error": "decode"
+  },
+  {
+    "name": "reject-insert-select-output-alias-returning-target",
+    "family": "InsertSelect",
+    "type": "InsertSelect",
+    "kind": "reject",
+    "hex": "8100810000",
+    "error": "decode"
   },
   {
     "name": "update-return-mode-all",
@@ -4454,24 +4548,24 @@
   {"name": "reject-pagination-signed-identifier", "family": "Pagination", "type": "Pagination", "kind": "reject", "hex": "d000", "error": "invalid-identifier"},
   {"name": "reject-pagination-trailing-bytes", "family": "Pagination", "type": "Pagination", "kind": "reject", "hex": "03ff", "error": "decode"},
   {"name": "select-item-all", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "00"},
-  {"name": "select-item-field", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "8101810092a7636174616c6f67a66f7264657273"},
-  {"name": "select-item-field-alias", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "8101820092a7636174616c6f67a66f726465727301ab6f726465725f6c6162656c"},
-  {"name": "select-item-expression-literal-int5", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "8106810081058100810205"},
-  {"name": "select-item-expression-field-x", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "810681008104810091a178"},
-  {"name": "select-item-expression-field-x-alias-lbl", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "810682008104810091a17801a36c626c"},
-  {"name": "select-item-count-all", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "810380"},
-  {"name": "select-item-count-all-alias", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "81038100aa746f74616c5f726f7773"},
-  {"name": "select-item-aggregate-minimal", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "8102830000010104c2"},
-  {"name": "select-item-aggregate-input-int7", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "810284000001010281020704c2"},
-  {"name": "select-item-aggregate-field-x", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "810283000101810091a17804c2"},
-  {"name": "select-item-aggregatefn-minimal", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "81048400a1660101039005c2"},
-  {"name": "select-item-aggregatefn-input-null", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "81048500a16601010200039005c2"},
-  {"name": "select-item-function-minimal", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "81058200a1660190"},
-  {"name": "select-item-function-args", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "81058200a16601938102078107810091a17881088100a171"},
-  {"name": "select-item-aggregate-alias-t", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "8102840000010103a17404c2"},
-  {"name": "select-item-aggregatefn-args-ref", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "81048400a166010103928102078107810091a17805c2"},
-  {"name": "select-item-aggregatefn-alias-t", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "81048500a1660101039004a17405c2"},
-  {"name": "select-item-function-alias-t", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "81058300a166019002a174"},
+  {"name": "select-item-field", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "810182009202030100"},
+  {"name": "select-item-field-alias", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "810182009202030102"},
+  {"name": "select-item-expression-literal-int5", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "81068200810581008102050100"},
+  {"name": "select-item-expression-field-id-1", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "810682008104810091010100"},
+  {"name": "select-item-expression-field-id-1-alias", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "810682008104810091010101"},
+  {"name": "select-item-count-all", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "8103810000"},
+  {"name": "select-item-count-all-alias", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "8103810001"},
+  {"name": "select-item-aggregate-minimal", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "81028400000101030004c2"},
+  {"name": "select-item-aggregate-input-int7", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "8102850000010102810207030004c2"},
+  {"name": "select-item-aggregate-field-id-1", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "81028400010181009101030004c2"},
+  {"name": "select-item-aggregatefn-minimal", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "81048500a16601010390040005c2"},
+  {"name": "select-item-aggregatefn-input-null", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "81048600a166010102000390040005c2"},
+  {"name": "select-item-function-minimal", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "81058300a16601900200"},
+  {"name": "select-item-function-args", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "81058300a16601928102078107810091010200"},
+  {"name": "select-item-aggregate-alias", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "81028400000101030104c2"},
+  {"name": "select-item-aggregatefn-args-ref", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "81048500a16601010392810207810781009101040005c2"},
+  {"name": "select-item-aggregatefn-alias", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "81048500a16601010390040105c2"},
+  {"name": "select-item-function-alias", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "81058300a16601900201"},
   {"name": "reject-select-item-field-unknown-member", "family": "SelectItem", "type": "SelectItem", "kind": "reject", "hex": "810182009002c0", "error": "decode"},
   {"name": "reject-select-item-aggregate-unknown-member", "family": "SelectItem", "type": "SelectItem", "kind": "reject", "hex": "8102830000010105c0", "error": "decode"},
   {"name": "reject-select-item-aggregatefn-unknown-member", "family": "SelectItem", "type": "SelectItem", "kind": "reject", "hex": "81048400a1660101039006c0", "error": "decode"},
@@ -4673,7 +4767,7 @@
   {"name": "reject-create-cursor-two-entry-root", "family": "root", "type": "DbRequest", "kind": "reject", "error": "multiple-entries", "hex": "821184000401a3646230028200a57573657273018200910001c2033200c0"},
   {"name": "reject-record-nil-payload", "family": "root", "type": "DbResponse", "kind": "reject", "error": "decode", "hex": "811bc0"},
   {"name": "select-all", "family": "Select", "type": "Select", "kind": "accept", "hex": "8200910001c2"},
-  {"name": "select-field-alias-distinct", "family": "Select", "type": "Select", "kind": "accept", "hex": "8200918101820091a16901a16b01c3"},
+  {"name": "select-field-alias-distinct", "family": "Select", "type": "Select", "kind": "accept", "hex": "820091810182009101010001c3"},
   {"name": "temporal-latest", "family": "Temporal", "type": "Temporal", "kind": "accept", "hex": "00"},
   {"name": "at-timestamp-zero", "family": "At", "type": "At", "kind": "accept", "hex": "810100"},
   {"name": "at-version-zero", "family": "At", "type": "At", "kind": "accept", "hex": "810000"},
