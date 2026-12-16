@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use futures::StreamExt;
 use shamir_query_builder::write::field_dictionary::{FieldResolver, LocalFieldDictionary};
-use shamir_query_builder::{ddl, filter, select, write, Query};
+use shamir_query_builder::{ddl, filter, select, Query};
 use shamir_query_types::batch::BatchOp;
 use shamir_query_types::read::{FieldId, FieldTarget, OrderByItem, ReadQuery};
 use shamir_query_types::write::DVal;
@@ -16,7 +16,7 @@ use shamir_storage::storage_in_memory::InMemoryRepo;
 use shamir_storage::types::RecordKey;
 use shamir_tx::predicate_set::PredicateDep;
 use shamir_tx::{IsolationLevel, TxContext};
-use shamir_types::access::Actor;
+use shamir_types::core::interner::InternerKey;
 use shamir_types::record_view::RecordView;
 use shamir_types::types::common::new_map;
 use shamir_types::types::record_id::RecordId;
@@ -91,9 +91,38 @@ async fn overlay_scope(
             id >= shamir_tx::OVERLAY_ID_BASE,
             "{name:?} must receive an overlay-only id, got {id}"
         );
-        pairs.push((name, FieldId::new(id).expect("nonzero field id")));
+        pairs.push((*name, FieldId::new(id).expect("nonzero field id")));
     }
     Rc::new(LocalFieldDictionary::from_pairs(pairs).unwrap())
+}
+
+/// One-field staged record keyed by the overlay FieldId itself (never the base
+/// interner): serialize with `InnerValue::to_bytes()` and stage via the
+/// storage-byte batch path so no test field is published in the base interner.
+fn staged_overlay_record(field: FieldId, value: i64) -> InnerValue {
+    let mut map = new_map();
+    map.insert(InternerKey::new(field.get()), InnerValue::Int(value));
+    InnerValue::Map(map)
+}
+
+async fn stage_overlay_records(
+    table: &TableManager,
+    tx: &mut TxContext,
+    field: FieldId,
+    values: &[i64],
+) {
+    let staged: Vec<bytes::Bytes> = values
+        .iter()
+        .map(|value| {
+            staged_overlay_record(field, *value)
+                .to_bytes()
+                .expect("serialize staged overlay record")
+        })
+        .collect();
+    table
+        .insert_tx_many_bytes(&staged, tx)
+        .await
+        .expect("stage overlay bytes");
 }
 
 async fn fixture(indexed: bool) -> (RepoInstance, TableManager, Vec<(RecordId, i64, bool)>) {
@@ -657,17 +686,10 @@ async fn read_tx_resolves_interactive_overlay_projection_and_order_path() {
     let (mut tx, _guard) = repo.begin_tx(IsolationLevel::Snapshot).await.unwrap();
     tx.set_implicit(false);
     let scope = overlay_scope(&table, &tx, &["overlay_field"]).await;
-    let write = write::insert("t")
-        .rows([
-            write::doc().set("overlay_field", 42).unwrap(),
-            write::doc().set("overlay_field", 7).unwrap(),
-        ])
-        .build(&*scope)
-        .unwrap();
-    table
-        .execute_insert_tx(&write, &mut tx, false, None, &Actor::System, 0)
-        .await
-        .unwrap();
+    let field = scope
+        .field("overlay_field")
+        .expect("overlay field in scope");
+    stage_overlay_records(&table, &mut tx, field, &[42, 7]).await;
     let interner = table.interner().get().await.unwrap();
     let refs = new_map();
     let ctx = FilterContext::new(interner, &refs);
@@ -694,18 +716,10 @@ async fn read_tx_interactive_overlay_filter_and_order_paths_cover_plain_and_dire
     let (mut tx, _guard) = repo.begin_tx(IsolationLevel::Snapshot).await.unwrap();
     tx.set_implicit(false);
     let scope = overlay_scope(&table, &tx, &["overlay_field"]).await;
-    let write = write::insert("t")
-        .rows([
-            write::doc().set("overlay_field", 29).unwrap(),
-            write::doc().set("overlay_field", 4).unwrap(),
-            write::doc().set("overlay_field", 17).unwrap(),
-        ])
-        .build(&*scope)
-        .unwrap();
-    table
-        .execute_insert_tx(&write, &mut tx, false, None, &Actor::System, 0)
-        .await
-        .unwrap();
+    let field = scope
+        .field("overlay_field")
+        .expect("overlay field in scope");
+    stage_overlay_records(&table, &mut tx, field, &[29, 4, 17]).await;
     let interner = table.interner().get().await.unwrap();
     let refs = new_map();
     let ctx = FilterContext::new(interner, &refs);
@@ -763,18 +777,8 @@ async fn read_tx_snapshot_keyset_filter_resolves_overlay_field() {
     let (mut tx, _guard) = repo.begin_tx(IsolationLevel::Snapshot).await.unwrap();
     tx.set_implicit(false);
     let scope = overlay_scope(&table, &tx, &["overlay_rank"]).await;
-    let write = write::insert("t")
-        .rows([
-            write::doc().set("overlay_rank", 23).unwrap(),
-            write::doc().set("overlay_rank", 5).unwrap(),
-            write::doc().set("overlay_rank", 17).unwrap(),
-        ])
-        .build(&*scope)
-        .unwrap();
-    table
-        .execute_insert_tx(&write, &mut tx, false, None, &Actor::System, 0)
-        .await
-        .unwrap();
+    let field = scope.field("overlay_rank").expect("overlay field in scope");
+    stage_overlay_records(&table, &mut tx, field, &[23, 5, 17]).await;
     let interner = table.interner().get().await.unwrap();
     let refs = new_map();
     let ctx = FilterContext::new(interner, &refs);

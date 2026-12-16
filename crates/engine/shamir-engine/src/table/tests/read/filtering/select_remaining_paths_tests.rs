@@ -249,6 +249,28 @@ fn assert_path(result: &QueryResult, path: &str, returned: u64) {
     assert!(result.corrupt_records.is_empty());
 }
 
+fn projection_slot(row: &QueryRecord, slot: OutputSlot) -> i64 {
+    match row {
+        QueryRecord::Projection(values, _) => match values.get(&slot) {
+            Some(DVal::Int(value)) => *value,
+            other => panic!("expected strict Int at {slot:?}, got {other:?}"),
+        },
+        // Projection must never be read via as_value(): it resolves to Null.
+        other => panic!("slot-keyed Projection expected, got {other:?}"),
+    }
+}
+
+fn assert_versions(result: &QueryResult, versions: &[u64]) {
+    if versions.is_empty() {
+        return;
+    }
+    assert_eq!(
+        result.versions.as_deref(),
+        Some(versions),
+        "aligned versions vector"
+    );
+}
+
 /// Counterfactual: without context binding, total is Null rather than v + 7,
 /// and ForEach tags are Null. Reusing the first parameter binding yields [1, 1].
 async fn check_batch_and_foreach(
@@ -291,12 +313,10 @@ async fn check_batch_and_foreach(
     assert_eq!(result.records.len(), expected_values.len());
     for (index, expected) in expected_values.iter().enumerate() {
         let row = &result.records[index];
-        assert_eq!(row.get_value_i64("v"), Some(*expected));
-        assert_eq!(row.get_value_i64("math/max"), Some(*expected + 7));
-        if !versions.is_empty() {
-            assert_eq!(row.get_value_u64("_version"), Some(versions[index]));
-        }
+        assert_eq!(projection_slot(row, OutputSlot(0)), *expected);
+        assert_eq!(projection_slot(row, OutputSlot(1)), *expected + 7);
     }
+    assert_versions(result, versions);
 
     let mut body = Batch::new();
     body.try_query("q2", projection(query, true, &*scope))
@@ -325,13 +345,11 @@ async fn check_batch_and_foreach(
         assert_eq!(result.records.len(), expected_values.len());
         for (row_index, expected) in expected_values.iter().enumerate() {
             let row = &result.records[row_index];
-            assert_eq!(row.get_value_i64("v"), Some(*expected));
-            assert_eq!(row.get_value_i64("math/max"), Some(*expected + 7));
-            assert_eq!(row.get_value_i64("math/min"), Some(tag));
-            if !versions.is_empty() {
-                assert_eq!(row.get_value_u64("_version"), Some(versions[row_index]),);
-            }
+            assert_eq!(projection_slot(row, OutputSlot(0)), *expected);
+            assert_eq!(projection_slot(row, OutputSlot(1)), *expected + 7);
+            assert_eq!(projection_slot(row, OutputSlot(2)), tag);
         }
+        assert_versions(result, versions);
     }
 }
 
