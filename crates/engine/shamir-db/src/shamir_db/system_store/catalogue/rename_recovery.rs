@@ -122,15 +122,15 @@ impl SystemStore {
                 where_clause: crate::query::filter::Filter::And {
                     filters: vec![
                         crate::query::filter::Filter::Eq {
-                            field: vec!["db_name".into()],
+                            field: SystemStore::field_target(&table, "db_name").await?,
                             value: crate::query::filter::FilterValue::String(db_name.into()),
                         },
                         crate::query::filter::Filter::Eq {
-                            field: vec!["repo_name".into()],
+                            field: SystemStore::field_target(&table, "repo_name").await?,
                             value: crate::query::filter::FilterValue::String(repo_name.into()),
                         },
                         crate::query::filter::Filter::Eq {
-                            field: vec!["table_name".into()],
+                            field: SystemStore::field_target(&table, "table_name").await?,
                             value: crate::query::filter::FilterValue::String(from.into()),
                         },
                     ],

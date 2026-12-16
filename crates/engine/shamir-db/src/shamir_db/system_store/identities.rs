@@ -32,7 +32,7 @@ impl SystemStore {
         let delete = crate::query::write::DeleteOp {
             delete_from: crate::query::TableRef::new(TABLE_FUNCTIONS),
             where_clause: crate::query::filter::Filter::Eq {
-                field: vec!["name".to_string()],
+                field: SystemStore::field_target(&table, "name").await?,
                 value: crate::query::filter::FilterValue::String(name.to_string()),
             },
             select: None,
@@ -77,7 +77,7 @@ impl SystemStore {
         let op = crate::query::write::DeleteOp {
             delete_from: crate::query::TableRef::new(TABLE_FUNCTIONS),
             where_clause: crate::query::filter::Filter::Eq {
-                field: vec!["name".to_string()],
+                field: SystemStore::field_target(&table, "name").await?,
                 value: crate::query::filter::FilterValue::String(name.to_string()),
             },
             select: None,
@@ -135,7 +135,7 @@ impl SystemStore {
         let ctx = table.info_store_read_view().filter_context(&refs).await?;
         let query = crate::query::read::ReadQuery::new(TABLE_FUNCTIONS).filter(
             crate::query::filter::Filter::Eq {
-                field: vec!["name".to_string()],
+                field: SystemStore::field_target(&table, "name").await?,
                 value: crate::query::filter::FilterValue::String(name.to_string()),
             },
         );
@@ -231,7 +231,7 @@ impl SystemStore {
         let ctx = table.info_store_read_view().filter_context(&refs).await?;
         let query = crate::query::read::ReadQuery::new(TABLE_GROUPS).filter(
             crate::query::filter::Filter::Eq {
-                field: vec!["group_id".to_string()],
+                field: SystemStore::field_target(&table, "group_id").await?,
                 value: crate::query::filter::FilterValue::Int(group_id as i64),
             },
         );
@@ -330,7 +330,7 @@ impl SystemStore {
         let op = crate::query::write::DeleteOp {
             delete_from: crate::query::TableRef::new(TABLE_GROUPS),
             where_clause: crate::query::filter::Filter::Eq {
-                field: vec!["group_id".to_string()],
+                field: SystemStore::field_target(&table, "group_id").await?,
                 value: crate::query::filter::FilterValue::Int(group_id as i64),
             },
             select: None,

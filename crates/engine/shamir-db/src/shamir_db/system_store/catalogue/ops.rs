@@ -63,7 +63,7 @@ impl SystemStore {
         let op = crate::query::write::DeleteOp {
             delete_from: crate::query::TableRef::new(TABLE_DATABASES),
             where_clause: crate::query::filter::Filter::Eq {
-                field: vec!["name".to_string()],
+                field: SystemStore::field_target(&table, "name").await?,
                 value: crate::query::filter::FilterValue::String(name.to_string()),
             },
             select: None,
@@ -203,11 +203,11 @@ impl SystemStore {
             where_clause: crate::query::filter::Filter::And {
                 filters: vec![
                     crate::query::filter::Filter::Eq {
-                        field: vec!["db_name".to_string()],
+                        field: SystemStore::field_target(&table, "db_name").await?,
                         value: crate::query::filter::FilterValue::String(db_name.to_string()),
                     },
                     crate::query::filter::Filter::Eq {
-                        field: vec!["repo_name".to_string()],
+                        field: SystemStore::field_target(&table, "repo_name").await?,
                         value: crate::query::filter::FilterValue::String(repo_name.to_string()),
                     },
                 ],
@@ -478,15 +478,24 @@ impl SystemStore {
             where_clause: crate::query::filter::Filter::And {
                 filters: vec![
                     crate::query::filter::Filter::Eq {
-                        field: vec!["db_name".into()],
+                        field: match SystemStore::field_target(&table, "db_name").await {
+                            Ok(field) => field,
+                            Err(error) => return RenamePersistOutcome::NotCommitted(error),
+                        },
                         value: crate::query::filter::FilterValue::String(db_name.into()),
                     },
                     crate::query::filter::Filter::Eq {
-                        field: vec!["repo_name".into()],
+                        field: match SystemStore::field_target(&table, "repo_name").await {
+                            Ok(field) => field,
+                            Err(error) => return RenamePersistOutcome::NotCommitted(error),
+                        },
                         value: crate::query::filter::FilterValue::String(repo_name.into()),
                     },
                     crate::query::filter::Filter::Eq {
-                        field: vec!["table_name".into()],
+                        field: match SystemStore::field_target(&table, "table_name").await {
+                            Ok(field) => field,
+                            Err(error) => return RenamePersistOutcome::NotCommitted(error),
+                        },
                         value: crate::query::filter::FilterValue::String(from.into()),
                     },
                 ],
@@ -557,15 +566,15 @@ impl SystemStore {
             where_clause: crate::query::filter::Filter::And {
                 filters: vec![
                     crate::query::filter::Filter::Eq {
-                        field: vec!["db_name".to_string()],
+                        field: SystemStore::field_target(&table, "db_name").await?,
                         value: crate::query::filter::FilterValue::String(db_name.to_string()),
                     },
                     crate::query::filter::Filter::Eq {
-                        field: vec!["repo_name".to_string()],
+                        field: SystemStore::field_target(&table, "repo_name").await?,
                         value: crate::query::filter::FilterValue::String(repo_name.to_string()),
                     },
                     crate::query::filter::Filter::Eq {
-                        field: vec!["table_name".to_string()],
+                        field: SystemStore::field_target(&table, "table_name").await?,
                         value: crate::query::filter::FilterValue::String(table_name.to_string()),
                     },
                 ],
@@ -622,7 +631,7 @@ impl SystemStore {
         let ctx = table.info_store_read_view().filter_context(&refs).await?;
         let mut query = crate::query::read::ReadQuery::new(TABLE_DATABASES).filter(
             crate::query::filter::Filter::Eq {
-                field: vec!["name".to_string()],
+                field: SystemStore::field_target(&table, "name").await?,
                 value: crate::query::filter::FilterValue::String(name.to_string()),
             },
         );
@@ -703,7 +712,7 @@ impl SystemStore {
         let ctx = table.info_store_read_view().filter_context(&refs).await?;
         let query = crate::query::read::ReadQuery::new(TABLE_DATABASES).filter(
             crate::query::filter::Filter::Eq {
-                field: vec!["name".to_string()],
+                field: SystemStore::field_target(&table, "name").await?,
                 value: crate::query::filter::FilterValue::String(name.to_string()),
             },
         );
@@ -734,11 +743,11 @@ impl SystemStore {
             crate::query::filter::Filter::And {
                 filters: vec![
                     crate::query::filter::Filter::Eq {
-                        field: vec!["db_name".to_string()],
+                        field: SystemStore::field_target(&table, "db_name").await?,
                         value: crate::query::filter::FilterValue::String(db_name.to_string()),
                     },
                     crate::query::filter::Filter::Eq {
-                        field: vec!["repo_name".to_string()],
+                        field: SystemStore::field_target(&table, "repo_name").await?,
                         value: crate::query::filter::FilterValue::String(repo_name.to_string()),
                     },
                 ],
@@ -774,15 +783,15 @@ impl SystemStore {
             crate::query::filter::Filter::And {
                 filters: vec![
                     crate::query::filter::Filter::Eq {
-                        field: vec!["db_name".to_string()],
+                        field: SystemStore::field_target(&table, "db_name").await?,
                         value: crate::query::filter::FilterValue::String(db_name.to_string()),
                     },
                     crate::query::filter::Filter::Eq {
-                        field: vec!["repo_name".to_string()],
+                        field: SystemStore::field_target(&table, "repo_name").await?,
                         value: crate::query::filter::FilterValue::String(repo_name.to_string()),
                     },
                     crate::query::filter::Filter::Eq {
-                        field: vec!["table_name".to_string()],
+                        field: SystemStore::field_target(&table, "table_name").await?,
                         value: crate::query::filter::FilterValue::String(table_name.to_string()),
                     },
                 ],

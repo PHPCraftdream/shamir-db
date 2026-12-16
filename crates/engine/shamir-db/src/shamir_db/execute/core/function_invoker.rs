@@ -3,9 +3,8 @@
 use crate::access::Actor;
 use crate::query::batch::{BatchError, FunctionInvoker};
 use crate::query::read::QueryResult;
-use shamir_query_types::read::QueryResultValue;
-use shamir_query_types::ops::write::DVal;
 use crate::types::common::TMap;
+use shamir_query_types::read::{OpSlot, QueryResultValue};
 
 use super::super::shamir_db::ShamirDb;
 use super::helpers::{filter_value_to_query_value, query_value_to_dval};
@@ -22,7 +21,7 @@ impl FunctionInvoker for ShamirFunctionInvoker {
         &self,
         op: &crate::query::CallOp,
         actor: &Actor,
-        resolved_refs: &TMap<u64, QueryResult>,
+        resolved_refs: &TMap<OpSlot, QueryResult>,
     ) -> Result<QueryResult, BatchError> {
         // Convert positional Vec<FilterValue> params into Params, resolving
         // `$query` references against `resolved_refs` (Phase 2). Literals
@@ -63,9 +62,14 @@ impl FunctionInvoker for ShamirFunctionInvoker {
                 code: failure.code().map(str::to_string),
             })?;
 
-        // Map QueryValue -> QueryResult with `value` field.
-        Ok(QueryResult::with_value(QueryResultValue::Call(
-            query_value_to_dval(&qv),
-        )))
+        // Map QueryValue -> QueryResult with `value` field. The conversion
+        // is total for every scalar shape; a refused shape (map / set /
+        // decimal, or an out-of-range Big) escapes as a batch error.
+        let dval = query_value_to_dval(&qv).map_err(|message| BatchError::QueryError {
+            alias: String::new(),
+            message,
+            code: None,
+        })?;
+        Ok(QueryResult::with_value(QueryResultValue::Call(dval)))
     }
 }
