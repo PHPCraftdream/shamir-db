@@ -11,7 +11,7 @@
 //! apply).
 
 use shamir_query_types::admin::types::schema_migration::{
-    SchemaMigrationAdminOp, SchemaMigrationAppliedEntry,
+    SchemaMigrationAdminOp, SchemaMigrationAppliedEntry, SchemaMigrationOperationKind,
 };
 
 use crate::schema_migration::{MigrationError, PrefixCoverage};
@@ -138,7 +138,10 @@ async fn rust_migration_status_plan_apply_send_typed_admin_operations() {
     assert_eq!(plan.checksum, head_checksum);
     assert_eq!(plan.predecessor.ordinal, 0);
     assert_eq!(plan.operations.len(), 1);
-    assert_eq!(plan.operations[0].operation_kind, "create_index");
+    assert_eq!(
+        plan.operations[0].operation_kind,
+        SchemaMigrationOperationKind::CreateIndex
+    );
     assert!(plan.warnings.is_empty());
     drop(server_writer2);
     drop(server_reader2);

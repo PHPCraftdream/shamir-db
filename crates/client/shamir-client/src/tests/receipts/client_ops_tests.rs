@@ -262,16 +262,16 @@ async fn changes_since_sends_the_built_execute_request_and_decodes() {
                 results.insert(
                     shamir_query_types::read::OpSlot(0),
                     shamir_query_types::read::QueryResult {
-                        records: vec![shamir_query_types::read::QueryRecord::TypedReply(
-                            Box::new(shamir_query_types::read::TypedReplyDto::ChangesSinceResponse(
+                        records: vec![shamir_query_types::read::QueryRecord::TypedReply(Box::new(
+                            shamir_query_types::read::TypedReplyDto::ChangesSinceResponse(
                                 crate::ChangesSinceResponse {
                                     changes_since: 41,
                                     events: Vec::new(),
                                     gap_at: None,
                                     visible_through: Some(40),
                                 },
-                            )),
-                        )],
+                            ),
+                        ))],
                         ..Default::default()
                     },
                 );

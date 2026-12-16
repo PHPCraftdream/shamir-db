@@ -98,17 +98,6 @@ fn fault_text(fault: &shamir_query_types::wire::WireFault) -> String {
     }
 }
 
-/// Local prose rendering of a typed refusal fault (stable code plus the
-/// structured detail, no server text).
-fn fault_text(fault: &shamir_query_types::wire::WireFault) -> String {
-    let (code, detail) = crate::error::render_fault(fault);
-    if detail.is_empty() {
-        code
-    } else {
-        format!("{code}:{detail}")
-    }
-}
-
 /// Offset and length of `results[slot].value` inside `body`; `None`
 /// when the batch root, the op slot or the value slot is absent.
 fn value_span(body: &[u8], slot: u64) -> Option<(usize, usize)> {

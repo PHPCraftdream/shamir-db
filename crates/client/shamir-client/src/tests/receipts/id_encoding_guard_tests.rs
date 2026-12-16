@@ -127,7 +127,7 @@ async fn rv_client_5212ed16_refbearing_read_batch_is_sent_unchanged() {
             .expect("execute frame");
         let env = RequestEnvelope::from_msgpack(&frame).expect("request envelope");
         let req: DbRequest = wire_decode(&env.req).expect("decode DbRequest");
-        let DbRequest::Execute { batch, .. } = &req else {
+        let DbRequest::Execute { .. } = &req else {
             panic!("emulated server: unexpected request {req:?}");
         };
         assert!(
@@ -274,8 +274,7 @@ async fn rv_client_5212ed16_refbearing_write_batch_is_sent_unchanged() {
             panic!("emulated server: unexpected request {req:?}");
         };
         assert!(
-            batch.queries.contains_key(&OpSlot(0))
-                && batch.queries.contains_key(&OpSlot(1)),
+            batch.queries.contains_key(&OpSlot(0)) && batch.queries.contains_key(&OpSlot(1)),
             "both the ref-bearing read and the insert must be sent"
         );
         let mut results = new_map();

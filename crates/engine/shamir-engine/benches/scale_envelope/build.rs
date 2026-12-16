@@ -179,7 +179,7 @@ pub async fn build_index_empty(
             return None;
         }
     };
-    let build = build_for(mgr, family).await;
+    let build = build_for(&mgr, family).await;
     let started = StdInstant::now();
     let outcome = timeout_at(deadline, async move {
         match build {
@@ -319,7 +319,7 @@ pub async fn build_family(
         }
     };
     let build = match build {
-        Some(f) => build_for(mgr, f).await,
+        Some(f) => build_for(&mgr, f).await,
         None => {
             let _ = stop_writer(deadline, Arc::clone(&stop), &mut writer).await;
             rec_zero(run, phase, family, "error", "no_build_for_family");

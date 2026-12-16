@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use futures::future::join_all;
+use shamir_query_builder::write::FieldResolver;
 use futures::poll;
 use shamir_collections::{new_map, TMap};
 use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope};
@@ -90,7 +91,7 @@ async fn rv_client_4beb304c_real_dump_retry_after_protocol_error() {
                 .unwrap();
             let env = RequestEnvelope::from_msgpack(&frame).unwrap();
             let req: DbRequest = wire_decode(&env.req).unwrap();
-            let DbRequest::Execute { batch, .. } = req else {
+            let DbRequest::Execute { .. } = req else {
                 panic!("expected Execute")
             };
             let alias = *batch.queries.keys().next().unwrap();
