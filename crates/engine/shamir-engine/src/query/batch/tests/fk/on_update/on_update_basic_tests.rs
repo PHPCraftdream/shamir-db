@@ -558,10 +558,9 @@ async fn on_update_set_null_on_non_nullable_errors() {
 
     match resp {
         Err(e) => {
-            let msg = format!("{e:?}");
             assert!(
-                msg.contains("set_null_requires_nullable"),
-                "expected set_null_requires_nullable error, got: {msg}"
+                e.code() == Some("set_null_requires_nullable"),
+                "expected set_null_requires_nullable error, got: {e:?}"
             );
         }
         Ok(_) => panic!("Expected set_null_requires_nullable rejection, got success"),

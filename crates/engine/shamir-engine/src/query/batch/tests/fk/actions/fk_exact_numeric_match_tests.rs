@@ -210,11 +210,15 @@ async fn rv_funclib_5fa455f7_fk_restrict_parent_delete_with_exact_child() {
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test").await;
     match resp {
         Err(e) => {
-            let msg = format!("{e:?}");
             assert!(
-                msg.contains("fk_restrict") && msg.contains("row is still referenced"),
-                "error must be the real RESTRICT rejection (fk_restrict code plus \
-                 the 'row is still referenced' diagnostic), got: {msg}"
+                e.code() == Some("fk_restrict"),
+                "error must be the real RESTRICT rejection (fk_restrict code), got: {e:?}"
+            );
+            let diag = format!("{e:?}");
+            assert!(
+                diag.contains("row is still referenced"),
+                "RESTRICT rejection must carry the 'row is still referenced' \
+                 diagnostic, got: {diag}"
             );
         }
         Ok(r) => panic!(
@@ -278,11 +282,15 @@ async fn rv_funclib_5fa455f7_fk_restrict_parent_delete_with_exact_child() {
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test").await;
     match resp {
         Err(e) => {
-            let msg = format!("{e:?}");
             assert!(
-                msg.contains("fk_restrict") && msg.contains("row is still referenced"),
-                "error must be the real RESTRICT rejection (fk_restrict code plus \
-                 the 'row is still referenced' diagnostic), got: {msg}"
+                e.code() == Some("fk_restrict"),
+                "error must be the real RESTRICT rejection (fk_restrict code), got: {e:?}"
+            );
+            let diag = format!("{e:?}");
+            assert!(
+                diag.contains("row is still referenced"),
+                "RESTRICT rejection must carry the 'row is still referenced' \
+                 diagnostic, got: {diag}"
             );
         }
         Ok(r) => panic!(

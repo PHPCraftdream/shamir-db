@@ -310,11 +310,25 @@ async fn cascade_index_fast_path_propagates_read_error() {
     .unwrap();
     let result = execute_batch(&b.build(), &resolver, None, None, Actor::System, "test").await;
 
+    let err = match result {
+        Err(e) => e,
+        Ok(r) => panic!(
+            "a genuine read_one_tx_bytes error during the CASCADE index \
+             fast-path re-read must abort the whole delete (return Err), not \
+             silently continue past the poisoned candidate. Got success: {r:?}"
+        ),
+    };
     assert!(
-        result.is_err(),
-        "a genuine read_one_tx_bytes error during the CASCADE index \
-         fast-path re-read must abort the whole delete (return Err), not \
-         silently continue past the poisoned candidate. Got: {result:?}"
+        err.code() == Some("fk_actions"),
+        "CASCADE fast-path re-read failure must carry the fk_actions typed \
+         code, got: {err:?}"
+    );
+    let BatchError::QueryError { message, .. } = &err else {
+        panic!("expected BatchError::QueryError, got: {err:?}");
+    };
+    assert!(
+        message.contains("fk_actions: child index fast-path re-read failed"),
+        "expected the site-1-specific diagnostic, got: {message}"
     );
 }
 
@@ -395,11 +409,25 @@ async fn on_update_index_fast_path_propagates_read_error() {
     .unwrap();
     let result = execute_batch(&b.build(), &resolver, None, None, Actor::System, "test").await;
 
+    let err = match result {
+        Err(e) => e,
+        Ok(r) => panic!(
+            "a genuine read_one_tx_bytes error during the ON UPDATE index \
+             fast-path re-read must abort the whole update (return Err), not \
+             silently continue past the poisoned candidate. Got success: {r:?}"
+        ),
+    };
     assert!(
-        result.is_err(),
-        "a genuine read_one_tx_bytes error during the ON UPDATE index \
-         fast-path re-read must abort the whole update (return Err), not \
-         silently continue past the poisoned candidate. Got: {result:?}"
+        err.code() == Some("fk_on_update"),
+        "ON UPDATE fast-path re-read failure must carry the fk_on_update \
+         typed code, got: {err:?}"
+    );
+    let BatchError::QueryError { message, .. } = &err else {
+        panic!("expected BatchError::QueryError, got: {err:?}");
+    };
+    assert!(
+        message.contains("fk_on_update: child index fast-path re-read failed"),
+        "expected the site-4-specific diagnostic, got: {message}"
     );
 }
 

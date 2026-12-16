@@ -310,10 +310,9 @@ async fn cascade_cycle_triggers_depth_guard() {
     // The batch should fail with fk_cascade_depth.
     match resp {
         Err(e) => {
-            let msg = format!("{e:?}");
             assert!(
-                msg.contains("fk_cascade_depth"),
-                "expected fk_cascade_depth error, got: {msg}"
+                e.code() == Some("fk_cascade_depth"),
+                "expected fk_cascade_depth error, got: {e:?}"
             );
         }
         Ok(r) => {
@@ -676,10 +675,9 @@ async fn set_null_on_non_nullable_field_errors() {
 
     match resp {
         Err(e) => {
-            let msg = format!("{e:?}");
             assert!(
-                msg.contains("set_null_requires_nullable"),
-                "expected set_null_requires_nullable error, got: {msg}"
+                e.code() == Some("set_null_requires_nullable"),
+                "expected set_null_requires_nullable error, got: {e:?}"
             );
         }
         Ok(_) => panic!("Expected set_null_requires_nullable error"),
