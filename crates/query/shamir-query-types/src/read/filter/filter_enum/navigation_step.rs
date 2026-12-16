@@ -130,6 +130,12 @@ impl<'de> Deserialize<'de> for Row10NavStepsOwned {
                 }
                 Ok(Row10NavStepsOwned(steps))
             }
+            fn visit_str<E: Error>(self, _: &str) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
+            fn visit_string<E: Error>(self, _: String) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
             fn visit_bytes<E: Error>(self, _: &[u8]) -> Result<Self::Value, E> {
                 Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
             }

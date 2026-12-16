@@ -374,6 +374,51 @@ impl Serialize for FieldTarget {
     }
 }
 
+/// Typed nil payload for `FieldTarget::RecordIdentity`: accepts only a
+/// present nil and rejects every other payload (including strings/BIN,
+/// whose serde `Unexpected` echo would otherwise leak attacker-controlled
+/// content into the error) with a fixed generic shape error.
+struct NilOnly;
+
+impl<'de> Deserialize<'de> for NilOnly {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct NilOnlyVisitor;
+
+        impl<'de> Visitor<'de> for NilOnlyVisitor {
+            type Value = NilOnly;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("nil")
+            }
+
+            fn visit_unit<E: Error>(self) -> Result<Self::Value, E> {
+                Ok(NilOnly)
+            }
+
+            fn visit_none<E: Error>(self) -> Result<Self::Value, E> {
+                Ok(NilOnly)
+            }
+
+            fn visit_str<E: Error>(self, _: &str) -> Result<Self::Value, E> {
+                Err(E::custom("record identity payload must be nil"))
+            }
+
+            fn visit_string<E: Error>(self, _: String) -> Result<Self::Value, E> {
+                Err(E::custom("record identity payload must be nil"))
+            }
+
+            fn visit_bytes<E: Error>(self, _: &[u8]) -> Result<Self::Value, E> {
+                Err(E::custom("record identity payload must be nil"))
+            }
+
+            fn visit_byte_buf<E: Error>(self, _: Vec<u8>) -> Result<Self::Value, E> {
+                Err(E::custom("record identity payload must be nil"))
+            }
+        }
+        deserializer.deserialize_any(NilOnlyVisitor)
+    }
+}
+
 struct FieldTargetId(u64);
 
 impl<'de> Deserialize<'de> for FieldTargetId {
@@ -487,7 +532,7 @@ impl<'de> Deserialize<'de> for FieldTarget {
                 let target = match id {
                     0 => FieldTarget::Output(map.next_value::<OutputSlot>()?),
                     1 => {
-                        map.next_value::<()>()?;
+                        map.next_value::<NilOnly>()?;
                         FieldTarget::RecordIdentity
                     }
                     _ => return Err(A::Error::custom("unknown field target identifier")),
