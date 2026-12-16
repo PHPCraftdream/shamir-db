@@ -79,9 +79,9 @@ fn typed_batch_response(typed: &ChangesSinceResponse) -> shamir_query_types::bat
     results.insert(
         OpSlot(0),
         shamir_query_types::read::QueryResult {
-            records: vec![shamir_query_types::read::QueryRecord::TypedReply(
+            records: vec![shamir_query_types::read::QueryRecord::TypedReply(Box::new(
                 TypedReplyDto::ChangesSinceResponse(typed.clone()),
-            )],
+            ))],
             ..Default::default()
         },
     );

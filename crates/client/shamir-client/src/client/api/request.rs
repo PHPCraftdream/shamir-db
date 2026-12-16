@@ -938,16 +938,20 @@ impl Client {
     /// repository quarantine, the typed-key size cap and the existing
     /// result-size / in-flight response controls, then answers with the
     /// one record or a typed `not_found` refusal. A malformed key is a
-    /// typed refusal, never a panic and never a scan.
+    /// typed refusal, never a panic and never a scan. `incarnation` is
+    /// the server-issued 16-byte dictionary incarnation for `repo` (the
+    /// §B.6 scope fence); the client has no plumbing to learn it
+    /// (OWNER DECISION pending), so the caller supplies it.
     pub async fn get_record(
         &self,
         db: &str,
         repo: &str,
         table: &str,
         key: shamir_types::types::record_id::RecordId,
+        incarnation: [u8; 16],
     ) -> Result<shamir_query_types::read::QueryRecord, ClientError> {
         self.require_scram()?;
-        let req = shamir_query_builder::wire::admin::get_record(db, repo, table, key);
+        let req = shamir_query_builder::wire::admin::get_record(db, repo, table, key, incarnation);
         match self.roundtrip(&req).await? {
             DbResponse::Record { record } => Ok(record),
             _ => Err(ClientError::Protocol("expected Record response".into())),

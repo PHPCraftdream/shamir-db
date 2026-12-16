@@ -18,11 +18,14 @@ const CHILD_SENTINEL: &str = "SHAMIR_REPLY_DEPTH_CHILD";
 const CHILD_CODEC: &str = "SHAMIR_REPLY_DEPTH_CODEC";
 
 fn deep_record(depth: usize) -> DbResponse {
-    let value = (0..depth).fold(shamir_types::types::value::QueryValue::Null, |value, _| {
-        shamir_types::types::value::QueryValue::List(vec![value])
+    // Numeric rows refuse generic `Direct` payloads on the wire; the depth
+    // fixture uses a tag-24 scalar row whose nested `DVal` arrays provide
+    // the same nesting shape under both codecs.
+    let value = (0..depth).fold(shamir_query_types::write::DVal::Null, |value, _| {
+        shamir_query_types::write::DVal::Array(vec![value])
     });
     DbResponse::Record {
-        record: shamir_query_types::read::QueryRecord::Direct(value),
+        record: shamir_query_types::read::QueryRecord::Result(value, None),
     }
 }
 
@@ -68,8 +71,9 @@ fn reply_depth_child_entrypoint() {
 
 fn extreme_reply_fixture(codec: BodyCodec) -> Vec<u8> {
     let response = DbResponse::Record {
-        record: shamir_query_types::read::QueryRecord::Direct(
-            shamir_types::types::value::QueryValue::Null,
+        record: shamir_query_types::read::QueryRecord::Result(
+            shamir_query_types::write::DVal::Null,
+            None,
         ),
     };
     let mut body = match codec {

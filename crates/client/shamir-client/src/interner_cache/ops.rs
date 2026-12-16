@@ -17,13 +17,13 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use serde::Deserialize;
-use shamir_collections::TFxMap;
+use shamir_collections::{TFxMap, TMap};
 use shamir_query_builder::batch::{Batch, Handle};
 use shamir_query_builder::ddl;
 use shamir_query_types::batch::{BatchOp, BatchRequest, BatchResponse, QueryEntry};
 use shamir_query_types::filter::{Filter, FilterValue};
-use shamir_query_types::read::{OpSlot, QueryRecord, QueryResult};
-use shamir_query_types::write::{DeleteOp, UpdateOp};
+use shamir_query_types::read::{FieldId, OpSlot, QueryRecord, QueryResult};
+use shamir_query_types::write::{DVal, DeleteOp, UpdateOp};
 use shamir_types::codecs::interned::record_view_deintern_with;
 use shamir_types::record_view::{RecordValue, RecordView};
 use shamir_types::types::value::{InnerValue, QueryValue};
@@ -64,19 +64,81 @@ struct TouchPayload {
 /// Extract the first record of a `QueryResult` as a `QueryValue`, or return
 /// a protocol error if the admin payload is absent.
 ///
-/// Returns `Cow::Borrowed` for the `Direct` variant (the common post-Stage-A
-/// path for admin ops); `Cow::Owned` for the `Encoded` / `Inserted` variants.
+/// `Direct` rows are returned borrowed (the common post-Stage-A path for
+/// admin ops); numeric tag-22 rows have their id-keyed `DVal` map resolved
+/// through the repo's `FieldMap` into a name-keyed `QueryValue` map.
 fn first_record_value<'a>(
     resp: &'a BatchResponse,
     slot: OpSlot,
+    field_map: &crate::interner_cache::FieldMap,
 ) -> Result<Cow<'a, QueryValue>, ClientError> {
     let label = format!("op slot {}", slot.0);
     let result = resp.results.get(&slot).ok_or_else(|| {
         ClientError::Protocol(format!("interner admin op: missing result for {label}"))
     })?;
-    result.records.first().map(|r| r.as_value()).ok_or_else(|| {
-        ClientError::Protocol(format!("interner admin op: empty records for {label}"))
-    })
+    result
+        .records
+        .first()
+        .map(|r| row_value(r, field_map))
+        .ok_or_else(|| {
+            ClientError::Protocol(format!("interner admin op: empty records for {label}"))
+        })
+}
+
+/// View a record row as a `QueryValue`: borrowed for `Direct`, or a
+/// name-keyed map resolved through `field_map` for a numeric tag-22 row.
+pub(crate) fn row_value<'a>(
+    record: &'a QueryRecord,
+    field_map: &crate::interner_cache::FieldMap,
+) -> Cow<'a, QueryValue> {
+    match record {
+        QueryRecord::Direct(value) => Cow::Borrowed(value),
+        QueryRecord::Full(DVal::Map(fields), _) => Cow::Owned(dval_row_map(fields, field_map)),
+        other => other.as_value(),
+    }
+}
+
+/// Resolve a numeric tag-22 row's id-keyed `DVal` map into a name-keyed
+/// `QueryValue` map. Ids missing from `field_map` fall back to their
+/// decimal spelling rather than being silently dropped.
+fn dval_row_map(
+    fields: &TMap<FieldId, DVal>,
+    field_map: &crate::interner_cache::FieldMap,
+) -> QueryValue {
+    let mut map = shamir_collections::new_map();
+    for (id, value) in fields {
+        let key = field_map
+            .name_of(id.get())
+            .unwrap_or_else(|| id.get().to_string());
+        map.insert(key, dval_to_value(value));
+    }
+    QueryValue::Map(map)
+}
+
+/// Convert a `DVal` operand tree into its `QueryValue` view. Executable
+/// operand nodes and reflective keys carry no literal value here and
+/// resolve to `Null` (interner-admin payloads are literal data).
+fn dval_to_value(dval: &DVal) -> QueryValue {
+    match dval {
+        DVal::Null => QueryValue::Null,
+        DVal::Bool(v) => QueryValue::Bool(*v),
+        DVal::Int(v) => QueryValue::Int(*v),
+        // Not produced by interner-admin payloads (all scalars there are
+        // signed); carried as Null rather than mis-typed.
+        DVal::Uint(_) => QueryValue::Null,
+        DVal::Float(v) => QueryValue::F64(*v),
+        DVal::Binary(v) => QueryValue::Bin(v.clone()),
+        DVal::String(v) => QueryValue::Str(v.clone()),
+        DVal::Array(items) => QueryValue::List(items.iter().map(dval_to_value).collect()),
+        DVal::Map(fields) => {
+            let mut map = shamir_collections::new_map();
+            for (id, value) in fields {
+                map.insert(id.get().to_string(), dval_to_value(value));
+            }
+            QueryValue::Map(map)
+        }
+        DVal::Executable(_) | DVal::ReflectiveKey { .. } => QueryValue::Null,
+    }
 }
 
 fn parse_dump_payload(v: &QueryValue, alias: &str) -> Result<DumpPayload, ClientError> {
@@ -190,7 +252,7 @@ impl Client {
                 let slot = OpSlot(handle.slot());
                 let req = batch.try_build().map_err(client_batch_error)?;
                 match self.execute(&db, req).await {
-                    Ok(resp) => match first_record_value(&resp, slot)
+                    Ok(resp) => match first_record_value(&resp, slot, &fm)
                         .and_then(|v| parse_dump_payload(&v, "_ic_dump"))
                     {
                         Ok(payload) => {
@@ -221,7 +283,7 @@ impl Client {
         let resp = self
             .execute(db, batch.try_build().map_err(client_batch_error)?)
             .await?;
-        let payload_value = first_record_value(&resp, slot)?;
+        let payload_value = first_record_value(&resp, slot, &fm)?;
         let payload = parse_dump_payload(&payload_value, "_ic_refresh")?;
         for (id, name) in &payload.entries {
             fm.insert_entry(name, *id);
@@ -262,7 +324,7 @@ impl Client {
         let resp = self
             .execute(db, batch.try_build().map_err(client_batch_error)?)
             .await?;
-        let payload_value = first_record_value(&resp, slot)?;
+        let payload_value = first_record_value(&resp, slot, &fm)?;
         let payload = parse_touch_payload(&payload_value, "_ic_touch")?;
         // Cache all received pairs without moving the completeness watermark.
         for (name, id) in &payload.mappings {
@@ -530,7 +592,9 @@ async fn deintern_response(
     Ok(response)
 }
 
-/// De-intern all `QueryRecord::IdBytes` rows in `result` in place.
+/// De-intern all `QueryRecord::IdBytes` rows in `result` in place; a
+/// numeric tag-22 row (id-keyed `DVal` map) is resolved through the repo's
+/// `FieldMap` into a name-keyed `Direct` row in place.
 async fn deintern_query_result(
     client: &Client,
     db: &str,
@@ -553,6 +617,8 @@ async fn deintern_query_result(
                 ))
             })?;
             *record = QueryRecord::Direct(qv);
+        } else if let QueryRecord::Full(DVal::Map(fields), _) = &*record {
+            *record = QueryRecord::Direct(dval_row_map(fields, field_map));
         }
     }
     Ok(())

@@ -156,12 +156,14 @@ fn operator_status_and_point_read_are_denied_token_requests() {
             "main",
             "t",
             shamir_types::types::record_id::RecordId::new(),
+            [0u8; 16],
         ),
         shamir_query_builder::wire::admin::get_record(
             "outside",
             "main",
             "t",
             shamir_types::types::record_id::RecordId::new(),
+            [0u8; 16],
         ),
     ];
     for req in &denied {

@@ -64,10 +64,8 @@ use shamir_query_types::wire::{DbRequest, DbResponse};
 use shamir_query_types::write::DVal;
 use shamir_transport_tcp::framing::{read_frame, write_frame, MAX_FRAME_SIZE_DEFAULT};
 use shamir_types::record_view::RecordView;
-use shamir_types::types::value::Value;
 
 use crate::client::LifecycleHooks;
-use crate::error::ClientError;
 use crate::interner_cache::FieldMap;
 use crate::Client;
 
@@ -132,9 +130,9 @@ async fn harness(warm: &[(&str, u64)]) -> Harness {
         let mut results = new_map();
         for slot in batch.queries.keys() {
             let mut result = QueryResult::default();
-            result
-                .records
-                .push(QueryRecord::Direct(Value::Map(new_map())));
+            result.records.push(
+                QueryRecord::dml_output(DVal::Map(TMap::default()), None).expect("empty row"),
+            );
             results.insert(*slot, result);
         }
         op_tx
@@ -627,7 +625,9 @@ async fn rv_client_5212ed16_read_refbearing_batch_is_sent_unchanged() {
         let bytes = ResponseEnvelope::ok(env.request_id, payload)
             .to_msgpack()
             .expect("encode envelope");
-        write_frame(&mut server_writer, &bytes).await.expect("write reply");
+        write_frame(&mut server_writer, &bytes)
+            .await
+            .expect("write reply");
     });
 
     let mut batch = Batch::new();
