@@ -89,23 +89,25 @@
 //!   nesting cost to roughly one extra dispatch layer rather than compounding
 //!   per nesting level -- but it is not literally free either.
 //!
-//! ## Representation note (production blocker, reported)
+//! ## Representation (post-numeric-INSERT-template merge)
 //!
-//! The previous value-dependent semantics (`user_id` bound to the current
-//! loop element via an executable write-value param) are BLOCKED by
-//! production: the byte-backed `InsertOp` carries only
-//! `records_idmsgpack` — there is no `values` member and no executable-param
-//! resolution contract for raw idmsgpack records (the batch write arm
-//! clones `records_idmsgpack` verbatim, and the storage preflight explicitly
-//! rejects EXT records, so an operand inside a record could never be bound).
-//! This fallback therefore encodes each insert as a literal id-keyed `DVal`
-//! record (interner field IDs of the `orders` table): it preserves the
-//! dispatch/body/insert-op COUNTS (each ForEach iteration and each flat op
-//! still executes exactly one insert), but NOT the variable `user_id`
-//! values — every loop iteration inserts a fixed literal. The production
-//! owner must restore/provide a supported resolution representation before
-//! claiming exact old-workload equivalence.
+//! The per-loop bound `user_id` workload is expressed through the CURRENT
+//! typed row-builder path: `write::insert(..).row(doc()..)` with
+//! `val::param(BIND_ROW)` (the ForEach binding slot) template values,
+//! registered via `Batch::try_insert` against a `LocalFieldDictionary`
+//! scope built from the real `orders` interner. Each iteration therefore
+//! inserts the CURRENT loop element as `user_id` — the variable-value
+//! workload is restored, not the previous fixed-literal fallback. The flat
+//! comparison batch keeps its original per-op distinct literal `user_id`
+//! (`val::lit(i)`), so the ForEach-vs-flat comparison still isolates the
+//! loop machinery, not the write encoding. Dispatch/body/insert-op counts
+//! are unchanged from the pre-merge bench.
+//!
+//! NOTE: the measured results below were taken with the pre-merge
+//! fixed-literal fallback (`DVal` id-keyed literal records); re-run before
+//! quoting post-merge numbers.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use bench_scale_tool::Harness;
@@ -116,13 +118,14 @@ use shamir_engine::query::batch::{
 };
 use shamir_engine::repo::{BoxRepo, RepoInstance};
 use shamir_engine::table::{TableConfig, TableManager};
+use shamir_query_builder::batch::Batch;
 use shamir_query_builder::query::Query;
+use shamir_query_builder::val;
+use shamir_query_builder::write::{self, doc, LocalFieldDictionary};
 use shamir_query_types::batch::ForEachOp;
 use shamir_query_types::filter::FilterValue;
 use shamir_query_types::read::{BindingSlot, FieldId, NavStep, OpSlot, RefStep};
-use shamir_query_types::wire::codec::wire_encode;
-use shamir_query_types::write::{DVal, InsertOp};
-use shamir_query_types::{ByteBuf, TableRef};
+use shamir_query_types::TableRef;
 use shamir_storage::error::DbResult;
 use shamir_storage::storage_in_memory::InMemoryRepo;
 use shamir_types::access::{AccessError, Action, Actor, ResourcePath};
@@ -220,72 +223,49 @@ async fn rows_id_field_id(repo: &RepoInstance) -> FieldId {
     FieldId::new(key.id()).unwrap()
 }
 
-/// Interner field IDs for the `orders` table's `user_id` / `note` fields —
-/// the keys used to encode literal id-keyed `DVal` insert records.
-async fn orders_field_ids(repo: &RepoInstance) -> (FieldId, FieldId) {
+/// The numeric binding slot each ForEach declares for the current iteration's
+/// element; the loop body's insert template references it via
+/// `val::param(BIND_ROW)` (same shape as
+/// `call_tx_tests.rs::foreach_committed_prefix_survives_a_later_iteration_abort`).
+const BIND_ROW: u64 = 0;
+
+/// Interner-backed `LocalFieldDictionary` scope over the `orders` table's
+/// `user_id` / `note` spellings — the scope the typed insert builder lowers
+/// its textual keys through.
+async fn orders_scope(repo: &RepoInstance) -> Rc<LocalFieldDictionary> {
     let table = repo.get_table("orders").await.unwrap();
     let interner = table.interner_for_test().get().await.unwrap();
-    let key = |s: &str| match interner.touch_ind(s).unwrap() {
-        TouchInd::Exists(k) | TouchInd::New(k) => FieldId::new(k.id()).unwrap(),
-    };
-    (key("user_id"), key("note"))
+    let mut dict = LocalFieldDictionary::new();
+    for name in ["user_id", "note"] {
+        let id = match interner.touch_ind(name).unwrap() {
+            TouchInd::Exists(k) | TouchInd::New(k) => k.id(),
+        };
+        dict.touch(name, FieldId::new(id).expect("interner ids are nonzero"))
+            .expect("valid field id");
+    }
+    Rc::new(dict)
 }
 
-/// Encode one literal id-keyed storage record (`DVal::Map` of field-ID ->
-/// `DVal`) as the MessagePack BIN `records_idmsgpack` expects. No executable
-/// operands are embedded — see the file-level representation note.
-fn id_dval_record(fields: impl IntoIterator<Item = (FieldId, DVal)>) -> ByteBuf {
-    let mut m = new_map();
-    for (field, value) in fields {
-        m.insert(field, value);
-    }
-    ByteBuf::from(wire_encode(&DVal::Map(m)).expect("literal DVal record always encodes"))
-}
-
-/// A single-op `Insert` batch whose body is one literal id-keyed record.
-///
-/// CANDID: the previous `$param`-bound `user_id` (the current loop element)
-/// is blocked by production — the byte-backed `InsertOp` has no
-/// executable-param resolution contract (see file-level note), so this body
-/// inserts a FIXED literal `user_id` every iteration. It preserves the
-/// dispatch/body/insert-op count only.
-fn insert_order_body(user_id_id: FieldId, note_id: FieldId) -> BatchRequest {
-    let record = id_dval_record([
-        (user_id_id, DVal::Int(0)),
-        (note_id, DVal::String("fe_bench".into())),
-    ]);
-
-    let mut queries = new_map();
-    queries.insert(
-        OpSlot(0),
-        QueryEntry {
-            op: BatchOp::Insert(InsertOp {
-                insert_into: TableRef::new("orders"),
-                records_idmsgpack: vec![record],
-                select: None,
-                on_conflict: None,
-            }),
-            return_result: true,
-            abort_on_skip: false,
-            after: Vec::new(),
-            when: None,
-        },
-    );
-    BatchRequest {
-        id: 100,
-        name: None,
-        transactional: false,
-        isolation: None,
-        visibility_wait: None,
-        durability: None,
-        index_visibility: None,
-        queries,
-        return_all: true,
-        return_only: None,
-        limits: BatchLimits::default(),
-        interner_epochs: Default::default(),
-        result_encoding: ResultEncoding::default(),
-    }
+/// A single-op `Insert` batch whose body is one templated row:
+/// `user_id` = the current loop element (`val::param(BIND_ROW)`),
+/// `note` = a literal. Lowered through the dictionary scope by
+/// `Batch::try_insert`, exactly like the production tx tests.
+fn insert_order_body(scope: &LocalFieldDictionary) -> BatchRequest {
+    let mut body = Batch::new();
+    body.id(100);
+    body.try_insert(
+        "ins",
+        write::insert("orders").row(
+            doc()
+                .set("user_id", val::param(BIND_ROW))
+                .expect("shallow param value")
+                .set("note", "fe_bench")
+                .expect("shallow literal value"),
+        ),
+        scope,
+    )
+    .expect("typed insert template lowers through the dictionary scope");
+    body.build()
 }
 
 /// Wrap a `ForEachOp` as the sole top-level entry of a `BatchRequest`.
@@ -320,58 +300,41 @@ fn wrap_for_each(fe: ForEachOp) -> BatchRequest {
 
 /// A `ForEach` over a literal-array `over` of `n` ints, 1-op insert body.
 async fn build_for_each_literal(repo: &RepoInstance, n: usize) -> BatchRequest {
-    let (user_id_id, note_id) = orders_field_ids(repo).await;
+    let scope = orders_scope(repo).await;
     let fe = ForEachOp {
         over: FilterValue::Array((0..n as i64).map(FilterValue::Int).collect()),
-        bind_row: BindingSlot(0),
-        batch: insert_order_body(user_id_id, note_id),
+        bind_row: BindingSlot(BIND_ROW),
+        batch: insert_order_body(&scope),
     };
     wrap_for_each(fe)
 }
 
 /// A flat batch of `n` mutually independent `Insert` ops — the equivalent
-/// hand-written client-side work with no `ForEach` at all. Literal id-keyed
-/// records, same encoding as the loop bodies, so the comparison isolates the
-/// `ForEach` machinery, not the write encoding.
+/// hand-written client-side work with no `ForEach` at all. Same typed
+/// row-builder path as the loop bodies, but `user_id` is a per-op distinct
+/// literal (`val::lit(i)` — the loop's body would see element `i` via the
+/// binding slot), so the comparison isolates the `ForEach` machinery, not
+/// the write encoding. One op per row: same insert-op count as before.
 async fn build_flat_insert_batch(repo: &RepoInstance, n: usize) -> BatchRequest {
-    let (user_id_id, note_id) = orders_field_ids(repo).await;
-    let mut queries = new_map();
+    let scope = orders_scope(repo).await;
+    let mut batch = Batch::new();
+    batch.id(1);
     for i in 0..n {
-        let record = id_dval_record([
-            (user_id_id, DVal::Int(i as i64)),
-            (note_id, DVal::String("fe_bench".into())),
-        ]);
-        queries.insert(
-            OpSlot(i as u64),
-            QueryEntry {
-                op: BatchOp::Insert(InsertOp {
-                    insert_into: TableRef::new("orders"),
-                    records_idmsgpack: vec![record],
-                    select: None,
-                    on_conflict: None,
-                }),
-                return_result: true,
-                abort_on_skip: false,
-                after: Vec::new(),
-                when: None,
-            },
-        );
+        batch
+            .try_insert(
+                format!("ins_{i}"),
+                write::insert("orders").row(
+                    doc()
+                        .set("user_id", val::lit(i as i64))
+                        .expect("shallow literal value")
+                        .set("note", "fe_bench")
+                        .expect("shallow literal value"),
+                ),
+                &scope,
+            )
+            .expect("typed flat insert lowers through the dictionary scope");
     }
-    BatchRequest {
-        id: 1,
-        name: None,
-        transactional: false,
-        isolation: None,
-        visibility_wait: None,
-        durability: None,
-        index_visibility: None,
-        queries,
-        return_all: true,
-        return_only: None,
-        limits: BatchLimits::default(),
-        interner_epochs: Default::default(),
-        result_encoding: ResultEncoding::default(),
-    }
+    batch.build()
 }
 
 /// A `ForEach` over a real `$query` column-ref `over` (`@seed[].id`),
@@ -379,7 +342,7 @@ async fn build_flat_insert_batch(repo: &RepoInstance, n: usize) -> BatchRequest 
 /// itself, in one batch. The iteration count is whatever the caller
 /// pre-seeded the `rows` table with (see `make_repo_with_rows`).
 async fn build_for_each_query_ref_batch(repo: &RepoInstance, id_field: FieldId) -> BatchRequest {
-    let (user_id_id, note_id) = orders_field_ids(repo).await;
+    let scope = orders_scope(repo).await;
     let fe = ForEachOp {
         over: FilterValue::QueryRef {
             reference: RefStep {
@@ -387,8 +350,8 @@ async fn build_for_each_query_ref_batch(repo: &RepoInstance, id_field: FieldId) 
                 steps: vec![NavStep::All, NavStep::Field(id_field)],
             },
         },
-        bind_row: BindingSlot(0),
-        batch: insert_order_body(user_id_id, note_id),
+        bind_row: BindingSlot(BIND_ROW),
+        batch: insert_order_body(&scope),
     };
     let mut queries = new_map();
     queries.insert(
@@ -440,42 +403,20 @@ async fn build_nested_for_each(
     outer_n: usize,
     inner_n: usize,
 ) -> BatchRequest {
-    let (user_id_id, note_id) = orders_field_ids(repo).await;
-    let inner_fe = ForEachOp {
-        over: FilterValue::Array((0..inner_n as i64).map(FilterValue::Int).collect()),
-        bind_row: BindingSlot(0),
-        batch: insert_order_body(user_id_id, note_id),
-    };
-    let mut inner_queries = new_map();
-    inner_queries.insert(
-        OpSlot(0),
-        QueryEntry {
-            op: BatchOp::ForEach(inner_fe),
-            return_result: true,
-            abort_on_skip: false,
-            after: Vec::new(),
-            when: None,
-        },
+    let scope = orders_scope(repo).await;
+    let mut inner = Batch::new();
+    inner.id(200);
+    inner.for_each(
+        "inner",
+        FilterValue::Array((0..inner_n as i64).map(FilterValue::Int).collect()),
+        BIND_ROW,
+        insert_order_body(&scope),
     );
-    let inner_batch = BatchRequest {
-        id: 200,
-        name: None,
-        transactional: false,
-        isolation: None,
-        visibility_wait: None,
-        durability: None,
-        index_visibility: None,
-        queries: inner_queries,
-        return_all: true,
-        return_only: None,
-        limits: BatchLimits::default(),
-        interner_epochs: Default::default(),
-        result_encoding: ResultEncoding::default(),
-    };
+    let inner_batch = inner.build();
 
     let outer_fe = ForEachOp {
         over: FilterValue::Array((0..outer_n as i64).map(FilterValue::Int).collect()),
-        bind_row: BindingSlot(0),
+        bind_row: BindingSlot(BIND_ROW),
         batch: inner_batch,
     };
     wrap_for_each(outer_fe)
