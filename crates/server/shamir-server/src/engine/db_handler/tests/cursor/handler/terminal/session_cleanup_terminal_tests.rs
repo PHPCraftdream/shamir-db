@@ -52,7 +52,10 @@ async fn session_cleanup_wins_the_terminal_removal_and_the_fetch_answers_not_fou
         },
     );
     match fetch_result {
-        DbResponse::Error { fault } => { let (code, message) = crate::db_handler::db_fault_parts(&fault); assert_eq!(code, "cursor_not_found") },
+        DbResponse::Error { fault } => {
+            let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            assert_eq!(code, "cursor_not_found")
+        }
         other => panic!("session-removed cursor must not return terminal data: {other:?}"),
     }
     assert!(matches!(

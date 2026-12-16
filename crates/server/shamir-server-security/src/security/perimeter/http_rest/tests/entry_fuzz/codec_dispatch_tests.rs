@@ -11,6 +11,7 @@ use shamir_query_builder::write::{doc, insert};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::preflight::{encode_reply, BodyCodec};
 use shamir_query_types::wire::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
+use shamir_query_types::wire::{WireFault, WireFaultCode};
 use shamir_transport_http::{ExecStatus, RequestMetadata, RestExecutor};
 use tempfile::TempDir;
 use zeroize::Zeroizing;
@@ -124,10 +125,7 @@ fn numeric_request(request: &DbRequest) -> Bytes {
 }
 
 fn invalid_request_error() -> DbResponse {
-    DbResponse::Error {
-        code: "invalid_request".into(),
-        message: "invalid_request".into(),
-    }
+    wire_error("invalid_request".into())
 }
 
 #[tokio::test]
@@ -179,10 +177,7 @@ async fn numeric_scope_refusal_matches_numeric_error_fixture() {
     };
     let outcome = executor.execute(&grant, numeric_request(&write)).await;
     assert!(matches!(outcome.status, ExecStatus::Forbidden));
-    let expected = DbResponse::Error {
-        code: "token_read_only".into(),
-        message: "token_read_only".into(),
-    };
+    let expected = wire_error("token_read_only".into());
     assert_eq!(outcome.body, numeric_bytes(&expected));
     let legacy_body =
         rmp_serde::to_vec_named(&expected).expect("legacy named scope error specimen");
@@ -257,8 +252,8 @@ async fn numeric_malformed_bytes_are_bad_request_with_numeric_invalid_request() 
         .await;
     assert!(matches!(outcome.status, ExecStatus::BadRequest));
     let response: DbResponse = wire_decode(&outcome.body).expect("numeric error body decodes");
-    assert!(matches!(&response, DbResponse::Error { code, message }
-        if code == "invalid_request" && message == "invalid_request"));
+    assert!(matches!(&response, DbResponse::Error { fault }
+        if fault_parts(fault) == ("invalid_request".to_owned(), "invalid_request".to_owned())));
     let expected = invalid_request_error();
     let legacy_body = rmp_serde::to_vec_named(&expected).expect("legacy named refusal specimen");
     assert!(wire_decode::<DbResponse>(&legacy_body).is_err());
@@ -279,8 +274,55 @@ async fn numeric_unclassifiable_root_answers_numeric_invalid_request_bytes() {
     assert!(wire_decode::<DbResponse>(&legacy_body).is_err());
     assert!(matches!(
         wire_decode::<DbResponse>(&outcome.body),
-        Ok(DbResponse::Error { code, message })
-            if code == "invalid_request" && message == "invalid_request"
+        Ok(DbResponse::Error { fault })
+            if fault_parts(&fault)
+                == ("invalid_request".to_owned(), "invalid_request".to_owned())
     ));
     assert!(spy.codecs().is_empty());
+}
+
+/// Legacy string classification -> numeric fault code (FK1 §15). Unknown
+/// classifications use the fixed safe code `InvalidRequest`.
+fn wire_fault_code(code: &str) -> WireFaultCode {
+    match code {
+        "access_denied"
+        | "permission_denied"
+        | "token_read_only"
+        | "token_database_denied"
+        | "token_request_denied" => WireFaultCode::AccessDenied,
+        "validation" => WireFaultCode::Validation,
+        "internal_error" => WireFaultCode::Internal,
+        "early_denial" | "late_denial" => WireFaultCode::InvalidRequest,
+        _ => WireFaultCode::InvalidRequest,
+    }
+}
+
+/// Build the flat `WireFault` error response from the legacy string
+/// classification (the fault carries no free-text message on the wire).
+fn wire_error(code: impl Into<String>) -> DbResponse {
+    DbResponse::Error {
+        fault: Box::new(WireFault::code(wire_fault_code(&code.into()))),
+    }
+}
+
+/// Local `(code, message)` reconstruction for assertions; `message`
+/// mirrors the label (prose is not carried on the wire).
+fn fault_parts(fault: &WireFault) -> (String, String) {
+    let label = match fault.code {
+        WireFaultCode::InvalidRequest => "invalid_request",
+        WireFaultCode::UnknownFieldId => "unknown_field_id",
+        WireFaultCode::DictionaryMismatch => "dictionary_mismatch",
+        WireFaultCode::AccessDenied => "access_denied",
+        WireFaultCode::InternerQuotaExceeded => "interner_quota_exceeded",
+        WireFaultCode::BadSlot => "bad_slot",
+        WireFaultCode::Validation => "validation",
+        WireFaultCode::UniqueViolation => "unique_violation",
+        WireFaultCode::FkViolation => "fk_violation",
+        WireFaultCode::UnsupportedOperation => "not_supported",
+        WireFaultCode::Internal => "internal_error",
+        WireFaultCode::ConflictingBinding => "conflicting_binding",
+        WireFaultCode::MissingBinding => "missing_binding",
+        WireFaultCode::AmbiguousOutput => "ambiguous_output",
+    };
+    (label.to_string(), label.to_string())
 }

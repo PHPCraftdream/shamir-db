@@ -70,7 +70,7 @@ async fn bounded_startup_default_applies_and_pending_reservation_shrinks_then_re
         Insert::with_repo("main", "items").row(doc().set("n", 1).unwrap()),
     );
     let request = DbRequest::Execute {
-        query_version: 4,
+        query_version: 5,
         db: "app".into(),
         batch: batch.build(),
     };

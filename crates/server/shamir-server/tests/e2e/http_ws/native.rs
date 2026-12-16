@@ -445,6 +445,10 @@ async fn execute_rw_and_session_features(harness: &Harness) {
     ));
 
     let create_cursor = DbRequest::CreateCursor {
+        // TODO(FK1 scopes): success-path tests must present the live
+        // dictionary incarnation fence; the empty scope here only keeps the
+        // literal compiling and will be refused by the server fence check.
+        scopes: Vec::new(),
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "default".into(),
         query: Query::from("items").build(),

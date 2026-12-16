@@ -114,7 +114,7 @@ async fn create_cursor_refuses_when_the_table_is_replaced_during_creation() {
     },);
     match response {
         DbResponse::Error { fault } => {
-        let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            let (code, message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(code, "access_denied");
             // The cursor handlers render a coded `BatchError` through its
             // `Display` (empty alias), unlike `GetRecord`'s bare message.

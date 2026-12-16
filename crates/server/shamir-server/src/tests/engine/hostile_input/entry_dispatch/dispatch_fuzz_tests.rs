@@ -38,7 +38,7 @@ use shamir_query_types::wire::{DbRequest, DbResponse};
 fn assert_refused(case: &str, req: &[u8], response: &DbResponse) {
     match response {
         DbResponse::Error { fault } => {
-        let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            let (code, message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(
                 code,
                 "invalid_request",
@@ -204,7 +204,10 @@ async fn appended_trailing_request_is_refused_as_invalid_request() {
     // code is carried into every diagnostic below.
     let baseline = dispatch(&handler, &session(), "trailing_baseline", &seed).await;
     let baseline_code = match &baseline {
-        DbResponse::Error { fault } => { let (code, message) = crate::db_handler::db_fault_parts(&fault); code.clone() },
+        DbResponse::Error { fault } => {
+            let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            code.clone()
+        }
         other => panic!(
             "case trailing_baseline: expected a typed error response, got {other:?}; hex {}",
             hex_head(&seed)
@@ -222,7 +225,7 @@ async fn appended_trailing_request_is_refused_as_invalid_request() {
     // influenced the answer at all.
     match &response {
         DbResponse::Error { fault } => {
-        let (code, _) = crate::db_handler::db_fault_parts(&fault);
+            let (code, _) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(
                 code,
                 "invalid_request",
@@ -391,7 +394,7 @@ fn cap_boundary_fixtures() -> (Vec<u8>, Vec<u8>) {
 fn assert_depth_gate_refusal(case: &str, req: &[u8], response: &DbResponse) {
     match response {
         DbResponse::Error { fault } => {
-        let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            let (code, message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(
                 code,
                 "invalid_request",
@@ -563,7 +566,7 @@ async fn truncated_under_cap_request_reaches_later_decoder_not_the_gate() {
     let response = dispatch(&handler, &session(), "truncated_under_cap", truncated).await;
     match &response {
         DbResponse::Error { fault } => {
-        let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            let (code, message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(
                 code,
                 "invalid_request",

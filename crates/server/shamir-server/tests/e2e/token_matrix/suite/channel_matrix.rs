@@ -381,6 +381,10 @@ async fn https_rest_matrix(harness: &Harness) {
             isolation: None,
         },
         DbRequest::CreateCursor {
+            // TODO(FK1 scopes): success-path tests must present the live
+            // dictionary incarnation fence; the empty scope here only keeps the
+            // literal compiling and will be refused by the server fence check.
+            scopes: Vec::new(),
             query_version: CURRENT,
             db: "default".into(),
             query: Query::from("items").build(),

@@ -415,7 +415,7 @@ fn real_write_is_refused_before_side_effect_when_session_is_saturated() {
             .await;
         match refused {
             DbResponse::Error { fault } => {
-        let (code, message) = crate::db_handler::db_fault_parts(&fault);
+                let (code, message) = crate::db_handler::db_fault_parts(&fault);
                 assert_eq!(code, "server_busy", "expected the fixed busy code");
                 assert_eq!(message, "server_busy", "expected the fixed busy text");
             }

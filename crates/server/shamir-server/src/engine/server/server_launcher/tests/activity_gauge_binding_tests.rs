@@ -390,6 +390,10 @@ async fn run() {
     let mut cursor_ids = Vec::new();
     for i in 0..2 {
         let req = DbRequest::CreateCursor {
+            // TODO(FK1 scopes): success-path tests must present the live
+            // dictionary incarnation fence; the empty scope here only keeps the
+            // literal compiling and will be refused by the server fence check.
+            scopes: Vec::new(),
             query_version: CURRENT_QUERY_LANG_VERSION,
             db: "app".into(),
             query: Query::from("items").build(),

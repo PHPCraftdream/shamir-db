@@ -73,7 +73,7 @@ async fn create_fetch_cancel_happy_path_paginates_all_rows() {
     let resp = send(&handler, &session, fetch_next_req(cursor_id, 2)).await;
     match resp {
         DbResponse::Error { fault } => {
-        let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            let (code, message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(code, "cursor_not_found");
         }
         other => panic!("expected a clean cursor-not-found error, got {other:?}"),
@@ -103,7 +103,10 @@ async fn cancel_cursor_mid_scroll_then_fetch_is_clean_error() {
 
     let resp = send(&handler, &session, fetch_next_req(cursor_id, 2)).await;
     match resp {
-        DbResponse::Error { fault } => { let (code, message) = crate::db_handler::db_fault_parts(&fault); assert_eq!(code, "cursor_not_found") },
+        DbResponse::Error { fault } => {
+            let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            assert_eq!(code, "cursor_not_found")
+        }
         other => panic!("expected cursor_not_found, got {other:?}"),
     }
 }
@@ -249,7 +252,10 @@ async fn create_cursor_rejects_past_per_session_cap() {
     let query = ReadQuery::new("items");
     let resp = send(&handler, &session, create_cursor_req(query, 1)).await;
     match resp {
-        DbResponse::Error { fault } => { let (code, _) = crate::db_handler::db_fault_parts(&fault); assert_eq!(code, "cursor_limit_exceeded") },
+        DbResponse::Error { fault } => {
+            let (code, _) = crate::db_handler::db_fault_parts(&fault);
+            assert_eq!(code, "cursor_limit_exceeded")
+        }
         other => panic!("expected cursor_limit_exceeded, got {other:?}"),
     }
 
@@ -313,7 +319,10 @@ async fn idle_timeout_eviction_then_fetch_returns_expired() {
     // (not merely not-found) error.
     let resp = send(&handler, &session, fetch_next_req(cursor_id, 1)).await;
     match resp {
-        DbResponse::Error { fault } => { let (code, _) = crate::db_handler::db_fault_parts(&fault); assert_eq!(code, "cursor_expired") },
+        DbResponse::Error { fault } => {
+            let (code, _) = crate::db_handler::db_fault_parts(&fault);
+            assert_eq!(code, "cursor_expired")
+        }
         other => panic!("expected cursor_expired, got {other:?}"),
     }
 }
@@ -364,7 +373,10 @@ async fn background_reaper_evicts_idle_cursor() {
     );
     let resp = send(&handler, &session, fetch_next_req(cursor_id, 1)).await;
     match resp {
-        DbResponse::Error { fault } => { let (code, _) = crate::db_handler::db_fault_parts(&fault); assert_eq!(code, "cursor_expired") },
+        DbResponse::Error { fault } => {
+            let (code, _) = crate::db_handler::db_fault_parts(&fault);
+            assert_eq!(code, "cursor_expired")
+        }
         other => panic!("expected cursor_expired, got {other:?}"),
     }
 
@@ -389,7 +401,7 @@ async fn create_cursor_rejects_asof_temporal_not_silently_downgraded() {
     let resp = send(&handler, &session, create_cursor_req(query, 1)).await;
     match resp {
         DbResponse::Error { fault } => {
-        let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            let (code, message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(code, "cursor_temporal_not_supported");
             assert!(
                 message.contains("Latest"),
@@ -412,7 +424,10 @@ async fn create_cursor_rejects_asof_temporal_not_silently_downgraded() {
     };
     let resp2 = send(&handler, &session, create_cursor_req(query2, 1)).await;
     match resp2 {
-        DbResponse::Error { fault } => { let (code, _) = crate::db_handler::db_fault_parts(&fault); assert_eq!(code, "cursor_temporal_not_supported") },
+        DbResponse::Error { fault } => {
+            let (code, _) = crate::db_handler::db_fault_parts(&fault);
+            assert_eq!(code, "cursor_temporal_not_supported")
+        }
         other => panic!("History temporal must be rejected, got {other:?}"),
     }
 }
@@ -456,7 +471,7 @@ async fn create_cursor_rejects_with_version_true() {
     let resp = send(&handler, &session, create_cursor_req(query, 2)).await;
     match resp {
         DbResponse::Error { fault } => {
-        let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            let (code, message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(code, "cursor_with_version_not_supported");
             assert!(
                 message.contains("with_version"),
@@ -617,7 +632,7 @@ async fn create_cursor_denies_non_owner_without_grant() {
 
     match resp {
         DbResponse::Error { fault } => {
-        let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            let (code, message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(
                 code, "unknown_table",
                 "enforced default (0o700) must deny bob"
@@ -731,7 +746,10 @@ async fn fetch_next_against_never_registered_exhausted_cursor_is_clean_not_found
 
     let resp = send(&handler, &session, fetch_next_req(cursor_id, 10)).await;
     match resp {
-        DbResponse::Error { fault } => { let (code, _) = crate::db_handler::db_fault_parts(&fault); assert_eq!(code, "cursor_not_found") },
+        DbResponse::Error { fault } => {
+            let (code, _) = crate::db_handler::db_fault_parts(&fault);
+            assert_eq!(code, "cursor_not_found")
+        }
         other => panic!("expected cursor_not_found, got {other:?}"),
     }
 }
@@ -826,7 +844,7 @@ async fn fetch_next_denies_after_permission_revoked_mid_scroll() {
     let resp = send(&handler, &bob, fetch_next_req(cursor_id, 2)).await;
     match resp {
         DbResponse::Error { fault } => {
-        let (code, _) = crate::db_handler::db_fault_parts(&fault);
+            let (code, _) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(
                 code, "unknown_table",
                 "FetchNext must re-check authorization and deny after revocation \
@@ -903,7 +921,7 @@ async fn fetch_next_after_db_dropped_mid_scroll_surfaces_unknown_table_not_unkno
     let resp = send(&handler, &bob, fetch_next_req(cursor_id, 2)).await;
     match resp {
         DbResponse::Error { fault } => {
-        let (code, _) = crate::db_handler::db_fault_parts(&fault);
+            let (code, _) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(
                 code, "unknown_table",
                 "a db dropped mid-scroll must surface through the surviving TABLE \

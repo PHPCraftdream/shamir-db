@@ -71,7 +71,10 @@ pub(in crate::engine::db_handler) fn error_response(e: &BatchError) -> DbRespons
             blocking_version: *blocking_version,
         };
     }
-    crate::db_handler::db_error_response(crate::db_handler::handler::error_code(e).to_string(), e.to_string())
+    crate::db_handler::db_error_response(
+        crate::db_handler::handler::error_code(e).to_string(),
+        e.to_string(),
+    )
 }
 
 /// CR-B2: reserve an upfront, pessimistic slice of the RI-15 global

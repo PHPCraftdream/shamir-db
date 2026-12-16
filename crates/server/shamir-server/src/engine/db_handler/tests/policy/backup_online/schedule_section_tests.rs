@@ -152,7 +152,10 @@ async fn status(
                 other => panic!("expected direct record: {other:?}"),
             }
         }
-        DbResponse::Error { fault } => { let (code, message) = crate::db_handler::db_fault_parts(&fault); Err(code) },
+        DbResponse::Error { fault } => {
+            let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            Err(code)
+        }
         other => panic!("unexpected response: {other:?}"),
     }
 }

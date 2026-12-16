@@ -213,13 +213,14 @@ impl ShamirDbHandler {
             .fetch_next_inner(session, cursor_id, page_size, &mut scope, codec)
             .await;
         if let (Some(audit), DbResponse::Error { fault }) = (&self.audit, &response) {
+            let (code, _) = crate::db_handler::db_fault_parts(fault);
             drop(enqueue_refused_read_audit(
                 &self.cancel_refusal_audit,
                 audit,
                 session,
                 "fetch_next",
                 (&scope.0, &scope.1, &scope.2),
-                code,
+                &code,
             ));
         }
         response
@@ -298,12 +299,17 @@ impl ShamirDbHandler {
 
         // Test-only pause lets a close win after this lookup but before state lock acquisition.
         #[cfg(test)]
-        self.fetch_before_state_lock_pause().await; let (code, _) = crate::db_handler::db_fault_parts(&fault);
+        self.fetch_before_state_lock_pause().await;
         let mut state = cursor.state().lock().await;
         if cursor.is_terminal() || state.exhausted {
             drop(state);
-            return crate::db_handler::db_error_response("cursor_not_found".into(), format!(
-                    "cursor {} is already exhausted (no more pages) and has been closed");
+            return crate::db_handler::db_error_response(
+                "cursor_not_found".into(),
+                format!(
+                    "cursor {} is already exhausted (no more pages) and has been closed",
+                    cursor_id
+                ),
+            );
         }
 
         let table_name = state.query.from.table.clone();
@@ -859,6 +865,9 @@ pub(super) fn cursor_registry_error_response(
         // R4b-1: the id is already held by a live cursor. Stable,
         // machine-readable code; the message carries no private data
         // (no filter values, credentials or token material).
-        CursorRegistryError::CursorIdAlreadyOpen => crate::db_handler::db_error_response("cursor_id_conflict".into(), "cursor id already open".into()),
+        CursorRegistryError::CursorIdAlreadyOpen => crate::db_handler::db_error_response(
+            "cursor_id_conflict".into(),
+            "cursor id already open".into(),
+        ),
     }
 }

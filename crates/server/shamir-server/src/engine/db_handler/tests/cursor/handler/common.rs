@@ -122,6 +122,10 @@ pub(super) async fn send(
 
 pub(super) fn create_cursor_req(query: ReadQuery, page_size: u32) -> DbRequest {
     DbRequest::CreateCursor {
+        // TODO(FK1 scopes): success-path tests must present the live
+        // dictionary incarnation fence; the empty scope here only keeps the
+        // literal compiling and will be refused by the server fence check.
+        scopes: Vec::new(),
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "app".to_string(),
         query,

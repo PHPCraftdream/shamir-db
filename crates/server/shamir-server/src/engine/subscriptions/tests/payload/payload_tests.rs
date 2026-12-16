@@ -43,8 +43,8 @@ fn put_change() -> shamir_tx::changefeed::RecordChange {
 fn event_data_named_bytes_match_to_vec_named_with_value() {
     let change = put_change();
     let value = QueryValue::Int(42);
-    let built =
-        make_event_data(&change, Some(&value), None, 7, 0, BodyCodec::Named).expect("named records encode");
+    let built = make_event_data(&change, Some(&value), None, 7, 0, BodyCodec::Named)
+        .expect("named records encode");
     let key = rmp_serde::from_slice::<QueryValue>(&change.key).unwrap();
     let expected = ExpectedEventData {
         table: "users",
@@ -59,7 +59,8 @@ fn event_data_named_bytes_match_to_vec_named_with_value() {
 #[test]
 fn event_data_named_bytes_match_to_vec_named_without_value() {
     let change = put_change();
-    let built = make_event_data(&change, None, None, 3, 0, BodyCodec::Named).expect("named records encode");
+    let built =
+        make_event_data(&change, None, None, 3, 0, BodyCodec::Named).expect("named records encode");
     let key = rmp_serde::from_slice::<QueryValue>(&change.key).unwrap();
     let expected = ExpectedEventData {
         table: "users",

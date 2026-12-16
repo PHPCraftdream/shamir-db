@@ -210,7 +210,8 @@ async fn ack_one_byte_over_the_measured_limit_refuses_and_cleans_every_reservati
         );
         let Some(DbResponse::Error { fault }) = refusal else {
             panic!("a cap one byte below the measured length refuses the ack");
-        }; let (code, _) = crate::db_handler::db_fault_parts(&fault);
+        };
+        let (code, _) = crate::db_handler::db_fault_parts(&fault);
         assert_eq!(code, "result_too_large");
         assert!(
             take_stashed_serialized_response(BodyCodec::Numeric).is_none(),

@@ -363,23 +363,26 @@ fn cancel_tx_vs_commit_race() {
                 DbResponse::CancelOutcome { outcome } => outcome,
                 other => panic!("iteration {iteration}: cancel: {other:?}"),
             };
-            let (commit_completed, commit_label) = match commit_join
-                .expect("commit connection joined")
-            {
-                DbResponse::TxCommitted { transaction } => {
-                    assert!(
-                        transaction.is_committed(),
-                        "iteration {iteration}: {transaction:?}"
-                    );
-                    assert!(
-                        transaction.commit_version.is_some(),
-                        "iteration {iteration}: committed without a version: {transaction:?}"
-                    );
-                    (true, "committed")
-                }
-                DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(&fault) == "tx_not_found" => (false, "tx_not_found"),
-                other => panic!("iteration {iteration}: commit: {other:?}"),
-            };
+            let (commit_completed, commit_label) =
+                match commit_join.expect("commit connection joined") {
+                    DbResponse::TxCommitted { transaction } => {
+                        assert!(
+                            transaction.is_committed(),
+                            "iteration {iteration}: {transaction:?}"
+                        );
+                        assert!(
+                            transaction.commit_version.is_some(),
+                            "iteration {iteration}: committed without a version: {transaction:?}"
+                        );
+                        (true, "committed")
+                    }
+                    DbResponse::Error { ref fault }
+                        if shamir_server::db_handler::db_fault_label(&fault) == "tx_not_found" =>
+                    {
+                        (false, "tx_not_found")
+                    }
+                    other => panic!("iteration {iteration}: commit: {other:?}"),
+                };
 
             let label = format!("{cancel_outcome:?}|{commit_label}");
             assert!(
