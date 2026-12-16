@@ -325,8 +325,6 @@ enum FieldAction {
     Queries,
     /// Count the return-only alias array.
     ReturnOnly,
-    /// Count the repo-name-keyed epoch map.
-    InternerEpochs,
     /// Count the bind map and walk each `FilterValue`.
     Bind,
     /// Refuse a retired tombstone member outright (never skip as unknown).
