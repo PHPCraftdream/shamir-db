@@ -5,17 +5,46 @@
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::write::doc;
-use shamir_query_builder::{ddl, write};
-use shamir_query_types::batch::EdgeKind;
-use shamir_types::mpack;
 
+use std::rc::Rc;
+
+use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
+use shamir_query_builder::val::{qref_all, NavStepInput};
+use shamir_query_builder::{ddl, filter, write};
+use shamir_query_types::batch::EdgeKind;
+use shamir_query_types::read::{FieldId, OpSlot};
+
+/// Test dictionary: every field spelling used in this file, with fixed ids.
+/// Planning tests never execute, so ids need only be nonzero and consistent.
+fn scope() -> Rc<dyn FieldResolver> {
+    let mut dict = LocalFieldDictionary::new();
+    for (i, name) in [
+        "name",
+        "email",
+        "status",
+        "user_id",
+        "product_id",
+        "id",
+        "quantity",
+        "x",
+        "y",
+        "order_count",
+        "admin_id",
+        "product",
+    ]
+    .iter()
+    .enumerate()
+    {
+        dict.touch(name, FieldId::new(i as u64 + 1).unwrap())
+            .unwrap();
+    }
+    Rc::new(dict)
+}
 use crate::query::batch::{BatchError, BatchLimits, BatchPlanner, BatchRequest};
 
 #[test]
 fn test_plan_empty() {
-    let b = Batch::new();
-    // Override id to match original test's numeric id
-    let mut b = b;
+    let mut b = Batch::new();
     b.id(1);
     let request = b.build();
     let plan = BatchPlanner::plan(&request.queries, &BatchLimits::default()).unwrap();
@@ -28,98 +57,118 @@ fn test_plan_empty() {
 fn test_plan_single_query() {
     let mut b = Batch::new();
     b.id(1);
-    b.query("users", Query::from("users"));
+    b.try_query("users", Query::from("users").with_scope(scope()))
+        .unwrap();
     let request = b.build();
     let plan = BatchPlanner::plan(&request.queries, &BatchLimits::default()).unwrap();
 
     assert_eq!(plan.stages.len(), 1);
-    assert_eq!(plan.stages[0], vec!["users"]);
-    assert_eq!(plan.aliases, vec!["users"]);
+    assert_eq!(plan.stages[0], vec![OpSlot(0)]);
+    assert_eq!(plan.aliases, vec![OpSlot(0)]);
 }
 
 #[test]
 fn test_plan_parallel_queries() {
     let mut b = Batch::new();
     b.id(1);
-    b.query("users", Query::from("users"));
-    b.query("products", Query::from("products"));
-    b.query("orders", Query::from("orders"));
+    b.try_query("users", Query::from("users").with_scope(scope()))
+        .unwrap();
+    b.try_query("products", Query::from("products").with_scope(scope()))
+        .unwrap();
+    b.try_query("orders", Query::from("orders").with_scope(scope()))
+        .unwrap();
     let request = b.build();
     let plan = BatchPlanner::plan(&request.queries, &BatchLimits::default()).unwrap();
 
     assert_eq!(plan.stages.len(), 1);
     assert_eq!(plan.stages[0].len(), 3);
 
-    assert!(plan.dependencies["users"].is_empty());
-    assert!(plan.dependencies["products"].is_empty());
-    assert!(plan.dependencies["orders"].is_empty());
+    assert!(plan.dependencies[&OpSlot(0)].is_empty());
+    assert!(plan.dependencies[&OpSlot(1)].is_empty());
+    assert!(plan.dependencies[&OpSlot(2)].is_empty());
 }
 
 #[test]
 fn test_plan_sequential_dependencies() {
     let mut b = Batch::new();
     b.id(1);
-    let users = b.query("users", Query::from("users"));
-    b.query(
+    let users = b
+        .try_query("users", Query::from("users").with_scope(scope()))
+        .unwrap();
+    b.try_query(
         "orders",
-        Query::from("orders").where_eq("user_id", users.all()),
-    );
+        Query::from("orders")
+            .with_scope(scope())
+            .where_eq("user_id", users.all()),
+    )
+    .unwrap();
     let request = b.build();
     let plan = BatchPlanner::plan(&request.queries, &BatchLimits::default()).unwrap();
 
     assert_eq!(plan.stages.len(), 2);
-    assert_eq!(plan.stages[0], vec!["users"]);
-    assert_eq!(plan.stages[1], vec!["orders"]);
+    assert_eq!(plan.stages[0], vec![OpSlot(0)]);
+    assert_eq!(plan.stages[1], vec![OpSlot(1)]);
 
-    assert!(plan.dependencies["users"].is_empty());
-    assert!(plan.dependencies["orders"].contains("users"));
+    assert!(plan.dependencies[&OpSlot(0)].is_empty());
+    assert!(plan.dependencies[&OpSlot(1)].contains(&OpSlot(0)));
 }
 
 #[test]
 fn test_plan_complex_dependencies() {
     let mut b = Batch::new();
     b.id(1);
-    let users = b.query("users", Query::from("users"));
-    let products = b.query("products", Query::from("products"));
-    let orders = b.query(
-        "orders",
-        Query::from("orders")
-            .where_eq("user_id", users.all())
-            .where_eq("product_id", products.all()),
-    );
-    b.query(
+    let users = b
+        .try_query("users", Query::from("users").with_scope(scope()))
+        .unwrap();
+    let products = b
+        .try_query("products", Query::from("products").with_scope(scope()))
+        .unwrap();
+    let orders = b
+        .try_query(
+            "orders",
+            Query::from("orders")
+                .with_scope(scope())
+                .where_eq("user_id", users.all())
+                .where_eq("product_id", products.all()),
+        )
+        .unwrap();
+    b.try_query(
         "stats",
-        Query::from("stats").where_eq("order_count", orders.all()),
-    );
+        Query::from("stats")
+            .with_scope(scope())
+            .where_eq("order_count", orders.all()),
+    )
+    .unwrap();
     let request = b.build();
     let plan = BatchPlanner::plan(&request.queries, &BatchLimits::default()).unwrap();
 
     assert_eq!(plan.stages.len(), 3);
 
     assert_eq!(plan.stages[0].len(), 2);
-    assert!(plan.stages[0].contains(&"users".to_string()));
-    assert!(plan.stages[0].contains(&"products".to_string()));
+    assert!(plan.stages[0].contains(&OpSlot(0)));
+    assert!(plan.stages[0].contains(&OpSlot(1)));
 
-    assert_eq!(plan.stages[1], vec!["orders"]);
-    assert_eq!(plan.stages[2], vec!["stats"]);
+    assert_eq!(plan.stages[1], vec![OpSlot(2)]);
+    assert_eq!(plan.stages[2], vec![OpSlot(3)]);
 }
 
 #[test]
 fn test_plan_unknown_alias() {
     let mut b = Batch::new();
     b.id(1);
-    b.query(
+    b.try_query(
         "orders",
-        Query::from("orders").where_eq(
-            "user_id",
-            shamir_query_builder::val::qref_all("nonexistent"),
-        ),
-    );
+        Query::from("orders")
+            .with_scope(scope())
+            .where_eq("user_id", qref_all(99)),
+    )
+    .unwrap();
     let request = b.build();
     let err = BatchPlanner::plan(&request.queries, &BatchLimits::default()).unwrap_err();
-    assert!(
-        matches!(err, crate::query::batch::BatchError::UnknownAlias { alias, .. } if alias == "nonexistent")
-    );
+    assert!(matches!(
+        err,
+        BatchError::UnknownAlias { alias, .. } if alias == OpSlot(99)
+    ));
 }
 
 #[test]
@@ -127,13 +176,14 @@ fn test_plan_too_many_queries() {
     let mut b = Batch::new();
     b.id(1);
     for i in 0..60 {
-        b.query(format!("q{}", i), Query::from("table"));
+        b.try_query(format!("q{}", i), Query::from("table").with_scope(scope()))
+            .unwrap();
     }
     let request = b.build();
     let err = BatchPlanner::plan(&request.queries, &BatchLimits::default()).unwrap_err();
     assert!(matches!(
         err,
-        crate::query::batch::BatchError::TooManyQueries { count: 60, max: 50 }
+        BatchError::TooManyQueries { count: 60, max: 50 }
     ));
 }
 
@@ -141,10 +191,14 @@ fn test_plan_too_many_queries() {
 fn test_plan_custom_limits() {
     let mut b = Batch::new();
     b.id(1);
-    b.query("a", Query::from("t"));
-    b.query("b", Query::from("t"));
-    b.query("c", Query::from("t"));
-    b.query("d", Query::from("t"));
+    b.try_query("a", Query::from("t").with_scope(scope()))
+        .unwrap();
+    b.try_query("b", Query::from("t").with_scope(scope()))
+        .unwrap();
+    b.try_query("c", Query::from("t").with_scope(scope()))
+        .unwrap();
+    b.try_query("d", Query::from("t").with_scope(scope()))
+        .unwrap();
     b.limits(BatchLimits {
         max_queries: 3,
         max_dependency_depth: 10,
@@ -158,7 +212,7 @@ fn test_plan_custom_limits() {
     let err = BatchPlanner::plan(&request.queries, &request.limits).unwrap_err();
     assert!(matches!(
         err,
-        crate::query::batch::BatchError::TooManyQueries { count: 4, max: 3 }
+        BatchError::TooManyQueries { count: 4, max: 3 }
     ));
 }
 
@@ -168,55 +222,62 @@ fn test_plan_circular_dependency() {
     b.id(1);
     // Circular: a -> c -> b -> a. Must use raw qref since Handle can't
     // express forward references to not-yet-registered aliases.
-    b.query(
+    b.try_query(
         "a",
-        Query::from("a").where_eq("x", shamir_query_builder::val::qref_all("c")),
-    );
-    b.query(
+        Query::from("a")
+            .with_scope(scope())
+            .where_eq("x", qref_all(2)),
+    )
+    .unwrap();
+    b.try_query(
         "b",
-        Query::from("b").where_eq("x", shamir_query_builder::val::qref_all("a")),
-    );
-    b.query(
+        Query::from("b")
+            .with_scope(scope())
+            .where_eq("x", qref_all(0)),
+    )
+    .unwrap();
+    b.try_query(
         "c",
-        Query::from("c").where_eq("x", shamir_query_builder::val::qref_all("b")),
-    );
+        Query::from("c")
+            .with_scope(scope())
+            .where_eq("x", qref_all(1)),
+    )
+    .unwrap();
     let request = b.build();
     let err = BatchPlanner::plan(&request.queries, &BatchLimits::default()).unwrap_err();
-    assert!(matches!(
-        err,
-        crate::query::batch::BatchError::CircularDependency { .. }
-    ));
+    assert!(matches!(err, BatchError::CircularDependency { .. }));
 }
 
 #[test]
 fn test_plan_self_dependency() {
     let mut b = Batch::new();
     b.id(1);
-    b.query(
+    b.try_query(
         "self_ref",
-        Query::from("t").where_eq("x", shamir_query_builder::val::qref_all("self_ref")),
-    );
+        Query::from("t")
+            .with_scope(scope())
+            .where_eq("x", qref_all(0)),
+    )
+    .unwrap();
     let request = b.build();
     let err = BatchPlanner::plan(&request.queries, &BatchLimits::default()).unwrap_err();
-    assert!(matches!(
-        err,
-        crate::query::batch::BatchError::CircularDependency { .. }
-    ));
+    assert!(matches!(err, BatchError::CircularDependency { .. }));
 }
 
 #[test]
 fn test_plan_dependency_depth() {
     let mut b = Batch::new();
     b.id(1);
-    b.query("q0", Query::from("t"));
+    b.try_query("q0", Query::from("t").with_scope(scope()))
+        .unwrap();
     for i in 1..15 {
-        b.query(
+        b.try_query(
             format!("q{}", i),
-            Query::from("t").where_eq(
-                "x",
-                shamir_query_builder::val::qref_all(format!("q{}", i - 1)),
-            ),
-        );
+            Query::from("t")
+                .with_scope(scope())
+                .where_eq("x", qref_all((i - 1) as u64)),
+        )
+        .unwrap();
     }
     b.limits(BatchLimits {
         max_queries: 50,
@@ -229,101 +290,134 @@ fn test_plan_dependency_depth() {
     });
     let request = b.build();
     let err = BatchPlanner::plan(&request.queries, &request.limits).unwrap_err();
-    assert!(matches!(
-        err,
-        crate::query::batch::BatchError::TooDeep { depth: 14, max: 10 }
-    ));
+    assert!(matches!(err, BatchError::TooDeep { depth: 14, max: 10 }));
 }
 
 #[test]
 fn test_plan_mixed_in_filter() {
     let mut b = Batch::new();
     b.id(1);
-    let users = b.query("users", Query::from("users"));
-    b.query(
+    let users = b
+        .try_query("users", Query::from("users").with_scope(scope()))
+        .unwrap();
+    b.try_query(
         "orders",
-        Query::from("orders").where_in("user_id", [users.all(), 42.into()]),
-    );
+        Query::from("orders")
+            .with_scope(scope())
+            .where_in("user_id", [users.all(), 42.into()]),
+    )
+    .unwrap();
     let request = b.build();
     let plan = BatchPlanner::plan(&request.queries, &BatchLimits::default()).unwrap();
 
     assert_eq!(plan.stages.len(), 2);
-    assert_eq!(plan.stages[0], vec!["users"]);
-    assert_eq!(plan.stages[1], vec!["orders"]);
+    assert_eq!(plan.stages[0], vec![OpSlot(0)]);
+    assert_eq!(plan.stages[1], vec![OpSlot(1)]);
 }
 
 #[test]
 fn test_plan_or_filter() {
     let mut b = Batch::new();
     b.id(1);
-    let users = b.query("users", Query::from("users"));
-    let admins = b.query("admins", Query::from("admins"));
-    b.query(
+    let users = b
+        .try_query("users", Query::from("users").with_scope(scope()))
+        .unwrap();
+    let admins = b
+        .try_query("admins", Query::from("admins").with_scope(scope()))
+        .unwrap();
+    b.try_query(
         "results",
         Query::from("results")
+            .with_scope(scope())
             .where_eq("user_id", users.all())
             .or_where_eq("admin_id", admins.all()),
-    );
+    )
+    .unwrap();
     let request = b.build();
     let plan = BatchPlanner::plan(&request.queries, &BatchLimits::default()).unwrap();
 
     assert_eq!(plan.stages.len(), 2);
     assert_eq!(plan.stages[0].len(), 2);
-    assert_eq!(plan.stages[1], vec!["results"]);
+    assert_eq!(plan.stages[1], vec![OpSlot(1)]);
 }
 
 #[test]
 fn test_plan_diamond_dependency() {
     let mut b = Batch::new();
     b.id(1);
-    let a = b.query("a", Query::from("t"));
-    let b_h = b.query("b", Query::from("t").where_eq("x", a.all()));
-    let c_h = b.query("c", Query::from("t").where_eq("x", a.all()));
-    b.query(
+    let a = b
+        .try_query("a", Query::from("t").with_scope(scope()))
+        .unwrap();
+    let b_h = b
+        .try_query(
+            "b",
+            Query::from("t").with_scope(scope()).where_eq("x", a.all()),
+        )
+        .unwrap();
+    let c_h = b
+        .try_query(
+            "c",
+            Query::from("t").with_scope(scope()).where_eq("x", a.all()),
+        )
+        .unwrap();
+    b.try_query(
         "d",
         Query::from("t")
+            .with_scope(scope())
             .where_eq("x", b_h.all())
             .where_eq("y", c_h.all()),
-    );
+    )
+    .unwrap();
     let request = b.build();
     let plan = BatchPlanner::plan(&request.queries, &BatchLimits::default()).unwrap();
 
     assert_eq!(plan.stages.len(), 3);
-    assert_eq!(plan.stages[0], vec!["a"]);
+    assert_eq!(plan.stages[0], vec![OpSlot(0)]);
     assert_eq!(plan.stages[1].len(), 2);
-    assert_eq!(plan.stages[2], vec!["d"]);
+    assert_eq!(plan.stages[2], vec![OpSlot(3)]);
 }
 
 #[test]
 fn test_plan_with_query_path() {
     let mut b = Batch::new();
     b.id(1);
-    let users = b.query("users", Query::from("users"));
-    b.query(
+    let users = b
+        .try_query("users", Query::from("users").with_scope(scope()))
+        .unwrap();
+    b.try_query(
         "orders",
-        Query::from("orders").where_eq("user_id", users.first().field("id")),
-    );
+        Query::from("orders").with_scope(scope()).where_eq(
+            "user_id",
+            users
+                .first()
+                .field(&*scope(), [NavStepInput::Key("id".into())])
+                .unwrap(),
+        ),
+    )
+    .unwrap();
     let request = b.build();
     let plan = BatchPlanner::plan(&request.queries, &BatchLimits::default()).unwrap();
 
     assert_eq!(plan.stages.len(), 2);
-    assert_eq!(plan.stages[0], vec!["users"]);
-    assert_eq!(plan.stages[1], vec!["orders"]);
+    assert_eq!(plan.stages[0], vec![OpSlot(0)]);
+    assert_eq!(plan.stages[1], vec![OpSlot(1)]);
 }
 
 #[test]
 fn test_plan_return_flags() {
     let mut b = Batch::new();
     b.id(1);
-    b.query("users", Query::from("users"));
-    b.query_silent("internal", Query::from("internal"));
+    b.try_query("users", Query::from("users").with_scope(scope()))
+        .unwrap();
+    b.try_query_silent("internal", Query::from("internal").with_scope(scope()))
+        .unwrap();
     b.return_only(["users"]);
     let request = b.build();
     assert_eq!(request.queries.len(), 2);
-    assert!(request.queries.get("users").unwrap().return_result);
-    assert!(!request.queries.get("internal").unwrap().return_result);
+    assert!(request.queries.get(&OpSlot(0)).unwrap().return_result);
+    assert!(!request.queries.get(&OpSlot(1)).unwrap().return_result);
     assert!(!request.return_all);
-    assert_eq!(request.return_only, Some(vec!["users".to_string()]));
+    assert_eq!(request.return_only, Some(vec![OpSlot(0)]));
 }
 
 #[test]
@@ -336,11 +430,20 @@ fn test_plan_transactional_batch() {
     b.id(1);
     b.name("user_order_transaction");
     b.transactional();
-    let users = b.query("users", Query::from("users"));
-    b.query(
+    let users = b
+        .try_query("users", Query::from("users").with_scope(scope()))
+        .unwrap();
+    b.try_query(
         "orders",
-        Query::from("orders").where_eq("user_id", users.first().field("id")),
-    );
+        Query::from("orders").with_scope(scope()).where_eq(
+            "user_id",
+            users
+                .first()
+                .field(&*scope(), [NavStepInput::Key("id".into())])
+                .unwrap(),
+        ),
+    )
+    .unwrap();
     let request = b.build();
     assert!(request.transactional);
     assert_eq!(request.name, Some("user_order_transaction".to_string()));
@@ -352,19 +455,30 @@ fn test_plan_not_filter() {
     // Builder produces split form with @-prefix — planner handles both.
     let mut b = Batch::new();
     b.id(1);
-    let active = b.query("active_users", Query::from("users"));
-    b.query(
+    let active = b
+        .try_query("active_users", Query::from("users").with_scope(scope()))
+        .unwrap();
+    b.try_query(
         "inactive_users",
-        Query::from("users").where_(shamir_query_builder::filter::not(
-            shamir_query_builder::filter::eq("id", active.first().field("id")),
+        Query::from("users").with_scope(scope()).where_(filter::not(
+            filter::eq(
+                &*scope(),
+                "id",
+                active
+                    .first()
+                    .field(&*scope(), [NavStepInput::Key("id".into())])
+                    .unwrap(),
+            )
+            .unwrap(),
         )),
-    );
+    )
+    .unwrap();
     let request = b.build();
     let plan = BatchPlanner::plan(&request.queries, &BatchLimits::default()).unwrap();
 
     assert_eq!(plan.stages.len(), 2);
-    assert_eq!(plan.stages[0], vec!["active_users"]);
-    assert_eq!(plan.stages[1], vec!["inactive_users"]);
+    assert_eq!(plan.stages[0], vec![OpSlot(0)]);
+    assert_eq!(plan.stages[1], vec![OpSlot(1)]);
 }
 
 // ============================================================================
@@ -375,7 +489,7 @@ fn test_plan_not_filter() {
 fn test_plan_insert_operation() {
     let mut b = Batch::new();
     b.id(1);
-    b.insert(
+    b.try_insert(
         "insert_user",
         write::insert("users").row(
             doc()
@@ -384,13 +498,15 @@ fn test_plan_insert_operation() {
                 .set("email", "alice@example.com")
                 .unwrap(),
         ),
-    );
+        &*scope(),
+    )
+    .unwrap();
     let request = b.build();
     let plan = BatchPlanner::plan(&request.queries, &BatchLimits::default()).unwrap();
 
     assert_eq!(plan.stages.len(), 1);
-    assert_eq!(plan.stages[0], vec!["insert_user"]);
-    assert!(plan.dependencies["insert_user"].is_empty());
+    assert_eq!(plan.stages[0], vec![OpSlot(0)]);
+    assert!(plan.dependencies[&OpSlot(0)].is_empty());
 }
 
 #[test]
@@ -399,14 +515,23 @@ fn test_plan_update_operation() {
     // produces split form — semantically identical for planner dep extraction.
     let mut b = Batch::new();
     b.id(1);
-    let users = b.query("users", Query::from("users"));
+    let users = b
+        .try_query("users", Query::from("users").with_scope(scope()))
+        .unwrap();
     b.try_update(
         "update_orders",
         write::update("orders")
-            .where_(shamir_query_builder::filter::eq(
-                "user_id",
-                users.first().field("id"),
-            ))
+            .where_(
+                filter::eq(
+                    &*scope(),
+                    "user_id",
+                    users
+                        .first()
+                        .field(&*scope(), [NavStepInput::Key("id".into())])
+                        .unwrap(),
+                )
+                .unwrap(),
+            )
             .set(doc().set("status", "processed").unwrap()),
     )
     .unwrap();
@@ -414,60 +539,83 @@ fn test_plan_update_operation() {
     let plan = BatchPlanner::plan(&request.queries, &BatchLimits::default()).unwrap();
 
     assert_eq!(plan.stages.len(), 2);
-    assert_eq!(plan.stages[0], vec!["users"]);
-    assert_eq!(plan.stages[1], vec!["update_orders"]);
-    assert!(plan.dependencies["update_orders"].contains("users"));
+    assert_eq!(plan.stages[0], vec![OpSlot(0)]);
+    assert_eq!(plan.stages[1], vec![OpSlot(1)]);
+    assert!(plan.dependencies[&OpSlot(1)].contains(&OpSlot(0)));
 }
 
 #[test]
 fn test_plan_set_operation() {
     // NOTE: original used inline "$query": "users[0].id" in the key object.
-    // The builder uses doc().set("id", handle.first().field("id")) which
+    // The builder uses doc().set("id", handle.first().field(&*scope(), [NavStepInput::Key("id".into())]).unwrap()) which
     // serializes to the same $query ref structure.
     let mut b = Batch::new();
     b.id(1);
-    let users = b.query("users", Query::from("users"));
+    let users = b
+        .try_query("users", Query::from("users").with_scope(scope()))
+        .unwrap();
     b.try_upsert(
         "set_user",
         write::upsert("users")
-            .key(doc().set("id", users.first().field("id")).unwrap().build())
-            .value(doc().set("status", "updated").unwrap().build()),
+            .scoped(scope())
+            .key(
+                doc()
+                    .set(
+                        "id",
+                        users
+                            .first()
+                            .field(&*scope(), [NavStepInput::Key("id".into())])
+                            .unwrap(),
+                    )
+                    .unwrap(),
+            )
+            .value(doc().set("status", "updated").unwrap()),
     )
     .unwrap();
     let request = b.build();
     let plan = BatchPlanner::plan(&request.queries, &BatchLimits::default()).unwrap();
 
     assert_eq!(plan.stages.len(), 2);
-    assert_eq!(plan.stages[0], vec!["users"]);
-    assert_eq!(plan.stages[1], vec!["set_user"]);
-    assert!(plan.dependencies["set_user"].contains("users"));
+    assert_eq!(plan.stages[0], vec![OpSlot(0)]);
+    assert_eq!(plan.stages[1], vec![OpSlot(1)]);
+    assert!(plan.dependencies[&OpSlot(1)].contains(&OpSlot(0)));
 }
 
 #[test]
 fn test_plan_delete_operation() {
     // NOTE: original used inline "$query": "inactive_users[].id" in In values.
-    // Builder uses handle.column("id") which produces "[].id" path.
+    // Builder uses handle.column(&*scope(), [NavStepInput::Key("id".into())]).unwrap() which produces "[].id" path.
     let mut b = Batch::new();
     b.id(1);
-    let inactive = b.query(
-        "inactive_users",
-        Query::from("users").where_eq("status", "inactive"),
-    );
+    let inactive = b
+        .try_query(
+            "inactive_users",
+            Query::from("users")
+                .with_scope(scope())
+                .where_eq("status", "inactive"),
+        )
+        .unwrap();
     b.try_delete(
         "delete_orders",
-        write::delete("orders").where_(shamir_query_builder::filter::in_(
-            "user_id",
-            [inactive.column("id")],
-        )),
+        write::delete("orders").where_(
+            filter::in_(
+                &*scope(),
+                "user_id",
+                [inactive
+                    .column(&*scope(), [NavStepInput::Key("id".into())])
+                    .unwrap()],
+            )
+            .unwrap(),
+        ),
     )
     .unwrap();
     let request = b.build();
     let plan = BatchPlanner::plan(&request.queries, &BatchLimits::default()).unwrap();
 
     assert_eq!(plan.stages.len(), 2);
-    assert_eq!(plan.stages[0], vec!["inactive_users"]);
-    assert_eq!(plan.stages[1], vec!["delete_orders"]);
-    assert!(plan.dependencies["delete_orders"].contains("inactive_users"));
+    assert_eq!(plan.stages[0], vec![OpSlot(0)]);
+    assert_eq!(plan.stages[1], vec![OpSlot(1)]);
+    assert!(plan.dependencies[&OpSlot(1)].contains(&OpSlot(0)));
 }
 
 #[test]
@@ -475,18 +623,26 @@ fn test_plan_set_with_value_reference() {
     // NOTE: original used inline "$query": "source[0].name" in value object.
     let mut b = Batch::new();
     b.id(1);
-    let source = b.query("source", Query::from("source_table"));
+    let source = b
+        .try_query("source", Query::from("source_table").with_scope(scope()))
+        .unwrap();
     b.try_upsert(
         "set_target",
         write::upsert("target_table")
-            .key(doc().set("id", 1).unwrap().build())
+            .scoped(scope())
+            .key(doc().set("id", 1).unwrap())
             .value(
                 doc()
-                    .set("name", source.first().field("name"))
+                    .set(
+                        "name",
+                        source
+                            .first()
+                            .field(&*scope(), [NavStepInput::Key("name".into())])
+                            .unwrap(),
+                    )
                     .unwrap()
                     .set("status", "copied")
-                    .unwrap()
-                    .build(),
+                    .unwrap(),
             ),
     )
     .unwrap();
@@ -494,7 +650,7 @@ fn test_plan_set_with_value_reference() {
     let plan = BatchPlanner::plan(&request.queries, &BatchLimits::default()).unwrap();
 
     assert_eq!(plan.stages.len(), 2);
-    assert!(plan.dependencies["set_target"].contains("source"));
+    assert!(plan.dependencies[&OpSlot(1)].contains(&OpSlot(0)));
 }
 
 #[test]
@@ -502,32 +658,46 @@ fn test_plan_insert_with_value_reference() {
     // NOTE: original used inline "$query": "user[0].id".
     let mut b = Batch::new();
     b.id(1);
-    let user = b.query("user", Query::from("users").where_eq("id", 1));
-    b.insert(
+    let user = b
+        .try_query(
+            "user",
+            Query::from("users").with_scope(scope()).where_eq("id", 1),
+        )
+        .unwrap();
+    b.try_insert(
         "insert_order",
         write::insert("orders").row(
             doc()
-                .set("user_id", user.first().field("id"))
+                .set(
+                    "user_id",
+                    user.first()
+                        .field(&*scope(), [NavStepInput::Key("id".into())])
+                        .unwrap(),
+                )
                 .unwrap()
                 .set("product", "Widget")
                 .unwrap(),
         ),
-    );
+        &*scope(),
+    )
+    .unwrap();
     let request = b.build();
     let plan = BatchPlanner::plan(&request.queries, &BatchLimits::default()).unwrap();
 
     assert_eq!(plan.stages.len(), 2);
-    assert_eq!(plan.stages[0], vec!["user"]);
-    assert_eq!(plan.stages[1], vec!["insert_order"]);
+    assert_eq!(plan.stages[0], vec![OpSlot(0)]);
+    assert_eq!(plan.stages[1], vec![OpSlot(1)]);
 }
 
 #[test]
 fn test_plan_mixed_read_and_write() {
     let mut b = Batch::new();
     b.id(1);
-    b.query("users", Query::from("users"));
-    b.query("products", Query::from("products"));
-    b.insert(
+    b.try_query("users", Query::from("users").with_scope(scope()))
+        .unwrap();
+    b.try_query("products", Query::from("products").with_scope(scope()))
+        .unwrap();
+    b.try_insert(
         "insert_order",
         write::insert("orders").row(
             doc()
@@ -536,11 +706,13 @@ fn test_plan_mixed_read_and_write() {
                 .set("product_id", 1)
                 .unwrap(),
         ),
-    );
+        &*scope(),
+    )
+    .unwrap();
     b.try_update(
         "update_inventory",
         write::update("inventory")
-            .where_(shamir_query_builder::filter::eq("product_id", 1))
+            .where_(filter::eq(&*scope(), "product_id", 1).unwrap())
             .set(doc().set("quantity", 0).unwrap()),
     )
     .unwrap();
@@ -564,34 +736,37 @@ fn test_plan_update_without_filter() {
     let plan = BatchPlanner::plan(&request.queries, &BatchLimits::default()).unwrap();
 
     assert_eq!(plan.stages.len(), 1);
-    assert!(plan.dependencies["update_all"].is_empty());
+    assert!(plan.dependencies[&OpSlot(0)].is_empty());
 }
 
 #[test]
 fn test_plan_write_operations_serialization() {
     let mut b = Batch::new();
     b.id(1);
-    b.insert(
+    b.try_insert(
         "insert",
         write::insert("users").row(doc().set("name", "Test").unwrap()),
-    );
+        &*scope(),
+    )
+    .unwrap();
     b.try_update(
         "update",
         write::update("users")
-            .where_(shamir_query_builder::filter::eq("name", "Test"))
+            .where_(filter::eq(&*scope(), "name", "Test").unwrap())
             .set(doc().set("name", "Updated").unwrap()),
     )
     .unwrap();
     b.try_upsert(
         "set",
         write::upsert("users")
-            .key(doc().set("id", 1).unwrap().build())
-            .value(doc().set("name", "Set").unwrap().build()),
+            .scoped(scope())
+            .key(doc().set("id", 1).unwrap())
+            .value(doc().set("name", "Set").unwrap()),
     )
     .unwrap();
     b.try_delete(
         "delete",
-        write::delete("users").where_(shamir_query_builder::filter::eq("id", 999)),
+        write::delete("users").where_(filter::eq(&*scope(), "id", 999).unwrap()),
     )
     .unwrap();
     let request = b.build();
@@ -612,80 +787,83 @@ fn test_after_orders_into_later_stage() {
     let mut b = Batch::new();
     b.id(1);
     let a = b.create_table("a", ddl::create_table("users").repo("main"));
-    let rows = b.insert(
-        "b",
-        write::insert("users").row(doc().set("name", "Alice").unwrap()),
-    );
+    let rows = b
+        .try_insert(
+            "b",
+            write::insert("users").row(doc().set("name", "Alice").unwrap()),
+            &*scope(),
+        )
+        .unwrap();
     b.after(&rows, &a);
     let request = b.build();
     let plan = BatchPlanner::plan(&request.queries, &BatchLimits::default()).unwrap();
 
     assert_eq!(plan.stages.len(), 2);
-    assert_eq!(plan.stages[0], vec!["a"]);
-    assert_eq!(plan.stages[1], vec!["b"]);
-    assert!(plan.dependencies["b"].contains("a"));
+    assert_eq!(plan.stages[0], vec![OpSlot(0)]);
+    assert_eq!(plan.stages[1], vec![OpSlot(1)]);
+    assert!(plan.dependencies[&OpSlot(1)].contains(&OpSlot(0)));
 }
 
 #[test]
 fn test_after_unknown_alias_error() {
-    // mpack! + rmp_serde by design: this is a planner *validation* test. The
-    // builder's `after()` takes a Handle, so it cannot construct an `after`
-    // referencing an alias that isn't registered — which is exactly the invalid
-    // input this test must feed the planner. The raw wire form (msgpack) is
-    // the thing under test, not a builder gap.
-    let raw = mpack!({
-        "id": 1,
-        "queries": {
-            "a": {
-                "insert_into": "users",
-                "values": [{"name": "Alice"}],
-                "after": ["nonexistent"]
-            }
-        }
-    });
-    let bytes = rmp_serde::to_vec_named(&raw).unwrap();
-    let request: BatchRequest = rmp_serde::from_slice(&bytes).unwrap();
+    // Planner-validation test: the builder's `after()` takes a Handle, so it
+    // cannot construct an `after` naming a slot that isn't registered — which
+    // is exactly the invalid input this test must feed the planner.
+    // FK1 row 7: `after` entries are numeric op slots; the retired text-slot
+    // form is refused at decode, so the invalid input is a numeric slot that
+    // no declared op occupies.
+    let mut b = Batch::new();
+    b.id(1);
+    b.try_insert(
+        "a",
+        write::insert("users").row(doc().set("name", "Alice").unwrap()),
+        &*scope(),
+    )
+    .unwrap();
+    let mut request = b.build();
+    request
+        .queries
+        .get_mut(&OpSlot(0))
+        .expect("op slot 0 declared")
+        .after
+        .push(OpSlot(99));
     let err = BatchPlanner::plan(&request.queries, &BatchLimits::default()).unwrap_err();
     assert!(
         matches!(
             &err,
-            crate::query::batch::BatchError::UnknownAlias { alias, .. }
-            if alias == "nonexistent"
+            BatchError::UnknownAlias { alias, .. }
+            if alias == OpSlot(99)
         ),
-        "expected UnknownAlias for 'nonexistent', got: {:?}",
+        "expected UnknownAlias for slot 99, got: {:?}",
         err
     );
 }
 
 #[test]
 fn test_after_circular_dependency() {
-    // mpack! + rmp_serde by design: a mutual `after` (circular) needs forward
-    // references the Handle-based `after()` cannot express — and that
-    // impossibility is the point. This validation test feeds the planner the
-    // invalid wire form (msgpack) directly.
-    let raw = mpack!({
-        "id": 1,
-        "queries": {
-            "a": {
-                "create_table": "t1",
-                "repo": "main",
-                "after": ["b"]
-            },
-            "b": {
-                "create_table": "t2",
-                "repo": "main",
-                "after": ["a"]
-            }
-        }
-    });
-    let bytes = rmp_serde::to_vec_named(&raw).unwrap();
-    let request: BatchRequest = rmp_serde::from_slice(&bytes).unwrap();
+    // A mutual `after` (circular) needs forward slot references the
+    // Handle-based `after()` cannot express — and that impossibility is the
+    // point. This validation test mutates the request entries directly.
+    let mut b = Batch::new();
+    b.id(1);
+    b.create_table("a", ddl::create_table("t1").repo("main"));
+    b.create_table("b", ddl::create_table("t2").repo("main"));
+    let mut request = b.build();
+    request
+        .queries
+        .get_mut(&OpSlot(0))
+        .expect("op slot 0 declared")
+        .after
+        .push(OpSlot(1));
+    request
+        .queries
+        .get_mut(&OpSlot(1))
+        .expect("op slot 1 declared")
+        .after
+        .push(OpSlot(0));
     let err = BatchPlanner::plan(&request.queries, &BatchLimits::default()).unwrap_err();
     assert!(
-        matches!(
-            err,
-            crate::query::batch::BatchError::CircularDependency { .. }
-        ),
+        matches!(err, BatchError::CircularDependency { .. }),
         "expected CircularDependency, got: {:?}",
         err
     );
@@ -693,31 +871,28 @@ fn test_after_circular_dependency() {
 
 #[test]
 fn test_after_with_at_prefix_normalizes() {
-    // `after: ["@a"]` should normalize to alias "a".
-    // The builder's after() always uses bare aliases, so to test the
-    // @-prefix normalization in the planner we use the msgpack wire form directly.
-    let raw = mpack!({
-        "id": 1,
-        "queries": {
-            "a": {
-                "create_table": "users",
-                "repo": "main"
-            },
-            "b": {
-                "insert_into": "users",
-                "values": [{"name": "Bob"}],
-                "after": ["@a"]
-            }
-        }
-    });
-    let bytes = rmp_serde::to_vec_named(&raw).unwrap();
-    let request: BatchRequest = rmp_serde::from_slice(&bytes).unwrap();
+    // RETIRED with the text grammar: `after: ["@a"]` normalization no longer
+    // exists — FK1 row 7 `after` entries are numeric op slots, and the mpack!
+    // helper can only emit string-keyed maps, so this positive case now goes
+    // through the builder's numeric `after` (slot 0 <- slot 1).
+    let mut b = Batch::new();
+    b.id(1);
+    let a = b.create_table("a", ddl::create_table("users").repo("main"));
+    let rows = b
+        .try_insert(
+            "b",
+            write::insert("users").row(doc().set("name", "Bob").unwrap()),
+            &*scope(),
+        )
+        .unwrap();
+    b.after(&rows, &a);
+    let request = b.build();
     let plan = BatchPlanner::plan(&request.queries, &BatchLimits::default()).unwrap();
 
     assert_eq!(plan.stages.len(), 2);
-    assert_eq!(plan.stages[0], vec!["a"]);
-    assert_eq!(plan.stages[1], vec!["b"]);
-    assert!(plan.dependencies["b"].contains("a"));
+    assert_eq!(plan.stages[0], vec![OpSlot(0)]);
+    assert_eq!(plan.stages[1], vec![OpSlot(1)]);
+    assert!(plan.dependencies[&OpSlot(1)].contains(&OpSlot(0)));
 }
 
 // ============================================================================
@@ -730,19 +905,22 @@ fn edge_provenance_pure_after_is_explicit() {
     let mut b = Batch::new();
     b.id(1);
     let a = b.create_table("a", ddl::create_table("users").repo("main"));
-    let rows = b.insert(
-        "b",
-        write::insert("users").row(doc().set("name", "Alice").unwrap()),
-    );
+    let rows = b
+        .try_insert(
+            "b",
+            write::insert("users").row(doc().set("name", "Alice").unwrap()),
+            &*scope(),
+        )
+        .unwrap();
     b.after(&rows, &a);
     let request = b.build();
     let plan = BatchPlanner::plan(&request.queries, &BatchLimits::default()).unwrap();
 
     let provenance = plan
         .edge_provenance
-        .get("b")
+        .get(&OpSlot(1))
         .expect("b must have provenance entry");
-    assert_eq!(provenance.get("a"), Some(&EdgeKind::Explicit));
+    assert_eq!(provenance.get(&OpSlot(0)), Some(&EdgeKind::Explicit));
 }
 
 #[test]
@@ -750,19 +928,24 @@ fn edge_provenance_pure_query_ref_is_dataflow() {
     // orders depends on users purely via $query (where_eq) — no `after`.
     let mut b = Batch::new();
     b.id(1);
-    let users = b.query("users", Query::from("users"));
-    b.query(
+    let users = b
+        .try_query("users", Query::from("users").with_scope(scope()))
+        .unwrap();
+    b.try_query(
         "orders",
-        Query::from("orders").where_eq("user_id", users.all()),
-    );
+        Query::from("orders")
+            .with_scope(scope())
+            .where_eq("user_id", users.all()),
+    )
+    .unwrap();
     let request = b.build();
     let plan = BatchPlanner::plan(&request.queries, &BatchLimits::default()).unwrap();
 
     let provenance = plan
         .edge_provenance
-        .get("orders")
+        .get(&OpSlot(1))
         .expect("orders must have provenance entry");
-    assert_eq!(provenance.get("users"), Some(&EdgeKind::DataFlow));
+    assert_eq!(provenance.get(&OpSlot(0)), Some(&EdgeKind::DataFlow));
 }
 
 #[test]
@@ -771,77 +954,93 @@ fn edge_provenance_after_and_query_ref_on_same_alias_is_both() {
     // both flags preserved (EdgeKind::Both), not an error.
     let mut b = Batch::new();
     b.id(1);
-    let users = b.query("users", Query::from("users"));
-    let orders = b.query(
-        "orders",
-        Query::from("orders").where_eq("user_id", users.all()),
-    );
+    let users = b
+        .try_query("users", Query::from("users").with_scope(scope()))
+        .unwrap();
+    let orders = b
+        .try_query(
+            "orders",
+            Query::from("orders")
+                .with_scope(scope())
+                .where_eq("user_id", users.all()),
+        )
+        .unwrap();
     b.after(&orders, &users);
     let request = b.build();
     let plan = BatchPlanner::plan(&request.queries, &BatchLimits::default()).unwrap();
 
     let provenance = plan
         .edge_provenance
-        .get("orders")
+        .get(&OpSlot(1))
         .expect("orders must have provenance entry");
-    assert_eq!(provenance.get("users"), Some(&EdgeKind::Both));
+    assert_eq!(provenance.get(&OpSlot(0)), Some(&EdgeKind::Both));
 }
 
 #[test]
 fn after_with_bracket_path_tail_is_rejected() {
-    // `after` naming a value-path tail (e.g. "users[0].id") is a documented
-    // developer mistake — `after` is alias-only ordering and never resolves
-    // a value path the way `$query` does. Planning must fail fast instead of
-    // silently stripping to the base alias.
-    let raw = mpack!({
-        "id": 1,
-        "queries": {
-            "users": {
-                "from": "users"
-            },
-            "b": {
-                "insert_into": "users",
-                "values": [{"name": "Bob"}],
-                "after": ["users[0].id"]
-            }
-        }
-    });
-    let bytes = rmp_serde::to_vec_named(&raw).unwrap();
-    let request: BatchRequest = rmp_serde::from_slice(&bytes).unwrap();
-    let err = BatchPlanner::plan(&request.queries, &BatchLimits::default()).unwrap_err();
-    assert!(
-        matches!(
-            &err,
-            BatchError::AfterPathIgnored { alias, raw }
-            if alias == "b" && raw == "users[0].id"
+    // FK1 row 7: `after` entries are numeric op slots; the retired text form
+    // (including a value-path tail like "users[0].id") is refused at decode,
+    // not at planning.
+    //
+    // The fixture uses raw rmpv values because the `queries` map is keyed by
+    // numeric op slots on the wire, and mpack! can only emit string-keyed
+    // maps. The `after` entry stays a text string — exactly the retired form.
+    let rv = |s: &str| rmpv::Value::String(s.into());
+    let raw = rmpv::Value::Map(vec![
+        (rv("id"), rmpv::Value::Integer(1.into())),
+        (
+            rv("queries"),
+            rmpv::Value::Map(vec![
+                (
+                    rmpv::Value::Integer(0.into()),
+                    rmpv::Value::Map(vec![(rv("from"), rv("users"))]),
+                ),
+                (
+                    rmpv::Value::Integer(1.into()),
+                    rmpv::Value::Map(vec![
+                        (rv("insert_into"), rv("users")),
+                        (rv("records_idmsgpack"), rmpv::Value::Array(vec![])),
+                        (rv("after"), rmpv::Value::Array(vec![rv("users[0].id")])),
+                    ]),
+                ),
+            ]),
         ),
-        "expected AfterPathIgnored for 'users[0].id', got: {:?}",
-        err
+    ]);
+    let bytes = rmp_serde::to_vec_named(&raw).unwrap();
+    assert!(
+        rmp_serde::from_slice::<BatchRequest>(&bytes).is_err(),
+        "retired text `after` slot must be refused at decode"
     );
 }
 
 #[test]
 fn after_with_dot_path_tail_is_rejected() {
-    let raw = mpack!({
-        "id": 1,
-        "queries": {
-            "users": {
-                "from": "users"
-            },
-            "b": {
-                "insert_into": "users",
-                "values": [{"name": "Bob"}],
-                "after": ["users.id"]
-            }
-        }
-    });
+    // Same refusal for a dotted path tail: `after` is slot-only ordering.
+    let rv = |s: &str| rmpv::Value::String(s.into());
+    let raw = rmpv::Value::Map(vec![
+        (rv("id"), rmpv::Value::Integer(1.into())),
+        (
+            rv("queries"),
+            rmpv::Value::Map(vec![
+                (
+                    rmpv::Value::Integer(0.into()),
+                    rmpv::Value::Map(vec![(rv("from"), rv("users"))]),
+                ),
+                (
+                    rmpv::Value::Integer(1.into()),
+                    rmpv::Value::Map(vec![
+                        (rv("insert_into"), rv("users")),
+                        (rv("records_idmsgpack"), rmpv::Value::Array(vec![])),
+                        (rv("after"), rmpv::Value::Array(vec![rv("users.id")])),
+                    ]),
+                ),
+            ]),
+        ),
+    ]);
     let bytes = rmp_serde::to_vec_named(&raw).unwrap();
-    let request: BatchRequest = rmp_serde::from_slice(&bytes).unwrap();
-    let err = BatchPlanner::plan(&request.queries, &BatchLimits::default()).unwrap_err();
     assert!(
-        matches!(&err, BatchError::AfterPathIgnored { alias, raw } if alias == "b" && raw == "users.id"),
-        "expected AfterPathIgnored for 'users.id', got: {:?}",
-        err
+        rmp_serde::from_slice::<BatchRequest>(&bytes).is_err(),
+        "retired text `after` slot with dotted path must be refused at decode"
     );
 }
 
@@ -862,15 +1061,29 @@ fn multi_hop_chain_mixes_dataflow_explicit_and_both_edges() {
     b.id(1);
 
     // A -> B: pure $query (DataFlow).
-    let a = b.query("a", Query::from("t"));
-    let b_h = b.query("b", Query::from("t").where_eq("x", a.all()));
+    let a = b
+        .try_query("a", Query::from("t").with_scope(scope()))
+        .unwrap();
+    let b_h = b
+        .try_query(
+            "b",
+            Query::from("t").with_scope(scope()).where_eq("x", a.all()),
+        )
+        .unwrap();
 
     // B -> C: pure `after` (Explicit) — C has no $query ref to b at all.
-    let c = b.query("c", Query::from("t"));
+    let c = b
+        .try_query("c", Query::from("t").with_scope(scope()))
+        .unwrap();
     b.after(&c, &b_h);
 
     // C -> D: BOTH `after` AND `$query` on the same alias (Both).
-    let d = b.query("d", Query::from("t").where_eq("y", c.all()));
+    let d = b
+        .try_query(
+            "d",
+            Query::from("t").with_scope(scope()).where_eq("y", c.all()),
+        )
+        .unwrap();
     b.after(&d, &c);
 
     let request = b.build();
@@ -882,24 +1095,30 @@ fn multi_hop_chain_mixes_dataflow_explicit_and_both_edges() {
         4,
         "expected 4 sequential stages: {plan:?}"
     );
-    assert_eq!(plan.stages[0], vec!["a"]);
-    assert_eq!(plan.stages[1], vec!["b"]);
-    assert_eq!(plan.stages[2], vec!["c"]);
-    assert_eq!(plan.stages[3], vec!["d"]);
+    assert_eq!(plan.stages[0], vec![OpSlot(0)]);
+    assert_eq!(plan.stages[1], vec![OpSlot(1)]);
+    assert_eq!(plan.stages[2], vec![OpSlot(2)]);
+    assert_eq!(plan.stages[3], vec![OpSlot(3)]);
 
     // Provenance per hop.
     assert_eq!(
-        plan.edge_provenance.get("b").and_then(|p| p.get("a")),
+        plan.edge_provenance
+            .get(&OpSlot(1))
+            .and_then(|p| p.get(&OpSlot(0))),
         Some(&EdgeKind::DataFlow),
         "a->b must be DataFlow-only"
     );
     assert_eq!(
-        plan.edge_provenance.get("c").and_then(|p| p.get("b")),
+        plan.edge_provenance
+            .get(&OpSlot(2))
+            .and_then(|p| p.get(&OpSlot(1))),
         Some(&EdgeKind::Explicit),
         "b->c must be Explicit-only"
     );
     assert_eq!(
-        plan.edge_provenance.get("d").and_then(|p| p.get("c")),
+        plan.edge_provenance
+            .get(&OpSlot(3))
+            .and_then(|p| p.get(&OpSlot(2))),
         Some(&EdgeKind::Both),
         "c->d must be Both"
     );
