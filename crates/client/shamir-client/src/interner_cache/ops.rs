@@ -406,7 +406,7 @@ impl Client {
     pub async fn execute_with_touch(
         &self,
         db: &str,
-        mut batch: BatchRequest,
+        batch: BatchRequest,
     ) -> Result<BatchResponse, ClientError> {
         // Track source repos per assigned op slot; row decoding must not
         // probe peers. Field plans are lowered by the builder against its

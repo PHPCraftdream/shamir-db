@@ -160,6 +160,20 @@ fn status_payload(
         })
 }
 
+/// Local prose rendering of a typed `in_doubt_reason` fault: the wire DTO's
+/// additive step-3a field became a typed `WireFault`; the client-facing
+/// `InFlightMigration` keeps the legacy `Option<String>` shape, so the
+/// structured fault is rendered here through the shared FK1 §15 prose
+/// renderer (stable code + structured detail, no persisted server text).
+fn fault_text(fault: &shamir_query_types::wire::WireFault) -> String {
+    let (code, detail) = crate::error::render_fault(fault);
+    if detail.is_empty() {
+        code
+    } else {
+        format!("{code}:{detail}")
+    }
+}
+
 pub(super) fn decode_status(
     response: &BatchResponse,
     slot: OpSlot,
@@ -197,7 +211,7 @@ pub(super) fn decode_status(
                 in_doubt_reason: raw
                     .in_flight
                     .as_ref()
-                    .and_then(|flight| flight.in_doubt_reason.clone()),
+                    .and_then(|flight| flight.in_doubt_reason.as_ref().map(fault_text)),
                 legacy_wire: false,
                 raw: raw.clone(),
             });
