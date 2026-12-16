@@ -3,6 +3,7 @@ use crate::query::read::{QueryRecord, QueryResult, QueryStats};
 use crate::query::write::WriteResult;
 use serde_bytes::ByteBuf;
 use shamir_query_types::batch::{ResultEncoding, TransactionInfo};
+use shamir_query_types::read::OpSlot;
 use shamir_types::codecs::interned::query_value_to_storage_bytes_into;
 use shamir_types::core::interner::Interner;
 use shamir_types::types::common::TMap;
@@ -48,8 +49,8 @@ pub(in crate::query::batch) fn write_result_to_query_result_with_encoding(
 /// Reserve nested receipt shells before the commit decision, never turn a
 /// known publication into a resource-limit error while attaching metadata.
 pub(in crate::query::batch) fn reserve(
-    results: &TMap<String, QueryResult>,
-    queries: &TMap<String, QueryEntry>,
+    results: &TMap<OpSlot, QueryResult>,
+    queries: &TMap<OpSlot, QueryEntry>,
     depth: usize,
     scope: &ExecScope,
 ) -> Result<(), BatchError> {

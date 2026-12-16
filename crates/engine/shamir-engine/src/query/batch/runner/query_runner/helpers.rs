@@ -62,7 +62,11 @@ pub(in crate::query::batch) fn transactional_body_outcome_error(
                     "transaction_aborted",
                     format!("{reason} (abort code {code})"),
                 )),
-                _ => Some(BatchError::query_coded(alias, code.as_str(), reason.as_str())),
+                _ => Some(BatchError::query_coded(
+                    alias,
+                    code.as_str(),
+                    reason.as_str(),
+                )),
             }
         }
         TransactionStatus::Indeterminate => Some(match info.commit_version {
@@ -118,18 +122,18 @@ pub(crate) fn effective_max_iterations(limits: &BatchLimits) -> usize {
 /// the dependent op's `FilterContext`. Only edges with a real `$query`
 /// reference (`EdgeKind::DataFlow` or `EdgeKind::Both`) resolve to data.
 pub(in crate::query::batch) fn build_resolved_refs(
-    all_results: &TMap<String, QueryResult>,
-    provenance: Option<&TMap<String, shamir_query_types::batch::EdgeKind>>,
-) -> TMap<String, QueryResult> {
+    all_results: &TMap<u64, QueryResult>,
+    provenance: Option<&TMap<u64, shamir_query_types::batch::EdgeKind>>,
+) -> TMap<u64, QueryResult> {
     let cap = provenance.map_or(0, |p| p.len());
     let mut refs = new_map_wc(cap);
     if let Some(provenance) = provenance {
-        for (dep_alias, kind) in provenance {
+        for (dep_slot, kind) in provenance {
             if !kind.is_data_flow() {
                 continue;
             }
-            if let Some(result) = all_results.get(dep_alias) {
-                refs.insert(dep_alias.clone(), result.clone());
+            if let Some(result) = all_results.get(dep_slot) {
+                refs.insert(*dep_slot, result.clone());
             }
         }
     }
@@ -158,14 +162,14 @@ pub(in crate::query::batch) fn skipped_query_result() -> QueryResult {
 /// (a plain `after` edge), `B` running or not running is independent of
 /// whether `A` ran.
 fn has_skipped_data_flow_dep(
-    all_results: &TMap<String, QueryResult>,
-    provenance: Option<&TMap<String, shamir_query_types::batch::EdgeKind>>,
+    all_results: &TMap<u64, QueryResult>,
+    provenance: Option<&TMap<u64, shamir_query_types::batch::EdgeKind>>,
 ) -> bool {
     let Some(provenance) = provenance else {
         return false;
     };
-    provenance.iter().any(|(dep_alias, kind)| {
-        kind.is_data_flow() && all_results.get(dep_alias).is_some_and(|r| r.skipped)
+    provenance.iter().any(|(dep_slot, kind)| {
+        kind.is_data_flow() && all_results.get(dep_slot).is_some_and(|r| r.skipped)
     })
 }
 
@@ -183,10 +187,10 @@ fn has_skipped_data_flow_dep(
 /// or evaluating `entry.when` at all.
 pub(in crate::query::batch) fn resolve_skip(
     entry: &QueryEntry,
-    all_results: &TMap<String, QueryResult>,
-    provenance: Option<&TMap<String, shamir_query_types::batch::EdgeKind>>,
-    resolved_refs: &TMap<String, QueryResult>,
-    params: &TMap<String, QueryValue>,
+    all_results: &TMap<u64, QueryResult>,
+    provenance: Option<&TMap<u64, shamir_query_types::batch::EdgeKind>>,
+    resolved_refs: &TMap<u64, QueryResult>,
+    params: &TMap<u64, QueryValue>,
     scalars: ScalarResolver,
 ) -> bool {
     // Cascade: a genuine (DataFlow/Both) dependency was itself skipped.

@@ -23,7 +23,7 @@ use super::helpers::{
 
 /// Discover all child tables in the repo that have a FK pointing at
 /// `parent_table` with `on_update != NoAction`, already narrowed to the
-/// references relevant to THIS update's `set_fields`.
+/// references relevant to THIS update's `set_field_ids`.
 ///
 /// (#1181): reads through the repo's cached reverse-FK map
 /// (`RepoCore::fk_reverse_cache`) instead of re-running the O(tables)
@@ -35,15 +35,20 @@ use super::helpers::{
 /// just this one. The cache carries every `on_update` action; this filters
 /// for what the UPDATE path needs.
 ///
-/// The set-fields membership check (`set_fields.contains_key`) is applied as
+/// The set-fields membership check (`set_field_ids.contains`) is applied as
 /// the FIRST predicate in the filter chain, before the `on_update` check and
 /// before allocating an owned [`OnUpdateRef`] (three `String` clones) — for
 /// the common no-op update (touching no FK-referenced field), every cached
-/// entry is rejected by this cheap local-map lookup alone.
+/// entry is rejected by this cheap local-set lookup alone. Each cached
+/// entry's named `parent_ref_field` is resolved to its numeric id through
+/// the parent table's tx-layered interner (`resolve_field_id_layered`), so
+/// membership is tested against the wire `set` document's `FieldId` keys.
 pub(crate) async fn discover_on_update_refs(
     resolver: &dyn BatchResolver,
     parent_table_ref: &TableRef,
-    set_fields: &shamir_collections::TFxMap<String, QueryValue>,
+    parent_table: &TableManager,
+    set_field_ids: &shamir_collections::TFxSet<u64>,
+    tx: &shamir_tx::TxContext,
 ) -> Result<Vec<OnUpdateRef>, BatchError> {
     let repo = resolver
         .resolve_repo(&parent_table_ref.repo)
@@ -72,17 +77,41 @@ pub(crate) async fn discover_on_update_refs(
         })?
         .by_parent(&parent_table_ref.table);
 
-    Ok(all_for_parent
+    let interner = parent_table
+        .interner()
+        .get()
+        .await
+        .map_err(|e| BatchError::QueryError {
+            alias: String::new(),
+            message: format!(
+                "fk_on_update: parent interner({}): {e}",
+                parent_table_ref.table
+            ),
+            code: Some("fk_on_update".to_string()),
+        })?;
+
+    let mut refs = Vec::new();
+    for e in all_for_parent
         .iter()
-        .filter(|e| set_fields.contains_key(&e.parent_ref_field))
         .filter(|e| e.on_update != FkAction::NoAction)
-        .map(|e| OnUpdateRef {
+    {
+        let Some(parent_ref_field_id) =
+            resolve_field_id_layered(interner, tx, &e.parent_ref_field).await
+        else {
+            continue;
+        };
+        if !set_field_ids.contains(&parent_ref_field_id) {
+            continue;
+        }
+        refs.push(OnUpdateRef {
             child_table: e.child_table.clone(),
             child_field: e.child_field.clone(),
             parent_ref_field: e.parent_ref_field.clone(),
+            parent_ref_field_id,
             action: e.on_update,
-        })
-        .collect())
+        });
+    }
+    Ok(refs)
 }
 
 // ── Scan helpers (mirrors fk_restrict.rs / fk_actions.rs) ────────────────────

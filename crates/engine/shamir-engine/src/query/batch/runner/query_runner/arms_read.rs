@@ -20,7 +20,9 @@ use crate::query::batch::batch_execute::{
 use crate::query::batch::result_size::ResultSize;
 use crate::query::batch::{BatchError, BatchOp, QueryEntry};
 use crate::query::filter::read_budget::ReadByteMeter;
-use crate::query::filter::{FilterContext, FilterValue, is_column_query_ref, resolve_query_ref_column};
+use crate::query::filter::{
+    is_column_query_ref, resolve_query_ref_column, FilterContext, FilterValue,
+};
 use crate::query::read::QueryResult;
 
 impl<'a> QueryRunner<'a> {
@@ -205,20 +207,29 @@ impl<'a> QueryRunner<'a> {
         //   $query @sub.alias_name[0].id  — walks value.alias_name[0].id
         //
         // Direct conversion (F5): drive the existing `Serialize` impls of
-        // `TMap<String, QueryResult>` / `QueryRecord` / `InsertedRecord`
+        // `TMap<u64, QueryResult>` / `QueryRecord` / `InsertedRecord`
         // into a `QueryValue` tree via `QueryValueSerializer` — same wire
         // shape the old msgpack round-trip produced, without the encode +
         // re-parse + re-allocate cost. See `query_value_serializer`.
         if self.scope.enforce_result_size() {
+            // TEMPORARY (size accounting only, not execution):
+            // `ResultSize::assembled` still keys on `u64` slots (out-of-write
+            // dependency in `result_size.rs`); re-key the OpSlot-keyed map so
+            // the byte charge is unchanged. Owner must update `assembled` to
+            // accept `TMap<OpSlot, QueryResult>` and this conversion removed.
+            let size_view: TMap<u64, QueryResult> = inner_results
+                .iter()
+                .map(|(slot, result)| (slot.0, result.clone()))
+                .collect();
             self.scope.charge_bytes(
                 ResultSize::result(&QueryResult::default())
-                    .saturating_add(ResultSize::assembled(&inner_results)),
+                    .saturating_add(ResultSize::assembled(&size_view)),
             )?;
         }
-        let mut sub_batch = BTreeMap::new();
-        for (slot, result) in &inner_results {
-            sub_batch.insert(OpSlot(*slot), result.clone());
-        }
+        let sub_batch: BTreeMap<OpSlot, QueryResult> = inner_results
+            .iter()
+            .map(|(slot, result)| (*slot, result.clone()))
+            .collect();
         Ok(QueryResult {
             value: Some(QueryResultValue::SubBatch(sub_batch)),
             ..QueryResult::default()
@@ -271,17 +282,16 @@ impl<'a> QueryRunner<'a> {
             // array, `$param`, nested `$cond`/`$expr`) resolves through the
             // normal scalar path and is expected to yield a
             // `QueryValue::List`.
-            let elements: Vec<QueryValue> =
-                if let FilterValue::QueryRef {
-                    reference: RefStep { op, steps },
-                } = &fe.over
-                {
-                    if is_column_query_ref(&fe.over) {
-                        match resolved_refs.get(&op.0) {
-                            Some(qr) => resolve_query_ref_column(qr, steps, &scratch),
-                            None => Vec::new(),
-                        }
-                    } else {
+            let elements: Vec<QueryValue> = if let FilterValue::QueryRef {
+                reference: RefStep { op, steps },
+            } = &fe.over
+            {
+                if is_column_query_ref(&fe.over) {
+                    match resolved_refs.get(&op.0) {
+                        Some(qr) => resolve_query_ref_column(qr, steps, &scratch),
+                        None => Vec::new(),
+                    }
+                } else {
                     match crate::query::filter::eval::resolve_filter_query(
                         &fe.over,
                         &dummy_record,
@@ -402,7 +412,8 @@ impl<'a> QueryRunner<'a> {
                     ResultSize::result(&QueryResult::default()).saturating_add(ResultSize::SHELL),
                 )?;
             }
-            let mut iterations: Vec<BTreeMap<OpSlot, QueryResult>> = Vec::with_capacity(elements.len());
+            let mut iterations: Vec<BTreeMap<OpSlot, QueryResult>> =
+                Vec::with_capacity(elements.len());
             for element in elements {
                 // #666 checkpoint: once per iteration, BEFORE recursing into
                 // the loop body — the canonical "many cheap iterations
@@ -526,15 +537,22 @@ impl<'a> QueryRunner<'a> {
                 // replacing the old msgpack round-trip — F5) — collected into
                 // a List, one entry per iteration (ADR Decision 2).
                 if self.scope.enforce_result_size() {
+                    // TEMPORARY (size accounting only): u64 re-key for
+                    // `ResultSize::assembled` — see the sub-batch arm.
+                    let size_view: TMap<u64, QueryResult> = inner_results
+                        .iter()
+                        .map(|(slot, result)| (slot.0, result.clone()))
+                        .collect();
                     self.scope.charge_bytes(
-                        ResultSize::ENTRY.saturating_add(ResultSize::assembled(&inner_results)),
+                        ResultSize::ENTRY.saturating_add(ResultSize::assembled(&size_view)),
                     )?;
                 }
-                let mut iteration = BTreeMap::new();
-                for (slot, result) in &inner_results {
-                    iteration.insert(OpSlot(*slot), result.clone());
-                }
-                iterations.push(iteration);
+                iterations.push(
+                    inner_results
+                        .iter()
+                        .map(|(slot, result)| (*slot, result.clone()))
+                        .collect::<BTreeMap<OpSlot, QueryResult>>(),
+                );
             }
 
             return Ok(QueryResult::with_value(QueryResultValue::Loop(iterations)));
