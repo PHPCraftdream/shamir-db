@@ -11,14 +11,14 @@
 
 use std::time::Instant;
 
-use shamir_engine::query::read::exec::{apply_order_by_qv, apply_pagination, apply_select_value};
+use shamir_engine_query::query::read::{apply_order_by_qv, apply_pagination, apply_select_value};
 use shamir_funclib::scalar_resolver::ScalarResolver;
 use shamir_query_types::read::{
     FieldId, FieldTarget, IdPath, OrderBy, OrderByItem, OrderDirection, Pagination, Select,
     SelectItem,
 };
 use shamir_types::core::interner::{Interner, InternerKey, TouchInd};
-use shamir_types::types::common::new_map_wc;
+use shamir_types::types::common::{new_map, new_map_wc};
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::{InnerValue, QueryValue};
 
@@ -93,13 +93,16 @@ fn main() {
             nulls: None,
         }],
     };
+    // ORDER BY targets source fields, not projected output slots: empty
+    // output-slot key map.
+    let slot_keys = new_map();
 
     // ── Run 1: Full apply_order_by_qv (production path) ──────────────
     let mut email_times = Vec::new();
     for i in 0..5 {
         let mut c = projected.clone();
         let t = Instant::now();
-        apply_order_by_qv(&mut c, &order_by_email);
+        apply_order_by_qv(&mut c, &order_by_email, &interner, &slot_keys);
         let e = t.elapsed();
         email_times.push(e);
         if i == 0 {
@@ -197,7 +200,7 @@ fn main() {
     for i in 0..5 {
         let mut c = projected.clone();
         let t = Instant::now();
-        apply_order_by_qv(&mut c, &order_by_score);
+        apply_order_by_qv(&mut c, &order_by_score, &interner, &slot_keys);
         let e = t.elapsed();
         score_times.push(e);
         if i == 0 {
@@ -213,7 +216,7 @@ fn main() {
 
     // ── Pagination ────────────────────────────────────────────────
     let mut c_pag = projected.clone();
-    apply_order_by_qv(&mut c_pag, &order_by_email);
+    apply_order_by_qv(&mut c_pag, &order_by_email, &interner, &slot_keys);
     let t_pag = Instant::now();
     let (limited, _) = apply_pagination(
         c_pag,

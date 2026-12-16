@@ -327,7 +327,7 @@ async fn a8_stage_time_capture_matches_full_decode_for_nested_value() {
         );
     let op = write::insert("items").row(doc).build(&scope).unwrap();
 
-    tbl.execute_insert_tx(&op, &mut tx, false, None, &Actor::System)
+    tbl.execute_insert_tx(&op, &mut tx, false, None, &Actor::System, 0)
         .await
         .expect("insert must stage successfully");
 

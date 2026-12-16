@@ -54,6 +54,7 @@ use shamir_engine::validator::schema::schema_validator::SchemaValidator;
 use shamir_engine::validator::schema::type_tag::TypeTag;
 use shamir_engine::validator::{ValidatorBinding, ValidatorRegistry, WriteOp};
 use shamir_query_builder::batch::Batch;
+use shamir_query_builder::dict::LocalFieldDictionary;
 use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
 use shamir_query_types::admin::FkAction;
@@ -185,6 +186,30 @@ async fn build_fixture(n: usize, with_index: bool) -> FkBenchResolver {
         .get()
         .await
         .expect("interner");
+
+    // Parent-table interner scope: the FK's parent FieldId and the fluent
+    // insert lowering must use ids from the PARENT table's own interner.
+    let parent_table = db
+        .get_table("default", "parent")
+        .await
+        .expect("get_table parent");
+    let parent_interner = parent_table
+        .interner_for_test()
+        .get()
+        .await
+        .expect("parent interner");
+    let touch = |name: &str| match parent_interner.touch_ind(name).expect("touch parent field") {
+        TouchInd::Exists(k) | TouchInd::New(k) => k,
+    };
+    let parent_id_key = touch("id");
+    let parent_name_key = touch("name");
+    let parent_scope = LocalFieldDictionary::from_pairs([
+        ("id", FieldId::new(parent_id_key.id()).unwrap()),
+        ("name", FieldId::new(parent_name_key.id()).unwrap()),
+    ])
+    .expect("parent scope");
+    let parent_id_field = FieldId::new(parent_id_key.id()).unwrap();
+
     let k_parent_id = match interner.touch_ind("parent_id").expect("touch parent_id") {
         TouchInd::Exists(k) | TouchInd::New(k) => k,
     };
@@ -194,7 +219,7 @@ async fn build_fixture(n: usize, with_index: bool) -> FkBenchResolver {
         constraints: Constraints {
             foreign_key: Some(ForeignKeyRef::with_on_delete(
                 "parent",
-                "id",
+                parent_id_field,
                 FkAction::Cascade,
             )),
             required: false,
@@ -235,7 +260,7 @@ async fn build_fixture(n: usize, with_index: bool) -> FkBenchResolver {
     // Seed two parents through the batch path (only 2 rows — cheap).
     let mut seed = Batch::new();
     seed.id(1);
-    seed.insert(
+    seed.try_insert(
         "p1",
         write::insert("parent").row(
             doc()
@@ -244,8 +269,10 @@ async fn build_fixture(n: usize, with_index: bool) -> FkBenchResolver {
                 .set("name", "cascade_target")
                 .unwrap(),
         ),
-    );
-    seed.insert(
+        &parent_scope,
+    )
+    .expect("build p1");
+    seed.try_insert(
         "p2",
         write::insert("parent").row(
             doc()
@@ -254,7 +281,9 @@ async fn build_fixture(n: usize, with_index: bool) -> FkBenchResolver {
                 .set("name", "survivor")
                 .unwrap(),
         ),
-    );
+        &parent_scope,
+    )
+    .expect("build p2");
     execute_batch(&seed.build(), &resolver, None, None, Actor::System, "bench")
         .await
         .expect("seed parents");

@@ -92,7 +92,7 @@ use bench_scale_tool::Harness;
 use shamir_engine::query::batch::{
     execute_batch as execute_batch_raw, AccessGate, AdminExecutor, Authorized, BatchError,
     BatchLimits, BatchOp, BatchRequest, BatchResolver, BatchResponse, FunctionInvoker, QueryEntry,
-    ResultEncoding, TableResolver,
+    TableResolver,
 };
 use shamir_engine::query::read::ReadQuery;
 use shamir_engine::repo::{BoxRepo, RepoInstance};
@@ -100,8 +100,8 @@ use shamir_engine::table::{TableConfig, TableManager};
 use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::query::Query;
 use shamir_query_builder::val::NavStepInput;
-use shamir_query_types::filter::Filter;
-use shamir_query_types::read::{FieldId, FieldTarget, IdPath, OpSlot};
+use shamir_query_types::filter::{Filter, FilterValue, ValueCompareOp};
+use shamir_query_types::read::{FieldId, OpSlot};
 use shamir_query_types::TableRef;
 use shamir_storage::error::DbResult;
 use shamir_storage::storage_in_memory::InMemoryRepo;
@@ -206,17 +206,15 @@ async fn dict_scope(table: &TableManager) -> Rc<dyn FieldResolver> {
     Rc::new(dict)
 }
 
-/// A `when` guard that always evaluates to `false` against `resolve_skip`'s
-/// empty synthetic record (`IsNotNull` on a field that structurally never
-/// exists there) -> the op is always skipped.
+/// A field-free `when` guard that always evaluates to `false`: literal
+/// `ValueCompare` (`1 == 2`) touches no record/field at all, so
+/// `resolve_skip` deterministically folds it to `false` -> the op is always
+/// skipped (same shape as the production `when_skip_tests.rs` guards).
 fn always_false_when() -> Filter {
-    Filter::IsNotNull {
-        field: FieldTarget::Source(
-            IdPath::new(vec![
-                FieldId::new(u64::MAX).expect("unknown field id is nonzero")
-            ])
-            .expect("unknown field id path is nonempty"),
-        ),
+    Filter::ValueCompare {
+        left: FilterValue::Int(1),
+        cmp: ValueCompareOp::Eq,
+        right: FilterValue::Int(2),
     }
 }
 

@@ -132,12 +132,10 @@ async fn fixture_with_action(action: FkAction) -> (WalkResolver, RepoInstance, R
     let interner = child_table.interner().get().await.unwrap();
     interner.touch_ind("parent_id").unwrap();
     let k_parent_id = interner.get_ind("parent_id").unwrap().id();
-    drop(interner);
     let parent_table = db.get_table("default", "parent").await.unwrap();
     let parent_interner = parent_table.interner().get().await.unwrap();
     parent_interner.touch_ind("id").unwrap();
     let k_ref_field = FieldId::new(parent_interner.get_ind("id").unwrap().id()).unwrap();
-    drop(parent_interner);
     let child_schema = SchemaValidator::new(vec![FieldRule {
         path: IdPath::new(vec![FieldId::new(k_parent_id).unwrap()]).unwrap(),
         ty: TypeTag::Int,

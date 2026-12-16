@@ -201,7 +201,7 @@ async fn stage_update(
         .build()
         .unwrap();
     let result = tbl
-        .execute_update_tx(&op, &ctx, tx, None, &shamir_types::access::Actor::System)
+        .execute_update_tx(&op, &ctx, tx, None, &shamir_types::access::Actor::System, 0)
         .await
         .unwrap();
     assert_eq!(

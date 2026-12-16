@@ -58,7 +58,7 @@ use shamir_engine::query::read::{
 use shamir_funclib::scalar_resolver::ScalarResolver;
 use shamir_query_types::read::{FieldId, FieldTarget, IdPath};
 use shamir_types::core::interner::{Interner, InternerKey, TouchInd};
-use shamir_types::types::common::new_map_wc;
+use shamir_types::types::common::{new_map, new_map_wc};
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::{InnerValue, QueryValue};
 
@@ -108,10 +108,15 @@ fn main() {
     let mut h = Harness::new("order_by_pipeline", env!("CARGO_MANIFEST_DIR"));
 
     // ── Setup ─────────────────────────────────────────────────────
-    let interner = Interner::new();
+    // Leaked so the bench closures can borrow it for `'static`
+    // (same pattern as `select_pipeline.rs`).
+    let interner: &'static Interner = Box::leak(Box::new(Interner::new()));
     for k in ["id", "name", "email", "score", "active", "created_at"] {
         let _ = interner.touch_ind(k);
     }
+    // ORDER BY targets source fields, not projected output slots: the
+    // output-slot key map stays empty.
+    let slot_keys = new_map();
 
     // 2_000 (was 100_000): see the module-level NOTE — the comparator-
     // lookup cost is linear in N, and every iteration also pays an
@@ -121,7 +126,7 @@ fn main() {
     // the relative phase breakdown.
     let n_records: u64 = 2_000;
     let raw_records: Vec<(RecordId, InnerValue)> = (0..n_records)
-        .map(|i| (RecordId::new(), make_record(&interner, i as u32)))
+        .map(|i| (RecordId::new(), make_record(interner, i as u32)))
         .collect();
 
     let select_all = Select {
@@ -133,14 +138,14 @@ fn main() {
     let projected: Vec<QueryValue> = apply_select_value(
         &raw_records,
         &select_all,
-        &interner,
+        interner,
         ScalarResolver::builtins_only(),
     )
     .unwrap();
 
     let order_by_score = OrderBy {
         items: vec![OrderByItem {
-            field: field(&interner, "score"),
+            field: field(interner, "score"),
             direction: OrderDirection::Asc,
             nulls: None,
         }],
@@ -148,7 +153,7 @@ fn main() {
 
     let order_by_email = OrderBy {
         items: vec![OrderByItem {
-            field: field(&interner, "email"),
+            field: field(interner, "email"),
             direction: OrderDirection::Asc,
             nulls: None,
         }],
@@ -162,7 +167,7 @@ fn main() {
             "order_by_indexed_field_limit_100/score_asc_limit_100",
             move || projected.clone(),
             move |mut recs| {
-                apply_order_by_qv(&mut recs, &order_by_score);
+                apply_order_by_qv(&mut recs, &order_by_score, interner, &slot_keys);
                 let limited = apply_pagination(
                     recs,
                     &Pagination::LimitOffset {
@@ -184,7 +189,7 @@ fn main() {
             "order_by_non_indexed_field_limit_100/email_asc_limit_100",
             move || projected.clone(),
             move |mut recs| {
-                apply_order_by_qv(&mut recs, &order_by_email);
+                apply_order_by_qv(&mut recs, &order_by_email, interner, &slot_keys);
                 let limited = apply_pagination(
                     recs,
                     &Pagination::LimitOffset {
@@ -206,7 +211,7 @@ fn main() {
             "order_by_non_indexed_field_full/email_asc_full",
             move || projected.clone(),
             move |mut recs| {
-                apply_order_by_qv(&mut recs, &order_by_email);
+                apply_order_by_qv(&mut recs, &order_by_email, interner, &slot_keys);
                 black_box(recs);
             },
         );
@@ -218,14 +223,14 @@ fn main() {
 
     let order_by_id = OrderBy {
         items: vec![OrderByItem {
-            field: field(&interner, "id"),
+            field: field(interner, "id"),
             direction: OrderDirection::Asc,
             nulls: None,
         }],
     };
     let order_by_active = OrderBy {
         items: vec![OrderByItem {
-            field: field(&interner, "active"),
+            field: field(interner, "active"),
             direction: OrderDirection::Asc,
             nulls: None,
         }],
@@ -233,12 +238,12 @@ fn main() {
     let order_by_multi = OrderBy {
         items: vec![
             OrderByItem {
-                field: field(&interner, "active"),
+                field: field(interner, "active"),
                 direction: OrderDirection::Asc,
                 nulls: None,
             },
             OrderByItem {
-                field: field(&interner, "email"),
+                field: field(interner, "email"),
                 direction: OrderDirection::Asc,
                 nulls: None,
             },
@@ -252,7 +257,7 @@ fn main() {
             "order_by_single_column_typed/id_i64_asc_full",
             move || projected.clone(),
             move |mut recs| {
-                apply_order_by_qv(&mut recs, &order_by_id);
+                apply_order_by_qv(&mut recs, &order_by_id, interner, &slot_keys);
                 black_box(recs);
             },
         );
@@ -264,7 +269,7 @@ fn main() {
             "order_by_single_column_typed/score_f64_asc_full",
             move || projected.clone(),
             move |mut recs| {
-                apply_order_by_qv(&mut recs, &order_by_score);
+                apply_order_by_qv(&mut recs, &order_by_score, interner, &slot_keys);
                 black_box(recs);
             },
         );
@@ -276,7 +281,7 @@ fn main() {
             "order_by_single_column_typed/email_str_asc_full",
             move || projected.clone(),
             move |mut recs| {
-                apply_order_by_qv(&mut recs, &order_by_email);
+                apply_order_by_qv(&mut recs, &order_by_email, interner, &slot_keys);
                 black_box(recs);
             },
         );
@@ -288,7 +293,7 @@ fn main() {
             "order_by_single_column_typed/active_bool_asc_full",
             move || projected.clone(),
             move |mut recs| {
-                apply_order_by_qv(&mut recs, &order_by_active);
+                apply_order_by_qv(&mut recs, &order_by_active, interner, &slot_keys);
                 black_box(recs);
             },
         );
@@ -301,7 +306,7 @@ fn main() {
             "order_by_multi_column/active_then_email_asc_full",
             move || projected.clone(),
             move |mut recs| {
-                apply_order_by_qv(&mut recs, &order_by_multi);
+                apply_order_by_qv(&mut recs, &order_by_multi, interner, &slot_keys);
                 black_box(recs);
             },
         );

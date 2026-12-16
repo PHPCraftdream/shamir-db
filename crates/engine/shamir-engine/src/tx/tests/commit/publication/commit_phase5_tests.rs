@@ -670,7 +670,7 @@ async fn committed_tx_multi_table_hnsw_vectors_each_searchable() {
     tbl1.create_index_v2(&vector_index_op(&tbl1).await)
         .await
         .unwrap();
-    tbl.create_index_v2(&vector_index_op_2(&tbl2).await)
+    tbl2.create_index_v2(&vector_index_op_2(&tbl2).await)
         .await
         .unwrap();
 

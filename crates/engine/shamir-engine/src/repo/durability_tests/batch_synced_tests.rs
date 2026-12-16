@@ -59,7 +59,6 @@ async fn request_synced_makes_its_write_immediately_servable() {
         "name".to_string(),
         interner.get_ind("name").unwrap().id(),
     )]);
-    drop(interner);
     let mut batch = Batch::new();
     batch
         .transactional()
