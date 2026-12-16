@@ -465,10 +465,22 @@ async fn transactional_insert_child_with_index_then_delete_parent_restrict_sees_
                  should still block the parent delete via the index fast-path's \
                  staged-overlay fallback), but it committed: {info:?}"
             );
-            let reason = info.reason.as_deref().unwrap_or("");
+            // `TransactionInfo.reason` is a structured `WireFault`, not free
+            // text: the debug-string abort reason is not retained on the wire,
+            // and `fk_restrict` has no `WireFaultCode` wire number, so the
+            // stable code string cannot survive as text here. The
+            // machine-readable discriminator on this path is `abort_code`
+            // (populated from the aborting op's stable code); the literal
+            // `fk_restrict` string proof lives in the `Err` arm below and in
+            // `fk_restrict_tests.rs`.
             assert!(
-                reason.contains("fk_restrict"),
-                "expected abort reason to contain 'fk_restrict', got: {reason}"
+                info.reason.is_some(),
+                "aborted tx must carry a WireFault reason: {info:?}"
+            );
+            assert!(
+                info.abort_code.is_some(),
+                "expected abort_code to record the aborting op's stable code \
+                 (fk_restrict abort), got: {info:?}"
             );
         }
         Err(e) => {

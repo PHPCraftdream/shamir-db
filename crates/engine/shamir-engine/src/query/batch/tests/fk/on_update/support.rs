@@ -8,7 +8,7 @@ use shamir_query_builder::write::field_dictionary::LocalFieldDictionary;
 use shamir_query_builder::write::Doc;
 use shamir_query_builder::Query;
 use shamir_query_types::admin::FkAction;
-use shamir_query_types::read::{FieldId, OpSlot, QueryRecord};
+use shamir_query_types::read::{FieldId, IdPath, OpSlot, QueryRecord};
 use shamir_query_types::wire::codec::wire_decode;
 use shamir_query_types::write::DVal;
 use shamir_types::access::Actor;
@@ -61,6 +61,27 @@ impl BatchResolver for FkTestResolver {
     }
 }
 
+/// Intern `names` into the repo's shared field interner (idempotent) and
+/// persist, returning the `FieldId`s in the same order as `names`. All names
+/// used by the FK fixtures (child field + referenced parent field) live in
+/// the same per-repo interner, so interning through any table of the repo is
+/// sufficient.
+pub(super) fn intern_field_ids(db: &DbInstance, table_name: &str, names: &[&str]) -> Vec<FieldId> {
+    let mut table = futures::executor::block_on(db.get_table("default", table_name)).unwrap();
+    let interner = futures::executor::block_on(table.interner().get()).unwrap();
+    let ids = names
+        .iter()
+        .map(|name| {
+            let id = match interner.touch_ind(*name).unwrap() {
+                TouchInd::Exists(k) | TouchInd::New(k) => k.id(),
+            };
+            FieldId::new(id).expect("nonzero field id")
+        })
+        .collect();
+    futures::executor::block_on(table.interner().persist()).unwrap();
+    ids
+}
+
 /// Bind a `SchemaValidator` with a single FK field to a child table.
 ///
 /// `validator_id` MUST be unique across the parallel test suite to avoid the
@@ -79,13 +100,12 @@ pub(super) fn bind_fk_validator(
     on_update: FkAction,
     nullable: bool,
 ) {
+    let ids = intern_field_ids(db, table_name, &[field, ref_field]);
     let schema = SchemaValidator::new(vec![FieldRule {
-        path: vec![field.to_string()],
+        path: IdPath::new(vec![ids[0]]).expect("nonempty field path"),
         ty: TypeTag::Int,
         constraints: Constraints {
-            foreign_key: Some(ForeignKeyRef::with_on_update(
-                ref_table, ref_field, on_update,
-            )),
+            foreign_key: Some(ForeignKeyRef::with_on_update(ref_table, ids[1], on_update)),
             required: !nullable,
             nullable,
             ..Default::default()

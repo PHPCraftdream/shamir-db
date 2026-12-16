@@ -70,7 +70,7 @@ impl BatchResolver for FkTestResolver {
 /// the same per-repo interner, so interning through any table of the repo is
 /// sufficient.
 pub(super) fn intern_field_ids(db: &DbInstance, table_name: &str, names: &[&str]) -> Vec<FieldId> {
-    let mut table = futures::executor::block_on(db.get_table("default", table_name)).unwrap();
+    let table = futures::executor::block_on(db.get_table("default", table_name)).unwrap();
     let interner = futures::executor::block_on(table.interner().get()).unwrap();
     let ids = names
         .iter()

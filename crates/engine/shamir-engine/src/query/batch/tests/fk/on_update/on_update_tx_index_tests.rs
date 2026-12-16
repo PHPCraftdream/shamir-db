@@ -759,7 +759,7 @@ async fn on_update_noop_after_cache_warm_skips_child_table_resolve() {
     // cache warm, NONE of these may resolve `child` again.
     for i in 0..5u32 {
         let mut b = Batch::new();
-        b.id(2 + i);
+        b.id(u64::from(2_u32 + i));
         b.try_update(
             "noop",
             write::update("parent")

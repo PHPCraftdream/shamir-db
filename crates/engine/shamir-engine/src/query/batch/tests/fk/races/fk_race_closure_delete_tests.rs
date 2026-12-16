@@ -62,11 +62,14 @@ use shamir_query_builder::write::doc;
 use shamir_query_types::admin::FkAction;
 use shamir_query_types::read::FieldId;
 use shamir_query_types::write::DVal;
+use shamir_tx::predicate_set::PredicateDep;
+use shamir_tx::tx_context::TxContext;
+use shamir_tx::{IsolationLevel, TxId};
 use shamir_types::access::Actor;
 
 use super::support::{
     assert_never_interned_and_first_unused_id, make_scope, row_count, setup_race_test,
-    InjectedWriter, TxTestResolver,
+    setup_race_test_never_interned, InjectedWriter, TxTestResolver,
 };
 use crate::query::batch::execute_batch_unchecked as execute_batch;
 
@@ -436,12 +439,14 @@ async fn resolved_race_retried_transparently_no_client_visible_error() {
 
 #[tokio::test]
 async fn never_interned_child_field_still_records_predicate_and_catches_race() {
-    let (resolver, repo) = setup_race_test(FkAction::Restrict).await;
-    // Review fix: repo tables SHARE one interner, so the scope here must
-    // touch ONLY the parent's own fields ("id", "name"). The previous
-    // revision also passed "parent_id"/"label", which `make_scope`'s
-    // `touch_ind` globally interned — silently voiding this test's
-    // never-interned-FK-field precondition before the race ever ran.
+    // Dedicated setup: unlike `setup_race_test` (which `intern_field_ids`es
+    // child `parent_id` and would void this test's never-interned
+    // precondition), this helper publishes only parent "id"/"name" and
+    // derives the FK candidate id as `max_published_id() + 1` — the SAME id
+    // the child schema path uses and the writer later publishes via
+    // `fields_to_intern` (review-conflict resolution: schema path and
+    // writer-exposed id must be exactly one id).
+    let (resolver, repo, fk_field_id) = setup_race_test_never_interned(FkAction::Restrict).await;
     let (scope, _) = make_scope(&resolver, "parent", &["id", "name"]).await;
 
     // Seed the parent WITHOUT ever writing a row to `child` — so `child`'s
@@ -451,9 +456,20 @@ async fn never_interned_child_field_still_records_predicate_and_catches_race() {
     // are guaranteed never interned (nothing above `max_published_id()`).
     let unused_base =
         assert_never_interned_and_first_unused_id(&repo, "child", &["parent_id", "label"]).await;
-    let parent_id_fid = FieldId::new(unused_base).expect("nonzero field id");
-    let label_fid =
-        FieldId::new(unused_base.checked_add(1).expect("field id overflow")).expect("nonzero id");
+    // The schema's FK candidate id must be exactly the live first-unused id.
+    assert_eq!(
+        unused_base,
+        fk_field_id.get(),
+        "FK candidate id (schema path & writer) must equal max_published_id()+1"
+    );
+    let parent_id_fid = fk_field_id;
+    let label_fid = FieldId::new(
+        parent_id_fid
+            .get()
+            .checked_add(1)
+            .expect("field id overflow"),
+    )
+    .expect("nonzero id");
     let mut b = Batch::new();
     b.id(1);
     b.try_insert(
@@ -477,6 +493,97 @@ async fn never_interned_child_field_still_records_predicate_and_catches_race() {
     let child_table_pre = repo.get_table("child").await.unwrap();
     assert_eq!(row_count(&child_table_pre).await, 0);
 
+    // ------------------------------------------------------------------
+    // Independent predicate-set oracle — direct `check_fk_restrict` probe.
+    //
+    // The end-to-end assertions below can only observe the IMPLICIT tx that
+    // `execute_batch` hides. This oracle is deliberately separate: it calls
+    // the production RESTRICT gate directly on a manually-created
+    // Serializable `TxContext`, while the child FK field spelling is still
+    // unpublished, and inspects `tx.predicate_set` itself. If the F-28 Step
+    // 5 fix in `child_has_reference` (the unconditional `list_stream_tx`
+    // construction) ever reverts, the scan short-circuits before recording
+    // the `TableScan` predicate — but the RI barrier (recorded at
+    // `any_child_references` ENTRY, before the field-id gate) would still
+    // fire. Asserting BOTH, as distinct sets, catches exactly that
+    // reversion shape.
+    //
+    // Re-run the lookup-only probe immediately before the call — this both
+    // re-asserts the never-interned precondition and guarantees no child
+    // `parent_id` interning happened since seeding (setup here never arms a
+    // writer or touches `fields_to_intern`, so nothing could have).
+    assert_never_interned_and_first_unused_id(&repo, "child", &["parent_id"]).await;
+    let parent_table = repo.get_table("parent").await.unwrap();
+    let child_token = child_table_pre.table_token();
+    let mut probe_tx = TxContext::new(TxId::new(4200), 0, 0, IsolationLevel::Serializable);
+    // Control: the predicate set must be empty BEFORE the probe call, so a
+    // hit afterwards is attributable to the call itself.
+    assert!(
+        probe_tx.predicate_set.is_empty(),
+        "control: predicate_set must be empty before the direct probe"
+    );
+    assert!(
+        probe_tx.ri_barrier_tokens_is_empty(),
+        "control: ri_barrier_tokens must be empty before the direct probe"
+    );
+    let info = parent_table.info_store_read_view();
+    let refs = new_map();
+    let ctx = info.filter_context(&refs).await.unwrap();
+    crate::query::batch::fk_restrict::check_fk_restrict(
+        &resolver,
+        &crate::query::TableRef::with_repo("default", "parent"),
+        &parent_table,
+        &filter::eq(scope.as_ref(), "id", 1_i64).unwrap(),
+        &ctx,
+        "probe",
+        &probe_tx,
+    )
+    .await
+    .expect(
+        "direct RESTRICT probe must pass — no child row exists to reference \
+         the parent",
+    );
+
+    // The scan must have recorded a TableScan predicate on the CHILD table
+    // despite the unresolved field id.
+    let mut table_scan_tokens = Vec::new();
+    probe_tx.predicate_set.with_iter(|dep| {
+        if let PredicateDep::TableScan { table_token } = dep {
+            table_scan_tokens.push(*table_token);
+        }
+    });
+    assert!(
+        table_scan_tokens.contains(&child_token),
+        "RESTRICT scan must record a TableScan predicate on the child table \
+         even though its FK field was never interned, got: {table_scan_tokens:?}"
+    );
+    // The RI barrier is recorded by the SAME call but into a DIFFERENT set
+    // (`ri_barrier_tokens`) — assert it separately, so the oracle catches a
+    // reversion where the barrier still fires but the scan/predicate no
+    // longer does.
+    let mut ri_tokens = Vec::new();
+    probe_tx.ri_barrier_tokens.iter_sync(|&token| {
+        ri_tokens.push(token);
+        true
+    });
+    assert!(
+        ri_tokens.contains(&child_token),
+        "the same probe call must record the RI barrier on the child table, \
+         got: {ri_tokens:?}"
+    );
+    drop(probe_tx);
+    // End of predicate-set oracle — the precondition (never-interned FK
+    // field, zero child rows) is preserved; the end-to-end race continues
+    // below with the same setup.
+    // ------------------------------------------------------------------
+
+    // Re-run the lookup-only absence check immediately before arming the
+    // writer — the direct probe must not have interned anything either.
+    assert_eq!(
+        assert_never_interned_and_first_unused_id(&repo, "child", &["parent_id", "label"]).await,
+        unused_base,
+        "the direct probe must not intern the child's FK field before the writer is armed"
+    );
     // Arm the injected writer: the FIRST EVER row in `child`, referencing
     // the parent — this is exactly the moment "parent_id" gets interned,
     // racing the outer delete's scan.

@@ -33,7 +33,7 @@ use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
 use shamir_query_builder::write::field_dictionary::LocalFieldDictionary;
 use shamir_query_types::admin::FkAction;
-use shamir_query_types::read::{FieldId, OpSlot};
+use shamir_query_types::read::{FieldId, IdPath, OpSlot};
 use shamir_types::access::Actor;
 use shamir_types::core::interner::TouchInd;
 use shamir_types::types::record_id::RecordId;
@@ -196,14 +196,19 @@ async fn setup_no_fk() -> FkTestResolver {
 
 /// Bind (or replace, via a fresh validator_id) a SchemaValidator with a
 /// single `foreign_key` field on the child table.
-fn bind_restrict_fk(resolver: &FkTestResolver, validator_id: RecordId) {
+async fn bind_restrict_fk(resolver: &FkTestResolver, validator_id: RecordId) {
+    let repo = resolver.db.get_repo(&resolver.repo).unwrap();
+    // Same repo-shared interner as `super::support::intern_field_ids`; reuse
+    // that helper directly — [0] = parent's referenced `id`, [1] = child's
+    // `parent_id`.
+    let fk_ids = super::support::intern_field_ids(&repo, "child", &["id", "parent_id"]).await;
     let schema = SchemaValidator::new(vec![FieldRule {
-        path: vec!["parent_id".to_string()],
+        path: IdPath::new(vec![fk_ids[1]]).unwrap(),
         ty: TypeTag::Int,
         constraints: Constraints {
             foreign_key: Some(ForeignKeyRef::with_on_delete(
                 "parent",
-                "id",
+                fk_ids[0],
                 FkAction::Restrict,
             )),
             required: true,
@@ -223,10 +228,9 @@ fn bind_restrict_fk(resolver: &FkTestResolver, validator_id: RecordId) {
         priority: 1000,
     };
 
-    let mut child_table =
-        futures::executor::block_on(resolver.db.get_table("default", "child")).unwrap();
+    let mut child_table = resolver.db.get_table("default", "child").await.unwrap();
     child_table.set_validator_registry(Arc::clone(&resolver.registry));
-    futures::executor::block_on(child_table.add_validator_binding(binding)).unwrap();
+    child_table.add_validator_binding(binding).await.unwrap();
 }
 
 /// Touch `fields` into `table`'s interner (idempotent) and build a
@@ -337,7 +341,7 @@ async fn cache_reflects_newly_added_fk_reference() {
     // mutation happening after the cache was already warmed empty.
     insert_parent(&resolver, 2).await;
     insert_child(&resolver, 2).await;
-    bind_restrict_fk(&resolver, RecordId::from_ts(9101));
+    bind_restrict_fk(&resolver, RecordId::from_ts(9101)).await;
 
     // The cache is NOT invalidated by directly mutating validator bindings
     // in this test harness (only `ShamirDb::compile_table_schema` calls
@@ -376,7 +380,7 @@ async fn cache_reflects_newly_added_fk_reference() {
 async fn cache_reflects_removed_fk_reference() {
     let resolver = setup_no_fk().await;
     let validator_id = RecordId::from_ts(9102);
-    bind_restrict_fk(&resolver, validator_id);
+    bind_restrict_fk(&resolver, validator_id).await;
 
     insert_parent(&resolver, 1).await;
     insert_child(&resolver, 1).await;
@@ -428,7 +432,7 @@ async fn cache_reflects_removed_fk_reference() {
 #[tokio::test]
 async fn repeated_deletes_do_not_rerun_discovery_scan() {
     let resolver = setup_no_fk().await;
-    bind_restrict_fk(&resolver, RecordId::from_ts(9103));
+    bind_restrict_fk(&resolver, RecordId::from_ts(9103)).await;
 
     // Seed 3 parent rows, each with a referencing child, so 3 independent
     // deletes can each hit the RESTRICT gate without running out of rows.

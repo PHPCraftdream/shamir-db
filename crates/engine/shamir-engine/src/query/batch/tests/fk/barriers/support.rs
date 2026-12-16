@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use shamir_query_builder::write::field_dictionary::LocalFieldDictionary;
 use shamir_query_types::admin::FkAction;
+use shamir_query_types::read::core::field_path::IdPath;
 use shamir_query_types::read::FieldId;
 use shamir_types::access::Actor;
 use shamir_types::core::interner::TouchInd;
@@ -153,6 +154,29 @@ pub(super) async fn make_scope(
     Rc::new(LocalFieldDictionary::from_pairs(pairs).unwrap())
 }
 
+/// Intern the exact FK names into the repo interner and return the typed
+/// ids: (`parent_id` path segment for the child rule, `id` for the
+/// `ForeignKeyRef.ref_field` on `parent`). Idempotent — safe to call from
+/// both setup helpers.
+async fn intern_fk_ids(db: &DbInstance) -> (IdPath, FieldId) {
+    async fn touch(table: &crate::table::TableManager, name: &str) -> FieldId {
+        let interner = table.interner().get().await.unwrap();
+        let id = match interner.touch_ind(name).unwrap() {
+            TouchInd::Exists(k) | TouchInd::New(k) => k.id(),
+        };
+        table.interner().persist().await.unwrap();
+        FieldId::new(id).expect("nonzero field id")
+    }
+    let parent = db.get_table("default", "parent").await.unwrap();
+    let child = db.get_table("default", "child").await.unwrap();
+    let parent_id = touch(&child, "parent_id").await;
+    let id = touch(&parent, "id").await;
+    (
+        IdPath::new(vec![parent_id]).expect("single-segment id path"),
+        id,
+    )
+}
+
 /// Build a parent/child test environment with a bound FK (`on_delete` per
 /// `action`), mirroring `fk_race_closure_tests.rs::setup_race_test` exactly.
 pub(super) async fn setup_race_test(
@@ -167,11 +191,12 @@ pub(super) async fn setup_race_test(
     let repo = db.get_repo("default").unwrap();
 
     let registry = Arc::new(ValidatorRegistry::new());
+    let (path, parent_id) = intern_fk_ids(&db).await;
     let child_schema = SchemaValidator::new(vec![FieldRule {
-        path: vec!["parent_id".to_string()],
+        path,
         ty: TypeTag::Int,
         constraints: Constraints {
-            foreign_key: Some(ForeignKeyRef::with_on_delete("parent", "id", action)),
+            foreign_key: Some(ForeignKeyRef::with_on_delete("parent", parent_id, action)),
             required: true,
             ..Default::default()
         },
@@ -227,11 +252,12 @@ pub(super) async fn setup_race_test_on_update(
     let repo = db.get_repo("default").unwrap();
 
     let registry = Arc::new(ValidatorRegistry::new());
+    let (path, parent_id) = intern_fk_ids(&db).await;
     let child_schema = SchemaValidator::new(vec![FieldRule {
-        path: vec!["parent_id".to_string()],
+        path,
         ty: TypeTag::Int,
         constraints: Constraints {
-            foreign_key: Some(ForeignKeyRef::with_on_update("parent", "id", action)),
+            foreign_key: Some(ForeignKeyRef::with_on_update("parent", parent_id, action)),
             nullable: true,
             ..Default::default()
         },
