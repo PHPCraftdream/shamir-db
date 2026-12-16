@@ -21,7 +21,7 @@ use bench_scale_tool::Harness;
 use shamir_engine::query::filter::FilterContext;
 use shamir_engine::query::read::exec::apply_group_by;
 use shamir_engine::query::read::{Select, SelectItem};
-use shamir_query_types::read::{AggFunc, AggregateField, GroupBy};
+use shamir_query_types::read::{AggFunc, AggregateField, FieldId, GroupBy, IdPath, OutputSlot};
 use shamir_types::core::interner::{Interner, TouchInd};
 use shamir_types::types::common::{new_map_wc, TMap};
 use shamir_types::types::record_id::RecordId;
@@ -70,22 +70,31 @@ fn main() {
     let ctx: &'static FilterContext<'static> =
         Box::leak(Box::new(FilterContext::new(interner, empty_refs)));
 
+    let fid = |name: &str| {
+        FieldId::new(interner.touch_ind(name).unwrap().into_key().id())
+            .expect("interner ids are nonzero")
+    };
+    let id_path = |name: &str| IdPath::new(vec![fid(name)]).expect("paths are nonempty");
+
     let group_by_age = GroupBy {
-        fields: vec![vec!["age".to_string()]],
+        fields: vec![id_path("age")],
         having: None,
+        output_slots: vec![OutputSlot(0)],
     };
     let group_by_city = GroupBy {
-        fields: vec![vec!["city".to_string()]],
+        fields: vec![id_path("city")],
         having: None,
+        output_slots: vec![OutputSlot(0)],
     };
     let group_by_two = GroupBy {
-        fields: vec![vec!["city".to_string()], vec!["age".to_string()]],
+        fields: vec![id_path("city"), id_path("age")],
         having: None,
+        output_slots: vec![OutputSlot(0), OutputSlot(1)],
     };
 
     let select = Select {
         items: vec![SelectItem::CountAll {
-            alias: Some("count".to_string()),
+            alias: OutputSlot(0),
         }],
         distinct: false,
     };
@@ -94,34 +103,34 @@ fn main() {
     let select_multi = Select {
         items: vec![
             SelectItem::CountAll {
-                alias: Some("count".to_string()),
+                alias: OutputSlot(0),
             },
             SelectItem::Aggregate {
                 func: AggFunc::Sum,
-                field: AggregateField::Field(vec!["age".to_string()]),
+                field: AggregateField::Field(id_path("age")),
                 input: None,
-                alias: Some("sum_age".to_string()),
+                alias: OutputSlot(1),
                 distinct: false,
             },
             SelectItem::Aggregate {
                 func: AggFunc::Avg,
-                field: AggregateField::Field(vec!["age".to_string()]),
+                field: AggregateField::Field(id_path("age")),
                 input: None,
-                alias: Some("avg_age".to_string()),
+                alias: OutputSlot(2),
                 distinct: false,
             },
             SelectItem::Aggregate {
                 func: AggFunc::Min,
-                field: AggregateField::Field(vec!["age".to_string()]),
+                field: AggregateField::Field(id_path("age")),
                 input: None,
-                alias: Some("min_age".to_string()),
+                alias: OutputSlot(3),
                 distinct: false,
             },
             SelectItem::Aggregate {
                 func: AggFunc::Max,
-                field: AggregateField::Field(vec!["age".to_string()]),
+                field: AggregateField::Field(id_path("age")),
                 input: None,
-                alias: Some("max_age".to_string()),
+                alias: OutputSlot(4),
                 distinct: false,
             },
         ],

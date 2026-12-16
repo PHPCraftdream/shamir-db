@@ -27,11 +27,13 @@ use shamir_engine::query::batch::{
 use shamir_engine::query::filter::{Filter, FilterValue};
 use shamir_engine::repo::{BoxRepo, RepoInstance};
 use shamir_engine::table::{TableConfig, TableManager};
+use shamir_query_types::read::{FieldId, FieldTarget, IdPath};
 use shamir_query_types::write::{InsertOp, UpdateOp};
 use shamir_query_types::TableRef;
 use shamir_storage::error::DbResult;
 use shamir_storage::storage_in_memory::InMemoryRepo;
 use shamir_types::access::{AccessError, Action, Actor, ResourcePath};
+use shamir_types::core::interner::TouchInd;
 use shamir_types::mpack;
 use shamir_types::types::common::new_map;
 
@@ -87,6 +89,13 @@ impl BatchResolver for Resolver {
     }
 }
 
+async fn key_id(tbl: &TableManager, name: &str) -> u64 {
+    let interner = tbl.interner_for_test().get().await.unwrap();
+    match interner.touch_ind(name).unwrap() {
+        TouchInd::Exists(k) | TouchInd::New(k) => k.id(),
+    }
+}
+
 fn main() {
     let mut h = Harness::new("p1099_touched_probe", env!("CARGO_MANIFEST_DIR"));
 
@@ -119,6 +128,7 @@ fn main() {
                 tbl.create_unique_index("uniq_email", &["email"])
                     .await
                     .unwrap();
+                let score_id = key_id(&tbl, "score").await;
                 drop(tbl);
 
                 let resolver = Resolver {
@@ -181,7 +191,9 @@ fn main() {
                         op: BatchOp::Update(UpdateOp {
                             update: TableRef::new("users"),
                             where_clause: Some(Filter::Gt {
-                                field: vec!["score".to_string()],
+                                field: FieldTarget::Source(
+                                    IdPath::new(vec![FieldId::new(score_id).unwrap()]).unwrap(),
+                                ),
                                 value: FilterValue::Int(0),
                             }),
                             set: update_values,

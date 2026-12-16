@@ -85,6 +85,7 @@
 //! **not** addressed here — all measurements above rely exclusively on
 //! `IsNull`/`IsNotNull` guards, per the brief.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use bench_scale_tool::Harness;
@@ -96,8 +97,11 @@ use shamir_engine::query::batch::{
 use shamir_engine::query::read::ReadQuery;
 use shamir_engine::repo::{BoxRepo, RepoInstance};
 use shamir_engine::table::{TableConfig, TableManager};
+use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::query::Query;
+use shamir_query_builder::val::NavStepInput;
 use shamir_query_types::filter::Filter;
+use shamir_query_types::read::{FieldId, FieldTarget, IdPath};
 use shamir_query_types::TableRef;
 use shamir_storage::error::DbResult;
 use shamir_storage::storage_in_memory::InMemoryRepo;
@@ -186,22 +190,46 @@ async fn make_repo_with_rows(n_rows: usize) -> RepoInstance {
     instance
 }
 
+/// Explicit dictionary scope lowered from the actual fixture interner
+/// (FK1: textual field spellings must resolve to published `FieldId`s; the
+/// builder refuses unknown spellings rather than minting ids). Only `city`
+/// is needed — every scoped `where_eq` and DataFlow `field` step below
+/// touches exactly that spelling.
+async fn dict_scope(table: &TableManager) -> Rc<dyn FieldResolver> {
+    let interner = table.interner_for_test().get().await.unwrap();
+    let key = match interner.touch_ind("city").unwrap() {
+        shamir_types::core::interner::TouchInd::Exists(k)
+        | shamir_types::core::interner::TouchInd::New(k) => k,
+    };
+    let mut dict = LocalFieldDictionary::new();
+    dict.touch("city", FieldId::new(key.id()).unwrap()).unwrap();
+    Rc::new(dict)
+}
+
 /// A `when` guard that always evaluates to `false` against `resolve_skip`'s
 /// empty synthetic record (`IsNotNull` on a field that structurally never
 /// exists there) -> the op is always skipped.
 fn always_false_when() -> Filter {
     Filter::IsNotNull {
-        field: vec!["never_present_field".to_string()],
+        field: FieldTarget::Source(
+            IdPath::new(vec![
+                FieldId::new(u64::MAX).expect("unknown field id is nonzero")
+            ])
+            .expect("unknown field id path is nonempty"),
+        ),
     }
 }
 
 /// Build a batch of `n` mutually independent `Read` ops. If `skip_half` is
 /// set, the first half carry an always-false `when` (skipped), the second
 /// half carry no `when` at all (always executes).
-fn build_read_batch(n: usize, skip_half: bool) -> BatchRequest {
+fn build_read_batch(n: usize, skip_half: bool, scope: Rc<dyn FieldResolver>) -> BatchRequest {
     let mut queries = new_map();
     for i in 0..n {
-        let read_q: ReadQuery = Query::from("rows").where_eq("city", "Jerusalem").into();
+        let read_q: ReadQuery = Query::from("rows")
+            .with_scope(Rc::clone(&scope))
+            .where_eq("city", "Jerusalem")
+            .unwrap_build();
         let when = if skip_half && i < n / 2 {
             Some(always_false_when())
         } else {
@@ -240,26 +268,29 @@ fn build_read_batch(n: usize, skip_half: bool) -> BatchRequest {
 /// value, so the planner places them into 5 sequential stages. If
 /// `skip_first` is set, `a` carries an always-false `when`, which must
 /// cascade-skip `b`..`e` through the DataFlow edges without error.
-fn build_chain_batch(skip_first: bool) -> BatchRequest {
+fn build_chain_batch(skip_first: bool, scope: Rc<dyn FieldResolver>) -> BatchRequest {
     let mut b = shamir_query_builder::batch::Batch::new();
     b.id(1);
-    let a = b.query("a", Query::from("rows").where_eq("city", "Jerusalem"));
-    let bb = b.query(
-        "b",
-        Query::from("rows").where_eq("city", a.first().field("city")),
-    );
-    let c = b.query(
-        "c",
-        Query::from("rows").where_eq("city", bb.first().field("city")),
-    );
-    let d = b.query(
-        "d",
-        Query::from("rows").where_eq("city", c.first().field("city")),
-    );
-    b.query(
-        "e",
-        Query::from("rows").where_eq("city", d.first().field("city")),
-    );
+    let q = |scope: &Rc<dyn FieldResolver>| Query::from("rows").with_scope(Rc::clone(scope));
+    let city = |scope: &Rc<dyn FieldResolver>, h: &shamir_query_builder::batch::Handle| {
+        h.first()
+            .field(scope.as_ref(), [NavStepInput::Key("city".to_string())])
+            .expect("fixture interner always resolves `city`")
+    };
+    let a = b
+        .try_query("a", q(&scope).where_eq("city", "Jerusalem"))
+        .expect("fixture interner always resolves `city`");
+    let bb = b
+        .try_query("b", q(&scope).where_eq("city", city(&scope, &a)))
+        .expect("fixture interner always resolves `city`");
+    let c = b
+        .try_query("c", q(&scope).where_eq("city", city(&scope, &bb)))
+        .expect("fixture interner always resolves `city`");
+    let d = b
+        .try_query("d", q(&scope).where_eq("city", city(&scope, &c)))
+        .expect("fixture interner always resolves `city`");
+    b.try_query("e", q(&scope).where_eq("city", city(&scope, &d)))
+        .expect("fixture interner always resolves `city`");
     let mut req = b.build();
     if skip_first {
         req.queries.get_mut("a").unwrap().when = Some(always_false_when());
@@ -278,11 +309,13 @@ fn main() {
     // ── half_skipped_50 — 25 ops always-`when`-skipped, 25 unconditional ──
     {
         let repo = rt.block_on(make_repo_with_rows(200));
+        let table = rt.block_on(repo.get_table("rows")).unwrap();
+        let scope = rt.block_on(dict_scope(&table));
         h.bench_batched_async(
             "when_skip/half_skipped_50",
             move || {
                 let resolver = Resolver { repo: repo.clone() };
-                let request = build_read_batch(50, true);
+                let request = build_read_batch(50, true, Rc::clone(&scope));
                 async move { (resolver, request) }
             },
             move |(resolver, request)| async move {
@@ -299,11 +332,13 @@ fn main() {
     // `batch_stage/reads_50` — same shape, same row count.)
     {
         let repo = rt.block_on(make_repo_with_rows(200));
+        let table = rt.block_on(repo.get_table("rows")).unwrap();
+        let scope = rt.block_on(dict_scope(&table));
         h.bench_batched_async(
             "when_skip/all_unconditional_50",
             move || {
                 let resolver = Resolver { repo: repo.clone() };
-                let request = build_read_batch(50, false);
+                let request = build_read_batch(50, false, Rc::clone(&scope));
                 async move { (resolver, request) }
             },
             move |(resolver, request)| async move {
@@ -319,11 +354,13 @@ fn main() {
     // skip through real `$query` DataFlow edges ──────────────────────────
     {
         let repo = rt.block_on(make_repo_with_rows(200));
+        let table = rt.block_on(repo.get_table("rows")).unwrap();
+        let scope = rt.block_on(dict_scope(&table));
         h.bench_batched_async(
             "when_skip/cascade_chain_5",
             move || {
                 let resolver = Resolver { repo: repo.clone() };
-                let request = build_chain_batch(true);
+                let request = build_chain_batch(true, Rc::clone(&scope));
                 async move { (resolver, request) }
             },
             move |(resolver, request)| async move {
@@ -339,11 +376,13 @@ fn main() {
     // actually execute ────────────────────────────────────────────────────
     {
         let repo = rt.block_on(make_repo_with_rows(200));
+        let table = rt.block_on(repo.get_table("rows")).unwrap();
+        let scope = rt.block_on(dict_scope(&table));
         h.bench_batched_async(
             "when_skip/full_chain_5",
             move || {
                 let resolver = Resolver { repo: repo.clone() };
-                let request = build_chain_batch(false);
+                let request = build_chain_batch(false, Rc::clone(&scope));
                 async move { (resolver, request) }
             },
             move |(resolver, request)| async move {

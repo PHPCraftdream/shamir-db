@@ -31,6 +31,7 @@ use shamir_engine::query::batch::{
 };
 use shamir_engine::repo::{BoxRepo, RepoInstance};
 use shamir_engine::table::{TableConfig, TableManager};
+use shamir_query_types::read::{FieldId, FieldTarget, IdPath};
 use shamir_query_types::write::InsertOp;
 use shamir_query_types::TableRef;
 use shamir_storage::error::DbResult;
@@ -142,6 +143,7 @@ fn main() {
                 let tbl = instance.get_table("users").await.unwrap();
                 tbl.create_index("idx_email", &["email"]).await.unwrap();
                 tbl.create_unique_index("uniq_id", &["id"]).await.unwrap();
+                let id_field_id = key_id(&tbl, "id").await;
                 drop(tbl);
 
                 let resolver = Resolver {
@@ -207,7 +209,9 @@ fn main() {
                         op: BatchOp::Update(shamir_query_types::write::UpdateOp {
                             update: TableRef::new("users"),
                             where_clause: Some(shamir_engine::query::filter::Filter::Gte {
-                                field: vec!["id".to_string()],
+                                field: FieldTarget::Source(
+                                    IdPath::new(vec![FieldId::new(id_field_id).unwrap()]).unwrap(),
+                                ),
                                 value: shamir_engine::query::filter::FilterValue::Int(0),
                             }),
                             set: update_values,
