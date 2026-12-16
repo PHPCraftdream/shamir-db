@@ -313,12 +313,15 @@ pub(super) fn classify_row(
     // Check each probe against this row.  Cascade dominates SetNull
     // (a deleted row can't be nulled).
     let mut row_action: Option<FkAction> = None;
-    let mut row_setnull_field: Option<u64> = None;
-    for (field_id, value, action) in resolved_probes {
-        let key = shamir_types::core::interner::InternerKey::new(*field_id);
-        let path = std::slice::from_ref(&key);
+    let mut row_setnull_path: Option<Vec<u64>> = None;
+    for (child_path, value, action) in resolved_probes {
+        // FULL-PATH match — never truncated to the leading segment.
+        let path: Vec<shamir_types::core::interner::InternerKey> = child_path
+            .iter()
+            .map(|&seg| shamir_types::core::interner::InternerKey::new(seg))
+            .collect();
         let matches = row
-            .scalar_at(path)
+            .scalar_at(&path)
             .is_some_and(|actual| scalar_ref_matches_qv(&actual, value));
         if matches {
             match action {
@@ -328,7 +331,7 @@ pub(super) fn classify_row(
                 }
                 FkAction::SetNull if row_action.is_none() => {
                     row_action = Some(FkAction::SetNull);
-                    row_setnull_field = Some(*field_id);
+                    row_setnull_path = Some(child_path.to_vec());
                 }
                 _ => {}
             }
@@ -337,8 +340,8 @@ pub(super) fn classify_row(
     match row_action {
         Some(FkAction::Cascade) => cascade_ids.push(id),
         Some(FkAction::SetNull) => {
-            if let Some(f) = row_setnull_field {
-                setnull_ids.push((id, f));
+            if let Some(p) = row_setnull_path {
+                setnull_ids.push((id, p));
             }
         }
         _ => {}

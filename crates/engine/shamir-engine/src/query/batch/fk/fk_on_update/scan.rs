@@ -109,10 +109,11 @@ pub(crate) async fn discover_on_update_refs(
             refs.push(OnUpdateRef {
                 child_table: e.child_table.clone(),
                 child_field: e.child_field.clone(),
-                // Flat FK model (§11): the leading path segment is the
-                // probe id; the schema path is never empty, but fall back
-                // to the (also-flat) parent ref id rather than panicking.
-                child_field_id: l.child_path.first().copied().unwrap_or(l.parent_ref_field),
+                // Full numeric child path from the child's own FK
+                // declaration — never truncated. Only a single-segment
+                // path may use an index fast-path downstream; nested
+                // paths fall back to the full `scalar_at(path)` scan.
+                child_path: l.child_path.clone(),
                 parent_ref_field_id: l.parent_ref_field,
                 action: l.on_update,
             });
@@ -245,7 +246,7 @@ fn extract_ref_field_value(
 /// reflected in the index (indexing happens at commit).
 pub(super) async fn any_child_references(
     table: &TableManager,
-    field_id: u64,
+    field_path: &[u64],
     values: &[&QueryValue],
     tx: &shamir_tx::TxContext,
 ) -> shamir_storage::error::DbResult<bool> {
@@ -264,12 +265,28 @@ pub(super) async fn any_child_references(
     // layered base+overlay interner resolution is unnecessary here — a
     // schema `FieldId` is valid regardless of when (or whether) its name was
     // interned.
-    let key = shamir_types::core::interner::InternerKey::new(field_id);
+    let lead_seg = field_path
+        .first()
+        .expect("guard: local_fk_refs_for only yields non-empty schema IdPaths");
+    let key = shamir_types::core::interner::InternerKey::new(*lead_seg);
+    let full_path: Vec<shamir_types::core::interner::InternerKey> = field_path
+        .iter()
+        .map(|&seg| shamir_types::core::interner::InternerKey::new(seg))
+        .collect();
 
     // Fast path: one `lookup_by_index` call per value (schema id → single-
-    // field index coverage). Falls through to the single full-scan fallback
-    // below the moment ANY value can't be resolved via the index.
-    if let Some(idx_name) = table.find_single_field_index(&[key.id()]) {
+    // field index coverage). PARITY GUARD: only attempted for a
+    // SINGLE-SEGMENT path — a leading-segment index hit does not imply a
+    // match at a nested `scalar_at(field_path)`, so nested paths fall
+    // through to the full numeric scan below. Falls through to the single
+    // full-scan fallback the moment ANY value can't be resolved via the
+    // index.
+    let idx_name = if field_path.len() == 1 {
+        table.find_single_field_index(&[key.id()])
+    } else {
+        None
+    };
+    if let Some(idx_name) = idx_name {
         let mut index_conclusive = true;
         for &value in values {
             let Some(inner_value) = qv_scalar_to_inner(value) else {
@@ -291,7 +308,9 @@ pub(super) async fn any_child_references(
                     }
                     // Index says no match — authoritative for the COMMITTED
                     // store, but cannot rule out a same-tx staged insert/update.
-                    if staged_field_matches(tx, table.table_token(), &key, value) {
+                    // The staged probe rechecks the FULL path (single-segment
+                    // here by the guard above), not just the leading segment.
+                    if staged_field_matches(tx, table.table_token(), &key, &full_path, value) {
                         return Ok(true);
                     }
                 }
@@ -325,7 +344,7 @@ pub(super) async fn any_child_references(
         let batch = batch_result?;
         for (_, cow) in batch {
             let bytes: Bytes = cow_to_bytes(cow)?;
-            if record_field_matches_any_by_id(bytes.as_ref(), &key, values) {
+            if record_field_matches_any_by_id(bytes.as_ref(), &full_path, values) {
                 return Ok(true);
             }
         }
@@ -339,15 +358,19 @@ pub(super) async fn any_child_references(
 fn staged_field_matches(
     tx: &shamir_tx::TxContext,
     target_token: u64,
-    field_id: &shamir_types::core::interner::InternerKey,
+    lead_key: &shamir_types::core::interner::InternerKey,
+    field_path: &[shamir_types::core::interner::InternerKey],
     value: &QueryValue,
 ) -> bool {
     let Some(staging) = tx.write_set.get(&target_token) else {
         return false;
     };
-    // The field index narrows staged candidates; exact recheck preserves semantics.
+    // The leading-segment field index narrows staged candidates; the exact
+    // FULL-PATH recheck preserves semantics (never truncated to the leading
+    // segment).
     staging
-        .probe_field(field_id, value)
+        .probe_field(lead_key, value)
         .iter()
-        .any(|(_, bytes)| record_field_matches_by_id(bytes.as_ref(), field_id, value))
+        .any(|(_, bytes)| record_field_matches_by_id(bytes.as_ref(), field_path, value))
 }
+

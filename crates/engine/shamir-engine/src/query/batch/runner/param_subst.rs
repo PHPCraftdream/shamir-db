@@ -319,21 +319,48 @@ fn query_value_to_dval(qv: &QueryValue, ctx: &FilterContext) -> Result<DVal, Wri
         QueryValue::Str(v) => Ok(DVal::String(v.clone())),
         QueryValue::Bin(v) => Ok(DVal::Binary(v.clone())),
         QueryValue::Big(v) => {
-            // Big scalars embed only as canonical DVal numerics: a positive
-            // integer strictly above i64::MAX with an exact u64 conversion
-            // becomes DVal::Uint (DVal's Uint invariant requires > i64::MAX;
-            // anything within the signed range round-trips as DVal::Int).
-            // Negative Bigs and values outside the u64 range have NO exact
-            // DVal representation — fail closed rather than truncate or
-            // wrap (`DVal::Float` would silently lose precision).
+            // Big scalars embed only as canonical DVal numerics:
+            // - zero becomes DVal::Int(0);
+            // - any magnitude within the signed range (<= i64::MAX)
+            //   becomes DVal::Int (signed values round-trip as Int);
+            // - the special negative magnitude i64::MAX + 1 becomes
+            //   DVal::Int(i64::MIN) exactly;
+            // - a positive value strictly above i64::MAX with an exact
+            //   u64 conversion becomes DVal::Uint (DVal's Uint invariant
+            //   requires > i64::MAX).
+            // Anything else (positive above u64::MAX, negative below
+            // i64::MIN) has NO exact DVal representation — fail closed
+            // rather than truncate or wrap (`DVal::Float` would silently
+            // lose precision).
             // `iter_u64_digits` is an inherent `BigInt` API (no
-            // `num_traits::ToPrimitive` needed): at most one limb means the
-            // value fits `u64` exactly.
+            // `num_traits::ToPrimitive` needed): at most one limb means
+            // the magnitude fits `u64` exactly.
+            if v.sign() == num_bigint::Sign::NoSign {
+                return Ok(DVal::Int(0));
+            }
             let mut digits = v.iter_u64_digits();
             let lo = digits.next().unwrap_or(0);
-            if v.sign() == num_bigint::Sign::Plus && digits.next().is_none() && lo > i64::MAX as u64
-            {
-                return Ok(DVal::Uint(lo));
+            if digits.next().is_none() {
+                if lo <= i64::MAX as u64 {
+                    // Signed range (positive or negative magnitude):
+                    // exact via i64 cast; the sign direction is the only
+                    // remaining choice.
+                    return Ok(DVal::Int(if v.sign() == num_bigint::Sign::Minus {
+                        -(lo as i64)
+                    } else {
+                        lo as i64
+                    }));
+                }
+                if lo == i64::MAX as u64 + 1 && v.sign() == num_bigint::Sign::Minus {
+                    // Exactly i64::MAX + 1 as a negative magnitude is
+                    // i64::MIN — representable in Int despite the
+                    // magnitude exceeding i64::MAX.
+                    return Ok(DVal::Int(i64::MIN));
+                }
+                if v.sign() == num_bigint::Sign::Plus {
+                    // Positive strictly above i64::MAX and within u64.
+                    return Ok(DVal::Uint(lo));
+                }
             }
             Err(not_representable(qv))
         }

@@ -28,20 +28,28 @@ pub(crate) async fn apply_fk_update_plan(
             PendingMutation::UpdateField {
                 table,
                 id,
-                field_id,
+                child_path,
                 field_label,
                 new_value,
             } => {
-                update_child_field(&table, id, field_id, &field_label, &new_value, tx, alias)
-                    .await?;
+                update_child_field(
+                    &table,
+                    id,
+                    &child_path,
+                    &field_label,
+                    &new_value,
+                    tx,
+                    alias,
+                )
+                .await?;
             }
             PendingMutation::SetNull {
                 table,
                 id,
-                field_id,
+                child_path,
                 field_label,
             } => {
-                set_child_field_null(&table, id, field_id, &field_label, tx, alias).await?;
+                set_child_field_null(&table, id, &child_path, &field_label, tx, alias).await?;
             }
         }
     }
@@ -59,12 +67,17 @@ pub(crate) async fn apply_fk_update_plan(
 async fn update_child_field(
     table: &TableManager,
     id: RecordId,
-    field_id: u64,
+    child_path: &[u64],
     _field_label: &str,
     new_value: &QueryValue,
     tx: &mut shamir_tx::TxContext,
     alias: &str,
 ) -> Result<(), BatchError> {
+    // A nested child path needs a nested-map update primitive that does not
+    // exist in this write set (`InnerValue::Map` exposes only top-level
+    // `insert` via `replace_field`). Fail closed with the exact API need —
+    // NEVER silently write the top-level leading segment.
+    let field_id = require_flat_path(child_path, alias)?;
     let old_bytes = table
         .read_one_tx_bytes(id, Some(&*tx))
         .await
@@ -120,11 +133,13 @@ async fn update_child_field(
 async fn set_child_field_null(
     table: &TableManager,
     id: RecordId,
-    field_id: u64,
+    child_path: &[u64],
     _field_label: &str,
     tx: &mut shamir_tx::TxContext,
     alias: &str,
 ) -> Result<(), BatchError> {
+    // Nested-path fail-closed guard — see `update_child_field`.
+    let field_id = require_flat_path(child_path, alias)?;
     let old_bytes = table
         .read_one_tx_bytes(id, Some(&*tx))
         .await
@@ -190,6 +205,30 @@ fn replace_field(
     tree.to_bytes().map_err(|e| {
         shamir_storage::error::DbError::Codec(format!("fk_on_update replace_field encode: {e}"))
     })
+}
+
+/// Guard: a nested child FK path (len > 1) cannot be written through this
+/// write set — there is no nested-map update primitive (`replace_field`/
+/// `null_out_field` only insert at the TOP level of `InnerValue::Map`).
+/// Returns the single path segment for flat paths; fails closed (with the
+/// exact API need) rather than silently writing the leading segment of a
+/// nested path.
+fn require_flat_path(child_path: &[u64], alias: &str) -> Result<u64, BatchError> {
+    if child_path.len() == 1 {
+        return Ok(child_path[0]);
+    }
+    Err(BatchError::query_coded(
+        alias.to_string(),
+        "fk_nested_path_write_unsupported",
+        format!(
+            "FK child action targets a NESTED numeric path {:?}; this write set has no \
+             nested-map update primitive (needs e.g. `InnerValue::set_at(path, value)` \
+             or a path-aware `replace_field`) — refusing to silently write the top-level \
+             leading segment {:?}",
+            child_path,
+            child_path.first().copied(),
+        ),
+    ))
 }
 
 pub(super) async fn field_is_nullable(table: &TableManager, field_id: u64) -> bool {

@@ -28,9 +28,11 @@ pub(crate) struct OnUpdateRef {
     /// from the reverse cache (may be empty for a never-interned child
     /// field; never used as data).
     pub(super) child_field: String,
-    /// The child FK field's schema-authoritative numeric id (leading path
-    /// segment from the child's own FK declaration) — the probe key.
-    pub(super) child_field_id: u64,
+    /// The child FK field's schema-authoritative numeric path (full path
+    /// from the child's own FK declaration — NEVER truncated to its leading
+    /// segment). Index fast-paths may only use the leading segment when
+    /// `child_path.len() == 1`.
+    pub(super) child_path: Vec<u64>,
     /// The parent ref_field's schema-authoritative numeric id (from the
     /// child's own FK declaration) — the numeric key the wire `DVal::Map`
     /// set-document and the old-value extraction are keyed by.
@@ -44,20 +46,22 @@ pub(crate) struct OnUpdateRef {
 pub(super) enum PendingMutation {
     /// Set this child row's FK field to a new scalar value (Cascade).
     ///
-    /// `field_id` is the schema-authoritative numeric id; `field_label` is
-    /// the reverse-cache's best-effort display name (may be empty).
+    /// `child_path` is the schema-authoritative numeric child path; the
+    /// leading segment keys single-segment index probes only.
     UpdateField {
         table: TableManager,
         id: RecordId,
-        field_id: u64,
+        child_path: Vec<u64>,
         field_label: String,
         new_value: QueryValue,
     },
     /// Set this child row's FK field to Null (SetNull).
+    ///
+    /// `child_path` is the schema-authoritative numeric child path.
     SetNull {
         table: TableManager,
         id: RecordId,
-        field_id: u64,
+        child_path: Vec<u64>,
         field_label: String,
     },
 }
@@ -237,19 +241,21 @@ pub(crate) async fn plan_fk_on_update(
     }
 
     for (child_name, refs) in by_table {
-        // Build the (old_value, new_value, action, child_field_id) probes for
-        // this child — numeric schema ids from the child's own FK declaration
-        // (`local_fk_refs_for`, via discovery). Skip pairs where old == new
-        // (no actual change → no fan-out for that row, and no restrict
-        // trigger).
-        let mut probes: Vec<(&QueryValue, &QueryValue, FkAction, u64)> = Vec::new();
-        // Grouped by child_field_id and deduped per field — see
+        // (old_value, new_value, action, child_path) probes for this child —
+        // full numeric schema paths from the child's own FK declaration
+        // (`local_fk_refs_for`, via discovery). Nested paths (len > 1) are
+        // matched via the full `scalar_at(path)` scan fallback only; index
+        // fast-paths are gated on `path.len() == 1` below. Skip pairs where
+        // old == new (no actual change → no fan-out for that row, and no
+        // restrict trigger).
+        let mut probes: Vec<(&QueryValue, &QueryValue, FkAction, Vec<u64>)> = Vec::new();
+        // Grouped by child_path and deduped per path — see
         // `any_child_references`'s doc: this collapses what used to be one
         // full child-table scan PER (old-value, child_field) pair into one
-        // scan per DISTINCT child_field, testing every row against the
-        // whole set of old values for that field.
+        // scan per DISTINCT child path, testing every row against the whole
+        // set of old values for that path.
         let mut restrict_fields: shamir_collections::TFxMap<
-            u64,
+            Vec<u64>,
             shamir_collections::TFxSet<&QueryValue>,
         > = shamir_collections::TFxMap::default();
         for r in &refs {
@@ -269,12 +275,12 @@ pub(crate) async fn plan_fk_on_update(
                 match r.action {
                     FkAction::Restrict => {
                         restrict_fields
-                            .entry(r.child_field_id)
+                            .entry(r.child_path.clone())
                             .or_default()
                             .insert(old);
                     }
                     FkAction::Cascade | FkAction::SetNull => {
-                        probes.push((old, new, r.action, r.child_field_id));
+                        probes.push((old, new, r.action, r.child_path.clone()));
                     }
                     FkAction::NoAction => {}
                 }
@@ -301,9 +307,9 @@ pub(crate) async fn plan_fk_on_update(
         //     field; reject immediately on the first match (no partial
         //     application).
         if !restrict_fields.is_empty() {
-            for (&child_field_id, old_values) in &restrict_fields {
+            for (child_path, old_values) in &restrict_fields {
                 let values: Vec<&QueryValue> = old_values.iter().copied().collect();
-                let exists = any_child_references(&child_table, child_field_id, &values, tx)
+                let exists = any_child_references(&child_table, child_path, &values, tx)
                     .await
                     .map_err(|e| {
                         if crate::query::batch::exec_scope::is_request_cancelled(&e) {
@@ -355,8 +361,8 @@ pub(crate) async fn plan_fk_on_update(
             .find(|s| !s.is_empty())
             .unwrap_or("<unpublished field>")
             .to_string();
-        for (_, _, _, field_id) in probes.iter().filter(|p| p.2 == FkAction::SetNull) {
-            if !field_is_nullable(&child_table, *field_id).await {
+        for (_, _, _, child_path) in probes.iter().filter(|p| p.2 == FkAction::SetNull) {
+            if !field_is_nullable(&child_table, child_path.last().copied().unwrap_or(0)).await {
                 return Err(BatchError::query_coded(
                     alias,
                     "set_null_requires_nullable",
@@ -383,22 +389,28 @@ pub(crate) async fn plan_fk_on_update(
 
         // F-53c: index fast-path (mirrors `any_child_references`'s index
         // lookup for RESTRICT, and `fk_actions::index_candidate_ids` for the
-        // delete path). When every probe's FK field has a single-field index
-        // AND the current tx has no staged writes against this child table,
+        // delete path). When EVERY probe's FK path is SINGLE-SEGMENT (a
+        // nested path's leading segment is not what the full
+        // `scalar_at(path)` match tests — an index hit on the leading
+        // segment would not imply a match at the nested path, so nested
+        // probes always fall back to the tx-aware scan below) AND the
+        // current tx has no staged writes against this child table,
         // fetch candidate RecordIds directly via `lookup_by_index` instead
         // of streaming + matching every row. The "no staged writes" gate is
         // the correctness boundary: the index reflects committed state only,
         // so staged inserts/updates/deletes (invisible to the index) must be
         // handled by the tx-aware scan fallback below.
+        let all_paths_single_segment = probes.iter().all(|p| p.3.len() == 1);
         let index_probes: Vec<(u64, &QueryValue)> = probes
             .iter()
-            .map(|(old, _, _, field_id)| (*field_id, *old))
+            .filter(|p| p.3.len() == 1)
+            .map(|(old, _, _, path)| (path[0], *old))
             .collect();
         let no_staged_child_writes = tx
             .write_set
             .get(&child_table.table_token())
             .is_none_or(|s| s.is_empty());
-        let fast_path = if no_staged_child_writes {
+        let fast_path = if no_staged_child_writes && all_paths_single_segment {
             index_candidate_ids(&child_table, &index_probes)
                 .await
                 .map_err(|e| BatchError::QueryError {

@@ -59,13 +59,17 @@ pub(super) fn local_fk_refs_for(child_table: &TableManager, parent_table: &str) 
 }
 
 /// CASCADE/SET-NULL-shaped projection of [`LocalFkRef`] used by the
-/// delete-path cascade planner: a flat leading-segment probe id, the parent
-/// ref id, the action, and a best-effort display label (from the reverse
-/// cache; may be empty for a never-interned child field — never used as
-/// data).
+/// delete-path cascade planner: the FULL numeric child path (never
+/// truncated to its leading segment), the parent ref id, the action, and a
+/// best-effort display label (from the reverse cache; may be empty for a
+/// never-interned child field — never used as data).
 pub(super) struct LocalActionRef {
-    /// Leading (flat) child field id — the probe key.
-    pub(super) child_field_id: u64,
+    /// Full child field path segments as raw schema `FieldId` values — the
+    /// probe key for the full `scalar_at(path)` match. Index fast-paths may
+    /// use the leading segment ONLY when `child_path.len() == 1`; nested
+    /// paths fall back to the full path scan, and nested-path writes fail
+    /// closed (see `fk_actions::apply` / `fk_on_update::apply`).
+    pub(super) child_path: Vec<u64>,
     /// Parent field the child references (schema id).
     pub(super) parent_ref_field: u64,
     /// Declared `on_delete` action (Cascade or SetNull).
@@ -73,6 +77,7 @@ pub(super) struct LocalActionRef {
     /// Best-effort display label for the child field.
     pub(super) label: String,
 }
+
 
 /// Derive the CASCADE/SET-NULL refs `child_table` declares against
 /// `parent_table`, mirroring `discover_action_refs`'s filter (including the
@@ -93,7 +98,7 @@ pub(super) fn local_action_refs(
             !(is_self_ref && l.on_delete == FkAction::Cascade)
         })
         .map(|l| LocalActionRef {
-            child_field_id: l.child_path.first().copied().unwrap_or(l.parent_ref_field),
+            child_path: l.child_path,
             parent_ref_field: l.parent_ref_field,
             on_delete: l.on_delete,
             label: label.to_string(),

@@ -38,7 +38,7 @@ pub(super) enum PendingMutation {
     SetNull {
         table: TableManager,
         id: RecordId,
-        field_id: u64,
+        child_path: Vec<u64>,
         field_label: String,
     },
 }
@@ -121,7 +121,7 @@ impl Drop for CascadePathGuard<'_> {
 /// the null pointless and potentially erroring if applied post-delete.
 struct MutationDedup {
     deletes: shamir_collections::TFxSet<(String, RecordId)>,
-    setnulls: shamir_collections::TFxSet<(String, RecordId, u64)>,
+    setnulls: shamir_collections::TFxSet<(String, RecordId, Vec<u64>)>,
 }
 
 impl MutationDedup {
@@ -140,11 +140,12 @@ impl MutationDedup {
     /// Returns `true` if this SetNull should be scheduled: the row is not
     /// already slated for Delete and this `(table, id, field)` triple hasn't
     /// been scheduled yet.
-    fn try_set_null(&mut self, table: &str, id: RecordId, field_id: u64) -> bool {
+    fn try_set_null(&mut self, table: &str, id: RecordId, child_path: &[u64]) -> bool {
         if self.deletes.contains(&(table.to_string(), id)) {
             return false;
         }
-        self.setnulls.insert((table.to_string(), id, field_id))
+        self.setnulls
+            .insert((table.to_string(), id, child_path.to_vec()))
     }
 }
 
@@ -301,15 +302,16 @@ async fn plan_cascade_recursive(
             continue;
         }
 
-        // Build the probes for this child — numeric field id + parent value
-        // + declared action. The FK model is same-repo flat (one path
-        // segment); the leading segment is the probe key, matching the
-        // pre-existing single-id probe shape.
-        let mut probes: Vec<(u64, &QueryValue, FkAction)> = Vec::new();
+        // Build the probes for this child — full numeric child path + parent
+        // value + declared action, taken verbatim from the child's own FK
+        // declaration (`local_action_refs` — never truncated). Nested paths
+        // (len > 1) are matched via the full `scalar_at(path)` scan fallback
+        // only; the index fast-path below is gated on `path.len() == 1`.
+        let mut probes: Vec<(&[u64], &QueryValue, FkAction)> = Vec::new();
         for l in &refs {
             if let Some(vals) = parent_values.get(&l.parent_ref_field) {
                 for v in vals {
-                    probes.push((l.child_field_id, v, l.on_delete));
+                    probes.push((l.child_path.as_slice(), v, l.on_delete));
                 }
             }
         }
@@ -336,7 +338,7 @@ async fn plan_cascade_recursive(
         // recorded either way.
 
         let mut cascade_ids: Vec<RecordId> = Vec::new();
-        let mut setnull_ids: Vec<(RecordId, u64)> = Vec::new();
+        let mut setnull_ids: Vec<(RecordId, Vec<u64>)> = Vec::new();
 
         // F-40b (RI barrier): record this child-table scan at ENTRY,
         // regardless of isolation, so an EXPLICIT `Snapshot`-isolation
@@ -460,10 +462,13 @@ async fn plan_cascade_recursive(
         }
 
         // ── Record SET NULL updates ─────────────────────────────────────
-        for &(id, field_id) in &setnull_ids {
+        for (id, child_path) in &setnull_ids {
             // Enforce nullable at planning time (action-time check; the
             // engine-mirror schema is not reachable from the DDL bind path).
-            if !field_is_nullable(&child_table, field_id).await {
+            // The leaf segment is the scalar field validators describe; for
+            // a flat path this is the leading segment.
+            let leaf_field = child_path.last().copied().unwrap_or(0);
+            if !field_is_nullable(&child_table, leaf_field).await {
                 return Err(BatchError::query_coded(
                     alias,
                     "set_null_requires_nullable",
@@ -476,11 +481,11 @@ async fn plan_cascade_recursive(
             }
             // Dedup by row identity: skip if already scheduled (deleted or
             // nulled via another cascade path).
-            if dedup.try_set_null(&child_name, id, field_id) {
+            if dedup.try_set_null(&child_name, *id, child_path) {
                 mutations.push(PendingMutation::SetNull {
                     table: child_table.clone(),
-                    id,
-                    field_id,
+                    id: *id,
+                    child_path: child_path.clone(),
                     field_label: field_label.to_string(),
                 });
             }
@@ -649,13 +654,13 @@ async fn plan_cascade_for_ids(
             continue;
         }
 
-        // Build probes for this grandchild (numeric probe ids — see
-        // `plan_cascade_recursive`).
-        let mut probes: Vec<(u64, &QueryValue, FkAction)> = Vec::new();
+        // Build probes for this grandchild (full numeric probe paths — see
+        // `plan_cascade_recursive`; nested paths never truncated).
+        let mut probes: Vec<(&[u64], &QueryValue, FkAction)> = Vec::new();
         for l in &refs {
             if let Some(vals) = parent_values.get(&l.parent_ref_field) {
                 for v in vals {
-                    probes.push((l.child_field_id, v, l.on_delete));
+                    probes.push((l.child_path.as_slice(), v, l.on_delete));
                 }
             }
         }
@@ -669,7 +674,7 @@ async fn plan_cascade_for_ids(
             .unwrap_or("<unpublished field>");
 
         let mut gc_cascade_ids: Vec<RecordId> = Vec::new();
-        let mut gc_setnull_ids: Vec<(RecordId, u64)> = Vec::new();
+        let mut gc_setnull_ids: Vec<(RecordId, Vec<u64>)> = Vec::new();
 
         // F-40b (RI barrier): record this grandchild-table scan at ENTRY,
         // regardless of isolation — same recording as the direct-child scan
@@ -762,8 +767,11 @@ async fn plan_cascade_for_ids(
                 });
             }
         }
-        for (id, field_id) in &gc_setnull_ids {
-            if !field_is_nullable(&child_table, *field_id).await {
+        for (id, child_path) in &gc_setnull_ids {
+            // Leaf segment is the scalar field validators describe; flat
+            // path → leading segment.
+            let leaf_field = child_path.last().copied().unwrap_or(0);
+            if !field_is_nullable(&child_table, leaf_field).await {
                 return Err(BatchError::query_coded(
                     alias,
                     "set_null_requires_nullable",
@@ -774,11 +782,11 @@ async fn plan_cascade_for_ids(
                     ),
                 ));
             }
-            if dedup.try_set_null(&child_name, *id, *field_id) {
+            if dedup.try_set_null(&child_name, *id, child_path) {
                 mutations.push(PendingMutation::SetNull {
                     table: child_table.clone(),
                     id: *id,
-                    field_id: *field_id,
+                    child_path: child_path.clone(),
                     field_label: field_label.to_string(),
                 });
             }
