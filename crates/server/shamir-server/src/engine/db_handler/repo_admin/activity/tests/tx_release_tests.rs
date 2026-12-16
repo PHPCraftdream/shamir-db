@@ -525,7 +525,7 @@ async fn a_repeated_release_is_harmless() {
             )
             .await;
             assert!(
-                matches!(&late, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "tx_not_found"),
+                matches!(&late, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest),
                 "a rollback after the removal is refused: {late:?}"
             );
             assert_eq!(
@@ -550,7 +550,7 @@ async fn a_repeated_release_is_harmless() {
             )
             .await;
             assert!(
-                matches!(&raced, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "tx_not_found"),
+                matches!(&raced, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest),
                 "a rollback that lost the race with the reaper is refused: {raced:?}"
             );
             assert_quiet(&handler, &mvcc, &gate, baseline).await;

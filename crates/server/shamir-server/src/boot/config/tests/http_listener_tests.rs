@@ -184,7 +184,7 @@ fn http_server_config_mapping_uses_limits_and_messagepack_bodies() {
     );
     assert_eq!(body.status, axum::http::StatusCode::FORBIDDEN);
     assert!(
-        matches!(rmp_serde::from_slice::<DbResponse>(&body.body).expect("decode forbidden"), DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "token_request_denied")
+        matches!(rmp_serde::from_slice::<DbResponse>(&body.body).expect("decode forbidden"), DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::AccessDenied)
     );
 }
 

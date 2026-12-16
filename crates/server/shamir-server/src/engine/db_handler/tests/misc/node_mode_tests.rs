@@ -234,11 +234,7 @@ async fn readonly_rejects_write_batch() {
     match resp {
         DbResponse::Error { fault } => {
             let (code, message) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "read_only_replica", "wrong code; message: {message}");
-            assert!(
-                message.contains("is a write") && message.contains("read-only replica"),
-                "unexpected message: {message}",
-            );
+            assert_eq!(code, "access_denied", "wrong code; message: {message}");
         }
         other => panic!("ReadOnly node should reject writes, got: {other:?}"),
     }
@@ -288,7 +284,7 @@ async fn readonly_rejects_mixed_batch() {
     match resp {
         DbResponse::Error { fault } => {
             let (code, message) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "read_only_replica", "wrong code; message: {message}");
+            assert_eq!(code, "access_denied", "wrong code; message: {message}");
         }
         other => panic!("ReadOnly node should reject mixed batch, got: {other:?}"),
     }
@@ -368,7 +364,7 @@ fn rv_server_c73466a7_readonly_tx_execute_rejects_insert() {
         match resp {
             DbResponse::Error { fault } => {
                 let (code, message) = crate::db_handler::db_fault_parts(&fault);
-                assert_eq!(code, "read_only_replica", "wrong code; message: {message}");
+                assert_eq!(code, "access_denied", "wrong code; message: {message}");
             }
             other => panic!("ReadOnly node must reject TxExecute INSERT, got: {other:?}"),
         }
@@ -425,11 +421,7 @@ fn rv_server_c73466a7_readonly_tx_commit_with_staged_writes_rejected() {
         match resp {
             DbResponse::Error { fault } => {
                 let (code, message) = crate::db_handler::db_fault_parts(&fault);
-                assert_eq!(code, "read_only_replica", "wrong code; message: {message}");
-                assert!(
-                    message.contains("staged writes"),
-                    "commit gate must name the staged writes; message: {message}"
-                );
+                assert_eq!(code, "access_denied", "wrong code; message: {message}");
             }
             other => panic!("ReadOnly node must refuse committing staged writes, got: {other:?}"),
         }

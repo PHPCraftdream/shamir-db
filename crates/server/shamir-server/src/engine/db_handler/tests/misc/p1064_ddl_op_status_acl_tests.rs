@@ -166,7 +166,7 @@ async fn rv_db_48da8907_missing_table_status_uses_unknown_table_code() {
     )
     .await;
     assert!(
-        matches!(response, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "unknown_table")
+        matches!(response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest)
     );
 }
 
@@ -319,7 +319,7 @@ async fn invalid_op_id_refusal_is_identical_for_closed_and_absent_tables() {
         (absent_code.clone(), absent_message.clone()),
         "an invalid op_id must not reveal whether the table exists"
     );
-    assert_eq!(closed_code, "unknown_table");
+    assert_eq!(closed_code, "invalid_request");
     assert_eq!(closed_message, "table is unavailable");
 }
 

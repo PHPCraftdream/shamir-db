@@ -143,7 +143,7 @@ async fn ws_data(harness: &Harness, tls: bool) {
     };
     let response = ResponseEnvelope::from_msgpack(&frame).expect("response envelope");
     assert!(
-        matches!(shamir_query_types::wire::codec::wire_decode::<DbResponse>(&response.res).expect("denial"), DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(&fault) == "token_read_only")
+        matches!(shamir_query_types::wire::codec::wire_decode::<DbResponse>(&response.res).expect("denial"), DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::AccessDenied)
     );
     let scoped = harness
         .token_with_options(
@@ -175,7 +175,7 @@ async fn ws_data(harness: &Harness, tls: bool) {
     };
     let response = ResponseEnvelope::from_msgpack(&frame).expect("response envelope");
     assert!(
-        matches!(shamir_query_types::wire::codec::wire_decode::<DbResponse>(&response.res).expect("scope denial"), DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(&fault) == "token_database_denied")
+        matches!(shamir_query_types::wire::codec::wire_decode::<DbResponse>(&response.res).expect("scope denial"), DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::AccessDenied)
     );
 }
 
@@ -260,7 +260,7 @@ async fn https_rest_matrix(harness: &Harness) {
     let (head, bytes) = post(harness, true, &readonly, &body).await;
     assert_eq!(status(&head), 403);
     assert!(
-        matches!(shamir_query_types::wire::codec::wire_decode::<DbResponse>(&bytes).expect("denial"), DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(&fault) == "token_read_only")
+        matches!(shamir_query_types::wire::codec::wire_decode::<DbResponse>(&bytes).expect("denial"), DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::AccessDenied)
     );
     let scoped = harness
         .token_with_options(
@@ -284,7 +284,7 @@ async fn https_rest_matrix(harness: &Harness) {
     let (head, bytes) = post(harness, true, &scoped, &body).await;
     assert_eq!(status(&head), 403);
     assert!(
-        matches!(shamir_query_types::wire::codec::wire_decode::<DbResponse>(&bytes).expect("scope denial"), DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(&fault) == "token_database_denied")
+        matches!(shamir_query_types::wire::codec::wire_decode::<DbResponse>(&bytes).expect("scope denial"), DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::AccessDenied)
     );
     let rest_only = harness
         .token_with_channels("rest-only", TokenMode::ReadOnly, TokenChannels::Rest)
@@ -331,7 +331,7 @@ async fn https_rest_matrix(harness: &Harness) {
     assert_eq!(status(&head), 403);
     assert!(matches!(
         shamir_query_types::wire::codec::wire_decode::<DbResponse>(&bytes).expect("WS-only REST denial"),
-        DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(&fault) == "token_channel_denied"
+        DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
     ));
     let both = harness
         .token_with_channels("both", TokenMode::ReadOnly, TokenChannels::Both)
@@ -403,7 +403,7 @@ async fn https_rest_matrix(harness: &Harness) {
         assert_eq!(status(&head), 400);
         assert!(matches!(
             shamir_query_types::wire::codec::wire_decode::<DbResponse>(&bytes).expect("not supported"),
-            DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(&fault) == "not_supported_over_rest"
+            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
         ));
     }
 }

@@ -234,8 +234,8 @@ async fn change_password_still_works_after_bootstrap_rotation() {
     .await;
     match verify_resp {
         DbResponse::Error { fault } => {
-            let (code, message) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "auth_failed")
+            let (code, _) = crate::db_handler::db_fault_parts(&fault);
+            assert_eq!(code, "access_denied")
         }
         other => panic!("expected auth_failed error, got {:?}", other),
     }

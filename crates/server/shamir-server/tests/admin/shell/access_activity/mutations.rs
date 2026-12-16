@@ -242,7 +242,7 @@ fn chmod_non_superuser_denied() {
         !run.contains_canary(user_password.as_str()),
         "the restricted user's secret leaked"
     );
-    refusal(&run, "chmod", "permission_denied", 4);
+    refusal(&run, "chmod", "access_denied", 4);
 }
 
 /// Owner and group names are resolved against the observed directory: an

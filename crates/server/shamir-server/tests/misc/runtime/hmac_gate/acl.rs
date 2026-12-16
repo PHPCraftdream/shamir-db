@@ -62,7 +62,7 @@ async fn grant_role_without_hmac_rejected() {
             .unwrap(),
     );
     let (code, _) = expect_error(res);
-    assert_eq!(code, "hmac_required");
+    assert_eq!(code, "access_denied");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -92,7 +92,7 @@ async fn grant_role_with_wrong_hmac_rejected() {
             .unwrap(),
     );
     let (code, _) = expect_error(res);
-    assert_eq!(code, "hmac_mismatch");
+    assert_eq!(code, "access_denied");
 }
 
 // Task #559: `grant_role_with_correct_hmac_accepted` and
@@ -137,7 +137,7 @@ async fn revoke_role_without_hmac_rejected() {
             .unwrap(),
     );
     let (code, _) = expect_error(res);
-    assert_eq!(code, "hmac_required");
+    assert_eq!(code, "access_denied");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -167,7 +167,7 @@ async fn revoke_role_with_wrong_hmac_rejected() {
             .unwrap(),
     );
     let (code, _) = expect_error(res);
-    assert_eq!(code, "hmac_mismatch");
+    assert_eq!(code, "access_denied");
 }
 
 // --------------------------------------------------------------------------
@@ -203,7 +203,7 @@ async fn chmod_without_hmac_rejected() {
             .unwrap(),
     );
     let (code, _) = expect_error(res);
-    assert_eq!(code, "hmac_required");
+    assert_eq!(code, "access_denied");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -234,7 +234,7 @@ async fn chmod_with_wrong_hmac_rejected() {
             .unwrap(),
     );
     let (code, _) = expect_error(res);
-    assert_eq!(code, "hmac_mismatch");
+    assert_eq!(code, "access_denied");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -308,7 +308,7 @@ async fn chown_without_hmac_rejected() {
             .unwrap(),
     );
     let (code, _) = expect_error(res);
-    assert_eq!(code, "hmac_required");
+    assert_eq!(code, "access_denied");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -339,7 +339,7 @@ async fn chown_with_wrong_hmac_rejected() {
             .unwrap(),
     );
     let (code, _) = expect_error(res);
-    assert_eq!(code, "hmac_mismatch");
+    assert_eq!(code, "access_denied");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -416,7 +416,7 @@ async fn chgrp_without_hmac_rejected() {
             .unwrap(),
     );
     let (code, _) = expect_error(res);
-    assert_eq!(code, "hmac_required");
+    assert_eq!(code, "access_denied");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -451,7 +451,7 @@ async fn chgrp_with_wrong_hmac_rejected() {
             .unwrap(),
     );
     let (code, _) = expect_error(res);
-    assert_eq!(code, "hmac_mismatch");
+    assert_eq!(code, "access_denied");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

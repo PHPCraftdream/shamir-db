@@ -308,7 +308,6 @@ fn a_failed_projection_encode_maps_to_the_internal_error_response() {
     let DbResponse::Error { fault } = reply else {
         panic!("a failed encode must surface as a DbResponse::Error");
     };
-    let (code, message) = crate::db_handler::db_fault_parts(&fault);
+    let (code, _) = crate::db_handler::db_fault_parts(&fault);
     assert_eq!(code, "internal_error");
-    assert!(message.contains("subscription-projected reply"));
 }

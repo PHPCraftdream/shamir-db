@@ -125,7 +125,7 @@ async fn with_version_read_and_expected_version_write_e2e() {
         .await
         .expect_err("stale expected_version must be rejected");
     match err {
-        ClientError::Db { code, .. } => assert_eq!(code, "version_conflict"),
+        ClientError::Db { code, .. } => assert_eq!(code, "invalid_request"),
         other => panic!("expected ClientError::Db(version_conflict), got: {other:?}"),
     }
 

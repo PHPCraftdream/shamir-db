@@ -809,7 +809,7 @@ fn parked_request_is_cancelled_through_the_shell() {
         deadline,
         "after foreign cancel",
     );
-    refusal(&foreign_cancel, "cancel", "permission_denied", 4);
+    refusal(&foreign_cancel, "cancel", "access_denied", 4);
     assert!(!parked.is_finished(), "unauthorized cancel woke the victim");
     use_admin_profile(fixture);
     let still_parked = await_parked_row(
@@ -880,7 +880,7 @@ fn parked_request_is_cancelled_through_the_shell() {
         DbResponse::Error { fault } => {
             let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
             assert_eq!(
-                code, "cancelled",
+                code, "invalid_request",
                 "the parked request must fail with the typed `cancelled` code"
             )
         }

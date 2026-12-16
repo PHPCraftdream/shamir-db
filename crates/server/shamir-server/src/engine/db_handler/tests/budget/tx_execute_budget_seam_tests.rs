@@ -93,8 +93,10 @@ async fn assert_removed(handler: &ShamirDbHandler, session: &Session, handle: u6
     ));
     match execute(handler, session, handle, read(BatchLimits::default())).await {
         DbResponse::Error { fault } => {
-            let (code, message) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "tx_not_found")
+            assert_eq!(
+                fault.code,
+                shamir_query_types::wire::WireFaultCode::InvalidRequest
+            )
         }
         other => panic!("removed handle remained executable: {other:?}"),
     }
@@ -150,8 +152,8 @@ fn tiny_remaining_lifetime_expires_while_waiting_for_context() {
         drop(it);
         match call.await {
             DbResponse::Error { fault } => {
-                let (code, message) = crate::db_handler::db_fault_parts(&fault);
-                assert_eq!(code, "limits")
+                let (code, _) = crate::db_handler::db_fault_parts(&fault);
+                assert_eq!(code, "invalid_request")
             }
             other => panic!("expected cooperative execution timeout, got {other:?}"),
         }
@@ -171,7 +173,7 @@ fn work_limit_error_removes_handle() {
         match execute(&handler, &session, handle, read(limits)).await {
             DbResponse::Error { fault } => {
                 let (code, _) = crate::db_handler::db_fault_parts(&fault);
-                assert_eq!(code, "work_budget_exceeded")
+                assert_eq!(code, "invalid_request")
             }
             other => panic!("expected work-limit error, got {other:?}"),
         }

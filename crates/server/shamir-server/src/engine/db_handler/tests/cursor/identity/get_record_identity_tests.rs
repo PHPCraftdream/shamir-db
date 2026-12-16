@@ -18,7 +18,7 @@ use shamir_query_builder::wire::admin::get_record;
 use shamir_query_builder::write::insert;
 use shamir_query_types::read::QueryRecord;
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
-use shamir_query_types::wire::{DbRequest, DbResponse};
+use shamir_query_types::wire::{DbRequest, DbResponse, WireFaultCode};
 use shamir_types::types::record_id::RecordId;
 
 use crate::byte_budget::ByteBudget;
@@ -29,7 +29,6 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 const ALICE_SID: [u8; 32] = [0xAA; 32];
 const SEEDED_V: i64 = 42;
 const REPLACEMENT_V: i64 = 99;
-const REGISTRATION_CHANGED: &str = "the authorized table registration changed during the request";
 
 fn alice_session() -> Session {
     let mut session = Session::new(
@@ -147,9 +146,7 @@ async fn get_record_refuses_when_the_table_is_replaced_between_precheck_and_acqu
     );
     match response {
         DbResponse::Error { fault } => {
-            let (code, message) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "access_denied");
-            assert_eq!(message, REGISTRATION_CHANGED);
+            assert_eq!(fault.code, WireFaultCode::AccessDenied);
         }
         other => panic!("replacement row must not be returned, got {other:?}"),
     }

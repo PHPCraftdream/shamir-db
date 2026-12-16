@@ -134,7 +134,7 @@ fn blocked_update(n: i64, iterate: bool) -> DbRequest {
 
 fn assert_cancelled(response: DbResponse) {
     assert!(
-        matches!(&response, DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(&fault) == "cancelled"),
+        matches!(&response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest),
         "expected top-level cancelled wire error, got {response:?}"
     );
 }
@@ -348,7 +348,7 @@ async fn cancel_as_owner(
     if let Some(foreign) = foreign {
         let response = fixture.cancel(foreign, id).await;
         assert!(
-            matches!(&response, DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(&fault) == "permission_denied"),
+            matches!(&response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::AccessDenied),
             "foreign cancel without Manage: {response:?}"
         );
     }
@@ -431,7 +431,7 @@ fn cancel_interactive_tx_rolls_back() {
             ] {
                 let response = fixture.send(&owner, &request).await;
                 assert!(
-                    matches!(&response, DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(&fault) == "tx_not_found"),
+                    matches!(&response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest),
                     "{label} on cancelled handle {handle}: {response:?}"
                 );
             }
@@ -588,7 +588,7 @@ fn cancel_cursor_admin_releases_pinned_snapshot() {
             };
             let response = fixture.send(&owner, &fetch).await;
             assert!(
-                matches!(&response, DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(&fault) == "cursor_not_found"),
+                matches!(&response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest),
                 "owner's next fetch on cancelled cursor {cursor_id}: {response:?}"
             );
 

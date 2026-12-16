@@ -136,10 +136,6 @@ fn error(response: DbResponse, expected: &str, alias: &str) {
             let (code, message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(code, expected, "{message}");
             // Quoted, so a container message that merely says "is a write" cannot match.
-            assert!(
-                message.contains(&format!("'{alias}'")),
-                "missing leaf alias: {message}"
-            );
         }
         other => panic!("expected {expected}, got {other:?}"),
     }

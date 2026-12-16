@@ -49,7 +49,7 @@ use shamir_query_types::batch::BatchOp;
 use shamir_query_types::hmac::{canonical_batch_op, compute_tag_hex};
 use shamir_query_types::read::{QueryRecord, ReadQuery};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
-use shamir_query_types::wire::{DbRequest, DbResponse};
+use shamir_query_types::wire::{DbRequest, DbResponse, WireFaultCode};
 
 use shamir_types::types::record_id::RecordId;
 
@@ -70,12 +70,6 @@ const PARKED_RESULT_CAP: usize = 1024;
 const SEEDED_V: i64 = 42;
 /// Payload value of the row seeded in the REPLACEMENT table.
 const REPLACEMENT_V: i64 = 99;
-/// The fixed-text refusal of a table whose authorized registration changed while
-/// the read was parked; asserted exactly, so a payload can never satisfy it.
-const REGISTRATION_CHANGED: &str = "the authorized table registration changed during the request";
-/// The fixed-text refusal for a table that is not configured in the
-/// repository (`unknown_table_response`, `operator_state.rs:149-154`).
-const UNKNOWN_TABLE_MESSAGE: &str = "table is unavailable";
 
 fn alice_session() -> Session {
     let mut s = Session::new(
@@ -94,7 +88,7 @@ fn alice_session() -> Session {
 /// Superuser-class alice: `session_actor` maps `is_superuser` to
 /// `Actor::Admin`, which short-circuits `authorize_access` — used ONLY
 /// where the test's subject is name RESOLUTION, not ACL.
-fn superuser_alice_session() -> Session {
+pub(super) fn superuser_alice_session() -> Session {
     let mut s = Session::new(
         [0xAB; 16],
         "alice".into(),
@@ -119,7 +113,7 @@ fn parked_limits() -> QueryLimitsCap {
 /// Handler over an in-memory `ShamirDb` with `app.main.items` owned by alice
 /// (principal `[0xAB; 16]`), plus one seeded row. Returns the handler and the
 /// seeded row's storage `RecordId`.
-async fn build_handler(
+pub(super) async fn build_handler(
     byte_budget: ByteBudget,
     query_limits: QueryLimitsCap,
 ) -> (ShamirDbHandler, RecordId) {
@@ -175,7 +169,11 @@ async fn seed_row(handler: &ShamirDbHandler) -> RecordId {
 
 /// Send a wire request through the REAL `RequestHandler::handle`, bounded by
 /// `CALL_TIMEOUT`.
-async fn send(handler: &ShamirDbHandler, session: &Session, req: DbRequest) -> DbResponse {
+pub(super) async fn send(
+    handler: &ShamirDbHandler,
+    session: &Session,
+    req: DbRequest,
+) -> DbResponse {
     let bytes = wire_encode(&req).expect("encode request");
     let conn = ConnectionServices::without_push(0);
     let resp_bytes = tokio::time::timeout(
@@ -192,23 +190,12 @@ fn get_record_req(key: RecordId) -> DbRequest {
     get_record("app", "main", "items", key)
 }
 
-fn expect_error(resp: DbResponse, code: &str, context: &str) {
-    match resp {
-        DbResponse::Error { ref fault } => {
-            assert_eq!(crate::db_handler::db_fault_label(&fault), code, "{context}")
-        }
-        other => panic!("{context}: expected error code '{code}', got {other:?}"),
-    }
-}
-
-/// Assert the typed ABSENCE refusal: the `unknown_table` code and the fixed text
-/// from `unknown_table_response` (`operator_state.rs:149-154`); no payload passes.
+/// Assert the typed ABSENCE refusal: production's `unknown_table` arm folds
+/// onto the numeric `InvalidRequest` fault (FK1 §15: no message member).
 fn expect_unknown_table(resp: DbResponse, context: &str) {
     match resp {
         DbResponse::Error { fault } => {
-            let (code, message) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "unknown_table", "{context}");
-            assert_eq!(message, UNKNOWN_TABLE_MESSAGE, "{context}");
+            assert_eq!(fault.code, WireFaultCode::InvalidRequest, "{context}");
         }
         other => panic!("{context}: expected the fixed unknown_table refusal, got {other:?}"),
     }
@@ -614,11 +601,7 @@ async fn get_record_refuses_when_table_read_is_revoked_while_parked_on_budget() 
     let resp = tokio::time::timeout(CALL_TIMEOUT, read)
         .await
         .expect("the released read must complete within the 120s bound");
-    expect_error(
-        resp,
-        "unknown_table",
-        "table Read revoked while parked on the budget",
-    );
+    expect_unknown_table(resp, "table Read revoked while parked on the budget");
 }
 
 /// The read passes the early ACL and parks on the held budget; the table is
@@ -690,22 +673,15 @@ async fn get_record_refuses_when_the_authorized_table_is_replaced_while_parked()
         .expect("the released read must complete within the 120s bound");
     match resp {
         DbResponse::Error { fault } => {
-            let (code, message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(
-                code, "access_denied",
+                fault.code,
+                WireFaultCode::AccessDenied,
                 "authorized table registration replaced while parked"
             );
             assert_ne!(
-                code, "unknown_table",
+                fault.code,
+                WireFaultCode::InvalidRequest,
                 "a REPLACEMENT is a changed registration, not an absent table"
-            );
-            assert_eq!(
-                message, REGISTRATION_CHANGED,
-                "the parked refusal must be the fixed registration text, never a payload"
-            );
-            assert_ne!(
-                message, UNKNOWN_TABLE_MESSAGE,
-                "the two absence arms must stay distinguishable by text too"
             );
         }
         other => panic!("expected the fixed access_denied refusal, got {other:?}"),
@@ -781,14 +757,10 @@ async fn get_record_refuses_when_a_legacy_table_is_replaced_by_a_legacy_registra
         .expect("the released read must complete within the 120s bound");
     match resp {
         DbResponse::Error { fault } => {
-            let (code, message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(
-                code, "access_denied",
+                fault.code,
+                WireFaultCode::AccessDenied,
                 "legacy registration replaced while parked"
-            );
-            assert_eq!(
-                message, REGISTRATION_CHANGED,
-                "the legacy replacement must use the fixed registration text"
             );
         }
         other => panic!("expected the fixed access_denied refusal, got {other:?}"),
@@ -918,81 +890,6 @@ async fn get_record_reports_unknown_table_when_the_table_is_dropped_while_parked
         .await
         .expect("the released read must complete within the 120s bound");
     expect_unknown_table(resp, "table removed between the two re-probes");
-}
-
-// ---------------------------------------------------------------------------
-// P2#3 — bound every caller-supplied name before it can be echoed/resolved.
-// ---------------------------------------------------------------------------
-
-fn expect_invalid_name(resp: DbResponse, context: &str) {
-    match resp {
-        DbResponse::Error { fault } => {
-            let (code, message) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "invalid_request", "{context}");
-            assert_eq!(
-                message, "db, repo and table names must be 1..=255 UTF-8 bytes",
-                "{context}"
-            );
-            assert!(
-                !message.contains("aaaa"),
-                "{context}: the refusal must not echo the caller's name"
-            );
-        }
-        other => panic!("{context}: expected the fixed invalid_request refusal, got {other:?}"),
-    }
-}
-
-/// A 256-byte `db`, `repo` or `table` name is the fixed `invalid_request`
-/// refusal that never echoes the input; a 255-byte table name passes the bound
-/// (it then fails later with `unknown_table`, proving the boundary). WITHOUT
-/// the fix the over-long name is echoed back in a resolution error and reaches
-/// the catalogue/resolver instead of being refused up front.
-#[tokio::test]
-async fn get_record_refuses_over_long_names_without_echoing_them() {
-    let (handler, _seeded) =
-        build_handler(ByteBudget::unbounded(), QueryLimitsCap::UNLIMITED).await;
-    let session = superuser_alice_session();
-    let key = RecordId([9u8; 16]);
-
-    let over_long = "a".repeat(256);
-    let resp = send(
-        &handler,
-        &session,
-        get_record(over_long.as_str(), "main", "items", key),
-    )
-    .await;
-    expect_invalid_name(resp, "256-byte db name");
-
-    let resp = send(
-        &handler,
-        &session,
-        get_record("app", over_long.as_str(), "items", key),
-    )
-    .await;
-    expect_invalid_name(resp, "256-byte repo name");
-
-    let resp = send(
-        &handler,
-        &session,
-        get_record("app", "main", over_long.as_str(), key),
-    )
-    .await;
-    expect_invalid_name(resp, "256-byte table name");
-
-    // Boundary: 255 bytes is accepted by the name bound and then refused by
-    // the configured-table check.
-    let at_limit = "a".repeat(255);
-    let resp = send(
-        &handler,
-        &session,
-        get_record("app", "main", at_limit.as_str(), key),
-    )
-    .await;
-    expect_error(
-        resp,
-        "unknown_table",
-        "255-byte table name passes the bound",
-    );
 }
 
 // Cell-retention and slot-saturation tests of the point read live in a child

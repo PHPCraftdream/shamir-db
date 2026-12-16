@@ -19,13 +19,13 @@ use shamir_query_builder::query::Query;
 use shamir_query_builder::write::insert;
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::DbResponse;
+use shamir_query_types::wire::WireFaultCode;
 
 use crate::byte_budget::ByteBudget;
 use crate::db_handler::config::CursorLimitsCap;
 use crate::db_handler::handler::ShamirDbHandler;
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
-const REGISTRATION_CHANGED: &str = "the authorized table registration changed during the request";
 const SEEDED_V: i64 = 42;
 
 fn alice_session() -> Session {
@@ -114,14 +114,7 @@ async fn create_cursor_refuses_when_the_table_is_replaced_during_creation() {
     },);
     match response {
         DbResponse::Error { fault } => {
-            let (code, message) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "access_denied");
-            // The cursor handlers render a coded `BatchError` through its
-            // `Display` (empty alias), unlike `GetRecord`'s bare message.
-            assert_eq!(
-                message,
-                format!("Query '' failed [access_denied]: {REGISTRATION_CHANGED}")
-            );
+            assert_eq!(fault.code, WireFaultCode::AccessDenied);
         }
         other => panic!("replacement must be refused without a cursor id: {other:?}"),
     }

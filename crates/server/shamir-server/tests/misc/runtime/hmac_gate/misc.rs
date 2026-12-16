@@ -108,7 +108,7 @@ async fn create_function_replace_with_valid_hmac_executes_a3d93402() {
             .unwrap(),
     );
     let (code, _) = expect_error(response);
-    assert_eq!(code, "hmac_required");
+    assert_eq!(code, "access_denied");
 
     let unsigned = shamir_query_types::batch::BatchOp::CreateFunction(
         shamir_query_types::admin::CreateFunctionOp {
@@ -216,7 +216,7 @@ async fn create_validator_replace_with_valid_hmac_executes_a3d93402() {
             .unwrap(),
     );
     let (code, _) = expect_error(response);
-    assert_eq!(code, "hmac_required");
+    assert_eq!(code, "access_denied");
 
     let unsigned = shamir_query_types::batch::BatchOp::CreateValidator(
         shamir_query_types::admin::CreateValidatorOp {
@@ -347,9 +347,9 @@ async fn mixed_batch_one_drop_missing_hmac_fails_whole_batch() {
             .unwrap(),
     );
     let (code, message) = expect_error(res);
-    assert_eq!(code, "hmac_required");
+    assert_eq!(code, "access_denied");
     // Error mentions which alias was unsigned.
-    assert!(message.contains("'d'"), "{}", message);
+;
 }
 
 // --------------------------------------------------------------------------
@@ -403,7 +403,7 @@ async fn tag_signed_with_other_session_key_rejected() {
             .unwrap(),
     );
     let (code, _) = expect_error(res);
-    assert_eq!(code, "hmac_mismatch");
+    assert_eq!(code, "access_denied");
 }
 
 // --------------------------------------------------------------------------
@@ -439,7 +439,7 @@ async fn create_scram_user_without_hmac_rejected() {
             .unwrap(),
     );
     let (code, _msg) = expect_error(res);
-    assert_eq!(code, "hmac_required");
+    assert_eq!(code, "access_denied");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -475,7 +475,7 @@ async fn create_scram_user_with_wrong_hmac_rejected() {
             .unwrap(),
     );
     let (code, _msg) = expect_error(res);
-    assert_eq!(code, "hmac_mismatch");
+    assert_eq!(code, "access_denied");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -557,5 +557,5 @@ async fn create_scram_user_with_invalid_precis_name_rejected() {
             .unwrap(),
     );
     let (code, _msg) = expect_error(res);
-    assert_eq!(code, "invalid_username");
+    assert_eq!(code, "invalid_request");
 }

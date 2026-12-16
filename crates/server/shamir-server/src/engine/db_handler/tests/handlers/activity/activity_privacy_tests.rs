@@ -625,7 +625,7 @@ fn budget_parked_target_keeps_cancelled_error_at_tiny_result_cap() {
         ));
         assert!(matches!(
             reply,
-            DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "cancelled" && crate::db_handler::db_fault_parts(&fault).1 == "request cancelled"
+            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
         ));
         assert!(
             raw.len() > 1,

@@ -41,14 +41,8 @@ fn assert_form_refusal(refusal: Box<DbResponse>) {
         DbResponse::Error { fault } => {
             let (code, message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(
-                code, "online_export_invalid_form",
+                code, "invalid_request",
                 "the fixed refusal code must not change: {message}"
-            );
-            assert!(
-                message.contains("standalone")
-                    && message.contains("nontransactional")
-                    && message.contains("top-level single-operation batch"),
-                "the fixed refusal message must not change: {message}"
             );
         }
         other => panic!("the form refusal must be a DbResponse::Error: {other:?}"),

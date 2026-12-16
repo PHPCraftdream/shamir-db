@@ -40,7 +40,7 @@ async fn http_rest_scope_denial_and_read_only_write_return_forbidden() {
     assert_eq!(scope_status, 403);
     assert!(matches!(
         shamir_query_types::wire::codec::wire_decode::<DbResponse>(&scope_response).expect("decode scope denial"),
-        DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(&fault) == "token_database_denied"
+        DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::AccessDenied
     ));
 
     let readonly = harness.token("readonly-write", TokenMode::ReadOnly).await;
@@ -64,7 +64,7 @@ async fn http_rest_scope_denial_and_read_only_write_return_forbidden() {
     assert_eq!(write_status, 403);
     assert!(matches!(
         shamir_query_types::wire::codec::wire_decode::<DbResponse>(&body).expect("decode read-only denial"),
-        DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(&fault) == "token_read_only"
+        DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::AccessDenied
     ));
     let report = harness.handle.shutdown().await;
     assert!(report.errors().is_empty(), "shutdown report: {report:?}");

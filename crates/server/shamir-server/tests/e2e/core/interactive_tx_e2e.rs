@@ -380,7 +380,7 @@ async fn interactive_tx_foreign_session_rejected_wire() {
     match res {
         DbResponse::Error { fault } => {
             let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "tx_forbidden")
+            assert_eq!(code, "access_denied")
         }
         other => panic!("expected tx_forbidden Error, got {:?}", other),
     }
@@ -404,7 +404,7 @@ async fn interactive_tx_foreign_session_rejected_wire() {
     match res2 {
         DbResponse::Error { fault } => {
             let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "tx_forbidden")
+            assert_eq!(code, "access_denied")
         }
         other => panic!("expected tx_forbidden on TxCommit, got {:?}", other),
     }
@@ -426,7 +426,7 @@ async fn interactive_tx_foreign_session_rejected_wire() {
     match res3 {
         DbResponse::Error { fault } => {
             let (code, _) = shamir_server::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "tx_not_found")
+            assert_eq!(code, "invalid_request")
         }
         other => panic!("expected tx_not_found, got {:?}", other),
     }

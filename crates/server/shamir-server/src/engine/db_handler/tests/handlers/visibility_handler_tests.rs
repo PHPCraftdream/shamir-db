@@ -84,7 +84,7 @@ async fn visibility_wire_authorization_overrides_and_legacy_gate() {
     }
     assert!(matches!(
         send(&handler, &owner, legacy).await,
-        DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "unsupported_query_version",
+        DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest,
     ));
     assert!(matches!(
         send(
@@ -93,7 +93,7 @@ async fn visibility_wire_authorization_overrides_and_legacy_gate() {
             wait_for_visibility("app", "main", 1, status),
         )
         .await,
-        DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "visibility_future_version",
+        DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest,
     ));
     let handler = handler.with_transactions(TransactionsConfig {
         max_visibility_wait_ms: 0,
@@ -111,7 +111,7 @@ async fn visibility_wire_authorization_overrides_and_legacy_gate() {
                 wait_for_visibility("app", "main", 0, wait),
             )
             .await,
-            DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "visibility_wait_invalid",
+            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest,
         ));
     }
     assert!(handler.tx_registry.is_empty());

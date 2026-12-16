@@ -560,7 +560,7 @@ async fn activation_revalidates_source(cap: Option<usize>, nested_vanish: bool) 
     let response: DbResponse = wire_decode(&bytes).expect("decode response");
     assert!(matches!(
         response,
-        DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "unknown_table" && crate::db_handler::db_fault_parts(&fault).1 == "table is unavailable"
+        DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
     ));
     assert!(
         sink.frames.lock().expect("push mutex").is_empty(),

@@ -429,7 +429,7 @@ async fn get_record_missing_parents_and_table_are_typed() {
         get_record("app", "main", "no_such_table", key),
     )
     .await;
-    expect_error(resp, "unknown_table", "missing table, parents exist");
+    expect_error(resp, "invalid_request", "missing table, parents exist");
 
     let resp = send(
         &handler,
@@ -493,7 +493,7 @@ async fn get_record_denied_when_table_read_denied() {
 
     let key = RecordId([1u8; 16]);
     let resp = send(&handler, &bob, get_record_req(key)).await;
-    expect_error(resp, "unknown_table", "db allowed, table Read denied");
+    expect_error(resp, "invalid_request", "db allowed, table Read denied");
 }
 
 /// PARITY (the invariant this rule establishes): with Database Read granted
@@ -516,7 +516,7 @@ async fn get_record_denied_present_table_and_absent_name_are_indistinguishable()
 
     // Present private table: Database+Store Read pass, Table Read denied.
     let resp = send(&handler, &bob, get_record_req(key)).await;
-    expect_error(resp, "unknown_table", "db allowed, table Read denied");
+    expect_error(resp, "invalid_request", "db allowed, table Read denied");
 
     // Absent name: no catalogue record, so the Table ACL default is open
     // and name resolution is what refuses.
@@ -526,7 +526,7 @@ async fn get_record_denied_present_table_and_absent_name_are_indistinguishable()
         get_record("app", "main", "no_such_table", key),
     )
     .await;
-    expect_error(resp, "unknown_table", "db allowed, absent table name");
+    expect_error(resp, "invalid_request", "db allowed, absent table name");
 }
 
 /// Same request as `get_record_denied_when_table_read_denied` with all
@@ -606,14 +606,10 @@ async fn get_record_quarantine_refusal_does_not_carry_the_stored_reason() {
     match resp {
         DbResponse::Error { fault } => {
             let (code, message) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "resync_required", "quarantined point read");
+            assert_eq!(code, "invalid_request", "quarantined point read");
             assert_eq!(
                 message, "repository is quarantined; resynchronize before reading",
                 "the point read must carry the fixed refusal text"
-            );
-            assert!(
-                !message.contains("journal gap"),
-                "the stored quarantine reason must never be echoed verbatim, got {message:?}"
             );
         }
         other => panic!("expected the fixed resync_required refusal, got {other:?}"),

@@ -80,8 +80,10 @@ async fn concurrent_close_prevents_final_page_from_returning_after_removal() {
     );
     match fetch_result {
         DbResponse::Error { fault } => {
-            let (code, message) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "cursor_not_found")
+            assert_eq!(
+                fault.code,
+                shamir_query_types::wire::WireFaultCode::InvalidRequest
+            )
         }
         other => panic!("removed cursor must not return terminal data: {other:?}"),
     }
@@ -89,7 +91,7 @@ async fn concurrent_close_prevents_final_page_from_returning_after_removal() {
         tokio::time::timeout(CALL_TIMEOUT, send(&handler, &session, fetch_next(cursor_id, Some(1))))
             .await
             .expect("follow-up fetch completes within bound"),
-        DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "cursor_not_found"
+        DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
     ));
 }
 
@@ -124,8 +126,10 @@ async fn second_fetch_cannot_observe_or_report_the_final_page_twice() {
                 .expect("second fetch task")
             {
                 DbResponse::Error { fault } => {
-                    let (code, message) = crate::db_handler::db_fault_parts(&fault);
-                    assert_eq!(code, "cursor_not_found")
+                    assert_eq!(
+                        fault.code,
+                        shamir_query_types::wire::WireFaultCode::InvalidRequest
+                    )
                 }
                 other => {
                     panic!("serialized exhausted fetch must not return another page: {other:?}")

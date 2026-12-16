@@ -84,7 +84,7 @@ async fn for_user_requires_hmac_and_signed_control_uses_same_raw_scram_fixture()
             .await,
     );
     assert!(
-        matches!(unsigned, DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(&fault) == "hmac_required")
+        matches!(unsigned, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::AccessDenied)
     );
 
     let signed_request = sign_create(&admin, "signed-control", "wire-target");

@@ -110,7 +110,7 @@ async fn begin(handler: &ShamirDbHandler, session: &Session) -> u64 {
 
 fn invalid(response: DbResponse) {
     assert!(
-        matches!(&response, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "visibility_wait_invalid"),
+        matches!(&response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest),
         "{response:?}"
     );
 }
@@ -157,7 +157,7 @@ async fn pending_commit_consumes_handle_releases_snapshot_and_reconciles_over_wi
     assert_eq!(gate.visible_floor(), 0);
     assert!(
         matches!(send(&handler, &session, commit(handle, Some(STATUS))).await,
-        DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "tx_not_found")
+        DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest)
     );
     lower.commit();
     assert!(matches!(
@@ -323,7 +323,7 @@ async fn invalid_commit_policy_consumes_owned_handle_but_version_and_owner_gates
             *query_version = 2;
         }
         assert!(matches!(send(&handler, &session, legacy).await,
-            DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "unsupported_query_version"));
+            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest));
         assert!(!gate.active_snapshots_empty());
         // Session::new leaves session_id zeroed; ownership is keyed by it.
         let mut stranger = Session::new(
@@ -338,7 +338,7 @@ async fn invalid_commit_policy_consumes_owned_handle_but_version_and_owner_gates
         stranger.session_id = [84; 32];
         assert!(
             matches!(send(&handler, &stranger, commit(handle, Some(wait))).await,
-            DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "tx_forbidden")
+            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::AccessDenied)
         );
         assert!(!handler.tx_registry().is_empty());
         invalid(send(&handler, &session, commit(handle, Some(wait))).await);

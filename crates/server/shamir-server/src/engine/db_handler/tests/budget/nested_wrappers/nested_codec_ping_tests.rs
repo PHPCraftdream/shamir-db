@@ -51,7 +51,7 @@ async fn rv_codec_status_non_superuser_numeric_error_bytes_are_exact() {
     assert_eq!(bytes, expected);
     let decoded: DbResponse = wire_decode(&bytes).expect("decode error reply");
     assert!(
-        matches!(decoded, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "permission_denied")
+        matches!(decoded, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::AccessDenied)
     );
 }
 

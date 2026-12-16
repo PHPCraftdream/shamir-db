@@ -332,7 +332,7 @@ pub(super) async fn exercise_native_session(harness: &Harness) {
     let error = shamir_query_types::wire::codec::wire_decode::<DbResponse>(&response.res)
         .expect("scope response");
     assert!(
-        matches!(error, DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(&fault) == "token_read_only" && shamir_server::db_handler::db_fault_parts(&fault).1 == "token_read_only")
+        matches!(error, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::AccessDenied)
     );
     assert_token_sid_rejected_over_scram(harness, sid).await;
     let report_close = ws.close(None).await;

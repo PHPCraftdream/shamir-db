@@ -75,6 +75,22 @@ const HEAD_WALL: Duration = Duration::from_secs(5);
 /// as well.
 const GET_KEY_MAX_BYTES: usize = 22;
 
+/// Decode the caller-supplied §B.6 dictionary fence: exactly 32 hex digits
+/// (16 bytes). A malformed fence is a local usage error refused before any
+/// connection.
+fn parse_scope_hex(scope: &str) -> Result<[u8; 16], ShellError> {
+    if scope.len() != 32 || !scope.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(ShellError::Usage);
+    }
+    let mut out = [0u8; 16];
+    for (i, chunk) in scope.as_bytes().chunks(2).enumerate() {
+        let hi = (chunk[0] as char).to_digit(16).unwrap_or(0) as u8;
+        let lo = (chunk[1] as char).to_digit(16).unwrap_or(0) as u8;
+        out[i] = (hi << 4) | lo;
+    }
+    Ok(out)
+}
+
 /// Response alias for the single-entry batch (`data count`, `data head`,
 /// `replication subscriptions`).
 const RESULT_ALIAS: &str = "result";
@@ -153,13 +169,15 @@ pub(in crate::shell) enum StateCommand {
         table: String,
         rows: u64,
     },
-    /// `data get DB REPO TABLE KEY` — the P2 exact-key point read; KEY is
-    /// Base58, validated before any connection.
+    /// `data get DB REPO TABLE KEY --scope HEX` — the P2 exact-key point
+    /// read; KEY is Base58 and SCOPE is the 32-hex-digit §B.6 dictionary
+    /// fence, both validated before any connection.
     Get {
         db: String,
         repo: String,
         table: String,
         key: String,
+        scope: String,
     },
 }
 
@@ -195,7 +213,7 @@ impl StateCommand {
                 }
                 Ok(())
             }
-            StateCommand::Get { key, .. } => {
+            StateCommand::Get { key, scope, .. } => {
                 if key.is_empty() || key.len() > GET_KEY_MAX_BYTES {
                     return Err(ShellError::InvalidRecordId);
                 }
@@ -204,7 +222,9 @@ impl StateCommand {
                 // never a scan.
                 key.parse::<RecordId>()
                     .map(|_| ())
-                    .map_err(|_| ShellError::InvalidRecordId)
+                    .map_err(|_| ShellError::InvalidRecordId)?;
+                // The §B.6 scope fence: exactly 32 hex digits → 16 bytes.
+                parse_scope_hex(scope)
             }
             _ => Ok(()),
         }
@@ -290,11 +310,13 @@ impl StateCommand {
                 repo,
                 table,
                 key,
+                scope,
             } => {
                 // validate() already parsed this key; the parse is repeated
                 // here because `key` is owned text and validate borrows.
                 let id: RecordId = key.parse().map_err(|_| ShellError::InvalidRecordId)?;
-                let record = client.get_record(db, repo, table, id).await?;
+                let incarnation = parse_scope_hex(scope)?;
+                let record = client.get_record(db, repo, table, id, incarnation).await?;
                 let payload = match record {
                     QueryRecord::Direct(qv) => value(&qv)?,
                     _ => return Err(ShellError::Server),
