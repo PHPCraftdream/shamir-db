@@ -1,6 +1,8 @@
 use shamir_types::access::{trace_access, Action};
 
+use super::nested::write_value_error_to_batch_error;
 use super::runner::{DataArm, QueryRunner};
+use crate::query::batch::param_subst::resolve_write_value;
 
 use super::fk_isolation::{
     commit_unique_retry_cause, implicit_tx_isolation_for_fk_parent,
@@ -48,6 +50,7 @@ impl<'a> QueryRunner<'a> {
                 // something to conflict against.
                 require_footprint_if_fk_child(self.resolver, table_ref, table.table_token(), tx)
                     .await;
+                let repo_scope = tx.repo_id;
                 table
                     .execute_insert_tx(
                         op,
@@ -55,7 +58,7 @@ impl<'a> QueryRunner<'a> {
                         entry.return_result,
                         Some(self.resolver),
                         &self.actor,
-                        0,
+                        repo_scope,
                     )
                     .await
                     .map_err(|e| {
@@ -137,6 +140,7 @@ impl<'a> QueryRunner<'a> {
                         &mut tx,
                     )
                     .await;
+                    let repo_scope = tx.repo_id;
                     let wr = table
                         .execute_insert_tx(
                             op,
@@ -144,7 +148,7 @@ impl<'a> QueryRunner<'a> {
                             return_result,
                             Some(self.resolver),
                             &self.actor,
-                            0,
+                            repo_scope,
                         )
                         .await
                         .map_err(|e| {
@@ -235,6 +239,24 @@ impl<'a> QueryRunner<'a> {
         // (D1) is closed. F-28 Step 5 closes the cross-transaction
         // race for the IMPLICIT path (see below); see this file's
         // module docs for the residual scope.
+        // #641: resolve reserved markers ($param/$query/$fn/$cond/
+        // $expr) inside the `set` document. `resolve_write_value` has
+        // a fast path (clone) when no marker nodes exist.
+        let subst_set = resolve_write_value(&op.set, &ctx)
+            .map_err(|e| write_value_error_to_batch_error(alias, e))?;
+        let subst_op;
+        let op: &shamir_query_types::write::UpdateOp = if subst_set == op.set {
+            op
+        } else {
+            subst_op = shamir_query_types::write::UpdateOp {
+                update: op.update.clone(),
+                where_clause: op.where_clause.clone(),
+                set: subst_set,
+                select: op.select.clone(),
+                expected_version: op.expected_version,
+            };
+            &subst_op
+        };
         let wr = match self.tx.as_deref_mut() {
             Some(tx) => {
                 // F-28 Step 5 (S3-C): child-side hook — if this table
@@ -261,8 +283,9 @@ impl<'a> QueryRunner<'a> {
                 // re-keying them first keeps the tx consistent.
                 crate::query::batch::fk_on_update::apply_fk_update_plan(fk_update_plan, tx, alias)
                     .await?;
+                let repo_scope = tx.repo_id;
                 table
-                    .execute_update_tx(op, &ctx, tx, Some(self.resolver), &self.actor, 0)
+                    .execute_update_tx(op, &ctx, tx, Some(self.resolver), &self.actor, repo_scope)
                     .await
                     .map_err(|e| {
                         if crate::query::batch::exec_scope::is_request_cancelled(&e) {
@@ -355,8 +378,16 @@ impl<'a> QueryRunner<'a> {
                         alias,
                     )
                     .await?;
+                    let repo_scope = tx.repo_id;
                     let wr = table
-                        .execute_update_tx(op, &ctx, &mut tx, Some(self.resolver), &self.actor, 0)
+                        .execute_update_tx(
+                            op,
+                            &ctx,
+                            &mut tx,
+                            Some(self.resolver),
+                            &self.actor,
+                            repo_scope,
+                        )
                         .await
                         .map_err(|e| {
                             if crate::query::batch::exec_scope::is_request_cancelled(&e) {
@@ -465,8 +496,9 @@ impl<'a> QueryRunner<'a> {
                 // is cleaner this way).
                 crate::query::batch::fk_actions::apply_cascade_plan(cascade_plan, tx, alias)
                     .await?;
+                let repo_scope = tx.repo_id;
                 table
-                    .execute_delete_tx(op, &ctx, tx, Some(self.resolver), &self.actor, 0)
+                    .execute_delete_tx(op, &ctx, tx, Some(self.resolver), &self.actor, repo_scope)
                     .await
                     .map_err(|e| {
                         if crate::query::batch::exec_scope::is_request_cancelled(&e) {
@@ -556,8 +588,16 @@ impl<'a> QueryRunner<'a> {
                         alias,
                     )
                     .await?;
+                    let repo_scope = tx.repo_id;
                     let wr = table
-                        .execute_delete_tx(op, &ctx, &mut tx, Some(self.resolver), &self.actor, 0)
+                        .execute_delete_tx(
+                            op,
+                            &ctx,
+                            &mut tx,
+                            Some(self.resolver),
+                            &self.actor,
+                            repo_scope,
+                        )
                         .await
                         .map_err(|e| {
                             if crate::query::batch::exec_scope::is_request_cancelled(&e) {
@@ -605,7 +645,7 @@ impl<'a> QueryRunner<'a> {
             resource,
             table,
             interner,
-            ctx: _,
+            ctx,
             wait,
         } = arm;
         let BatchOp::Set(op) = &entry.op else {
@@ -621,17 +661,35 @@ impl<'a> QueryRunner<'a> {
                 code: None,
             }
         })?;
-        // #641: the upsert `key` and `value` are id-keyed `DVal` documents;
-        // the table layer de-interns and stages them (executable operand
-        // nodes are refused there), so no batch-layer substitution runs.
+        // #641: resolve reserved markers ($param/$query/$fn/$cond/
+        // $expr) inside the upsert `key` and `value`.
+        // `resolve_write_value` has a fast path (clone) when no
+        // marker nodes exist.
+        let subst_key = resolve_write_value(&op.key, &ctx)
+            .map_err(|e| write_value_error_to_batch_error(alias, e))?;
+        let subst_value = resolve_write_value(&op.value, &ctx)
+            .map_err(|e| write_value_error_to_batch_error(alias, e))?;
+        let subst_op;
+        let op: &shamir_query_types::write::SetOp =
+            if subst_key == op.key && subst_value == op.value {
+                op
+            } else {
+                subst_op = shamir_query_types::write::SetOp {
+                    set: op.set.clone(),
+                    key: subst_key,
+                    value: subst_value,
+                };
+                &subst_op
+            };
         let wr = match self.tx.as_deref_mut() {
             Some(tx) => {
                 // F-28 Step 5 (S3-C): child-side hook — see the
                 // identical comment on the Insert/Update arms above.
                 require_footprint_if_fk_child(self.resolver, table_ref, table.table_token(), tx)
                     .await;
+                let repo_scope = tx.repo_id;
                 table
-                    .execute_set_tx(op, tx, Some(self.resolver), &self.actor, 0)
+                    .execute_set_tx(op, tx, Some(self.resolver), &self.actor, repo_scope)
                     .await
                     .map_err(|e| {
                         if crate::query::batch::exec_scope::is_request_cancelled(&e) {
@@ -727,8 +785,15 @@ impl<'a> QueryRunner<'a> {
                             &mut tx,
                         )
                         .await;
+                        let repo_scope = tx.repo_id;
                         let stage_result = table
-                            .execute_set_tx(op, &mut tx, Some(self.resolver), &self.actor, 0)
+                            .execute_set_tx(
+                                op,
+                                &mut tx,
+                                Some(self.resolver),
+                                &self.actor,
+                                repo_scope,
+                            )
                             .await;
                         let wr = match stage_result {
                             Ok(wr) => wr,

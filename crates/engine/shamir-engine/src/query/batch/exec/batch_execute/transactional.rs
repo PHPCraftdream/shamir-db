@@ -14,6 +14,7 @@ use crate::query::read::QueryResult;
 use shamir_query_types::batch::{
     IndexVisibility, IsolationLevel as WireIsolationLevel, ResultEncoding,
 };
+use shamir_query_types::read::OpSlot;
 use shamir_tx::CommitVisibility;
 use shamir_types::access::Actor;
 use shamir_types::types::common::{new_map, new_map_wc, TMap};
@@ -33,7 +34,7 @@ use shamir_types::types::value::QueryValue;
 #[allow(clippy::too_many_arguments)]
 pub(in crate::query::batch) async fn execute_plan_tx(
     plan: &mut BatchPlan,
-    queries: &TMap<String, QueryEntry>,
+    queries: &TMap<OpSlot, QueryEntry>,
     resolver: &dyn BatchResolver,
     admin: Option<&dyn AdminExecutor>,
     invoker: Option<&dyn FunctionInvoker>,
@@ -41,7 +42,7 @@ pub(in crate::query::batch) async fn execute_plan_tx(
     db_name: &str,
     tx: &mut shamir_tx::TxContext,
     scope: &ExecScope,
-) -> Result<TMap<String, QueryResult>, BatchError> {
+) -> Result<TMap<OpSlot, QueryResult>, BatchError> {
     execute_plan_tx_impl(
         plan,
         queries,
@@ -62,7 +63,7 @@ pub(in crate::query::batch) async fn execute_plan_tx(
 #[allow(clippy::too_many_arguments)]
 pub(in crate::query::batch) async fn execute_plan_tx_impl(
     plan: &mut BatchPlan,
-    queries: &TMap<String, QueryEntry>,
+    queries: &TMap<OpSlot, QueryEntry>,
     resolver: &dyn BatchResolver,
     admin: Option<&dyn AdminExecutor>,
     invoker: Option<&dyn FunctionInvoker>,
@@ -70,11 +71,11 @@ pub(in crate::query::batch) async fn execute_plan_tx_impl(
     db_name: &str,
     tx: &mut shamir_tx::TxContext,
     depth: usize,
-    params: &TMap<String, QueryValue>,
+    params: &TMap<u64, QueryValue>,
     result_encoding: ResultEncoding,
     scope: &ExecScope,
-) -> Result<TMap<String, QueryResult>, BatchError> {
-    let mut all_results: TMap<String, QueryResult> = new_map_wc(queries.len());
+) -> Result<TMap<OpSlot, QueryResult>, BatchError> {
+    let mut all_results: TMap<u64, QueryResult> = new_map_wc(queries.len());
 
     for stage in &plan.stages {
         for alias in stage {
@@ -85,25 +86,33 @@ pub(in crate::query::batch) async fn execute_plan_tx_impl(
             // `commit_tx` — so timeout cleanup is byte-identical to any
             // other op failure's cleanup.
             scope.check()?;
+            let alias_str = alias.0.to_string();
 
             let entry = queries.get(alias).ok_or_else(|| BatchError::QueryError {
-                alias: alias.clone(),
+                alias: alias_str.clone(),
                 message: "Query entry not found".to_string(),
                 code: None,
             })?;
 
             let deps = plan.edge_provenance.get(alias);
-            let resolved_refs = build_resolved_refs(&all_results, deps);
+            let deps_u64 = deps.map(|deps| {
+                let mut view = new_map_wc(deps.len());
+                for (dep, kind) in deps {
+                    view.insert(dep.0, *kind);
+                }
+                view
+            });
+            let resolved_refs = build_resolved_refs(&all_results, deps_u64.as_ref());
 
             // Epic03/B (#645): own `when` false, or cascaded from a
             // skipped DataFlow/Both dependency — do NOT execute the op.
             if skip_or_abort(
                 entry,
-                alias,
+                &alias_str,
                 resolve_skip(
                     entry,
                     &all_results,
-                    deps,
+                    deps_u64.as_ref(),
                     &resolved_refs,
                     params,
                     resolver.scalar_resolver(),
@@ -113,7 +122,7 @@ pub(in crate::query::batch) async fn execute_plan_tx_impl(
                 if scope.enforce_result_size() {
                     scope.charge_bytes(ResultSize::result(&result))?;
                 }
-                all_results.insert(alias.clone(), result);
+                all_results.insert(alias.0, result);
                 continue;
             }
 
@@ -132,9 +141,9 @@ pub(in crate::query::batch) async fn execute_plan_tx_impl(
                 pending_shape: None,
             };
             let op_started = Instant::now();
-            let _guard = register_op_watchdog(alias);
-            let result = runner.run(alias, entry, &resolved_refs).await?;
-            warn_if_op_slow(alias, op_started.elapsed());
+            let _guard = register_op_watchdog(&alias_str);
+            let result = runner.run(&alias_str, entry, &resolved_refs).await?;
+            warn_if_op_slow(&alias_str, op_started.elapsed());
             if scope.enforce_result_size() {
                 // Reads finish their own per-read meter in QueryRunner;
                 // containers pay incrementally there as well. Their payloads
@@ -146,11 +155,21 @@ pub(in crate::query::batch) async fn execute_plan_tx_impl(
                     scope.charge_bytes(ResultSize::result(&result))?;
                 }
             }
-            all_results.insert(alias.clone(), result);
+            all_results.insert(alias.0, result);
         }
     }
 
-    Ok(all_results)
+    Ok(slot_results(all_results))
+}
+
+/// Convert runner-lane u64 slot keys back to the wire's `OpSlot` keys once,
+/// at the execution/output boundary.
+fn slot_results(all_results: TMap<u64, QueryResult>) -> TMap<OpSlot, QueryResult> {
+    let mut results = new_map_wc(all_results.len());
+    for (slot, result) in all_results {
+        results.insert(OpSlot(slot), result);
+    }
+    results
 }
 
 /// Open a tx, execute the plan inside it, commit (or propagate abort).
@@ -167,12 +186,12 @@ pub(in crate::query::batch) async fn execute_transactional_impl(
     actor: &Actor,
     db_name: &str,
     depth: usize,
-    params: &TMap<String, QueryValue>,
+    params: &TMap<u64, QueryValue>,
     result_encoding: ResultEncoding,
     scope: &ExecScope,
 ) -> Result<
     (
-        TMap<String, QueryResult>,
+        TMap<OpSlot, QueryResult>,
         Option<shamir_query_types::batch::TransactionInfo>,
     ),
     BatchError,

@@ -3,10 +3,12 @@
 use crate::query::read::{QueryRecord, QueryResult};
 use shamir_engine_query::query::read::value_bytes::ValueBytes;
 use shamir_query_types::read::ddl::DdlOpState;
+use shamir_query_types::read::query_result::QueryResultValue;
 use shamir_query_types::read::TypedReplyDto;
 use shamir_query_types::wire::codec::with_named_mode;
 use shamir_query_types::write::DVal;
 use shamir_types::types::common::TMap;
+use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
 
 fn dval_bytes(value: &DVal) -> u64 {
@@ -27,10 +29,7 @@ fn dval_bytes(value: &DVal) -> u64 {
     }
 }
 
-fn query_result_value_bytes(
-    value: &shamir_query_types::read::query_result::QueryResultValue,
-) -> u64 {
-    use shamir_query_types::read::query_result::QueryResultValue;
+fn query_result_value_bytes(value: &QueryResultValue) -> u64 {
     match value {
         QueryResultValue::Unresolved(_) => 64,
         QueryResultValue::Call(dval) => dval_bytes(dval),
@@ -43,14 +42,20 @@ fn query_result_value_bytes(
             iterations
                 .iter()
                 .fold(ValueBytes::SHELL, |size, iteration| {
-                    size.saturating_add(ValueBytes::ENTRY.saturating_mul(iteration.len() as u64))
+                    size.saturating_add(iteration.values().fold(
+                        ValueBytes::SHELL,
+                        |size, child| {
+                            size.saturating_add(ValueBytes::ENTRY.saturating_add(8))
+                                .saturating_add(ResultSize::result(child))
+                        },
+                    ))
                 })
         }
         QueryResultValue::Grant(_) => 64,
     }
 }
 
-fn record_id_bytes(id: &Option<shamir_types::types::record_id::RecordId>) -> u64 {
+fn record_id_bytes(id: &Option<RecordId>) -> u64 {
     id.as_ref()
         .map(|id| 43u64.saturating_add(id.to_string().len() as u64))
         .unwrap_or(0)

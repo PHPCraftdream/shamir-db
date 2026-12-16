@@ -207,20 +207,29 @@ impl<'a> QueryRunner<'a> {
         //   $query @sub.alias_name[0].id  — walks value.alias_name[0].id
         //
         // Direct conversion (F5): drive the existing `Serialize` impls of
-        // `TMap<String, QueryResult>` / `QueryRecord` / `InsertedRecord`
+        // `TMap<u64, QueryResult>` / `QueryRecord` / `InsertedRecord`
         // into a `QueryValue` tree via `QueryValueSerializer` — same wire
         // shape the old msgpack round-trip produced, without the encode +
         // re-parse + re-allocate cost. See `query_value_serializer`.
         if self.scope.enforce_result_size() {
+            // TEMPORARY (size accounting only, not execution):
+            // `ResultSize::assembled` still keys on `u64` slots (out-of-write
+            // dependency in `result_size.rs`); re-key the OpSlot-keyed map so
+            // the byte charge is unchanged. Owner must update `assembled` to
+            // accept `TMap<OpSlot, QueryResult>` and this conversion removed.
+            let size_view: TMap<u64, QueryResult> = inner_results
+                .iter()
+                .map(|(slot, result)| (slot.0, result.clone()))
+                .collect();
             self.scope.charge_bytes(
                 ResultSize::result(&QueryResult::default())
-                    .saturating_add(ResultSize::assembled(&inner_results)),
+                    .saturating_add(ResultSize::assembled(&size_view)),
             )?;
         }
-        let mut sub_batch = BTreeMap::new();
-        for (slot, result) in &inner_results {
-            sub_batch.insert(OpSlot(*slot), result.clone());
-        }
+        let sub_batch: BTreeMap<OpSlot, QueryResult> = inner_results
+            .iter()
+            .map(|(slot, result)| (*slot, result.clone()))
+            .collect();
         Ok(QueryResult {
             value: Some(QueryResultValue::SubBatch(sub_batch)),
             ..QueryResult::default()
@@ -528,15 +537,22 @@ impl<'a> QueryRunner<'a> {
                 // replacing the old msgpack round-trip — F5) — collected into
                 // a List, one entry per iteration (ADR Decision 2).
                 if self.scope.enforce_result_size() {
+                    // TEMPORARY (size accounting only): u64 re-key for
+                    // `ResultSize::assembled` — see the sub-batch arm.
+                    let size_view: TMap<u64, QueryResult> = inner_results
+                        .iter()
+                        .map(|(slot, result)| (slot.0, result.clone()))
+                        .collect();
                     self.scope.charge_bytes(
-                        ResultSize::ENTRY.saturating_add(ResultSize::assembled(&inner_results)),
+                        ResultSize::ENTRY.saturating_add(ResultSize::assembled(&size_view)),
                     )?;
                 }
-                let mut iteration = BTreeMap::new();
-                for (slot, result) in &inner_results {
-                    iteration.insert(OpSlot(*slot), result.clone());
-                }
-                iterations.push(iteration);
+                iterations.push(
+                    inner_results
+                        .iter()
+                        .map(|(slot, result)| (*slot, result.clone()))
+                        .collect::<BTreeMap<OpSlot, QueryResult>>(),
+                );
             }
 
             return Ok(QueryResult::with_value(QueryResultValue::Loop(iterations)));
