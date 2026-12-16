@@ -793,9 +793,9 @@ fn read_scope_table(cursor: &mut RawCursor<'_>, depth: usize) -> Result<(), Nume
         return Err(NumericPreflightError::Malformed);
     }
     for _ in 0..entries {
-        // Each entry is an exact 2-tuple; the tuple array itself is a
-        // physical container, so it must also charge the depth bound.
-        depth = enter(depth)?;
+        // Each entry is an exact 2-tuple; sibling tuples are validated from
+        // the same parent depth, never accumulated across entries.
+        let _entry_depth = enter(depth)?;
         match read_frame(cursor)? {
             Frame::Array(2) => {}
             _ => return Err(NumericPreflightError::Malformed),
@@ -860,6 +860,7 @@ fn read_bin_rows(cursor: &mut RawCursor<'_>, depth: usize) -> Result<(), Numeric
 /// known ids, non-unsigned keys and unknown-id handling follow the shared
 /// raw struct walk.
 pub fn validate_subscription_push_raw_data(body: &[u8]) -> Result<(), NumericPreflightError> {
+    walk_raw_body(body).map_err(NumericPreflightError::from)?;
     let mut cursor = RawCursor::new(body);
     walk_struct(&mut cursor, 0, &SUBSCRIPTION_PUSH_FIELDS)
 }

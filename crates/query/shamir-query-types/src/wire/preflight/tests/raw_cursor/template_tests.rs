@@ -14,7 +14,7 @@
 //! production API directly and asserts the exact result.
 
 use crate::wire::preflight::raw_cursor::{
-    RawCursor, RawCursorError, walk_filter_value, walk_template_storage_value,
+    walk_filter_value, walk_template_storage_value, RawCursor, RawCursorError,
 };
 
 /// Field id 17 as a canonical bin8 storage key (`K(F)`).
