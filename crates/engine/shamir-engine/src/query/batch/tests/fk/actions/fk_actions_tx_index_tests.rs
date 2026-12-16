@@ -1,3 +1,4 @@
+use std::rc::Rc;
 use std::sync::Arc;
 
 use shamir_query_builder::batch::Batch;
@@ -5,13 +6,14 @@ use shamir_query_builder::filter;
 use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
 use shamir_query_types::admin::FkAction;
+use shamir_query_types::read::OpSlot;
 use shamir_types::access::Actor;
 use shamir_types::types::value::QueryValue;
 
 use super::support::FkTestResolver;
 use super::support::{
     assert_cascade_scenario_result, bind_fk_validator, build_cascade_index_scenario, count_rows,
-    insert_helper, read_all_field, read_first_field,
+    insert_helper, make_scope, read_all_field, read_first_field,
 };
 use crate::db_instance::db_instance::DbInstance;
 use crate::query::batch::execute_batch_unchecked as execute_batch;
@@ -48,11 +50,13 @@ async fn self_referential_set_null_nulls_direct_subordinates() {
         repo: "default".to_string(),
         registry,
     };
+    let (scope, _) = make_scope(&resolver, "employees", &["id", "name", "manager_id"]).await;
 
     // Build a 3-level hierarchy: CEO(1) ← Mgr(2) ← Worker(3).
     insert_helper(
         &resolver,
         "employees",
+        scope.as_ref(),
         doc()
             .set("id", 1_i64)
             .unwrap()
@@ -65,6 +69,7 @@ async fn self_referential_set_null_nulls_direct_subordinates() {
     insert_helper(
         &resolver,
         "employees",
+        scope.as_ref(),
         doc()
             .set("id", 2_i64)
             .unwrap()
@@ -77,6 +82,7 @@ async fn self_referential_set_null_nulls_direct_subordinates() {
     insert_helper(
         &resolver,
         "employees",
+        scope.as_ref(),
         doc()
             .set("id", 3_i64)
             .unwrap()
@@ -96,14 +102,14 @@ async fn self_referential_set_null_nulls_direct_subordinates() {
     b.id(4);
     b.try_delete(
         "del_ceo",
-        write::delete("employees").where_(filter::eq("id", 1_i64)),
+        write::delete("employees").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
     let req = b.build();
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
-    assert!(resp.results.contains_key("del_ceo"));
+    assert!(resp.results.contains_key(&OpSlot(0)));
 
     // 2 rows survive (Mgr + Worker); CEO is gone.
     assert_eq!(count_rows(&resolver, "employees").await, 2);
@@ -166,11 +172,18 @@ async fn transactional_insert_child_then_delete_parent_cascades_no_orphan() {
         repo: "default".to_string(),
         registry,
     };
+    let (scope, _) = make_scope(
+        &resolver,
+        "parent",
+        &["id", "name", "cid", "parent_id", "label"],
+    )
+    .await;
 
     // Parent already exists (committed, autocommit).
     insert_helper(
         &resolver,
         "parent",
+        scope.as_ref(),
         doc().set("id", 1_i64).unwrap().set("name", "P").unwrap(),
     )
     .await;
@@ -184,7 +197,7 @@ async fn transactional_insert_child_then_delete_parent_cascades_no_orphan() {
     let mut b = Batch::new();
     b.id(2);
     b.transactional();
-    b.insert(
+    b.try_insert(
         "ins_child",
         write::insert("child").row(
             doc()
@@ -195,10 +208,12 @@ async fn transactional_insert_child_then_delete_parent_cascades_no_orphan() {
                 .set("label", "c1")
                 .unwrap(),
         ),
-    );
+        scope.as_ref(),
+    )
+    .unwrap();
     b.try_delete(
         "del_parent",
-        write::delete("parent").where_(filter::eq("id", 1_i64)),
+        write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
     let req = b.build();
@@ -263,23 +278,32 @@ async fn transactional_update_then_delete_parent_cascade_uses_updated_reference(
         repo: "default".to_string(),
         registry,
     };
+    let (scope, _) = make_scope(
+        &resolver,
+        "parent",
+        &["id", "name", "cid", "parent_id", "label"],
+    )
+    .await;
 
     // Two parents; the child initially references parent 1.
     insert_helper(
         &resolver,
         "parent",
+        scope.as_ref(),
         doc().set("id", 1_i64).unwrap().set("name", "P1").unwrap(),
     )
     .await;
     insert_helper(
         &resolver,
         "parent",
+        scope.as_ref(),
         doc().set("id", 2_i64).unwrap().set("name", "P2").unwrap(),
     )
     .await;
     insert_helper(
         &resolver,
         "child",
+        scope.as_ref(),
         doc()
             .set("cid", 10_i64)
             .unwrap()
@@ -300,13 +324,14 @@ async fn transactional_update_then_delete_parent_cascade_uses_updated_reference(
     b.try_update(
         "update_child_fk",
         write::update("child")
-            .where_(filter::eq("parent_id", 1_i64))
+            .scoped(Rc::clone(&scope))
+            .where_(filter::eq(scope.as_ref(), "parent_id", 1_i64).unwrap())
             .set(doc().set("parent_id", 2_i64).unwrap()),
     )
     .unwrap();
     b.try_delete(
         "del_parent_1",
-        write::delete("parent").where_(filter::eq("id", 1_i64)),
+        write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
     let req = b.build();
@@ -378,11 +403,13 @@ async fn transactional_insert_child_with_index_then_delete_parent_restrict_sees_
         repo: "default".to_string(),
         registry,
     };
+    let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
 
     // Parent exists (committed).
     insert_helper(
         &resolver,
         "parent",
+        scope.as_ref(),
         doc().set("id", 1_i64).unwrap().set("name", "P").unwrap(),
     )
     .await;
@@ -402,7 +429,7 @@ async fn transactional_insert_child_with_index_then_delete_parent_restrict_sees_
     let mut b = Batch::new();
     b.id(2);
     b.transactional();
-    b.insert(
+    b.try_insert(
         "ins_child",
         write::insert("child").row(
             doc()
@@ -411,10 +438,12 @@ async fn transactional_insert_child_with_index_then_delete_parent_restrict_sees_
                 .set("label", "x")
                 .unwrap(),
         ),
-    );
+        scope.as_ref(),
+    )
+    .unwrap();
     b.try_delete(
         "del_parent",
-        write::delete("parent").where_(filter::eq("id", 1_i64)),
+        write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
     let req = b.build();
@@ -458,13 +487,14 @@ async fn transactional_insert_child_with_index_then_delete_parent_restrict_sees_
 async fn cascade_no_index_scan_path_deletes_referencing_children() {
     // Scan-fallback path (no supporting index).
     let resolver = build_cascade_index_scenario(false).await;
+    let (scope, _) = make_scope(&resolver, "parent", &["id"]).await;
     assert_eq!(count_rows(&resolver, "child").await, 6);
 
     let mut b = Batch::new();
     b.id(10);
     b.try_delete(
         "del",
-        write::delete("parent").where_(filter::eq("id", 1_i64)),
+        write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
     execute_batch(&b.build(), &resolver, None, None, Actor::System, "test")
@@ -480,13 +510,14 @@ async fn cascade_with_index_fast_path_deletes_same_children() {
     // staged child writes → fast-path engages). Must produce the IDENTICAL
     // result to the no-index scan path above.
     let resolver = build_cascade_index_scenario(true).await;
+    let (scope, _) = make_scope(&resolver, "parent", &["id"]).await;
     assert_eq!(count_rows(&resolver, "child").await, 6);
 
     let mut b = Batch::new();
     b.id(10);
     b.try_delete(
         "del",
-        write::delete("parent").where_(filter::eq("id", 1_i64)),
+        write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
     execute_batch(&b.build(), &resolver, None, None, Actor::System, "test")
@@ -529,10 +560,12 @@ async fn cascade_with_index_fast_path_falls_back_to_scan_for_staged_child_writes
         repo: "default".to_string(),
         registry,
     };
+    let (scope, _) = make_scope(&resolver, "parent", &["id", "cid", "parent_id"]).await;
 
     insert_helper(
         &resolver,
         "parent",
+        scope.as_ref(),
         doc().set("id", 1_i64).unwrap().set("name", "P").unwrap(),
     )
     .await;
@@ -540,6 +573,7 @@ async fn cascade_with_index_fast_path_falls_back_to_scan_for_staged_child_writes
     insert_helper(
         &resolver,
         "child",
+        scope.as_ref(),
         doc()
             .set("cid", 10_i64)
             .unwrap()
@@ -563,7 +597,7 @@ async fn cascade_with_index_fast_path_falls_back_to_scan_for_staged_child_writes
     let mut b = Batch::new();
     b.id(20);
     b.transactional();
-    b.insert(
+    b.try_insert(
         "ins_child2",
         write::insert("child").row(
             doc()
@@ -572,10 +606,12 @@ async fn cascade_with_index_fast_path_falls_back_to_scan_for_staged_child_writes
                 .set("parent_id", 1_i64)
                 .unwrap(),
         ),
-    );
+        scope.as_ref(),
+    )
+    .unwrap();
     b.try_delete(
         "del_parent",
-        write::delete("parent").where_(filter::eq("id", 1_i64)),
+        write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
     let req = b.build();
@@ -633,16 +669,19 @@ async fn set_null_with_index_fast_path_nulls_same_children() {
         repo: "default".to_string(),
         registry,
     };
+    let (scope, _) = make_scope(&resolver, "parent", &["id", "cid", "parent_id", "label"]).await;
 
     insert_helper(
         &resolver,
         "parent",
+        scope.as_ref(),
         doc().set("id", 1_i64).unwrap().set("name", "P").unwrap(),
     )
     .await;
     insert_helper(
         &resolver,
         "child",
+        scope.as_ref(),
         doc()
             .set("cid", 10_i64)
             .unwrap()
@@ -655,6 +694,7 @@ async fn set_null_with_index_fast_path_nulls_same_children() {
     insert_helper(
         &resolver,
         "child",
+        scope.as_ref(),
         doc()
             .set("cid", 11_i64)
             .unwrap()
@@ -676,7 +716,7 @@ async fn set_null_with_index_fast_path_nulls_same_children() {
     b.id(30);
     b.try_delete(
         "del_parent",
-        write::delete("parent").where_(filter::eq("id", 1_i64)),
+        write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
     execute_batch(&b.build(), &resolver, None, None, Actor::System, "test")

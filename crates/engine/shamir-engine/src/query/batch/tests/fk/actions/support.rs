@@ -1,10 +1,18 @@
+use std::rc::Rc;
 use std::sync::Arc;
 
 use shamir_query_builder::batch::Batch;
+use shamir_query_builder::dict::FieldResolver;
 use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
+use shamir_query_builder::write::field_dictionary::LocalFieldDictionary;
+use shamir_query_builder::write::Doc;
+use shamir_query_builder::Query;
 use shamir_query_types::admin::FkAction;
+use shamir_query_types::ops::write::DVal;
+use shamir_query_types::read::{FieldId, OpSlot, QueryRecord};
 use shamir_types::access::Actor;
+use shamir_types::core::interner::TouchInd;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
 use smallvec::smallvec;
@@ -98,16 +106,75 @@ pub(super) fn bind_fk_validator(
     futures::executor::block_on(table.add_validator_binding(binding)).unwrap();
 }
 
+/// Touch `fields` into the repo interner (idempotent) and build a
+/// dictionary scope for lowering textual doc/filter keys to FK1 field IDs.
+/// Returns the scope plus the touched IDs in the same order as `fields`.
+pub(super) async fn make_scope(
+    resolver: &FkTestResolver,
+    table: &str,
+    fields: &[&str],
+) -> (Rc<LocalFieldDictionary>, Vec<FieldId>) {
+    let tbl = resolver.db.get_table(&resolver.repo, table).await.unwrap();
+    let interner = tbl.interner().get().await.unwrap();
+    let mut pairs = Vec::with_capacity(fields.len());
+    let mut ids = Vec::with_capacity(fields.len());
+    for name in fields {
+        let id = match interner.touch_ind(*name).unwrap() {
+            TouchInd::Exists(k) | TouchInd::New(k) => k.id(),
+        };
+        let fid = FieldId::new(id).expect("nonzero field id");
+        pairs.push((*name, fid));
+        ids.push(fid);
+    }
+    drop(interner);
+    tbl.interner().persist().await.unwrap();
+    (
+        Rc::new(LocalFieldDictionary::from_pairs(pairs).unwrap()),
+        ids,
+    )
+}
+
+/// Read one row value out of a numeric result record by FK1 field ID.
+fn record_field_value(record: &QueryRecord, field: FieldId) -> Option<QueryValue> {
+    match record {
+        QueryRecord::Full(DVal::Map(map), _) => map.get(&field).map(|v| dval_to_qv(field, v)),
+        other => panic!(
+            "unexpected result record shape for field id {}: {other:?}",
+            field.get()
+        ),
+    }
+}
+
+/// Convert a numeric row scalar back into a `QueryValue` for assertions.
+fn dval_to_qv(field: FieldId, value: &DVal) -> QueryValue {
+    match value {
+        DVal::Null => QueryValue::Null,
+        DVal::Bool(b) => QueryValue::Bool(*b),
+        DVal::Int(i) => QueryValue::Int(*i),
+        DVal::Float(f) => QueryValue::F64(*f),
+        DVal::String(s) => QueryValue::Str(s.clone()),
+        other => panic!(
+            "unexpected row scalar for field id {}: {other:?}",
+            field.get()
+        ),
+    }
+}
+
 /// Count rows in a table via a read query.
 pub(super) async fn count_rows(resolver: &FkTestResolver, table_name: &str) -> usize {
+    let (scope, _) = make_scope(resolver, table_name, &[]).await;
     let mut b = Batch::new();
     b.id(9999);
-    b.query("count", shamir_query_builder::Query::from(table_name));
+    b.try_query(
+        "count",
+        Query::from(table_name).with_scope(Rc::clone(&scope)),
+    )
+    .unwrap();
     let req = b.build();
     let resp = execute_batch(&req, resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
-    resp.results["count"].records.len()
+    resp.results[&OpSlot(0)].records.len()
 }
 
 /// Read a single field value from the first row of a table.
@@ -115,19 +182,21 @@ pub(super) async fn read_first_field(
     resolver: &FkTestResolver,
     table_name: &str,
     field: &str,
-) -> Option<shamir_types::types::value::QueryValue> {
+) -> Option<QueryValue> {
+    let (scope, ids) = make_scope(resolver, table_name, &[field]).await;
     let mut b = Batch::new();
     b.id(9998);
-    b.query("q", shamir_query_builder::Query::from(table_name));
+    b.try_query("q", Query::from(table_name).with_scope(scope))
+        .unwrap();
     let req = b.build();
     let resp = execute_batch(&req, resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
-    let records = &resp.results["q"].records;
+    let records = &resp.results[&OpSlot(0)].records;
     if records.is_empty() {
         return None;
     }
-    records[0].get_value_owned(field)
+    record_field_value(&records[0], ids[0])
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -140,11 +209,13 @@ pub(super) async fn read_first_field(
 pub(super) async fn insert_helper(
     resolver: &FkTestResolver,
     table: &str,
-    doc: impl Into<QueryValue>,
+    scope: &dyn FieldResolver,
+    doc: Doc,
 ) {
     let mut b = Batch::new();
     b.id(0);
-    b.insert("ins", write::insert(table).row(doc));
+    b.try_insert("ins", write::insert(table).row(doc), scope)
+        .unwrap();
     let req = b.build();
     execute_batch(&req, resolver, None, None, Actor::System, "test")
         .await
@@ -157,17 +228,19 @@ pub(super) async fn read_all_field(
     table_name: &str,
     field: &str,
 ) -> Vec<QueryValue> {
+    let (scope, ids) = make_scope(resolver, table_name, &[field]).await;
     let mut b = Batch::new();
     b.id(9996);
-    b.query("q", shamir_query_builder::Query::from(table_name));
+    b.try_query("q", Query::from(table_name).with_scope(scope))
+        .unwrap();
     let req = b.build();
     let resp = execute_batch(&req, resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
-    resp.results["q"]
+    resp.results[&OpSlot(0)]
         .records
         .iter()
-        .map(|r| r.get_value_owned(field).unwrap_or(QueryValue::Null))
+        .map(|r| record_field_value(r, ids[0]).unwrap_or(QueryValue::Null))
         .collect()
 }
 
@@ -218,11 +291,13 @@ pub(super) async fn build_cascade_index_scenario(with_index: bool) -> FkTestReso
         repo: "default".to_string(),
         registry,
     };
+    let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "cid", "parent_id"]).await;
 
     for pid in [1_i64, 2, 3] {
         insert_helper(
             &resolver,
             "parent",
+            scope.as_ref(),
             doc()
                 .set("id", pid)
                 .unwrap()
@@ -236,6 +311,7 @@ pub(super) async fn build_cascade_index_scenario(with_index: bool) -> FkTestReso
         insert_helper(
             &resolver,
             "child",
+            scope.as_ref(),
             doc()
                 .set("cid", cid)
                 .unwrap()
@@ -248,6 +324,7 @@ pub(super) async fn build_cascade_index_scenario(with_index: bool) -> FkTestReso
     insert_helper(
         &resolver,
         "child",
+        scope.as_ref(),
         doc()
             .set("cid", cid)
             .unwrap()
@@ -259,6 +336,7 @@ pub(super) async fn build_cascade_index_scenario(with_index: bool) -> FkTestReso
     insert_helper(
         &resolver,
         "child",
+        scope.as_ref(),
         doc()
             .set("cid", cid)
             .unwrap()

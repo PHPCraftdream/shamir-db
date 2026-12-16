@@ -68,13 +68,16 @@
 use bytes::Bytes;
 use futures::StreamExt;
 use shamir_query_builder::batch::Batch;
+use shamir_query_builder::dict::FieldResolver;
 use shamir_query_builder::filter;
 use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
+use shamir_query_builder::write::Doc;
 use shamir_query_types::admin::FkAction;
 use shamir_query_types::batch::{BatchError, BatchResponse};
 use shamir_types::access::Actor;
 use shamir_types::types::record_id::RecordId;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::db_instance::db_instance::DbInstance;
@@ -91,7 +94,7 @@ use crate::validator::{ValidatorBinding, ValidatorRegistry, WriteOp};
 
 // ── Test resolver (same shape as fk_actions_tests / fk_on_update_tests) ─────
 
-use super::support::FkTestResolver;
+use super::support::{make_scope, FkTestResolver};
 
 /// Bind a SchemaValidator with a single FK field to a child table. Same
 /// helper shape as `fk_actions_tests::bind_fk_validator` /
@@ -194,11 +197,13 @@ fn bind_fk_validator_on_update(
 async fn insert_helper(
     resolver: &FkTestResolver,
     table: &str,
-    doc: impl Into<shamir_types::types::value::QueryValue>,
+    scope: &dyn FieldResolver,
+    doc: Doc,
 ) {
     let mut b = Batch::new();
     b.id(0);
-    b.insert("ins", write::insert(table).row(doc));
+    b.try_insert("ins", write::insert(table).row(doc), scope)
+        .unwrap();
     let req = b.build();
     execute_batch(&req, resolver, None, None, Actor::System, "test")
         .await
@@ -266,15 +271,19 @@ async fn cascade_index_fast_path_propagates_read_error() {
         registry,
     };
 
+    let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "cid", "parent_id"]).await;
+
     insert_helper(
         &resolver,
         "parent",
+        scope.as_ref(),
         doc().set("id", 1_i64).unwrap().set("name", "p1").unwrap(),
     )
     .await;
     insert_helper(
         &resolver,
         "child",
+        scope.as_ref(),
         doc()
             .set("cid", 100_i64)
             .unwrap()
@@ -297,7 +306,7 @@ async fn cascade_index_fast_path_propagates_read_error() {
     b.id(10);
     b.try_delete(
         "del",
-        write::delete("parent").where_(filter::eq("id", 1_i64)),
+        write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
     let result = execute_batch(&b.build(), &resolver, None, None, Actor::System, "test").await;
@@ -345,15 +354,19 @@ async fn on_update_index_fast_path_propagates_read_error() {
         registry,
     };
 
+    let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "cid", "parent_id"]).await;
+
     insert_helper(
         &resolver,
         "parent",
+        scope.as_ref(),
         doc().set("id", 5_i64).unwrap().set("name", "p5").unwrap(),
     )
     .await;
     insert_helper(
         &resolver,
         "child",
+        scope.as_ref(),
         doc()
             .set("cid", 1_i64)
             .unwrap()
@@ -376,8 +389,9 @@ async fn on_update_index_fast_path_propagates_read_error() {
     b.try_update(
         "upd",
         write::update("parent")
-            .where_(filter::eq("id", 5_i64))
-            .set(doc().set("id", 99_i64).unwrap()),
+            .where_(filter::eq(scope.as_ref(), "id", 5_i64).unwrap())
+            .set(doc().set("id", 99_i64).unwrap())
+            .scoped(Rc::clone(&scope)),
     )
     .unwrap();
     let result = execute_batch(&b.build(), &resolver, None, None, Actor::System, "test").await;
@@ -499,17 +513,26 @@ async fn setup_grandchild_cascade_chain() -> FkTestResolver {
         repo: "default".to_string(),
         registry,
     };
+    let (scope, _) = make_scope(&resolver, "a", &["id", "a_id", "b_id"]).await;
 
-    insert_helper(&resolver, "a", doc().set("id", 1_i64).unwrap()).await;
+    insert_helper(
+        &resolver,
+        "a",
+        scope.as_ref(),
+        doc().set("id", 1_i64).unwrap(),
+    )
+    .await;
     insert_helper(
         &resolver,
         "b",
+        scope.as_ref(),
         doc().set("id", 2_i64).unwrap().set("a_id", 1_i64).unwrap(),
     )
     .await;
     insert_helper(
         &resolver,
         "c",
+        scope.as_ref(),
         doc().set("id", 3_i64).unwrap().set("b_id", 2_i64).unwrap(),
     )
     .await;
@@ -519,10 +542,14 @@ async fn setup_grandchild_cascade_chain() -> FkTestResolver {
 
 /// Delete `a`'s single row, the trigger for the whole cascade chain.
 async fn delete_a(resolver: &FkTestResolver) -> Result<BatchResponse, BatchError> {
+    let (scope, _) = make_scope(resolver, "a", &["id"]).await;
     let mut b = Batch::new();
     b.id(4);
-    b.try_delete("del_a", write::delete("a").where_(filter::eq("id", 1_i64)))
-        .unwrap();
+    b.try_delete(
+        "del_a",
+        write::delete("a").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
+    )
+    .unwrap();
     execute_batch(&b.build(), resolver, None, None, Actor::System, "test").await
 }
 

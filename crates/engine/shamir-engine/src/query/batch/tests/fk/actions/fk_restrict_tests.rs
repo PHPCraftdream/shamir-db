@@ -13,6 +13,7 @@ use shamir_query_builder::filter;
 use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
 use shamir_query_types::admin::FkAction;
+use shamir_query_types::read::OpSlot;
 use shamir_tx::{IsolationLevel, StagingStore, TxContext, TxId};
 use shamir_types::access::Actor;
 use shamir_types::types::common::new_map;
@@ -35,7 +36,7 @@ use crate::validator::{ValidatorBinding, ValidatorRegistry, WriteOp};
 // ── Test resolver that injects a shared ValidatorRegistry ────────────────────
 
 use super::super::support::FkTestResolver;
-use super::support::bind_fk_validator;
+use super::support::{bind_fk_validator, make_scope};
 
 /// Build a test environment with parent + child tables.
 ///
@@ -99,24 +100,27 @@ async fn setup_fk_test(on_delete: FkAction) -> FkTestResolver {
 #[tokio::test]
 async fn restrict_rejects_parent_delete_when_child_exists() {
     let resolver = setup_fk_test(FkAction::Restrict).await;
+    let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
 
     // Insert a parent row.
     let mut b = Batch::new();
     b.id(1);
-    b.insert(
+    b.try_insert(
         "ins_parent",
         write::insert("parent").row(doc().set("id", 1).unwrap().set("name", "Alice").unwrap()),
-    );
+        scope.as_ref(),
+    )
+    .unwrap();
     let req = b.build();
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
-    assert_eq!(resp.results["ins_parent"].records.len(), 1);
+    assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
 
     // Insert a child row referencing the parent.
     let mut b = Batch::new();
     b.id(2);
-    b.insert(
+    b.try_insert(
         "ins_child",
         write::insert("child").row(
             doc()
@@ -125,19 +129,21 @@ async fn restrict_rejects_parent_delete_when_child_exists() {
                 .set("label", "x")
                 .unwrap(),
         ),
-    );
+        scope.as_ref(),
+    )
+    .unwrap();
     let req = b.build();
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
-    assert_eq!(resp.results["ins_child"].records.len(), 1);
+    assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
 
     // Try to delete the parent → should be rejected by the RESTRICT gate.
     let mut b = Batch::new();
     b.id(3);
     b.try_delete(
         "del_parent",
-        write::delete("parent").where_(filter::eq("id", 1)),
+        write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
     let req = b.build();
@@ -153,8 +159,8 @@ async fn restrict_rejects_parent_delete_when_child_exists() {
         }
         Ok(r) => {
             // The response might come back with an error in the results map
-            // (batch returns partial errors per-alias).
-            let del_result = &r.results["del_parent"];
+            // (batch returns partial errors per-op slot).
+            let del_result = &r.results[&OpSlot(0)];
             // If no error, this is a test failure.
             panic!("Expected fk_restrict error, got success: {:?}", del_result);
         }
@@ -168,14 +174,17 @@ async fn restrict_rejects_parent_delete_when_child_exists() {
 #[tokio::test]
 async fn restrict_allows_parent_delete_after_child_removed() {
     let resolver = setup_fk_test(FkAction::Restrict).await;
+    let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
 
     // Insert parent.
     let mut b = Batch::new();
     b.id(1);
-    b.insert(
+    b.try_insert(
         "ins",
         write::insert("parent").row(doc().set("id", 1).unwrap().set("name", "Alice").unwrap()),
-    );
+        scope.as_ref(),
+    )
+    .unwrap();
     let req = b.build();
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -184,7 +193,7 @@ async fn restrict_allows_parent_delete_after_child_removed() {
     // Insert child referencing parent.
     let mut b = Batch::new();
     b.id(2);
-    b.insert(
+    b.try_insert(
         "ins",
         write::insert("child").row(
             doc()
@@ -193,7 +202,9 @@ async fn restrict_allows_parent_delete_after_child_removed() {
                 .set("label", "x")
                 .unwrap(),
         ),
-    );
+        scope.as_ref(),
+    )
+    .unwrap();
     let req = b.build();
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -204,7 +215,7 @@ async fn restrict_allows_parent_delete_after_child_removed() {
     b.id(3);
     b.try_delete(
         "del_child",
-        write::delete("child").where_(filter::eq("parent_id", 1)),
+        write::delete("child").where_(filter::eq(scope.as_ref(), "parent_id", 1_i64).unwrap()),
     )
     .unwrap();
     let req = b.build();
@@ -212,7 +223,7 @@ async fn restrict_allows_parent_delete_after_child_removed() {
         .await
         .unwrap();
     assert!(
-        resp.results.contains_key("del_child"),
+        resp.results.contains_key(&OpSlot(0)),
         "child delete should succeed"
     );
 
@@ -221,7 +232,7 @@ async fn restrict_allows_parent_delete_after_child_removed() {
     b.id(4);
     b.try_delete(
         "del_parent",
-        write::delete("parent").where_(filter::eq("id", 1)),
+        write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
     let req = b.build();
@@ -229,7 +240,7 @@ async fn restrict_allows_parent_delete_after_child_removed() {
         .await
         .unwrap();
     assert!(
-        resp.results.contains_key("del_parent"),
+        resp.results.contains_key(&OpSlot(0)),
         "parent delete should succeed after child removed"
     );
 }
@@ -241,14 +252,17 @@ async fn restrict_allows_parent_delete_after_child_removed() {
 #[tokio::test]
 async fn no_action_fk_allows_parent_delete() {
     let resolver = setup_fk_test(FkAction::NoAction).await;
+    let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
 
     // Insert parent.
     let mut b = Batch::new();
     b.id(1);
-    b.insert(
+    b.try_insert(
         "ins",
         write::insert("parent").row(doc().set("id", 1).unwrap().set("name", "Alice").unwrap()),
-    );
+        scope.as_ref(),
+    )
+    .unwrap();
     let req = b.build();
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -257,7 +271,7 @@ async fn no_action_fk_allows_parent_delete() {
     // Insert child referencing parent.
     let mut b = Batch::new();
     b.id(2);
-    b.insert(
+    b.try_insert(
         "ins",
         write::insert("child").row(
             doc()
@@ -266,7 +280,9 @@ async fn no_action_fk_allows_parent_delete() {
                 .set("label", "x")
                 .unwrap(),
         ),
-    );
+        scope.as_ref(),
+    )
+    .unwrap();
     let req = b.build();
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -277,7 +293,7 @@ async fn no_action_fk_allows_parent_delete() {
     b.id(3);
     b.try_delete(
         "del_parent",
-        write::delete("parent").where_(filter::eq("id", 1)),
+        write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
     let req = b.build();
@@ -285,7 +301,7 @@ async fn no_action_fk_allows_parent_delete() {
         .await
         .unwrap();
     assert!(
-        resp.results.contains_key("del_parent"),
+        resp.results.contains_key(&OpSlot(0)),
         "parent delete should succeed with NoAction FK"
     );
 }
@@ -297,14 +313,17 @@ async fn no_action_fk_allows_parent_delete() {
 #[tokio::test]
 async fn unreferenced_parent_deletes_fine() {
     let resolver = setup_fk_test(FkAction::Restrict).await;
+    let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
 
     // Insert parent only (no child).
     let mut b = Batch::new();
     b.id(1);
-    b.insert(
+    b.try_insert(
         "ins",
         write::insert("parent").row(doc().set("id", 1).unwrap().set("name", "Alice").unwrap()),
-    );
+        scope.as_ref(),
+    )
+    .unwrap();
     let req = b.build();
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -315,7 +334,7 @@ async fn unreferenced_parent_deletes_fine() {
     b.id(2);
     b.try_delete(
         "del_parent",
-        write::delete("parent").where_(filter::eq("id", 1)),
+        write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
     let req = b.build();
@@ -323,7 +342,7 @@ async fn unreferenced_parent_deletes_fine() {
         .await
         .unwrap();
     assert!(
-        resp.results.contains_key("del_parent"),
+        resp.results.contains_key(&OpSlot(0)),
         "parent delete should succeed with no children"
     );
 }
@@ -339,11 +358,12 @@ async fn unreferenced_parent_deletes_fine() {
 #[tokio::test]
 async fn restrict_blocks_delete_with_int_parent_f64_child_coercion() {
     let resolver = setup_fk_test(FkAction::Restrict).await;
+    let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
 
     // Parent key stored as Int(1).
     let mut b = Batch::new();
     b.id(1);
-    b.insert(
+    b.try_insert(
         "ins_parent",
         write::insert("parent").row(
             doc()
@@ -352,7 +372,9 @@ async fn restrict_blocks_delete_with_int_parent_f64_child_coercion() {
                 .set("name", "Alice")
                 .unwrap(),
         ),
-    );
+        scope.as_ref(),
+    )
+    .unwrap();
     let req = b.build();
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -361,7 +383,7 @@ async fn restrict_blocks_delete_with_int_parent_f64_child_coercion() {
     // Child FK field stored as F64(1.0) — cross-type reference.
     let mut b = Batch::new();
     b.id(2);
-    b.insert(
+    b.try_insert(
         "ins_child",
         write::insert("child").row(
             doc()
@@ -370,7 +392,9 @@ async fn restrict_blocks_delete_with_int_parent_f64_child_coercion() {
                 .set("label", "x")
                 .unwrap(),
         ),
-    );
+        scope.as_ref(),
+    )
+    .unwrap();
     let req = b.build();
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -382,7 +406,7 @@ async fn restrict_blocks_delete_with_int_parent_f64_child_coercion() {
     b.id(3);
     b.try_delete(
         "del_parent",
-        write::delete("parent").where_(filter::eq("id", 1_i64)),
+        write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
     let req = b.build();
@@ -457,11 +481,12 @@ async fn setup_self_ref_fk_test(on_delete: FkAction) -> FkTestResolver {
 #[tokio::test]
 async fn self_referential_restrict_blocks_delete_when_subordinate_exists() {
     let resolver = setup_self_ref_fk_test(FkAction::Restrict).await;
+    let (scope, _) = make_scope(&resolver, "employees", &["id", "name", "manager_id"]).await;
 
     // CEO (id=1, no manager).
     let mut b = Batch::new();
     b.id(1);
-    b.insert(
+    b.try_insert(
         "ins_ceo",
         write::insert("employees").row(
             doc()
@@ -472,7 +497,9 @@ async fn self_referential_restrict_blocks_delete_when_subordinate_exists() {
                 .set("manager_id", QueryValue::Null)
                 .unwrap(),
         ),
-    );
+        scope.as_ref(),
+    )
+    .unwrap();
     let req = b.build();
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -481,7 +508,7 @@ async fn self_referential_restrict_blocks_delete_when_subordinate_exists() {
     // Subordinate references CEO.
     let mut b = Batch::new();
     b.id(2);
-    b.insert(
+    b.try_insert(
         "ins_sub",
         write::insert("employees").row(
             doc()
@@ -492,7 +519,9 @@ async fn self_referential_restrict_blocks_delete_when_subordinate_exists() {
                 .set("manager_id", 1_i64)
                 .unwrap(),
         ),
-    );
+        scope.as_ref(),
+    )
+    .unwrap();
     let req = b.build();
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -503,7 +532,7 @@ async fn self_referential_restrict_blocks_delete_when_subordinate_exists() {
     b.id(3);
     b.try_delete(
         "del_ceo",
-        write::delete("employees").where_(filter::eq("id", 1_i64)),
+        write::delete("employees").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
     let req = b.build();
@@ -536,14 +565,17 @@ async fn self_referential_restrict_blocks_delete_when_subordinate_exists() {
 #[tokio::test]
 async fn transactional_delete_child_then_parent_succeeds_under_restrict() {
     let resolver = setup_fk_test(FkAction::Restrict).await;
+    let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
 
     // Insert parent + child (separate, committed, autocommit batches).
     let mut b = Batch::new();
     b.id(1);
-    b.insert(
+    b.try_insert(
         "ins_parent",
         write::insert("parent").row(doc().set("id", 1).unwrap().set("name", "Alice").unwrap()),
-    );
+        scope.as_ref(),
+    )
+    .unwrap();
     let req = b.build();
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -551,7 +583,7 @@ async fn transactional_delete_child_then_parent_succeeds_under_restrict() {
 
     let mut b = Batch::new();
     b.id(2);
-    b.insert(
+    b.try_insert(
         "ins_child",
         write::insert("child").row(
             doc()
@@ -560,7 +592,9 @@ async fn transactional_delete_child_then_parent_succeeds_under_restrict() {
                 .set("label", "x")
                 .unwrap(),
         ),
-    );
+        scope.as_ref(),
+    )
+    .unwrap();
     let req = b.build();
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -574,12 +608,12 @@ async fn transactional_delete_child_then_parent_succeeds_under_restrict() {
     b.transactional();
     b.try_delete(
         "del_child",
-        write::delete("child").where_(filter::eq("parent_id", 1)),
+        write::delete("child").where_(filter::eq(scope.as_ref(), "parent_id", 1_i64).unwrap()),
     )
     .unwrap();
     b.try_delete(
         "del_parent",
-        write::delete("parent").where_(filter::eq("id", 1)),
+        write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
     let req = b.build();
@@ -592,18 +626,19 @@ async fn transactional_delete_child_then_parent_succeeds_under_restrict() {
         info.is_committed(),
         "transactional [delete child; delete parent] under RESTRICT must commit, got: {info:?}"
     );
-    assert!(resp.results.contains_key("del_child"));
-    assert!(resp.results.contains_key("del_parent"));
+    assert!(resp.results.contains_key(&OpSlot(0)));
+    assert!(resp.results.contains_key(&OpSlot(1)));
 }
 
 #[tokio::test]
 async fn self_referential_restrict_allows_delete_when_no_subordinates() {
     let resolver = setup_self_ref_fk_test(FkAction::Restrict).await;
+    let (scope, _) = make_scope(&resolver, "employees", &["id", "name", "manager_id"]).await;
 
     // CEO (id=1) + a leaf employee (id=2, manager_id=null).
     let mut b = Batch::new();
     b.id(1);
-    b.insert(
+    b.try_insert(
         "ins",
         write::insert("employees").row(
             doc()
@@ -614,7 +649,9 @@ async fn self_referential_restrict_allows_delete_when_no_subordinates() {
                 .set("manager_id", QueryValue::Null)
                 .unwrap(),
         ),
-    );
+        scope.as_ref(),
+    )
+    .unwrap();
     let req = b.build();
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -625,7 +662,7 @@ async fn self_referential_restrict_allows_delete_when_no_subordinates() {
     b.id(2);
     b.try_delete(
         "del",
-        write::delete("employees").where_(filter::eq("id", 1_i64)),
+        write::delete("employees").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
     let req = b.build();
@@ -633,7 +670,7 @@ async fn self_referential_restrict_allows_delete_when_no_subordinates() {
         .await
         .unwrap();
     assert!(
-        resp.results.contains_key("del"),
+        resp.results.contains_key(&OpSlot(0)),
         "self-ref restrict should allow delete when no subordinates"
     );
 }
@@ -654,15 +691,18 @@ async fn self_referential_restrict_allows_delete_when_no_subordinates() {
 #[tokio::test]
 async fn restrict_blocks_on_middle_value_among_several_deduped_parents() {
     let resolver = setup_fk_test(FkAction::Restrict).await;
+    let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
 
     // Three parent rows, none sharing a ref_field value.
     for (id, name) in [(10, "P10"), (20, "P20"), (30, "P30")] {
         let mut b = Batch::new();
         b.id(id);
-        b.insert(
+        b.try_insert(
             "ins",
             write::insert("parent").row(doc().set("id", id).unwrap().set("name", name).unwrap()),
-        );
+            scope.as_ref(),
+        )
+        .unwrap();
         execute_batch(&b.build(), &resolver, None, None, Actor::System, "test")
             .await
             .unwrap();
@@ -675,7 +715,7 @@ async fn restrict_blocks_on_middle_value_among_several_deduped_parents() {
     for (cid, label) in [(200, "c200a"), (201, "c200b")] {
         let mut b = Batch::new();
         b.id(cid + 1000);
-        b.insert(
+        b.try_insert(
             "ins",
             write::insert("child").row(
                 doc()
@@ -684,7 +724,9 @@ async fn restrict_blocks_on_middle_value_among_several_deduped_parents() {
                     .set("label", label)
                     .unwrap(),
             ),
-        );
+            scope.as_ref(),
+        )
+        .unwrap();
         execute_batch(&b.build(), &resolver, None, None, Actor::System, "test")
             .await
             .unwrap();
@@ -697,7 +739,8 @@ async fn restrict_blocks_on_middle_value_among_several_deduped_parents() {
     b.id(999);
     b.try_delete(
         "del_parents",
-        write::delete("parent").where_(filter::in_("id", [10_i64, 20, 30])),
+        write::delete("parent")
+            .where_(filter::in_(scope.as_ref(), "id", [10_i64, 20, 30]).unwrap()),
     )
     .unwrap();
     let resp = execute_batch(&b.build(), &resolver, None, None, Actor::System, "test").await;
@@ -726,7 +769,7 @@ async fn restrict_blocks_on_middle_value_among_several_deduped_parents() {
     b.id(1000);
     b.try_delete(
         "del_children",
-        write::delete("child").where_(filter::eq("parent_id", 20_i64)),
+        write::delete("child").where_(filter::eq(scope.as_ref(), "parent_id", 20_i64).unwrap()),
     )
     .unwrap();
     execute_batch(&b.build(), &resolver, None, None, Actor::System, "test")
@@ -737,14 +780,15 @@ async fn restrict_blocks_on_middle_value_among_several_deduped_parents() {
     b.id(1001);
     b.try_delete(
         "del_parents_retry",
-        write::delete("parent").where_(filter::in_("id", [10_i64, 20, 30])),
+        write::delete("parent")
+            .where_(filter::in_(scope.as_ref(), "id", [10_i64, 20, 30]).unwrap()),
     )
     .unwrap();
     let resp = execute_batch(&b.build(), &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
     assert!(
-        resp.results.contains_key("del_parents_retry"),
+        resp.results.contains_key(&OpSlot(0)),
         "all three parents should delete cleanly once no children reference \
          any of them"
     );
@@ -778,18 +822,22 @@ async fn fixture() -> FkTestResolver {
 }
 
 async fn insert_parent(resolver: &FkTestResolver) {
+    let (scope, _) = make_scope(resolver, "parent", &["id", "name"]).await;
     let mut batch = Batch::new();
     batch.id(1);
-    batch.insert(
-        "parent",
-        write::insert("parent").row(
-            doc()
-                .set("id", 7_i64)
-                .unwrap()
-                .set("name", "parent")
-                .unwrap(),
-        ),
-    );
+    batch
+        .try_insert(
+            "parent",
+            write::insert("parent").row(
+                doc()
+                    .set("id", 7_i64)
+                    .unwrap()
+                    .set("name", "parent")
+                    .unwrap(),
+            ),
+            scope.as_ref(),
+        )
+        .unwrap();
     execute_batch(&batch.build(), resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -798,12 +846,13 @@ async fn insert_parent(resolver: &FkTestResolver) {
 async fn delete_parent(
     resolver: &FkTestResolver,
 ) -> Result<shamir_query_types::batch::BatchResponse, shamir_query_types::batch::BatchError> {
+    let (scope, _) = make_scope(resolver, "parent", &["id", "name"]).await;
     let mut batch = Batch::new();
     batch.id(2);
     batch
         .try_delete(
             "delete",
-            write::delete("parent").where_(filter::eq("id", 7_i64)),
+            write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 7_i64).unwrap()),
         )
         .unwrap();
     execute_batch(&batch.build(), resolver, None, None, Actor::System, "test").await
@@ -846,11 +895,12 @@ async fn rv_engine_bec5d158_restrict_parent_scan_fails_closed_on_corrupt_body() 
     let info = parent.info_store_read_view();
     let refs = new_map();
     let ctx = info.filter_context(&refs).await.unwrap();
+    let (scope, _) = make_scope(&resolver, "parent", &["id"]).await;
     let error = crate::query::batch::fk_restrict::check_fk_restrict(
         &resolver,
         &crate::query::TableRef::with_repo("default", "parent"),
         &parent,
-        &filter::eq("id", 7_i64),
+        &filter::eq(scope.as_ref(), "id", 7_i64).unwrap(),
         &ctx,
         "delete",
         &tx,
@@ -871,12 +921,15 @@ async fn rv_engine_bec5d158_restrict_indexed_staged_corrupt_child_propagates_cod
         .create_index("idx_parent_id", &["parent_id"])
         .await
         .unwrap();
+    let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "parent_id"]).await;
     let mut seed = Batch::new();
     seed.id(4);
-    seed.insert(
+    seed.try_insert(
         "child",
         write::insert("child").row(doc().set("parent_id", 99_i64).unwrap()),
-    );
+        scope.as_ref(),
+    )
+    .unwrap();
     execute_batch(&seed.build(), &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -898,7 +951,7 @@ async fn rv_engine_bec5d158_restrict_indexed_staged_corrupt_child_propagates_cod
         &resolver,
         &crate::query::TableRef::with_repo("default", "parent"),
         &parent,
-        &filter::eq("id", 7_i64),
+        &filter::eq(scope.as_ref(), "id", 7_i64).unwrap(),
         &ctx,
         "delete",
         &tx,
@@ -912,12 +965,16 @@ async fn rv_engine_bec5d158_restrict_indexed_staged_corrupt_child_propagates_cod
 #[tokio::test]
 async fn rv_engine_bec5d158_restrict_parent_scan_allows_well_formed_absent_field() {
     let resolver = fixture().await;
+    let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "other"]).await;
     let mut batch = Batch::new();
     batch.id(1);
-    batch.insert(
-        "parent",
-        write::insert("parent").row(doc().set("other", "well formed").unwrap()),
-    );
+    batch
+        .try_insert(
+            "parent",
+            write::insert("parent").row(doc().set("other", "well formed").unwrap()),
+            scope.as_ref(),
+        )
+        .unwrap();
     execute_batch(&batch.build(), &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();

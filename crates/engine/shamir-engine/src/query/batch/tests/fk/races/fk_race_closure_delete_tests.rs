@@ -61,20 +61,23 @@ use shamir_query_builder::write::doc;
 use shamir_query_types::admin::FkAction;
 use shamir_types::access::Actor;
 
-use super::support::{row_count, setup_race_test, InjectedWriter, TxTestResolver};
+use super::support::{make_scope, row_count, setup_race_test, InjectedWriter, TxTestResolver};
 use crate::query::batch::execute_batch_unchecked as execute_batch;
 
 #[tokio::test]
 async fn restrict_race_closed_end_to_end_via_execute_batch() {
     let (resolver, repo) = setup_race_test(FkAction::Restrict).await;
+    let scope = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
 
     // Seed the parent row (plain autocommit insert).
     let mut b = Batch::new();
     b.id(1);
-    b.insert(
+    b.try_insert(
         "ins_parent",
         write::insert("parent").row(doc().set("id", 1).unwrap().set("name", "Alice").unwrap()),
-    );
+        scope.as_ref(),
+    )
+    .unwrap();
     execute_batch(&b.build(), &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -84,7 +87,7 @@ async fn restrict_race_closed_end_to_end_via_execute_batch() {
     // after-scan/before-commit seam (see module doc).
     let mut wb = Batch::new();
     wb.id("writer");
-    wb.insert(
+    wb.try_insert(
         "ins_child_race",
         write::insert("child").row(
             doc()
@@ -93,7 +96,9 @@ async fn restrict_race_closed_end_to_end_via_execute_batch() {
                 .set("label", "race")
                 .unwrap(),
         ),
-    );
+        scope.as_ref(),
+    )
+    .unwrap();
     *resolver.writer.lock().await = Some(InjectedWriter {
         req: wb.build(),
         resolver: TxTestResolver { repo: repo.clone() },
@@ -128,7 +133,7 @@ async fn restrict_race_closed_end_to_end_via_execute_batch() {
     b.id(2);
     b.try_delete(
         "del_parent",
-        write::delete("parent").where_(filter::eq("id", 1)),
+        write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
     let resp = execute_batch(&b.build(), &resolver, None, None, Actor::System, "test").await;
@@ -185,20 +190,23 @@ async fn restrict_race_closed_end_to_end_via_execute_batch() {
 #[tokio::test]
 async fn cascade_race_closed_end_to_end_via_execute_batch() {
     let (resolver, repo) = setup_race_test(FkAction::Cascade).await;
+    let scope = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
 
     let mut b = Batch::new();
     b.id(1);
-    b.insert(
+    b.try_insert(
         "ins_parent",
         write::insert("parent").row(doc().set("id", 1).unwrap().set("name", "Alice").unwrap()),
-    );
+        scope.as_ref(),
+    )
+    .unwrap();
     execute_batch(&b.build(), &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
 
     let mut wb = Batch::new();
     wb.id("writer");
-    wb.insert(
+    wb.try_insert(
         "ins_child_race",
         write::insert("child").row(
             doc()
@@ -207,7 +215,9 @@ async fn cascade_race_closed_end_to_end_via_execute_batch() {
                 .set("label", "race")
                 .unwrap(),
         ),
-    );
+        scope.as_ref(),
+    )
+    .unwrap();
     *resolver.writer.lock().await = Some(InjectedWriter {
         req: wb.build(),
         resolver: TxTestResolver { repo: repo.clone() },
@@ -221,7 +231,7 @@ async fn cascade_race_closed_end_to_end_via_execute_batch() {
     b.id(2);
     b.try_delete(
         "del_parent",
-        write::delete("parent").where_(filter::eq("id", 1)),
+        write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
     let resp = execute_batch(&b.build(), &resolver, None, None, Actor::System, "test").await;
@@ -280,13 +290,16 @@ async fn cascade_race_closed_end_to_end_via_execute_batch() {
 async fn quiescent_restrict_delete_does_not_spuriously_abort() {
     for trial in 0..50 {
         let (resolver, _repo) = setup_race_test(FkAction::Restrict).await;
+        let scope = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
 
         let mut b = Batch::new();
         b.id(1);
-        b.insert(
+        b.try_insert(
             "ins_parent",
             write::insert("parent").row(doc().set("id", 1).unwrap().set("name", "Alice").unwrap()),
-        );
+            scope.as_ref(),
+        )
+        .unwrap();
         execute_batch(&b.build(), &resolver, None, None, Actor::System, "test")
             .await
             .unwrap();
@@ -297,7 +310,7 @@ async fn quiescent_restrict_delete_does_not_spuriously_abort() {
         b.id(2);
         b.try_delete(
             "del_parent",
-            write::delete("parent").where_(filter::eq("id", 1)),
+            write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
         )
         .unwrap();
         let resp = execute_batch(&b.build(), &resolver, None, None, Actor::System, "test").await;
@@ -325,13 +338,16 @@ async fn quiescent_restrict_delete_does_not_spuriously_abort() {
 #[tokio::test]
 async fn resolved_race_retried_transparently_no_client_visible_error() {
     let (resolver, repo) = setup_race_test(FkAction::Restrict).await;
+    let scope = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
 
     let mut b = Batch::new();
     b.id(1);
-    b.insert(
+    b.try_insert(
         "ins_parent",
         write::insert("parent").row(doc().set("id", 1).unwrap().set("name", "Alice").unwrap()),
-    );
+        scope.as_ref(),
+    )
+    .unwrap();
     execute_batch(&b.build(), &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -346,7 +362,7 @@ async fn resolved_race_retried_transparently_no_client_visible_error() {
     // must succeed.
     let mut wb = Batch::new();
     wb.id("writer");
-    wb.insert(
+    wb.try_insert(
         "ins_child_race",
         write::insert("child").row(
             doc()
@@ -355,10 +371,12 @@ async fn resolved_race_retried_transparently_no_client_visible_error() {
                 .set("label", "race")
                 .unwrap(),
         ),
-    );
+        scope.as_ref(),
+    )
+    .unwrap();
     wb.try_delete(
         "del_child_race",
-        write::delete("child").where_(filter::eq("label", "race")),
+        write::delete("child").where_(filter::eq(scope.as_ref(), "label", "race").unwrap()),
     )
     .unwrap();
     *resolver.writer.lock().await = Some(InjectedWriter {
@@ -374,7 +392,7 @@ async fn resolved_race_retried_transparently_no_client_visible_error() {
     b.id(2);
     b.try_delete(
         "del_parent",
-        write::delete("parent").where_(filter::eq("id", 1)),
+        write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
     let resp = execute_batch(&b.build(), &resolver, None, None, Actor::System, "test").await;
@@ -409,16 +427,21 @@ async fn resolved_race_retried_transparently_no_client_visible_error() {
 #[tokio::test]
 async fn never_interned_child_field_still_records_predicate_and_catches_race() {
     let (resolver, repo) = setup_race_test(FkAction::Restrict).await;
+    let scope = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
 
     // Seed the parent WITHOUT ever writing a row to `child` — so `child`'s
-    // "parent_id" field has never been interned anywhere (base or any tx
-    // overlay) at the time the delete's RESTRICT scan runs.
+    // "parent_id" field has never been interned in `child`'s interner (base
+    // or any tx overlay) at the time the delete's RESTRICT scan runs. The
+    // scope below is built from `parent`'s interner only, so `child` stays
+    // never-interned.
     let mut b = Batch::new();
     b.id(1);
-    b.insert(
+    b.try_insert(
         "ins_parent",
         write::insert("parent").row(doc().set("id", 1).unwrap().set("name", "Alice").unwrap()),
-    );
+        scope.as_ref(),
+    )
+    .unwrap();
     execute_batch(&b.build(), &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -433,7 +456,7 @@ async fn never_interned_child_field_still_records_predicate_and_catches_race() {
     // racing the outer delete's scan.
     let mut wb = Batch::new();
     wb.id("writer");
-    wb.insert(
+    wb.try_insert(
         "ins_child_first_ever",
         write::insert("child").row(
             doc()
@@ -442,7 +465,9 @@ async fn never_interned_child_field_still_records_predicate_and_catches_race() {
                 .set("label", "first")
                 .unwrap(),
         ),
-    );
+        scope.as_ref(),
+    )
+    .unwrap();
     *resolver.writer.lock().await = Some(InjectedWriter {
         req: wb.build(),
         resolver: TxTestResolver { repo: repo.clone() },
@@ -456,7 +481,7 @@ async fn never_interned_child_field_still_records_predicate_and_catches_race() {
     b.id(2);
     b.try_delete(
         "del_parent",
-        write::delete("parent").where_(filter::eq("id", 1)),
+        write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
     let resp = execute_batch(&b.build(), &resolver, None, None, Actor::System, "test").await;
