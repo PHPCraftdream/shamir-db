@@ -75,9 +75,7 @@ pub fn decode_db_response(body: &[u8]) -> Result<(DbResponse, BodyCodec), ReplyD
                     // Replace parser text from untrusted bytes with a fixed
                     // generic diagnostic; typed variants carry no body text.
                     StrictIdsError::Decode(_) => StrictIdsError::Decode(
-                        rmp_serde::decode::Error::Syntax(
-                            "numeric reply decode failed".to_owned(),
-                        ),
+                        rmp_serde::decode::Error::Syntax("numeric reply decode failed".to_owned()),
                     ),
                     typed => typed,
                 })
