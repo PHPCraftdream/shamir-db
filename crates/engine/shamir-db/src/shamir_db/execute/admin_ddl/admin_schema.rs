@@ -49,8 +49,8 @@ use super::schema_codec::{
 
 #[path = "../repo_admin/admin_schema_admission.rs"]
 mod admission;
-use admission::{begin_schema_activation_barrier, err_code, schema_lock_key, schema_repo_permit};
 use super::admin_schema_keyset::stamp_keyset_safe;
+use admission::{begin_schema_activation_barrier, err_code, schema_lock_key, schema_repo_permit};
 
 fn err_access(e: shamir_types::access::AccessError) -> BatchError {
     err_code("access_denied", e.to_string())

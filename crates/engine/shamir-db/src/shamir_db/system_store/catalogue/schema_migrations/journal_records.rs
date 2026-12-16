@@ -3,7 +3,7 @@
 
 use shamir_types::types::value::QueryValue;
 
-use super::event::{JOURNAL_RECORD_VERSION, JournalEventKind};
+use super::event::{JournalEventKind, JOURNAL_RECORD_VERSION};
 use super::history::MigrationHistory;
 use super::identity::DatabaseIdentity;
 use super::journal::ControlRecord;

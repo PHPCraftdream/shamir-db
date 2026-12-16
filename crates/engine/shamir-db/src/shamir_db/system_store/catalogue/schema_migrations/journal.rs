@@ -868,4 +868,3 @@ fn control_fields(
     fields.insert("state".into(), QueryValue::Str(state.to_owned()));
     fields
 }
-

@@ -478,9 +478,7 @@ impl SystemStore {
             dval_from_qv(&table, &destination_doc).await,
         ) {
             (Ok(key), Ok(value)) => (key, value),
-            (Err(error), _) | (_, Err(error)) => {
-                return RenamePersistOutcome::NotCommitted(error)
-            }
+            (Err(error), _) | (_, Err(error)) => return RenamePersistOutcome::NotCommitted(error),
         };
         let destination_op = crate::query::write::SetOp {
             set: crate::query::TableRef::new(TABLE_TABLES),
