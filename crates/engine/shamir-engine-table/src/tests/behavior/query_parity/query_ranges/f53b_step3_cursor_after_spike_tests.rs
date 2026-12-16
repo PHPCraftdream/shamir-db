@@ -64,6 +64,7 @@ use shamir_engine_query::query::read::QueryRecord;
 use shamir_query_types::read::select::Select;
 use shamir_query_types::read::FieldTarget;
 use shamir_query_types::read::{At, OrderBy, Pagination, ReadQuery, Temporal};
+use shamir_query_types::write::DVal;
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::Store;
 use shamir_tx::{MvccStore, RepoTxGate, Retention};
@@ -208,7 +209,7 @@ async fn probe_1_eligibility_probe_uses_only_public_api() {
 
     // Eligible: no WHERE, single indexed ORDER BY column.
     let q_eligible = ReadQuery::new("t")
-        .select(Select::fields(["score"]))
+        .select(Select::fields([field_target(interner, "score")]))
         .order_by(OrderBy::asc(field_target(interner, "score")));
     assert!(
         probe_index_seek_eligible(&tbl, &q_eligible, interner).is_some(),
@@ -229,7 +230,7 @@ async fn probe_1_eligibility_probe_uses_only_public_api() {
 
     // Ineligible: ORDER BY on a column with no sorted index.
     let q_unindexed = ReadQuery::new("t")
-        .select(Select::fields(["label"]))
+        .select(Select::fields([field_target(interner, "label")]))
         .order_by(OrderBy::asc(field_target(interner, "label")));
     assert!(
         probe_index_seek_eligible(&tbl, &q_unindexed, interner).is_none(),
@@ -241,12 +242,12 @@ async fn probe_1_eligibility_probe_uses_only_public_api() {
     q_multi.order_by = Some(shamir_query_types::read::OrderBy {
         items: vec![
             shamir_query_types::read::OrderByItem {
-                field: vec!["score".to_string()],
+                field: field_target(interner, "score"),
                 direction: shamir_query_types::read::OrderDirection::Asc,
                 nulls: None,
             },
             shamir_query_types::read::OrderByItem {
-                field: vec!["label".to_string()],
+                field: field_target(interner, "label"),
                 direction: shamir_query_types::read::OrderDirection::Asc,
                 nulls: None,
             },
@@ -283,10 +284,10 @@ async fn probe_2_seek_arm_attaches_real_record_id() {
     let ctx = FilterContext::new(interner, &refs);
 
     let mut q = ReadQuery::new("t")
-        .select(Select::fields(["score"]))
+        .select(Select::fields([field_target(interner, "score")]))
         .order_by(OrderBy::asc(field_target(interner, "score")))
         .pagination(Pagination::after_with_id(
-            vec![QueryValue::Int(i64::MIN)],
+            vec![DVal::Int(i64::MIN)],
             Some(100),
             None,
         ));
@@ -340,10 +341,10 @@ async fn naive_after_fetch(
     limit: u64,
 ) -> shamir_engine_query::query::read::QueryResult {
     let mut q = ReadQuery::new("t")
-        .select(Select::fields(["score"]))
+        .select(Select::fields([field_target(interner, "score")]))
         .order_by(OrderBy::asc(field_target(interner, "score")))
         .pagination(Pagination::after_with_id(
-            vec![QueryValue::Int(seek_val)],
+            vec![DVal::Int(seek_val)],
             Some(limit),
             after_id,
         ));
@@ -513,7 +514,7 @@ async fn negative_gate_failure_mid_lifetime_must_not_page_one_forever() {
     //    already tracked in parallel the same way CR-D1 requires.
     let offset_after_page1 = p1.records.len() as u64;
     let mut fallback_query = ReadQuery::new("t")
-        .select(Select::fields(["score"]))
+        .select(Select::fields([field_target(interner, "score")]))
         .order_by(OrderBy::asc(field_target(interner, "score")));
     fallback_query.pagination = Pagination::LimitOffset {
         limit: Some(page_size + 1), // +1 peek, mirrors fetch_offset_page.

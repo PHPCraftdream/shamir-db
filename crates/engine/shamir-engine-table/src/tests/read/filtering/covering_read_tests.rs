@@ -9,6 +9,7 @@
 //!      `get_many`; when `get_many` returns `None` (deleted record), the
 //!      row is silently skipped, preventing phantom reads.
 
+use crate::support::test_seams::test_support::filter_field_target::field_target;
 use crate::TableManager;
 use shamir_engine_query::query::filter::eval_context::FilterContext;
 use shamir_query_types::filter::{Filter, FilterValue};
@@ -77,7 +78,7 @@ async fn insert_record(tbl: &TableManager, score: i64, email: &str) -> RecordId 
 ///   SELECT email FROM t WHERE score BETWEEN lo AND hi
 fn range_query(interner: &Interner, lo: i64, hi: i64) -> ReadQuery {
     ReadQuery::new("t")
-        .select(Select::fields(["email"]))
+        .select(Select::fields([field_target(interner, "email")]))
         .filter(Filter::Between {
             field: crate::support::test_seams::test_support::filter_field_target::field_target(
                 interner, "score",

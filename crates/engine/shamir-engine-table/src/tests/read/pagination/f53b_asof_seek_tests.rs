@@ -41,13 +41,14 @@ use shamir_engine_query::query::read::{QueryRecord, QueryResult};
 use shamir_query_types::filter::{Filter, FilterValue};
 use shamir_query_types::read::select::Select;
 use shamir_query_types::read::{At, OrderBy, Pagination, ReadQuery, Temporal};
+use shamir_query_types::write::DVal;
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::Store;
 use shamir_tx::{MvccStore, RepoTxGate, Retention};
 use shamir_types::core::interner::Interner;
 use shamir_types::types::common::new_map;
 use shamir_types::types::record_id::RecordId;
-use shamir_types::types::value::{InnerValue, QueryValue};
+use shamir_types::types::value::InnerValue;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::Arc;
 
@@ -139,10 +140,10 @@ fn seek_query_asc(
     after_id: Option<RecordId>,
 ) -> ReadQuery {
     let mut q = ReadQuery::new("t")
-        .select(Select::fields(["score"]))
+        .select(Select::fields([field_target(interner, "score")]))
         .order_by(OrderBy::asc(field_target(interner, "score")))
         .pagination(Pagination::after_with_id(
-            vec![QueryValue::Int(seek)],
+            vec![DVal::Int(seek)],
             Some(limit),
             after_id,
         ));
@@ -161,10 +162,10 @@ fn seek_query_desc(
     after_id: Option<RecordId>,
 ) -> ReadQuery {
     let mut q = ReadQuery::new("t")
-        .select(Select::fields(["score"]))
+        .select(Select::fields([field_target(interner, "score")]))
         .order_by(OrderBy::desc(field_target(interner, "score")))
         .pagination(Pagination::after_with_id(
-            vec![QueryValue::Int(seek)],
+            vec![DVal::Int(seek)],
             Some(limit),
             after_id,
         ));
@@ -295,7 +296,7 @@ async fn asof_seek_asc_pages_match_baseline() {
 fn baseline_asc_page(interner: &Interner, seek_score: i64, limit: u64, pinned: u64) -> ReadQuery {
     let offset = if seek_score == i64::MIN { 0 } else { 1 };
     let mut q = ReadQuery::new("t")
-        .select(Select::fields(["score"]))
+        .select(Select::fields([field_target(interner, "score")]))
         .order_by(OrderBy::asc(field_target(interner, "score")))
         .limit(limit)
         .offset(offset);
@@ -453,6 +454,7 @@ async fn asof_seek_gate_fallback_on_concurrent_update() {
         let interner = tbl.interner().get().await.unwrap();
         interner.touch_ind("score").unwrap().key().id()
     };
+    let interner = tbl.interner().get().await.unwrap();
 
     // UPDATE the score-30 row to score-35 AFTER the pin (moves its posting
     // from the 30 position to the 35 position).
@@ -890,10 +892,10 @@ async fn f67_cross_index_mutation_does_not_disable_unrelated_cursor() {
 /// the single-index harness's helpers).
 fn seek_query_asc_two_idx(interner: &Interner, seek: i64, limit: u64, pinned: u64) -> ReadQuery {
     let mut q = ReadQuery::new("t")
-        .select(Select::fields(["score"]))
+        .select(Select::fields([field_target(interner, "score")]))
         .order_by(OrderBy::asc(field_target(interner, "score")))
         .pagination(Pagination::after_with_id(
-            vec![QueryValue::Int(seek)],
+            vec![DVal::Int(seek)],
             Some(limit),
             None,
         ));

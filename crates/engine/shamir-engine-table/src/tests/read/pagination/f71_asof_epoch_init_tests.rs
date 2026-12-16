@@ -29,6 +29,7 @@ use shamir_engine_query::query::filter::eval_context::FilterContext;
 use shamir_engine_query::query::read::QueryResult;
 use shamir_query_types::read::select::Select;
 use shamir_query_types::read::{At, OrderBy, Pagination, ReadQuery, Temporal};
+use shamir_query_types::write::DVal;
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::Store;
 use shamir_tx::{MvccStore, RepoTxGate, Retention};
@@ -77,7 +78,7 @@ fn baseline_scores(result: &QueryResult) -> Vec<i64> {
 /// always runs. Used as the correctness oracle every test compares against.
 fn fullscan_asof_query(interner: &Interner, pinned: u64) -> ReadQuery {
     let mut q = ReadQuery::new("t")
-        .select(Select::fields(["score"]))
+        .select(Select::fields([field_target(interner, "score")]))
         .order_by(OrderBy::asc(field_target(interner, "score")));
     q.temporal = Temporal::AsOf {
         at: At::Version(pinned),
@@ -90,10 +91,10 @@ fn fullscan_asof_query(interner: &Interner, pinned: u64) -> ReadQuery {
 /// take the fast path against a stale index.
 fn seek_asof_query(interner: &Interner, pinned: u64, limit: u64) -> ReadQuery {
     let mut q = ReadQuery::new("t")
-        .select(Select::fields(["score"]))
+        .select(Select::fields([field_target(interner, "score")]))
         .order_by(OrderBy::asc(field_target(interner, "score")))
         .pagination(Pagination::after_with_id(
-            vec![shamir_types::types::value::QueryValue::Int(i64::MIN)],
+            vec![DVal::Int(i64::MIN)],
             Some(limit),
             None,
         ));

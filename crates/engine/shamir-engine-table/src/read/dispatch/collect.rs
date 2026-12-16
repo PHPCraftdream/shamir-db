@@ -143,6 +143,14 @@ impl TableManager {
         // `use_topk`; the scan loop pushes into it instead of `rec_acc`.
         // `with_ids` mirrors `tracking_versions` so the post-heap version
         // rebuild (`collect_versions`) still gets the surviving page's ids.
+        let slot_keys = if use_topk {
+            Some(crate::read::dispatch::explain::select_slot_keys(
+                &query.select,
+                interner,
+            )?)
+        } else {
+            None
+        };
         let mut topk_heap: Option<exec::TopKHeap<'_>> = if use_topk {
             #[expect(
                 clippy::unwrap_used,
@@ -156,6 +164,12 @@ impl TableManager {
             let take = take_resolved.unwrap() as usize;
             Some(exec::TopKHeap::new(
                 order_by,
+                interner,
+                slot_keys.as_ref().ok_or_else(|| {
+                    shamir_storage::error::DbError::Validation(
+                        "top-K output slot keys are unavailable".to_string(),
+                    )
+                })?,
                 skip_resolved as usize,
                 take,
                 tracking_versions,

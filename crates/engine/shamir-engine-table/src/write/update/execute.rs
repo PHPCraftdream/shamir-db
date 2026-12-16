@@ -55,7 +55,7 @@ impl TableManager {
         // Decode the ID-keyed `DVal` set operand into the name-keyed adapter
         // view (ids must already be registered — never minted here).
         // Executable write operands (EXT +1) are refused on this local path.
-        let mut resolved_set = std::borrow::Cow::Owned(
+        let mut resolved_set: std::borrow::Cow<'_, QueryValue> = std::borrow::Cow::Owned(
             crate::write::write_helpers::dval_to_query_value_named(&op.set, interner)
                 .map_err(shamir_storage::error::DbError::Validation)?,
         );

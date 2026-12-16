@@ -12,12 +12,12 @@ use crate::support::test_seams::test_support::filter_field_target::field_target;
 use crate::TableManager;
 use shamir_engine_query::query::filter::eval_context::FilterContext;
 use shamir_query_types::read::{OrderBy, Pagination, ReadQuery};
+use shamir_query_types::write::DVal;
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::Store;
-use shamir_types::core::interner::Interner;
 use shamir_types::types::common::new_map;
 use shamir_types::types::record_id::RecordId;
-use shamir_types::types::value::{InnerValue, QueryValue};
+use shamir_types::types::value::InnerValue;
 use std::sync::Arc;
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -104,7 +104,7 @@ async fn keyset_seek_asc_returns_strictly_after() {
 
     let query = ReadQuery::new("t")
         .order_by(OrderBy::asc(field_target(interner, "score")))
-        .pagination(Pagination::after(vec![QueryValue::Int(30)], Some(2)));
+        .pagination(Pagination::after(vec![DVal::Int(30)], Some(2)));
 
     let result = tbl.read(&query, &ctx).await.unwrap();
 
@@ -143,7 +143,7 @@ async fn keyset_seek_desc_returns_strictly_before() {
 
     let query = ReadQuery::new("t")
         .order_by(OrderBy::desc(field_target(interner, "score")))
-        .pagination(Pagination::after(vec![QueryValue::Int(30)], Some(2)));
+        .pagination(Pagination::after(vec![DVal::Int(30)], Some(2)));
 
     let result = tbl.read(&query, &ctx).await.unwrap();
 
@@ -180,7 +180,7 @@ async fn keyset_seek_asc_at_last_row_returns_empty() {
     // Seek at the last row (30) — strictly greater → empty.
     let query = ReadQuery::new("t")
         .order_by(OrderBy::asc(field_target(interner, "score")))
-        .pagination(Pagination::after(vec![QueryValue::Int(30)], Some(5)));
+        .pagination(Pagination::after(vec![DVal::Int(30)], Some(5)));
 
     let result = tbl.read(&query, &ctx).await.unwrap();
     assert!(result.records.is_empty(), "expected no rows after the last");
@@ -196,7 +196,7 @@ async fn keyset_seek_asc_at_last_row_returns_empty() {
     // Seek past the last row (99) — also empty.
     let query = ReadQuery::new("t")
         .order_by(OrderBy::asc(field_target(interner, "score")))
-        .pagination(Pagination::after(vec![QueryValue::Int(99)], Some(5)));
+        .pagination(Pagination::after(vec![DVal::Int(99)], Some(5)));
     let result = tbl.read(&query, &ctx).await.unwrap();
     assert!(result.records.is_empty(), "expected no rows past the last");
 }
@@ -220,7 +220,7 @@ async fn keyset_seek_desc_at_first_row_returns_empty() {
     // Seek at the smallest row (10) — strictly less → empty.
     let query = ReadQuery::new("t")
         .order_by(OrderBy::desc(field_target(interner, "score")))
-        .pagination(Pagination::after(vec![QueryValue::Int(10)], Some(5)));
+        .pagination(Pagination::after(vec![DVal::Int(10)], Some(5)));
     let result = tbl.read(&query, &ctx).await.unwrap();
     assert!(
         result.records.is_empty(),
@@ -230,7 +230,7 @@ async fn keyset_seek_desc_at_first_row_returns_empty() {
     // Seek below the smallest row (0) — also empty.
     let query = ReadQuery::new("t")
         .order_by(OrderBy::desc(field_target(interner, "score")))
-        .pagination(Pagination::after(vec![QueryValue::Int(0)], Some(5)));
+        .pagination(Pagination::after(vec![DVal::Int(0)], Some(5)));
     let result = tbl.read(&query, &ctx).await.unwrap();
     assert!(
         result.records.is_empty(),
@@ -259,7 +259,7 @@ async fn keyset_seek_asc_limit_exceeds_remaining() {
     // Seek at 10, limit 100 → only 20,30,40 remain.
     let query = ReadQuery::new("t")
         .order_by(OrderBy::asc(field_target(interner, "score")))
-        .pagination(Pagination::after(vec![QueryValue::Int(10)], Some(100)));
+        .pagination(Pagination::after(vec![DVal::Int(10)], Some(100)));
     let result = tbl.read(&query, &ctx).await.unwrap();
     assert_eq!(scores_in_order(&result), vec![20, 30, 40]);
 }
@@ -281,7 +281,7 @@ async fn keyset_seek_desc_limit_exceeds_remaining() {
     // Seek at 40, limit 100 → only 30,20,10 remain (desc).
     let query = ReadQuery::new("t")
         .order_by(OrderBy::desc(field_target(interner, "score")))
-        .pagination(Pagination::after(vec![QueryValue::Int(40)], Some(100)));
+        .pagination(Pagination::after(vec![DVal::Int(40)], Some(100)));
     let result = tbl.read(&query, &ctx).await.unwrap();
     assert_eq!(scores_in_order(&result), vec![30, 20, 10]);
 }
@@ -308,7 +308,7 @@ async fn keyset_seek_asc_excludes_all_rows_with_seek_value() {
     // Seek at 20 — all three 20s must be excluded; only 30 remains.
     let query = ReadQuery::new("t")
         .order_by(OrderBy::asc(field_target(interner, "score")))
-        .pagination(Pagination::after(vec![QueryValue::Int(20)], Some(10)));
+        .pagination(Pagination::after(vec![DVal::Int(20)], Some(10)));
     let result = tbl.read(&query, &ctx).await.unwrap();
     assert_eq!(scores_in_order(&result), vec![30]);
 }
@@ -343,7 +343,7 @@ async fn keyset_seek_ties_lost_without_tiebreaker_regression() {
         .read(
             &ReadQuery::new("t")
                 .order_by(OrderBy::asc(field_target(interner, "score")))
-                .pagination(Pagination::after(vec![QueryValue::Int(10)], Some(2))),
+                .pagination(Pagination::after(vec![DVal::Int(10)], Some(2))),
             &ctx,
         )
         .await
@@ -357,7 +357,7 @@ async fn keyset_seek_ties_lost_without_tiebreaker_regression() {
         .read(
             &ReadQuery::new("t")
                 .order_by(OrderBy::asc(field_target(interner, "score")))
-                .pagination(Pagination::after(vec![QueryValue::Int(20)], Some(2))),
+                .pagination(Pagination::after(vec![DVal::Int(20)], Some(2))),
             &ctx,
         )
         .await
@@ -392,7 +392,7 @@ async fn keyset_seek_tiebreaker_recovers_all_ties_across_pages() {
         .read(
             &ReadQuery::new("t")
                 .order_by(OrderBy::asc(field_target(interner, "score")))
-                .pagination(Pagination::after(vec![QueryValue::Int(10)], Some(2))),
+                .pagination(Pagination::after(vec![DVal::Int(10)], Some(2))),
             &ctx,
         )
         .await
@@ -410,7 +410,7 @@ async fn keyset_seek_tiebreaker_recovers_all_ties_across_pages() {
             &ReadQuery::new("t")
                 .order_by(OrderBy::asc(field_target(interner, "score")))
                 .pagination(Pagination::after_with_id(
-                    vec![QueryValue::Int(20)],
+                    vec![DVal::Int(20)],
                     Some(2),
                     Some(last_id),
                 )),
@@ -460,7 +460,7 @@ async fn keyset_seek_desc_tiebreaker_recovers_all_ties_across_pages() {
         .read(
             &ReadQuery::new("t")
                 .order_by(OrderBy::desc(field_target(interner, "score")))
-                .pagination(Pagination::after(vec![QueryValue::Int(30)], Some(2))),
+                .pagination(Pagination::after(vec![DVal::Int(30)], Some(2))),
             &ctx,
         )
         .await
@@ -473,7 +473,7 @@ async fn keyset_seek_desc_tiebreaker_recovers_all_ties_across_pages() {
             &ReadQuery::new("t")
                 .order_by(OrderBy::desc(field_target(interner, "score")))
                 .pagination(Pagination::after_with_id(
-                    vec![QueryValue::Int(20)],
+                    vec![DVal::Int(20)],
                     Some(2),
                     Some(last_id),
                 )),
@@ -511,7 +511,7 @@ async fn keyset_seek_without_tiebreaker_unchanged_skip_all_ties() {
         .read(
             &ReadQuery::new("t")
                 .order_by(OrderBy::asc(field_target(interner, "score")))
-                .pagination(Pagination::after(vec![QueryValue::Int(20)], Some(10))),
+                .pagination(Pagination::after(vec![DVal::Int(20)], Some(10))),
             &ctx,
         )
         .await
@@ -551,7 +551,7 @@ async fn keyset_seek_scans_only_limit_not_whole_tail() {
     let limit = 5u64;
     let query = ReadQuery::new("t")
         .order_by(OrderBy::asc(field_target(interner, "score")))
-        .pagination(Pagination::after(vec![QueryValue::Int(10)], Some(limit)));
+        .pagination(Pagination::after(vec![DVal::Int(10)], Some(limit)));
 
     let result = tbl.read(&query, &ctx).await.unwrap();
     assert_eq!(scores_in_order(&result), vec![11, 12, 13, 14, 15]);
@@ -623,7 +623,7 @@ async fn keyset_seek_asc_stale_entries_still_fill_full_page() {
 
     let query = ReadQuery::new("t")
         .order_by(OrderBy::asc(field_target(interner, "score")))
-        .pagination(Pagination::after(vec![QueryValue::Int(10)], Some(3)));
+        .pagination(Pagination::after(vec![DVal::Int(10)], Some(3)));
 
     let result = tbl.read(&query, &ctx).await.unwrap();
 
@@ -665,7 +665,7 @@ async fn keyset_seek_desc_stale_entries_still_fill_full_page() {
 
     let query = ReadQuery::new("t")
         .order_by(OrderBy::desc(field_target(interner, "score")))
-        .pagination(Pagination::after(vec![QueryValue::Int(100)], Some(3)));
+        .pagination(Pagination::after(vec![DVal::Int(100)], Some(3)));
 
     let result = tbl.read(&query, &ctx).await.unwrap();
 
@@ -697,7 +697,7 @@ async fn keyset_seek_asc_genuine_short_last_page_terminates() {
     // and the loop terminates (range exhausted) rather than spinning.
     let query = ReadQuery::new("t")
         .order_by(OrderBy::asc(field_target(interner, "score")))
-        .pagination(Pagination::after(vec![QueryValue::Int(10)], Some(5)));
+        .pagination(Pagination::after(vec![DVal::Int(10)], Some(5)));
 
     // If the fix regressed into an unbounded re-seek loop this test would
     // hang; nextest's per-test timeout turns that into a visible failure.
@@ -745,7 +745,7 @@ async fn keyset_seek_tiebreaker_survives_stale_posting_in_same_request() {
     let query = ReadQuery::new("t")
         .order_by(OrderBy::asc(field_target(interner, "score")))
         .pagination(Pagination::after_with_id(
-            vec![QueryValue::Int(20)],
+            vec![DVal::Int(20)],
             Some(2),
             Some(b1),
         ));

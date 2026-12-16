@@ -11,6 +11,7 @@ use shamir_engine_query::query::read::{exec, ReadQuery};
 use shamir_index::backend::{FtsMode, IndexQuery};
 use shamir_index::vector::SearchOpts;
 use shamir_query_types::read::FieldTarget;
+use shamir_query_types::write::DVal;
 use shamir_storage::error::DbError;
 use shamir_types::core::interner::Interner;
 use shamir_types::core::sort_codec;
@@ -614,7 +615,7 @@ impl TableManager {
         let def = mgr.find_by_field_ready(&field_path)?;
 
         // Encode the single seek value.
-        let encoded_key = encode_query_value_for_sort(&key[0])?;
+        let encoded_key = encode_dval_for_sort(&key[0])?;
 
         // Task #537: the optional record-id tie-breaker. `None` for old
         // clients that don't echo it back → today's skip-all-ties behavior.
@@ -642,6 +643,25 @@ pub(crate) fn encode_filter_value_for_sort(value: &FilterValue) -> Option<Vec<u8
         FilterValue::Bool(b) => sort_codec::encode_bool(&mut buf, *b),
         FilterValue::Null => sort_codec::encode_null(&mut buf),
         FilterValue::Binary(b) => sort_codec::encode_bytes(&mut buf, b),
+        _ => return None,
+    }
+    Some(buf)
+}
+
+/// Encode a scalar `DVal` with `sort_codec` — the keyset-seek analogue of
+/// `encode_query_value_for_sort`. `Pagination::After.key` is now `&[DVal]`,
+/// so keyset seek values arrive as admissible scalar `DVal`s. Returns `None`
+/// for values that can't be indexed (NaN floats, arrays, maps, executable
+/// and reflective-key nodes).
+pub(crate) fn encode_dval_for_sort(value: &DVal) -> Option<Vec<u8>> {
+    let mut buf = Vec::new();
+    match value {
+        DVal::Int(i) => sort_codec::encode_i64(&mut buf, *i),
+        DVal::Float(f) => sort_codec::encode_f64(&mut buf, *f).ok()?,
+        DVal::String(s) => sort_codec::encode_str(&mut buf, s),
+        DVal::Bool(b) => sort_codec::encode_bool(&mut buf, *b),
+        DVal::Null => sort_codec::encode_null(&mut buf),
+        DVal::Binary(b) => sort_codec::encode_bytes(&mut buf, b),
         _ => return None,
     }
     Some(buf)

@@ -58,7 +58,7 @@ impl TableManager {
         // (local adapter — ids must already be registered; unregistered ids
         // are a validation error, never minted). Inline executable operands
         // are refused here (scoped evaluation lane, see write_helpers).
-        let mut resolved_value = std::borrow::Cow::Owned(
+        let mut resolved_value: std::borrow::Cow<'_, QueryValue> = std::borrow::Cow::Owned(
             crate::write::write_helpers::dval_to_query_value_named(&op.value, interner)
                 .map_err(shamir_storage::error::DbError::Validation)?,
         );

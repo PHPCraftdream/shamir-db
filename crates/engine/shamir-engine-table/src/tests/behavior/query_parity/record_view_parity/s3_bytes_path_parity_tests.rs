@@ -21,6 +21,9 @@ use shamir_query_types::read::{OrderBy, Pagination, ReadQuery};
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::Store;
 use shamir_types::core::interner::Interner;
+use shamir_types::types::common::new_map;
+use shamir_types::types::record_id::RecordId;
+use shamir_types::types::value::InnerValue;
 use std::sync::Arc;
 
 // ---------------------------------------------------------------------------
@@ -216,7 +219,10 @@ async fn s3_parity_select_fields_with_filter() {
     let interner = tbl.interner().get().await.unwrap();
 
     let query = ReadQuery::new("s3")
-        .select(Select::fields(["name", "age"]))
+        .select(Select::fields([
+            field_target(interner, "name"),
+            field_target(interner, "age"),
+        ]))
         .filter(Filter::Eq {
             field: field_target(interner, "city"),
             value: FilterValue::String("NYC".into()),
@@ -238,11 +244,12 @@ async fn s3_parity_select_fields_with_filter() {
 async fn s3_parity_distinct() {
     let tbl = make_table().await;
     seed_dataset(&tbl).await;
+    let interner = tbl.interner().get().await.unwrap();
 
     let query = ReadQuery::new("s3").select(Select {
         items: vec![shamir_query_types::read::SelectItem::Field {
-            path: vec!["city".into()],
-            alias: None,
+            path: field_target(interner, "city"),
+            alias: shamir_query_types::read::OutputSlot(0),
         }],
         distinct: true,
     });
@@ -327,7 +334,10 @@ async fn s3_parity_filter_order_limit() {
     let interner = tbl.interner().get().await.unwrap();
 
     let query = ReadQuery::new("s3")
-        .select(Select::fields(["name", "age"]))
+        .select(Select::fields([
+            field_target(interner, "name"),
+            field_target(interner, "age"),
+        ]))
         .filter(Filter::Gte {
             field: field_target(interner, "age"),
             value: FilterValue::Int(28),

@@ -20,7 +20,9 @@ use shamir_types::types::value::{InnerValue, QueryValue};
 
 use crate::read::dispatch::explain::apply_select_value_bytes;
 use crate::read::execution::dispatch::collect_versions;
-use crate::read::planning::read_planner::encode_query_value_for_sort;
+use shamir_query_types::write::DVal;
+
+use crate::read::planning::read_planner::encode_dval_for_sort;
 
 impl TableManager {
     #[allow(clippy::too_many_arguments)]
@@ -126,8 +128,8 @@ impl TableManager {
                     shamir_query_types::read::FieldTarget::RecordIdentity
                 ) {
                     let id = match value {
-                        QueryValue::Str(value) => value.parse::<RecordId>().ok(),
-                        QueryValue::Bin(value) => RecordId::try_from_bytes(value),
+                        DVal::String(value) => value.parse::<RecordId>().ok(),
+                        DVal::Binary(value) => RecordId::try_from_bytes(value),
                         _ => None,
                     }
                     .ok_or_else(|| {
@@ -135,7 +137,7 @@ impl TableManager {
                     })?;
                     return Ok(id.as_bytes().to_vec());
                 }
-                encode_query_value_for_sort(value).ok_or_else(|| {
+                encode_dval_for_sort(value).ok_or_else(|| {
                     DbError::Validation("keyset values must be indexable scalars".to_string())
                 })
             })

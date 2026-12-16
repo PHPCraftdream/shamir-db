@@ -107,7 +107,7 @@ fn eq_name(interner: &Interner, name: &str) -> Filter {
 /// `SELECT n FROM t WHERE name = "alice"` with a temporal selector.
 fn history_query(interner: &Interner, name: &str, temporal: Temporal) -> ReadQuery {
     let mut q = ReadQuery::new("t")
-        .select(Select::fields(["n"]))
+        .select(Select::fields([field_target(interner, "n")]))
         .filter(eq_name(interner, name));
     q.temporal = temporal;
     q
@@ -319,7 +319,7 @@ async fn asof_returns_ok_on_mvcc_table() {
     let ctx = FilterContext::new(interner, &refs);
 
     let mut q = ReadQuery::new("t")
-        .select(Select::fields(["n"]))
+        .select(Select::fields([field_target(interner, "n")]))
         .filter(eq_name(interner, "alice"));
     q.temporal = Temporal::AsOf { at: At::Version(0) };
 
@@ -369,7 +369,7 @@ async fn latest_path_unchanged() {
 
     // Default temporal = Latest.
     let q = ReadQuery::new("t")
-        .select(Select::fields(["n"]))
+        .select(Select::fields([field_target(interner, "n")]))
         .filter(eq_name(interner, "alice"));
     let result = tbl.read(&q, &ctx).await.unwrap();
 

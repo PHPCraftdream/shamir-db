@@ -353,7 +353,8 @@ async fn on_conflict_select_projection_applies_to_existing_row() {
     let op = write::insert("t")
         .row(write::doc().set("name", "proj").unwrap())
         .on_conflict_select(&scope, ["name"])
-        .returning_fields(["name"])
+        .unwrap()
+        .returning_fields(&scope, ["name"])
         .unwrap()
         .build(&scope)
         .unwrap();
@@ -375,57 +376,65 @@ async fn on_conflict_select_projection_applies_to_existing_row() {
 }
 
 #[tokio::test]
-async fn on_conflict_select_conflicting_candidate_leaves_no_interner_trace() {
+async fn on_conflict_unknown_candidate_field_is_reflected_and_leaves_no_interner_trace() {
     let tbl = make_table_with_unique_name().await;
     let scope = scope_of(&tbl).await;
-    // Seed a COMMITTED owner.
-    let interner = tbl.interner().get().await.unwrap();
-    let name_key = interner.touch_ind("name").unwrap().into_key();
-    let mut seed = new_map();
-    seed.insert(name_key, InnerValue::Str("taken2".into()));
-    let owner = tbl.insert(&InnerValue::Map(seed)).await.unwrap();
 
-    // The candidate carries a brand-new NON-target field. It must never
-    // reach the interner: the probe encodes a TARGET-ONLY projection.
+    // A brand-new NON-target candidate field cannot be expressed through the
+    // public textual builder (it would be refused at build time — unknown
+    // spelling) and, per §C, an unregistered ID is an ADMISSION error on the
+    // engine side too. Encode the candidate directly with an unknown field id
+    // and assert the contract-positive outcome: the whole op fails closed at
+    // preflight, and NOTHING is registered or staged.
+    let name_fid = scope.field("name").unwrap();
+    let unknown_raw: u64 = 99_999_999;
+    let unknown_fid = shamir_query_types::read::FieldId::new(unknown_raw).unwrap();
+    let mut row = new_map();
+    row.insert(
+        name_fid,
+        shamir_query_types::write::DVal::String("taken2".into()),
+    );
+    row.insert(unknown_fid, shamir_query_types::write::DVal::Int(1));
+    let bytes =
+        shamir_query_types::wire::codec::wire_encode(&shamir_query_types::write::DVal::Map(row))
+            .unwrap();
     let op = write::insert("t")
-        .row(
-            write::doc()
-                .set("name", "taken2")
-                .unwrap()
-                .set("brand_new_field", 1)
-                .unwrap(),
-        )
+        .row_idmsgpack(bytes)
         .on_conflict_select(&scope, ["name"])
         .unwrap()
         .build(&scope)
         .unwrap();
     let mut tx = TxContext::new(TxId::new(10), 0, u64::MAX, IsolationLevel::Snapshot);
-    let result = tbl
+    let err = tbl
         .execute_insert_tx(&op, &mut tx, true, None, &Actor::System, 0)
         .await
-        .unwrap();
-
-    assert_eq!(
-        result.affected, 0,
-        "conflict row must not count as affected"
+        .unwrap_err();
+    assert!(
+        matches!(err, DbError::Validation(ref m) if m.contains("unresolved interner key")),
+        "unknown candidate field id must fail closed at preflight, got {err:?}"
     );
-    assert_eq!(result.records[0].id, Some(owner));
     assert!(
         !tx.write_set.contains_key(&tbl.table_token()),
-        "no staging for the conflict row"
+        "no staging for the rejected candidate"
     );
     assert!(
         !tx.counter_deltas.contains_key(&tbl.table_token()),
-        "no counter delta for the conflict row"
+        "no counter delta for the rejected candidate"
     );
     assert!(
         tx.interner_deltas.is_empty(),
-        "no WAL interner delta for the conflict row"
+        "no WAL interner delta for the rejected candidate"
     );
     let interner = tbl.interner().get().await.unwrap();
     assert!(
         interner.get_ind("brand_new_field").is_none(),
-        "the non-target candidate field must NOT be interned"
+        "the non-target candidate spelling must NOT be interned"
+    );
+    assert!(
+        interner
+            .get_str(&shamir_types::core::interner::InternerKey::new(unknown_raw))
+            .is_none(),
+        "the unknown candidate field ID must NOT be registered"
     );
 }
 
@@ -466,7 +475,8 @@ async fn on_conflict_select_returns_overlay_field_from_prior_staged_row() {
     let op2 = write::insert("t")
         .row(write::doc().set("name", "overlay-prev").unwrap())
         .on_conflict_select(&scope, ["name"])
-        .returning_fields(["notes"])
+        .unwrap()
+        .returning_fields(&scope, ["notes"])
         .unwrap()
         .build(&scope)
         .unwrap();

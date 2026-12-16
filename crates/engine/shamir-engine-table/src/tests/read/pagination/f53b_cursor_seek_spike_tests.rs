@@ -660,7 +660,7 @@ async fn negative_update_indexed_field_after_pin_seek_cannot_place_row() {
     // Baseline (full scan at pinned): the row is STILL at score 30 (its
     // pinned value), so ASC order is 10,20,30,40,50.
     let q = ReadQuery::new("t")
-        .select(Select::fields(["score"]))
+        .select(Select::fields([field_target(interner, "score")]))
         .order_by(OrderBy::asc(field_target(interner, "score")))
         .into_temporal(Temporal::AsOf {
             at: At::Version(pinned),
@@ -736,7 +736,7 @@ async fn negative_delete_after_pin_seek_misses_row() {
     // Baseline (full scan at pinned): the row STILL existed at pin (its
     // tombstone is post-pin), so the baseline returns it at score 30.
     let q = ReadQuery::new("t")
-        .select(Select::fields(["score"]))
+        .select(Select::fields([field_target(interner, "score")]))
         .order_by(OrderBy::asc(field_target(interner, "score")))
         .into_temporal(Temporal::AsOf {
             at: At::Version(pinned),
@@ -780,7 +780,7 @@ fn asof_page_query(
     pinned: u64,
 ) -> ReadQuery {
     let mut q = ReadQuery::new("t")
-        .select(Select::fields(["score"]))
+        .select(Select::fields([field_target(interner, "score")]))
         .order_by(OrderBy::asc(field_target(interner, "score")))
         .limit(limit)
         .offset(tie_skip)

@@ -30,7 +30,6 @@ use shamir_storage::error::DbError;
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::Store;
 use shamir_tx::{MvccStore, RepoTxGate};
-use shamir_types::core::interner::Interner;
 use shamir_types::types::common::new_map;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::InnerValue;
@@ -235,20 +234,28 @@ async fn group_by_with_version_is_rejected() {
     let mut q = ReadQuery::new("t").select(Select {
         items: vec![
             SelectItem::Field {
-                path: vec!["score".into()],
-                alias: None,
+                path: field_target(interner, "score"),
+                alias: shamir_query_types::read::OutputSlot(0),
             },
             SelectItem::Aggregate {
                 func: AggFunc::Count,
                 field: AggregateField::All,
                 input: None,
-                alias: Some("cnt".into()),
+                alias: shamir_query_types::read::OutputSlot(1),
                 distinct: false,
             },
         ],
         distinct: false,
     });
-    q.group_by = Some(GroupBy::new(["score"]));
+    q.group_by = Some(GroupBy {
+        fields: vec![
+            crate::support::test_seams::test_support::filter_field_target::id_path(
+                interner, "score",
+            ),
+        ],
+        having: None,
+        output_slots: vec![shamir_query_types::read::OutputSlot(0)],
+    });
     q.with_version = true;
 
     let err = tbl.read(&q, &ctx).await.unwrap_err();
@@ -275,7 +282,9 @@ async fn aggregate_with_version_is_rejected() {
 
     // (a) SELECT count(*) FROM t  — the shortcut-eligible shape.
     let mut q_count = ReadQuery::new("t").select(Select {
-        items: vec![SelectItem::CountAll { alias: None }],
+        items: vec![SelectItem::CountAll {
+            alias: shamir_query_types::read::OutputSlot(0),
+        }],
         distinct: false,
     });
     q_count.with_version = true;
@@ -286,9 +295,13 @@ async fn aggregate_with_version_is_rejected() {
     let mut q_sum = ReadQuery::new("t").select(Select {
         items: vec![SelectItem::Aggregate {
             func: AggFunc::Sum,
-            field: AggregateField::Field(vec!["score".into()]),
+            field: AggregateField::Field(
+                crate::support::test_seams::test_support::filter_field_target::id_path(
+                    interner, "score",
+                ),
+            ),
             input: None,
-            alias: Some("total".into()),
+            alias: shamir_query_types::read::OutputSlot(0),
             distinct: false,
         }],
         distinct: false,
@@ -319,8 +332,8 @@ async fn distinct_with_version_is_rejected() {
 
     let mut q = ReadQuery::new("t").select(Select {
         items: vec![SelectItem::Field {
-            path: vec!["score".into()],
-            alias: None,
+            path: field_target(interner, "score"),
+            alias: shamir_query_types::read::OutputSlot(0),
         }],
         distinct: true,
     });

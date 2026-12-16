@@ -164,13 +164,13 @@ fn qv_scalar_to_inner(qv: &QueryValue) -> Option<InnerValue> {
     }
 }
 
-/// Check whether a decoded record's `field` matches `value` by name.
-///
-/// Uses `RecordView` scalar probing (zero-copy) when possible; falls back
-/// to `InnerValue` field traversal for non-map records.
-///
-/// Returns `Err(DbError::Codec)` when the record is genuinely corrupt (see
-/// [`record_field_matches_by_id`]).
+// Check whether a decoded record's `field` matches `value` by name.
+//
+// Uses `RecordView` scalar probing (zero-copy) when possible; falls back
+// to `InnerValue` field traversal for non-map records.
+//
+// Returns `Err(DbError::Codec)` when the record is genuinely corrupt (see
+// `record_field_matches_by_id`).
 #[cfg(any(test, feature = "test-util"))]
 thread_local! {
     static STAGED_RECHECKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };

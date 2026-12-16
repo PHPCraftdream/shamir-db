@@ -34,6 +34,9 @@ async fn make_table() -> TableManager {
     TableManager::create("t".into(), data, info).await.unwrap()
 }
 
+fn select_fields(interner: &Interner, names: &[&str]) -> Select {
+    Select::fields(names.iter().map(|name| field_target(interner, name)))
+}
 /// Seed the table with a rich dataset covering every scalar type, nested map,
 /// array, and a missing-field record. Returns the assigned RecordIds.
 async fn seed_dataset(tbl: &TableManager) -> Vec<RecordId> {
@@ -304,8 +307,9 @@ async fn parity_filter_active_true() {
 async fn parity_select_narrow() {
     let tbl = make_table().await;
     seed_dataset(&tbl).await;
+    let interner = tbl.interner().get().await.unwrap();
 
-    let query = ReadQuery::new("t").select(Select::fields(["name", "age"]));
+    let query = ReadQuery::new("t").select(select_fields(interner, &["name", "age"]));
 
     let live = run_live(&tbl, &query).await;
     let tree = run_tree(&tbl, &query).await;
@@ -318,16 +322,17 @@ async fn parity_select_narrow() {
 async fn parity_select_with_alias() {
     let tbl = make_table().await;
     seed_dataset(&tbl).await;
+    let interner = tbl.interner().get().await.unwrap();
 
     let query = ReadQuery::new("t").select(Select {
         items: vec![
             SelectItem::Field {
-                path: vec!["name".into()],
-                alias: Some("full_name".into()),
+                path: field_target(interner, "name"),
+                alias: shamir_query_types::read::OutputSlot(0),
             },
             SelectItem::Field {
-                path: vec!["age".into()],
-                alias: None,
+                path: field_target(interner, "age"),
+                alias: shamir_query_types::read::OutputSlot(1),
             },
         ],
         distinct: false,
@@ -335,15 +340,13 @@ async fn parity_select_with_alias() {
 
     let live = run_live(&tbl, &query).await;
     let tree = run_tree(&tbl, &query).await;
-    assert_parity("SELECT name AS full_name, age", &live, &tree);
+    assert_parity("SELECT name, age with output slots", &live, &tree);
 
     // Verify the alias key appears in the output
     let first_qv = live.records[0].as_value();
     assert!(
-        first_qv
-            .as_object()
-            .is_some_and(|m| m.contains_key("full_name")),
-        "expected 'full_name' alias key in output"
+        first_qv.as_object().is_some_and(|m| m.contains_key("name")),
+        "expected the source field's default output label"
     );
 }
 
@@ -366,20 +369,21 @@ async fn parity_select_all() {
 async fn parity_computed_concat() {
     let tbl = make_table().await;
     seed_dataset(&tbl).await;
+    let interner = tbl.interner().get().await.unwrap();
 
     let query = ReadQuery::new("t").select(Select {
         items: vec![SelectItem::Function {
             name: "concat".into(),
             args: vec![
                 FilterValue::FieldRef {
-                    path: vec!["name".into()],
+                    path: field_target(interner, "name"),
                 },
                 FilterValue::String(" from ".into()),
                 FilterValue::FieldRef {
-                    path: vec!["city".into()],
+                    path: field_target(interner, "city"),
                 },
             ],
-            alias: Some("greeting".into()),
+            alias: shamir_query_types::read::OutputSlot(0),
         }],
         distinct: false,
     });
@@ -394,11 +398,12 @@ async fn parity_computed_concat() {
 async fn parity_nested_select() {
     let tbl = make_table().await;
     seed_dataset(&tbl).await;
+    let interner = tbl.interner().get().await.unwrap();
 
     let query = ReadQuery::new("t").select(Select {
         items: vec![SelectItem::Field {
-            path: vec!["addr".into(), "city".into()],
-            alias: None,
+            path: field_target(interner, "addr.city"),
+            alias: shamir_query_types::read::OutputSlot(0),
         }],
         distinct: false,
     });
@@ -416,7 +421,7 @@ async fn parity_nested_filter() {
     let interner = tbl.interner().get().await.unwrap();
 
     let query = ReadQuery::new("t").filter(Filter::Eq {
-        field: field_target(interner, "addr", "city"),
+        field: field_target(interner, "addr.city"),
         value: FilterValue::String("NYC".into()),
     });
 
@@ -437,7 +442,7 @@ async fn parity_missing_field() {
     tbl.interner().persist().await.unwrap();
 
     // SELECT nonexistent
-    let query = ReadQuery::new("t").select(Select::fields(["nonexistent"]));
+    let query = ReadQuery::new("t").select(Select::fields([field_target(interner, "nonexistent")]));
     let live = run_live(&tbl, &query).await;
     let tree = run_tree(&tbl, &query).await;
     assert_parity("SELECT nonexistent", &live, &tree);
@@ -479,32 +484,45 @@ async fn parity_contains() {
 async fn parity_group_by_agg() {
     let tbl = make_table().await;
     seed_dataset(&tbl).await;
+    let interner = tbl.interner().get().await.unwrap();
 
     let query = ReadQuery::new("t")
         .select(Select {
             items: vec![
                 SelectItem::Field {
-                    path: vec!["city".into()],
-                    alias: None,
+                    path: field_target(interner, "city"),
+                    alias: shamir_query_types::read::OutputSlot(0),
                 },
                 SelectItem::Aggregate {
                     func: AggFunc::Count,
                     field: AggregateField::All,
                     input: None,
-                    alias: Some("cnt".into()),
+                    alias: shamir_query_types::read::OutputSlot(1),
                     distinct: false,
                 },
                 SelectItem::Aggregate {
                     func: AggFunc::Sum,
-                    field: AggregateField::Field(vec!["age".into()]),
+                    field: AggregateField::Field(
+                        crate::support::test_seams::test_support::filter_field_target::id_path(
+                            interner, "age",
+                        ),
+                    ),
                     input: None,
-                    alias: Some("total_age".into()),
+                    alias: shamir_query_types::read::OutputSlot(2),
                     distinct: false,
                 },
             ],
             distinct: false,
         })
-        .group_by(shamir_query_types::read::GroupBy::new(["city"]));
+        .group_by(shamir_query_types::read::GroupBy {
+            fields: vec![
+                crate::support::test_seams::test_support::filter_field_target::id_path(
+                    interner, "city",
+                ),
+            ],
+            having: None,
+            output_slots: vec![shamir_query_types::read::OutputSlot(0)],
+        });
 
     let live = run_live(&tbl, &query).await;
     // GROUP BY goes through the needs_raw path which decodes to InnerValue
@@ -519,8 +537,10 @@ async fn parity_group_by_agg() {
         "GROUP BY output must contain city"
     );
     assert!(
-        first_qv.as_object().is_some_and(|m| m.contains_key("cnt")),
-        "GROUP BY output must contain cnt"
+        first_qv
+            .as_object()
+            .is_some_and(|m| m.contains_key("count")),
+        "GROUP BY output must contain count's default label"
     );
 }
 
@@ -529,9 +549,10 @@ async fn parity_group_by_agg() {
 async fn parity_counting_pagination() {
     let tbl = make_table().await;
     seed_dataset(&tbl).await;
+    let interner = tbl.interner().get().await.unwrap();
 
     let query = ReadQuery::new("t")
-        .select(Select::fields(["name", "age"]))
+        .select(select_fields(interner, &["name", "age"]))
         .count_total(true)
         .offset(1)
         .limit(2);
@@ -558,9 +579,10 @@ async fn parity_counting_pagination() {
 async fn parity_streaming_limit() {
     let tbl = make_table().await;
     seed_dataset(&tbl).await;
+    let interner = tbl.interner().get().await.unwrap();
 
     let query = ReadQuery::new("t")
-        .select(Select::fields(["name"]))
+        .select(Select::fields([field_target(interner, "name")]))
         .limit(3);
 
     let live = run_live(&tbl, &query).await;
@@ -582,13 +604,14 @@ async fn parity_u64_overflow() {
     let tbl = make_table().await;
     seed_dataset(&tbl).await;
     let interner = tbl.interner().get().await.unwrap();
+    let interner = tbl.interner().get().await.unwrap();
 
     // SELECT big_id, name — the U64 > i64::MAX edge is stored as
     // InnerValue::Str(decimal) by the tree codec. The lens decodes U64 to
     // Str(Cow::Owned(decimal)) via uint_to_record_value. Both paths
     // materialize_at → InnerValue::Str(decimal) → identical output.
     let query = ReadQuery::new("t")
-        .select(Select::fields(["big_id", "name"]))
+        .select(select_fields(interner, &["big_id", "name"]))
         .filter(Filter::Eq {
             field: field_target(interner, "name"),
             value: FilterValue::String("Eve".into()),
