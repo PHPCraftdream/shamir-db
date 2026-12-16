@@ -20,8 +20,6 @@
 
 use std::rc::Rc;
 
-use serde_bytes::ByteBuf;
-use shamir_collections::new_map;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::dict::FieldResolver;
 use shamir_query_builder::filter;
@@ -30,12 +28,9 @@ use shamir_query_builder::val::{self, add, col, cond, func, param, NavStepInput}
 use shamir_query_builder::write::{self, doc, LocalFieldDictionary};
 use shamir_query_types::filter::FilterValue;
 use shamir_query_types::read::{BindingSlot, FieldId, OpSlot, QueryRecord};
-use shamir_query_types::write::DVal;
 use shamir_types::access::Actor;
 use shamir_types::core::interner::{Interner, InternerKey};
-use shamir_types::mpack;
 use shamir_types::record_view::RecordView;
-use shamir_types::types::value::InnerValue;
 
 use crate::query::batch::execute_batch_unchecked as execute_batch;
 use crate::query::batch::param_subst::{resolve_write_value, WriteValueError};

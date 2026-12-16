@@ -69,8 +69,9 @@ fn colf(scope: &dyn FieldResolver, name: &str) -> FilterValue {
 /// production batch-read path constructs `QueryRecord::Projection`.
 /// `ref_nav` refuses IdBytes for every step, so in-process ID-wire
 /// navigation over these rows yields typed absence today; the field-keyed
-/// tail documents the intended ID-wire design, pending a production path
-/// that makes id-keyed producer rows navigable.
+/// tail documents the intended ID-wire design — the design requires
+/// ID-native producer rows to be navigable — so this is a production
+/// defect forwarded to the read path, not a test overreach.
 fn qref_row0_field(slot: u64, scope: &dyn FieldResolver, field: &str) -> FilterValue {
     val::qref(
         slot,

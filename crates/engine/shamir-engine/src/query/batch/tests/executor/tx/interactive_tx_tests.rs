@@ -6,10 +6,11 @@ use shamir_query_builder::dict::{DictError, FieldResolver};
 use shamir_query_builder::query::Query;
 use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
-use shamir_query_types::read::{FieldId, FieldTarget, IdPath, OpSlot, QueryRecord, QueryValue};
+use shamir_query_types::read::{FieldId, FieldTarget, IdPath, OpSlot, QueryRecord};
 use shamir_storage::storage_in_memory::InMemoryRepo;
 use shamir_types::access::Actor;
 use shamir_types::core::interner::TouchInd;
+use shamir_types::types::value::QueryValue;
 use std::sync::Arc;
 
 use crate::query::batch::{

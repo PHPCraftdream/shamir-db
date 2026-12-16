@@ -17,9 +17,10 @@ use shamir_query_builder::dict::FieldResolver;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::write::{doc, insert, LocalFieldDictionary};
 use shamir_query_types::batch::BatchLimits;
-use shamir_query_types::read::{FieldId, OpSlot, QueryRecord, QueryValue};
+use shamir_query_types::read::{FieldId, OpSlot, QueryRecord};
 use shamir_types::access::Actor;
 use shamir_types::core::interner::TouchInd;
+use shamir_types::types::value::QueryValue;
 
 struct TxTestResolver {
     repo: RepoInstance,

@@ -508,13 +508,13 @@ fn resolve_write_value_marker_inside_list_element() {
     };
     assert_eq!(items.len(), 2);
     assert_eq!(
-        items[0],
+        &items[0],
         &DVal::String("eve".to_string()),
         "the executable marker inside the list element must resolve to the \
          computed value"
     );
     assert_eq!(
-        items[1],
+        &items[1],
         &DVal::String("literal".to_string()),
         "the non-marker literal sibling must be left unchanged"
     );
