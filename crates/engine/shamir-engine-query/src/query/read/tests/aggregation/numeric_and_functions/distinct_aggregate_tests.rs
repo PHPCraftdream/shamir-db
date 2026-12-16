@@ -4,7 +4,7 @@
 use shamir_funclib::scalar_resolver::ScalarResolver;
 
 use crate::query::filter::eval_context::FilterContext;
-use crate::query::read::exec::*;
+use crate::query::read::aggregate::validate_aggregate_select;
 use crate::query::read::tests::aggregation::numeric_and_functions::function_aggregate_tests::make_name_record;
 use crate::query::read::tests::query_results::select_order_page::helpers::{
     field_path, intern, make_records, sel_agg, sel_field, to_bytes_records,
@@ -101,6 +101,7 @@ fn aggregate_fn_non_distinct_keeps_duplicates() {
 
 #[test]
 fn validate_rejects_distinct_sum() {
+    let interner = Interner::default();
     let select = Select {
         items: vec![SelectItem::Aggregate {
             func: AggFunc::Sum,
@@ -125,6 +126,7 @@ fn validate_rejects_distinct_sum() {
 
 #[test]
 fn validate_rejects_distinct_avg() {
+    let interner = Interner::default();
     let select = Select {
         items: vec![SelectItem::Aggregate {
             func: AggFunc::Avg,
@@ -140,6 +142,7 @@ fn validate_rejects_distinct_avg() {
 
 #[test]
 fn validate_rejects_distinct_count() {
+    let interner = Interner::default();
     let select = Select {
         items: vec![SelectItem::Aggregate {
             func: AggFunc::Count,
@@ -156,6 +159,7 @@ fn validate_rejects_distinct_count() {
 #[test]
 fn validate_allows_distinct_min_and_max() {
     // Min/Max with distinct:true is allowed (correct no-op).
+    let interner = Interner::default();
     for func in [AggFunc::Min, AggFunc::Max] {
         let select = Select {
             items: vec![SelectItem::Aggregate {
@@ -177,7 +181,11 @@ fn distinct_min_succeeds_and_produces_correct_result() {
     // Min with distinct:true over duplicate values → same result as distinct:false.
     let interner = Interner::default();
     let records = make_records(&interner); // ages: 30, 25, 35, 25
-    let group_by = GroupBy::new([field_path(&interner, &["city"])]);
+    let group_by = GroupBy {
+        fields: vec![field_path(&interner, &["city"])],
+        having: None,
+        output_slots: vec![OutputSlot(0)],
+    };
     let select = Select {
         items: vec![
             sel_field(intern(&interner, "city"), 0),

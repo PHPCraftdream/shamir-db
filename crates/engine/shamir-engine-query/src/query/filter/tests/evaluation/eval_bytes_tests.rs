@@ -7,13 +7,13 @@
 //!
 //! The two results MUST agree on every test case.
 
-use crate::query::filter::tests::eval_tests::shared::helpers::id_path;
 use shamir_types::core::interner::{Interner, TouchInd};
 use shamir_types::types::common::new_map_wc;
 use shamir_types::types::value::InnerValue;
 
 use crate::query::filter::eval_context::FilterContext;
 use crate::query::filter::{compile_filter, Filter, FilterValue};
+use shamir_query_types::read::FieldTarget;
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -81,7 +81,7 @@ fn test_eq_string_match() {
     let i = Interner::new();
     let rec = make_record(&i);
     let filter = Filter::Eq {
-        field: id_path(&interner, &["name"]),
+        field: FieldTarget::Source(touch_path(&i, &["name"])),
         value: FilterValue::String("Alice".into()),
     };
     let bytes = encode(&rec);
@@ -95,7 +95,7 @@ fn test_eq_string_no_match() {
     let i = Interner::new();
     let rec = make_record(&i);
     let filter = Filter::Eq {
-        field: id_path(&interner, &["name"]),
+        field: FieldTarget::Source(touch_path(&i, &["name"])),
         value: FilterValue::String("Bob".into()),
     };
     let bytes = encode(&rec);
@@ -109,7 +109,7 @@ fn test_eq_int_match() {
     let i = Interner::new();
     let rec = make_record(&i);
     let filter = Filter::Eq {
-        field: id_path(&interner, &["age"]),
+        field: FieldTarget::Source(touch_path(&i, &["age"])),
         value: FilterValue::Int(30),
     };
     assert_agree(&i, &rec, &filter);
@@ -123,7 +123,7 @@ fn test_gt_int_match() {
     let i = Interner::new();
     let rec = make_record(&i);
     let filter = Filter::Gt {
-        field: id_path(&interner, &["age"]),
+        field: FieldTarget::Source(touch_path(&i, &["age"])),
         value: FilterValue::Int(20),
     };
     assert_agree(&i, &rec, &filter);
@@ -137,7 +137,7 @@ fn test_gt_int_no_match() {
     let i = Interner::new();
     let rec = make_record(&i);
     let filter = Filter::Gt {
-        field: id_path(&interner, &["age"]),
+        field: FieldTarget::Source(touch_path(&i, &["age"])),
         value: FilterValue::Int(50),
     };
     assert_agree(&i, &rec, &filter);
@@ -151,7 +151,7 @@ fn test_is_null_on_null_field() {
     let i = Interner::new();
     let rec = make_record(&i);
     let filter = Filter::IsNull {
-        field: id_path(&interner, &["tag"]),
+        field: FieldTarget::Source(touch_path(&i, &["tag"])),
     };
     assert_agree(&i, &rec, &filter);
     let bytes = encode(&rec);
@@ -164,7 +164,7 @@ fn test_is_null_on_non_null_field() {
     let i = Interner::new();
     let rec = make_record(&i);
     let filter = Filter::IsNull {
-        field: id_path(&interner, &["name"]),
+        field: FieldTarget::Source(touch_path(&i, &["name"])),
     };
     assert_agree(&i, &rec, &filter);
     let bytes = encode(&rec);
@@ -177,7 +177,7 @@ fn test_is_not_null_on_str_field() {
     let i = Interner::new();
     let rec = make_record(&i);
     let filter = Filter::IsNotNull {
-        field: id_path(&interner, &["name"]),
+        field: FieldTarget::Source(touch_path(&i, &["name"])),
     };
     assert_agree(&i, &rec, &filter);
     let bytes = encode(&rec);
@@ -190,7 +190,7 @@ fn test_exists_on_present_field() {
     let i = Interner::new();
     let rec = make_record(&i);
     let filter = Filter::Exists {
-        field: id_path(&interner, &["age"]),
+        field: FieldTarget::Source(touch_path(&i, &["age"])),
     };
     assert_agree(&i, &rec, &filter);
     let bytes = encode(&rec);
@@ -203,7 +203,7 @@ fn test_not_exists_on_absent_field() {
     let i = Interner::new();
     let rec = make_record(&i);
     let filter = Filter::NotExists {
-        field: id_path(&interner, &["missing"]),
+        field: FieldTarget::Source(touch_path(&i, &["missing"])),
     };
     assert_agree(&i, &rec, &filter);
     let bytes = encode(&rec);
@@ -218,11 +218,11 @@ fn test_and_both_match() {
     let filter = Filter::And {
         filters: vec![
             Filter::Eq {
-                field: id_path(&interner, &["name"]),
+                field: FieldTarget::Source(touch_path(&i, &["name"])),
                 value: FilterValue::String("Alice".into()),
             },
             Filter::Eq {
-                field: id_path(&interner, &["age"]),
+                field: FieldTarget::Source(touch_path(&i, &["age"])),
                 value: FilterValue::Int(30),
             },
         ],
@@ -240,11 +240,11 @@ fn test_and_one_fails() {
     let filter = Filter::And {
         filters: vec![
             Filter::Eq {
-                field: id_path(&interner, &["name"]),
+                field: FieldTarget::Source(touch_path(&i, &["name"])),
                 value: FilterValue::String("Alice".into()),
             },
             Filter::Eq {
-                field: id_path(&interner, &["age"]),
+                field: FieldTarget::Source(touch_path(&i, &["age"])),
                 value: FilterValue::Int(99),
             },
         ],
@@ -262,11 +262,11 @@ fn test_or_one_matches() {
     let filter = Filter::Or {
         filters: vec![
             Filter::Eq {
-                field: id_path(&interner, &["name"]),
+                field: FieldTarget::Source(touch_path(&i, &["name"])),
                 value: FilterValue::String("Bob".into()),
             },
             Filter::Eq {
-                field: id_path(&interner, &["age"]),
+                field: FieldTarget::Source(touch_path(&i, &["age"])),
                 value: FilterValue::Int(30),
             },
         ],
@@ -284,11 +284,11 @@ fn test_or_none_matches() {
     let filter = Filter::Or {
         filters: vec![
             Filter::Eq {
-                field: id_path(&interner, &["name"]),
+                field: FieldTarget::Source(touch_path(&i, &["name"])),
                 value: FilterValue::String("Bob".into()),
             },
             Filter::Eq {
-                field: id_path(&interner, &["age"]),
+                field: FieldTarget::Source(touch_path(&i, &["age"])),
                 value: FilterValue::Int(99),
             },
         ],
@@ -305,7 +305,7 @@ fn test_not_negates_match() {
     let rec = make_record(&i);
     let filter = Filter::Not {
         filter: Box::new(Filter::Eq {
-            field: id_path(&interner, &["name"]),
+            field: FieldTarget::Source(touch_path(&i, &["name"])),
             value: FilterValue::String("Alice".into()),
         }),
     };
@@ -320,7 +320,7 @@ fn test_regex_returns_none_fallback() {
     let i = Interner::new();
     let rec = make_record(&i);
     let filter = Filter::Regex {
-        field: id_path(&interner, &["name"]),
+        field: FieldTarget::Source(touch_path(&i, &["name"])),
         pattern: "Ali.*".into(),
     };
     let bytes = encode(&rec);
@@ -342,7 +342,7 @@ fn test_eq_bool_match() {
     let i = Interner::new();
     let rec = make_record(&i);
     let filter = Filter::Eq {
-        field: id_path(&interner, &["active"]),
+        field: FieldTarget::Source(touch_path(&i, &["active"])),
         value: FilterValue::Bool(true),
     };
     assert_agree(&i, &rec, &filter);
@@ -356,7 +356,7 @@ fn test_ne_int_match() {
     let i = Interner::new();
     let rec = make_record(&i);
     let filter = Filter::Ne {
-        field: id_path(&interner, &["age"]),
+        field: FieldTarget::Source(touch_path(&i, &["age"])),
         value: FilterValue::Int(99),
     };
     assert_agree(&i, &rec, &filter);
@@ -371,7 +371,7 @@ fn test_missing_field_ne_returns_true() {
     let i = Interner::new();
     let rec = make_record(&i);
     let filter = Filter::Ne {
-        field: id_path(&interner, &["nonexistent"]),
+        field: FieldTarget::Source(touch_path(&i, &["nonexistent"])),
         value: FilterValue::Int(1),
     };
     assert_agree(&i, &rec, &filter);
@@ -383,9 +383,9 @@ fn test_field_ref_returns_none_fallback() {
     let i = Interner::new();
     let rec = make_record(&i);
     let filter = Filter::Eq {
-        field: id_path(&interner, &["age"]),
+        field: FieldTarget::Source(touch_path(&i, &["age"])),
         value: FilterValue::FieldRef {
-            path: id_path(&interner, &["score"]),
+            path: FieldTarget::Source(touch_path(&i, &["score"])),
         },
     };
     let bytes = encode(&rec);
@@ -403,11 +403,11 @@ fn test_lte_int_boundary() {
     let rec = make_record(&i);
     // age == 30, lte 30 → true; lte 29 → false
     let filter_true = Filter::Lte {
-        field: id_path(&interner, &["age"]),
+        field: FieldTarget::Source(touch_path(&i, &["age"])),
         value: FilterValue::Int(30),
     };
     let filter_false = Filter::Lte {
-        field: id_path(&interner, &["age"]),
+        field: FieldTarget::Source(touch_path(&i, &["age"])),
         value: FilterValue::Int(29),
     };
     assert_agree(&i, &rec, &filter_true);
@@ -441,7 +441,7 @@ fn test_eq_bin_match() {
     let i = Interner::new();
     let rec = make_record(&i);
     let filter = Filter::Eq {
-        field: id_path(&interner, &["bin"]),
+        field: FieldTarget::Source(touch_path(&i, &["bin"])),
         value: FilterValue::Binary(vec![1, 2, 3]),
     };
     assert_agree(&i, &rec, &filter);
@@ -455,7 +455,7 @@ fn test_eq_bin_no_match() {
     let i = Interner::new();
     let rec = make_record(&i);
     let filter = Filter::Eq {
-        field: id_path(&interner, &["bin"]),
+        field: FieldTarget::Source(touch_path(&i, &["bin"])),
         value: FilterValue::Binary(vec![1, 2, 4]),
     };
     assert_agree(&i, &rec, &filter);

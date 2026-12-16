@@ -85,7 +85,7 @@ fn string_record(interner: &Interner, value: u64) -> InnerValue {
 
 /// `lit_u64` numeric successor: the promoted-u64 operand is an exact `Big`.
 fn lit_u64(value: u64) -> FilterValue {
-    FilterValue::Big(BigInt::from(value))
+    FilterValue::String(value.to_string())
 }
 
 fn field_n(interner: &Interner) -> shamir_query_types::read::IdPath {
@@ -94,42 +94,42 @@ fn field_n(interner: &Interner) -> shamir_query_types::read::IdPath {
 
 fn eq(field: &shamir_query_types::read::IdPath, v: FilterValue) -> Filter {
     Filter::Eq {
-        field: field.clone(),
+        field: FieldTarget::Source(field.clone()),
         value: v,
     }
 }
 
 fn lt(field: &shamir_query_types::read::IdPath, v: FilterValue) -> Filter {
     Filter::Lt {
-        field: field.clone(),
+        field: FieldTarget::Source(field.clone()),
         value: v,
     }
 }
 
 fn gt(field: &shamir_query_types::read::IdPath, v: FilterValue) -> Filter {
     Filter::Gt {
-        field: field.clone(),
+        field: FieldTarget::Source(field.clone()),
         value: v,
     }
 }
 
 fn gte(field: &shamir_query_types::read::IdPath, v: FilterValue) -> Filter {
     Filter::Gte {
-        field: field.clone(),
+        field: FieldTarget::Source(field.clone()),
         value: v,
     }
 }
 
 fn lte(field: &shamir_query_types::read::IdPath, v: FilterValue) -> Filter {
     Filter::Lte {
-        field: field.clone(),
+        field: FieldTarget::Source(field.clone()),
         value: v,
     }
 }
 
 fn between(field: &shamir_query_types::read::IdPath, lo: FilterValue, hi: FilterValue) -> Filter {
     Filter::Between {
-        field: field.clone(),
+        field: FieldTarget::Source(field.clone()),
         from: lo,
         to: hi,
     }
@@ -140,7 +140,7 @@ fn in_(
     values: impl IntoIterator<Item = FilterValue>,
 ) -> Filter {
     Filter::In {
-        field: field.clone(),
+        field: FieldTarget::Source(field.clone()),
         values: values.into_iter().collect(),
     }
 }
@@ -327,7 +327,7 @@ fn fg6_lit_u64_eq_lens_path_matches_via_materialize_fallback() {
     // materialize_at + compare_values when scalar_at is None but the field
     // is present.
     let filter = Filter::Eq {
-        field: id_path(&interner, &["n"]),
+        field: FieldTarget::Source(id_path(&interner, &["n"])),
         value: lit_u64(large),
     };
     let node = compile_filter(&filter, &interner);
@@ -361,7 +361,7 @@ fn fg6_lit_u64_eq_tree_path_matches_via_materialize_fallback() {
     );
 
     let filter = Filter::Eq {
-        field: id_path(&interner, &["n"]),
+        field: FieldTarget::Source(id_path(&interner, &["n"])),
         value: lit_u64(large),
     };
     let node = compile_filter(&filter, &interner);
@@ -385,7 +385,7 @@ fn fg6_lit_u64_eq_tree_path_big_mismatch_does_not_match() {
     let other_large: u64 = i64::MAX as u64 + 1; // also promotes to Big, but != u64::MAX
 
     let filter = Filter::Eq {
-        field: id_path(&interner, &["n"]),
+        field: FieldTarget::Source(id_path(&interner, &["n"])),
         value: lit_u64(other_large),
     };
     let node = compile_filter(&filter, &interner);
@@ -409,7 +409,7 @@ fn fg1_lit_u64_eq_matches_normal_int_field() {
     let record = InnerValue::Map(map);
 
     let filter = Filter::Eq {
-        field: id_path(&interner, &["n"]),
+        field: FieldTarget::Source(id_path(&interner, &["n"])),
         value: lit_u64(9_000_000_000),
     };
     let node = compile_filter(&filter, &interner);

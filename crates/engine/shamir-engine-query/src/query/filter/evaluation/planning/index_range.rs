@@ -5,7 +5,7 @@ use shamir_types::core::sort_codec;
 
 use crate::index::sorted_index_manager::SortedIndexManager;
 use crate::query::filter::{Filter, FilterContext, FilterValue};
-use shamir_query_types::read::IdPath;
+use shamir_query_types::read::{FieldTarget, IdPath};
 
 /// Encode a literal `FilterValue` into sort-codec bytes.
 ///
@@ -94,11 +94,21 @@ pub(in crate::query::filter) fn predicate_handle_one(
     table_token: u64,
     out: &mut smallvec::SmallVec<[PredicateDep; 2]>,
 ) -> bool {
-    let (field, lo, hi): (&IdPath, std::ops::Bound<Vec<u8>>, std::ops::Bound<Vec<u8>>) = match f {
+    // Sorted-index planning is ID-path-only: output-slot and record-identity
+    // targets have no physical index, so they return no range and the caller
+    // falls back to a coarse scan.
+    let source = |field: &FieldTarget| match field {
+        FieldTarget::Source(path) => Some(path.clone()),
+        _ => None,
+    };
+    let (field, lo, hi): (IdPath, std::ops::Bound<Vec<u8>>, std::ops::Bound<Vec<u8>>) = match f {
         Filter::Gt { field, value } | Filter::Gte { field, value } => {
             let enc = match encode_filter_value(value) {
                 Some(e) => e,
                 None => return false,
+            };
+            let Some(field) = source(field) else {
+                return false;
             };
             (
                 field,
@@ -111,6 +121,9 @@ pub(in crate::query::filter) fn predicate_handle_one(
                 Some(e) => e,
                 None => return false,
             };
+            let Some(field) = source(field) else {
+                return false;
+            };
             (
                 field,
                 std::ops::Bound::Unbounded,
@@ -121,6 +134,9 @@ pub(in crate::query::filter) fn predicate_handle_one(
             let enc = match encode_filter_value(value) {
                 Some(e) => e,
                 None => return false,
+            };
+            let Some(field) = source(field) else {
+                return false;
             };
             (
                 field,
@@ -137,6 +153,9 @@ pub(in crate::query::filter) fn predicate_handle_one(
                 Some(e) => e,
                 None => return false,
             };
+            let Some(field) = source(field) else {
+                return false;
+            };
             (
                 field,
                 std::ops::Bound::Included(lo),
@@ -146,7 +165,6 @@ pub(in crate::query::filter) fn predicate_handle_one(
         _ => return false,
     };
 
-    // Numeric index path: the published field ids ARE the index path.
     let path: Vec<u64> = field.segments().iter().map(|id| id.get()).collect();
     let def = match sorted.find_by_field(&path) {
         Some(d) => d,

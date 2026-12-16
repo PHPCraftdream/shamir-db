@@ -9,7 +9,7 @@ use shamir_types::types::value::InnerValue;
 
 use crate::query::read::tests::query_results::select_order_page::helpers::field_path;
 use crate::query::read::tests::query_results::select_order_page::qv_select_tests::intern;
-use crate::query::read::{aggregate::AggAccum, AggFunc, AggregateField};
+use crate::query::read::{aggregation::accumulator::AggAccum, AggFunc, AggregateField};
 
 // ============================================================================
 // Sum integer-overflow regression (the "Sum accumulator unchecked i64

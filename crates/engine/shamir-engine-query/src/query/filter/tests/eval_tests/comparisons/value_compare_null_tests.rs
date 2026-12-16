@@ -29,7 +29,7 @@ use crate::query::filter::eval::compile_filter;
 use crate::query::filter::eval_context::FilterContext;
 use crate::query::filter::{Filter, FilterValue};
 use shamir_query_types::filter::ValueCompareOp;
-use shamir_query_types::read::{BindingSlot, NavStep, OpSlot};
+use shamir_query_types::read::BindingSlot;
 use shamir_types::core::interner::Interner;
 use shamir_types::types::common::new_map;
 use shamir_types::types::value::InnerValue;

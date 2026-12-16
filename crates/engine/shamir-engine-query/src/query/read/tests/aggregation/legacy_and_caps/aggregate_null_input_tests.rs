@@ -43,7 +43,7 @@ fn agg_over(func: AggFunc, input: FilterValue, slot: u64) -> SelectItem {
 
 /// Field id for a test field name (ids start at 1).
 fn fid(interner: &Interner, name: &str) -> u64 {
-    FieldId::new(interner.touch_ind(name).unwrap().into_key().id()).expect("nonzero test field id")
+    interner.touch_ind(name).unwrap().into_key().id()
 }
 
 /// Aggregate over a field (derived label `<func>_<spelling>`).
@@ -128,9 +128,13 @@ fn grouped_literal_null_survives_builder_wire_and_execution() {
     for select in [&decoded, &built] {
         let result = try_apply_group_by(
             &records,
-            &GroupBy::new([
-                IdPath::new(vec![FieldId::new(fid(&interner, "group")).unwrap()]).unwrap(),
-            ]),
+            &GroupBy {
+                fields: vec![
+                    IdPath::new(vec![FieldId::new(fid(&interner, "group")).unwrap()]).unwrap(),
+                ],
+                having: None,
+                output_slots: vec![OutputSlot(9)],
+            },
             select,
             &interner,
             &ctx,

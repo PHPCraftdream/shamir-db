@@ -1,7 +1,7 @@
 use bytes::Bytes;
 use shamir_query_types::filter::FilterValue;
 use shamir_query_types::read::{
-    AggFunc, AggregateField, FieldId, FieldTarget, IdPath, OutputSlot, SelectItem,
+    AggregateField, FieldId, FieldTarget, IdPath, OutputSlot, SelectItem,
 };
 use shamir_storage::error::DbError;
 use shamir_types::codecs::interned::query_value_to_inner;
@@ -16,7 +16,7 @@ use crate::query::read::{GroupBy, Select};
 
 /// Field id for a test field name (ids start at 1).
 fn fid(interner: &Interner, name: &str) -> u64 {
-    FieldId::new(interner.touch_ind(name).unwrap().into_key().id()).expect("nonzero test field id")
+    interner.touch_ind(name).unwrap().into_key().id()
 }
 
 fn field_agg(name: &str, interner: &Interner) -> AggregateField {
@@ -120,8 +120,11 @@ fn string_agg_caps_each_group_independently() {
     let refs = new_map();
     let ctx = FilterContext::new(&interner, &refs).with_max_accumulator_bytes(5);
     let select = selection(&interner, "|");
-    let group =
-        GroupBy::new([IdPath::new(vec![FieldId::new(fid(&interner, "group")).unwrap()]).unwrap()]);
+    let group = GroupBy {
+        fields: vec![IdPath::new(vec![FieldId::new(fid(&interner, "group")).unwrap()]).unwrap()],
+        having: None,
+        output_slots: vec![OutputSlot(5)],
+    };
     let records = fixture(&interner, &[0, 0, 1, 1]);
     let result = try_apply_group_by(&records, &group, &select, &interner, &ctx).unwrap();
     assert_eq!(result.len(), 2);
@@ -182,6 +185,7 @@ fn string_agg_preserves_empty_null_and_type_mismatch_semantics() {
             alias: OutputSlot(0),
             distinct: false,
         }],
+        distinct: false,
     };
     let ignored = apply_aggregate_all_with_context(&records, &select, &interner, &ctx).unwrap();
     assert_eq!(ignored[0]["string_agg_group"], "");

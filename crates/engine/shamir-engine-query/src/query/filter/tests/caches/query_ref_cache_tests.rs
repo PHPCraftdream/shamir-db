@@ -32,12 +32,12 @@ use shamir_types::types::common::{new_map, TMap};
 use shamir_types::types::value::QueryValue;
 
 use crate::query::filter::eval::resolve_filter_query;
-use shamir_types::core::interner::InternerKey;
 
 use crate::query::filter::eval_context::FilterContext;
 use crate::query::filter::query_ref_cache::{
     prescan_query_ref_cache, query_ref_key, QueryRefCache,
 };
+use crate::query::filter::tests::eval_tests::shared::helpers::{fid, id_path};
 use shamir_query_types::read::query_result::QueryResultValue;
 use shamir_query_types::read::{FieldId, NavStep, OpSlot};
 use shamir_query_types::write::DVal;
@@ -45,6 +45,7 @@ use shamir_query_types::write::DVal;
 use crate::query::filter::{Cond, Filter, FilterValue, FnCall};
 use crate::query::read::select_projection::SelectProjection;
 use crate::query::read::{QueryRecord, QueryResult};
+use shamir_query_types::read::FieldTarget;
 
 /// A minimal `QueryResult` carrying a Call-result `value` (the value-first
 /// path — `resolve_query_ref_value` applies `path` to `value`, not `records`).
@@ -93,6 +94,7 @@ fn null_record() -> shamir_types::types::value::InnerValue {
 /// position and asserts the nested node IS reserved after a single prescan.
 #[test]
 fn prescan_recurses_into_all_documented_shapes() {
+    let interner = Interner::new();
     // Case 0: a bare QueryRef at the root.
     {
         let fv = FilterValue::query_ref(OpSlot(0));
@@ -146,7 +148,7 @@ fn prescan_recurses_into_all_documented_shapes() {
         let inner_fv = FilterValue::query_ref(OpSlot(0));
         let outer = Cond::new(
             Filter::IsNotNull {
-                field: id_path(&interner, &["x"]),
+                field: FieldTarget::Source(id_path(&interner, &["x"])),
             },
             inner_fv,
             FilterValue::String("else".to_string()),
@@ -171,7 +173,7 @@ fn prescan_recurses_into_all_documented_shapes() {
         let inner_fv = FilterValue::query_ref(OpSlot(0));
         let outer = Cond::new(
             Filter::Eq {
-                field: id_path(&interner, &["x"]),
+                field: FieldTarget::Source(id_path(&interner, &["x"])),
                 value: inner_fv,
             },
             FilterValue::String("then".to_string()),
@@ -319,7 +321,7 @@ fn cached_uncached_identical_for_records_path() {
     // Field step: the spelling the record's document key uses must be the
     // registered spelling of the referenced field id.
     let score_id =
-        crate::query::filter::tests::eval_tests::shared::helpers::fid(&interner, "score");
+        fid(&interner, "score");
     let fv = FilterValue::query_ref_with_path(
         OpSlot(0),
         vec![

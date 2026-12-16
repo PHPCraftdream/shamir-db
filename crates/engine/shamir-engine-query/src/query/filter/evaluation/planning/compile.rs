@@ -6,6 +6,7 @@ use crate::query::filter::evaluation::semantics::pattern_guard::{build_like_rege
 use crate::query::filter::evaluation::semantics::resolve::{filter_value_to_query, id_path_keys};
 use crate::query::filter::{Filter, FilterValue};
 use shamir_query_types::filter::ValueCompareOp;
+use shamir_query_types::read::{FieldTarget, IdPath, OutputSlot};
 use shamir_types::core::interner::Interner;
 
 /// Convert the DTO-level `ValueCompareOp` (defined in `shamir-query-types`,
@@ -80,18 +81,52 @@ fn try_compile_filter_inner(filter: &Filter) -> Result<FilterNode, String> {
         Filter::Regex { field, pattern } => {
             let regex = build_regex(pattern)?;
             Ok(FilterNode::Regex {
-                field_path: id_path_keys(field),
+                field_path: compile_source_keys(field)?,
                 regex,
             })
         }
         Filter::Like { field, pattern } | Filter::ILike { field, pattern } => {
             let regex = build_like_regex(pattern, matches!(filter, Filter::ILike { .. }))?;
             Ok(FilterNode::Like {
-                field_path: id_path_keys(field),
+                field_path: compile_source_keys(field)?,
                 regex,
             })
         }
         _ => compile_non_pattern(filter),
+    }
+}
+
+/// Resolve a leaf filter's `FieldTarget` to either record lens keys (`Source`)
+/// or a request-local output slot (`Output`). Record identity is not
+/// addressable as a filter field and fails closed — the error propagates
+/// through `Not`/`And`/`Or`, so an invalid target can never be inverted into
+/// a match-everything predicate.
+fn compile_leaf_target(field: &FieldTarget) -> Result<LeafTarget, String> {
+    match field {
+        FieldTarget::Source(path) => Ok(LeafTarget::Source(id_path_keys(path))),
+        FieldTarget::Output(slot) => Ok(LeafTarget::Output(*slot)),
+        FieldTarget::RecordIdentity => {
+            Err("record identity is not addressable as a filter field".to_string())
+        }
+    }
+}
+
+enum LeafTarget {
+    Source(CompactPath),
+    Output(OutputSlot),
+}
+
+/// Lens-key path for a strictly Source leaf; output-slot and record-identity
+/// leaves refuse (they have no record path — never coerced to a field key).
+fn compile_source_keys(field: &FieldTarget) -> Result<CompactPath, String> {
+    match field {
+        FieldTarget::Source(path) => Ok(id_path_keys(path)),
+        FieldTarget::Output(_) => {
+            Err("output-slot filter field has no record field path".to_string())
+        }
+        FieldTarget::RecordIdentity => {
+            Err("record identity is not addressable as a filter field".to_string())
+        }
     }
 }
 
@@ -105,13 +140,13 @@ fn try_compile_filter_inner(filter: &Filter) -> Result<FilterNode, String> {
 /// fail-closed boundary is the top-level adapters only.
 fn compile_non_pattern(filter: &Filter) -> Result<FilterNode, String> {
     Ok(match filter {
-        Filter::Eq { field, value } => compile_compare(field, value, CompareOp::Eq),
-        Filter::Ne { field, value } => compile_compare(field, value, CompareOp::Ne),
-        Filter::Gt { field, value } => compile_compare(field, value, CompareOp::Gt),
-        Filter::Gte { field, value } => compile_compare(field, value, CompareOp::Gte),
-        Filter::Lt { field, value } => compile_compare(field, value, CompareOp::Lt),
-        Filter::Lte { field, value } => compile_compare(field, value, CompareOp::Lte),
-        Filter::FieldEq { field, value } => compile_compare(field, value, CompareOp::Eq),
+        Filter::Eq { field, value } => compile_compare(field, value, CompareOp::Eq)?,
+        Filter::Ne { field, value } => compile_compare(field, value, CompareOp::Ne)?,
+        Filter::Gt { field, value } => compile_compare(field, value, CompareOp::Gt)?,
+        Filter::Gte { field, value } => compile_compare(field, value, CompareOp::Gte)?,
+        Filter::Lt { field, value } => compile_compare(field, value, CompareOp::Lt)?,
+        Filter::Lte { field, value } => compile_compare(field, value, CompareOp::Lte)?,
+        Filter::FieldEq { field, value } => compile_compare(field, value, CompareOp::Eq)?,
         // Value-vs-value comparison (#651 fix) — no field path to resolve,
         // so no compile-time folding: both sides are resolved at MATCH
         // time via `resolve_filter_query` (their `$query` refs vary per
@@ -130,37 +165,73 @@ fn compile_non_pattern(filter: &Filter) -> Result<FilterNode, String> {
         | Filter::Regex { .. } => unreachable!("handled by checked compiler"),
         // Field paths are ID-native and always resolvable: every arm below
         // builds its lens-key path directly from the published field ids.
-        Filter::IsNull { field } => FilterNode::IsNull {
-            field_path: id_path_keys(field),
+        // `Output` slot leaves compile to the dedicated slot-resolving nodes
+        // (operands read from `ctx.slot_values` — HAVING semantics); only the
+        // operators those nodes can represent are admitted, everything else
+        // fails closed.
+        Filter::IsNull { field } => match compile_leaf_target(field)? {
+            LeafTarget::Source(field_path) => FilterNode::IsNull { field_path },
+            LeafTarget::Output(slot) => FilterNode::OutputIsNull {
+                slot,
+                negated: false,
+            },
         },
-        Filter::IsNotNull { field } => FilterNode::IsNotNull {
-            field_path: id_path_keys(field),
+        Filter::IsNotNull { field } => match compile_leaf_target(field)? {
+            LeafTarget::Source(field_path) => FilterNode::IsNotNull { field_path },
+            LeafTarget::Output(slot) => FilterNode::OutputIsNull {
+                slot,
+                negated: true,
+            },
         },
-        Filter::In { field, values } => compile_in_node(id_path_keys(field), values, false),
-        Filter::NotIn { field, values } => compile_in_node(id_path_keys(field), values, true),
+        Filter::In { field, values } => match compile_leaf_target(field)? {
+            LeafTarget::Source(field_path) => compile_in_node(field_path, values, false),
+            LeafTarget::Output(slot) => FilterNode::OutputIn {
+                slot,
+                values: values.to_vec(),
+                negate: false,
+            },
+        },
+        Filter::NotIn { field, values } => match compile_leaf_target(field)? {
+            LeafTarget::Source(field_path) => compile_in_node(field_path, values, true),
+            LeafTarget::Output(slot) => FilterNode::OutputIn {
+                slot,
+                values: values.to_vec(),
+                negate: true,
+            },
+        },
         Filter::Contains { field, value } => FilterNode::Contains {
-            field_path: id_path_keys(field),
+            field_path: compile_source_keys(field)?,
             pre_resolved: filter_value_to_query(value),
             value: value.clone(),
         },
-        Filter::ContainsAny { field, values } => {
-            compile_contains_any_node(id_path_keys(field), values)
-        }
-        Filter::ContainsAll { field, values } => {
-            compile_contains_all_node(id_path_keys(field), values)
-        }
+        Filter::ContainsAny { field, values } => match compile_leaf_target(field)? {
+            LeafTarget::Source(field_path) => compile_contains_any_node(field_path, values),
+            LeafTarget::Output(_) => {
+                return Err(
+                    "contains_any is not supported on output-slot filter fields".to_string()
+                );
+            }
+        },
+        Filter::ContainsAll { field, values } => match compile_leaf_target(field)? {
+            LeafTarget::Source(field_path) => compile_contains_all_node(field_path, values),
+            LeafTarget::Output(_) => {
+                return Err(
+                    "contains_all is not supported on output-slot filter fields".to_string()
+                );
+            }
+        },
         Filter::Between { field, from, to } => FilterNode::Between {
-            field_path: id_path_keys(field),
+            field_path: compile_source_keys(field)?,
             pre_from: filter_value_to_query(from),
             pre_to: filter_value_to_query(to),
             from: from.clone(),
             to: to.clone(),
         },
         Filter::Exists { field } => FilterNode::Exists {
-            field_path: id_path_keys(field),
+            field_path: compile_source_keys(field)?,
         },
         Filter::NotExists { field } => FilterNode::NotExists {
-            field_path: id_path_keys(field),
+            field_path: compile_source_keys(field)?,
         },
         // Vector similarity cannot be brute-forced per-record
         // (would be O(n×dim) without an index). Planner must handle.
@@ -170,7 +241,7 @@ fn compile_non_pattern(filter: &Filter) -> Result<FilterNode, String> {
         Filter::Fts {
             field, query, mode, ..
         } => FilterNode::FtsMatch {
-            field_path: id_path_keys(field),
+            field_path: compile_source_keys(field)?,
             query_tokens: query.split_whitespace().map(|w| w.to_lowercase()).collect(),
             mode_and: mode != "or",
         },
@@ -194,7 +265,7 @@ fn compile_non_pattern(filter: &Filter) -> Result<FilterNode, String> {
                     return Err(format!(
                         "unsupported computed-expression comparison operator {:?}",
                         cmp
-                    ))
+                    ));
                 }
             };
             // Fail closed: `expr_args` are extra scalar-call arguments the
@@ -208,7 +279,22 @@ fn compile_non_pattern(filter: &Filter) -> Result<FilterNode, String> {
                         .to_string(),
                 );
             }
-            match build_index_expr(expr_op, field) {
+            // Computed expressions index a record FIELD — output slots and
+            // record identity have no field path and refuse (fail closed).
+            let source_path: &IdPath = match field {
+                FieldTarget::Source(path) => path,
+                FieldTarget::Output(_) => {
+                    return Err(
+                        "computed-expression comparison is not supported on output-slot \
+                         filter fields"
+                            .to_string(),
+                    );
+                }
+                FieldTarget::RecordIdentity => {
+                    return Err("record identity is not addressable as a filter field".to_string());
+                }
+            };
+            match build_index_expr(expr_op, source_path) {
                 Some(expr) => FilterNode::ComputedCompare {
                     expr: Box::new(expr),
                     pre_resolved: filter_value_to_query(value),
@@ -219,7 +305,7 @@ fn compile_non_pattern(filter: &Filter) -> Result<FilterNode, String> {
                     return Err(format!(
                         "computed-expression operator {:?} has no compilable index expression",
                         expr_op
-                    ))
+                    ));
                 }
             }
         }
@@ -332,14 +418,22 @@ fn compile_contains_all_node(path: CompactPath, values: &[FilterValue]) -> Filte
 }
 
 fn compile_compare(
-    field: &shamir_query_types::read::IdPath,
+    field: &FieldTarget,
     value: &FilterValue,
     op: CompareOp,
-) -> FilterNode {
-    FilterNode::Compare {
-        field_path: id_path_keys(field),
-        pre_resolved: filter_value_to_query(value),
-        value: value.clone(),
-        op,
-    }
+) -> Result<FilterNode, String> {
+    Ok(match compile_leaf_target(field)? {
+        LeafTarget::Source(field_path) => FilterNode::Compare {
+            field_path,
+            pre_resolved: filter_value_to_query(value),
+            value: value.clone(),
+            op,
+        },
+        LeafTarget::Output(slot) => FilterNode::OutputCompare {
+            slot,
+            pre_resolved: filter_value_to_query(value),
+            value: value.clone(),
+            op,
+        },
+    })
 }

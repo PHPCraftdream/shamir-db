@@ -3,14 +3,15 @@ use crate::query::filter::eval_context::FilterContext;
 use crate::query::filter::{Filter, FilterValue, FnCall};
 use shamir_types::core::interner::Interner;
 
-use crate::query::filter::tests::eval_tests::shared::helpers::{
-    empty_refs, make_ab_record, make_alice_record, make_email_record,
-};
+use shamir_query_types::read::FieldTarget;
 
 // ============================================================================
 // Computed expression comparison (ComputedCompare FilterNode)
 // ============================================================================
 
+use crate::query::filter::tests::eval_tests::shared::helpers::{
+    empty_refs, fv_field_ref, id_path, make_ab_record, make_alice_record, make_email_record,
+};
 #[test]
 fn test_computed_lower_eq() {
     let interner = Interner::new();
@@ -19,7 +20,7 @@ fn test_computed_lower_eq() {
     let ctx = FilterContext::new(&interner, &refs);
     let filter = Filter::Computed {
         expr_op: "lower".into(),
-        field: id_path(&interner, &["email"]),
+        field: FieldTarget::Source(id_path(&interner, &["email"])),
         expr_args: None,
         cmp: "eq".into(),
         value: FilterValue::String("alice@foo.com".into()),
@@ -36,7 +37,7 @@ fn test_computed_lower_eq_no_match() {
     let ctx = FilterContext::new(&interner, &refs);
     let filter = Filter::Computed {
         expr_op: "lower".into(),
-        field: id_path(&interner, &["email"]),
+        field: FieldTarget::Source(id_path(&interner, &["email"])),
         expr_args: None,
         cmp: "eq".into(),
         value: FilterValue::String("alice@foo.com".into()),
@@ -53,7 +54,7 @@ fn test_computed_upper_eq() {
     let ctx = FilterContext::new(&interner, &refs);
     let filter = Filter::Computed {
         expr_op: "upper".into(),
-        field: id_path(&interner, &["email"]),
+        field: FieldTarget::Source(id_path(&interner, &["email"])),
         expr_args: None,
         cmp: "eq".into(),
         value: FilterValue::String("ALICE@FOO.COM".into()),
@@ -70,7 +71,7 @@ fn test_computed_trim_eq() {
     let ctx = FilterContext::new(&interner, &refs);
     let filter = Filter::Computed {
         expr_op: "trim".into(),
-        field: id_path(&interner, &["email"]),
+        field: FieldTarget::Source(id_path(&interner, &["email"])),
         expr_args: None,
         cmp: "eq".into(),
         value: FilterValue::String("alice".into()),
@@ -87,7 +88,7 @@ fn test_computed_length_gt() {
     let ctx = FilterContext::new(&interner, &refs);
     let filter = Filter::Computed {
         expr_op: "length".into(),
-        field: id_path(&interner, &["email"]),
+        field: FieldTarget::Source(id_path(&interner, &["email"])),
         expr_args: None,
         cmp: "gt".into(),
         value: FilterValue::Int(10),
@@ -105,7 +106,7 @@ fn test_computed_unknown_op_is_false() {
     let ctx = FilterContext::new(&interner, &refs);
     let filter = Filter::Computed {
         expr_op: "nonexistent".into(),
-        field: id_path(&interner, &["email"]),
+        field: FieldTarget::Source(id_path(&interner, &["email"])),
         expr_args: None,
         cmp: "eq".into(),
         value: FilterValue::String("alice".into()),
@@ -127,7 +128,7 @@ fn test_fncall_scalar_upper_matches() {
 
     // b == strings/upper(a)  →  "ALICE" == upper("alice") == "ALICE"
     let filter = Filter::Eq {
-        field: id_path(&interner, &["b"]),
+        field: FieldTarget::Source(id_path(&interner, &["b"])),
         value: FilterValue::FnCall {
             call: FnCall::complex("strings/upper", vec![fv_field_ref(&interner, &["a"])]),
         },
@@ -145,7 +146,7 @@ fn test_fncall_scalar_upper_no_match() {
 
     // a == strings/upper(a)  →  "alice" == "ALICE"  → false
     let filter = Filter::Eq {
-        field: id_path(&interner, &["a"]),
+        field: FieldTarget::Source(id_path(&interner, &["a"])),
         value: FilterValue::FnCall {
             call: FnCall::complex("strings/upper", vec![fv_field_ref(&interner, &["a"])]),
         },
@@ -163,7 +164,7 @@ fn test_fncall_unknown_function_no_match() {
 
     // An unregistered function resolves to None → Eq cannot match.
     let filter = Filter::Eq {
-        field: id_path(&interner, &["b"]),
+        field: FieldTarget::Source(id_path(&interner, &["b"])),
         value: FilterValue::FnCall {
             call: FnCall::complex(
                 "strings/does_not_exist",
@@ -196,7 +197,7 @@ fn golden_fncall_upper_name_matches() {
     let refs = empty_refs();
     let ctx = FilterContext::new(&interner, &refs);
     let filter = Filter::Eq {
-        field: id_path(&interner, &["b"]),
+        field: FieldTarget::Source(id_path(&interner, &["b"])),
         value: FilterValue::FnCall {
             call: FnCall::complex("strings/upper", vec![fv_field_ref(&interner, &["a"])]),
         },
@@ -215,7 +216,7 @@ fn golden_fncall_upper_name_no_match() {
     let refs = empty_refs();
     let ctx = FilterContext::new(&interner, &refs);
     let filter = Filter::Ne {
-        field: id_path(&interner, &["name"]),
+        field: FieldTarget::Source(id_path(&interner, &["name"])),
         value: FilterValue::FnCall {
             call: FnCall::complex("strings/upper", vec![fv_field_ref(&interner, &["name"])]),
         },
@@ -236,7 +237,7 @@ fn golden_fncall_upper_nested_arg() {
     let refs = empty_refs();
     let ctx = FilterContext::new(&interner, &refs);
     let filter = Filter::Eq {
-        field: id_path(&interner, &["email"]),
+        field: FieldTarget::Source(id_path(&interner, &["email"])),
         value: FilterValue::FnCall {
             call: FnCall::complex(
                 "strings/upper",

@@ -24,6 +24,7 @@
 use std::sync::Arc;
 
 use shamir_funclib::scalar_resolver::ScalarResolver;
+use shamir_query_types::read::FieldTarget;
 use shamir_types::core::interner::Interner;
 use shamir_types::types::common::{new_map, TMap};
 use shamir_types::types::value::{InnerValue, QueryValue};
@@ -35,6 +36,7 @@ use crate::query::filter::{Cond, Filter, FilterValue, FnCall};
 use crate::query::read::select_projection::SelectProjection;
 use crate::query::read::{QueryResult, Select, SelectItem};
 
+use crate::query::filter::tests::eval_tests::shared::helpers::{fv_field_ref, id_path};
 fn empty_refs() -> TMap<u64, QueryResult> {
     new_map()
 }
@@ -178,7 +180,7 @@ fn prescan_recurses_into_all_documented_shapes() {
         let inner_fv = fv_field_ref(&interner, &["name"]);
         let outer = Cond::new(
             Filter::IsNotNull {
-                field: id_path(&interner, &["x"]),
+                field: FieldTarget::Source(id_path(&interner, &["x"])),
             },
             inner_fv,
             FilterValue::String("else".to_string()),
@@ -202,7 +204,7 @@ fn prescan_recurses_into_all_documented_shapes() {
         let inner_fv = fv_field_ref(&interner, &["name"]);
         let outer = Cond::new(
             Filter::IsNotNull {
-                field: id_path(&interner, &["x"]),
+                field: FieldTarget::Source(id_path(&interner, &["x"])),
             },
             FilterValue::String("then".to_string()),
             inner_fv,
@@ -228,7 +230,7 @@ fn prescan_recurses_into_all_documented_shapes() {
         let inner_fv = fv_field_ref(&interner, &["name"]);
         let outer = Cond::new(
             Filter::Eq {
-                field: id_path(&interner, &["x"]),
+                field: FieldTarget::Source(id_path(&interner, &["x"])),
                 value: inner_fv,
             },
             FilterValue::String("then".to_string()),
@@ -439,7 +441,7 @@ fn cached_field_path_accepts_borrowed_segments_after_source_drop() {
         prescan_field_path_cache(&source, &interner, &mut cache);
     }
     let path =
-        crate::query::filter::tests::eval_tests::shared::helpers::id_path(&interner, &["name"]);
+        id_path(&interner, &["name"]);
     assert!(cache.get(&path).is_some());
     let refs = empty_refs();
     let ctx = FilterContext::new(&interner, &refs).with_field_path_cache(&cache);

@@ -9,6 +9,7 @@ use shamir_types::mpack;
 use shamir_types::types::value::QueryValue;
 
 use crate::query::filter::{Filter, FilterValue};
+use shamir_query_types::read::FieldTarget;
 
 /// A one-segment numeric field path for field id 1.
 fn path1() -> shamir_query_types::read::IdPath {
@@ -25,7 +26,7 @@ fn numeric_roundtrip(filter: &Filter) -> Filter {
 #[test]
 fn test_filter_eq_roundtrips_numeric_field_path() {
     let filter = Filter::Eq {
-        field: path1(),
+        field: FieldTarget::Source(path1()),
         value: FilterValue::String("active".to_string()),
     };
     let back = numeric_roundtrip(&filter);
@@ -33,7 +34,8 @@ fn test_filter_eq_roundtrips_numeric_field_path() {
     assert!(matches!(
         back,
         Filter::Eq { ref field, ref value }
-            if field.segments() == [shamir_query_types::read::FieldId::new(1).unwrap()]
+            if *field
+                == FieldTarget::Source(path1())
                 && *value == FilterValue::String("active".to_string())
     ));
 }
@@ -41,7 +43,7 @@ fn test_filter_eq_roundtrips_numeric_field_path() {
 #[test]
 fn test_filter_ne_roundtrips() {
     let filter = Filter::Ne {
-        field: path1(),
+        field: FieldTarget::Source(path1()),
         value: FilterValue::Int(42),
     };
     assert_eq!(numeric_roundtrip(&filter), filter);
@@ -50,7 +52,7 @@ fn test_filter_ne_roundtrips() {
 #[test]
 fn test_filter_like_pattern_roundtrips() {
     let filter = Filter::Like {
-        field: path1(),
+        field: FieldTarget::Source(path1()),
         pattern: "active%".to_string(),
     };
     assert_eq!(numeric_roundtrip(&filter), filter);
@@ -59,7 +61,7 @@ fn test_filter_like_pattern_roundtrips() {
 #[test]
 fn test_filter_in_list_roundtrips() {
     let filter = Filter::In {
-        field: path1(),
+        field: FieldTarget::Source(path1()),
         values: vec![
             FilterValue::Int(1),
             FilterValue::Int(2),
@@ -72,7 +74,9 @@ fn test_filter_in_list_roundtrips() {
 #[test]
 fn test_filter_not_combinator_roundtrips() {
     let filter = Filter::Not {
-        filter: Box::new(Filter::IsNull { field: path1() }),
+        filter: Box::new(Filter::IsNull {
+            field: FieldTarget::Source(path1()),
+        }),
     };
     assert_eq!(numeric_roundtrip(&filter), filter);
 }
@@ -82,17 +86,17 @@ fn test_filter_and_or_roundtrip() {
     let filter = Filter::And {
         filters: vec![
             Filter::Eq {
-                field: path1(),
+                field: FieldTarget::Source(path1()),
                 value: FilterValue::Bool(true),
             },
             Filter::Or {
                 filters: vec![
                     Filter::Gt {
-                        field: path1(),
+                        field: FieldTarget::Source(path1()),
                         value: FilterValue::Int(18),
                     },
                     Filter::Lt {
-                        field: path1(),
+                        field: FieldTarget::Source(path1()),
                         value: FilterValue::Int(65),
                     },
                 ],
@@ -123,37 +127,40 @@ fn test_filter_multi_segment_path_roundtrips_distinctly() {
     // [1, 2] and [2, 1] must not alias; single-segment [3] stays one segment
     // (a literal-key argument is never split).
     let a = Filter::IsNull {
-        field: shamir_query_types::read::IdPath::new(vec![
-            shamir_query_types::read::FieldId::new(1).unwrap(),
-            shamir_query_types::read::FieldId::new(2).unwrap(),
-        ])
-        .unwrap(),
+        field: FieldTarget::Source(
+            shamir_query_types::read::IdPath::new(vec![
+                shamir_query_types::read::FieldId::new(1).unwrap(),
+                shamir_query_types::read::FieldId::new(2).unwrap(),
+            ])
+            .unwrap(),
+        ),
     };
     let b = Filter::IsNull {
-        field: shamir_query_types::read::IdPath::new(vec![
-            shamir_query_types::read::FieldId::new(2).unwrap(),
-            shamir_query_types::read::FieldId::new(1).unwrap(),
-        ])
-        .unwrap(),
+        field: FieldTarget::Source(
+            shamir_query_types::read::IdPath::new(vec![
+                shamir_query_types::read::FieldId::new(2).unwrap(),
+                shamir_query_types::read::FieldId::new(1).unwrap(),
+            ])
+            .unwrap(),
+        ),
     };
     let c = Filter::IsNull {
-        field: shamir_query_types::read::IdPath::new(vec![shamir_query_types::read::FieldId::new(
-            3,
-        )
-        .unwrap()])
-        .unwrap(),
+        field: FieldTarget::Source(
+            shamir_query_types::read::IdPath::new(vec![
+                shamir_query_types::read::FieldId::new(3).unwrap()
+            ])
+            .unwrap(),
+        ),
     };
     assert_ne!(numeric_roundtrip(&a), numeric_roundtrip(&b));
     assert_ne!(numeric_roundtrip(&a), numeric_roundtrip(&c));
     let back = numeric_roundtrip(&c);
     assert_eq!(back, c);
-    assert_eq!(
-        match back {
-            Filter::IsNull { ref field } => field.segments().len(),
-            _ => panic!("expected IsNull"),
-        },
-        1
-    );
+    match back {
+        Filter::IsNull { ref field } if matches!(field, FieldTarget::Source(path) if path.segments().len() == 1) =>
+            {}
+        _ => panic!("expected single-segment IsNull"),
+    }
 }
 
 // ============================================================================
@@ -187,7 +194,7 @@ fn test_named_wire_grammar_is_refused() {
 #[test]
 fn test_numeric_filter_is_not_named_decodable() {
     let filter = Filter::Eq {
-        field: path1(),
+        field: FieldTarget::Source(path1()),
         value: FilterValue::String("active".to_string()),
     };
     let bytes = wire_encode(&filter).expect("numeric encode");

@@ -13,10 +13,11 @@ use shamir_types::core::interner::Interner;
 use shamir_types::types::common::new_map_wc;
 use shamir_types::types::value::QueryValue;
 
-use super::helpers::{empty_slot_keys, order_asc, order_desc};
+use super::helpers::{empty_slot_keys, field_path, order_asc, order_desc, order_item_asc};
 use crate::query::read::exec::{apply_distinct_qv, apply_pagination};
 use crate::query::read::order::apply_order_by_qv;
 use crate::query::read::{NullsOrder, OrderBy, OrderByItem, OrderDirection, Pagination};
+use shamir_query_types::read::FieldTarget;
 
 /// Helper: build a QueryValue map from key-value pairs.
 pub(in crate::query::read::tests) fn qv_map(pairs: &[(&str, QueryValue)]) -> QueryValue {
@@ -262,7 +263,7 @@ fn order_by_qv_null_first_last() {
 
         let interner = Interner::default();
         let order = OrderBy::new([OrderByItem {
-            field: id_path(&interner, &["v"]),
+            field: FieldTarget::Source(field_path(&interner, &["v"])),
             direction: OrderDirection::Asc,
             nulls: Some(nulls),
         }]);
@@ -294,7 +295,7 @@ fn order_by_qv_desc_nulls_first_last() {
 
         let interner = Interner::default();
         let order = OrderBy::new([OrderByItem {
-            field: id_path(&interner, &["v"]),
+            field: FieldTarget::Source(field_path(&interner, &["v"])),
             direction: OrderDirection::Desc,
             nulls: Some(nulls),
         }]);
@@ -365,6 +366,7 @@ fn order_by_qv_bin_is_unsortable() {
 
 #[test]
 fn order_by_qv_multiple_fields() {
+    let interner = Interner::default();
     let mut qvs = vec![
         qv_map(&[
             ("city", QueryValue::Str("NYC".into())),
@@ -384,7 +386,10 @@ fn order_by_qv_multiple_fields() {
         ]),
     ];
 
-    let order = OrderBy::new([OrderByItem::asc("city"), OrderByItem::asc("age")]);
+    let order = OrderBy::new([
+        order_item_asc(&interner, "city"),
+        order_item_asc(&interner, "age"),
+    ]);
     apply_order_by_qv(&mut qvs, &order, &interner, &empty_slot_keys());
 
     assert_eq!(qvs[0]["city"], QueryValue::Str("LA".into()));

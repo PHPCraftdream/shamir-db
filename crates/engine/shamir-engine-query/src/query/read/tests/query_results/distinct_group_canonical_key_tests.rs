@@ -12,7 +12,11 @@ use super::select_order_page::helpers::{intern, to_bytes_records};
 
 /// Numeric GROUP BY over the single field `v` (source path [v_id]).
 fn group_by_v(v_id: u64) -> GroupBy {
-    GroupBy::new([IdPath::new(vec![FieldId::new(v_id).unwrap()]).unwrap()])
+    GroupBy {
+        fields: vec![IdPath::new(vec![FieldId::new(v_id).unwrap()]).unwrap()],
+        having: None,
+        output_slots: vec![OutputSlot(0)],
+    }
 }
 
 /// Numeric select: `v` (slot 0, derived label = its spelling) + COUNT(*)

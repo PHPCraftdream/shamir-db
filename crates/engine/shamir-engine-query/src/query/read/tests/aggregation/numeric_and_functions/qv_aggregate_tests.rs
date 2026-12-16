@@ -10,13 +10,16 @@ use crate::query::read::order::{apply_order_by_qv, apply_order_by_topk};
 use crate::query::read::tests::query_results::select_order_page::helpers::{
     empty_slot_keys, field_path, to_bytes_records,
 };
+use crate::query::read::tests::query_results::select_order_page::helpers::{
+    order_asc, order_desc, sel_agg, sel_count_all, sel_field,
+};
 use crate::query::read::tests::query_results::select_order_page::qv_order_tests::qv_map;
 use crate::query::read::tests::query_results::select_order_page::qv_select_tests::{
     intern, make_test_records,
 };
 use crate::query::read::{
-    aggregate::AggAccum, apply_aggregate_all, apply_group_by, AggFunc, AggregateField, GroupBy,
-    OrderBy, OrderByItem, OrderDirection, Select,
+    aggregation::accumulator::AggAccum, apply_aggregate_all, apply_group_by, AggFunc,
+    AggregateField, GroupBy, OrderBy, OrderByItem, OrderDirection, Select,
 };
 use shamir_query_types::filter::{Filter, FilterValue, ValueCompareOp};
 use shamir_query_types::read::{FieldTarget, OutputSlot};
@@ -34,7 +37,11 @@ fn aggregate_group_by_all_funcs() {
     let refs = new_map();
     let ctx = FilterContext::new(&interner, &refs);
 
-    let group_by = GroupBy::new([field_path(&interner, &["city"])]);
+    let group_by = GroupBy {
+        fields: vec![field_path(&interner, &["city"])],
+        having: None,
+        output_slots: vec![OutputSlot(0)],
+    };
     let select = Select {
         items: vec![
             sel_field(intern(&interner, "city"), 101),
@@ -278,6 +285,7 @@ fn apply_order_by_topk_byte_identical() {
     }
 
     // Test both ASC and DESC
+    let interner = Interner::default();
     for direction in [OrderDirection::Asc, OrderDirection::Desc] {
         let order = OrderBy {
             items: vec![OrderByItem {
@@ -307,7 +315,6 @@ fn apply_order_by_topk_byte_identical() {
     }
 
     // Test with skip > 0
-    let interner = Interner::default();
     let order = order_asc(&interner, "v");
     let skip = 5usize;
     let take = 10usize;

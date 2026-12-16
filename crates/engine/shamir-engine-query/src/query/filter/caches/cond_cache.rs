@@ -432,60 +432,60 @@ fn hash_filter<H: Hasher>(hasher: &mut H, filter: &Filter) {
     match filter {
         Filter::Eq { field, value } => {
             0u8.hash(hasher);
-            hash_field(hasher, field);
+            hash_field_target(hasher, field);
             hash_fv(hasher, value);
         }
         Filter::Ne { field, value } => {
             1u8.hash(hasher);
-            hash_field(hasher, field);
+            hash_field_target(hasher, field);
             hash_fv(hasher, value);
         }
         Filter::Gt { field, value } => {
             2u8.hash(hasher);
-            hash_field(hasher, field);
+            hash_field_target(hasher, field);
             hash_fv(hasher, value);
         }
         Filter::Gte { field, value } => {
             3u8.hash(hasher);
-            hash_field(hasher, field);
+            hash_field_target(hasher, field);
             hash_fv(hasher, value);
         }
         Filter::Lt { field, value } => {
             4u8.hash(hasher);
-            hash_field(hasher, field);
+            hash_field_target(hasher, field);
             hash_fv(hasher, value);
         }
         Filter::Lte { field, value } => {
             5u8.hash(hasher);
-            hash_field(hasher, field);
+            hash_field_target(hasher, field);
             hash_fv(hasher, value);
         }
         Filter::Like { field, pattern } => {
             6u8.hash(hasher);
-            hash_field(hasher, field);
+            hash_field_target(hasher, field);
             pattern.hash(hasher);
         }
         Filter::ILike { field, pattern } => {
             7u8.hash(hasher);
-            hash_field(hasher, field);
+            hash_field_target(hasher, field);
             pattern.hash(hasher);
         }
         Filter::Regex { field, pattern } => {
             8u8.hash(hasher);
-            hash_field(hasher, field);
+            hash_field_target(hasher, field);
             pattern.hash(hasher);
         }
         Filter::IsNull { field } => {
             9u8.hash(hasher);
-            hash_field(hasher, field);
+            hash_field_target(hasher, field);
         }
         Filter::IsNotNull { field } => {
             10u8.hash(hasher);
-            hash_field(hasher, field);
+            hash_field_target(hasher, field);
         }
         Filter::In { field, values } => {
             11u8.hash(hasher);
-            hash_field(hasher, field);
+            hash_field_target(hasher, field);
             values.len().hash(hasher);
             for v in values {
                 hash_fv(hasher, v);
@@ -493,7 +493,7 @@ fn hash_filter<H: Hasher>(hasher: &mut H, filter: &Filter) {
         }
         Filter::NotIn { field, values } => {
             12u8.hash(hasher);
-            hash_field(hasher, field);
+            hash_field_target(hasher, field);
             values.len().hash(hasher);
             for v in values {
                 hash_fv(hasher, v);
@@ -501,12 +501,12 @@ fn hash_filter<H: Hasher>(hasher: &mut H, filter: &Filter) {
         }
         Filter::Contains { field, value } => {
             13u8.hash(hasher);
-            hash_field(hasher, field);
+            hash_field_target(hasher, field);
             hash_fv(hasher, value);
         }
         Filter::ContainsAny { field, values } => {
             14u8.hash(hasher);
-            hash_field(hasher, field);
+            hash_field_target(hasher, field);
             values.len().hash(hasher);
             for v in values {
                 hash_fv(hasher, v);
@@ -514,7 +514,7 @@ fn hash_filter<H: Hasher>(hasher: &mut H, filter: &Filter) {
         }
         Filter::ContainsAll { field, values } => {
             15u8.hash(hasher);
-            hash_field(hasher, field);
+            hash_field_target(hasher, field);
             values.len().hash(hasher);
             for v in values {
                 hash_fv(hasher, v);
@@ -522,17 +522,17 @@ fn hash_filter<H: Hasher>(hasher: &mut H, filter: &Filter) {
         }
         Filter::Between { field, from, to } => {
             16u8.hash(hasher);
-            hash_field(hasher, field);
+            hash_field_target(hasher, field);
             hash_fv(hasher, from);
             hash_fv(hasher, to);
         }
         Filter::Exists { field } => {
             17u8.hash(hasher);
-            hash_field(hasher, field);
+            hash_field_target(hasher, field);
         }
         Filter::NotExists { field } => {
             18u8.hash(hasher);
-            hash_field(hasher, field);
+            hash_field_target(hasher, field);
         }
         Filter::And { filters } => {
             19u8.hash(hasher);
@@ -554,7 +554,7 @@ fn hash_filter<H: Hasher>(hasher: &mut H, filter: &Filter) {
         }
         Filter::FieldEq { field, value } => {
             22u8.hash(hasher);
-            hash_field(hasher, field);
+            hash_field_target(hasher, field);
             hash_fv(hasher, value);
         }
         Filter::ValueCompare { left, cmp, right } => {
@@ -570,7 +570,7 @@ fn hash_filter<H: Hasher>(hasher: &mut H, filter: &Filter) {
             limit,
         } => {
             24u8.hash(hasher);
-            hash_field(hasher, field);
+            hash_field_target(hasher, field);
             query.hash(hasher);
             mode.hash(hasher);
             limit.hash(hasher);
@@ -583,7 +583,7 @@ fn hash_filter<H: Hasher>(hasher: &mut H, filter: &Filter) {
             oversample,
         } => {
             25u8.hash(hasher);
-            hash_field(hasher, field);
+            hash_field_target(hasher, field);
             query.len().hash(hasher);
             for v in query {
                 v.to_bits().hash(hasher);
@@ -601,7 +601,7 @@ fn hash_filter<H: Hasher>(hasher: &mut H, filter: &Filter) {
         } => {
             26u8.hash(hasher);
             expr_op.hash(hasher);
-            hash_field(hasher, field);
+            hash_field_target(hasher, field);
             match expr_args {
                 Some(args) => {
                     args.len().hash(hasher);

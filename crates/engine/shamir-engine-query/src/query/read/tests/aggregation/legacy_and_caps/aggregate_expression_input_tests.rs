@@ -14,7 +14,7 @@ use shamir_funclib::scalar_resolver::{ScalarResolver, UserScalarLayer};
 use shamir_query_types::filter::{Cond, Filter, FilterExpr, FilterExprOp, FilterValue};
 use shamir_query_types::read::{
     AggFunc, AggregateField, BindingSlot, FieldId, FieldTarget, GroupBy, IdPath, OpSlot,
-    OutputSlot, RefStep, Select, SelectItem,
+    OutputSlot, Select, SelectItem,
 };
 use shamir_storage::error::DbError;
 use shamir_types::codecs::interned::query_value_to_inner;
@@ -37,7 +37,7 @@ fn selection(items: impl IntoIterator<Item = SelectItem>) -> Select {
 
 /// Field id for a test field name (ids start at 1).
 fn fid(interner: &Interner, name: &str) -> u64 {
-    FieldId::new(interner.touch_ind(name).unwrap().into_key().id()).expect("nonzero test field id")
+    interner.touch_ind(name).unwrap().into_key().id()
 }
 
 /// `$ref` to a one-segment source path.
@@ -86,7 +86,9 @@ fn cond(condition: Filter, then: FilterValue, or_else: FilterValue) -> FilterVal
 /// `v == n` over the numeric source path.
 fn eq_v(interner: &Interner, n: i64) -> Filter {
     Filter::Eq {
-        field: IdPath::new(vec![FieldId::new(fid(interner, "v")).unwrap()]).unwrap(),
+        field: FieldTarget::Source(
+            IdPath::new(vec![FieldId::new(fid(interner, "v")).unwrap()]).unwrap(),
+        ),
         value: lit_int(n),
     }
 }
@@ -273,8 +275,11 @@ fn expression_errors_are_typed_grouped_and_ungrouped() {
     let refs = new_map_wc(0);
     let ctx = FilterContext::new(&interner, &refs);
     let records = rows(&interner, &[QueryValue::Int(3)]);
-    let group_by =
-        GroupBy::new([IdPath::new(vec![FieldId::new(fid(&interner, "v")).unwrap()]).unwrap()]);
+    let group_by = GroupBy {
+        fields: vec![IdPath::new(vec![FieldId::new(fid(&interner, "v")).unwrap()]).unwrap()],
+        having: None,
+        output_slots: vec![OutputSlot(7)],
+    };
     let m_id = fid(&interner, "m");
     for (input, code) in [
         (lit_str("bad"), "type_mismatch"),
@@ -292,9 +297,7 @@ fn expression_errors_are_typed_grouped_and_ungrouped() {
                 OpSlot(9),
                 vec![
                     shamir_query_types::read::NavStep::Index(0),
-                    shamir_query_types::read::NavStep::Field(
-                        shamir_types::core::interner::InternerKey::new(m_id),
-                    ),
+                    shamir_query_types::read::NavStep::Field(FieldId::new(m_id).unwrap()),
                 ],
             ),
             "agg_input_unresolved",
@@ -372,11 +375,9 @@ fn funclib_expression_accumulate_errors_are_not_swallowed() {
 fn conditional_scalar_inputs_evaluate_only_the_selected_branch() {
     let interner = Interner::default();
     let refs = new_map_wc(0);
-    let ctx = FilterContext::new(&interner, &refs).with_params(&{
-        let mut params = new_map_wc(1);
-        params.insert(0u64, QueryValue::Int(99));
-        params
-    });
+    let mut params = new_map_wc(1);
+    params.insert(0u64, QueryValue::Int(99));
+    let ctx = FilterContext::new(&interner, &refs).with_params(&params);
     let records = rows(&interner, &[QueryValue::Int(-3), QueryValue::Int(2)]);
     let select = selection([agg_over(
         AggFunc::Sum,
@@ -523,9 +524,11 @@ fn group_by_wrapper_returns_aggregate_error() {
     )]);
     let error = apply_group_by(
         &[],
-        &GroupBy::new([IdPath::new(
-            vec![FieldId::new(fid(&interner, "v")).unwrap()],
-        )]),
+        &GroupBy {
+            fields: vec![IdPath::new(vec![FieldId::new(fid(&interner, "v")).unwrap()]).unwrap()],
+            having: None,
+            output_slots: vec![OutputSlot(0)],
+        },
         &select,
         &interner,
         &ctx,
