@@ -112,7 +112,7 @@ fn marker_numeric_wire_shapes() {
                     FilterValue::Bool(false),
                 )),
             },
-            b"\x81\x0b\x81\x00\x83\x00\x81\x00\x82\x00\x91\x08\x01\x81\x02\x01\x01\xc3\x02\xc2",
+            b"\x81\x0b\x81\x00\x83\x00\x81\x00\x82\x00\x91\x08\x01\x81\x02\x01\x01\x81\x01\xc3\x02\x81\x01\xc2",
         ),
     ];
     for (value, expected_bytes) in cases {
@@ -282,7 +282,7 @@ fn rejects_ambiguous_or_invalid_marker_maps() {
     // The first two cases exposed discriminator fallback before this fix.
     // The empty map was already rejected; it remains a rejection control.
     let cases = [
-        (r#"{"$ref":42,"$query":"q"}"#, "query references"),
+        (r#"{"$ref":42,"$query":"q"}"#, "field references"),
         (r#"{"$query":"q","$ref":["x"]}"#, "query references"),
         (r#"{"$ref":["a"],"path":["b"]}"#, "field references"),
         // Well-typed `path` next to a non-query marker must still be refused.
