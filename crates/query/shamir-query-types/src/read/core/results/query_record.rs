@@ -734,7 +734,7 @@ impl QueryRecord {
     /// `QueryValue` payloads are deliberately not converted here — they lack
     /// a safe id-keyed mapping.
     pub fn dml_output(map: DVal, id: Option<RecordId>) -> Result<Self, String> {
-        if !matches!(map, DVal::Map(_)) {
+        if !matches!(&map, DVal::Map(_)) {
             return Err("DML output row requires a DVal map".to_owned());
         }
         Ok(Self::Full(map, id))
