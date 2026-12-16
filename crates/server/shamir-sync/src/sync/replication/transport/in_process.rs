@@ -194,7 +194,7 @@ impl ReplSource for InProcessReplSource {
         // S5c-X PR8b: refuse to serve a quarantined repo — the same
         // serve-entry refusal the wire handler performs via
         // `has_resync_required_subscription_covering`.
-        if let Some(reason) = self.leader.read_quarantine_reason(db, repo) {
+        if self.leader.read_quarantine_reason(db, repo).is_some() {
             return Ok(ReplResponse::Error {
                 leader_epoch: self.epoch(),
                 fault_code: WireFaultCode::Validation,

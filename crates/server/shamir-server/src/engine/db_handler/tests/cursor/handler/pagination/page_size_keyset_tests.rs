@@ -25,7 +25,12 @@ async fn create_cursor_rejects_page_size_zero() {
     let session = alice_session();
 
     let query = ReadQuery::new("items").order_by(OrderBy::asc("v"));
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 0).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 0).await,
+    )
+    .await;
 
     match resp {
         DbResponse::Error { fault } => {
@@ -53,7 +58,12 @@ async fn fetch_next_rejects_page_size_zero_and_cursor_survives() {
     let session = alice_session();
 
     let query = ReadQuery::new("items").order_by(OrderBy::asc("v"));
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 2).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 2).await,
+    )
+    .await;
     let cursor_id = match resp {
         DbResponse::CursorPage {
             cursor_id,
@@ -109,7 +119,12 @@ async fn create_cursor_rejects_page_size_above_configured_max() {
     let session = alice_session();
 
     let query = ReadQuery::new("items").order_by(OrderBy::asc("v"));
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 11).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 11).await,
+    )
+    .await;
 
     match resp {
         DbResponse::Error { fault } => {
@@ -143,7 +158,12 @@ async fn fetch_next_rejects_page_size_above_configured_max() {
     let session = alice_session();
 
     let query = ReadQuery::new("items").order_by(OrderBy::asc("v"));
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 2).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 2).await,
+    )
+    .await;
     let cursor_id = match resp {
         DbResponse::CursorPage { cursor_id, .. } => cursor_id,
         other => panic!("expected CursorPage, got {other:?}"),
@@ -187,7 +207,12 @@ async fn fetch_next_omitted_page_size_uses_create_cursor_default() {
     // CreateCursor-time default is 2 — every FetchNext that omits page_size
     // must keep returning 2-row pages until the data runs out.
     let query = ReadQuery::new("items").order_by(OrderBy::asc("v"));
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 2).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 2).await,
+    )
+    .await;
     let cursor_id = match resp {
         DbResponse::CursorPage {
             cursor_id,
@@ -238,7 +263,12 @@ async fn fetch_next_explicit_page_size_still_overrides_default() {
     // CreateCursor-time default is 2, but this FetchNext explicitly asks
     // for 1 row.
     let query = ReadQuery::new("items").order_by(OrderBy::asc("v"));
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 2).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 2).await,
+    )
+    .await;
     let cursor_id = match resp {
         DbResponse::CursorPage { cursor_id, .. } => cursor_id,
         other => panic!("expected CursorPage, got {other:?}"),
@@ -279,7 +309,12 @@ async fn keyset_tie_run_exactly_one_page_boundary_no_loss() {
     let session = alice_session();
 
     let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 2).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 2).await,
+    )
+    .await;
     let (cursor_id, mut seqs) = match resp {
         DbResponse::CursorPage {
             cursor_id,
@@ -380,7 +415,12 @@ async fn keyset_tie_run_larger_than_one_page_uses_bounded_retry() {
     let session = alice_session();
 
     let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 2).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 2).await,
+    )
+    .await;
     let (cursor_id, mut seqs) = match resp {
         DbResponse::CursorPage {
             cursor_id,
@@ -436,7 +476,12 @@ async fn keyset_tie_run_exceeding_ceiling_does_not_livelock() {
     let session = alice_session();
 
     let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 3).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 3).await,
+    )
+    .await;
     let (cursor_id, mut seqs) = match resp {
         DbResponse::CursorPage {
             cursor_id,
@@ -540,7 +585,12 @@ async fn keyset_ceiling_transition_to_offset_mode_is_exactly_once() {
     let session = alice_session();
 
     let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 4).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 4).await,
+    )
+    .await;
     let (cursor_id, mut seqs) = match resp {
         DbResponse::CursorPage {
             cursor_id,
@@ -607,7 +657,12 @@ async fn keyset_pagination_mode_pinned_at_creation_stays_stable() {
     let session = alice_session();
 
     let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 2).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 2).await,
+    )
+    .await;
     let (cursor_id, mut seqs) = match resp {
         DbResponse::CursorPage {
             cursor_id,
@@ -652,7 +707,12 @@ async fn keyset_no_ties_regression_every_row_returned_once_in_order() {
     let session = alice_session();
 
     let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 3).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 3).await,
+    )
+    .await;
     let (cursor_id, mut seqs) = match resp {
         DbResponse::CursorPage {
             cursor_id,

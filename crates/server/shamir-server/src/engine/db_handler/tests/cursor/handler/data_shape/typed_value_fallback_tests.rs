@@ -186,7 +186,12 @@ async fn dec_order_by_value_now_forces_offset_mode_no_hard_error() {
     let session = alice_session();
 
     let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 2).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 2).await,
+    )
+    .await;
     let (cursor_id, mut seqs) = match resp {
         DbResponse::CursorPage {
             cursor_id,
@@ -236,7 +241,12 @@ async fn big_order_by_value_now_forces_offset_mode_no_hard_error() {
     let session = alice_session();
 
     let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 2).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 2).await,
+    )
+    .await;
     let (cursor_id, mut seqs) = match resp {
         DbResponse::CursorPage {
             cursor_id,
@@ -302,7 +312,12 @@ async fn bin_order_by_value_now_forces_offset_mode_no_silent_drop() {
     let session = alice_session();
 
     let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 2).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 2).await,
+    )
+    .await;
     let (cursor_id, mut seqs) = match resp {
         DbResponse::CursorPage {
             cursor_id,
@@ -389,7 +404,12 @@ async fn list_order_by_value_now_forces_offset_mode_no_silent_drop() {
     let session = alice_session();
 
     let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 2).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 2).await,
+    )
+    .await;
     let (cursor_id, mut seqs) = match resp {
         DbResponse::CursorPage {
             cursor_id,
@@ -480,7 +500,12 @@ async fn str_order_by_regression_still_uses_real_keyset_seek() {
     let session = alice_session();
 
     let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 2).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 2).await,
+    )
+    .await;
     let (cursor_id, mut seqs) = match resp {
         DbResponse::CursorPage {
             cursor_id,
@@ -567,7 +592,12 @@ async fn bool_order_by_regression_uses_real_keyset_seek() {
     let session = alice_session();
 
     let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 2).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 2).await,
+    )
+    .await;
     let (cursor_id, mut seqs) = match resp {
         DbResponse::CursorPage {
             cursor_id,
@@ -614,7 +644,12 @@ async fn int_order_by_regression_still_uses_real_keyset_seek() {
     let session = alice_session();
 
     let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 2).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 2).await,
+    )
+    .await;
     let (cursor_id, mut seqs) = match resp {
         DbResponse::CursorPage {
             cursor_id,
@@ -691,7 +726,12 @@ async fn f64_order_by_regression_paginates_correctly_via_offset() {
     let session = alice_session();
 
     let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 2).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 2).await,
+    )
+    .await;
     let (cursor_id, mut seqs) = match resp {
         DbResponse::CursorPage {
             cursor_id,
@@ -793,7 +833,12 @@ async fn schema_typed_int_required_order_by_uses_keyset_mode() {
     let session = alice_session();
 
     let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 2).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 2).await,
+    )
+    .await;
     let (cursor_id, mut seqs) = match resp {
         DbResponse::CursorPage {
             cursor_id,
@@ -876,7 +921,12 @@ async fn schema_typed_f64_order_by_still_forces_offset_mode() {
     let session = alice_session();
 
     let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 2).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 2).await,
+    )
+    .await;
     let (cursor_id, mut seqs) = match resp {
         DbResponse::CursorPage {
             cursor_id,
@@ -923,7 +973,12 @@ async fn schemaless_table_order_by_forces_offset_mode() {
     let session = alice_session();
 
     let query = ReadQuery::new("items").order_by(OrderBy::asc("v"));
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 2).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 2).await,
+    )
+    .await;
     let (cursor_id, mut seen_vs) = match resp {
         DbResponse::CursorPage {
             cursor_id,

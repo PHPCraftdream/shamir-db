@@ -86,7 +86,7 @@ async fn execute(db: &ShamirDb, batch: &Batch) -> BatchResponse {
     if let Some(transaction) = response.transaction() {
         assert_eq!(
             transaction.status,
-            shamir_query_types::ops::batch::TransactionStatus::Committed,
+            shamir_query_types::batch::TransactionStatus::Committed,
             "{response:?}"
         );
     }
@@ -648,9 +648,15 @@ async fn matrix_secondary_index_lookup() {
                 .expect("intern index fixture field");
         }
         let mut batch = Batch::new();
+        let (resolver, scope) = field_scope(db, "app", "main", &["v"]).await;
+        batch.scopes([scope]);
         batch.create_index(
             "index",
-            create_index("by_v", "items").repo("main").field("v"),
+            create_index("by_v", "items")
+                .repo("main")
+                .field("v")
+                .build(&*resolver)
+                .expect("index op"),
         );
         execute(db, &batch).await;
         let interner = table

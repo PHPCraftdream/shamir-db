@@ -22,6 +22,7 @@ use shamir_query_builder::ddl::{
 use shamir_query_builder::doc;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::response::BatchResponseExt;
+use shamir_query_builder::write::doc as doc_builder;
 use shamir_query_builder::write::insert;
 use shamir_query_types::admin::{ReplDirection, ReplMode};
 use shamir_query_types::batch::BatchError;
@@ -394,8 +395,8 @@ fn explicit_persisted_gap_stops_consumer_and_supervisor_but_not_beyond_h_body() 
         let seed_rows: Vec<shamir_query_builder::write::Doc> = authoritative
             .iter()
             .map(|row| {
-                let mut seed_doc = doc();
-                for (key, value) in row.as_map().expect("seed row is a map") {
+                let mut seed_doc = doc_builder();
+                for (key, value) in row.as_object().expect("seed row is a map") {
                     let fv = query_value_to_filter_value(value)
                         .unwrap_or_else(|| panic!("seed value {key:?} lowers"));
                     seed_doc = seed_doc.set(key, fv).expect("seed doc set");

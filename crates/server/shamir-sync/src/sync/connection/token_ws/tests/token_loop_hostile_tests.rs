@@ -3,8 +3,7 @@
 //! envelopes; assertions observe replies, dispatch counts, and close outcomes.
 
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{atomic::{AtomicUsize, Ordering}, Arc};
 use std::time::Duration;
 
 use shamir_connect::common::envelope::{RequestEnvelope, RequestEnvelopeView, ROLE_ERROR};
@@ -434,7 +433,9 @@ fn decode_reply(frame: &[u8]) -> Reply {
 /// after dispatch; the corpus exercises the envelope decode path.
 fn execute_request() -> Vec<u8> {
     let mut batch = Batch::new();
-    batch.try_query("t", Query::from("t")).expect("query builds");
+    batch
+        .try_query("t", Query::from("t"))
+        .expect("query builds");
     let request = batch.try_build().expect("build typed batch");
     wire_encode(&DbRequest::Execute {
         query_version: 0,

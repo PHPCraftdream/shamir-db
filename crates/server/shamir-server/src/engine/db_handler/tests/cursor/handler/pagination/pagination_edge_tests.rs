@@ -35,7 +35,12 @@ async fn create_cursor_exact_multiple_result_has_more_false_on_first_page() {
     let session = alice_session();
 
     let query = ReadQuery::new("items").order_by(OrderBy::asc("v"));
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 2).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 2).await,
+    )
+    .await;
 
     match resp {
         DbResponse::CursorPage { page, has_more, .. } => {
@@ -70,7 +75,12 @@ async fn fetch_next_offset_path_exact_multiple_result_no_spurious_empty_page() {
     let session = alice_session();
 
     let query = ReadQuery::new("items");
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 2).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 2).await,
+    )
+    .await;
     let cursor_id = match resp {
         DbResponse::CursorPage {
             cursor_id,
@@ -147,7 +157,12 @@ async fn fetch_next_offset_path_non_multiple_result_unchanged() {
     let session = alice_session();
 
     let query = ReadQuery::new("items");
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 2).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 2).await,
+    )
+    .await;
     let cursor_id = match resp {
         DbResponse::CursorPage {
             cursor_id,
@@ -199,7 +214,12 @@ async fn create_cursor_then_fetch_next_offset_path_peek_row_not_skipped_or_dupli
     // lines up with `v`'s insertion order exactly like the existing
     // multi-page regression test already relies on.
     let query = ReadQuery::new("items");
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 2).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 2).await,
+    )
+    .await;
     let (cursor_id, mut seen_vs) = match resp {
         DbResponse::CursorPage {
             cursor_id,
@@ -246,7 +266,12 @@ async fn fetch_next_offset_path_multi_page_drain_peek_rows_not_skipped_or_duplic
     let session = alice_session();
 
     let query = ReadQuery::new("items");
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 2).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 2).await,
+    )
+    .await;
     let (cursor_id, mut seen_vs) = match resp {
         DbResponse::CursorPage {
             cursor_id,
@@ -306,7 +331,12 @@ async fn keyset_path_exact_multiple_result_still_correct_untouched_by_this_task(
     let session = alice_session();
 
     let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 2).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 2).await,
+    )
+    .await;
     let (cursor_id, mut seqs) = match resp {
         DbResponse::CursorPage {
             cursor_id,
@@ -376,7 +406,12 @@ async fn mid_scroll_drop_table_produces_clean_error_not_stale_reads() {
     // page_size 2 over 5 rows -> multiple pages; cursor stays open after
     // the first page.
     let query = ReadQuery::new("items").order_by(OrderBy::asc("v"));
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 2).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 2).await,
+    )
+    .await;
     let cursor_id = match resp {
         DbResponse::CursorPage {
             cursor_id,
@@ -480,7 +515,12 @@ async fn create_cursor_against_unknown_repo_reports_unknown_repo_not_unknown_db(
     let mut query = ReadQuery::new("items");
     query.from.repo = "does_not_exist_repo".to_string();
 
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 10).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 10).await,
+    )
+    .await;
     match resp {
         DbResponse::Error { fault } => {
             let (code, message) = crate::db_handler::db_fault_parts(&fault);

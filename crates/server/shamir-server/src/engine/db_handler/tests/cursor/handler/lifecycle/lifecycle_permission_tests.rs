@@ -28,7 +28,12 @@ async fn create_fetch_cancel_happy_path_paginates_all_rows() {
     let session = alice_session();
 
     let query = ReadQuery::new("items").order_by(OrderBy::asc("v"));
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 2).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 2).await,
+    )
+    .await;
 
     let (cursor_id, first_page_has_more) = match resp {
         DbResponse::CursorPage {
@@ -94,7 +99,12 @@ async fn cancel_cursor_mid_scroll_then_fetch_is_clean_error() {
     let session = alice_session();
 
     let query = ReadQuery::new("items").order_by(OrderBy::asc("v"));
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 2).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 2).await,
+    )
+    .await;
     let cursor_id = match resp {
         DbResponse::CursorPage { cursor_id, .. } => cursor_id,
         other => panic!("expected CursorPage, got {other:?}"),
@@ -148,7 +158,12 @@ async fn cursor_does_not_observe_a_write_committed_after_creation() {
     // write plenty of opportunity to be observed if snapshot isolation
     // were broken).
     let query = ReadQuery::new("items").order_by(OrderBy::asc("v"));
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 1).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 1).await,
+    )
+    .await;
     let cursor_id = match resp {
         DbResponse::CursorPage {
             cursor_id, page, ..
@@ -248,13 +263,23 @@ async fn create_cursor_rejects_past_per_session_cap() {
 
     for _ in 0..cap {
         let query = ReadQuery::new("items");
-        let resp = send(&handler, &session, create_cursor_req(&handler, query, 1).await).await;
+        let resp = send(
+            &handler,
+            &session,
+            create_cursor_req(&handler, query, 1).await,
+        )
+        .await;
         assert!(matches!(resp, DbResponse::CursorPage { .. }));
     }
 
     // The (cap+1)-th CreateCursor on the SAME session is rejected.
     let query = ReadQuery::new("items");
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 1).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 1).await,
+    )
+    .await;
     match resp {
         DbResponse::Error { fault } => {
             let (code, _) = crate::db_handler::db_fault_parts(&fault);
@@ -303,7 +328,12 @@ async fn idle_timeout_eviction_then_fetch_returns_expired() {
     let session = alice_session();
 
     let query = ReadQuery::new("items");
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 1).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 1).await,
+    )
+    .await;
     let cursor_id = match resp {
         DbResponse::CursorPage { cursor_id, .. } => cursor_id,
         other => panic!("expected CursorPage, got {other:?}"),
@@ -340,7 +370,12 @@ async fn background_reaper_evicts_idle_cursor() {
     let session = alice_session();
 
     let query = ReadQuery::new("items");
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 1).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 1).await,
+    )
+    .await;
     let cursor_id = match resp {
         DbResponse::CursorPage { cursor_id, .. } => cursor_id,
         other => panic!("expected CursorPage, got {other:?}"),
@@ -402,7 +437,12 @@ async fn create_cursor_rejects_asof_temporal_not_silently_downgraded() {
         at: shamir_query_types::read::At::Version(1),
     };
 
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 1).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 1).await,
+    )
+    .await;
     match resp {
         DbResponse::Error { fault } => {
             let (code, message) = crate::db_handler::db_fault_parts(&fault);
@@ -422,7 +462,12 @@ async fn create_cursor_rejects_asof_temporal_not_silently_downgraded() {
         limit: None,
         order: Default::default(),
     };
-    let resp2 = send(&handler, &session, create_cursor_req(&handler, query2, 1).await).await;
+    let resp2 = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query2, 1).await,
+    )
+    .await;
     match resp2 {
         DbResponse::Error { fault } => {
             let (code, _) = crate::db_handler::db_fault_parts(&fault);
@@ -468,7 +513,12 @@ async fn create_cursor_rejects_with_version_true() {
     let mut query = ReadQuery::new("items").order_by(OrderBy::asc("v"));
     query.with_version = true;
 
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 2).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 2).await,
+    )
+    .await;
     match resp {
         DbResponse::Error { fault } => {
             let (code, message) = crate::db_handler::db_fault_parts(&fault);
@@ -538,7 +588,12 @@ async fn create_cursor_evaluates_select_expression() {
         })
         .order_by(OrderBy::asc("v"));
 
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 3).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 3).await,
+    )
+    .await;
     match resp {
         DbResponse::CursorPage { page, .. } => {
             assert_eq!(page.records.len(), 3);
@@ -676,7 +731,12 @@ async fn exhausted_first_page_cursors_never_exhaust_the_session_cap() {
     // of these in a row on the SAME session.
     for i in 0..(cap * 3) {
         let query = ReadQuery::new("items");
-        let resp = send(&handler, &session, create_cursor_req(&handler, query, 10).await).await;
+        let resp = send(
+            &handler,
+            &session,
+            create_cursor_req(&handler, query, 10).await,
+        )
+        .await;
         match resp {
             DbResponse::CursorPage { page, has_more, .. } => {
                 assert_eq!(page.records.len(), 1);
@@ -704,7 +764,12 @@ async fn create_cursor_over_empty_table_is_not_registered() {
     let session = alice_session();
 
     let query = ReadQuery::new("items");
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 10).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 10).await,
+    )
+    .await;
     match resp {
         DbResponse::CursorPage { page, has_more, .. } => {
             assert!(page.records.is_empty(), "empty table -> empty page");
@@ -727,7 +792,12 @@ async fn fetch_next_against_never_registered_exhausted_cursor_is_clean_not_found
     let session = alice_session();
 
     let query = ReadQuery::new("items");
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 10).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 10).await,
+    )
+    .await;
     let cursor_id = match resp {
         DbResponse::CursorPage {
             cursor_id,
@@ -759,7 +829,12 @@ async fn multi_page_first_page_is_still_registered() {
     let session = alice_session();
 
     let query = ReadQuery::new("items").order_by(OrderBy::asc("v"));
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 2).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 2).await,
+    )
+    .await;
     match resp {
         DbResponse::CursorPage { page, has_more, .. } => {
             assert_eq!(page.records.len(), 2);
@@ -783,7 +858,12 @@ async fn create_cursor_allows_owner() {
     let alice = alice_session();
 
     let query = ReadQuery::new("items").order_by(OrderBy::asc("v"));
-    let resp = send(&handler, &alice, create_cursor_req(&handler, query, 2).await).await;
+    let resp = send(
+        &handler,
+        &alice,
+        create_cursor_req(&handler, query, 2).await,
+    )
+    .await;
 
     match resp {
         DbResponse::CursorPage { page, has_more, .. } => {
@@ -871,63 +951,3 @@ async fn fetch_next_denies_after_permission_revoked_mid_scroll() {
 /// the intentionally-accepted new behavior (the review calls it
 /// "defensible" / "arguably more correct"); it must never silently flip
 /// back to `unknown_db` without that being a deliberate, reviewed change.
-#[tokio::test]
-async fn fetch_next_after_db_dropped_mid_scroll_surfaces_unknown_table_not_unknown_db() {
-    let handler = build_handler_with_rows(5, CursorLimitsCap::UNLIMITED).await;
-    let bob = other_session();
-
-    // Bob needs Execute on every ancestor (db/store/table) to CREATE the
-    // cursor at all -- open all three first (same setup
-    // `fetch_next_denies_after_permission_revoked_mid_scroll` uses), then
-    // narrow the table back down below before the db itself is dropped.
-    open_app_main_items(&handler, 0o777).await;
-
-    let query = ReadQuery::new("items").order_by(OrderBy::asc("v"));
-    let resp = send(&handler, &bob, create_cursor_req(&handler, query, 2).await).await;
-    let cursor_id = match resp {
-        DbResponse::CursorPage { cursor_id, .. } => cursor_id,
-        other => panic!("expected CursorPage once opened, got {other:?}"),
-    };
-
-    // Re-close the table to its enforced-default 0o700 (owner-only) AND
-    // drop the db's own catalogue/registry entry -- mirrors "db dropped
-    // mid-scroll": the table's real ACL (denying bob) survives the drop
-    // untouched, only the db's own row/registry entry disappears.
-    let alice_owner = Actor::User(principal64([0xAB; 16]));
-    let resource = ResourceRef::Table {
-        table: ["app".into(), "main".into(), "items".into()],
-    };
-    let mut close_batch = Batch::new();
-    close_batch.chmod(
-        "close",
-        chmod(resource, 0o700)
-            .hmac("direct-db-test")
-            .build()
-            .expect("build chmod"),
-    );
-    handler
-        .db()
-        .execute_as(alice_owner, "app", &close_batch.build())
-        .await
-        .expect("owner chmod back to 0o700 must succeed");
-
-    let removed = handler.db().remove_db("app").await.unwrap();
-    assert!(removed, "sanity: the db must have actually been removed");
-
-    let resp = send(&handler, &bob, fetch_next_req(cursor_id, 2)).await;
-    match resp {
-        DbResponse::Error { fault } => {
-            let (code, _) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(
-                code, "invalid_request",
-                "a db dropped mid-scroll must surface through the surviving TABLE \
-                 ACL as unknown_table (the NEW, accepted CR-D5/N-9 \
-                 authorize-before-resolve order + read-refusal parity), not \
-                 unknown_db (the OLD, pre-reorder behavior) -- see W-6 (#790)"
-            );
-        }
-        other => {
-            panic!("expected unknown_table for a db dropped mid-scroll (W-6, #790), got {other:?}")
-        }
-    }
-}

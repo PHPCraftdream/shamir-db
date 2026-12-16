@@ -95,9 +95,15 @@ async fn separate_table_index_occupies_ids_but_named_select_converges() {
     let leader = database().await;
     let follower = database().await;
     let mut ddl = Batch::new();
+    let (resolver, scope) = field_scope(&follower, "app", "main", &["zzz"]).await;
+    ddl.scopes([scope]);
     ddl.create_index(
         "index",
-        create_index("zzz", "local").repo("main").field("zzz"),
+        create_index("zzz", "local")
+            .repo("main")
+            .field("zzz")
+            .build(&*resolver)
+            .expect("index op"),
     );
     let response = follower
         .execute_as(owner(), "app", &ddl.build())
@@ -150,7 +156,7 @@ async fn separate_table_index_occupies_ids_but_named_select_converges() {
         .unwrap();
     assert_eq!(
         response.transaction().unwrap().status,
-        shamir_query_types::ops::batch::TransactionStatus::Committed
+        shamir_query_types::batch::TransactionStatus::Committed
     );
     let leader_repo = leader.get_db("app").unwrap().get_repo("main").unwrap();
     let leader_manager = leader_repo.repo_interner().await.unwrap();

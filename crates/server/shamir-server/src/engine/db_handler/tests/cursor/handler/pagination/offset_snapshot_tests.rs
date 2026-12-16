@@ -41,7 +41,12 @@ async fn offset_path_no_order_by_full_pagination_every_row_once() {
     let session = alice_session();
 
     let query = ReadQuery::new("items"); // no .order_by(...) at all
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 3).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 3).await,
+    )
+    .await;
     let (cursor_id, mut seen_vs) = match resp {
         DbResponse::CursorPage {
             cursor_id,
@@ -100,7 +105,12 @@ async fn offset_path_multi_column_order_by_falls_back_correctly() {
         shamir_query_types::read::OrderByItem::asc("v"),
         shamir_query_types::read::OrderByItem::asc("id"),
     ]));
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 3).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 3).await,
+    )
+    .await;
     let (cursor_id, mut seen_vs) = match resp {
         DbResponse::CursorPage {
             cursor_id,
@@ -161,7 +171,12 @@ async fn offset_path_varying_page_size_across_fetch_next_calls() {
     let session = alice_session();
 
     let query = ReadQuery::new("items"); // no ORDER BY -> offset path
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 2).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 2).await,
+    )
+    .await;
     let (cursor_id, mut seen_vs) = match resp {
         DbResponse::CursorPage {
             cursor_id,
@@ -262,7 +277,12 @@ async fn offset_path_concurrent_fetch_next_same_cursor_serializes_disjoint_pages
     let session = alice_session();
 
     let query = ReadQuery::new("items"); // no ORDER BY -> offset path
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 2).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 2).await,
+    )
+    .await;
     let (cursor_id, mut seen_vs) = match resp {
         DbResponse::CursorPage {
             cursor_id,
@@ -387,7 +407,12 @@ async fn keyset_eligible_but_unprojected_order_by_field_falls_back_to_offset_cor
     let query = ReadQuery::new("items")
         .select(Select::fields(["id"]))
         .order_by(OrderBy::asc("v"));
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 3).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 3).await,
+    )
+    .await;
     let (cursor_id, mut seen_ids) = match resp {
         DbResponse::CursorPage {
             cursor_id,
@@ -483,7 +508,12 @@ async fn cursor_still_returns_a_row_deleted_mid_scroll() {
     // rows (v = 0..5), ordered so the delete target (v=2) is not yet fetched
     // after the first page.
     let query = ReadQuery::new("items").order_by(OrderBy::asc("v"));
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 2).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 2).await,
+    )
+    .await;
     let cursor_id = match resp {
         DbResponse::CursorPage {
             cursor_id, page, ..
@@ -579,7 +609,12 @@ async fn cursor_keeps_pinned_value_for_a_row_updated_mid_scroll() {
     let session = alice_session();
 
     let query = ReadQuery::new("items").order_by(OrderBy::asc("v"));
-    let resp = send(&handler, &session, create_cursor_req(&handler, query, 2).await).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 2).await,
+    )
+    .await;
     let cursor_id = match resp {
         DbResponse::CursorPage {
             cursor_id, page, ..
