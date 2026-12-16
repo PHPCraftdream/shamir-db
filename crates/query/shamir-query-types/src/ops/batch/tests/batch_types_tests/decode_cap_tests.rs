@@ -14,6 +14,7 @@ use crate::batch::{
 };
 use crate::read::OpSlot;
 use crate::wire::codec::{wire_decode, wire_encode};
+use crate::wire::preflight::numeric_caps::NumericPreflightError;
 use crate::wire::CURRENT_QUERY_LANG_VERSION;
 use crate::write::InsertOp;
 use crate::TableRef;
@@ -210,7 +211,7 @@ fn rv_collections_da7d2cd3_stream_preflight_counts_nested_duplicate_aliases() {
         matches!(
             error,
             crate::wire::preflight::RequestDecodeError::NumericCaps(
-                crate::wire::preflight::NumericPreflightError::AliasCapExceeded(_)
+                NumericPreflightError::AliasCapExceeded(_)
             )
         ),
         "unexpected nested over-cap refusal: {error:?}"
@@ -270,7 +271,7 @@ fn rv_collections_da7d2cd3_stream_preflight_valid_batch_controls() {
             map.end()
         }
     }
-    let nil = wire_encode(&RequestEnvelope(&ExplicitNilBatch { queries }))
+    let nil = wire_encode(&RequestEnvelope(&ExplicitNilBatch { queries: &queries }))
         .expect("numeric request with explicit nil member 9 must encode");
     assert!(crate::wire::preflight::decode_db_request(&nil).is_ok());
 }
@@ -346,7 +347,7 @@ fn rv_collections_da7d2cd3_queries_over_cap_rejected() {
         matches!(
             preflight,
             crate::wire::preflight::RequestDecodeError::NumericCaps(
-                crate::wire::preflight::NumericPreflightError::AliasCapExceeded(_)
+                NumericPreflightError::AliasCapExceeded(_)
             )
         ),
         "unexpected numeric preflight refusal: {preflight:?}"
@@ -373,7 +374,7 @@ fn rv_collections_da7d2cd3_interner_epochs_over_cap_rejected() {
         matches!(
             preflight,
             crate::wire::preflight::RequestDecodeError::NumericCaps(
-                crate::wire::preflight::NumericPreflightError::AliasCapExceeded(_)
+                NumericPreflightError::AliasCapExceeded(_)
             )
         ),
         "unexpected numeric preflight refusal: {preflight:?}"
@@ -402,7 +403,7 @@ fn rv_collections_da7d2cd3_return_only_over_cap_rejected() {
         matches!(
             preflight,
             crate::wire::preflight::RequestDecodeError::NumericCaps(
-                crate::wire::preflight::NumericPreflightError::AliasCapExceeded(_)
+                NumericPreflightError::AliasCapExceeded(_)
             )
         ),
         "unexpected numeric preflight refusal: {preflight:?}"
@@ -478,7 +479,7 @@ fn rv_collections_da7d2cd3_duplicate_keys_over_cap_rejected() {
         matches!(
             preflight,
             crate::wire::preflight::RequestDecodeError::NumericCaps(
-                crate::wire::preflight::NumericPreflightError::AliasCapExceeded(_)
+                NumericPreflightError::AliasCapExceeded(_)
             )
         ),
         "unexpected duplicate-key preflight refusal: {preflight:?}"
@@ -565,7 +566,7 @@ fn rv_collections_da7d2cd3_nested_batch_capped_before_typed_decode() {
         matches!(
             preflight,
             crate::wire::preflight::RequestDecodeError::NumericCaps(
-                crate::wire::preflight::NumericPreflightError::AliasCapExceeded(_)
+                NumericPreflightError::AliasCapExceeded(_)
             )
         ),
         "unexpected nested numeric preflight refusal: {preflight:?}"

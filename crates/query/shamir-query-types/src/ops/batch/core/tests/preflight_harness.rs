@@ -6,8 +6,8 @@
 //! item), and typed-refusal checks. No hand-typed seed bytes: every seed
 //! is serialized from crate types.
 
-use serde::Serialize;
 use serde::ser::SerializeMap;
+use serde::Serialize;
 
 use shamir_collections::TMap;
 use shamir_types::types::value::QueryValue;
@@ -18,8 +18,8 @@ use crate::batch::{
 };
 use crate::read::OpSlot;
 use crate::wire::{
-    CURRENT_QUERY_LANG_VERSION, DbRequest,
-    codec::{StrictIdsError, wire_decode, wire_encode},
+    codec::{wire_decode, wire_encode, StrictIdsError},
+    DbRequest, CURRENT_QUERY_LANG_VERSION,
 };
 
 pub(crate) use super::wire_bytes::*;

@@ -5,9 +5,10 @@
 //! truncation distinguished from actual over-cap collections; a documented `Ok`
 //! whose decoded value is verified is asserted for acceptances.
 
-use crate::wire::preflight::{
-    validate_numeric_request_caps, AliasCollection, NumericPreflightError, RequestDecodeError,
+use crate::wire::preflight::numeric_caps::{
+    validate_numeric_request_caps, AliasCollection, NumericPreflightError,
 };
+use crate::wire::preflight::RequestDecodeError;
 use rmp_serde::decode::Error as RmpError;
 
 use shamir_types::types::value::QueryValue;
@@ -658,7 +659,7 @@ fn q302_string_and_bin_declared_length_inflation_refused_structurally() {
     );
     assert!(
         watched("q302_strlen/bin8_raw_valid", &bin8_body, |bytes| {
-            crate::wire::preflight::validate_numeric_request_caps(bytes)
+            validate_numeric_request_caps(bytes)
         })
         .is_ok(),
         "standalone raw+numeric preflight must structurally accept the unknown member: {}",
