@@ -52,7 +52,7 @@ fn status_roundtrips_json() {
 
 #[test]
 fn get_record_builds_the_typed_request_fields() {
-    let request = get_record("main", "analytics", "events", test_key(), analytics_scope());
+    let request = get_record("main", "analytics", "events", test_key(), [0x02; 16]);
     match request {
         DbRequest::GetRecord {
             db,
@@ -73,7 +73,7 @@ fn get_record_builds_the_typed_request_fields() {
 
 #[test]
 fn get_record_roundtrips_named_msgpack() {
-    let request = get_record("main", "analytics", "events", test_key(), analytics_scope());
+    let request = get_record("main", "analytics", "events", test_key(), [0x02; 16]);
     let bytes = rmp_serde::to_vec_named(&request).expect("get_record encodes");
     let decoded: DbRequest = rmp_serde::from_slice(&bytes).expect("get_record decodes");
     // `DbRequest` has no `PartialEq`: compare the canonical re-encode.
@@ -83,7 +83,7 @@ fn get_record_roundtrips_named_msgpack() {
 
 #[test]
 fn get_record_roundtrips_json() {
-    let request = get_record("main", "analytics", "events", test_key(), analytics_scope());
+    let request = get_record("main", "analytics", "events", test_key(), [0x02; 16]);
     let text = serde_json::to_string(&request).expect("get_record encodes as JSON");
     let decoded: DbRequest = serde_json::from_str(&text).expect("get_record decodes");
     let re_encoded = serde_json::to_string(&decoded).expect("decoded re-encodes");
@@ -97,7 +97,7 @@ fn get_record_roundtrips_json() {
 /// difference is the key's declared length.
 #[test]
 fn get_record_short_key_is_a_typed_decode_error() {
-    let request = get_record("main", "analytics", "events", test_key(), analytics_scope());
+    let request = get_record("main", "analytics", "events", test_key(), [0x02; 16]);
     let bytes = rmp_serde::to_vec_named(&request).expect("get_record encodes");
 
     // Locate the key: bin8 header (0xC4, 0x10) followed by 16 x 0xAB.
@@ -266,7 +266,7 @@ const STATUS_REPLY_FRAME: &[u8] = &[
 ];
 
 #[test]
-fn get_record_decodes_from_hand_written_msgpack() {
+fn get_record_hand_written_frame_without_scopes_is_refused() {
     let decoded: Result<DbRequest, _> = rmp_serde::from_slice(GET_RECORD_FRAME);
     assert!(
         decoded.is_err(),
