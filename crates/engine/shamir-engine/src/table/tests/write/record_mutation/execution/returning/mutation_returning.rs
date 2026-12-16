@@ -178,7 +178,11 @@ async fn test_execute_update_returning_fields_projects() {
         .scoped(Rc::clone(&scope))
         .where_(filter::eq(scope.as_ref(), "status", "active").unwrap())
         .set(doc().set("status", "premium").unwrap())
-        .returning_fields(UpdateReturnMode::Changed, scope.as_ref(), ["name", "status"])
+        .returning_fields(
+            UpdateReturnMode::Changed,
+            scope.as_ref(),
+            ["name", "status"],
+        )
         .unwrap()
         .build()
         .unwrap();

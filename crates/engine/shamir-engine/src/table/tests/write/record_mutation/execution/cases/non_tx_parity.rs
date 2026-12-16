@@ -126,9 +126,8 @@ async fn test_set_nontx_update_parity() {
     let refs = new_map();
     let ctx = FilterContext::new(interner, &refs);
     let read_scope = dict_scope(&table, &["name"]).await;
-    let query = crate::query::read::ReadQuery::new("users").filter(
-        filter::eq(read_scope.as_ref(), "name", "Alice").unwrap(),
-    );
+    let query = crate::query::read::ReadQuery::new("users")
+        .filter(filter::eq(read_scope.as_ref(), "name", "Alice").unwrap());
     let read = table.read(&query, &ctx).await.unwrap();
     assert_eq!(read.records.len(), 1);
     let stored = &read.records[0];

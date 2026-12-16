@@ -31,7 +31,9 @@ use shamir_index::base_index::index_record_key::IndexRecordKey;
 use shamir_index::persistence::{load_index_identity_version, INDEX_IDENTITY_VERSION};
 use shamir_query_builder::write::field_dictionary::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::{select, Query};
-use shamir_query_types::read::FieldId;
+use shamir_query_types::read::QueryRecord;
+use shamir_query_types::read::{FieldId, OutputSlot};
+use shamir_query_types::write::DVal;
 
 const K: u64 = 0xf1357aea2e62a9c5;
 type TestStream = Pin<Box<dyn Stream<Item = Result<Vec<(RecordKey, Bytes)>, DbError>> + Send>>;
@@ -612,14 +614,16 @@ async fn p34_12_engine_count_fast_path_matches_scan() {
             .read(&query(scope.clone(), scan_field, scan_value), &ctx)
             .await
             .unwrap();
-        assert_eq!(
-            indexed_result.records[0].get_value_i64("count"),
-            Some(expected)
-        );
-        assert_eq!(
-            scan_result.records[0].get_value_i64("count"),
-            Some(expected)
-        );
+        let indexed_count = match &indexed_result.records[0] {
+            QueryRecord::Projection(values, _) => values.get(&OutputSlot(0)),
+            other => panic!("expected Projection row, got {other:?}"),
+        };
+        assert_eq!(indexed_count, Some(&DVal::Int(expected)));
+        let scan_count = match &scan_result.records[0] {
+            QueryRecord::Projection(values, _) => values.get(&OutputSlot(0)),
+            other => panic!("expected Projection row, got {other:?}"),
+        };
+        assert_eq!(scan_count, Some(&DVal::Int(expected)));
         assert!(
             indexed_result
                 .stats

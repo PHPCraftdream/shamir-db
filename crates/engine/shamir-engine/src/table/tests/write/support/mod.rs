@@ -21,12 +21,16 @@ pub(crate) async fn touch_id(tbl: &TableManager, name: &str) -> Result<u64, Inte
 
 /// Touch every spelling on `tbl`'s interner (registering unknown ones) and
 /// snapshot the resulting ids into an owned builder scope.
-pub(crate) async fn dict_scope(tbl: &TableManager, names: &[&str]) -> std::rc::Rc<dyn FieldResolver> {
+pub(crate) async fn dict_scope(
+    tbl: &TableManager,
+    names: &[&str],
+) -> std::rc::Rc<dyn FieldResolver> {
     let mut dict = LocalFieldDictionary::new();
     for name in names {
         let id = touch_id(tbl, name).await.expect("fixture interner touch");
         dict.touch(name, FieldId::new(id).expect("nonzero fixture field id"))
             .expect("fixture dictionary touch");
     }
+    tbl.interner().persist().await.unwrap();
     std::rc::Rc::new(dict)
 }
