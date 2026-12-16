@@ -327,6 +327,28 @@ fn field_ref_nested_filter_value_is_accepted() {
 }
 
 #[test]
+fn field_ref_output_slot_target_is_accepted() {
+    // The FieldTarget payload {0: 5} names output slot 5 (field-id-wire.md
+    // row 2); the raw layer accepts the target structurally via
+    // walk_field_target, consuming the whole body.
+    let body = &[0x81, 0x07, 0x81, 0x00, 0x81, 0x00, 0x05];
+    let mut cursor = RawCursor::new(body);
+    assert_eq!(walk_filter_value(&mut cursor, 0), Ok(()));
+    assert_eq!(cursor.position(), body.len());
+}
+
+#[test]
+fn field_ref_record_identity_target_is_accepted() {
+    // The FieldTarget payload {1: nil} is the record-identity target
+    // (field-id-wire.md row 3); structurally legal at the raw layer,
+    // consuming the whole body.
+    let body = &[0x81, 0x07, 0x81, 0x00, 0x81, 0x01, 0xc0];
+    let mut cursor = RawCursor::new(body);
+    assert_eq!(walk_filter_value(&mut cursor, 0), Ok(()));
+    assert_eq!(cursor.position(), body.len());
+}
+
+#[test]
 fn tag16_reactive_nested_in_cond_value_compare_is_accepted() {
     // The reactive tag 16 is a real nested `FilterValue` operand in a legal
     // read/filter context: {11: {0: {23: {0: {16: {0: 0}}, 1: 0, 2: {2: 1}}},
