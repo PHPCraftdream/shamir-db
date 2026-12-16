@@ -40,50 +40,12 @@ fn numeric_op_bytes() -> Vec<u8> {
 }
 
 #[test]
-fn query_entry_named_bytes_are_unchanged_for_plain_and_populated_entries() {
-    // Plain entry: flatten(op) + return_result true; after/when/abort skipped.
-    let mut plain_named = vec![0x83u8];
-    plain_named.extend_from_slice(READ_NAMED);
-    plain_named.extend_from_slice(&[
-        0xad, b'r', b'e', b't', b'u', b'r', b'n', b'_', b'r', b'e', b's', b'u', b'l', b't', 0xc3,
-    ]);
-    assert_eq!(rmp_serde::to_vec_named(&plain()).unwrap(), plain_named);
-    assert_eq!(
-        rmp_serde::from_slice::<QueryEntry>(&plain_named).unwrap(),
-        plain()
-    );
-
-    // Every optional field except `when`: return_result false, after, abort_on_skip.
-    let populated = QueryEntry {
-        return_result: false,
-        after: vec![crate::read::OpSlot(0)],
-        abort_on_skip: true,
-        ..plain()
-    };
-    let mut populated_named = vec![0x85u8];
-    populated_named.extend_from_slice(READ_NAMED);
-    populated_named.extend_from_slice(&[
-        0xad, b'r', b'e', b't', b'u', b'r', b'n', b'_', b'r', b'e', b's', b'u', b'l', b't', 0xc2,
-        0xa5, b'a', b'f', b't', b'e', b'r', 0x91, 0xa1, b'x', 0xad, b'a', b'b', b'o', b'r', b't',
-        b'_', b'o', b'n', b'_', b's', b'k', b'i', b'p', 0xc3,
-    ]);
-    assert_eq!(
-        rmp_serde::to_vec_named(&populated).unwrap(),
-        populated_named
-    );
-    assert_eq!(
-        rmp_serde::from_slice::<QueryEntry>(&populated_named).unwrap(),
-        populated
-    );
-}
-
-#[test]
-fn query_entry_named_flatten_shorthand_still_decodes() {
-    // A bare op map (no entry options) decodes with all defaults.
-    let mut shorthand = vec![0x81u8];
-    shorthand.extend_from_slice(READ_NAMED);
-    let decoded: QueryEntry = rmp_serde::from_slice(&shorthand).unwrap();
-    assert_eq!(decoded, plain());
+fn query_entry_refuses_named_only_nested_read_encoding() {
+    // The flattened Read child contains Select, whose named encoding is retired.
+    assert!(rmp_serde::to_vec_named(&plain()).is_err());
+    let mut named = vec![0x81u8];
+    named.extend_from_slice(READ_NAMED);
+    assert!(rmp_serde::from_slice::<QueryEntry>(&named).is_err());
 }
 
 #[test]
@@ -96,6 +58,10 @@ fn query_entry_numeric_ids_keep_gaps_of_omitted_optionals() {
     let mut plain_numeric = vec![0x82u8, 0x00];
     plain_numeric.extend_from_slice(&op);
     plain_numeric.extend_from_slice(&[0x01, 0xc3]);
+    assert_eq!(
+        plain_numeric,
+        [0x82, 0x00, 0x81, 0x06, 0x81, 0x00, 0xa1, b'x', 0x01, 0xc3]
+    );
     assert_eq!(wire_encode(&numeric_entry()).unwrap(), plain_numeric);
     assert_eq!(
         wire_decode::<QueryEntry>(&plain_numeric).unwrap(),

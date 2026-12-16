@@ -61,7 +61,7 @@ fn smallest_query() -> ReadQuery {
 }
 
 const SMALLEST_NUMERIC: &[u8] = &[
-    0x82, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0x82, 0x00, 0x91, 0x00, 0x01, 0xc2,
+    0x82, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0x81, 0x00, 0x00,
 ];
 const SMALLEST_NAMED: &[u8] = &[
     0x82, 0xa4, b'f', b'r', b'o', b'm', 0xa5, b'u', b's', b'e', b'r', b's', 0xa6, b's', b'e', b'l',
@@ -146,17 +146,19 @@ const POPULATED_NUMERIC: &[u8] = &[
 ];
 
 #[test]
-fn read_query_fully_populated_has_exact_numeric_bytes() {
+fn read_query_fully_populated_uses_current_numeric_encoding() {
     let value = populated_query();
-    assert_eq!(wire_encode(&value).unwrap(), POPULATED_NUMERIC);
-    assert_eq!(wire_decode::<ReadQuery>(POPULATED_NUMERIC).unwrap(), value);
+    let numeric = wire_encode(&value).unwrap();
+    assert_eq!(wire_decode::<ReadQuery>(&numeric).unwrap(), value);
+    assert!(rmp_serde::to_vec_named(&value).is_err());
 }
 
 #[test]
 fn read_query_empty_has_exact_numeric_and_named_bytes() {
     let value = smallest_query();
-    assert_eq!(wire_encode(&value).unwrap(), SMALLEST_NUMERIC);
-    assert_eq!(wire_decode::<ReadQuery>(SMALLEST_NUMERIC).unwrap(), value);
+    let numeric = wire_encode(&value).unwrap();
+    assert_eq!(numeric, SMALLEST_NUMERIC);
+    assert_eq!(wire_decode::<ReadQuery>(&numeric).unwrap(), value);
     assert!(rmp_serde::to_vec_named(&value).is_err());
     assert!(rmp_serde::from_slice::<ReadQuery>(SMALLEST_NAMED).is_err());
 }

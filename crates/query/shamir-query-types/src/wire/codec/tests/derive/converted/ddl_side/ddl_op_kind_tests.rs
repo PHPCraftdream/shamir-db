@@ -193,19 +193,13 @@ fn ddl_op_kind_variants_have_exact_numeric_and_named_bytes() {
             },
             RENAME_INDEX2,
         ),
-        (DdlOpKind::Other, DdlOpKindTwin::Other, &[0x81, 0x0a][..]),
+        (DdlOpKind::Other, DdlOpKindTwin::Other, &[0x0a][..]),
     ];
 
     assert_eq!(cases.len(), 11);
     for (value, twin, golden) in cases {
-        let named = rmp_serde::to_vec_named(&value).unwrap();
-        assert_eq!(named, rmp_serde::to_vec_named(&twin).unwrap());
-        let named_decoded = rmp_serde::from_slice::<DdlOpKind>(&named).unwrap();
-        assert_eq!(named_decoded, value);
-        let twin_decoded = rmp_serde::from_slice::<DdlOpKindTwin>(&named).unwrap();
-        assert_eq!(twin_decoded, twin);
-        assert_eq!(rmp_serde::to_vec_named(&twin_decoded).unwrap(), named);
-        assert_eq!(rmp_serde::to_vec_named(&named_decoded).unwrap(), named);
+        assert!(rmp_serde::to_vec_named(&value).is_err());
+        assert!(rmp_serde::to_vec_named(&twin).is_err());
         assert_eq!(wire_encode(&value).unwrap(), golden);
         assert_eq!(wire_decode::<DdlOpKind>(golden).unwrap(), value);
     }

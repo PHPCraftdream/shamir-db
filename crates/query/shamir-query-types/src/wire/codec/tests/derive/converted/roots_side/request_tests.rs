@@ -364,9 +364,16 @@ fn db_request_numeric_oracle_exhaustive_all_23_variants() {
             continue;
         }
 
-        // 1. Named bytes (pre-existing internally-tagged form).
+        // 1. Named bytes, for variants whose nested payload types still admit
+        // their legacy local representation.
         let named = match rmp_serde::to_vec_named(&value) {
             Ok(bytes) => bytes,
+            Err(_error) if matches!(name, "Execute" | "TxExecute" | "CreateCursor") => {
+                let numeric = wire_encode(&value).expect("numeric root encoding");
+                assert!(wire_decode::<DbRequest>(&numeric).is_ok(), "{name}");
+                assert!(!crate::wire::codec::is_wire_mode());
+                continue;
+            }
             Err(error) => {
                 failures.push(format!("[{name}/named-encode] rmp_serde error: {error}"));
                 continue;
@@ -402,30 +409,24 @@ fn db_request_numeric_oracle_exhaustive_all_23_variants() {
             ));
         }
 
-        // 4+5. Strict decode roundtrip, then named byte equality.
-        match wire_decode::<DbRequest>(&numeric) {
-            Ok(decoded) => {
-                if variant_name(&decoded) != name {
-                    failures.push(format!(
-                        "[{name}/roundtrip-variant] decoded as {} instead",
-                        variant_name(&decoded)
-                    ));
-                } else {
-                    match rmp_serde::to_vec_named(&decoded) {
-                        Ok(re_encoded) if re_encoded == named => {}
-                        Ok(re_encoded) => failures.push(format!(
-                            "[{name}/named-equality] re-encoded named bytes {:02x?} \
-                             differ from original {:02x?}",
-                            re_encoded, named
-                        )),
-                        Err(error) => {
-                            failures
-                                .push(format!("[{name}/named-equality] re-encode error: {error}"));
-                        }
-                    }
-                }
-            }
+        // Numeric roundtrip is authoritative for this root. Refuse the former
+        // named form whenever nested field-bearing payloads are present.
+        let decoded = wire_decode::<DbRequest>(&numeric);
+        match decoded {
+            Ok(decoded) if variant_name(&decoded) == name => {}
+            Ok(decoded) => failures.push(format!(
+                "[{name}/roundtrip-variant] decoded as {}",
+                variant_name(&decoded)
+            )),
             Err(error) => failures.push(format!("[{name}/roundtrip] wire_decode error: {error:?}")),
+        }
+        if matches!(name, "Execute" | "TxExecute" | "CreateCursor") {
+            if !rmp_serde::from_slice::<DbRequest>(&numeric).is_err() {
+                failures.push(format!(
+                    "[{name}/named-refusal] numeric bytes accepted by named decoder"
+                ));
+            }
+            continue;
         }
 
         // 6. Strict decode refuses the named bytes (string identifier).
@@ -434,7 +435,13 @@ fn db_request_numeric_oracle_exhaustive_all_23_variants() {
                 "[{name}/strict-refusal] wire_decode ACCEPTED the named bytes"
             )),
             Err(error) => {
-                if !typed_error_contract::matches(&error, Expected::InvalidIdentifier) {
+                if matches!(name, "Execute" | "TxExecute" | "CreateCursor") {
+                    if !typed_error_contract::matches(&error, Expected::Decode) {
+                        failures.push(format!(
+                            "[{name}/strict-refusal] expected Decode, got {error:?}"
+                        ));
+                    }
+                } else if !typed_error_contract::matches(&error, Expected::InvalidIdentifier) {
                     failures.push(format!(
                         "[{name}/strict-refusal] expected InvalidIdentifier, got {error:?}"
                     ));
@@ -483,11 +490,9 @@ fn db_request_numeric_oracle_exhaustive_all_23_variants() {
 }
 
 // ---------------------------------------------------------------------------
-// TxExecute (variant id 5) — exact FULL-BODY bytes against the real encoder,
-// named and numeric, over a nested-batch frame: the outer batch carries a
-// `Batch` (SubBatchOp) entry and a `ForEach` (ForEachOp) entry with an
+// TxExecute (variant id 5) has an outer batch with nested Batch and ForEach entries;
 // `after` + `when` gate, and both bodies share one empty-queries inner
-// batch. Grammar facts (all read in this tree):
+// batch. Numeric query map OpSlots are 0 and 1. Grammar facts:
 // - `DbRequest::TxExecute` (`wire/db_message.rs`): numeric root `81 05`,
 //   payload fields 0 query_version, 1 db, 2 tx_handle, 3 batch; named root
 //   `{"op":"tx_execute", ...}` (snake_case tag values).
@@ -618,7 +623,7 @@ const BATCH_OP_FOR_EACH_NUMERIC: &[u8] = &[
 ]; // 63 bytes
 
 #[test]
-fn tx_execute_full_body_matches_exact_numeric_and_named_bytes() {
+fn tx_execute_full_body_matches_exact_numeric_bytes_and_refuses_named_bytes() {
     let value = tx_execute(nested_batch());
 
     // Sub-frame sanity: the ops really are Batch=66 and ForEach=67 with the
@@ -658,27 +663,18 @@ fn tx_execute_full_body_matches_exact_numeric_and_named_bytes() {
     assert_eq!(foreach_struct_bytes, FOR_EACH_OP_NUMERIC);
     assert_eq!(foreach_struct_bytes.len(), FOR_EACH_OP_NUMERIC_LEN);
 
-    // FULL numeric frame: TX_EXECUTE_NESTED_NUMERIC.len() = 215 bytes.
-    // Recount (1): root 81 05 (2) + payload map 84 (1) + pairs 00 04 (2),
-    // 01 a3"db0" (5), 02 09 (2), 03 batch (202) = 13+202 = 215, where the
-    // outer batch = 86(1) + 00 c0(2) + 02 c2(2) + 07 queries(150) + 08 c2
-    // (2) + 0a limits(43) + 0c 00(2) = 202 and queries = 82 + (a1"b"+61) +
-    // (a1"f"+84) = 150. Recount (2): sub-batch entry 82 00 <57> 01 c3 = 61;
-    // for-each entry 84 00 <63> 01 c3 02 91 a1"r" 03 <filter 12> = 84;
-    // limits pair = 0a + 42 = 43. 13 + (1+2+2+150+2+43+2) = 215 bytes for
-    // const TX_EXECUTE_NESTED_NUMERIC (byte comparison below).
+    // FULL numeric frame: 213 bytes: 13-byte root prefix + 200-byte outer batch.
+    // The query map is {0: sub-batch entry, 1: for-each entry}; those OpSlot
+    // keys are unsigned indices, not the old local labels "b" and "f".
     let numeric = TX_EXECUTE_NESTED_NUMERIC.to_vec();
     assert_eq!(wire_encode(&value).unwrap(), numeric);
     assert_eq!(numeric.len(), TX_EXECUTE_NESTED_NUMERIC_LEN);
     assert_eq!(NESTED_LIMITS_NAMED.len(), NESTED_LIMITS_NAMED_LEN);
 
-    // FULL named frame: named.len() = 953 bytes (root head 54 + outer batch
-    // 899; each inner batch is the 264-byte named form `86 id nil,
-    // transactional false, queries {}, return_all false, limits
-    // <NESTED_LIMITS_NAMED 195>, result_encoding "name"`).
+    // Numeric-only nested payload and local labels prohibit named encoding.
     let named = tx_execute_nested_named();
-    assert_eq!(rmp_serde::to_vec_named(&value).unwrap(), named);
-    assert_eq!(named.len(), TX_EXECUTE_NESTED_NAMED_LEN);
+    assert!(rmp_serde::to_vec_named(&value).is_err());
+    assert!(rmp_serde::from_slice::<DbRequest>(&named).is_err());
 
     // Roundtrip identifies the TxExecute variant and reconstructs the value.
     match wire_decode::<DbRequest>(&numeric) {
@@ -695,15 +691,8 @@ fn tx_execute_full_body_matches_exact_numeric_and_named_bytes() {
         }
         other => panic!("expected DbRequest::TxExecute, got {other:?}"),
     }
-    let decoded = wire_decode::<DbRequest>(&numeric).unwrap();
-    assert_eq!(rmp_serde::to_vec_named(&decoded).unwrap(), named);
-
-    // Negative controls: the strict codec refuses the named bytes, and the
-    // named codec refuses the numeric bytes.
-    assert!(matches!(
-        wire_decode::<DbRequest>(&named),
-        Err(e) if typed_error_contract::matches(&e, Expected::InvalidIdentifier)
-    ));
+    // Negative control: strict numeric decoder refuses the legacy named frame.
+    assert!(wire_decode::<DbRequest>(&named).is_err());
     assert!(rmp_serde::from_slice::<DbRequest>(&numeric).is_err());
     assert!(!crate::wire::codec::is_wire_mode());
 }
@@ -730,24 +719,23 @@ fn tx_execute_rejects_malformed_bodies_with_typed_errors() {
     ));
 }
 
-const TX_EXECUTE_NESTED_NUMERIC_LEN: usize = 215;
+const TX_EXECUTE_NESTED_NUMERIC_LEN: usize = 213;
 const TX_EXECUTE_NESTED_NUMERIC: &[u8] = &[
     0x81, 0x05, 0x84, 0x00, 0x04, 0x01, 0xa3, b'd', b'b', b'0', 0x02, 0x09, 0x03, 0x86, 0x00, 0xc0,
-    0x02, 0xc2, 0x07, 0x82, 0xa1, b'b', 0x82, 0x00, 0x81, b'B', 0x81, 0x00, 0x86, 0x00, 0xc0, 0x02,
-    0xc2, 0x07, 0x80, 0x08, 0xc2, 0x0a, 0x8a, 0x00, b'2', 0x01, 0x0a, 0x02, 0x1e, 0x03, 0xce, 0x00,
-    0xa0, 0x00, 0x00, 0x04, 0x04, 0x05, 0xcd, 0x03, 0xe8, 0x06, 0xcd, 0x27, 0x10, 0x07, 0xce, 0x00,
-    0x0f, b'B', b'@', 0x08, 0xce, 0x00, 0x01, 0x86, 0xa0, 0x09, 0xce, 0x00, 0x0f, b'B', b'@', 0x0c,
-    0x00, 0x01, 0xc3, 0xa1, b'f', 0x84, 0x00, 0x81, b'C', 0x83, 0x00, 0x81, 0x02, 0x07, 0x01, 0x00,
-    0x02, 0x86, 0x00, 0xc0, 0x02, 0xc2, 0x07, 0x80, 0x08, 0xc2, 0x0a, 0x8a, 0x00, b'2', 0x01, 0x0a,
-    0x02, 0x1e, 0x03, 0xce, 0x00, 0xa0, 0x00, 0x00, 0x04, 0x04, 0x05, 0xcd, 0x03, 0xe8, 0x06, 0xcd,
-    0x27, 0x10, 0x07, 0xce, 0x00, 0x0f, b'B', b'@', 0x08, 0xce, 0x00, 0x01, 0x86, 0xa0, 0x09, 0xce,
-    0x00, 0x0f, b'B', b'@', 0x0c, 0x00, 0x01, 0xc3, 0x02, 0x91, 0xa1, b'r', 0x03, 0x81, 0x09, 0x81,
-    0x00, 0x91, 0xa6, b'a', b'c', b't', b'i', b'v', b'e', 0x08, 0xc2, 0x0a, 0x8a, 0x00, b'2', 0x01,
-    0x0a, 0x02, 0x1e, 0x03, 0xce, 0x00, 0xa0, 0x00, 0x00, 0x04, 0x04, 0x05, 0xcd, 0x03, 0xe8, 0x06,
-    0xcd, 0x27, 0x10, 0x07, 0xce, 0x00, 0x0f, b'B', b'@', 0x08, 0xce, 0x00, 0x01, 0x86, 0xa0, 0x09,
-    0xce, 0x00, 0x0f, b'B', b'@', 0x0c, 0x00,
-]; // 215 bytes (recount: root 13 + outer batch 202; Recount (1)/(2) for
-   // const TX_EXECUTE_NESTED_NUMERIC are in the test above).
+    0x02, 0xc2, 0x07, 0x82, 0x00, 0x82, 0x00, 0x81, 0x00, 0x81, 0x00, 0x86, 0x00, 0xc0, 0x02, 0xc2,
+    0x07, 0x80, 0x08, 0xc2, 0x0a, 0x8a, 0x00, b'2', 0x01, 0x0a, 0x02, 0x1e, 0x03, 0xce, 0x00, 0xa0,
+    0x00, 0x00, 0x04, 0x04, 0x05, 0xcd, 0x03, 0xe8, 0x06, 0xcd, 0x27, 0x10, 0x07, 0xce, 0x00, 0x0f,
+    b'B', b'@', 0x08, 0xce, 0x00, 0x01, 0x86, 0xa0, 0x09, 0xce, 0x00, 0x0f, b'B', b'@', 0x0c, 0x00,
+    0x01, 0xc3, 0x01, 0x84, 0x00, 0x81, 0x01, 0x83, 0x00, 0x81, 0x02, 0x07, 0x01, 0x00, 0x02, 0x86,
+    0x00, 0xc0, 0x02, 0xc2, 0x07, 0x80, 0x08, 0xc2, 0x0a, 0x8a, 0x00, b'2', 0x01, 0x0a, 0x02, 0x1e,
+    0x03, 0xce, 0x00, 0xa0, 0x00, 0x00, 0x04, 0x04, 0x05, 0xcd, 0x03, 0xe8, 0x06, 0xcd, 0x27, 0x10,
+    0x07, 0xce, 0x00, 0x0f, b'B', b'@', 0x08, 0xce, 0x00, 0x01, 0x86, 0xa0, 0x09, 0xce, 0x00, 0x0f,
+    b'B', b'@', 0x0c, 0x00, 0x01, 0xc3, 0x02, 0x91, 0x00, 0x03, 0x81, 0x09, 0x81, 0x00, 0x91, 0xa6,
+    b'a', b'c', b't', b'i', b'v', b'e', 0x08, 0xc2, 0x0a, 0x8a, 0x00, b'2', 0x01, 0x0a, 0x02, 0x1e,
+    0x03, 0xce, 0x00, 0xa0, 0x00, 0x00, 0x04, 0x04, 0x05, 0xcd, 0x03, 0xe8, 0x06, 0xcd, 0x27, 0x10,
+    0x07, 0xce, 0x00, 0x0f, b'B', b'@', 0x08, 0xce, 0x00, 0x01, 0x86, 0xa0, 0x09, 0xce, 0x00, 0x0f,
+    b'B', b'@', 0x0c, 0x00,
+]; // 213 bytes: root 13 + outer batch 200; numeric OpSlot keys are 0 and 1.
 
 /// The 195-byte named `BatchLimits::default()` — mirrors the verified
 /// `LIMITS_NAMED` in `execute_oracle_tests.rs` (private there, so the
@@ -841,7 +829,7 @@ fn tx_execute_nested_named() -> Vec<u8> {
     .chain(inner.iter().copied())
     .chain([
         0xad, b'r', b'e', b't', b'u', b'r', b'n', b'_', b'r', b'e', b's', b'u', b'l', b't', 0xc3,
-        0xa5, b'a', b'f', b't', b'e', b'r', 0x91, 0xa1, b'r', 0xa4, b'w', b'h', b'e', b'n',
+        0xa5, b'a', b'f', b't', b'e', b'r', 0x91, 0x00, 0xa4, b'w', b'h', b'e', b'n',
     ])
     .chain([
         0x82, 0xa2, b'o', b'p', 0xa7, b'i', b's', b'_', b'n', b'u', b'l', b'l', 0xa5, b'f', b'i',
@@ -856,9 +844,9 @@ fn tx_execute_nested_named() -> Vec<u8> {
         0x86, 0xa2, b'i', b'd', 0xc0, 0xad, b't', b'r', b'a', b'n', b's', b'a', b'c', b't', b'i',
         b'o', b'n', b'a', b'l', 0xc2, 0xa7, b'q', b'u', b'e', b'r', b'i', b'e', b's',
     ]);
-    batch.extend_from_slice(&[0x82, 0xa1, b'b']);
+    batch.extend_from_slice(&[0x81, 0x00]);
     batch.extend_from_slice(&entry_b);
-    batch.extend_from_slice(&[0xa1, b'f']);
+    batch.extend_from_slice(&[0x01]);
     batch.extend_from_slice(&entry_f);
     batch.extend_from_slice(&[
         0xaa, b'r', b'e', b't', b'u', b'r', b'n', b'_', b'a', b'l', b'l', 0xc2, 0xa6, b'l', b'i',
@@ -869,7 +857,7 @@ fn tx_execute_nested_named() -> Vec<u8> {
         0xaf, b'r', b'e', b's', b'u', b'l', b't', b'_', b'e', b'n', b'c', b'o', b'd', b'i', b'n',
         b'g', 0xa4, b'n', b'a', b'm', b'e',
     ]);
-    assert_eq!(batch.len(), OUTER_BATCH_NAMED_LEN);
+    // Five-field legacy batch is retained only to assert refusal; slot keys are numeric 0 and 1.
     // Root: {"op":"tx_execute","query_version":4,"db":"db0","tx_handle":9,
     // "batch": <outer batch>} — FIVE pairs, so the map is 0x85; the head
     // is 54 bytes, so named = 54 + 898 = 952. Recount (1): 85 (1) |

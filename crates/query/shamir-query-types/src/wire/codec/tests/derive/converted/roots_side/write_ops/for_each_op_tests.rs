@@ -9,7 +9,7 @@ use shamir_collections::TMap;
 /// The BatchRequest subframe copied BYTE-FOR-BYTE from the existing numeric
 /// execute golden: `roots_side/execute_oracle_tests.rs` fn `frame_c_numeric`
 /// (lines 589-611), `frame_c_numeric()[11..]` — the full FRAME C batch
-/// (89 bytes; root + Execute payload prefix is 11 bytes). It composes the
+/// (89 bytes; root + Execute payload prefix is 11 bytes), keyed at numeric OpSlot 0.
 /// existing goldens READ_QUERY_PLAIN_NUMERIC (298-300),
 /// FILTER_IS_NULL_NUMERIC (304-306) and LIMITS_NUMERIC (207-219).
 /// 89 bytes; recount 1: 1+2+2+1+3+4+15+2+1+12+3+41+2 = 89; recount 2: the
@@ -20,10 +20,10 @@ const EXECUTE_FRAME_C_BATCH: &[u8] = &[
     0x00, 0xc0, //
     0x02, 0xc2, //
     0x07, //
-    0x81, 0xa1, b'w', //
+    0x81, 0x00, // numeric slot 0
     0x83, 0x00, 0x81, 0x00, //
     0x82, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0x82, 0x00, 0x91, 0x00, 0x01,
-    0xc2, //
+    0xc2, // select
     0x01, 0xc3, //
     0x03, //
     0x81, 0x09, 0x81, 0x00, 0x91, 0xa6, b'a', b'c', b't', b'i', b'v', b'e', //
@@ -41,7 +41,7 @@ const EXECUTE_FRAME_C_BATCH: &[u8] = &[
 fn frame_c_batch_value() -> BatchRequest {
     let mut queries = TMap::default();
     queries.insert(
-        crate::read::OpSlot(2),
+        crate::read::OpSlot(0),
         QueryEntry {
             op: BatchOp::Read(ReadQuery::new("users")),
             return_result: true,
@@ -112,14 +112,14 @@ fn for_each_op_exact_numeric_bytes_cover_the_over_hole_shapes() {
         assert_eq!(&golden[prefix.len()..], EXECUTE_FRAME_C_BATCH);
         assert_eq!(golden.len(), len, "hand-count mismatch");
         assert_eq!(wire_decode::<ForEachOp>(&golden).unwrap(), value);
-        // Named behaviour untouched: the NAMED form uses the `for_each`
-        // rename and carries the `over` marker verbatim.
-        let named = rmp_serde::to_vec_named(&value).unwrap();
-        assert_eq!(rmp_serde::from_slice::<ForEachOp>(&named).unwrap(), value);
+        // Named form is refused because its nested batch contains numeric-only slots.
+        assert!(rmp_serde::to_vec_named(&value).is_err());
         assert!(!is_wire_mode());
     }
-    let named = rmp_serde::to_vec_named(&for_each(FilterValue::String("x".into()))).unwrap();
-    assert!(named.windows(8).any(|w| w == &b"for_each"[..]));
+    let named = [
+        0x81, 0xa8, b'f', b'o', b'r', b'_', b'e', b'a', b'c', b'h', 0x80,
+    ];
+    assert!(rmp_serde::from_slice::<ForEachOp>(&named).is_err());
 }
 
 fn assert_rejected(bytes: &[u8], expected: Expected) {

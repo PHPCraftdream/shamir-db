@@ -137,7 +137,7 @@ fn assert_error(bytes: &[u8], expected: Expected) {
 #[test]
 fn select_expr_requires_unsigned_numeric_ids_and_well_formed_single_entry_payloads() {
     // Empty/scalar/array outer shapes and a bare payload id are not variant maps.
-    assert_error(&[0x80], Expected::InvalidShape);
+    assert_error(&[0x80], Expected::Decode);
     assert_error(&[0xc0], Expected::InvalidShape);
     assert_error(&[0x90], Expected::InvalidShape);
     assert_error(&[0x00], Expected::InvalidShape);

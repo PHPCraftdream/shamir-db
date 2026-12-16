@@ -1,4 +1,4 @@
-use crate::read::{QueryRecord, QueryResult, ReadQuery};
+use crate::read::{DVal, QueryRecord, QueryResult, ReadQuery};
 use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 use crate::wire::{CursorId, DbRequest, DbResponse};
 use shamir_types::types::value::QueryValue;
@@ -29,7 +29,7 @@ const CREATE_CURSOR_NAMED: &[u8] = &[
 ];
 
 #[test]
-fn create_cursor_root_has_exact_numeric_and_named_bytes() {
+fn create_cursor_root_has_exact_numeric_bytes_and_named_refusal() {
     let request = DbRequest::CreateCursor {
         query_version: crate::wire::db_message::CURRENT_QUERY_LANG_VERSION,
         db: "db0".into(),
@@ -42,19 +42,12 @@ fn create_cursor_root_has_exact_numeric_and_named_bytes() {
         DbRequest::CreateCursor { query_version: 4, db, query: decoded, page_size: 50 }
             if db == "db0" && decoded == query()
     ));
-    assert_eq!(
-        rmp_serde::to_vec_named(&request).unwrap(),
-        CREATE_CURSOR_NAMED
-    );
-    assert!(matches!(
-        rmp_serde::from_slice::<DbRequest>(CREATE_CURSOR_NAMED).unwrap(),
-        DbRequest::CreateCursor { query_version: 4, db, query: decoded, page_size: 50 }
-            if db == "db0" && decoded == query()
-    ));
+    assert!(rmp_serde::to_vec_named(&request).is_err());
+    assert!(rmp_serde::from_slice::<DbRequest>(CREATE_CURSOR_NAMED).is_err());
 }
 
 #[test]
-fn cursor_page_empty_and_populated_have_exact_numeric_and_named_bytes() {
+fn cursor_page_empty_and_populated_numeric_bytes_and_named_refusal() {
     let empty = DbResponse::CursorPage {
         cursor_id: CursorId(42),
         page: Box::new(page(vec![])),
@@ -73,18 +66,17 @@ fn cursor_page_empty_and_populated_have_exact_numeric_and_named_bytes() {
     assert!(
         matches!(wire_decode::<DbResponse>(EMPTY_NUMERIC).unwrap(), DbResponse::CursorPage { cursor_id: CursorId(42), page: decoded, has_more: false } if *decoded == page(vec![]))
     );
-    assert_eq!(rmp_serde::to_vec_named(&empty).unwrap(), EMPTY_NAMED);
-    assert!(
-        matches!(rmp_serde::from_slice::<DbResponse>(EMPTY_NAMED).unwrap(), DbResponse::CursorPage { cursor_id: CursorId(42), page: decoded, has_more: false } if *decoded == page(vec![]))
-    );
+    assert!(rmp_serde::to_vec_named(&empty).is_err());
+    assert!(rmp_serde::from_slice::<DbResponse>(EMPTY_NAMED).is_err());
 
     let populated = DbResponse::CursorPage {
         cursor_id: CursorId(42),
-        page: Box::new(page(vec![QueryRecord::Direct(QueryValue::Int(7))])),
+        page: Box::new(page(vec![QueryRecord::Result(DVal::Int(7), None)])),
         has_more: true,
     };
     const POPULATED_NUMERIC: &[u8] = &[
-        0x81, 0x16, 0x83, 0x00, 0x2a, 0x01, 0x81, 0x01, 0x91, 0x07, 0x02, 0xc3,
+        0x81, 0x16, 0x83, 0x00, 0x2a, 0x01, 0x81, 0x01, 0x91, 0x81, 0x18, 0x81, 0x00, 0x07, 0x02,
+        0xc3,
     ];
     const POPULATED_NAMED: &[u8] = &[
         0x84, 0xa4, b'k', b'i', b'n', b'd', 0xab, b'c', b'u', b'r', b's', b'o', b'r', b'_', b'p',
@@ -94,15 +86,10 @@ fn cursor_page_empty_and_populated_have_exact_numeric_and_named_bytes() {
     ];
     assert_eq!(wire_encode(&populated).unwrap(), POPULATED_NUMERIC);
     assert!(
-        matches!(wire_decode::<DbResponse>(POPULATED_NUMERIC).unwrap(), DbResponse::CursorPage { cursor_id: CursorId(42), page: decoded, has_more: true } if *decoded == page(vec![QueryRecord::Direct(QueryValue::Int(7))]))
+        matches!(wire_decode::<DbResponse>(POPULATED_NUMERIC).unwrap(), DbResponse::CursorPage { cursor_id: CursorId(42), page: decoded, has_more: true } if *decoded == page(vec![QueryRecord::Result(DVal::Int(7), None)]))
     );
-    assert_eq!(
-        rmp_serde::to_vec_named(&populated).unwrap(),
-        POPULATED_NAMED
-    );
-    assert!(
-        matches!(rmp_serde::from_slice::<DbResponse>(POPULATED_NAMED).unwrap(), DbResponse::CursorPage { cursor_id: CursorId(42), page: decoded, has_more: true } if *decoded == page(vec![QueryRecord::Direct(QueryValue::Int(7))]))
-    );
+    assert!(rmp_serde::to_vec_named(&populated).is_err());
+    assert!(rmp_serde::from_slice::<DbResponse>(POPULATED_NAMED).is_err());
 }
 
 #[test]

@@ -189,7 +189,7 @@ fn subscription_source_has_exact_numeric_bytes() {
     let with_filter = SubscriptionSource {
         filter: Some(Filter::Eq {
             field: crate::read::FieldTarget::Source(
-                IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap(),
+                IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap(),
             ),
             value: crate::read::filter::FilterValue::String("y".into()),
         }),
@@ -213,48 +213,41 @@ fn subscription_source_has_exact_numeric_bytes() {
     );
 }
 
-/// Named-mode serialization of a source uses the same fixed numeric member ids,
-/// so it remains round-trippable rather than using field-name aliases.
+/// `SubscriptionSource.filter` is omitted by the named refusal fixture below; its nested field uses id 17.
 #[test]
-fn subscription_types_named_forms_round_trip() {
+fn subscription_types_named_forms_refuse_numeric_nested_source_paths() {
     for action in [
         SubAction::Pause,
         SubAction::Resume,
         SubAction::SetProfile("p".into()),
     ] {
-        let named = rmp_serde::to_vec_named(&action).unwrap();
-        let back: SubAction = rmp_serde::from_slice(&named).unwrap();
-        assert_eq!(back, action);
-        assert_eq!(rmp_serde::to_vec_named(&back).unwrap(), named);
+        assert!(rmp_serde::to_vec_named(&action).is_err());
     }
     for mask in [EventMask::All, EventMask::Put, EventMask::Delete] {
-        let named = rmp_serde::to_vec_named(&mask).unwrap();
-        let back: EventMask = rmp_serde::from_slice(&named).unwrap();
-        assert_eq!(back, mask);
-        assert_eq!(rmp_serde::to_vec_named(&back).unwrap(), named);
+        assert!(rmp_serde::to_vec_named(&mask).is_err());
     }
     let alter = AlterSubscriptionOp {
         alter_subscription: "s".into(),
         action: SubAction::SetProfile("p".into()),
     };
-    let named = rmp_serde::to_vec_named(&alter).unwrap();
-    let back: AlterSubscriptionOp = rmp_serde::from_slice(&named).unwrap();
-    assert_eq!(back, alter);
-    assert_eq!(rmp_serde::to_vec_named(&back).unwrap(), named);
+    assert!(rmp_serde::to_vec_named(&alter).is_err());
 
     let source = SubscriptionSource {
         table: crate::TableRef::new("users"),
         filter: Some(Filter::Eq {
             field: crate::read::FieldTarget::Source(
-                IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap(),
+                IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap(),
             ),
             value: crate::read::filter::FilterValue::String("y".into()),
         }),
         events: EventMask::Put,
     };
-    let named = rmp_serde::to_vec_named(&source).unwrap();
-    let back: SubscriptionSource = rmp_serde::from_slice(&named).unwrap();
-    assert_eq!(back, source);
+    assert!(rmp_serde::to_vec_named(&source).is_err());
+    let named_source = [
+        0x83, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x02, 0x01, 0x04, 0x81, 0x00, 0x82, 0x00,
+        0x91, 0xa1, b'x', 0x01, 0x81, 0x05, 0xa1, b'y',
+    ];
+    assert!(rmp_serde::from_slice::<SubscriptionSource>(&named_source).is_err());
 }
 
 fn assert_sub_action_rejected(bytes: &[u8], expected: Expected) {

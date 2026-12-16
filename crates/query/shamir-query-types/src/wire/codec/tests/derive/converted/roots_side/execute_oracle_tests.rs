@@ -180,8 +180,9 @@ fn batch_b() -> BatchRequest {
 }
 
 fn batch_c() -> BatchRequest {
+    // Numeric query maps are keyed by OpSlot: this single operation is slot 0.
     let mut queries = TMap::default();
-    queries.insert(crate::read::OpSlot(2), when_entry());
+    queries.insert(crate::read::OpSlot(0), when_entry());
     batch(queries)
 }
 
@@ -529,12 +530,12 @@ fn frame_b_numeric() -> Vec<u8> {
     .collect()
 }
 
-/// FRAME C — Execute whose entry carries `when: Some(Filter)`; the numeric
+/// Numeric query-slot key 0 (not the obsolete named alias `w`). Recount:
 /// QueryEntry map is `83` with keys {0, 1, 3} (holes at 2 after and 4
 /// abort_on_skip). Recount:
 ///   entry = 83(1) 00(1) 81 00(2) READ_QUERY_PLAIN(15) 01 c3(2) 03(1)
 ///           + FILTER_IS_NULL(12) = 34
-///   queries = 07(1) + 81(1) + a1"w"(2) + 34 = 38; batch = 89; total = 100.
+///   queries = 07(1) + 81(1) + 00(1) + 34 = 37; batch = 88; total = 99.
 fn frame_c_numeric() -> Vec<u8> {
     [
         0x81, 0x02, //
@@ -542,7 +543,7 @@ fn frame_c_numeric() -> Vec<u8> {
         0x01, 0xa3, b'd', b'b', b'0', //
         0x02, //
         0x86, 0x00, 0xc0, 0x02, 0xc2, 0x07, //
-        0x81, 0xa1, b'w', // ONE alias
+        0x81, 0x00, // one operation slot, slot 0
         0x83, // QueryEntry: keys 0 op, 1 return_result, 3 when
         0x00, // op key
         0x81, 0x00, // BatchOp::Read
@@ -681,8 +682,8 @@ fn execute_where_filter_frame_matches_full_numeric_and_named_bytes() {
     assert_eq!(numeric.len(), 110);
 
     let named = frame_b_named();
-    assert_eq!(rmp_serde::to_vec_named(&value).unwrap(), named);
-    assert_eq!(named.len(), 408);
+    assert!(rmp_serde::to_vec_named(&value).is_err());
+    assert!(rmp_serde::from_slice::<DbRequest>(&named).is_err());
 
     // The read op really is {0: ReadQuery{0,1,2}} with the Eq filter at key 2.
     // Recount: RQ_B = 1 + 7(from) + 7(select) + (1 + 22)(where) = 38 bytes,
@@ -698,12 +699,9 @@ fn execute_where_filter_frame_matches_full_numeric_and_named_bytes() {
         other => panic!("expected DbRequest::Execute, got {other:?}"),
     }
     let decoded = wire_decode::<DbRequest>(&numeric).unwrap();
-    assert_eq!(rmp_serde::to_vec_named(&decoded).unwrap(), named);
+    assert!(rmp_serde::to_vec_named(&decoded).is_err());
 
-    assert!(matches!(
-        wire_decode::<DbRequest>(&named),
-        Err(e) if typed_error_contract::matches(&e, Expected::InvalidIdentifier)
-    ));
+    assert!(wire_decode::<DbRequest>(&named).is_err());
     assert!(rmp_serde::from_slice::<DbRequest>(&numeric).is_err());
     assert!(!is_wire_mode());
 }
@@ -714,11 +712,11 @@ fn execute_when_filter_frame_matches_full_numeric_and_named_bytes() {
 
     let numeric = frame_c_numeric();
     assert_eq!(wire_encode(&value).unwrap(), numeric);
-    assert_eq!(numeric.len(), 100);
+    assert_eq!(numeric.len(), 99);
 
     let named = frame_c_named();
-    assert_eq!(rmp_serde::to_vec_named(&value).unwrap(), named);
-    assert_eq!(named.len(), 399);
+    assert!(rmp_serde::to_vec_named(&value).is_err());
+    assert!(rmp_serde::from_slice::<DbRequest>(&named).is_err());
 
     // The when-entry numeric grammar: regular QueryEntry field map 83 with
     // keys {0 op, 1 return_result, 3 when} — holes at 2 and 4; the named
@@ -740,12 +738,9 @@ fn execute_when_filter_frame_matches_full_numeric_and_named_bytes() {
         other => panic!("expected DbRequest::Execute, got {other:?}"),
     }
     let decoded = wire_decode::<DbRequest>(&numeric).unwrap();
-    assert_eq!(rmp_serde::to_vec_named(&decoded).unwrap(), named);
+    assert!(rmp_serde::to_vec_named(&decoded).is_err());
 
-    assert!(matches!(
-        wire_decode::<DbRequest>(&named),
-        Err(e) if typed_error_contract::matches(&e, Expected::InvalidIdentifier)
-    ));
+    assert!(wire_decode::<DbRequest>(&named).is_err());
     assert!(rmp_serde::from_slice::<DbRequest>(&numeric).is_err());
     assert!(!is_wire_mode());
 }

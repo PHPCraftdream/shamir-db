@@ -15,18 +15,18 @@ struct OrderByItemTwin {
 
 // Full item: member 0 is Target::Source(IdPath([FieldId(1)])); member 1 is Desc (1),
 // member 2 is NullsOrder::Last (1). All enum variants use numeric indexes.
-// 8 bytes: map header + member 0 key + 2-byte source path + direction entry + nulls entry.
+// 8 bytes: map header + member 0 key + one-byte path + direction entry + nulls entry.
 const ITEM_FULL: &[u8] = &[0x83, 0x00, 0x91, 0x01, 0x01, 0x01, 0x02, 0x01];
 // Default direction remains present; absent Option nulls is omitted from serialization.
-// 7 bytes: map header + member 0 key + 2-byte source path + direction key/value.
+// 6 bytes: map header + member 0 key + one-byte path + direction key/value.
 const ITEM_DEFAULT: &[u8] = &[0x82, 0x00, 0x91, 0x01, 0x01, 0x01, 0x00];
-// Both direction and nulls absent; defaults are restored on decode.
-// 5 bytes: map header + member 0 key + 2-byte source path.
+// Both direction and nulls absent; this frame is rejected because direction is required.
+// 4 bytes: map header + member 0 key + one-byte path.
 const ITEM_ABSENT: &[u8] = &[0x81, 0x00, 0x91, 0x01, 0x01];
-// Missing direction member 1, then present nulls member 2 with null value (None).
-// 7 bytes: map header + member 0 key + 2-byte source path + member 2 key + nil.
+// Missing required direction member 1, then present nulls member 2 with nil.
+// 6 bytes: map header + member 0 key + one-byte path + member 2 key + nil.
 const ITEM_DIRECTION_HOLE_NULL: &[u8] = &[0x82, 0x00, 0x91, 0x01, 0x01, 0x02, 0xc0];
-// Canonical re-encoding restores default direction 0 and omits nulls.
+// Canonical re-encoding of a valid index-hole frame restores default direction 0 and omits nulls.
 const ITEM_HOLE_CANONICAL: &[u8] = &[0x82, 0x00, 0x91, 0x01, 0x01, 0x01, 0x00];
 
 fn source_field() -> FieldTarget {
@@ -70,18 +70,17 @@ fn order_by_item_full_default_absent_and_index_hole_have_exact_bytes() {
         },
         ITEM_DEFAULT,
     );
-    let absent = wire_decode::<OrderByItem>(ITEM_ABSENT).unwrap();
-    let default_item = OrderByItem {
-        field: source_field(),
-        direction: OrderDirection::Asc,
-        nulls: None,
-    };
-    assert_eq!(absent, default_item);
-    assert_eq!(wire_encode(&absent).unwrap(), ITEM_DEFAULT);
-
-    let hole_decoded = wire_decode::<OrderByItem>(ITEM_DIRECTION_HOLE_NULL).unwrap();
-    assert_eq!(hole_decoded, default_item);
-    assert_eq!(wire_encode(&hole_decoded).unwrap(), ITEM_HOLE_CANONICAL);
+    let absent = wire_decode::<OrderByItem>(ITEM_ABSENT);
+    assert!(absent.is_err());
+    assert!(typed_error_contract::matches(
+        &absent.unwrap_err(),
+        Expected::Decode
+    ));
+    let hole = wire_decode::<OrderByItem>(ITEM_DIRECTION_HOLE_NULL);
+    assert!(typed_error_contract::matches(
+        &hole.unwrap_err(),
+        Expected::Decode
+    ));
 }
 
 fn assert_error(bytes: &[u8], expected: Expected) {

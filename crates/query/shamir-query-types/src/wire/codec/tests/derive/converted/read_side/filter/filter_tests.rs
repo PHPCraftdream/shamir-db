@@ -360,7 +360,7 @@ fn filter_has_filter_specific_typed_error_contract() {
     );
     assert_filter_error(&[0x81, 0xa1, b'x', 0xc0], Expected::InvalidIdentifier);
     assert_filter_error(&[0xa1, b'x'], Expected::InvalidShape);
-    assert_filter_error(&[0x81, 0x00, 0x81, 0x01, 0xc0], Expected::Decode);
+    assert_filter_error(&[0x81, 0x00, 0x81, 0x01, 0xc0], Expected::InvalidShape);
     assert_filter_error(
         &[0x81, 0x00, 0x81, 0x00, 0x81, 0x00, 0x91, 0x01],
         Expected::Decode,

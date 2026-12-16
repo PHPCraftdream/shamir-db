@@ -8,7 +8,7 @@ use crate::TableRef;
 fn filter_eq() -> Filter {
     Filter::Eq {
         field: crate::read::FieldTarget::Source(
-            IdPath::new(vec![FieldId::new(2).unwrap()]).unwrap(),
+            IdPath::new(vec![FieldId::new(21).unwrap()]).unwrap(),
         ),
         value: FilterValue::String("active".into()),
     }
@@ -32,11 +32,11 @@ const UPDATE_SET_DOCUMENT: &[u8] = &[
 ];
 
 /// `where` and expected_version with a field-id keyed set document.
-/// 39 bytes: 1 header + 7 table + 23 filter + 6 set pair + 2 version.
+/// 33 bytes: 1 header + 7 table + 17 filter pair + 6 set pair + 2 version.
 const UPDATE_WHERE_DOCUMENT: &[u8] = &[
-    0x84, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0x81, 0x00, 0x82, 0x00, 0x91, 0xa6, b's',
-    b't', b'a', b't', b'u', b's', 0x01, 0x81, 0x05, 0xa6, b'a', b'c', b't', b'i', b'v', b'e', 0x02,
-    0x81, 0xc4, 0x01, 0x01, 0x01, 0x04, 0x07,
+    0x84, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0x81, 0x00, 0x82, 0x00, 0x91, 0x15, 0x01,
+    0x81, 0x05, 0xa6, b'a', b'c', b't', b'i', b'v', b'e', 0x02, 0x81, 0xc4, 0x01, 0x01, 0x01, 0x04,
+    0x07,
 ];
 
 /// `select` present with an explicit projection: `UpdateSelect
@@ -107,7 +107,7 @@ fn update_op_exact_numeric_bytes_skip_holes_and_dollar_slot() {
                 ..update_min()
             },
             UPDATE_WHERE_DOCUMENT,
-            39,
+            33,
         ),
         (
             UpdateOp {
@@ -208,11 +208,12 @@ fn update_op_select_omitted_return_mode_defaults_to_changed() {
     // Input: `select` present but EMPTY ({}) — both UpdateSelect members
     // omitted (ops/write/types.rs lines 19-43: `return_mode` is member id 0
     // with `#[serde(default)]`, `fields` is skip-None). The numeric form is
-    // 83 00 a5"users" 02 81 a1"v" 01 03 80 = 15 bytes (recount 1:
+    // 83 00 a5"users" 02 81 c4 01 15 01 03 80 = 15 bytes (recount 1:
     // 1 header + 7 + 5 + 2 = 15; recount 2: [00 + a5"users" = 7]
-    // + [02 + 81 a1"v" 01 = 5] + [03 + 80 = 2]).
+    // + [02 + 81 c4 01 15 01 = 5] + [03 + 80 = 2]).
     let input: &[u8] = &[
-        0x83, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x02, 0x81, 0xa1, b'v', 0x01, 0x03, 0x80,
+        0x83, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x02, 0x81, 0xc4, 0x01, 0x15, 0x01, 0x03,
+        0x80,
     ];
     let decoded = wire_decode::<UpdateOp>(input).unwrap();
     assert_eq!(
@@ -224,12 +225,12 @@ fn update_op_select_omitted_return_mode_defaults_to_changed() {
     );
     // Canonical re-encode: `return_mode` has NO skip attr, so the default
     // Changed(1) is ALWAYS written: `select` = {0: 01} = 81 00 01 ->
-    // 83 00 a5"users" 02 81 a1"v" 01 03 81 00 01 = 17 bytes (recount 1:
+    // 83 00 a5"users" 02 81 c4 01 15 01 03 81 00 01 = 17 bytes (recount 1:
     // 1 + 7 + 5 + 4 = 17; recount 2: [00 + a5"users" = 7]
-    // + [02 + 81 a1"v" 01 = 5] + [03 + 81 00 01 = 4]).
+    // + [02 + 81 c4 01 15 01 = 5] + [03 + 81 00 01 = 4]).
     let canonical: &[u8] = &[
-        0x83, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x02, 0x81, 0xa1, b'v', 0x01, 0x03, 0x81,
-        0x00, 0x01,
+        0x83, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x02, 0x81, 0xc4, 0x01, 0x15, 0x01, 0x03,
+        0x81, 0x00, 0x01,
     ];
     assert_eq!(wire_encode(&decoded).unwrap(), canonical);
     assert_eq!(input.len(), 15);

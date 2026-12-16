@@ -261,9 +261,7 @@ fn repl_response_has_manual_typed_error_cases() {
         (&[0xa1, b'x'], typed_error_contract::Expected::InvalidShape),
         (&[0x90], typed_error_contract::Expected::InvalidShape),
         (
-            &[
-                0x82, 0x02, 0x83, 0x00, 0x01, 0x01, 0xa1, b'c', 0x02, 0xa1, b'm', 0x02, 0xc0,
-            ],
+            &[0x81, 0x02, 0x83, 0x00, 0x01, 0x01, 0x00, 0x02, 0x01, 0xc0],
             typed_error_contract::Expected::MultipleEntries,
         ),
         (

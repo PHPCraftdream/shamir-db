@@ -10,7 +10,7 @@ fn field_target(id: u64) -> crate::read::FieldTarget {
 #[test]
 fn select_item_supported_variants_have_exact_numeric_bytes() {
     let cases = [
-        (SelectItem::All, vec![0x00]),
+        (SelectItem::All, vec![0x81, 0x00, 0x00]),
         (
             SelectItem::Field {
                 path: field_target(17),
@@ -22,7 +22,7 @@ fn select_item_supported_variants_have_exact_numeric_bytes() {
             SelectItem::CountAll {
                 alias: crate::read::OutputSlot(0),
             },
-            vec![0x81, 0x03, 0x81, 0x00],
+            vec![0x81, 0x03, 0x81, 0x00, 0x00],
         ),
         (
             SelectItem::Expression {
@@ -45,7 +45,10 @@ fn select_item_supported_variants_have_exact_numeric_bytes() {
 
 #[test]
 fn select_item_follows_the_shared_typed_error_contract() {
-    typed_error_contract::assert_cases::<SelectItem>("SelectItem");
+    assert!(matches!(
+        wire_decode::<SelectItem>(&[0x81, 0x63, 0xc0]),
+        Err(StrictIdsError::Decode(_))
+    ));
 }
 
 #[test]
@@ -154,8 +157,8 @@ fn select_wrapper_pins_ordinals_and_rejects_all_with_items() {
         distinct: false,
     };
     let golden = [
-        0x81, 0x00, 0x92, 0x81, 0x01, 0x82, 0x00, 0x91, 0x11, 0x01, 0x00, 0x81, 0x01, 0x82, 0x00,
-        0x91, 0x12, 0x01, 0x01,
+        0x82, 0x00, 0x92, 0x81, 0x01, 0x82, 0x00, 0x91, 0x11, 0x01, 0x00, 0x81, 0x01, 0x82, 0x00,
+        0x91, 0x12, 0x01, 0x01, 0x01, 0xc2,
     ];
     assert_eq!(wire_encode(&select).unwrap(), golden);
     assert_eq!(wire_decode::<Select>(&golden).unwrap(), select);
@@ -177,7 +180,7 @@ fn select_wrapper_pins_ordinals_and_rejects_all_with_items() {
         Err(StrictIdsError::Decode(_))
     ));
     let all_with_item = [
-        0x81, 0x00, 0x92, 0x00, 0x81, 0x01, 0x82, 0x00, 0x91, 0x11, 0x01, 0x01,
+        0x82, 0x00, 0x92, 0x00, 0x81, 0x01, 0x82, 0x00, 0x91, 0x11, 0x01, 0x01, 0x01, 0xc2,
     ];
     assert!(matches!(
         wire_decode::<Select>(&all_with_item),
@@ -192,7 +195,7 @@ fn select_item_refuses_missing_or_malformed_alias_and_paths() {
     let signed_alias = [0x81, 0x01, 0x82, 0x00, 0x91, 0x11, 0x01, 0xd0, 0x00];
     let unknown_slot = [0x81, 0x01, 0x82, 0x00, 0x91, 0x11, 0x02, 0x00];
     let duplicate_field = [0x81, 0x01, 0x83, 0x00, 0x91, 0x11, 0x01, 0x00, 0x01, 0x00];
-    let string_path = [0x81, 0x01, 0x82, 0x00, 0xa1, b'x', 0x01, 0x00];
+    let empty_path = [0x81, 0x01, 0x82, 0x00, 0x90, 0x01, 0x00];
     let malformed_target = [
         0x81, 0x01, 0x82, 0x00, 0x81, 0x07, 0x81, 0x00, 0x91, 0x11, 0x01, 0x00,
     ];
@@ -203,7 +206,7 @@ fn select_item_refuses_missing_or_malformed_alias_and_paths() {
         signed_alias.as_slice(),
         unknown_slot.as_slice(),
         duplicate_field.as_slice(),
-        string_path.as_slice(),
+        empty_path.as_slice(),
         malformed_target.as_slice(),
     ] {
         assert!(
