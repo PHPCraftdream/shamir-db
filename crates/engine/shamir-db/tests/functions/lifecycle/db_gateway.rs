@@ -76,9 +76,17 @@ async fn wasm_function_inserts_and_queries() {
 
     // Independent verification: read the table directly via execute to prove
     // the write persisted (not just an in-memory echo inside the function).
+    let scope = crate::scope_util::field_scope(&shamir, "testdb", "main", &["id", "name"]).await;
     let mut b = Batch::new();
-    b.id("verify");
-    b.query("all", Query::from("people").unwrap_build());
+    b.id(1);
+    b.scopes([scope.scope.clone()]);
+    b.try_query(
+        "all",
+        Query::from("people")
+            .with_scope(scope.resolver.clone())
+            .clone(),
+    )
+    .unwrap();
     let resp = exec_built(
         &shamir,
         b.to_request_via_msgpack().expect("batch request encoding"),
@@ -115,9 +123,17 @@ async fn wasm_function_get_by_key() {
     );
 
     // Independent persistence check.
+    let scope = crate::scope_util::field_scope(&shamir, "testdb", "main", &["id", "name"]).await;
     let mut b = Batch::new();
-    b.id("verify");
-    b.query("all", Query::from("people").unwrap_build());
+    b.id(1);
+    b.scopes([scope.scope.clone()]);
+    b.try_query(
+        "all",
+        Query::from("people")
+            .with_scope(scope.resolver.clone())
+            .clone(),
+    )
+    .unwrap();
     let resp = exec_built(
         &shamir,
         b.to_request_via_msgpack().expect("batch request encoding"),

@@ -23,7 +23,7 @@ use shamir_db::ShamirDb;
 use shamir_engine::function::{FnBatch, FnCtx, FunctionError, Params, ShamirFunction};
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
-use shamir_query_builder::dict::FieldResolver;
+use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::doc;
 use shamir_query_builder::val::lit;
 use shamir_query_builder::write::insert;
@@ -53,8 +53,9 @@ async fn hot_items_scope(shamir: &ShamirDb) -> RepoScope {
 /// calls `ctx.db_gateway().execute()`, decodes the `BatchResponse`, and
 /// returns the number of matching rows as `QueryValue::Int`.
 struct RunBatchProc {
-    /// Dictionary resolver for the repo's published fields.
-    resolver: Rc<dyn FieldResolver>,
+    /// Dictionary for the repo's published fields (Send+Sync; wrapped in an
+    /// `Rc` per call for the scope-taking builder APIs).
+    dict: LocalFieldDictionary,
     /// Wire scope (`ScopeTable`) stamped onto every emitted batch.
     scope: ScopeTable,
 }
@@ -69,12 +70,12 @@ impl ShamirFunction for RunBatchProc {
     ) -> Result<QueryValue, FunctionError> {
         // Build a BatchRequest via the query-builder: read "items" where n >= 2.
         let mut b = Batch::new();
-        b.id("inner");
+        b.id(0);
         b.scopes([self.scope.clone()]);
         b.try_query(
             "rows",
             Query::from("items")
-                .with_scope(Rc::clone(&self.resolver))
+                .with_scope(Rc::new(self.dict.clone()))
                 .where_gte("n", 2_i64),
         )
         .unwrap();
@@ -179,7 +180,7 @@ impl ShamirFunction for GatewayExecuteProc {
             GatewayRequestShape::ForEach => {
                 let mut inner = Batch::new();
                 inner.call("call", self.target.as_str(), [] as [FilterValue; 0]);
-                request.for_each("loop", vec![lit(1_i64)], "row", inner.build());
+                request.for_each("loop", vec![lit(1_i64)], 0, inner.build());
             }
             GatewayRequestShape::WriteThenNestedBatch => {
                 request.scopes([self.main_scope.as_ref().expect("main scope").scope.clone()]);
@@ -269,7 +270,7 @@ impl ShamirFunction for CountingTargetProc {
 async fn setup_shamir_with_items() -> ShamirDb {
     let shamir = setup_shamir().await;
     let mut setup = Batch::new();
-    setup.id("setup_items");
+    setup.id(1);
     setup.create_repo(
         "repo",
         ddl::create_repo("main")
@@ -291,7 +292,7 @@ async fn setup_shamir_with_items() -> ShamirDb {
 async fn setup_shamir_with_hot_items() -> ShamirDb {
     let shamir = setup_shamir_with_items().await;
     let mut setup = Batch::new();
-    setup.id("setup_hot_items");
+    setup.id(2);
     setup.create_repo(
         "repo",
         ddl::create_repo("hot")
@@ -312,7 +313,7 @@ async fn setup_shamir_with_hot_items() -> ShamirDb {
 
 async fn invoke_native(shamir: &ShamirDb, name: &str) -> Result<BatchResponse, BatchError> {
     let mut request = Batch::new();
-    request.id("invoke_native");
+    request.id(3);
     request.call(name, name, [] as [FilterValue; 0]);
     shamir
         .execute(
@@ -427,7 +428,7 @@ async fn db_gateway_execute_refuses_call_buried_in_batch_before_write_dispatch()
     assert_eq!(target_invocations.load(Ordering::Relaxed), 0);
 
     let mut read = Batch::new();
-    read.id("verify_no_write");
+    read.id(4);
     let scope = items_scope(&shamir).await;
     read.scopes([scope.scope.clone()]);
     read.query("rows", Query::from("items").unwrap_build());
@@ -542,7 +543,7 @@ async fn db_gateway_execute_refuses_transactional_cross_repo_before_any_write() 
     assert_eq!(caller_invocations.load(Ordering::Relaxed), 1);
 
     let mut main_read = Batch::new();
-    main_read.id("verify_main_no_write");
+    main_read.id(5);
     let main_scope = items_scope(&shamir).await;
     main_read.scopes([main_scope.scope.clone()]);
     main_read.query("rows", Query::from("items").unwrap_build());
@@ -561,7 +562,7 @@ async fn db_gateway_execute_refuses_transactional_cross_repo_before_any_write() 
     );
 
     let mut hot_read = Batch::new();
-    hot_read.id("verify_hot_no_write");
+    hot_read.id(6);
     let hot_scope = hot_items_scope(&shamir).await;
     hot_read.scopes([hot_scope.scope.clone()]);
     hot_read.query("rows", Query::with_repo("hot", "items").unwrap_build());
@@ -593,7 +594,7 @@ async fn db_gateway_execute_returns_correct_batch_response() {
 
     // Create repo + table.
     let mut setup = Batch::new();
-    setup.id("setup");
+    setup.id(7);
     setup.create_repo(
         "repo",
         ddl::create_repo("main")
@@ -612,7 +613,7 @@ async fn db_gateway_execute_returns_correct_batch_response() {
 
     // Insert 3 rows with n = 1, 2, 3.
     let mut seed = Batch::new();
-    seed.id("seed");
+    seed.id(8);
     let scope = items_scope(&shamir).await;
     seed.scopes([scope.scope.clone()]);
     seed.try_insert(
@@ -632,11 +633,26 @@ async fn db_gateway_execute_returns_correct_batch_response() {
         .unwrap();
 
     // Register the native function that exercises db_gateway().execute().
-    register_native_fn(&shamir, "run_batch", Arc::new(RunBatchProc)).await;
+    // Materialise the Send+Sync dictionary for RunBatchProc from the
+    // scope's resolver (re-resolve each published field by name).
+    let mut dict = LocalFieldDictionary::new();
+    for name in ["n"] {
+        let id = scope.resolver.field(name).unwrap();
+        dict.touch(name, id).unwrap();
+    }
+    register_native_fn(
+        &shamir,
+        "run_batch",
+        Arc::new(RunBatchProc {
+            dict,
+            scope: scope.scope.clone(),
+        }),
+    )
+    .await;
 
     // Invoke it via batch Call.
     let mut b = Batch::new();
-    b.id("call_execute");
+    b.id(9);
     b.call(
         "result",
         "run_batch",
@@ -654,7 +670,9 @@ async fn db_gateway_execute_returns_correct_batch_response() {
     let value = qr.value.as_ref().expect("call result must have a value");
     assert_eq!(
         value,
-        &QueryValue::Int(2),
+        &shamir_query_types::read::query_result::QueryResultValue::Call(
+            shamir_query_types::ops::write::DVal::Int(2)
+        ),
         "RunBatchProc should find 2 rows where n >= 2 (rows n=2, n=3)"
     );
 }

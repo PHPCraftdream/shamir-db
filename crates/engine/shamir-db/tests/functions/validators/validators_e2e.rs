@@ -23,6 +23,7 @@ use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::write::insert;
 use shamir_query_builder::Query;
+use shamir_query_types::read::OpSlot;
 use shamir_types::mpack;
 use shamir_types::types::common::new_map;
 use shamir_types::types::value::QueryValue;
@@ -222,18 +223,31 @@ async fn setup_db() -> ShamirDb {
 }
 
 /// Helper: build an insert batch request for one record into "users".
-fn insert_request(id: &str, record: QueryValue) -> BatchRequest {
+async fn insert_request(db: &ShamirDb, id: u64, record: QueryValue) -> BatchRequest {
+    let scope = crate::scope_util::field_scope(db, "testdb", "main", &["name", "age", "sku"]).await;
     let mut b = Batch::new();
     b.id(id);
-    b.insert("ins", insert("users").row(record));
+    b.scopes([scope.scope.clone()]);
+    b.try_insert(
+        "ins",
+        insert("users").row(crate::scope_util::record_doc(&record)),
+        scope.resolver.as_ref(),
+    )
+    .unwrap();
     b.to_request_via_msgpack().expect("batch request encoding")
 }
 
 /// Helper: build a select-all batch request for "users".
-fn read_all_request(id: &str) -> BatchRequest {
+async fn read_all_request(db: &ShamirDb, id: u64) -> BatchRequest {
+    let scope = crate::scope_util::field_scope(db, "testdb", "main", &["name", "age", "sku"]).await;
     let mut b = Batch::new();
     b.id(id);
-    b.query("all", Query::from("users"));
+    b.scopes([scope.scope.clone()]);
+    b.try_query(
+        "all",
+        Query::from("users").with_scope(scope.resolver.clone()),
+    )
+    .unwrap();
     b.to_request_via_msgpack().expect("batch request encoding")
 }
 
@@ -260,7 +274,7 @@ async fn accept_validator_allows_insert() {
     .await
     .unwrap();
 
-    let request = insert_request("test_accept", mpack!({"name": "Alice"}));
+    let request = insert_request(&db, 10, "test_accept", mpack!({"name": "Alice"})).await;
     let response = db.execute("testdb", &request).await;
     assert!(
         response.is_ok(),
@@ -297,7 +311,7 @@ async fn missing_validator_fails_closed() {
     // binding after a deploy error).
     db.validators().remove(&id);
 
-    let request = insert_request("test_missing", mpack!({"name": "Bob"}));
+    let request = insert_request(&db, 11, "test_missing", mpack!({"name": "Bob"})).await;
     let response = db.execute("testdb", &request).await;
     assert!(
         response.is_err(),
@@ -318,7 +332,7 @@ async fn missing_validator_fails_closed() {
 async fn insert_succeeds_without_bindings() {
     let db = setup_db().await;
 
-    let request = insert_request("test_no_bindings", mpack!({"sku": "ABC123"}));
+    let request = insert_request(&db, 12, "test_no_bindings", mpack!({"sku": "ABC123"})).await;
     let response = db.execute("testdb", &request).await;
     assert!(
         response.is_ok(),
@@ -355,7 +369,7 @@ async fn reject_validator_blocks_insert_with_field_error() {
     .unwrap();
 
     // Attempt an insert — should fail with validator rejection.
-    let request = insert_request("test_reject", mpack!({"name": "Eve", "age": 12}));
+    let request = insert_request(&db, 13, "test_reject", mpack!({"name": "Eve", "age": 12})).await;
     let response = db.execute("testdb", &request).await;
     assert!(response.is_err(), "insert should be rejected by validator");
 
@@ -370,9 +384,9 @@ async fn reject_validator_blocks_insert_with_field_error() {
     );
 
     // Verify the row was NOT persisted — a follow-up read returns nothing.
-    let read = read_all_request("test_reject_read");
+    let read = read_all_request(&db, 14).await;
     let read_resp = db.execute("testdb", &read).await.unwrap();
-    let results = &read_resp.results["all"];
+    let results = &read_resp.results[&OpSlot(0)];
     assert!(
         results.records.is_empty(),
         "rejected row should NOT be persisted, got {} rows",
@@ -405,7 +419,7 @@ async fn single_validator_multi_error() {
     .await
     .unwrap();
 
-    let request = insert_request("test_multi", mpack!({"name": "X", "age": 5}));
+    let request = insert_request(&db, 15, "test_multi", mpack!({"name": "X", "age": 5})).await;
     let response = db.execute("testdb", &request).await;
     assert!(response.is_err(), "multi-error insert should be rejected");
 
@@ -462,7 +476,7 @@ async fn stop_validator_halts_lower_priority() {
     .await
     .unwrap();
 
-    let request = insert_request("test_stop", mpack!({"name": "Halt"}));
+    let request = insert_request(&db, 16, "test_stop", mpack!({"name": "Halt"})).await;
     let response = db.execute("testdb", &request).await;
     assert!(
         response.is_err(),
@@ -550,7 +564,13 @@ async fn ops_filtering_update_only_does_not_fire_on_insert() {
     .unwrap();
 
     // Insert should succeed because the validator is not bound on Insert.
-    let request = insert_request("test_ops_filter", mpack!({"name": "Allowed", "age": 5}));
+    let request = insert_request(
+        &db,
+        17,
+        "test_ops_filter",
+        mpack!({"name": "Allowed", "age": 5}),
+    )
+    .await;
     let response = db.execute("testdb", &request).await;
     assert!(
         response.is_ok(),
@@ -559,9 +579,9 @@ async fn ops_filtering_update_only_does_not_fire_on_insert() {
     );
 
     // Verify the row IS persisted.
-    let read = read_all_request("test_ops_filter_read");
+    let read = read_all_request(&db, 18).await;
     let read_resp = db.execute("testdb", &read).await.unwrap();
-    let results = &read_resp.results["all"];
+    let results = &read_resp.results[&OpSlot(0)];
     assert_eq!(
         results.records.len(),
         1,
