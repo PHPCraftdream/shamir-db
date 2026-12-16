@@ -71,10 +71,87 @@ fn serialize_list_indexes_target<S: Serializer>(
     serializer.serialize_u8(*target)
 }
 
+const UNSIGNED_U8_OUT_OF_RANGE: &str = "schema receipt integer out of u8 range";
+
+/// Strict unsigned MessagePack marker for receipt identifiers: accepts any
+/// unsigned marker whose value fits `u8`; rejects signed markers outright.
+struct UnsignedU8(u8);
+
+impl<'de> Deserialize<'de> for UnsignedU8 {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct UnsignedU8Visitor;
+
+        impl serde::de::Visitor<'_> for UnsignedU8Visitor {
+            type Value = UnsignedU8;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("an unsigned integer marker")
+            }
+
+            fn visit_u8<E: serde::de::Error>(self, value: u8) -> Result<Self::Value, E> {
+                Ok(UnsignedU8(value))
+            }
+
+            fn visit_u16<E: serde::de::Error>(self, value: u16) -> Result<Self::Value, E> {
+                u8::try_from(value)
+                    .map(UnsignedU8)
+                    .map_err(|_| E::custom(UNSIGNED_U8_OUT_OF_RANGE))
+            }
+
+            fn visit_u32<E: serde::de::Error>(self, value: u32) -> Result<Self::Value, E> {
+                u8::try_from(value)
+                    .map(UnsignedU8)
+                    .map_err(|_| E::custom(UNSIGNED_U8_OUT_OF_RANGE))
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<Self::Value, E> {
+                u8::try_from(value)
+                    .map(UnsignedU8)
+                    .map_err(|_| E::custom(UNSIGNED_U8_OUT_OF_RANGE))
+            }
+
+            fn visit_i8<E: serde::de::Error>(self, _: i8) -> Result<Self::Value, E> {
+                Err(E::custom(
+                    crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_IDENTIFIER,
+                ))
+            }
+
+            fn visit_i16<E: serde::de::Error>(self, _: i16) -> Result<Self::Value, E> {
+                Err(E::custom(
+                    crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_IDENTIFIER,
+                ))
+            }
+
+            fn visit_i32<E: serde::de::Error>(self, _: i32) -> Result<Self::Value, E> {
+                Err(E::custom(
+                    crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_IDENTIFIER,
+                ))
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Err(E::custom(
+                    crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_IDENTIFIER,
+                ))
+            }
+
+            fn visit_i128<E: serde::de::Error>(self, _: i128) -> Result<Self::Value, E> {
+                Err(E::custom(
+                    crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_IDENTIFIER,
+                ))
+            }
+        }
+
+        // `deserialize_any` keeps exact MessagePack marker provenance under
+        // `StrictIds`, whose typed entry points bypass `StrictVisitor`; the
+        // signed callbacks above are the sole strictness guarantee.
+        deserializer.deserialize_any(UnsignedU8Visitor)
+    }
+}
+
 fn deserialize_list_indexes_target<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<u8, D::Error> {
-    let target = u8::deserialize(deserializer)?;
+    let target = UnsignedU8::deserialize(deserializer)?.0;
     if target != 3 {
         return Err(serde::de::Error::custom("LIST INDEXES target must be 3"));
     }
@@ -437,9 +514,9 @@ impl<'de> serde::de::Visitor<'de> for SchemaReceiptVisitor {
     fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
         let mut tag = None;
         let mut payload: Option<SchemaReceiptPayloadOwned> = None;
-        while let Some(key) = map.next_key::<u8>()? {
-            match key {
-                0 if tag.is_none() => tag = Some(map.next_value::<u8>()?),
+        while let Some(key) = map.next_key::<UnsignedU8>()? {
+            match key.0 {
+                0 if tag.is_none() => tag = Some(map.next_value::<UnsignedU8>()?.0),
                 1 if payload.is_none() => {
                     let op = tag.ok_or_else(|| {
                         serde::de::Error::custom("schema op tag must precede payload")
@@ -453,7 +530,7 @@ impl<'de> serde::de::Visitor<'de> for SchemaReceiptVisitor {
                 _ => {
                     return Err(serde::de::Error::custom(
                         "invalid or duplicate schema receipt member",
-                    ))
+                    ));
                 }
             }
         }

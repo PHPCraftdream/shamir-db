@@ -200,14 +200,14 @@ impl<'de> Deserialize<'de> for OrderByItem {
                                 return Err(A::Error::custom("duplicate OrderByItem member 0"));
                             }
                             field_seen = true;
-                            field = map.next_value::<Option<FieldTarget>>()?;
+                            field = Some(map.next_value::<FieldTarget>()?);
                         }
                         1 => {
                             if direction_seen {
                                 return Err(A::Error::custom("duplicate OrderByItem member 1"));
                             }
                             direction_seen = true;
-                            direction = map.next_value::<Option<OrderDirection>>()?;
+                            direction = Some(map.next_value::<OrderDirection>()?);
                         }
                         2 => {
                             if nulls_seen {
