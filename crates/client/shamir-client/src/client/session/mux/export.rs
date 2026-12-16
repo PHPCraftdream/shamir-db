@@ -195,7 +195,7 @@ fn export_receipt<T: DeserializeOwned + ExportReceiptDto>(
         QueryRecord::Direct(_) => Err(ClientError::Protocol(format!(
             "{alias} numeric payload is not a typed receipt record"
         ))),
-        QueryRecord::TypedReply(reply) => T::from_typed_reply(reply.clone()),
+        QueryRecord::TypedReply(reply) => T::from_typed_reply((**reply).clone()),
         QueryRecord::IdBytes(_) | QueryRecord::Inserted(_) => Err(ClientError::Protocol(format!(
             "{alias} payload is not a typed receipt record"
         ))),

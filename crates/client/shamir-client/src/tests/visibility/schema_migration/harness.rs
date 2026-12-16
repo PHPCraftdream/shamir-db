@@ -199,7 +199,7 @@ pub(crate) async fn respond_admin_payload<W: AsyncWriteExt + Unpin>(
     results.insert(
         slot,
         QueryResult {
-            records: vec![QueryRecord::TypedReply(reply)],
+            records: vec![QueryRecord::TypedReply(Box::new(reply))],
             ..QueryResult::default()
         },
     );
