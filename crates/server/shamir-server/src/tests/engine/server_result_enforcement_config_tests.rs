@@ -1,6 +1,6 @@
 //! W4b: serde compatibility and shipped operator policy contracts.
 
-use super::super::support::{edit_value, insert_value};
+use crate::tests::boot::config::ktav_edit::{edit_value, insert_value};
 
 use std::path::PathBuf;
 

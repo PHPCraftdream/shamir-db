@@ -4,8 +4,8 @@
 //! comment and `Config::validate`) — and, when the key is OMITTED, must
 //! resolve to `shamir_tunables::instance_defaults::CONN_MAX_IN_FLIGHT`.
 
-use super::support::insert_value;
 use crate::config::{Config, ConfigError};
+use crate::tests::boot::config::ktav_edit::insert_value;
 
 const EXAMPLE: &str = include_str!("../../../../../../../deploy/server.example.ktav");
 

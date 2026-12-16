@@ -1,6 +1,6 @@
-use super::support::{edit_value, remove_value, rename_key};
 use crate::config::{Config, ConfigError, DurabilityConfig};
 use crate::server::{BootError, ServerLauncher};
+use crate::tests::boot::config::ktav_edit::{edit_value, remove_value, rename_key};
 use shamir_query_types::{ReplicationServe, RetentionOverflow, WalCommitTier};
 
 const EXAMPLE: &str = include_str!("../../../../../../../deploy/server.example.ktav");

@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::super::support::{edit_value, rename_key};
+use crate::tests::boot::config::ktav_edit::{edit_value, rename_key};
 
 use crate::config::{
     Config, ConnectionSecurity, CursorLimitsConfig, QueryLimitsConfig, SecurityConfig,

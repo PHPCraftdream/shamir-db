@@ -1,4 +1,4 @@
-use super::super::support::edit_value;
+use crate::tests::boot::config::ktav_edit::edit_value;
 use shamir_query_types::batch::VisibilityWait;
 
 use crate::config::{Config, TransactionsConfig};

@@ -23,8 +23,8 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use super::support::edit_value;
 use crate::config::{Config, ConfigError};
+use crate::tests::boot::config::ktav_edit::edit_value;
 
 const EXAMPLE: &str = include_str!("../../../../../../../deploy/server.example.ktav");
 const SMALL: &str = include_str!("../../../../../../../deploy/server.small.example.ktav");
