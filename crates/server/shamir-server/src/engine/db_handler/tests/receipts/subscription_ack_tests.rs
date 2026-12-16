@@ -281,7 +281,7 @@ async fn oversize_ack_removes_all_reservations_and_emits_no_bytes() {
             )
             .await;
         assert!(
-            matches!(&response, DbResponse::Error { code, .. } if code == "result_too_large"),
+            matches!(&response, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "result_too_large"),
             "the oversize ack is refused at the limit (+1 byte is over it)"
         );
         assert!(

@@ -378,7 +378,7 @@ async fn interactive_tx_foreign_session_rejected_wire() {
             .unwrap(),
     );
     match res {
-        DbResponse::Error { code, .. } => assert_eq!(code, "tx_forbidden"),
+        DbResponse::Error { fault } => { let (code, message) = shamir_server::db_handler::db_fault_parts(&fault); assert_eq!(code, "tx_forbidden") },
         other => panic!("expected tx_forbidden Error, got {:?}", other),
     }
 
@@ -399,7 +399,7 @@ async fn interactive_tx_foreign_session_rejected_wire() {
             .unwrap(),
     );
     match res2 {
-        DbResponse::Error { code, .. } => assert_eq!(code, "tx_forbidden"),
+        DbResponse::Error { fault } => { let (code, message) = shamir_server::db_handler::db_fault_parts(&fault); assert_eq!(code, "tx_forbidden") },
         other => panic!("expected tx_forbidden on TxCommit, got {:?}", other),
     }
 
@@ -418,7 +418,7 @@ async fn interactive_tx_foreign_session_rejected_wire() {
             .unwrap(),
     );
     match res3 {
-        DbResponse::Error { code, .. } => assert_eq!(code, "tx_not_found"),
+        DbResponse::Error { fault } => { let (code, _) = shamir_server::db_handler::db_fault_parts(&fault); assert_eq!(code, "tx_not_found") },
         other => panic!("expected tx_not_found, got {:?}", other),
     }
 

@@ -42,7 +42,7 @@ impl ShamirDbHandler {
         let response = self
             .create_cursor_inner(session, query_version, db_name, query, page_size, codec)
             .await;
-        if let (Some(audit), DbResponse::Error { code, .. }) = (&self.audit, &response) {
+        if let (Some(audit), DbResponse::Error { fault }) = (&self.audit, &response) {
             drop(enqueue_refused_read_audit(
                 &self.cancel_refusal_audit,
                 audit,
@@ -65,10 +65,7 @@ impl ShamirDbHandler {
         codec: BodyCodec,
     ) -> DbResponse {
         if let Err(e) = crate::version::check_query_lang(query_version) {
-            return DbResponse::Error {
-                code: "unsupported_query_version".into(),
-                message: e.to_string(),
-            };
+            return crate::db_handler::db_error_response("unsupported_query_version".into(), e.to_string());
         }
 
         let repo_name = query.from.repo.clone();
@@ -97,7 +94,7 @@ impl ShamirDbHandler {
         // Missing/unpinnable registrations share the fixed unavailable refusal.
         let Some(authorized_config) = repo.table_config(&table_name) else {
             return error_response(&crate::db_handler::operator_state::table_unavailable_error());
-        };
+        }; let (code, _) = crate::db_handler::db_fault_parts(&fault);
         let Some(authorized_registration) = repo.table_registration(&table_name) else {
             return error_response(&crate::db_handler::operator_state::table_unavailable_error());
         };
@@ -561,10 +558,7 @@ impl ShamirDbHandler {
                 // `RequestHandler::handle`, same as any other error response.
                 error_response(&BatchError::CursorLimitExceeded { limit })
             }
-            Err(_) => DbResponse::Error {
-                code: "cursor_error".into(),
-                message: "could not register cursor".into(),
-            },
+            Err(_) => crate::db_handler::db_error_response("cursor_error".into(), "could not register cursor".into()),
         }
     }
 }

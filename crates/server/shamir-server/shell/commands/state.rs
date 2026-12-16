@@ -405,10 +405,10 @@ fn project_subscriptions(result: &QueryResult) -> Result<Value, ShellError> {
 /// allowlist projector. Any other record shape is the typed `Server`
 /// refusal.
 fn subscription_projection_input(result: &QueryResult) -> Result<QueryValue, ShellError> {
-    if let [QueryRecord::TypedReply(TypedReplyDto::SeedRepositoryStatusLive(envelope))] =
-        result.records.as_slice()
-    {
-        return typed_status_value(envelope);
+    if let [QueryRecord::TypedReply(boxed)] = result.records.as_slice() {
+        if let TypedReplyDto::SeedRepositoryStatusLive(envelope) = &**boxed {
+            return typed_status_value(envelope);
+        }
     }
     let qv = single_direct_value(result)?;
     Ok(qv.clone())

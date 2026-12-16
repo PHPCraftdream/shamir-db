@@ -199,7 +199,7 @@ fn follower_all_scope_follows_the_permission_split() {
 
         assert!(matches!(
             call(&handler, &alice, &list_req(ActivityScope::All)).await,
-            DbResponse::Error { ref code, .. } if code == "permission_denied"
+            DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "permission_denied"
         ));
     });
 }
@@ -298,7 +298,7 @@ fn follower_allows_unsigned_cancel_request() {
         ));
         assert!(matches!(
             target.await,
-            DbResponse::Error { code, .. } if code == "cancelled"
+            DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "cancelled"
         ));
         assert!(alice.try_acquire_request_slot(1).is_some());
         drop(reservation);

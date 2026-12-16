@@ -110,7 +110,7 @@ async fn begin(handler: &ShamirDbHandler, session: &Session) -> u64 {
 
 fn invalid(response: DbResponse) {
     assert!(
-        matches!(&response, DbResponse::Error { code, .. } if code == "visibility_wait_invalid"),
+        matches!(&response, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "visibility_wait_invalid"),
         "{response:?}"
     );
 }
@@ -157,7 +157,7 @@ async fn pending_commit_consumes_handle_releases_snapshot_and_reconciles_over_wi
     assert_eq!(gate.visible_floor(), 0);
     assert!(
         matches!(send(&handler, &session, commit(handle, Some(STATUS))).await,
-        DbResponse::Error { code, .. } if code == "tx_not_found")
+        DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "tx_not_found")
     );
     lower.commit();
     assert!(matches!(
@@ -323,7 +323,7 @@ async fn invalid_commit_policy_consumes_owned_handle_but_version_and_owner_gates
             *query_version = 2;
         }
         assert!(matches!(send(&handler, &session, legacy).await,
-            DbResponse::Error { code, .. } if code == "unsupported_query_version"));
+            DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "unsupported_query_version"));
         assert!(!gate.active_snapshots_empty());
         // Session::new leaves session_id zeroed; ownership is keyed by it.
         let mut stranger = Session::new(
@@ -338,7 +338,7 @@ async fn invalid_commit_policy_consumes_owned_handle_but_version_and_owner_gates
         stranger.session_id = [84; 32];
         assert!(
             matches!(send(&handler, &stranger, commit(handle, Some(wait))).await,
-            DbResponse::Error { code, .. } if code == "tx_forbidden")
+            DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "tx_forbidden")
         );
         assert!(!handler.tx_registry().is_empty());
         invalid(send(&handler, &session, commit(handle, Some(wait))).await);
@@ -384,7 +384,7 @@ async fn tx_execute_still_rejects_commit_only_options_without_consuming_handle()
             },
         )
         .await;
-        assert!(matches!(response, DbResponse::Error { code, .. } if code == "validation"));
+        assert!(matches!(response, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "validation"));
         assert!(!handler.tx_registry().is_empty());
         assert_eq!(gate.version_allocation_high_water_mark(), 0);
     }

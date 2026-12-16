@@ -406,7 +406,7 @@ async fn get_record_refusal_emits_one_security_audit_record() {
         };
         let resp = send(&handler, &session, request).await;
         match resp {
-            DbResponse::Error { code, message } => responses.push((code, message)),
+            DbResponse::Error { fault } => { let (code, message) = crate::db_handler::db_fault_parts(&fault); responses.push((code, message)) },
             other => panic!("expected unavailable-table refusal, got {other:?}"),
         }
     }
@@ -502,7 +502,7 @@ async fn create_cursor_refusal_emits_security_event() {
     }
     let response = send(&handler, &alice_session(), request).await;
     assert!(
-        matches!(response, DbResponse::Error { ref code, .. } if code == "unsupported_query_version")
+        matches!(response, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "unsupported_query_version")
     );
     assert!(
         handler.cancel_refusal_audit().drain().await,
@@ -522,7 +522,7 @@ async fn fetch_next_registry_refusal_emits_security_event() {
     let (captured, writer) = audit_writer();
     let handler = handler.with_audit_writer(writer);
     let response = send(&handler, &alice_session(), fetch_next(0_u64, None)).await;
-    assert!(matches!(response, DbResponse::Error { ref code, .. } if code == "cursor_not_found"));
+    assert!(matches!(response, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "cursor_not_found"));
     assert!(
         handler.cancel_refusal_audit().drain().await,
         "queue drain bounded"
@@ -603,7 +603,7 @@ async fn refused_fetch_after_table_acl_revocation_audits_original_scope() {
     .expect("revoke table Read");
     assert!(matches!(
         send(&handler, &session, fetch_next(cursor_id, None)).await,
-        DbResponse::Error { ref code, .. } if code == "unknown_table"
+        DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "unknown_table"
     ));
     assert_eq!(
         handler.cursor_registry().len(),
@@ -639,7 +639,7 @@ async fn non_read_refusal_emits_no_refused_read_event() {
     )
     .await;
     assert!(
-        matches!(&response, DbResponse::Error { code, .. } if code == "access_denied"),
+        matches!(&response, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "access_denied"),
         "the ordinary user's table-Write denial is an actual refusal: {response:?}"
     );
     assert_eq!(

@@ -690,13 +690,8 @@ pub(crate) fn finalize_reply(
                     held.abort();
                 }
                 drop(budget_guard);
-                return Some(DbResponse::Error {
-                    code: "result_too_large".to_string(),
-                    message: format!(
-                        "encoded response is {} bytes; maximum is {size_cap}",
-                        bytes.len(),
-                    ),
-                });
+                return Some(crate::db_handler::db_error_response("result_too_large".to_string(), format!(
+                        "encoded response is {} bytes; maximum is {size_cap}"));
             }
             let mut guard = budget_guard;
             if let Some(guard) = guard.as_mut() {
@@ -747,13 +742,8 @@ pub(crate) fn failed_projection_reply(error: &ReplyEncodeError) -> DbResponse {
     // unrecoverable internal failures (`repo_admin/execute.rs`); there is
     // no constant for it in `wire::error_code` (only `CANCELLED`), so the
     // established literal is reused — no new wire code is introduced.
-    DbResponse::Error {
-        code: "internal_error".to_string(),
-        message: format!(
-            "failed to encode the subscription-projected reply: {}",
-            error.source
-        ),
-    }
+    crate::db_handler::db_error_response("internal_error".to_string(), format!(
+            "failed to encode the subscription-projected reply: {}")
 }
 
 /// The reply bytes for one batch with the typed grant unions substituted

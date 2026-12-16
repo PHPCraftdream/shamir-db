@@ -161,7 +161,7 @@ fn fetch_next_req(cursor_id: CursorId, page_size: u32) -> DbRequest {
 
 fn expect_resync_required(resp: DbResponse, context: &str) {
     match resp {
-        DbResponse::Error { code, .. } => assert_eq!(code, "resync_required", "{context}"),
+        DbResponse::Error { fault } => { let (code, message) = crate::db_handler::db_fault_parts(&fault); assert_eq!(code, "resync_required", "{context}") },
         other => panic!("{context}: expected resync_required error, got {other:?}"),
     }
 }
@@ -421,7 +421,7 @@ async fn send_with_call_timeout(
 /// whole-response, not code-only.
 fn error_pair_of(resp: DbResponse, context: &str) -> (String, String) {
     match resp {
-        DbResponse::Error { code, message } => (code, message),
+        DbResponse::Error { fault } => { let (code, message) = crate::db_handler::db_fault_parts(&fault); (code, message) },
         other => panic!("{context}: expected an error, got {other:?}"),
     }
 }
@@ -848,7 +848,7 @@ async fn insert_row_and_get_storage_id(handler: &ShamirDbHandler, payload_id: &s
 
 fn expect_error(resp: DbResponse, code: &str, context: &str) {
     match resp {
-        DbResponse::Error { code: got, .. } => assert_eq!(got, code, "{context}"),
+        DbResponse::Error { ref fault } => assert_eq!(crate::db_handler::db_fault_label(&fault), code, "{context}"),
         other => panic!("{context}: expected error code '{code}', got {other:?}"),
     }
 }
@@ -956,7 +956,7 @@ async fn get_record_refuses_when_the_repo_is_quarantined_while_parked() {
     // The code through the file's shared helper (which checks the code only
     // and drops the message), the FIXED text asserted exactly below.
     let message = match &resp {
-        DbResponse::Error { message, .. } => message.clone(),
+        DbResponse::Error { fault } => { let (_, message) = crate::db_handler::db_fault_parts(&fault); message.clone() },
         other => panic!("expected the fixed resync_required refusal, got {other:?}"),
     };
     expect_error(resp, "resync_required", "quarantined while parked");

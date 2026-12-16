@@ -250,7 +250,7 @@ async fn non_superuser_is_refused_before_dispatch() {
         .await;
 
     match resp {
-        DbResponse::Error { code, .. } => assert_eq!(code, "permission_denied"),
+        DbResponse::Error { fault } => { let (code, message) = crate::db_handler::db_fault_parts(&fault); assert_eq!(code, "permission_denied") },
         other => panic!("non-superuser must be refused, got: {other:?}"),
     }
     assert!(stub.calls.lock().expect("stub lock").is_empty());
@@ -293,7 +293,8 @@ async fn follower_allows_status_but_refuses_start_and_cancel() {
             )
             .await;
         match resp {
-            DbResponse::Error { code, message } => {
+            DbResponse::Error { fault } => {
+        let (code, message) = crate::db_handler::db_fault_parts(&fault);
                 assert_eq!(
                     code, "online_backup_follower_read_only",
                     "message: {message}"

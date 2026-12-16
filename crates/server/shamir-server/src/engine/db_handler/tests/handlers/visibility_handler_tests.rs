@@ -63,7 +63,7 @@ async fn visibility_wire_authorization_overrides_and_legacy_gate() {
         wait_for_visibility("app", "main", 0, status),
     )
     .await;
-    assert!(matches!(denied, DbResponse::Error { code, .. } if code == "access_denied"));
+    assert!(matches!(denied, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "access_denied"));
     assert!(matches!(
         send(
             &handler,
@@ -82,7 +82,7 @@ async fn visibility_wire_authorization_overrides_and_legacy_gate() {
     }
     assert!(matches!(
         send(&handler, &owner, legacy).await,
-        DbResponse::Error { code, .. } if code == "unsupported_query_version",
+        DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "unsupported_query_version",
     ));
     assert!(matches!(
         send(
@@ -91,7 +91,7 @@ async fn visibility_wire_authorization_overrides_and_legacy_gate() {
             wait_for_visibility("app", "main", 1, status),
         )
         .await,
-        DbResponse::Error { code, .. } if code == "visibility_future_version",
+        DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "visibility_future_version",
     ));
     let handler = handler.with_transactions(TransactionsConfig {
         max_visibility_wait_ms: 0,
@@ -109,7 +109,7 @@ async fn visibility_wire_authorization_overrides_and_legacy_gate() {
                 wait_for_visibility("app", "main", 0, wait),
             )
             .await,
-            DbResponse::Error { code, .. } if code == "visibility_wait_invalid",
+            DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "visibility_wait_invalid",
         ));
     }
     assert!(handler.tx_registry.is_empty());

@@ -20,6 +20,7 @@ mod repo_audit;
 mod tx_binding;
 #[path = "repo_admin/tx_handlers.rs"]
 mod tx_handlers;
+mod wire_faults;
 
 #[cfg(test)]
 mod tests;
@@ -33,6 +34,7 @@ pub(crate) use handlers::{admin, subscribe_handler, visibility_handlers};
 pub(crate) use crate::security::user_directory::derive_scram_record;
 pub use config::{CursorLimitsCap, NodeMode, QueryLimitsCap, SlowQueryConfig, TxLimitsCap};
 pub use handler::{DbRequest, DbResponse, ShamirDbHandler};
+pub use wire_faults::{db_error_response, fault_code, fault_label, fault_parts};
 pub(in crate::engine) use handler::{DisconnectCancel, MutationTasks};
 pub(crate) use handler::{ExportActivityProjection, ExportJobActivityGuard};
 pub use handlers::admin::AdminGlue;
