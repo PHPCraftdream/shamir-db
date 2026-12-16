@@ -2,8 +2,9 @@ use std::future::{poll_fn, Future};
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
-use shamir_query_builder::write::field_dictionary::{FieldId, LocalFieldDictionary};
+use shamir_query_builder::write::field_dictionary::LocalFieldDictionary;
 use shamir_query_builder::{select, Query};
+use shamir_query_types::read::FieldId;
 use shamir_tx::{IsolationLevel, TxContext};
 use shamir_types::core::interner::TouchInd;
 use shamir_types::types::common::new_map;

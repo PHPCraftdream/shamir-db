@@ -13,7 +13,8 @@ use std::path::Path;
 
 use shamir_query_builder::batch::{Batch, Durability};
 use shamir_query_builder::dict::{DictError, FieldResolver};
-use shamir_query_builder::{doc, write, Query};
+use shamir_query_builder::write::doc;
+use shamir_query_builder::{write, Query};
 use shamir_query_types::batch::VisibilityWait;
 use shamir_query_types::read::OpSlot;
 use shamir_storage::error::DbResult;

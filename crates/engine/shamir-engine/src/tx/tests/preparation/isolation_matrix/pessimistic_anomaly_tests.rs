@@ -584,6 +584,7 @@ async fn pessimistic_phantom_allowed_with_pessimistic_writer() {
     let ctx = FilterContext::new(interner, &refs);
     let query = Query::from("t")
         .build()
+        .unwrap()
         .filter(filter::eq(&dict, "tag", "yes").unwrap());
 
     // T1 (Pessimistic) locks the matching rows via the query read path

@@ -26,15 +26,15 @@ use shamir_storage::types::Store;
 use shamir_tx::{IsolationLevel, StagingStore, TxContext, TxId};
 use shamir_types::access::Actor;
 use shamir_types::core::interner::{Interner, InternerKey};
-use shamir_types::types::common::{TMap, new_map};
+use shamir_types::types::common::{new_map, TMap};
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::InnerValue;
 use shamir_wal::WalOpV2;
 
 use crate::repo::repo_instance::RepoInstance;
 use crate::repo::repo_types::BoxRepo;
-use crate::table::TableConfig;
 use crate::table::table_manager::table_token_for;
+use crate::table::TableConfig;
 use crate::tx::commit_tx;
 
 fn make_repo() -> RepoInstance {
@@ -327,7 +327,7 @@ async fn a8_stage_time_capture_matches_full_decode_for_nested_value() {
         );
     let op = write::insert("items").row(doc).build(&scope).unwrap();
 
-    tbl.execute_insert_tx(&op, &mut tx, false, None, &Actor::System)
+    tbl.execute_insert_tx(&op, &mut tx, false, None, &Actor::System, 0)
         .await
         .expect("insert must stage successfully");
 

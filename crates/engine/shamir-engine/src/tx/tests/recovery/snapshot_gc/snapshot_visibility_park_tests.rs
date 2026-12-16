@@ -5,8 +5,10 @@ use std::sync::atomic::Ordering;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
-use shamir_query_builder::write::field_dictionary::{FieldId, LocalFieldDictionary};
+use shamir_query_builder::dict::FieldResolver;
+use shamir_query_builder::write::field_dictionary::LocalFieldDictionary;
 use shamir_query_builder::{select, Query};
+use shamir_query_types::read::FieldId;
 use shamir_storage::error::{DbError, DbResult};
 use shamir_tx::{IsolationLevel, TxContext};
 use shamir_types::core::interner::TouchInd;
@@ -95,7 +97,7 @@ async fn parked_snapshot_reads_and_own_commit() {
     let mut dict = LocalFieldDictionary::new();
     dict.touch("score", FieldId::new(score_id).unwrap())
         .unwrap();
-    let scope = Rc::new(dict);
+    let scope: Rc<dyn FieldResolver> = Rc::new(dict);
     let a_value = InnerValue::Map(row);
     let scan_query = Query::from("a")
         .with_scope(Rc::clone(&scope))
