@@ -4,7 +4,7 @@ use futures::StreamExt;
 use shamir_query_types::admin::FkAction;
 use shamir_query_types::batch::BatchError;
 
-use shamir_query_types::write::UpdateOp;
+use shamir_query_types::write::{DVal, UpdateOp};
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
 
@@ -30,6 +30,10 @@ pub(crate) struct OnUpdateRef {
     pub(super) child_field: String,
     /// Parent field the child references (`ref_field`).
     pub(super) parent_ref_field: String,
+    /// The parent ref_field's BASE interner id (resolved from
+    /// `parent_ref_field` at discovery time) — the numeric key the wire
+    /// `DVal::Map` set-document is keyed by.
+    pub(super) parent_ref_field_id: u64,
     /// The `on_update` action (Restrict / Cascade / SetNull).
     pub(super) action: FkAction,
 }
@@ -86,14 +90,18 @@ pub(crate) async fn plan_fk_on_update(
     tx: &shamir_tx::TxContext,
 ) -> Result<FkUpdatePlan, BatchError> {
     // 0. Extract the set-document field keys + scalar assignments.
-    let set_fields: shamir_collections::TFxMap<String, QueryValue> = match &update_op.set {
-        QueryValue::Map(m) => m.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+    //    The wire `set` document is ID-keyed (`DVal::Map<FieldId, DVal>`);
+    //    keys stay numeric (`FieldId::get`) — the schema-side ref_field
+    //    NAMES are resolved to base ids at discovery instead of spelling
+    //    the wire ids back to names.
+    let set_fields: shamir_collections::TFxMap<u64, DVal> = match &update_op.set {
+        DVal::Map(m) => m.iter().map(|(k, v)| (k.get(), v.clone())).collect(),
         // Non-map set (e.g. a scalar full-record replace) — no field-level
         // reassignment we can reason about → no fan-out.
         _ => {
             return Ok(FkUpdatePlan {
                 mutations: Vec::new(),
-            })
+            });
         }
     };
     if set_fields.is_empty() {
@@ -101,6 +109,7 @@ pub(crate) async fn plan_fk_on_update(
             mutations: Vec::new(),
         });
     }
+    let set_field_ids: shamir_collections::TFxSet<u64> = set_fields.keys().copied().collect();
 
     // 1 + 2. Discover reverse-FK references with on_update != NoAction
     //    (routed through the repo's cached reverse-FK map, mirroring the
@@ -110,7 +119,9 @@ pub(crate) async fn plan_fk_on_update(
     //    `OnUpdateRef` allocation (3 owned `String` clones): a no-op update
     //    (its `op.set` fields matching none of this parent's ref_fields)
     //    never pays for either. See `discover_on_update_refs`'s doc.
-    let relevant_refs = discover_on_update_refs(resolver, parent_table_ref, &set_fields).await?;
+    let relevant_refs =
+        discover_on_update_refs(resolver, parent_table_ref, parent_table, &set_field_ids, tx)
+            .await?;
     if relevant_refs.is_empty() {
         return Ok(FkUpdatePlan {
             mutations: Vec::new(),
@@ -132,20 +143,32 @@ pub(crate) async fn plan_fk_on_update(
     //    by `parent_ref_field`, which silently collapsed distinct FK
     //    references sharing a parent field to one, so only one got its action
     //    applied (the rest — possibly a RESTRICT — were dropped entirely).
-    let mut new_values: shamir_collections::TFxMap<String, QueryValue> =
+    let mut new_values: shamir_collections::TFxMap<u64, QueryValue> =
         shamir_collections::TFxMap::default();
     for rref in &relevant_refs {
-        if !new_values.contains_key(&rref.parent_ref_field) {
+        if !new_values.contains_key(&rref.parent_ref_field_id) {
             let new = {
                 #[expect(
                     clippy::expect_used,
                     reason = "guard: this field was filtered into relevant_refs from set_fields"
                 )]
                 set_fields
-                    .get(&rref.parent_ref_field)
+                    .get(&rref.parent_ref_field_id)
                     .expect("filtered above")
             };
-            if !qv_is_supported_scalar(new) {
+            let Some(new) = super::helpers::dval_scalar_to_qv(new) else {
+                return Err(BatchError::query_coded(
+                    alias,
+                    "fk_update_unsupported_new_value",
+                    format!(
+                        "ON UPDATE {}: cannot propagate non-scalar/computed new value \
+                         for parent field '{}'",
+                        action_name(rref.action),
+                        rref.parent_ref_field,
+                    ),
+                ));
+            };
+            if !qv_is_supported_scalar(&new) {
                 return Err(BatchError::query_coded(
                     alias,
                     "fk_update_unsupported_new_value",
@@ -157,7 +180,7 @@ pub(crate) async fn plan_fk_on_update(
                     ),
                 ));
             }
-            new_values.insert(rref.parent_ref_field.clone(), new.clone());
+            new_values.insert(rref.parent_ref_field_id, new);
         }
     }
 
@@ -226,7 +249,7 @@ pub(crate) async fn plan_fk_on_update(
             shamir_collections::TFxSet<&QueryValue>,
         > = shamir_collections::TFxMap::default();
         for r in &refs {
-            let new = match new_values.get(r.parent_ref_field.as_str()) {
+            let new = match new_values.get(&r.parent_ref_field_id) {
                 Some(v) => v,
                 None => continue,
             };

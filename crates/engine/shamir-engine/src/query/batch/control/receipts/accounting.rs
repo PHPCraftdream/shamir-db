@@ -1,40 +1,78 @@
 use crate::query::batch::{BatchError, ExecScope, QueryEntry};
 use crate::query::read::{QueryRecord, QueryResult, QueryStats};
 use crate::query::write::WriteResult;
-use serde_bytes::ByteBuf;
 use shamir_query_types::batch::{ResultEncoding, TransactionInfo};
-use shamir_types::codecs::interned::query_value_to_storage_bytes_into;
+use shamir_query_types::read::{FieldId, OpSlot};
+use shamir_query_types::wire::codec::is_wire_mode;
+use shamir_query_types::write::DVal;
 use shamir_types::core::interner::Interner;
 use shamir_types::types::common::TMap;
+use shamir_types::types::value::QueryValue;
+
+fn dval_from_query_value(value: QueryValue, interner: &Interner) -> Result<DVal, String> {
+    let out = match value {
+        QueryValue::Null => DVal::Null,
+        QueryValue::Bool(v) => DVal::Bool(v),
+        QueryValue::Int(v) => DVal::Int(v),
+        QueryValue::F64(v) => DVal::Float(v),
+        QueryValue::Str(v) => DVal::String(v),
+        QueryValue::Bin(v) => DVal::Binary(v),
+        QueryValue::List(items) => DVal::Array(
+            items
+                .into_iter()
+                .map(|item| dval_from_query_value(item, interner))
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
+        QueryValue::Map(map) => {
+            let mut out = TMap::with_capacity(map.len());
+            for (key, item) in map {
+                let ind = interner
+                    .get_ind(&key)
+                    .ok_or_else(|| format!("unknown field '{key}'"))?;
+                let id = FieldId::new(ind.id())
+                    .ok_or_else(|| format!("invalid field id for '{key}'"))?;
+                let dv = dval_from_query_value(item, interner)?;
+                out.insert(id, dv);
+            }
+            DVal::Map(out)
+        }
+        QueryValue::Dec(_) | QueryValue::Big(_) | QueryValue::Set(_) => {
+            return Err(format!(
+                "unsupported query value variant for numeric row carrier: {:?}",
+                value
+            ));
+        }
+    };
+    Ok(out)
+}
 
 /// Preserve row encoding while attaching receipts without a second row map.
 pub(in crate::query::batch) fn write_result_to_query_result_with_encoding(
     wr: WriteResult,
     encoding: ResultEncoding,
     interner: &Interner,
-) -> QueryResult {
-    let records = if matches!(encoding, ResultEncoding::Id) && !wr.records.is_empty() {
-        let mut scratch = Vec::new();
+) -> Result<QueryResult, BatchError> {
+    let records = if is_wire_mode() && !wr.records.is_empty() {
         wr.records
             .into_iter()
             .map(|rec| {
-                let intern_fn = |key: &str| {
-                    interner.get_ind(key).ok_or_else(|| {
-                        shamir_types::codecs::CodecError::Decode(format!(
-                            "write_result_to_query_result_with_encoding: unknown field '{key}'"
-                        ))
-                    })
-                };
-                match query_value_to_storage_bytes_into(&rec.fields, &intern_fn, &mut scratch) {
-                    Ok(bytes) => QueryRecord::IdBytes(ByteBuf::from(bytes.as_ref())),
-                    Err(_) => QueryRecord::from(rec),
-                }
+                let dval = dval_from_query_value(rec.fields, interner).map_err(|message| {
+                    BatchError::QueryError {
+                        alias: "write_result_to_query_result_with_encoding".to_string(),
+                        message,
+                        code: None,
+                    }
+                })?;
+                Ok(match dval {
+                    dv @ DVal::Map(_) => QueryRecord::Full(dv, rec.id),
+                    dv => QueryRecord::Result(dv, rec.id),
+                })
             })
-            .collect()
+            .collect::<Result<Vec<_>, BatchError>>()?
     } else {
         wr.records.into_iter().map(QueryRecord::from).collect()
     };
-    QueryResult::with_stats(
+    Ok(QueryResult::with_stats(
         records,
         QueryStats {
             index_used: None,
@@ -42,14 +80,14 @@ pub(in crate::query::batch) fn write_result_to_query_result_with_encoding(
             records_returned: wr.affected,
             execution_time_us: wr.execution_time_us,
         },
-    )
+    ))
 }
 
 /// Reserve nested receipt shells before the commit decision, never turn a
 /// known publication into a resource-limit error while attaching metadata.
 pub(in crate::query::batch) fn reserve(
-    results: &TMap<String, QueryResult>,
-    queries: &TMap<String, QueryEntry>,
+    results: &TMap<OpSlot, QueryResult>,
+    queries: &TMap<OpSlot, QueryEntry>,
     depth: usize,
     scope: &ExecScope,
 ) -> Result<(), BatchError> {

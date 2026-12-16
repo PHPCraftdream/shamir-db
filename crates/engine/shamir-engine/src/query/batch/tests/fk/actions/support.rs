@@ -9,8 +9,9 @@ use shamir_query_builder::write::field_dictionary::LocalFieldDictionary;
 use shamir_query_builder::write::Doc;
 use shamir_query_builder::Query;
 use shamir_query_types::admin::FkAction;
-use shamir_query_types::ops::write::DVal;
-use shamir_query_types::read::{FieldId, OpSlot, QueryRecord};
+use shamir_query_types::read::{FieldId, IdPath, OpSlot, QueryRecord};
+use shamir_query_types::wire::codec::wire_decode;
+use shamir_query_types::write::DVal;
 use shamir_types::access::Actor;
 use shamir_types::core::interner::TouchInd;
 use shamir_types::types::record_id::RecordId;
@@ -63,6 +64,27 @@ impl BatchResolver for FkTestResolver {
     }
 }
 
+/// Intern `names` into the repo's shared field interner (idempotent) and
+/// persist, returning the `FieldId`s in the same order as `names`. All names
+/// used by the FK fixtures (child field + referenced parent field) live in
+/// the same per-repo interner, so interning through any table of the repo is
+/// sufficient.
+pub(super) fn intern_field_ids(db: &DbInstance, table_name: &str, names: &[&str]) -> Vec<FieldId> {
+    let mut table = futures::executor::block_on(db.get_table("default", table_name)).unwrap();
+    let interner = futures::executor::block_on(table.interner().get()).unwrap();
+    let ids = names
+        .iter()
+        .map(|name| {
+            let id = match interner.touch_ind(*name).unwrap() {
+                TouchInd::Exists(k) | TouchInd::New(k) => k.id(),
+            };
+            FieldId::new(id).expect("nonzero field id")
+        })
+        .collect();
+    futures::executor::block_on(table.interner().persist()).unwrap();
+    ids
+}
+
 /// Bind a SchemaValidator with a single FK field to a child table.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn bind_fk_validator(
@@ -76,13 +98,12 @@ pub(super) fn bind_fk_validator(
     on_delete: FkAction,
     nullable: bool,
 ) {
+    let ids = intern_field_ids(db, table_name, &[field, ref_field]);
     let schema = SchemaValidator::new(vec![FieldRule {
-        path: vec![field.to_string()],
+        path: IdPath::new(vec![ids[0]]).expect("nonempty field path"),
         ty: TypeTag::Int,
         constraints: Constraints {
-            foreign_key: Some(ForeignKeyRef::with_on_delete(
-                ref_table, ref_field, on_delete,
-            )),
+            foreign_key: Some(ForeignKeyRef::with_on_delete(ref_table, ids[1], on_delete)),
             required: !nullable,
             nullable,
             ..Default::default()
@@ -113,8 +134,19 @@ pub(super) async fn make_scope(
     resolver: &FkTestResolver,
     table: &str,
     fields: &[&str],
-) -> (Rc<LocalFieldDictionary>, Vec<FieldId>) {
-    let tbl = resolver.db.get_table(&resolver.repo, table).await.unwrap();
+) -> (Rc<dyn FieldResolver>, Vec<FieldId>) {
+    make_scope_for(&resolver.db, &resolver.repo, table, fields).await
+}
+
+/// Same as `make_scope` but takes the db instance and repo name directly,
+/// so callers with a resolver of a different concrete type can reuse it.
+pub(super) async fn make_scope_for(
+    db: &DbInstance,
+    repo: &str,
+    table: &str,
+    fields: &[&str],
+) -> (Rc<dyn FieldResolver>, Vec<FieldId>) {
+    let tbl = db.get_table(repo, table).await.unwrap();
     let interner = tbl.interner().get().await.unwrap();
     let mut pairs = Vec::with_capacity(fields.len());
     let mut ids = Vec::with_capacity(fields.len());
@@ -126,18 +158,30 @@ pub(super) async fn make_scope(
         pairs.push((*name, fid));
         ids.push(fid);
     }
-    drop(interner);
     tbl.interner().persist().await.unwrap();
-    (
-        Rc::new(LocalFieldDictionary::from_pairs(pairs).unwrap()),
-        ids,
-    )
+    let dict = LocalFieldDictionary::from_pairs(pairs).unwrap();
+    // Explicit trait-object coercion: every caller stores the scope as
+    // `Rc<dyn FieldResolver>` so `.scoped()` / `.with_scope()` see the trait
+    // object, not the concrete dictionary type.
+    let scope: Rc<dyn FieldResolver> = Rc::new(dict);
+    (scope, ids)
 }
 
 /// Read one row value out of a numeric result record by FK1 field ID.
 fn record_field_value(record: &QueryRecord, field: FieldId) -> Option<QueryValue> {
     match record {
         QueryRecord::Full(DVal::Map(map), _) => map.get(&field).map(|v| dval_to_qv(field, v)),
+        QueryRecord::IdBytes(bytes) => {
+            let row: DVal = wire_decode(bytes.as_ref())
+                .unwrap_or_else(|e| panic!("failed to decode IdBytes row: {e}"));
+            match row {
+                DVal::Map(ref map) => map.get(&field).map(|v| dval_to_qv(field, v)),
+                other => panic!(
+                    "unexpected IdBytes row shape for field id {}: {other:?}",
+                    field.get()
+                ),
+            }
+        }
         other => panic!(
             "unexpected result record shape for field id {}: {other:?}",
             field.get()

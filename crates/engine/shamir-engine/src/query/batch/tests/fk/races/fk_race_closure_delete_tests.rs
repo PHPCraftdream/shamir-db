@@ -54,20 +54,26 @@
 //! `resolve_repo`/`resolve` calls (its own insert's
 //! `require_footprint_if_fk_child` hook) never interfere with the outer
 //! delete's call-counting.
+use shamir_collections::new_map;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::filter;
 use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
 use shamir_query_types::admin::FkAction;
+use shamir_query_types::read::FieldId;
+use shamir_query_types::write::DVal;
 use shamir_types::access::Actor;
 
-use super::support::{make_scope, row_count, setup_race_test, InjectedWriter, TxTestResolver};
+use super::support::{
+    assert_never_interned_and_first_unused_id, make_scope, row_count, setup_race_test,
+    InjectedWriter, TxTestResolver,
+};
 use crate::query::batch::execute_batch_unchecked as execute_batch;
 
 #[tokio::test]
 async fn restrict_race_closed_end_to_end_via_execute_batch() {
     let (resolver, repo) = setup_race_test(FkAction::Restrict).await;
-    let scope = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
+    let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
 
     // Seed the parent row (plain autocommit insert).
     let mut b = Batch::new();
@@ -86,7 +92,7 @@ async fn restrict_race_closed_end_to_end_via_execute_batch() {
     // child row referencing the SAME parent, fired at the exact
     // after-scan/before-commit seam (see module doc).
     let mut wb = Batch::new();
-    wb.id("writer");
+    wb.id(0_u64);
     wb.try_insert(
         "ins_child_race",
         write::insert("child").row(
@@ -101,6 +107,7 @@ async fn restrict_race_closed_end_to_end_via_execute_batch() {
     .unwrap();
     *resolver.writer.lock().await = Some(InjectedWriter {
         req: wb.build(),
+        fields_to_intern: Vec::new(),
         resolver: TxTestResolver { repo: repo.clone() },
     });
     // Reset the ordinal counter so `INJECT_AT_RESOLVE_REPO_CALL` counts only
@@ -190,7 +197,7 @@ async fn restrict_race_closed_end_to_end_via_execute_batch() {
 #[tokio::test]
 async fn cascade_race_closed_end_to_end_via_execute_batch() {
     let (resolver, repo) = setup_race_test(FkAction::Cascade).await;
-    let scope = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
+    let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
 
     let mut b = Batch::new();
     b.id(1);
@@ -205,7 +212,7 @@ async fn cascade_race_closed_end_to_end_via_execute_batch() {
         .unwrap();
 
     let mut wb = Batch::new();
-    wb.id("writer");
+    wb.id(0_u64);
     wb.try_insert(
         "ins_child_race",
         write::insert("child").row(
@@ -220,6 +227,7 @@ async fn cascade_race_closed_end_to_end_via_execute_batch() {
     .unwrap();
     *resolver.writer.lock().await = Some(InjectedWriter {
         req: wb.build(),
+        fields_to_intern: Vec::new(),
         resolver: TxTestResolver { repo: repo.clone() },
     });
     // Reset the ordinal counter so `INJECT_AT_RESOLVE_REPO_CALL` counts only
@@ -290,7 +298,8 @@ async fn cascade_race_closed_end_to_end_via_execute_batch() {
 async fn quiescent_restrict_delete_does_not_spuriously_abort() {
     for trial in 0..50 {
         let (resolver, _repo) = setup_race_test(FkAction::Restrict).await;
-        let scope = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
+        let (scope, _) =
+            make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
 
         let mut b = Batch::new();
         b.id(1);
@@ -338,7 +347,7 @@ async fn quiescent_restrict_delete_does_not_spuriously_abort() {
 #[tokio::test]
 async fn resolved_race_retried_transparently_no_client_visible_error() {
     let (resolver, repo) = setup_race_test(FkAction::Restrict).await;
-    let scope = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
+    let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
 
     let mut b = Batch::new();
     b.id(1);
@@ -361,7 +370,7 @@ async fn resolved_race_retried_transparently_no_client_visible_error() {
     // sees), but the retry re-plans against the now-quiescent state and
     // must succeed.
     let mut wb = Batch::new();
-    wb.id("writer");
+    wb.id(0_u64);
     wb.try_insert(
         "ins_child_race",
         write::insert("child").row(
@@ -381,6 +390,7 @@ async fn resolved_race_retried_transparently_no_client_visible_error() {
     .unwrap();
     *resolver.writer.lock().await = Some(InjectedWriter {
         req: wb.build(),
+        fields_to_intern: Vec::new(),
         resolver: TxTestResolver { repo: repo.clone() },
     });
     // Reset the ordinal counter so `INJECT_AT_RESOLVE_REPO_CALL` counts only
@@ -427,13 +437,23 @@ async fn resolved_race_retried_transparently_no_client_visible_error() {
 #[tokio::test]
 async fn never_interned_child_field_still_records_predicate_and_catches_race() {
     let (resolver, repo) = setup_race_test(FkAction::Restrict).await;
-    let scope = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
+    // Review fix: repo tables SHARE one interner, so the scope here must
+    // touch ONLY the parent's own fields ("id", "name"). The previous
+    // revision also passed "parent_id"/"label", which `make_scope`'s
+    // `touch_ind` globally interned — silently voiding this test's
+    // never-interned-FK-field precondition before the race ever ran.
+    let (scope, _) = make_scope(&resolver, "parent", &["id", "name"]).await;
 
     // Seed the parent WITHOUT ever writing a row to `child` — so `child`'s
-    // "parent_id" field has never been interned in `child`'s interner (base
-    // or any tx overlay) at the time the delete's RESTRICT scan runs. The
-    // scope below is built from `parent`'s interner only, so `child` stays
-    // never-interned.
+    // "parent_id" field has never been interned at the time the delete's
+    // RESTRICT scan runs. Assert that precondition authoritatively with the
+    // lookup-only probe, and pick field ids for the racing child row that
+    // are guaranteed never interned (nothing above `max_published_id()`).
+    let unused_base =
+        assert_never_interned_and_first_unused_id(&repo, "child", &["parent_id", "label"]).await;
+    let parent_id_fid = FieldId::new(unused_base).expect("nonzero field id");
+    let label_fid =
+        FieldId::new(unused_base.checked_add(1).expect("field id overflow")).expect("nonzero id");
     let mut b = Batch::new();
     b.id(1);
     b.try_insert(
@@ -446,6 +466,12 @@ async fn never_interned_child_field_still_records_predicate_and_catches_race() {
         .await
         .unwrap();
 
+    assert_eq!(
+        assert_never_interned_and_first_unused_id(&repo, "child", &["parent_id", "label"]).await,
+        unused_base,
+        "seeding the parent must not intern the child's FK field before the race"
+    );
+
     // Confirm the precondition: child table has zero rows, so "parent_id"
     // is genuinely never-interned at this point.
     let child_table_pre = repo.get_table("child").await.unwrap();
@@ -454,22 +480,30 @@ async fn never_interned_child_field_still_records_predicate_and_catches_race() {
     // Arm the injected writer: the FIRST EVER row in `child`, referencing
     // the parent — this is exactly the moment "parent_id" gets interned,
     // racing the outer delete's scan.
+    //
+    // The row is supplied as a pre-lowered numeric `DVal::Map` (`row_dval`),
+    // keyed by the never-interned `FieldId`s chosen above. The dictionary
+    // route (`doc().set("parent_id", ..)` + a scope) is FORBIDDEN here: the
+    // builder lowers textual keys via `touch_ind` on the shared interner,
+    // which would intern "parent_id"/"label" before the race and void the
+    // precondition. `row_dval` never consults the interner.
+    let mut child_row = new_map::<FieldId, DVal>();
+    child_row.insert(parent_id_fid, DVal::Int(1));
+    child_row.insert(label_fid, DVal::String("first".to_string()));
     let mut wb = Batch::new();
-    wb.id("writer");
+    wb.id(0_u64);
     wb.try_insert(
         "ins_child_first_ever",
-        write::insert("child").row(
-            doc()
-                .set("parent_id", 1)
-                .unwrap()
-                .set("label", "first")
-                .unwrap(),
-        ),
+        write::insert("child").row_dval(DVal::Map(child_row)),
         scope.as_ref(),
     )
     .unwrap();
     *resolver.writer.lock().await = Some(InjectedWriter {
         req: wb.build(),
+        fields_to_intern: vec![
+            ("parent_id".to_string(), parent_id_fid.get()),
+            ("label".to_string(), label_fid.get()),
+        ],
         resolver: TxTestResolver { repo: repo.clone() },
     });
     // Reset the ordinal counter so `INJECT_AT_RESOLVE_REPO_CALL` counts only

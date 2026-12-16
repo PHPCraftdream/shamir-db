@@ -13,7 +13,7 @@ use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
 use shamir_query_builder::write::UpdateReturnMode;
 use shamir_query_types::admin::FkAction;
-use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::{FieldId, IdPath, OpSlot};
 use shamir_storage::error::{DbError, DbResult};
 use shamir_storage::storage_in_memory::InMemoryRepo;
 use shamir_types::access::Actor;
@@ -128,11 +128,21 @@ async fn fixture_with_action(action: FkAction) -> (WalkResolver, RepoInstance, R
     let repo = db.get_repo("default").unwrap();
 
     let registry = Arc::new(ValidatorRegistry::new());
+    let mut child_table = db.get_table("default", "child").await.unwrap();
+    let interner = child_table.interner().get().await.unwrap();
+    interner.touch_ind("parent_id").unwrap();
+    let k_parent_id = interner.get_ind("parent_id").unwrap().id();
+    drop(interner);
+    let parent_table = db.get_table("default", "parent").await.unwrap();
+    let parent_interner = parent_table.interner().get().await.unwrap();
+    parent_interner.touch_ind("id").unwrap();
+    let k_ref_field = FieldId::new(parent_interner.get_ind("id").unwrap().id()).unwrap();
+    drop(parent_interner);
     let child_schema = SchemaValidator::new(vec![FieldRule {
-        path: vec!["parent_id".to_string()],
+        path: IdPath::new(vec![FieldId::new(k_parent_id).unwrap()]).unwrap(),
         ty: TypeTag::Int,
         constraints: Constraints {
-            foreign_key: Some(ForeignKeyRef::with_on_delete("parent", "id", action)),
+            foreign_key: Some(ForeignKeyRef::with_on_delete("parent", k_ref_field, action)),
             required: true,
             ..Default::default()
         },
@@ -150,14 +160,12 @@ async fn fixture_with_action(action: FkAction) -> (WalkResolver, RepoInstance, R
         ops: smallvec![WriteOp::Delete],
         priority: 1000,
     };
-    let mut child_table = db.get_table("default", "child").await.unwrap();
     child_table.set_validator_registry(Arc::clone(&registry));
     child_table.add_validator_binding(binding).await.unwrap();
 
     // Scope-aware FK1 builder API: register the builder spellings in each
     // table's interner and snapshot lookup-only scopes before lowering any
     // doc/filter.
-    let parent_table = db.get_table("default", "parent").await.unwrap();
     let parent_scope = registered_scope(&parent_table, &["id", "name"]).await;
     let child_scope = registered_scope(&child_table, &["parent_id", "label"]).await;
 
@@ -253,7 +261,7 @@ async fn parent_fk_update_still_works_while_rename_in_doubt() {
                     .where_(filter::eq(parent_scope.as_ref(), "id", 1).expect("field resolved"))
                     .set(doc().set("name", "P1-updated").unwrap())
                     .returning(UpdateReturnMode::All)
-                    .scoped(Rc::clone(&parent_scope)),
+                    .scoped(Rc::clone(&parent_scope) as Rc<dyn FieldResolver>),
             )
             .unwrap();
         let resp = execute_batch(&b.build(), &resolver, None, None, Actor::System, "test")

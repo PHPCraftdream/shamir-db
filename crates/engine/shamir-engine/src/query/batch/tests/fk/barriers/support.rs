@@ -149,7 +149,6 @@ pub(super) async fn make_scope(
         let fid = FieldId::new(id).expect("nonzero field id");
         pairs.push((*name, fid));
     }
-    drop(interner);
     tbl.interner().persist().await.unwrap();
     Rc::new(LocalFieldDictionary::from_pairs(pairs).unwrap())
 }

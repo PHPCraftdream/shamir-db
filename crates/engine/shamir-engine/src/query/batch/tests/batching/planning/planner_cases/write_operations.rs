@@ -37,8 +37,6 @@ fn test_plan_insert_operation() {
 
 #[test]
 fn test_plan_update_operation() {
-    // NOTE: original test used inline "$query": "users[0].id". Builder
-    // produces split form — semantically identical for planner dep extraction.
     let mut b = Batch::new();
     b.id(1);
     let users = b
@@ -47,6 +45,7 @@ fn test_plan_update_operation() {
     b.try_update(
         "update_orders",
         write::update("orders")
+            .scoped(scope())
             .where_(
                 filter::eq(
                     &*scope(),
@@ -72,9 +71,6 @@ fn test_plan_update_operation() {
 
 #[test]
 fn test_plan_set_operation() {
-    // NOTE: original used inline "$query": "users[0].id" in the key object.
-    // The builder uses doc().set("id", handle.first().field(&*scope(), [NavStepInput::Key("id".into())]).unwrap()) which
-    // serializes to the same $query ref structure.
     let mut b = Batch::new();
     b.id(1);
     let users = b
@@ -109,8 +105,6 @@ fn test_plan_set_operation() {
 
 #[test]
 fn test_plan_delete_operation() {
-    // NOTE: original used inline "$query": "inactive_users[].id" in In values.
-    // Builder uses handle.column(&*scope(), [NavStepInput::Key("id".into())]).unwrap() which produces "[].id" path.
     let mut b = Batch::new();
     b.id(1);
     let inactive = b
@@ -146,7 +140,6 @@ fn test_plan_delete_operation() {
 
 #[test]
 fn test_plan_set_with_value_reference() {
-    // NOTE: original used inline "$query": "source[0].name" in value object.
     let mut b = Batch::new();
     b.id(1);
     let source = b
@@ -181,7 +174,6 @@ fn test_plan_set_with_value_reference() {
 
 #[test]
 fn test_plan_insert_with_value_reference() {
-    // NOTE: original used inline "$query": "user[0].id".
     let mut b = Batch::new();
     b.id(1);
     let user = b
@@ -210,9 +202,10 @@ fn test_plan_insert_with_value_reference() {
     let request = b.build();
     let plan = BatchPlanner::plan(&request.queries, &BatchLimits::default()).unwrap();
 
-    assert_eq!(plan.stages.len(), 2);
-    assert_eq!(plan.stages[0], vec![OpSlot(0)]);
-    assert_eq!(plan.stages[1], vec![OpSlot(1)]);
+    assert_eq!(plan.stages.len(), 1);
+    assert_eq!(plan.stages[0], vec![OpSlot(0), OpSlot(1)]);
+    assert!(plan.dependencies[&OpSlot(0)].is_empty());
+    assert!(plan.dependencies[&OpSlot(1)].is_empty());
 }
 
 #[test]
@@ -238,6 +231,7 @@ fn test_plan_mixed_read_and_write() {
     b.try_update(
         "update_inventory",
         write::update("inventory")
+            .scoped(scope())
             .where_(filter::eq(&*scope(), "product_id", 1).unwrap())
             .set(doc().set("quantity", 0).unwrap()),
     )
@@ -255,7 +249,9 @@ fn test_plan_update_without_filter() {
     b.id(1);
     b.try_update(
         "update_all",
-        write::update("users").set(doc().set("status", "active").unwrap()),
+        write::update("users")
+            .scoped(scope())
+            .set(doc().set("status", "active").unwrap()),
     )
     .unwrap();
     let request = b.build();
@@ -278,6 +274,7 @@ fn test_plan_write_operations_serialization() {
     b.try_update(
         "update",
         write::update("users")
+            .scoped(scope())
             .where_(filter::eq(&*scope(), "name", "Test").unwrap())
             .set(doc().set("name", "Updated").unwrap()),
     )

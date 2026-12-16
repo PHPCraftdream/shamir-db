@@ -14,7 +14,9 @@ use shamir_engine_table::test_support::schema_test_helpers::query_value_to_inner
 use shamir_query_builder::val::col;
 use shamir_query_builder::write::field_dictionary::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::{select, Query};
-use shamir_query_types::read::FieldId;
+use shamir_query_types::read::QueryRecord;
+use shamir_query_types::read::{FieldId, OutputSlot};
+use shamir_query_types::write::DVal;
 use shamir_types::types::common::new_map;
 use shamir_types::types::value::QueryValue;
 
@@ -121,7 +123,8 @@ fn extract_names_from_result(result: &crate::query::read::QueryResult) -> Vec<St
 async fn test_read_uses_index_for_eq_filter() {
     let table = setup_table_with_index().await;
     let interner = table.interner().get().await.unwrap();
-    let refs = new_map();
+    let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
+        new_map();
     let ctx = FilterContext::new(interner, &refs);
     let scope = scope(&table).await;
 
@@ -151,7 +154,8 @@ async fn test_read_uses_index_for_eq_filter() {
 async fn test_read_uses_index_for_and_with_eq() {
     let table = setup_table_with_index().await;
     let interner = table.interner().get().await.unwrap();
-    let refs = new_map();
+    let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
+        new_map();
     let ctx = FilterContext::new(interner, &refs);
 
     let scope = scope(&table).await;
@@ -189,7 +193,8 @@ async fn test_read_composite_index() {
         .unwrap();
 
     let interner = table.interner().get().await.unwrap();
-    let refs = new_map();
+    let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
+        new_map();
     let ctx = FilterContext::new(interner, &refs);
 
     let scope = scope(&table).await;
@@ -218,7 +223,8 @@ async fn test_read_composite_index() {
 async fn test_read_no_index_for_gt() {
     let table = setup_table_with_index().await;
     let interner = table.interner().get().await.unwrap();
-    let refs = new_map();
+    let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
+        new_map();
     let ctx = FilterContext::new(interner, &refs);
 
     let scope = scope(&table).await;
@@ -245,7 +251,8 @@ async fn test_read_no_index_for_gt() {
 async fn test_read_no_index_for_or() {
     let table = setup_table_with_index().await;
     let interner = table.interner().get().await.unwrap();
-    let refs = new_map();
+    let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
+        new_map();
     let ctx = FilterContext::new(interner, &refs);
 
     let scope = scope(&table).await;
@@ -268,7 +275,8 @@ async fn test_read_no_index_for_or() {
 async fn test_read_index_with_no_results() {
     let table = setup_table_with_index().await;
     let interner = table.interner().get().await.unwrap();
-    let refs = new_map();
+    let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
+        new_map();
     let ctx = FilterContext::new(interner, &refs);
 
     let scope = scope(&table).await;
@@ -295,7 +303,8 @@ async fn test_read_index_with_no_results() {
 async fn test_read_index_with_pagination() {
     let table = setup_table_with_index().await;
     let interner = table.interner().get().await.unwrap();
-    let refs = new_map();
+    let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
+        new_map();
     let ctx = FilterContext::new(interner, &refs);
 
     let scope = scope(&table).await;
@@ -328,7 +337,8 @@ async fn test_read_index_with_pagination() {
 async fn test_read_index_with_order_by() {
     let table = setup_table_with_index().await;
     let interner = table.interner().get().await.unwrap();
-    let refs = new_map();
+    let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
+        new_map();
     let ctx = FilterContext::new(interner, &refs);
 
     let scope = scope(&table).await;
@@ -362,7 +372,8 @@ async fn test_read_index_with_order_by() {
 async fn test_read_index_with_field_ref_falls_through() {
     let table = setup_table_with_index().await;
     let interner = table.interner().get().await.unwrap();
-    let refs = new_map();
+    let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
+        new_map();
     let ctx = FilterContext::new(interner, &refs);
 
     let scope = scope(&table).await;
@@ -385,7 +396,8 @@ async fn test_read_index_with_field_ref_falls_through() {
 async fn test_read_uses_index_for_in() {
     let table = setup_table_with_index().await;
     let interner = table.interner().get().await.unwrap();
-    let refs = new_map();
+    let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
+        new_map();
     let ctx = FilterContext::new(interner, &refs);
 
     let scope = scope(&table).await;
@@ -412,7 +424,8 @@ async fn test_read_uses_index_for_in() {
 async fn test_read_uses_index_for_in_single_value() {
     let table = setup_table_with_index().await;
     let interner = table.interner().get().await.unwrap();
-    let refs = new_map();
+    let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
+        new_map();
     let ctx = FilterContext::new(interner, &refs);
 
     let scope = scope(&table).await;
@@ -435,7 +448,8 @@ async fn test_read_uses_index_for_in_single_value() {
 async fn test_read_uses_index_for_in_no_match() {
     let table = setup_table_with_index().await;
     let interner = table.interner().get().await.unwrap();
-    let refs = new_map();
+    let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
+        new_map();
     let ctx = FilterContext::new(interner, &refs);
 
     let scope = scope(&table).await;
@@ -462,7 +476,8 @@ async fn test_read_uses_index_for_in_no_match() {
 async fn test_read_uses_index_for_and_with_in() {
     let table = setup_table_with_index().await;
     let interner = table.interner().get().await.unwrap();
-    let refs = new_map();
+    let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
+        new_map();
     let ctx = FilterContext::new(interner, &refs);
 
     let scope = scope(&table).await;
@@ -539,7 +554,8 @@ async fn setup_sorted_score(n: usize) -> (crate::table::TableManager, Vec<i64>) 
 async fn test_order_by_desc_limit_uses_sorted_index_fast_path() {
     let (table, mut expected) = setup_sorted_score(200).await;
     let interner = table.interner().get().await.unwrap();
-    let refs = new_map();
+    let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
+        new_map();
     let ctx = FilterContext::new(interner, &refs);
 
     let scope = scope(&table).await;
@@ -586,7 +602,8 @@ async fn test_order_by_desc_limit_uses_sorted_index_fast_path() {
 async fn test_max_aggregate_uses_sorted_index() {
     let (table, expected) = setup_sorted_score(200).await;
     let interner = table.interner().get().await.unwrap();
-    let refs = new_map();
+    let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
+        new_map();
     let ctx = FilterContext::new(interner, &refs);
 
     let scope = scope(&table).await;
@@ -600,10 +617,15 @@ async fn test_max_aggregate_uses_sorted_index() {
 
     let max_expected = *expected.last().unwrap();
     assert_eq!(result.records.len(), 1);
-    let got = result.records[0]
-        .get_value("max_score")
-        .and_then(|v| v.as_i64())
-        .expect("max_score in result");
+    let got = match &result.records[0] {
+        QueryRecord::Projection(values, _) => values.get(&OutputSlot(0)),
+        other => panic!("expected Projection row, got {other:?}"),
+    }
+    .and_then(|v| match v {
+        DVal::Int(value) => Some(*value),
+        _ => None,
+    })
+    .expect("max_score in projection slot 0");
     assert_eq!(got, max_expected);
 
     let used = result
@@ -628,7 +650,8 @@ async fn test_max_aggregate_uses_sorted_index() {
 async fn test_order_by_asc_limit_uses_sorted_index_fast_path() {
     let (table, expected) = setup_sorted_score(200).await;
     let interner = table.interner().get().await.unwrap();
-    let refs = new_map();
+    let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
+        new_map();
     let ctx = FilterContext::new(interner, &refs);
 
     let scope = scope(&table).await;
@@ -698,7 +721,8 @@ async fn test_order_by_asc_limit_uses_sorted_index_fast_path() {
 async fn test_limit_pushdown_no_order_by_matches_full_projection() {
     let table = setup_table_with_index().await;
     let interner = table.interner().get().await.unwrap();
-    let refs = new_map();
+    let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
+        new_map();
     let ctx = FilterContext::new(interner, &refs);
 
     let scope = scope(&table).await;
@@ -732,7 +756,8 @@ async fn test_limit_pushdown_no_order_by_matches_full_projection() {
 async fn test_limit_pushdown_preserves_count_total() {
     let table = setup_table_with_index().await;
     let interner = table.interner().get().await.unwrap();
-    let refs = new_map();
+    let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
+        new_map();
     let ctx = FilterContext::new(interner, &refs);
 
     let scope = scope(&table).await;
@@ -759,7 +784,8 @@ async fn test_limit_pushdown_preserves_count_total() {
 async fn test_distinct_with_limit_falls_back_and_sees_all_rows() {
     let table = setup_table_with_index().await;
     let interner = table.interner().get().await.unwrap();
-    let refs = new_map();
+    let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
+        new_map();
     let ctx = FilterContext::new(interner, &refs);
 
     // status=active has 3 records in 2 cities (NYC, LA, LA) → DISTINCT

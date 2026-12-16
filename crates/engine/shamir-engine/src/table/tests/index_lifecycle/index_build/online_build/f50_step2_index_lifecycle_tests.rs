@@ -164,6 +164,7 @@ async fn vector_staging_before_index_register_present_after_fix() {
             true,
             None,
             &shamir_types::access::Actor::System,
+            0,
         )
         .await
         .unwrap();
@@ -313,6 +314,7 @@ async fn fts_quiescent_tx_exactly_one_bumpftsstats_no_double_count() {
             true,
             None,
             &shamir_types::access::Actor::System,
+            0,
         )
         .await
         .unwrap();
@@ -411,6 +413,7 @@ async fn sorted_staging_before_register_present_after_fix() {
             true,
             None,
             &shamir_types::access::Actor::System,
+            0,
         )
         .await
         .unwrap();

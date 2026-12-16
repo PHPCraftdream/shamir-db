@@ -12,10 +12,11 @@
 use std::time::Instant;
 
 use shamir_engine::query::read::exec::{apply_order_by_qv, apply_pagination, apply_select_value};
-use shamir_engine::query::read::{
-    OrderBy, OrderByItem, OrderDirection, Pagination, Select, SelectItem,
-};
 use shamir_funclib::scalar_resolver::ScalarResolver;
+use shamir_query_types::read::{
+    FieldId, FieldTarget, IdPath, OrderBy, OrderByItem, OrderDirection, Pagination, Select,
+    SelectItem,
+};
 use shamir_types::core::interner::{Interner, InternerKey, TouchInd};
 use shamir_types::types::common::new_map_wc;
 use shamir_types::types::record_id::RecordId;
@@ -25,6 +26,12 @@ fn touch(interner: &Interner, s: &str) -> InternerKey {
     match interner.touch_ind(s).unwrap() {
         TouchInd::Exists(k) | TouchInd::New(k) => k,
     }
+}
+
+fn single_field(interner: &Interner, name: &str) -> FieldTarget {
+    FieldTarget::Source(
+        IdPath::new(vec![FieldId::new(touch(interner, name).id()).unwrap()]).unwrap(),
+    )
 }
 
 fn make_record(interner: &Interner, idx: u32) -> InnerValue {
@@ -81,7 +88,7 @@ fn main() {
 
     let order_by_email = OrderBy {
         items: vec![OrderByItem {
-            field: vec!["email".to_string()],
+            field: single_field(&interner, "email"),
             direction: OrderDirection::Asc,
             nulls: None,
         }],
@@ -181,7 +188,7 @@ fn main() {
     // ── Score sort ────────────────────────────────────────────────
     let order_by_score = OrderBy {
         items: vec![OrderByItem {
-            field: vec!["score".to_string()],
+            field: single_field(&interner, "score"),
             direction: OrderDirection::Asc,
             nulls: None,
         }],

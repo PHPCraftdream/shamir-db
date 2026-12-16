@@ -5,7 +5,7 @@ use shamir_types::types::value::QueryValue;
 use crate::admin::{GroupRef, ResourceRef};
 use crate::batch::{
     BatchLimits, BatchOp, BatchRequest, BatchResponse, EdgeKind, InternerDelta, IsolationLevel,
-    QueryEntry, RequestDurability, ResultEncoding, SubBatchOp, TransactionInfo,
+    QueryEntry, RequestDurability, SubBatchOp, TransactionInfo,
 };
 use crate::filter::FilterValue;
 use crate::read::{BindingSlot, OpSlot};
@@ -549,7 +549,6 @@ fn nested_batch_serde_roundtrip() {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: TMap::default(),
-        result_encoding: ResultEncoding::default(),
     };
     let mut bind = TMap::default();
     bind.insert(
@@ -588,7 +587,6 @@ fn nested_batch_empty_bind_omitted() {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: TMap::default(),
-        result_encoding: ResultEncoding::default(),
     };
     let sub = SubBatchOp {
         batch: inner,
@@ -626,7 +624,6 @@ fn empty_nested_batch_is_not_admin() {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: TMap::default(),
-        result_encoding: ResultEncoding::default(),
     };
     let op = BatchOp::Batch(SubBatchOp {
         batch: inner,
@@ -695,7 +692,6 @@ fn batch_request_interner_epochs_omitted_when_empty() {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: TMap::default(),
-        result_encoding: ResultEncoding::default(),
     };
     let qv = to_qv(&req);
     assert!(
@@ -724,7 +720,6 @@ fn batch_request_interner_epochs_roundtrip() {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: epochs,
-        result_encoding: ResultEncoding::default(),
     };
     let qv = to_qv(&req);
     assert!(
@@ -893,49 +888,4 @@ fn batch_response_edge_provenance_backward_compat_old_peer_no_field() {
     });
     let resp: BatchResponse = from_qv(qv);
     assert!(resp.edge_provenance.is_empty());
-}
-
-// ========================================================================
-// result_encoding field (S-read pass-through, inert DTO)
-// ========================================================================
-
-/// An old client payload that has no `result_encoding` field must deserialize
-/// with `ResultEncoding::Name` as the default — backward-compat preserved.
-#[test]
-fn batch_request_result_encoding_defaults_to_name() {
-    let qv = mpack!({"id": 1_i64, "queries": {}});
-    let req: BatchRequest = from_qv(qv);
-    assert_eq!(
-        req.result_encoding,
-        ResultEncoding::Name,
-        "absent result_encoding must default to Name"
-    );
-}
-
-/// A payload with `result_encoding = "id"` must round-trip via msgpack.
-#[test]
-fn batch_request_result_encoding_id_roundtrip_via_msgpack() {
-    let req = BatchRequest {
-        id: 42,
-        name: None,
-        transactional: false,
-        isolation: None,
-        visibility_wait: None,
-        durability: None,
-        index_visibility: None,
-        queries: TMap::default(),
-        return_all: true,
-        return_only: None,
-        limits: BatchLimits::default(),
-        interner_epochs: TMap::default(),
-        result_encoding: ResultEncoding::Id,
-    };
-
-    let bytes = rmp_serde::to_vec_named(&req).unwrap();
-    let back: BatchRequest = rmp_serde::from_slice(&bytes).unwrap();
-    assert_eq!(
-        back.result_encoding,
-        ResultEncoding::Id,
-        "result_encoding must survive a msgpack round-trip"
-    );
 }

@@ -14,6 +14,7 @@ use shamir_types::types::common::new_map;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::{InnerValue, QueryValue};
 
+use crate::query::filter::eval::intern_field_path;
 use crate::query::filter::FilterContext;
 use crate::query::read::{QueryRecord, QueryResult};
 use crate::repo::RepoInstance;
@@ -284,8 +285,7 @@ async fn snapshot_vector_inflight_allocation_rejects_live_graph() {
         // No committed floor bump: a last_committed-only gate is blind here.
         let pending = gate.assign_next_version_guarded();
         let interner = table.interner().get().await.unwrap();
-        let path =
-            crate::query::filter::eval::intern_field_path(&["embedding".into()], interner).unwrap();
+        let path = intern_field_path(&["embedding".into()], interner).unwrap();
         let lease = table
             .index2_registry()
             .lease_by_field_and_kind(&path, "vector")
@@ -334,8 +334,7 @@ async fn snapshot_vector_equal_projection_cannot_certify_identity() {
         let (repo, table, ids) = fixture("cosine").await;
         let (tx, _guard) = repo.begin_tx(isolation).await.unwrap();
         let interner = table.interner().get().await.unwrap();
-        let path =
-            crate::query::filter::eval::intern_field_path(&["embedding".into()], interner).unwrap();
+        let path = intern_field_path(&["embedding".into()], interner).unwrap();
         let lease = table
             .index2_registry()
             .lease_by_field_and_kind(&path, "vector")
@@ -439,8 +438,7 @@ async fn snapshot_vector_nonfinite_batch_uses_total_order_before_topk() {
                 .unwrap();
         }
         let interner = table.interner().get().await.unwrap();
-        let path =
-            crate::query::filter::eval::intern_field_path(&["embedding".into()], interner).unwrap();
+        let path = intern_field_path(&["embedding".into()], interner).unwrap();
         let lease = table
             .index2_registry()
             .lease_by_field_and_kind(&path, "vector")

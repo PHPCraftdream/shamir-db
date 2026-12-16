@@ -10,8 +10,9 @@ use shamir_query_builder::write::doc;
 use shamir_query_builder::write::field_dictionary::LocalFieldDictionary;
 use shamir_query_builder::Query;
 use shamir_query_types::admin::FkAction;
-use shamir_query_types::ops::write::DVal;
 use shamir_query_types::read::{FieldId, OpSlot, QueryRecord};
+use shamir_query_types::wire::codec::wire_decode;
+use shamir_query_types::write::DVal;
 use shamir_types::access::Actor;
 use shamir_types::core::interner::TouchInd;
 use shamir_types::types::record_id::RecordId;
@@ -106,6 +107,10 @@ impl RaceInjectingResolver {
 
 pub(super) struct InjectedWriter {
     pub(super) req: shamir_query_types::batch::BatchRequest,
+    /// Field IDs to publish after the outer scan but before executing the
+    /// writer, allowing numeric records to model first-touch fields without
+    /// lowering them through a dictionary scope.
+    pub(super) fields_to_intern: Vec<(String, u64)>,
     /// Independent resolver for the writer batch — see module doc: the
     /// writer's own `resolve_repo`/`resolve` calls must not perturb the
     /// outer delete's call-counting.
@@ -155,7 +160,20 @@ impl BatchResolver for RaceInjectingResolver {
         if n == self.inject_at {
             // Take the writer exactly once — idempotent under retry.
             let taken = self.writer.lock().await.take();
-            if let Some(InjectedWriter { req, resolver }) = taken {
+            if let Some(InjectedWriter {
+                req,
+                resolver,
+                fields_to_intern,
+            }) = taken
+            {
+                if !fields_to_intern.is_empty() {
+                    let table = self.db.get_table(&self.repo, "child").await.unwrap();
+                    let interner = table.interner().get().await.unwrap();
+                    for (name, id) in fields_to_intern {
+                        interner.touch_with_id(&name, id).unwrap();
+                    }
+                    table.interner().persist().await.unwrap();
+                }
                 let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
                     .await
                     .expect("injected concurrent writer batch executes");
@@ -186,7 +204,7 @@ pub(super) async fn make_scope(
     resolver: &RaceInjectingResolver,
     table: &str,
     fields: &[&str],
-) -> (Rc<LocalFieldDictionary>, Vec<FieldId>) {
+) -> (Rc<dyn FieldResolver>, Vec<FieldId>) {
     let db = &resolver.db;
     let repo = &resolver.repo;
     let tbl = db.get_table(repo, table).await.unwrap();
@@ -201,18 +219,51 @@ pub(super) async fn make_scope(
         pairs.push((*name, fid));
         ids.push(fid);
     }
-    drop(interner);
     tbl.interner().persist().await.unwrap();
-    (
-        Rc::new(LocalFieldDictionary::from_pairs(pairs).unwrap()),
-        ids,
-    )
+    let dict = LocalFieldDictionary::from_pairs(pairs).unwrap();
+    let scope: Rc<dyn FieldResolver> = Rc::new(dict);
+    (scope, ids)
+}
+
+/// Lookup-only interner probe: assert that none of `names` has EVER been
+/// interned in the repo's (table-shared) interner, and return the smallest
+/// field id guaranteed still unused (`max_published_id() + 1`).
+///
+/// Read-only by design — `get_ind`/`max_published_id` never intern, so this
+/// preserves a "never-interned" precondition instead of destroying it (which
+/// `make_scope`'s `touch_ind` would).
+pub(super) async fn assert_never_interned_and_first_unused_id(
+    repo: &crate::repo::RepoInstance,
+    table: &str,
+    names: &[&str],
+) -> u64 {
+    let tbl = repo.get_table(table).await.unwrap();
+    let interner = tbl.interner().get().await.unwrap();
+    for name in names {
+        assert!(
+            interner.get_ind(*name).is_none(),
+            "precondition violated: '{name}' is already interned in the repo \
+             interner — the never-interned scenario under test is void"
+        );
+    }
+    interner.max_published_id() + 1
 }
 
 /// Read one row value out of a numeric result record by FK1 field ID.
 fn record_field_value(record: &QueryRecord, field: FieldId) -> Option<QueryValue> {
     match record {
         QueryRecord::Full(DVal::Map(map), _) => map.get(&field).map(|v| dval_to_qv(field, v)),
+        QueryRecord::IdBytes(bytes) => match wire_decode::<DVal>(bytes.as_ref()) {
+            Ok(DVal::Map(map)) => map.get(&field).map(|v| dval_to_qv(field, v)),
+            Ok(other) => panic!(
+                "unexpected decoded IdBytes row for field id {}: {other:?}",
+                field.get()
+            ),
+            Err(e) => panic!(
+                "failed to decode IdBytes record for field id {}: {e}",
+                field.get()
+            ),
+        },
         other => panic!(
             "unexpected result record shape for field id {}: {other:?}",
             field.get()
@@ -412,7 +463,7 @@ pub(super) async fn arm_child_writer(
     parent_id: i64,
 ) {
     let mut wb = Batch::new();
-    wb.id("writer");
+    wb.id(0_u64);
     wb.try_insert(
         "ins_child_race",
         write::insert("child").row(
@@ -427,8 +478,11 @@ pub(super) async fn arm_child_writer(
     .unwrap();
     *resolver.writer.lock().await = Some(InjectedWriter {
         req: wb.build(),
+        fields_to_intern: Vec::new(),
         resolver: TxTestResolver { repo: repo.clone() },
     });
+    // Reset the ordinal counter so `INJECT_AT_RESOLVE_REPO_CALL` counts only
+    // `resolve_repo` calls made by the delete op below.
     resolver.reset_counter();
 }
 
@@ -436,7 +490,7 @@ pub(super) async fn arm_child_writer(
 /// (`id`) from `from` to `to`, returning the batch response.
 pub(super) async fn rekey_parent(
     resolver: &RaceInjectingResolver,
-    scope: &Rc<LocalFieldDictionary>,
+    scope: &Rc<dyn FieldResolver>,
     from: i64,
     to: i64,
 ) -> Result<crate::query::batch::BatchResponse, crate::query::batch::BatchError> {

@@ -207,7 +207,7 @@ impl<'a> QueryRunner<'a> {
         //   $query @sub.alias_name[0].id  — walks value.alias_name[0].id
         //
         // Direct conversion (F5): drive the existing `Serialize` impls of
-        // `TMap<String, QueryResult>` / `QueryRecord` / `InsertedRecord`
+        // `TMap<u64, QueryResult>` / `QueryRecord` / `InsertedRecord`
         // into a `QueryValue` tree via `QueryValueSerializer` — same wire
         // shape the old msgpack round-trip produced, without the encode +
         // re-parse + re-allocate cost. See `query_value_serializer`.
@@ -217,10 +217,10 @@ impl<'a> QueryRunner<'a> {
                     .saturating_add(ResultSize::assembled(&inner_results)),
             )?;
         }
-        let mut sub_batch = BTreeMap::new();
-        for (slot, result) in &inner_results {
-            sub_batch.insert(OpSlot(*slot), result.clone());
-        }
+        // Move, don't clone: `inner_results` is owned and fully consumed
+        // here (the `ResultSize::assembled` borrow above has ended), so the
+        // `BTreeMap<OpSlot, QueryResult>` slot carrier is built by value.
+        let sub_batch: BTreeMap<OpSlot, QueryResult> = inner_results.into_iter().collect();
         Ok(QueryResult {
             value: Some(QueryResultValue::SubBatch(sub_batch)),
             ..QueryResult::default()
@@ -532,11 +532,13 @@ impl<'a> QueryRunner<'a> {
                         ResultSize::ENTRY.saturating_add(ResultSize::assembled(&inner_results)),
                     )?;
                 }
-                let mut iteration = BTreeMap::new();
-                for (slot, result) in &inner_results {
-                    iteration.insert(OpSlot(*slot), result.clone());
-                }
-                iterations.push(iteration);
+                // Move, don't clone (same rationale as the sub-batch carrier
+                // above): `inner_results` is owned and consumed per iteration.
+                iterations.push(
+                    inner_results
+                        .into_iter()
+                        .collect::<BTreeMap<OpSlot, QueryResult>>(),
+                );
             }
 
             return Ok(QueryResult::with_value(QueryResultValue::Loop(iterations)));

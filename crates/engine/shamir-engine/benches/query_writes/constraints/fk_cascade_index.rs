@@ -54,10 +54,11 @@ use shamir_engine::validator::schema::schema_validator::SchemaValidator;
 use shamir_engine::validator::schema::type_tag::TypeTag;
 use shamir_engine::validator::{ValidatorBinding, ValidatorRegistry, WriteOp};
 use shamir_query_builder::batch::Batch;
-use shamir_query_builder::filter;
 use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
 use shamir_query_types::admin::FkAction;
+use shamir_query_types::filter::{Filter, FilterValue};
+use shamir_query_types::read::{FieldId, FieldTarget, IdPath};
 use shamir_types::access::{AccessError, Action, Actor, ResourcePath};
 use shamir_types::core::interner::TouchInd;
 use shamir_types::types::common::new_map_wc;
@@ -133,6 +134,7 @@ const MATCH_FRACTION: f64 = 0.005;
 struct FkBenchResolver {
     repo: RepoInstance,
     registry: Arc<ValidatorRegistry>,
+    id_path: IdPath,
 }
 
 #[async_trait::async_trait]
@@ -173,8 +175,21 @@ async fn build_fixture(n: usize, with_index: bool) -> FkBenchResolver {
     // Bind a CASCADE FK on child.parent_id → parent.id so the DELETE below
     // triggers `plan_cascade` (the scan-heavy path this fix targets).
     let registry = Arc::new(ValidatorRegistry::new());
+    let mut child_table = db
+        .get_table("default", "child")
+        .await
+        .expect("get_table child");
+    child_table.set_validator_registry(Arc::clone(&registry));
+    let interner = child_table
+        .interner_for_test()
+        .get()
+        .await
+        .expect("interner");
+    let k_parent_id = match interner.touch_ind("parent_id").expect("touch parent_id") {
+        TouchInd::Exists(k) | TouchInd::New(k) => k,
+    };
     let child_schema = SchemaValidator::new(vec![FieldRule {
-        path: vec!["parent_id".to_string()],
+        path: IdPath::new(vec![FieldId::new(k_parent_id.id()).unwrap()]).unwrap(),
         ty: TypeTag::Int,
         constraints: Constraints {
             foreign_key: Some(ForeignKeyRef::with_on_delete(
@@ -201,19 +216,20 @@ async fn build_fixture(n: usize, with_index: bool) -> FkBenchResolver {
         ops: smallvec![WriteOp::Delete],
         priority: 1000,
     };
-    let mut child_table = db
-        .get_table("default", "child")
-        .await
-        .expect("get_table child");
-    child_table.set_validator_registry(Arc::clone(&registry));
     child_table
         .add_validator_binding(binding)
         .await
         .expect("add_validator_binding");
 
+    let k_id = match interner.touch_ind("id").expect("touch id") {
+        TouchInd::Exists(k) | TouchInd::New(k) => k,
+    };
+    let id_path = IdPath::new(vec![FieldId::new(k_id.id()).unwrap()]).unwrap();
+
     let resolver = FkBenchResolver {
         repo: repo.clone(),
         registry: Arc::clone(&registry),
+        id_path,
     };
 
     // Seed two parents through the batch path (only 2 rows — cheap).
@@ -247,14 +263,6 @@ async fn build_fixture(n: usize, with_index: bool) -> FkBenchResolver {
     // per-row batch/validator overhead — only the row POPULATION matters for
     // the cascade scan; the FK is discovered from the validator bound above).
     let match_count = (n as f64 * MATCH_FRACTION).ceil() as usize;
-    let interner = child_table
-        .interner_for_test()
-        .get()
-        .await
-        .expect("interner");
-    let k_parent_id = match interner.touch_ind("parent_id").expect("touch parent_id") {
-        TouchInd::Exists(k) | TouchInd::New(k) => k,
-    };
     let k_cid = match interner.touch_ind("cid").expect("touch cid") {
         TouchInd::Exists(k) | TouchInd::New(k) => k,
     };
@@ -287,12 +295,15 @@ async fn build_fixture(n: usize, with_index: bool) -> FkBenchResolver {
 }
 
 /// One CASCADE delete of parent id=1 — the F-53c planning scan runs here.
-fn cascade_delete_batch() -> shamir_query_types::batch::BatchRequest {
+fn cascade_delete_batch(id_path: &IdPath) -> shamir_query_types::batch::BatchRequest {
     let mut b = Batch::new();
     b.id(999);
     b.try_delete(
         "del",
-        write::delete("parent").where_(filter::eq("id", 1_i64)),
+        write::delete("parent").where_(Filter::Eq {
+            field: FieldTarget::Source(id_path.clone()),
+            value: FilterValue::Int(1),
+        }),
     )
     .unwrap();
     b.build()
@@ -319,7 +330,7 @@ fn main() {
                 (runtime, resolver)
             },
             |(runtime, resolver)| {
-                let req = cascade_delete_batch();
+                let req = cascade_delete_batch(&resolver.id_path);
                 runtime
                     .block_on(execute_batch(
                         &req,
@@ -345,7 +356,7 @@ fn main() {
                 (runtime, resolver)
             },
             |(runtime, resolver)| {
-                let req = cascade_delete_batch();
+                let req = cascade_delete_batch(&resolver.id_path);
                 runtime
                     .block_on(execute_batch(
                         &req,

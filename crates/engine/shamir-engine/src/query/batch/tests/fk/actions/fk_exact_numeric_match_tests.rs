@@ -26,7 +26,7 @@ use shamir_types::types::value::QueryValue;
 use crate::db_instance::db_instance::DbInstance;
 use crate::query::batch::execute_batch_unchecked as execute_batch;
 use crate::query::batch::fk::fk_restrict::scalar_ref_matches_qv;
-use crate::query::batch::tests::fk::actions::support::{bind_fk_validator, make_scope};
+use crate::query::batch::tests::fk::actions::support::{bind_fk_validator, make_scope_for};
 use crate::query::batch::tests::fk::support::FkTestResolver;
 use crate::repo::repo_types::BoxRepoFactory;
 use crate::repo::RepoConfig;
@@ -154,8 +154,15 @@ async fn rv_funclib_5fa455f7_fk_restrict_parent_delete_with_exact_child() {
 
     let parent_key = 9007199254740993i64; // 2^53 + 1
 
-    let (parent_scope, _) = make_scope(&resolver, "parent", &["id", "name"]).await;
-    let (child_scope, _) = make_scope(&resolver, "child", &["parent_id", "label"]).await;
+    let (parent_scope, _) =
+        make_scope_for(&resolver.db, &resolver.repo, "parent", &["id", "name"]).await;
+    let (child_scope, _) = make_scope_for(
+        &resolver.db,
+        &resolver.repo,
+        "child",
+        &["parent_id", "label"],
+    )
+    .await;
 
     // ── Case 1 (revert-sensitive): parent Int(1), child F64(1.0) ────────
     // The stored F64 round-trips the wire, so ONLY the FK predicate wiring

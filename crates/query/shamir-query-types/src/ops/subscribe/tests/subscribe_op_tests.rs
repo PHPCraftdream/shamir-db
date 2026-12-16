@@ -47,8 +47,8 @@ fn unsubscribe_op_round_trip() {
 /// in the frozen `BatchOp` ops array (`wire-dictionary.json`;
 /// `batch_op_tests.rs` pins `&numeric[..2] == &[0x81, index]`). Inner
 /// `SubscribeOp` members are 0 subscribe, 1 deliver, 2 initial,
-/// 3 from_version; the source map is `{0: "users", 2: All(0)}` (source
-/// ids 0/2/4, filter absent). 21 bytes = `81 44` (2) + `83 00 91` (3) +
+/// 3 from_version; all four present (`from_version` is `Some(42)`), so the
+/// member map header is `84`. 21 bytes = `81 44` (2) + `84 00 91` (3) +
 /// source `82 00 a5"users" 02 00` (10) + `01 00 02 c3 03 2a` (6).
 #[test]
 fn batch_op_subscribe_discriminator() {
@@ -66,7 +66,7 @@ fn batch_op_subscribe_discriminator() {
     assert_eq!(
         bytes,
         [
-            &[0x81u8, 0x44, 0x83, 0x00, 0x91][..],
+            &[0x81u8, 0x44, 0x84, 0x00, 0x91][..],
             &[0x82, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x02, 0x00],
             &[0x01, 0x00, 0x02, 0xc3, 0x03, 0x2a],
         ]

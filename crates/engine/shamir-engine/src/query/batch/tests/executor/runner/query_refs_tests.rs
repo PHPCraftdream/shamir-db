@@ -1,15 +1,64 @@
-//! Tests for $query reference dependencies between batch ops.
+//! Tests for query reference dependencies between batch ops (numeric FK1
+//! form: `QueryRef` carries an `OpSlot` plus typed `NavStep`s, never an
+//! alias/path string).
+//!
+//! Field spellings are lowered through an interner-backed
+//! `LocalFieldDictionary`: after seeding, the test reads the actual
+//! `FieldId`s the engine's interner assigned to the record's fields, so the
+//! dictionary is guaranteed to match the stored records (positive path).
+//! A spelling that is never touched would be a typed refusal
+//! (`DictError::UnknownField`) — the negative path builders take instead of
+//! guessing an ID.
+
+use std::rc::Rc;
 
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::query::Query;
-use shamir_query_builder::write;
-use shamir_query_builder::write::doc;
+use shamir_query_builder::val::{qref, NavStepInput};
+use shamir_query_builder::write::{self, doc, FieldResolver, LocalFieldDictionary};
 use shamir_query_types::batch::ResultEncoding;
+use shamir_query_types::read::{FieldId, OpSlot};
 use shamir_types::access::Actor;
 
 use crate::query::batch::execute_batch_unchecked as execute_batch;
 
 use super::super::common::setup_resolver;
+
+/// Interner-backed dictionary for the `users` table: reads the real
+/// `FieldId`s the engine's interner assigned to the seeded record fields
+/// (`touch_ind` is idempotent, so touching only registers spellings the
+/// seed inserts already interned) and publishes them as a
+/// `LocalFieldDictionary` scope.
+async fn users_scope(resolver: &super::super::common::TestResolver) -> Rc<dyn FieldResolver> {
+    let table = resolver.db.get_table("default", "users").await.unwrap();
+    let interner = table.interner().get().await.unwrap();
+    let mut dict = LocalFieldDictionary::new();
+    for name in ["name", "status"] {
+        interner.touch_ind(name).expect("interner touch succeeds");
+        let id = interner
+            .get_ind(name)
+            .expect("field was interned by seed")
+            .id();
+        dict.touch(name, FieldId::new(id).expect("interner ids are nonzero"))
+            .expect("valid field id");
+    }
+    Rc::new(dict)
+}
+
+/// `QueryRef` to op `slot`, first record, field `field` — the numeric
+/// equivalent of the legacy `handle.first().field("name")` alias/path form.
+fn first_row_field(
+    op: u64,
+    scope: &dyn FieldResolver,
+    field: &str,
+) -> shamir_query_types::filter::FilterValue {
+    qref(
+        op,
+        scope,
+        [NavStepInput::Index(0), NavStepInput::Key(field.to_string())],
+    )
+    .expect("reference resolves in interner-backed test scope")
+}
 
 // ============================================================================
 // Dependent queries: $query ref
@@ -52,25 +101,36 @@ async fn test_dependent_query_ref() {
         .await
         .unwrap();
 
-    // Query 1: get active users
-    // Query 2: get users where name == first active user's name (via $query ref)
+    // Query 1 (slot 0): get active users.
+    // Query 2 (slot 1): get users where name == op-slot-0's first row's
+    // `name` (numeric QueryRef: Index(0) → Key(id(name))).
+    let scope = users_scope(&resolver).await;
     let mut b = Batch::new();
     b.id(1);
-    let active = b.query("active", Query::from("users").where_eq("status", "active"));
-    b.query(
+    b.try_query(
+        "active",
+        Query::from("users")
+            .with_scope(Rc::clone(&scope))
+            .where_eq("status", "active"),
+    )
+    .expect("active query lowers in test scope");
+    b.try_query(
         "first_active",
-        Query::from("users").where_eq("name", active.first().field("name")),
-    );
+        Query::from("users")
+            .with_scope(Rc::clone(&scope))
+            .where_eq("name", first_row_field(0, &*scope, "name")),
+    )
+    .expect("first_active query lowers in test scope");
     let req = b.build();
 
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
 
-    // Two stages: [active], [first_active]
+    // Two stages: [slot 0], [slot 1]
     assert_eq!(resp.execution_plan.len(), 2);
-    assert_eq!(resp.results["active"].records.len(), 2); // Alice + Carol
-    assert_eq!(resp.results["first_active"].records.len(), 1); // Alice
+    assert_eq!(resp.results[&OpSlot(0)].records.len(), 2); // Alice + Carol
+    assert_eq!(resp.results[&OpSlot(1)].records.len(), 1); // Alice
 }
 
 // ============================================================================
@@ -87,13 +147,14 @@ async fn test_dependent_query_ref() {
 // The server encodes a read result's records into `QueryRecord::IdBytes`
 // (opaque id-keyed msgpack) when `result_encoding == Id`. `IdBytes.as_value()`
 // returns `QueryValue::Null` and its field accessors return `None` — so a
-// downstream query that resolves `$query @dep[i].field` against an IdBytes
-// intermediate gets Null, silently breaking path resolution.
+// downstream query that resolves a numeric `QueryRef` (OpSlot + NavSteps)
+// against an IdBytes intermediate gets Null, silently breaking path
+// resolution.
 //
 // Conclusion (settled by this test): the ENGINE does NOT resolve $query refs
-// against IdBytes intermediates. Under `ResultEncoding::Id` the `active` read
+// against IdBytes intermediates. Under `ResultEncoding::Id` the slot-0 read
 // is encoded to `QueryRecord::IdBytes` (opaque, `as_value() == Null`), so
-// `first_active`'s ref resolves to Null and the dependent query returns 0 rows.
+// slot 1's ref resolves to Null and the dependent query returns 0 rows.
 //
 // Therefore RUST's client had the latent bug (it ALWAYS set Id on v2) and TS
 // was correct to skip Id-encoding when a batch carries $query/$param/sub-batch
@@ -147,14 +208,24 @@ async fn query_ref_does_not_resolve_under_id_encoding() {
 
     // Same $query-ref batch as `test_dependent_query_ref`, but negotiated with
     // ResultEncoding::Id (the smart-write path the clients use on v2 servers).
+    let scope = users_scope(&resolver).await;
     let mut b = Batch::new();
     b.id(1);
     b.result_encoding(ResultEncoding::Id);
-    let active = b.query("active", Query::from("users").where_eq("status", "active"));
-    b.query(
+    b.try_query(
+        "active",
+        Query::from("users")
+            .with_scope(Rc::clone(&scope))
+            .where_eq("status", "active"),
+    )
+    .expect("active query lowers in test scope");
+    b.try_query(
         "first_active",
-        Query::from("users").where_eq("name", active.first().field("name")),
-    );
+        Query::from("users")
+            .with_scope(Rc::clone(&scope))
+            .where_eq("name", first_row_field(0, &*scope, "name")),
+    )
+    .expect("first_active query lowers in test scope");
     let req = b.build();
 
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
@@ -165,7 +236,7 @@ async fn query_ref_does_not_resolve_under_id_encoding() {
     // This is the constraint that forces clients to keep ref-bearing batches
     // name-keyed (see Rust `Client::execute_with_touch` / TS `batchHasRefs`).
     assert_eq!(
-        resp.results["first_active"].records.len(),
+        resp.results[&OpSlot(1)].records.len(),
         0,
         "under ResultEncoding::Id the $query ref cannot resolve (IdBytes is opaque) — \
          clients MUST keep ref-bearing batches name-keyed (Finding 1.4)"
@@ -178,10 +249,10 @@ async fn query_ref_does_not_resolve_under_id_encoding() {
 // ============================================================================
 
 /// Integration-level sanity check for edge provenance end-to-end through
-/// `execute_batch`: `marker` has `after: [active]` only (Explicit edge, no
+/// `execute_batch`: `marker` has `after: [slot 0]` only (Explicit edge, no
 /// `$query` anywhere in `marker`'s own op) and must still be ordered after
-/// `active`; `leak_probe` separately references `active` via a real
-/// `$query` ref (DataFlow edge) and must resolve correctly. This proves
+/// slot 0; `leak_probe` separately references slot 0 via a real numeric
+/// `QueryRef` (DataFlow edge) and must resolve correctly. This proves
 /// Explicit ordering and DataFlow resolution both work through the full
 /// planner+executor pipeline post-#628.
 ///
@@ -189,8 +260,8 @@ async fn query_ref_does_not_resolve_under_id_encoding() {
 /// must not leak resolved_refs" lives at `build_resolved_refs` level in
 /// `query_runner_tests.rs` (`build_resolved_refs_excludes_explicit_only_edge`)
 /// — a black-box test cannot isolate that case because the planner always
-/// promotes any real `$query` ref that names an alias to at least
-/// `DataFlow` provenance, so an alias that is *only* ever named via `after`
+/// promotes any real `QueryRef` (which names an `OpSlot`) to at least
+/// `DataFlow` provenance, so a slot that is *only* ever named via `after`
 /// has, by construction, nothing in the op tree that would observably
 /// "leak" if resolved_refs were wrong.
 #[tokio::test]
@@ -223,17 +294,26 @@ async fn after_only_dep_does_not_resolve_query_ref() {
         .await
         .unwrap();
 
-    // `active` — stage 0.
-    // `marker` — a plain Insert with `after: [active]` only (no $query ref
-    //   anywhere in its own op tree, so its only dependency edge on
-    //   `active` is Explicit).
-    // `leak_probe` — a Read whose WHERE clause tries to resolve
-    //   `$query @active[0].name` DIRECTLY (its own real `$query` ref, which
-    //   makes `leak_probe` depend on `active` via DataFlow — this is the
-    //   control to prove refs CAN resolve when the edge is DataFlow).
+    // Slot 0: `active` read.
+    // Slot 1: `marker` — a plain Insert with `after: [slot 0]` only (no
+    //   `$query` ref anywhere in its own op tree, so its only dependency edge
+    //   on slot 0 is Explicit).
+    // Slot 2: `leak_probe` — a Read whose WHERE clause resolves a numeric
+    //   QueryRef to op slot 0, first row, `name` DIRECTLY (its own real
+    //   `$query` ref, which makes `leak_probe` depend on slot 0 via DataFlow —
+    //   this is the control to prove refs CAN resolve when the edge is
+    //   DataFlow).
+    let scope = users_scope(&resolver).await;
     let mut b = Batch::new();
     b.id(2);
-    let active = b.query("active", Query::from("users").where_eq("status", "active"));
+    let active = b
+        .try_query(
+            "active",
+            Query::from("users")
+                .with_scope(Rc::clone(&scope))
+                .where_eq("status", "active"),
+        )
+        .expect("active query lowers in test scope");
     let marker = b.op_silent(
         "marker",
         write::insert("users").row(
@@ -246,38 +326,41 @@ async fn after_only_dep_does_not_resolve_query_ref() {
     );
     b.after(&marker, &active);
 
-    // Control: leak_probe legitimately references `active` via $query — this
-    // MUST resolve (proves DataFlow edges still work after the change).
-    b.query(
+    // Control: leak_probe legitimately references op slot 0 via QueryRef —
+    // this MUST resolve (proves DataFlow edges still work after the change).
+    b.try_query(
         "leak_probe",
-        Query::from("users").where_eq("name", active.first().field("name")),
-    );
+        Query::from("users")
+            .with_scope(Rc::clone(&scope))
+            .where_eq("name", first_row_field(0, &*scope, "name")),
+    )
+    .expect("leak_probe query lowers in test scope");
 
     let req = b.build();
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
 
-    // Sanity: `marker` really is ordered after `active` (Explicit edge).
+    // Sanity: slot 0 really is ordered before slot 1 (Explicit edge).
     let active_stage = resp
         .execution_plan
         .iter()
-        .position(|s| s.contains(&"active".to_string()))
+        .position(|s| s.contains(&OpSlot(0)))
         .unwrap();
     let marker_stage = resp
         .execution_plan
         .iter()
-        .position(|s| s.contains(&"marker".to_string()))
+        .position(|s| s.contains(&OpSlot(1)))
         .unwrap();
     assert!(
         active_stage < marker_stage,
-        "marker must run after active (Explicit ordering)"
+        "marker (slot 1) must run after active (slot 0) (Explicit ordering)"
     );
 
     // The DataFlow control resolves correctly (proves $query refs still work).
     assert_eq!(
-        resp.results["leak_probe"].records.len(),
+        resp.results[&OpSlot(2)].records.len(),
         1,
-        "leak_probe's own $query ref to active must resolve (DataFlow edge)"
+        "leak_probe's own $query ref to op slot 0 must resolve (DataFlow edge)"
     );
 }

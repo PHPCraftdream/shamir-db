@@ -406,7 +406,7 @@ async fn update_indexed_field_reflected_in_index() {
 
     let refs = new_map();
 
-    let scope = dict_scope(&table, &["name", "city"]).await;
+    let scope = dict_scope(&table, &["name", "city", "dummy"]).await;
     // Insert a record with city=NYC.
     let insert_op = w::insert("users")
         .row(

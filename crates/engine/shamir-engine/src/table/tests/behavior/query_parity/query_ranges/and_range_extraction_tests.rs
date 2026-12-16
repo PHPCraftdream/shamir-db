@@ -196,11 +196,17 @@ async fn and_range_extraction_byte_identical_full_scan() {
             .expect("query lowers through scope");
 
         let interner_idx = tbl_idx.interner().get().await.unwrap();
-        let refs_idx = new_map();
+        let refs_idx: shamir_types::types::common::TMap<
+            u64,
+            shamir_query_types::read::QueryResult,
+        > = new_map();
         let ctx_idx = FilterContext::new(interner_idx, &refs_idx);
 
         let interner_ref = tbl_ref.interner().get().await.unwrap();
-        let refs_ref = new_map();
+        let refs_ref: shamir_types::types::common::TMap<
+            u64,
+            shamir_query_types::read::QueryResult,
+        > = new_map();
         let ctx_ref = FilterContext::new(interner_ref, &refs_ref);
 
         let res_idx = tbl_idx.read(&q_idx, &ctx_idx).await.unwrap();

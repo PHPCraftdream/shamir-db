@@ -19,7 +19,7 @@ use shamir_index::base_index::backfill_pause_hook::BackfillPauseHook;
 use std::sync::Arc;
 
 use shamir_query_types::admin::types::CreateIndexOp;
-use shamir_query_types::read::{FieldId, IdPath};
+use shamir_query_types::read::{FieldId, FieldTarget, IdPath};
 
 /// One-segment `IdPath` over an interned field id (FK1).
 fn single_path(id: u64) -> IdPath {
@@ -84,7 +84,8 @@ async fn scope(tbl: &TableManager) -> std::rc::Rc<dyn FieldResolver> {
 
 async fn read_eq_status(tbl: &TableManager, value: &str) -> crate::query::read::QueryResult {
     let interner = tbl.interner().get().await.unwrap();
-    let refs = new_map();
+    let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
+        new_map();
     let ctx = FilterContext::new(interner, &refs);
     let scope = scope(tbl).await;
     let query: ReadQuery = Query::from("people")
@@ -254,7 +255,7 @@ async fn f76_index2_drop_invisible_during_sweep() {
     // The filter the planner would route to the functional backend.
     let filter = Filter::Computed {
         expr_op: "lower".into(),
-        field: vec!["name".into()],
+        field: FieldTarget::Source(single_path(name_field)),
         expr_args: None,
         cmp: "eq".into(),
         value: FilterValue::String("alice".into()),

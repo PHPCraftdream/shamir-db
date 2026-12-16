@@ -20,7 +20,10 @@ async fn test_insert_computed_field_lowercase() {
             doc()
                 .set("email", "Alice@Example.COM")
                 .unwrap()
-                .set("email_norm", func("strings/lower", [col(scope.as_ref(), "email").unwrap()]))
+                .set(
+                    "email_norm",
+                    func("strings/lower", [col(scope.as_ref(), "email").unwrap()]),
+                )
                 .unwrap(),
         )
         .build(scope.as_ref())
@@ -55,7 +58,10 @@ async fn test_set_computed_field() {
             doc()
                 .set("email", "X@Y.Z")
                 .unwrap()
-                .set("email_norm", func("strings/lower", [col(scope.as_ref(), "email").unwrap()]))
+                .set(
+                    "email_norm",
+                    func("strings/lower", [col(scope.as_ref(), "email").unwrap()]),
+                )
                 .unwrap(),
         )
         .build()
@@ -76,11 +82,7 @@ async fn test_insert_computed_unknown_function_fails_closed() {
 
     let scope = dict_scope(&table, &["x"]).await;
     let op = write::insert("users")
-        .row(
-            doc()
-                .set("x", func("strings/does_not_exist", []))
-                .unwrap(),
-        )
+        .row(doc().set("x", func("strings/does_not_exist", [])).unwrap())
         .build(scope.as_ref())
         .unwrap();
 
