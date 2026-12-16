@@ -39,7 +39,6 @@ use crate::index2_backfill_hook::BackfillPauseHook;
 use crate::TableManager;
 use shamir_index::base_index::ddl_op_log;
 use shamir_query_types::admin::types::CreateIndexOp;
-use shamir_query_types::read::{FieldId, IdPath};
 
 fn id_path(key: u64) -> IdPath {
     IdPath::new(vec![FieldId::new(key).expect("interned field id")])
@@ -60,11 +59,6 @@ fn record_with_str(key: u64, val: &str) -> InnerValue {
 
 /// A functional `lower(<field>)` index create op (mirrors p1048's/p1066's
 /// own helper).
-fn id_path(key: u64) -> IdPath {
-    IdPath::new(vec![FieldId::new(key).expect("interned field id")])
-        .expect("single-segment field path")
-}
-
 fn functional_lower_op(name: &str, table: &str, field: IdPath) -> CreateIndexOp {
     CreateIndexOp {
         create_index: name.into(),

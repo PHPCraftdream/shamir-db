@@ -147,14 +147,11 @@ async fn differential(
     actual
 }
 
-fn fts(scope: &dyn shamir_query_builder::write::field_dictionary::FieldResolver) -> Filter {
+fn fts(scope: &LocalFieldDictionary) -> Filter {
     qf::fts(scope, "body", "hello", "and").unwrap()
 }
 
-fn vector(
-    scope: &dyn shamir_query_builder::write::field_dictionary::FieldResolver,
-    filtered: bool,
-) -> Filter {
+fn vector(scope: &LocalFieldDictionary, filtered: bool) -> Filter {
     // Limitation: unindexed vector predicates are True, not ANN. Top-k selects
     // ALL qualifying fixture rows, so this oracle tests postprocessing only,
     // not ANN recall or equivalence for a strict top-k subset.

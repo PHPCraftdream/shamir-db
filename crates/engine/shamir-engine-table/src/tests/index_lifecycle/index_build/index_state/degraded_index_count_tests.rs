@@ -273,7 +273,6 @@ async fn degraded_index_count_live_in_progress_create_regular_not_degraded() {
     tbl.index_manager_ref()
         .set_create_index_backfill_hook(Some(Arc::clone(&hook)));
 
-    let name_path = id_path(key_id(&tbl, "name").await);
     let tbl_c = tbl.clone();
     let create = tokio::spawn(async move { tbl_c.create_index("status_idx", &["status"]).await });
 
@@ -527,7 +526,6 @@ async fn degraded_index_count_live_in_progress_create_sorted_not_degraded() {
     let hook = Arc::new(crate::index2_backfill_hook::BackfillPauseHook::new());
     tbl.set_create_sorted_index_backfill_hook(Some(Arc::clone(&hook)));
 
-    let name_path = id_path(key_id(&tbl, "name").await);
     let tbl_c = tbl.clone();
     let create =
         tokio::spawn(async move { tbl_c.create_sorted_index("score_sorted", &["score"]).await });
