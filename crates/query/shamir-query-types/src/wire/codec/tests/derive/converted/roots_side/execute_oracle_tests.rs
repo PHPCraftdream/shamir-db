@@ -749,6 +749,10 @@ fn execute_where_filter_frame_matches_full_numeric_and_named_bytes() {
         other => panic!("expected DbRequest::Execute, got {other:?}"),
     }
     let decoded = wire_decode::<DbRequest>(&numeric).unwrap();
+    assert!(
+        matches!(decoded, DbRequest::Execute { .. }),
+        "numeric frame must decode as Execute"
+    );
 
     // Refusal oracles on the legacy named fixture (not `to_vec_named`, which
     // the local serializer admits): strict numeric decoder rejects string
@@ -802,6 +806,10 @@ fn execute_when_filter_frame_matches_full_numeric_and_named_bytes() {
         other => panic!("expected DbRequest::Execute, got {other:?}"),
     }
     let decoded = wire_decode::<DbRequest>(&numeric).unwrap();
+    assert!(
+        matches!(decoded, DbRequest::Execute { .. }),
+        "numeric frame must decode as Execute"
+    );
 
     // Refusal oracles on the legacy named fixture (not `to_vec_named`, which
     // the local serializer admits): strict numeric decoder rejects string

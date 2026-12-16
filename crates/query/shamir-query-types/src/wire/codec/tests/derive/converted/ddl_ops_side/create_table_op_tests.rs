@@ -72,7 +72,10 @@ const FULL_NUMERIC: &[u8] = &[
 fn create_table_op_minimal_has_exact_numeric_bytes_and_named_refusal() {
     let value = minimal();
     assert_eq!(wire_encode(&value).unwrap(), MINIMAL_NUMERIC);
-    assert!(wire_decode::<CreateTableOp>(MINIMAL_NAMED).is_err());
+    assert!(matches!(
+        wire_decode::<CreateTableOp>(MINIMAL_NAMED),
+        Err(ref e) if typed_error_contract::matches(e, Expected::InvalidIdentifier)
+    ));
     assert_eq!(
         wire_decode::<CreateTableOp>(MINIMAL_NUMERIC).unwrap(),
         value
@@ -84,7 +87,10 @@ fn create_table_op_minimal_has_exact_numeric_bytes_and_named_refusal() {
 fn create_table_op_fully_populated_has_exact_numeric_bytes_and_named_refusal() {
     let value = full();
     assert_eq!(wire_encode(&value).unwrap(), FULL_NUMERIC);
-    assert!(wire_decode::<CreateTableOp>(FULL_NAMED).is_err());
+    assert!(matches!(
+        wire_decode::<CreateTableOp>(FULL_NAMED),
+        Err(ref e) if typed_error_contract::matches(e, Expected::InvalidIdentifier)
+    ));
     assert_eq!(wire_decode::<CreateTableOp>(FULL_NUMERIC).unwrap(), value);
     let retention = value.retention.as_ref().unwrap();
     assert_eq!(wire_encode(retention).unwrap(), RETENTION_NUMERIC);

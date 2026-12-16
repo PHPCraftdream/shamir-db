@@ -63,7 +63,10 @@ const FULL_NUMERIC: &[u8] = &[
 fn set_table_schema_minimal_has_exact_named_and_numeric_bytes() {
     let value = minimal();
     assert_eq!(wire_encode(&value).unwrap(), MINIMAL_NUMERIC);
-    assert!(wire_decode::<SetTableSchemaOp>(MINIMAL_NAMED).is_err());
+    assert!(matches!(
+        wire_decode::<SetTableSchemaOp>(MINIMAL_NAMED),
+        Err(ref e) if typed_error_contract::matches(e, Expected::InvalidIdentifier)
+    ));
     assert_eq!(
         wire_decode::<SetTableSchemaOp>(MINIMAL_NUMERIC).unwrap(),
         value
@@ -75,7 +78,10 @@ fn set_table_schema_minimal_has_exact_named_and_numeric_bytes() {
 fn set_table_schema_fully_populated_has_exact_named_and_numeric_bytes() {
     let value = full();
     assert_eq!(wire_encode(&value).unwrap(), FULL_NUMERIC);
-    assert!(wire_decode::<SetTableSchemaOp>(FULL_NAMED).is_err());
+    assert!(matches!(
+        wire_decode::<SetTableSchemaOp>(FULL_NAMED),
+        Err(ref e) if typed_error_contract::matches(e, Expected::InvalidIdentifier)
+    ));
     assert_eq!(
         wire_decode::<SetTableSchemaOp>(FULL_NUMERIC).unwrap(),
         value
