@@ -824,30 +824,6 @@ async fn numeric_request_above_raw_walk_cap_is_refused_by_the_unified_depth_gate
     shutdown_gate(&f).await;
 }
 
-/// Legacy string classification -> numeric fault code (FK1 §15). Unknown
-/// classifications use the fixed safe code `InvalidRequest`.
-fn wire_fault_code(code: &str) -> WireFaultCode {
-    match code {
-        "access_denied"
-        | "permission_denied"
-        | "token_read_only"
-        | "token_database_denied"
-        | "token_request_denied" => WireFaultCode::AccessDenied,
-        "validation" => WireFaultCode::Validation,
-        "internal_error" => WireFaultCode::Internal,
-        "early_denial" | "late_denial" => WireFaultCode::InvalidRequest,
-        _ => WireFaultCode::InvalidRequest,
-    }
-}
-
-/// Build the flat `WireFault` error response from the legacy string
-/// classification (the fault carries no free-text message on the wire).
-fn wire_error(code: impl Into<String>) -> DbResponse {
-    DbResponse::Error {
-        fault: Box::new(WireFault::code(wire_fault_code(&code.into()))),
-    }
-}
-
 /// Local `(code, message)` reconstruction for assertions; `message`
 /// mirrors the label (prose is not carried on the wire).
 fn fault_parts(fault: &WireFault) -> (String, String) {

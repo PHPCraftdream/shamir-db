@@ -141,7 +141,7 @@ async fn insert_child_tx(db: &ShamirDb, dept_id: i64, name: &str) {
         "dept_id": @(shamir_types::types::value::QueryValue::Int(dept_id)),
         "name": @(shamir_types::types::value::QueryValue::Str(name.to_string()))
     });
-    let ins_scope = field_scope(&db, "testdb", "main", &record_field_names(&rec)).await;
+    let ins_scope = field_scope(db, "testdb", "main", &record_field_names(&rec)).await;
     b.scopes([ins_scope.scope.clone()]);
     b.try_insert(
         "ins",
