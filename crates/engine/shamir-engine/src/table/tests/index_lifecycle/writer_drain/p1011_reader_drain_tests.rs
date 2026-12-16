@@ -53,7 +53,8 @@ fn record_with_status(status_key: u64, status: &str, id_key: u64, id: i64) -> In
 
 async fn read_eq_status(tbl: &TableManager, value: &str) -> crate::query::read::QueryResult {
     let interner = tbl.interner().get().await.unwrap();
-    let refs = new_map();
+    let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
+        new_map();
     let ctx = FilterContext::new(interner, &refs);
     // Builder scope over the fixture dictionary (`status`, `id`), resolved
     // from the table's actual interner ids (FK1).

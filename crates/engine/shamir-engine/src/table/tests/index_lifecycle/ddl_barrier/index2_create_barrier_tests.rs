@@ -484,6 +484,7 @@ async fn tx_commit_blocks_on_index2_create_barrier_part_a() {
             true,
             None,
             &shamir_types::access::Actor::System,
+            0,
         )
         .await
         .unwrap();
@@ -580,6 +581,7 @@ async fn stage_and_commit_inside_window_now_indexes_new_index_part_b_closed() {
             true,
             None,
             &shamir_types::access::Actor::System,
+            0,
         )
         .await
         .unwrap();

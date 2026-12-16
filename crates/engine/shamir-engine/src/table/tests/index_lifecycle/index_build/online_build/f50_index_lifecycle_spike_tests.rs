@@ -162,6 +162,7 @@ async fn tx_staging_before_index_register_commits_with_posting_after_fix() {
             true,
             None,
             &shamir_types::access::Actor::System,
+            0,
         )
         .await
         .unwrap();
@@ -238,6 +239,7 @@ async fn quiescent_tx_unchanged_generation_indexes_via_stage_plan() {
             true,
             None,
             &shamir_types::access::Actor::System,
+            0,
         )
         .await
         .unwrap();

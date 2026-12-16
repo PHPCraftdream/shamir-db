@@ -47,10 +47,11 @@ use crate::repo::RepoInstance;
 use crate::table::tests::write::record_mutation::execution::shared::write_exec_tests::{
     insert_via_tx, setup_empty_table,
 };
-use crate::table::tests::write::support::dict_scope;
+use crate::table::tests::write::support::{dict_scope, touch_id};
 use crate::table::TableManager;
 use crate::validator::schema::{rule, SchemaValidator};
 use crate::validator::{RecordValidator, ValidatorBinding, ValidatorRegistry, WriteOp};
+use shamir_query_types::read::FieldId;
 
 // ============================================================================
 // Helpers
@@ -145,7 +146,13 @@ async fn set_via_implicit_tx(
     repo.run_implicit_batch_tx(Actor::System, "test_set", move |tx| {
         Box::pin(async move {
             owned_table
-                .execute_set_tx(&owned_op, tx, None, &shamir_types::access::Actor::System)
+                .execute_set_tx(
+                    &owned_op,
+                    tx,
+                    None,
+                    &shamir_types::access::Actor::System,
+                    0u64,
+                )
                 .await
         })
     })
@@ -159,9 +166,15 @@ async fn set_into_tx(
     op: &shamir_engine_query::query::write::SetOp,
 ) -> TxContext {
     let mut tx = TxContext::new(TxId::new(99), 0, u64::MAX, IsolationLevel::Snapshot);
-    tbl.execute_set_tx(op, &mut tx, None, &shamir_types::access::Actor::System)
-        .await
-        .unwrap();
+    tbl.execute_set_tx(
+        op,
+        &mut tx,
+        None,
+        &shamir_types::access::Actor::System,
+        0u64,
+    )
+    .await
+    .unwrap();
     tx
 }
 
@@ -715,9 +728,18 @@ async fn set_tx_noop_skips_staging() {
 /// `updated_at` (AutoNow) to `table`, scoped to `WriteOp::Upsert`. This is
 /// the schema shape that exposes the created_at-merge bug.
 async fn bind_timestamp_schema(table: &mut crate::table::TableManager) {
+    let created_at_id = touch_id(table, "created_at")
+        .await
+        .expect("fixture interner touch");
+    let updated_at_id = touch_id(table, "updated_at")
+        .await
+        .expect("fixture interner touch");
+    table.interner().persist().await.unwrap();
+    let created_at_fid = FieldId::new(created_at_id).expect("nonzero fixture field id");
+    let updated_at_fid = FieldId::new(updated_at_id).expect("nonzero fixture field id");
     let rules = vec![
-        rule(["created_at"]).int().auto_now_add().build(),
-        rule(["updated_at"]).int().auto_now().build(),
+        rule([created_at_fid]).int().auto_now_add().build(),
+        rule([updated_at_fid]).int().auto_now().build(),
     ];
     let sv = SchemaValidator::new(rules);
     let val_id = RecordId::system("ts_schema");

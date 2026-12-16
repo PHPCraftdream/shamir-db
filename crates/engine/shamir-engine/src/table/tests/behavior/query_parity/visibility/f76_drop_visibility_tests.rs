@@ -84,7 +84,8 @@ async fn scope(tbl: &TableManager) -> std::rc::Rc<dyn FieldResolver> {
 
 async fn read_eq_status(tbl: &TableManager, value: &str) -> crate::query::read::QueryResult {
     let interner = tbl.interner().get().await.unwrap();
-    let refs = new_map();
+    let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
+        new_map();
     let ctx = FilterContext::new(interner, &refs);
     let scope = scope(tbl).await;
     let query: ReadQuery = Query::from("people")
