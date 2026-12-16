@@ -32,12 +32,13 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use shamir_query_builder::write::field_dictionary::{DictError, FieldResolver};
+use shamir_query_builder::write::field_dictionary::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::{filter, write};
 use shamir_query_types::admin::types::CreateIndexOp;
+use shamir_query_types::read::FieldId;
 use shamir_storage::storage_in_memory::InMemoryRepo;
 use shamir_tx::IsolationLevel;
-use shamir_types::core::interner::{Interner, InternerKey, TouchInd};
+use shamir_types::core::interner::{InternerKey, TouchInd};
 use shamir_types::types::common::new_map_wc;
 use shamir_types::types::value::InnerValue;
 
@@ -55,23 +56,22 @@ fn make_repo() -> RepoInstance {
     RepoInstance::new("test".into(), BoxRepo::InMemory(repo), Vec::new())
 }
 
-struct TblScope<'a> {
-    interner: &'a Interner,
-}
-
-impl FieldResolver for TblScope<'_> {
-    fn field(&self, name: &str) -> Result<shamir_query_types::read::FieldId, DictError> {
-        self.interner
-            .get_ind(name)
-            .and_then(|key| shamir_query_types::read::FieldId::new(key.id()))
-            .ok_or_else(|| DictError::UnknownField(name.to_owned()))
+/// Lookup-only scope for the query-builder: an owned
+/// [`LocalFieldDictionary`] populated exclusively from field ids ALREADY
+/// registered in the table's interner (`get_ind` never inserts, so this
+/// cannot implicitly register a spelling). `Update::scoped` requires an
+/// owned `Rc<dyn FieldResolver>` — `'static` — so a borrowing wrapper is
+/// not an option here.
+async fn scope_of(tbl: &TableManager) -> Rc<dyn FieldResolver> {
+    let interner = tbl.interner().get().await.unwrap();
+    let mut dict = LocalFieldDictionary::new();
+    if let Some(key) = interner.get_ind("name") {
+        let id = FieldId::new(key.id())
+            .unwrap_or_else(|| panic!("registered field id for `name` must be non-zero"));
+        dict.touch("name", id)
+            .expect("touch with a non-zero id must succeed");
     }
-}
-
-async fn scope_of(tbl: &TableManager) -> TblScope<'_> {
-    TblScope {
-        interner: tbl.interner().get().await.unwrap(),
-    }
+    Rc::new(dict)
 }
 
 async fn key_id(tbl: &TableManager, name: &str) -> u64 {
@@ -197,7 +197,7 @@ async fn stage_update(
     let op = write::update("t")
         .where_(filter::eq(&scope, "name", old_name).unwrap())
         .set(write::doc().set("name", new_name).unwrap())
-        .scoped(Rc::new(scope))
+        .scoped(scope)
         .build()
         .unwrap();
     let result = tbl

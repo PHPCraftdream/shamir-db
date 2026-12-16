@@ -115,7 +115,9 @@ fn main() {
         let _ = interner.touch_ind(k);
     }
     // ORDER BY targets source fields, not projected output slots: the
-    // output-slot key map stays empty.
+    // output-slot key map stays empty. Each bench below gets its own
+    // closure-owned clone — the `move` bench closures must not move the
+    // shared (non-`Copy`) map out from under the later scenarios.
     let slot_keys = new_map();
 
     // 2_000 (was 100_000): see the module-level NOTE — the comparator-
@@ -163,6 +165,7 @@ fn main() {
     {
         let projected = projected.clone();
         let order_by_score = order_by_score.clone();
+        let slot_keys = slot_keys.clone();
         h.bench_batched(
             "order_by_indexed_field_limit_100/score_asc_limit_100",
             move || projected.clone(),
@@ -185,6 +188,7 @@ fn main() {
     {
         let projected = projected.clone();
         let order_by_email = order_by_email.clone();
+        let slot_keys = slot_keys.clone();
         h.bench_batched(
             "order_by_non_indexed_field_limit_100/email_asc_limit_100",
             move || projected.clone(),
@@ -207,6 +211,7 @@ fn main() {
     {
         let projected = projected.clone();
         let order_by_email = order_by_email.clone();
+        let slot_keys = slot_keys.clone();
         h.bench_batched(
             "order_by_non_indexed_field_full/email_asc_full",
             move || projected.clone(),
@@ -253,6 +258,7 @@ fn main() {
     {
         let projected = projected.clone();
         let order_by_id = order_by_id.clone();
+        let slot_keys = slot_keys.clone();
         h.bench_batched(
             "order_by_single_column_typed/id_i64_asc_full",
             move || projected.clone(),
@@ -265,6 +271,7 @@ fn main() {
     {
         let projected = projected.clone();
         let order_by_score = order_by_score.clone();
+        let slot_keys = slot_keys.clone();
         h.bench_batched(
             "order_by_single_column_typed/score_f64_asc_full",
             move || projected.clone(),
@@ -277,6 +284,7 @@ fn main() {
     {
         let projected = projected.clone();
         let order_by_email = order_by_email.clone();
+        let slot_keys = slot_keys.clone();
         h.bench_batched(
             "order_by_single_column_typed/email_str_asc_full",
             move || projected.clone(),
@@ -289,6 +297,7 @@ fn main() {
     {
         let projected = projected.clone();
         let order_by_active = order_by_active.clone();
+        let slot_keys = slot_keys.clone();
         h.bench_batched(
             "order_by_single_column_typed/active_bool_asc_full",
             move || projected.clone(),
@@ -302,6 +311,7 @@ fn main() {
     // ── Multi-column / fallback path (must not regress) ───────────
     {
         let projected = projected.clone();
+        let slot_keys = slot_keys.clone();
         h.bench_batched(
             "order_by_multi_column/active_then_email_asc_full",
             move || projected.clone(),

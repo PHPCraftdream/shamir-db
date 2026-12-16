@@ -438,6 +438,10 @@ fn main() {
     for &n in &[10usize, 50usize] {
         {
             let repo = rt.block_on(make_repo_with_rows(0));
+            // Closure-owned clone: the setup closure below is `move`, so it
+            // captures THIS Arc handle; the outer `rt` stays reusable for
+            // every subsequent registration.
+            let rt = std::sync::Arc::clone(&rt);
             h.bench_batched_async(
                 &format!("for_each/loop_over_flat_{n}"),
                 move || {
@@ -457,6 +461,7 @@ fn main() {
         }
         {
             let repo = rt.block_on(make_repo_with_rows(0));
+            let rt = std::sync::Arc::clone(&rt);
             h.bench_batched_async(
                 &format!("for_each/flat_batch_{n}"),
                 move || {
@@ -479,6 +484,7 @@ fn main() {
     // ── angle 2: over as $query column-ref vs. literal array, N=10 ───────
     {
         let repo = rt.block_on(make_repo_with_rows(10));
+        let rt = std::sync::Arc::clone(&rt);
         h.bench_batched_async(
             "for_each/over_literal_10",
             move || {
@@ -497,6 +503,7 @@ fn main() {
     }
     {
         let repo = rt.block_on(make_repo_with_rows(10));
+        let rt = std::sync::Arc::clone(&rt);
         h.bench_batched_async(
             "for_each/over_query_ref_10",
             move || {
@@ -520,6 +527,7 @@ fn main() {
     // ── angle 3: nested ForEach (5x10) vs. a single flattened 50-loop ────
     {
         let repo = rt.block_on(make_repo_with_rows(0));
+        let rt = std::sync::Arc::clone(&rt);
         h.bench_batched_async(
             "for_each/nested_5x10",
             move || {
@@ -538,6 +546,7 @@ fn main() {
     }
     {
         let repo = rt.block_on(make_repo_with_rows(0));
+        let rt = std::sync::Arc::clone(&rt);
         h.bench_batched_async(
             "for_each/flat_loop_50",
             move || {
