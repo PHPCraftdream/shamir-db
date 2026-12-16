@@ -171,7 +171,8 @@ macro_rules! filter {
             $crate::shamir_query_types::filter::Filter,
             $crate::dict::DictError,
         > {
-            ::core::result::Result::Ok($crate::__macros::__filter!($crate; $scope; $($t)*))
+            let __built = $crate::__macros::__filter!($crate; $scope; $($t)*);
+            ::core::result::Result::Ok(__built)
         })()
     };
 }
