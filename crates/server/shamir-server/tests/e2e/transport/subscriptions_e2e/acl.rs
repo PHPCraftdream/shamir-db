@@ -131,11 +131,7 @@ fn assert_table_unavailable_refusal(resp: DbResponse, forbidden: &[&str]) {
                 "a refused Subscribe source must answer the layer's one table refusal, got {:?}",
                 message
             );
-;
-            for name in forbidden {
-;
-            }
-;
+            for name in forbidden {}
         }
         other => panic!(
             "expected the fixed `unknown_table` refusal (DbResponse::Error), got {:?}",

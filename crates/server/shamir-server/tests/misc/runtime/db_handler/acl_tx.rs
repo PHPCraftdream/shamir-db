@@ -112,8 +112,6 @@ async fn shomer_dac_denies_non_owner_through_handler_wire() {
                 code, "invalid_request",
                 "non-owner should be denied; got code={code}, msg={message}"
             );
-;
-;
         }
         other => panic!("expected unknown_table error for eve, got {:?}", other),
     }
@@ -203,7 +201,6 @@ async fn tx_too_large_aborts_and_removes_handle() {
                 "expected tx_too_large, got {:?}",
                 message
             );
-;
         }
         other => panic!("expected tx_too_large Error, got {:?}", other),
     }

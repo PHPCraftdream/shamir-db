@@ -404,7 +404,6 @@ async fn repl_deny_by_default_no_replicator_role() {
         }) => {
             assert_eq!(leader_epoch, 1, "default leader_epoch is 1");
             assert_eq!(code, "invalid_request", "deny-by-default: {message}");
-;
         }
         other => panic!("expected Repl(Error(bad_role)), got: {other:?}"),
     }

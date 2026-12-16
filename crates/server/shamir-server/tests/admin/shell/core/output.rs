@@ -229,7 +229,6 @@ fn assert_pre_refusal(
         run.stdout.len()
     );
     let stderr = String::from_utf8_lossy(&run.stderr);
-;
 }
 
 /// Canary discipline for a run: the secret must appear in NEITHER

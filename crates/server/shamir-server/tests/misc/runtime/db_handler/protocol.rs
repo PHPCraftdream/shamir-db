@@ -95,7 +95,6 @@ async fn unknown_db_returns_typed_error() {
         DbResponse::Error { fault } => {
             let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
             assert_eq!(code, "invalid_request");
-;
         }
         other => panic!("expected unknown_db Error, got {:?}", other),
     }

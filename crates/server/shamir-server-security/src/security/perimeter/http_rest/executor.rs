@@ -234,32 +234,6 @@ impl RestHandler {
     }
 
     fn error(code: &'static str, status: ExecStatus, codec: BodyCodec) -> ExecOutcome {
-        Self::error_with_message(code, code, status, codec)
-    }
-
-    /// Gate-specific refusal: SAME code and status as the generic
-    /// invalid_request helper, but a distinctive message so tests and
-    /// logs can pin the EARLY depth-gate refusal against any later
-    /// decode/preflight refusal of the same code. The reply is encoded in
-    /// the codec the request body classifies as (named when unclassifiable).
-    fn depth_limit_error(codec: BodyCodec) -> ExecOutcome {
-        Self::error_with_message(
-            "invalid_request",
-            &format!(
-                "request container nesting exceeds the protocol depth limit ({})",
-                MAX_RAW_WIRE_DEPTH
-            ),
-            ExecStatus::BadRequest,
-            codec,
-        )
-    }
-
-    fn error_with_message(
-        code: &'static str,
-        message: &str,
-        status: ExecStatus,
-        codec: BodyCodec,
-    ) -> ExecOutcome {
         let response = DbResponse::Error {
             fault: Box::new(WireFault::code(wire_fault_code(code))),
         };
@@ -277,6 +251,13 @@ impl RestHandler {
                 hold: None,
             },
         }
+    }
+
+    /// Gate-specific refusal: the same invalid_request code and status as the generic
+    /// helper (the numeric fault carries no free text). The reply is encoded in the
+    /// codec the request body classifies as.
+    fn depth_limit_error(codec: BodyCodec) -> ExecOutcome {
+        Self::error("invalid_request", ExecStatus::BadRequest, codec)
     }
 }
 
