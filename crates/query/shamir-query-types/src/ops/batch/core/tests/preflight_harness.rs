@@ -7,6 +7,7 @@
 //! is serialized from crate types.
 
 use serde::Serialize;
+use serde::ser::SerializeMap;
 
 use shamir_collections::TMap;
 use shamir_types::types::value::QueryValue;
@@ -17,21 +18,17 @@ use crate::batch::{
 };
 use crate::read::OpSlot;
 use crate::wire::{
-    codec::{wire_decode, wire_encode, StrictIdsError},
-    DbRequest, CURRENT_QUERY_LANG_VERSION,
+    CURRENT_QUERY_LANG_VERSION, DbRequest,
+    codec::{StrictIdsError, wire_decode, wire_encode},
 };
 
-pub(crate) use wire_bytes::{
-    find_collection, find_numeric_collection, find_numeric_value_pos, find_value_pos,
-    inflate_collection, inflate_numeric_string_len, inflate_string_len, read_header, root_header,
-    strbin_header_at, Header, StrBinKind,
-};
+pub(crate) use super::wire_bytes::*;
 
 /// Cap source: `MAX_ALIAS_ENTRIES = BatchLimits::CEILING.max_queries` at
-/// wire_preflight.rs:11, fixed to 1000 at batch_limits.rs:131-133. The
-/// preflight counts entries BEFORE materializing each value
-/// (wire_preflight.rs:66-71 maps, wire_preflight.rs:110-119 sequences), so
-/// the documented cap is enforced BEFORE any proportional allocation.
+/// numeric_caps.rs:55, fixed to 1000 at batch_limits.rs. The numeric alias
+/// walk counts entries BEFORE materializing any value (numeric_caps.rs
+/// `count_alias_map` / `count_return_only`), so the documented cap is
+/// enforced before any proportional allocation.
 pub const CAP: usize = BatchLimits::CEILING.max_queries;
 
 /// 2-second watchdog for every synchronous case. Note: a CPU loop that
@@ -40,8 +37,10 @@ pub const CAP: usize = BatchLimits::CEILING.max_queries;
 /// worker thread).
 const WATCHDOG: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// Deep-nesting workers recurse up to rmp-serde's default 1024-frame depth;
-/// 32 MiB keeps every frame well inside the guard page budget.
+/// Workers exercise both bounds: the numeric raw walk is bounded by
+/// `MAX_RAW_WIRE_DEPTH = 256` (raw_cursor.rs:28) and the typed rmp-serde
+/// decode by its default 1024-frame depth limit; 32 MiB keeps every frame
+/// well inside the guard page budget.
 const WORKER_STACK: usize = 32 * 1024 * 1024;
 
 /// Uniform failure diagnostics: `case=... offset=... byte=... input=<hex>`
@@ -430,7 +429,6 @@ struct LastQueriesBatchWire {
 
 impl Serialize for LastQueriesBatchWire {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeMap;
         let mut map = serializer.serialize_map(Some(2))?;
         map.serialize_entry(&0u64, &self.id)?;
         map.serialize_entry(&7u64, &self.queries)?;
@@ -446,7 +444,6 @@ struct LastReturnOnlyBatchWire {
 
 impl Serialize for LastReturnOnlyBatchWire {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeMap;
         let mut map = serializer.serialize_map(Some(3))?;
         map.serialize_entry(&0u64, &self.id)?;
         map.serialize_entry(&7u64, &self.queries)?;
@@ -463,7 +460,6 @@ struct LastEpochsBatchWire {
 
 impl Serialize for LastEpochsBatchWire {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeMap;
         let mut map = serializer.serialize_map(Some(3))?;
         map.serialize_entry(&0u64, &self.id)?;
         map.serialize_entry(&7u64, &self.queries)?;
@@ -479,7 +475,6 @@ struct LastFieldEnvelope<B> {
 
 impl<B: Serialize> Serialize for LastFieldEnvelope<B> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeMap;
         #[derive(Serialize)]
         struct ExecuteFields<'a, B> {
             query_version: u32,
@@ -563,7 +558,6 @@ struct DupNestedBatchWire {
 
 impl Serialize for DupNestedBatchWire {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeMap;
         let mut map = serializer.serialize_map(Some(2))?;
         map.serialize_entry(&0u64, &self.id)?;
         map.serialize_entry(&7u64, &self.queries)?;
@@ -575,11 +569,9 @@ struct DupNestedEntry(DupNestedBatchWire);
 
 impl Serialize for DupNestedEntry {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeMap;
         struct SubBatch<'a>(&'a DupNestedBatchWire);
         impl Serialize for SubBatch<'_> {
             fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-                use serde::ser::SerializeMap;
                 let mut map = serializer.serialize_map(Some(2))?;
                 map.serialize_entry(&0u64, self.0)?;
                 map.serialize_entry(&1u64, &shamir_collections::new_map::<String, QueryValue>())?;
@@ -589,7 +581,6 @@ impl Serialize for DupNestedEntry {
         struct BatchVariant<'a>(&'a DupNestedBatchWire);
         impl Serialize for BatchVariant<'_> {
             fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-                use serde::ser::SerializeMap;
                 let mut map = serializer.serialize_map(Some(1))?;
                 map.serialize_entry(&66u64, &SubBatch(self.0))?;
                 map.end()
@@ -620,7 +611,6 @@ struct DupNestedTop {
 
 impl Serialize for DupNestedTop {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeMap;
         let mut map = serializer.serialize_map(Some(2))?;
         map.serialize_entry(&0u64, &self.id)?;
         map.serialize_entry(&7u64, &self.queries)?;
@@ -632,7 +622,6 @@ struct DupNestedEnvelope(DupNestedTop);
 
 impl Serialize for DupNestedEnvelope {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeMap;
         #[derive(Serialize)]
         struct Execute<'a> {
             query_version: u32,
@@ -680,7 +669,6 @@ struct DupBatchWire {
 
 impl Serialize for DupBatchWire {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeMap;
         let mut map = serializer.serialize_map(Some(2))?;
         map.serialize_entry(&0u64, &self.id)?;
         map.serialize_entry(&7u64, &self.queries)?;
@@ -692,7 +680,6 @@ struct DupEnvelope(DupBatchWire);
 
 impl Serialize for DupEnvelope {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeMap;
         #[derive(Serialize)]
         struct Execute<'a> {
             query_version: u32,
@@ -729,8 +716,8 @@ struct ShallowBlobWire {
 }
 
 /// Wire request with `n` levels of TRULY NESTED single-element arrays inside
-/// an unknown key the preflight skips with `IgnoredAny`
-/// (wire_preflight.rs:44-46). Construction is ITERATIVE on the ordinary
+/// an unknown key the numeric walk structurally skips via
+/// `skip_value_at_depth` (raw_cursor.rs). Construction is ITERATIVE on the ordinary
 /// test stack: `[QueryValue::Null]` is serialized ONCE by this crate's own
 /// serializer, its array header is PARSED out of those serializer-produced
 /// bytes with the existing structural header parser ([`read_header`]), and
@@ -795,7 +782,6 @@ pub fn compact_seed_with_bin(len: usize) -> Vec<u8> {
     struct BinaryBatch(usize);
     impl Serialize for BinaryBatch {
         fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            use serde::ser::SerializeMap;
             let mut map = serializer.serialize_map(Some(3))?;
             map.serialize_entry(&0u64, &QueryValue::Bin(vec![0xa5; self.0]))?;
             map.serialize_entry(&7u64, &shamir_collections::new_map::<OpSlot, QueryEntry>())?;
@@ -806,7 +792,6 @@ pub fn compact_seed_with_bin(len: usize) -> Vec<u8> {
     struct InvalidIdRequest(usize);
     impl Serialize for InvalidIdRequest {
         fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            use serde::ser::SerializeMap;
             #[derive(Serialize)]
             struct Execute<B> {
                 query_version: u32,

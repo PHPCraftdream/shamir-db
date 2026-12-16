@@ -161,10 +161,8 @@ fn canonical_encoding_reproduces_the_corpus() {
         crate::wire::WireFault::code(crate::wire::WireFaultCode::Internal),
     );
     let max_refusal_bytes = rmp_serde::to_vec(&max_refusal).expect("encode max count refusal");
-    assert_eq!(
-        max_refusal_bytes,
-        hex("8400c30101cfffffffffffffffff0381000a")
-    );
+    // Hand-derived three-member refusal: {0: true, 1: u64::MAX, 3: {0: 10}}.
+    assert_eq!(max_refusal_bytes, hex("8300c301cfffffffffffffff0381000a"));
     let decoded_max_refusal: SubscribeGrant =
         rmp_serde::from_slice(&max_refusal_bytes).expect("decode max count refusal");
     assert_eq!(decoded_max_refusal.sources_count, u64::MAX);

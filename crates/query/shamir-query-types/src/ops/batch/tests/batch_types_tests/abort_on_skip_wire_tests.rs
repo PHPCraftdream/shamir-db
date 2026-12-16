@@ -12,7 +12,7 @@ fn when_entry(abort_on_skip: bool) -> QueryEntry {
         after: Vec::new(),
         when: Some(Filter::Eq {
             field: FieldTarget::Source(IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap()),
-            value: FilterValue::Bool(true),
+            value: FilterValue::Int(1),
         }),
         abort_on_skip,
     }
@@ -29,7 +29,8 @@ fn plain_entry(abort_on_skip: bool) -> QueryEntry {
 // when=3, abort_on_skip=4. BatchOp::Read is variant 0; ReadQuery::new("items")
 // serializes members 0 (table) and 1 (Select::all() = {0:[0], 1:false}).
 const OP_READ_ITEMS: &[u8] = &[
-    0x81, 0x00, 0x82, 0x00, b'i', b't', b'e', b'm', b's', 0x01, 0x82, 0x00, 0x91, 0x00, 0x01, 0xc2,
+    0x81, 0x00, 0x82, 0x00, 0xa5, b'i', b't', b'e', b'm', b's', 0x01, 0x82, 0x00, 0x91, 0x00, 0x01,
+    0xc2,
 ];
 
 #[test]
@@ -106,8 +107,10 @@ fn pre_flag_wire_shape_defaults_to_false() {
 fn when_guard_round_trips_through_numeric_member_three() {
     let entry = when_entry(false);
     // Filter::Eq is variant 0 with members field=0, value=1; the source path
-    // [1] is a one-element array and Bool is FilterValue payload 1.
-    let filter: &[u8] = &[0x82, 0x00, 0x91, 0x01, 0x01, 0x81, 0x01, 0xc3];
+    // [1] is a one-element array and FilterValue::Int(1) is variant 2.
+    let filter: &[u8] = &[
+        0x81, 0x00, 0x82, 0x00, 0x82, 0x00, 0x91, 0x01, 0x02, 0x81, 0x02, 0x01,
+    ];
     let expected: Vec<u8> = [0x83, 0x00]
         .iter()
         .copied()

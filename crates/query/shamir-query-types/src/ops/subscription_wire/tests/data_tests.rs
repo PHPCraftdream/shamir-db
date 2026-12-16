@@ -33,16 +33,15 @@ const HEX_KEY_FRAGMENT_HEX: &str = "a26331";
 /// §2 two-layer Event prefix: outer Event whose `data` bin claims the
 /// 21-byte `RECORDS_HEX` vector.
 const TWO_LAYER_EVENT_PREFIX_HEX: &str = "8400000101020203c415";
-/// §2 populated reactive parity: the committed 57-byte numeric body of
-/// `G::BATCH_RESPONSE_NUMERIC` (`response_tests.rs`, transcribed verbatim),
+/// §2 populated reactive parity: the 48-byte numeric body of
+/// `G::BATCH_RESPONSE_NUMERIC` (`response_tests.rs`, transcribed manually),
 /// prefixed by the two-byte union root `81 02`.
-const BATCH_RESPONSE_NUMERIC_LEN: usize = 57;
-/// The committed 57-byte populated `BatchResponse` numeric body
-/// (`G::BATCH_RESPONSE_NUMERIC`, transcribed verbatim): `87` seven-field
+const BATCH_RESPONSE_NUMERIC_LEN: usize = 48;
+/// The populated `BatchResponse` numeric body: `87` seven-field
 /// map — `00 07` id, `01 {0: {1: []}}` results (slot 0, default record),
 /// `02 90` plan, `03 {1: {0: 1}}` edge provenance, `04 05` time,
-/// `05` the 22-byte committed TransactionInfo, `06 {"db0": delta}`.
-const REACTIVE_SUCCESS_BODY_HEX: &str = "870007018100810190029003810181000104050586000101a9636f6d6d69747465640529062a07c308000681a364623082000301919201a16e";
+/// `05` TransactionInfo with numeric status 0, `06 {"db0": delta}`.
+const REACTIVE_SUCCESS_BODY_HEX: &str = "870007018100810190029003810181000104050586000101000529062a07c308000681a364623082000301919201a16e";
 
 fn hex(s: &str) -> Vec<u8> {
     (0..s.len())
@@ -190,11 +189,11 @@ fn reactive_error_decodes() {
     );
 }
 
-/// §2 populated reactive parity: the committed 57-byte BatchResponse
+/// §2 populated reactive parity: the 48-byte BatchResponse
 /// body decodes and re-encodes byte-exact under variant 2 (the exact
-/// 57 bytes of `G::BATCH_RESPONSE_NUMERIC`, not its 61-byte DB wrapper).
+/// 48 bytes of `G::BATCH_RESPONSE_NUMERIC`, not its 52-byte DB wrapper).
 #[test]
-fn populated_reactive_parity_is_fifty_seven_bytes() {
+fn populated_reactive_parity_is_forty_eight_bytes() {
     let mut full = vec![0x81, REACTIVE_SUCCESS_TAG as u8];
     full.extend_from_slice(&hex(REACTIVE_SUCCESS_BODY_HEX));
     assert_eq!(full.len(), 2 + BATCH_RESPONSE_NUMERIC_LEN);
@@ -217,9 +216,9 @@ fn populated_reactive_parity_is_fifty_seven_bytes() {
 /// decode ever runs. Bytes are derived structurally from
 /// `{0:{0:table,1:op,2:key,3:value,4:commit_version,5:source_ordinal}}`
 /// with table `t`, Put, key `k`, commit 1, ordinal 1. Length ledger:
-/// prefix `81 00 86 00` + `"t"` + `01 00 02` + `"k"` + `03` +
-/// `04 01 05 01` = 14 bytes, value = 1 scalar + 257 × 1 array marker
-/// = 258 bytes, total 272.
+/// prefix `81 00 86 00 a1 74 01 00 02 a1 6b 03` = 12 bytes,
+/// value = 1 scalar + 257 × 1 array marker = 258 bytes, suffix
+/// `04 01 05 01` = 4 bytes, total 274.
 #[test]
 fn depth_over_256_is_refused_before_typed_decode() {
     let mut value = vec![0x00u8]; // innermost scalar
@@ -229,13 +228,13 @@ fn depth_over_256_is_refused_before_typed_decode() {
         value = next;
     }
     let mut bytes = vec![0x81, 0x00, 0x86, 0x00]; // union root, record map, id 0
-    bytes.extend_from_slice(b"t");
+    bytes.extend_from_slice(&[0xa1, 0x74]); // fixstr "t"
     bytes.extend_from_slice(&[0x01, 0x00, 0x02]); // op Put, id 2
-    bytes.extend_from_slice(b"k");
+    bytes.extend_from_slice(&[0xa1, 0x6b]); // fixstr "k"
     bytes.push(0x03); // id 3: the deeply nested value
     bytes.append(&mut value);
     bytes.extend_from_slice(&[0x04, 0x01, 0x05, 0x01]); // commit 1, ordinal 1
-    assert_eq!(bytes.len(), 272);
+    assert_eq!(bytes.len(), 274);
     let error =
         decode_subscription_data(&bytes).expect_err("nesting beyond the raw wire depth bound");
     assert!(

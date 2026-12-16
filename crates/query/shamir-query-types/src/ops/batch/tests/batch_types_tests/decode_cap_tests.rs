@@ -3,6 +3,7 @@
 //! `return_only`, nested `SubBatchOp.batch`). 1000 entries decode; the 1001st
 //! entry is rejected as a serde error (wire code `invalid_request`).
 
+use serde::ser::SerializeMap;
 use serde::Serialize;
 
 use shamir_collections::TMap;
@@ -64,7 +65,6 @@ struct RequestEnvelope<'a, B>(&'a B);
 
 impl<B: Serialize> Serialize for RequestEnvelope<'_, B> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeMap;
         let fields = ExecuteFields {
             query_version: CURRENT_QUERY_LANG_VERSION,
             db: "x",
@@ -83,7 +83,6 @@ struct NumericBatch<'a, Q> {
 
 impl<Q: Serialize> Serialize for NumericBatch<'_, Q> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeMap;
         let mut map = serializer.serialize_map(Some(2))?;
         map.serialize_entry(&0u64, &self.id)?;
         map.serialize_entry(&7u64, self.queries)?;
@@ -91,10 +90,14 @@ impl<Q: Serialize> Serialize for NumericBatch<'_, Q> {
     }
 }
 fn numeric_batch_bytes(id: u64, queries: &TMap<OpSlot, QueryEntry>) -> Vec<u8> {
-    wire_encode(&NumericBatch { id, queries }).expect("numeric batch fixture must encode")
+    wire_encode(&RequestEnvelope(&NumericBatch { id, queries }))
+        .expect("numeric batch request fixture must encode")
 }
 fn decode(bytes: &[u8]) -> Result<BatchRequest, String> {
-    wire_decode(bytes).map_err(|e| e.to_string())
+    match wire_decode::<crate::wire::DbRequest>(bytes).map_err(|e| e.to_string())? {
+        crate::wire::DbRequest::Execute { batch, .. } => Ok(batch),
+        _ => Err("expected Execute request".to_string()),
+    }
 }
 
 #[test]
@@ -103,7 +106,6 @@ fn rv_collections_da7d2cd3_stream_preflight_counts_nested_duplicate_aliases() {
 
     impl Serialize for DuplicateRequest {
         fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            use serde::ser::SerializeMap;
             struct InnerBatch(usize);
             impl Serialize for InnerBatch {
                 fn serialize<S: serde::Serializer>(
@@ -199,17 +201,31 @@ fn rv_collections_da7d2cd3_stream_preflight_counts_nested_duplicate_aliases() {
         wire_encode(&DuplicateRequest(count)).expect("numeric duplicate request must encode")
     }
     let good = wire(BatchLimits::CEILING.max_queries);
-    assert!(crate::validate_request_alias_caps(&good).is_ok());
+    crate::wire::preflight::decode_db_request(&good)
+        .expect("nested at-cap aliases must pass numeric request preflight");
     let bytes = wire(BatchLimits::CEILING.max_queries + 1);
-    let error = crate::validate_request_alias_caps(&bytes)
-        .expect_err("nested 1001 aliases must fail numeric preflight");
-    assert!(error.to_string().contains("decode cap"));
-    let truncated = &bytes[..bytes.len() - 1];
-    let error =
-        crate::validate_request_alias_caps(truncated).expect_err("cap must precede final value");
+    let error = crate::wire::preflight::decode_db_request(&bytes)
+        .expect_err("nested 1001 aliases must fail numeric request preflight");
     assert!(
-        error.to_string().contains("decode cap"),
-        "unexpected truncation error: {error}"
+        matches!(
+            error,
+            crate::wire::preflight::RequestDecodeError::NumericCaps(
+                crate::wire::preflight::NumericPreflightError::AliasCapExceeded(_)
+            )
+        ),
+        "unexpected nested over-cap refusal: {error:?}"
+    );
+    let truncated = &bytes[..bytes.len() - 1];
+    let error = crate::wire::preflight::decode_db_request(truncated)
+        .expect_err("truncated nested request must fail numeric request preflight");
+    assert!(
+        matches!(
+            error,
+            crate::wire::preflight::RequestDecodeError::NumericDepth(
+                crate::wire::preflight::raw_cursor::RawCursorError::Truncated
+            )
+        ),
+        "raw request walk must report truncated before alias caps: {error:?}"
     );
 }
 
@@ -230,7 +246,7 @@ fn rv_collections_da7d2cd3_stream_preflight_valid_batch_controls() {
         batch,
     })
     .unwrap();
-    assert!(crate::validate_request_alias_caps(&bytes).is_ok());
+    assert!(crate::wire::preflight::decode_db_request(&bytes).is_ok());
     let mut null_batch = batch_with(queries_map(1));
     null_batch.return_only = None;
     let bytes = wire_encode(&crate::wire::DbRequest::Execute {
@@ -239,17 +255,24 @@ fn rv_collections_da7d2cd3_stream_preflight_valid_batch_controls() {
         batch: null_batch,
     })
     .unwrap();
-    assert!(crate::validate_request_alias_caps(&bytes).is_ok());
+    assert!(crate::wire::preflight::decode_db_request(&bytes).is_ok());
 
     let queries = queries_map(1);
-    let nil_batch = batch_with(queries);
-    let nil = wire_encode(&crate::wire::DbRequest::Execute {
-        query_version: CURRENT_QUERY_LANG_VERSION,
-        db: "x".to_owned(),
-        batch: nil_batch,
-    })
-    .unwrap();
-    assert!(crate::validate_request_alias_caps(&nil).is_ok());
+    struct ExplicitNilBatch<'a> {
+        queries: &'a TMap<OpSlot, QueryEntry>,
+    }
+    impl Serialize for ExplicitNilBatch<'_> {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            let mut map = serializer.serialize_map(Some(3))?;
+            map.serialize_entry(&0u64, &0u64)?;
+            map.serialize_entry(&7u64, self.queries)?;
+            map.serialize_entry(&9u64, &Option::<Vec<OpSlot>>::None)?;
+            map.end()
+        }
+    }
+    let nil = wire_encode(&RequestEnvelope(&ExplicitNilBatch { queries }))
+        .expect("numeric request with explicit nil member 9 must encode");
+    assert!(crate::wire::preflight::decode_db_request(&nil).is_ok());
 }
 
 #[test]
@@ -299,7 +322,7 @@ fn rv_collections_da7d2cd3_stream_preflight_does_not_cap_arbitrary_record_maps()
         batch,
     })
     .unwrap();
-    assert!(crate::validate_request_alias_caps(&bytes).is_ok());
+    assert!(crate::wire::preflight::decode_db_request(&bytes).is_ok());
 }
 
 #[test]
@@ -317,9 +340,17 @@ fn rv_collections_da7d2cd3_queries_over_cap_rejected() {
     .expect("numeric request fixture must encode");
     let err = decode(&bytes).expect_err("1001 entries must be rejected");
     assert!(err.contains("decode cap"), "unexpected error: {err}");
-    let preflight = crate::validate_request_alias_caps(&bytes)
+    let preflight = crate::wire::preflight::decode_db_request(&bytes)
         .expect_err("numeric 1001-query request must be preflight-refused");
-    assert!(preflight.to_string().contains("decode cap"));
+    assert!(
+        matches!(
+            preflight,
+            crate::wire::preflight::RequestDecodeError::NumericCaps(
+                crate::wire::preflight::NumericPreflightError::AliasCapExceeded(_)
+            )
+        ),
+        "unexpected numeric preflight refusal: {preflight:?}"
+    );
 }
 
 #[test]
@@ -336,9 +367,17 @@ fn rv_collections_da7d2cd3_interner_epochs_over_cap_rejected() {
     .unwrap();
     let err = decode(&bytes).expect_err("1001 epochs must be rejected");
     assert!(err.contains("decode cap"), "unexpected error: {err}");
-    let preflight = crate::validate_request_alias_caps(&bytes)
+    let preflight = crate::wire::preflight::decode_db_request(&bytes)
         .expect_err("numeric 1001-epoch request must be preflight-refused");
-    assert!(preflight.to_string().contains("decode cap"));
+    assert!(
+        matches!(
+            preflight,
+            crate::wire::preflight::RequestDecodeError::NumericCaps(
+                crate::wire::preflight::NumericPreflightError::AliasCapExceeded(_)
+            )
+        ),
+        "unexpected numeric preflight refusal: {preflight:?}"
+    );
 }
 
 #[test]
@@ -357,9 +396,17 @@ fn rv_collections_da7d2cd3_return_only_over_cap_rejected() {
     .unwrap();
     let err = decode(&bytes).expect_err("1001 return_only entries must be rejected");
     assert!(err.contains("decode cap"), "unexpected error: {err}");
-    let preflight = crate::validate_request_alias_caps(&bytes)
+    let preflight = crate::wire::preflight::decode_db_request(&bytes)
         .expect_err("numeric 1001-return_only request must be preflight-refused");
-    assert!(preflight.to_string().contains("decode cap"));
+    assert!(
+        matches!(
+            preflight,
+            crate::wire::preflight::RequestDecodeError::NumericCaps(
+                crate::wire::preflight::NumericPreflightError::AliasCapExceeded(_)
+            )
+        ),
+        "unexpected numeric preflight refusal: {preflight:?}"
+    );
 }
 
 #[test]
@@ -396,7 +443,6 @@ struct DupKeyBatchWire {
 
 impl Serialize for DupKeyBatchWire {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeMap;
         let mut map = serializer.serialize_map(Some(2))?;
         map.serialize_entry(&0u64, &self.id)?;
         map.serialize_entry(&7u64, &self.queries)?;
@@ -408,7 +454,6 @@ struct DupKeyRequest<'a>(&'a DupKeyBatchWire);
 
 impl Serialize for DupKeyRequest<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeMap;
         let fields = ExecuteFields {
             query_version: CURRENT_QUERY_LANG_VERSION,
             db: "x",
@@ -427,6 +472,17 @@ fn rv_collections_da7d2cd3_duplicate_keys_over_cap_rejected() {
         queries: DupQueries(BatchLimits::CEILING.max_queries + 1),
     }))
     .unwrap();
+    let preflight = crate::wire::preflight::decode_db_request(&bytes)
+        .expect_err("numeric duplicate-key request must be cap-refused before typed decode");
+    assert!(
+        matches!(
+            preflight,
+            crate::wire::preflight::RequestDecodeError::NumericCaps(
+                crate::wire::preflight::NumericPreflightError::AliasCapExceeded(_)
+            )
+        ),
+        "unexpected duplicate-key preflight refusal: {preflight:?}"
+    );
     let err = decode(&bytes).expect_err("1001 duplicate-key entries must be rejected");
     assert!(err.contains("decode cap"), "unexpected error: {err}");
 }
@@ -436,7 +492,6 @@ fn rv_collections_da7d2cd3_nested_batch_capped_before_typed_decode() {
     struct InvalidEntries(usize);
     impl Serialize for InvalidEntries {
         fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            use serde::ser::SerializeMap;
             let mut map = serializer.serialize_map(Some(self.0))?;
             for i in 0..self.0 {
                 // Each item is map-shaped so the structural Op walk reaches
@@ -449,7 +504,6 @@ fn rv_collections_da7d2cd3_nested_batch_capped_before_typed_decode() {
     struct InnerBatch(usize);
     impl Serialize for InnerBatch {
         fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            use serde::ser::SerializeMap;
             let mut map = serializer.serialize_map(Some(2))?;
             map.serialize_entry(&0u64, &0u64)?;
             map.serialize_entry(&7u64, &InvalidEntries(self.0))?;
@@ -459,7 +513,6 @@ fn rv_collections_da7d2cd3_nested_batch_capped_before_typed_decode() {
     struct SubBatch(usize);
     impl Serialize for SubBatch {
         fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            use serde::ser::SerializeMap;
             let mut map = serializer.serialize_map(Some(2))?;
             map.serialize_entry(&0u64, &InnerBatch(self.0))?;
             map.serialize_entry(&1u64, &shamir_collections::new_map::<String, u64>())?;
@@ -469,7 +522,6 @@ fn rv_collections_da7d2cd3_nested_batch_capped_before_typed_decode() {
     struct BatchVariant(usize);
     impl Serialize for BatchVariant {
         fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            use serde::ser::SerializeMap;
             let mut map = serializer.serialize_map(Some(1))?;
             map.serialize_entry(&66u64, &SubBatch(self.0))?;
             map.end()
@@ -478,7 +530,6 @@ fn rv_collections_da7d2cd3_nested_batch_capped_before_typed_decode() {
     struct NestedEntry(usize);
     impl Serialize for NestedEntry {
         fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            use serde::ser::SerializeMap;
             let mut map = serializer.serialize_map(Some(5))?;
             map.serialize_entry(&0u64, &BatchVariant(self.0))?;
             map.serialize_entry(&1u64, &true)?;
@@ -491,7 +542,6 @@ fn rv_collections_da7d2cd3_nested_batch_capped_before_typed_decode() {
     struct OuterQueries(usize);
     impl Serialize for OuterQueries {
         fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            use serde::ser::SerializeMap;
             let mut map = serializer.serialize_map(Some(1))?;
             map.serialize_entry(&OpSlot(1), &NestedEntry(self.0))?;
             map.end()
@@ -500,7 +550,6 @@ fn rv_collections_da7d2cd3_nested_batch_capped_before_typed_decode() {
     struct OuterBatch(usize);
     impl Serialize for OuterBatch {
         fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            use serde::ser::SerializeMap;
             let mut map = serializer.serialize_map(Some(2))?;
             map.serialize_entry(&0u64, &0u64)?;
             map.serialize_entry(&7u64, &OuterQueries(self.0))?;
@@ -510,6 +559,17 @@ fn rv_collections_da7d2cd3_nested_batch_capped_before_typed_decode() {
     let batch = OuterBatch(BatchLimits::CEILING.max_queries + 1);
     let bytes =
         wire_encode(&RequestEnvelope(&batch)).expect("numeric nested request fixture must encode");
+    let preflight = crate::wire::preflight::decode_db_request(&bytes)
+        .expect_err("nested over-cap aliases must fail numeric request preflight");
+    assert!(
+        matches!(
+            preflight,
+            crate::wire::preflight::RequestDecodeError::NumericCaps(
+                crate::wire::preflight::NumericPreflightError::AliasCapExceeded(_)
+            )
+        ),
+        "unexpected nested numeric preflight refusal: {preflight:?}"
+    );
     let err = crate::wire::codec::wire_decode::<crate::wire::DbRequest>(&bytes)
         .err()
         .map(|error| error.to_string())

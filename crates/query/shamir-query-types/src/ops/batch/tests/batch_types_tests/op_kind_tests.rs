@@ -6,6 +6,7 @@ use shamir_collections::TMap;
 
 use super::{op_kind, OpKind, ALL};
 use crate::admin::shape_stats::{ListShapeStatsReq, ResetShapeStatsReq};
+use crate::admin::CreateIndexOp;
 use crate::batch::{BatchLimits, BatchOp, BatchRequest, ForEachOp, ResultEncoding};
 use crate::filter::{FieldId, Filter, FilterValue};
 use crate::read::{BindingSlot, FieldTarget, IdPath, ReadQuery};
@@ -429,6 +430,30 @@ fn numeric_typed_fixture(kind: OpKind) -> Option<BatchOp> {
     let mut value_map = TMap::default();
     value_map.insert(id1, DVal::Int(1));
     Some(match kind {
+        OpKind::Insert => BatchOp::Insert(crate::write::InsertOp {
+            insert_into: TableRef::new("x"),
+            records_idmsgpack: Vec::new(),
+            select: None,
+            on_conflict: None,
+        }),
+        OpKind::CreateIndex => BatchOp::CreateIndex(CreateIndexOp {
+            create_index: "idx".into(),
+            table: "users".into(),
+            fields: vec![IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap()],
+            unique: false,
+            sorted: false,
+            repo: String::new(),
+            index_type: None,
+            fts_tokenizer: None,
+            fts_language: None,
+            functional_op: None,
+            functional_args: None,
+            vector_dim: None,
+            vector_metric: None,
+            vector_quantization: None,
+            include: Vec::new(),
+            if_not_exists: false,
+        }),
         OpKind::Read => BatchOp::Read(ReadQuery::new("x")),
         OpKind::Update => BatchOp::Update(UpdateOp {
             update: TableRef::new("x"),
@@ -481,9 +506,6 @@ fn numeric_typed_fixture(kind: OpKind) -> Option<BatchOp> {
 fn every_discriminator_decodes_and_round_trips_its_variant() {
     for &(key, kind) in ALL {
         assert_eq!(op_kind(key), Some(kind), "lookup for {key}");
-        if kind == OpKind::Insert {
-            continue;
-        }
         let op = if let Some(typed) = numeric_typed_fixture(kind) {
             let bytes = wire_encode(&typed).unwrap();
             let decoded: BatchOp = wire_decode(&bytes)

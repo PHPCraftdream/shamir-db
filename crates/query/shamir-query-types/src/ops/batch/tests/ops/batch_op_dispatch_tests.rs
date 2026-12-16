@@ -18,7 +18,9 @@ fn large_typed_unsigned_values_survive_batch_dispatch() {
     // 2 (set) and 4 (expected_version); Delete = variant 4 with members 0
     // (table), 1 (where) and 3 (expected_version).
     let set_empty = [0x80u8];
-    let filter = [0x82, 0x00, 0x91, 0x01, 0x01, 0x81, 0x05, 0xa1, b'x'];
+    let filter = [
+        0x81, 0x00, 0x81, 0x02, 0x82, 0x00, 0x91, 0x01, 0x01, 0x81, 0x05, 0xa1, b'x',
+    ];
     for version in [i64::MAX as u64 + 1, u64::MAX] {
         let mut version_bytes = vec![0xcf];
         version_bytes.extend_from_slice(&version.to_be_bytes());
@@ -49,14 +51,16 @@ fn large_typed_unsigned_values_survive_batch_dispatch() {
 
 #[test]
 fn nested_batch_preserves_large_work_limit() {
-    // Hand-derived numeric BatchOp::Batch (variant 66) whose inner
-    // BatchRequest carries members 0 (id), 7 (queries), 10 (limits) and 12
-    // (result_encoding); limits member 7 is max_total_work.
+    // Hand-derived numeric BatchOp::Batch (variant 66), whose SubBatchOp
+    // payload has member 0 (BatchRequest) and member 1 (bind); the request
+    // carries members 0 (id), 2 (transactional), 7 (queries), 8 (return_all),
+    // 10 (limits) and 12 (result_encoding). Limits member 7 is max_total_work.
     let mut bytes = vec![
-        0x81, 0x42, 0x86, 0x00, 0x00, 0x02, 0xc2, 0x07, 0x80, 0x08, 0xc3, 0x0a, 0x81, 0x07, 0xcf,
+        0x81, 0x42, 0x81, 0x00, 0x82, 0x00, 0x86, 0x00, 0x00, 0x02, 0xc2, 0x07, 0x80, 0x08, 0xc3,
+        0x0a, 0x81, 0x07, 0xcf,
     ];
     bytes.extend_from_slice(&u64::MAX.to_be_bytes());
-    bytes.extend_from_slice(&[0x0c, 0x00]);
+    bytes.extend_from_slice(&[0x0c, 0x00, 0x01, 0xc0]);
     let op: BatchOp = wire_decode(&bytes).unwrap();
     match op {
         BatchOp::Batch(op) => assert_eq!(op.batch.limits.max_total_work, u64::MAX),
@@ -252,15 +256,16 @@ fn user_data_and_entry_metadata_remain_open() {
         &[0x84, 0x00][..],
         &entry_op,
         &[
-            0x01, 0xc2, 0x02, 0x91, 0x02, 0x03, 0x82, 0x00, 0x91, 0x01, 0x01, 0x81, 0x02, 0x03,
+            0x01, 0xc2, 0x02, 0x91, 0x02, 0x03, 0x81, 0x09, 0x81, 0x00, 0x91, 0x01,
         ][..],
     ]
     .concat();
-    let entry2: Vec<u8> = [&[0x81, 0x00, 0x81, 0x00, 0xa1, b't'][..]].concat();
-    let entry3: Vec<u8> = [&[
-        0x81, 0x42, 0x82, 0x00, 0x82, 0x00, 0x02, 0x07, 0x80, 0x01, 0x81, 0x02, 0x03,
-    ][..]]
-    .concat();
+    let entry2: Vec<u8> = [0x81, 0x00, 0x81, 0x00, 0x81, 0x00, 0xa1, b't'].to_vec();
+    let entry3: Vec<u8> = [
+        0x82, 0x00, 0x81, 0x00, 0x81, 0x42, 0x81, 0x00, 0x82, 0x00, 0x82, 0x00, 0x02, 0x07, 0x80,
+        0x01, 0x81, 0x02, 0x03,
+    ]
+    .to_vec();
     let mut bytes: Vec<u8> = vec![0x83, 0x00, 0x01, 0x07, 0x83, 0x01];
     bytes.extend_from_slice(&entry1);
     bytes.extend_from_slice(&[0x02]);
@@ -301,6 +306,20 @@ fn rv_query_types_77bfc767_update_with_set_payload_still_accepted() {
     match wire_decode::<BatchOp>(&bytes).expect("update + set is a legal UpdateOp") {
         BatchOp::Update(update) => assert_eq!(update.update.table, "users"),
         other => panic!("expected Update, got {other:?}"),
+    }
+}
+
+#[test]
+fn numeric_read_envelope_is_hand_derived() {
+    // BatchOp::Read is variant 0; ReadOp members 0 (table) and 1 (select),
+    // with Select members 0 (fields) and 1 (include_id).
+    let bytes: &[u8] = &[
+        0x81, 0x00, 0x82, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0x82, 0x00, 0x91, 0x00,
+        0x01, 0xc2,
+    ];
+    match wire_decode::<BatchOp>(bytes).expect("numeric Read envelope") {
+        BatchOp::Read(read) => assert_eq!(read.from.table, "users"),
+        other => panic!("expected Read, got {other:?}"),
     }
 }
 
