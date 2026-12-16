@@ -79,6 +79,10 @@ pub(super) fn admin_request_cases() -> Vec<(DbRequest, &'static str)> {
                 "main",
                 "items",
                 shamir_types::types::record_id::RecordId([0xAB; 16]),
+                [shamir_query_types::read::ScopeTable {
+                    repo: "main".into(),
+                    incarnation: vec![0u8; 16],
+                }],
             ),
             "GetRecord",
         ),

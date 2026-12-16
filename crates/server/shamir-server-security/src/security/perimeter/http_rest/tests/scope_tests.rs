@@ -6,7 +6,7 @@ use shamir_query_builder::ddl::list::list_tables;
 use shamir_query_builder::ddl::{access_tree, describe_table, get_table_schema, list_databases};
 use shamir_query_builder::write::{delete, doc, insert, update, upsert};
 use shamir_query_types::batch::{BatchOp, BatchRequest};
-use shamir_query_types::read::ReadQuery;
+use shamir_query_types::read::{ReadQuery, ScopeTable};
 use shamir_query_types::wire::DbRequest;
 use shamir_types::types::value::QueryValue;
 
@@ -395,6 +395,10 @@ fn top_level_admin_requests_are_denied_using_typed_variants() {
             "main",
             "t",
             shamir_types::types::record_id::RecordId::new(),
+            [ScopeTable {
+                repo: "main".into(),
+                incarnation: vec![0u8; 16],
+            }],
         ),
     ];
     for request in requests {
@@ -508,12 +512,20 @@ fn operator_status_and_point_read_are_denied_for_every_token_mode_channel_and_sc
             "main",
             "t",
             shamir_types::types::record_id::RecordId::new(),
+            [ScopeTable {
+                repo: "main".into(),
+                incarnation: vec![0u8; 16],
+            }],
         ),
         shamir_query_builder::wire::admin::get_record(
             "outside",
             "main",
             "t",
             shamir_types::types::record_id::RecordId::new(),
+            [ScopeTable {
+                repo: "main".into(),
+                incarnation: vec![0u8; 16],
+            }],
         ),
     ];
     let allow = ["db".to_owned()];
