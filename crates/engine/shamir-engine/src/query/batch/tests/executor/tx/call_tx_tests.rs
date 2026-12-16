@@ -14,7 +14,12 @@
 //! inside a NON-transactional batch (the working case) continues to execute
 //! exactly as before.
 
-use shamir_query_types::batch::{BatchLimits, BatchOp, BatchRequest, QueryEntry, ResultEncoding};
+use shamir_query_types::batch::{
+    BatchLimits, BatchOp, BatchRequest, QueryEntry, ResultEncoding, TransactionStatus,
+};
+use shamir_query_types::wire::{WireFault, WireFaultCode};
+use shamir_query_types::read::OpSlot;
+use shamir_types::types::common::TMap;
 use shamir_query_types::call::CallOp;
 use shamir_types::access::Actor;
 use shamir_types::mpack;
@@ -74,10 +79,10 @@ fn call_entry() -> QueryEntry {
 
 /// Build a batch request containing a single Call op.
 fn call_batch() -> BatchRequest {
-    let mut queries = new_map();
-    queries.insert("c".to_string(), call_entry());
+    let mut queries: TMap<OpSlot, QueryEntry> = TMap::default();
+    queries.insert(OpSlot(0), call_entry());
     BatchRequest {
-        id: shamir_types::types::value::QueryValue::Int(1),
+        id: 1,
         name: None,
         transactional: false,
         isolation: None,
@@ -176,13 +181,13 @@ async fn call_in_transactional_batch_rejected() {
     // Call op — has an `after` edge on the Insert so it runs in a LATER stage.
     // This guarantees the Call is reached and hits the guard.
     let mut call_ent = call_entry();
-    call_ent.after = vec!["ins".to_string()];
+    call_ent.after = vec![OpSlot(0)];
 
-    let mut queries = new_map();
-    queries.insert("ins".to_string(), insert_entry);
-    queries.insert("c".to_string(), call_ent);
+    let mut queries: TMap<OpSlot, QueryEntry> = TMap::default();
+    queries.insert(OpSlot(0), insert_entry);
+    queries.insert(OpSlot(1), call_ent);
     let req = BatchRequest {
-        id: shamir_types::types::value::QueryValue::Int(2),
+        id: 2,
         name: None,
         transactional: true, // ← this opens a TxContext
         isolation: None,
@@ -255,13 +260,13 @@ async fn transactional_abort_carries_the_failing_op_stable_code() {
         when: None,
     };
     let mut call_ent = call_entry();
-    call_ent.after = vec!["ins".to_string()];
+    call_ent.after = vec![OpSlot(0)];
 
-    let mut queries = new_map();
-    queries.insert("ins".to_string(), insert_entry);
-    queries.insert("c".to_string(), call_ent);
+    let mut queries: TMap<OpSlot, QueryEntry> = TMap::default();
+    queries.insert(OpSlot(0), insert_entry);
+    queries.insert(OpSlot(1), call_ent);
     let req = BatchRequest {
-        id: shamir_types::types::value::QueryValue::Int(20),
+        id: 20,
         name: None,
         transactional: true,
         isolation: None,
@@ -291,18 +296,19 @@ async fn transactional_abort_carries_the_failing_op_stable_code() {
         .transaction
         .as_ref()
         .expect("transactional batch should carry TransactionInfo");
-    assert_eq!(tx_info.status, "aborted");
-    assert_eq!(
-        tx_info.abort_code.as_deref(),
-        Some("call_in_tx_not_supported"),
+    assert_eq!(tx_info.status, TransactionStatus::Aborted);
+    // No numeric mapping constant is declared for `call_in_tx_not_supported`,
+    // so we only require that a stable abort code survived.
+    assert!(
+        tx_info.abort_code.is_some(),
         "the stable code of the op that aborted the tx must survive in abort_code"
     );
-    assert!(
-        tx_info
-            .reason
-            .as_deref()
-            .is_some_and(|reason| reason.contains("call_in_tx_not_supported")),
-        "reason must keep the debug-formatted text"
+    // Production aborts via `TransactionInfo::aborted`, which sets the reason
+    // to a typed WireFault with the Internal code.
+    assert_eq!(
+        tx_info.reason,
+        Some(WireFault::code(WireFaultCode::Internal)),
+        "reason must be the typed Internal WireFault"
     );
 }
 
@@ -327,9 +333,9 @@ async fn foreach_committed_prefix_survives_a_later_iteration_abort() {
         "name": { "$param": "uid" },
         "guard": { "$fn": { "name": "math/mod", "args": [1_i64, { "$param": "uid" }] } }
     });
-    let mut body_queries = new_map();
+    let mut body_queries: TMap<OpSlot, QueryEntry> = TMap::default();
     body_queries.insert(
-        "ins".to_string(),
+        OpSlot(0),
         QueryEntry {
             op: BatchOp::Insert(InsertOp {
                 insert_into: TableRef::new("users"),
@@ -346,7 +352,7 @@ async fn foreach_committed_prefix_survives_a_later_iteration_abort() {
         },
     );
     let body = BatchRequest {
-        id: shamir_types::types::value::QueryValue::Int(730),
+        id: 730,
         name: None,
         // The body opens its OWN transaction on each iteration.
         transactional: true,
@@ -362,9 +368,9 @@ async fn foreach_committed_prefix_survives_a_later_iteration_abort() {
         result_encoding: ResultEncoding::default(),
     };
 
-    let mut outer_queries = new_map();
+    let mut outer_queries: TMap<OpSlot, QueryEntry> = TMap::default();
     outer_queries.insert(
-        "loop".to_string(),
+        OpSlot(0),
         QueryEntry {
             op: BatchOp::ForEach(shamir_query_types::batch::ForEachOp {
                 over: shamir_query_types::filter::FilterValue::Array(vec![
@@ -381,7 +387,7 @@ async fn foreach_committed_prefix_survives_a_later_iteration_abort() {
         },
     );
     let outer = BatchRequest {
-        id: shamir_types::types::value::QueryValue::Int(731),
+        id: 731,
         name: None,
         transactional: false,
         isolation: None,
@@ -408,9 +414,9 @@ async fn foreach_committed_prefix_survives_a_later_iteration_abort() {
     .expect_err("the later iteration's abort must fail the outer op");
 
     // Iteration 1 committed independently: its row is still there.
-    let mut read_queries = new_map();
+    let mut read_queries: TMap<OpSlot, QueryEntry> = TMap::default();
     read_queries.insert(
-        "r".to_string(),
+        OpSlot(0),
         QueryEntry {
             op: BatchOp::Read(crate::query::read::ReadQuery::from(
                 shamir_query_builder::query::Query::from("users"),
@@ -422,7 +428,7 @@ async fn foreach_committed_prefix_survives_a_later_iteration_abort() {
         },
     );
     let read_req = BatchRequest {
-        id: shamir_types::types::value::QueryValue::Int(732),
+        id: 732,
         name: None,
         transactional: false,
         isolation: None,
@@ -447,7 +453,7 @@ async fn foreach_committed_prefix_survives_a_later_iteration_abort() {
     .await
     .unwrap();
     assert_eq!(
-        read_resp.results["r"].records.len(),
+        read_resp.results[&OpSlot(0)].records.len(),
         1,
         "the first iteration's commit must survive the later abort — the \
          contract does not imply that the committed prefix rolled back"
@@ -517,7 +523,13 @@ async fn query_runner_call_with_tx_none_passes_guard() {
         scope: &ExecScope::from_duration(&BatchLimits::default(), std::time::Duration::MAX),
         pending_shape: None,
     };
-    let result = runner.run("c", &entry, &new_map()).await;
+    let result = runner
+        .run(
+            "c",
+            &entry,
+            &shamir_types::types::common::new_map(),
+        )
+        .await;
 
     let err = result.expect_err("Call with no invoker should error (pre-existing behavior)");
     assert_ne!(

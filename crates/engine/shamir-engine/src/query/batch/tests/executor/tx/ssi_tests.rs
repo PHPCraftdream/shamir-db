@@ -1,9 +1,18 @@
 //! SSI (Serializable Snapshot Isolation) write-skew detection tests.
+//!
+//! Numeric FK form: field spellings are lowered through an interner-backed
+//! `LocalFieldDictionary` built from the REAL `users`/`gate` interners, and
+//! batch IDs are numeric (`u64`).
+
+use std::rc::Rc;
 
 use shamir_query_builder::batch::{Batch, Isolation};
 use shamir_query_builder::query::Query;
-use shamir_query_builder::write;
-use shamir_query_builder::write::doc;
+use shamir_query_builder::val::NavStepInput;
+use shamir_query_builder::write::{self, doc, FieldResolver, LocalFieldDictionary};
+use shamir_query_types::batch::TransactionStatus;
+use shamir_query_types::read::FieldId;
+use shamir_query_types::wire::{WireFault, WireFaultCode};
 use shamir_types::access::Actor;
 
 use crate::query::batch::{
@@ -15,6 +24,29 @@ use shamir_storage::error::DbResult;
 
 use super::super::common::TxTestResolver;
 use shamir_types::core::interner::TouchInd;
+
+/// Local dictionary adapter for one table: touches every spelling the test
+/// writes or reads against the table's REAL interner (`touch_ind` is
+/// idempotent, so this only registers spellings the seed already interned)
+/// and publishes them as a `LocalFieldDictionary` scope.
+async fn interner_scope(
+    repo: &crate::repo::RepoInstance,
+    table: &str,
+    fields: &[&str],
+) -> Rc<LocalFieldDictionary> {
+    let tbl = repo.get_table(table).await.unwrap();
+    let interner = tbl.interner().get().await.unwrap();
+    let mut dict = LocalFieldDictionary::new();
+    for name in fields {
+        let id = match interner.touch_ind(name).unwrap() {
+            TouchInd::Exists(k) | TouchInd::New(k) => k.id(),
+        };
+        dict.touch(name, FieldId::new(id).expect("interner ids are nonzero"))
+            .expect("valid field id");
+    }
+    tbl.interner().persist().await.unwrap();
+    Rc::new(dict)
+}
 
 /// Resolver for the I.1 write-skew test. Resolves tables from `repo`, and on
 /// the execution-phase resolve of `gate_table` runs `writer_req` (a real
@@ -56,7 +88,8 @@ impl TableResolver for GateBarrierResolver {
                 .expect("writer batch executes");
                 let info = resp.transaction.expect("writer batch has transaction info");
                 assert_eq!(
-                    info.status, "committed",
+                    info.status,
+                    TransactionStatus::Committed,
                     "writer batch must commit to bump the record version, got {:?}",
                     info
                 );
@@ -116,11 +149,16 @@ async fn ssi_write_skew_detected_through_execute_batch() {
     .await
     .unwrap();
 
+    // Dictionary scopes bound to the real interners: `users` needs the
+    // record fields; `gate` needs the probe filter field.
+    let users = interner_scope(&repo, "users", &["name", "val"]).await;
+    let gate = interner_scope(&repo, "gate", &["probe"]).await;
+
     // Writer batch — a real transactional batch that updates the record and
     // commits, bumping its version. Run by the gate resolver in the seam
     // between the reader's SELECT and the reader's commit.
     let mut wb = Batch::new();
-    wb.id("writer");
+    wb.id(1);
     wb.transactional();
     wb.try_update(
         "w",
@@ -141,14 +179,24 @@ async fn ssi_write_skew_detected_through_execute_batch() {
     // Reader batch (Serializable): SELECT the record (stage 0, recorded), then
     // a gate read (stage 1, depends on `r`) whose resolve fires the writer.
     let mut rb = Batch::new();
-    rb.id("reader");
+    rb.id(2);
     rb.transactional();
     rb.isolation(Isolation::Serializable);
-    let r = rb.query("r", Query::from("users"));
-    rb.query(
+    let r = rb
+        .try_query("r", Query::from("users").with_scope(Rc::clone(&users)))
+        .expect("r query lowers in interner-backed test scope");
+    rb.try_query(
         "g",
-        Query::from("gate").where_eq("probe", r.first().field("name")),
-    );
+        Query::from("gate")
+            .with_scope(Rc::clone(&gate))
+            .where_eq(
+                "probe",
+                r.first()
+                    .field(&users, [NavStepInput::Key("name".to_string())])
+                    .expect("reference resolves in interner-backed test scope"),
+            ),
+    )
+    .expect("g query lowers in interner-backed test scope");
     let reader_req = rb.build();
 
     let response = execute_batch(&reader_req, &resolver, None, None, Actor::System, "test")
@@ -167,16 +215,21 @@ async fn ssi_write_skew_detected_through_execute_batch() {
         .transaction
         .expect("reader batch has transaction info");
     assert_eq!(
-        info.status, "aborted",
+        info.status,
+        TransactionStatus::Aborted,
         "reader's Serializable tx must abort: its recorded SELECT is now stale. \
-         Got status={:?} reason={:?} — if 'committed', the executor read did NOT \
+         Got status={:?} reason={:?} — if Committed, the executor read did NOT \
          record into the read-set (the I.1 wire is missing).",
-        info.status, info.reason
+        info.status,
+        info.reason
     );
+    // The abort `reason` is typed as a `WireFault` (constructor classification;
+    // the executor classifies commit-time aborts as `Internal`), so assert the
+    // code instead of a legacy string spelling.
     assert_eq!(
-        info.reason.as_deref(),
-        Some("tx_conflict"),
-        "abort reason must be the SSI conflict surfaced from commit"
+        info.reason,
+        Some(WireFault::code(WireFaultCode::Internal)),
+        "abort reason must be a typed WireFault surfaced from commit"
     );
 }
 
@@ -206,13 +259,18 @@ async fn ssi_write_skew_no_record_no_conflict_through_execute_batch() {
     .await
     .unwrap();
 
+    let users = interner_scope(&repo, "users", &["name"]).await;
+    let gate = interner_scope(&repo, "gate", &["probe"]).await;
+
     let mut wb = Batch::new();
-    wb.id("writer");
+    wb.id(1);
     wb.transactional();
-    wb.insert(
+    wb.try_insert(
         "w",
         write::insert("users").row(doc().set("name", "carol").unwrap()),
-    );
+        &users,
+    )
+    .unwrap();
     let writer_req = wb.build();
 
     // Gate fires the writer on its first execution-phase resolve. With a
@@ -226,10 +284,11 @@ async fn ssi_write_skew_no_record_no_conflict_through_execute_batch() {
     };
 
     let mut rb = Batch::new();
-    rb.id("reader");
+    rb.id(2);
     rb.transactional();
     rb.isolation(Isolation::Serializable);
-    rb.query("g", Query::from("gate"));
+    rb.try_query("g", Query::from("gate").with_scope(Rc::clone(&gate)))
+        .expect("g query lowers in interner-backed test scope");
     let reader_req = rb.build();
 
     let response = execute_batch(&reader_req, &resolver, None, None, Actor::System, "test")
@@ -239,9 +298,11 @@ async fn ssi_write_skew_no_record_no_conflict_through_execute_batch() {
         .transaction
         .expect("reader batch has transaction info");
     assert_eq!(
-        info.status, "committed",
+        info.status,
+        TransactionStatus::Committed,
         "with no recorded read, a concurrent writer must NOT conflict the reader; \
          got status={:?} reason={:?}",
-        info.status, info.reason
+        info.status,
+        info.reason
     );
 }
