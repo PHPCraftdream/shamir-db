@@ -1,7 +1,10 @@
 //! BatchOp numeric/named wire oracles, table driven from the snapshot `ops` array.
 
+use crate::admin::types::schema_migration::{
+    SchemaMigrationAdminOp, SchemaMigrationStatusRequest, SchemaMigrationTarget,
+};
 use crate::admin::{
-    AddSchemaRuleOp, ConstraintsDto, CreateIndexOp, FieldRuleDto, RemoveSchemaRuleOp,
+    AddSchemaRuleOp, ConstraintsDto, CreateIndexOp, FieldRuleDto, RemoveSchemaRuleOp, RequestExecId,
 };
 use crate::batch::{BatchOp, BatchRequest, ForEachOp, SubBatchOp};
 use crate::filter::{Filter, FilterValue};
@@ -9,6 +12,7 @@ use crate::ops::write::types::{DeleteOp, SetOp, UpdateOp};
 use crate::ops::write::{DVal, InsertOp};
 use crate::read::{BindingSlot, FieldId, FieldTarget, IdPath, ReadQuery};
 use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode, StrictIdsError};
+use crate::wire::CursorId;
 use crate::TableRef;
 use serde::Deserialize;
 use shamir_collections::TMap;
@@ -402,8 +406,8 @@ fn typed_sample(variant: &str) -> Option<BatchOp> {
 /// `IdPath`/`FilterValue`/`Select` DTOs) are built by [`typed_sample`];
 /// `Insert` keeps its dedicated typed construction.
 fn payload_sample(variant: &str, json: &str) -> Result<BatchOp, String> {
-    fn parse<T: serde::de::DeserializeOwned>(variant: &str, json: &str) -> Result<T, String> {
-        serde_json::from_str(json).map_err(|error| format!("{variant}: {error}"))
+    fn parse<T: serde::de::DeserializeOwned>(json: &str) -> Result<T, String> {
+        serde_json::from_str(json).map_err(|error| error.to_string())
     }
     Ok(match variant {
         "CreateDb" => BatchOp::CreateDb(parse(json)?),
@@ -413,6 +417,7 @@ fn payload_sample(variant: &str, json: &str) -> Result<BatchOp, String> {
         "RenameRepo" => BatchOp::RenameRepo(parse(json)?),
         "AlterRepo" => BatchOp::AlterRepo(parse(json)?),
         "RenameDb" => BatchOp::RenameDb(parse(json)?),
+        "CreateTable" => BatchOp::CreateTable(parse(json)?),
         "DropTable" => BatchOp::DropTable(parse(json)?),
         "RenameTable" => BatchOp::RenameTable(parse(json)?),
         "DropIndex" => BatchOp::DropIndex(parse(json)?),
@@ -451,6 +456,7 @@ fn payload_sample(variant: &str, json: &str) -> Result<BatchOp, String> {
         "BindValidator" => BatchOp::BindValidator(parse(json)?),
         "UnbindValidator" => BatchOp::UnbindValidator(parse(json)?),
         "ListValidators" => BatchOp::ListValidators(parse(json)?),
+        "SetTableSchema" => BatchOp::SetTableSchema(parse(json)?),
         "GetTableSchema" => BatchOp::GetTableSchema(parse(json)?),
         "DescribeTable" => BatchOp::DescribeTable(parse(json)?),
         "DescribeRepo" => BatchOp::DescribeRepo(parse(json)?),
@@ -462,6 +468,7 @@ fn payload_sample(variant: &str, json: &str) -> Result<BatchOp, String> {
         "SetRetention" => BatchOp::SetRetention(parse(json)?),
         "ChangesSince" => BatchOp::ChangesSince(parse(json)?),
         "Call" => BatchOp::Call(parse(json)?),
+        "Subscribe" => BatchOp::Subscribe(parse(json)?),
         "Unsubscribe" => BatchOp::Unsubscribe(parse(json)?),
         "CreateReplicationProfile" => BatchOp::CreateReplicationProfile(parse(json)?),
         "DropReplicationProfile" => BatchOp::DropReplicationProfile(parse(json)?),
@@ -474,10 +481,6 @@ fn payload_sample(variant: &str, json: &str) -> Result<BatchOp, String> {
         "ListSubscriptions" => BatchOp::ListSubscriptions(parse(json)?),
         "ReplicationStatus" => BatchOp::ReplicationStatus(parse(json)?),
         "ApplicationSchema" => {
-            use crate::admin::types::schema_migration::protocol::{
-                SchemaMigrationStatusRequest, SchemaMigrationTarget,
-            };
-            use crate::admin::types::schema_migration::SchemaMigrationAdminOp;
             // The legacy JSON carries an extra variant-level
             // `{"application_schema": true}` marker that the numeric-only
             // inner DTO never admits; build it typed.
@@ -485,7 +488,9 @@ fn payload_sample(variant: &str, json: &str) -> Result<BatchOp, String> {
                 SchemaMigrationStatusRequest {
                     protocol_version: 1,
                     target: SchemaMigrationTarget {
-                        database_identity: "8DfbjXLth7APvt3qQPgtf".into(),
+                        database_identity: "8DfbjXLth7APvt3qQPgtf"
+                            .parse()
+                            .expect("valid record id"),
                     },
                 },
             ))
@@ -496,9 +501,33 @@ fn payload_sample(variant: &str, json: &str) -> Result<BatchOp, String> {
         "StartExport" => BatchOp::StartExport(parse(json)?),
         "ExportStatus" => BatchOp::ExportStatus(parse(json)?),
         "CancelExport" => BatchOp::CancelExport(parse(json)?),
-        "CancelRequest" => BatchOp::CancelRequest(parse(json)?),
-        "CancelTx" => BatchOp::CancelTx(parse(json)?),
-        "CancelCursorAdmin" => BatchOp::CancelCursorAdmin(parse(json)?),
+        "CancelRequest" => {
+            let value: serde_json::Value = parse(json)?;
+            let id = value
+                .as_object()
+                .and_then(|map| map.values().next())
+                .and_then(serde_json::Value::as_u64)
+                .ok_or_else(|| "CancelRequest: expected a single numeric field".to_string())?;
+            BatchOp::CancelRequest(RequestExecId(id))
+        }
+        "CancelTx" => {
+            let value: serde_json::Value = parse(json)?;
+            let id = value
+                .as_object()
+                .and_then(|map| map.values().next())
+                .and_then(serde_json::Value::as_u64)
+                .ok_or_else(|| "CancelTx: expected a single numeric field".to_string())?;
+            BatchOp::CancelTx(id)
+        }
+        "CancelCursorAdmin" => {
+            let value: serde_json::Value = parse(json)?;
+            let id = value
+                .as_object()
+                .and_then(|map| map.values().next())
+                .and_then(serde_json::Value::as_u64)
+                .ok_or_else(|| "CancelCursorAdmin: expected a single numeric field".to_string())?;
+            BatchOp::CancelCursorAdmin(CursorId(id))
+        }
         "ListActivity" => BatchOp::ListActivity(parse(json)?),
         "ListShapeStats" => BatchOp::ListShapeStats(parse(json)?),
         "ResetShapeStats" => BatchOp::ResetShapeStats(parse(json)?),
@@ -674,9 +703,6 @@ fn batch_op_samples_cover_every_snapshot_variant_with_ids_and_bytes() {
             "{variant}: named encode of BatchOp must be refused"
         );
         match blocked_type(variant) {
-            // Blocked variant: only the id prefix and the named bytes above are
-            // asserted; its payload still reaches a pending type, so no numeric
-            // roundtrip is claimed.
             // Insert is intentionally excluded from the named sample harness;
             // its numeric payload/member IDs are covered by InsertOp wire tests.
             Some(_pending) => {}
@@ -693,7 +719,6 @@ fn batch_op_samples_cover_every_snapshot_variant_with_ids_and_bytes() {
 }
 
 /// The retired variants whose named forms the numeric decoder must refuse.
-/// Mirrors the `named_only_refusal` set in the table test plus `Insert`.
 const RETIRED_NAMED: &[&str] = &[
     "Read",
     "Insert",

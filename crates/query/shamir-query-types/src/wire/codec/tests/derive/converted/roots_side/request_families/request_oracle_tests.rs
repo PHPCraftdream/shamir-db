@@ -301,12 +301,15 @@ fn db_request_numeric_oracle_exhaustive_all_23_variants() {
         // numeric-keyed manual `BatchRequest` grammar, so it is NOT a valid
         // named-form oracle; each of those roots carries its OWN exact legacy
         // named refusal fixture below instead. NO other sample is skipped.
-        let named = match rmp_serde::to_vec_named(&value) {
-            Ok(bytes) if !matches!(name, "Execute" | "TxExecute" | "CreateCursor") => Some(bytes),
-            Ok(_) | Err(_) if matches!(name, "Execute" | "TxExecute" | "CreateCursor") => None,
-            Err(error) => {
-                failures.push(format!("[{name}/named-encode] rmp_serde error: {error}"));
-                None
+        let named = if matches!(name, "Execute" | "TxExecute" | "CreateCursor") {
+            None
+        } else {
+            match rmp_serde::to_vec_named(&value) {
+                Ok(bytes) => Some(bytes),
+                Err(error) => {
+                    failures.push(format!("[{name}/named-encode] rmp_serde error: {error}"));
+                    None
+                }
             }
         };
 
