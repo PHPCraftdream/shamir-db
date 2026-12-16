@@ -32,8 +32,8 @@ use crate::validator::{ValidatorBinding, ValidatorRegistry, WriteOp};
 
 // ── Test resolver that injects a shared ValidatorRegistry ────────────────────
 
-use super::super::support::FkTestResolver;
-use super::support::make_scope_for;
+use super::super::super::support::FkTestResolver;
+use super::super::support::make_scope_for;
 
 /// Build a test environment with parent + child tables.
 ///
@@ -845,4 +845,3 @@ async fn restrict_blocks_on_middle_value_among_several_deduped_parents() {
          any of them"
     );
 }
-

@@ -20,8 +20,8 @@ use crate::repo::RepoConfig;
 use crate::table::TableConfig;
 use crate::validator::ValidatorRegistry;
 
-use super::super::support::FkTestResolver;
-use super::support::{bind_fk_validator, make_scope_for};
+use super::super::super::support::FkTestResolver;
+use super::super::support::{bind_fk_validator, make_scope_for};
 
 async fn fixture() -> FkTestResolver {
     let config = RepoConfig {
