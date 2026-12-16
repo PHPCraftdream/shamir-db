@@ -52,7 +52,7 @@ use super::helpers::{
 pub(crate) async fn discover_on_update_refs(
     resolver: &dyn BatchResolver,
     parent_table_ref: &TableRef,
-    parent_table: &TableManager,
+    _parent_table: &TableManager,
     set_field_ids: &shamir_collections::TFxSet<u64>,
     _tx: &shamir_tx::TxContext,
 ) -> Result<Vec<OnUpdateRef>, BatchError> {

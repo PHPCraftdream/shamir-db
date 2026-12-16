@@ -19,7 +19,9 @@ use std::rc::Rc;
 use futures::StreamExt;
 use serde_bytes::ByteBuf;
 use shamir_query_builder::write::LocalFieldDictionary;
-use shamir_query_types::batch::{BatchLimits, BatchOp, BatchRequest, QueryEntry, TransactionStatus};
+use shamir_query_types::batch::{
+    BatchLimits, BatchOp, BatchRequest, QueryEntry, TransactionStatus,
+};
 use shamir_query_types::call::CallOp;
 use shamir_query_types::read::{FieldId, OpSlot, ScopeTable};
 use shamir_query_types::wire::{WireFault, WireFaultCode};

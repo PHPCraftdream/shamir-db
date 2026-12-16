@@ -714,12 +714,11 @@ async fn non_cas_snapshot_writes_to_different_keys_do_not_serialize() {
     // OUTSIDE both writers. `RepoTxGate::commit_lock()` returns the same
     // `tokio::sync::MutexGuard` the CRIT-4 branch awaits; holding it here
     // makes any lock-taking by the writers a guaranteed (bounded-)hang.
-    let commit_guard = repo
+    let tx_gate = repo
         .tx_gate()
         .await
-        .expect("repo tx gate must initialize")
-        .commit_lock()
-        .await;
+        .expect("repo tx gate must initialize");
+    let commit_guard = tx_gate.commit_lock().await;
 
     let task_a = tokio::spawn(async move {
         let (mut tx, _g) = repo_a.begin_tx(IsolationLevel::Snapshot).await.unwrap();

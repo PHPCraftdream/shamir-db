@@ -277,7 +277,7 @@ impl<'a> QueryRunner<'a> {
             } = &fe.over
             {
                 if is_column_query_ref(&fe.over) {
-                    match resolved_refs.get(&op) {
+                    match resolved_refs.get(op) {
                         Some(qr) => resolve_query_ref_column(qr, steps, &scratch),
                         None => Vec::new(),
                     }

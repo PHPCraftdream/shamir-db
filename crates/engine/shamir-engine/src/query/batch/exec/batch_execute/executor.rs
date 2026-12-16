@@ -28,6 +28,8 @@ use shamir_query_types::read::OpSlot;
 use shamir_query_types::wire::{WireFault, WireFaultCode};
 use shamir_types::access::Actor;
 use shamir_types::types::common::{new_map, TMap};
+#[cfg(test)]
+use shamir_types::types::common::new_map_wc;
 use shamir_types::types::value::QueryValue;
 
 use super::execute_transactional_impl;
@@ -527,7 +529,7 @@ pub async fn execute_batch_with_permissions(
     permissions
         .check_batch(&request.queries, db_name)
         .map_err(|(alias, action, resource)| BatchError::QueryError {
-            alias,
+            alias: alias.0.to_string(),
             message: format!("Permission denied: {:?} on {:?}", action, resource),
             code: None,
         })?;
