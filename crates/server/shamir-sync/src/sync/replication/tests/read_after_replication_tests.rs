@@ -675,7 +675,6 @@ async fn matrix_secondary_index_lookup() {
     }
     assert_eq!(name_ids.len(), 2);
     assert_eq!(name_ids[0], name_ids[1], "post-DDL dictionaries must align");
-    let expected = row("indexed", 20);
     let ids = insert_rows(&leader, "items", vec![row_doc("indexed", 20)]).await;
     let target = journal_version(&leader, 1).await;
     let error = pull_once_result(&leader, &follower)
