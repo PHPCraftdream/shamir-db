@@ -1,11 +1,15 @@
 //! W10: hand-derived totals, real table sinks, no timing oracle.
 
+use std::rc::Rc;
+
 use futures::StreamExt;
 use shamir_query_builder::batch::Batch;
+use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
+use shamir_query_builder::val::NavStepInput;
 use shamir_query_builder::write::{doc, insert};
 use shamir_query_builder::Query;
-use shamir_query_types::batch::{BatchLimits, BatchRequest, LimitKind};
-use shamir_query_types::read::OrderByItem;
+use shamir_query_types::batch::{BatchLimits, BatchRequest, BatchResponse, LimitKind};
+use shamir_query_types::read::{FieldId, OpSlot, QueryResultValue};
 use shamir_storage::error::DbResult;
 use shamir_types::access::Actor;
 use shamir_types::types::common::new_map;
@@ -20,6 +24,18 @@ use crate::repo::repo_types::BoxRepoFactory;
 use crate::repo::RepoInstance;
 use crate::table::record_cow::RecordCow;
 use crate::table::{TableConfig, TableManager};
+use crate::tx::RepoCore;
+
+/// Test dictionary scope for the fluent builders: the only textual
+/// spelling used across the seeded `rows` table is the `pad` column.
+fn scope() -> Rc<dyn FieldResolver> {
+    let mut dict = LocalFieldDictionary::new();
+    dict.touch("pad", FieldId::new(1).unwrap()).unwrap();
+    Rc::new(dict)
+}
+
+/// The loop binds each element to binding slot 0 (`param(0)`).
+const ROW_SLOT: u64 = 0;
 
 struct Resolver(RepoInstance);
 
@@ -32,7 +48,7 @@ impl TableResolver for Resolver {
 
 #[async_trait::async_trait]
 impl BatchResolver for Resolver {
-    async fn resolve_repo(&self, _: &str) -> DbResult<crate::tx::RepoCore> {
+    async fn resolve_repo(&self, _: &str) -> DbResult<RepoCore> {
         Ok(self.0.core.clone())
     }
 }
@@ -41,7 +57,7 @@ async fn run(
     request: &BatchRequest,
     resolver: &Resolver,
     scope: &ExecScope,
-) -> Result<shamir_query_types::batch::BatchResponse, BatchError> {
+) -> Result<BatchResponse, BatchError> {
     execute_batch_impl(
         request,
         resolver,
@@ -67,10 +83,12 @@ async fn setup() -> Resolver {
         .unwrap(),
     );
     let mut seed = Batch::new();
-    seed.insert(
+    seed.try_insert(
         "seed",
         insert("rows").row(doc().set("pad", "x".repeat(10_240)).unwrap()),
-    );
+        scope().as_ref(),
+    )
+    .unwrap();
     let request = seed.build();
     run(&request, &resolver, &ExecScope::root(&request.limits))
         .await
@@ -80,10 +98,12 @@ async fn setup() -> Resolver {
 
 async fn add_second_row(resolver: &Resolver) {
     let mut seed = Batch::new();
-    seed.insert(
+    seed.try_insert(
         "second",
         insert("rows").row(doc().set("pad", "y".repeat(10_240)).unwrap()),
-    );
+        scope().as_ref(),
+    )
+    .unwrap();
     let request = seed.build();
     run(&request, resolver, &ExecScope::root(&request.limits))
         .await
@@ -96,7 +116,7 @@ fn request(query: Query, cap: usize) -> BatchRequest {
         max_result_size: cap,
         ..BatchLimits::default()
     });
-    batch.query("r", query);
+    batch.try_query("r", query.with_scope(scope())).unwrap();
     batch.build()
 }
 
@@ -109,7 +129,7 @@ async fn three_sinks_stop_at_first_row_and_opt_out_is_unchanged() {
     add_second_row(&resolver).await;
     for query in [
         Query::from("rows"),
-        Query::from("rows").order_by(OrderByItem::asc("pad")),
+        Query::from("rows").order_by_asc("pad"),
         Query::from("rows").count_total(true),
     ] {
         let request = request(query, 1024);
@@ -125,7 +145,7 @@ async fn three_sinks_stop_at_first_row_and_opt_out_is_unchanged() {
         assert_eq!(scope.bytes(), 10_355);
         let off = ExecScope::root(&request.limits);
         let response = run(&request, &resolver, &off).await.unwrap();
-        let records = &response.results["r"].records;
+        let records = &response.results[&OpSlot(0)].records;
         assert_eq!(records.len(), 2);
         // Compare complete field maps without depending on scan order.
         let mut payloads = Vec::new();
@@ -152,44 +172,49 @@ async fn select_nested_batch_and_foreach_have_exact_composed_totals() {
     let mut nested = Batch::new();
     nested.sub_batch_no_bind("n", plain.clone());
     let mut body = Batch::new();
-    body.query("r", Query::from("rows"));
+    body.try_query("r", Query::from("rows").with_scope(scope()))
+        .unwrap();
     let mut loop_batch = Batch::new();
-    let source = loop_batch.query("source", Query::from("rows"));
+    let source = loop_batch
+        .try_query("source", Query::from("rows").with_scope(scope()))
+        .unwrap();
     // A Read's all() is not a list; column("pad") resolves one item per row.
-    loop_batch.for_each("loop", source.column("pad"), "row", body.build());
+    loop_batch.for_each(
+        "loop",
+        source
+            .column(scope().as_ref(), [NavStepInput::Key("pad".into())])
+            .unwrap(),
+        ROW_SLOT,
+        body.build(),
+    );
     // Row: 48 + map (24 + 16 + 3 + string 24 + 10_240) = 10_355.
-    // SELECT: row 10_355 + result base 80 + stats 256 = 10_691.
+    // SELECT: row 10_355 + result shells 104 (32 + sequence 40 + record 32)
+    //         + stats 256 = 10_715.
     // Assembled envelope: 24 + (16 + 1) + 24 + (16 + 7)
     //                     + (24 + 16) + (16 + 5) = 149.
-    // Nested: SELECT 10_691 + result base 80 + assembled 149 = 10_920.
-    // ForEach: source 10_691 + loop shell (80 + 24) + body 10_691
-    //          + iteration envelope (ENTRY 16 + assembled 149) = 21_651.
-    for (request, alias, expected) in [
-        (plain, "r", 10_691),
-        (nested.build(), "n", 10_920),
-        (loop_batch.build(), "loop", 21_651),
+    // Nested: SELECT 10_715 + result base 56 + assembled 149 = 10_920.
+    // ForEach: source 10_715 + loop shell (56 + 24) + body 10_715
+    //          + iteration envelope (ENTRY 16 + assembled 149) = 21_675.
+    for (request, alias, slot, expected) in [
+        (plain, "r", OpSlot(0), 10_715),
+        (nested.build(), "n", OpSlot(0), 10_920),
+        (loop_batch.build(), "loop", OpSlot(1), 21_675),
     ] {
         let scope = ExecScope::root_with_result_size(&request.limits, true);
         let response = run(&request, &resolver, &scope).await.unwrap();
-        let result = &response.results[alias];
+        let result = &response.results[&slot];
         if alias == "loop" {
-            assert_eq!(response.results["source"].records.len(), 1);
-            let Some(QueryValue::List(iterations)) = &result.value else {
-                panic!("expected iteration list, got {result:?}");
+            assert_eq!(response.results[&OpSlot(0)].records.len(), 1);
+            let Some(QueryResultValue::Loop(iterations)) = &result.value else {
+                panic!("expected typed loop iterations, got {result:?}");
             };
             assert_eq!(iterations.len(), 1, "one iteration per source row");
-            let QueryValue::Map(iteration) = &iterations[0] else {
-                panic!("expected body result map, got {iterations:?}");
-            };
-            let QueryValue::Map(body_result) = &iteration["r"] else {
-                panic!("expected SELECT result envelope, got {iteration:?}");
-            };
-            let QueryValue::List(records) = &body_result["records"] else {
-                panic!("expected body records, got {body_result:?}");
-            };
-            assert_eq!(records.len(), 1);
-            let QueryValue::Map(fields) = &records[0] else {
-                panic!("expected body field map, got {records:?}");
+            let body_result = iterations[0]
+                .get(&OpSlot(0))
+                .expect("body SELECT result by slot");
+            assert_eq!(body_result.records.len(), 1);
+            let QueryRecord::Direct(QueryValue::Map(fields)) = &body_result.records[0] else {
+                panic!("expected body field map, got {:?}", body_result.records);
             };
             assert_eq!(fields.len(), 1);
             assert_eq!(fields["pad"], QueryValue::Str("x".repeat(10_240)));
@@ -239,11 +264,13 @@ fn intermediate_bytes_do_not_credit_uncharged_output() {
             QueryValue::Int(1),
         )]))
         .unwrap();
-    assert_eq!(scope.bytes(), 10_440); // raw + 80 envelope + 48 row + 16 value
+    // raw + 168 = 32 result + 40 sequence + 32 record + 48 row + 16 value
+    assert_eq!(scope.bytes(), 10_464);
 }
 
 // Overlap is deterministic: another read charges between this read's row
-// and completion. A global before/after delta would incorrectly steal 80.
+// and completion. A global before/after delta would incorrectly steal the
+// result envelope.
 #[test]
 fn local_credit_does_not_consume_another_reads_charge() {
     let limits = BatchLimits::default();
@@ -258,5 +285,6 @@ fn local_credit_does_not_consume_another_reads_charge() {
             ..QueryResult::default()
         })
         .unwrap();
-    assert_eq!(scope.bytes(), 233); // 73 + unrelated 80 + own envelope 80
+    // 73 + unrelated 80 + own envelope 104 (168 result - 73 credit)
+    assert_eq!(scope.bytes(), 257);
 }
