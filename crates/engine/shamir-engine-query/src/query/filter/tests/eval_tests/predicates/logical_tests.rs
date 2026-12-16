@@ -6,6 +6,7 @@ use shamir_types::core::interner::Interner;
 use crate::query::filter::tests::eval_tests::shared::helpers::{
     empty_refs, make_alice_record, make_nested_record,
 };
+use shamir_query_types::read::FieldTarget;
 
 #[test]
 fn test_and_both_true() {
@@ -17,11 +18,11 @@ fn test_and_both_true() {
     let filter = Filter::And {
         filters: vec![
             Filter::Eq {
-                field: id_path(&interner, &["status"]),
+                field: FieldTarget::Source(id_path(&interner, &["status"])),
                 value: FilterValue::String("active".to_string()),
             },
             Filter::Gt {
-                field: id_path(&interner, &["age"]),
+                field: FieldTarget::Source(id_path(&interner, &["age"])),
                 value: FilterValue::Int(25),
             },
         ],
@@ -40,11 +41,11 @@ fn test_and_one_false() {
     let filter = Filter::And {
         filters: vec![
             Filter::Eq {
-                field: id_path(&interner, &["status"]),
+                field: FieldTarget::Source(id_path(&interner, &["status"])),
                 value: FilterValue::String("deleted".to_string()),
             },
             Filter::Gt {
-                field: id_path(&interner, &["age"]),
+                field: FieldTarget::Source(id_path(&interner, &["age"])),
                 value: FilterValue::Int(25),
             },
         ],
@@ -63,11 +64,11 @@ fn test_or_one_true() {
     let filter = Filter::Or {
         filters: vec![
             Filter::Eq {
-                field: id_path(&interner, &["status"]),
+                field: FieldTarget::Source(id_path(&interner, &["status"])),
                 value: FilterValue::String("deleted".to_string()),
             },
             Filter::Gt {
-                field: id_path(&interner, &["age"]),
+                field: FieldTarget::Source(id_path(&interner, &["age"])),
                 value: FilterValue::Int(25),
             },
         ],
@@ -86,11 +87,11 @@ fn test_or_both_false() {
     let filter = Filter::Or {
         filters: vec![
             Filter::Eq {
-                field: id_path(&interner, &["status"]),
+                field: FieldTarget::Source(id_path(&interner, &["status"])),
                 value: FilterValue::String("deleted".to_string()),
             },
             Filter::Lt {
-                field: id_path(&interner, &["age"]),
+                field: FieldTarget::Source(id_path(&interner, &["age"])),
                 value: FilterValue::Int(25),
             },
         ],
@@ -108,7 +109,7 @@ fn test_not_inverts() {
 
     let filter = Filter::Not {
         filter: Box::new(Filter::Eq {
-            field: id_path(&interner, &["status"]),
+            field: FieldTarget::Source(id_path(&interner, &["status"])),
             value: FilterValue::String("deleted".to_string()),
         }),
     };
@@ -129,17 +130,17 @@ fn test_complex_nested_filter() {
             Filter::And {
                 filters: vec![
                     Filter::Eq {
-                        field: id_path(&interner, &["status"]),
+                        field: FieldTarget::Source(id_path(&interner, &["status"])),
                         value: FilterValue::String("active".to_string()),
                     },
                     Filter::Gt {
-                        field: id_path(&interner, &["age"]),
+                        field: FieldTarget::Source(id_path(&interner, &["age"])),
                         value: FilterValue::Int(25),
                     },
                 ],
             },
             Filter::Eq {
-                field: id_path(&interner, &["status"]),
+                field: FieldTarget::Source(id_path(&interner, &["status"])),
                 value: FilterValue::String("vip".to_string()),
             },
         ],
@@ -156,7 +157,7 @@ fn test_nested_field_path_in_filter() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::Eq {
-        field: id_path(&interner, &["user", "name"]),
+        field: FieldTarget::Source(id_path(&interner, &["user", "name"])),
         value: FilterValue::String("Bob".to_string()),
     };
     let cb = compile_filter(&filter, &interner);
@@ -171,7 +172,7 @@ fn test_nested_field_path_gt() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::Gt {
-        field: id_path(&interner, &["user", "score"]),
+        field: FieldTarget::Source(id_path(&interner, &["user", "score"])),
         value: FilterValue::Int(80),
     };
     let cb = compile_filter(&filter, &interner);

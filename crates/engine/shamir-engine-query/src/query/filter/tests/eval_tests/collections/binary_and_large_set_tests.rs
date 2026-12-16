@@ -10,6 +10,7 @@ use shamir_types::types::value::InnerValue;
 
 use super::numeric_coercion_tests::make_int_field_record;
 use crate::query::filter::tests::eval_tests::shared::helpers::{empty_refs, make_alice_record};
+use shamir_query_types::read::FieldTarget;
 
 // F-21 group regressions — per-row allocation elimination in filter eval.
 //
@@ -37,7 +38,7 @@ fn test_inset_binary_field_match() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::In {
-        field: id_path(&interner, &["payload"]),
+        field: FieldTarget::Source(id_path(&interner, &["payload"])),
         values: vec![
             FilterValue::Binary(vec![1, 2, 3]),
             FilterValue::Binary(vec![9, 9, 9]),
@@ -65,7 +66,7 @@ fn test_inset_binary_field_no_match() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::In {
-        field: id_path(&interner, &["payload"]),
+        field: FieldTarget::Source(id_path(&interner, &["payload"])),
         values: vec![FilterValue::Binary(vec![9, 9, 9])],
     };
     let node = compile_filter(&filter, &interner);
@@ -83,7 +84,7 @@ fn test_notin_binary_field() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::NotIn {
-        field: id_path(&interner, &["payload"]),
+        field: FieldTarget::Source(id_path(&interner, &["payload"])),
         values: vec![FilterValue::Binary(vec![9, 9, 9])],
     };
     let node = compile_filter(&filter, &interner);
@@ -121,7 +122,7 @@ fn test_contains_all_set_over_64_values_all_present() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::ContainsAll {
-        field: id_path(&interner, &["tags"]),
+        field: FieldTarget::Source(id_path(&interner, &["tags"])),
         values: string_values(70), // v0..v69
     };
     let node = compile_filter(&filter, &interner);
@@ -150,7 +151,7 @@ fn test_contains_all_set_over_64_values_one_missing() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::ContainsAll {
-        field: id_path(&interner, &["tags"]),
+        field: FieldTarget::Source(id_path(&interner, &["tags"])),
         values: string_values(70), // v0..v69, "v69" is absent from the field
     };
     let node = compile_filter(&filter, &interner);
@@ -170,7 +171,7 @@ fn test_contains_all_set_exact_64_boundary() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::ContainsAll {
-        field: id_path(&interner, &["tags"]),
+        field: FieldTarget::Source(id_path(&interner, &["tags"])),
         values: string_values(64),
     };
     let node = compile_filter(&filter, &interner);
@@ -198,7 +199,7 @@ fn test_contains_against_int_field_is_false() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::Contains {
-        field: id_path(&interner, &["n"]),
+        field: FieldTarget::Source(id_path(&interner, &["n"])),
         value: FilterValue::String("4".to_string()),
     };
     let cb = compile_filter(&filter, &interner);
@@ -216,7 +217,7 @@ fn test_contains_against_null_field_is_false() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::Contains {
-        field: id_path(&interner, &["n"]),
+        field: FieldTarget::Source(id_path(&interner, &["n"])),
         value: FilterValue::String("x".to_string()),
     };
     let cb = compile_filter(&filter, &interner);
@@ -231,7 +232,7 @@ fn test_contains_against_absent_field_is_false() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::Contains {
-        field: id_path(&interner, &["missing_field"]),
+        field: FieldTarget::Source(id_path(&interner, &["missing_field"])),
         value: FilterValue::String("x".to_string()),
     };
     let cb = compile_filter(&filter, &interner);

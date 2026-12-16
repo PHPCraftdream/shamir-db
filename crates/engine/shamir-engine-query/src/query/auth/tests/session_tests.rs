@@ -6,6 +6,7 @@
 
 use crate::query::auth::{Action, Effect, Permission, Resource, Role, SessionPermissions};
 use crate::query::filter::{Filter, FilterValue};
+use shamir_query_types::read::FieldTarget;
 use shamir_query_types::read::{FieldId, IdPath};
 
 fn table_resource() -> Resource {
@@ -23,7 +24,9 @@ fn status_field_id() -> FieldId {
 
 fn eq_filter(value: &str) -> Filter {
     Filter::Eq {
-        field: IdPath::new(vec![status_field_id()]).expect("nonempty test path"),
+        field: FieldTarget::Source(
+            IdPath::new(vec![status_field_id()]).expect("nonempty test path"),
+        ),
         value: FilterValue::String(value.to_string()),
     }
 }

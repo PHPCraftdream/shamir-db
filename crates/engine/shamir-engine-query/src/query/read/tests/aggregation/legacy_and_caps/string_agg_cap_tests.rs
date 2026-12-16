@@ -120,8 +120,11 @@ fn string_agg_caps_each_group_independently() {
     let refs = new_map();
     let ctx = FilterContext::new(&interner, &refs).with_max_accumulator_bytes(5);
     let select = selection(&interner, "|");
-    let group =
-        GroupBy::new([IdPath::new(vec![FieldId::new(fid(&interner, "group")).unwrap()]).unwrap()]);
+    let group = GroupBy {
+        fields: vec![IdPath::new(vec![FieldId::new(fid(&interner, "group")).unwrap()]).unwrap()],
+        having: None,
+        output_slots: vec![OutputSlot(5)],
+    };
     let records = fixture(&interner, &[0, 0, 1, 1]);
     let result = try_apply_group_by(&records, &group, &select, &interner, &ctx).unwrap();
     assert_eq!(result.len(), 2);

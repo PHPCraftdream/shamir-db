@@ -177,7 +177,11 @@ fn distinct_min_succeeds_and_produces_correct_result() {
     // Min with distinct:true over duplicate values → same result as distinct:false.
     let interner = Interner::default();
     let records = make_records(&interner); // ages: 30, 25, 35, 25
-    let group_by = GroupBy::new([field_path(&interner, &["city"])]);
+    let group_by = GroupBy {
+        fields: vec![field_path(&interner, &["city"])],
+        having: None,
+        output_slots: vec![OutputSlot(0)],
+    };
     let select = Select {
         items: vec![
             sel_field(intern(&interner, "city"), 0),

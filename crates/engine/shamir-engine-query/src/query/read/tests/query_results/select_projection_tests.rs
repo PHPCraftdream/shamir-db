@@ -215,7 +215,7 @@ fn project_value_cond_function_projection_caches_and_evaluates_per_record() {
     let cond_arg = FilterValue::Cond {
         cond: Box::new(Cond::new(
             Filter::Gt {
-                field: id_path(&interner, &["score"]),
+                field: FieldTarget::Source(id_path(&interner, &["score"])),
                 value: FilterValue::Int(50),
             },
             FilterValue::String("high".to_string()),

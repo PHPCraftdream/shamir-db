@@ -12,11 +12,11 @@ use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::write::DVal;
 use shamir_types::types::common::{new_map, new_map_wc};
 
+use crate::query::TableRef;
 use crate::query::write::{
     ConflictAction, DeleteOp, InsertConflict, InsertOp, InsertSelect, SetOp, UpdateOp,
     UpdateReturnMode, UpdateSelect,
 };
-use crate::query::TableRef;
 
 // ── numeric document helpers ─────────────────────────────────────────────
 
@@ -191,7 +191,7 @@ fn test_update_with_predicate_and_set() {
     let op = UpdateOp {
         update: TableRef::new("users"),
         where_clause: Some(Filter::Eq {
-            field: path(1),
+            field: FieldTarget::Source(path(1)),
             value: FilterValue::String("Alice".into()),
         }),
         set: record(&[(2, DVal::String("new@example.com".into()))]),
@@ -236,7 +236,7 @@ fn test_delete_requires_predicate_and_roundtrips() {
     let op = DeleteOp {
         delete_from: TableRef::new("users"),
         where_clause: Filter::Eq {
-            field: path(1),
+            field: FieldTarget::Source(path(1)),
             value: FilterValue::String("Bob".into()),
         },
         select: Some(shamir_query_types::write::DeleteSelect { fields: None }),

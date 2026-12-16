@@ -35,7 +35,11 @@ fn group_by_count() {
     let refs = new_map();
     let ctx = FilterContext::new(&interner, &refs);
 
-    let group_by = GroupBy::new([field_path(&interner, &["city"])]);
+    let group_by = GroupBy {
+        fields: vec![field_path(&interner, &["city"])],
+        having: None,
+        output_slots: vec![OutputSlot(0)],
+    };
     let select = Select {
         items: vec![sel_field(city, 0), sel_count_all(1)],
         distinct: false,
@@ -65,7 +69,11 @@ fn group_by_sum_avg() {
     let refs = new_map();
     let ctx = FilterContext::new(&interner, &refs);
 
-    let group_by = GroupBy::new([field_path(&interner, &["city"])]);
+    let group_by = GroupBy {
+        fields: vec![field_path(&interner, &["city"])],
+        having: None,
+        output_slots: vec![OutputSlot(0)],
+    };
     let select = Select {
         items: vec![
             sel_field(city, 0),
@@ -100,7 +108,11 @@ fn group_by_min_max() {
     let refs = new_map();
     let ctx = FilterContext::new(&interner, &refs);
 
-    let group_by = GroupBy::new([field_path(&interner, &["city"])]);
+    let group_by = GroupBy {
+        fields: vec![field_path(&interner, &["city"])],
+        having: None,
+        output_slots: vec![OutputSlot(0)],
+    };
     let select = Select {
         items: vec![
             sel_field(city, 0),
@@ -201,7 +213,11 @@ fn group_by_empty_input() {
     let refs = new_map();
     let ctx = FilterContext::new(&interner, &refs);
 
-    let group_by = GroupBy::new([field_path(&interner, &["city"])]);
+    let group_by = GroupBy {
+        fields: vec![field_path(&interner, &["city"])],
+        having: None,
+        output_slots: vec![OutputSlot(0)],
+    };
     let select = Select {
         items: vec![sel_count_all(0)],
         distinct: false,

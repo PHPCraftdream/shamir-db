@@ -15,8 +15,8 @@ use crate::query::read::tests::query_results::select_order_page::qv_select_tests
     intern, make_test_records,
 };
 use crate::query::read::{
-    aggregate::AggAccum, apply_aggregate_all, apply_group_by, AggFunc, AggregateField, GroupBy,
-    OrderBy, OrderByItem, OrderDirection, Select,
+    AggFunc, AggregateField, GroupBy, OrderBy, OrderByItem, OrderDirection, Select,
+    aggregate::AggAccum, apply_aggregate_all, apply_group_by,
 };
 use shamir_query_types::filter::{Filter, FilterValue, ValueCompareOp};
 use shamir_query_types::read::{FieldTarget, OutputSlot};
@@ -34,7 +34,11 @@ fn aggregate_group_by_all_funcs() {
     let refs = new_map();
     let ctx = FilterContext::new(&interner, &refs);
 
-    let group_by = GroupBy::new([field_path(&interner, &["city"])]);
+    let group_by = GroupBy {
+        fields: vec![field_path(&interner, &["city"])],
+        having: None,
+        output_slots: vec![OutputSlot(0)],
+    };
     let select = Select {
         items: vec![
             sel_field(intern(&interner, "city"), 101),

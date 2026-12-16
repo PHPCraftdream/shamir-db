@@ -12,7 +12,11 @@ use super::select_order_page::helpers::{intern, to_bytes_records};
 
 /// Numeric GROUP BY over the single field `v` (source path [v_id]).
 fn group_by_v(v_id: u64) -> GroupBy {
-    GroupBy::new([IdPath::new(vec![FieldId::new(v_id).unwrap()]).unwrap()])
+    GroupBy {
+        fields: vec![IdPath::new(vec![FieldId::new(v_id).unwrap()]).unwrap()],
+        having: None,
+        output_slots: vec![OutputSlot(0)],
+    }
 }
 
 /// Numeric select: `v` (slot 0, derived label = its spelling) + COUNT(*)
@@ -32,7 +36,7 @@ fn select_v_count(v_id: u64) -> Select {
     }
 }
 use crate::query::filter::eval_context::FilterContext;
-use crate::query::read::aggregation::accumulator::{group_key_item_complex, GroupKeyItem};
+use crate::query::read::aggregation::accumulator::{GroupKeyItem, group_key_item_complex};
 use crate::query::read::*;
 use shamir_query_types::read::{FieldId, FieldTarget, IdPath, OutputSlot, SelectItem};
 use shamir_types::core::interner::{Interner, InternerKey};

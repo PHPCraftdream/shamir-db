@@ -128,9 +128,13 @@ fn grouped_literal_null_survives_builder_wire_and_execution() {
     for select in [&decoded, &built] {
         let result = try_apply_group_by(
             &records,
-            &GroupBy::new([
-                IdPath::new(vec![FieldId::new(fid(&interner, "group")).unwrap()]).unwrap(),
-            ]),
+            &GroupBy {
+                fields: vec![
+                    IdPath::new(vec![FieldId::new(fid(&interner, "group")).unwrap()]).unwrap(),
+                ],
+                having: None,
+                output_slots: vec![OutputSlot(9)],
+            },
             select,
             &interner,
             &ctx,

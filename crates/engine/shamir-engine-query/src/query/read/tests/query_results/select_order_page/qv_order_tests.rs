@@ -20,6 +20,7 @@ use crate::query::read::{NullsOrder, OrderBy, OrderByItem, OrderDirection, Pagin
 
 /// Helper: build a QueryValue map from key-value pairs.
 pub(in crate::query::read::tests) fn qv_map(pairs: &[(&str, QueryValue)]) -> QueryValue {
+    use shamir_query_types::read::FieldTarget;
     let mut m = new_map_wc(pairs.len());
     for (k, v) in pairs {
         m.insert((*k).to_string(), v.clone());
@@ -262,7 +263,7 @@ fn order_by_qv_null_first_last() {
 
         let interner = Interner::default();
         let order = OrderBy::new([OrderByItem {
-            field: id_path(&interner, &["v"]),
+            field: FieldTarget::Source(id_path(&interner, &["v"])),
             direction: OrderDirection::Asc,
             nulls: Some(nulls),
         }]);
@@ -294,7 +295,7 @@ fn order_by_qv_desc_nulls_first_last() {
 
         let interner = Interner::default();
         let order = OrderBy::new([OrderByItem {
-            field: id_path(&interner, &["v"]),
+            field: FieldTarget::Source(id_path(&interner, &["v"])),
             direction: OrderDirection::Desc,
             nulls: Some(nulls),
         }]);

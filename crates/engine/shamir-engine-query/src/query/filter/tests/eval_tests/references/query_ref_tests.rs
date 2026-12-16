@@ -5,10 +5,11 @@ use crate::query::read::{QueryRecord, QueryResult};
 use shamir_query_types::read::{NavStep, OpSlot};
 use shamir_types::core::interner::Interner;
 use shamir_types::mpack;
-use shamir_types::types::common::{new_map, TMap};
+use shamir_types::types::common::{TMap, new_map};
 use shamir_types::types::value::InnerValue;
 
 use crate::query::filter::tests::eval_tests::shared::helpers::{empty_refs, fid, id_path};
+use shamir_query_types::read::FieldTarget;
 
 #[test]
 fn test_query_ref_eq() {
@@ -32,7 +33,7 @@ fn test_query_ref_eq() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::Eq {
-        field: id_path(&interner, &["user_id"]),
+        field: FieldTarget::Source(id_path(&interner, &["user_id"])),
         value: FilterValue::query_ref_with_path(
             OpSlot(0),
             vec![NavStep::Index(0), NavStep::Field(fid(&interner, "id"))],
@@ -60,7 +61,7 @@ fn test_query_ref_no_match() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::Eq {
-        field: id_path(&interner, &["user_id"]),
+        field: FieldTarget::Source(id_path(&interner, &["user_id"])),
         value: FilterValue::query_ref_with_path(
             OpSlot(0),
             vec![NavStep::Index(0), NavStep::Field(fid(&interner, "id"))],
@@ -83,7 +84,7 @@ fn test_query_ref_missing_alias() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::Eq {
-        field: id_path(&interner, &["user_id"]),
+        field: FieldTarget::Source(id_path(&interner, &["user_id"])),
         value: FilterValue::query_ref_with_path(
             OpSlot(9),
             vec![NavStep::Index(0), NavStep::Field(fid(&interner, "id"))],

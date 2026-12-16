@@ -1,8 +1,8 @@
 //! Strict aggregate expression inputs and loud legacy wrappers — numeric DTOs.
 
 use std::sync::{
-    atomic::{AtomicU64, Ordering},
     Arc,
+    atomic::{AtomicU64, Ordering},
 };
 use std::time::Duration;
 
@@ -86,7 +86,9 @@ fn cond(condition: Filter, then: FilterValue, or_else: FilterValue) -> FilterVal
 /// `v == n` over the numeric source path.
 fn eq_v(interner: &Interner, n: i64) -> Filter {
     Filter::Eq {
-        field: IdPath::new(vec![FieldId::new(fid(interner, "v")).unwrap()]).unwrap(),
+        field: FieldTarget::Source(
+            IdPath::new(vec![FieldId::new(fid(interner, "v")).unwrap()]).unwrap(),
+        ),
         value: lit_int(n),
     }
 }
@@ -273,8 +275,11 @@ fn expression_errors_are_typed_grouped_and_ungrouped() {
     let refs = new_map_wc(0);
     let ctx = FilterContext::new(&interner, &refs);
     let records = rows(&interner, &[QueryValue::Int(3)]);
-    let group_by =
-        GroupBy::new([IdPath::new(vec![FieldId::new(fid(&interner, "v")).unwrap()]).unwrap()]);
+    let group_by = GroupBy {
+        fields: vec![IdPath::new(vec![FieldId::new(fid(&interner, "v")).unwrap()]).unwrap()],
+        having: None,
+        output_slots: vec![OutputSlot(7)],
+    };
     let m_id = fid(&interner, "m");
     for (input, code) in [
         (lit_str("bad"), "type_mismatch"),
@@ -523,9 +528,11 @@ fn group_by_wrapper_returns_aggregate_error() {
     )]);
     let error = apply_group_by(
         &[],
-        &GroupBy::new([IdPath::new(
-            vec![FieldId::new(fid(&interner, "v")).unwrap()],
-        )]),
+        &GroupBy {
+            fields: vec![IdPath::new(vec![FieldId::new(fid(&interner, "v")).unwrap()]).unwrap()],
+            having: None,
+            output_slots: vec![OutputSlot(0)],
+        },
         &select,
         &interner,
         &ctx,

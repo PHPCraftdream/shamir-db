@@ -28,7 +28,7 @@ use std::sync::Arc;
 
 use shamir_funclib::scalar_resolver::ScalarResolver;
 use shamir_types::core::interner::Interner;
-use shamir_types::types::common::{new_map, TMap};
+use shamir_types::types::common::{TMap, new_map};
 use shamir_types::types::value::QueryValue;
 
 use crate::query::filter::eval::resolve_filter_query;
@@ -36,7 +36,7 @@ use shamir_types::core::interner::InternerKey;
 
 use crate::query::filter::eval_context::FilterContext;
 use crate::query::filter::query_ref_cache::{
-    prescan_query_ref_cache, query_ref_key, QueryRefCache,
+    QueryRefCache, prescan_query_ref_cache, query_ref_key,
 };
 use shamir_query_types::read::query_result::QueryResultValue;
 use shamir_query_types::read::{FieldId, NavStep, OpSlot};
@@ -45,6 +45,7 @@ use shamir_query_types::write::DVal;
 use crate::query::filter::{Cond, Filter, FilterValue, FnCall};
 use crate::query::read::select_projection::SelectProjection;
 use crate::query::read::{QueryRecord, QueryResult};
+use shamir_query_types::read::FieldTarget;
 
 /// A minimal `QueryResult` carrying a Call-result `value` (the value-first
 /// path — `resolve_query_ref_value` applies `path` to `value`, not `records`).
@@ -146,7 +147,7 @@ fn prescan_recurses_into_all_documented_shapes() {
         let inner_fv = FilterValue::query_ref(OpSlot(0));
         let outer = Cond::new(
             Filter::IsNotNull {
-                field: id_path(&interner, &["x"]),
+                field: FieldTarget::Source(id_path(&interner, &["x"])),
             },
             inner_fv,
             FilterValue::String("else".to_string()),
@@ -171,7 +172,7 @@ fn prescan_recurses_into_all_documented_shapes() {
         let inner_fv = FilterValue::query_ref(OpSlot(0));
         let outer = Cond::new(
             Filter::Eq {
-                field: id_path(&interner, &["x"]),
+                field: FieldTarget::Source(id_path(&interner, &["x"])),
                 value: inner_fv,
             },
             FilterValue::String("then".to_string()),

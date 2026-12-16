@@ -8,6 +8,7 @@ use shamir_types::core::interner::Interner;
 use shamir_types::types::value::QueryValue;
 
 use crate::query::filter::tests::eval_tests::shared::helpers::{empty_refs, make_alice_record};
+use shamir_query_types::read::FieldTarget;
 
 /// `$cond` — true branch: `status == "active"` selects `then`.
 #[test]
@@ -20,7 +21,7 @@ fn test_cond_true_branch() {
     let fv = FilterValue::Cond {
         cond: Box::new(Cond::new(
             Filter::Eq {
-                field: id_path(&interner, &["status"]),
+                field: FieldTarget::Source(id_path(&interner, &["status"])),
                 value: FilterValue::String("active".to_string()),
             },
             FilterValue::String("yes".to_string()),
@@ -45,7 +46,7 @@ fn test_cond_false_branch() {
     let fv = FilterValue::Cond {
         cond: Box::new(Cond::new(
             Filter::Eq {
-                field: id_path(&interner, &["status"]),
+                field: FieldTarget::Source(id_path(&interner, &["status"])),
                 value: FilterValue::String("inactive".to_string()),
             },
             FilterValue::String("yes".to_string()),
@@ -75,7 +76,7 @@ fn test_cond_nested_two_levels() {
     let inner_cond = FilterValue::Cond {
         cond: Box::new(Cond::new(
             Filter::Gt {
-                field: id_path(&interner, &["age"]),
+                field: FieldTarget::Source(id_path(&interner, &["age"])),
                 value: FilterValue::Int(18),
             },
             FilterValue::String("adult-active".to_string()),
@@ -86,7 +87,7 @@ fn test_cond_nested_two_levels() {
     let outer_fv = FilterValue::Cond {
         cond: Box::new(Cond::new(
             Filter::Eq {
-                field: id_path(&interner, &["status"]),
+                field: FieldTarget::Source(id_path(&interner, &["status"])),
                 value: FilterValue::String("active".to_string()),
             },
             inner_cond,
@@ -113,7 +114,7 @@ fn test_cond_condition_silent_miss_on_missing_query_ref() {
     let fv = FilterValue::Cond {
         cond: Box::new(Cond::new(
             Filter::Eq {
-                field: id_path(&interner, &["status"]),
+                field: FieldTarget::Source(id_path(&interner, &["status"])),
                 value: FilterValue::query_ref_with_path(
                     OpSlot(9),
                     vec![NavStep::Index(0), NavStep::Field(fid(&interner, "status"))],
@@ -285,7 +286,7 @@ fn test_cond_then_branch_is_expr() {
     let fv = FilterValue::Cond {
         cond: Box::new(Cond::new(
             Filter::Gt {
-                field: id_path(&interner, &["age"]),
+                field: FieldTarget::Source(id_path(&interner, &["age"])),
                 value: FilterValue::Int(18),
             },
             FilterValue::Expr {

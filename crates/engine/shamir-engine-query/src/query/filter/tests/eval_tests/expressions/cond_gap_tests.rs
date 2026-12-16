@@ -24,10 +24,11 @@ use crate::query::read::{QueryRecord, QueryResult};
 use shamir_query_types::read::{BindingSlot, NavStep, OpSlot};
 use shamir_types::core::interner::Interner;
 use shamir_types::mpack;
-use shamir_types::types::common::{new_map, TMap};
+use shamir_types::types::common::{TMap, new_map};
 use shamir_types::types::value::QueryValue;
 
 use crate::query::filter::tests::eval_tests::shared::helpers::{empty_refs, make_alice_record};
+use shamir_query_types::read::FieldTarget;
 
 /// 3-level nested `$cond`, evaluated by the engine end-to-end.
 ///
@@ -55,7 +56,7 @@ fn test_cond_nested_three_levels_engine_evaluated() {
     let innermost = FilterValue::Cond {
         cond: Box::new(Cond::new(
             Filter::Gt {
-                field: id_path(&interner, &["age"]),
+                field: FieldTarget::Source(id_path(&interner, &["age"])),
                 value: FilterValue::Int(25),
             },
             FilterValue::String("senior-adult-active".to_string()),
@@ -66,7 +67,7 @@ fn test_cond_nested_three_levels_engine_evaluated() {
     let middle = FilterValue::Cond {
         cond: Box::new(Cond::new(
             Filter::Gt {
-                field: id_path(&interner, &["age"]),
+                field: FieldTarget::Source(id_path(&interner, &["age"])),
                 value: FilterValue::Int(18),
             },
             innermost,
@@ -77,7 +78,7 @@ fn test_cond_nested_three_levels_engine_evaluated() {
     let outer = FilterValue::Cond {
         cond: Box::new(Cond::new(
             Filter::Eq {
-                field: id_path(&interner, &["status"]),
+                field: FieldTarget::Source(id_path(&interner, &["status"])),
                 value: FilterValue::String("active".to_string()),
             },
             middle,
@@ -115,7 +116,7 @@ fn test_cond_nested_three_levels_switches_on_record_data() {
     let innermost = FilterValue::Cond {
         cond: Box::new(Cond::new(
             Filter::Gt {
-                field: id_path(&interner, &["age"]),
+                field: FieldTarget::Source(id_path(&interner, &["age"])),
                 value: FilterValue::Int(25),
             },
             FilterValue::String("senior-adult-active".to_string()),
@@ -126,7 +127,7 @@ fn test_cond_nested_three_levels_switches_on_record_data() {
     let middle = FilterValue::Cond {
         cond: Box::new(Cond::new(
             Filter::Gt {
-                field: id_path(&interner, &["age"]),
+                field: FieldTarget::Source(id_path(&interner, &["age"])),
                 value: FilterValue::Int(18),
             },
             innermost,
@@ -137,7 +138,7 @@ fn test_cond_nested_three_levels_switches_on_record_data() {
     let outer = FilterValue::Cond {
         cond: Box::new(Cond::new(
             Filter::Eq {
-                field: id_path(&interner, &["status"]),
+                field: FieldTarget::Source(id_path(&interner, &["status"])),
                 value: FilterValue::String("active".to_string()),
             },
             middle,
@@ -166,7 +167,7 @@ fn test_fn_call_with_cond_argument() {
     let cond_arg = FilterValue::Cond {
         cond: Box::new(Cond::new(
             Filter::Eq {
-                field: id_path(&interner, &["status"]),
+                field: FieldTarget::Source(id_path(&interner, &["status"])),
                 value: FilterValue::String("active".to_string()),
             },
             FilterValue::String("yes".to_string()),
@@ -197,7 +198,7 @@ fn test_fn_call_with_cond_argument_or_else_branch() {
     let cond_arg = FilterValue::Cond {
         cond: Box::new(Cond::new(
             Filter::Eq {
-                field: id_path(&interner, &["status"]),
+                field: FieldTarget::Source(id_path(&interner, &["status"])),
                 value: FilterValue::String("inactive".to_string()),
             },
             FilterValue::String("yes".to_string()),
@@ -235,7 +236,7 @@ fn test_cond_then_branch_is_query_ref() {
     let fv = FilterValue::Cond {
         cond: Box::new(Cond::new(
             Filter::Eq {
-                field: id_path(&interner, &["status"]),
+                field: FieldTarget::Source(id_path(&interner, &["status"])),
                 value: FilterValue::String("active".to_string()),
             },
             FilterValue::query_ref_with_path(
@@ -269,7 +270,7 @@ fn test_cond_or_else_branch_is_param_ref() {
     let fv = FilterValue::Cond {
         cond: Box::new(Cond::new(
             Filter::Eq {
-                field: id_path(&interner, &["status"]),
+                field: FieldTarget::Source(id_path(&interner, &["status"])),
                 value: FilterValue::String("inactive".to_string()),
             },
             FilterValue::String("literal-then".to_string()),

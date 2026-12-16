@@ -13,10 +13,11 @@ use crate::query::read::{QueryRecord, QueryResult};
 use shamir_query_types::read::{NavStep, OpSlot};
 use shamir_types::core::interner::Interner;
 use shamir_types::mpack;
-use shamir_types::types::common::{new_map, TMap};
+use shamir_types::types::common::{TMap, new_map};
 use shamir_types::types::value::InnerValue;
 
 use crate::query::filter::tests::eval_tests::shared::helpers::{empty_refs, fid};
+use shamir_query_types::read::FieldTarget;
 
 // ── helper: build a record {age: <i64>} ──────────────────────────
 fn age_record(interner: &Interner, age: i64) -> InnerValue {
@@ -58,7 +59,7 @@ fn test_in_ref_column_match() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::In {
-        field: id_path(&interner, &["age"]),
+        field: FieldTarget::Source(id_path(&interner, &["age"])),
         values: vec![FilterValue::query_ref_with_path(
             OpSlot(0),
             vec![NavStep::All, NavStep::Field(fid(&interner, "val"))],
@@ -84,7 +85,7 @@ fn test_in_ref_column_no_match() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::In {
-        field: id_path(&interner, &["age"]),
+        field: FieldTarget::Source(id_path(&interner, &["age"])),
         values: vec![FilterValue::query_ref_with_path(
             OpSlot(0),
             vec![NavStep::All, NavStep::Field(fid(&interner, "val"))],
@@ -112,7 +113,7 @@ fn test_in_ref_column_duplicates() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::In {
-        field: id_path(&interner, &["age"]),
+        field: FieldTarget::Source(id_path(&interner, &["age"])),
         values: vec![FilterValue::query_ref_with_path(
             OpSlot(0),
             vec![NavStep::All, NavStep::Field(fid(&interner, "val"))],
@@ -137,7 +138,7 @@ fn test_in_ref_column_int_field_f64_column_coercion() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::In {
-        field: id_path(&interner, &["age"]),
+        field: FieldTarget::Source(id_path(&interner, &["age"])),
         values: vec![FilterValue::query_ref_with_path(
             OpSlot(0),
             vec![NavStep::All, NavStep::Field(fid(&interner, "val"))],
@@ -162,7 +163,7 @@ fn test_in_ref_column_f64_field_int_column_coercion() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::In {
-        field: id_path(&interner, &["age"]),
+        field: FieldTarget::Source(id_path(&interner, &["age"])),
         values: vec![FilterValue::query_ref_with_path(
             OpSlot(0),
             vec![NavStep::All, NavStep::Field(fid(&interner, "val"))],
@@ -183,7 +184,7 @@ fn test_in_ref_column_int_match_same_type() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::In {
-        field: id_path(&interner, &["age"]),
+        field: FieldTarget::Source(id_path(&interner, &["age"])),
         values: vec![FilterValue::query_ref_with_path(
             OpSlot(0),
             vec![NavStep::All, NavStep::Field(fid(&interner, "val"))],
@@ -203,7 +204,7 @@ fn test_in_ref_column_empty() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::In {
-        field: id_path(&interner, &["age"]),
+        field: FieldTarget::Source(id_path(&interner, &["age"])),
         values: vec![FilterValue::query_ref_with_path(
             OpSlot(0),
             vec![NavStep::All, NavStep::Field(fid(&interner, "val"))],
@@ -229,7 +230,7 @@ fn test_not_in_ref_column() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::NotIn {
-        field: id_path(&interner, &["age"]),
+        field: FieldTarget::Source(id_path(&interner, &["age"])),
         values: vec![FilterValue::query_ref_with_path(
             OpSlot(0),
             vec![NavStep::All, NavStep::Field(fid(&interner, "val"))],
@@ -249,7 +250,7 @@ fn test_not_in_ref_column_match_is_false() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::NotIn {
-        field: id_path(&interner, &["age"]),
+        field: FieldTarget::Source(id_path(&interner, &["age"])),
         values: vec![FilterValue::query_ref_with_path(
             OpSlot(0),
             vec![NavStep::All, NavStep::Field(fid(&interner, "val"))],
@@ -270,7 +271,7 @@ fn test_not_in_ref_column_empty() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::NotIn {
-        field: id_path(&interner, &["age"]),
+        field: FieldTarget::Source(id_path(&interner, &["age"])),
         values: vec![FilterValue::query_ref_with_path(
             OpSlot(0),
             vec![NavStep::All, NavStep::Field(fid(&interner, "val"))],
@@ -297,7 +298,7 @@ fn test_in_ref_column_string() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::In {
-        field: id_path(&interner, &["cat"]),
+        field: FieldTarget::Source(id_path(&interner, &["cat"])),
         values: vec![FilterValue::query_ref_with_path(
             OpSlot(0),
             vec![NavStep::All, NavStep::Field(fid(&interner, "tag"))],
@@ -317,7 +318,7 @@ fn test_in_ref_column_missing_alias() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::In {
-        field: id_path(&interner, &["age"]),
+        field: FieldTarget::Source(id_path(&interner, &["age"])),
         values: vec![FilterValue::query_ref_with_path(
             OpSlot(9),
             vec![NavStep::All, NavStep::Field(fid(&interner, "val"))],
@@ -346,7 +347,7 @@ fn test_in_mixed_literal_and_ref_column() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::In {
-        field: id_path(&interner, &["age"]),
+        field: FieldTarget::Source(id_path(&interner, &["age"])),
         values: vec![
             FilterValue::Int(5),
             FilterValue::query_ref_with_path(
