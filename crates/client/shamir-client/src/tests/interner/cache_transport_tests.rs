@@ -65,7 +65,7 @@ async fn rv_client_4beb304c_real_dump_retry_after_protocol_error() {
             let DbRequest::Execute { batch, .. } = req else {
                 panic!("expected Execute")
             };
-            let alias = batch.queries.keys().next().unwrap().clone();
+            let alias = *batch.queries.keys().next().unwrap();
             let mut result = QueryResult::default();
             if attempt == 1 {
                 let mut fields = new_map();
@@ -182,7 +182,7 @@ async fn rv_client_3594376f_real_sparse_touch_does_not_advance_refresh_cursor() 
                 };
                 assert_eq!(op.since, Some(0), "refresh uses complete cursor 0");
             }
-            let alias = batch.queries.keys().next().unwrap().clone();
+            let alias = *batch.queries.keys().next().unwrap();
             let mut fields = new_map();
             fields.insert("epoch".to_string(), Value::Int(8));
             if attempt == 0 {
@@ -551,7 +551,7 @@ async fn rv_client_47644b74_concurrent_cold_dump_single_fetch() {
             let mut dump_alias = None;
             for (alias, entry) in &batch.queries {
                 if matches!(entry.op, BatchOp::InternerDump(_)) {
-                    dump_alias = Some(alias.clone());
+                    dump_alias = Some(alias);
                 }
             }
             let Some(alias) = dump_alias else {

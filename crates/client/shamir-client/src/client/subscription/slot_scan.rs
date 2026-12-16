@@ -71,10 +71,7 @@ pub(crate) fn classify_root(buf: &[u8]) -> RootClass {
 /// Look up `key` inside the raw map span `map` and return the value span.
 /// The first matching entry wins; every skipped entry is fully walked, so
 /// a malformed sibling value is a scan refusal (strict, order-safe).
-pub(crate) fn map_member<'a>(
-    map: &'a [u8],
-    key: MemberKey,
-) -> Result<Option<&'a [u8]>, SlotScanError> {
+pub(crate) fn map_member(map: &[u8], key: MemberKey) -> Result<Option<&[u8]>, SlotScanError> {
     let mut offset = match map.first() {
         Some(0x80..=0x8f) => 1usize,
         Some(0xde) => 3,

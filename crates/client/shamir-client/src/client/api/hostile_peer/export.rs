@@ -23,7 +23,6 @@ use shamir_types::types::value::QueryValue;
 use crate::error::ClientError;
 use crate::tests::schema_migration::harness::{bound, client_on, read_request, respond};
 
-const ALIAS: &str = "export_status";
 use shamir_query_types::read::OpSlot;
 const SLOT: OpSlot = OpSlot(0);
 const SLOT_OTHER: OpSlot = OpSlot(1);
