@@ -97,8 +97,11 @@ fn batch_request_refuses_local_name_on_wire() {
 }
 #[test]
 fn batch_request_numeric_rejects_unknown_container_field_ids() {
-    // {0: nil, 13: nil}: id 13 is outside the 13 declared fields.
-    let unknown_field = [0x82, 0x00, 0xc0, 0x0d, 0xc0];
+    // Hand-built current-minimal valid base {0: nil} (id 0 = nil request id)
+    // plus exactly one unknown container member: id 14, which no design
+    // revision assigns (member 13 is the assigned `scopes` slot, so it must
+    // NOT be asserted unknown).
+    let unknown_field = [0x82, 0x00, 0xc0, 0x0e, 0xc0];
     assert!(matches!(
         wire_decode::<BatchRequest>(&unknown_field),
         Err(StrictIdsError::Decode(_))

@@ -33,13 +33,21 @@ fn numeric_op_bytes() -> Vec<u8> {
 #[test]
 fn query_entry_refuses_named_only_nested_read_encoding() {
     // The flattened Read child contains Select, whose named encoding is retired.
-    // Frame the legacy named bytes as the numeric op payload and require the
-    // numeric decoder to refuse them (design §5: field ids, no text paths).
-    let mut legacy_frame = vec![0x81u8];
-    legacy_frame.extend_from_slice(READ_NAMED);
+    // Build an authentic legacy nested sample by hand: a numeric outer
+    // QueryEntry map {0: op, 1: true} whose op is the BatchOp::Read enum
+    // {0: payload} wrapping the legacy named ReadQuery bytes. The numeric
+    // decoder must reject at the nested retired field-name path, not at the
+    // outer map (design §5: field ids, no text paths).
+    let mut legacy_nested = vec![0x82u8, 0x00, 0x81, 0x00];
+    legacy_nested.extend_from_slice(READ_NAMED);
+    legacy_nested.extend_from_slice(&[0x01, 0xc3]);
     assert!(
-        wire_decode::<QueryEntry>(&legacy_frame).is_err(),
+        wire_decode::<QueryEntry>(&legacy_nested).is_err(),
         "named ReadQuery with a text field path must not decode numerically"
+    );
+    assert!(
+        !is_wire_mode(),
+        "wire mode must be restored after the nested refusal"
     );
 }
 

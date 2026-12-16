@@ -82,12 +82,11 @@ fn query_result_empty_and_rows_have_exact_numeric_and_named_bytes() {
     const ROWS_NUMERIC: &[u8] = &[
         0x81, 0x01, 0x92, 0x81, 0x18, 0x81, 0x00, 0x07, 0x81, 0x18, 0x81, 0x00, 0xa1, b'x',
     ];
-    // Legacy named-map frame with `Direct` rows (bare `QueryValue`s, the
-    // canonical non-wire row shape). Design §14 defines no Direct row wire:
-    // the numeric decoder must refuse the whole frame, not unwrap the rows.
-    const ROWS_NAMED: &[u8] = &[
-        0x81, 0xa7, b'r', b'e', b'c', b'o', b'r', b'd', b's', 0x92, 0x07, 0xa1, b'x',
-    ];
+    // Old malformed frame: numeric outer member 1 (`records`) carrying bare
+    // `Direct` rows (`[7, "x"]`, the canonical non-wire row shape). Design §14
+    // defines no Direct row wire: the numeric decoder must refuse the whole
+    // frame, not unwrap the rows.
+    const ROWS_NAMED: &[u8] = &[0x81, 0x01, 0x92, 0x07, 0xa1, b'x'];
     assert!(wire_decode::<QueryResult>(ROWS_NAMED).is_err());
     // An outer-named frame that nonetheless embeds §14 numeric tag rows is
     // refused as well (named key is not a legal QueryResult member).
@@ -98,7 +97,6 @@ fn query_result_empty_and_rows_have_exact_numeric_and_named_bytes() {
     assert!(wire_decode::<QueryResult>(ROWS_NAMED_NUMERIC_TAG_ROWS).is_err());
     assert_eq!(wire_encode(&rows).unwrap(), ROWS_NUMERIC);
     assert_eq!(wire_decode::<QueryResult>(ROWS_NUMERIC).unwrap(), rows);
-    assert!(wire_decode::<QueryResult>(ROWS_NAMED).is_err());
 }
 
 #[test]
@@ -119,11 +117,6 @@ fn query_result_fully_populated_has_exact_numeric_bytes() {
     let mut decoded = wire_decode::<QueryResult>(FULL_NUMERIC).unwrap();
     decoded.resolve_value(QueryResultValueKind::Call).unwrap();
     assert_eq!(decoded, value);
-    // Explicit named wire refusal: QueryResult members are positional
-    // numeric indices on the wire, so a named-keyed frame (`{"records": []}`)
-    // must be refused by the decoder, not merely fail to serialize.
-    const FULL_NAMED_REFUSED: &[u8] = &[0x81, 0xa7, b'r', b'e', b'c', b'o', b'r', b'd', b's', 0x90];
-    assert!(wire_decode::<QueryResult>(FULL_NAMED_REFUSED).is_err());
 }
 
 #[test]
