@@ -124,7 +124,8 @@ impl<'de> Visitor<'de> for GroupByVisitor {
         }
 
         let fields: Vec<IdPath> = fields.ok_or_else(|| A::Error::missing_field("0"))?;
-        let output_slots: Vec<OutputSlot> = output_slots.ok_or_else(|| A::Error::missing_field("2"))?;
+        let output_slots: Vec<OutputSlot> =
+            output_slots.ok_or_else(|| A::Error::missing_field("2"))?;
         // Design row 6: `output_slots` is aligned one-to-one with `fields`,
         // and every output slot must be unique — duplicates are refused.
         if output_slots.len() != fields.len() {
