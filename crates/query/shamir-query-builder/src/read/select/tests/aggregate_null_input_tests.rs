@@ -1,9 +1,33 @@
 //! Wire-contract tests: raw JSON is intentional because presence is the subject.
 
 use shamir_query_types::filter::FilterValue;
-use shamir_query_types::read::SelectItem;
+use shamir_query_types::read::{FieldId, SelectItem};
 
+use crate::dict::{DictError, FieldResolver};
 use crate::{select, val};
+
+/// Deterministic test dictionary (FNV-1a spelling → stable nonzero id).
+#[derive(Debug, Clone, Copy, Default)]
+struct TestDict;
+
+fn fid(name: &str) -> FieldId {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in name.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    FieldId::new(hash).expect("FNV-1a hash must be nonzero")
+}
+
+impl FieldResolver for TestDict {
+    fn field(&self, name: &str) -> Result<FieldId, DictError> {
+        Ok(fid(name))
+    }
+}
+
+fn s() -> &'static dyn FieldResolver {
+    &TestDict
+}
 
 /// Red before the fix: both aggregate variants lose explicit NULL on decode.
 #[test]
@@ -14,12 +38,12 @@ fn builders_preserve_absent_null_and_expression_inputs_on_both_wires() {
                 "type": "aggregate",
                 "func": "count",
                 "field": ["v"],
-                "alias": "result",
+                "alias": 0,
                 "distinct": false
             }),
-            select::count("v", "result"),
-            select::count_of(val::null(), "result"),
-            select::count_of(val::col("v"), "result"),
+            select::count(s(), "v", 0).expect("field resolved"),
+            select::count_of(val::null(), 0),
+            select::count_of(val::col(s(), "v").expect("field resolved"), 0),
         ),
         (
             serde_json::json!({
@@ -27,12 +51,12 @@ fn builders_preserve_absent_null_and_expression_inputs_on_both_wires() {
                 "name": "median",
                 "field": ["v"],
                 "args": [],
-                "alias": "result",
+                "alias": 0,
                 "distinct": false
             }),
-            select::agg_fn("median", "v", "result"),
-            select::agg_fn_of("median", val::null(), "result"),
-            select::agg_fn_of("median", val::col("v"), "result"),
+            select::agg_fn(s(), "median", "v", 0).expect("field resolved"),
+            select::agg_fn_of("median", val::null(), 0),
+            select::agg_fn_of("median", val::col(s(), "v").expect("field resolved"), 0),
         ),
     ] {
         for (input, item) in [
@@ -51,7 +75,10 @@ fn builders_preserve_absent_null_and_expression_inputs_on_both_wires() {
             // field here also proves that present input overrides that field.
             match &mut expected_item {
                 SelectItem::Aggregate { field, .. } | SelectItem::AggregateFn { field, .. } => {
-                    *field = shamir_query_types::read::AggregateField::Field(vec!["v".into()]);
+                    *field = shamir_query_types::read::AggregateField::Field(
+                        shamir_query_types::read::IdPath::new(vec![fid("v")])
+                            .expect("nonempty path"),
+                    );
                 }
                 other => panic!("expected aggregate, got {other:?}"),
             }

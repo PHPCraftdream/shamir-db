@@ -13,6 +13,31 @@ use crate::write::BuilderError;
 
 use crate::ddl::tests::helpers::roundtrip;
 
+use shamir_query_types::read::{FieldId, OpSlot};
+use std::rc::Rc;
+
+/// Deterministic test dictionary (FNV-1a spelling → stable nonzero id).
+struct TestDict;
+
+fn fid(name: &str) -> FieldId {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in name.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    FieldId::new(hash).expect("FNV-1a hash must be nonzero")
+}
+
+impl crate::dict::FieldResolver for TestDict {
+    fn field(&self, name: &str) -> Result<FieldId, crate::dict::DictError> {
+        Ok(fid(name))
+    }
+}
+
+fn scope() -> Rc<dyn crate::dict::FieldResolver> {
+    Rc::new(TestDict)
+}
+
 // ============================================================================
 // Function DDL
 // ============================================================================
@@ -232,15 +257,19 @@ fn builder_composes_with_batch() {
     batch.op(
         "idx",
         ddl::create_index("email_idx", "users")
-            .field("email")
-            .unique(),
+            .unique_index(scope().as_ref(), vec![vec!["email".to_string()]])
+            .expect("typed unique index builds"),
     );
     let req = batch.build();
     assert_eq!(req.queries.len(), 4);
-    assert!(req.queries["db"].op.is_admin());
-    assert!(req.queries["repo"].op.is_admin());
-    assert!(req.queries["tbl"].op.is_admin());
-    assert!(req.queries["idx"].op.is_admin());
+    // FK1: aliases are presentation-only — entries are indexed by typed
+    // `OpSlot` in declaration order (db→0, repo→1, tbl→2, idx→3).
+    for slot in 0..4u64 {
+        assert!(
+            req.queries[&OpSlot(slot)].op.is_admin(),
+            "slot {slot} must carry the admin op"
+        );
+    }
 }
 
 // ============================================================================

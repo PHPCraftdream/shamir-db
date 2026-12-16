@@ -1,17 +1,53 @@
 //! Tests for Database, Repository, Table, Index, Buffer config DDL constructors,
 //! and `create_db` with `if_not_exists`.
 
+use std::num::NonZeroU32;
+use std::rc::Rc;
+
 use crate::write::BuilderError;
-use shamir_query_types::admin::{BufferConfigDto, BufferConfigPatch, FkAction, ForeignKeyDto};
+use shamir_query_types::admin::{
+    BufferConfigDto, BufferConfigPatch, CreateIndexOp, FkAction, ForeignKeyDto,
+};
 use shamir_query_types::batch::BatchOp;
 use shamir_query_types::durability::{
     DurabilityOverride, ReplicationServe, RetentionOverflow, WalCommitTier,
 };
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_types::mpack;
 
 use crate::ddl;
 
 use crate::ddl::tests::helpers::roundtrip;
+
+/// Hash-based deterministic field dictionary for schema-rule lowering.
+fn ddl_fid(name: &str) -> shamir_query_types::read::FieldId {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in name.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    shamir_query_types::read::FieldId::new(hash).expect("FNV-1a hash must be nonzero")
+}
+
+struct DdlDict;
+
+impl crate::dict::FieldResolver for DdlDict {
+    fn field(
+        &self,
+        name: &str,
+    ) -> Result<shamir_query_types::read::FieldId, crate::dict::DictError> {
+        Ok(ddl_fid(name))
+    }
+}
+
+fn scope() -> Rc<dyn crate::dict::FieldResolver> {
+    Rc::new(DdlDict)
+}
+
+fn id_path(segments: &[&str]) -> shamir_query_types::read::IdPath {
+    shamir_query_types::read::IdPath::new(segments.iter().map(|s| ddl_fid(s)).collect())
+        .expect("nonempty path")
+}
 
 // ============================================================================
 // Database DDL
@@ -275,70 +311,92 @@ fn drop_table_with_hmac() {
     );
 }
 
+/// Wire-mode msgpack round trip for ops carrying numeric `IdPath` fields
+/// (`FieldId` refuses named-mode encoding); returns the typed op back.
+fn wire_roundtrip(op: &BatchOp) -> BatchOp {
+    let bytes = wire_encode(op).expect("wire encode");
+    wire_decode(&bytes).expect("wire decode")
+}
+
+fn unwrap_create_index(op: BatchOp) -> CreateIndexOp {
+    match op {
+        BatchOp::CreateIndex(op) => op,
+        other => panic!("expected BatchOp::CreateIndex, got {other:?}"),
+    }
+}
+
+fn unwrap_add_schema_rule(op: BatchOp) -> shamir_query_types::admin::AddSchemaRuleOp {
+    match op {
+        BatchOp::AddSchemaRule(op) => op,
+        other => panic!("expected BatchOp::AddSchemaRule, got {other:?}"),
+    }
+}
+
 // ============================================================================
-// Index DDL
+// Index DDL (typed constructors — field paths lower through `scope()`)
 // ============================================================================
 
 #[test]
 fn create_index_regular() {
     let op = ddl::create_index("name_idx", "users")
-        .fields(vec![vec!["name".into()]])
-        .build();
-    let j = roundtrip(&op);
-    assert_eq!(
-        j,
-        mpack!({
-            "create_index": "name_idx",
-            "table": "users",
-            "fields": [["name"]],
-            "unique": false,
-            "sorted": false,
-            "repo": "main"
-        })
-    );
+        .hash(scope().as_ref(), vec![vec!["name".to_string()]])
+        .unwrap();
+    let back = unwrap_create_index(wire_roundtrip(&op));
+    assert_eq!(back.create_index, "name_idx");
+    assert_eq!(back.table, "users");
+    assert_eq!(back.fields, vec![id_path(&["name"])]);
+    assert!(!back.unique);
+    assert!(!back.sorted);
+    assert_eq!(back.repo, "main");
     assert!(op.is_admin());
 }
 
 #[test]
 fn create_index_unique() {
     let op = ddl::create_index("email_idx", "users")
-        .field("email")
-        .unique()
-        .build();
-    let j = roundtrip(&op);
-    assert_eq!(j["create_index"], "email_idx");
-    assert_eq!(j["unique"], true);
-    assert_eq!(j["fields"], mpack!([["email"]]));
+        .unique_index(scope().as_ref(), vec![vec!["email".to_string()]])
+        .unwrap();
+    let back = unwrap_create_index(wire_roundtrip(&op));
+    assert_eq!(back.create_index, "email_idx");
+    assert!(back.unique);
+    assert_eq!(back.fields, vec![id_path(&["email"])]);
 }
 
 #[test]
 fn create_index_fts() {
     let op = ddl::create_index("body_fts", "posts")
-        .field("body")
-        .index_type("fts")
-        .fts_tokenizer("unicode")
-        .fts_language("en")
-        .build();
-    let j = roundtrip(&op);
-    assert_eq!(j["index_type"], "fts");
-    assert_eq!(j["fts_tokenizer"], "unicode");
-    assert_eq!(j["fts_language"], "en");
+        .fts_with_language(
+            scope().as_ref(),
+            vec!["body".to_string()],
+            crate::ddl::Tokenizer::Unicode,
+            Some("en".to_string()),
+        )
+        .unwrap();
+    let back = unwrap_create_index(wire_roundtrip(&op));
+    assert_eq!(back.index_type.as_deref(), Some("fts"));
+    assert_eq!(back.fts_tokenizer.as_deref(), Some("unicode"));
+    assert_eq!(back.fts_language.as_deref(), Some("en"));
+    assert_eq!(back.fields, vec![id_path(&["body"])]);
 }
 
 #[test]
 fn create_index_vector() {
     let op = ddl::create_index("embed_idx", "docs")
-        .field("embedding")
-        .index_type("vector")
-        .vector_dim(128)
-        .vector_metric("cosine")
-        .build();
-    let j = roundtrip(&op);
-    assert_eq!(j["index_type"], "vector");
-    assert_eq!(j["vector_dim"], 128);
-    assert_eq!(j["vector_metric"], "cosine");
+        .vector(
+            scope().as_ref(),
+            vec!["embedding".to_string()],
+            NonZeroU32::new(128).unwrap(),
+            crate::ddl::Metric::Cosine,
+            crate::ddl::Quantization::Off,
+        )
+        .unwrap();
+    let back = unwrap_create_index(wire_roundtrip(&op));
+    assert_eq!(back.index_type.as_deref(), Some("vector"));
+    assert_eq!(back.vector_dim, Some(128));
+    assert_eq!(back.vector_metric.as_deref(), Some("cosine"));
+    assert_eq!(back.fields, vec![id_path(&["embedding"])]);
     // No quantization → field absent (back-compat with pre-#411 clients).
-    assert!(j.get("vector_quantization").is_none());
+    assert!(back.vector_quantization.is_none());
 }
 
 /// V5.2 (#411) — `.vector_quantization("sq8")` builder method produces a
@@ -346,26 +404,27 @@ fn create_index_vector() {
 #[test]
 fn create_index_vector_with_sq8_quantization() {
     let op = ddl::create_index("embed_idx", "docs")
-        .field("embedding")
-        .index_type("vector")
-        .vector_dim(128)
-        .vector_metric("cosine")
-        .vector_quantization("sq8")
-        .build();
-    let j = roundtrip(&op);
-    assert_eq!(j["vector_quantization"], "sq8");
+        .vector(
+            scope().as_ref(),
+            vec!["embedding".to_string()],
+            NonZeroU32::new(128).unwrap(),
+            crate::ddl::Metric::Cosine,
+            crate::ddl::Quantization::Sq8,
+        )
+        .unwrap();
+    let back = unwrap_create_index(wire_roundtrip(&op));
+    assert_eq!(back.vector_quantization.as_deref(), Some("sq8"));
 }
 
 #[test]
 fn create_index_functional() {
     let op = ddl::create_index("lower_name", "users")
-        .field("name")
-        .index_type("functional")
-        .functional_op("lower")
-        .build();
-    let j = roundtrip(&op);
-    assert_eq!(j["index_type"], "functional");
-    assert_eq!(j["functional_op"], "lower");
+        .functional(scope().as_ref(), vec!["name".to_string()], "lower")
+        .unwrap();
+    let back = unwrap_create_index(wire_roundtrip(&op));
+    assert_eq!(back.index_type.as_deref(), Some("functional"));
+    assert_eq!(back.functional_op.as_deref(), Some("lower"));
+    assert_eq!(back.fields, vec![id_path(&["name"])]);
 }
 
 /// Builder `.functional_args(vec![...])` accepts `QueryValue` args and they
@@ -373,64 +432,79 @@ fn create_index_functional() {
 #[test]
 fn create_index_functional_with_args() {
     let op = ddl::create_index("mod_price", "items")
-        .field("price")
-        .index_type("functional")
-        .functional_op("mod")
-        .functional_args(vec![mpack!(10), mpack!("base")])
-        .build();
-    let j = roundtrip(&op);
-    assert_eq!(j["functional_op"], "mod");
-    // Integer arg must round-trip as a number (not null, not string).
-    assert_eq!(j["functional_args"], mpack!([10, "base"]));
+        .functional_with_args(
+            scope().as_ref(),
+            vec!["price".to_string()],
+            "mod",
+            vec![
+                shamir_query_types::write::DVal::Int(10),
+                shamir_query_types::write::DVal::String("base".to_string()),
+            ],
+        )
+        .unwrap();
+    let back = unwrap_create_index(wire_roundtrip(&op));
+    assert_eq!(back.functional_op.as_deref(), Some("mod"));
+    assert_eq!(back.fields, vec![id_path(&["price"])]);
+    // Integer arg must survive the wire round trip as a scalar (not null, not string).
+    let args = back
+        .functional_args
+        .expect("functional_args must be present");
+    assert_eq!(args.len(), 2);
+    assert_eq!(
+        args,
+        vec![
+            shamir_query_types::write::DVal::Int(10),
+            shamir_query_types::write::DVal::String("base".to_string()),
+        ]
+    );
 }
 
 /// When `functional_args` is not set, the field must be absent in the wire encoding.
 #[test]
 fn create_index_functional_args_absent_when_none() {
     let op = ddl::create_index("lower_name", "users")
-        .field("name")
-        .index_type("functional")
-        .functional_op("lower")
-        .build();
-    let bytes = rmp_serde::to_vec_named(&op).unwrap();
-    let j: shamir_types::types::value::QueryValue = rmp_serde::from_slice(&bytes).unwrap();
+        .functional(scope().as_ref(), vec!["name".to_string()], "lower")
+        .unwrap();
+    let back = unwrap_create_index(wire_roundtrip(&op));
     assert!(
-        j.get("functional_args").is_none(),
-        "functional_args must be absent when not set, got: {j:?}"
+        back.functional_args.is_none(),
+        "functional_args must be absent when not set, got: {:?}",
+        back.functional_args
     );
 }
 
 #[test]
 fn create_index_sorted() {
     let op = ddl::create_index("price_sorted", "products")
-        .field("price")
-        .sorted()
-        .build();
-    let j = roundtrip(&op);
-    assert_eq!(j["sorted"], true);
-    assert_eq!(j["unique"], false);
+        .sorted_index(scope().as_ref(), vec!["price".to_string()])
+        .unwrap();
+    let back = unwrap_create_index(wire_roundtrip(&op));
+    assert!(back.sorted);
+    assert!(!back.unique);
+    assert_eq!(back.fields, vec![id_path(&["price"])]);
 }
 
 #[test]
 fn create_index_sorted_with_include() {
     let op = ddl::create_index("score_sorted", "users")
-        .field("score")
-        .sorted()
-        .include(vec![vec!["email".to_string()], vec!["name".to_string()]])
-        .build();
-    let j = roundtrip(&op);
-    assert_eq!(j["sorted"], true);
-    assert_eq!(j["include"], mpack!([["email"], ["name"]]));
+        .sorted_with_include(
+            scope().as_ref(),
+            vec!["score".to_string()],
+            vec![vec!["email".to_string()], vec!["name".to_string()]],
+        )
+        .unwrap();
+    let back = unwrap_create_index(wire_roundtrip(&op));
+    assert!(back.sorted);
+    assert_eq!(back.fields, vec![id_path(&["score"])]);
+    assert_eq!(back.include, vec![id_path(&["email"]), id_path(&["name"])]);
     // `include` must be absent when empty (skip_serializing_if).
     let op_no_include = ddl::create_index("score_sorted2", "users")
-        .field("score")
-        .sorted()
-        .build();
-    let bytes2 = rmp_serde::to_vec_named(&op_no_include).unwrap();
-    let j2: shamir_types::types::value::QueryValue = rmp_serde::from_slice(&bytes2).unwrap();
+        .sorted_index(scope().as_ref(), vec!["score".to_string()])
+        .unwrap();
+    let back_no_include = unwrap_create_index(wire_roundtrip(&op_no_include));
     assert!(
-        j2.get("include").is_none(),
-        "empty include should be omitted from msgpack encoding"
+        back_no_include.include.is_empty(),
+        "empty include should be omitted from the wire encoding"
     );
 }
 
@@ -537,15 +611,20 @@ fn create_db_if_not_exists_wire() {
 #[test]
 fn field_one_of_wire() {
     let op = ddl::add_schema_rule("users")
-        .rule(
-            ddl::field(["status"])
-                .string()
-                .one_of(vec![mpack!("active"), mpack!("archived")]),
-        )
-        .build()
+        .rule(ddl::field(["status"]).string().one_of(vec![
+            shamir_query_types::write::DVal::String("active".to_string()),
+            shamir_query_types::write::DVal::String("archived".to_string()),
+        ]))
+        .build(scope().as_ref())
         .unwrap();
-    let j = roundtrip(&op);
-    assert_eq!(j["rule"]["one_of"], mpack!(["active", "archived"]));
+    let back = unwrap_add_schema_rule(wire_roundtrip(&op));
+    assert_eq!(
+        back.rule.constraints.one_of,
+        Some(vec![
+            shamir_query_types::write::DVal::String("active".to_string()),
+            shamir_query_types::write::DVal::String("archived".to_string()),
+        ])
+    );
 }
 
 /// `one_of` is absent from the wire encoding when not set.
@@ -553,13 +632,13 @@ fn field_one_of_wire() {
 fn field_one_of_absent_when_none() {
     let op = ddl::add_schema_rule("users")
         .rule(ddl::field(["status"]).string())
-        .build()
+        .build(scope().as_ref())
         .unwrap();
-    let bytes = rmp_serde::to_vec_named(&op).unwrap();
-    let j: shamir_types::types::value::QueryValue = rmp_serde::from_slice(&bytes).unwrap();
+    let back = unwrap_add_schema_rule(wire_roundtrip(&op));
     assert!(
-        j["rule"].get("one_of").is_none(),
-        "one_of must be absent when not set, got: {j:?}"
+        back.rule.constraints.one_of.is_none(),
+        "one_of must be absent when not set, got: {:?}",
+        back.rule.constraints.one_of
     );
 }
 
@@ -573,10 +652,10 @@ fn field_one_of_absent_when_none() {
 fn field_default_int_wire() {
     let op = ddl::add_schema_rule("users")
         .rule(ddl::field(["count"]).int().default(mpack!(5)))
-        .build()
+        .build(scope().as_ref())
         .unwrap();
-    let j = roundtrip(&op);
-    assert_eq!(j["rule"]["default"], mpack!(5));
+    let back = unwrap_add_schema_rule(wire_roundtrip(&op));
+    assert_eq!(back.rule.constraints.default, Some(mpack!(5).into()));
 }
 
 /// `.default(Str(...))` carries the string shape (any QueryValue variant).
@@ -584,10 +663,10 @@ fn field_default_int_wire() {
 fn field_default_str_wire() {
     let op = ddl::add_schema_rule("users")
         .rule(ddl::field(["role"]).string().default(mpack!("guest")))
-        .build()
+        .build(scope().as_ref())
         .unwrap();
-    let j = roundtrip(&op);
-    assert_eq!(j["rule"]["default"], mpack!("guest"));
+    let back = unwrap_add_schema_rule(wire_roundtrip(&op));
+    assert_eq!(back.rule.constraints.default, Some(mpack!("guest").into()));
 }
 
 /// `default` is absent from the wire encoding when not set (additive —
@@ -596,13 +675,13 @@ fn field_default_str_wire() {
 fn field_default_absent_when_none() {
     let op = ddl::add_schema_rule("users")
         .rule(ddl::field(["status"]).string())
-        .build()
+        .build(scope().as_ref())
         .unwrap();
-    let bytes = rmp_serde::to_vec_named(&op).unwrap();
-    let j: shamir_types::types::value::QueryValue = rmp_serde::from_slice(&bytes).unwrap();
+    let back = unwrap_add_schema_rule(wire_roundtrip(&op));
     assert!(
-        j["rule"].get("default").is_none(),
-        "default must be absent when not set, got: {j:?}"
+        back.rule.constraints.default.is_none(),
+        "default must be absent when not set, got: {:?}",
+        back.rule.constraints.default
     );
 }
 
@@ -615,7 +694,7 @@ fn field_default_absent_when_none() {
 fn field_set_type_tag_wire() {
     let op = ddl::add_schema_rule("users")
         .rule(ddl::field(["tags"]).set())
-        .build()
+        .build(scope().as_ref())
         .unwrap();
     let j = roundtrip(&op);
     assert_eq!(j["rule"]["type"], "set");
@@ -626,7 +705,7 @@ fn field_set_type_tag_wire() {
 fn field_null_type_tag_wire() {
     let op = ddl::add_schema_rule("users")
         .rule(ddl::field(["erased"]).null_type())
-        .build()
+        .build(scope().as_ref())
         .unwrap();
     let j = roundtrip(&op);
     assert_eq!(j["rule"]["type"], "null");
@@ -636,7 +715,9 @@ fn field_null_type_tag_wire() {
 /// panic via `.expect`).
 #[test]
 fn add_schema_rule_without_rule_returns_err() {
-    let err = ddl::add_schema_rule("users").build().unwrap_err();
+    let err = ddl::add_schema_rule("users")
+        .build(scope().as_ref())
+        .unwrap_err();
     assert_eq!(err, BuilderError::MissingRule);
 }
 
@@ -653,12 +734,13 @@ fn foreign_key_defaults_on_delete_restrict_on_update_no_action() {
     let rule = ddl::field(["parent_id"])
         .int()
         .foreign_key("parent", "id")
-        .build();
+        .build(scope().as_ref())
+        .unwrap();
     assert_eq!(
         rule.constraints.foreign_key,
         Some(ForeignKeyDto {
             ref_table: "parent".to_string(),
-            ref_field: "id".to_string(),
+            ref_field: id_path(&["id"]),
             on_delete: FkAction::Restrict,
             on_update: FkAction::NoAction,
         })
@@ -671,12 +753,13 @@ fn foreign_key_on_delete_sets_on_update_no_action() {
     let rule = ddl::field(["parent_id"])
         .int()
         .foreign_key_on_delete("parent", "id", FkAction::Cascade)
-        .build();
+        .build(scope().as_ref())
+        .unwrap();
     assert_eq!(
         rule.constraints.foreign_key,
         Some(ForeignKeyDto {
             ref_table: "parent".to_string(),
-            ref_field: "id".to_string(),
+            ref_field: id_path(&["id"]),
             on_delete: FkAction::Cascade,
             on_update: FkAction::NoAction,
         })
@@ -690,12 +773,13 @@ fn foreign_key_on_update_sets_on_delete_restrict() {
     let rule = ddl::field(["parent_id"])
         .int()
         .foreign_key_on_update("parent", "id", FkAction::Cascade)
-        .build();
+        .build(scope().as_ref())
+        .unwrap();
     assert_eq!(
         rule.constraints.foreign_key,
         Some(ForeignKeyDto {
             ref_table: "parent".to_string(),
-            ref_field: "id".to_string(),
+            ref_field: id_path(&["id"]),
             on_delete: FkAction::Restrict,
             on_update: FkAction::Cascade,
         })
@@ -708,12 +792,13 @@ fn foreign_key_with_actions_sets_both() {
     let rule = ddl::field(["parent_id"])
         .int()
         .foreign_key_with_actions("parent", "id", FkAction::SetNull, FkAction::Cascade)
-        .build();
+        .build(scope().as_ref())
+        .unwrap();
     assert_eq!(
         rule.constraints.foreign_key,
         Some(ForeignKeyDto {
             ref_table: "parent".to_string(),
-            ref_field: "id".to_string(),
+            ref_field: id_path(&["id"]),
             on_delete: FkAction::SetNull,
             on_update: FkAction::Cascade,
         })
