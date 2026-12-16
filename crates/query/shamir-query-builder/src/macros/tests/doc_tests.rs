@@ -120,7 +120,7 @@ fn doc_macro_unknown_spelling_refuses_build() {
         "mystery" => colv("x"),
     };
     let empty = crate::dict::LocalFieldDictionary::new();
-    let err = d.build(&empty).unwrap_err();
+    let err = d.clone().build(&empty).unwrap_err();
     assert!(
         err.to_string().contains("unknown field spelling"),
         "expected dictionary refusal, got {err:?}"

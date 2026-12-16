@@ -2,7 +2,7 @@ use shamir_collections::TMap;
 use shamir_query_types::batch::{BatchOp, BatchPlanner, SubBatchOp};
 use shamir_query_types::call::CallOp;
 use shamir_query_types::filter::FilterValue;
-use shamir_query_types::read::FieldId;
+use shamir_query_types::read::{BindingSlot, FieldId};
 use shamir_query_types::subscribe::{DeliverMode, EventMask};
 use shamir_query_types::TableRef;
 
@@ -57,7 +57,7 @@ fn subscription_scoped_refs_match_planner() {
         )
         .unwrap();
     let mut bind = shamir_collections::new_map();
-    bind.insert("0".into(), val::qref_all(0));
+    bind.insert(BindingSlot(0), val::qref_all(0));
     let modes = [
         DeliverMode::Records,
         DeliverMode::Keys,

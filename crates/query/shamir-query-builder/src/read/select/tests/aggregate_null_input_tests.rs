@@ -80,7 +80,10 @@ fn builders_preserve_absent_null_and_expression_inputs_on_both_wires() {
             // field here also proves that present input overrides that field.
             match &mut expected_item {
                 SelectItem::Aggregate { field, .. } | SelectItem::AggregateFn { field, .. } => {
-                    *field = shamir_query_types::read::AggregateField::Field(vec!["v".into()]);
+                    *field = shamir_query_types::read::AggregateField::Field(
+                        shamir_query_types::read::IdPath::new(vec![fid("v")])
+                            .expect("nonempty path"),
+                    );
                 }
                 other => panic!("expected aggregate, got {other:?}"),
             }

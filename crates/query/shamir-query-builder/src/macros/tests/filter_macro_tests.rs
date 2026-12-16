@@ -49,10 +49,20 @@ scoped_leaf!(gt);
 scoped_leaf!(gte);
 scoped_leaf!(lt);
 scoped_leaf!(lte);
-scoped_leaf!(like);
-scoped_leaf!(ilike);
-scoped_leaf!(regex);
 scoped_leaf!(contains);
+
+/// Pattern leaves take a plain `Into<String>` pattern (not a `FilterValue`).
+macro_rules! scoped_pattern_leaf {
+    ($name:ident) => {
+        #[allow(non_snake_case)]
+        fn $name(field: impl IntoFieldPath, pattern: impl Into<String>) -> Filter {
+            filter_mod::$name(sc().as_ref(), field, pattern).expect("field resolved")
+        }
+    };
+}
+scoped_pattern_leaf!(like);
+scoped_pattern_leaf!(ilike);
+scoped_pattern_leaf!(regex);
 
 /// Array-membership leaves: values travel as an iterator of filter values.
 macro_rules! scoped_values_leaf {

@@ -161,7 +161,9 @@ fn explicit_null_input_overrides_legacy_field_semantics() {
     let item: SelectItem = serde_json::from_str(wire).unwrap();
     let mut expected = select::sum_of(crate::val::null(), 0);
     if let SelectItem::Aggregate { field, .. } = &mut expected {
-        *field = AggregateField::Field(vec!["v".into()]);
+        *field = AggregateField::Field(
+            shamir_query_types::read::IdPath::new(vec![fid("v")]).expect("nonempty path"),
+        );
     }
     assert_eq!(item, expected);
     let encoded = serde_json::to_value(item).unwrap();

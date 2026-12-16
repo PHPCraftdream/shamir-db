@@ -887,8 +887,8 @@ fn test_count_total() {
 
 #[test]
 fn test_into_read_query() {
-    let q = q("users").where_eq("id", 1);
-    let rq: ReadQuery = q.into();
+    let query = q("users").where_eq("id", 1);
+    let rq: ReadQuery = query.unwrap_build();
     let expected = q("users").where_eq("id", 1).unwrap_build();
     assert_eq!(rq, expected);
 }
