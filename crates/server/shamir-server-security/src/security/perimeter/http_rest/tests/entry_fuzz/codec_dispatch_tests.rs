@@ -7,6 +7,7 @@ use shamir_connect::server::audit_chain::{
 use shamir_connect::server::token::{Endpoint, OwnerFloors, TokenChannels, TokenMode, Verified};
 use shamir_connect::server::TokenSessionStore;
 use shamir_query_builder::batch::Batch;
+use shamir_query_builder::dict::LocalFieldDictionary;
 use shamir_query_builder::write::{doc, insert};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::preflight::{encode_reply, BodyCodec};
@@ -125,7 +126,7 @@ fn numeric_request(request: &DbRequest) -> Bytes {
 }
 
 fn invalid_request_error() -> DbResponse {
-    wire_error("invalid_request".into())
+    wire_error("invalid_request")
 }
 
 #[tokio::test]
@@ -169,7 +170,13 @@ async fn numeric_scope_refusal_matches_numeric_error_fixture() {
     )
     .await;
     let mut batch = Batch::new();
-    batch.op("write", insert("items").row(doc()));
+    batch.op(
+        "write",
+        insert("items")
+            .row(doc())
+            .build(&LocalFieldDictionary::new())
+            .expect("insert builder"),
+    );
     let write = DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "inside".into(),
@@ -177,7 +184,7 @@ async fn numeric_scope_refusal_matches_numeric_error_fixture() {
     };
     let outcome = executor.execute(&grant, numeric_request(&write)).await;
     assert!(matches!(outcome.status, ExecStatus::Forbidden));
-    let expected = wire_error("token_read_only".into());
+    let expected = wire_error("token_read_only");
     assert_eq!(outcome.body, numeric_bytes(&expected));
     let legacy_body =
         rmp_serde::to_vec_named(&expected).expect("legacy named scope error specimen");
@@ -299,9 +306,9 @@ fn wire_fault_code(code: &str) -> WireFaultCode {
 
 /// Build the flat `WireFault` error response from the legacy string
 /// classification (the fault carries no free-text message on the wire).
-fn wire_error(code: impl Into<String>) -> DbResponse {
+fn wire_error(code: &str) -> DbResponse {
     DbResponse::Error {
-        fault: Box::new(WireFault::code(wire_fault_code(&code.into()))),
+        fault: Box::new(WireFault::code(wire_fault_code(code))),
     }
 }
 

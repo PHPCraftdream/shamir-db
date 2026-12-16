@@ -2,6 +2,7 @@
 //! builder, wire-request constructors, row/score seeding helpers and the
 //! pinned-mode peek helper.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use shamir_connect::common::time::UnixNanos;
@@ -17,10 +18,11 @@ use shamir_db::ShamirDb;
 
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl::chmod;
+use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::doc;
 use shamir_query_builder::write::insert;
 use shamir_query_types::admin::ResourceRef;
-use shamir_query_types::read::ReadQuery;
+use shamir_query_types::read::{FieldId, ReadQuery, ScopeTable};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{CursorId, DbRequest, DbResponse};
 
@@ -31,6 +33,40 @@ use crate::version::CURRENT_QUERY_LANG_VERSION;
 
 pub(super) const ALICE_SID: [u8; 32] = [0xAA; 32];
 pub(super) const BOB_SID: [u8; 32] = [0xBB; 32];
+
+/// The live dictionary resolver and scope fence for `app`/`main`, built the
+/// public way (`shamir-db/tests/rename_repo_e2e/scope_util.rs`): touch the
+/// fixture fields in the repo interner and mint the write-admission
+/// dictionary incarnation. Without the fence the engine refuses the batch
+/// with `unknown_repo_scope`.
+pub(super) async fn repo_scope(
+    shamir: &ShamirDb,
+    fields: &[&str],
+) -> (Rc<dyn FieldResolver>, ScopeTable) {
+    let db = shamir.get_db("app").expect("db exists");
+    let repo = db.get_repo("main").expect("repo exists");
+    let permit = repo.write_domain().admit().await.expect("write admission");
+    let fence = repo
+        .dictionary_incarnation_admitted(&permit)
+        .await
+        .expect("dictionary fence");
+    let mgr = repo.repo_interner().await.expect("repo interner");
+    let interner = mgr.get().await.expect("interner");
+    let mut dict = LocalFieldDictionary::new();
+    for field in fields {
+        let key = interner
+            .touch_ind(field)
+            .unwrap_or_else(|e| panic!("interner touch {field:?}: {e}"))
+            .into_key();
+        let id = FieldId::new(key.id()).expect("interner issued a zero id");
+        dict.touch(field, id).expect("dictionary touch failed");
+    }
+    let scope = ScopeTable {
+        repo: "main".to_string(),
+        incarnation: fence.incarnation.to_vec(),
+    };
+    (Rc::new(dict), scope)
+}
 
 /// `Session::new` does not take `session_id` as a constructor argument (it
 /// always zero-inits that field; the 6th arg is `channel_binding_at_auth`,
@@ -89,12 +125,15 @@ pub(super) async fn build_handler_with_rows(
         .expect("add repo");
 
     if n > 0 {
+        let (resolver, scope) = repo_scope(&shamir, &["id", "v"]).await;
         let mut b = Batch::new();
+        b.scopes([scope]);
         for i in 0..n {
-            b.insert(
-                format!("i{i}"),
-                insert("items").row(doc! { "id" => format!("k{i:03}"), "v" => i as i64 }),
-            );
+            let op = insert("items")
+                .row(doc! { "id" => format!("k{i:03}"), "v" => i as i64 })
+                .build(resolver.as_ref())
+                .expect("insert builder");
+            b.insert(format!("i{i}"), op);
         }
         let batch = b.build();
         shamir
@@ -120,12 +159,37 @@ pub(super) async fn send(
     wire_decode(&resp_bytes).expect("decode response")
 }
 
-pub(super) fn create_cursor_req(query: ReadQuery, page_size: u32) -> DbRequest {
+pub(super) async fn cursor_scopes(handler: &ShamirDbHandler, query: &ReadQuery) -> Vec<ScopeTable> {
+    let repo = query.from.repo.clone();
+    let shamir = handler.db();
+    let Some(db) = shamir.get_db("app") else {
+        return Vec::new();
+    };
+    let Some(repo_instance) = db.get_repo(&repo) else {
+        // Foreign/absent repo: an empty fence keeps the request a typed
+        // server-side refusal (exactly what the quarantine tests assert).
+        return Vec::new();
+    };
+    let Ok(permit) = repo_instance.write_domain().admit().await else {
+        return Vec::new();
+    };
+    let Ok(fence) = repo_instance.dictionary_incarnation_admitted(&permit).await else {
+        return Vec::new();
+    };
+    vec![ScopeTable {
+        repo,
+        incarnation: fence.incarnation.to_vec(),
+    }]
+}
+
+pub(super) async fn create_cursor_req(
+    handler: &ShamirDbHandler,
+    query: ReadQuery,
+    page_size: u32,
+) -> DbRequest {
+    let scopes = cursor_scopes(handler, &query).await;
     DbRequest::CreateCursor {
-        // TODO(FK1 scopes): success-path tests must present the live
-        // dictionary incarnation fence; the empty scope here only keeps the
-        // literal compiling and will be refused by the server fence check.
-        scopes: Vec::new(),
+        scopes,
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "app".to_string(),
         query,
@@ -313,12 +377,15 @@ pub(super) async fn build_handler_with_scores(
     .await;
 
     if !scores.is_empty() {
+        let (resolver, scope) = repo_scope(&shamir, &["seq", "score"]).await;
         let mut b = Batch::new();
+        b.scopes([scope]);
         for (i, score) in scores.iter().enumerate() {
-            b.insert(
-                format!("i{i}"),
-                insert("items").row(doc! { "seq" => i as i64, "score" => *score }),
-            );
+            let op = insert("items")
+                .row(doc! { "seq" => i as i64, "score" => *score })
+                .build(resolver.as_ref())
+                .expect("insert builder");
+            b.insert(format!("i{i}"), op);
         }
         let batch = b.build();
         shamir

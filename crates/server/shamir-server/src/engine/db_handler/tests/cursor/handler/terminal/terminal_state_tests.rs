@@ -22,9 +22,13 @@ async fn open_final_page_cursor() -> (
         &handler,
         &session,
         create_cursor_req(
-            shamir_query_builder::query::Query::with_repo("main", "items").build(),
+            &handler,
+            shamir_query_builder::query::Query::with_repo("main", "items")
+                .build()
+                .expect("query builder"),
             1,
-        ),
+        )
+        .await,
     )
     .await;
     let cursor_id = match response {

@@ -30,7 +30,9 @@ fn dummy_change() -> RecordChange {
 }
 
 fn sub_batch() -> SubBatchOp {
-    let query = Query::with_repo("main", "users").build();
+    let query = Query::with_repo("main", "users")
+        .build()
+        .expect("query builder");
     let mut b = Batch::new();
     b.query("_q", query);
     b.return_all();
@@ -69,6 +71,7 @@ async fn reactive_batch_honours_restrictive_query_limits() {
     let out_restrictive = execute_reactive_batch(
         &db,
         "test_db",
+        "main",
         &Actor::System,
         &sb,
         &change,
@@ -84,6 +87,7 @@ async fn reactive_batch_honours_restrictive_query_limits() {
     let out_default = execute_reactive_batch(
         &db,
         "test_db",
+        "main",
         &Actor::System,
         &sb,
         &change,
