@@ -8,8 +8,9 @@ use shamir_query_builder::write::field_dictionary::LocalFieldDictionary;
 use shamir_query_builder::write::Doc;
 use shamir_query_builder::Query;
 use shamir_query_types::admin::FkAction;
-use shamir_query_types::ops::write::DVal;
 use shamir_query_types::read::{FieldId, OpSlot, QueryRecord};
+use shamir_query_types::wire::codec::wire_decode;
+use shamir_query_types::write::DVal;
 use shamir_types::access::Actor;
 use shamir_types::core::interner::TouchInd;
 use shamir_types::types::record_id::RecordId;
@@ -115,7 +116,7 @@ pub(super) async fn make_scope(
     resolver: &FkTestResolver,
     table: &str,
     fields: &[&str],
-) -> (Rc<LocalFieldDictionary>, Vec<FieldId>) {
+) -> (Rc<dyn FieldResolver>, Vec<FieldId>) {
     let tbl = resolver.db.get_table(&resolver.repo, table).await.unwrap();
     let interner = tbl.interner().get().await.unwrap();
     let mut pairs = Vec::with_capacity(fields.len());
@@ -128,18 +129,27 @@ pub(super) async fn make_scope(
         pairs.push((*name, fid));
         ids.push(fid);
     }
-    drop(interner);
     tbl.interner().persist().await.unwrap();
-    (
-        Rc::new(LocalFieldDictionary::from_pairs(pairs).unwrap()),
-        ids,
-    )
+    let dict = LocalFieldDictionary::from_pairs(pairs).unwrap();
+    let resolver: Rc<dyn FieldResolver> = Rc::new(dict);
+    (resolver, ids)
 }
 
 /// Read one row value out of a numeric result record by field ID.
 fn record_field_value(record: &QueryRecord, field: FieldId) -> Option<QueryValue> {
     match record {
         QueryRecord::Full(DVal::Map(map), _) => map.get(&field).map(|v| dval_to_qv(field, v)),
+        QueryRecord::IdBytes(bytes) => match wire_decode::<DVal>(bytes.as_ref()) {
+            Ok(DVal::Map(map)) => map.get(&field).map(|v| dval_to_qv(field, v)),
+            Ok(other) => panic!(
+                "unexpected decoded IdBytes row for field id {}: {other:?}",
+                field.get()
+            ),
+            Err(e) => panic!(
+                "failed to decode IdBytes record for field id {}: {e}",
+                field.get()
+            ),
+        },
         other => panic!(
             "unexpected result record shape for field id {}: {other:?}",
             field.get()

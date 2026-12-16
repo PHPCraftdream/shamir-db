@@ -5,18 +5,26 @@ use std::sync::Arc;
 use shamir_funclib::scalar_resolver::ScalarResolver;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::val::{self, NavStepInput};
-use shamir_query_builder::write::field_dictionary::{FieldId, FieldResolver, LocalFieldDictionary};
+use shamir_query_builder::write::field_dictionary::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::{filter, select, Query};
+use shamir_query_types::read::query_result::QueryResultValue;
+use shamir_query_types::read::{FieldId, NavStep, OpSlot, QueryRecord};
+use shamir_query_types::write::DVal;
 use shamir_storage::error::{DbError, DbResult};
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::{RecordKey, Store};
 use shamir_tx::{MvccStore, RepoTxGate, Retention};
 use shamir_types::access::Actor;
+use shamir_types::codecs::interned::record_view_to_query_value;
+use shamir_types::core::interner::Interner;
+use shamir_types::record_view::RecordView;
 use shamir_types::types::common::new_map;
+use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::{InnerValue, QueryValue};
 use std::rc::Rc;
 
 use crate::query::batch::{execute_batch_unchecked, BatchResolver, TableResolver};
+use crate::query::read::exec::apply_select_value;
 use crate::query::read::QueryResult;
 use crate::query::TableRef;
 use crate::table::TableManager;
@@ -45,7 +53,7 @@ async fn rows_scope(table: &TableManager, fields: &[&str]) -> Rc<LocalFieldDicti
 /// Previously these queries succeeded with Null (or hid bindings in unused branches).
 #[test]
 fn legacy_select_rejects_nested_external_bindings() {
-    let interner = shamir_types::core::interner::Interner::default();
+    let interner = Interner::default();
     interner.touch_ind("v").unwrap();
     interner.touch_ind("m").unwrap();
     let scope = {
@@ -60,18 +68,13 @@ fn legacy_select_rejects_nested_external_bindings() {
             .collect();
         Rc::new(LocalFieldDictionary::from_pairs(pairs).unwrap())
     };
-    let records = vec![(
-        shamir_types::types::record_id::RecordId::new(),
-        InnerValue::Null,
-    )];
+    let records = vec![(RecordId::new(), InnerValue::Null)];
     for binding in [
         val::qref_steps(
             1,
             vec![
-                shamir_query_types::read::NavStep::Index(0),
-                shamir_query_types::read::NavStep::Field(
-                    FieldId::new(interner.get_ind("m").unwrap().id()).unwrap(),
-                ),
+                NavStep::Index(0),
+                NavStep::Field(FieldId::new(interner.get_ind("m").unwrap().id()).unwrap()),
             ],
         ),
         val::param(0),
@@ -80,8 +83,16 @@ fn legacy_select_rejects_nested_external_bindings() {
             val::add(val::lit(1), binding.clone()),
             val::lit(vec![binding.clone()]),
             val::func("math/max", [binding.clone()]),
-            val::cond(filter::eq(&*scope, "v", 1).unwrap(), binding.clone(), val::lit(0)),
-            val::cond(filter::eq(&*scope, "v", 1).unwrap(), val::lit(0), binding.clone()),
+            val::cond(
+                filter::eq(&*scope, "v", 1).unwrap(),
+                binding.clone(),
+                val::lit(0),
+            ),
+            val::cond(
+                filter::eq(&*scope, "v", 1).unwrap(),
+                val::lit(0),
+                binding.clone(),
+            ),
             val::cond(filter::eq(&*scope, "v", binding), val::lit(1), val::lit(0)),
         ];
         for argument in arguments {
@@ -91,7 +102,7 @@ fn legacy_select_rejects_nested_external_bindings() {
                 .build()
                 .expect("fixture query lowers through scope");
             for input in [records.as_slice(), &[]] {
-                let error = crate::query::read::exec::apply_select_value(
+                let error = apply_select_value(
                     input,
                     &query.select,
                     &interner,
@@ -109,7 +120,7 @@ fn legacy_select_rejects_nested_external_bindings() {
 
 #[test]
 fn legacy_select_preserves_fields_and_null_fallbacks() {
-    let interner = shamir_types::core::interner::Interner::default();
+    let interner = Interner::default();
     let mut map = new_map();
     map.insert(
         interner.touch_ind("v").unwrap().into_key(),
@@ -118,13 +129,13 @@ fn legacy_select_preserves_fields_and_null_fallbacks() {
     let mut scope_pairs: Vec<(&str, FieldId)> = Vec::new();
     for name in ["v", "absent"] {
         interner.touch_ind(name).unwrap();
-        scope_pairs.push((name, FieldId::new(interner.get_ind(name).unwrap().id()).unwrap()));
+        scope_pairs.push((
+            name,
+            FieldId::new(interner.get_ind(name).unwrap().id()).unwrap(),
+        ));
     }
     let scope = Rc::new(LocalFieldDictionary::from_pairs(scope_pairs).unwrap());
-    let records = vec![(
-        shamir_types::types::record_id::RecordId::new(),
-        InnerValue::Map(map),
-    )];
+    let records = vec![(RecordId::new(), InnerValue::Map(map))];
     let query = Query::from("rows")
         .with_scope(Rc::clone(&scope) as Rc<dyn FieldResolver>)
         .select([
@@ -139,7 +150,7 @@ fn legacy_select_preserves_fields_and_null_fallbacks() {
         ])
         .build()
         .expect("fixture query lowers through scope");
-    let result = crate::query::read::exec::apply_select_value(
+    let result = apply_select_value(
         &records,
         &query.select,
         &interner,
@@ -217,8 +228,7 @@ fn projection(query: Query, params: bool, scope: &dyn FieldResolver) -> Query {
             "math/max",
             [val::add(
                 val::col(scope, "v").unwrap(),
-                val::qref(1, scope, [NavStepInput::Index(0), NavStepInput::Key("m".into())])
-                    .unwrap(),
+                val::qref(1, scope, [NavStepInput::Index(0), NavStepInput::Output(0)]).unwrap(),
             )],
             1,
         ),
@@ -248,7 +258,6 @@ async fn check_batch_and_foreach(
 ) {
     let scope = rows_scope(&resolver.table, &["v", "m", "score"]).await;
     let mut batch = Batch::new();
-    // Consumer first: only the SELECT dependency may stage it after q1.
     batch
         .try_query("q2", projection(query.clone(), false, &*scope))
         .unwrap();
@@ -256,7 +265,7 @@ async fn check_batch_and_foreach(
         .try_query(
             "q1",
             Query::from("rows")
-                .with_scope(std::rc::Rc::clone(&scope) as Rc<dyn FieldResolver>)
+                .with_scope(Rc::clone(&scope) as Rc<dyn FieldResolver>)
                 .select([select::field(&*scope, "m").unwrap()]),
         )
         .unwrap();
@@ -264,12 +273,19 @@ async fn check_batch_and_foreach(
         execute_batch_unchecked(&batch.build(), resolver, None, None, Actor::System, "test")
             .await
             .unwrap();
-    assert_eq!(response.results["q1"].records.len(), 1);
-    assert_eq!(
-        response.results["q1"].records[0].get_value_i64("m"),
-        Some(7)
-    );
-    let result = &response.results["q2"];
+    assert_eq!(response.results[&OpSlot(1)].records.len(), 1);
+    let q1 = match &response.results[&OpSlot(1)].records[0] {
+        QueryRecord::IdBytes(bytes) => bytes.as_slice(),
+        other => panic!(
+            "single-column SELECT with default ResultEncoding::Id must yield IdBytes, got {other:?}"
+        ),
+    };
+    let interner = resolver.table.interner().get().await.unwrap();
+    let view = RecordView::new(q1).expect("IdBytes must be valid id-keyed msgpack");
+    let decoded =
+        record_view_to_query_value(&view, interner).expect("de-interning IdBytes must succeed");
+    assert_eq!(decoded.get("m").and_then(|v| v.as_i64()), Some(7));
+    let result = &response.results[&OpSlot(0)];
     assert_path(result, path, u64::try_from(expected_values.len()).unwrap());
     assert_eq!(result.records.len(), expected_values.len());
     for (index, expected) in expected_values.iter().enumerate() {
@@ -282,11 +298,12 @@ async fn check_batch_and_foreach(
     }
 
     let mut body = Batch::new();
-    body.try_query("q2", projection(query, true, &*scope)).unwrap();
+    body.try_query("q2", projection(query, true, &*scope))
+        .unwrap();
     body.try_query(
         "q1",
         Query::from("rows")
-            .with_scope(std::rc::Rc::clone(&scope) as Rc<dyn FieldResolver>)
+            .with_scope(Rc::clone(&scope) as Rc<dyn FieldResolver>)
             .select([select::field(&*scope, "m").unwrap()]),
     )
     .unwrap();
@@ -296,33 +313,22 @@ async fn check_batch_and_foreach(
         execute_batch_unchecked(&outer.build(), resolver, None, None, Actor::System, "test")
             .await
             .unwrap();
-    let QueryValue::List(iterations) = response.results["loop"].value.as_ref().unwrap() else {
+    let Some(QueryResultValue::Loop(iterations)) = response.results[&OpSlot(0)].value.as_ref()
+    else {
         panic!("expected iteration list");
     };
     assert_eq!(iterations.len(), 2);
     for (index, tag) in [1, 2].into_iter().enumerate() {
-        let QueryValue::Map(results) = &iterations[index] else {
-            panic!("expected result map");
-        };
-        let QueryValue::Map(result) = &results["q2"] else {
-            panic!("expected query result");
-        };
-        let QueryValue::List(rows) = &result["records"] else {
-            panic!("expected records");
-        };
-        assert_eq!(rows.len(), expected_values.len());
+        let iteration = &iterations[index];
+        let result = iteration.get(&OpSlot(0)).expect("body q2 result at slot 0");
+        assert_eq!(result.records.len(), expected_values.len());
         for (row_index, expected) in expected_values.iter().enumerate() {
-            let QueryValue::Map(row) = &rows[row_index] else {
-                panic!("expected projected row");
-            };
-            assert_eq!(row["v"], QueryValue::Int(*expected));
-            assert_eq!(row["math/max"], QueryValue::Int(*expected + 7));
-            assert_eq!(row["math/min"], QueryValue::Int(tag));
+            let row = &result.records[row_index];
+            assert_eq!(row.get_value_i64("v"), Some(*expected));
+            assert_eq!(row.get_value_i64("math/max"), Some(*expected + 7));
+            assert_eq!(row.get_value_i64("math/min"), Some(tag));
             if !versions.is_empty() {
-                assert_eq!(
-                    row["_version"],
-                    QueryValue::Int(i64::try_from(versions[row_index]).unwrap()),
-                );
+                assert_eq!(row.get_value_u64("_version"), Some(versions[row_index]),);
             }
         }
     }
@@ -387,7 +393,7 @@ async fn sorted_index_select_context_range_limit_order_and_seek() {
         Query::from("rows")
             .with_scope(rows_scope(&resolver.table, &["score"]).await)
             .order_by_asc("score")
-            .after(vec![QueryValue::Int(0)], Some(1)),
+            .after(vec![DVal::Int(0)], Some(1)),
         &format!("sorted_idx_{index}_keyset"),
         &[3],
         &[],
@@ -447,7 +453,7 @@ async fn asof_keyset_select_context() {
             .with_scope(rows_scope(&resolver.table, &["score"]).await)
             .as_of_version(version)
             .order_by_asc("score")
-            .after(vec![QueryValue::Int(0)], Some(1)),
+            .after(vec![DVal::Int(0)], Some(1)),
         &format!("sorted_idx_{index}_asof_keyset"),
         &[3],
         &[],

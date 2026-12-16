@@ -1,4 +1,4 @@
-use std::future::{Future, poll_fn};
+use std::future::{poll_fn, Future};
 use std::task::Poll;
 use std::time::Duration;
 
@@ -10,7 +10,7 @@ use shamir_storage::error::DbError;
 use shamir_tx::IsolationLevel;
 use shamir_types::types::value::InnerValue;
 
-use crate::tx::commit::{TxError, acknowledge_known_outcome};
+use crate::tx::commit::{acknowledge_known_outcome, TxError};
 use crate::tx::tests::drain::orphans::post_wal_orphan_ordering_tests::fixture;
 use crate::tx::{MaterializationState, TxOutcome};
 

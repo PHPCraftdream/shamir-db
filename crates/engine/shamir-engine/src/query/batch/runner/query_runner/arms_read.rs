@@ -20,7 +20,9 @@ use crate::query::batch::batch_execute::{
 use crate::query::batch::result_size::ResultSize;
 use crate::query::batch::{BatchError, BatchOp, QueryEntry};
 use crate::query::filter::read_budget::ReadByteMeter;
-use crate::query::filter::{FilterContext, FilterValue, is_column_query_ref, resolve_query_ref_column};
+use crate::query::filter::{
+    is_column_query_ref, resolve_query_ref_column, FilterContext, FilterValue,
+};
 use crate::query::read::QueryResult;
 
 impl<'a> QueryRunner<'a> {
@@ -205,7 +207,7 @@ impl<'a> QueryRunner<'a> {
         //   $query @sub.alias_name[0].id  — walks value.alias_name[0].id
         //
         // Direct conversion (F5): drive the existing `Serialize` impls of
-        // `TMap<String, QueryResult>` / `QueryRecord` / `InsertedRecord`
+        // `TMap<u64, QueryResult>` / `QueryRecord` / `InsertedRecord`
         // into a `QueryValue` tree via `QueryValueSerializer` — same wire
         // shape the old msgpack round-trip produced, without the encode +
         // re-parse + re-allocate cost. See `query_value_serializer`.
@@ -215,10 +217,10 @@ impl<'a> QueryRunner<'a> {
                     .saturating_add(ResultSize::assembled(&inner_results)),
             )?;
         }
-        let mut sub_batch = BTreeMap::new();
-        for (slot, result) in &inner_results {
-            sub_batch.insert(OpSlot(*slot), result.clone());
-        }
+        // Move, don't clone: `inner_results` is owned and fully consumed
+        // here (the `ResultSize::assembled` borrow above has ended), so the
+        // `BTreeMap<OpSlot, QueryResult>` slot carrier is built by value.
+        let sub_batch: BTreeMap<OpSlot, QueryResult> = inner_results.into_iter().collect();
         Ok(QueryResult {
             value: Some(QueryResultValue::SubBatch(sub_batch)),
             ..QueryResult::default()
@@ -271,17 +273,16 @@ impl<'a> QueryRunner<'a> {
             // array, `$param`, nested `$cond`/`$expr`) resolves through the
             // normal scalar path and is expected to yield a
             // `QueryValue::List`.
-            let elements: Vec<QueryValue> =
-                if let FilterValue::QueryRef {
-                    reference: RefStep { op, steps },
-                } = &fe.over
-                {
-                    if is_column_query_ref(&fe.over) {
-                        match resolved_refs.get(&op.0) {
-                            Some(qr) => resolve_query_ref_column(qr, steps, &scratch),
-                            None => Vec::new(),
-                        }
-                    } else {
+            let elements: Vec<QueryValue> = if let FilterValue::QueryRef {
+                reference: RefStep { op, steps },
+            } = &fe.over
+            {
+                if is_column_query_ref(&fe.over) {
+                    match resolved_refs.get(&op.0) {
+                        Some(qr) => resolve_query_ref_column(qr, steps, &scratch),
+                        None => Vec::new(),
+                    }
+                } else {
                     match crate::query::filter::eval::resolve_filter_query(
                         &fe.over,
                         &dummy_record,
@@ -402,7 +403,8 @@ impl<'a> QueryRunner<'a> {
                     ResultSize::result(&QueryResult::default()).saturating_add(ResultSize::SHELL),
                 )?;
             }
-            let mut iterations: Vec<BTreeMap<OpSlot, QueryResult>> = Vec::with_capacity(elements.len());
+            let mut iterations: Vec<BTreeMap<OpSlot, QueryResult>> =
+                Vec::with_capacity(elements.len());
             for element in elements {
                 // #666 checkpoint: once per iteration, BEFORE recursing into
                 // the loop body — the canonical "many cheap iterations
@@ -530,11 +532,13 @@ impl<'a> QueryRunner<'a> {
                         ResultSize::ENTRY.saturating_add(ResultSize::assembled(&inner_results)),
                     )?;
                 }
-                let mut iteration = BTreeMap::new();
-                for (slot, result) in &inner_results {
-                    iteration.insert(OpSlot(*slot), result.clone());
-                }
-                iterations.push(iteration);
+                // Move, don't clone (same rationale as the sub-batch carrier
+                // above): `inner_results` is owned and consumed per iteration.
+                iterations.push(
+                    inner_results
+                        .into_iter()
+                        .collect::<BTreeMap<OpSlot, QueryResult>>(),
+                );
             }
 
             return Ok(QueryResult::with_value(QueryResultValue::Loop(iterations)));

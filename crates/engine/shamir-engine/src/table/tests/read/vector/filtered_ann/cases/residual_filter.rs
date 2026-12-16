@@ -19,8 +19,7 @@ async fn filtered_ann_no_match_terminates_with_empty() {
     let interner = tbl.interner().get().await.unwrap();
     let refs = new_map();
     let ctx = FilterContext::new(interner, &refs);
-    let scope =
-        super::super::shared::rows_scope(&tbl, &["embedding", "tag"]).await;
+    let scope = super::super::shared::rows_scope(&tbl, &["embedding", "tag"]).await;
 
     let query_vec = vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
     let k = 5u32;
@@ -122,8 +121,7 @@ async fn oversample_higher_yields_at_least_as_many() {
     let interner = tbl.interner().get().await.unwrap();
     let refs = new_map();
     let ctx = FilterContext::new(interner, &refs);
-    let scope =
-        super::super::shared::rows_scope(&tbl, &["embedding", "tag"]).await;
+    let scope = super::super::shared::rows_scope(&tbl, &["embedding", "tag"]).await;
 
     let query_vec = vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
     let k = 4u32;
@@ -132,7 +130,15 @@ async fn oversample_higher_yields_at_least_as_many() {
     let result_low = tbl
         .read(
             &ReadQuery::new("vecs").filter(qf::and(vec![
-                qf::vector_similarity_opts(&*scope, "embedding", query_vec.clone(), k, None, Some(1.0)).unwrap(),
+                qf::vector_similarity_opts(
+                    &*scope,
+                    "embedding",
+                    query_vec.clone(),
+                    k,
+                    None,
+                    Some(1.0),
+                )
+                .unwrap(),
                 qf::eq(&*scope, "tag", "rare").unwrap(),
             ])),
             &ctx,
@@ -144,7 +150,15 @@ async fn oversample_higher_yields_at_least_as_many() {
     let result_high = tbl
         .read(
             &ReadQuery::new("vecs").filter(qf::and(vec![
-                qf::vector_similarity_opts(&*scope, "embedding", query_vec.clone(), k, None, Some(10.0)).unwrap(),
+                qf::vector_similarity_opts(
+                    &*scope,
+                    "embedding",
+                    query_vec.clone(),
+                    k,
+                    None,
+                    Some(10.0),
+                )
+                .unwrap(),
                 qf::eq(&*scope, "tag", "rare").unwrap(),
             ])),
             &ctx,
@@ -215,8 +229,7 @@ async fn tx_staged_vector_visible_and_filtered() {
     let interner = tbl.interner().get().await.unwrap();
     let refs = new_map();
     let ctx = FilterContext::new(interner, &refs);
-    let scope =
-        super::super::shared::rows_scope(&tbl, &["embedding", "tag"]).await;
+    let scope = super::super::shared::rows_scope(&tbl, &["embedding", "tag"]).await;
 
     let query = ReadQuery::new("vecs").filter(qf::and(vec![
         qf::vector_similarity(&*scope, "embedding", vec![1.0, 0.0], 10).unwrap(),

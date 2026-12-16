@@ -103,6 +103,7 @@ use shamir_engine::table::{TableConfig, TableManager};
 use shamir_query_builder::query::Query;
 use shamir_query_types::batch::ForEachOp;
 use shamir_query_types::filter::FilterValue;
+use shamir_query_types::read::{FieldId, NavStep, OpSlot, RefStep};
 use shamir_query_types::write::InsertOp;
 use shamir_query_types::TableRef;
 use shamir_storage::error::DbResult;
@@ -191,6 +192,16 @@ async fn make_repo_with_rows(n_rows: usize) -> RepoInstance {
     instance
 }
 
+async fn rows_id_field_id(repo: &RepoInstance) -> FieldId {
+    let table = repo.get_table("rows").await.unwrap();
+    let interner = table.interner_for_test().get().await.unwrap();
+    let key = match interner.touch_ind("id").unwrap() {
+        shamir_types::core::interner::TouchInd::Exists(k)
+        | shamir_types::core::interner::TouchInd::New(k) => k,
+    };
+    FieldId::new(key.id()).unwrap()
+}
+
 /// A single-op `Insert` batch, taking `bind_row` (the `ForEach` `$param`
 /// name) as the source of `user_id`.
 fn insert_order_body(bind_row: &str) -> BatchRequest {
@@ -202,7 +213,7 @@ fn insert_order_body(bind_row: &str) -> BatchRequest {
 
     let mut queries = new_map();
     queries.insert(
-        "ins".to_string(),
+        OpSlot(0),
         QueryEntry {
             op: BatchOp::Insert(InsertOp {
                 insert_into: TableRef::new("orders"),
@@ -219,7 +230,7 @@ fn insert_order_body(bind_row: &str) -> BatchRequest {
         },
     );
     BatchRequest {
-        id: QueryValue::Int(100),
+        id: 100,
         name: None,
         transactional: false,
         isolation: None,
@@ -239,7 +250,7 @@ fn insert_order_body(bind_row: &str) -> BatchRequest {
 fn wrap_for_each(fe: ForEachOp) -> BatchRequest {
     let mut queries = new_map();
     queries.insert(
-        "loop".to_string(),
+        OpSlot(0),
         QueryEntry {
             op: BatchOp::ForEach(fe),
             return_result: true,
@@ -249,7 +260,7 @@ fn wrap_for_each(fe: ForEachOp) -> BatchRequest {
         },
     );
     BatchRequest {
-        id: QueryValue::Int(1),
+        id: 1,
         name: None,
         transactional: false,
         isolation: None,
@@ -284,7 +295,7 @@ fn build_flat_insert_batch(n: usize) -> BatchRequest {
         insert_value.insert("user_id".to_string(), QueryValue::Int(i as i64));
         insert_value.insert("note".to_string(), QueryValue::Str("fe_bench".to_string()));
         queries.insert(
-            format!("ins{i}"),
+            OpSlot(i as u64),
             QueryEntry {
                 op: BatchOp::Insert(InsertOp {
                     insert_into: TableRef::new("orders"),
@@ -302,7 +313,7 @@ fn build_flat_insert_batch(n: usize) -> BatchRequest {
         );
     }
     BatchRequest {
-        id: QueryValue::Int(1),
+        id: 1,
         name: None,
         transactional: false,
         isolation: None,
@@ -322,18 +333,20 @@ fn build_flat_insert_batch(n: usize) -> BatchRequest {
 /// resolved against a `seed` read of the `rows` table, plus the `ForEach`
 /// itself, in one batch. The iteration count is whatever the caller
 /// pre-seeded the `rows` table with (see `make_repo_with_rows`).
-fn build_for_each_query_ref_batch() -> BatchRequest {
+fn build_for_each_query_ref_batch(id_field: FieldId) -> BatchRequest {
     let fe = ForEachOp {
         over: FilterValue::QueryRef {
-            alias: "@seed".to_string(),
-            path: Some("[].id".to_string()),
+            reference: RefStep {
+                op: OpSlot(0),
+                steps: vec![NavStep::All, NavStep::Field(id_field)],
+            },
         },
         bind_row: "uid".to_string(),
         batch: insert_order_body("uid"),
     };
     let mut queries = new_map();
     queries.insert(
-        "seed".to_string(),
+        OpSlot(0),
         QueryEntry {
             op: BatchOp::Read(ReadQuery::from(Query::from("rows"))),
             return_result: true,
@@ -343,17 +356,17 @@ fn build_for_each_query_ref_batch() -> BatchRequest {
         },
     );
     queries.insert(
-        "loop".to_string(),
+        OpSlot(1),
         QueryEntry {
             op: BatchOp::ForEach(fe),
             return_result: true,
             abort_on_skip: false,
-            after: vec!["seed".to_string()],
+            after: vec![OpSlot(0)],
             when: None,
         },
     );
     BatchRequest {
-        id: QueryValue::Int(1),
+        id: 1,
         name: None,
         transactional: false,
         isolation: None,
@@ -380,7 +393,7 @@ fn build_nested_for_each(outer_n: usize, inner_n: usize) -> BatchRequest {
     };
     let mut inner_queries = new_map();
     inner_queries.insert(
-        "inner_loop".to_string(),
+        OpSlot(0),
         QueryEntry {
             op: BatchOp::ForEach(inner_fe),
             return_result: true,
@@ -390,7 +403,7 @@ fn build_nested_for_each(outer_n: usize, inner_n: usize) -> BatchRequest {
         },
     );
     let inner_batch = BatchRequest {
-        id: QueryValue::Int(200),
+        id: 200,
         name: None,
         transactional: false,
         isolation: None,
@@ -485,7 +498,10 @@ fn main() {
             "for_each/over_query_ref_10",
             move || {
                 let resolver = Resolver { repo: repo.clone() };
-                let request = build_for_each_query_ref_batch();
+                let request = {
+                    let id_field = rt.block_on(rows_id_field_id(&repo));
+                    build_for_each_query_ref_batch(id_field)
+                };
                 async move { (resolver, request) }
             },
             move |(resolver, request)| async move {

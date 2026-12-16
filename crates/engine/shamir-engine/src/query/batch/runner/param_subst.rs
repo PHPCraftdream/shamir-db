@@ -42,10 +42,7 @@
 //! established and that OQL relies on throughout (WHERE, `when`, `for_each`'s
 //! `over`).
 
-use shamir_query_types::read::FieldId;
-use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::write::DVal;
-use shamir_types::types::common::TMap;
 use shamir_types::types::value::{InnerValue, QueryValue};
 
 use crate::query::filter::{resolve_filter_query, FilterContext, FilterValue};
@@ -87,10 +84,6 @@ fn filter_value_contains_field_ref(fv: &FilterValue) -> bool {
     }
 }
 
-/// The reserved marker tags this resolver recognizes — the numeric wire tags
-/// of `FilterValue::QueryRef`/`FnCall`/`Expr`/`Cond`/`Param`.
-const RESERVED_MARKER_TAGS: [u64; 5] = [8, 9, 10, 11, 12];
-
 /// `true` iff `map` is a marker node: it carries EXACTLY ONE of the reserved
 /// marker keys (`$param`/`$query`/`$fn`/`$cond`/`$expr`), plus — for
 /// `$query` only — its own optional companion `path` key.
@@ -124,10 +117,6 @@ fn filter_value_is_marker(fv: &FilterValue) -> bool {
     )
 }
 
-fn is_marker_map(map: &TMap<FieldId, DVal>) -> bool {
-    map.len() == 1 && map.keys().any(|key| RESERVED_MARKER_TAGS.contains(&key.get()))
-}
-
 /// Return `true` if `value` contains any reserved marker node
 /// (`$param`/`$query`/`$fn`/`$cond`/`$expr`) at any depth.
 ///
@@ -137,7 +126,7 @@ fn is_marker_map(map: &TMap<FieldId, DVal>) -> bool {
 /// the per-node resolution walk entirely and pay only a cheap clone.
 pub(in crate::query::batch) fn contains_param_ref(value: &DVal) -> bool {
     match value {
-        DVal::Map(map) => is_marker_map(map) || map.values().any(contains_param_ref),
+        DVal::Map(map) => map.values().any(contains_param_ref),
         DVal::Array(arr) => arr.iter().any(contains_param_ref),
         DVal::Executable(fv) => filter_value_is_marker(fv),
         _ => false,
@@ -216,10 +205,7 @@ pub(in crate::query::batch) fn resolve_write_value(
     resolve_write_value_inner(value, ctx)
 }
 
-fn validate_marker_guards(
-    marker: &FilterValue,
-    original: &DVal,
-) -> Result<(), WriteValueError> {
+fn validate_marker_guards(marker: &FilterValue, original: &DVal) -> Result<(), WriteValueError> {
     shamir_query_types::filter::check_filter_value_depth(marker)
         .and_then(|()| crate::query::filter::check_filter_value_patterns(marker))
         .map_err(|message| {
@@ -229,15 +215,6 @@ fn validate_marker_guards(
             ))
         })
 }
-fn decode_marker(value: &DVal) -> Option<FilterValue> {
-    match value {
-        DVal::Executable(fv) => Some(fv.clone()),
-        other => wire_encode(other)
-            .ok()
-            .and_then(|bytes| wire_decode::<FilterValue>(&bytes).ok()),
-    }
-}
-
 fn query_value_to_dval(qv: &QueryValue) -> Result<DVal, WriteValueError> {
     let not_representable = |value: &QueryValue| {
         WriteValueError::MalformedMarker(format!(
@@ -261,40 +238,9 @@ fn query_value_to_dval(qv: &QueryValue) -> Result<DVal, WriteValueError> {
     }
 }
 
-fn resolve_write_value_inner(
-    value: &DVal,
-    ctx: &FilterContext,
-) -> Result<DVal, WriteValueError> {
+fn resolve_write_value_inner(value: &DVal, ctx: &FilterContext) -> Result<DVal, WriteValueError> {
     match value {
         DVal::Map(map) => {
-            if is_marker_map(map) {
-                let fv =
-                    decode_marker(value).ok_or_else(|| {
-                        WriteValueError::MalformedMarker(format!(
-                            "marker {value:?} could not be decoded as a filter expression"
-                        ))
-                    })?;
-                validate_marker_guards(&fv, value)?;
-                if let FilterValue::Param { slot } = &fv {
-                    return match ctx.params.get(&slot.0) {
-                        Some(qv) => query_value_to_dval(qv),
-                        None => Err(WriteValueError::UnboundParam(slot.0)),
-                    };
-                }
-                if let FilterValue::FnCall { call } = &fv {
-                    if call.args().iter().any(filter_value_contains_field_ref) {
-                        return Ok(value.clone());
-                    }
-                }
-                return resolve_filter_query(&fv, &DUMMY_RECORD, ctx)
-                    .ok_or_else(|| {
-                        WriteValueError::MalformedMarker(format!(
-                            "marker {value:?} failed to resolve (unknown alias/function, or a nested \
-                             reference that itself did not resolve)"
-                        ))
-                    })
-                    .and_then(|qv| query_value_to_dval(&qv));
-            }
             let mut new_map = shamir_types::types::common::new_map();
             for (k, v) in map {
                 new_map.insert(*k, resolve_write_value_inner(v, ctx)?);

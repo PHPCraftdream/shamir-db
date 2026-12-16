@@ -334,9 +334,30 @@ impl BatchPlanner {
             BatchOp::Delete(delete) => {
                 Self::extract_deps_from_filter(&delete.where_clause, &mut deps, 0)?;
             }
-            // Insert records are opaque storage-compatible MessagePack BINs;
-            // dependencies embedded in their bytes are intentionally not scanned.
-            BatchOp::Insert(_insert) => {}
+            // Insert records (wire §8–§9): each BIN is either a literal
+            // storage row or an executable-write template. Template EXT +1
+            // payloads carry strict numeric executable FilterValues whose
+            // `$query` refs are real data-flow dependencies — they must
+            // become graph edges so the producer runs first (mixed
+            // literal/template records are visited in declaration order,
+            // without partitioning or reordering). The shared extractor in
+            // `write/types.rs` re-validates every record's raw bytes and
+            // fails closed with a static error, so malformed template bytes
+            // abort planning BEFORE any execution or mutation; the graph
+            // then rejects unknown slots and cycles as for any other op.
+            BatchOp::Insert(insert) => {
+                for record in &insert.records_idmsgpack {
+                    let operands = crate::write::types::insert_record_template_operands(record)
+                        .map_err(|message| BatchError::QueryError {
+                            alias: format!("{alias:?}"),
+                            message: message.to_owned(),
+                            code: Some("validation".to_owned()),
+                        })?;
+                    for operand in &operands {
+                        Self::extract_deps_from_filter_value(operand, &mut deps, 0)?;
+                    }
+                }
+            }
             // Stored-procedure call: scan positional params for `$query` refs
             // so a Call participates in the topological order (runs after any
             // query whose result it consumes as an argument).

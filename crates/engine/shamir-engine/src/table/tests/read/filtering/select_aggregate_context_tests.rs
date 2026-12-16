@@ -5,9 +5,10 @@ use std::sync::Arc;
 
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::val::{self, NavStepInput};
-use shamir_query_builder::write::field_dictionary::{FieldId, FieldResolver, LocalFieldDictionary};
+use shamir_query_builder::write::field_dictionary::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::{select, Query};
-use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::query_result::QueryResultValue;
+use shamir_query_types::read::{FieldId, OpSlot};
 use shamir_storage::error::{DbError, DbResult};
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::Store;
@@ -143,13 +144,13 @@ async fn aggregate_batch_query_refs_grouped_and_ungrouped() {
                 val::qref(
                     0,
                     scope.as_ref(),
-                    [NavStepInput::Index(0), NavStepInput::Key("p".into())],
+                    [NavStepInput::Index(0), NavStepInput::Output(0)],
                 )
                 .unwrap(),
                 val::qref(
                     0,
                     scope.as_ref(),
-                    [NavStepInput::Index(0), NavStepInput::Key("sep".into())],
+                    [NavStepInput::Index(0), NavStepInput::Output(1)],
                 )
                 .unwrap(),
             );
@@ -231,23 +232,15 @@ async fn aggregate_foreach_factory_params_change_per_iteration() {
             execute_batch_unchecked(&outer.build(), &resolver, None, None, Actor::System, "test")
                 .await
                 .unwrap();
-        let QueryValue::List(iterations) = response.results[&OpSlot(0)].value.as_ref().unwrap()
+        let Some(QueryResultValue::Loop(iterations)) = response.results[&OpSlot(0)].value.as_ref()
         else {
             panic!("expected iterations")
         };
         assert_eq!(iterations.len(), 2);
         for (iteration, pct) in iterations.iter().zip([10, 30]) {
-            let QueryValue::Map(results) = iteration else {
-                panic!("expected results")
-            };
-            let QueryValue::Map(result) = &results["q2"] else {
-                panic!("expected result")
-            };
-            let QueryValue::List(rows) = &result["records"] else {
-                panic!("expected rows")
-            };
-            assert_eq!(rows.len(), 1);
-            assert_values(&rows[0], pct, "|");
+            let result = iteration.get(&OpSlot(0)).expect("body q2 result at slot 0");
+            assert_eq!(result.records.len(), 1);
+            assert_values(&result.records[0].as_value(), pct, "|");
         }
 
         let mut body = Batch::new();
@@ -262,23 +255,15 @@ async fn aggregate_foreach_factory_params_change_per_iteration() {
             execute_batch_unchecked(&outer.build(), &resolver, None, None, Actor::System, "test")
                 .await
                 .unwrap();
-        let QueryValue::List(iterations) = response.results[&OpSlot(0)].value.as_ref().unwrap()
+        let Some(QueryResultValue::Loop(iterations)) = response.results[&OpSlot(0)].value.as_ref()
         else {
             panic!("expected iterations")
         };
         assert_eq!(iterations.len(), 2);
         for (iteration, separator) in iterations.iter().zip(["|", ";"]) {
-            let QueryValue::Map(results) = iteration else {
-                panic!("expected results")
-            };
-            let QueryValue::Map(result) = &results["q2"] else {
-                panic!("expected result")
-            };
-            let QueryValue::List(rows) = &result["records"] else {
-                panic!("expected rows")
-            };
-            assert_eq!(rows.len(), 1);
-            assert_values(&rows[0], 10, separator);
+            let result = iteration.get(&OpSlot(0)).expect("body q2 result at slot 0");
+            assert_eq!(result.records.len(), 1);
+            assert_values(&result.records[0].as_value(), 10, separator);
         }
     }
 }
@@ -301,7 +286,7 @@ async fn aggregate_factory_errors_are_typed_even_without_rows() {
                 val::qref(
                     99,
                     scope.as_ref(),
-                    [NavStepInput::Index(0), NavStepInput::Key("p".into())],
+                    [NavStepInput::Index(0), NavStepInput::Output(0)],
                 )
                 .unwrap(),
                 "agg_param_unresolved",

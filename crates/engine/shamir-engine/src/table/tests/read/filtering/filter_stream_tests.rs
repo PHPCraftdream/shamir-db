@@ -15,28 +15,46 @@ use shamir_engine_table::test_support::schema_test_helpers::query_value_to_inner
 use shamir_engine_table::test_support::stream_utils::collect_filter_stream;
 use shamir_query_builder::filter::{and, eq, gt, gte, in_, lt, lte, ne, not, not_in, or};
 use shamir_query_builder::val::{qref, NavStepInput};
-use shamir_query_builder::write::field_dictionary::{FieldId, LocalFieldDictionary};
+use shamir_query_builder::write::field_dictionary::LocalFieldDictionary;
+use shamir_query_types::read::FieldId;
 use shamir_types::mpack;
 use shamir_types::types::common::new_map;
+use shamir_types::types::record_id::RecordId;
+use shamir_types::types::value::InnerValue;
 use std::rc::Rc;
 
 async fn rows_scope(table: &crate::table::TableManager) -> Rc<LocalFieldDictionary> {
+    // Row fields plus every nav-key spelling used by qref steps below.
+    let fields = [
+        "name",
+        "status",
+        "age",
+        "score",
+        "min_score",
+        "min_age",
+        "cutoff",
+        "score_threshold",
+        "max_age",
+        "min",
+        "max",
+        "allowed",
+        "threshold",
+        "val",
+        "n",
+        "s",
+    ];
     let interner = table.interner().get().await.unwrap();
-    let pairs: Vec<(&str, FieldId)> = ["name", "status", "age", "score"]
+    let pairs: Vec<(&str, FieldId)> = fields
         .iter()
         .map(|name| {
             (
                 *name,
-                FieldId::new(
-                    interner
-                        .get_ind(name)
-                        .unwrap_or_else(|| panic!("field {name:?} not interned for test query"))
-                        .id(),
-                )
-                .expect("nonzero field id"),
+                FieldId::new(interner.touch_ind(name).unwrap().into_key().id())
+                    .expect("nonzero field id"),
             )
         })
         .collect();
+    table.interner().persist().await.unwrap();
     Rc::new(LocalFieldDictionary::from_pairs(pairs).unwrap())
 }
 
@@ -71,17 +89,14 @@ async fn setup_table_with_users() -> crate::table::TableManager {
 /// Extract name strings from filtered results using the interner
 async fn extract_names(
     table: &crate::table::TableManager,
-    results: &[(
-        shamir_types::types::record_id::RecordId,
-        shamir_types::types::value::InnerValue,
-    )],
+    results: &[(RecordId, InnerValue)],
 ) -> Vec<String> {
     let interner = table.interner().get().await.unwrap();
     let name_key = interner.get_ind("name").unwrap();
     let mut names = Vec::new();
     for (_id, record) in results {
-        if let shamir_types::types::value::InnerValue::Map(map) = record {
-            if let Some(shamir_types::types::value::InnerValue::Str(name)) = map.get(&name_key) {
+        if let InnerValue::Map(map) = record {
+            if let Some(InnerValue::Str(name)) = map.get(&name_key) {
                 names.push(name.clone());
             }
         }

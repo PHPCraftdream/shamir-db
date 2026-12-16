@@ -13,8 +13,7 @@ use crate::batch::{
     BatchRequest, BatchResponse, IsolationLevel, TransactionInfo, VisibilityState, VisibilityWait,
 };
 use crate::durability::DurabilityOverride;
-use crate::read::QueryRecord;
-use crate::read::{QueryResult, ReadQuery};
+use crate::read::{QueryRecord, QueryResult, ReadQuery, ScopeTable};
 use crate::wire::repl::{ReplRequest, ReplResponse};
 use crate::wire::scalars::change_password_secrets::ChangePasswordSecrets;
 use crate::wire::scalars::cursor_id::CursorId;
@@ -37,7 +36,19 @@ use shamir_types::types::record_id::RecordId;
 /// request-tree keys are rejected, except compatibility-preserved
 /// shared storage/response types and open user-data maps; v3 and older are
 /// rejected by the server.
-pub const CURRENT_QUERY_LANG_VERSION: u32 = 4;
+/// v5: request-side field-ID/scope grammar AND the flat typed error
+/// response — `DbResponse` numeric
+/// encoding is now hand-written (FW-3, FK1 §A.15): fixed external-enum
+/// field IDs per variant (`0` Pong, `1` VisibilityObserved, `2`
+/// AsOfVisibilityTimeout, `3` Batch, `4` UserCreated, `5` SuperuserSet,
+/// `6` ReplicatorSet, `7` ApiTokenCreated, `8` ApiTokensListed, `9`
+/// ApiTokenRevoked, `10` ApiUserTokensRevoked, `11` ActivityPage, `12`
+/// ShapeStatsPage, `13` ShapeStatsReset, `14` Error, `15` TxOpened, `16`
+/// TxBatch, `17` TxCommitted, `18` TxRolledBack, `19` Repl, `20`
+/// ChangePasswordChallenge, `21` ChangePasswordOk, `22` CursorPage, `23`
+/// CursorClosed, `24` DdlOpStatus, `25` CancelOutcome, `26` Status, `27`
+/// Record), with `Error` encoded flat as `{14: <WireFault>}`.
+pub const CURRENT_QUERY_LANG_VERSION: u32 = 5;
 
 fn deserialize_tx_isolation<'de, D>(deserializer: D) -> Result<Option<IsolationLevel>, D::Error>
 where
@@ -308,6 +319,11 @@ pub enum DbRequest {
         /// Maximum records returned per page (this call's page, and the
         /// default for subsequent `FetchNext` calls that omit an override).
         page_size: u32,
+        /// Scope fence (field-ID wire §14): the repositories this read
+        /// may touch. Mandatory (no default) at v5; the server requires
+        /// it to declare exactly this variant's single target repo.
+        #[serde(with = "scope_table_wire")]
+        scopes: Vec<ScopeTable>,
     },
     /// Fetch the next page from an already-open cursor.
     ///
@@ -384,6 +400,12 @@ pub enum DbRequest {
         /// `record_id_wire` codec module below).
         #[serde(with = "record_id_wire")]
         key: RecordId,
+        /// Scope fence (field-ID wire §14): the repositories this read
+        /// may touch. Mandatory (no default) at v5; the server requires
+        /// it to declare exactly this variant's single target repo
+        /// (`repo` above).
+        #[serde(with = "scope_table_wire")]
+        scopes: Vec<ScopeTable>,
     },
 }
 
@@ -419,10 +441,115 @@ mod record_id_wire {
     }
 }
 
+/// Field-ID wire §14 codec for the `scopes` fence: an outer array whose
+/// entries are exact 2-tuples `[repo: str, incarnation: bin16]`.
+///
+/// The incarnation is emitted and accepted ONLY as msgpack `bin` of
+/// exactly 16 bytes — never as an integer array (`visit_seq` is not
+/// implemented for it). Private for the same reason as
+/// [`record_id_wire`].
+mod scope_table_wire {
+    use super::ScopeTable;
+    use serde::ser::SerializeSeq;
+
+    /// Outer seq; each entry serializes via the 2-tuple `(repo, Bytes)`,
+    /// so the incarnation is msgpack `bin` (serde_bytes emits `bin`).
+    pub(super) fn serialize<S: serde::Serializer>(
+        scopes: &[ScopeTable],
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        let mut seq = s.serialize_seq(Some(scopes.len()))?;
+        for st in scopes {
+            seq.serialize_element(&(&st.repo, serde_bytes::Bytes::new(&st.incarnation)))?;
+        }
+        seq.end()
+    }
+
+    /// Outer array of entries; each entry is an exact 2-tuple
+    /// (tuple deserialization routes through `deserialize_tuple(2)`,
+    /// which rmp-serde enforces as exact length).
+    pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(
+        d: D,
+    ) -> Result<Vec<ScopeTable>, D::Error> {
+        struct ScopeSeqVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for ScopeSeqVisitor {
+            type Value = Vec<ScopeTable>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an array of [repo: str, incarnation: bin16] scope entries")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut out = Vec::new();
+                while let Some(entry) = seq.next_element::<(String, Incarnation)>()? {
+                    out.push(ScopeTable {
+                        repo: entry.0,
+                        incarnation: entry.1 .0,
+                    });
+                }
+                Ok(out)
+            }
+        }
+
+        d.deserialize_seq(ScopeSeqVisitor)
+    }
+
+    /// Newtype around a 16-byte incarnation that accepts ONLY msgpack
+    /// `bin` bytes of exactly that length.
+    struct Incarnation(Vec<u8>);
+
+    impl<'de> serde::Deserialize<'de> for Incarnation {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct IncVisitor;
+
+            impl<'de> serde::de::Visitor<'de> for IncVisitor {
+                type Value = Incarnation;
+
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("a 16-byte msgpack bin incarnation")
+                }
+
+                fn visit_bytes<E: serde::de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
+                    if v.len() != 16 {
+                        return Err(E::invalid_length(v.len(), &"exactly 16 bytes"));
+                    }
+                    Ok(Incarnation(v.to_vec()))
+                }
+
+                fn visit_borrowed_bytes<E: serde::de::Error>(
+                    self,
+                    v: &'de [u8],
+                ) -> Result<Self::Value, E> {
+                    self.visit_bytes(v)
+                }
+
+                fn visit_byte_buf<E: serde::de::Error>(self, v: Vec<u8>) -> Result<Self::Value, E> {
+                    self.visit_bytes(&v)
+                }
+            }
+
+            // `deserialize_bytes` makes rmp-serde route BIN payloads to
+            // `visit_bytes`; integer arrays would go to `visit_seq`,
+            // which is deliberately NOT implemented here.
+            d.deserialize_bytes(IncVisitor)
+        }
+    }
+}
+
 /// Application-layer DB response.
-#[derive(Debug, Clone, WireCodec)]
-#[serde(remote = "Self", tag = "kind", rename_all = "snake_case")]
-#[wire_codec(crate = "crate")]
+///
+/// WireCodec is implemented BY HAND below (not derived): the derived
+/// numeric codec wraps struct-variant payloads in an extra one-entry map
+/// (`{14: {…}}` around the fields), while FK1 §A.15 pins `Error` to the
+/// flat external form `{14: <WireFault>}` (e.g. internal Fault code 10 =
+/// `81 0e 81 00 0a`). Every non-`Error` arm below is byte-for-byte the
+/// shape the derive generated, and named mode delegates to a private
+/// `serde(remote)` mirror identical to the derive's hidden remote enum.
+#[derive(Debug, Clone)]
 pub enum DbResponse {
     /// Reply to [`DbRequest::Ping`].
     Pong,
@@ -617,6 +744,13 @@ pub enum DbResponse {
         record: QueryRecord,
     },
 }
+
+// --- FW-3 (FK1 §A.15): hand-written WireCodec for `DbResponse`. ---
+// Implementation lives in a private path module to keep this file
+// under the 1000-line budget; path resolves relative to
+// `db_message.rs`. No visibility or behavior change.
+#[path = "preflight/reply/db_response_codec.rs"]
+mod db_response_codec;
 
 /// Boot-time format-stamp observation, mirrored from the
 /// replication owner's `StampOutcome` (six variants, names kept in

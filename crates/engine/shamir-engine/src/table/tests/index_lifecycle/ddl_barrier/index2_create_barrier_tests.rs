@@ -35,11 +35,13 @@ use tokio::sync::Notify;
 use std::sync::Arc;
 use std::time::Duration;
 
+use shamir_query_builder::doc;
 use shamir_query_builder::write;
+use shamir_query_builder::write::field_dictionary::{FieldResolver, LocalFieldDictionary};
 use shamir_query_types::admin::types::CreateIndexOp;
+use shamir_query_types::read::{FieldId, IdPath};
 use shamir_tx::IsolationLevel;
 use shamir_types::core::interner::{InternerKey, TouchInd};
-use shamir_types::mpack;
 use shamir_types::types::common::new_map_wc;
 use shamir_types::types::value::InnerValue;
 
@@ -63,6 +65,22 @@ async fn key_id(tbl: &TableManager, name: &str) -> u64 {
         TouchInd::Exists(k) | TouchInd::New(k) => k.id(),
     }
 }
+/// One-segment `IdPath` over an interned field id (FK1).
+fn single_path(id: u64) -> IdPath {
+    IdPath::new(vec![FieldId::new(id).expect("nonzero id")]).expect("nonempty path")
+}
+
+/// Builder scope over the fixture dictionary (`name`), resolved from the
+/// table's actual interner ids (FK1).
+async fn scope(tbl: &TableManager) -> std::rc::Rc<dyn FieldResolver> {
+    let id = key_id(tbl, "name").await;
+    let dict = LocalFieldDictionary::from_pairs([(
+        "name",
+        FieldId::new(id).expect("nonzero fixture field id"),
+    )])
+    .unwrap();
+    std::rc::Rc::new(dict)
+}
 
 fn record_with_str(key: u64, val: &str) -> InnerValue {
     let mut m = new_map_wc(1);
@@ -71,11 +89,11 @@ fn record_with_str(key: u64, val: &str) -> InnerValue {
 }
 
 /// A functional `lower(<field>)` index create op.
-fn functional_lower_op(name: &str, table: &str, field: &str) -> CreateIndexOp {
+fn functional_lower_op(name: &str, table: &str, field: u64) -> CreateIndexOp {
     CreateIndexOp {
         create_index: name.into(),
         table: table.into(),
-        fields: vec![vec![field.into()]],
+        fields: vec![single_path(field)],
         unique: false,
         sorted: false,
         repo: "main".into(),
@@ -151,9 +169,10 @@ async fn insert_during_index2_create_is_not_lost() {
 
     // Spawn the create; it will park at the backfill→register window.
     let tbl_create = tbl.clone();
+    let create_name_id = key_id(&tbl, "name").await;
     let create = tokio::spawn(async move {
         tbl_create
-            .create_index_v2(&functional_lower_op("lower_name", "people", "name"))
+            .create_index_v2(&functional_lower_op("lower_name", "people", create_name_id))
             .await
     });
 
@@ -219,9 +238,10 @@ async fn create_index_v2_acquires_write_barrier() {
     let guard = tbl.unique_write_lock().lock_owned().await;
 
     let tbl_create = tbl.clone();
+    let create_name_id = key_id(&tbl, "name").await;
     let create = tokio::spawn(async move {
         tbl_create
-            .create_index_v2(&functional_lower_op("lower_name", "people", "name"))
+            .create_index_v2(&functional_lower_op("lower_name", "people", create_name_id))
             .await
     });
 
@@ -270,9 +290,13 @@ async fn functional_backfill_indexes_preexisting_rows() {
         .await
         .unwrap();
 
-    tbl.create_index_v2(&functional_lower_op("lower_name", "people", "name"))
-        .await
-        .unwrap();
+    tbl.create_index_v2(&functional_lower_op(
+        "lower_name",
+        "people",
+        key_id(&tbl, "name").await,
+    ))
+    .await
+    .unwrap();
 
     // Both rows lower() to "carol" → both must be indexed under that key.
     let owners = functional_lookup(&tbl, key_id(&tbl, "lower_name").await, "carol").await;
@@ -430,9 +454,10 @@ async fn tx_commit_blocks_on_index2_create_barrier_part_a() {
     let hook = Arc::new(BackfillPauseHook::new());
     tbl.set_create_index2_backfill_hook(Some(Arc::clone(&hook)));
     let tbl_create = tbl.clone();
+    let create_name_id = key_id(&tbl, "name").await;
     let create = tokio::spawn(async move {
         tbl_create
-            .create_index_v2(&functional_lower_op("lower_name", "people", "name"))
+            .create_index_v2(&functional_lower_op("lower_name", "people", create_name_id))
             .await
     });
     hook.wait_until_parked().await;
@@ -449,8 +474,9 @@ async fn tx_commit_blocks_on_index2_create_barrier_part_a() {
     // exercises separately.
     let (mut tx, _guard) = repo.begin_tx(IsolationLevel::Snapshot).await.unwrap();
     let op = write::insert("people")
-        .rows([mpack!({ "name": "Bob" })])
-        .build();
+        .rows([doc().set("name", "Bob").unwrap()])
+        .build(scope(&tbl).await.as_ref())
+        .expect("insert lowers through scope");
     let result = tbl
         .execute_insert_tx(
             &op,
@@ -458,6 +484,7 @@ async fn tx_commit_blocks_on_index2_create_barrier_part_a() {
             true,
             None,
             &shamir_types::access::Actor::System,
+            0,
         )
         .await
         .unwrap();
@@ -531,9 +558,10 @@ async fn stage_and_commit_inside_window_now_indexes_new_index_part_b_closed() {
     let hook = Arc::new(BackfillPauseHook::new());
     tbl.set_create_index2_backfill_hook(Some(Arc::clone(&hook)));
     let tbl_create = tbl.clone();
+    let create_name_id = key_id(&tbl, "name").await;
     let create = tokio::spawn(async move {
         tbl_create
-            .create_index_v2(&functional_lower_op("lower_name", "people", "name"))
+            .create_index_v2(&functional_lower_op("lower_name", "people", create_name_id))
             .await
     });
     hook.wait_until_parked().await;
@@ -543,8 +571,9 @@ async fn stage_and_commit_inside_window_now_indexes_new_index_part_b_closed() {
     // tx-path entry point.
     let (mut tx, _guard) = repo.begin_tx(IsolationLevel::Snapshot).await.unwrap();
     let op = write::insert("people")
-        .rows([mpack!({ "name": "Carol" })])
-        .build();
+        .rows([doc().set("name", "Carol").unwrap()])
+        .build(scope(&tbl).await.as_ref())
+        .expect("insert lowers through scope");
     let result = tbl
         .execute_insert_tx(
             &op,
@@ -552,6 +581,7 @@ async fn stage_and_commit_inside_window_now_indexes_new_index_part_b_closed() {
             true,
             None,
             &shamir_types::access::Actor::System,
+            0,
         )
         .await
         .unwrap();
@@ -678,9 +708,10 @@ async fn f56_create_index_v2_drains_inflight_fast_path_writer() {
     //    fast-path writer holds NO lock), raises index2_create_barrier, and
     //    (post-fix) drains.
     let tbl_c = tbl.clone();
+    let create_name_id = key_id(&tbl, "name").await;
     let create = tokio::spawn(async move {
         tbl_c
-            .create_index_v2(&functional_lower_op("lower_name", "people", "name"))
+            .create_index_v2(&functional_lower_op("lower_name", "people", create_name_id))
             .await
     });
 

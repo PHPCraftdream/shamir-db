@@ -17,18 +17,14 @@
 //! `cc`/`cf` are accepted; signed, string or byte keys refused),
 //! duplicates refused, unknown ids refused, whole input consumed.
 //!
-//! The legacy **named** projection stays byte-identical to today's
-//! dynamic `QueryValue` map (see `to_named_value`); nothing in this
-//! module emits to the network.
-
+//! Named grant projections are not part of this wire representation:
+//! the module's grant wire form is numeric-only, and no writer is
+//! implemented here.
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 use std::collections::BTreeSet;
 use std::fmt;
-
-use shamir_collections::TMap;
-use shamir_types::types::value::Value;
 
 use super::data::StrictU64;
 use super::error::SubscriptionWireError;
@@ -101,20 +97,6 @@ impl SubscribeGrant {
             sub: None,
             error: Some(error),
         }
-    }
-
-    /// No named diagnostic projection exists for a numeric fault.
-    pub fn to_named_value(&self) -> Value<String> {
-        let mut map = TMap::default();
-        map.insert("subscription_grant".to_owned(), Value::Bool(true));
-        map.insert(
-            "sources_count".to_owned(),
-            Value::Int(self.sources_count as i64),
-        );
-        if let Some(sub) = self.sub {
-            map.insert("sub".to_owned(), Value::Int(sub as i64));
-        }
-        Value::Map(map)
     }
 
     fn validate(&self) -> Result<(), SubscriptionWireError> {
@@ -261,17 +243,6 @@ impl UnsubscribeGrant {
             sub_id,
         }
     }
-
-    /// Legacy named projection (byte-identical to the §1 named bytes).
-    pub fn to_named_value(&self) -> Value<String> {
-        let mut map = TMap::default();
-        map.insert(
-            "unsubscribe_grant".to_owned(),
-            Value::Bool(self.unsubscribe_grant),
-        );
-        map.insert("sub_id".to_owned(), Value::Int(self.sub_id as i64));
-        Value::Map(map)
-    }
 }
 
 impl<'de> serde::Deserialize<'de> for UnsubscribeGrant {
@@ -364,17 +335,6 @@ pub enum SubscriptionResultValue {
     Subscribe(SubscribeGrant),
     /// An unsubscribe grant (tag 10).
     Unsubscribe(UnsubscribeGrant),
-}
-
-impl SubscriptionResultValue {
-    /// Legacy named projection of the wrapped grant (no tag wrapper —
-    /// today's named value slot carries the flat pair map).
-    pub fn to_named_value(&self) -> Value<String> {
-        match self {
-            Self::Subscribe(grant) => grant.to_named_value(),
-            Self::Unsubscribe(grant) => grant.to_named_value(),
-        }
-    }
 }
 
 impl Serialize for SubscriptionResultValue {

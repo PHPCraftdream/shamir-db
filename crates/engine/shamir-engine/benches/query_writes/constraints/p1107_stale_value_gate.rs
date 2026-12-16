@@ -31,6 +31,7 @@ use shamir_engine::query::batch::{
 };
 use shamir_engine::repo::{BoxRepo, RepoInstance};
 use shamir_engine::table::{TableConfig, TableManager};
+use shamir_query_types::read::{FieldId, FieldTarget, IdPath, OpSlot};
 use shamir_query_types::write::InsertOp;
 use shamir_query_types::TableRef;
 use shamir_storage::error::DbResult;
@@ -142,6 +143,7 @@ fn main() {
                 let tbl = instance.get_table("users").await.unwrap();
                 tbl.create_index("idx_email", &["email"]).await.unwrap();
                 tbl.create_unique_index("uniq_id", &["id"]).await.unwrap();
+                let id_field_id = key_id(&tbl, "id").await;
                 drop(tbl);
 
                 let resolver = Resolver {
@@ -161,7 +163,7 @@ fn main() {
                 // First, insert N rows (setup, not timed)
                 let mut insert_queries = new_map();
                 insert_queries.insert(
-                    "ins".to_string(),
+                    OpSlot(0),
                     QueryEntry {
                         op: BatchOp::Insert(InsertOp {
                             insert_into: TableRef::new("users"),
@@ -178,7 +180,7 @@ fn main() {
                     },
                 );
                 let insert_request = BatchRequest {
-                    id: QueryValue::Int(1),
+                    id: 1,
                     name: None,
                     transactional: false, // non-tx insert for fast setup
                     isolation: None,
@@ -202,12 +204,14 @@ fn main() {
 
                 let mut update_queries = new_map();
                 update_queries.insert(
-                    "upd".to_string(),
+                    OpSlot(1),
                     QueryEntry {
                         op: BatchOp::Update(shamir_query_types::write::UpdateOp {
                             update: TableRef::new("users"),
                             where_clause: Some(shamir_engine::query::filter::Filter::Gte {
-                                field: vec!["id".to_string()],
+                                field: FieldTarget::Source(
+                                    IdPath::new(vec![FieldId::new(id_field_id).unwrap()]).unwrap(),
+                                ),
                                 value: shamir_engine::query::filter::FilterValue::Int(0),
                             }),
                             set: update_values,
@@ -221,7 +225,7 @@ fn main() {
                     },
                 );
                 let update_request = BatchRequest {
-                    id: QueryValue::Int(2),
+                    id: 2,
                     name: None,
                     transactional: true, // TRANSACTIONAL UPDATE (the measured path)
                     isolation: None,

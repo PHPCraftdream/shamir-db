@@ -4,6 +4,7 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::filter;
 use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
+use shamir_query_builder::write::FieldResolver;
 use shamir_query_types::admin::FkAction;
 use shamir_types::access::Actor;
 
@@ -39,7 +40,7 @@ async fn explicit_snapshot_restrict_race_closed_via_ri_barrier() {
     // row referencing the SAME parent, fired at the exact after-scan /
     // before-commit seam (resolve_repo ordinal 2).
     let mut wb = Batch::new();
-    wb.id("writer");
+    wb.id(0_u64);
     wb.try_insert(
         "ins_child_race",
         write::insert("child").row(
@@ -256,7 +257,7 @@ async fn run_explicit_snapshot_delete_race(action: FkAction, writer_parent_id: i
     // Arm the injected writer: a concurrent autocommit insert of a NEW child
     // row, fired at resolve_repo ordinal 2.
     let mut wb = Batch::new();
-    wb.id("writer");
+    wb.id(0_u64);
     wb.try_insert(
         "ins_child_race",
         write::insert("child").row(
@@ -378,6 +379,7 @@ async fn explicit_snapshot_set_null_race_closed_via_ri_barrier() {
 async fn explicit_snapshot_on_update_race_closed_via_ri_barrier() {
     let (resolver, repo) = setup_race_test_on_update(FkAction::Cascade).await;
     let scope = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
+    let field_scope: Rc<dyn FieldResolver> = Rc::new((*scope).clone());
 
     // Seed the parent row with id=1.
     let mut b = Batch::new();
@@ -403,7 +405,7 @@ async fn explicit_snapshot_on_update_race_closed_via_ri_barrier() {
     // The non-referencing child still touches the child table, so the
     // barrier's `TableScan { table_token }` dep catches it at Phase 2-bis.
     let mut wb = Batch::new();
-    wb.id("writer");
+    wb.id(0_u64);
     wb.try_insert(
         "ins_child_race",
         write::insert("child").row(
@@ -437,7 +439,7 @@ async fn explicit_snapshot_on_update_race_closed_via_ri_barrier() {
         write::update("parent")
             .where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap())
             .set(doc().set("id", 2).unwrap())
-            .scoped(Rc::clone(&scope)),
+            .scoped(Rc::clone(&field_scope)),
     )
     .unwrap();
     let exec_resp = execute_in_open_tx(
@@ -621,6 +623,7 @@ async fn quiescent_explicit_snapshot_on_update_does_not_spuriously_abort() {
     for trial in 0..30u32 {
         let (resolver, repo) = setup_race_test_on_update(FkAction::Cascade).await;
         let scope = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
+        let field_scope: Rc<dyn FieldResolver> = Rc::new((*scope).clone());
 
         let mut b = Batch::new();
         b.id(1);
@@ -648,7 +651,7 @@ async fn quiescent_explicit_snapshot_on_update_does_not_spuriously_abort() {
             write::update("parent")
                 .where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap())
                 .set(doc().set("id", 2).unwrap())
-                .scoped(Rc::clone(&scope)),
+                .scoped(Rc::clone(&field_scope)),
         )
         .unwrap();
         let exec_resp = execute_in_open_tx(

@@ -53,8 +53,9 @@ use crate::repo::RepoInstance;
 use crate::table::TableConfig;
 use crate::table::TableManager;
 use shamir_engine_repo::repo_types::BoxRepo;
-use shamir_query_builder::write::field_dictionary::{FieldId, LocalFieldDictionary};
+use shamir_query_builder::write::field_dictionary::LocalFieldDictionary;
 use shamir_query_builder::Query;
+use shamir_query_types::read::FieldId;
 use shamir_storage::storage_in_memory::InMemoryRepo;
 use shamir_types::types::common::new_map;
 use std::rc::Rc;
@@ -262,7 +263,7 @@ async fn f72_sorted_index_planner_invisible_during_backfill() {
             .unwrap();
     }
 
-    let hook = Arc::new(crate::table::index2_backfill_hook::BackfillPauseHook::new());
+    let hook = Arc::new(BackfillPauseHook::new());
     tbl.set_create_sorted_index_backfill_hook(Some(Arc::clone(&hook)));
 
     // Spawn the create; it registers the def at `Building`, then parks

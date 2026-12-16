@@ -130,6 +130,7 @@ mod wire {
     use super::FilterValue;
     use crate::ops::write::operand::DVal;
     use crate::read::filter::filter_enum::Row10NavStepsOwned;
+    use crate::read::filter::filter_value::ReactiveEventField;
     use crate::read::filter::{Cond, FilterExpr, FnCall};
     use crate::read::{BindingSlot, FieldTarget, RefStep};
     use crate::wire::codec::external_enum::{
@@ -299,6 +300,85 @@ mod wire {
         }
     }
 
+    struct ReactiveEventFieldWire(ReactiveEventField);
+
+    impl<'de> Deserialize<'de> for ReactiveEventFieldWire {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct ReactiveEventFieldVisitor;
+
+            impl<'de> Visitor<'de> for ReactiveEventFieldVisitor {
+                type Value = ReactiveEventFieldWire;
+
+                fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    formatter.write_str("an unsigned reactive event field index in 0..=3")
+                }
+
+                fn visit_u8<E: Error>(self, value: u8) -> Result<Self::Value, E> {
+                    ReactiveEventField::from_index(u64::from(value))
+                        .map(ReactiveEventFieldWire)
+                        .ok_or_else(|| E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+                }
+                fn visit_u16<E: Error>(self, value: u16) -> Result<Self::Value, E> {
+                    ReactiveEventField::from_index(u64::from(value))
+                        .map(ReactiveEventFieldWire)
+                        .ok_or_else(|| E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+                }
+                fn visit_u32<E: Error>(self, value: u32) -> Result<Self::Value, E> {
+                    ReactiveEventField::from_index(u64::from(value))
+                        .map(ReactiveEventFieldWire)
+                        .ok_or_else(|| E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+                }
+                fn visit_u64<E: Error>(self, value: u64) -> Result<Self::Value, E> {
+                    ReactiveEventField::from_index(value)
+                        .map(ReactiveEventFieldWire)
+                        .ok_or_else(|| E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+                }
+                fn visit_i8<E: Error>(self, _: i8) -> Result<Self::Value, E> {
+                    Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+                }
+                fn visit_i16<E: Error>(self, _: i16) -> Result<Self::Value, E> {
+                    Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+                }
+                fn visit_i32<E: Error>(self, _: i32) -> Result<Self::Value, E> {
+                    Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+                }
+                fn visit_i64<E: Error>(self, _: i64) -> Result<Self::Value, E> {
+                    Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+                }
+                fn visit_i128<E: Error>(self, _: i128) -> Result<Self::Value, E> {
+                    Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+                }
+                fn visit_u128<E: Error>(self, value: u128) -> Result<Self::Value, E> {
+                    u64::try_from(value)
+                        .ok()
+                        .and_then(ReactiveEventField::from_index)
+                        .map(ReactiveEventFieldWire)
+                        .ok_or_else(|| E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+                }
+                fn visit_str<E: Error>(self, _: &str) -> Result<Self::Value, E> {
+                    Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+                }
+                fn visit_borrowed_str<E: Error>(self, _: &'de str) -> Result<Self::Value, E> {
+                    Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+                }
+                fn visit_string<E: Error>(self, _: String) -> Result<Self::Value, E> {
+                    Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+                }
+                fn visit_bytes<E: Error>(self, _: &[u8]) -> Result<Self::Value, E> {
+                    Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+                }
+                fn visit_borrowed_bytes<E: Error>(self, _: &'de [u8]) -> Result<Self::Value, E> {
+                    Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+                }
+                fn visit_byte_buf<E: Error>(self, _: Vec<u8>) -> Result<Self::Value, E> {
+                    Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+                }
+            }
+
+            deserializer.deserialize_any(ReactiveEventFieldVisitor)
+        }
+    }
+
     struct BinaryBytes(Vec<u8>);
 
     impl<'de> Deserialize<'de> for BinaryBytes {
@@ -334,7 +414,7 @@ mod wire {
         fn unit<E: Error>(self, id: u64) -> Result<FilterValue, E> {
             if id == 0 {
                 Ok(FilterValue::Null)
-            } else if id <= 15 {
+            } else if id <= 16 {
                 Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
             } else {
                 Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
@@ -366,7 +446,7 @@ mod wire {
             self.unit(id)
         }
         fn visit_u128<E: Error>(self, id: u128) -> Result<Self::Value, E> {
-            if id <= 15 {
+            if id <= 16 {
                 Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
             } else {
                 Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
@@ -435,6 +515,9 @@ mod wire {
                         })
                         .map_err(A::Error::custom)
                 }),
+                16 => map
+                    .next_value::<Single<ReactiveEventFieldWire>>()
+                    .map(|Single(ReactiveEventFieldWire(field))| FilterValue::Reactive { field }),
                 _ => return Err(A::Error::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER)),
             }?;
             if map.next_key::<IgnoredAny>()?.is_some() {

@@ -3,13 +3,18 @@
 //! Tests for the OS-thread-based watchdog that logs stuck batch ops while
 //! they're still running.
 
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use shamir_query_types::batch::{BatchOp, BatchRequest, QueryEntry, ResultEncoding};
+use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
+use shamir_query_types::batch::{BatchLimits, BatchOp, BatchRequest, QueryEntry, ResultEncoding};
 use shamir_query_types::call::CallOp;
+use shamir_query_types::read::{FieldId, OpSlot, QueryResultValue};
+use shamir_query_types::write::DVal;
+use shamir_storage::error::{DbError, DbResult};
 use shamir_types::access::Actor;
-use shamir_types::types::common::new_map;
+use shamir_types::types::common::{new_map, TMap};
 
 use crate::db_instance::db_instance::DbInstance;
 use crate::query::batch::executor_traits::FunctionInvoker;
@@ -17,14 +22,25 @@ use crate::query::batch::{
     execute_batch_unchecked as execute_batch, register_op_watchdog, BatchError, IN_ITER_SYNC,
     REGISTRY, THREAD_SPAWN_COUNT,
 };
+use crate::query::batch::{BatchResolver, TableResolver};
 use crate::query::read::QueryResult;
 use crate::query::TableRef;
 use crate::repo::repo_types::BoxRepoFactory;
 use crate::repo::RepoConfig;
-use crate::table::TableConfig;
+use crate::table::{TableConfig, TableManager};
+use crate::tx::RepoCore;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::query::Query;
-use shamir_query_builder::write::doc;
+use shamir_query_builder::write::{doc, insert};
+
+/// Test dictionary scope for the fluent builders: bare scans and the
+/// seeded `name`/`age` columns are the only textual spellings used here.
+fn scope() -> Rc<dyn FieldResolver> {
+    let mut dict = LocalFieldDictionary::new();
+    dict.touch("name", FieldId::new(1).unwrap()).unwrap();
+    dict.touch("age", FieldId::new(2).unwrap()).unwrap();
+    Rc::new(dict)
+}
 
 // ============================================================================
 // Log capture helper
@@ -99,25 +115,14 @@ impl FunctionInvoker for SlowFunctionInvoker {
         &self,
         op: &CallOp,
         _actor: &Actor,
-        _resolved_refs: &shamir_types::types::common::TMap<String, QueryResult>,
+        _resolved_refs: &TMap<String, QueryResult>,
     ) -> Result<QueryResult, BatchError> {
         // Simulate a slow function by sleeping before returning.
         tokio::time::sleep(self.delay).await;
         // Return a dummy result.
-        Ok(QueryResult {
-            value: Some(shamir_types::types::value::QueryValue::Bin(
-                format!("called {}", op.call).into_bytes(),
-            )),
-            records: vec![],
-            stats: None,
-            pagination: None,
-            explain: None,
-            skipped: false,
-            versions: None,
-            corrupt_records: vec![],
-            op_id: None,
-            ..QueryResult::default()
-        })
+        Ok(QueryResult::with_value(QueryResultValue::Call(
+            DVal::Binary(format!("called {}", op.call).into_bytes()),
+        )))
     }
 }
 
@@ -131,27 +136,19 @@ struct TestResolver {
 }
 
 #[async_trait::async_trait]
-impl crate::query::batch::TableResolver for TestResolver {
-    async fn resolve(
-        &self,
-        table_ref: &TableRef,
-    ) -> shamir_storage::error::DbResult<crate::table::TableManager> {
+impl TableResolver for TestResolver {
+    async fn resolve(&self, table_ref: &TableRef) -> DbResult<TableManager> {
         self.db.get_table(&self.repo, &table_ref.table).await
     }
 }
 
 #[async_trait::async_trait]
-impl crate::query::batch::BatchResolver for TestResolver {
-    async fn resolve_repo(
-        &self,
-        _repo_name: &str,
-    ) -> shamir_storage::error::DbResult<crate::tx::RepoCore> {
+impl BatchResolver for TestResolver {
+    async fn resolve_repo(&self, _repo_name: &str) -> DbResult<RepoCore> {
         self.db
             .get_repo(&self.repo)
             .map(|repo| repo.core.clone())
-            .ok_or_else(|| {
-                shamir_storage::error::DbError::NotFound(format!("repo '{}' not found", self.repo))
-            })
+            .ok_or_else(|| DbError::NotFound(format!("repo '{}' not found", self.repo)))
     }
 }
 
@@ -301,7 +298,7 @@ async fn watchdog_warns_while_slow_op_still_running() {
 
     let mut queries = new_map();
     queries.insert(
-        "slow_call".to_string(),
+        OpSlot(0),
         QueryEntry {
             op: BatchOp::Call(CallOp {
                 call: "slow_function".to_string(),
@@ -316,7 +313,7 @@ async fn watchdog_warns_while_slow_op_still_running() {
     );
 
     let req = BatchRequest {
-        id: shamir_types::types::value::QueryValue::Int(1),
+        id: 1,
         name: None,
         transactional: false,
         isolation: None,
@@ -326,7 +323,7 @@ async fn watchdog_warns_while_slow_op_still_running() {
         queries,
         return_all: true,
         return_only: None,
-        limits: shamir_query_types::batch::BatchLimits::default(),
+        limits: BatchLimits::default(),
         interner_epochs: Default::default(),
         result_encoding: ResultEncoding::default(),
     };
@@ -339,7 +336,7 @@ async fn watchdog_warns_while_slow_op_still_running() {
     tokio::spawn(async move {
         let result = execute_batch(
             &req,
-            resolver.as_ref() as &dyn crate::query::batch::BatchResolver,
+            resolver.as_ref() as &dyn BatchResolver,
             None,
             Some(invoker.as_ref()),
             Actor::System,
@@ -355,8 +352,13 @@ async fn watchdog_warns_while_slow_op_still_running() {
 
     // Assert: the warning must have appeared by now, BEFORE the op completes.
     assert!(
-        log_sink.contains("slow_call"),
+        log_sink.contains("batch op"),
         "Watchdog warning should appear before slow op completes. Logs: {:?}",
+        log_sink.logs.lock().unwrap()
+    );
+    assert!(
+        log_sink.contains("still running"),
+        "Watchdog warning should be the stuck-op scan warning. Logs: {:?}",
         log_sink.logs.lock().unwrap()
     );
 
@@ -397,7 +399,7 @@ async fn watchdog_no_false_positive_for_fast_ops() {
 
     let mut queries = new_map();
     queries.insert(
-        "fast_call".to_string(),
+        OpSlot(0),
         QueryEntry {
             op: BatchOp::Call(CallOp {
                 call: "fast_function".to_string(),
@@ -412,7 +414,7 @@ async fn watchdog_no_false_positive_for_fast_ops() {
     );
 
     let req = BatchRequest {
-        id: shamir_types::types::value::QueryValue::Int(2),
+        id: 2,
         name: None,
         transactional: false,
         isolation: None,
@@ -422,7 +424,7 @@ async fn watchdog_no_false_positive_for_fast_ops() {
         queries,
         return_all: true,
         return_only: None,
-        limits: shamir_query_types::batch::BatchLimits::default(),
+        limits: BatchLimits::default(),
         interner_epochs: Default::default(),
         result_encoding: ResultEncoding::default(),
     };
@@ -437,7 +439,7 @@ async fn watchdog_no_false_positive_for_fast_ops() {
 
     // Assert: NO warning should appear for fast ops.
     assert!(
-        !log_sink.contains("fast_call"),
+        !log_sink.contains("batch op"),
         "Watchdog should NOT warn about fast ops. Logs: {:?}",
         log_sink.logs.lock().unwrap()
     );
@@ -470,7 +472,7 @@ async fn watchdog_warns_exactly_once_per_stuck_op() {
 
     let mut queries = new_map();
     queries.insert(
-        "stuck_call".to_string(),
+        OpSlot(0),
         QueryEntry {
             op: BatchOp::Call(CallOp {
                 call: "stuck_function".to_string(),
@@ -485,7 +487,7 @@ async fn watchdog_warns_exactly_once_per_stuck_op() {
     );
 
     let req = BatchRequest {
-        id: shamir_types::types::value::QueryValue::Int(3),
+        id: 3,
         name: None,
         transactional: false,
         isolation: None,
@@ -495,7 +497,7 @@ async fn watchdog_warns_exactly_once_per_stuck_op() {
         queries,
         return_all: true,
         return_only: None,
-        limits: shamir_query_types::batch::BatchLimits::default(),
+        limits: BatchLimits::default(),
         interner_epochs: Default::default(),
         result_encoding: ResultEncoding::default(),
     };
@@ -613,12 +615,14 @@ async fn watchdog_no_warnings_for_normal_ops() {
     // Seed data.
     let mut b = Batch::new();
     b.id(1);
-    b.insert(
+    b.try_insert(
         "insert",
-        shamir_query_builder::write::insert("users")
+        insert("users")
             .row(doc().set("name", "Alice").unwrap().set("age", 30).unwrap())
             .row(doc().set("name", "Bob").unwrap().set("age", 25).unwrap()),
-    );
+        scope().as_ref(),
+    )
+    .unwrap();
     let seed_req = b.build();
     execute_batch(&seed_req, &resolver, None, None, Actor::System, "test")
         .await
@@ -627,14 +631,15 @@ async fn watchdog_no_warnings_for_normal_ops() {
     // Read back.
     let mut b = Batch::new();
     b.id(2);
-    b.query("users", Query::from("users"));
+    b.try_query("users", Query::from("users").with_scope(scope()))
+        .unwrap();
     let req = b.build();
 
     let result = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
 
-    assert_eq!(result.results["users"].records.len(), 2);
+    assert_eq!(result.results[&OpSlot(0)].records.len(), 2);
 
     // Wait for any potential watchdog polling.
     tokio::time::sleep(Duration::from_millis(200)).await;
