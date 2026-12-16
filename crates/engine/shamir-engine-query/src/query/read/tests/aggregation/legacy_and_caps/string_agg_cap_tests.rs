@@ -15,8 +15,8 @@ use crate::query::read::aggregate::{apply_aggregate_all_with_context, try_apply_
 use crate::query::read::{GroupBy, Select};
 
 /// Field id for a test field name (ids start at 1).
-fn fid(interner: &Interner, name: &str) -> FieldId {
-    FieldId::new(interner.touch_ind(name).unwrap().into_key().id()).expect("nonzero test field id")
+fn fid(interner: &Interner, name: &str) -> u64 {
+    interner.touch_ind(name).unwrap().into_key().id()
 }
 
 fn field_agg(name: &str, interner: &Interner) -> AggregateField {

@@ -36,8 +36,8 @@ fn selection(items: impl IntoIterator<Item = SelectItem>) -> Select {
 }
 
 /// Field id for a test field name (ids start at 1).
-fn fid(interner: &Interner, name: &str) -> FieldId {
-    FieldId::new(interner.touch_ind(name).unwrap().into_key().id()).expect("nonzero test field id")
+fn fid(interner: &Interner, name: &str) -> u64 {
+    interner.touch_ind(name).unwrap().into_key().id()
 }
 
 /// `$ref` to a one-segment source path.

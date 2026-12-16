@@ -24,9 +24,9 @@
 use std::sync::Arc;
 
 use shamir_funclib::scalar_resolver::ScalarResolver;
+use shamir_query_types::read::FieldTarget;
 use shamir_types::core::interner::Interner;
 use shamir_types::types::common::{new_map, TMap};
-use shamir_query_types::read::FieldTarget;
 use shamir_types::types::value::{InnerValue, QueryValue};
 
 use crate::query::filter::eval::resolve_filter_query;

@@ -19,8 +19,8 @@ use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::{InnerValue, QueryValue};
 
 /// Numeric field id of a test field name.
-fn fid_of(interner: &Interner, name: &str) -> FieldId {
-    FieldId::new(intern(interner, name)).expect("nonzero test id")
+fn fid_of(interner: &Interner, name: &str) -> u64 {
+    intern(interner, name)
 }
 
 /// Numeric one-segment aggregate-field path.
