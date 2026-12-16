@@ -44,13 +44,16 @@ fn assert_decimal(value: &Value, context: &str) -> String {
 /// Point the shell's profile at the bootstrap admin over TLS-TCP with the
 /// boot-created [`ROUTING_DB`] routing database and the fixture's pin.
 fn use_routing_profile(fixture: &ShellFixture) {
-    let text = profile_text(
-        "tls-tcp",
-        &fixture.tls_addr.to_string(),
-        Some("localhost"),
-        Some(ROUTING_DB),
-    )
-    .replacen("pin: <PIN>\n", &format!("pin: {}\n", fixture.pin_hex()), 1);
+    let text = super::ktav_edit::set_string(
+        &profile_text(
+            "tls-tcp",
+            &fixture.tls_addr.to_string(),
+            Some("localhost"),
+            Some(ROUTING_DB),
+        ),
+        "pin",
+        &fixture.pin_hex(),
+    );
     overwrite_profile(fixture, &text);
 }
 

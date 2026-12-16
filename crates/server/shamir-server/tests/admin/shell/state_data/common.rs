@@ -324,8 +324,11 @@ pub(super) fn insert_doc(fixture: &ShellFixture, field: &str, value: &str) -> St
 /// verified pin filled in.
 pub(super) fn scram_profile(fixture: &ShellFixture, transport: &str, address: &str) -> String {
     let sni = (transport != "ipc").then_some("localhost");
-    profile_text(transport, address, sni, Some(DB_NAME))
-        .replace("pin: <PIN>\n", &format!("pin: {}\n", fixture.pin_hex()))
+    super::ktav_edit::set_string(
+        &profile_text(transport, address, sni, Some(DB_NAME)),
+        "pin",
+        &fixture.pin_hex(),
+    )
 }
 
 /// One subprocess owns a fresh counting relay: it counts the FIRST

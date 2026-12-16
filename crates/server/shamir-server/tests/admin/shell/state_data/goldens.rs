@@ -495,8 +495,11 @@ fn no_role_user_permission_denied() {
     seed_catalogue(fixture);
     let ids = insert_rows(fixture, 1);
     let user_password = seed_shell_user(fixture);
-    let text = scram_profile(fixture, "tls-tcp", &fixture.tls_addr.to_string())
-        .replace("username: admin\n", &format!("username: {SHELL_USER}\n"));
+    let text = super::ktav_edit::set_string(
+        &scram_profile(fixture, "tls-tcp", &fixture.tls_addr.to_string()),
+        "username",
+        SHELL_USER,
+    );
     overwrite_profile(fixture, &text);
     for args in [
         vec!["status"],

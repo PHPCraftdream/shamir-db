@@ -315,6 +315,7 @@ fn inflated_scalars_end_in_typed_refusals() {
     ];
     for (idx, (from, to, valid_parse)) in cases.iter().enumerate() {
         assert!(EXAMPLE.contains(from), "producer lacks {}", from);
+        // Textual: the overflowing number text is the subject, `ktav::edit` refuses it.
         let bytes = EXAMPLE.replace(from, to);
         let moved = bytes.clone().into_bytes();
         let snapshot = moved.clone();
