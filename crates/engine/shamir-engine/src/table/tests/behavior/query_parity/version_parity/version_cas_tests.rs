@@ -708,7 +708,7 @@ async fn non_cas_snapshot_writes_to_different_keys_do_not_serialize() {
         let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
             shamir_types::types::common::new_map();
         let ctx = FilterContext::new(interner, &refs);
-        tbl_a
+        let wr_a = tbl_a
             .execute_update_tx(
                 &op_a,
                 &ctx,
@@ -719,7 +719,8 @@ async fn non_cas_snapshot_writes_to_different_keys_do_not_serialize() {
             )
             .await
             .unwrap();
-        repo_a.commit_tx(tx).await
+        let committed = repo_a.commit_tx(tx).await;
+        (wr_a.affected, committed)
     });
 
     let task_b = tokio::spawn(async move {
@@ -728,7 +729,7 @@ async fn non_cas_snapshot_writes_to_different_keys_do_not_serialize() {
         let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
             shamir_types::types::common::new_map();
         let ctx = FilterContext::new(interner, &refs);
-        tbl_b
+        let wr_b = tbl_b
             .execute_update_tx(
                 &op_b,
                 &ctx,
@@ -739,7 +740,8 @@ async fn non_cas_snapshot_writes_to_different_keys_do_not_serialize() {
             )
             .await
             .unwrap();
-        repo_b.commit_tx(tx).await
+        let committed = repo_b.commit_tx(tx).await;
+        (wr_b.affected, committed)
     });
 
     let joined = tokio::time::timeout(
@@ -753,6 +755,21 @@ async fn non_cas_snapshot_writes_to_different_keys_do_not_serialize() {
          CRIT-4 guard widening incorrectly took the lock for an empty cas_set",
     );
     let (res_a, res_b) = joined;
-    res_a.unwrap().expect("writer a must commit");
-    res_b.unwrap().expect("writer b must commit");
+    // Each writer's OWN WriteResult is the per-writer oracle: the update
+    // must have matched exactly its one row, and the commit must succeed.
+    // A successful commit alone would not prove the writer touched the
+    // intended row (a filter miss committing zero rows would still
+    // "commit" successfully).
+    let (affected_a, commit_a) = res_a.expect("writer a task must not panic");
+    let (affected_b, commit_b) = res_b.expect("writer b task must not panic");
+    assert_eq!(
+        affected_a, 1,
+        "writer a's update must affect exactly the one 'alice' row"
+    );
+    assert_eq!(
+        affected_b, 1,
+        "writer b's update must affect exactly the one 'bob' row"
+    );
+    commit_a.expect("writer a must commit");
+    commit_b.expect("writer b must commit");
 }

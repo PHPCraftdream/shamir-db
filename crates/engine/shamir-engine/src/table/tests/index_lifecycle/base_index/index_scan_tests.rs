@@ -41,7 +41,7 @@ async fn setup_table_with_index() -> crate::table::TableManager {
             ("name", QueryValue::Str("Bob".into())),
             ("age", QueryValue::Int(25)),
             ("status", QueryValue::Str("active".into())),
-            ("city", QueryValue::Str("LA".into())),
+            ("city", QueryValue::Str("NYC".into())),
         ],
         vec![
             ("name", QueryValue::Str("Carol".into())),
@@ -207,7 +207,10 @@ async fn test_read_composite_index() {
 
     let result = table.read(&query, &ctx).await.unwrap();
 
-    assert_eq!(extract_names_from_result(&result), vec!["Bob", "Dave"]);
+    // Only Dave remains in LA among active rows: Bob was moved to NYC in
+    // the fixture so the DISTINCT+LIMIT test below has a duplicate group
+    // in the head of the scan order.
+    assert_eq!(extract_names_from_result(&result), vec!["Dave"]);
     // Should use the composite index
     assert_eq!(
         result.stats.as_ref().unwrap().index_used,
@@ -788,18 +791,23 @@ async fn test_distinct_with_limit_falls_back_and_sees_all_rows() {
         new_map();
     let ctx = FilterContext::new(interner, &refs);
 
-    // status=active has 3 records in 2 cities (NYC, LA, LA) → DISTINCT
-    // city yields 2 unique cities. If LIMIT were wrongly pushed BEFORE
-    // DISTINCT, a LIMIT of 1 in the raw scan would project a single
-    // city and DISTINCT would never see the second one — but the
-    // expectation here is the post-DISTINCT page: still up to 2 rows.
+    // status=active has 3 records whose cities are NYC, NYC, LA in scan
+    // (insertion) order → DISTINCT city yields 2 unique cities {LA, NYC}.
+    // The duplicate group sits at the HEAD of the scan, so the fixture is
+    // discriminating: if LIMIT were wrongly pushed BEFORE DISTINCT, the
+    // raw scan would stop after the first two rows (NYC, NYC) and DISTINCT
+    // would collapse them to a SINGLE city — one row instead of two, a
+    // strictly smaller result that the assertion below refuses. (With 3
+    // active rows, any fixture with all-distinct cities and LIMIT < unique
+    // output is NOT discriminating: a pre-DISTINCT LIMIT then truncates to
+    // `limit` already-unique rows and both orders return `limit` rows.)
     let scope = scope(&table).await;
     let q: ReadQuery = Query::from("users")
         .with_scope(scope)
         .where_eq("status", "active")
         .select(["city"])
         .distinct()
-        .limit(5)
+        .limit(2)
         .build()
         .expect("query lowers through scope");
     let r = table.read(&q, &ctx).await.unwrap();

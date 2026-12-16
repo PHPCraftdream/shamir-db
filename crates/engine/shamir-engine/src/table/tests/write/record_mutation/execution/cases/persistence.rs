@@ -181,6 +181,19 @@ async fn test_interner_persisted_after_insert() {
         .iter()
         .map(|r| r.id.expect("insert result must carry the record id"))
         .collect();
+    // Guard the zip below: exactly TWO rows were inserted, each result
+    // entry carries an id, and the ids are DISTINCT — otherwise the
+    // zip would silently verify fewer rows than the write claimed.
+    assert_eq!(
+        result.records.len(),
+        2,
+        "insert must report exactly two rows"
+    );
+    assert_eq!(rids.len(), 2, "both insert results must carry a record id");
+    assert_ne!(
+        rids[0], rids[1],
+        "the two inserted rows must have distinct record ids"
+    );
 
     // Crash: drop WITHOUT any shutdown flush — durability comes solely
     // from the committed DML's WAL interner delta.

@@ -29,11 +29,15 @@
 
 use crate::table::{PostBarrierPreWriteHook, TEST_POST_BARRIER_PRE_WRITE_HOOK};
 use shamir_storage::storage_in_memory::InMemoryStore;
+#[cfg(feature = "fjall")]
+use shamir_storage::types::Repo;
 use shamir_storage::types::Store;
 use tokio::sync::Notify;
 
 use std::sync::Arc;
 use std::time::Duration;
+#[cfg(feature = "fjall")]
+use tempfile::TempDir;
 
 use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
@@ -308,51 +312,154 @@ async fn functional_backfill_indexes_preexisting_rows() {
 // Finding 2 — crash-orphan-id-reuse
 // ============================================================================
 
-/// Simulate a crash mid-create (id allocated, reserve-persist done, but the
-/// final metadata save never completed) followed by a restart, and assert the
-/// interrupted id is NOT handed out again.
+/// Disk-backed fjall fixture: a real `RepoInstance` over a tempdir with
+/// `BoxRepoFactory::fjall_raw` (bit-for-bit on-disk semantics, no MemBuffer
+/// buffering window). Built on the UNRECOVERED test-only constructor so the
+/// reopen below is a genuine restart over the persisted image, not a
+/// recovery-flushed one. The `TempDir` is declared before the repo handle,
+/// so it is dropped LAST and the on-disk image outlives every handle.
+#[cfg(feature = "fjall")]
+async fn disk_people_repo(backing: &std::path::Path) -> RepoInstance {
+    RepoInstance::from_factory_for_recovery_test(
+        "default".into(),
+        shamir_engine_repo::repo_types::BoxRepoFactory::fjall_raw(backing.to_path_buf()),
+        vec![TableConfig::new("people")],
+    )
+    .await
+    .unwrap()
+}
+
+/// Bounded-retry unrecovered reopen over the SAME backing directory: the
+/// fjall file lock releases lazily after the previous handles drop.
+#[cfg(feature = "fjall")]
+async fn reopen_disk_people_repo_unrecovered(backing: &std::path::Path) -> RepoInstance {
+    let mut repo = None;
+    for _attempt in 0..50 {
+        match RepoInstance::from_factory_for_recovery_test(
+            "default".into(),
+            shamir_engine_repo::repo_types::BoxRepoFactory::fjall_raw(backing.to_path_buf()),
+            vec![TableConfig::new("people")],
+        )
+        .await
+        {
+            Ok(opened) => {
+                repo = Some(opened);
+                break;
+            }
+            Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+        }
+    }
+    repo.expect("unrecovered reopen must succeed within the retry bound")
+}
+
+/// Simulate a crash mid-CREATE (real `create_index_v2`, deterministically
+/// interrupted at the backfill→register window) followed by a restart, and
+/// assert the reserved id is NOT handed out again and the `Building`
+/// descriptor is still on disk.
 ///
-/// The reserve-persist added by the fix (immediately after `allocate_id()`)
-/// advances the durable `next_id` watermark BEFORE backfill, so a reopen
-/// restores `next_id` PAST the dead id — it can never be reallocated.
+/// Production ordering (see `write_domain_index_admitted`): the FIRST
+/// `save_index2_metadata_with_pending` — which both advances the durable
+/// `next_id` watermark past the reserved id (#534 finding 2) and persists
+/// the in-flight `Building` descriptor as the crash-restart marker (F-50
+/// Step 3b) — runs BEFORE the backfill and the `create_index2_backfill_hook`
+/// park point. Aborting the parked create therefore leaves exactly the
+/// interrupted-CREATE disk state: reservation + `Building` descriptor
+/// persisted, final `Ready` persist never run.
 ///
-/// We drive the persistence + reopen paths directly (no full engine restart is
-/// needed): the fix's guarantee is entirely captured by "the watermark was
-/// persisted before the crash point", which `save_index2_metadata` /
-/// `load_index2_metadata` / `set_next_id` embody.
+/// The store is a REAL disk-backed fjall repo over a tempdir: every handle
+/// is dropped to simulate the interrupted process (no flush, no shutdown
+/// path), and the "restart" is a genuine unrecovered reopen of the same
+/// directory. The persisted metadata is read back through
+/// `seed_backing_repo()`'s raw backing repo (`__info__people` store), not
+/// through any surviving in-memory state.
+#[cfg(feature = "fjall")]
 #[tokio::test]
 async fn crashed_index2_id_is_not_reallocated_after_restart() {
-    let info_store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
+    let dir = TempDir::new().unwrap();
+    let backing = dir.path().join("repo");
+    std::fs::create_dir_all(&backing).unwrap();
 
-    // --- "process 1": allocate an id and reserve it durably (the fix). ---
-    let reg1 = shamir_index::IndexRegistry::new();
-    let crashed_id = reg1.allocate_id(); // e.g. 1
-                                         // Finding-2 fix: persist the reserved next_id watermark BEFORE any
-                                         // backfill/register would run.
-    shamir_index::persistence::save_index2_metadata(&reg1, &info_store)
+    // --- "process 1": run a REAL create_index_v2 and interrupt it. ---
+    let repo = disk_people_repo(&backing).await;
+    let tbl = repo.get_table("people").await.unwrap();
+    let name_field = key_id(&tbl, "name").await;
+    let _pre = tbl
+        .insert(&record_with_str(name_field, "Alice"))
         .await
         .unwrap();
-    // ...then the process "crashes" — the new backend is NEVER inserted and the
-    // FINAL save (post-register) never happens.
 
-    // --- "process 2": restart restores next_id from persisted metadata. ---
-    let reg2 = shamir_index::IndexRegistry::new();
+    // Install the deterministic pause hook: the create parks after the
+    // reservation/Building persist AND the backfill, BEFORE registry
+    // registration and the final Ready persist.
+    let hook = Arc::new(BackfillPauseHook::new());
+    tbl.set_create_index2_backfill_hook(Some(Arc::clone(&hook)));
+
+    let tbl_create = tbl.clone();
+    let create_name_id = key_id(&tbl, "name").await;
+    let create = tokio::spawn(async move {
+        tbl_create
+            .create_index_v2(&functional_lower_op("lower_name", "people", create_name_id))
+            .await
+    });
+    hook.wait_until_parked().await;
+
+    // Interrupt: abort the parked create — the final `Ready` persist and the
+    // registry insert never run. Awaiting the cancelled join is intentional:
+    // it guarantees the task's guards (unique_write_lock, domain permit) are
+    // fully dropped before we simulate the crash.
+    create.abort();
+    let _ = create.await;
+
+    // Crash: drop every handle WITHOUT any flush or shutdown path.
+    drop(tbl);
+    drop(repo);
+
+    // --- "process 2": genuine unrecovered reopen over the same image. ---
+    let repo2 = reopen_disk_people_repo_unrecovered(&backing).await;
+    let info_store = repo2
+        .seed_backing_repo()
+        .store_get("__info__people")
+        .await
+        .unwrap();
     let (_envelope_version, persisted) =
         shamir_index::persistence::load_index2_metadata(&info_store)
             .await
             .unwrap()
-            .expect("reserved metadata must have been persisted");
-    reg2.set_next_id(persisted.next_id);
+            .expect("the interrupted create's reservation must be on disk");
 
-    // The next allocation MUST NOT reuse the crashed id.
-    let next = reg2.allocate_id();
+    // The Building descriptor survived: reserved id, name, and the
+    // crash-restart marker state that a later open uses to self-heal.
+    assert_eq!(
+        persisted.descriptors.len(),
+        1,
+        "exactly the interrupted index's descriptor must be persisted"
+    );
+    let descriptor = &persisted.descriptors[0];
+    assert_eq!(descriptor.name, "lower_name");
+    let reserved_id = descriptor.id;
+    assert_eq!(
+        descriptor.state,
+        shamir_index::state::IndexState::Building,
+        "the interrupted create's descriptor must still be Building on disk"
+    );
+    // The durable watermark advanced PAST the reserved id.
+    assert!(
+        persisted.next_id > reserved_id,
+        "next_id watermark must have advanced past the reserved id"
+    );
+
+    // A fresh registry seeded with the persisted watermark must never hand
+    // out the interrupted id again.
+    let reg = shamir_index::IndexRegistry::new();
+    reg.set_next_id(persisted.next_id);
+    let next = reg.allocate_id();
     assert_ne!(
-        next, crashed_id,
-        "a crashed-and-never-registered index2 id must not be reallocated after restart"
+        next, reserved_id,
+        "an interrupted-create index2 id must not be reallocated after restart"
     );
     assert!(
-        next > crashed_id,
-        "next_id watermark must have advanced past the crashed id"
+        next > reserved_id,
+        "next_id watermark must have advanced past the interrupted id"
     );
 }
 
