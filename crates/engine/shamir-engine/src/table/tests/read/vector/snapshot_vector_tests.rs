@@ -1,10 +1,12 @@
 //! B04b: independent fixture oracle, ordered commits, no sleeps or indexed oracle.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
+use shamir_query_builder::write::field_dictionary::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::{ddl, filter, Query};
 use shamir_query_types::batch::BatchOp;
-use shamir_query_types::read::ReadQuery;
+use shamir_query_types::read::{FieldId, FieldTarget, OrderByItem, ReadQuery};
 use shamir_storage::error::DbError;
 use shamir_storage::storage_in_memory::InMemoryRepo;
 use shamir_tx::{IsolationLevel, TxContext};
@@ -35,6 +37,26 @@ async fn row(table: &TableManager, score: i64, vector: &[f32], keep: bool) -> In
     InnerValue::Map(map)
 }
 
+async fn scope(table: &TableManager, fields: &[&str]) -> Rc<LocalFieldDictionary> {
+    let interner = table.interner().get().await.unwrap();
+    let pairs: Vec<(&str, FieldId)> = fields
+        .iter()
+        .map(|name| {
+            (
+                *name,
+                FieldId::new(
+                    interner
+                        .get_ind(name)
+                        .unwrap_or_else(|| panic!("field {name:?} not interned for test query"))
+                        .id(),
+                )
+                .expect("nonzero field id"),
+            )
+        })
+        .collect();
+    Rc::new(LocalFieldDictionary::from_pairs(pairs).unwrap())
+}
+
 async fn fixture(metric: &str) -> (RepoInstance, TableManager, Vec<RecordId>) {
     let repo = RepoInstance::new(
         "b04b".into(),
@@ -43,12 +65,19 @@ async fn fixture(metric: &str) -> (RepoInstance, TableManager, Vec<RecordId>) {
     );
     repo.add_table_for_test(TableConfig::new("t"));
     let table = repo.get_table("t").await.unwrap();
+    {
+        let interner = table.interner().get().await.unwrap();
+        interner.touch_ind("embedding").unwrap();
+    }
+    table.interner().persist().await.unwrap();
+    let scope = scope(&table, &["embedding"]).await;
     let BatchOp::CreateIndex(op) = ddl::create_index("vec", "t")
         .field("embedding")
         .index_type("vector")
         .vector_dim(2)
         .vector_metric(metric)
-        .build()
+        .build(&*scope)
+        .unwrap()
     else {
         panic!("CREATE INDEX expected")
     };
@@ -72,14 +101,20 @@ async fn fixture(metric: &str) -> (RepoInstance, TableManager, Vec<RecordId>) {
     (repo, table, ids)
 }
 
-fn query(residual: bool, k: u32) -> ReadQuery {
-    let vector = filter::vector_similarity("embedding", vec![1.0, 0.0], k);
+async fn query(table: &TableManager, residual: bool, k: u32) -> ReadQuery {
+    let scope = scope(table, &["embedding", "keep", "score"]).await;
+    let vector = filter::vector_similarity(&*scope, "embedding", vec![1.0, 0.0], k).unwrap();
     let predicate = if residual {
-        filter::and([vector, filter::eq("keep", true)])
+        filter::and([vector, filter::eq(&*scope, "keep", true).unwrap()])
     } else {
         vector
     };
-    Query::from("t").select(["score"]).build().filter(predicate)
+    Query::from("t")
+        .with_scope(Rc::clone(&scope) as Rc<dyn FieldResolver>)
+        .select(["score"])
+        .build()
+        .expect("fixture query lowers through scope")
+        .filter(predicate)
 }
 
 async fn read(table: &TableManager, q: &ReadQuery, tx: Option<&TxContext>) -> QueryResult {
@@ -163,7 +198,7 @@ async fn snapshot_vector_later_commit_matrix() {
                                     .unwrap();
                             }
                         }
-                        let q = query(residual, 2);
+                        let q = query(&table, residual, 2).await;
                         let result = read(&table, &q, Some(&reader)).await;
                         let expected = match (residual, staging) {
                             (true, true) => vec![10, 1],
@@ -223,7 +258,7 @@ async fn snapshot_vector_unchanged_requires_identity_and_keeps_staging() {
                 .insert_tx(&row(&table, 10, &[0.96, 0.28], true).await, Some(&mut tx))
                 .await
                 .unwrap();
-            let result = read(&table, &query(residual, 2), Some(&tx)).await;
+            let result = read(&table, &query(&table, residual, 2).await, Some(&tx)).await;
             assert_eq!(
                 scores(&result),
                 if residual { vec![10, 1] } else { vec![0, 10] },
@@ -232,7 +267,7 @@ async fn snapshot_vector_unchanged_requires_identity_and_keeps_staging() {
             // cannot be certified even when projected values agree.
             assert!(result.stats.as_ref().unwrap().index_used.is_none());
             assert_eq!(
-                scores(&read(&table, &query(residual, 2), None).await),
+                scores(&read(&table, &query(&table, residual, 2).await, None).await),
                 if residual { vec![1, 2] } else { vec![0, 1] },
             );
         }
@@ -267,7 +302,7 @@ async fn snapshot_vector_inflight_allocation_rejects_live_graph() {
             table.mvcc_store_ref().unwrap().current_committed_version(),
             reader.snapshot_version,
         );
-        let result = read(&table, &query(false, 2), Some(&reader)).await;
+        let result = read(&table, &query(&table, false, 2).await, Some(&reader)).await;
         assert_eq!(scores(&result), vec![0, 1]);
         assert!(result.stats.as_ref().unwrap().index_used.is_none());
         // Phase 5a may publish the floor before completion/index work.
@@ -275,14 +310,14 @@ async fn snapshot_vector_inflight_allocation_rejects_live_graph() {
         // as evidence that ANN is complete.
         gate.publish_committed_max(pending.version());
         let (during_publish, _gd) = repo.begin_tx(isolation).await.unwrap();
-        let result = read(&table, &query(false, 2), Some(&during_publish)).await;
+        let result = read(&table, &query(&table, false, 2).await, Some(&during_publish)).await;
         assert_eq!(scores(&result), vec![0, 1]);
         assert!(result.stats.as_ref().unwrap().index_used.is_none());
         drop(pending);
         // After publication/completion the live graph is still missing the nearest
         // row: only the exact snapshot ranking returns the right rows.
         let (after_publish, _ga) = repo.begin_tx(isolation).await.unwrap();
-        let result = read(&table, &query(false, 2), Some(&after_publish)).await;
+        let result = read(&table, &query(&table, false, 2).await, Some(&after_publish)).await;
         assert_eq!(scores(&result), vec![0, 1]);
         assert!(result.stats.as_ref().unwrap().index_used.is_none());
     }
@@ -310,15 +345,18 @@ async fn snapshot_vector_equal_projection_cannot_certify_identity() {
         // A stale graph now picks row 2 instead of row 1. Both rows project
         // the same keep=true, so as_value-only certification accepts it.
         vb.adapter_arc().delete(ids[1]).await.unwrap();
+        let scope = scope(&table, &["embedding", "keep"]).await;
         let q = Query::from("t")
+            .with_scope(Rc::clone(&scope) as Rc<dyn FieldResolver>)
             .select(["keep"])
             .limit(1)
             .count_total(true)
             .with_version()
             .build()
+            .expect("fixture query lowers through scope")
             .filter(filter::and([
-                filter::vector_similarity("embedding", vec![1.0, 0.0], 2),
-                filter::eq("keep", true),
+                filter::vector_similarity(&*scope, "embedding", vec![1.0, 0.0], 2).unwrap(),
+                filter::eq(&*scope, "keep", true).unwrap(),
             ]));
         let result = read(&table, &q, Some(&tx)).await;
         assert_eq!(result.records.len(), 1);
@@ -347,11 +385,16 @@ async fn snapshot_vector_empty_residual_still_validates_dimension() {
         let interner = table.interner().get().await.unwrap();
         let refs = new_map();
         let ctx = FilterContext::new(interner, &refs);
+        let scope = scope(&table, &["embedding", "score"]).await;
         for k in [0, 1] {
-            let q = Query::from("t").build().filter(filter::and([
-                filter::vector_similarity("embedding", vec![1.0], k),
-                filter::eq("score", -1),
-            ]));
+            let q = Query::from("t")
+                .with_scope(Rc::clone(&scope) as Rc<dyn FieldResolver>)
+                .build()
+                .expect("fixture query lowers through scope")
+                .filter(filter::and([
+                    filter::vector_similarity(&*scope, "embedding", vec![1.0], k).unwrap(),
+                    filter::eq(&*scope, "score", -1).unwrap(),
+                ]));
             let result = table.read_tx(&q, &ctx, Some(&tx)).await;
             assert!(
                 matches!(&result, Err(DbError::Internal(message))
@@ -419,7 +462,7 @@ async fn snapshot_vector_nonfinite_batch_uses_total_order_before_topk() {
         }
         expected.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
         for k in [1, 2, 4] {
-            let result = read(&table, &query(false, k), Some(&tx)).await;
+            let result = read(&table, &query(&table, false, k).await, Some(&tx)).await;
             let expected_scores: Vec<_> = expected
                 .iter()
                 .take(k as usize)
@@ -450,11 +493,14 @@ async fn snapshot_id_order_and_keyset_matrix() {
                     if descending {
                         ids.reverse();
                     }
-                    let q = Query::from("t").select(["score"]);
+                    let scope = scope(&table, &["score"]).await;
+                    let q = Query::from("t")
+                        .with_scope(Rc::clone(&scope) as Rc<dyn FieldResolver>)
+                        .select(["score"]);
                     let q = if descending {
-                        q.order_by_desc("_id")
+                        q.order_by(OrderByItem::desc(FieldTarget::RecordIdentity))
                     } else {
-                        q.order_by_asc("_id")
+                        q.order_by(OrderByItem::asc(FieldTarget::RecordIdentity))
                     };
                     let q = if cursor {
                         q.after_with_id(
@@ -465,7 +511,8 @@ async fn snapshot_id_order_and_keyset_matrix() {
                     } else {
                         q.limit(2)
                     }
-                    .build();
+                    .build()
+                    .expect("fixture query lowers through scope");
                     let result = read(&table, &q, Some(&tx)).await;
                     let actual: Vec<_> = result
                         .records

@@ -26,7 +26,9 @@ use crate::table::record_cow::RecordCow;
 use crate::table::tests::write::record_mutation::execution::shared::write_exec_tests::setup_empty_table;
 use shamir_query_builder::write;
 use shamir_query_types::batch::ResultEncoding;
-use shamir_query_types::read::{AggFunc, AggregateField, SelectItem};
+use shamir_query_types::read::{
+    AggFunc, AggregateField, FieldId, FieldTarget, IdPath, OutputSlot, SelectItem,
+};
 use shamir_types::codecs::interned::record_view_to_query_value;
 use shamir_types::mpack;
 use shamir_types::record_view::RecordView;
@@ -181,10 +183,23 @@ async fn s_read_projection_convergence() {
     insert_alice_and_get_bytes(&table, &repo).await;
 
     let interner = table.interner().get().await.unwrap();
+
+    // Numeric field paths resolve via the interner; no text selectors exist.
+    let name_path = IdPath::new(vec![
+        FieldId::new(interner.get_ind("name").unwrap().id()).unwrap()
+    ])
+    .unwrap();
+    let city_path = IdPath::new(vec![
+        FieldId::new(interner.get_ind("city").unwrap().id()).unwrap()
+    ])
+    .unwrap();
+    let proj_select = Select::fields([
+        FieldTarget::Source(name_path),
+        FieldTarget::Source(city_path),
+    ]);
+
     let refs = new_map();
     let ctx = FilterContext::new(interner, &refs);
-
-    let proj_select = Select::fields(["name", "city"]);
 
     // --- Id path ---
     let q_id = ReadQuery::new("users").select(proj_select.clone());
@@ -299,13 +314,18 @@ async fn s_read_aggregate_falls_back_to_name() {
     let refs = new_map();
     let ctx = FilterContext::new(interner, &refs);
 
-    // Build SELECT sum(age) AS total_age.
+    // Build SELECT sum(age) — output aliases are numeric OutputSlots and the
+    // grouped-row label is derived from func + field spellings (`sum_age`).
+    let age_path = IdPath::new(vec![
+        FieldId::new(interner.get_ind("age").unwrap().id()).unwrap()
+    ])
+    .unwrap();
     let agg_select = Select {
         items: vec![SelectItem::Aggregate {
             func: AggFunc::Sum,
-            field: AggregateField::Field(vec!["age".to_string()]),
+            field: AggregateField::Field(age_path),
             input: None,
-            alias: Some("total_age".to_string()),
+            alias: OutputSlot(0),
             distinct: false,
         }],
         distinct: false,
@@ -331,7 +351,7 @@ async fn s_read_aggregate_falls_back_to_name() {
 
     // The aggregate result must be correct: sum(30, 25) == 55.
     let qv = row.as_value().into_owned();
-    assert_eq!(qv["total_age"], 55i64, "sum(age) must equal 55, got {qv:?}");
+    assert_eq!(qv["sum_age"], 55i64, "sum(age) must equal 55, got {qv:?}");
 }
 
 // ============================================================================
