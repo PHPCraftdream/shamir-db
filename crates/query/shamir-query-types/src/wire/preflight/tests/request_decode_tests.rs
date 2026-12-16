@@ -12,7 +12,7 @@
 use super::super::request_decode::{decode_db_request, RequestDecodeError};
 use crate::auth::SecretString;
 use crate::batch::{BatchOp, BatchRequest, IsolationLevel, QueryEntry, VisibilityWait};
-use crate::read::{ReadQuery, Select};
+use crate::read::{ReadQuery, ScopeTable, Select};
 use crate::wire::codec::{is_wire_mode, wire_encode, StrictIdsError};
 use crate::wire::preflight::numeric_caps::{AliasCollection, NumericPreflightError};
 use crate::wire::preflight::raw_cursor::RawCursorError;
@@ -267,6 +267,13 @@ fn samples() -> Vec<(&'static str, u8, DbRequest)> {
                 db: "db0".into(),
                 query: read_query(),
                 page_size: 10,
+                // Mandatory at v5 (§14): a nonempty fence so the numeric
+                // encode/decode round trip is symmetric (empty scopes are
+                // never emitted on the wire).
+                scopes: vec![ScopeTable {
+                    repo: "main".into(),
+                    incarnation: vec![0u8; 16],
+                }],
             },
         ),
         (
@@ -303,6 +310,10 @@ fn samples() -> Vec<(&'static str, u8, DbRequest)> {
                 repo: "main".into(),
                 table: "users".into(),
                 key: RecordId([7u8; 16]),
+                scopes: vec![ScopeTable {
+                    repo: "main".into(),
+                    incarnation: vec![0u8; 16],
+                }],
             },
         ),
     ]
