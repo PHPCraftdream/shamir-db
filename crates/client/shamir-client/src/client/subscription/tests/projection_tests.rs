@@ -5,8 +5,7 @@
 //! raw push `data` bin.
 
 use shamir_query_types::subscription_wire::{
-    decode_grant, decode_subscription_data, CheckedGrant, SubscribeGrant, SubscriptionData,
-    SubscriptionDataOp, UnsubscribeGrant,
+    decode_grant, decode_subscription_data, SubscriptionData, SubscriptionDataOp,
 };
 use shamir_query_types::write::DVal;
 
@@ -16,12 +15,6 @@ fn hex_bytes(s: &str) -> Vec<u8> {
         .step_by(2)
         .map(|i| u8::from_str_radix(&clean[i..i + 2], 16).expect("test hex literal"))
         .collect()
-}
-
-/// The local named splice projection the client really produces
-/// (`grant_splice::named_bytes`), for byte-exact assertions.
-fn named_bytes(grant: &CheckedGrant) -> Vec<u8> {
-    super::super::grant_splice::named_bytes(grant).expect("named projection encode")
 }
 
 /// Projection 1 — numeric access: the typed grant keeps the id an exact
@@ -55,52 +48,6 @@ fn numeric_projection_keeps_exact_u64_ids() {
         panic!("expected tag 10");
     };
     assert_eq!(grant.sub_id, u64::MAX);
-}
-
-/// Projection 2 — named local bytes: the local named splice projection
-/// (`grant_splice::named_bytes`) for the same input is byte-exact
-/// (§1 named grant twin with sub 7).
-#[test]
-fn named_projection_is_byte_exact() {
-    let bytes = named_bytes(&CheckedGrant::Subscribe(SubscribeGrant::granted(1, 7)));
-    assert_eq!(
-        bytes,
-        hex_bytes(
-            "83b2737562736372697074696f6e5f6772616e74c3ad736f75726365735f636f756e7401a373756207"
-        ),
-        "named subscribe grant bytes"
-    );
-    let bytes = named_bytes(&CheckedGrant::Unsubscribe(UnsubscribeGrant::new(7)));
-    // §1 unsubscribe literal, byte for byte.
-    assert_eq!(
-        bytes,
-        hex_bytes("82b1756e7375627363726962655f6772616e74c3a67375625f696407"),
-        "named unsubscribe grant bytes"
-    );
-}
-
-/// High-id legacy fixture: at the named splice boundary the historical
-/// `as i64` cast is preserved (-1 for u64::MAX) while the numeric
-/// projection keeps the exact u64 — the two projections stay separate.
-#[test]
-fn high_id_cast_is_a_named_boundary_fixture_only() {
-    let bytes = named_bytes(&CheckedGrant::Unsubscribe(UnsubscribeGrant::new(u64::MAX)));
-    assert_eq!(
-        bytes,
-        hex_bytes("82b1756e7375627363726962655f6772616e74c3a67375625f6964ff"),
-        "named high-id cast"
-    );
-    let bytes = named_bytes(&CheckedGrant::Subscribe(SubscribeGrant::granted(
-        1,
-        u64::MAX,
-    )));
-    assert_eq!(
-        bytes,
-        hex_bytes(
-            "83b2737562736372697074696f6e5f6772616e74c3ad736f75726365735f636f756e7401a3737562ff"
-        ),
-        "named subscribe high-id cast"
-    );
 }
 
 /// The additive typed inner decoder: the §2 Records / present-nil /
