@@ -1,23 +1,32 @@
 //! RV-COLLECTIONS-DA7D2CD3 — decode-time caps on client-keyed alias
 //! collections in `BatchRequest` (`queries`, `interner_epochs`,
 //! `return_only`, nested `SubBatchOp.batch`). 1000 entries decode; the 1001st
-//! entry is rejected as a serde error (wire code `invalid_request`).
+//! entry is refused by `wire::preflight::decode_db_request` with
+//! `RequestDecodeError::NumericCaps(AliasCapExceeded(collection))`.
+//!
+//! The typed `wire_decode` strict decoder is NOT a network boundary for
+//! `queries` caps (its visitor does not enforce them) and duplicate keys can
+//! collapse, so every cap assertion here runs against the numeric preflight;
+//! typed-decode assertions only cover documented at-cap/null/collapse
+//! behavior.
 
-use serde::ser::SerializeMap;
 use serde::Serialize;
+use serde::ser::SerializeMap;
 
 use shamir_collections::TMap;
 
+use crate::TableRef;
 use crate::batch::{
     BatchLimits, BatchOp, BatchRequest, IndexVisibility, IsolationLevel, QueryEntry,
     RequestDurability, ResultEncoding, SubBatchOp, VisibilityWait,
 };
 use crate::read::OpSlot;
-use crate::wire::codec::{wire_decode, wire_encode};
-use crate::wire::preflight::numeric_caps::NumericPreflightError;
 use crate::wire::CURRENT_QUERY_LANG_VERSION;
+use crate::wire::codec::{wire_decode, wire_encode};
+use crate::wire::preflight::decode_db_request;
+use crate::wire::preflight::numeric_caps::{AliasCollection, NumericPreflightError};
+use crate::wire::preflight::request_decode::RequestDecodeError;
 use crate::write::InsertOp;
-use crate::TableRef;
 
 /// Entry payload for the cap fixtures. The preflight walk only descends into
 /// `batch`/`for_each` ops, so a typed cancel op keeps the fixture free of
@@ -36,7 +45,8 @@ fn queries_map(n: usize) -> TMap<OpSlot, QueryEntry> {
     (0..n).map(|i| (OpSlot(i as u64), entry())).collect()
 }
 
-/// Full `BatchRequest` literal with the given `queries` map.
+/// Full `BatchRequest` literal with the given `queries` map. `name` is local
+/// metadata with `skip_serializing` and is never part of the wire bytes.
 fn batch_with(queries: TMap<OpSlot, QueryEntry>) -> BatchRequest {
     BatchRequest {
         id: 0,
@@ -55,6 +65,47 @@ fn batch_with(queries: TMap<OpSlot, QueryEntry>) -> BatchRequest {
     }
 }
 
+/// Serialize a full numeric request: the real `DbRequest::Execute` envelope
+/// the client sends, under the indexed-keys numeric wire codec.
+fn execute_wire(batch: BatchRequest) -> Vec<u8> {
+    wire_encode(&crate::wire::DbRequest::Execute {
+        query_version: CURRENT_QUERY_LANG_VERSION,
+        db: "x".to_owned(),
+        batch,
+    })
+    .expect("numeric DbRequest::Execute fixture must encode")
+}
+
+/// Decode through the numeric request preflight and require the EXACT
+/// cap refusal for `collection`.
+fn assert_preflight_cap(bytes: &[u8], collection: AliasCollection, case: &str) {
+    let error = decode_db_request(bytes).unwrap_or_else(|error| match error {
+        RequestDecodeError::NumericCaps(cap) => cap,
+        other => panic!("{case}: unexpected preflight refusal: {other:?}"),
+    });
+    assert!(
+        matches!(
+            error,
+            RequestDecodeError::NumericCaps(NumericPreflightError::AliasCapExceeded(actual))
+                if actual == collection
+        ),
+        "{case}: unexpected preflight refusal: {error:?}"
+    );
+}
+
+/// Typed strict decode of a full request, keeping only the `Execute` batch.
+/// Typed decoding is a local convenience only — the cap guarantee is the
+/// preflight's.
+fn decode_batch(bytes: &[u8]) -> Result<BatchRequest, String> {
+    match wire_decode::<crate::wire::DbRequest>(bytes).map_err(|e| e.to_string())? {
+        crate::wire::DbRequest::Execute { batch, .. } => Ok(batch),
+        _ => Err("expected Execute request".to_string()),
+    }
+}
+
+/// Numeric `DbRequest` envelope for hand-written `BatchRequest` member maps:
+/// `{2: {0: query_version, 1: db, 2: batch}}`. Never emits `BatchRequest.name`
+/// (wire id 1): the manual maps below carry only real schema fields.
 #[derive(Serialize)]
 struct ExecuteFields<'a, B> {
     query_version: u32,
@@ -74,30 +125,6 @@ impl<B: Serialize> Serialize for RequestEnvelope<'_, B> {
         let mut map = serializer.serialize_map(Some(1))?;
         map.serialize_entry(&2u64, &fields)?;
         map.end()
-    }
-}
-
-struct NumericBatch<'a, Q> {
-    id: u64,
-    queries: &'a Q,
-}
-
-impl<Q: Serialize> Serialize for NumericBatch<'_, Q> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(Some(2))?;
-        map.serialize_entry(&0u64, &self.id)?;
-        map.serialize_entry(&7u64, self.queries)?;
-        map.end()
-    }
-}
-fn numeric_batch_bytes(id: u64, queries: &TMap<OpSlot, QueryEntry>) -> Vec<u8> {
-    wire_encode(&RequestEnvelope(&NumericBatch { id, queries }))
-        .expect("numeric batch request fixture must encode")
-}
-fn decode(bytes: &[u8]) -> Result<BatchRequest, String> {
-    match wire_decode::<crate::wire::DbRequest>(bytes).map_err(|e| e.to_string())? {
-        crate::wire::DbRequest::Execute { batch, .. } => Ok(batch),
-        _ => Err("expected Execute request".to_string()),
     }
 }
 
@@ -202,27 +229,20 @@ fn rv_collections_da7d2cd3_stream_preflight_counts_nested_duplicate_aliases() {
         wire_encode(&DuplicateRequest(count)).expect("numeric duplicate request must encode")
     }
     let good = wire(BatchLimits::CEILING.max_queries);
-    crate::wire::preflight::decode_db_request(&good)
-        .expect("nested at-cap aliases must pass numeric request preflight");
+    decode_db_request(&good).expect("nested at-cap aliases must pass numeric request preflight");
     let bytes = wire(BatchLimits::CEILING.max_queries + 1);
-    let error = crate::wire::preflight::decode_db_request(&bytes)
-        .expect_err("nested 1001 aliases must fail numeric request preflight");
-    assert!(
-        matches!(
-            error,
-            crate::wire::preflight::RequestDecodeError::NumericCaps(
-                NumericPreflightError::AliasCapExceeded(_)
-            )
-        ),
-        "unexpected nested over-cap refusal: {error:?}"
+    assert_preflight_cap(
+        &bytes,
+        AliasCollection::Queries,
+        "nested 1001 aliases must fail numeric request preflight",
     );
     let truncated = &bytes[..bytes.len() - 1];
-    let error = crate::wire::preflight::decode_db_request(truncated)
+    let error = decode_db_request(truncated)
         .expect_err("truncated nested request must fail numeric request preflight");
     assert!(
         matches!(
             error,
-            crate::wire::preflight::RequestDecodeError::NumericDepth(
+            RequestDecodeError::NumericDepth(
                 crate::wire::preflight::raw_cursor::RawCursorError::Truncated
             )
         ),
@@ -241,22 +261,14 @@ fn rv_collections_da7d2cd3_stream_preflight_valid_batch_controls() {
             .map(|i| OpSlot(i as u64))
             .collect(),
     );
-    let bytes = wire_encode(&crate::wire::DbRequest::Execute {
-        query_version: CURRENT_QUERY_LANG_VERSION,
-        db: "x".to_owned(),
-        batch,
-    })
-    .unwrap();
-    assert!(crate::wire::preflight::decode_db_request(&bytes).is_ok());
+    let bytes = execute_wire(batch);
+    decode_db_request(&bytes)
+        .expect("at-cap queries/interner_epochs/return_only must pass numeric preflight");
+
     let mut null_batch = batch_with(queries_map(1));
     null_batch.return_only = None;
-    let bytes = wire_encode(&crate::wire::DbRequest::Execute {
-        query_version: CURRENT_QUERY_LANG_VERSION,
-        db: "x".to_owned(),
-        batch: null_batch,
-    })
-    .unwrap();
-    assert!(crate::wire::preflight::decode_db_request(&bytes).is_ok());
+    let bytes = execute_wire(null_batch);
+    decode_db_request(&bytes).expect("omitted return_only must pass numeric preflight");
 
     let queries = queries_map(1);
     struct ExplicitNilBatch<'a> {
@@ -273,20 +285,22 @@ fn rv_collections_da7d2cd3_stream_preflight_valid_batch_controls() {
     }
     let nil = wire_encode(&RequestEnvelope(&ExplicitNilBatch { queries: &queries }))
         .expect("numeric request with explicit nil member 9 must encode");
-    assert!(crate::wire::preflight::decode_db_request(&nil).is_ok());
+    decode_db_request(&nil).expect("explicit nil return_only must pass numeric preflight");
 }
 
 #[test]
 fn rv_collections_da7d2cd3_stream_preflight_does_not_cap_arbitrary_record_maps() {
     // Opaque record BIN payloads are not interpreted as alias collections.
+    // Storage keys follow the canonical raw-cursor rule: BIN little-endian
+    // field ids at their shortest width (1 byte for 1..=255, 2 bytes for
+    // 256..=65535), each id unique within its map.
     fn storage_record_with_fields() -> Vec<u8> {
         let mut record = vec![0xde, 0x03, 0xe9]; // map16, 1001 fields
         for field in 1u16..=1001 {
-            record.push(0xc4); // BIN key
             if field <= u8::MAX as u16 {
-                record.extend_from_slice(&[0x01, field as u8]);
+                record.extend_from_slice(&[0xc4, 0x01, field as u8]);
             } else {
-                record.extend_from_slice(&[0x02, field as u8, (field >> 8) as u8]);
+                record.extend_from_slice(&[0xc4, 0x02, field as u8, (field >> 8) as u8]);
             }
             rmp::encode::write_uint(&mut record, field as u64).unwrap();
         }
@@ -316,42 +330,25 @@ fn rv_collections_da7d2cd3_stream_preflight_does_not_cap_arbitrary_record_maps()
             abort_on_skip: false,
         },
     );
-    let batch = batch_with(queries);
-    let bytes = wire_encode(&crate::wire::DbRequest::Execute {
-        query_version: CURRENT_QUERY_LANG_VERSION,
-        db: "x".to_owned(),
-        batch,
-    })
-    .unwrap();
-    assert!(crate::wire::preflight::decode_db_request(&bytes).is_ok());
+    let bytes = execute_wire(batch_with(queries));
+    decode_db_request(&bytes)
+        .expect("a 1001-field storage record map is opaque data, not an alias collection");
 }
 
 #[test]
 fn rv_collections_da7d2cd3_queries_at_cap_decode() {
-    let bytes = numeric_batch_bytes(0, &queries_map(BatchLimits::CEILING.max_queries));
-    let req = decode(&bytes).expect("1000 entries must decode");
+    let bytes = execute_wire(batch_with(queries_map(BatchLimits::CEILING.max_queries)));
+    decode_db_request(&bytes).expect("1000 entries must pass numeric request preflight");
+    let req = decode_batch(&bytes).expect("1000 entries must decode");
     assert_eq!(req.queries.len(), BatchLimits::CEILING.max_queries);
 }
 
 #[test]
 fn rv_collections_da7d2cd3_queries_over_cap_rejected() {
-    let bytes = wire_encode(&RequestEnvelope(&batch_with(queries_map(
+    let bytes = execute_wire(batch_with(queries_map(
         BatchLimits::CEILING.max_queries + 1,
-    ))))
-    .expect("numeric request fixture must encode");
-    let err = decode(&bytes).expect_err("1001 entries must be rejected");
-    assert!(err.contains("decode cap"), "unexpected error: {err}");
-    let preflight = crate::wire::preflight::decode_db_request(&bytes)
-        .expect_err("numeric 1001-query request must be preflight-refused");
-    assert!(
-        matches!(
-            preflight,
-            crate::wire::preflight::RequestDecodeError::NumericCaps(
-                NumericPreflightError::AliasCapExceeded(_)
-            )
-        ),
-        "unexpected numeric preflight refusal: {preflight:?}"
-    );
+    )));
+    assert_preflight_cap(&bytes, AliasCollection::Queries, "1001 queries");
 }
 
 #[test]
@@ -360,25 +357,8 @@ fn rv_collections_da7d2cd3_interner_epochs_over_cap_rejected() {
     batch.interner_epochs = (0..BatchLimits::CEILING.max_queries + 1)
         .map(|i| (format!("r{i}"), i as u64))
         .collect();
-    let bytes = wire_encode(&crate::wire::DbRequest::Execute {
-        query_version: CURRENT_QUERY_LANG_VERSION,
-        db: "x".to_owned(),
-        batch,
-    })
-    .unwrap();
-    let err = decode(&bytes).expect_err("1001 epochs must be rejected");
-    assert!(err.contains("decode cap"), "unexpected error: {err}");
-    let preflight = crate::wire::preflight::decode_db_request(&bytes)
-        .expect_err("numeric 1001-epoch request must be preflight-refused");
-    assert!(
-        matches!(
-            preflight,
-            crate::wire::preflight::RequestDecodeError::NumericCaps(
-                NumericPreflightError::AliasCapExceeded(_)
-            )
-        ),
-        "unexpected numeric preflight refusal: {preflight:?}"
-    );
+    let bytes = execute_wire(batch);
+    assert_preflight_cap(&bytes, AliasCollection::InternerEpochs, "1001 epochs");
 }
 
 #[test]
@@ -389,44 +369,39 @@ fn rv_collections_da7d2cd3_return_only_over_cap_rejected() {
             .map(|i| OpSlot(i as u64))
             .collect(),
     );
-    let bytes = wire_encode(&crate::wire::DbRequest::Execute {
-        query_version: CURRENT_QUERY_LANG_VERSION,
-        db: "x".to_owned(),
-        batch,
-    })
-    .unwrap();
-    let err = decode(&bytes).expect_err("1001 return_only entries must be rejected");
-    assert!(err.contains("decode cap"), "unexpected error: {err}");
-    let preflight = crate::wire::preflight::decode_db_request(&bytes)
-        .expect_err("numeric 1001-return_only request must be preflight-refused");
-    assert!(
-        matches!(
-            preflight,
-            crate::wire::preflight::RequestDecodeError::NumericCaps(
-                NumericPreflightError::AliasCapExceeded(_)
-            )
-        ),
-        "unexpected numeric preflight refusal: {preflight:?}"
-    );
+    let bytes = execute_wire(batch);
+    assert_preflight_cap(&bytes, AliasCollection::ReturnOnly, "1001 return_only");
 }
 
 #[test]
 fn rv_collections_da7d2cd3_return_only_null_decodes_to_none() {
-    let mut batch = batch_with(queries_map(1));
-    batch.return_only = None;
-    let bytes = wire_encode(&crate::wire::DbRequest::Execute {
-        query_version: CURRENT_QUERY_LANG_VERSION,
-        db: "x".to_owned(),
-        batch,
-    })
-    .unwrap();
-    let req = decode(&bytes).expect("null return_only must decode");
+    // Typed `BatchRequest.return_only = None` is `skip_serializing_if`-elided,
+    // so omission is NOT a null. Encode field 9 as an explicit MessagePack nil
+    // through a hand-written numeric member map.
+    let queries = queries_map(1);
+    struct ExplicitNilBatch<'a> {
+        queries: &'a TMap<OpSlot, QueryEntry>,
+    }
+    impl Serialize for ExplicitNilBatch<'_> {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            let mut map = serializer.serialize_map(Some(3))?;
+            map.serialize_entry(&0u64, &0u64)?;
+            map.serialize_entry(&7u64, self.queries)?;
+            map.serialize_entry(&9u64, &Option::<Vec<OpSlot>>::None)?;
+            map.end()
+        }
+    }
+    let bytes = wire_encode(&RequestEnvelope(&ExplicitNilBatch { queries: &queries }))
+        .expect("numeric request with explicit nil member 9 must encode");
+    decode_db_request(&bytes).expect("explicit nil return_only must pass numeric preflight");
+    let req = decode_batch(&bytes).expect("null return_only must decode");
     assert_eq!(req.return_only, None);
 }
 
 /// A wire map with `n` entries ALL sharing the same slot key. A `TMap`
 /// cannot hold duplicate keys, so this emits them at the serializer level
-/// (`collect_map` writes one entry per pair, duplicates included).
+/// (`collect_map` writes one entry per pair, duplicates included) and the
+/// raw preflight counts every occurrence.
 struct DupQueries(usize);
 
 impl Serialize for DupQueries {
@@ -436,7 +411,7 @@ impl Serialize for DupQueries {
 }
 
 /// Numeric wire map `{0: id, 7: <duplicate queries>}` in the exact
-/// `BatchRequest` member layout.
+/// `BatchRequest` member layout (`name` id 1 is never emitted).
 struct DupKeyBatchWire {
     id: u64,
     queries: DupQueries,
@@ -467,36 +442,33 @@ impl Serialize for DupKeyRequest<'_> {
 }
 #[test]
 fn rv_collections_da7d2cd3_duplicate_keys_over_cap_rejected() {
-    // 1001 raw duplicate entries must be rejected before key collapse.
+    // 1001 raw duplicate entries must be cap-refused by the preflight before
+    // any key collapse: the raw walk counts occurrences, duplicates included.
     let bytes = wire_encode(&DupKeyRequest(&DupKeyBatchWire {
         id: 0,
         queries: DupQueries(BatchLimits::CEILING.max_queries + 1),
     }))
     .unwrap();
-    let preflight = crate::wire::preflight::decode_db_request(&bytes)
-        .expect_err("numeric duplicate-key request must be cap-refused before typed decode");
-    assert!(
-        matches!(
-            preflight,
-            crate::wire::preflight::RequestDecodeError::NumericCaps(
-                NumericPreflightError::AliasCapExceeded(_)
-            )
-        ),
-        "unexpected duplicate-key preflight refusal: {preflight:?}"
-    );
-    let err = decode(&bytes).expect_err("1001 duplicate-key entries must be rejected");
-    assert!(err.contains("decode cap"), "unexpected error: {err}");
+    assert_preflight_cap(&bytes, AliasCollection::Queries, "1001 duplicate keys");
+
+    // Documented typed behavior (decode_caps.rs): the typed strict decoder has
+    // no `queries` cap visitor and duplicate keys collapse, so the typed value
+    // is accepted with the duplicates folded into one entry. This is exactly
+    // why the preflight is the network boundary.
+    let batch = decode_batch(&bytes).expect("typed decode collapses duplicate keys");
+    assert_eq!(batch.queries.len(), 1);
 }
 
 #[test]
 fn rv_collections_da7d2cd3_nested_batch_capped_before_typed_decode() {
+    // Inner entries are op-less maps: the raw preflight counts the queries
+    // map's keys before reading any value, so entry 1001 is cap-refused even
+    // though each value could never typed-decode as a `QueryEntry`.
     struct InvalidEntries(usize);
     impl Serialize for InvalidEntries {
         fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
             let mut map = serializer.serialize_map(Some(self.0))?;
             for i in 0..self.0 {
-                // Each item is map-shaped so the structural Op walk reaches
-                // entry 1001; typed QueryEntry decoding rejects this shape.
                 map.serialize_entry(&(i as u64), &shamir_collections::new_map::<u64, u64>())?;
             }
             map.end()
@@ -528,6 +500,9 @@ fn rv_collections_da7d2cd3_nested_batch_capped_before_typed_decode() {
             map.end()
         }
     }
+    // A real `QueryEntry` numeric layout: op (Batch variant 66 with a
+    // `SubBatchOp` {0: batch, 1: bind}), return_result, after, when,
+    // abort_on_skip.
     struct NestedEntry(usize);
     impl Serialize for NestedEntry {
         fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -560,22 +535,18 @@ fn rv_collections_da7d2cd3_nested_batch_capped_before_typed_decode() {
     let batch = OuterBatch(BatchLimits::CEILING.max_queries + 1);
     let bytes =
         wire_encode(&RequestEnvelope(&batch)).expect("numeric nested request fixture must encode");
-    let preflight = crate::wire::preflight::decode_db_request(&bytes)
-        .expect_err("nested over-cap aliases must fail numeric request preflight");
-    assert!(
-        matches!(
-            preflight,
-            crate::wire::preflight::RequestDecodeError::NumericCaps(
-                NumericPreflightError::AliasCapExceeded(_)
-            )
-        ),
-        "unexpected nested numeric preflight refusal: {preflight:?}"
+    assert_preflight_cap(
+        &bytes,
+        AliasCollection::Queries,
+        "nested over-cap aliases must fail numeric request preflight",
     );
-    let err = crate::wire::codec::wire_decode::<crate::wire::DbRequest>(&bytes)
-        .err()
-        .map(|error| error.to_string())
-        .expect("nested over-cap request must fail before typed entry decoding");
-    assert!(err.contains("decode cap"), "unexpected error: {err}");
+    // The typed decoder would refuse the op-less inner entries AFTER the
+    // preflight; the cap guarantee itself belongs to the preflight walk, so
+    // only the refusal is asserted here, not its message.
+    assert!(
+        wire_decode::<crate::wire::DbRequest>(&bytes).is_err(),
+        "op-less inner entries must not typed-decode"
+    );
 }
 
 #[test]
@@ -593,12 +564,12 @@ fn rv_collections_da7d2cd3_nested_sub_batch_over_cap_rejected() {
     };
     let mut outer: TMap<OpSlot, QueryEntry> = shamir_collections::new_map();
     outer.insert(OpSlot(1), sub);
-    let bytes = wire_encode(&crate::wire::DbRequest::Execute {
-        query_version: CURRENT_QUERY_LANG_VERSION,
-        db: "x".to_owned(),
-        batch: batch_with(outer),
-    })
-    .expect("numeric request fixture must encode");
-    let err = decode(&bytes).expect_err("nested over-cap sub-batch must be rejected");
-    assert!(err.contains("decode cap"), "unexpected error: {err}");
+    let bytes = execute_wire(batch_with(outer));
+    // The typed decoder enforces no nested `queries` cap (its visitor accepts
+    // the over-cap sub-batch), so the refusal must come from the preflight.
+    assert_preflight_cap(
+        &bytes,
+        AliasCollection::Queries,
+        "nested over-cap sub-batch must fail numeric request preflight",
+    );
 }

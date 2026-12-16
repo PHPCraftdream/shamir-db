@@ -7,8 +7,8 @@
 //! table, rows 1.
 
 use crate::ops::subscription_wire::{
-    decode_grant, encode_grant, SubscribeGrant, SubscriptionResultValue, UnsubscribeGrant,
-    UNSUBSCRIBE_GRANT_TAG,
+    SubscribeGrant, SubscriptionResultValue, UNSUBSCRIBE_GRANT_TAG, UnsubscribeGrant, decode_grant,
+    encode_grant,
 };
 use crate::read::query_result::{QueryResultValue, QueryResultValueKind};
 use crate::wire::codec::wire_decode;

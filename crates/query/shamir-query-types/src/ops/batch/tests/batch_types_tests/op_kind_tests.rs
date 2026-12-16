@@ -1,10 +1,11 @@
 //! Complete wire-discriminator coverage for batch dispatch.
 
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use shamir_collections::TMap;
 
-use super::{op_kind, OpKind, ALL};
+use super::{ALL, OpKind, op_kind};
+use crate::TableRef;
 use crate::admin::shape_stats::{ListShapeStatsReq, ResetShapeStatsReq};
 use crate::admin::{
     AddSchemaRuleOp, ConstraintsDto, CreateIndexOp, FieldRuleDto, RemoveSchemaRuleOp,
@@ -15,7 +16,6 @@ use crate::filter::{FieldId, Filter, FilterValue};
 use crate::read::{BindingSlot, FieldTarget, IdPath, ReadQuery};
 use crate::wire::codec::{wire_decode, wire_encode};
 use crate::write::{DVal, DeleteOp, SetOp, UpdateOp};
-use crate::TableRef;
 
 // Wire-format round-trip test: a query builder would bypass the wire shapes under test.
 fn fixture(kind: OpKind, key: &str) -> Value {
@@ -142,18 +142,14 @@ fn fixture(kind: OpKind, key: &str) -> Value {
         OpKind::ListValidators => json!({
             "db": "db"
         }),
-        OpKind::SetTableSchema => json!({
-            "schema": []
-        }),
-        OpKind::AddSchemaRule => json!({
-            "rule": {
-                "path": ["name"],
-                "type": "string"
-            }
-        }),
-        OpKind::RemoveSchemaRule => json!({
-            "path": ["name"]
-        }),
+        // Schema DDL ops retired the named channel: their payloads nest
+        // `FieldRuleDto` / `IdPath`, both of which refuse the named wire
+        // outright, so they must only ever round-trip through
+        // `numeric_typed_fixture`. There is deliberately NO named positive
+        // here; a named decode attempt fails loudly instead.
+        OpKind::SetTableSchema | OpKind::AddSchemaRule | OpKind::RemoveSchemaRule => {
+            unreachable!("schema DDL ops round-trip via numeric_typed_fixture only")
+        }
         OpKind::RenameFunctionFolder => json!({
             "to": ["renamed"]
         }),
