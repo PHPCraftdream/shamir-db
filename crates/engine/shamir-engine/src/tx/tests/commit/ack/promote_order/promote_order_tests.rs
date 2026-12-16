@@ -38,8 +38,8 @@
 //! await on the test's own task is bounded by `within`; awaits inside the
 //! spawned tasks are bounded by the outer `within(join)`.
 
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::time::Duration;
 
 use shamir_query_types::admin::CreateIndexOp;

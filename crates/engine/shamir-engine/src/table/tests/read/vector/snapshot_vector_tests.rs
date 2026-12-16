@@ -310,7 +310,12 @@ async fn snapshot_vector_inflight_allocation_rejects_live_graph() {
         // as evidence that ANN is complete.
         gate.publish_committed_max(pending.version());
         let (during_publish, _gd) = repo.begin_tx(isolation).await.unwrap();
-        let result = read(&table, &query(&table, false, 2).await, Some(&during_publish)).await;
+        let result = read(
+            &table,
+            &query(&table, false, 2).await,
+            Some(&during_publish),
+        )
+        .await;
         assert_eq!(scores(&result), vec![0, 1]);
         assert!(result.stats.as_ref().unwrap().index_used.is_none());
         drop(pending);

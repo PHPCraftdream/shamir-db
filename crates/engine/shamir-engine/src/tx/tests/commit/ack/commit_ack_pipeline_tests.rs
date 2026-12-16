@@ -1,6 +1,6 @@
-use std::future::{Future, poll_fn};
-use std::sync::Arc;
+use std::future::{poll_fn, Future};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
 
@@ -17,16 +17,16 @@ use shamir_types::core::interner::TouchInd;
 use shamir_types::types::value::InnerValue;
 use tokio::sync::Notify;
 
+use crate::query::batch::{execute_batch_unchecked, BatchResolver, TableResolver};
 use crate::query::TableRef;
-use crate::query::batch::{BatchResolver, TableResolver, execute_batch_unchecked};
 use crate::repo::RepoInstance;
 use crate::table::TableManager;
-use crate::tx::MaterializationState;
 use crate::tx::commit::{
-    AsyncIndexTailHook, TEST_ASYNC_INDEX_TAIL_HOOK, TEST_SYNCED_WAL_REPO, TxError,
+    AsyncIndexTailHook, TxError, TEST_ASYNC_INDEX_TAIL_HOOK, TEST_SYNCED_WAL_REPO,
 };
 use crate::tx::materialize::TEST_PRE_MATERIALIZE_REPO;
 use crate::tx::tests::drain::orphans::post_wal_orphan_ordering_tests::fixture;
+use crate::tx::MaterializationState;
 
 const STATUS: VisibilityWait = VisibilityWait::Bounded { timeout_ms: 0 };
 

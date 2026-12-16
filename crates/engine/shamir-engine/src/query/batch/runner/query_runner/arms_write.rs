@@ -356,14 +356,7 @@ impl<'a> QueryRunner<'a> {
                     )
                     .await?;
                     let wr = table
-                        .execute_update_tx(
-                            op,
-                            &ctx,
-                            &mut tx,
-                            Some(self.resolver),
-                            &self.actor,
-                            0,
-                        )
+                        .execute_update_tx(op, &ctx, &mut tx, Some(self.resolver), &self.actor, 0)
                         .await
                         .map_err(|e| {
                             if crate::query::batch::exec_scope::is_request_cancelled(&e) {
@@ -564,14 +557,7 @@ impl<'a> QueryRunner<'a> {
                     )
                     .await?;
                     let wr = table
-                        .execute_delete_tx(
-                            op,
-                            &ctx,
-                            &mut tx,
-                            Some(self.resolver),
-                            &self.actor,
-                            0,
-                        )
+                        .execute_delete_tx(op, &ctx, &mut tx, Some(self.resolver), &self.actor, 0)
                         .await
                         .map_err(|e| {
                             if crate::query::batch::exec_scope::is_request_cancelled(&e) {

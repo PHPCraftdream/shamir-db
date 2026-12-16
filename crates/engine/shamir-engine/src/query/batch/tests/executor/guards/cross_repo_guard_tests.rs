@@ -112,8 +112,11 @@ fn distinct_repos_multiple_repos() {
     let mut b = Batch::new();
     b.id(1);
     b.try_query("q1", q("users")).unwrap();
-    b.try_query("q2", Query::with_repo("hot", "sessions").with_scope(scope()))
-        .unwrap();
+    b.try_query(
+        "q2",
+        Query::with_repo("hot", "sessions").with_scope(scope()),
+    )
+    .unwrap();
     let req = b.build();
     let repos = distinct_repos(&req.queries);
     assert_eq!(repos.len(), 2);
@@ -147,8 +150,11 @@ async fn cross_repo_transactional_batch_rejected() {
     b.id(1);
     b.transactional();
     b.try_query("q1", q("users")).unwrap();
-    b.try_query("q2", Query::with_repo("hot", "sessions").with_scope(scope()))
-        .unwrap();
+    b.try_query(
+        "q2",
+        Query::with_repo("hot", "sessions").with_scope(scope()),
+    )
+    .unwrap();
     let req = b.build();
 
     let err = execute_batch(&req, &resolver, None, None, Actor::System, "test")
@@ -191,8 +197,11 @@ async fn non_transactional_cross_repo_batch_unaffected() {
     let mut b = Batch::new();
     b.id(1);
     b.try_query("q1", q("users")).unwrap();
-    b.try_query("q2", Query::with_repo("hot", "sessions").with_scope(scope()))
-        .unwrap();
+    b.try_query(
+        "q2",
+        Query::with_repo("hot", "sessions").with_scope(scope()),
+    )
+    .unwrap();
     let req = b.build();
 
     // Non-transactional: the guard should not fire.

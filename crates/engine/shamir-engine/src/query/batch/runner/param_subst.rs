@@ -125,7 +125,10 @@ fn filter_value_is_marker(fv: &FilterValue) -> bool {
 }
 
 fn is_marker_map(map: &TMap<FieldId, DVal>) -> bool {
-    map.len() == 1 && map.keys().any(|key| RESERVED_MARKER_TAGS.contains(&key.get()))
+    map.len() == 1
+        && map
+            .keys()
+            .any(|key| RESERVED_MARKER_TAGS.contains(&key.get()))
 }
 
 /// Return `true` if `value` contains any reserved marker node
@@ -216,10 +219,7 @@ pub(in crate::query::batch) fn resolve_write_value(
     resolve_write_value_inner(value, ctx)
 }
 
-fn validate_marker_guards(
-    marker: &FilterValue,
-    original: &DVal,
-) -> Result<(), WriteValueError> {
+fn validate_marker_guards(marker: &FilterValue, original: &DVal) -> Result<(), WriteValueError> {
     shamir_query_types::filter::check_filter_value_depth(marker)
         .and_then(|()| crate::query::filter::check_filter_value_patterns(marker))
         .map_err(|message| {
@@ -261,19 +261,15 @@ fn query_value_to_dval(qv: &QueryValue) -> Result<DVal, WriteValueError> {
     }
 }
 
-fn resolve_write_value_inner(
-    value: &DVal,
-    ctx: &FilterContext,
-) -> Result<DVal, WriteValueError> {
+fn resolve_write_value_inner(value: &DVal, ctx: &FilterContext) -> Result<DVal, WriteValueError> {
     match value {
         DVal::Map(map) => {
             if is_marker_map(map) {
-                let fv =
-                    decode_marker(value).ok_or_else(|| {
-                        WriteValueError::MalformedMarker(format!(
-                            "marker {value:?} could not be decoded as a filter expression"
-                        ))
-                    })?;
+                let fv = decode_marker(value).ok_or_else(|| {
+                    WriteValueError::MalformedMarker(format!(
+                        "marker {value:?} could not be decoded as a filter expression"
+                    ))
+                })?;
                 validate_marker_guards(&fv, value)?;
                 if let FilterValue::Param { slot } = &fv {
                     return match ctx.params.get(&slot.0) {

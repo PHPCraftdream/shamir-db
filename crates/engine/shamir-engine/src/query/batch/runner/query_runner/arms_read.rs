@@ -20,7 +20,9 @@ use crate::query::batch::batch_execute::{
 use crate::query::batch::result_size::ResultSize;
 use crate::query::batch::{BatchError, BatchOp, QueryEntry};
 use crate::query::filter::read_budget::ReadByteMeter;
-use crate::query::filter::{FilterContext, FilterValue, is_column_query_ref, resolve_query_ref_column};
+use crate::query::filter::{
+    is_column_query_ref, resolve_query_ref_column, FilterContext, FilterValue,
+};
 use crate::query::read::QueryResult;
 
 impl<'a> QueryRunner<'a> {
@@ -271,17 +273,16 @@ impl<'a> QueryRunner<'a> {
             // array, `$param`, nested `$cond`/`$expr`) resolves through the
             // normal scalar path and is expected to yield a
             // `QueryValue::List`.
-            let elements: Vec<QueryValue> =
-                if let FilterValue::QueryRef {
-                    reference: RefStep { op, steps },
-                } = &fe.over
-                {
-                    if is_column_query_ref(&fe.over) {
-                        match resolved_refs.get(&op.0) {
-                            Some(qr) => resolve_query_ref_column(qr, steps, &scratch),
-                            None => Vec::new(),
-                        }
-                    } else {
+            let elements: Vec<QueryValue> = if let FilterValue::QueryRef {
+                reference: RefStep { op, steps },
+            } = &fe.over
+            {
+                if is_column_query_ref(&fe.over) {
+                    match resolved_refs.get(&op.0) {
+                        Some(qr) => resolve_query_ref_column(qr, steps, &scratch),
+                        None => Vec::new(),
+                    }
+                } else {
                     match crate::query::filter::eval::resolve_filter_query(
                         &fe.over,
                         &dummy_record,
@@ -402,7 +403,8 @@ impl<'a> QueryRunner<'a> {
                     ResultSize::result(&QueryResult::default()).saturating_add(ResultSize::SHELL),
                 )?;
             }
-            let mut iterations: Vec<BTreeMap<OpSlot, QueryResult>> = Vec::with_capacity(elements.len());
+            let mut iterations: Vec<BTreeMap<OpSlot, QueryResult>> =
+                Vec::with_capacity(elements.len());
             for element in elements {
                 // #666 checkpoint: once per iteration, BEFORE recursing into
                 // the loop body — the canonical "many cheap iterations

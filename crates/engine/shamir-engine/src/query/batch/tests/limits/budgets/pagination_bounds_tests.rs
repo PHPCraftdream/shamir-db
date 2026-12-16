@@ -12,7 +12,10 @@ fn pagination_ceiling_covers_reads_in_nested_batches_and_empty_loops() {
         Query::from("t").limit(u64::MAX).build().unwrap(),
         Query::from("t").offset(u64::MAX).build().unwrap(),
         Query::from("t").page(u64::MAX, u64::MAX).build().unwrap(),
-        Query::from("t").after(Vec::new(), Some(u64::MAX)).build().unwrap(),
+        Query::from("t")
+            .after(Vec::new(), Some(u64::MAX))
+            .build()
+            .unwrap(),
     ];
     for query in queries {
         let mut leaf = Batch::new();
@@ -47,7 +50,11 @@ fn pagination_ceiling_covers_reads_in_nested_batches_and_empty_loops() {
 fn pagination_ceiling_preserves_normal_and_unpaginated_reads() {
     for query in [
         Query::from("t").build().unwrap(),
-        Query::from("t").limit(100_000).offset(1_000_000).build().unwrap(),
+        Query::from("t")
+            .limit(100_000)
+            .offset(1_000_000)
+            .build()
+            .unwrap(),
         Query::from("t").page(3, 10).build().unwrap(),
     ] {
         let mut batch = Batch::new();

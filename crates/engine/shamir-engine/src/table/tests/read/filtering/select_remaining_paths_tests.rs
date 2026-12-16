@@ -80,8 +80,16 @@ fn legacy_select_rejects_nested_external_bindings() {
             val::add(val::lit(1), binding.clone()),
             val::lit(vec![binding.clone()]),
             val::func("math/max", [binding.clone()]),
-            val::cond(filter::eq(&*scope, "v", 1).unwrap(), binding.clone(), val::lit(0)),
-            val::cond(filter::eq(&*scope, "v", 1).unwrap(), val::lit(0), binding.clone()),
+            val::cond(
+                filter::eq(&*scope, "v", 1).unwrap(),
+                binding.clone(),
+                val::lit(0),
+            ),
+            val::cond(
+                filter::eq(&*scope, "v", 1).unwrap(),
+                val::lit(0),
+                binding.clone(),
+            ),
             val::cond(filter::eq(&*scope, "v", binding), val::lit(1), val::lit(0)),
         ];
         for argument in arguments {
@@ -118,7 +126,10 @@ fn legacy_select_preserves_fields_and_null_fallbacks() {
     let mut scope_pairs: Vec<(&str, FieldId)> = Vec::new();
     for name in ["v", "absent"] {
         interner.touch_ind(name).unwrap();
-        scope_pairs.push((name, FieldId::new(interner.get_ind(name).unwrap().id()).unwrap()));
+        scope_pairs.push((
+            name,
+            FieldId::new(interner.get_ind(name).unwrap().id()).unwrap(),
+        ));
     }
     let scope = Rc::new(LocalFieldDictionary::from_pairs(scope_pairs).unwrap());
     let records = vec![(
@@ -217,8 +228,12 @@ fn projection(query: Query, params: bool, scope: &dyn FieldResolver) -> Query {
             "math/max",
             [val::add(
                 val::col(scope, "v").unwrap(),
-                val::qref(1, scope, [NavStepInput::Index(0), NavStepInput::Key("m".into())])
-                    .unwrap(),
+                val::qref(
+                    1,
+                    scope,
+                    [NavStepInput::Index(0), NavStepInput::Key("m".into())],
+                )
+                .unwrap(),
             )],
             1,
         ),
@@ -282,7 +297,8 @@ async fn check_batch_and_foreach(
     }
 
     let mut body = Batch::new();
-    body.try_query("q2", projection(query, true, &*scope)).unwrap();
+    body.try_query("q2", projection(query, true, &*scope))
+        .unwrap();
     body.try_query(
         "q1",
         Query::from("rows")

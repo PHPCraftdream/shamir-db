@@ -1,18 +1,18 @@
-use std::future::{Future, poll_fn};
+use std::future::{poll_fn, Future};
 use std::rc::Rc;
 use std::task::Poll;
 
 use crate::db_instance::db_instance::DbInstance;
+use crate::query::batch::{execute_batch_unchecked, BatchResolver, TableResolver};
 use crate::query::TableRef;
-use crate::query::batch::{BatchResolver, TableResolver, execute_batch_unchecked};
 use crate::repo::{BoxRepoFactory, RepoConfig};
 use crate::table::{TableConfig, TableManager};
 use crate::tx::commit::TEST_SYNCED_WAL_REPO;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::query::Query;
-use shamir_query_builder::val::{NavStepInput, lit, param};
-use shamir_query_builder::write::{Insert, doc};
+use shamir_query_builder::val::{lit, param, NavStepInput};
+use shamir_query_builder::write::{doc, Insert};
 use shamir_query_types::batch::{
     BatchResponse, VisibilityPendingReason, VisibilityState, VisibilityWait,
 };
@@ -171,13 +171,11 @@ async fn implicit_pending_suppressed_multi_repo_and_dependent_read() {
             reason: VisibilityPendingReason::Timeout,
         }),
     );
-    assert!(
-        result(&response, independent_slot)
-            .receipt
-            .as_ref()
-            .unwrap()
-            .is_visible()
-    );
+    assert!(result(&response, independent_slot)
+        .receipt
+        .as_ref()
+        .unwrap()
+        .is_visible());
     assert!(result(&response, independent_slot + 1).stats.is_some());
     for slot in [dependent_slot, dependent_slot + 1] {
         let result = result(&response, slot);
@@ -418,13 +416,13 @@ async fn repository_bounded_default_preflights_call_before_prior_write() {
     let resolver = BoundedResolver(fixture().await);
     let gate = resolver
         .0
-        .0
+         .0
         .get_repo("default")
         .unwrap()
         .tx_gate()
         .await
         .unwrap();
-    let scope = scope(&resolver.0.0.get_repo("default").unwrap(), &["n"]).await;
+    let scope = scope(&resolver.0 .0.get_repo("default").unwrap(), &["n"]).await;
     let mut batch = Batch::new();
     let written = batch
         .try_insert(
@@ -505,7 +503,7 @@ impl BatchResolver for BoundedDefaultResolver {
 #[tokio::test]
 async fn nested_preflight_sees_bounded_repository_of_deeper_body() {
     let resolver = BoundedDefaultResolver(fixture().await);
-    let scope = scope(&resolver.0.0.get_repo("default").unwrap(), &["n"]).await;
+    let scope = scope(&resolver.0 .0.get_repo("default").unwrap(), &["n"]).await;
     let mut innermost = Batch::new();
     innermost
         .try_insert(
