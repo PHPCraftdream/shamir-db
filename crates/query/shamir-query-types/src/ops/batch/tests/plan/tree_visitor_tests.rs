@@ -6,8 +6,7 @@ use shamir_types::access::{Action, ResourcePath};
 use crate::admin::DropTableOp;
 use crate::batch::{
     collect_required_access, distinct_repos, BatchError, BatchLimits, BatchOp, BatchPlanner,
-    BatchRequest, BatchTreeVisitor, ForEachOp, QueryEntry, RequestMetadata,
-    SubBatchOp,
+    BatchRequest, BatchTreeVisitor, ForEachOp, QueryEntry, RequestMetadata, SubBatchOp,
 };
 use crate::filter::FilterValue;
 use crate::read::{BindingSlot, OpSlot, Pagination, ReadQuery, Select, Temporal};

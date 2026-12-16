@@ -1,9 +1,7 @@
 use shamir_collections::{new_map, TMap};
 
 use crate::batch::planner::BatchPlanner;
-use crate::batch::{
-    BatchError, BatchLimits, BatchOp, BatchRequest, QueryEntry, SubBatchOp,
-};
+use crate::batch::{BatchError, BatchLimits, BatchOp, BatchRequest, QueryEntry, SubBatchOp};
 use crate::filter::{Cond, Filter, FilterExpr, FilterExprOp, FilterValue, FnCall, IdPath};
 use crate::read::{BindingSlot, FieldId, NavStep, OpSlot, ReadQuery};
 

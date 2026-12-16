@@ -3,8 +3,7 @@
 
 use crate::batch::planner::BatchPlanner;
 use crate::batch::{
-    collect_required_access, BatchError, BatchLimits, BatchOp, BatchRequest, QueryEntry,
-    SubBatchOp,
+    collect_required_access, BatchError, BatchLimits, BatchOp, BatchRequest, QueryEntry, SubBatchOp,
 };
 use crate::read::{OpSlot, Pagination, ReadQuery, Select, Temporal};
 use crate::TableRef;

@@ -4,8 +4,7 @@
 use shamir_collections::TMap;
 
 use crate::batch::{
-    distinct_repos, BatchLimits, BatchOp, BatchRequest, ForEachOp, QueryEntry,
-    SubBatchOp,
+    distinct_repos, BatchLimits, BatchOp, BatchRequest, ForEachOp, QueryEntry, SubBatchOp,
 };
 use crate::filter::FilterValue;
 use crate::read::OpSlot;

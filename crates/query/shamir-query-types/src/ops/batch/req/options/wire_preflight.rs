@@ -5,8 +5,8 @@
 //! refuses duplicate keys but does not count wire entries, so the entry caps
 //! are enforced here before any buffering.
 use crate::batch::batch_limits::BatchLimits;
-use serde::Deserializer;
 use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::Deserializer;
 use std::fmt;
 
 const MAX_ALIAS_ENTRIES: usize = BatchLimits::CEILING.max_queries;

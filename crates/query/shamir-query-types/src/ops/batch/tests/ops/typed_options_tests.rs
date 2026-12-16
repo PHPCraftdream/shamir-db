@@ -6,9 +6,7 @@
 //! (`#[serde(deny_unknown_fields)]`), and the removed
 //! `durability: "async_index"` string no longer decodes.
 
-use crate::batch::{
-    BatchLimits, BatchRequest, IndexVisibility, IsolationLevel, RequestDurability,
-};
+use crate::batch::{BatchLimits, BatchRequest, IndexVisibility, IsolationLevel, RequestDurability};
 use crate::wire::CURRENT_QUERY_LANG_VERSION;
 use shamir_collections::new_map;
 use shamir_types::types::value::QueryValue;

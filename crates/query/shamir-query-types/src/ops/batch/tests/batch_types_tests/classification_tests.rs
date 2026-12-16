@@ -4,9 +4,7 @@ use shamir_types::mpack;
 use shamir_types::types::value::QueryValue;
 
 use crate::admin::{ReplDirection, ReplMode, SubAction};
-use crate::batch::{
-    BatchLimits, BatchOp, BatchRequest, ForEachOp, QueryEntry, SubBatchOp,
-};
+use crate::batch::{BatchLimits, BatchOp, BatchRequest, ForEachOp, QueryEntry, SubBatchOp};
 use crate::filter::{Filter, FilterValue};
 use crate::read::{BindingSlot, FieldId, FieldTarget, IdPath, OpSlot};
 use crate::wire::codec::{wire_decode, wire_encode};

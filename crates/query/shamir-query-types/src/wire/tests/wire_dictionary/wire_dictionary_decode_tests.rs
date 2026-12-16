@@ -562,18 +562,18 @@ fn batch_request_accepts_in_range_single_string_key() {
     write_map_len(&mut buf, 0).unwrap(); // empty queries map
     let expected = BatchRequest {
         id: 2,
-        name: None,                            // key 1 absent → default
-        transactional: false,                  // key 2 absent → default
-        isolation: None,                       // key 3 absent → default
-        durability: None,                      // key 4 absent → default
-        index_visibility: None,                // key 5 absent → default
-        visibility_wait: None,                 // key 6 absent → default
-        queries: TMap::default(), // key 7 PRESENT as empty map (required field, no default)
-        return_all: true,         // key 8 absent → default_return_all()
-        return_only: None,        // key 9 absent → default
-        limits: BatchLimits::default(), // key 10 absent → default
+        name: None,                       // key 1 absent → default
+        transactional: false,             // key 2 absent → default
+        isolation: None,                  // key 3 absent → default
+        durability: None,                 // key 4 absent → default
+        index_visibility: None,           // key 5 absent → default
+        visibility_wait: None,            // key 6 absent → default
+        queries: TMap::default(),         // key 7 PRESENT as empty map (required field, no default)
+        return_all: true,                 // key 8 absent → default_return_all()
+        return_only: None,                // key 9 absent → default
+        limits: BatchLimits::default(),   // key 10 absent → default
         interner_epochs: TMap::default(), // key 11 absent → default
-        scopes: Vec::new(), // member 13 absent → empty inherited table
+        scopes: Vec::new(),               // member 13 absent → empty inherited table
     };
     assert_indexed_matches_named(&buf, &expected);
 }
