@@ -23,12 +23,15 @@ use futures::StreamExt;
 use serde_bytes::ByteBuf;
 use smallvec::smallvec;
 
+use crate::table::tests::write::support::dict_scope;
+use shamir_query_builder::filter;
 use shamir_query_builder::write;
+use shamir_query_builder::write::field_dictionary::LocalFieldDictionary;
+use shamir_query_types::read::FieldId;
 use shamir_query_types::write::InsertOp;
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::Store;
 use shamir_tx::{IsolationLevel, TxContext, TxId};
-use shamir_query_types::read::FieldId;
 use shamir_types::codecs::interned::{query_value_to_storage_bytes, record_view_to_query_value};
 use shamir_types::core::interner::InternerKey;
 use shamir_types::record_view::RecordView;
@@ -124,7 +127,8 @@ fn idmsgpack_op(table: &str, bufs: Vec<ByteBuf>) -> InsertOp {
     for buf in bufs {
         b = b.row_idmsgpack(buf);
     }
-    b.build()
+    b.build(&LocalFieldDictionary::new())
+        .expect("idmsgpack rows bypass the dictionary scope")
 }
 
 /// Run `execute_insert_tx` directly without commit (staging only).
@@ -182,14 +186,21 @@ async fn idmsgpack_byte_identity_convergence() {
     let interner = table.interner().get().await.unwrap();
 
     // Persist the interner so path A and path B share a stable id namespace.
-    // Path A (values) also calls touch_ind for "name" and "age" during execution
-    // (idempotent); path B's intern_fn below returns the same ids.
+    // The dictionary scope for path A touches "name" and "age" (idempotent);
+    // path B's intern_fn below returns the same ids.
     table.interner().persist().await.unwrap();
 
     // ── Path A: name-keyed via `values` ──────────────────────────────────
     let op_a = write::insert("users")
-        .row(mpack!({ "name": "Alice", "age": 30 }))
-        .build();
+        .row(
+            doc()
+                .set("name", "Alice")
+                .unwrap()
+                .set("age", 30_i64)
+                .unwrap(),
+        )
+        .build(dict_scope(&table, &["name", "age"]).await.as_ref())
+        .unwrap();
     let res_a = insert_via_tx(&repo, &table, &op_a, true).await.unwrap();
     assert_eq!(res_a.affected, 1, "path-A must insert 1 record");
 
@@ -325,10 +336,9 @@ async fn idmsgpack_indexed_insert() {
     let interner2 = table2.interner().get().await.unwrap();
     let refs = shamir_types::types::common::new_map();
     let ctx = crate::query::filter::eval_context::FilterContext::new(interner2, &refs);
-    let query = ReadQuery::new("users").filter(shamir_query_types::filter::Filter::Eq {
-        field: shamir_query_types::filter::FieldPath::from(vec!["status".into()]),
-        value: shamir_query_types::filter::FilterValue::String("active".into()),
-    });
+    let scope2 = dict_scope(&table2, &["status"]).await;
+    let query =
+        ReadQuery::new("users").filter(filter::eq(scope2.as_ref(), "status", "active").unwrap());
     let read_result = table2.read(&query, &ctx).await.unwrap();
 
     assert_eq!(
@@ -419,7 +429,9 @@ async fn idmsgpack_validator_rejects_violating_record() {
         priority: 1000,
     }];
     tbl.set_validator_registry(Arc::clone(&reg));
-    tbl.add_validator_binding(bindings[0].clone()).await.unwrap();
+    tbl.add_validator_binding(bindings[0].clone())
+        .await
+        .unwrap();
 
     // ── Valid record (score = 10): must be accepted ───────────────────────
     let mut m_ok = new_map();
@@ -581,11 +593,15 @@ async fn mixed_values_and_idmsgpack_return_result() {
 
     // Build an InsertOp with BOTH branches populated.
     let mut op: InsertOp = write::insert("users")
-        .row(mpack!({
-            "name": "Alice",
-            "age": 30
-        }))
-        .build();
+        .row(
+            doc()
+                .set("name", "Alice")
+                .unwrap()
+                .set("age", 30_i64)
+                .unwrap(),
+        )
+        .build(dict_scope(&table, &["name", "age"]).await.as_ref())
+        .unwrap();
     op.records_idmsgpack = vec![ByteBuf::from(bytes_id.to_vec())];
 
     let table_c = table.clone();
@@ -788,9 +804,10 @@ async fn mixed_op_reserved_marker_fails_whole_insert_tx() {
     let marker_bytes = record_bytes(vec![(cond, InnerValue::Int(1))]);
 
     let op = write::insert("users")
-        .row(mpack!({ "name": "Alice" }))
+        .row(doc().set("name", "Alice").unwrap())
         .row_idmsgpack(ByteBuf::from(marker_bytes))
-        .build();
+        .build(dict_scope(&table, &["name"]).await.as_ref())
+        .unwrap();
 
     let (mut tx, guard) = repo.begin_tx(IsolationLevel::Snapshot).await.unwrap();
     let err = table

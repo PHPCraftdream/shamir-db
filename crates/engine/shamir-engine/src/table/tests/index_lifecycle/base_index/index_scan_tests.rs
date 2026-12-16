@@ -14,7 +14,9 @@ use shamir_engine_table::test_support::schema_test_helpers::query_value_to_inner
 use shamir_query_builder::val::col;
 use shamir_query_builder::write::field_dictionary::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::{select, Query};
-use shamir_query_types::read::FieldId;
+use shamir_query_types::read::QueryRecord;
+use shamir_query_types::read::{FieldId, OutputSlot};
+use shamir_query_types::write::DVal;
 use shamir_types::types::common::new_map;
 use shamir_types::types::value::QueryValue;
 
@@ -600,10 +602,15 @@ async fn test_max_aggregate_uses_sorted_index() {
 
     let max_expected = *expected.last().unwrap();
     assert_eq!(result.records.len(), 1);
-    let got = result.records[0]
-        .get_value("max_score")
-        .and_then(|v| v.as_i64())
-        .expect("max_score in result");
+    let got = match &result.records[0] {
+        QueryRecord::Projection(values, _) => values.get(&OutputSlot(0)),
+        other => panic!("expected Projection row, got {other:?}"),
+    }
+    .and_then(|v| match v {
+        DVal::Int(value) => Some(*value),
+        _ => None,
+    })
+    .expect("max_score in projection slot 0");
     assert_eq!(got, max_expected);
 
     let used = result
