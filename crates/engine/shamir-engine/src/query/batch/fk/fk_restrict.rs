@@ -174,9 +174,9 @@ pub(crate) async fn check_fk_restrict(
             .iter()
             .map(|&seg| shamir_types::core::interner::InternerKey::new(seg))
             .collect();
-        let child_table = child_tables
-            .get(child_name)
-            .expect("guard: every local ref was pushed together with its resolved child table");
+        let Some(child_table) = child_tables.get(child_name) else {
+            continue;
+        };
 
         let values: Vec<&QueryValue> = values_for_field.iter().collect();
         let exists = any_child_references(child_table, &child_field_path, &values, tx)
