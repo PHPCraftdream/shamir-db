@@ -23,7 +23,7 @@ use bench_scale_tool::Harness;
 use shamir_engine::query::filter::Filter;
 use shamir_engine::query::filter::{compile_filter, FilterContext, FilterNode};
 use shamir_query_types::filter::FilterValue;
-use shamir_query_types::read::{FieldId, FieldTarget, IdPath};
+use shamir_query_types::read::{FieldId, FieldTarget, IdPath, NavStep, OpSlot, RefStep};
 use shamir_query_types::read::{QueryRecord, QueryResult};
 
 use shamir_types::core::interner::{Interner, TouchInd};
@@ -111,7 +111,7 @@ fn main() {
     let records: &'static Vec<InnerValue> = Box::leak(Box::new(
         (0..1000).map(|i| make_record(interner, i)).collect(),
     ));
-    let empty_refs: &'static TMap<String, QueryResult> = Box::leak(Box::new(new_map_wc(0)));
+    let empty_refs: &'static TMap<u64, QueryResult> = Box::leak(Box::new(new_map_wc(0)));
     let ctx: &'static FilterContext<'static> =
         Box::leak(Box::new(FilterContext::new(interner, empty_refs)));
 
@@ -353,9 +353,9 @@ fn main() {
     let ref_records: Vec<QueryRecord> = (0..REF_ROWS)
         .map(|i| QueryRecord::Direct(mpack!({"val": @ Value::Int(i as i64)})))
         .collect();
-    let mut refs: TMap<String, QueryResult> = new_map_wc(1);
-    refs.insert("ref".to_string(), QueryResult::records_only(ref_records));
-    let refs: &'static TMap<String, QueryResult> = Box::leak(Box::new(refs));
+    let mut refs: TMap<u64, QueryResult> = new_map_wc(1);
+    refs.insert(0, QueryResult::records_only(ref_records));
+    let refs: &'static TMap<u64, QueryResult> = Box::leak(Box::new(refs));
     let ctx2: &'static FilterContext<'static> =
         Box::leak(Box::new(FilterContext::new(interner2, refs)));
 
@@ -363,8 +363,10 @@ fn main() {
         &Filter::In {
             field: field(interner2, &["age"]),
             values: vec![FilterValue::QueryRef {
-                alias: "ref".to_string(),
-                path: Some("[].val".to_string()),
+                reference: RefStep {
+                    op: OpSlot(0),
+                    steps: vec![NavStep::All, NavStep::Field(fid(interner2, "val"))],
+                },
             }],
         },
         interner2,

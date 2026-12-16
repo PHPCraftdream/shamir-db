@@ -7,9 +7,9 @@ use bytes::Bytes;
 use shamir_engine::query::read::order::TopKHeap;
 use shamir_engine::repo::changelog_store::StoreChangelog;
 use shamir_engine::table::TableManager;
-use shamir_query_builder::dict::LocalFieldDictionary;
+use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::query::Query;
-use shamir_query_types::read::{FieldId, OrderBy, Pagination};
+use shamir_query_types::read::{FieldId, FieldTarget, IdPath, OrderBy, Pagination};
 use shamir_storage::error::DbError;
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::Store;
@@ -81,7 +81,6 @@ async fn empty_pagination_and_journal_preallocations_are_bounded() {
     let mvcc = Arc::new(MvccStore::new(history, Arc::new(RepoTxGate::fresh())));
     let table = table.with_mvcc_store(mvcc);
     let journal = StoreChangelog::new(Arc::new(InMemoryStore::new()));
-    let order = OrderBy::asc("score");
     let refs = new_map();
 
     // FK1: textual field spellings lower through a dictionary scope built
@@ -90,12 +89,14 @@ async fn empty_pagination_and_journal_preallocations_are_bounded() {
     let interner = table.interner_for_test().get().await.unwrap();
     let score_id = interner.touch_ind("score").unwrap().into_key().id();
     let status_id = interner.touch_ind("status").unwrap().into_key().id();
-    let scope = Rc::new(
-        LocalFieldDictionary::from_pairs([
-            ("score", FieldId::new(score_id).unwrap()),
-            ("status", FieldId::new(status_id).unwrap()),
-        ])
-        .unwrap(),
+    let dict = LocalFieldDictionary::from_pairs([
+        ("score", FieldId::new(score_id).unwrap()),
+        ("status", FieldId::new(status_id).unwrap()),
+    ])
+    .unwrap();
+    let scope: Rc<dyn FieldResolver> = Rc::new(dict);
+    let order = OrderBy::asc(
+        FieldTarget::Source(IdPath::new(vec![FieldId::new(score_id).unwrap()])).unwrap(),
     );
 
     LARGEST.store(0, Ordering::Relaxed);
