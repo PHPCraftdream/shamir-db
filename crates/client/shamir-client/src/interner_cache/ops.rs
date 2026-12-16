@@ -20,9 +20,9 @@ use serde::Deserialize;
 use shamir_collections::{TFxMap, TMap};
 use shamir_query_builder::batch::{Batch, Handle};
 use shamir_query_builder::ddl;
-use shamir_query_types::batch::{BatchRequest, BatchResponse};
 #[cfg(test)]
 use shamir_query_types::batch::{BatchOp, QueryEntry};
+use shamir_query_types::batch::{BatchRequest, BatchResponse};
 #[cfg(test)]
 use shamir_query_types::filter::{Filter, FilterValue};
 use shamir_query_types::read::{FieldId, OpSlot, QueryRecord, QueryResult};
