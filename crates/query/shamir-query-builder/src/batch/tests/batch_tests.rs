@@ -6,7 +6,7 @@
 use std::rc::Rc;
 
 use shamir_query_types::batch::{BatchLimits, BatchOp};
-use shamir_query_types::read::{FieldId, FieldTarget, IdPath, OpSlot};
+use shamir_query_types::read::{FieldId, FieldTarget, IdPath, OpSlot, ScopeTable};
 use shamir_query_types::write::DVal;
 
 use crate::batch::{Batch, BuildError, Durability, Handle, Isolation};
@@ -701,12 +701,10 @@ fn batch_new_defaults() {
     assert!(req.queries.is_empty());
     assert!(req.return_all);
     assert!(req.return_only.is_none());
-    // FK1 §B tombstones: no ambient interner delta channel, ID-keyed rows.
+    // FK1 §B tombstones: no ambient interner delta channel; the §B.6 scope
+    // fence is mandatory on the wire and supplied by the caller (empty here).
     assert!(req.interner_epochs.is_empty());
-    assert_eq!(
-        req.result_encoding,
-        shamir_query_types::batch::ResultEncoding::Id
-    );
+    assert!(req.scopes.is_empty());
 }
 
 #[test]
@@ -892,19 +890,23 @@ fn row_ref_nested_field() {
 }
 
 // ============================================================================
-// result_encoding / interner_epochs tombstones (FK1 §B): the builder always
-// emits `ResultEncoding::Id` and an empty interner-delta request; the old
-// setters are gone.
+// §B.6 scope fence / interner_epochs tombstone: the scope fence is mandatory
+// on the wire and supplied by the caller; interner_epochs is the retired
+// ambient delta channel and is always empty.
 // ============================================================================
 
 #[test]
-fn result_encoding_is_always_id_and_interner_epochs_empty() {
+fn scopes_default_empty_and_settable() {
     let mut b = Batch::new();
     b.try_query("u", q("users")).unwrap();
     let req = b.build();
-    assert_eq!(
-        req.result_encoding,
-        shamir_query_types::batch::ResultEncoding::Id
-    );
+    assert!(req.scopes.is_empty());
+    b.scopes([ScopeTable {
+        repo: "users".to_owned(),
+        incarnation: vec![0xAB; 16],
+    }]);
+    let req = b.build();
+    assert_eq!(req.scopes.len(), 1);
+    assert_eq!(req.scopes[0].repo, "users");
     assert!(req.interner_epochs.is_empty());
 }

@@ -9,6 +9,7 @@
 //! successful decode of a wrong-sized id.
 
 use shamir_query_builder::wire::admin::{get_record, status};
+use shamir_query_types::read::ScopeTable;
 use shamir_query_types::wire::{
     DbRequest, DbResponse, OperatorStatus, StatusRole, StatusStampOutcome,
 };
@@ -17,6 +18,14 @@ use shamir_types::types::value::QueryValue;
 
 fn test_key() -> RecordId {
     RecordId([0xAB; 16])
+}
+
+/// Mandatory §B.6 scope fence naming exactly the target repo.
+fn analytics_scope() -> Vec<ScopeTable> {
+    vec![ScopeTable {
+        repo: "analytics".to_owned(),
+        incarnation: vec![0x02; 16],
+    }]
 }
 
 #[test]
@@ -43,18 +52,20 @@ fn status_roundtrips_json() {
 
 #[test]
 fn get_record_builds_the_typed_request_fields() {
-    let request = get_record("main", "analytics", "events", test_key());
+    let request = get_record("main", "analytics", "events", test_key(), analytics_scope());
     match request {
         DbRequest::GetRecord {
             db,
             repo,
             table,
             key,
+            scopes,
         } => {
             assert_eq!(db, "main");
             assert_eq!(repo, "analytics");
             assert_eq!(table, "events");
             assert_eq!(key, test_key());
+            assert_eq!(scopes, analytics_scope());
         }
         other => panic!("expected GetRecord, got {other:?}"),
     }
@@ -62,7 +73,7 @@ fn get_record_builds_the_typed_request_fields() {
 
 #[test]
 fn get_record_roundtrips_named_msgpack() {
-    let request = get_record("main", "analytics", "events", test_key());
+    let request = get_record("main", "analytics", "events", test_key(), analytics_scope());
     let bytes = rmp_serde::to_vec_named(&request).expect("get_record encodes");
     let decoded: DbRequest = rmp_serde::from_slice(&bytes).expect("get_record decodes");
     // `DbRequest` has no `PartialEq`: compare the canonical re-encode.
@@ -72,7 +83,7 @@ fn get_record_roundtrips_named_msgpack() {
 
 #[test]
 fn get_record_roundtrips_json() {
-    let request = get_record("main", "analytics", "events", test_key());
+    let request = get_record("main", "analytics", "events", test_key(), analytics_scope());
     let text = serde_json::to_string(&request).expect("get_record encodes as JSON");
     let decoded: DbRequest = serde_json::from_str(&text).expect("get_record decodes");
     let re_encoded = serde_json::to_string(&decoded).expect("decoded re-encodes");
@@ -86,7 +97,7 @@ fn get_record_roundtrips_json() {
 /// difference is the key's declared length.
 #[test]
 fn get_record_short_key_is_a_typed_decode_error() {
-    let request = get_record("main", "analytics", "events", test_key());
+    let request = get_record("main", "analytics", "events", test_key(), analytics_scope());
     let bytes = rmp_serde::to_vec_named(&request).expect("get_record encodes");
 
     // Locate the key: bin8 header (0xC4, 0x10) followed by 16 x 0xAB.
@@ -184,6 +195,9 @@ fn record_reply_roundtrips_json() {
 
 /// `{"op": "get_record", "db": "main", "repo": "analytics", "table":
 /// "events", "key": bin16(0xAB x16)}` — msgpack fixmap(5).
+///
+/// Refusal stimulus: this frame predates the mandatory §B.6 `scopes`
+/// member, so it must no longer decode.
 const GET_RECORD_FRAME: &[u8] = &[
     0x85, // map(5)
     0xA2, b'o', b'p', // "op" (fixstr 2)
@@ -253,22 +267,11 @@ const STATUS_REPLY_FRAME: &[u8] = &[
 
 #[test]
 fn get_record_decodes_from_hand_written_msgpack() {
-    let decoded: DbRequest =
-        rmp_serde::from_slice(GET_RECORD_FRAME).expect("hand-written get_record frame decodes");
-    match decoded {
-        DbRequest::GetRecord {
-            db,
-            repo,
-            table,
-            key,
-        } => {
-            assert_eq!(db, "main");
-            assert_eq!(repo, "analytics");
-            assert_eq!(table, "events");
-            assert_eq!(key, test_key(), "the key is a fixed 16-byte msgpack bin");
-        }
-        other => panic!("expected GetRecord, got {other:?}"),
-    }
+    let decoded: Result<DbRequest, _> = rmp_serde::from_slice(GET_RECORD_FRAME);
+    assert!(
+        decoded.is_err(),
+        "a get_record frame without scopes must be a decode refusal"
+    );
 }
 
 #[test]

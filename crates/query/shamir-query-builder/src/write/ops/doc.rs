@@ -80,6 +80,11 @@ impl Doc {
     ) -> Result<Self, BuilderError> {
         let key = key.into();
         let fv: FilterValue = value.into();
+        if matches!(fv, FilterValue::Reactive { .. }) {
+            return Err(BuilderError::FieldValueCodec(
+                "a document literal cannot contain a reactive value (field-ID wire row 4: Reactive is a guard/event builtin, never a stored value)".to_owned(),
+            ));
+        }
         if !filter_value_is_shallow_enough(&fv) {
             return Err(BuilderError::FieldValueCodec(format!(
                 "field {key:?}: value nesting exceeds MAX_FILTER_DEPTH ({MAX_FILTER_DEPTH})"
@@ -154,6 +159,7 @@ fn filter_value_is_shallow_enough(fv: &FilterValue) -> bool {
             | FilterValue::Param { .. }
             | FilterValue::LiteralKey { .. }
             | FilterValue::Navigation { .. }
+            | FilterValue::Reactive { .. }
             | FilterValue::LiteralDocument { .. } => {}
         }
     }

@@ -65,10 +65,9 @@ impl Batch {
             return_all: self.return_all,
             return_only: self.slot_return_only(),
             limits: self.limits.clone(),
-            // Tombstoned (FK1 §B): no ambient interner delta channel; the
-            // numeric grammar always requests ID-keyed rows.
+            // Retired ambient delta channel (FK1 §B): always empty.
             interner_epochs: new_map(),
-            result_encoding: shamir_query_types::batch::ResultEncoding::Id,
+            scopes: self.scopes.clone(),
         }
     }
 
@@ -429,7 +428,8 @@ fn collect_filter_value_refs(value: &FilterValue, out: &mut Vec<OpSlot>) {
         | FilterValue::FieldRef { .. }
         | FilterValue::Param { .. }
         | FilterValue::LiteralKey { .. }
-        | FilterValue::Navigation { .. } => {}
+        | FilterValue::Navigation { .. }
+        | FilterValue::Reactive { .. } => {}
         FilterValue::LiteralDocument { value } => collect_dval_refs(value, out),
     }
 }
@@ -456,6 +456,7 @@ fn collect_dval_refs(value: &DVal, out: &mut Vec<OpSlot>) {
         | DVal::Float(_)
         | DVal::Binary(_)
         | DVal::String(_)
+        | DVal::Uint(_)
         | DVal::ReflectiveKey { .. } => {}
     }
 }

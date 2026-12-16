@@ -6,7 +6,7 @@ use shamir_query_types::batch::{
 };
 use shamir_query_types::call::CallOp;
 use shamir_query_types::filter::FilterValue;
-use shamir_query_types::read::{BindingSlot, ReadQuery};
+use shamir_query_types::read::{BindingSlot, ReadQuery, ScopeTable};
 use shamir_query_types::subscribe::{SubscribeOp, UnsubscribeOp};
 
 #[path = "op/into_batch_op/repo_admin.rs"]
@@ -44,6 +44,7 @@ pub struct Batch {
     return_all: bool,
     return_only: Option<Vec<String>>,
     limits: BatchLimits,
+    scopes: Vec<ScopeTable>,
     /// Deferred registration errors (duplicate aliases, unknown handles passed
     /// to `after`/`when`) — recorded at the call site and surfaced by
     /// [`Batch::try_build`] so a bad registration can never be silently lost.
@@ -71,6 +72,7 @@ impl Batch {
             return_all: true,
             return_only: None,
             limits: BatchLimits::default(),
+            scopes: Vec::new(),
             deferred_errors: Vec::new(),
         }
     }
@@ -172,6 +174,15 @@ impl Batch {
     /// Override default execution limits.
     pub fn limits(&mut self, limits: BatchLimits) -> &mut Self {
         self.limits = limits;
+        self
+    }
+
+    /// Set the repo scope table (field-ID wire §B.6, BatchRequest member 13):
+    /// one `[repo, Inc]` entry per field/row-bearing repo, at the outermost
+    /// batch only; nested batches inherit. Inc is the server-issued 16-byte
+    /// dictionary-incarnation token.
+    pub fn scopes(&mut self, scopes: impl IntoIterator<Item = ScopeTable>) -> &mut Self {
+        self.scopes = scopes.into_iter().collect();
         self
     }
 

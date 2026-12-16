@@ -8,6 +8,7 @@
 
 #![warn(missing_docs)]
 
+use shamir_query_types::read::ScopeTable;
 use shamir_query_types::wire::DbRequest;
 use shamir_types::types::record_id::RecordId;
 
@@ -29,18 +30,21 @@ pub fn status() -> DbRequest {
 /// typed-key size cap and the existing result-size and in-flight
 /// response controls. `key` is a `RecordId` (fixed 16-byte msgpack
 /// `bin` on the wire); a malformed key or a missing record is a typed
-/// refusal, not a panic and not a scan. The reply is
+/// refusal, not a panic and not a scan. `scopes` is the mandatory §B.6
+/// scope fence — it must name exactly `repo`. The reply is
 /// [`DbResponse::Record`] or a typed `not_found`.
 pub fn get_record(
     db: impl Into<String>,
     repo: impl Into<String>,
     table: impl Into<String>,
     key: RecordId,
+    scopes: impl IntoIterator<Item = ScopeTable>,
 ) -> DbRequest {
     DbRequest::GetRecord {
         db: db.into(),
         repo: repo.into(),
         table: table.into(),
         key,
+        scopes: scopes.into_iter().collect(),
     }
 }

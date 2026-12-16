@@ -25,7 +25,7 @@
 //! wire contract (this module builds exactly those three request shapes,
 //! nothing more).
 
-use shamir_query_types::read::ReadQuery;
+use shamir_query_types::read::{ReadQuery, ScopeTable};
 use shamir_query_types::wire::{CursorId, DbRequest, CURRENT_QUERY_LANG_VERSION};
 
 /// Build a [`DbRequest::CreateCursor`] — opens a server-side cursor over
@@ -34,26 +34,35 @@ use shamir_query_types::wire::{CursorId, DbRequest, CURRENT_QUERY_LANG_VERSION};
 ///
 /// Uses [`CURRENT_QUERY_LANG_VERSION`]; use [`create_cursor_with_version`]
 /// to pin an explicit version.
+///
+/// `scopes` is the mandatory §B.6 scope fence: at query-language v5 it must
+/// name exactly the target repo.
 pub fn create_cursor(
     db: impl Into<String>,
     query: impl Into<ReadQuery>,
     page_size: u32,
+    scopes: impl IntoIterator<Item = ScopeTable>,
 ) -> DbRequest {
-    create_cursor_with_version(CURRENT_QUERY_LANG_VERSION, db, query, page_size)
+    create_cursor_with_version(CURRENT_QUERY_LANG_VERSION, db, query, page_size, scopes)
 }
 
 /// Like [`create_cursor`] but with an explicit `query_version`.
+///
+/// `scopes` is the mandatory §B.6 scope fence: at query-language v5 it must
+/// name exactly the target repo.
 pub fn create_cursor_with_version(
     query_version: u32,
     db: impl Into<String>,
     query: impl Into<ReadQuery>,
     page_size: u32,
+    scopes: impl IntoIterator<Item = ScopeTable>,
 ) -> DbRequest {
     DbRequest::CreateCursor {
         query_version,
         db: db.into(),
         query: query.into(),
         page_size,
+        scopes: scopes.into_iter().collect(),
     }
 }
 
