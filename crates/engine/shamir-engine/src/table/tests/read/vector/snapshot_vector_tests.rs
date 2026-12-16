@@ -386,7 +386,7 @@ async fn snapshot_vector_equal_projection_cannot_certify_identity() {
         // A stale graph answers row 2 for the wrong reason — any other row id
         // proves the snapshot oracle failed.
         let id = id.expect("projection must retain source row id");
-        assert_eq!(*id, ids[1], "snapshot nearest retained row is ids[1]");
+        assert_eq!(id, ids[1], "snapshot nearest retained row is ids[1]");
         assert!(result.pagination.is_some());
         assert!(result.corrupt_records.is_empty());
         // Identity was erased by projection; do not label the wrong source
