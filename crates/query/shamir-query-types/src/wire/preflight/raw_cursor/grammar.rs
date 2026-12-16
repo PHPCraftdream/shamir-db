@@ -30,7 +30,7 @@ fn skip_f32(cursor: &mut RawCursor<'_>) -> Result<(), RawCursorError> {
 }
 
 /// Walk a nonempty array of unsigned ids (the bare `IdPath` wire form).
-pub(super) fn walk_id_path(cursor: &mut RawCursor<'_>, level: usize) -> Result<(), RawCursorError> {
+fn walk_id_path(cursor: &mut RawCursor<'_>, level: usize) -> Result<(), RawCursorError> {
     let inner = enter_level(level)?;
     let count = match read_frame(cursor)? {
         Frame::Array(count) if count > 0 => count,
@@ -47,8 +47,11 @@ pub(super) fn walk_id_path(cursor: &mut RawCursor<'_>, level: usize) -> Result<(
 }
 
 /// Walk one `FieldTarget`: bare nonempty id-path array, `{0: output slot}`
-/// or `{1: unit}` (record identity), exact one-entry maps only.
-fn walk_field_target(cursor: &mut RawCursor<'_>, level: usize) -> Result<(), RawCursorError> {
+/// or `{1: nil}` (record identity), exact one-entry maps only.
+pub(super) fn walk_field_target(
+    cursor: &mut RawCursor<'_>,
+    level: usize,
+) -> Result<(), RawCursorError> {
     if !is_map_marker(cursor.peek_marker()?) {
         return walk_id_path(cursor, level);
     }

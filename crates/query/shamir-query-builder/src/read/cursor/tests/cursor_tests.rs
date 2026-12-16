@@ -39,25 +39,25 @@ fn q(table: &str) -> Query {
     Query::from(table).with_scope(scope())
 }
 
-/// Mandatory §B.6 scope fence for cursor requests (v5: must name exactly the
-/// target repo).
+/// Mandatory §B.6 scope fence for cursor requests (v5: names exactly the
+/// target repo, never the db).
 fn scopes() -> Vec<ScopeTable> {
     vec![ScopeTable {
-        repo: "app".to_owned(),
+        repo: "main".to_owned(),
         incarnation: vec![0x01; 16],
     }]
 }
 
 #[test]
 fn create_cursor_builds_expected_request() {
-    let req = create_cursor("app", q("users").build().unwrap(), 50, scopes());
+    let req = create_cursor("app", q("users").build().unwrap(), 50, "main", [0x01; 16]);
     match req {
         DbRequest::CreateCursor {
             query_version,
             db,
             query,
             page_size,
-            ref got_scopes,
+            scopes: ref got_scopes,
         } => {
             assert_eq!(query_version, CURRENT_QUERY_LANG_VERSION);
             assert_eq!(db, "app");
@@ -71,7 +71,7 @@ fn create_cursor_builds_expected_request() {
 
 #[test]
 fn create_cursor_matches_hand_constructed_request() {
-    let built = create_cursor("app", q("users").build().unwrap(), 50, scopes());
+    let built = create_cursor("app", q("users").build().unwrap(), 50, "main", [0x01; 16]);
     let expected = DbRequest::CreateCursor {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "app".to_string(),
@@ -87,11 +87,18 @@ fn create_cursor_matches_hand_constructed_request() {
 
 #[test]
 fn create_cursor_with_version_pins_explicit_version() {
-    let req = create_cursor_with_version(1, "app", q("users").build().unwrap(), 10, scopes());
+    let req = create_cursor_with_version(
+        1,
+        "app",
+        q("users").build().unwrap(),
+        10,
+        "main",
+        [0x01; 16],
+    );
     match req {
         DbRequest::CreateCursor {
             query_version,
-            ref got_scopes,
+            scopes: ref got_scopes,
             ..
         } => {
             assert_eq!(query_version, 1);

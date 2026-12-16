@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use shamir_funclib::scalar_resolver::ScalarResolver;
 use shamir_query_types::batch::{BatchLimits, VisibilityWait};
+use shamir_query_types::read::OpSlot;
 use shamir_tx::{CancelHandle, OVERLAY_ID_BASE};
 use shamir_types::core::interner::{Interner, InternerKey};
 use shamir_types::types::common::TMap;
@@ -50,13 +51,23 @@ pub struct FilterContext<'a> {
     /// `pub` field would let read-view holders mutate through it.
     /// shamir-engine reads it only through `predicate_to_index_range_in_ctx`; no accessor by design.
     pub(crate) interner: &'a Interner,
+    /// Dictionary of the PRODUCER repo referenced by `$query` results, when
+    /// it differs from the consumer interner above. Document refs resolve
+    /// their `FieldId` map keys through the producer dictionary (the IDs
+    /// belong to the producer's scope, §C); the string-keyed presentation map
+    /// keyed by equal registered spellings is the validated destination
+    /// mapping. `None` (default) means producer == consumer; the batch
+    /// executor injects the producing repo's interner via
+    /// [`with_producer_interner`](Self::with_producer_interner).
+    pub producer_interner: Option<&'a Interner>,
     /// O(1) reverse resolver snapshot for this transaction's overlay names.
     pub(crate) interner_overlay: Option<Arc<shamir_collections::TFxMap<u64, String>>>,
     pub interner_overlay_ids: Option<Arc<shamir_collections::TFxMap<String, u64>>>,
     /// Resolved batch query results, keyed by the referenced operation slot
-    /// (`RefStep.op`, `OpSlot::get()`). Query references are slot-native:
-    /// there is no alias spelling anywhere on this path.
-    pub resolved_refs: &'a TMap<u64, QueryResult>,
+    /// (`RefStep.op`). Query references are slot-native: there is no alias
+    /// spelling anywhere on this path. Typed `OpSlot` key — callers pass
+    /// their slot-keyed results map directly, no re-keying clone.
+    pub resolved_refs: &'a TMap<OpSlot, QueryResult>,
     /// Derived output-column labels, keyed by output slot (`OutputSlot::get()`).
     /// Populated by projection build (SELECT/GROUP BY item ordinals) so HAVING
     /// and ORDER BY can resolve a visible output slot. WHERE never sees slots:
@@ -215,6 +226,7 @@ impl<'a> FilterContext<'a> {
         let mut cloned = Self::new(self.interner, self.resolved_refs)
             .with_scalars(self.scalars.clone())
             .with_params(self.params);
+        cloned.producer_interner = self.producer_interner;
         cloned.max_accumulator_bytes = self.max_accumulator_bytes;
         cloned.read_visibility_budget = self.read_visibility_budget;
         cloned.read_visibility_scope = self.read_visibility_scope;
@@ -232,13 +244,14 @@ impl<'a> FilterContext<'a> {
             .or_else(|| self.interner_overlay_ids.as_ref()?.get(name).copied())
     }
 
-    pub fn new(interner: &'a Interner, resolved_refs: &'a TMap<u64, QueryResult>) -> Self {
+    pub fn new(interner: &'a Interner, resolved_refs: &'a TMap<OpSlot, QueryResult>) -> Self {
         Self {
             read_visibility_budget: Some(Duration::from_millis(5000)),
             read_visibility_scope: None,
             row_byte_meter: None,
             max_accumulator_bytes: None,
             interner,
+            producer_interner: None,
             interner_overlay: None,
             interner_overlay_ids: None,
             resolved_refs,
@@ -251,6 +264,13 @@ impl<'a> FilterContext<'a> {
             query_ref_cache: None,
             local_cond_cache: new_local_cond_cache(),
         }
+    }
+
+    /// Builder: inject the PRODUCER repo's dictionary for `$query` document
+    /// resolution (see the `producer_interner` field doc).
+    pub fn with_producer_interner(mut self, interner: Option<&'a Interner>) -> Self {
+        self.producer_interner = interner;
+        self
     }
 
     /// Builder: inject derived output-slot labels (SELECT/GROUP BY build).
@@ -275,6 +295,7 @@ impl<'a> FilterContext<'a> {
             .with_params(self.params)
             .with_output_keys(self.output_keys)
             .with_slot_values(values);
+        cloned.producer_interner = self.producer_interner;
         cloned.max_accumulator_bytes = self.max_accumulator_bytes;
         cloned.read_visibility_budget = self.read_visibility_budget;
         cloned.read_visibility_scope = self.read_visibility_scope;

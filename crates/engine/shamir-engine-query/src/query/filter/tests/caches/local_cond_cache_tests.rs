@@ -25,9 +25,9 @@ use crate::query::filter::eval::resolve_filter_query;
 use crate::query::filter::eval_context::FilterContext;
 use crate::query::filter::{Cond, Filter, FilterValue};
 use crate::query::read::QueryResult;
-use shamir_query_types::read::FieldTarget;
+use shamir_query_types::read::{FieldTarget, OpSlot};
 
-fn empty_refs() -> TMap<u64, QueryResult> {
+fn empty_refs() -> TMap<OpSlot, QueryResult> {
     new_map()
 }
 

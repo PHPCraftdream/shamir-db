@@ -35,7 +35,21 @@ pub fn apply_order_by_qv(
     interner: &Interner,
     slot_keys: &TMap<u64, String>,
 ) {
-    if let Some(idx) = qv_sort_permutation(records, order_by, interner, slot_keys) {
+    apply_order_by_qv_with_overlay(records, order_by, interner, None, slot_keys);
+}
+
+/// [`apply_order_by_qv`] with an overlay-aware field resolver: overlay-only
+/// (transaction-local, unpublished) field ids (`>= OVERLAY_ID_BASE`) resolve
+/// through `overlay` instead of the base interner — never by publishing a
+/// new base-interner entry.
+pub fn apply_order_by_qv_with_overlay(
+    records: &mut Vec<QueryValue>,
+    order_by: &OrderBy,
+    interner: &Interner,
+    overlay: Option<&shamir_collections::TFxMap<u64, String>>,
+    slot_keys: &TMap<u64, String>,
+) {
+    if let Some(idx) = qv_sort_permutation(records, order_by, interner, overlay, slot_keys) {
         apply_permutation(records, &idx);
     }
 }
@@ -61,12 +75,25 @@ pub fn apply_order_by_qv_with_ids(
     interner: &Interner,
     slot_keys: &TMap<u64, String>,
 ) {
+    apply_order_by_qv_with_ids_with_overlay(records, ids, order_by, interner, None, slot_keys);
+}
+
+/// [`apply_order_by_qv_with_ids`] with an overlay-aware field resolver (see
+/// [`apply_order_by_qv_with_overlay`]).
+pub fn apply_order_by_qv_with_ids_with_overlay(
+    records: &mut Vec<QueryValue>,
+    ids: &mut Vec<RecordId>,
+    order_by: &OrderBy,
+    interner: &Interner,
+    overlay: Option<&shamir_collections::TFxMap<u64, String>>,
+    slot_keys: &TMap<u64, String>,
+) {
     debug_assert_eq!(
         records.len(),
         ids.len(),
         "apply_order_by_qv_with_ids: records and ids must have the same length (caller invariant)"
     );
-    if let Some(idx) = qv_sort_permutation(records, order_by, interner, slot_keys) {
+    if let Some(idx) = qv_sort_permutation(records, order_by, interner, overlay, slot_keys) {
         apply_permutation(records, &idx);
         apply_permutation(ids, &idx);
     }
@@ -83,6 +110,7 @@ fn qv_sort_permutation(
     records: &[QueryValue],
     order_by: &OrderBy,
     interner: &Interner,
+    overlay: Option<&shamir_collections::TFxMap<u64, String>>,
     slot_keys: &TMap<u64, String>,
 ) -> Option<Vec<usize>> {
     if order_by.items.is_empty() || records.len() <= 1 {
@@ -112,7 +140,7 @@ fn qv_sort_permutation(
     // Phase 1: pre-resolve canonical sort keys per record.
     let keys: Vec<QvPreResolvedKeys> = records
         .iter()
-        .map(|r| resolve_qv_order_keys(r, &order_by.items, interner, slot_keys))
+        .map(|r| resolve_qv_order_keys(r, &order_by.items, interner, overlay, slot_keys))
         .collect();
 
     // Phase 2: sort index array by pre-resolved keys.
@@ -158,10 +186,25 @@ pub fn apply_order_by_topk(
     skip: usize,
     take: usize,
 ) -> Vec<QueryValue> {
+    apply_order_by_topk_with_overlay(records, order_by, interner, None, slot_keys, skip, take)
+}
+
+/// [`apply_order_by_topk`] with an overlay-aware field resolver (see
+/// [`apply_order_by_qv_with_overlay`]).
+pub fn apply_order_by_topk_with_overlay(
+    records: Vec<QueryValue>,
+    order_by: &OrderBy,
+    interner: &Interner,
+    overlay: Option<&shamir_collections::TFxMap<u64, String>>,
+    slot_keys: &TMap<u64, String>,
+    skip: usize,
+    take: usize,
+) -> Vec<QueryValue> {
     if order_by.items.is_empty() || records.is_empty() || take == 0 {
         return Vec::new();
     }
-    let mut heap = TopKHeap::new(order_by, interner, slot_keys, skip, take, false);
+    let mut heap =
+        TopKHeap::new_with_overlay(order_by, interner, overlay, slot_keys, skip, take, false);
     for value in records {
         heap.push(value, None);
     }
@@ -251,6 +294,9 @@ pub struct TopKHeap<'ob> {
     heap: BinaryHeap<HeapItem<'ob>>,
     items: &'ob [OrderByItem],
     interner: &'ob Interner,
+    /// Overlay-only field-id spellings for source targets (see
+    /// [`apply_order_by_qv_with_overlay`]).
+    overlay: Option<&'ob shamir_collections::TFxMap<u64, String>>,
     slot_keys: &'ob TMap<u64, String>,
     k: usize,
     skip: usize,
@@ -278,11 +324,26 @@ impl<'ob> TopKHeap<'ob> {
         take: usize,
         with_ids: bool,
     ) -> Self {
+        Self::new_with_overlay(order_by, interner, None, slot_keys, skip, take, with_ids)
+    }
+
+    /// [`TopKHeap::new`] with an overlay-aware field resolver (see
+    /// [`apply_order_by_qv_with_overlay`]).
+    pub fn new_with_overlay(
+        order_by: &'ob OrderBy,
+        interner: &'ob Interner,
+        overlay: Option<&'ob shamir_collections::TFxMap<u64, String>>,
+        slot_keys: &'ob TMap<u64, String>,
+        skip: usize,
+        take: usize,
+        with_ids: bool,
+    ) -> Self {
         let k = skip.saturating_add(take);
         Self {
             heap: BinaryHeap::with_capacity(k.min(PREALLOC_CAP)),
             items: &order_by.items[..],
             interner,
+            overlay,
             slot_keys,
             k,
             skip,
@@ -299,7 +360,13 @@ impl<'ob> TopKHeap<'ob> {
     /// construction; callers that did not enable it pass `None`.
     #[inline]
     pub fn push(&mut self, value: QueryValue, id: Option<RecordId>) {
-        let keys = resolve_qv_order_keys(&value, self.items, self.interner, self.slot_keys);
+        let keys = resolve_qv_order_keys(
+            &value,
+            self.items,
+            self.interner,
+            self.overlay,
+            self.slot_keys,
+        );
         let idx = self.next_idx;
         self.next_idx += 1;
         let stored_id = if self.with_ids { id } else { None };
@@ -481,11 +548,12 @@ fn resolve_order_target<'a>(
     record: &'a QueryValue,
     target: &FieldTarget,
     interner: &Interner,
+    overlay: Option<&shamir_collections::TFxMap<u64, String>>,
     slot_keys: &TMap<u64, String>,
 ) -> Option<&'a QueryValue> {
     match target {
         FieldTarget::Source(path) => {
-            let spellings = id_path_spellings(interner, path)?;
+            let spellings = id_path_spellings(interner, overlay, path)?;
             get_query_value_field(record, &spellings)
         }
         FieldTarget::Output(slot) => {
@@ -500,13 +568,23 @@ fn resolve_order_target<'a>(
 }
 
 /// Presentation spellings of a path (registered interner lookups only).
-fn id_path_spellings(interner: &Interner, path: &IdPath) -> Option<Vec<String>> {
+/// Overlay-only field ids (`>= OVERLAY_ID_BASE`) resolve through the
+/// transaction overlay snapshot, never through the base interner.
+fn id_path_spellings(
+    interner: &Interner,
+    overlay: Option<&shamir_collections::TFxMap<u64, String>>,
+    path: &IdPath,
+) -> Option<Vec<String>> {
     path.segments()
         .iter()
         .map(|&id| {
-            interner
-                .get_str(&shamir_types::core::interner::InternerKey::new(id.get()))
-                .map(|spelling| spelling.to_string())
+            if id.get() >= shamir_tx::OVERLAY_ID_BASE {
+                overlay.and_then(|o| o.get(&id.get()).cloned())
+            } else {
+                interner
+                    .get_str(&shamir_types::core::interner::InternerKey::new(id.get()))
+                    .map(|spelling| spelling.to_string())
+            }
         })
         .collect()
 }
@@ -516,12 +594,13 @@ fn resolve_qv_order_keys(
     record: &QueryValue,
     items: &[OrderByItem],
     interner: &Interner,
+    overlay: Option<&shamir_collections::TFxMap<u64, String>>,
     slot_keys: &TMap<u64, String>,
 ) -> QvPreResolvedKeys {
     items
         .iter()
         .map(|item| {
-            let field = resolve_order_target(record, &item.field, interner, slot_keys);
+            let field = resolve_order_target(record, &item.field, interner, overlay, slot_keys);
             match field {
                 Some(v) => QvSortKey::from_query_value(v),
                 None => QvSortKey::Null,

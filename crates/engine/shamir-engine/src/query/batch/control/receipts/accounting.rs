@@ -9,8 +9,6 @@ use shamir_types::core::interner::Interner;
 use shamir_types::types::common::TMap;
 use shamir_types::types::value::QueryValue;
 
-const CREATED_META_KEY: &str = "_created";
-
 /// Exact `BigInt` -> `DVal` integer conversion: `Int` when it fits `i64`,
 /// `Uint` when positive and above `i64::MAX` but within `u64::MAX`.
 /// `None` when the value does not fit an exact integer DVal.
@@ -59,12 +57,8 @@ fn dval_from_query_value(value: QueryValue, interner: &Interner) -> Option<DVal>
             for (key, item) in map {
                 let ind = match interner.get_ind(&key) {
                     Some(ind) => ind,
-                    // SET writes always attach `_created` bool metadata to
-                    // the result fields; it may be unregistered, so a
-                    // missing lookup for exactly this key is skipped after
-                    // commit instead of failing the receipt conversion.
-                    None if key == CREATED_META_KEY => continue,
-                    // Unregistered field name: omit this member only.
+                    // SET writes attach `_created` metadata; like any
+                    // unregistered name it is omitted.
                     None => continue,
                 };
                 let Some(id) = FieldId::new(ind.id()) else {

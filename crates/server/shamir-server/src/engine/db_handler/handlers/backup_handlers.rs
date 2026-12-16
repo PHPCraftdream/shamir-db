@@ -17,20 +17,10 @@ use crate::db_handler::handler::DbResponse;
 /// is read-only and never reaches this gate. No behaviour change.
 pub(crate) fn follower_write_refusal(op: &BatchOp, alias: &str) -> DbResponse {
     if matches!(op, BatchOp::StartBackup(_) | BatchOp::CancelBackup(_)) {
-        return DbResponse::Error {
-            code: "online_backup_follower_read_only".into(),
-            message: format!(
+        return crate::db_handler::db_error_response("online_backup_follower_read_only".into(), format!(
                 "query '{}': online-backup start/cancel are refused on a \
-                 follower/read replica (node-local write)",
-                alias
-            ),
-        };
+                 follower/read replica (node-local write)");
     }
-    DbResponse::Error {
-        code: "read_only_replica".into(),
-        message: format!(
-            "query '{}' is a write; this node is a read-only replica",
-            alias
-        ),
-    }
+    crate::db_handler::db_error_response("read_only_replica".into(), format!(
+            "query '{}' is a write; this node is a read-only replica")
 }

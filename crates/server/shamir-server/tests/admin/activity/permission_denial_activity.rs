@@ -215,7 +215,7 @@ async fn run(guard: FlakeGuard, root: &std::path::Path) {
     for (label, session) in [("alice1", &alice1), ("alice2", &alice2)] {
         let resp = send(&handler, session, &list_activity_req(all_all())).await;
         assert!(
-            matches!(resp, DbResponse::Error { ref code, .. } if code == "permission_denied"),
+            matches!(resp, DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(&fault) == "permission_denied"),
             "{label}: scope All without the ActivityView grant must be permission_denied"
         );
     }
@@ -269,12 +269,12 @@ async fn run(guard: FlakeGuard, root: &std::path::Path) {
     let bob = register_session(&store, make_session(BOB, 0xB1, false));
     let denied_tx = send(&handler, &bob, &cancel_tx_req(tx_handle)).await;
     assert!(
-        matches!(&denied_tx, DbResponse::Error { code, .. } if code == "permission_denied"),
+        matches!(&denied_tx, DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(&fault) == "permission_denied"),
         "bob cancelling alice's transaction: {denied_tx:?}"
     );
     let denied_cursor = send(&handler, &bob, &cancel_cursor_admin_req(cursor_id)).await;
     assert!(
-        matches!(&denied_cursor, DbResponse::Error { code, .. } if code == "permission_denied"),
+        matches!(&denied_cursor, DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(&fault) == "permission_denied"),
         "bob cancelling alice's cursor: {denied_cursor:?}"
     );
 
@@ -331,7 +331,7 @@ async fn run(guard: FlakeGuard, root: &std::path::Path) {
     );
     let gone = send(&handler, &alice1, &tx_insert_req(tx_handle, 12)).await;
     assert!(
-        matches!(&gone, DbResponse::Error { code, .. } if code == "tx_not_found"),
+        matches!(&gone, DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(&fault) == "tx_not_found"),
         "the owner's next use of a cancelled handle: {gone:?}"
     );
     let cancelled_cursor = send(&handler, &alice2, &cancel_cursor_admin_req(cursor_id)).await;
@@ -346,7 +346,7 @@ async fn run(guard: FlakeGuard, root: &std::path::Path) {
     )
     .await;
     assert!(
-        matches!(&dead_cursor, DbResponse::Error { code, .. } if code == "cursor_not_found"),
+        matches!(&dead_cursor, DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(&fault) == "cursor_not_found"),
         "the owner's next fetch on a cancelled cursor: {dead_cursor:?}"
     );
 
@@ -376,7 +376,7 @@ async fn run(guard: FlakeGuard, root: &std::path::Path) {
     );
     let gone = send(&handler, &alice1, &tx_insert_req(tx_handle, 14)).await;
     assert!(
-        matches!(&gone, DbResponse::Error { code, .. } if code == "tx_not_found"),
+        matches!(&gone, DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(&fault) == "tx_not_found"),
         "the owner's use of a grant-cancelled handle: {gone:?}"
     );
 
@@ -400,7 +400,7 @@ async fn run(guard: FlakeGuard, root: &std::path::Path) {
     )
     .await;
     assert!(
-        matches!(&dead_cursor, DbResponse::Error { code, .. } if code == "cursor_not_found"),
+        matches!(&dead_cursor, DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(&fault) == "cursor_not_found"),
         "the owner's fetch on a grant-cancelled cursor: {dead_cursor:?}"
     );
 

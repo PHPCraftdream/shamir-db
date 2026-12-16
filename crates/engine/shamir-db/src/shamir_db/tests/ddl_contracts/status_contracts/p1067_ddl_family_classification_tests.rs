@@ -19,6 +19,7 @@
 //! Uses the real `Batch`/`ddl::{drop_index,rename_index}` builder API,
 //! mirroring `p1065_ddl_status_contract_tests.rs`'s structure/API-usage style.
 
+use shamir_query_types::read::OpSlot;
 use shamir_engine::table::ddl_op_log;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
@@ -55,7 +56,7 @@ async fn setup_with_all_families() -> ShamirDb {
     // index2 (functional) — via the wire DDL path, mirroring
     // `drop_index_index2_support.rs`'s own functional-index setup.
     let mut b = Batch::new();
-    b.id("ci");
+    b.id(0);
     b.create_index(
         "op",
         ddl::create_index("idx_index2", "items")
@@ -448,7 +449,7 @@ async fn p1067_sorted_drop_op_id_round_trips() {
         )
         .await
         .unwrap();
-    let result = &resp.results["d"];
+    let result = &resp.results[&OpSlot(0)];
     let returned_op_id = result.op_id.expect("op_id must be set on the response");
     assert_eq!(
         returned_op_id, client_supplied_id,
@@ -493,7 +494,7 @@ async fn p1067_sorted_rename_op_id_round_trips() {
         )
         .await
         .unwrap();
-    let result = &resp.results["r"];
+    let result = &resp.results[&OpSlot(0)];
     let returned_op_id = result.op_id.expect("op_id must be set on the response");
     assert_eq!(
         returned_op_id, client_supplied_id,

@@ -212,7 +212,7 @@ impl ShamirDbHandler {
         let response = self
             .fetch_next_inner(session, cursor_id, page_size, &mut scope, codec)
             .await;
-        if let (Some(audit), DbResponse::Error { code, .. }) = (&self.audit, &response) {
+        if let (Some(audit), DbResponse::Error { fault }) = (&self.audit, &response) {
             drop(enqueue_refused_read_audit(
                 &self.cancel_refusal_audit,
                 audit,
@@ -298,17 +298,12 @@ impl ShamirDbHandler {
 
         // Test-only pause lets a close win after this lookup but before state lock acquisition.
         #[cfg(test)]
-        self.fetch_before_state_lock_pause().await;
+        self.fetch_before_state_lock_pause().await; let (code, _) = crate::db_handler::db_fault_parts(&fault);
         let mut state = cursor.state().lock().await;
         if cursor.is_terminal() || state.exhausted {
             drop(state);
-            return DbResponse::Error {
-                code: "cursor_not_found".into(),
-                message: format!(
-                    "cursor {} is already exhausted (no more pages) and has been closed",
-                    cursor_id
-                ),
-            };
+            return crate::db_handler::db_error_response("cursor_not_found".into(), format!(
+                    "cursor {} is already exhausted (no more pages) and has been closed");
         }
 
         let table_name = state.query.from.table.clone();
@@ -864,9 +859,6 @@ pub(super) fn cursor_registry_error_response(
         // R4b-1: the id is already held by a live cursor. Stable,
         // machine-readable code; the message carries no private data
         // (no filter values, credentials or token material).
-        CursorRegistryError::CursorIdAlreadyOpen => DbResponse::Error {
-            code: "cursor_id_conflict".into(),
-            message: "cursor id already open".into(),
-        },
+        CursorRegistryError::CursorIdAlreadyOpen => crate::db_handler::db_error_response("cursor_id_conflict".into(), "cursor id already open".into()),
     }
 }

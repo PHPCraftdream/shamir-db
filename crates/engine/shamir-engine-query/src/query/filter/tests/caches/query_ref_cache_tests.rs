@@ -62,7 +62,7 @@ fn read_result(field: &str, val: QueryValue) -> QueryResult {
 }
 
 /// Build a `resolved_refs` map with a single alias `key` → `qr`.
-fn refs_of(key: u64, qr: QueryResult) -> TMap<u64, QueryResult> {
+fn refs_of(key: OpSlot, qr: QueryResult) -> TMap<OpSlot, QueryResult> {
     let mut m = new_map();
     m.insert(key, qr);
     m
@@ -227,7 +227,7 @@ fn once_lock_populated_lazily_on_first_call() {
     );
 
     // Run one resolve against a populated resolved_refs.
-    let refs = refs_of(0, call_result(DVal::Int(42)));
+    let refs = refs_of(OpSlot(0), call_result(DVal::Int(42)));
     let ctx = FilterContext::new(&interner, &refs).with_query_ref_cache(&cache);
     let rec = null_record();
     let out = resolve_filter_query(&fv, &rec, &ctx);
@@ -269,7 +269,7 @@ fn cached_and_uncached_query_ref_identical_across_two_scans() {
     let fv = FilterValue::query_ref(OpSlot(0));
 
     // ── Scan A: resolved_refs["q"] = Call result value Int(42) ─────────
-    let refs_a = refs_of(0, call_result(DVal::Int(42)));
+    let refs_a = refs_of(OpSlot(0), call_result(DVal::Int(42)));
     let mut cache_a: QueryRefCache = new_map();
     prescan_query_ref_cache(&fv, &mut cache_a);
     let ctx_cached_a = FilterContext::new(&interner, &refs_a).with_query_ref_cache(&cache_a);
@@ -286,7 +286,7 @@ fn cached_and_uncached_query_ref_identical_across_two_scans() {
     // A FRESH cache (built + prescanned for THIS scan, mirroring
     // SelectProjection's per-query rebuild). If the cache were naively
     // reused from scan A, scan B would wrongly return Int(42).
-    let refs_b = refs_of(0, call_result(DVal::String("hello".to_string())));
+    let refs_b = refs_of(OpSlot(0), call_result(DVal::String("hello".to_string())));
     let mut cache_b: QueryRefCache = new_map();
     prescan_query_ref_cache(&fv, &mut cache_b);
     let ctx_cached_b = FilterContext::new(&interner, &refs_b).with_query_ref_cache(&cache_b);
@@ -337,7 +337,7 @@ fn cached_uncached_identical_for_records_path() {
         ))
         .map(|spelling| spelling.to_string())
         .unwrap_or_else(|| "score".to_string());
-    let refs = refs_of(0, read_result(&spelling, QueryValue::Int(7)));
+    let refs = refs_of(OpSlot(0), read_result(&spelling, QueryValue::Int(7)));
 
     let mut cache: QueryRefCache = new_map();
     prescan_query_ref_cache(&fv, &mut cache);
@@ -379,7 +379,7 @@ fn missing_alias_collapses_identically_and_caches_the_miss() {
     let rec = null_record();
 
     // Empty resolved_refs — alias "nope" is absent.
-    let refs: TMap<u64, QueryResult> = new_map();
+    let refs: TMap<OpSlot, QueryResult> = new_map();
     let mut cache: QueryRefCache = new_map();
     prescan_query_ref_cache(&fv, &mut cache);
     let ctx_cached = FilterContext::new(&interner, &refs).with_query_ref_cache(&cache);
@@ -421,7 +421,7 @@ fn select_projection_wires_query_ref_cache_and_evaluates_per_record() {
         }],
         distinct: false,
     };
-    let refs = refs_of(0, call_result(DVal::String("hello".into())));
+    let refs = refs_of(OpSlot(0), call_result(DVal::String("hello".into())));
     let ctx = FilterContext::new(&interner, &refs);
 
     // Built ONCE — this populates `funcs_query_ref_cache` internally via
@@ -459,7 +459,7 @@ fn select_projection_wires_query_ref_cache_and_evaluates_per_record() {
 
     // Rebind after the old cell was populated. Reusing its HELLO snapshot
     // would incorrectly make this execution sticky.
-    let refs_next = refs_of(0, call_result(DVal::String("next".into())));
+    let refs_next = refs_of(OpSlot(0), call_result(DVal::String("next".into())));
     let ctx_next = FilterContext::new(&interner, &refs_next);
     let proj_next = proj.with_context(&ctx_next);
     let QueryValue::Map(next) = proj_next.project_value(&rec_a, &interner).unwrap() else {

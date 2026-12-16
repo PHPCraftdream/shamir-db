@@ -3,7 +3,7 @@ use shamir_db::access::Actor;
 use shamir_db::types::value::QueryValue;
 use shamir_db::ShamirDb;
 use shamir_query_types::batch::{
-    BatchLimits, BatchOp, BatchRequest, BatchResponse, QueryEntry, ResultEncoding, SubBatchOp,
+    BatchLimits, BatchOp, BatchRequest, BatchResponse, QueryEntry, SubBatchOp,
 };
 use shamir_query_types::filter::FilterValue;
 use shamir_query_types::read::QueryResult;
@@ -99,7 +99,12 @@ pub(crate) async fn execute_reactive_batch(
         // the subscribing actor and must obey that actor's configured caps.
         limits: query_limits.clone(),
         interner_epochs: Default::default(),
-        result_encoding: ResultEncoding::default(),
+        // FK1: the retired `result_encoding` member is gone. Reactive
+        // re-queries need the source repo scope fence here; the live
+        // dictionary incarnation is not yet reachable from `ShamirDb`
+        // (engine lane), so the scope table stays empty until that
+        // accessor lands.
+        scopes: Vec::new(),
     };
 
     match db.execute_as(actor.clone(), db_name, &wrapper).await {
@@ -184,7 +189,12 @@ pub(crate) async fn execute_reactive_call(
         // Finding 2b-ii: operator limits, not the hardcoded default.
         limits: query_limits.clone(),
         interner_epochs: Default::default(),
-        result_encoding: ResultEncoding::default(),
+        // FK1: the retired `result_encoding` member is gone. Reactive
+        // re-queries need the source repo scope fence here; the live
+        // dictionary incarnation is not yet reachable from `ShamirDb`
+        // (engine lane), so the scope table stays empty until that
+        // accessor lands.
+        scopes: Vec::new(),
     };
 
     let mut outer_queries: TMap<String, QueryEntry> = new_map();
@@ -215,7 +225,12 @@ pub(crate) async fn execute_reactive_call(
         // Finding 2b-ii: operator limits, not the hardcoded default.
         limits: query_limits.clone(),
         interner_epochs: Default::default(),
-        result_encoding: ResultEncoding::default(),
+        // FK1: the retired `result_encoding` member is gone. Reactive
+        // re-queries need the source repo scope fence here; the live
+        // dictionary incarnation is not yet reachable from `ShamirDb`
+        // (engine lane), so the scope table stays empty until that
+        // accessor lands.
+        scopes: Vec::new(),
     };
 
     match db.execute_as(actor.clone(), db_name, &wrapper).await {

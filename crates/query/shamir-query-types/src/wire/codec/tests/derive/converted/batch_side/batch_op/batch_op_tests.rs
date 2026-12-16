@@ -6,6 +6,7 @@ use crate::admin::types::schema_migration::{
 use crate::admin::{
     AddSchemaRuleOp, ConstraintsDto, CreateIndexOp, FieldRuleDto, RemoveSchemaRuleOp, RequestExecId,
 };
+use crate::batch::BatchOp as B;
 use crate::batch::{BatchOp, BatchRequest, ForEachOp, SubBatchOp};
 use crate::filter::{Filter, FilterValue};
 use crate::ops::write::types::{DeleteOp, SetOp, UpdateOp};
@@ -573,7 +574,6 @@ fn samples() -> Vec<(&'static str, BatchOp)> {
 
 /// Exhaustive over `BatchOp`: a new variant must fail to compile here.
 fn exhaustive(value: &BatchOp) {
-    use BatchOp as B;
     match value {
         B::Read(_)
         | B::Insert(_)
@@ -703,8 +703,9 @@ fn batch_op_samples_cover_every_snapshot_variant_with_ids_and_bytes() {
             "{variant}: named encode of BatchOp must be refused"
         );
         match blocked_type(variant) {
-            // Insert is intentionally excluded from the named sample harness;
-            // its numeric payload/member IDs are covered by InsertOp wire tests.
+            // Blocked payload type: the member assertions above already pin
+            // this variant's numeric frame; the blocked-type oracle lives in
+            // the typed-error contract tests.
             Some(_pending) => {}
             None => {
                 assert_eq!(
@@ -815,25 +816,6 @@ fn batch_op_hand_derived_numeric_bytes_pin_the_simple_payloads() {
     assert_eq!(
         wire_encode(by_name("CancelCursorAdmin")).unwrap(),
         &[0x81, 0x5a, 0x07]
-    );
-    // No named-produced bytes are used as an oracle; these vectors are numeric and hand-derived.
-    assert_eq!(
-        rmp_serde::to_vec_named(by_name("CancelRequest")).unwrap(),
-        &[
-            0x81, 0xae, b'c', b'a', b'n', b'c', b'e', b'l', b'_', b'r', b'e', b'q', b'u', b'e',
-            b's', b't', 0x07
-        ]
-    );
-    assert_eq!(
-        rmp_serde::to_vec_named(by_name("CancelTx")).unwrap(),
-        &[0x81, 0xa9, b'c', b'a', b'n', b'c', b'e', b'l', b'_', b't', b'x', 0x07]
-    );
-    assert_eq!(
-        rmp_serde::to_vec_named(by_name("CancelCursorAdmin")).unwrap(),
-        &[
-            0x81, 0xb3, b'c', b'a', b'n', b'c', b'e', b'l', b'_', b'c', b'u', b'r', b's', b'o',
-            b'r', b'_', b'a', b'd', b'm', b'i', b'n', 0x07
-        ]
     );
 }
 

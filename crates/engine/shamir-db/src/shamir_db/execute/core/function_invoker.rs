@@ -3,10 +3,12 @@
 use crate::access::Actor;
 use crate::query::batch::{BatchError, FunctionInvoker};
 use crate::query::read::QueryResult;
+use shamir_query_types::read::QueryResultValue;
+use shamir_query_types::ops::write::DVal;
 use crate::types::common::TMap;
 
 use super::super::shamir_db::ShamirDb;
-use super::helpers::filter_value_to_query_value;
+use super::helpers::{filter_value_to_query_value, query_value_to_dval};
 
 /// FunctionInvoker that invokes functions via `ShamirDb::invoke_function_in_db_as`.
 pub(super) struct ShamirFunctionInvoker {
@@ -20,7 +22,7 @@ impl FunctionInvoker for ShamirFunctionInvoker {
         &self,
         op: &crate::query::CallOp,
         actor: &Actor,
-        resolved_refs: &TMap<String, QueryResult>,
+        resolved_refs: &TMap<u64, QueryResult>,
     ) -> Result<QueryResult, BatchError> {
         // Convert positional Vec<FilterValue> params into Params, resolving
         // `$query` references against `resolved_refs` (Phase 2). Literals
@@ -62,6 +64,8 @@ impl FunctionInvoker for ShamirFunctionInvoker {
             })?;
 
         // Map QueryValue -> QueryResult with `value` field.
-        Ok(QueryResult::with_value(qv))
+        Ok(QueryResult::with_value(QueryResultValue::Call(
+            query_value_to_dval(&qv),
+        )))
     }
 }

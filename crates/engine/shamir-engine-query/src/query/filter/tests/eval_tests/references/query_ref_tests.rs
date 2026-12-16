@@ -22,9 +22,9 @@ fn test_query_ref_eq() {
     let record = InnerValue::Map(map);
 
     // QueryResult: users => [{id: 42, name: "Alice"}]
-    let mut refs: TMap<u64, QueryResult> = new_map();
+    let mut refs: TMap<OpSlot, QueryResult> = new_map();
     refs.insert(
-        0u64,
+        OpSlot(0),
         QueryResult::records_only(vec![QueryRecord::Direct(
             mpack!({"id": 42, "name": "Alice"}),
         )]),
@@ -52,9 +52,9 @@ fn test_query_ref_no_match() {
     map.insert(k_user_id, InnerValue::Int(99));
     let record = InnerValue::Map(map);
 
-    let mut refs: TMap<u64, QueryResult> = new_map();
+    let mut refs: TMap<OpSlot, QueryResult> = new_map();
     refs.insert(
-        0u64,
+        OpSlot(0),
         QueryResult::records_only(vec![QueryRecord::Direct(mpack!({"id": 42}))]),
     );
 

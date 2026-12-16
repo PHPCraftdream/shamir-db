@@ -146,7 +146,8 @@ async fn get_record_refuses_when_the_table_is_replaced_between_precheck_and_acqu
         },
     );
     match response {
-        DbResponse::Error { code, message } => {
+        DbResponse::Error { fault } => {
+        let (code, message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(code, "access_denied");
             assert_eq!(message, REGISTRATION_CHANGED);
         }

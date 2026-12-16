@@ -1,6 +1,6 @@
 use crate::query::filter::FilterValue;
 use crate::query::read::QueryResult;
-use shamir_query_types::read::{FieldId, FieldTarget, IdPath};
+use shamir_query_types::read::{FieldId, FieldTarget, IdPath, OpSlot};
 use shamir_types::core::interner::Interner;
 use shamir_types::types::common::{new_map, new_set, TMap};
 use shamir_types::types::value::InnerValue;
@@ -155,6 +155,6 @@ pub(in crate::query::filter::tests) fn make_ab_record(interner: &Interner) -> In
     InnerValue::Map(map)
 }
 
-pub(in crate::query::filter::tests) fn empty_refs() -> TMap<u64, QueryResult> {
+pub(in crate::query::filter::tests) fn empty_refs() -> TMap<OpSlot, QueryResult> {
     new_map()
 }

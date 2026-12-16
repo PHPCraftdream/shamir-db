@@ -525,7 +525,7 @@ async fn a_repeated_release_is_harmless() {
             )
             .await;
             assert!(
-                matches!(&late, DbResponse::Error { code, .. } if code == "tx_not_found"),
+                matches!(&late, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "tx_not_found"),
                 "a rollback after the removal is refused: {late:?}"
             );
             assert_eq!(
@@ -550,7 +550,7 @@ async fn a_repeated_release_is_harmless() {
             )
             .await;
             assert!(
-                matches!(&raced, DbResponse::Error { code, .. } if code == "tx_not_found"),
+                matches!(&raced, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "tx_not_found"),
                 "a rollback that lost the race with the reaper is refused: {raced:?}"
             );
             assert_quiet(&handler, &mvcc, &gate, baseline).await;
@@ -778,7 +778,7 @@ async fn denied_commit_releases_record_locks() {
             )
             .await;
             assert!(
-                matches!(&denied, DbResponse::Error { code, .. } if code == "access_denied"),
+                matches!(&denied, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "access_denied"),
                 "the commit must be refused before the pipeline: {denied:?}"
             );
             guard.mark("commit refused before the pipeline took the context");

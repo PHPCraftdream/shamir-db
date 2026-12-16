@@ -9,7 +9,7 @@
 
 use crate::dict::{DictError, FieldResolver};
 use crate::write::builder_error::BuilderError;
-use shamir_query_types::filter::{check_filter_depth_at, FilterValue, MAX_FILTER_DEPTH};
+use shamir_query_types::filter::{check_filter_depth_at, Filter, FilterValue, MAX_FILTER_DEPTH};
 use shamir_query_types::read::FieldId;
 use shamir_query_types::write::DVal;
 use shamir_types::types::common::{new_map, TMap};
@@ -80,7 +80,7 @@ impl Doc {
     ) -> Result<Self, BuilderError> {
         let key = key.into();
         let fv: FilterValue = value.into();
-        if matches!(fv, FilterValue::Reactive { .. }) {
+        if contains_reactive(&fv) {
             return Err(BuilderError::FieldValueCodec(
                 "a document literal cannot contain a reactive value (field-ID wire row 4: Reactive is a guard/event builtin, never a stored value)".to_owned(),
             ));
@@ -109,6 +109,94 @@ impl Doc {
             out.insert(id, value);
         }
         Ok(DVal::Map(out))
+    }
+}
+
+/// True when a reactive built-in appears anywhere inside the value tree
+/// (field-ID wire row 4: Reactive is a guard/event builtin, never a
+/// stored document value).
+fn contains_reactive(fv: &FilterValue) -> bool {
+    let mut stack = vec![fv];
+    while let Some(current) = stack.pop() {
+        match current {
+            FilterValue::Array(items) => stack.extend(items.iter()),
+            FilterValue::FnCall {
+                call: shamir_query_types::filter::FnCall::Complex { args, .. },
+            } => stack.extend(args.iter()),
+            FilterValue::Expr { expr } => stack.extend(expr.args.iter()),
+            FilterValue::Cond { cond } => {
+                if filter_contains_reactive(&cond.condition) {
+                    return true;
+                }
+                stack.push(&cond.then);
+                stack.push(&cond.or_else);
+            }
+            FilterValue::LiteralDocument { value } if dval_contains_reactive(value) => {
+                return true;
+            }
+            FilterValue::Reactive { .. } => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// True when a reactive built-in appears anywhere inside the filter tree
+/// (mirrors the value-carrying coverage of `collect_filter_refs` in
+/// batch_refs.rs: every `Filter` variant holding `FilterValue` members is
+/// walked; leaf predicates without values return false).
+fn filter_contains_reactive(f: &Filter) -> bool {
+    match f {
+        Filter::Eq { value, .. }
+        | Filter::Ne { value, .. }
+        | Filter::Gt { value, .. }
+        | Filter::Gte { value, .. }
+        | Filter::Lt { value, .. }
+        | Filter::Lte { value, .. }
+        | Filter::Contains { value, .. }
+        | Filter::FieldEq { value, .. } => contains_reactive(value),
+        Filter::In { values, .. }
+        | Filter::NotIn { values, .. }
+        | Filter::ContainsAny { values, .. }
+        | Filter::ContainsAll { values, .. } => values.iter().any(contains_reactive),
+        Filter::Between { from, to, .. } => contains_reactive(from) || contains_reactive(to),
+        Filter::ValueCompare { left, right, .. } => {
+            contains_reactive(left) || contains_reactive(right)
+        }
+        Filter::Computed {
+            expr_args, value, ..
+        } => {
+            expr_args
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .any(contains_reactive)
+                || contains_reactive(value)
+        }
+        Filter::And { filters } | Filter::Or { filters } => {
+            filters.iter().any(filter_contains_reactive)
+        }
+        Filter::Not { filter } => filter_contains_reactive(filter),
+        Filter::Like { .. }
+        | Filter::ILike { .. }
+        | Filter::Regex { .. }
+        | Filter::IsNull { .. }
+        | Filter::IsNotNull { .. }
+        | Filter::Exists { .. }
+        | Filter::NotExists { .. }
+        | Filter::Fts { .. }
+        | Filter::VectorSimilarity { .. } => false,
+    }
+}
+
+/// True when a reactive built-in appears anywhere inside the literal
+/// document tree (executable slots descend, leaves do not).
+fn dval_contains_reactive(d: &DVal) -> bool {
+    match d {
+        DVal::Executable(fv) => contains_reactive(fv),
+        DVal::Array(items) => items.iter().any(dval_contains_reactive),
+        DVal::Map(values) => values.values().any(dval_contains_reactive),
+        _ => false,
     }
 }
 

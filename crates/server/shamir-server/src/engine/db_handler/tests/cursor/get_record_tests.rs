@@ -206,7 +206,7 @@ async fn insert_row_and_get_storage_id(handler: &ShamirDbHandler, payload_id: &s
 
 fn expect_error(resp: DbResponse, code: &str, context: &str) {
     match resp {
-        DbResponse::Error { code: got, .. } => assert_eq!(got, code, "{context}"),
+        DbResponse::Error { ref fault } => assert_eq!(crate::db_handler::db_fault_label(&fault), code, "{context}"),
         other => panic!("{context}: expected error code '{code}', got {other:?}"),
     }
 }
@@ -602,7 +602,8 @@ async fn get_record_quarantine_refusal_does_not_carry_the_stored_reason() {
 
     let resp = send(&handler, &session, get_record_req(storage_id)).await;
     match resp {
-        DbResponse::Error { code, message } => {
+        DbResponse::Error { fault } => {
+        let (code, message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(code, "resync_required", "quarantined point read");
             assert_eq!(
                 message, "repository is quarantined; resynchronize before reading",

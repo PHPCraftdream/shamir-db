@@ -1,5 +1,6 @@
 //! End-to-end tests for `ShamirDb::execute`.
 
+use shamir_query_types::read::OpSlot;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::filter::eq;
 use shamir_query_builder::write::{delete, doc, insert, update, UpdateReturnMode};
@@ -48,7 +49,7 @@ async fn test_execute_single_insert() {
     let req = b.to_request_via_msgpack().unwrap();
 
     let resp = shamir.execute("testdb", &req).await.unwrap();
-    assert_eq!(resp.results["ins"].records.len(), 2);
+    assert_eq!(resp.results[&OpSlot(0)].records.len(), 2);
 }
 #[tokio::test]
 async fn test_execute_single_read() {
@@ -73,7 +74,7 @@ async fn test_execute_single_read() {
     let req = b.to_request_via_msgpack().unwrap();
     let resp = shamir.execute("testdb", &req).await.unwrap();
 
-    assert_eq!(resp.results["users"].records.len(), 2);
+    assert_eq!(resp.results[&OpSlot(1)].records.len(), 2);
 }
 // ============================================================================
 // Full CRUD pipeline in one batch
@@ -108,9 +109,9 @@ async fn test_execute_crud_pipeline() {
     .unwrap();
     let q2 = b.to_request_via_msgpack().unwrap();
     let resp = shamir.execute("testdb", &q2).await.unwrap();
-    assert_eq!(resp.results["upd"].records.len(), 1);
+    assert_eq!(resp.results[&OpSlot(1)].records.len(), 1);
     assert_eq!(
-        resp.results["upd"].records[0].get_value_str("status"),
+        resp.results[&OpSlot(1)].records[0].get_value_str("status"),
         Some("active")
     );
 
@@ -123,7 +124,7 @@ async fn test_execute_crud_pipeline() {
     let q3 = b.to_request_via_msgpack().unwrap();
     let resp = shamir.execute("testdb", &q3).await.unwrap();
 
-    assert_eq!(resp.results["remaining"].records.len(), 2);
+    assert_eq!(resp.results[&OpSlot(3)].records.len(), 2);
 }
 // ============================================================================
 // RETURNING-симметрия (Phase E.5 #245): DELETE с returning возвращает
@@ -160,10 +161,10 @@ async fn test_execute_delete_returning_returns_deleted_rows() {
 
     // `QueryResult` does not surface `affected` (that's a WriteResult-only
     // field); the wire-roundtrip result is observable through records.
-    assert_eq!(resp.results["del"].records.len(), 2);
+    assert_eq!(resp.results[&OpSlot(1)].records.len(), 2);
 
     // Each returned row carries the deleted record's fields.
-    let names: Vec<&str> = resp.results["del"]
+    let names: Vec<&str> = resp.results[&OpSlot(1)]
         .records
         .iter()
         .filter_map(|r| r.get_value_str("name"))
@@ -194,8 +195,8 @@ async fn test_execute_insert_returning_fields_projects() {
     let req = b.to_request_via_msgpack().unwrap();
     let resp = shamir.execute("testdb", &req).await.unwrap();
 
-    assert_eq!(resp.results["ins"].records.len(), 1);
-    let rec = &resp.results["ins"].records[0];
+    assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
+    let rec = &resp.results[&OpSlot(0)].records[0];
     // Projection kept name + city.
     assert_eq!(rec.get_value_str("name"), Some("Alice"));
     assert_eq!(rec.get_value_str("city"), Some("NYC"));
@@ -241,9 +242,9 @@ async fn test_execute_multi_table_with_dependency() {
     let resp = shamir.execute("testdb", &req).await.unwrap();
 
     // Stage 1: vips -> Alice
-    assert_eq!(resp.results["vips"].records.len(), 1);
+    assert_eq!(resp.results[&OpSlot(2)].records.len(), 1);
     // Stage 2: vip_orders -> Alice's orders (2)
-    assert_eq!(resp.results["vip_orders"].records.len(), 2);
+    assert_eq!(resp.results[&OpSlot(3)].records.len(), 2);
     assert_eq!(resp.execution_plan.len(), 2);
 }
 // ============================================================================
@@ -350,7 +351,7 @@ async fn test_migration_lifecycle_in_memory() {
     .unwrap();
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = shamir.execute("testdb", &req).await.unwrap();
-    let mig_result = &resp.results["mig"].records[0];
+    let mig_result = &resp.results[&OpSlot(1)].records[0];
     assert_eq!(mig_result.get_value_str("phase"), Some("cutover_ready"));
     let migration_id = mig_result
         .get_value_str("migration_id")
@@ -363,7 +364,7 @@ async fn test_migration_lifecycle_in_memory() {
     b.migration_status("s", ddl::migration_status(&migration_id));
     let status_req = b.to_request_via_msgpack().unwrap();
     let status_resp = shamir.execute("testdb", &status_req).await.unwrap();
-    let status = &status_resp.results["s"].records[0];
+    let status = &status_resp.results[&OpSlot(0)].records[0];
     assert_eq!(status.get_value_str("phase"), Some("cutover_ready"));
     assert_eq!(status.get_value_i64("records_copied"), Some(3));
 
@@ -374,7 +375,7 @@ async fn test_migration_lifecycle_in_memory() {
         .expect("build op");
     let commit_req = b.to_request_via_msgpack().expect("batch request encoding");
     let commit_resp = shamir.execute("testdb", &commit_req).await.unwrap();
-    let commit = &commit_resp.results["c"].records[0];
+    let commit = &commit_resp.results[&OpSlot(2)].records[0];
     assert_eq!(commit.get_value_str("phase"), Some("committed"));
     assert_eq!(commit.get_value_i64("src_records"), Some(3));
     assert_eq!(commit.get_value_i64("dst_records"), Some(3));
@@ -385,7 +386,7 @@ async fn test_migration_lifecycle_in_memory() {
     b.query("r", Query::with_repo("cold", "users"));
     let read_req = b.to_request_via_msgpack().unwrap();
     let read_resp = shamir.execute("testdb", &read_req).await.unwrap();
-    assert_eq!(read_resp.results["r"].records.len(), 3);
+    assert_eq!(read_resp.results[&OpSlot(3)].records.len(), 3);
 }
 #[tokio::test]
 async fn test_migration_rollback() {
@@ -416,7 +417,7 @@ async fn test_migration_rollback() {
     .unwrap();
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = shamir.execute("testdb", &req).await.unwrap();
-    let migration_id = resp.results["mig"].records[0]
+    let migration_id = resp.results[&OpSlot(1)].records[0]
         .get_value_str("migration_id")
         .unwrap()
         .to_string();
@@ -429,7 +430,7 @@ async fn test_migration_rollback() {
     let rb_req = b.to_request_via_msgpack().expect("batch request encoding");
     let rb_resp = shamir.execute("testdb", &rb_req).await.unwrap();
     assert_eq!(
-        rb_resp.results["r"].records[0].get_value_str("phase"),
+        rb_resp.results[&OpSlot(2)].records[0].get_value_str("phase"),
         Some("rolled_back")
     );
 
@@ -553,7 +554,7 @@ async fn test_start_migration_succeeds_after_experimental_opt_in() {
         .execute("testdb", &b.to_request_via_msgpack().unwrap())
         .await
         .expect("StartMigration must succeed after enable_experimental_migration_api()");
-    let mig = &resp.results["mig"].records[0];
+    let mig = &resp.results[&OpSlot(1)].records[0];
     assert_eq!(mig.get_value_str("phase"), Some("cutover_ready"));
     assert!(
         shamir
@@ -621,7 +622,7 @@ async fn create_repo_via_execute_persists_to_catalogue() {
         let req = b.to_request_via_msgpack().unwrap();
         let resp = shamir.execute("production", &req).await.unwrap();
         assert_eq!(
-            resp.results["cr"].records[0].get_value_str("created_repo"),
+            resp.results[&OpSlot(0)].records[0].get_value_str("created_repo"),
             Some("events_repo")
         );
 
@@ -692,7 +693,7 @@ async fn drop_repo_via_execute_clears_catalogue() {
         let drop_req = b.to_request_via_msgpack().expect("batch request encoding");
         let resp = shamir.execute("production", &drop_req).await.unwrap();
         assert_eq!(
-            resp.results["dr"].records[0].get_value_bool("existed"),
+            resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
             Some(true)
         );
 
@@ -775,7 +776,7 @@ async fn create_repo_accepts_valid_name() {
     let req = b.to_request_via_msgpack().unwrap();
     let resp = shamir.execute("testdb", &req).await.unwrap();
     assert_eq!(
-        resp.results["cr"].records[0].get_value_str("created_repo"),
+        resp.results[&OpSlot(0)].records[0].get_value_str("created_repo"),
         Some("my-repo_01")
     );
 }
@@ -871,10 +872,10 @@ async fn concurrent_create_db_if_not_exists_is_consistent() {
     let resp1 = r1.expect("first create_db (if_not_exists) must succeed");
     let resp2 = r2.expect("second create_db (if_not_exists) must succeed");
 
-    let created1 = resp1.results["cd"].records[0].get_value_bool("created");
-    let created2 = resp2.results["cd"].records[0].get_value_bool("created");
-    let existed1 = resp1.results["cd"].records[0].get_value_bool("existed");
-    let existed2 = resp2.results["cd"].records[0].get_value_bool("existed");
+    let created1 = resp1.results[&OpSlot(0)].records[0].get_value_bool("created");
+    let created2 = resp2.results[&OpSlot(0)].records[0].get_value_bool("created");
+    let existed1 = resp1.results[&OpSlot(0)].records[0].get_value_bool("existed");
+    let existed2 = resp2.results[&OpSlot(0)].records[0].get_value_bool("existed");
 
     // Exactly one call must have actually created the database; the other
     // must observe it as already-existing. Both racing to "created" (or
@@ -931,10 +932,10 @@ async fn concurrent_create_repo_if_not_exists_is_consistent() {
     let resp1 = r1.expect("first create_repo (if_not_exists) must succeed");
     let resp2 = r2.expect("second create_repo (if_not_exists) must succeed");
 
-    let created1 = resp1.results["cr"].records[0].get_value_bool("created");
-    let created2 = resp2.results["cr"].records[0].get_value_bool("created");
-    let existed1 = resp1.results["cr"].records[0].get_value_bool("existed");
-    let existed2 = resp2.results["cr"].records[0].get_value_bool("existed");
+    let created1 = resp1.results[&OpSlot(0)].records[0].get_value_bool("created");
+    let created2 = resp2.results[&OpSlot(0)].records[0].get_value_bool("created");
+    let existed1 = resp1.results[&OpSlot(0)].records[0].get_value_bool("existed");
+    let existed2 = resp2.results[&OpSlot(0)].records[0].get_value_bool("existed");
 
     let created_count = [created1, created2]
         .iter()

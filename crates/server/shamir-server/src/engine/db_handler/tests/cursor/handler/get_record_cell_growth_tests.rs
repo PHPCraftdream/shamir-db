@@ -95,11 +95,11 @@ fn create_cursor_req(table: &str) -> DbRequest {
 /// `unknown_table` response.
 fn expect_batch_unknown_table_refusal(resp: DbResponse, table: &str) {
     match resp {
-        DbResponse::Error { code, message } => assert_eq!(
+        DbResponse::Error { fault } => { let (code, message) = crate::db_handler::db_fault_parts(&fault); assert_eq!(
             (code.as_str(), message.as_str()),
             ("unknown_table", "table is unavailable"),
             "batch read of unknown table '{table}'"
-        ),
+        ) },
         other => panic!("batch read of unknown table '{table}': got {other:?}"),
     }
 }
@@ -108,14 +108,14 @@ fn expect_batch_unknown_table_refusal(resp: DbResponse, table: &str) {
 /// becomes a cursor.
 fn expect_cursor_unknown_table_refusal(resp: DbResponse, table: &str) {
     match resp {
-        DbResponse::Error { code, message } => assert_eq!(
+        DbResponse::Error { fault } => { let (code, message) = crate::db_handler::db_fault_parts(&fault); assert_eq!(
             (code.as_str(), message.as_str()),
             (
                 "unknown_table",
                 "Query '' failed [unknown_table]: table is unavailable"
             ),
             "cursor create of unknown table '{table}'"
-        ),
+        ) },
         other => panic!("cursor create of unknown table '{table}': got {other:?}"),
     }
 }
@@ -203,7 +203,7 @@ async fn get_record_absent_and_closed_tables_are_never_server_busy_under_saturat
     drop(held);
     for (resp, label) in [(closed, "closed"), (absent, "absent")] {
         let (code, message) = match resp {
-            DbResponse::Error { code, message } => (code, message),
+            DbResponse::Error { fault } => { let (code, message) = crate::db_handler::db_fault_parts(&fault); (code, message) },
             other => panic!("{label} table: expected the fixed refusal, got {other:?}"),
         };
         assert_eq!(

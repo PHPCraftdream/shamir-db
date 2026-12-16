@@ -393,7 +393,8 @@ fn permission_denial_shapes() {
             reset_req("no-such-db", "no-such-repo"),
         ] {
             match send(&handler, &alice, &req).await {
-                DbResponse::Error { code, message } => {
+                DbResponse::Error { fault } => {
+        let (code, message) = crate::db_handler::db_fault_parts(&fault);
                     assert_eq!(code, "permission_denied");
                     assert_eq!(message, MANAGE_REQUIRED);
                     assert_refusal_not_path_like(&message);
@@ -618,7 +619,7 @@ fn shape_stats_limits_order_and_typed_refusals() {
         // `limit: 0` is a typed form refusal.
         assert!(matches!(
             send(&handler, &manager, &list_req(DB, REPO, Some(0))).await,
-            DbResponse::Error { ref code, .. } if code == "invalid_request"
+            DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "invalid_request"
         ));
 
         // Unknown repository / database keep the existing stable codes.
@@ -629,7 +630,8 @@ fn shape_stats_limits_order_and_typed_refusals() {
             (reset_req("no-such-db", REPO), "unknown_db"),
         ] {
             match send(&handler, &manager, &req).await {
-                DbResponse::Error { code, message } => {
+                DbResponse::Error { fault } => {
+        let (code, message) = crate::db_handler::db_fault_parts(&fault);
                     assert_eq!(code, expected);
                     assert_refusal_not_path_like(&message);
                     assert!(
@@ -867,7 +869,7 @@ fn cancelled_reset_does_not_wipe() {
 
         parked_pause.unpark();
         match join_parked_reset(parked, reply_rx).await {
-            DbResponse::Error { code, .. } => assert_eq!(code, error_code::CANCELLED),
+            DbResponse::Error { fault } => { let (code, message) = crate::db_handler::db_fault_parts(&fault); assert_eq!(code, error_code::CANCELLED) },
             _ => panic!("a cancelled reset must answer the typed `cancelled` error"),
         }
 

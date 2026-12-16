@@ -257,7 +257,7 @@ async fn token_sessions_cannot_manage_tokens_over_rest() {
             )
             .expect("decode token administration response");
         assert!(
-            matches!(response, shamir_query_types::wire::DbResponse::Error { code, .. } if code == "token_request_denied")
+            matches!(response, shamir_query_types::wire::DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(&fault) == "token_request_denied")
         );
     }
 

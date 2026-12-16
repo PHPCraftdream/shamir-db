@@ -125,7 +125,7 @@ fn cancel_wakes_as_of_visibility_wait() {
                 .await;
             let response = pending.await.expect("target connection joined");
             assert!(
-                matches!(&response, DbResponse::Error { code, .. } if code == "cancelled"),
+                matches!(&response, DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(&fault) == "cancelled"),
                 "expected cancelled wire error, got {response:?}"
             );
             assert_eq!(
@@ -317,7 +317,7 @@ fn cancel_tx_vs_commit_race() {
             .send(&cancelled_owner, &tx_commit_req(handle, None))
             .await;
         assert!(
-            matches!(&response, DbResponse::Error { code, .. } if code == "tx_not_found"),
+            matches!(&response, DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(&fault) == "tx_not_found"),
             "commit after a winning cancel: {response:?}"
         );
         let reader = fixture.user("phase2_reader", 0x13);
@@ -377,7 +377,7 @@ fn cancel_tx_vs_commit_race() {
                     );
                     (true, "committed")
                 }
-                DbResponse::Error { code, .. } if code == "tx_not_found" => (false, "tx_not_found"),
+                DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(&fault) == "tx_not_found" => (false, "tx_not_found"),
                 other => panic!("iteration {iteration}: commit: {other:?}"),
             };
 
@@ -517,7 +517,7 @@ fn cancel_tx_refuses_parked_committing() {
             for request in [tx_commit_req(handle, None), tx_rollback_req(handle)] {
                 let response = fixture.send(&owner, &request).await;
                 assert!(
-                    matches!(&response, DbResponse::Error { code, .. } if code == "tx_not_found"),
+                    matches!(&response, DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(&fault) == "tx_not_found"),
                     "a closed handle must answer the typed not-found: {response:?}"
                 );
             }

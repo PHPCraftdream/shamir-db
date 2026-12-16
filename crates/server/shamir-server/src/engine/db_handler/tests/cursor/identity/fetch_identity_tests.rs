@@ -144,7 +144,8 @@ async fn fetch_next_refuses_when_the_table_is_replaced_during_the_fetch() {
         },
     );
     match response {
-        DbResponse::Error { code, message } => {
+        DbResponse::Error { fault } => {
+        let (code, message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(code, "access_denied");
             // The cursor handlers render a coded `BatchError` through its
             // `Display` (empty alias), unlike `GetRecord`'s bare message.
@@ -161,7 +162,7 @@ async fn fetch_next_refuses_when_the_table_is_replaced_during_the_fetch() {
         "refused fetch removes the cursor"
     );
     match send(&handler, &session, fetch_next(cursor_id, Some(1))).await {
-        DbResponse::Error { code, .. } => assert_eq!(code, "cursor_not_found"),
+        DbResponse::Error { fault } => { let (code, message) = crate::db_handler::db_fault_parts(&fault); assert_eq!(code, "cursor_not_found") },
         other => panic!("removed cursor must not serve replacement rows: {other:?}"),
     }
 }

@@ -533,7 +533,8 @@ async fn cursor_page_too_large_is_rejected_and_reserves_no_budget() {
     let session = alice_session();
     let (resp, guard) = send_with_guard(&handler, &session, create_cursor_req(50)).await;
     match resp {
-        DbResponse::Error { code, message } => {
+        DbResponse::Error { fault } => {
+        let (code, message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(code, "cursor_page_too_large");
             assert!(
                 message.contains(&max_result_size_bytes.to_string()),
@@ -602,7 +603,7 @@ async fn fetch_next_page_too_large_leaves_cursor_bookmark_untouched() {
     // rejected.
     let (resp2, guard2) = send_with_guard(&handler, &session, fetch_next_req(cursor_id, 50)).await;
     match resp2 {
-        DbResponse::Error { code, .. } => assert_eq!(code, "cursor_page_too_large"),
+        DbResponse::Error { fault } => { let (code, message) = crate::db_handler::db_fault_parts(&fault); assert_eq!(code, "cursor_page_too_large") },
         other => panic!("expected cursor_page_too_large, got {other:?}"),
     }
     assert!(guard2.is_none());
@@ -815,7 +816,8 @@ async fn register_failure_does_not_leak_stale_cursor_page_bytes() {
         send_with_guard_and_bytes(&handler, &session, create_cursor_req(2)).await;
 
     match &resp2 {
-        DbResponse::Error { code, .. } => {
+        DbResponse::Error { fault } => {
+        let (code, message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(
                 code, "cursor_limit_exceeded",
                 "expected cursor_limit_exceeded, got error code {code:?}"
@@ -837,7 +839,7 @@ async fn register_failure_does_not_leak_stale_cursor_page_bytes() {
     let decoded_from_wire: DbResponse =
         wire_decode(&wire2).expect("decode wire bytes for the rejected attempt");
     match decoded_from_wire {
-        DbResponse::Error { code, .. } => assert_eq!(code, "cursor_limit_exceeded"),
+        DbResponse::Error { fault } => { let (code, _) = crate::db_handler::db_fault_parts(&fault); assert_eq!(code, "cursor_limit_exceeded") },
         other => panic!(
             "wire bytes for the register()-failure response must decode to \
              cursor_limit_exceeded, got {other:?}"

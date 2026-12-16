@@ -38,7 +38,8 @@ fn export_op() -> BatchOp {
 /// The fixed atomic form refusal, matched field by field.
 fn assert_form_refusal(refusal: Box<DbResponse>) {
     match *refusal {
-        DbResponse::Error { code, message } => {
+        DbResponse::Error { fault } => {
+        let (code, message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(
                 code, "online_export_invalid_form",
                 "the fixed refusal code must not change: {message}"

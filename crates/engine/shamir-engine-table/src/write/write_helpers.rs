@@ -534,6 +534,7 @@ pub(super) fn dval_to_query_value_named(
         DV::Null => QueryValue::Null,
         DV::Bool(v) => QueryValue::Bool(*v),
         DV::Int(v) => QueryValue::Int(*v),
+        DV::Uint(v) => QueryValue::from(*v),
         DV::Float(v) => QueryValue::F64(*v),
         DV::Binary(v) => QueryValue::Bin(v.clone()),
         DV::String(v) => QueryValue::Str(v.clone()),

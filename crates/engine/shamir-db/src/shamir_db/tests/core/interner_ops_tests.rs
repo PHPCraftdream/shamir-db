@@ -2,6 +2,7 @@
 //! (Stage 5d). Ops are built via the query-builder and executed through
 //! the real pipeline (msgpack → BatchOp → admin executor).
 
+use shamir_query_types::read::OpSlot;
 use shamir_collections::TFxMap;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
@@ -67,7 +68,7 @@ async fn run_one(
     b.op("r", op);
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = shamir.execute("testdb", &req).await.unwrap();
-    resp.results["r"].records[0].as_value().into_owned()
+    resp.results[&OpSlot(0)].records[0].as_value().into_owned()
 }
 
 #[tokio::test]
@@ -230,7 +231,7 @@ async fn ordinary_response_never_contains_dictionary_entries() {
         .await
         .unwrap();
     let mut request = shamir_query_builder::batch::Batch::new();
-    request.id("ambient-denied");
+    request.id(0);
     let mut request = request
         .to_request_via_msgpack()
         .expect("batch request encoding");
@@ -261,7 +262,7 @@ async fn ordinary_response_stays_dictionary_free_with_store_read() {
         .await
         .unwrap();
     let mut batch = shamir_query_builder::batch::Batch::new();
-    batch.id("ambient-allowed");
+    batch.id(0);
     let mut request = batch
         .to_request_via_msgpack()
         .expect("batch request encoding");
