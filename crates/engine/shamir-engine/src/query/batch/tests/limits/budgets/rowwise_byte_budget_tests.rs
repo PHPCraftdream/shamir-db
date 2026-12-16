@@ -40,6 +40,47 @@ async fn interned_scope(resolver: &Resolver) -> Rc<dyn FieldResolver> {
     Rc::new(LocalFieldDictionary::from_pairs([("pad", id)]).unwrap())
 }
 
+/// The real interner ID of the `pad` column, for id-keyed row decoding.
+async fn pad_field_id(resolver: &Resolver) -> FieldId {
+    let table = resolver.0.get_table("rows").await.unwrap();
+    let interner = table.interner().get().await.unwrap();
+    let key = interner.touch_ind("pad").unwrap().into_key();
+    let id = FieldId::new(key.id()).unwrap();
+    table.interner().persist().await.unwrap();
+    id
+}
+
+/// Decode the `pad` string cell of one stored row, addressed by the
+/// fixture's `FieldId`. The read arm returns raw id-keyed storage msgpack
+/// (`QueryRecord::IdBytes`, §14 fixed ID encoding); the map keys are BIN
+/// field keys whose byte width is the interner's minimal little-endian
+/// width, so the lookup zero-pads instead of assuming one key length.
+fn pad_cell(record: &QueryRecord, id: FieldId) -> String {
+    let QueryRecord::IdBytes(bytes) = record else {
+        panic!("expected id-keyed IdBytes record, got {record:?}");
+    };
+    let row = rmpv::decode::read_value(&mut std::io::Cursor::new(bytes.as_slice()))
+        .expect("stored row must be valid msgpack");
+    let rmpv::Value::Map(entries) = row else {
+        panic!("stored row must be an id-keyed msgpack map");
+    };
+    let keyed = entries.iter().find(|(key, _)| {
+        matches!(key, rmpv::Value::Binary(bytes) if {
+            bytes.len() <= 8 && {
+                let mut le = [0u8; 8];
+                le[..bytes.len()].copy_from_slice(bytes);
+                u64::from_le_bytes(le) == id.get()
+            }
+        })
+    });
+    match keyed {
+        Some((_, rmpv::Value::String(text))) => {
+            text.into_str().expect("pad cell must be valid UTF-8")
+        }
+        other => panic!("stored row must carry the numeric pad cell, got {other:?}"),
+    }
+}
+
 /// The loop binds each element to binding slot 0 (`param(0)`).
 const ROW_SLOT: u64 = 0;
 
@@ -131,13 +172,16 @@ fn request(query: Query, cap: usize, scope: &Rc<dyn FieldResolver>) -> BatchRequ
 }
 
 // Red before W10: both huge rows are accumulated before insertion charges
-// the entire result, rather than stopping at the first row (10_355).
-// The typed failure must survive DbError::Io.
+// the entire result, rather than stopping at the first row. The read arm
+// returns raw id-keyed storage msgpack, so `ScopeRowMeter` charges
+// 72 + row bytes per scanned row; the stop happens at the FIRST row's
+// charge. The typed failure must survive DbError::Io.
 #[tokio::test]
 async fn three_sinks_stop_at_first_row_and_opt_out_is_unchanged() {
     let resolver = setup().await;
     add_second_row(&resolver).await;
     let dict = interned_scope(&resolver).await;
+    let pad = pad_field_id(&resolver).await;
     for query in [
         Query::from("rows"),
         Query::from("rows")
@@ -160,17 +204,11 @@ async fn three_sinks_stop_at_first_row_and_opt_out_is_unchanged() {
         let response = run(&request, &resolver, &off).await.unwrap();
         let records = &response.results[&OpSlot(0)].records;
         assert_eq!(records.len(), 2);
-        // Compare complete field maps without depending on scan order.
+        // Compare complete rows without depending on scan order: decode the
+        // id-keyed `pad` cell addressed by the fixture's FieldId.
         let mut payloads = Vec::new();
         for record in records {
-            let QueryRecord::Direct(QueryValue::Map(fields)) = record else {
-                panic!("expected unchanged field map, got {record:?}");
-            };
-            assert_eq!(fields.len(), 1);
-            let QueryValue::Str(payload) = &fields["pad"] else {
-                panic!("expected string payload, got {fields:?}");
-            };
-            payloads.push(payload.as_str());
+            payloads.push(pad_cell(record, pad));
         }
         payloads.sort_unstable();
         assert_eq!(payloads, vec!["x".repeat(10_240), "y".repeat(10_240)]);
@@ -182,6 +220,7 @@ async fn three_sinks_stop_at_first_row_and_opt_out_is_unchanged() {
 async fn select_nested_batch_and_foreach_have_exact_composed_totals() {
     let resolver = setup().await;
     let dict = interned_scope(&resolver).await;
+    let pad = pad_field_id(&resolver).await;
     let plain = request(Query::from("rows"), 100_000, &dict);
     let mut nested = Batch::new();
     nested.sub_batch_no_bind("n", plain.clone());
@@ -201,19 +240,26 @@ async fn select_nested_batch_and_foreach_have_exact_composed_totals() {
         ROW_SLOT,
         body.build(),
     );
-    // Row: 48 + map (24 + 16 + 3 + string 24 + 10_240) = 10_355.
-    // SELECT finish: 32 + sequence(1) 40 + record 32 + map 10_307
-    //                + empty corrupt-records list shell 24 + stats 256
-    //                = 10_691 (credit nets the row, scope total = finish total).
-    // Assembled envelope: 24 + (16 + 1) + 24 + (16 + 7)
-    //                     + (24 + 16) + (16 + 5) = 149.
-    // Nested: SELECT 10_691 + default-result base 80 + assembled 149 = 10_920.
+    // Stored row (§14 fixed ID encoding): 10_283 bytes — the id-keyed
+    // msgpack map with the all-zero 8-byte record-id entry (its fixed
+    // key/value length is part of the total), the field-key entry and the
+    // 10_240-byte pad string. Scan charge 72 + 10_283 = 10_355 per row.
+    // SELECT result: 32 + sequence(1) 40 + record 32 + record bytes
+    // (24 + 10_283 = 10_307) + empty corrupt-records list shell 24 + stats
+    // 256 = 10_691; the scan charge is credited back in full, so the
+    // per-read finish only pays the 336-byte envelope.
+    // Newly assembled alias map: shell 24 + slot entry (ENTRY 16 + the
+    // 8-byte OpSlot key) 24 + result shell 24 + records key 23
+    // + sequence(1) 40 + stats key 21 = 156, plus the 80-byte
+    // default-result base → +236 over the bare result.
+    // SELECT scope total: 10_691 + 80 + 156 = 10_927.
+    // Nested: 10_927 + default-result base 80 + assembled 156 = 11_163.
     // ForEach: source 10_691 + loop shell (80 + 24) + body 10_691
-    //          + iteration envelope (ENTRY 16 + assembled 149) = 21_651.
+    //          + iteration envelope (ENTRY 16 + assembled 156) = 21_658.
     for (request, alias, slot, expected) in [
-        (plain, "r", OpSlot(0), 10_691),
-        (nested.build(), "n", OpSlot(0), 10_920),
-        (loop_batch.build(), "loop", OpSlot(1), 21_651),
+        (plain, "r", OpSlot(0), 10_927),
+        (nested.build(), "n", OpSlot(0), 11_163),
+        (loop_batch.build(), "loop", OpSlot(1), 21_658),
     ] {
         let scope = ExecScope::root_with_result_size(&request.limits, true);
         let response = run(&request, &resolver, &scope).await.unwrap();
@@ -228,11 +274,11 @@ async fn select_nested_batch_and_foreach_have_exact_composed_totals() {
                 .get(&OpSlot(0))
                 .expect("body SELECT result by slot");
             assert_eq!(body_result.records.len(), 1);
-            let QueryRecord::Direct(QueryValue::Map(fields)) = &body_result.records[0] else {
-                panic!("expected body field map, got {:?}", body_result.records);
-            };
-            assert_eq!(fields.len(), 1);
-            assert_eq!(fields["pad"], QueryValue::Str("x".repeat(10_240)));
+            assert_eq!(
+                pad_cell(&body_result.records[0], pad),
+                "x".repeat(10_240),
+                "the body row must carry the numeric pad cell",
+            );
         }
         assert_eq!(scope.bytes(), expected);
     }
