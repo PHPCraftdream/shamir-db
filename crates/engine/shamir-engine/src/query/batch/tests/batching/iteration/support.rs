@@ -3,6 +3,7 @@ use shamir_funclib::registry::{FnEntry, ScalarResult};
 use shamir_funclib::scalar_resolver::{ScalarResolver, UserScalarLayer};
 use shamir_query_builder::dict::LocalFieldDictionary;
 use shamir_query_builder::write;
+use shamir_query_builder::write::FieldResolver;
 use shamir_query_types::batch::{
     BatchLimits, BatchOp, BatchRequest, BatchResponse, ForEachOp, QueryEntry, SubBatchOp,
 };

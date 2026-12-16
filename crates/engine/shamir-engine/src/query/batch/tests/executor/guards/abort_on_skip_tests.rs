@@ -480,7 +480,7 @@ async fn run_true_when_case(flag_abort: bool) -> (BatchResponse, Rc<dyn FieldRes
 
 #[tokio::test]
 async fn true_condition_commits_with_unflagged_result_parity() {
-    let (flagged, scope) = run_true_when_case(true).await;
+    let (flagged, _scope) = run_true_when_case(true).await;
     let (unflagged, _) = run_true_when_case(false).await;
     assert_eq!(flagged, unflagged);
     assert_eq!(flagged.results[&OpSlot(0)].records.len(), 1);

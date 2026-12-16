@@ -6,7 +6,7 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::dict::FieldResolver;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::write::{self, doc, LocalFieldDictionary};
-use shamir_query_types::batch::{BatchLimits, EdgeKind, ResultEncoding};
+use shamir_query_types::batch::{BatchLimits, EdgeKind};
 use shamir_query_types::read::{FieldId, OpSlot};
 use shamir_types::access::Actor;
 use shamir_types::core::interner::TouchInd;
@@ -80,7 +80,6 @@ async fn test_query_runner_none_tx_insert_and_read() {
         db_name: "test",
         depth: 0,
         params: &empty_params,
-        result_encoding: ResultEncoding::Id,
         scope: &ExecScope::from_duration(&BatchLimits::default(), std::time::Duration::MAX),
         pending_shape: None,
     };
@@ -107,7 +106,6 @@ async fn test_query_runner_none_tx_insert_and_read() {
         db_name: "test",
         depth: 0,
         params: &empty_params2,
-        result_encoding: ResultEncoding::Id,
         scope: &ExecScope::from_duration(&BatchLimits::default(), std::time::Duration::MAX),
         pending_shape: None,
     };
@@ -170,7 +168,6 @@ async fn insert_returning_local_rows_are_inserted_records() {
         db_name: "test",
         depth: 0,
         params: &empty_params,
-        result_encoding: ResultEncoding::Id,
         scope: &ExecScope::from_duration(&BatchLimits::default(), std::time::Duration::MAX),
         pending_shape: None,
     };
@@ -219,13 +216,13 @@ async fn insert_returning_local_rows_are_inserted_records() {
 /// a data-access grant.
 #[test]
 fn build_resolved_refs_excludes_explicit_only_edge() {
-    // Slot keys are the numeric `u64` batch slot the helpers key on
-    // (`helpers.rs`: `TMap<u64, QueryResult>` / `TMap<u64, EdgeKind>`).
-    let slot: u64 = 1;
-    let mut all_results: shamir_types::types::common::TMap<u64, QueryResult> = new_map();
+    // Slot keys are the request-local `OpSlot` batch slot the helpers key on
+    // (`helpers.rs`: `TMap<OpSlot, QueryResult>` / `TMap<OpSlot, EdgeKind>`).
+    let slot = OpSlot(1);
+    let mut all_results: shamir_types::types::common::TMap<OpSlot, QueryResult> = new_map();
     all_results.insert(slot, QueryResult::records_only(vec![]));
 
-    let mut provenance: shamir_types::types::common::TMap<u64, EdgeKind> = new_map();
+    let mut provenance: shamir_types::types::common::TMap<OpSlot, EdgeKind> = new_map();
     provenance.insert(slot, EdgeKind::Explicit);
 
     let refs = build_resolved_refs(&all_results, Some(&provenance));
@@ -238,12 +235,12 @@ fn build_resolved_refs_excludes_explicit_only_edge() {
 /// A `DataFlow` edge (real `$query` ref) DOES contribute its alias's result.
 #[test]
 fn build_resolved_refs_includes_dataflow_edge() {
-    // Numeric slot key, mirroring `helpers.rs`'s `TMap<u64, _>` helpers.
-    let slot: u64 = 1;
-    let mut all_results: shamir_types::types::common::TMap<u64, QueryResult> = new_map();
+    // Request-local slot key, mirroring `helpers.rs`'s `TMap<OpSlot, _>` helpers.
+    let slot = OpSlot(1);
+    let mut all_results: shamir_types::types::common::TMap<OpSlot, QueryResult> = new_map();
     all_results.insert(slot, QueryResult::records_only(vec![]));
 
-    let mut provenance: shamir_types::types::common::TMap<u64, EdgeKind> = new_map();
+    let mut provenance: shamir_types::types::common::TMap<OpSlot, EdgeKind> = new_map();
     provenance.insert(slot, EdgeKind::DataFlow);
 
     let refs = build_resolved_refs(&all_results, Some(&provenance));
@@ -258,12 +255,12 @@ fn build_resolved_refs_includes_dataflow_edge() {
 /// grants data access.
 #[test]
 fn build_resolved_refs_includes_both_edge() {
-    // Numeric slot key, mirroring `helpers.rs`'s `TMap<u64, _>` helpers.
-    let slot: u64 = 1;
-    let mut all_results: shamir_types::types::common::TMap<u64, QueryResult> = new_map();
+    // Request-local slot key, mirroring `helpers.rs`'s `TMap<OpSlot, _>` helpers.
+    let slot = OpSlot(1);
+    let mut all_results: shamir_types::types::common::TMap<OpSlot, QueryResult> = new_map();
     all_results.insert(slot, QueryResult::records_only(vec![]));
 
-    let mut provenance: shamir_types::types::common::TMap<u64, EdgeKind> = new_map();
+    let mut provenance: shamir_types::types::common::TMap<OpSlot, EdgeKind> = new_map();
     provenance.insert(slot, EdgeKind::Both);
 
     let refs = build_resolved_refs(&all_results, Some(&provenance));
