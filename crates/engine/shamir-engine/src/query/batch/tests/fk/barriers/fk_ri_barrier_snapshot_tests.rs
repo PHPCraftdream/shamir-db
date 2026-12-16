@@ -623,6 +623,7 @@ async fn quiescent_explicit_snapshot_on_update_does_not_spuriously_abort() {
     for trial in 0..30u32 {
         let (resolver, repo) = setup_race_test_on_update(FkAction::Cascade).await;
         let scope = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
+        let field_scope: Rc<dyn FieldResolver> = Rc::new((*scope).clone());
 
         let mut b = Batch::new();
         b.id(1);

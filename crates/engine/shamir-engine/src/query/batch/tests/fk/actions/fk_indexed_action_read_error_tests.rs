@@ -75,6 +75,7 @@ use shamir_query_builder::write::doc;
 use shamir_query_builder::write::Doc;
 use shamir_query_types::admin::FkAction;
 use shamir_query_types::batch::{BatchError, BatchResponse};
+use shamir_query_types::read::IdPath;
 use shamir_types::access::Actor;
 use shamir_types::types::record_id::RecordId;
 use std::rc::Rc;
@@ -94,7 +95,7 @@ use crate::validator::{ValidatorBinding, ValidatorRegistry, WriteOp};
 
 // ── Test resolver (same shape as fk_actions_tests / fk_on_update_tests) ─────
 
-use super::support::{make_scope, FkTestResolver};
+use super::support::{intern_field_ids, make_scope, FkTestResolver};
 
 /// Bind a SchemaValidator with a single FK field to a child table. Same
 /// helper shape as `fk_actions_tests::bind_fk_validator` /
@@ -113,13 +114,12 @@ fn bind_fk_validator(
     on_delete: FkAction,
     nullable: bool,
 ) {
+    let ids = intern_field_ids(db, table_name, &[field, ref_field]);
     let schema = SchemaValidator::new(vec![FieldRule {
-        path: vec![field.to_string()],
+        path: IdPath::new(vec![ids[0]]).expect("nonempty field path"),
         ty: TypeTag::Int,
         constraints: Constraints {
-            foreign_key: Some(ForeignKeyRef::with_on_delete(
-                ref_table, ref_field, on_delete,
-            )),
+            foreign_key: Some(ForeignKeyRef::with_on_delete(ref_table, ids[1], on_delete)),
             required: !nullable,
             nullable,
             ..Default::default()
@@ -164,13 +164,12 @@ fn bind_fk_validator_on_update(
     on_update: FkAction,
     nullable: bool,
 ) {
+    let ids = intern_field_ids(db, table_name, &[field, ref_field]);
     let schema = SchemaValidator::new(vec![FieldRule {
-        path: vec![field.to_string()],
+        path: IdPath::new(vec![ids[0]]).expect("nonempty field path"),
         ty: TypeTag::Int,
         constraints: Constraints {
-            foreign_key: Some(ForeignKeyRef::with_on_update(
-                ref_table, ref_field, on_update,
-            )),
+            foreign_key: Some(ForeignKeyRef::with_on_update(ref_table, ids[1], on_update)),
             required: !nullable,
             nullable,
             ..Default::default()

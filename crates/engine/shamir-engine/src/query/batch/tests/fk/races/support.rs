@@ -107,6 +107,10 @@ impl RaceInjectingResolver {
 
 pub(super) struct InjectedWriter {
     pub(super) req: shamir_query_types::batch::BatchRequest,
+    /// Field IDs to publish after the outer scan but before executing the
+    /// writer, allowing numeric records to model first-touch fields without
+    /// lowering them through a dictionary scope.
+    pub(super) fields_to_intern: Vec<(String, u64)>,
     /// Independent resolver for the writer batch — see module doc: the
     /// writer's own `resolve_repo`/`resolve` calls must not perturb the
     /// outer delete's call-counting.
@@ -156,7 +160,20 @@ impl BatchResolver for RaceInjectingResolver {
         if n == self.inject_at {
             // Take the writer exactly once — idempotent under retry.
             let taken = self.writer.lock().await.take();
-            if let Some(InjectedWriter { req, resolver }) = taken {
+            if let Some(InjectedWriter {
+                req,
+                resolver,
+                fields_to_intern,
+            }) = taken
+            {
+                if !fields_to_intern.is_empty() {
+                    let table = self.db.get_table(&self.repo, "child").await.unwrap();
+                    let interner = table.interner().get().await.unwrap();
+                    for (name, id) in fields_to_intern {
+                        interner.touch_with_id(&name, id).unwrap();
+                    }
+                    table.interner().persist().await.unwrap();
+                }
                 let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
                     .await
                     .expect("injected concurrent writer batch executes");
@@ -202,11 +219,34 @@ pub(super) async fn make_scope(
         pairs.push((*name, fid));
         ids.push(fid);
     }
-    drop(interner);
     tbl.interner().persist().await.unwrap();
     let dict = LocalFieldDictionary::from_pairs(pairs).unwrap();
     let scope: Rc<dyn FieldResolver> = Rc::new(dict);
     (scope, ids)
+}
+
+/// Lookup-only interner probe: assert that none of `names` has EVER been
+/// interned in the repo's (table-shared) interner, and return the smallest
+/// field id guaranteed still unused (`max_published_id() + 1`).
+///
+/// Read-only by design — `get_ind`/`max_published_id` never intern, so this
+/// preserves a "never-interned" precondition instead of destroying it (which
+/// `make_scope`'s `touch_ind` would).
+pub(super) async fn assert_never_interned_and_first_unused_id(
+    repo: &crate::repo::RepoInstance,
+    table: &str,
+    names: &[&str],
+) -> u64 {
+    let tbl = repo.get_table(table).await.unwrap();
+    let interner = tbl.interner().get().await.unwrap();
+    for name in names {
+        assert!(
+            interner.get_ind(*name).is_none(),
+            "precondition violated: '{name}' is already interned in the repo \
+             interner — the never-interned scenario under test is void"
+        );
+    }
+    interner.max_published_id() + 1
 }
 
 /// Read one row value out of a numeric result record by FK1 field ID.
@@ -438,8 +478,11 @@ pub(super) async fn arm_child_writer(
     .unwrap();
     *resolver.writer.lock().await = Some(InjectedWriter {
         req: wb.build(),
+        fields_to_intern: Vec::new(),
         resolver: TxTestResolver { repo: repo.clone() },
     });
+    // Reset the ordinal counter so `INJECT_AT_RESOLVE_REPO_CALL` counts only
+    // `resolve_repo` calls made by the delete op below.
     resolver.reset_counter();
 }
 

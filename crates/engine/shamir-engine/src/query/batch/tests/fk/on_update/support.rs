@@ -129,7 +129,6 @@ pub(super) async fn make_scope(
         pairs.push((*name, fid));
         ids.push(fid);
     }
-    drop(interner);
     tbl.interner().persist().await.unwrap();
     let dict = LocalFieldDictionary::from_pairs(pairs).unwrap();
     let resolver: Rc<dyn FieldResolver> = Rc::new(dict);
