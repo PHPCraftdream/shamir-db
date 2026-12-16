@@ -584,7 +584,7 @@ fn fold_filter_value(fold: &mut Fold, value: &FilterValue, depth: usize) {
             fold_filter_value(fold, &cond.then, depth + 1);
             fold_filter_value(fold, &cond.or_else, depth + 1);
         }
-        FilterValue::Param { .. } => fold.tag(13),
+        FilterValue::Param { .. } | FilterValue::Reactive { .. } => fold.tag(13),
         FilterValue::LiteralKey { key } => {
             fold.tag(14);
             fold.num(key.get());
@@ -594,7 +594,6 @@ fn fold_filter_value(fold: &mut Fold, value: &FilterValue, depth: usize) {
             fold_nav_steps(fold, steps);
         }
         FilterValue::LiteralDocument { .. } => fold.tag(16),
-        FilterValue::Reactive { .. } => fold.tag(17),
     }
 }
 

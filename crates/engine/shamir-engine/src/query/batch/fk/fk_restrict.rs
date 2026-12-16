@@ -354,6 +354,8 @@ fn extract_ref_field_value(
     // materialized (never truncated to the leading segment), and a corrupt
     // row still fails closed below.
     if let Ok(view) = RecordView::new(bytes) {
+        view.get_with_err(path[0].clone())
+            .map_err(|error| shamir_storage::error::DbError::Codec(error.to_string()))?;
         return Ok(view
             .materialize_at(path)
             .and_then(|leaf| inner_value_scalar_to_qv(&leaf)));
@@ -438,9 +440,9 @@ async fn any_child_references(
     // Derived BEFORE the RI barrier below (still after the scan-stream
     // construction, which keeps the predicate registration separately
     // observable ahead of everything else).
-    let lead_key = field_path
-        .first()
-        .expect("guard: local_fk_refs_for only yields non-empty schema IdPaths");
+    let Some(lead_key) = field_path.first() else {
+        return Ok(false);
+    };
 
     // F-40b (RI barrier): record this child-table scan REGARDLESS of
     // isolation, so an EXPLICIT `Snapshot`-isolation parent delete — which
