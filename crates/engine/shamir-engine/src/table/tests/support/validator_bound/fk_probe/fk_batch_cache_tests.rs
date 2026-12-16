@@ -3,8 +3,6 @@
 //! Moved out of `validator_db_tests.rs` to satisfy the 1000-line layout
 //! ratchet; reuses the shared fixtures from that module.
 
-use std::sync::Arc;
-
 use shamir_tx::IsolationLevel;
 use shamir_types::types::common::new_map;
 use shamir_types::types::value::{InnerValue, QueryValue};

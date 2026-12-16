@@ -84,7 +84,7 @@ impl RecordValidator for RejectNegativeScore {
             }
         });
         if matches!(score, Some(n) if n < 0) {
-            Validation::reject("score_negative")
+            Validation::reject()
         } else {
             Validation::accept()
         }
@@ -584,7 +584,7 @@ async fn mixed_values_and_idmsgpack_return_result() {
     let bytes_id = query_value_to_storage_bytes(&rec_id, &intern_fn).unwrap();
 
     // Build an InsertOp with BOTH branches populated.
-    let mut op: InsertOp = write::insert("users")
+    let op = write::insert("users")
         .row(
             doc()
                 .set("name", "Alice")
@@ -592,9 +592,9 @@ async fn mixed_values_and_idmsgpack_return_result() {
                 .set("age", 30_i64)
                 .unwrap(),
         )
+        .row_idmsgpack(ByteBuf::from(bytes_id.to_vec()))
         .build(dict_scope(&table, &["name", "age"]).await.as_ref())
         .unwrap();
-    op.records_idmsgpack.push(ByteBuf::from(bytes_id.to_vec()));
 
     let table_c = table.clone();
     let result = repo
@@ -795,13 +795,13 @@ async fn mixed_op_reserved_marker_fails_whole_insert_tx() {
     // exact marker bytes are crafted here via the test encoder helper.
     let marker_bytes = record_bytes(vec![(cond, InnerValue::Int(1))]);
 
-    let op = write::insert("users")
-        .row(doc().set("name", "Alice").unwrap())
-        .build(dict_scope(&table, &["name"]).await.as_ref())
-        .unwrap();
     // Append the marker bytes AFTER the builder's Alice record: the marker
     // is id-keyed record index 1 in the combined op.
-    op.records_idmsgpack.push(ByteBuf::from(marker_bytes));
+    let op = write::insert("users")
+        .row(doc().set("name", "Alice").unwrap())
+        .row_idmsgpack(ByteBuf::from(marker_bytes))
+        .build(dict_scope(&table, &["name"]).await.as_ref())
+        .unwrap();
 
     let (mut tx, guard) = repo.begin_tx(IsolationLevel::Snapshot).await.unwrap();
     let err = table

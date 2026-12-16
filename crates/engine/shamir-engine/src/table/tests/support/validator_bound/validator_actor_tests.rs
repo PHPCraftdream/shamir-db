@@ -58,7 +58,7 @@ impl RecordValidator for CallerActorValidator {
             Validation::accept()
         } else {
             // Reject + stop: a mismatched actor must abort the write.
-            let mut v = Validation::reject("actor_mismatch");
+            let mut v = Validation::reject();
             v.stop = true;
             v
         }

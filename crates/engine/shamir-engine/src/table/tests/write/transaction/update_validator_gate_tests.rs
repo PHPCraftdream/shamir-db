@@ -76,7 +76,7 @@ impl RecordValidator for RejectBannedStatus {
             .and_then(|f| f.scalar(&[self.0]))
             .map(|s| matches!(s, ScalarRef::Str(s) if s == "banned"));
         if banned.unwrap_or(false) {
-            Validation::reject("status_banned")
+            Validation::reject()
         } else {
             Validation::accept()
         }

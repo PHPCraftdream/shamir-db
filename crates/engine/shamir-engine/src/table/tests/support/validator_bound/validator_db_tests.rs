@@ -20,6 +20,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use shamir_query_builder::write::{doc, insert, LocalFieldDictionary};
 use shamir_query_types::read::FieldId;
+use shamir_query_types::wire::WireFaultCode;
 use shamir_query_types::TableRef;
 use shamir_storage::error::{DbError, DbResult};
 use shamir_storage::types::RecordKey;
@@ -155,10 +156,10 @@ impl RecordValidator for DbReadingValidator {
 
         match tokio::time::timeout(std::time::Duration::from_secs(5), probe).await {
             Ok(Ok(())) => Validation::accept(),
-            Ok(Err(_)) => Validation::reject("db_read_error"),
+            Ok(Err(_)) => Validation::reject(),
             Err(_) => {
                 // Timeout = deadlock.
-                let mut v = Validation::reject("deadlock_timeout");
+                let mut v = Validation::reject();
                 v.stop();
                 v
             }
@@ -264,10 +265,10 @@ impl RecordValidator for FinalStateFkValidator {
         ctx: &ValidatorCtx<'_>,
     ) -> Validation {
         let Some(db) = ctx.db() else {
-            return Validation::reject("missing_db");
+            return Validation::reject();
         };
         let Some(value) = new.and_then(|row| row.scalar(&[self.uid])) else {
-            return Validation::reject("missing_uid");
+            return Validation::reject();
         };
         match db
             .exists_in(
@@ -278,8 +279,14 @@ impl RecordValidator for FinalStateFkValidator {
             .await
         {
             Ok(true) => Validation::accept(),
-            Ok(false) => Validation::reject("fk_violation"),
-            Err(_) => Validation::reject("fk_read_error"),
+            Ok(false) => {
+                // Distinct FK classification: a definite FK failure keeps the
+                // dedicated `FkViolation` wire code (numeric 8 on the wire).
+                let mut v = Validation::accept();
+                v.error(WireFaultCode::FkViolation);
+                v
+            }
+            Err(_) => Validation::reject(),
         }
     }
 }
@@ -421,7 +428,7 @@ async fn fk_final_staged_state_matrix() {
                         )),
                         Err(err) => {
                             assert!(
-                                matches!(&err, DbError::ValidatorRejected(code) if code.contains("fk_violation")),
+                                matches!(&err, DbError::ValidatorRejected(code) if code == "8"),
                                 "{cell}: {err:?}"
                             );
                             assert!(!tx.write_set.contains_key(&child.table_token()));
@@ -507,7 +514,7 @@ async fn fk_control_missing_parent_is_rejected_through_execute_insert_tx() {
             "indexed={indexed}: a child without any parent must be rejected (validator not run?)"
         ));
         assert!(
-            matches!(&err, DbError::ValidatorRejected(code) if code.contains("fk_violation")),
+            matches!(&err, DbError::ValidatorRejected(code) if code == "8"),
             "indexed={indexed}: {err:?}"
         );
         drop(tx);
