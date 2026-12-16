@@ -19,8 +19,8 @@ use shamir_query_builder::doc;
 use shamir_query_builder::q;
 use shamir_query_builder::write::insert;
 use shamir_query_builder::Query;
-use shamir_query_types::ops::write::DVal;
 use shamir_query_types::read::OpSlot;
+use shamir_query_types::write::DVal;
 
 use crate::scope_util::{self, field_scope};
 
@@ -262,13 +262,12 @@ async fn functional_lower_eq() {
     let mut b = Batch::new();
     b.id(3);
     b.scopes([scope.scope.clone()]);
-    b.try_query(
+    // q! bakes the dictionary scope and returns a built ReadQuery.
+    b.query(
         "q",
-        // q! bakes the dictionary scope and returns a built ReadQuery.
         q!(Rc::clone(&scope.resolver); from posts where computed("lower", email, "eq", "alice@foo.com"))
             .unwrap(),
-    )
-    .unwrap();
+    );
     let resp = exec_built(
         &shamir,
         b.to_request_via_msgpack().expect("batch request encoding"),
@@ -355,11 +354,15 @@ async fn vector_hnsw_similarity() {
         "q",
         Query::from("posts")
             .with_scope(Rc::clone(&scope.resolver))
-            .where_(shamir_query_builder::filter::vector_similarity(
-                "embedding",
-                vec![1.0, 0.0, 0.0],
-                2,
-            )),
+            .where_(
+                shamir_query_builder::filter::vector_similarity(
+                    scope.resolver.as_ref(),
+                    "embedding",
+                    vec![1.0, 0.0, 0.0],
+                    2,
+                )
+                .expect("vector filter lowering"),
+            ),
     )
     .unwrap();
     let resp = exec_built(

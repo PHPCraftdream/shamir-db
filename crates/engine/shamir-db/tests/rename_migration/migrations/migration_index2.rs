@@ -28,7 +28,7 @@ use shamir_query_builder::ddl;
 use shamir_query_builder::doc;
 use shamir_query_builder::write::Insert;
 use shamir_query_builder::Query;
-use shamir_query_types::ops::write::DVal;
+use shamir_query_types::write::DVal;
 use std::rc::Rc;
 
 use shamir_query_types::read::OpSlot;

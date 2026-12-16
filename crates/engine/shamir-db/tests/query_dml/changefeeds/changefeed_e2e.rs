@@ -38,7 +38,7 @@ async fn setup() -> ShamirDb {
     shamir.create_db("testdb").await.expect("create_db");
 
     let mut b = Batch::new();
-    b.id("setup");
+    b.id(1);
     b.create_repo(
         "repo",
         ddl::create_repo("main")
@@ -58,7 +58,7 @@ async fn setup() -> ShamirDb {
 async fn insert_alice(shamir: &ShamirDb) {
     let scope = users_scope(shamir).await;
     let mut batch = Batch::named("ins");
-    batch.id("ins");
+    batch.id(1);
     batch.transactional();
     batch.scopes([scope.scope.clone()]);
     batch
@@ -87,7 +87,7 @@ async fn insert_alice(shamir: &ShamirDb) {
 async fn insert_user(shamir: &ShamirDb, name: &str) {
     let scope = users_scope(shamir).await;
     let mut batch = Batch::named("ins");
-    batch.id("ins");
+    batch.id(1);
     batch.transactional();
     batch.scopes([scope.scope.clone()]);
     batch
@@ -147,7 +147,7 @@ async fn live_insert_update_delete_emit_expected_events() {
     // ── UPDATE → Put with the updated value ──────────────────────────
     let scope = users_scope(&shamir).await;
     let mut ubatch = Batch::named("upd");
-    ubatch.id("upd");
+    ubatch.id(2);
     ubatch.transactional();
     ubatch.scopes([scope.scope.clone()]);
     ubatch
@@ -187,7 +187,7 @@ async fn live_insert_update_delete_emit_expected_events() {
     // ── DELETE → Delete with no value ────────────────────────────────
     let scope = users_scope(&shamir).await;
     let mut dbatch = Batch::named("del");
-    dbatch.id("del");
+    dbatch.id(3);
     dbatch.transactional();
     dbatch.scopes([scope.scope.clone()]);
     dbatch
@@ -375,7 +375,7 @@ async fn late_subscriber_catches_past_via_journal_then_live() {
 async fn nontx_insert_user(shamir: &ShamirDb, name: &str, age: i64) {
     let scope = users_scope(shamir).await;
     let mut batch = Batch::named("ins");
-    batch.id("ins");
+    batch.id(1);
     batch.scopes([scope.scope.clone()]);
     batch
         .try_insert(
@@ -426,7 +426,7 @@ async fn nontx_insert_update_delete_emit_expected_events() {
     // ── NON-TX UPDATE → Put with the updated value ───────────────────
     let scope = users_scope(&shamir).await;
     let mut ubatch = Batch::named("upd");
-    ubatch.id("upd");
+    ubatch.id(2);
     ubatch.scopes([scope.scope.clone()]);
     ubatch
         .try_update(
@@ -465,7 +465,7 @@ async fn nontx_insert_update_delete_emit_expected_events() {
     // ── NON-TX DELETE → Delete with no value ─────────────────────────
     let scope = users_scope(&shamir).await;
     let mut dbatch = Batch::named("del");
-    dbatch.id("del");
+    dbatch.id(3);
     dbatch.scopes([scope.scope.clone()]);
     dbatch
         .try_delete(
@@ -644,7 +644,7 @@ async fn nontx_update_batch_version_is_max_of_per_record_writes() {
     // Update BOTH rows in one non-tx batch (matches WHERE age > 0).
     let scope = users_scope(&shamir).await;
     let mut ubatch = Batch::named("upd");
-    ubatch.id("upd");
+    ubatch.id(2);
     ubatch.scopes([scope.scope.clone()]);
     ubatch
         .try_update(

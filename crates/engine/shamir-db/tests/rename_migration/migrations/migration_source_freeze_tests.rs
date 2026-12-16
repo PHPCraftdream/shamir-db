@@ -12,7 +12,7 @@ use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::write::{Insert, Update};
 use shamir_query_builder::{ddl, doc, Query};
-use shamir_query_types::ops::batch::TransactionStatus;
+use shamir_query_types::batch::TransactionStatus;
 use shamir_query_types::read::OpSlot;
 use shamir_storage::types::RecordKey;
 
