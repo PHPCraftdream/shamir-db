@@ -613,6 +613,15 @@ async fn test_filter_stream_not_query_ref() {
 async fn test_filter_stream_deep_nesting_with_multiple_query_refs() {
     let table = setup_table_with_users().await;
 
+    // Frank: active, age 40 (above the 31 upper bound), score 85 — proves
+    // the upper-bound qref is enforced.
+    let (frank, _) = query_value_to_inner_tracked(
+        &mpack!({"name": "Frank", "age": 40, "status": "active", "score": 85}),
+        table.interner().get().await.unwrap(),
+    )
+    .expect("intern");
+    table.insert(&frank).await.unwrap();
+
     // "age_range" -> [{Output(0): 24, Output(1): 31}]  (one row, both slots)
     // "status_config" -> [{Output(0): "active"}]
     let mut refs = new_map();
@@ -683,10 +692,9 @@ async fn test_filter_stream_deep_nesting_with_multiple_query_refs() {
         .await
         .unwrap();
 
-    // Must be active: Alice(30), Bob(25), Dave(22)
-    // Then OR branch:
-    //   age in 24..31: Alice(30), Bob(25) — Dave(22) excluded
-    //   OR score >= 90: Alice(95) — already in, Bob(60) no, Dave(45) no
+    // Must be active: Alice(30), Bob(25), Dave(22), Frank(40)
+    // age in 24..31: Alice(30), Bob(25) — Dave(22), Frank(40) excluded
+    // OR score >= 90: Alice(95) — already in; Bob(60), Dave(45), Frank(85) no
     // Result: Alice(both branches), Bob(age branch)
     assert_eq!(results.len(), 2);
     let names = extract_names(&table, &results).await;
