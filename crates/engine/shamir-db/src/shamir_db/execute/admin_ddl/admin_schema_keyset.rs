@@ -5,9 +5,7 @@ use crate::query::admin::FieldRuleDto;
 use crate::query::batch::BatchError;
 use crate::shamir_db::ShamirDb;
 
-#[path = "../repo_admin/admin_schema_admission.rs"]
-mod admission;
-use admission::err_code;
+use super::admission::err_code;
 
 /// F-17 (#810) — Stamp the server-computed `keyset_safe` proof onto each
 /// rule in `new_rules` right before persisting.

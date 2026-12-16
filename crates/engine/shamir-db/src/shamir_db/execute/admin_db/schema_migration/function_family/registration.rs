@@ -275,8 +275,8 @@ async fn catalogue_row(
         .interned_field_id("name")
         .await
         .map_err(|_| backend())?
-        .ok_or_else(|| backend())?;
-    let name_fid = shamir_query_types::read::FieldId::new(name_id).ok_or_else(|| backend())?;
+        .ok_or_else(backend)?;
+    let name_fid = shamir_query_types::read::FieldId::new(name_id).ok_or_else(backend)?;
     dict.touch("name", name_fid).map_err(|_| backend())?;
     let eq = filter::eq(&dict, "name", name).map_err(|_| backend())?;
     let query = Query::from(table_name)

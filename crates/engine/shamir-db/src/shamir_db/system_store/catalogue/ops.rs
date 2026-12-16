@@ -833,7 +833,7 @@ impl SystemStore {
         let op = crate::query::write::SetOp {
             set: crate::query::TableRef::new(TABLE_DATABASES),
             key: dval_map1(&table, "name", QueryValue::Str(name.to_string())).await?,
-            value: dval_from_qv(&table, &record).await?,
+            value: dval_from_qv(&table, record).await?,
         };
         self.set_via_implicit_tx(&table, &op).await?;
         self.persist_table_interner(&table, Some(record)).await?;

@@ -8,7 +8,6 @@ use crate::{DbError, DbResult};
 use shamir_engine::repo::RepoWritePermit;
 use shamir_engine::validator::schema::{FieldRule, SchemaValidator};
 use shamir_engine::validator::{RecordValidator, ValidatorBinding, WriteOp};
-use shamir_types::core::interner::Interner;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
 

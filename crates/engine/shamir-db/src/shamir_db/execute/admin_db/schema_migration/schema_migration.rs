@@ -290,7 +290,7 @@ fn applied_fields(
             event.kind,
             JournalEventKind::InDoubt | JournalEventKind::Failed
         ) && event.evidence.is_some())
-        .then(|| shamir_query_types::wire::WireFault {
+        .then_some(shamir_query_types::wire::WireFault {
             code: shamir_query_types::wire::WireFaultCode::Internal,
             repo: None,
             path: None,
