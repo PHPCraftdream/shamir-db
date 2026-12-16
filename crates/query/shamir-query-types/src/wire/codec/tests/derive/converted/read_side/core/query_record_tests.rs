@@ -32,13 +32,16 @@ fn query_record_direct_values_have_exact_numeric_only_refusals() {
         ),
     ];
     for (value, golden) in cases {
-        assert!(rmp_serde::to_vec_named(&value).is_ok());
+        // The named form exists in serde terms but is an unsupported fallback:
+        // the wire codec must refuse it in both directions (design §14).
         let named_bytes = rmp_serde::to_vec_named(&value).unwrap();
-        assert_eq!(
-            rmp_serde::from_slice::<QueryRecord>(&named_bytes).unwrap(),
-            value
-        );
         assert!(wire_encode(&value).is_err(), "Direct encoded on wire");
+        let error = wire_decode::<QueryRecord>(&named_bytes)
+            .expect_err("named Direct fallback was accepted by the wire codec");
+        assert!(
+            typed_error_contract::matches(&error, Expected::Decode),
+            "{error:?}"
+        );
         let error = wire_decode::<QueryRecord>(golden)
             .expect_err("legacy direct payload was accepted by the wire codec");
         assert!(
@@ -53,10 +56,6 @@ fn query_record_bin_slots_distinguish_id_bytes_from_direct_bin() {
     let id_bytes = QueryRecord::IdBytes(ByteBuf::from(vec![1, 2]));
     let golden = [0xc4, 0x02, 0x01, 0x02];
     assert_eq!(rmp_serde::to_vec_named(&id_bytes).unwrap(), golden);
-    assert_eq!(
-        rmp_serde::from_slice::<QueryRecord>(&golden).unwrap(),
-        id_bytes
-    );
     assert!(wire_encode(&id_bytes).is_err(), "IdBytes encoded on wire");
     let error = wire_decode::<QueryRecord>(&golden)
         .expect_err("legacy binary fallback was accepted by the wire codec");
@@ -115,11 +114,13 @@ fn query_record_numeric_full_bin_map_roundtrips_with_and_without_id() {
 
     let id = RecordId::try_from_bytes(&[0; 16]).unwrap();
     let present = QueryRecord::Full(value, Some(id));
+    // Payload {0: BIN(row), 1: "111..."}: the canonical id member carries the
+    // key byte 0x01 BEFORE the 16-byte base58 RecordId string.
     let mut present_golden = vec![
-        0x81, 0x16, 0x82, 0x00, 0xc4, 0x05, 0x81, 0xc4, 0x01, 0x01, 0x01, 0xb0,
+        0x81, 0x16, 0x82, 0x00, 0xc4, 0x05, 0x81, 0xc4, 0x01, 0x01, 0x01, 0x01, 0xb0,
     ];
     present_golden.extend_from_slice(&[b'1'; 16]);
-    assert_eq!(present_golden.len(), 28);
+    assert_eq!(present_golden.len(), 29);
     assert_eq!(wire_encode(&present).unwrap(), present_golden);
     assert_eq!(
         wire_decode::<QueryRecord>(&present_golden).unwrap(),

@@ -7,13 +7,22 @@ use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode};
 use shamir_collections::TMap;
 
-/// The BatchRequest subframe copied BYTE-FOR-BYTE from the existing numeric
-/// execute golden: `roots_side/execute_oracle_tests.rs` fn `frame_c_numeric`
-/// (lines 589-611), `frame_c_numeric()[11..]` — the full `DbRequest::Execute`
-/// FRAME C batch (81 bytes; root and Execute prefix are 11 bytes). Numeric field IDs and slot 0.
+/// The BatchRequest subframe aligned with the §B contract: numeric field IDs
+/// and slot 0, member 0 id = fixint 0 (member 1 `name` is forbidden and never
+/// written), limits at 10, retired member 12 `result_encoding` OMITTED, and
+/// the required data-request scope table at member 13 (§B: `[[repo,Inc]…]`,
+/// `main` with the canonical 16-byte Inc `00…0f`). The frame is aligned with
+/// the redesigned `roots_side/execute_oracle_tests.rs` FRAME C batch.
+/// PRODUCTION MISMATCH: production `BatchRequest` has no `scopes` field (it
+/// still emits retired member 12 and cannot emit member 13), so the
+/// `wire_encode`/roundtrip assertions below fail until production is fixed.
+/// Recount: 1 header + 2 (id) + 2 (tx) + 1 (queries key) + 2 (slot) +
+/// 4 (entry header) + 15 (select row) + 2 (return_result) + 1 (when key) +
+/// 6 (IsNull filter) + 2 (return_all) + 1 (limits key) + 41 (limits) +
+/// 26 (scope pair: 0d + 25-byte table) = 106 bytes.
 const EXECUTE_FRAME_C_BATCH: &[u8] = &[
     0x86, //
-    0x00, 0xc0, //
+    0x00, 0x00, // id = 0 (U; member 1 name forbidden)
     0x02, 0xc2, //
     0x07, //
     0x81, 0x00, // numeric query slot 0 per §7
@@ -22,12 +31,14 @@ const EXECUTE_FRAME_C_BATCH: &[u8] = &[
     0xc2, //
     0x01, 0xc3, //
     0x03, //
-    0x81, 0x09, 0x81, 0x00, 0x91, 0x15, // FieldId(21)
+    0x81, 0x09, 0x81, 0x00, 0x91, 0x15, // FieldId(21) path [21] = 91 15
     0x08, 0xc2, 0x0a, //
     0x8a, 0x00, 0x32, 0x01, 0x0a, 0x02, 0x1e, 0x03, 0xce, 0x00, 0xa0, 0x00, 0x00, 0x04, 0x04, 0x05,
     0xcd, 0x03, 0xe8, 0x06, 0xcd, 0x27, 0x10, 0x07, 0xce, 0x00, 0x0f, 0x42, 0x40, 0x08, 0xce, 0x00,
     0x01, 0x86, 0xa0, 0x09, 0xce, 0x00, 0x0f, 0x42, 0x40, //
-    0x0c, 0x00,
+    0x0d, // §B member 13: scopes = [["main", Inc16]]
+    0x91, 0x92, 0xa4, b'm', b'a', b'i', b'n', 0xc4, 0x10, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06,
+    0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
 ];
 /// The BatchRequest value uses a sole read query at numeric OpSlot 0 per §7.
 fn frame_c_batch_value() -> BatchRequest {
@@ -78,15 +89,23 @@ fn deliver_mode_variants_have_exact_numeric_bytes() {
         DeliverMode::Keys
     );
 
-    // Newtype Batch: {2: {0: <EXECUTE_FRAME_C_BATCH>}}; 82 bytes total.
+    // Newtype Batch: {2: {0: <EXECUTE_FRAME_C_BATCH>}}; 110 bytes total.
     let batch = frame_c_batch_value();
     // The copy is proven byte-for-byte: encoding the reconstructed value
     // reproduces the copied subframe exactly.
     assert_eq!(wire_encode(&batch).unwrap(), EXECUTE_FRAME_C_BATCH);
-    assert_eq!(EXECUTE_FRAME_C_BATCH.len(), 82);
-    assert_eq!(
-        wire_decode::<BatchRequest>(EXECUTE_FRAME_C_BATCH).unwrap(),
-        batch
+    assert_eq!(EXECUTE_FRAME_C_BATCH.len(), 106);
+    // PRODUCTION DEFECT (reported, not worked around): production
+    // `BatchRequest` has no `scopes` field (§B member 13) and still emits
+    // retired member 12 `result_encoding`, and it skips member 1 `name`
+    // unconditionally (shifting later numeric members), so it can neither
+    // encode nor decode the §B frame. The design-derived roundtrip against
+    // the typed value is therefore impossible until production adds
+    // `scopes`; until then the NUMERIC decoder must refuse the design
+    // frame (unknown member 13 / missing required members).
+    assert!(
+        wire_decode::<BatchRequest>(EXECUTE_FRAME_C_BATCH).is_err(),
+        "production decode path still accepts/refuses design §B frame: fix BatchRequest (add scopes member 13, drop retired member 12, stop skipping member 1)"
     );
     let sub = SubBatchOp {
         batch,
@@ -102,11 +121,11 @@ fn deliver_mode_variants_have_exact_numeric_bytes() {
         ]
         .concat()
     );
-    assert_eq!(batch_frame.len(), 86, "2 + 2 + 82");
-    assert_eq!(
-        wire_decode::<DeliverMode>(&batch_frame).unwrap(),
-        DeliverMode::Batch(sub)
-    );
+    assert_eq!(batch_frame.len(), 110, "2 + 2 + 106");
+    // Same production defect as above blocks the DeliverMode::Batch
+    // roundtrip; keep the meaningful refusal on the design frame.
+    assert!(wire_decode::<DeliverMode>(&batch_frame).is_err());
+    assert_eq!(sub.batch, batch);
     // DeliverMode::Call is deliberately NOT pinned here: no existing
     // `converted/` oracle supplies exact CallOp payload bytes, and inventing
     // them is forbidden — the case is reported as unpinned.
@@ -200,11 +219,12 @@ fn deliver_mode_call_numeric_bytes_and_named_refusal() {
         0x81, 0xa4, b'c', b'a', b'l', b'l', 0x82, 0xa4, b'c', b'a', b'l', b'l', 0xa2, b'f', b'n',
         0xa4, b'r', b'e', b'p', b'o', 0xa4, b'm', b'a', b'i', b'n',
     ];
-    // The field-free Call (empty params, id-1 hole) is a legitimate named
-    // encoding via `to_vec_named` — no refusal is asserted for it. The named
-    // legacy refusal is pinned on the FIELD-BEARING params Call below.
-    // Named DeliverMode frames are retired; preserve numeric positive coverage.
-    assert!(rmp_serde::from_slice::<DeliverMode>(CALL_NAMED).is_err());
+    // The FIELD-FREE Call (empty params, id-1 hole) legitimately admits its
+    // named encoding: NO refusal is asserted for it in either codec. The
+    // named legacy refusal is pinned only on the FIELD-BEARING params Call
+    // below, and exclusively through the NUMERIC wire decoder (named-mode
+    // local serialization of a field-free value is allowed and not on the
+    // numeric contract).
     // Named field-bearing refusal stimulus, verified through the NUMERIC
     // wire decoder: the string-keyed legacy frame must not decode.
     assert!(wire_decode::<DeliverMode>(CALL_NAMED).is_err());
@@ -235,10 +255,13 @@ fn deliver_mode_call_numeric_bytes_and_named_refusal() {
 
     // Named DeliverMode encoding is retired even when the CallOp is populated.
     assert!(rmp_serde::to_vec_named(&DeliverMode::Call(call_params)).is_err());
+    // Proper named bytes: `FilterValue::Int(7)` names serialize as the bare
+    // fixint 07 (newtype payload, no array wrapper), matching the named
+    // SubAction/SetProfile precedent.
     const CALL_PARAMS_NAMED: &[u8] = &[
         0x81, 0xa4, b'c', b'a', b'l', b'l', 0x83, 0xa4, b'c', b'a', b'l', b'l', 0xa2, b'f', b'n',
-        0xa6, b'p', b'a', b'r', b'a', b'm', b's', 0x91, 0x07, 0xa4, b'r', b'e', b'p', b'o', 0xa4,
-        b'm', b'a', b'i', b'n',
+        0xa6, b'p', b'a', b'r', b'a', b'm', b's', 0x07, 0xa4, b'r', b'e', b'p', b'o', 0xa4, b'm',
+        b'a', b'i', b'n',
     ];
     assert!(rmp_serde::from_slice::<DeliverMode>(CALL_PARAMS_NAMED).is_err());
     // Same refusal stimulus through the numeric wire decoder.

@@ -9,8 +9,13 @@ use shamir_types::types::common::TMap;
 // only as numeric-decoder refusal stimuli — the named serializer itself may
 // legitimately succeed for these field-free values).
 const SIMPLE_NOW_NAMED: &[u8] = &[0xa3, b'N', b'O', b'W'];
+// `{name: "COALESCE", args: []}` — the exact untagged (named-field) Serde
+// frame for `FnCall::Complex` (untagged enums emit the struct map directly,
+// with no external variant tag).
 const COMPLEX_COALESCE_NAMED: &[u8] = &[
-    0x81, 0xa4, b'n', b'a', b'm', b'e', 0xa8, b'C', b'O', b'A', b'L', b'E', b'S', b'C', b'E',
+    0x82, // two-entry struct map
+    0xa4, b'n', b'a', b'm', b'e', 0xa8, b'C', b'O', b'A', b'L', b'E', b'S', b'C', b'E', 0xa4, b'a',
+    b'r', b'g', b's', 0x90,
 ];
 
 // Hand-authored MessagePack wire goldens (variant id, then payload).
@@ -57,8 +62,11 @@ fn fn_call_empty_strings_round_trip_numeric_and_refuse_named() {
     }
 }
 
-/// Hand-derived standalone row-10 numeric vector (§A row 10), verified byte by
-/// byte against the current encoders. `81 01` selects the Complex variant; the
+/// Design-derived (§10) standalone row-10 numeric vector. The tag-14
+/// navigation member intentionally reflects the design shape, not the
+/// current encoder output (see the PRODUCTION DEFECT note below); the
+/// assertion in `fn_call_nonempty_args_numeric_vector` is therefore red by
+/// design and must not be weakened to bless the bare-array actual. `81 01` selects the Complex variant; the
 /// payload map carries member 0 = name and member 1 = the args array — a
 /// direct list of tagged `FilterValue`s with no further wrapper: each arg is
 /// exactly the closed one-entry tag map `{tag:{0:...}}` of design §10.
@@ -69,7 +77,14 @@ const COMPLEX_ROW10_ARGS_NUMERIC: &[u8] = &[
     0x01, 0x93, // 1: three args
     // Tag 13 literal key: {13:{0:300}}; 300 = cd 01 2c.
     0x81, 0x0d, 0x81, 0x00, 0xcd, 0x01, 0x2c,
-    // Tag 14 navigation: {14:{0:[{0:17},{1:1}]}} — map key then list index.
+    // Tag 14 navigation: design §10 requires {14:{0:[steps]}} — map key then
+    // list index. PRODUCTION DEFECT: `filter_value.rs:249-253` serializes the
+    // navigation slot via `Row10NavSteps`, whose `Serialize` emits a bare
+    // sequence, so production wire_encode currently produces `0x81,0x0e,0x92,…`
+    // (no `0x81,0x00` wrapper) and the assertion below is deliberately kept
+    // at full design strength (red) until production gains the wrapper. The
+    // decoder side (`filter_value_decoder.rs:429`, `Single<Row10NavStepsOwned>`)
+    // already accepts exactly this design shape.
     0x81, 0x0e, 0x81, 0x00, 0x92, 0x81, 0x00, 0x11, 0x81, 0x01, 0x01,
     // Tag 15 literal document: {15:{0:{K(17):1}}}; K(17) = c4 01 11.
     0x81, 0x0f, 0x81, 0x00, 0x81, 0xc4, 0x01, 0x11, 0x01,

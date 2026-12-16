@@ -221,9 +221,10 @@ fn subscription_source_has_exact_numeric_bytes() {
 #[test]
 fn subscription_types_named_forms_refuse_numeric_nested_source_paths() {
     // Named legacy frame: string member keys ("alter_subscription", "action")
-    // at a numeric-map position.
+    // at a numeric-map position. The 18-character key uses the fixstr
+    // marker 0xb2 (string map key), never the array marker 0x92.
     let named_alter = [
-        0x82, 0x92, b'a', b'l', b't', b'e', b'r', b'_', b's', b'u', b'b', b's', b'c', b'r', b'i',
+        0x82, 0xb2, b'a', b'l', b't', b'e', b'r', b'_', b's', b'u', b'b', b's', b'c', b'r', b'i',
         b'p', b't', b'i', b'o', b'n', 0xa1, b's', 0xa6, b'a', b'c', b't', b'i', b'o', b'n', 0x00,
     ];
     let error = wire_decode::<AlterSubscriptionOp>(&named_alter).unwrap_err();
@@ -379,10 +380,16 @@ fn subscription_source_rejects_plain_serde_decode_classes() {
     decode(&trailing);
     // Scalar where a struct map is expected.
     decode(&[0x00]);
-    // Positional array where a struct map is expected.
+    // Positional array where a struct map expected: the numeric sequence
+    // class is Decode(Syntax(_)) — plain rmp-serde rejects the array shape
+    // inside the numeric wire decoder; the retired PositionalStruct class
+    // no longer applies here.
     let error = wire_decode::<SubscriptionSource>(&[0x90]).unwrap_err();
     assert!(
-        matches!(error, crate::wire::codec::StrictIdsError::PositionalStruct),
+        matches!(
+            error,
+            crate::wire::codec::StrictIdsError::Decode(rmp_serde::decode::Error::Syntax(_))
+        ),
         "{error:?}"
     );
     // Signed member identifier.

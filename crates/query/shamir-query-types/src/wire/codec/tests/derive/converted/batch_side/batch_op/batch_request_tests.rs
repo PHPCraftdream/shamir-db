@@ -42,10 +42,43 @@ fn batch_request_numeric_operation_slots_round_trip() {
         entry(BatchOp::CancelCursorAdmin(crate::wire::CursorId(9))),
     );
     let value = request_with(queries);
-    let bytes = wire_encode(&value).unwrap();
+    // Design-derived exact numeric frame (§7: `name` is a tombstoned member;
+    // member id 1 is FORBIDDEN and `transactional` must stay at id 2, NOT be
+    // shifted down into 1 by a skipped local name field). Hand-counted against
+    // the validated oracles in `roots_side/request_tests.rs`
+    // (`INNER_BATCH_NUMERIC`): ids {0, 2, 7, 8, 10, 13}, limits = 8a + ten
+    // default pairs (41 body bytes), QueryEntry = {0: op, 1: true},
+    // CancelTx = 89, CancelCursorAdmin = 90, CursorId is transparent.
+    // Retired member 12 `result_encoding` is OMITTED (design line: tombstone
+    // `BatchRequest.12 result_encoding`); §B member 13 carries the required
+    // data-request scope table `[[repo,Inc]…]` = [["main", Inc16 of 00..0f]],
+    // matching the canonical encoding in
+    // `roots_side/write_ops/deliver_mode_tests.rs` (EXECUTE_FRAME_C_BATCH).
+    // PRODUCTION MISMATCH (the defect): production `BatchRequest` still owns
+    // member 12 `result_encoding` and has no `scopes` field, so it emits 0x0c
+    // instead of the required 0x0d scope table. The encode/roundtrip
+    // assertions below therefore stay RED until production is fixed.
+    const EXPECTED: &[u8] = &[
+        0x86, 0x00, 0xc0, // id 0
+        0x02, 0xc2, // transactional = false (member 1 absent)
+        0x07, 0x82, // queries: 2 numeric slots
+        0x00, 0x82, 0x00, 0x81, 0x59, 0x07, 0x01, 0xc3, // slot 0: {0:{89:7},1:true}
+        0x01, 0x82, 0x00, 0x81, 0x5a, 0x09, 0x01, 0xc3, // slot 1: {0:{90:9},1:true}
+        0x08, 0xc3, // return_all = true
+        0x0a, 0x8a, 0x00, 0x32, 0x01, 0x0a, 0x02, 0x1e, 0x03, 0xce, 0x00, 0xa0, 0x00, 0x00, 0x04,
+        0x04, 0x05, 0xcd, 0x03, 0xe8, 0x06, 0xcd, 0x27, 0x10, 0x07, 0xce, 0x00, 0x0f, 0x42, 0x40,
+        0x08, 0xce, 0x00, 0x01, 0x86, 0xa0, 0x09, 0xce, 0x00, 0x0f, 0x42, 0x40,
+        0x0d, // §B member 13: scopes = [["main", Inc16]]
+        0x91, 0x92, 0xa4, b'm', b'a', b'i', b'n', 0xc4, 0x10, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05,
+        0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+    ];
     // Numeric operation slots are keys, not dynamic string aliases.
-    assert!(!bytes.windows(6).any(|window| window == b"second"));
-    assert_eq!(wire_decode::<BatchRequest>(&bytes).unwrap(), value);
+    assert!(!EXPECTED.windows(6).any(|window| window == b"second"));
+    // The numeric serializer must NOT emit a member-1 tombstone for the
+    // skipped local `name` field nor shift `transactional` into id 1
+    // (design §7 forbids member 1 on the wire).
+    assert_eq!(wire_encode(&value).unwrap(), EXPECTED);
+    assert_eq!(wire_decode::<BatchRequest>(EXPECTED).unwrap(), value);
     assert!(!is_wire_mode());
 }
 

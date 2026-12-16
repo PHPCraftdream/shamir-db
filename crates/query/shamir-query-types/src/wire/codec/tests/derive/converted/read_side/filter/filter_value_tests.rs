@@ -109,6 +109,15 @@ fn cases() -> Vec<(FilterValue, u8, &'static [u8], &'static [u8])> {
                 steps: vec![crate::read::NavStep::Field(FieldId::new(17).unwrap())],
             },
             14,
+            // §10 design oracle: Navigation payload is the member-0-wrapped
+            // step table {0: [{0: field-id}]}. PRODUCTION MISMATCH: the
+            // encoder (`read/filter/filter_value.rs:249-253`, `Row10NavSteps`)
+            // omits the member-0 wrapper and emits `81 0e 91 ...` (bare step
+            // array), so the numeric `wire_encode` oracle assertions fail
+            // until production is fixed. Both consuming oracles
+            // (`all_filter_value_ids_round_trip_and_preserve_numeric_bytes`
+            // and `every_filter_value_marker_has_complete_numeric_bytes`)
+            // intentionally keep the design-derived bytes unchanged.
             &[0x81, 0x0e, 0x81, 0x00, 0x91, 0x81, 0x00, 0x11],
             &[],
         ),
@@ -198,11 +207,21 @@ fn filter_value_binary_uses_bin_marker_and_rejects_integer_array() {
 #[test]
 fn filter_value_uses_shared_typed_error_contract() {
     // FilterValue's wire visitor rejects map key 0 outright (id 0 is the bare-nil
-    // Null variant), so the shared CASES frame [82,00,c0,01,c0] yields
-    // InvalidShape here rather than MultipleEntries. Substitute a well-formed
-    // numeric one-entry variant map (Bool = {1: true}) plus an extra map entry,
-    // which still exercises the MultipleEntries classification for FilterValue;
-    // InvalidShape coverage is retained by the other shared shape frames.
+    // Null variant), so the shared malformed map-form Null probe
+    // [82,00,c0,01,c0] yields InvalidShape here, not MultipleEntries; that
+    // classification is asserted directly below rather than through the
+    // shared CASES expectation. MultipleEntries coverage uses a well-formed
+    // numeric one-entry variant map (Bool = {1: true}) plus an extra map
+    // entry, which still exercises the MultipleEntries classification for
+    // FilterValue.
+    let malformed_map_form_null: &[u8] = &[0x82, 0x00, 0xc0, 0x01, 0xc0];
+    let null_error = wire_decode::<FilterValue>(malformed_map_form_null)
+        .err()
+        .expect("malformed map-form Null decoded");
+    assert!(
+        typed_error_contract::matches(&null_error, typed_error_contract::Expected::InvalidShape),
+        "{malformed_map_form_null:02x?}: {null_error:?}, expected InvalidShape"
+    );
     let substituted: &[(&[u8], typed_error_contract::Expected)] = &[(
         &[0x82, 0x01, 0xc3, 0x02, 0xc0],
         typed_error_contract::Expected::MultipleEntries,
@@ -217,7 +236,7 @@ fn filter_value_uses_shared_typed_error_contract() {
         );
     }
     for &(bytes, expected) in typed_error_contract::CASES {
-        if bytes == &[0x82, 0x00, 0xc0, 0x01, 0xc0] {
+        if bytes == malformed_map_form_null {
             continue;
         }
         let error = wire_decode::<FilterValue>(bytes)

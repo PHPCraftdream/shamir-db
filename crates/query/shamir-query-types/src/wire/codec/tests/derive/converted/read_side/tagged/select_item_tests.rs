@@ -1,6 +1,6 @@
 use crate::filter::FilterValue;
 use crate::read::{AggFunc, AggregateField, FieldId, IdPath, Select, SelectExpr, SelectItem};
-use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
+use crate::wire::codec::{StrictIdsError, wire_decode, wire_encode};
 
 fn field_target(id: u64) -> crate::read::FieldTarget {
     crate::read::FieldTarget::Source(IdPath::new(vec![FieldId::new(id).unwrap()]).unwrap())
@@ -31,8 +31,12 @@ fn select_item_supported_variants_have_exact_numeric_bytes() {
                 },
                 alias: crate::read::OutputSlot(0),
             },
+            // Variant 6 payload: {0: expr, 1: alias}. The expr is the full
+            // SelectExpr literal frame {5: {0: {2: 5}}} — the LiteralPayload
+            // value wrapper `{0: ...}` around SelectExprValue is part of the
+            // wire frame and must not be omitted.
             vec![
-                0x81, 0x06, 0x82, 0x00, 0x81, 0x05, 0x81, 0x02, 0x05, 0x01, 0x00,
+                0x81, 0x06, 0x82, 0x00, 0x81, 0x05, 0x81, 0x00, 0x81, 0x02, 0x05, 0x01, 0x00,
             ],
         ),
     ];
@@ -241,11 +245,13 @@ fn select_item_refuses_missing_or_malformed_alias_and_paths() {
         alias: crate::read::OutputSlot(0),
     };
     assert!(rmp_serde::to_vec_named(&item).is_err());
-    assert!(rmp_serde::from_slice::<SelectItem>(&[
-        0x81, 0xa5, b'F', b'i', b'e', b'l', b'd', 0x82, 0xa4, b'p', b'a', b't', b'h', 0x91, 0x11,
-        0xa5, b'a', b'l', b'i', b'a', b's', 0x00
-    ])
-    .is_err());
+    assert!(
+        rmp_serde::from_slice::<SelectItem>(&[
+            0x81, 0xa5, b'F', b'i', b'e', b'l', b'd', 0x82, 0xa4, b'p', b'a', b't', b'h', 0x91,
+            0x11, 0xa5, b'a', b'l', b'i', b'a', b's', 0x00
+        ])
+        .is_err()
+    );
 }
 
 #[test]
@@ -352,8 +358,10 @@ fn select_item_function_query_ref_argument_round_trips_with_op_slot_bytes() {
     let bytes = wire_encode(&item).unwrap();
     // query-ref member: variant 8, {0: op slot 0, 1: empty step list}.
     let query_ref = [0x81, 0x08, 0x82, 0x00, 0x00, 0x01, 0x90];
-    assert!(bytes
-        .windows(query_ref.len())
-        .any(|window| window == query_ref));
+    assert!(
+        bytes
+            .windows(query_ref.len())
+            .any(|window| window == query_ref)
+    );
     assert_eq!(wire_decode::<SelectItem>(&bytes).unwrap(), item);
 }
