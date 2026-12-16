@@ -91,7 +91,7 @@ async fn rv_client_4beb304c_real_dump_retry_after_protocol_error() {
                 .unwrap();
             let env = RequestEnvelope::from_msgpack(&frame).unwrap();
             let req: DbRequest = wire_decode(&env.req).unwrap();
-            let DbRequest::Execute { .. } = req else {
+            let DbRequest::Execute { batch, .. } = req else {
                 panic!("expected Execute")
             };
             let alias = *batch.queries.keys().next().unwrap();
@@ -302,7 +302,7 @@ async fn rv_client_f2bd01c0_real_execute_with_touch_deinterns_by_repo() {
             .unwrap();
         let env = RequestEnvelope::from_msgpack(&frame).unwrap();
         let req: DbRequest = wire_decode(&env.req).unwrap();
-        let DbRequest::Execute { batch, .. } = req else {
+        let DbRequest::Execute { .. } = req else {
             panic!("expected Execute")
         };
         let mut results = new_map();
