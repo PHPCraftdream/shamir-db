@@ -250,7 +250,7 @@ fn plan_field_codes_reject_unknown_and_non_numeric_codes() {
 
     // Signed, float and string encodings are refused too.
     for wrong in [
-        serde_json::json!(1i64),
+        serde_json::json!(-1i64),
         serde_json::json!(1.0f64),
         serde_json::json!("create_table"),
     ] {

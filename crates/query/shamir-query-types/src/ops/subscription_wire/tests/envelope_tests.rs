@@ -117,17 +117,22 @@ fn two_layer_event_frame_encodes() {
 
 /// The raw preflight boundary: an Event push whose member-3 `data` is a
 /// raw bin8 decodes through `decode_push`, while the SAME payload carried
-/// as a str8 (`0xa3`) is refused with a fixed `InvalidShape` refusal
-/// (marker provenance is only provable at the raw layer).
+/// as an invalid-UTF-8 str8 (`0xd9` header) is refused with a fixed
+/// `InvalidShape` refusal (marker provenance is only provable at the raw
+/// layer: rmp-serde routes an invalid-UTF-8 STR to the same bytes callback
+/// as a genuine BIN).
 #[test]
 fn push_data_must_be_a_raw_bin() {
     let positive = hex("8400000101020203c403010203");
     let push = decode_push(&positive).expect("raw bin8 data");
     assert_eq!(push, SubscriptionPush::event(1, 2, vec![1, 2, 3]));
 
-    let negative = hex("8400000101020203a3010203");
+    let negative = hex("8400000101020203d9030102ff");
     let error = decode_push(&negative).expect_err("str data must refuse");
-    assert_eq!(error, SubscriptionWireError::InvalidShape("push data must be a raw bin"));
+    assert_eq!(
+        error,
+        SubscriptionWireError::InvalidShape("push data must be a raw bin")
+    );
 }
 
 fn kind_debug(kind: PushKind) -> &'static str {
