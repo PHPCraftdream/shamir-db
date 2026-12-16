@@ -18,8 +18,6 @@ use futures::StreamExt;
 use std::sync::Arc;
 
 use shamir_db::engine::migration::{MigrationCoordinator, MigrationShadowLog};
-use shamir_types::mpack;
-
 use shamir_db::engine::repo::repo_types::BoxRepoFactory;
 use shamir_db::engine::repo::RepoConfig;
 use shamir_db::engine::table::TableConfig;
@@ -28,10 +26,9 @@ use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_query_builder::doc;
-use shamir_query_builder::filter;
-use shamir_query_builder::q;
 use shamir_query_builder::write::Insert;
 use shamir_query_builder::Query;
+use shamir_query_types::ops::write::DVal;
 use std::rc::Rc;
 
 use shamir_query_types::read::OpSlot;
@@ -397,7 +394,9 @@ async fn migration_preserves_vector_index() {
             .field("embedding")
             .index_type("vector")
             .vector_dim(3)
-            .vector_metric("cosine"),
+            .vector_metric("cosine")
+            .build(scope.resolver.as_ref())
+            .unwrap(),
     );
     exec_built(
         &shamir,
@@ -410,52 +409,57 @@ async fn migration_preserves_vector_index() {
     b.scopes([scope.scope.clone()]);
     b.insert(
         "w1",
-        Insert::with_repo("src_repo", "docs").row(
-            doc! { "label" => "x" }
-                .set_value("embedding", mpack!([1.0, 0.0, 0.0]))
-                .build(scope.resolver.as_ref())
-                .unwrap(),
-        ),
+        Insert::with_repo("src_repo", "docs")
+            .row(doc! { "label" => "x" }.set_dval(
+                "embedding",
+                DVal::Array(vec![DVal::Float(1.0), DVal::Float(0.0), DVal::Float(0.0)]),
+            ))
+            .build(scope.resolver.as_ref())
+            .unwrap(),
     );
     b.scopes([scope.scope.clone()]);
     b.insert(
         "w2",
-        Insert::with_repo("src_repo", "docs").row(
-            doc! { "label" => "y" }
-                .set_value("embedding", mpack!([0.0, 1.0, 0.0]))
-                .build(scope.resolver.as_ref())
-                .unwrap(),
-        ),
+        Insert::with_repo("src_repo", "docs")
+            .row(doc! { "label" => "y" }.set_dval(
+                "embedding",
+                DVal::Array(vec![DVal::Float(0.0), DVal::Float(1.0), DVal::Float(0.0)]),
+            ))
+            .build(scope.resolver.as_ref())
+            .unwrap(),
     );
     b.scopes([scope.scope.clone()]);
     b.insert(
         "w3",
-        Insert::with_repo("src_repo", "docs").row(
-            doc! { "label" => "x_near" }
-                .set_value("embedding", mpack!([0.95, 0.1, 0.0]))
-                .build(scope.resolver.as_ref())
-                .unwrap(),
-        ),
+        Insert::with_repo("src_repo", "docs")
+            .row(doc! { "label" => "x_near" }.set_dval(
+                "embedding",
+                DVal::Array(vec![DVal::Float(0.95), DVal::Float(0.1), DVal::Float(0.0)]),
+            ))
+            .build(scope.resolver.as_ref())
+            .unwrap(),
     );
     b.scopes([scope.scope.clone()]);
     b.insert(
         "w4",
-        Insert::with_repo("src_repo", "docs").row(
-            doc! { "label" => "z" }
-                .set_value("embedding", mpack!([0.0, 0.0, 1.0]))
-                .build(scope.resolver.as_ref())
-                .unwrap(),
-        ),
+        Insert::with_repo("src_repo", "docs")
+            .row(doc! { "label" => "z" }.set_dval(
+                "embedding",
+                DVal::Array(vec![DVal::Float(0.0), DVal::Float(0.0), DVal::Float(1.0)]),
+            ))
+            .build(scope.resolver.as_ref())
+            .unwrap(),
     );
     b.scopes([scope.scope.clone()]);
     b.insert(
         "w5",
-        Insert::with_repo("src_repo", "docs").row(
-            doc! { "label" => "x_near2" }
-                .set_value("embedding", mpack!([0.9, 0.05, 0.05]))
-                .build(scope.resolver.as_ref())
-                .unwrap(),
-        ),
+        Insert::with_repo("src_repo", "docs")
+            .row(doc! { "label" => "x_near2" }.set_dval(
+                "embedding",
+                DVal::Array(vec![DVal::Float(0.9), DVal::Float(0.05), DVal::Float(0.05)]),
+            ))
+            .build(scope.resolver.as_ref())
+            .unwrap(),
     );
     exec_built(
         &shamir,
