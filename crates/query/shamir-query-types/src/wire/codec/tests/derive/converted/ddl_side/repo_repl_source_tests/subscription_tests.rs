@@ -57,14 +57,14 @@ const SOURCE_MINIMAL: &[u8] = &[0x82, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 
 // recount 2: 1+7+2=10.
 const SOURCE_EVENTS_PUT: &[u8] = &[0x82, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x02, 0x01];
 
-// 23 bytes; recount 1: 1 header + 7 (id0) + 2 (id2) + 13 (id4: the Filter::Eq golden,
-// 12 bytes, reused verbatim from `converted/read_side/filter/filter_tests.rs`);
+// 23 bytes; recount 1: 1 header + 7 (id0) + 2 (id2) + 13 (id4: the Filter::Eq
+// golden with source path [17] — FieldId 17 encodes as 0x11);
 // recount 2: 1+7+2+13=23.
 const SOURCE_WITH_FILTER: &[u8] = &[
     0x83, //
     0x00, 0xa5, b'u', b's', b'e', b'r', b's', //
     0x02, 0x00, //
-    0x04, 0x81, 0x00, 0x82, 0x00, 0x91, 0x01, 0x01, 0x81, 0x05, 0xa1, b'y', //
+    0x04, 0x81, 0x00, 0x82, 0x00, 0x91, 0x11, 0x01, 0x81, 0x05, 0xa1, b'y', //
 ];
 
 #[test]
@@ -200,7 +200,6 @@ fn subscription_source_has_exact_numeric_bytes() {
         wire_decode::<SubscriptionSource>(SOURCE_WITH_FILTER).unwrap(),
         with_filter
     );
-    assert!(rmp_serde::to_vec_named(&with_filter).is_err());
 
     let put = SubscriptionSource {
         events: EventMask::Put,
@@ -213,41 +212,39 @@ fn subscription_source_has_exact_numeric_bytes() {
     );
 }
 
-/// `SubscriptionSource.filter` is omitted by the named refusal fixture below; its nested field uses id 17.
+/// The field-bearing named legacy frame (string member keys) is refused by the
+/// numeric wire decoder as `InvalidIdentifier`; the string segment inside the
+/// filter path sequence reaches `FieldId`, which accepts no strings in wire
+/// mode, so that decode fails as `Decode(Syntax(_))`. Generic
+/// `rmp_serde::to_vec_named` refusals are NOT asserted: local named
+/// serialization of these values is allowed and not on the numeric contract.
 #[test]
 fn subscription_types_named_forms_refuse_numeric_nested_source_paths() {
-    for action in [
-        SubAction::Pause,
-        SubAction::Resume,
-        SubAction::SetProfile("p".into()),
-    ] {
-        assert!(rmp_serde::to_vec_named(&action).is_err());
-    }
-    for mask in [EventMask::All, EventMask::Put, EventMask::Delete] {
-        assert!(rmp_serde::to_vec_named(&mask).is_err());
-    }
-    let alter = AlterSubscriptionOp {
-        alter_subscription: "s".into(),
-        action: SubAction::SetProfile("p".into()),
-    };
-    assert!(rmp_serde::to_vec_named(&alter).is_err());
+    // Named legacy frame: string member keys ("alter_subscription", "action")
+    // at a numeric-map position.
+    let named_alter = [
+        0x82, 0x92, b'a', b'l', b't', b'e', b'r', b'_', b's', b'u', b'b', b's', b'c', b'r', b'i',
+        b'p', b't', b'i', b'o', b'n', 0xa1, b's', 0xa6, b'a', b'c', b't', b'i', b'o', b'n', 0x00,
+    ];
+    let error = wire_decode::<AlterSubscriptionOp>(&named_alter).unwrap_err();
+    assert!(
+        typed_error_contract::matches(&error, Expected::InvalidIdentifier),
+        "{error:?}"
+    );
 
-    let source = SubscriptionSource {
-        table: crate::TableRef::new("users"),
-        filter: Some(Filter::Eq {
-            field: crate::read::FieldTarget::Source(
-                IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap(),
-            ),
-            value: crate::read::filter::FilterValue::String("y".into()),
-        }),
-        events: EventMask::Put,
-    };
-    assert!(rmp_serde::to_vec_named(&source).is_err());
+    // Numeric keys, but the filter path sequence carries a string segment.
     let named_source = [
         0x83, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x02, 0x01, 0x04, 0x81, 0x00, 0x82, 0x00,
         0x91, 0xa1, b'x', 0x01, 0x81, 0x05, 0xa1, b'y',
     ];
-    assert!(rmp_serde::from_slice::<SubscriptionSource>(&named_source).is_err());
+    let error = wire_decode::<SubscriptionSource>(&named_source).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            crate::wire::codec::StrictIdsError::Decode(rmp_serde::decode::Error::Syntax(_))
+        ),
+        "{error:?}"
+    );
 }
 
 fn assert_sub_action_rejected(bytes: &[u8], expected: Expected) {

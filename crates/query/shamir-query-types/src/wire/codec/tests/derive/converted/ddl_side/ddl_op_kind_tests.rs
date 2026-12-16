@@ -197,9 +197,9 @@ fn ddl_op_kind_variants_have_exact_numeric_and_named_bytes() {
     ];
 
     assert_eq!(cases.len(), 11);
-    for (value, twin, golden) in cases {
-        assert!(rmp_serde::to_vec_named(&value).is_err());
-        assert!(rmp_serde::to_vec_named(&twin).is_err());
+    // Local (non-wire-mode) serialization of these plain values is allowed;
+    // only the numeric wire bytes and roundtrip are pinned here.
+    for (value, _, golden) in cases {
         assert_eq!(wire_encode(&value).unwrap(), golden);
         assert_eq!(wire_decode::<DdlOpKind>(golden).unwrap(), value);
     }

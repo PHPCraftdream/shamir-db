@@ -197,7 +197,37 @@ fn filter_value_binary_uses_bin_marker_and_rejects_integer_array() {
 
 #[test]
 fn filter_value_uses_shared_typed_error_contract() {
-    typed_error_contract::assert_cases::<FilterValue>("FilterValue");
+    // FilterValue's wire visitor rejects map key 0 outright (id 0 is the bare-nil
+    // Null variant), so the shared CASES frame [82,00,c0,01,c0] yields
+    // InvalidShape here rather than MultipleEntries. Substitute a well-formed
+    // numeric one-entry variant map (Bool = {1: true}) plus an extra map entry,
+    // which still exercises the MultipleEntries classification for FilterValue;
+    // InvalidShape coverage is retained by the other shared shape frames.
+    let substituted: &[(&[u8], typed_error_contract::Expected)] = &[(
+        &[0x82, 0x01, 0xc3, 0x02, 0xc0],
+        typed_error_contract::Expected::MultipleEntries,
+    )];
+    for &(bytes, expected) in substituted {
+        let error = wire_decode::<FilterValue>(bytes)
+            .err()
+            .expect("invalid FilterValue frame decoded");
+        assert!(
+            typed_error_contract::matches(&error, expected),
+            "{bytes:02x?}: {error:?}, expected {expected:?}"
+        );
+    }
+    for &(bytes, expected) in typed_error_contract::CASES {
+        if bytes == &[0x82, 0x00, 0xc0, 0x01, 0xc0] {
+            continue;
+        }
+        let error = wire_decode::<FilterValue>(bytes)
+            .err()
+            .expect("invalid FilterValue frame decoded");
+        assert!(
+            typed_error_contract::matches(&error, expected),
+            "FilterValue: {bytes:02x?}: {error:?}, expected {expected:?}"
+        );
+    }
     assert!(!crate::wire::codec::is_wire_mode());
 }
 

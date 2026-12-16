@@ -126,13 +126,16 @@ fn transaction_info_numeric_decoder_rejects_malformed_fields_and_validation() {
     ));
     assert!(!is_wire_mode());
 
-    // Committed without visibility, and the indeterminate reason and version rules.
-    let committed_without_visibility = [0x83, 0x00, 0x01, 0x01, 0x00, 0x07, 0xc3];
+    // The indeterminate reason and version rules, plus a committed frame that
+    // carries a `reason` (committed must have no `reason`).
+    let committed_with_reason = [
+        0x85, 0x00, 0x01, 0x01, 0x00, 0x02, 0x81, 0x00, 0x06, 0x07, 0xc3, 0x08, 0x00,
+    ];
     let indeterminate_with_reason = [0x83, 0x00, 0x01, 0x01, 0x02, 0x02, 0x81, 0x00, 0x06];
     let indeterminate_without_commit_version = [0x82, 0x00, 0x01, 0x01, 0x02];
     let unknown_status = [0x82, 0x00, 0x01, 0x01, 0x03];
     for bytes in [
-        &committed_without_visibility[..],
+        &committed_with_reason[..],
         &indeterminate_with_reason,
         &indeterminate_without_commit_version,
         &unknown_status,
@@ -151,19 +154,20 @@ fn transaction_info_numeric_decoder_rejects_malformed_fields_and_validation() {
 #[test]
 fn transaction_status_accepts_only_numeric_contract_values() {
     // Visibility is absent for aborted-style minimal values: only ids 0/1/7, count 3.
-    let committed = [0x83, 0x00, 0x01, 0x01, 0x00, 0x07, 0xc3];
-    assert_eq!(
-        wire_encode(&TransactionInfo {
-            status: TransactionStatus::Committed,
-            ..minimal()
-        })
-        .unwrap(),
-        committed
-    );
-    assert_eq!(
-        wire_decode::<TransactionInfo>(&committed).unwrap().status,
-        TransactionStatus::Committed
-    );
+    // Committed requires visibility and forbids reason (validator: committed
+    // must carry `visibility` and no `reason`), so the numeric golden adds the
+    // bare unit id of Visible (variant 0) at field id 8.
+    let committed_value = TransactionInfo {
+        status: TransactionStatus::Committed,
+        visibility: Some(VisibilityState::Visible),
+        ..minimal()
+    };
+    let committed = [0x84, 0x00, 0x01, 0x01, 0x00, 0x07, 0xc3, 0x08, 0x00];
+    assert_eq!(wire_encode(&committed_value).unwrap(), committed);
+    let decoded = wire_decode::<TransactionInfo>(&committed).unwrap();
+    assert_eq!(decoded.status, TransactionStatus::Committed);
+    assert_eq!(decoded, committed_value);
+    assert!(decoded.is_visible());
     for invalid in [
         &[
             0x84, 0x00, 0x01, 0x01, 0xa9, b'c', b'o', b'm', b'm', b'i', b't', b't', b'e', b'd',
