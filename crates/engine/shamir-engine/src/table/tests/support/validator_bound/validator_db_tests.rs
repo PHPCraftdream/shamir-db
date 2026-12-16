@@ -108,6 +108,12 @@ struct DbReadingValidator {
     fk_field: FieldId,
     /// The compiled field id to probe on the self table (unique check).
     unique_field: FieldId,
+    /// Shared record of each cross-table `exists_in` outcome: `Some(b)` when
+    /// the probe completed with verdict `b`, `None` when it errored. Lets a
+    /// test PROVE the FK probe actually resolved and read the target table
+    /// (a discarded / `unwrap_or(false)` result would let a fail-open skip —
+    /// e.g. no resolver attached — pass silently as "no deadlock").
+    fk_probe_log: Arc<Mutex<Vec<Option<bool>>>>,
 }
 
 #[async_trait]
@@ -138,10 +144,11 @@ impl RecordValidator for DbReadingValidator {
             //    referenced table. This reads a DIFFERENT table on the tx's
             //    snapshot — no write locks held on it.
             let fk_ref = TableRef::new(&self.fk_table);
-            let _fk_exists = db
-                .exists_in(&fk_ref, self.fk_field, &fk_value)
-                .await
-                .unwrap_or(false);
+            let fk_outcome = db.exists_in(&fk_ref, self.fk_field, &fk_value).await;
+            self.fk_probe_log
+                .lock()
+                .expect("fk probe log mutex")
+                .push(fk_outcome.ok());
 
             // 2. Self-table unique read: check if the value exists in the
             //    same table being written. This reads committed state only
@@ -184,14 +191,26 @@ fn scalar_to_query_value(scalar: &shamir_types::record_view::ScalarRef<'_>) -> Q
 /// Build a repo with two tables (`child` and `parent`), a `DbReadingValidator`
 /// bound to `child`, and return the resolver + table handles.
 pub(crate) async fn setup() -> (TestResolver, TableManager) {
-    setup_with_validator(|_uid, ref_id| {
+    let (resolver, child, _probe_log) = setup_with_fk_probe_log().await;
+    (resolver, child)
+}
+
+/// Like [`setup`], but also returns the shared cross-table FK probe log the
+/// bound [`DbReadingValidator`] appends every `exists_in` outcome to.
+pub(crate) async fn setup_with_fk_probe_log(
+) -> (TestResolver, TableManager, Arc<Mutex<Vec<Option<bool>>>>) {
+    let probe_log = Arc::new(Mutex::new(Vec::new()));
+    let log_for_validator = Arc::clone(&probe_log);
+    let (resolver, child) = setup_with_validator(move |uid, ref_id| {
         Arc::new(DbReadingValidator {
             fk_table: "parent".to_string(),
             fk_field: ref_id,
             unique_field: ref_id,
+            fk_probe_log: Arc::clone(&log_for_validator),
         })
     })
-    .await
+    .await;
+    (resolver, child, probe_log)
 }
 
 pub(crate) async fn setup_with_validator(
@@ -572,7 +591,7 @@ async fn fk_staged_corrupt_parent_fails_closed() {
 /// deadlocking. nextest's per-test timeout (default 60s) is the backstop.
 #[tokio::test]
 async fn validator_db_no_deadlock_cross_and_self_read() {
-    let (resolver, child) = setup().await;
+    let (resolver, child, fk_probe_log) = setup_with_fk_probe_log().await;
 
     // Pre-populate the parent table with a referenced row.
     let parent = resolver.resolve(&TableRef::new("parent")).await.unwrap();
@@ -621,15 +640,20 @@ async fn validator_db_no_deadlock_cross_and_self_read() {
     child_tx.set_implicit(true);
 
     // This is the critical call: it runs the validator, which reads via
-    // ctx.db(). If there's a re-entrancy deadlock, this future never
-    // completes and nextest kills it after the timeout.
+    // ctx.db(). The cross-table FK probe needs the resolver to be PLUMBED
+    // through (production validator_db.rs `exists_in` fails open with
+    // `Ok(false)` — never touching the repo — when `resolver` is `None`),
+    // so pass `Some(&resolver)` exactly as the real batch path does; the
+    // `TestResolver::resolve` repo lookup then hands the probe the actual
+    // parent table. If there's a re-entrancy deadlock, this future never
+    // completes and the bounded timeout below catches it.
     let result = tokio::time::timeout(
         std::time::Duration::from_secs(10),
         child.execute_insert_tx(
             &child_op,
             &mut child_tx,
             false,
-            None,
+            Some(&resolver),
             &shamir_types::access::Actor::System,
             0u64,
         ),
@@ -646,6 +670,21 @@ async fn validator_db_no_deadlock_cross_and_self_read() {
         inner.is_ok(),
         "execute_insert_tx failed (non-deadlock): {:?}",
         inner.err()
+    );
+    // The write must have actually staged exactly its one row.
+    let write_result = inner.unwrap();
+    assert_eq!(
+        write_result.affected, 1,
+        "the child insert must affect exactly its one row"
+    );
+
+    // The FK probe must have actually READ the parent table through the
+    // resolver (not failed open) and found the pre-committed ref_id=42 row.
+    let probes = fk_probe_log.lock().expect("fk probe log mutex").clone();
+    assert!(
+        probes.contains(&Some(true)),
+        "the cross-table FK probe must resolve + read the parent table and \
+         find the referenced row (probe outcomes observed: {probes:?})"
     );
 
     // Clean up.
