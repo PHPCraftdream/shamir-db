@@ -160,7 +160,7 @@ pub(crate) fn field_projection_row(
             FieldTarget::RecordIdentity => DVal::String(id.to_string()),
             FieldTarget::Output(_) => return Ok(None),
         };
-        slots.get_or_insert_with(|| new_map()).insert(*alias, value);
+        slots.get_or_insert_with(new_map).insert(*alias, value);
     }
     Ok(slots.map(|slots| QueryRecord::Projection(slots, Some(id))))
 }

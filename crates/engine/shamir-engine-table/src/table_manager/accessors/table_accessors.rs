@@ -481,7 +481,7 @@ impl TableManager {
         let interner = self.interner().get().await?;
         let mut rows = Vec::with_capacity(records.len());
         for record in records {
-            let dval = crate::read::numeric_row::query_value_to_dval(&record.fields, &interner)?;
+            let dval = crate::read::numeric_row::query_value_to_dval(&record.fields, interner)?;
             rows.push(
                 shamir_query_types::read::QueryRecord::dml_output(dval, record.id)
                     .map_err(shamir_storage::error::DbError::Codec)?,
