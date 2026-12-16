@@ -47,7 +47,7 @@ use crate::query::batch::query_runner::{
 use crate::query::batch::{
     implicit_tx_isolation_for_fk_parent, require_footprint_if_fk_child, FkParentOpKind,
 };
-use crate::query::batch::{BatchResolver, TableResolver};
+use crate::query::batch::{BatchError, BatchResolver, TableResolver};
 use crate::query::TableRef;
 use crate::repo::fk_reverse_cache::{ReverseFkEntry, TaggedReverseFkEntry};
 use crate::repo::repo_types::BoxRepoFactory;
@@ -293,7 +293,7 @@ async fn insert_child(resolver: &FkTestResolver, parent_id: i64) {
         .unwrap();
 }
 
-async fn try_delete_parent(resolver: &FkTestResolver, id: i64) -> Result<(), String> {
+async fn try_delete_parent(resolver: &FkTestResolver, id: i64) -> Result<(), BatchError> {
     let scope = make_scope(resolver, "parent", &["id"]).await;
     let mut b = Batch::new();
     b.id(3);
@@ -305,13 +305,13 @@ async fn try_delete_parent(resolver: &FkTestResolver, id: i64) -> Result<(), Str
     let req = b.build();
     match execute_batch(&req, resolver, None, None, Actor::System, "test").await {
         Ok(resp) => {
-            if resp.results.contains_key(&OpSlot(0)) {
-                Ok(())
-            } else {
-                Err("del_parent missing from results".to_string())
-            }
+            assert!(
+                resp.results.contains_key(&OpSlot(0)),
+                "del_parent missing from results"
+            );
+            Ok(())
         }
-        Err(e) => Err(format!("{e:?}")),
+        Err(e) => Err(e),
     }
 }
 
@@ -360,15 +360,15 @@ async fn cache_reflects_newly_added_fk_reference() {
         .invalidate();
 
     let post = try_delete_parent(&resolver, 2).await;
+    let e = post.expect_err("delete must be rejected once the FK reference is live");
+    let diag = format!("{e:?}");
     assert!(
-        post.is_err(),
-        "delete must be rejected once the FK reference is live: {post:?}"
+        e.code() == Some("fk_restrict"),
+        "rejection must carry the stable fk_restrict code, got: {diag}"
     );
-    let err = post.unwrap_err();
     assert!(
-        err.contains("fk_restrict") && err.contains("row is still referenced"),
-        "rejection must be the real RESTRICT rejection (fk_restrict code plus \
-         the 'row is still referenced' diagnostic), got: {err:?}"
+        diag.contains("row is still referenced"),
+        "rejection must carry the RESTRICT diagnostic, got: {diag}"
     );
 }
 
@@ -389,9 +389,12 @@ async fn cache_reflects_removed_fk_reference() {
 
     // Warm the cache while the FK is still live: delete must be rejected.
     let with_fk = try_delete_parent(&resolver, 1).await;
+    let e = with_fk.expect_err("delete must be rejected while FK is live");
+    let diag = format!("{e:?}");
     assert!(
-        with_fk.is_err(),
-        "delete must be rejected while FK is live: {with_fk:?}"
+        e.code() == Some("fk_restrict") && diag.contains("row is still referenced"),
+        "rejection must be the real RESTRICT rejection (fk_restrict code plus \
+         the 'row is still referenced' diagnostic), got: {diag}"
     );
 
     // Remove the binding (simulating an ALTER that drops the foreign_key
@@ -481,7 +484,12 @@ async fn repeated_deletes_do_not_rerun_discovery_scan() {
     // total resolve count for the miss delete is unaffected either way.
     let before_first = resolver.resolve_calls.load(Ordering::SeqCst);
     let r1 = try_delete_parent(&resolver, 1).await;
-    assert!(r1.is_err(), "first delete must be rejected: {r1:?}");
+    let e1 = r1.expect_err("first delete must be rejected");
+    let diag1 = format!("{e1:?}");
+    assert!(
+        e1.code() == Some("fk_restrict") && diag1.contains("row is still referenced"),
+        "first delete must be a real RESTRICT rejection, got: {diag1}"
+    );
     let delta_first = resolver.resolve_calls.load(Ordering::SeqCst) - before_first;
     assert!(
         delta_first > 0,
@@ -496,7 +504,12 @@ async fn repeated_deletes_do_not_rerun_discovery_scan() {
     // that a hit skips entirely.
     let before_second = resolver.resolve_calls.load(Ordering::SeqCst);
     let r2 = try_delete_parent(&resolver, 2).await;
-    assert!(r2.is_err(), "second delete must be rejected: {r2:?}");
+    let e2 = r2.expect_err("second delete must be rejected");
+    let diag2 = format!("{e2:?}");
+    assert!(
+        e2.code() == Some("fk_restrict") && diag2.contains("row is still referenced"),
+        "second delete must be a real RESTRICT rejection, got: {diag2}"
+    );
     let delta_second = resolver.resolve_calls.load(Ordering::SeqCst) - before_second;
     assert!(
         delta_second < delta_first,
@@ -509,7 +522,12 @@ async fn repeated_deletes_do_not_rerun_discovery_scan() {
     // serves a STABLE hit count rather than degrading/rebuilding piecemeal.
     let before_third = resolver.resolve_calls.load(Ordering::SeqCst);
     let r3 = try_delete_parent(&resolver, 3).await;
-    assert!(r3.is_err(), "third delete must be rejected: {r3:?}");
+    let e3 = r3.expect_err("third delete must be rejected");
+    let diag3 = format!("{e3:?}");
+    assert!(
+        e3.code() == Some("fk_restrict") && diag3.contains("row is still referenced"),
+        "third delete must be a real RESTRICT rejection, got: {diag3}"
+    );
     let delta_third = resolver.resolve_calls.load(Ordering::SeqCst) - before_third;
     assert_eq!(
         delta_third, delta_second,

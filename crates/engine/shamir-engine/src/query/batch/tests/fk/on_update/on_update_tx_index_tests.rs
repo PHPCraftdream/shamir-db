@@ -568,11 +568,12 @@ async fn on_update_restrict_blocks_on_middle_value_among_several_deduped_parents
 
     match resp {
         Err(e) => {
-            let msg = format!("{e:?}");
+            let diag = format!("{e:?}");
             assert!(
-                msg.contains("fk_restrict"),
-                "expected fk_restrict error for the still-referenced middle \
-                 value, got: {msg}"
+                e.code() == Some("fk_restrict") && diag.contains("value still referenced"),
+                "expected fk_restrict rejection for the still-referenced middle \
+                 value with the UPDATE-specific 'value still referenced' \
+                 diagnostic, got: {diag}"
             );
         }
         Ok(_) => panic!(

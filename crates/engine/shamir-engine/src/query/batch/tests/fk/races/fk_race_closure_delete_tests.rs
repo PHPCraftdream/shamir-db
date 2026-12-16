@@ -527,7 +527,7 @@ async fn never_interned_child_field_still_records_predicate_and_catches_race() {
     // registration, so dropping only `probe_tx` would leak the
     // registration into the race below and change its outcome.
     {
-        let (mut probe_tx, _probe_snapshot) =
+        let (probe_tx, _probe_snapshot) =
             repo.begin_tx(IsolationLevel::Serializable).await.unwrap();
         // Control: the predicate set must be empty BEFORE the probe call, so a
         // hit afterwards is attributable to the call itself.

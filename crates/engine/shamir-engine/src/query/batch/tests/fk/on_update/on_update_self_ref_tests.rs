@@ -242,10 +242,11 @@ async fn self_ref_on_update_restrict_blocks_rekey() {
 
     match resp {
         Err(e) => {
-            let msg = format!("{e:?}");
+            let diag = format!("{e:?}");
             assert!(
-                msg.contains("fk_restrict"),
-                "self-ref on_update restrict should block, got: {msg}"
+                e.code() == Some("fk_restrict") && diag.contains("value still referenced"),
+                "expected fk_restrict rejection with the UPDATE-specific \
+                 'value still referenced' diagnostic, got: {diag}"
             );
         }
         Ok(_) => panic!("Expected fk_restrict on self-ref rekey with subordinate"),
