@@ -24,6 +24,7 @@ use std::fmt;
 use super::data::StrictU64;
 use super::error::SubscriptionWireError;
 use crate::wire::codec::{wire_decode, wire_encode};
+use crate::wire::preflight::numeric_caps::validate_subscription_push_raw_data;
 
 /// Outer push kind (bare unsigned, declaration order).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -295,6 +296,8 @@ pub fn decode_push(bytes: &[u8]) -> Result<SubscriptionPush, SubscriptionWireErr
     if bytes.is_empty() {
         return Err(SubscriptionWireError::InvalidShape("empty push root"));
     }
+    validate_subscription_push_raw_data(bytes)
+        .map_err(|_| SubscriptionWireError::InvalidShape("push data must be a raw bin"))?;
     wire_decode(bytes).map_err(SubscriptionWireError::from)
 }
 

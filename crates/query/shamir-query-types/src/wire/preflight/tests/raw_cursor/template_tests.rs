@@ -304,16 +304,59 @@ fn ext_operand_rejects_non_executable_top_level_tag() {
 }
 
 #[test]
+fn field_ref_nested_filter_value_rejects_zero_id_path_segment() {
+    // The $ref tag 7 is a legal nested FilterValue; its FieldTarget payload
+    // is the {0: id-path} form, and a zero IdPath segment is refused by the
+    // strict FieldTarget grammar (FieldId is nonzero on the wire).
+    let body = &[0x81, 0x07, 0x81, 0x00, 0x91, 0x00];
+    let mut cursor = RawCursor::new(body);
+    assert_eq!(
+        walk_filter_value(&mut cursor, 0),
+        Err(RawCursorError::Malformed)
+    );
+}
+
+#[test]
+fn field_ref_nested_filter_value_is_accepted() {
+    // The $ref tag 7 carries the {0: [field id]} FieldTarget payload; walked
+    // through the production numeric entry point, consuming the whole body.
+    let body = &[0x81, 0x07, 0x81, 0x00, 0x91, 0x11];
+    let mut cursor = RawCursor::new(body);
+    assert_eq!(walk_filter_value(&mut cursor, 0), Ok(()));
+    assert_eq!(cursor.position(), body.len());
+}
+
+#[test]
 fn tag16_reactive_nested_in_cond_value_compare_is_accepted() {
     // The reactive tag 16 is a real nested `FilterValue` operand in a legal
     // read/filter context: {11: {0: {23: {0: {16: {0: 0}}, 1: 0, 2: {2: 1}}},
     // 1: {2: 1}, 2: 0}} — Cond.condition is Filter::ValueCompare whose LEFT
-    // operand is the reactive value, walked by the production template walker.
-    let value = &[
+    // operand is the reactive value. `walk_cond` expects its payload already
+    // wrapped in the one-entry {0: Cond} map, so the tag-11 payload is the
+    // {0: ...} wrapper followed by the three-member Cond map; walked by the
+    // production numeric entry point, consuming the whole body.
+    let body = &[
         0x81, 0x0b, 0x81, 0x00, 0x83, 0x00, 0x81, 0x17, 0x83, 0x00, 0x81, 0x10, 0x81, 0x00, 0x00,
         0x01, 0x00, 0x02, 0x81, 0x02, 0x01, 0x01, 0x81, 0x02, 0x01, 0x02, 0x00,
     ];
-    assert_eq!(walk_template_storage_value(&template(value)), Ok(()));
+    let mut cursor = RawCursor::new(body);
+    assert_eq!(walk_filter_value(&mut cursor, 0), Ok(()));
+    assert_eq!(cursor.position(), body.len());
+}
+
+#[test]
+fn tag16_nested_cond_value_compare_rejects_event_selector_out_of_range() {
+    // The reactive payload {0: event} admits selector indexes 0..=3 only;
+    // the same legal read-context Cond shape with selector 4 is refused.
+    let body = &[
+        0x81, 0x0b, 0x81, 0x00, 0x83, 0x00, 0x81, 0x17, 0x83, 0x00, 0x81, 0x10, 0x81, 0x00, 0x04,
+        0x01, 0x00, 0x02, 0x81, 0x02, 0x01, 0x01, 0x81, 0x02, 0x01, 0x02, 0x00,
+    ];
+    let mut cursor = RawCursor::new(body);
+    assert_eq!(
+        walk_filter_value(&mut cursor, 0),
+        Err(RawCursorError::Malformed)
+    );
 }
 
 #[test]
@@ -416,12 +459,9 @@ fn filter_variant_families_require_declared_members() {
             "ValueCompare missing right",
             &[0x81, 0x17, 0x82, 0x00, 0x81, 0x02, 0x01, 0x01, 0x00],
         ),
-        // Fts (24): {0: target, 1: query} only — mode (2) is required even
-        // though it is a serde default field.
-        (
-            "Fts missing mode",
-            &[0x81, 0x18, 0x82, 0x00, 0x91, 0x11, 0x01, 0xa1, 0x71],
-        ),
+        // Fts (24): {0: target} only — query member 1 required; mode (2) is
+        // optional (serde default) and covered by the accept cases below.
+        ("Fts missing query", &[0x81, 0x18, 0x81, 0x00, 0x91, 0x11]),
         // VectorSimilarity (25): {0: target, 1: query} only — k (2) required.
         (
             "VectorSimilarity missing k",
@@ -444,12 +484,20 @@ fn filter_variant_families_require_declared_members() {
 
     // Positive controls: the omittable members really are optional — each
     // family is accepted with only its required members present.
-    // Fts minimal: {0: [17], 1: "q", 2: "m"} (limit omitted).
+    // Fts minimal (explicit mode): {0: [17], 1: "q", 2: "m"} (limit omitted).
     let fts = &[
         0x81, 0x18, 0x83, 0x00, 0x91, 0x11, 0x01, 0xa1, 0x71, 0x02, 0xa1, 0x6d,
     ];
     assert_eq!(
         walk_template_storage_value(&template(&cond_with_filter(fts))),
+        Ok(())
+    );
+    // Fts absent mode: {0: [17], 1: "q"} — mode (2) is a serde-default
+    // optional member; the absent form is accepted alongside the explicit
+    // minimal case above.
+    let fts_absent_mode = &[0x81, 0x18, 0x82, 0x00, 0x91, 0x11, 0x01, 0xa1, 0x71];
+    assert_eq!(
+        walk_template_storage_value(&template(&cond_with_filter(fts_absent_mode))),
         Ok(())
     );
     // VectorSimilarity minimal: {0: [17], 1: [1.0f32], 2: k=1}.
