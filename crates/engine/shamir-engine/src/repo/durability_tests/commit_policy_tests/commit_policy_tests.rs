@@ -111,7 +111,6 @@ async fn buffered_request_does_not_weaken_synced_server_policy() {
         "name".to_string(),
         interner.get_ind("name").unwrap().id(),
     )]);
-    drop(interner);
     batch
         .try_insert(
             "written",

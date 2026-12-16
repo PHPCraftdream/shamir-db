@@ -38,7 +38,7 @@ use shamir_query_types::read::{
     SelectItem,
 };
 use shamir_types::core::interner::{Interner, InternerKey, TouchInd};
-use shamir_types::types::common::{new_map_wc, TMap};
+use shamir_types::types::common::{new_map, new_map_wc};
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::InnerValue;
 
@@ -157,7 +157,7 @@ fn main() {
 
     // No projected output slots are referenced by the ORDER BY (it sorts on
     // the source `email` field), so the output-slot key map is empty.
-    let slot_keys = TMap::new();
+    let slot_keys = new_map();
     let mut sorted = projected.clone();
     let t2 = Instant::now();
     apply_order_by_qv(&mut sorted, &order_by_email, &interner, &slot_keys);

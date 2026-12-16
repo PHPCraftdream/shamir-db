@@ -18,7 +18,7 @@ use shamir_query_types::read::{
     SelectItem,
 };
 use shamir_types::core::interner::{Interner, InternerKey, TouchInd};
-use shamir_types::types::common::{new_map_wc, TMap};
+use shamir_types::types::common::{new_map, new_map_wc};
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::{InnerValue, QueryValue};
 
@@ -95,7 +95,7 @@ fn main() {
     };
     // ORDER BY targets source fields, not projected output slots: empty
     // output-slot key map.
-    let slot_keys = TMap::new();
+    let slot_keys = new_map();
 
     // ── Run 1: Full apply_order_by_qv (production path) ──────────────
     let mut email_times = Vec::new();

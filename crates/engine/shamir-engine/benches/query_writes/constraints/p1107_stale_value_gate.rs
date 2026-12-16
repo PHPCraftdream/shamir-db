@@ -31,9 +31,9 @@ use shamir_engine::query::batch::{
 use shamir_engine::query::filter::{Filter, FilterValue};
 use shamir_engine::repo::{BoxRepo, RepoInstance};
 use shamir_engine::table::{TableConfig, TableManager};
-use shamir_query_types::ops::write::ByteBuf;
 use shamir_query_types::read::{FieldId, FieldTarget, IdPath, OpSlot};
 use shamir_query_types::wire::codec::wire_encode;
+use shamir_query_types::write::ByteBuf;
 use shamir_query_types::write::{DVal, InsertOp, UpdateOp};
 use shamir_query_types::TableRef;
 use shamir_storage::error::DbResult;

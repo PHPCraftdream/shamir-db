@@ -37,7 +37,7 @@ use shamir_query_types::read::{FieldId, FieldTarget, IdPath, OutputSlot, Tempora
 use shamir_query_types::TableRef;
 use shamir_storage::storage_in_memory::InMemoryRepo;
 use shamir_types::core::interner::{Interner, TouchInd};
-use shamir_types::types::common::{new_map, new_map_wc, TMap};
+use shamir_types::types::common::{new_map, new_map_wc};
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::{InnerValue, QueryValue};
 
@@ -122,7 +122,7 @@ fn main() {
     }
     // ORDER BY below targets source fields, not projected output slots:
     // the output-slot key map stays empty.
-    let slot_keys = TMap::new();
+    let slot_keys = new_map();
     let records: Vec<(RecordId, InnerValue)> = (0..1000)
         .map(|i| (RecordId::new(), make_record(interner, i)))
         .collect();
@@ -333,34 +333,43 @@ fn main() {
     for &n in &[2_000usize, 5_000usize] {
         let table = setup_rt.block_on(build_table_with_n(n));
 
-        // (A) push-down active: WHERE + LIMIT 10, no ORDER BY.
         // FK1: field paths carry resolved numeric `FieldTarget`s, built
-        // through the bench's leaked interner; no named wire payload.
+        // through the TableManager's OWN interner — that dictionary owns
+        // the numeric field IDs the read pipeline resolves against; no
+        // named wire payload. The synthetic leaked interner above stays
+        // only for the local-row microbench data, which is internally
+        // consistent on its own.
+        let tbl_interner = setup_rt
+            .block_on(async { table.interner_for_test().get().await })
+            .unwrap();
+        let tfield = |name: &str| field(&tbl_interner, name);
+
+        // (A) push-down active: WHERE + LIMIT 10, no ORDER BY.
         let q_pushdown: ReadQuery = ReadQuery {
             from: TableRef::new("rows"),
             select: Select {
                 items: vec![
                     SelectItem::Field {
-                        path: field(interner, "name"),
+                        path: tfield("name"),
                         alias: OutputSlot(0),
                     },
                     SelectItem::Field {
-                        path: field(interner, "age"),
+                        path: tfield("age"),
                         alias: OutputSlot(1),
                     },
                     SelectItem::Field {
-                        path: field(interner, "score"),
+                        path: tfield("score"),
                         alias: OutputSlot(2),
                     },
                     SelectItem::Field {
-                        path: field(interner, "email"),
+                        path: tfield("email"),
                         alias: OutputSlot(3),
                     },
                 ],
                 distinct: false,
             },
             r#where: Some(Filter::Eq {
-                field: field(interner, "status"),
+                field: tfield("status"),
                 value: FilterValue::String("active".into()),
             }),
             group_by: None,
@@ -382,7 +391,7 @@ fn main() {
             let mut q = q_pushdown.clone();
             q.order_by = Some(OrderBy {
                 items: vec![OrderByItem {
-                    field: field(interner, "name"),
+                    field: tfield("name"),
                     direction: OrderDirection::Asc,
                     nulls: None,
                 }],

@@ -58,7 +58,7 @@ use shamir_engine::query::read::{
 use shamir_funclib::scalar_resolver::ScalarResolver;
 use shamir_query_types::read::{FieldId, FieldTarget, IdPath};
 use shamir_types::core::interner::{Interner, InternerKey, TouchInd};
-use shamir_types::types::common::{new_map_wc, TMap};
+use shamir_types::types::common::{new_map, new_map_wc};
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::{InnerValue, QueryValue};
 
@@ -116,7 +116,7 @@ fn main() {
     }
     // ORDER BY targets source fields, not projected output slots: the
     // output-slot key map stays empty.
-    let slot_keys = TMap::new();
+    let slot_keys = new_map();
 
     // 2_000 (was 100_000): see the module-level NOTE — the comparator-
     // lookup cost is linear in N, and every iteration also pays an

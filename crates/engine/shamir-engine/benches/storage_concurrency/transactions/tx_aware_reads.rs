@@ -238,7 +238,14 @@ fn main() {
                                     let ids: Vec<_> = result
                                         .records
                                         .iter()
-                                        .map(|r| r.get_value_str("physical_id").unwrap().to_owned())
+                                        .map(|r| {
+                                            // Direct map serialization preserves the
+                                            // explicitly materialized physical-ID field.
+                                            let bytes = rmp_serde::to_vec_named(r).unwrap();
+                                            let back: shamir_engine::query::read::QueryRecord =
+                                                rmp_serde::from_slice(&bytes).unwrap();
+                                            back.get_value_str("physical_id").unwrap().to_owned()
+                                        })
                                         .collect();
                                     let expected_ids: Vec<_> =
                                         staged_ids[..10].iter().map(ToString::to_string).collect();

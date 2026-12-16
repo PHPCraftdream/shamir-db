@@ -250,7 +250,7 @@ async fn orders_scope(repo: &RepoInstance) -> Rc<LocalFieldDictionary> {
 /// `user_id` = the current loop element (`val::param(BIND_ROW)`),
 /// `note` = a literal. Lowered through the dictionary scope by
 /// `Batch::try_insert`, exactly like the production tx tests.
-fn insert_order_body(scope: &LocalFieldDictionary) -> BatchRequest {
+fn insert_order_body(scope: &Rc<LocalFieldDictionary>) -> BatchRequest {
     let mut body = Batch::new();
     body.id(100);
     body.try_insert(
@@ -262,7 +262,7 @@ fn insert_order_body(scope: &LocalFieldDictionary) -> BatchRequest {
                 .set("note", "fe_bench")
                 .expect("shallow literal value"),
         ),
-        scope,
+        scope.as_ref(),
     )
     .expect("typed insert template lowers through the dictionary scope");
     body.build()
@@ -330,7 +330,7 @@ async fn build_flat_insert_batch(repo: &RepoInstance, n: usize) -> BatchRequest 
                         .set("note", "fe_bench")
                         .expect("shallow literal value"),
                 ),
-                &scope,
+                scope.as_ref(),
             )
             .expect("typed flat insert lowers through the dictionary scope");
     }
@@ -425,10 +425,14 @@ async fn build_nested_for_each(
 fn main() {
     let mut h = Harness::new("for_each_eval", env!("CARGO_MANIFEST_DIR"));
 
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    // Shared `Arc` so each reusable setup closure can hold its own handle
+    // without moving (or borrowing across awaits) the single runtime.
+    let rt = std::sync::Arc::new(
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
 
     // ── angle 1: for_each vs. flat unrolled batch, N=10 and N=50 ─────────
     for &n in &[10usize, 50usize] {
@@ -437,6 +441,7 @@ fn main() {
             h.bench_batched_async(
                 &format!("for_each/loop_over_flat_{n}"),
                 move || {
+                    let rt = std::sync::Arc::clone(&rt);
                     let resolver = Resolver { repo: repo.clone() };
                     let request = rt.block_on(build_for_each_literal(&repo, n));
                     async move { (resolver, request) }
@@ -455,6 +460,7 @@ fn main() {
             h.bench_batched_async(
                 &format!("for_each/flat_batch_{n}"),
                 move || {
+                    let rt = std::sync::Arc::clone(&rt);
                     let resolver = Resolver { repo: repo.clone() };
                     let request = rt.block_on(build_flat_insert_batch(&repo, n));
                     async move { (resolver, request) }
@@ -476,6 +482,7 @@ fn main() {
         h.bench_batched_async(
             "for_each/over_literal_10",
             move || {
+                let rt = std::sync::Arc::clone(&rt);
                 let resolver = Resolver { repo: repo.clone() };
                 let request = rt.block_on(build_for_each_literal(&repo, 10));
                 async move { (resolver, request) }
@@ -493,6 +500,7 @@ fn main() {
         h.bench_batched_async(
             "for_each/over_query_ref_10",
             move || {
+                let rt = std::sync::Arc::clone(&rt);
                 let resolver = Resolver { repo: repo.clone() };
                 let request = {
                     let id_field = rt.block_on(rows_id_field_id(&repo));
@@ -515,6 +523,7 @@ fn main() {
         h.bench_batched_async(
             "for_each/nested_5x10",
             move || {
+                let rt = std::sync::Arc::clone(&rt);
                 let resolver = Resolver { repo: repo.clone() };
                 let request = rt.block_on(build_nested_for_each(&repo, 5, 10));
                 async move { (resolver, request) }
@@ -532,6 +541,7 @@ fn main() {
         h.bench_batched_async(
             "for_each/flat_loop_50",
             move || {
+                let rt = std::sync::Arc::clone(&rt);
                 let resolver = Resolver { repo: repo.clone() };
                 let request = rt.block_on(build_for_each_literal(&repo, 50));
                 async move { (resolver, request) }

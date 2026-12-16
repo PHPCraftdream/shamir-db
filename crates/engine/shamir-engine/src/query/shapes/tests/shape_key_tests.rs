@@ -132,11 +132,12 @@ fn golden_value_compare_read_shape_is_pinned() {
     assert_eq!(folded.to_hex(), "ed003f45996653fa69dc7b2be1af78af");
 }
 
-/// FK1: field paths fold their numeric IDs, so distinct (even unregistered)
-/// IDs fold to DISTINCT keys — an unknown ID never collapses into another
-/// shape, and the fold never interns a spelling for it.
+/// Per the documented collapse contract, a path with any segment absent
+/// from the interner folds to the single "unknown field" tag: distinct
+/// unknown IDs collapse to the SAME shape key, values do not affect the
+/// shape, and the fold never interns a spelling for them.
 #[test]
-fn unknown_ids_fold_distinct_and_never_intern() {
+fn unknown_ids_collapse_and_never_intern() {
     let interner = Interner::default();
     let before = interner.len();
     let mut keys = Vec::new();
@@ -149,11 +150,19 @@ fn unknown_ids_fold_distinct_and_never_intern() {
         keys.push(key(&query, &interner));
         assert!(interner.get_ind(&format!("missing_{index}")).is_none());
     }
+    assert_eq!(keys[0], keys[9]);
     assert!(
-        keys.windows(2).all(|pair| pair[0] != pair[1]),
-        "distinct numeric IDs must fold to distinct shape keys"
+        keys.windows(2).all(|pair| pair[0] == pair[1]),
+        "all unknown IDs must collapse to one shape key"
     );
     assert_eq!(interner.len(), before);
+
+    // A different literal must not change the collapsed unknown shape.
+    let other_value = ReadQuery::new("t").filter(Filter::Eq {
+        field: FieldTarget::Source(IdPath::new(vec![FieldId::new(10_000).unwrap()]).unwrap()),
+        value: FilterValue::Int(999),
+    });
+    assert_eq!(key(&other_value, &interner), keys[0]);
 }
 
 fn update_key(update: UpdateOp, interner: &Interner) -> [u8; 16] {
@@ -201,11 +210,13 @@ fn update_set_keys_fold_in_map_insertion_order_without_values() {
     );
 }
 
-/// FK1: `set` keys fold their numeric IDs, so distinct (even unregistered)
-/// IDs fold to DISTINCT keys — a mutant that interns an unknown `set` key
-/// (or drops the key entirely) fails the `assert_ne!` below.
+/// Per the documented collapse contract, an unknown `set` key folds to the
+/// single "unknown field" tag: distinct unknown IDs collapse to the SAME
+/// shape key and the fold never interns a spelling for the set key
+/// (a mutant that interns an unknown `set` key, or drops the key entirely,
+/// fails below).
 #[test]
-fn update_set_unknown_ids_fold_distinct_and_never_intern() {
+fn update_set_unknown_ids_collapse_and_never_intern() {
     let interner = Interner::default();
     let before = interner.len();
     let first = {
@@ -218,9 +229,9 @@ fn update_set_unknown_ids_fold_distinct_and_never_intern() {
         fields.insert(FieldId::new(10_001).unwrap(), DVal::Int(2));
         update_key(update_with(fields), &interner)
     };
-    assert_ne!(
+    assert_eq!(
         first, second,
-        "distinct set IDs fold to distinct shape keys"
+        "unknown set IDs must collapse to one shape key"
     );
     assert_eq!(interner.len(), before, "the fold never interns a set key");
     assert!(interner.get_ind("missing_alpha").is_none());
