@@ -169,7 +169,7 @@ tls: {
     key_path: /var/lib/shamir-db/key.pem
 }
 ";
-    let src = crate::shell_tests::ktav_edit::set_string(&src, "listeners.5.addr", ipc_addr);
+    let src = crate::shell_tests::ktav_edit::set_string(src, "listeners.5.addr", ipc_addr);
     let cfg: Config = ktav::from_str(&src).expect("parse ok");
     cfg.validate().expect("validate ok");
 

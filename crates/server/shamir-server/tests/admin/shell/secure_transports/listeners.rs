@@ -310,7 +310,8 @@ fn shell_secure_https_and_token_wss_catalogue() {
         }
 
         let trusted_text = std::fs::read_to_string(profile).expect("read trusted token profile");
-        let wrong_host = crate::shell_tests::ktav_edit::set_string(&trusted_text, "sni", "wrong-name.invalid");
+        let wrong_host =
+            crate::shell_tests::ktav_edit::set_string(&trusted_text, "sni", "wrong-name.invalid");
         assert!(
             wrong_host != trusted_text,
             "change the certificate name oracle"
