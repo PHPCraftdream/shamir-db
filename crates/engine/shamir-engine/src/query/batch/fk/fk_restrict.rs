@@ -364,19 +364,6 @@ async fn any_child_references(
     let batch_size = 1000;
     let stream = table.list_stream_tx(Some(tx), batch_size);
 
-    // F-40b (RI barrier): record this child-table scan REGARDLESS of
-    // isolation, so an EXPLICIT `Snapshot`-isolation parent delete — which
-    // never records a Serializable `predicate_set` entry — still gets a
-    // commit-time re-check (`pre_commit.rs` Phase 2-bis) against concurrent
-    // committers that touched this child table. This closes the
-    // cross-transaction FK TOCTOU race for the explicit-Snapshot path.
-    // Recorded after the predicate registration above, but NOT gated on
-    // `field_id`: a never-interned field name here can only come from a
-    // stale cache entry, and skipping the barrier would let a concurrent
-    // re-interning insert commit a dangling child reference on the
-    // explicit-Snapshot path.
-    tx.record_ri_barrier(table.table_token());
-
     // F-28 Step 2: resolve the field id through the tx-layered interner
     // (base, then this tx's `interner_overlay`) — a field first interned
     // EARLIER IN THE SAME tx (e.g. a brand-new child row's FK field, never
@@ -384,7 +371,24 @@ async fn any_child_references(
     // a base-only lookup would silently miss it and every probe below would
     // wrongly report "no match". Mirrors `ValidatorDb::exists_in_self`'s
     // staged-writes step.
+    //
+    // Resolved BEFORE the RI barrier below (still after the scan-stream
+    // construction, which keeps the predicate registration separately
+    // observable ahead of everything else).
     let field_id = resolve_field_id_layered(interner, tx, field).await;
+
+    // F-40b (RI barrier): record this child-table scan REGARDLESS of
+    // isolation, so an EXPLICIT `Snapshot`-isolation parent delete — which
+    // never records a Serializable `predicate_set` entry — still gets a
+    // commit-time re-check (`pre_commit.rs` Phase 2-bis) against concurrent
+    // committers that touched this child table. This closes the
+    // cross-transaction FK TOCTOU race for the explicit-Snapshot path.
+    // Recorded after the predicate registration AND the field-id lookup
+    // above, but NOT gated on `field_id`: a never-interned field name here
+    // can only come from a stale cache entry, and skipping the barrier
+    // would let a concurrent re-interning insert commit a dangling child
+    // reference on the explicit-Snapshot path.
+    tx.record_ri_barrier(table.table_token());
 
     // Fast path: one `lookup_by_index` call per value (only meaningful for a
     // base id — an overlay-only id was never indexed and never will be
