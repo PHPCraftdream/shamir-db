@@ -391,7 +391,7 @@ fn numeric_row_maps_travel_beside_typed_records() {
         let mut row = shamir_collections::TMap::default();
         row.insert(
             crate::read::FieldId::new(1).unwrap(),
-            crate::ops::write::DVal::Str("data".to_string()),
+            crate::ops::write::DVal::String("data".to_string()),
         );
         payloads.push(QueryRecord::TypedReply(value));
         payloads.push(QueryRecord::Full(crate::ops::write::DVal::Map(row), None));

@@ -28,7 +28,7 @@ use crate::batch::BatchLimits;
 use crate::wire::codec::{wire_decode, wire_encode};
 use crate::wire::preflight::numeric_caps::{AliasCollection, NumericPreflightError};
 use crate::wire::preflight::request_decode::{
-    DecodedRequest, RequestDecodeError, decode_db_request,
+    decode_db_request, DecodedRequest, RequestDecodeError,
 };
 use crate::wire::preflight::root_sniff::BodyCodec;
 use crate::wire::{DbRequest, DbResponse};
@@ -37,10 +37,11 @@ use super::cases::{
     deep_nesting_cases, diagnostic_cases, inflated_length_cases, prefix_cases, queries_map_frame,
     random_cases, replacement_cases, trailing_cases,
 };
-use super::runner::{Case, Decode, DecoderRunner, Outcome, sweep_summary};
+use super::runner::{sweep_summary, Case, Decode, DecoderRunner, Outcome};
 use super::seeds::{
-    Codec, RootTy, Seed, TypedSeed, accept_seeds, deep_response_frames, encoder_seeds_named,
-    encoder_seeds_numeric, execute_variant_byte, reject_vectors, root_vectors, valid_execute,
+    accept_seeds, deep_response_frames, encoder_seeds_named, encoder_seeds_numeric,
+    execute_variant_byte, reject_vectors, root_vectors, valid_execute, Codec, RootTy, Seed,
+    TypedSeed,
 };
 
 // --- decoder entrypoints: each returns an OBSERVED outcome -----------------

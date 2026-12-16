@@ -219,6 +219,11 @@ fn execute_and_batch_production_dtos_match_ci_fixture_bytes() {
             interner_delta: TMap::default(),
         },
     };
+    let batch_bytes = wire_encode(&batch).expect("numeric batch response encodes");
+    assert!(
+        wire_decode::<DbResponse>(&batch_bytes).is_ok(),
+        "the numeric batch response decodes through its own decoder"
+    );
     let oracle = fixture()["production_dto_probes"].clone();
     let execute_legacy = oracle["db_request_execute_nested_filter_create_table_index"]
         ["encoded_hex"]

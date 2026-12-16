@@ -9,7 +9,6 @@
 //! the numeric form wraps the payload in an external-enum map, so id
 //! lists start at level 4. The encoded body depth is measured for each fixture.
 
-use shamir_query_types::ops::write::DVal;
 use shamir_query_types::wire::codec::{wire_encode, StrictIdsError};
 use shamir_query_types::wire::preflight::numeric_caps::{AliasCollection, NumericPreflightError};
 use shamir_query_types::wire::preflight::raw_cursor::{RawCursorError, MAX_RAW_WIRE_DEPTH};
@@ -17,6 +16,7 @@ use shamir_query_types::wire::preflight::{
     decode_db_request, decode_db_response, BodyCodec, ReplyDecodeError, RequestDecodeError,
 };
 use shamir_query_types::wire::{DbRequest, DbResponse};
+use shamir_query_types::write::DVal;
 use shamir_types::types::value::QueryValue;
 
 /// Serialize a request-shaped raw MessagePack body with an intentionally

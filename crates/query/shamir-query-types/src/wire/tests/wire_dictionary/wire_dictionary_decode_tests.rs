@@ -23,7 +23,6 @@ fn field_id(value: u64) -> crate::read::FieldId {
     crate::read::FieldId::new(value).unwrap()
 }
 
-use crate::TableRef;
 use crate::admin::{CreateIndexOp, CreateTableOp};
 use crate::batch::{BatchLimits, BatchRequest, IsolationLevel, QueryEntry, ResultEncoding};
 use crate::ops::subscribe::DeliverMode;
@@ -32,6 +31,7 @@ use crate::wire::codec::{wire_decode, wire_encode};
 use crate::wire::db_message::DbRequest;
 use crate::wire::token_admin::ApiTokenMode;
 use crate::write::{InsertOp, UpdateOp};
+use crate::TableRef;
 
 // ---------------------------------------------------------------------------
 // helpers
@@ -122,18 +122,18 @@ fn batch_request_rejects_historical_mixed_named_frame() {
     write_uint(&mut buf, 3).unwrap(); // 3: isolation
     write_uint(&mut buf, 1).unwrap(); // IsolationLevel index 1 = Serializable
     write_uint(&mut buf, 7).unwrap(); // 7: queries
-    // queries map uses numeric operation slots.
-    // Two ops: a read and an update (insert records are opaque BINs).
+                                      // queries map uses numeric operation slots.
+                                      // Two ops: a read and an update (insert records are opaque BINs).
     write_map_len(&mut buf, 2).unwrap();
     write_uint(&mut buf, 0).unwrap(); // operation slot 0
-    // QueryEntry flattens BatchOp: its wire body is the ReadQuery's named
-    // fields plus QueryEntry's own named options (Filter is internally
-    // tagged = `named` per the snapshot; BatchOp dispatch is by field name).
+                                      // QueryEntry flattens BatchOp: its wire body is the ReadQuery's named
+                                      // fields plus QueryEntry's own named options (Filter is internally
+                                      // tagged = `named` per the snapshot; BatchOp dispatch is by field name).
     write_map_len(&mut buf, 2).unwrap();
     write_str(&mut buf, "from").unwrap(); // ReadQuery 0
     write_str(&mut buf, "users").unwrap(); // TableRef named = bare table string
     write_str(&mut buf, "where").unwrap(); // ReadQuery 2 (r#where)
-    // Filter::Eq — internally tagged: STRING tag "op", then its named fields.
+                                           // Filter::Eq — internally tagged: STRING tag "op", then its named fields.
     write_map_len(&mut buf, 3).unwrap();
     write_str(&mut buf, "op").unwrap();
     write_str(&mut buf, "eq").unwrap();
@@ -142,18 +142,18 @@ fn batch_request_rejects_historical_mixed_named_frame() {
     write_str(&mut buf, "status").unwrap();
     write_str(&mut buf, "value").unwrap();
     write_str(&mut buf, "active").unwrap(); // FilterValue::String
-    // Slot 2: UpdateOp entry, NAMED payload.
-    // UpdateOp field indices (ops/write/types.rs:114-143):
-    //   0 update, 1 where (rename="where", default, skip-if-none),
-    //   2 set, 3 select (default, skip-if-none), 4 expected_version (default, skip-if-none).
+                                            // Slot 2: UpdateOp entry, NAMED payload.
+                                            // UpdateOp field indices (ops/write/types.rs:114-143):
+                                            //   0 update, 1 where (rename="where", default, skip-if-none),
+                                            //   2 set, 3 select (default, skip-if-none), 4 expected_version (default, skip-if-none).
     write_uint(&mut buf, 2).unwrap(); // operation slot 2
     write_map_len(&mut buf, 3).unwrap();
     write_str(&mut buf, "update").unwrap(); // UpdateOp 0
     write_str(&mut buf, "users").unwrap();
     write_str(&mut buf, "where").unwrap(); // UpdateOp 1
-    // Nested Filter::Eq — internally tagged (tag="op"): the tag VALUE
-    // stays a STRING; enum VALUES never index through the buffered
-    // String-keyed map, only field/variant identifiers do.
+                                           // Nested Filter::Eq — internally tagged (tag="op"): the tag VALUE
+                                           // stays a STRING; enum VALUES never index through the buffered
+                                           // String-keyed map, only field/variant identifiers do.
     write_map_len(&mut buf, 3).unwrap();
     write_str(&mut buf, "op").unwrap();
     write_str(&mut buf, "eq").unwrap();
@@ -231,7 +231,7 @@ fn write_ops_decode_integer_keyed_directly() {
     write_uint(&mut buf, 0).unwrap(); // 0: update
     write_str(&mut buf, "users").unwrap();
     write_uint(&mut buf, 1).unwrap(); // 1: where
-    // Nested Filter::Eq — NAMED internally-tagged value (see doc comment).
+                                      // Nested Filter::Eq — NAMED internally-tagged value (see doc comment).
     write_map_len(&mut buf, 3).unwrap();
     write_str(&mut buf, "op").unwrap();
     write_str(&mut buf, "eq").unwrap();
@@ -315,24 +315,24 @@ fn db_request_execute_with_create_table_and_index_roundtrips() {
     write_uint(&mut buf, 1).unwrap(); // 1: db
     write_str(&mut buf, "app").unwrap();
     write_uint(&mut buf, 2).unwrap(); // 2: batch
-    // BatchRequest: keys 0 (id) and 7 (queries); the rest default.
+                                      // BatchRequest: keys 0 (id) and 7 (queries); the rest default.
     write_map_len(&mut buf, 2).unwrap();
     write_uint(&mut buf, 0).unwrap(); // 0: id
     write_uint(&mut buf, 1).unwrap(); // u64 request id
     write_uint(&mut buf, 7).unwrap(); // 7: queries
     write_map_len(&mut buf, 2).unwrap(); // two numeric operation slots
     write_uint(&mut buf, 0).unwrap(); // operation slot 0
-    // QueryEntry "t": flattened CreateTableOp — the DTO fields sit at the
-    // TOP level of the entry map (no discriminator wrapper), NAMED form.
-    // CreateTableOp indices: 0 create_table, 1 repo (default "main"),
-    // 2 if_not_exists (default + skip_serializing_if = is_false).
+                                      // QueryEntry "t": flattened CreateTableOp — the DTO fields sit at the
+                                      // TOP level of the entry map (no discriminator wrapper), NAMED form.
+                                      // CreateTableOp indices: 0 create_table, 1 repo (default "main"),
+                                      // 2 if_not_exists (default + skip_serializing_if = is_false).
     write_map_len(&mut buf, 2).unwrap();
     write_str(&mut buf, "create_table").unwrap();
     write_str(&mut buf, "events").unwrap();
     write_str(&mut buf, "if_not_exists").unwrap();
     write_bool(&mut buf, true).unwrap();
     write_uint(&mut buf, 1).unwrap(); // operation slot 1
-    // QueryEntry "i": flattened CreateIndexOp — top-level NAMED fields.
+                                      // QueryEntry "i": flattened CreateIndexOp — top-level NAMED fields.
     write_map_len(&mut buf, 4).unwrap();
     write_str(&mut buf, "create_index").unwrap();
     write_str(&mut buf, "idx_events_status").unwrap();

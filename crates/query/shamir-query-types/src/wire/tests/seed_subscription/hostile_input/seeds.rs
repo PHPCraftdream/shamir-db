@@ -14,7 +14,8 @@ use shamir_collections::new_map;
 
 use crate::admin::DropDbOp;
 use crate::batch::{BatchOp, BatchRequest, BatchResponse, QueryEntry};
-use crate::read::{DVal, OpSlot, ReadQuery};
+use crate::ops::write::DVal;
+use crate::read::OpSlot;
 use crate::wire::codec::wire_encode;
 use crate::wire::{DbRequest, DbResponse};
 
@@ -314,7 +315,9 @@ pub(crate) fn deep_response_frames(codec: Codec, depth: usize) -> Vec<Vec<u8>> {
     response.results.insert(
         OpSlot(0),
         crate::read::QueryResult {
-            value: Some(crate::read::QueryResultValue::Call(DVal::Null)),
+            value: Some(crate::read::query_result::QueryResultValue::Call(
+                DVal::Null,
+            )),
             ..Default::default()
         },
     );
@@ -332,7 +335,7 @@ pub(crate) fn deep_response_frames(codec: Codec, depth: usize) -> Vec<Vec<u8>> {
     deep.extend(std::iter::repeat_n(0x91, depth));
     deep.push(0xc0);
     deep.extend_from_slice(&frame[value_at + value.len()..]);
-    deep
+    vec![deep]
 }
 
 /// The declaration-order root variant id of `DbRequest::Execute`, from the

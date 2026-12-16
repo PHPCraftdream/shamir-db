@@ -6,7 +6,6 @@ use crate::read::{
 };
 use crate::wire::codec::{wire_decode, wire_encode};
 use shamir_types::types::record_id::RecordId;
-use shamir_types::types::value::QueryValue;
 
 fn id16() -> RecordId {
     RecordId::try_from_bytes(&[0; 16]).unwrap()

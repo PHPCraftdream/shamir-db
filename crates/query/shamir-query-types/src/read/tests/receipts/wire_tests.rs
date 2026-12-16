@@ -61,7 +61,8 @@ fn receipts_roundtrip_absence_visible_pending_and_durability_warning() {
     let result: QueryResult = wire_decode(&legacy).unwrap();
     assert!(result.receipt.is_none());
     let (_, wire) = numeric(&result);
-    assert!(wire.get(0).is_none());
+    let map = wire.as_map().expect("QueryResult encodes as a map");
+    assert!(map.iter().all(|(key, _)| key.as_u64() != Some(0)));
 }
 
 #[test]

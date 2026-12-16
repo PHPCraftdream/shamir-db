@@ -7,7 +7,7 @@ use crate::batch::{
 use crate::read::ReadQuery;
 use crate::wire::codec::{wire_decode, wire_encode};
 use crate::wire::cursor_id::CursorId;
-use crate::wire::db_message::{CURRENT_QUERY_LANG_VERSION, DbRequest, DbResponse};
+use crate::wire::db_message::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
 use crate::wire::token_admin::{ApiTokenChannels, ApiTokenMode, ApiTokenView, CreatedApiToken};
 
 fn hex(s: &str) -> Vec<u8> {
@@ -441,17 +441,7 @@ fn tx_committed_with_error_response_roundtrip() {
     assert_eq!(
         bytes,
         hex(concat!(
-            "8111",
-            "81",
-            "87",
-            "0005",
-            "0100",
-            "04",
-            "81000a",
-            "0564",
-            "066b",
-            "07c2",
-            "0800"
+            "8111", "81", "87", "0005", "0100", "04", "81000a", "0564", "066b", "07c2", "0800"
         )), // 8: visibility Visible
         "TxCommitted-with-error numeric frame must match the derived bytes",
     );
@@ -850,13 +840,7 @@ fn visibility_request_response_roundtrip_and_tags() {
     assert_eq!(
         bytes,
         hex(concat!(
-            "8102",
-            "84",
-            "00",
-            "81000a",
-            "012b",
-            "0228",
-            "0329"
+            "8102", "84", "00", "81000a", "012b", "0228", "0329"
         )), // 3: blocking_version 41
         "AsOfVisibilityTimeout numeric frame must match the derived bytes",
     );

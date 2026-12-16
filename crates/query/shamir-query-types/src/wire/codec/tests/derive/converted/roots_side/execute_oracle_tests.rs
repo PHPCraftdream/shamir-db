@@ -61,7 +61,6 @@
 use crate::batch::{BatchLimits, BatchOp, BatchRequest, QueryEntry, ResultEncoding};
 use crate::read::filter::{Filter, FilterValue};
 use crate::read::{FieldId, IdPath, Pagination, ReadQuery, Select, Temporal};
-use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode};
 use crate::wire::DbRequest;
 use crate::TableRef;
