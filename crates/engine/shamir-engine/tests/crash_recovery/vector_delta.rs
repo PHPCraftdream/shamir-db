@@ -3,6 +3,8 @@
 
 use shamir_query_types::read::{FieldId, IdPath};
 
+use futures::StreamExt;
+
 use super::*;
 
 // ---------------------------------------------------------------------------
@@ -146,7 +148,6 @@ async fn spawn_child_vec(phase: &str, repo_path: &Path) -> (std::process::ExitSt
 /// returns 0 BOTH when no chunks exist AND when only chunk idx=0 exists
 /// (the first chunk). A prefix-scan count is the unambiguous oracle.
 async fn delta_chunk_count(tbl: &TableManager) -> usize {
-    use futures::StreamExt;
     let backends = tbl.index2_read_view().backends().await;
     let Some(backend) = backends.first() else {
         return 0;

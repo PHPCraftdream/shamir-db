@@ -121,7 +121,9 @@ fn main() {
         let _ = interner.touch_ind(k);
     }
     // ORDER BY below targets source fields, not projected output slots:
-    // the output-slot key map stays empty.
+    // the output-slot key map stays empty. The `move` bench closures each
+    // get a closure-owned clone so the shared (non-`Copy`) map is not
+    // moved out from under the later registrations.
     let slot_keys = new_map();
     let records: Vec<(RecordId, InnerValue)> = (0..1000)
         .map(|i| (RecordId::new(), make_record(interner, i)))
@@ -227,6 +229,7 @@ fn main() {
     {
         let projected = projected.clone();
         let order_by_single = order_by_single.clone();
+        let slot_keys = slot_keys.clone();
         h.bench_batched(
             "apply_order_by_qv/single_int_1000",
             move || projected.clone(),
@@ -239,6 +242,7 @@ fn main() {
     {
         let projected = projected.clone();
         let order_by_two = order_by_two.clone();
+        let slot_keys = slot_keys.clone();
         h.bench_batched(
             "apply_order_by_qv/two_fields_1000",
             move || projected.clone(),

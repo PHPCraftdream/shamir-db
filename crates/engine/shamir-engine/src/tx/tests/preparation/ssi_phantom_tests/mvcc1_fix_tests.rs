@@ -17,12 +17,13 @@
 
 use std::ops::Bound;
 
-use shamir_tx::predicate_set::PredicateDep;
 use shamir_tx::IsolationLevel;
+use shamir_tx::predicate_set::PredicateDep;
+use shamir_types::types::common::new_map;
 use shamir_types::types::value::InnerValue;
 
-use crate::table::table_manager::table_token_for;
 use crate::table::TableConfig;
+use crate::table::table_manager::table_token_for;
 use crate::tx::CommitError;
 
 use super::helpers::{make_repo, test_bound_key};
@@ -133,7 +134,6 @@ async fn mvcc1_serializable_aborts_on_conflicting_non_tx_insert_index_range() {
 
     // Non-tx insert with age=42 — has an indexed field that falls in the range.
     let record = InnerValue::Map({
-        use shamir_types::types::common::new_map;
         let mut m = new_map();
         let age_key = shamir_types::core::interner::InternerKey::new(idx_id);
         m.insert(age_key, InnerValue::Int(42));
