@@ -34,7 +34,7 @@ fn skipped_call_marker_roundtrips_through_numeric_wire_with_exact_tuple() {
         .expect("failure_result always succeeds in this carrier");
     assert!(original.skipped, "the marker carrier must be skipped");
     assert!(
-        matches!(original.value, Some(QueryResultValue::Call(_))),
+        matches!(&original.value, Some(QueryResultValue::Call(_))),
         "the carrier must host the marker in the nearest typed variant (Call)"
     );
 

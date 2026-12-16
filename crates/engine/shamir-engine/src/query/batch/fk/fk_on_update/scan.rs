@@ -276,9 +276,9 @@ pub(super) async fn any_child_references(
     // layered base+overlay interner resolution is unnecessary here — a
     // schema `FieldId` is valid regardless of when (or whether) its name was
     // interned.
-    let lead_seg = field_path
-        .first()
-        .expect("guard: local_fk_refs_for only yields non-empty schema IdPaths");
+    let Some(lead_seg) = field_path.first() else {
+        return Ok(false);
+    };
     let key = shamir_types::core::interner::InternerKey::new(*lead_seg);
     let full_path: Vec<shamir_types::core::interner::InternerKey> = field_path
         .iter()
