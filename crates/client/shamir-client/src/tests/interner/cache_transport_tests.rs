@@ -9,12 +9,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use futures::future::join_all;
-use shamir_query_builder::write::FieldResolver;
 use futures::poll;
 use shamir_collections::{new_map, TMap};
 use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope};
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::write::doc;
+use shamir_query_builder::write::FieldResolver;
 use shamir_query_types::batch::{BatchOp, BatchResponse};
 use shamir_query_types::read::{OpSlot, QueryRecord, QueryResult};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};

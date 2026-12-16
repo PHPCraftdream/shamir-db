@@ -162,7 +162,9 @@ impl SystemStore {
                 let op = owned_op.clone();
                 let source_op = owned_source_op.clone();
                 Box::pin(async move {
-                    table.execute_set_tx(&op, tx, None, &Actor::System, 0).await?;
+                    table
+                        .execute_set_tx(&op, tx, None, &Actor::System, 0)
+                        .await?;
                     if source_row_present {
                         let refs = crate::types::common::new_map();
                         let ctx = table.info_store_read_view().filter_context(&refs).await?;

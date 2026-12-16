@@ -14,9 +14,9 @@ use crate::query::filter::{
 };
 use crate::types::common::{new_map, TMap};
 use crate::types::value::QueryValue;
-use shamir_storage::error::DbError;
 use shamir_query_types::read::{FieldId, IdPath};
 use shamir_query_types::write::DVal;
+use shamir_storage::error::DbError;
 use shamir_types::core::interner::{Interner, InternerKey};
 
 use crate::shamir_db::shamir_db::schema_management::SCHEMA_VERSION_FIELD;
@@ -112,9 +112,7 @@ fn dval_scalar_to_qv(dval: &DVal) -> QueryValue {
         DVal::Float(v) => QueryValue::F64(*v),
         DVal::Binary(v) => QueryValue::Bin(v.clone()),
         DVal::String(v) => QueryValue::Str(v.clone()),
-        DVal::Array(items) => {
-            QueryValue::List(items.iter().map(dval_scalar_to_qv).collect())
-        }
+        DVal::Array(items) => QueryValue::List(items.iter().map(dval_scalar_to_qv).collect()),
         DVal::Map(_) | DVal::Executable(_) | DVal::ReflectiveKey { .. } => QueryValue::Null,
     }
 }
@@ -422,8 +420,12 @@ fn dto_one_from_catalogue(item: &QueryValue, interner: &Interner) -> Option<Fiel
         array_of: m.get("array_of").and_then(|v| v.as_str()).map(String::from),
         scalar: m.get("scalar").and_then(|v| v.as_str()).map(String::from),
         format: m.get("format").and_then(|v| v.as_str()).map(String::from),
-        compare: m.get("compare").and_then(|v| compare_dto_from_qv(v, interner)),
-        foreign_key: m.get("foreign_key").and_then(|v| foreign_key_dto_from_qv(v, interner)),
+        compare: m
+            .get("compare")
+            .and_then(|v| compare_dto_from_qv(v, interner)),
+        foreign_key: m
+            .get("foreign_key")
+            .and_then(|v| foreign_key_dto_from_qv(v, interner)),
         unique: m.get("unique").and_then(|v| v.as_bool()),
         // ③.2d — server-stamping flags (absent = false for legacy rows).
         auto_now: m.get("auto_now").and_then(|v| v.as_bool()).unwrap_or(false),

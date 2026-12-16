@@ -12,5 +12,5 @@ pub use catalogue::schema_migrations::{
 };
 pub(crate) use catalogue::{table_config_from_catalogue_record, TableRenameKey};
 
-pub use store::{SystemStore, SystemStoreConfig};
 pub(crate) use store::{dval_from_qv, dval_map1, dval_map2, record_idmsgpack};
+pub use store::{SystemStore, SystemStoreConfig};

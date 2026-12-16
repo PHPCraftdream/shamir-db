@@ -432,10 +432,7 @@ impl DbGateway for FacadeDbGateway {
         let scope = self
             .field_resolver(
                 repo,
-                &filter
-                    .as_ref()
-                    .map(Self::filter_fields)
-                    .unwrap_or_default(),
+                &filter.as_ref().map(Self::filter_fields).unwrap_or_default(),
             )
             .await
             .map_err(DbGatewayError::Execution)?;

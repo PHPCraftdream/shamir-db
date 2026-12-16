@@ -85,12 +85,8 @@ pub(super) async fn persist(home: &ShamirDb, record: QueryValue) -> DbResult<()>
     let table = home.system_store().subscriptions_table().await?;
     let op = SetOp {
         set: crate::query::TableRef::new("subscriptions"),
-        key: crate::shamir_db::system_store::dval_map1(
-            &table,
-            "name",
-            QueryValue::Str(name),
-        )
-        .await?,
+        key: crate::shamir_db::system_store::dval_map1(&table, "name", QueryValue::Str(name))
+            .await?,
         value: crate::shamir_db::system_store::dval_from_qv(&table, &record).await?,
     };
     home.system_store().set_via_implicit_tx(&table, &op).await?;
