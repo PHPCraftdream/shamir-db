@@ -16,9 +16,7 @@ use shamir_query_builder::ddl::{
     alter_subscription, drop_subscription, list_subscriptions, repl_scope, replication_profile,
     subscription,
 };
-use shamir_query_builder::doc;
-use shamir_query_builder::write::insert;
-use shamir_query_builder::Query;
+use shamir_query_builder::{doc, write::insert, Query};
 use shamir_query_types::admin::{ReplDirection, ReplMode};
 use shamir_query_types::batch::{BatchError, BatchResponse};
 use shamir_query_types::read::OpSlot;
