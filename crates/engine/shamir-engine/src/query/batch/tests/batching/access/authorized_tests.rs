@@ -458,7 +458,8 @@ async fn on_conflict_insert_requires_read_beyond_create() {
         "i1",
         write::insert("users")
             .row(write::doc().set("name", "Alice").unwrap())
-            .on_conflict_select(["name"]),
+            .on_conflict_select(scope().as_ref(), ["name"])
+            .unwrap(),
         scope().as_ref(),
     )
     .unwrap();
@@ -484,7 +485,8 @@ async fn on_conflict_insert_authorized_when_create_and_read_allowed() {
         "i1",
         write::insert("users")
             .row(write::doc().set("name", "Alice").unwrap())
-            .on_conflict_select(["name"]),
+            .on_conflict_select(scope().as_ref(), ["name"])
+            .unwrap(),
         scope().as_ref(),
     )
     .unwrap();

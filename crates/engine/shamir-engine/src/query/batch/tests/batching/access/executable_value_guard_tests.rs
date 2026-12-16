@@ -11,7 +11,7 @@ use shamir_query_types::filter::{
     check_select_expr_depth, Cond, Filter, FilterValue, ValueCompareOp,
 };
 use shamir_query_types::read::{
-    BindingSlot, FieldId, FieldTarget, IdPath, OpSlot, ReadQuery, Select, SelectExpr,
+    BindingSlot, FieldId, FieldTarget, IdPath, OpSlot, OutputSlot, ReadQuery, Select, SelectExpr,
     SelectExprValue, SelectItem,
 };
 use shamir_types::access::Actor;
@@ -222,7 +222,7 @@ async fn rv_engine_c1a53a7a_rejects_invalid_patterns_in_bind_and_select_args() {
         items: vec![SelectItem::Function {
             name: "strings/upper".into(),
             args: vec![invalid_cond()],
-            alias: Some("result".into()),
+            alias: OutputSlot(0),
         }],
         distinct: false,
     });

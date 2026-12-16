@@ -66,12 +66,15 @@ fn test_plan_complex_dependencies() {
 
     assert_eq!(plan.stages.len(), 3);
 
-    assert_eq!(plan.stages[0].len(), 2);
-    assert!(plan.stages[0].contains(&OpSlot(0)));
-    assert!(plan.stages[0].contains(&OpSlot(1)));
-
+    assert_eq!(plan.stages[0], vec![OpSlot(0), OpSlot(1)]);
     assert_eq!(plan.stages[1], vec![OpSlot(2)]);
     assert_eq!(plan.stages[2], vec![OpSlot(3)]);
+
+    assert!(plan.dependencies[&OpSlot(0)].is_empty());
+    assert!(plan.dependencies[&OpSlot(1)].is_empty());
+    assert!(plan.dependencies[&OpSlot(2)].contains(&OpSlot(0)));
+    assert!(plan.dependencies[&OpSlot(2)].contains(&OpSlot(1)));
+    assert!(plan.dependencies[&OpSlot(3)].contains(&OpSlot(2)));
 }
 
 #[test]
@@ -230,8 +233,11 @@ fn test_plan_or_filter() {
     let plan = BatchPlanner::plan(&request.queries, &BatchLimits::default()).unwrap();
 
     assert_eq!(plan.stages.len(), 2);
-    assert_eq!(plan.stages[0].len(), 2);
-    assert_eq!(plan.stages[1], vec![OpSlot(1)]);
+    assert_eq!(plan.stages[0], vec![OpSlot(0), OpSlot(1)]);
+    // `results` is registered third, so it aliases slot 2.
+    assert_eq!(plan.stages[1], vec![OpSlot(2)]);
+    assert!(plan.dependencies[&OpSlot(2)].contains(&OpSlot(0)));
+    assert!(plan.dependencies[&OpSlot(2)].contains(&OpSlot(1)));
 }
 
 #[test]

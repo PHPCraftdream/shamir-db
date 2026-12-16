@@ -3,11 +3,11 @@
 use std::rc::Rc;
 
 use futures::StreamExt;
+use shamir_query_builder::Query;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::val::NavStepInput;
 use shamir_query_builder::write::{doc, insert};
-use shamir_query_builder::Query;
 use shamir_query_types::batch::{BatchLimits, BatchRequest, BatchResponse, LimitKind};
 use shamir_query_types::read::{FieldId, OpSlot, QueryResultValue};
 use shamir_storage::error::DbResult;
@@ -15,13 +15,13 @@ use shamir_types::access::Actor;
 use shamir_types::types::common::new_map;
 use shamir_types::types::value::QueryValue;
 
+use crate::query::TableRef;
 use crate::query::batch::batch_execute::execute_batch_impl;
 use crate::query::batch::exec_scope::ScopeRowMeter;
 use crate::query::batch::{BatchError, BatchResolver, ExecScope, TableResolver};
 use crate::query::read::{QueryRecord, QueryResult};
-use crate::query::TableRef;
-use crate::repo::repo_types::BoxRepoFactory;
 use crate::repo::RepoInstance;
+use crate::repo::repo_types::BoxRepoFactory;
 use crate::table::record_cow::RecordCow;
 use crate::table::{TableConfig, TableManager};
 use crate::tx::RepoCore;
@@ -129,7 +129,7 @@ async fn three_sinks_stop_at_first_row_and_opt_out_is_unchanged() {
     add_second_row(&resolver).await;
     for query in [
         Query::from("rows"),
-        Query::from("rows").order_by_asc("pad"),
+        Query::from("rows").with_scope(scope()).order_by_asc("pad"),
         Query::from("rows").count_total(true),
     ] {
         let request = request(query, 1024);
@@ -188,17 +188,18 @@ async fn select_nested_batch_and_foreach_have_exact_composed_totals() {
         body.build(),
     );
     // Row: 48 + map (24 + 16 + 3 + string 24 + 10_240) = 10_355.
-    // SELECT: row 10_355 + result shells 104 (32 + sequence 40 + record 32)
-    //         + stats 256 = 10_715.
+    // SELECT finish: 32 + sequence(1) 40 + record 32 + map 10_307
+    //                + empty corrupt-records list shell 24 + stats 256
+    //                = 10_691 (credit nets the row, scope total = finish total).
     // Assembled envelope: 24 + (16 + 1) + 24 + (16 + 7)
     //                     + (24 + 16) + (16 + 5) = 149.
-    // Nested: SELECT 10_715 + result base 56 + assembled 149 = 10_920.
-    // ForEach: source 10_715 + loop shell (56 + 24) + body 10_715
-    //          + iteration envelope (ENTRY 16 + assembled 149) = 21_675.
+    // Nested: SELECT 10_691 + default-result base 80 + assembled 149 = 10_920.
+    // ForEach: source 10_691 + loop shell (80 + 24) + body 10_691
+    //          + iteration envelope (ENTRY 16 + assembled 149) = 21_651.
     for (request, alias, slot, expected) in [
-        (plain, "r", OpSlot(0), 10_715),
+        (plain, "r", OpSlot(0), 10_691),
         (nested.build(), "n", OpSlot(0), 10_920),
-        (loop_batch.build(), "loop", OpSlot(1), 21_675),
+        (loop_batch.build(), "loop", OpSlot(1), 21_651),
     ] {
         let scope = ExecScope::root_with_result_size(&request.limits, true);
         let response = run(&request, &resolver, &scope).await.unwrap();
@@ -238,7 +239,14 @@ async fn grouped_raw_input_stops_before_aggregate_materialization() {
         RecordCow::Owned(value) => value.to_bytes().unwrap().len(),
     };
     let expected = 56 + raw_len as u64;
-    let request = request(Query::from("rows").group_by("pad"), 1024);
+    // The scoped Query is created BEFORE order/group field resolution: the
+    // fluent field ops lower textual paths against the scope bound at
+    // construction, so an unscoped query would record a dictionary refusal
+    // and silently drop the path (`with_scope` never re-resolves it).
+    let request = request(
+        Query::from("rows").with_scope(scope()).group_by("pad"),
+        1024,
+    );
     let scope = ExecScope::root_with_result_size(&request.limits, true);
     assert_eq!(
         run(&request, &resolver, &scope).await.unwrap_err(),
@@ -264,8 +272,9 @@ fn intermediate_bytes_do_not_credit_uncharged_output() {
             QueryValue::Int(1),
         )]))
         .unwrap();
-    // raw + 168 = 32 result + 40 sequence + 32 record + 48 row + 16 value
-    assert_eq!(scope.bytes(), 10_464);
+    // raw + 144 = 32 result + 40 sequence + 32 record + 16 value
+    //             + 24 empty corrupt-records list shell
+    assert_eq!(scope.bytes(), 10_440);
 }
 
 // Overlap is deterministic: another read charges between this read's row
@@ -285,6 +294,7 @@ fn local_credit_does_not_consume_another_reads_charge() {
             ..QueryResult::default()
         })
         .unwrap();
-    // 73 + unrelated 80 + own envelope 104 (168 result - 73 credit)
-    assert_eq!(scope.bytes(), 257);
+    // 73 + unrelated 80 + own envelope 80 (153 result − 73 credit:
+    // 32 + sequence 40 + record 32 + value 25 + empty corrupt shell 24)
+    assert_eq!(scope.bytes(), 233);
 }

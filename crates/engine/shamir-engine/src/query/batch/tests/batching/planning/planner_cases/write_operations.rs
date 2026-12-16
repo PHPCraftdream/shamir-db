@@ -47,6 +47,7 @@ fn test_plan_update_operation() {
     b.try_update(
         "update_orders",
         write::update("orders")
+            .scoped(scope())
             .where_(
                 filter::eq(
                     &*scope(),
@@ -181,7 +182,12 @@ fn test_plan_set_with_value_reference() {
 
 #[test]
 fn test_plan_insert_with_value_reference() {
-    // NOTE: original used inline "$query": "user[0].id".
+    // NOTE: original used inline "$query": "user[0].id" and assumed the
+    // planner would extract a dependency from the insert's row values. The
+    // planner source deliberately does NOT walk InsertOp values (insert rows
+    // are opaque storage-compatible MessagePack BINs — see
+    // `BatchPlanner::extract_dependencies`), so the reference stays in the
+    // payload but yields no dependency edge: both ops land in one stage.
     let mut b = Batch::new();
     b.id(1);
     let user = b
@@ -210,9 +216,11 @@ fn test_plan_insert_with_value_reference() {
     let request = b.build();
     let plan = BatchPlanner::plan(&request.queries, &BatchLimits::default()).unwrap();
 
-    assert_eq!(plan.stages.len(), 2);
-    assert_eq!(plan.stages[0], vec![OpSlot(0)]);
-    assert_eq!(plan.stages[1], vec![OpSlot(1)]);
+    // Single stage: the planner extracts no dependency from insert values.
+    assert_eq!(plan.stages.len(), 1);
+    assert_eq!(plan.stages[0], vec![OpSlot(0), OpSlot(1)]);
+    assert!(plan.dependencies[&OpSlot(0)].is_empty());
+    assert!(plan.dependencies[&OpSlot(1)].is_empty());
 }
 
 #[test]
@@ -238,6 +246,7 @@ fn test_plan_mixed_read_and_write() {
     b.try_update(
         "update_inventory",
         write::update("inventory")
+            .scoped(scope())
             .where_(filter::eq(&*scope(), "product_id", 1).unwrap())
             .set(doc().set("quantity", 0).unwrap()),
     )
@@ -255,7 +264,9 @@ fn test_plan_update_without_filter() {
     b.id(1);
     b.try_update(
         "update_all",
-        write::update("users").set(doc().set("status", "active").unwrap()),
+        write::update("users")
+            .scoped(scope())
+            .set(doc().set("status", "active").unwrap()),
     )
     .unwrap();
     let request = b.build();
@@ -278,6 +289,7 @@ fn test_plan_write_operations_serialization() {
     b.try_update(
         "update",
         write::update("users")
+            .scoped(scope())
             .where_(filter::eq(&*scope(), "name", "Test").unwrap())
             .set(doc().set("name", "Updated").unwrap()),
     )

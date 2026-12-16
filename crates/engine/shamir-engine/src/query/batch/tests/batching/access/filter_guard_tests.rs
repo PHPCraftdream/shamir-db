@@ -263,6 +263,11 @@ async fn having_with_deep_filter_is_rejected_at_validate_time() {
         "r",
         Query::from("users")
             .with_scope(scope())
+            // `Query::build` refuses HAVING without GROUP BY
+            // (`HavingWithoutGroupBy`); a minimal valid grouping lets the
+            // deep filter reach the engine's `GroupBy::having` depth
+            // validator, which is what this test proves.
+            .group_by("name")
             .having(deeply_nested_not_filter(100)),
     )
     .unwrap();

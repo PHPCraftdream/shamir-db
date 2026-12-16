@@ -8,14 +8,15 @@ use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::val::{param, NavStepInput};
 use shamir_query_builder::write::{doc, insert};
 use shamir_query_builder::Query;
+use shamir_query_types::batch::QueryEntry;
 use shamir_query_types::batch::{
     BatchLimits, BatchPlanner, BatchRequest, LimitKind, ResultEncoding,
 };
 use shamir_query_types::filter::Filter;
-use shamir_query_types::read::{FieldId, OpSlot};
+use shamir_query_types::read::{FieldId, OpSlot, QueryResult};
 use shamir_storage::error::DbResult;
 use shamir_types::access::Actor;
-use shamir_types::types::common::new_map;
+use shamir_types::types::common::{new_map, TMap};
 
 use crate::query::batch::batch_execute::{
     execute_batch_impl, execute_plan_impl, execute_plan_tx, execute_transactional_impl,
@@ -94,6 +95,24 @@ async fn rows(resolver: &Resolver, table: &str) -> usize {
         .results[&OpSlot(0)]
         .records
         .len()
+}
+
+/// The internal executor helpers (`execute_plan_impl` / `execute_plan_tx`)
+/// still key query entries by string alias while the outward request carries
+/// numeric `OpSlot`s. Bridge with the decimal slot text; the reverse bridge
+/// maps helper results back to slots so assertions stay numeric.
+fn alias_map(queries: &TMap<OpSlot, QueryEntry>) -> TMap<String, QueryEntry> {
+    queries
+        .iter()
+        .map(|(slot, entry)| (slot.0.to_string(), entry.clone()))
+        .collect()
+}
+
+fn slot_map(results: TMap<String, QueryResult>) -> TMap<OpSlot, QueryResult> {
+    results
+        .into_iter()
+        .map(|(alias, result)| (OpSlot(alias.parse().expect("numeric alias")), result))
+        .collect()
 }
 
 fn nested(cap: u64, transactional: bool) -> BatchRequest {
@@ -373,38 +392,42 @@ async fn skipped_entries_are_not_charged_in_either_stage_loop() {
                 open_interactive_tx(&resolver.repo.core, shamir_tx::IsolationLevel::Snapshot)
                     .await
                     .unwrap();
-            let results = execute_plan_tx(
-                &mut plan,
-                &request.queries,
-                &resolver,
-                None,
-                None,
-                &Actor::System,
-                "test",
-                &mut tx,
-                &scope,
-            )
-            .await
-            .unwrap();
+            let results = slot_map(
+                execute_plan_tx(
+                    &mut plan,
+                    &alias_map(&request.queries),
+                    &resolver,
+                    None,
+                    None,
+                    &Actor::System,
+                    "test",
+                    &mut tx,
+                    &scope,
+                )
+                .await
+                .unwrap(),
+            );
             drop(tx);
             drop(guard);
             results
         } else {
-            execute_plan_impl(
-                &mut plan,
-                &request.queries,
-                &resolver,
-                None,
-                None,
-                &Actor::System,
-                "test",
-                0,
-                &new_map(),
-                ResultEncoding::Name,
-                &scope,
+            slot_map(
+                execute_plan_impl(
+                    &mut plan,
+                    &alias_map(&request.queries),
+                    &resolver,
+                    None,
+                    None,
+                    &Actor::System,
+                    "test",
+                    0,
+                    &new_map(),
+                    ResultEncoding::Name,
+                    &scope,
+                )
+                .await
+                .unwrap(),
             )
-            .await
-            .unwrap()
         };
         assert!(results[&OpSlot(0)].skipped);
         assert!(results[&OpSlot(1)].skipped);
@@ -459,7 +482,7 @@ async fn interactive_commit_does_not_charge_or_check_execution_budget() {
             .unwrap();
     execute_plan_tx(
         &mut plan,
-        &request.queries,
+        &alias_map(&request.queries),
         &resolver,
         None,
         None,
