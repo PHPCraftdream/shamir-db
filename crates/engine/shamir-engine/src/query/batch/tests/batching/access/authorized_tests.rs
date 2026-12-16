@@ -9,13 +9,16 @@
 //! value left to hand it. A permissive gate, by contrast, mints a token
 //! that `execute_batch` genuinely executes against.
 
+use std::rc::Rc;
 use std::sync::Mutex;
 use std::time::Duration;
 
 use shamir_query_builder::batch::Batch;
+use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::query::Query;
 use shamir_query_builder::write;
 use shamir_query_types::batch::{BatchOp, QueryEntry, SubBatchOp};
+use shamir_query_types::read::{FieldId, OpSlot};
 
 use crate::db_instance::db_instance::DbInstance;
 use crate::query::batch::{
@@ -32,6 +35,16 @@ use shamir_types::types::common::new_map;
 /// Every awaited call in this module is bounded, so a regression that parks
 /// a call can never hang the suite.
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Test dictionary scope for the fluent `Query` builder: every read in this
+/// module is a bare table scan with no textual field paths, so an empty
+/// (fixed-id) dictionary suffices — it exists only so `try_query` has a
+/// scope to lower against.
+fn scope() -> Rc<dyn FieldResolver> {
+    let mut dict = LocalFieldDictionary::new();
+    dict.touch("name", FieldId::new(1).unwrap()).unwrap();
+    Rc::new(dict)
+}
 
 // ============================================================================
 // Test gates
@@ -193,7 +206,8 @@ async fn setup_resolver() -> TestResolver {
 async fn deny_gate_blocks_authorization() {
     let mut b = Batch::new();
     b.id(1);
-    b.query("q1", Query::from("users"));
+    b.try_query("q1", Query::from("users").with_scope(scope()))
+        .unwrap();
     let req = b.build();
 
     let err = Authorized::authorize(&req, Actor::User(7), "test", &DenyGate)
@@ -236,7 +250,8 @@ async fn allow_gate_authorizes_and_execute_batch_runs() {
 
     let mut b = Batch::new();
     b.id(1);
-    b.query("q1", Query::from("users"));
+    b.try_query("q1", Query::from("users").with_scope(scope()))
+        .unwrap();
     let req = b.build();
 
     let auth = Authorized::authorize(&req, Actor::System, "test", &AllowGate)
@@ -245,7 +260,7 @@ async fn allow_gate_authorizes_and_execute_batch_runs() {
     let resp = execute_batch(auth, &resolver, None, None)
         .await
         .expect("execute_batch must run once a token is minted");
-    assert!(resp.results.contains_key("q1"));
+    assert!(resp.results.contains_key(&OpSlot(0)));
 }
 
 /// `collect_required_access`'s recursive walk into nested `Batch` bodies
@@ -257,7 +272,9 @@ async fn allow_gate_authorizes_and_execute_batch_runs() {
 async fn authorize_recurses_into_nested_batch_ops() {
     let mut inner_b = Batch::new();
     inner_b.id(2);
-    inner_b.query("inner_read", Query::from("orders"));
+    inner_b
+        .try_query("inner_read", Query::from("orders").with_scope(scope()))
+        .unwrap();
     let inner_req = inner_b.build();
 
     let sub_entry = QueryEntry {
@@ -273,9 +290,12 @@ async fn authorize_recurses_into_nested_batch_ops() {
 
     let mut outer_b = Batch::new();
     outer_b.id(1);
-    outer_b.query("outer_read", Query::from("users"));
+    outer_b
+        .try_query("outer_read", Query::from("users").with_scope(scope()))
+        .unwrap();
     let mut outer_req = outer_b.build();
-    outer_req.queries.insert("sub".to_string(), sub_entry);
+    // The sub-batch is the second declared op of the outer request.
+    outer_req.queries.insert(OpSlot(1), sub_entry);
 
     let gate = RecordingGate::default();
     Authorized::authorize(&outer_req, Actor::User(3), "test", &gate)
@@ -312,7 +332,8 @@ async fn authorize_recurses_into_nested_batch_ops() {
 async fn denied_table_read_reports_unknown_table() {
     let mut b = Batch::new();
     b.id(1);
-    b.query("q1", Query::from("users"));
+    b.try_query("q1", Query::from("users").with_scope(scope()))
+        .unwrap();
     let req = b.build();
 
     let err = tokio::time::timeout(
@@ -350,7 +371,8 @@ async fn denied_table_read_reports_unknown_table() {
 async fn denied_database_read_keeps_access_denied() {
     let mut b = Batch::new();
     b.id(1);
-    b.query("q1", Query::from("users"));
+    b.try_query("q1", Query::from("users").with_scope(scope()))
+        .unwrap();
     let req = b.build();
 
     let err = tokio::time::timeout(
