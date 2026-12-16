@@ -528,7 +528,7 @@ async function runInsertDrain(
   const batch = Batch.create(1)
     .add('ins', insert('users', rows))
     .build();
-  await executeWithTouch(registry, 2, execute, touchFieldsFn, 'testdb', batch);
+  await executeWithTouch(registry, execute, touchFieldsFn, 'testdb', batch);
 
   expect(captured.length).toBe(1);
   const wire = captured[0] as Record<string, unknown>;
@@ -539,14 +539,13 @@ async function runInsertDrain(
   };
 }
 
-/** Assert that a marker row stayed on `values` with empty idmsgpack. */
+/** Assert that a row stays as ordinary literal values, not an id-keyed side channel. */
 function expectRowRetainedOnValues(
   entry: Record<string, unknown>,
   row: { [key: string]: WireValue },
 ): void {
   expect(entry['values']).toEqual([row]);
-  const drained = entry['records_idmsgpack'] as Uint8Array[] | undefined;
-  expect(drained === undefined || drained.length === 0).toBe(true);
+  expect(entry).not.toHaveProperty('records_idmsgpack');
 }
 
 describe('executeWithTouch INSERT drain: executable operand matrix', () => {
@@ -609,68 +608,32 @@ describe('executeWithTouch INSERT drain: executable operand matrix', () => {
     expectRowRetainedOnValues(queries['ins'], row);
   });
 
-  it('drains an ordinary literal row into records_idmsgpack (control)', async () => {
+  it('keeps an ordinary literal row in values without an id-keyed side channel', async () => {
     const row = { name: 'Alice', age: 30 };
-    const { queries } = await runInsertDrain([row]);
+    const { queries, touchedNames } = await runInsertDrain([row]);
     const entry = queries['ins'];
-    expect(entry['values']).toEqual([]);
-    const drained = entry['records_idmsgpack'] as Uint8Array[];
-    expect(drained.length).toBe(1);
-    // Decode the id-keyed bytes manually: bin8 key with the FieldMap id of
-    // 'name', msgpack-encoded value 'Alice'.
-    const bytes = drained[0];
-    expect(bytes[0]).toBe(0x82); // fixmap(2)
-    // Touch ids are assigned in sorted-name order: 'age' -> 1, 'name' -> 2.
-    // The first record key is 'name' (string key, not numeric data).
-    const key1 = readBinKey(bytes, 1);
-    expect(key1.id).toBe(2);
-    const nameValue = msgpackDecode(bytes.subarray(key1.end, key1.end + 6));
-    expect(nameValue).toBe('Alice');
+    expectRowRetainedOnValues(entry, row);
+    expect(touchedNames).toHaveLength(1);
+    expect(touchedNames[0]).toContain('name');
+    expect(touchedNames[0]).toContain('age');
   });
 
-  it('drains a row with a non-executable dollar key (control)', async () => {
+  it('keeps a row with a non-executable dollar key literal', async () => {
     const row = { profile: { $literal_key: 'x' } };
-    const { queries } = await runInsertDrain([row]);
-    const entry = queries['ins'];
-    // Not an executable marker -> fully drained to id-keyed bytes.
-    expect(entry['values']).toEqual([]);
-    const drained = entry['records_idmsgpack'] as Uint8Array[];
-    expect(drained.length).toBe(1);
-    // Touch ids assigned in sorted-name order: '$literal_key' -> 1, 'profile' -> 2.
-    const bytes = drained[0];
-    expect(bytes[0]).toBe(0x81); // fixmap(1)
-    const topKey = readBinKey(bytes, 1);
-    expect(topKey.id).toBe(2); // 'profile' interned as an ordinary field
-    // Value of 'profile' is a nested fixmap(1) whose key is the interned id
-    // of the non-marker '$literal_key'.
-    expect(bytes[topKey.end]).toBe(0x81);
-    const nestedKey = readBinKey(bytes, topKey.end + 1);
-    expect(nestedKey.id).toBe(1); // '$literal_key' interned as an ordinary field
+    const { queries, touchedNames } = await runInsertDrain([row]);
+    expectRowRetainedOnValues(queries['ins'], row);
+    expect(touchedNames[0]).toContain('profile');
+    expect(touchedNames[0]).toContain('$literal_key');
   });
 
-  it('interns a digit-looking field name by string, not numeric id (control)', async () => {
+  it('preserves a digit-looking field name as a string', async () => {
     const row = { '42': 'v' };
     const { queries, touchedNames, fm } = await runInsertDrain([row]);
 
-    // §9.4 control, strengthened: the drain must have passed the OPAQUE
-    // STRING name "42" to touch (never the integer 42), and the registry's
-    // FieldMap must map that string name to id 1n.
-    expect(touchedNames.length).toBe(1);
-    expect(touchedNames[0]).toContain('42');
+    // The name registration remains opaque text, never an integer field id.
+    expect(touchedNames).toHaveLength(1);
+    expect(touchedNames[0]).toEqual(['42']);
     expect(fm.getId('42')).toBe(1n);
-
-    const entry = queries['ins'];
-    expect(entry['values']).toEqual([]);
-    const drained = entry['records_idmsgpack'] as Uint8Array[];
-    expect(drained.length).toBe(1);
-
-    const bytes = drained[0];
-    expect(bytes[0]).toBe(0x81); // fixmap(1)
-    const key = readBinKey(bytes, 1);
-    // The outgoing id-keyed key is the FieldMap id interned for the NAME
-    // "42" (1n) — it must NOT be interpreted as numeric protocol id 42.
-    expect(key.id).toBe(1);
-    expect(key.id).not.toBe(42);
-    expect(msgpackDecode(bytes.subarray(key.end))).toBe('v');
+    expectRowRetainedOnValues(queries['ins'], row);
   });
 });

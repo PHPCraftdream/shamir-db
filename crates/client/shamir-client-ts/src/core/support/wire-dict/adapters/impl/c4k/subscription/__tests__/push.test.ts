@@ -9,7 +9,6 @@ import { describe, expect, it } from 'vitest';
 import {
   decodePush,
   encodePush,
-  looksLikeNumericRoot,
 } from '../push.js';
 
 const hex = (s: string): Uint8Array =>
@@ -146,16 +145,4 @@ describe('outer SubscriptionPush root', () => {
     expect(() => decodePush(hex('83a470757368a56576656e74a373756201'))).toThrow();
   });
 
-  it('looksLikeNumericRoot classifies the raw frame headers', () => {
-    expect(looksLikeNumericRoot(hex(READY_HEX))).toBe(true);
-    expect(looksLikeNumericRoot(hex(READY_WIDE_MARKER_HEX))).toBe(true);
-    expect(looksLikeNumericRoot(hex(EVENT_HEX))).toBe(true);
-    // String-keyed named frame: first key `rid` (a3…).
-    expect(looksLikeNumericRoot(hex('82a372696401'))).toBe(false);
-    expect(looksLikeNumericRoot(new Uint8Array())).toBe(false);
-    expect(looksLikeNumericRoot(hex('80'))).toBe(false); // empty map
-    expect(looksLikeNumericRoot(hex('93030102'))).toBe(false); // array
-    // Named push frame: string `push` key first.
-    expect(looksLikeNumericRoot(hex('83a470757368a56576656e74a373756201'))).toBe(false);
-  });
 });

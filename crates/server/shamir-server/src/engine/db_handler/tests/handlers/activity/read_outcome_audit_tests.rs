@@ -36,6 +36,7 @@ use shamir_query_builder::query::Query;
 use shamir_query_builder::wire::admin::get_record;
 use shamir_query_builder::write::insert;
 use shamir_query_types::read::QueryRecord;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 
 use shamir_types::types::record_id::RecordId;
@@ -147,7 +148,7 @@ async fn build_handler(query_limits: QueryLimitsCap) -> ShamirDbHandler {
 /// Send a wire request through the REAL `RequestHandler::handle`,
 /// bounded by `CALL_TIMEOUT`.
 async fn send(handler: &ShamirDbHandler, session: &Session, req: DbRequest) -> DbResponse {
-    let bytes = rmp_serde::to_vec_named(&req).expect("encode request");
+    let bytes = wire_encode(&req).expect("encode request");
     let conn = ConnectionServices::without_push(0);
     let resp_bytes = tokio::time::timeout(
         CALL_TIMEOUT,
@@ -156,7 +157,7 @@ async fn send(handler: &ShamirDbHandler, session: &Session, req: DbRequest) -> D
     .await
     .expect("handle must complete within the 120s bound")
     .expect("handle must not error at the protocol level");
-    rmp_serde::from_slice(&resp_bytes).expect("decode response")
+    wire_decode(&resp_bytes).expect("decode response")
 }
 
 fn cursor_create_req() -> DbRequest {

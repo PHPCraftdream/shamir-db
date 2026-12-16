@@ -20,6 +20,7 @@ use shamir_query_builder::Query;
 use shamir_query_types::batch::{BatchLimits, BatchRequest};
 use shamir_query_types::filter::FilterValue;
 use shamir_query_types::hmac as canon;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use tempfile::TempDir;
 
@@ -183,7 +184,7 @@ async fn dispatch(handler: &ShamirDbHandler, batch: BatchRequest) -> DbResponse 
         db: "app".to_string(),
         batch,
     };
-    let req_bytes = rmp_serde::to_vec_named(&req).expect("encode request");
+    let req_bytes = wire_encode(&req).expect("encode request");
     let session = alice_session();
     let conn = ConnectionServices::without_push(0);
     run_with_guard_slot(async {
@@ -192,7 +193,7 @@ async fn dispatch(handler: &ShamirDbHandler, batch: BatchRequest) -> DbResponse 
             .await
             .expect("handle must not error at the protocol level");
         let _ = take_stashed_guard();
-        rmp_serde::from_slice(&reply).expect("decode reply")
+        wire_decode(&reply).expect("decode reply")
     })
     .await
 }
@@ -208,7 +209,7 @@ async fn dispatch_with_guard(
         db: "app".to_string(),
         batch,
     };
-    let req_bytes = rmp_serde::to_vec_named(&req).expect("encode request");
+    let req_bytes = wire_encode(&req).expect("encode request");
     let session = alice_session();
     let conn = ConnectionServices::without_push(0);
     run_with_guard_slot(async {
@@ -217,7 +218,7 @@ async fn dispatch_with_guard(
             .await
             .expect("handle");
         let guard = take_stashed_guard().expect("accepted reply carries writer guard");
-        let response = rmp_serde::from_slice(&reply).expect("decode reply");
+        let response = wire_decode(&reply).expect("decode reply");
         (response, reply, guard)
     })
     .await
@@ -232,9 +233,6 @@ async fn concurrent_fixed_refusals_block_on_writer_reservations() {
     // refusal's upfront reservation, but not both actual writer charges plus
     // a third upfront reservation. The assertions below verify those
     // relationships against the encoded charges, not an assumed envelope size.
-    let cap = 600;
-    let budget = ByteBudget::new(Some(cap));
-    let handler = seeded_handler(4096).await.with_byte_budget(budget.clone());
     let refusal = || {
         let mut batch = Batch::new();
         batch.limits(BatchLimits {
@@ -244,6 +242,20 @@ async fn concurrent_fixed_refusals_block_on_writer_reservations() {
         batch.query("ignored", Query::from("absent_table"));
         batch.build()
     };
+    // Measure the real writer charge of one numeric refusal on a roomy bounded
+    // budget (an unbounded one stashes no guard), then pick the cap in the
+    // window the relationships above need:
+    // `ALLOWANCE + charge <= cap < ALLOWANCE + 2 * charge`.
+    let probe_handler = seeded_handler(4096)
+        .await
+        .with_byte_budget(ByteBudget::new(Some(1 << 20)));
+    let (_, _, probe_guard) = dispatch_with_guard(&probe_handler, refusal()).await;
+    let charge = probe_guard.bytes_reserved();
+    drop(probe_guard);
+    assert!(charge >= 2, "a numeric refusal charges at least two bytes");
+    let cap = REFUSAL_ALLOWANCE + charge + charge / 2;
+    let budget = ByteBudget::new(Some(cap));
+    let handler = seeded_handler(4096).await.with_byte_budget(budget.clone());
     let assert_refusal = |response: &DbResponse,
                           wire: &[u8],
                           guard: &crate::byte_budget::ByteBudgetGuard| {
@@ -251,7 +263,7 @@ async fn concurrent_fixed_refusals_block_on_writer_reservations() {
             if code == "unknown_table"
                 && message == "table is unavailable"));
         assert!(
-            matches!(rmp_serde::from_slice::<DbResponse>(wire).unwrap(), DbResponse::Error { code, message }
+            matches!(wire_decode::<DbResponse>(wire).unwrap(), DbResponse::Error { code, message }
             if code == "unknown_table"
                 && message == "table is unavailable")
         );
@@ -363,8 +375,8 @@ async fn tiny_caller_result_cap_keeps_the_fixed_error_envelope_and_its_code() {
             assert_eq!(code, "unknown_table");
             assert_eq!(message, "table is unavailable");
             assert!(!message.contains("secret-alias"));
-            let wire = rmp_serde::to_vec_named(&DbResponse::Error { code, message })
-                .expect("encode bounded refusal");
+            let wire =
+                wire_encode(&DbResponse::Error { code, message }).expect("encode bounded refusal");
             assert!(
                 wire.len() <= 513,
                 "fixed allowance bound exceeded: {}",
@@ -489,7 +501,8 @@ async fn bounded_budget_charges_the_canonical_envelope_it_transmits() {
 
         let wire = take_stashed_serialized_response(shamir_query_types::wire::preflight::BodyCodec::Named)
             .expect("the accepted envelope is stashed");
-        let decoded: DbResponse = rmp_serde::from_slice(&wire).expect("decode the stashed reply");
+        let decoded: DbResponse = shamir_query_types::wire::codec::wire_decode(&wire)
+            .expect("decode the stashed reply");
         assert!(
             matches!(&decoded, DbResponse::Error { code, message } if code == "unknown_table" && message == "table is unavailable"),
             "the bytes the writer will transmit must carry the canonical refusal: {decoded:?}",
@@ -596,7 +609,7 @@ async fn create_user_argon2_busy_stays_server_busy_under_one_byte_result_limit()
         db: "app".into(),
         batch: batch.build(),
     };
-    let request_bytes = rmp_serde::to_vec_named(&request).expect("encode Execute");
+    let request_bytes = wire_encode(&request).expect("encode Execute");
     let (reply_bytes, guard) = run_with_guard_slot(async {
         let reply = handler
             .handle(
@@ -610,7 +623,7 @@ async fn create_user_argon2_busy_stays_server_busy_under_one_byte_result_limit()
         (reply, guard)
     })
     .await;
-    let response: DbResponse = rmp_serde::from_slice(&reply_bytes).expect("decode response");
+    let response: DbResponse = wire_decode(&reply_bytes).expect("decode response");
     assert!(
         matches!(&response, DbResponse::Error { code, message }
             if code == "server_busy" && message == "server_busy"),
@@ -728,7 +741,7 @@ async fn assert_nested_busy(
         db: "app".into(),
         batch,
     };
-    let request_bytes = rmp_serde::to_vec_named(&request).expect("encode Execute");
+    let request_bytes = wire_encode(&request).expect("encode Execute");
     let (reply_bytes, guard) = run_with_guard_slot(async {
         let reply = fixture
             .handler
@@ -743,7 +756,7 @@ async fn assert_nested_busy(
         (reply, guard)
     })
     .await;
-    let response: DbResponse = rmp_serde::from_slice(&reply_bytes).expect("decode response");
+    let response: DbResponse = wire_decode(&reply_bytes).expect("decode response");
     assert!(
         matches!(&response, DbResponse::Error { code, message }
             if code == "server_busy" && message == "server_busy"),

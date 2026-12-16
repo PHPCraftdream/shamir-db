@@ -1,5 +1,5 @@
 //! Lane 4 (report 451) — full-request ack tests: the numeric cohort handoff,
-//! the default-off selector's legacy bytes, the oversize-ack reservation
+//! the numeric-only typed grant bytes, the oversize-ack reservation
 //! cleanup, and the independent mixed write + unsubscribe outcome.
 
 use std::sync::Arc;
@@ -131,7 +131,7 @@ fn response_with_results(entries: Vec<(&str, Option<QueryValue>)>) -> BatchRespo
     }
 }
 
-/// Grant one live subscription (sub 1) through the named path and keep it active.
+/// Grant one live subscription through the numeric path and keep it active.
 async fn grant_first_subscription(db: &Arc<ShamirDb>, conn: &ConnectionServices) {
     let batch = batch_with_ops(vec![("s", BatchOp::Subscribe(subscribe_op()))]);
     let mut response = response_with_results(vec![("s", Some(legacy_granted_value(1)))]);
@@ -142,7 +142,7 @@ async fn grant_first_subscription(db: &Arc<ShamirDb>, conn: &ConnectionServices)
             db_name: "test_db",
             batch: &batch,
             actor: shamir_db::access::Actor::System,
-            codec: BodyCodec::Named,
+            codec: BodyCodec::Numeric,
             selector: CohortSelector::DEFAULT,
         },
         &mut response,
@@ -216,12 +216,13 @@ async fn numeric_cohort_request_emits_the_projected_reply_and_keeps_the_slot() {
 }
 
 #[tokio::test]
-async fn default_selector_numeric_request_keeps_the_legacy_named_grant_bytes() {
+async fn default_selector_numeric_request_emits_typed_grant_bytes() {
     let session = admin_session(8);
     let (db, registry, conn) = sub_db_with_cap(SubscriptionRegistry::new().cap()).await;
     let handler = crate::db_handler::handler::ShamirDbHandler::new(db.clone());
     let ctx =
-        crate::db_handler::execute::ExecuteCtx::new(&session, &conn, None, BodyCodec::Numeric);
+        crate::db_handler::execute::ExecuteCtx::new(&session, &conn, None, BodyCodec::Numeric)
+            .with_cohort(CohortSelector::opted_in());
     let legacy = hex_bytes(LEGACY_GRANTED_HEX);
     run_with_guard_slot(with_projected_reply_slot(|| async {
         let response = handler
@@ -235,15 +236,23 @@ async fn default_selector_numeric_request_keeps_the_legacy_named_grant_bytes() {
         assert!(matches!(response, DbResponse::Batch { .. }));
         assert!(
             crate::db_handler::subscribe_handler::take_projected_reply(BodyCodec::Numeric)
-                .is_none(),
-            "the default-off selector never projects"
+                .is_some(),
+            "the numeric ack hands off the measured projected bytes once"
         );
         let stashed = crate::byte_budget::take_stashed_serialized_response(BodyCodec::Numeric)
-            .expect("the legacy numeric reply is stashed as measured");
+            .expect("the numeric reply is stashed as measured");
         assert!(
-            stashed.windows(legacy.len()).any(|w| w == legacy),
-            "a Numeric request on the default selector still embeds the legacy named grant bytes"
+            !stashed.windows(legacy.len()).any(|w| w == legacy),
+            "a numeric request never embeds the legacy named grant bytes"
         );
+        let body = walk::projected_envelope_body(&stashed)
+            .expect("the stashed reply is the numeric DB batch envelope");
+        let results = walk::results_field(body).expect("the batch body carries results");
+        let slot = walk::value_slot(walk::alias_result(results, "s").expect("the granted alias"))
+            .expect("the granted alias carries a value");
+        let checked = walk::read_slot("s", slot, ExpectedGrant::Subscribe { sources_count: 1 })
+            .expect("the stashed reply carries the typed grant");
+        assert!(matches!(checked, CheckedGrant::Subscribe(_)));
     }))
     .await;
     assert_eq!(registry.count(), 1);

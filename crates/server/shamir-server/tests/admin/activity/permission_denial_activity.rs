@@ -90,7 +90,7 @@ async fn send(handler: &ShamirDbHandler, session: &Session, req: &DbRequest) -> 
     )
     .await
     .expect("handle request");
-    rmp_serde::from_slice(&raw).expect("decode DbResponse")
+    shamir_query_types::wire::codec::wire_decode(&raw).expect("decode DbResponse")
 }
 
 /// Grant `ActivityView` + `Manage` to exactly one ordinary user.

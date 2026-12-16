@@ -90,7 +90,8 @@ async fn ws_data(harness: &Harness, tls: bool) {
     let token = harness.token("matrix-ws", TokenMode::ReadWrite).await;
     let (mut ws, sid) = websocket(harness, tls, &token).await;
     for (rid, write) in [(1, true), (2, false)] {
-        let body = rmp_serde::to_vec_named(&make(write)).expect("request body");
+        let body =
+            shamir_query_types::wire::codec::wire_encode(&make(write)).expect("request body");
         let request = RequestEnvelope::new(sid, Some(rid), body)
             .to_msgpack()
             .expect("request envelope");
@@ -107,7 +108,9 @@ async fn ws_data(harness: &Harness, tls: bool) {
             panic!("expected response")
         };
         let response = ResponseEnvelope::from_msgpack(&frame).expect("response envelope");
-        let response: DbResponse = rmp_serde::from_slice(&response.res).expect("DB response");
+        let response: DbResponse =
+            shamir_query_types::wire::codec::wire_decode::<DbResponse>(&response.res)
+                .expect("DB response");
         let DbResponse::Batch { response } = response else {
             panic!("expected batch")
         };
@@ -122,7 +125,7 @@ async fn ws_data(harness: &Harness, tls: bool) {
     }
     let ro = harness.token("matrix-ro", TokenMode::ReadOnly).await;
     let (mut ws, sid) = websocket(harness, tls, &ro).await;
-    let body = rmp_serde::to_vec_named(&make(true)).expect("write request");
+    let body = shamir_query_types::wire::codec::wire_encode(&make(true)).expect("write request");
     let request = RequestEnvelope::new(sid, Some(3), body)
         .to_msgpack()
         .expect("request envelope");
@@ -140,7 +143,7 @@ async fn ws_data(harness: &Harness, tls: bool) {
     };
     let response = ResponseEnvelope::from_msgpack(&frame).expect("response envelope");
     assert!(
-        matches!(rmp_serde::from_slice::<DbResponse>(&response.res).expect("denial"), DbResponse::Error { code, .. } if code == "token_read_only")
+        matches!(shamir_query_types::wire::codec::wire_decode::<DbResponse>(&response.res).expect("denial"), DbResponse::Error { code, .. } if code == "token_read_only")
     );
     let scoped = harness
         .token_with_options(
@@ -154,7 +157,7 @@ async fn ws_data(harness: &Harness, tls: bool) {
         .token
         .to_string();
     let (mut ws, sid) = websocket(harness, tls, &scoped).await;
-    let body = rmp_serde::to_vec_named(&make(false)).expect("read request");
+    let body = shamir_query_types::wire::codec::wire_encode(&make(false)).expect("read request");
     let request = RequestEnvelope::new(sid, Some(4), body)
         .to_msgpack()
         .expect("request envelope");
@@ -172,7 +175,7 @@ async fn ws_data(harness: &Harness, tls: bool) {
     };
     let response = ResponseEnvelope::from_msgpack(&frame).expect("response envelope");
     assert!(
-        matches!(rmp_serde::from_slice::<DbResponse>(&response.res).expect("scope denial"), DbResponse::Error { code, .. } if code == "token_database_denied")
+        matches!(shamir_query_types::wire::codec::wire_decode::<DbResponse>(&response.res).expect("scope denial"), DbResponse::Error { code, .. } if code == "token_database_denied")
     );
 }
 
@@ -219,7 +222,7 @@ async fn https_rest_matrix(harness: &Harness) {
         } else {
             batch.query(alias, Query::from("items"));
         }
-        let body = rmp_serde::to_vec_named(&DbRequest::Execute {
+        let body = shamir_query_types::wire::codec::wire_encode(&DbRequest::Execute {
             query_version: CURRENT,
             db: "default".into(),
             batch: batch.build(),
@@ -228,7 +231,8 @@ async fn https_rest_matrix(harness: &Harness) {
         let (head, bytes) = post(harness, true, &token, &body).await;
         assert_eq!(status(&head), 200);
         let DbResponse::Batch { response } =
-            rmp_serde::from_slice(&bytes).expect("HTTP DB response")
+            shamir_query_types::wire::codec::wire_decode::<DbResponse>(&bytes)
+                .expect("HTTP DB response")
         else {
             panic!("expected batch")
         };
@@ -247,7 +251,7 @@ async fn https_rest_matrix(harness: &Harness) {
         shamir_query_builder::write::insert("items")
             .row(shamir_query_builder::doc! { "name" => "denied" }),
     );
-    let body = rmp_serde::to_vec_named(&DbRequest::Execute {
+    let body = shamir_query_types::wire::codec::wire_encode(&DbRequest::Execute {
         query_version: CURRENT,
         db: "default".into(),
         batch: batch.build(),
@@ -256,7 +260,7 @@ async fn https_rest_matrix(harness: &Harness) {
     let (head, bytes) = post(harness, true, &readonly, &body).await;
     assert_eq!(status(&head), 403);
     assert!(
-        matches!(rmp_serde::from_slice::<DbResponse>(&bytes).expect("denial"), DbResponse::Error { code, .. } if code == "token_read_only")
+        matches!(shamir_query_types::wire::codec::wire_decode::<DbResponse>(&bytes).expect("denial"), DbResponse::Error { code, .. } if code == "token_read_only")
     );
     let scoped = harness
         .token_with_options(
@@ -271,7 +275,7 @@ async fn https_rest_matrix(harness: &Harness) {
         .to_string();
     let mut batch = Batch::new();
     batch.query("read", Query::from("items"));
-    let body = rmp_serde::to_vec_named(&DbRequest::Execute {
+    let body = shamir_query_types::wire::codec::wire_encode(&DbRequest::Execute {
         query_version: CURRENT,
         db: "default".into(),
         batch: batch.build(),
@@ -280,16 +284,16 @@ async fn https_rest_matrix(harness: &Harness) {
     let (head, bytes) = post(harness, true, &scoped, &body).await;
     assert_eq!(status(&head), 403);
     assert!(
-        matches!(rmp_serde::from_slice::<DbResponse>(&bytes).expect("scope denial"), DbResponse::Error { code, .. } if code == "token_database_denied")
+        matches!(shamir_query_types::wire::codec::wire_decode::<DbResponse>(&bytes).expect("scope denial"), DbResponse::Error { code, .. } if code == "token_database_denied")
     );
     let rest_only = harness
         .token_with_channels("rest-only", TokenMode::ReadOnly, TokenChannels::Rest)
         .await;
-    let ping = rmp_serde::to_vec_named(&DbRequest::Ping).expect("ping");
+    let ping = shamir_query_types::wire::codec::wire_encode(&DbRequest::Ping).expect("ping");
     let (head, bytes) = post(harness, true, &rest_only, &ping).await;
     assert_eq!(status(&head), 200);
     assert!(matches!(
-        rmp_serde::from_slice::<DbResponse>(&bytes).expect("REST ping"),
+        shamir_query_types::wire::codec::wire_decode::<DbResponse>(&bytes).expect("REST ping"),
         DbResponse::Pong
     ));
     let mut ws_request = format!("wss://{}/shamir/v1/ws", harness.addr())
@@ -326,7 +330,7 @@ async fn https_rest_matrix(harness: &Harness) {
     let (head, bytes) = post(harness, true, &ws_only, &ping).await;
     assert_eq!(status(&head), 403);
     assert!(matches!(
-        rmp_serde::from_slice::<DbResponse>(&bytes).expect("WS-only REST denial"),
+        shamir_query_types::wire::codec::wire_decode::<DbResponse>(&bytes).expect("WS-only REST denial"),
         DbResponse::Error { code, .. } if code == "token_channel_denied"
     ));
     let both = harness
@@ -335,7 +339,7 @@ async fn https_rest_matrix(harness: &Harness) {
     let (head, bytes) = post(harness, true, &both, &ping).await;
     assert_eq!(status(&head), 200);
     assert!(matches!(
-        rmp_serde::from_slice::<DbResponse>(&bytes).expect("both REST ping"),
+        shamir_query_types::wire::codec::wire_decode::<DbResponse>(&bytes).expect("both REST ping"),
         DbResponse::Pong
     ));
     let (mut socket, sid) = websocket(harness, true, &both).await;
@@ -356,7 +360,8 @@ async fn https_rest_matrix(harness: &Harness) {
     };
     let response = ResponseEnvelope::from_msgpack(&frame).expect("WSS response envelope");
     assert!(matches!(
-        rmp_serde::from_slice::<DbResponse>(&response.res).expect("WSS ping response"),
+        shamir_query_types::wire::codec::wire_decode::<DbResponse>(&response.res)
+            .expect("WSS ping response"),
         DbResponse::Pong
     ));
     tokio::time::timeout(DEADLINE, socket.close(None))
@@ -388,11 +393,12 @@ async fn https_rest_matrix(harness: &Harness) {
         },
     ];
     for request in unsupported {
-        let body = rmp_serde::to_vec_named(&request).expect("unsupported request");
+        let body =
+            shamir_query_types::wire::codec::wire_encode(&request).expect("unsupported request");
         let (head, bytes) = post(harness, true, &both, &body).await;
         assert_eq!(status(&head), 400);
         assert!(matches!(
-            rmp_serde::from_slice::<DbResponse>(&bytes).expect("not supported"),
+            shamir_query_types::wire::codec::wire_decode::<DbResponse>(&bytes).expect("not supported"),
             DbResponse::Error { code, .. } if code == "not_supported_over_rest"
         ));
     }
@@ -457,7 +463,7 @@ async fn http_and_https_channel_missing_header_and_query_token_are_unauthorized(
         let (head, body) = send_http(&harness, tls, &request).await;
         assert_eq!(status(&head), 200);
         assert!(matches!(
-            rmp_serde::from_slice::<DbResponse>(&body).expect("valid ping"),
+            shamir_query_types::wire::codec::wire_decode::<DbResponse>(&body).expect("valid ping"),
             DbResponse::Pong
         ));
         assert!(tokio::time::timeout(

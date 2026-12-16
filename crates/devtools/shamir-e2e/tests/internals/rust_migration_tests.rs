@@ -68,7 +68,7 @@ use shamir_client::schema_migration::{
     ApplicationMigrationSet, MigrationError, PrefixCoverage, SchemaMigrationAppliedEntry,
     SchemaMigrationErrorCode, SchemaMigrationTarget,
 };
-use shamir_client::{Client, ClientError, ConnectOptions};
+use shamir_client::{BodyCodec, Client, ClientError, ConnectOptions};
 
 use shamir_server::config::{
     Config, KdfConfig, ListenerConfig, ListenerKind, LoggingConfig, ProfileKind, TlsConfig,
@@ -183,17 +183,20 @@ async fn run_scenario() {
 
     let client: Client = tokio::time::timeout(
         REQUEST_TIMEOUT,
-        Box::pin(Client::connect(ConnectOptions {
-            addr,
-            server_name: "localhost".into(),
-            username: "admin".into(),
-            password: Zeroizing::new(password),
-            accept_new_host: true,
-            trusted_pin: None,
-            connect_timeout: None,
-            handshake_timeout: None,
-            request_timeout: Some(REQUEST_TIMEOUT),
-        })),
+        Box::pin(Client::connect_with_body_codec(
+            ConnectOptions {
+                addr,
+                server_name: "localhost".into(),
+                username: "admin".into(),
+                password: Zeroizing::new(password),
+                accept_new_host: true,
+                trusted_pin: None,
+                connect_timeout: None,
+                handshake_timeout: None,
+                request_timeout: Some(REQUEST_TIMEOUT),
+            }
+            .with_body_codec(BodyCodec::Numeric),
+        )),
     )
     .await
     .expect("client connect deadline")
@@ -409,14 +412,14 @@ async fn run_scenario() {
             local_id,
         } => {
             assert_eq!(*ordinal, 1, "drift reported at ordinal 1");
-            assert_eq!(journal_id, M1_ID, "the journal keeps the applied id");
+            assert_eq!(*journal_id, M1_ID, "the journal keeps the applied id");
             assert_eq!(
-                journal_checksum,
-                &set_full.checksums()[0],
+                *journal_checksum,
+                set_full.checksums()[0],
                 "the journal checksum is the UNMODIFIED applied body's"
             );
             assert_eq!(
-                local_id, M1_ID,
+                *local_id, M1_ID,
                 "the local set has the SAME id, a changed body"
             );
         }
@@ -540,17 +543,20 @@ async fn run_online_export_not_configured_scenario() {
 
     let client: Client = tokio::time::timeout(
         EXPORT_REQUEST_TIMEOUT,
-        Box::pin(Client::connect(ConnectOptions {
-            addr,
-            server_name: "localhost".into(),
-            username: "admin".into(),
-            password: Zeroizing::new(password),
-            accept_new_host: true,
-            trusted_pin: None,
-            connect_timeout: None,
-            handshake_timeout: None,
-            request_timeout: Some(EXPORT_REQUEST_TIMEOUT),
-        })),
+        Box::pin(Client::connect_with_body_codec(
+            ConnectOptions {
+                addr,
+                server_name: "localhost".into(),
+                username: "admin".into(),
+                password: Zeroizing::new(password),
+                accept_new_host: true,
+                trusted_pin: None,
+                connect_timeout: None,
+                handshake_timeout: None,
+                request_timeout: Some(EXPORT_REQUEST_TIMEOUT),
+            }
+            .with_body_codec(BodyCodec::Numeric),
+        )),
     )
     .await
     .expect("client connect deadline")

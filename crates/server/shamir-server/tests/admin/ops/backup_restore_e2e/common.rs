@@ -220,7 +220,7 @@ where
     R: tokio::io::AsyncRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
 {
-    let bytes = rmp_serde::to_vec_named(req).unwrap();
+    let bytes = shamir_query_types::wire::codec::wire_encode(req).unwrap();
     let envelope = RequestEnvelope::new(sid, Some(rid), bytes);
     write_frame(w, &envelope.to_msgpack().unwrap())
         .await
@@ -233,7 +233,7 @@ where
     .unwrap()
     .unwrap();
     let resp = ResponseEnvelope::from_msgpack(&resp_bytes).unwrap();
-    rmp_serde::from_slice(&resp.res).unwrap()
+    shamir_query_types::wire::codec::wire_decode::<DbResponse>(&resp.res).unwrap()
 }
 
 pub(crate) fn create_table_req(name: &str) -> DbRequest {

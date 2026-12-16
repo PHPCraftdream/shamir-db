@@ -16,6 +16,7 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::val::lit;
 use shamir_query_types::batch::BatchRequest;
 use shamir_query_types::durability::{DurabilityOverride, WalCommitTier};
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use shamir_types::types::value::QueryValue;
 
@@ -97,12 +98,12 @@ async fn send(
         db: "app".into(),
         batch,
     };
-    let bytes = rmp_serde::to_vec_named(&request).unwrap();
+    let bytes = wire_encode(&request).unwrap();
     let response = handler
         .handle(session, &bytes, &ConnectionServices::without_push(0))
         .await
         .unwrap();
-    rmp_serde::from_slice(&response).unwrap()
+    wire_decode(&response).unwrap()
 }
 
 #[tokio::test]
@@ -252,12 +253,12 @@ async fn interactive_tx_execute_audits_successful_alter_before_failure_and_rollb
         tx_handle: handle,
         batch: batch.build(),
     };
-    let bytes = rmp_serde::to_vec_named(&request).unwrap();
+    let bytes = wire_encode(&request).unwrap();
     let response = handler
         .handle(&session, &bytes, &ConnectionServices::without_push(0))
         .await
         .unwrap();
-    let response: DbResponse = rmp_serde::from_slice(&response).unwrap();
+    let response: DbResponse = wire_decode(&response).unwrap();
     assert!(matches!(response, DbResponse::Error { ref code, .. } if code == "unknown_db"));
     assert_eq!(appender.0.lock().len(), 1);
     assert!(matches!(

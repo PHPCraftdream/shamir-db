@@ -13,21 +13,26 @@
  * AFTER the send (so a lookalike at a non-subscription alias was not
  * excluded), ids lost their exact u64 width, and a legacy named grant of
  * a default-off server was silently accepted as a grant-shaped value.
+ * default_named_request_bytes_unchanged is retained only as a legacy register marker.
  */
 
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { Socket, Platform } from '../../core/support/platform.js';
-import { encode, decode } from '../../core/protocol/framing.js';
+import { encode } from '../../core/protocol/framing.js';
 import { WsFramer } from '../../core/protocol/framing.js';
 import { ShamirClient } from '../../core/client/client.js';
-import type { BodyCodec } from '../../core/types/connection.js';
 import { StrictReader, type WireValue } from '../../core/support/wire-dict/primitives/reader.js';
 import { WireWriter } from '../../core/support/wire-dict/primitives/writer.js';
 import { decodeDbRequest } from '../../core/support/wire-dict/root/request.js';
 import { decodeDbResponse } from '../../core/support/wire-dict/root/response.js';
 import { ApiToken } from '../../entry/api-token.js';
-import { decodeTokenFrame, decodeTokenPayload, encodeTokenPayload } from '../../core/protocol/token/ws.js';
+import { encodeTokenPayload } from '../../core/protocol/token/ws.js';
+import { decodeRequestEnvelope } from '../../core/support/wire-dict/adapters/impl/c4d/session-envelope.js';
+import {
+  mockSessionEnvelope,
+  numericResponseEnvelope,
+} from '../../core/support/wire-dict/__tests__/numeric-envelope.js';
 import { createTokenWsClient } from '../../entry/ws/token-ws-client.js';
 import { TokenTransportError } from '../../core/protocol/token/errors.js';
 import type { TokenSocket, TokenSocketCloseEvent, TokenPlatform } from '../../platform/token/types.js';
@@ -153,16 +158,14 @@ type ClientCtor = new (
   normalizedUser?: string,
   channelBinding?: unknown,
   trustedPin?: Uint8Array,
-  bodyCodec?: BodyCodec,
 ) => ShamirClient;
 
-function buildClient(socket: FakeSocket, bodyCodec?: BodyCodec): ShamirClient {
+function buildClient(socket: FakeSocket): ShamirClient {
   const framer = new WsFramer(socket);
   const Ctor = ShamirClient as unknown as ClientCtor;
   return new Ctor(
     fakePlatform(), framer, new Uint8Array(32), new Uint8Array(32), BigInt(0),
     undefined, undefined, undefined, undefined, undefined, undefined, undefined,
-    bodyCodec,
   );
 }
 
@@ -186,16 +189,16 @@ function sentFrame(socket: FakeSocket): Uint8Array {
 
 /** Split the last sent frame as production wrote it and return `{rid, req}`. */
 function lastRequest(socket: FakeSocket): { rid: number; req: Uint8Array } {
-  const envelope = decode(sentFrame(socket).subarray(4)) as Record<string, unknown>;
-  const rid = envelope.rid;
+  const envelope = decodeRequestEnvelope(sentFrame(socket).subarray(4));
+  const rid = envelope.requestId;
   if (typeof rid !== 'number' || !Number.isSafeInteger(rid) || rid < 0) {
     throw new Error(`sent frame envelope carries no numeric rid: ${String(rid)}`);
   }
-  return { rid, req: envelope.req as Uint8Array };
+  return { rid, req: envelope.req };
 }
 
 function reply(socket: FakeSocket, rid: number, res: Uint8Array): void {
-  socket.pushFrame(encode({ rid, res }));
+  socket.pushFrame(numericResponseEnvelope(rid, res));
 }
 
 const hexOfBytes = (bytes: Uint8Array): string =>
@@ -233,17 +236,20 @@ class TokenWireSocket implements TokenSocket {
   async close(): Promise<void> {}
   send(data: Uint8Array): void {
     this.frames.push(data);
-    const outer = decodeTokenFrame(data);
-    const req = outer.req as Uint8Array;
-    if (this.responder) this.responder(outer.rid as number, req);
+    const outer = decodeRequestEnvelope(data);
+    if (outer.requestId === undefined) throw new Error('token request envelope has no rid');
+    if (this.responder) this.responder(outer.requestId, outer.req);
   }
   onMessage(handler: (data: Uint8Array) => void): void { this.message = handler; for (const frame of this.early.splice(0)) handler(frame); }
   onClose(_handler: (event: TokenSocketCloseEvent) => void): void {}
   onRespond(responder: (rid: number, req: Uint8Array) => void): void { this.responder = responder; }
-  receive(value: unknown): void { const data = encodeTokenPayload(value); if (this.message) this.message(data); else this.early.push(data); }
+  receive(value: unknown): void {
+    const data = mockSessionEnvelope(value) ?? encodeTokenPayload(value);
+    if (this.message) this.message(data); else this.early.push(data);
+  }
 }
 
-async function openTokenClient(socket: TokenWireSocket, bodyCodec?: BodyCodec) {
+async function openTokenClient(socket: TokenWireSocket) {
   const token = ApiToken.from(`shk1.${'A'.repeat(21)}A.${'A'.repeat(42)}A`);
   const platform: TokenPlatform = {
     runtime: 'node',
@@ -252,7 +258,7 @@ async function openTokenClient(socket: TokenWireSocket, bodyCodec?: BodyCodec) {
     async close() {},
   };
   return createTokenWsClient(
-    { auth: 'token', channel: 'ws', token, url: 'wss://example.test', ...(bodyCodec !== undefined ? { bodyCodec } : {}) },
+    { auth: 'token', channel: 'ws', token, url: 'wss://example.test' },
     () => platform,
     async () => {
       socket.receive({ ok: true, sid: new Uint8Array(32).fill(1), expires_at_ns: 1n });
@@ -268,8 +274,8 @@ function liveBatch(db: { batch(): Batch }, alias: string): Batch {
 
 // ─── native tests ────────────────────────────────────────────────────────────
 
-describe('native numeric dial (public ShamirClient path)', () => {
-  it('default_named_request_bytes_unchanged: the default dial still sends named bytes and decodes a named reply', async () => {
+describe('native numeric-only client (public ShamirClient path)', () => {
+  it('every_session_request_uses_the_numeric_root_adapters', async () => {
     // OLD behavior (guard): named bytes, generic named decode, handle from
     // the strict named grant reader.
     const socket = new FakeSocket();
@@ -279,25 +285,17 @@ describe('native numeric dial (public ShamirClient path)', () => {
     const pending = db.runLive(batch);
     await Promise.resolve();
     const { rid, req } = lastRequest(socket);
-    const decoded = decode(req) as Record<string, unknown>;
-    expect(decoded.op).toBe('execute'); // string-keyed NAMED body
-    reply(socket, rid, encode({
-      kind: 'batch',
-      response: {
-        id: 1,
-        results: { a: { records: [], value: { subscription_grant: true, sources_count: 1, sub: 7 } } },
-        execution_plan: [],
-        execution_time_us: 1,
-      },
-    }));
+    const decoded = decodeDbRequest(req) as Record<string, unknown>;
+    expect(decoded.op).toBe('execute');
+    reply(socket, rid, numericBatchReply({ a: resultSlot(vectorValue('subresultvalue-grant-active')) }));
     const live = await pending;
     expect(live.subs.a?.subId).toBe(7);
     await client.close();
   });
 
-  it('numeric_request_bytes_go_through_the_root_adapters: the opted-in dial encodes the execute body numerically', async () => {
+  it('execute_uses_numeric_root_encoding_by_construction', async () => {
     const socket = new FakeSocket();
-    const client = buildClient(socket, 'numeric');
+    const client = buildClient(socket);
     const pending = client.execute('app', { id: 1, queries: { r: { from: 'users' } } });
     await Promise.resolve();
     const { rid, req } = lastRequest(socket);
@@ -318,7 +316,7 @@ describe('native numeric dial (public ShamirClient path)', () => {
 
   it('a_named_reply_to_a_numeric_request_is_refused_fail_closed: legacy named grant never negotiates', async () => {
     const socket = new FakeSocket();
-    const client = buildClient(socket, 'numeric');
+    const client = buildClient(socket);
     const db = client.db('app');
     const pending = db.runLive(liveBatch(db, 'a'));
     await Promise.resolve();
@@ -341,7 +339,7 @@ describe('native numeric dial (public ShamirClient path)', () => {
     // OLD behavior: no numeric reply could be decoded at all (string `kind`
     // guard), so no handle could ever be claimed by the public path.
     const socket = new FakeSocket();
-    const client = buildClient(socket, 'numeric');
+    const client = buildClient(socket);
     const db = client.db('app');
     const batch = db.batch().add('ok', subscribe([{ store: 'main', table: 'users' }])).add('cap', subscribe([{ store: 'main', table: 'users' }]));
     const pending = db.runLive(batch);
@@ -367,7 +365,7 @@ describe('native numeric dial (public ShamirClient path)', () => {
     // OLD behavior: ids were read through the generic named decode and the
     // legacy grant reader with no width contract beyond safe numbers.
     const socket = new FakeSocket();
-    const client = buildClient(socket, 'numeric');
+    const client = buildClient(socket);
     const db = client.db('app');
     const big = 9007199254740993n; // 2^53 + 1
     const batch = db.batch()
@@ -393,7 +391,7 @@ describe('native numeric dial (public ShamirClient path)', () => {
     // reader with the expectation checked only when the alias matched, so
     // a perfect lookalike at an unrelated alias could not be excluded.
     const socket = new FakeSocket();
-    const client = buildClient(socket, 'numeric');
+    const client = buildClient(socket);
     const db = client.db('app');
     const batch = db.batch().add('a', subscribe([{ store: 'main', table: 'users' }]));
     const pending = db.runLive(batch);
@@ -414,7 +412,7 @@ describe('native numeric dial (public ShamirClient path)', () => {
 
   it('a_nested_alias_inherits_nothing_from_the_top_level_expectations', async () => {
     const socket = new FakeSocket();
-    const client = buildClient(socket, 'numeric');
+    const client = buildClient(socket);
     const db = client.db('app');
     const batch = db.batch()
       .add('a', subscribe([{ store: 'main', table: 'users' }]))
@@ -438,16 +436,16 @@ describe('native numeric dial (public ShamirClient path)', () => {
 
   it('two_pending_rids_with_different_expectations_interleave: each rid is checked against its own request', async () => {
     const socket = new FakeSocket();
-    const client = buildClient(socket, 'numeric');
+    const client = buildClient(socket);
     const first = client.execute('app', { id: 1, queries: { a: { subscribe: [{ table: 'users' }] } } });
     const second = client.execute('app', { id: 2, queries: { u: { unsubscribe: 7 } } });
     await Promise.resolve();
     const frames = socket.sent.map((bytes) =>
       // Strip the 4-byte length prefix `WsFramer.send` prepends.
-      decode(bytes.subarray(4)) as Record<string, unknown>,
+      decodeRequestEnvelope(bytes.subarray(4)),
     );
-    const ridSubscribe = frames[0]?.rid as number;
-    const ridUnsub = frames[1]?.rid as number;
+    const ridSubscribe = frames[0]?.requestId as number;
+    const ridUnsub = frames[1]?.requestId as number;
     expect(ridUnsub).not.toBe(ridSubscribe);
     // Reverse completion order: the unsubscribe echo FIRST.
     reply(socket, ridUnsub, numericBatchReply({ u: resultSlot(vectorValue('subresultvalue-unsubscribe-seven')) }));
@@ -460,7 +458,7 @@ describe('native numeric dial (public ShamirClient path)', () => {
 
   it('a_sources_count_mismatch_refuses_the_whole_request', async () => {
     const socket = new FakeSocket();
-    const client = buildClient(socket, 'numeric');
+    const client = buildClient(socket);
     const db = client.db('app');
     // Two sources requested; the shared vector echoes ONE.
     const batch = db.batch().add('a', subscribe([{ store: 'main', table: 'users' }, { store: 'main', table: 'items' }]));
@@ -477,7 +475,7 @@ describe('native numeric dial (public ShamirClient path)', () => {
     // variants into its own request copy; the caller's batch — reused by a
     // named-mode retry or a second send — must come out byte-identical.
     const socket = new FakeSocket();
-    const client = buildClient(socket, 'numeric');
+    const client = buildClient(socket);
     const batch = {
       id: 1,
       queries: {
@@ -571,7 +569,7 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
     // encoder fed the adapter named form directly (an independent numeric
     // byte oracle, not a structural check of an intermediate object).
     const socket = new FakeSocket();
-    const client = buildClient(socket, 'numeric');
+    const client = buildClient(socket);
     const pending = client.execute('app', { id: 1, queries: { r: Query.from('users').limit(5).offset(10).build() } });
     await Promise.resolve();
     const { rid, req } = lastRequest(socket);
@@ -600,7 +598,7 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
 
   it('insert_discriminates_on_insert_into', async () => {
     const socket = new FakeSocket();
-    const client = buildClient(socket, 'numeric');
+    const client = buildClient(socket);
     const pending = client.execute('app', { id: 1, queries: { i: insert('users', [{ a: 1 }]) } });
     await Promise.resolve();
     const op = decodedOp(sentRequest(socket), 'i') as { variant?: unknown };
@@ -628,7 +626,7 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
 
   it('set_without_update_discriminates_on_set: the upsert keeps its own variant', async () => {
     const socket = new FakeSocket();
-    const client = buildClient(socket, 'numeric');
+    const client = buildClient(socket);
     const pending = client.execute('app', { id: 1, queries: { s: upsert('users', 1, { a: 1 }) } });
     await Promise.resolve();
     const op = decodedOp(sentRequest(socket), 's') as { variant?: unknown };
@@ -658,7 +656,7 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
     // adapter form, so the assertion is on BYTES, not on the bridge's own
     // output shape.
     const socket = new FakeSocket();
-    const client = buildClient(socket, 'numeric');
+    const client = buildClient(socket);
     const pending = client.execute('app', { id: 1, queries: { r: Query.from('users').where(filter.eq('a', 1)).build() } });
     await Promise.resolve();
     const { rid, req } = lastRequest(socket);
@@ -687,7 +685,7 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
 
   it('nested_batch_entry_and_its_inner_queries_get_the_same_rule', async () => {
     const socket = new FakeSocket();
-    const client = buildClient(socket, 'numeric');
+    const client = buildClient(socket);
     const pending = client.execute('app', {
       id: 1,
       queries: { n: { batch: { id: 2, queries: { inner: Query.from('users').build() } } } },
@@ -706,7 +704,7 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
 
   it('an_entry_with_two_competing_discriminators_is_untagged_and_refused_with_nothing_sent', async () => {
     const socket = new FakeSocket();
-    const client = buildClient(socket, 'numeric');
+    const client = buildClient(socket);
     const pending = client.execute('app', {
       id: 1,
       queries: { x: { from: 'users', insert_into: 'users' } },
@@ -718,7 +716,7 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
 
   it('an_entry_with_no_discriminator_is_untagged_and_refused_with_nothing_sent', async () => {
     const socket = new FakeSocket();
-    const client = buildClient(socket, 'numeric');
+    const client = buildClient(socket);
     const pending = client.execute('app', { id: 1, queries: { x: { limit: 5 } } });
     await expect(pending).rejects.toThrow(TypeError);
     expect(socket.sent).toHaveLength(0);
@@ -731,7 +729,7 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
     // user field literally named `entries` stays a field. The expected frame
     // comes from the production root encoder fed that map form directly.
     const socket = new FakeSocket();
-    const client = buildClient(socket, 'numeric');
+    const client = buildClient(socket);
     const pending = client.execute('app', {
       id: 1,
       queries: { i: insert('users', [{ a: 1, entries: [1, 2] }]) },
@@ -770,7 +768,7 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
     // A `QueryRecord` Direct map decodes as `{entries:[…]}`; the public
     // projection returns the user's OWN fields, never the wrapper.
     const socket = new FakeSocket();
-    const client = buildClient(socket, 'numeric');
+    const client = buildClient(socket);
     const pending = client.execute('app', { id: 1, queries: { r: Query.from('users').build() } });
     await Promise.resolve();
     const { rid } = lastRequest(socket);
@@ -786,19 +784,19 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
 
 // ─── token WS tests ──────────────────────────────────────────────────────────
 
-describe('token WebSocket numeric dial (public createTokenWsClient path)', () => {
-  it('default_named_request_bytes_unchanged: named token requests keep the named body', async () => {
+describe('token WebSocket numeric-only client (public createTokenWsClient path)', () => {
+  it('every_token_request_uses_numeric_root_encoding_by_construction', async () => {
     const socket = new TokenWireSocket();
     socket.onRespond((rid) => {
-      socket.receive({ rid, res: encodeTokenPayload({ kind: 'batch', response: { id: 1, results: { read: { records: [] } }, execution_plan: [], execution_time_us: 1 } }) });
+      socket.receive({ rid, res: numericBatchReply({ read: rowSlot([]) }) });
     });
     const client = await openTokenClient(socket);
     await client.executeWithTouch('app', Batch.create().add('read', { from: 'users' }).build());
-    const outer = decodeTokenFrame(socket.frames[0] as Uint8Array);
-    const req = decodeTokenPayload(outer.req as Uint8Array) as Record<string, unknown>;
+    const outer = decodeRequestEnvelope(socket.frames[0] as Uint8Array);
+    const req = decodeDbRequest(outer.req) as Record<string, unknown>;
     expect(req.op).toBe('execute');
     const queries = (req.batch as { queries: Record<string, Record<string, unknown>> }).queries;
-    expect(typeof queries.read?.['from']).toBe('string');
+    expect((queries.read?.op as { variant?: string }).variant).toBe('from');
     await client.close();
   });
 
@@ -826,7 +824,7 @@ describe('token WebSocket numeric dial (public createTokenWsClient path)', () =>
       replies.push(body);
       socket.receive({ rid, res: body });
     });
-    const client = await openTokenClient(socket, 'numeric');
+    const client = await openTokenClient(socket);
     const db = client.db('app');
     const batch = db.batch().add('ok', subscribe([{ store: 'main', table: 'users' }])).add('cap', subscribe([{ store: 'main', table: 'users' }]));
     try {
@@ -859,7 +857,7 @@ describe('token WebSocket numeric dial (public createTokenWsClient path)', () =>
         },
       }) });
     });
-    const client = await openTokenClient(socket, 'numeric');
+    const client = await openTokenClient(socket);
     const db = client.db('app');
     const pending = db.runLive(db.batch().add('ok', subscribe([{ store: 'main', table: 'users' }])));
     // The token client deliberately masks reply-decode failure detail
@@ -876,7 +874,7 @@ describe('token WebSocket numeric dial (public createTokenWsClient path)', () =>
     socket.onRespond((rid) => {
       socket.receive({ rid, res: numericBatchReply({ bye: resultSlot(vectorValue('subresultvalue-unsubscribe-max')) }) });
     });
-    const client = await openTokenClient(socket, 'numeric');
+    const client = await openTokenClient(socket);
     const db = client.db('app');
     let live: TokenLiveResult;
     try {

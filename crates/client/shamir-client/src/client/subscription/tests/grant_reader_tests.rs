@@ -238,6 +238,20 @@ fn large_sub_id_is_exact() {
     );
 }
 
+/// A legacy named map in the numeric designated value slot is refused by
+/// the same request-directed slot reader used before response projection.
+#[test]
+fn legacy_named_map_in_numeric_grant_slot_is_refused() {
+    let body = hex_bytes(
+        "810381008400070181a1738201900483b2737562736372697074696f6e5f6772616e74c3ad736f75726365735f636f756e7401a37375620702900405",
+    );
+    let error = check(&body, &subscribe_request("s", 1)).expect_err("legacy map in grant slot");
+    assert!(
+        matches!(&error, crate::error::ClientError::Protocol(_)),
+        "legacy map passed strict slot reader: {error}"
+    );
+}
+
 /// A named reply keeps the legacy path byte-identical: no strict slot
 /// enforcement, no grants.
 #[test]

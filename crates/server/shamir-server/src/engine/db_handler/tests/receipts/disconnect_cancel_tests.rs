@@ -29,6 +29,7 @@ use shamir_db::engine::table::TableConfig;
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::write::{doc, Insert};
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use shamir_tx::{CancelHandle, CancelState};
 use tokio::sync::oneshot;
@@ -143,14 +144,14 @@ async fn enrolled_mutation_refused_during_authorization_answers_the_real_refusal
         db: "app".into(),
         batch: batch.build(),
     };
-    let bytes = rmp_serde::to_vec_named(&request).unwrap();
+    let bytes = wire_encode(&request).unwrap();
     let wire = tokio::time::timeout(BOUND, async {
         let conn = ConnectionServices::without_push(0);
         handler.handle(&session, &bytes, &conn).await.unwrap()
     })
     .await
     .expect("the refused batch must return while the worker finishes (bounded)");
-    let response: DbResponse = rmp_serde::from_slice(&wire).unwrap();
+    let response: DbResponse = wire_decode(&wire).unwrap();
     let DbResponse::Error { code, message } = response else {
         panic!("an unauthorized write must be refused, got: {response:?}");
     };

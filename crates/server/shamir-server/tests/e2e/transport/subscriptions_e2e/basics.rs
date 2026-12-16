@@ -4,8 +4,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use shamir_connect::common::push_envelope::PushKind;
 use shamir_connect::server::dispatch::RequestHandler;
+use shamir_query_types::subscription_wire::{decode_subscription_data, PushKind, SubscriptionData};
 
 use shamir_query_builder::batch::subscribe::{SourceBuilder, Subscribe};
 use shamir_query_builder::batch::Batch;
@@ -43,11 +43,10 @@ async fn basic_subscribe_yields_event_on_insert() {
     sb.id(1);
     sb.subscribe("m", sub_op);
 
+    let request = execute_built("app", sb.build());
     let resp = unwrap_batch(decode(
-        &handler
-            .handle(&s, &encode(&execute_built("app", sb.build())), &conn)
-            .await
-            .unwrap(),
+        &request,
+        &handler.handle(&s, &encode(&request), &conn).await.unwrap(),
     ));
     let sub_id = sub_id_of(&resp, "m");
     assert_eq!(registry.count(), 1);
@@ -69,7 +68,7 @@ async fn basic_subscribe_yields_event_on_insert() {
     let env = next_event_for(&mut rx, sub_id, Duration::from_millis(500))
         .await
         .expect("no Event push captured");
-    assert_eq!(env.push, PushKind::Event);
+    assert_eq!(env.kind, PushKind::Event);
     assert_eq!(env.sub, sub_id);
 
     // Regression guard: the unfiltered Put path must also ship a de-interned
@@ -77,10 +76,14 @@ async fn basic_subscribe_yields_event_on_insert() {
     // back to raw interned-key msgpack, the msgpack decode below will lose
     // `value` and this assertion will catch it.
     let data_bytes = env.data.as_ref().expect("Event frame missing data");
-    let payload: shamir_types::types::value::QueryValue =
-        rmp_serde::from_slice(data_bytes).expect("Event data is not msgpack QueryValue");
-    let value = payload
-        .get("value")
+    let SubscriptionData::Records(record) =
+        decode_subscription_data(data_bytes).expect("Event data is not numeric SubscriptionData")
+    else {
+        panic!("Event data is not a Records payload");
+    };
+    let value = record
+        .value
+        .as_ref()
         .expect("Event payload missing `value` field (interner-decode bug?)");
     let obj = value
         .as_object()
@@ -135,11 +138,10 @@ async fn filter_drops_unmatched_events() {
     let mut sb = Batch::new();
     sb.id(1);
     sb.subscribe("m", sub_op);
+    let request = execute_built("app", sb.build());
     let resp = unwrap_batch(decode(
-        &handler
-            .handle(&s, &encode(&execute_built("app", sb.build())), &conn)
-            .await
-            .unwrap(),
+        &request,
+        &handler.handle(&s, &encode(&request), &conn).await.unwrap(),
     ));
     let sub_id = sub_id_of(&resp, "m");
 
@@ -184,7 +186,7 @@ async fn filter_drops_unmatched_events() {
     let env = next_event_for(&mut rx, sub_id, Duration::from_millis(500))
         .await
         .expect("Delete-only subscription missed the delete Event");
-    assert_eq!(env.push, PushKind::Event);
+    assert_eq!(env.kind, PushKind::Event);
     assert_eq!(env.sub, sub_id);
 }
 
@@ -210,11 +212,10 @@ async fn multi_repo_subscribe_rejected() {
     sb.id(1);
     sb.subscribe("m", op);
 
+    let request = execute_built("app", sb.build());
     let resp = decode(
-        &handler
-            .handle(&s, &encode(&execute_built("app", sb.build())), &conn)
-            .await
-            .unwrap(),
+        &request,
+        &handler.handle(&s, &encode(&request), &conn).await.unwrap(),
     );
     match resp {
         DbResponse::Error { code, .. } => {

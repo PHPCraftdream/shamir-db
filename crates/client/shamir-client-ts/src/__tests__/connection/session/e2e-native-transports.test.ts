@@ -15,7 +15,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 
 import type { ShamirClient } from '../../../index.js';
-import { connect, resume, Query, Batch } from '../../../index.js';
+import { connect, resume, Query, Batch, filter, write } from '../../../index.js';
 import {
   SERVER_AVAILABLE,
   HOST,
@@ -80,6 +80,38 @@ describe.skipIf(!SERVER_AVAILABLE)(
       const ids = resp.results.r.records.map((r) => String(r.id)).sort();
       expect(ids).toEqual(['n1', 'n2']);
     }
+
+    it('numeric wire matrix public API returns typed filtered and projected rows', async () => {
+      const db = await setupDb(admin!, 'wire_matrix_ts', ['items']);
+      await br(await Batch.create('wire-matrix-insert')
+        .add('put', write.insert('items', {
+          id: 'wire-a5',
+          marker: 'selected',
+          wide: '18446744073709551615',
+          payload: new Uint8Array([0, 127, 255]) as never,
+        }))
+        .execute(admin!, db));
+      await br(await Batch.create('wire-matrix-other')
+        .add('put', write.insert('items', {
+          id: 'wire-other',
+          marker: 'not-selected',
+          wide: '1',
+          payload: new Uint8Array([1]) as never,
+        }))
+        .execute(admin!, db));
+      const response = br(await Batch.create('wire-matrix-filtered')
+        .add('selected', Query.from('items')
+          .where(filter.eq('marker', 'selected'))
+          .select(['id', 'marker', 'wide', 'payload']))
+        .execute(admin!, db));
+      expect(response.results.selected.records).toHaveLength(1);
+      expect(response.results.selected.records[0]).toMatchObject({
+        id: 'wire-a5',
+        marker: 'selected',
+        wide: '18446744073709551615',
+      });
+      expect(response.results.selected.records[0].payload).toEqual(new Uint8Array([0, 127, 255]));
+    }, 30_000);
 
     it('session over TCP+TLS: ping and a small query', async () => {
       await smallQuery(admin!, 'native_tcp');

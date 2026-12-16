@@ -127,8 +127,8 @@ async fn hold_granted_activation(
             db_name: "test_db",
             batch: &batch,
             actor: Actor::System,
-            codec: BodyCodec::Named,
-            selector: CohortSelector::DEFAULT,
+            codec: BodyCodec::Numeric,
+            selector: CohortSelector::opted_in(),
         },
         &mut response,
     )
@@ -136,8 +136,8 @@ async fn hold_granted_activation(
     assert!(!activation.failed(), "the granted subscribe activates");
     let final_response = DbResponse::Batch { response };
     let (encoded, projected) =
-        encode_activation_reply(&final_response, Some(&activation), BodyCodec::Named);
-    assert!(!projected, "the named/default-off path never projects");
+        encode_activation_reply(&final_response, Some(&activation), BodyCodec::Numeric);
+    assert!(projected, "the Numeric acknowledgement uses typed grants");
     (final_response, activation, encoded.expect("encode reply"))
 }
 
@@ -151,7 +151,7 @@ async fn ack_at_the_exact_measured_limit_is_accepted_gate_released_slot_stays() 
         let refusal = finalize_reply(
             &final_response,
             Some(&mut activation),
-            BodyCodec::Named,
+            BodyCodec::Numeric,
             false,
             limit,
             None,
@@ -160,7 +160,7 @@ async fn ack_at_the_exact_measured_limit_is_accepted_gate_released_slot_stays() 
             refusal.is_none(),
             "a cap exactly equal to the measured length accepts the ack"
         );
-        let stashed = take_stashed_serialized_response(BodyCodec::Named)
+        let stashed = take_stashed_serialized_response(BodyCodec::Numeric)
             .expect("the accepted ack is stashed for the writer");
         assert_eq!(
             stashed, encoded,
@@ -203,7 +203,7 @@ async fn ack_one_byte_over_the_measured_limit_refuses_and_cleans_every_reservati
         let refusal = finalize_reply(
             &final_response,
             Some(&mut activation),
-            BodyCodec::Named,
+            BodyCodec::Numeric,
             false,
             limit,
             None,
@@ -213,11 +213,12 @@ async fn ack_one_byte_over_the_measured_limit_refuses_and_cleans_every_reservati
         };
         assert_eq!(code, "result_too_large");
         assert!(
-            take_stashed_serialized_response(BodyCodec::Named).is_none(),
+            take_stashed_serialized_response(BodyCodec::Numeric).is_none(),
             "the rejected payload is never stashed for emission"
         );
         assert!(
-            crate::db_handler::subscribe_handler::take_projected_reply(BodyCodec::Named).is_none(),
+            crate::db_handler::subscribe_handler::take_projected_reply(BodyCodec::Numeric)
+                .is_none(),
             "nothing is handed off to the reply assembly"
         );
     }))

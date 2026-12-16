@@ -17,6 +17,7 @@ use shamir_query_builder::doc;
 use shamir_query_builder::wire::admin::get_record;
 use shamir_query_builder::write::insert;
 use shamir_query_types::read::QueryRecord;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use shamir_types::types::record_id::RecordId;
 
@@ -89,13 +90,13 @@ fn get_record_req(id: RecordId) -> DbRequest {
 }
 
 async fn send(handler: &ShamirDbHandler, session: &Session, request: DbRequest) -> DbResponse {
-    let bytes = rmp_serde::to_vec_named(&request).expect("encode request");
+    let bytes = wire_encode(&request).expect("encode request");
     let conn = ConnectionServices::without_push(0);
     let response = tokio::time::timeout(CALL_TIMEOUT, handler.handle(session, &bytes, &conn))
         .await
         .expect("handle must complete within the 120s bound")
         .expect("handle must succeed");
-    rmp_serde::from_slice(&response).expect("decode response")
+    wire_decode(&response).expect("decode response")
 }
 
 #[tokio::test]

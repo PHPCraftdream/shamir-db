@@ -15,8 +15,8 @@ use shamir_connect::server::TokenSessionStore;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::query::Query;
 use shamir_query_types::filter::FilterValue;
-use shamir_query_types::wire::codec::wire_decode;
-use shamir_query_types::wire::preflight::{sniff_root, BodyCodec};
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
+use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::CURRENT_QUERY_LANG_VERSION;
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use tempfile::TempDir;
@@ -165,17 +165,17 @@ fn peer() -> PeerInfo {
 }
 
 /// Encodes a valid `DbRequest::Execute` with the crate's real builder
-/// (the named request encoder this lane seeds from).
+/// and strict numeric wire encoder.
 pub(crate) fn execute_request() -> Vec<u8> {
     let mut b = Batch::new();
     b.id("v");
     b.query("all", Query::from("items"));
-    let req = DbRequest::Execute {
+    let request = DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: String::from("prod"),
         batch: b.build(),
     };
-    rmp_serde::to_vec_named(&req).expect("encode valid request")
+    wire_encode(&request).expect("encode valid numeric request")
 }
 
 /// What the recording handler observed and what the executor returned.
@@ -204,12 +204,11 @@ impl RecordingExecutor {
         self.calls.load(Ordering::SeqCst)
     }
 
-    /// Canonical `rmp_serde` re-encoding of the most recently observed
-    /// request.
+    /// Canonical numeric re-encoding of the most recently observed request.
     pub(crate) fn last_request_canonical(&self) -> Vec<u8> {
         let requests = self.requests.lock().expect("requests lock");
         let last = requests.last().expect("native handler recorded a request");
-        rmp_serde::to_vec_named(last).expect("re-encode observed request canonically")
+        wire_encode(last).expect("re-encode observed request canonically")
     }
 }
 
@@ -287,12 +286,9 @@ pub(crate) async fn execute_bounded(
             hex_head(&body)
         ),
     };
-    // A refusal is encoded in the codec its body classified as: numeric
-    // bodies answer numeric, everything else (named, unclassifiable) named.
-    let response = match sniff_root(&outcome.body) {
-        Ok(BodyCodec::Numeric) => wire_decode::<DbResponse>(&outcome.body).ok(),
-        _ => rmp_serde::from_slice::<DbResponse>(&outcome.body).ok(),
-    };
+    // Refusals from these strict numeric request fixtures are decoded only
+    // through the numeric wire contract.
+    let response = wire_decode::<DbResponse>(&outcome.body).ok();
     ExecuteOutcome {
         status: outcome.status,
         response,
@@ -310,31 +306,32 @@ pub(crate) async fn execute(
     execute_bounded(executor, grant, case, body, EXEC_BOUND).await
 }
 
-/// Deep request bytes WITHOUT building a deep Rust value: a real
-/// producer-encoded depth-1 request is spliced with raw repeated
-/// fixarray(1) markers around the producer's own null leaf, so no
-/// recursive `FilterValue` is constructed, cloned, serialized or
-/// dropped beyond depth 1 and the bytes grow iteratively.
+/// Producer-encoded numeric request nested iteratively in the encoded filter
+/// region; no deep Rust filter value is constructed or dropped.
 pub(crate) fn spliced_nested_execute_request(depth: usize) -> Vec<u8> {
     let shallow = nested_execute_request(1);
-    let needle = [0x91_u8, 0xc0_u8]; // fixarray(1) + Null leaf
+    assert!(
+        assert_producer_bytes(&shallow),
+        "depth-1 request must be valid numeric wire"
+    );
+    let needle = [0x81_u8, 0x06_u8, 0x91_u8, 0x00_u8];
     let hits: Vec<usize> = shallow
-        .windows(2)
+        .windows(needle.len())
         .enumerate()
-        .filter(|(_, w)| *w == needle)
+        .filter(|(_, window)| *window == needle)
         .map(|(at, _)| at)
         .collect();
     assert_eq!(
         hits.len(),
         1,
-        "depth-1 producer request must contain exactly one array+null filter value"
+        "numeric FilterValue::Array leaf must be unique"
     );
-    let at = hits[0];
-    let mut out = Vec::with_capacity(shallow.len() - 2 + depth + 1);
+    let at = hits[0] + 3;
+    let mut out = Vec::with_capacity(shallow.len() + depth + 1);
     out.extend_from_slice(&shallow[..at]);
     out.extend(std::iter::repeat_n(0x91_u8, depth));
-    out.push(0xc0_u8);
-    out.extend_from_slice(&shallow[at + 2..]);
+    out.push(0x00);
+    out.extend_from_slice(&shallow[at + 1..]);
     out
 }
 
@@ -348,41 +345,119 @@ pub(crate) fn hex_head(input: &[u8]) -> String {
     out
 }
 
-// Offset helpers for map-header rewriting. There is NO hand-written
-// general MessagePack reader or recursive value-skipping walker here: the
-// offsets are derived ONLY from the typed producer encoder
-// (`rmp_serde::to_vec_named`), via the fixstr key bytes it deterministically
-// emits, and every entry is gated by a control that runs the crate's REAL
-// reader API (`rmp_serde::from_slice::<DbRequest>`) over the buffer first.
-// No byte produced outside the producer is ever rewritten.
-
-/// Control: the bytes must be a genuine producer encoding — the crate's
-/// real MessagePack reader (`rmp_serde::from_slice`) must decode them. These
-/// helpers are never pointed at hand-typed or hostile bytes.
+/// Numeric producer control gate for the map-header locators.
 fn assert_producer_bytes(bytes: &[u8]) -> bool {
-    rmp_serde::from_slice::<DbRequest>(bytes).is_ok()
+    wire_decode::<DbRequest>(bytes).is_ok()
 }
 
-/// Encodes `key` exactly as the real named encoder emits map keys: a fixstr
-/// marker plus the UTF-8 bytes (all producer keys here are short ASCII, so
-/// the fixstr form always applies).
-fn producer_key_bytes(key: &str) -> Vec<u8> {
-    let len = key.len();
-    assert!(len < 32, "producer key must encode as a fixstr");
-    let mut out = Vec::with_capacity(1 + len);
-    out.push(0xa0 | len as u8);
-    out.extend_from_slice(key.as_bytes());
-    out
-}
-
-/// First offset where `needle` occurs in `bytes`, if any.
-fn find_sub(bytes: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() || bytes.len() < needle.len() {
-        return None;
+/// Parses one MessagePack value and returns the first offset after it.
+fn value_end(bytes: &[u8], at: usize) -> Option<usize> {
+    let marker = *bytes.get(at)?;
+    let start = at.checked_add(1)?;
+    match marker {
+        0x00..=0x7f | 0xe0..=0xff | 0xc0..=0xc3 => Some(start),
+        0xa0..=0xbf => start.checked_add(usize::from(marker & 0x1f)),
+        0x90..=0x9f => sequence_end(bytes, start, usize::from(marker & 0x0f)),
+        0x80..=0x8f => map_end(bytes, start, usize::from(marker & 0x0f)),
+        0xcc | 0xd0 => start.checked_add(1),
+        0xcd | 0xd1 => start.checked_add(2),
+        0xce | 0xd2 | 0xca => start.checked_add(4),
+        0xcf | 0xd3 | 0xcb => start.checked_add(8),
+        0xc4 | 0xd9 => length_prefixed_end(bytes, start, 1),
+        0xc5 | 0xda => length_prefixed_end(bytes, start, 2),
+        0xc6 | 0xdb => length_prefixed_end(bytes, start, 4),
+        0xdc => {
+            let payload = start.checked_add(2)?;
+            sequence_end(bytes, payload, read_len(bytes, start, 2)?)
+        }
+        0xdd => {
+            let payload = start.checked_add(4)?;
+            sequence_end(bytes, payload, read_len(bytes, start, 4)?)
+        }
+        0xde => {
+            let payload = start.checked_add(2)?;
+            map_end(bytes, payload, read_len(bytes, start, 2)?)
+        }
+        0xdf => {
+            let payload = start.checked_add(4)?;
+            map_end(bytes, payload, read_len(bytes, start, 4)?)
+        }
+        _ => None,
     }
-    bytes
-        .windows(needle.len())
-        .position(|window| window == needle)
+}
+
+fn read_len(bytes: &[u8], at: usize, width: usize) -> Option<usize> {
+    let mut len = 0usize;
+    for byte in bytes.get(at..at.checked_add(width)?)? {
+        len = len.checked_mul(256)?.checked_add(usize::from(*byte))?;
+    }
+    Some(len)
+}
+
+fn length_prefixed_end(bytes: &[u8], at: usize, width: usize) -> Option<usize> {
+    let len = read_len(bytes, at, width)?;
+    at.checked_add(width)?.checked_add(len)
+}
+
+fn sequence_end(bytes: &[u8], mut at: usize, count: usize) -> Option<usize> {
+    for _ in 0..count {
+        at = value_end(bytes, at)?;
+    }
+    Some(at)
+}
+
+fn map_end(bytes: &[u8], mut at: usize, count: usize) -> Option<usize> {
+    for _ in 0..count {
+        at = value_end(bytes, at)?;
+        at = value_end(bytes, at)?;
+    }
+    Some(at)
+}
+
+fn map_value_offset(bytes: &[u8], map_at: usize, key_id: u64) -> Option<usize> {
+    let (header_len, count) = map_header_at(bytes, map_at)?;
+    let mut at = map_at.checked_add(header_len)?;
+    for _ in 0..count {
+        let (id, key_len) = match *bytes.get(at)? {
+            marker @ 0x00..=0x7f => (u64::from(marker), 1),
+            0xcc => (u64::from(*bytes.get(at + 1)?), 2),
+            0xcd => (
+                u64::from(u16::from_be_bytes([
+                    *bytes.get(at + 1)?,
+                    *bytes.get(at + 2)?,
+                ])),
+                3,
+            ),
+            0xce => (
+                u64::from(u32::from_be_bytes([
+                    *bytes.get(at + 1)?,
+                    *bytes.get(at + 2)?,
+                    *bytes.get(at + 3)?,
+                    *bytes.get(at + 4)?,
+                ])),
+                5,
+            ),
+            0xcf => (
+                u64::from_be_bytes([
+                    *bytes.get(at + 1)?,
+                    *bytes.get(at + 2)?,
+                    *bytes.get(at + 3)?,
+                    *bytes.get(at + 4)?,
+                    *bytes.get(at + 5)?,
+                    *bytes.get(at + 6)?,
+                    *bytes.get(at + 7)?,
+                    *bytes.get(at + 8)?,
+                ]),
+                9,
+            ),
+            _ => return None,
+        };
+        if id == key_id {
+            return at.checked_add(key_len);
+        }
+        at = value_end(bytes, at.checked_add(key_len)?)?;
+    }
+    None
 }
 
 /// Parses the map header at `at`: returns its encoded byte length and
@@ -420,39 +495,25 @@ fn map_header_after(bytes: &[u8], key_end: usize) -> Option<(usize, usize, usize
     Some((key_end, header_len, count))
 }
 
-/// Locates the MessagePack map header reached by following `path` of named
-/// producer keys from the top-level map. Returns `(header byte offset,
-/// header byte length, declared entry count)`.
-///
-/// Implementation is offset-derivation from the typed encoder only: the
-/// named encoder emits each map key as a fixstr and the target map's
-/// header sits immediately after the last key of `path`. There is no
-/// recursive value skipping. Callers assert in a control that the located
-/// header holds the producer's real entry count before any rewrite.
-pub(crate) fn locate_map_header(bytes: &[u8], path: &[&str]) -> Option<(usize, usize, usize)> {
+/// Numeric root entries and request struct fields use unsigned ids. The
+/// path [2, 2, 7] uses `DbRequest.Execute` variant id 2, `Execute.batch`
+/// field id 2, and `BatchRequest.queries` field id 7 as listed in
+/// `wire-dictionary.json` and the declaration-index semantics document.
+pub(crate) fn locate_map_header(bytes: &[u8], path: &[u64]) -> Option<(usize, usize, usize)> {
     assert!(
         assert_producer_bytes(bytes),
-        "control: locate_map_header only accepts genuine rmp_serde producer bytes"
+        "control: locate_map_header only accepts strict numeric producer bytes"
     );
-    if path.is_empty() {
-        let (header_len, count) = map_header_at(bytes, 0)?;
-        return Some((0, header_len, count));
+    let mut map_at = 0usize;
+    for &key_id in path {
+        map_at = map_value_offset(bytes, map_at, key_id)?;
     }
-    let mut search_from = 0usize;
-    let mut last_key_end = 0usize;
-    for key in path {
-        let needle = producer_key_bytes(key);
-        let at = find_sub(&bytes[search_from..], &needle)? + search_from;
-        last_key_end = at + needle.len();
-        search_from = last_key_end;
-    }
-    map_header_after(bytes, last_key_end)
+    map_header_after(bytes, map_at)
 }
 
-/// Rewrites the map header at `path` to declare `new_len` entries, using
-/// the marker the producer itself would emit for that count (map16/map32)
-/// and leaving every payload byte untouched.
-pub(crate) fn inflate_declared_map_count(bytes: &[u8], path: &[&str], new_len: usize) -> Vec<u8> {
+/// Rewrites the numeric map header at `path` to declare `new_len` entries,
+/// leaving every payload byte untouched.
+pub(crate) fn inflate_declared_map_count(bytes: &[u8], path: &[u64], new_len: usize) -> Vec<u8> {
     let (offset, header_len, _) = locate_map_header(bytes, path).expect("map header located");
     let mut header = if new_len <= usize::from(u16::MAX) {
         let mut map16 = vec![0xde_u8];
@@ -472,10 +533,8 @@ pub(crate) fn inflate_declared_map_count(bytes: &[u8], path: &[&str], new_len: u
     out
 }
 
-/// Builds a producer-encoded `DbRequest::Execute` whose single read query
-/// carries a filter value nested `depth` levels deep: `FilterValue::Array`
-/// repeated `depth` times around one leaf — one marker byte per level with
-/// a single leaf, not repeated empty values.
+/// Builds a strict numeric `DbRequest::Execute` whose filter nesting depth
+/// is constructed as typed values and encoded by the numeric producer.
 pub(crate) fn nested_execute_request(depth: usize) -> Vec<u8> {
     let mut value = FilterValue::Null;
     for _ in 0..depth {
@@ -489,5 +548,5 @@ pub(crate) fn nested_execute_request(depth: usize) -> Vec<u8> {
         db: String::from("prod"),
         batch: b.build(),
     };
-    rmp_serde::to_vec_named(&req).expect("encode nested request")
+    wire_encode(&req).expect("encode nested request")
 }

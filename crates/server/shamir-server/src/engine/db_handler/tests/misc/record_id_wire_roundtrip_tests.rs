@@ -24,6 +24,7 @@ use shamir_query_builder::ddl;
 use shamir_query_types::batch::BatchOp;
 use shamir_query_types::hmac::{canonical_batch_op, compute_tag_hex};
 use shamir_query_types::read::DdlOpState;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 
 use crate::db_handler::handler::ShamirDbHandler;
@@ -124,13 +125,13 @@ fn owner_session() -> shamir_connect::server::session::Session {
 }
 
 async fn send(handler: &ShamirDbHandler, req: DbRequest) -> DbResponse {
-    let bytes = rmp_serde::to_vec_named(&req).expect("encode request");
+    let bytes = wire_encode(&req).expect("encode request");
     let conn = ConnectionServices::without_push(0);
     let resp_bytes = handler
         .handle(&owner_session(), &bytes, &conn)
         .await
         .expect("handle must not error at the protocol level");
-    rmp_serde::from_slice(&resp_bytes).expect("decode response")
+    wire_decode(&resp_bytes).expect("decode response")
 }
 
 #[tokio::test]

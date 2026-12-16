@@ -3,8 +3,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use shamir_connect::common::push_envelope::PushKind;
 use shamir_connect::server::dispatch::RequestHandler;
+use shamir_query_types::subscription_wire::{decode_subscription_data, PushKind, SubscriptionData};
 
 use shamir_query_builder::batch::subscribe::{SourceBuilder, Subscribe};
 use shamir_query_builder::batch::Batch;
@@ -85,11 +85,10 @@ async fn subscribe_via_macro() {
     let mut sb = Batch::new();
     sb.id(1);
     sb.subscribe("m", sub_op);
+    let request = execute_built("app", sb.build());
     let resp = unwrap_batch(decode(
-        &handler
-            .handle(&s, &encode(&execute_built("app", sb.build())), &conn)
-            .await
-            .unwrap(),
+        &request,
+        &handler.handle(&s, &encode(&request), &conn).await.unwrap(),
     ));
     let sub_id = sub_id_of(&resp, "m");
 
@@ -115,7 +114,7 @@ async fn subscribe_via_macro() {
         .await
         .expect("macro-built subscription did not deliver Event");
     assert_eq!(env.sub, sub_id);
-    assert_eq!(env.push, PushKind::Event);
+    assert_eq!(env.kind, PushKind::Event);
 }
 
 // ============================================================================
@@ -156,11 +155,10 @@ async fn value_filter_on_put_is_respected() {
     let mut sb = Batch::new();
     sb.id(1);
     sb.subscribe("m", sub_op);
+    let request = execute_built("app", sb.build());
     let resp = unwrap_batch(decode(
-        &handler
-            .handle(&s, &encode(&execute_built("app", sb.build())), &conn)
-            .await
-            .unwrap(),
+        &request,
+        &handler.handle(&s, &encode(&request), &conn).await.unwrap(),
     ));
     let sub_id = sub_id_of(&resp, "m");
     settle().await;
@@ -199,14 +197,18 @@ async fn value_filter_on_put_is_respected() {
     let env = next_event_for(&mut rx, sub_id, Duration::from_millis(500))
         .await
         .expect("matching Put produced no Event push");
-    assert_eq!(env.push, PushKind::Event);
+    assert_eq!(env.kind, PushKind::Event);
     assert_eq!(env.sub, sub_id);
 
     let data_bytes = env.data.as_ref().expect("Event frame missing data");
-    let payload: shamir_types::types::value::QueryValue =
-        rmp_serde::from_slice(data_bytes).expect("Event data is not msgpack QueryValue");
-    let value = payload
-        .get("value")
+    let SubscriptionData::Records(record) =
+        decode_subscription_data(data_bytes).expect("Event data is not numeric SubscriptionData")
+    else {
+        panic!("Event data is not a Records payload");
+    };
+    let value = record
+        .value
+        .as_ref()
         .expect("Event payload missing `value` field (interner-decode bug?)");
     let obj = value
         .as_object()

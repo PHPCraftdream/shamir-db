@@ -17,6 +17,7 @@ use shamir_query_builder::cursor::create_cursor;
 use shamir_query_builder::doc;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::write::insert;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::DbResponse;
 
 use crate::byte_budget::ByteBudget;
@@ -77,13 +78,13 @@ async fn build_handler() -> ShamirDbHandler {
 
 async fn send(handler: &ShamirDbHandler, session: &Session) -> DbResponse {
     let request = create_cursor("app", Query::with_repo("main", "items").build(), 10);
-    let bytes = rmp_serde::to_vec_named(&request).expect("encode request");
+    let bytes = wire_encode(&request).expect("encode request");
     let conn = ConnectionServices::without_push(0);
     let response = tokio::time::timeout(CALL_TIMEOUT, handler.handle(session, &bytes, &conn))
         .await
         .expect("handle within bound")
         .expect("handle succeeds");
-    rmp_serde::from_slice(&response).expect("decode response")
+    wire_decode(&response).expect("decode response")
 }
 
 #[tokio::test]

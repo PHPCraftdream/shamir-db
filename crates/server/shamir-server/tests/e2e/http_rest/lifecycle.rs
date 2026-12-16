@@ -116,7 +116,8 @@ async fn http_rest_tls_listener_serves_authenticated_ping() {
         );
     }
     assert!(matches!(
-        rmp_serde::from_slice::<DbResponse>(&response[body_start..body_end]).expect("decode ping"),
+        shamir_query_types::wire::codec::wire_decode::<DbResponse>(&response[body_start..body_end])
+            .expect("decode ping"),
         DbResponse::Pong
     ));
     drop(tls);
@@ -169,11 +170,12 @@ async fn http_rest_allowed_owner_read_and_shutdown_restart_preserve_data() {
             batch.build()
         },
     };
-    let request_body = rmp_serde::to_vec_named(&query).expect("encode read request");
+    let request_body =
+        shamir_query_types::wire::codec::wire_encode(&query).expect("encode read request");
     let (status, _, response_body) = request(harness.addr(), Some(&token), &request_body).await;
     assert_eq!(status, 200);
-    let response =
-        rmp_serde::from_slice::<DbResponse>(&response_body).expect("decode read response");
+    let response = shamir_query_types::wire::codec::wire_decode::<DbResponse>(&response_body)
+        .expect("decode read response");
     let DbResponse::Batch { response } = response else {
         panic!("expected batch response: {response:?}");
     };
@@ -207,8 +209,9 @@ async fn http_rest_allowed_owner_read_and_shutdown_restart_preserve_data() {
     let (status, _, restarted_response_body) =
         request(restarted_addr, Some(&token), &request_body).await;
     assert_eq!(status, 200);
-    let response = rmp_serde::from_slice::<DbResponse>(&restarted_response_body)
-        .expect("decode restarted read");
+    let response =
+        shamir_query_types::wire::codec::wire_decode::<DbResponse>(&restarted_response_body)
+            .expect("decode restarted read");
     let DbResponse::Batch { response } = response else {
         panic!("expected batch response after restart: {response:?}");
     };

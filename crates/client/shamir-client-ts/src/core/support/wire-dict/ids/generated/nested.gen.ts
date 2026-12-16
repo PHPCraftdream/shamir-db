@@ -58,6 +58,7 @@ export const SLICE_ENUMS = Object.freeze({
   'ReplDirection': Object.freeze(['pull', 'push', 'both']),
   'ReplMode': Object.freeze(['read_only', 'read_write']),
   'SeedInstallationState': Object.freeze(['ordinary', 'installing', 'complete']),
+  'ReplicatedChangeOp': Object.freeze(['Put', 'Delete']),
   'SchemaMigrationErrorCode': Object.freeze(['schema_migration_in_progress', 'schema_migration_in_doubt', 'schema_migration_checksum_mismatch', 'schema_migration_gap', 'schema_migration_predecessor_mismatch', 'schema_migration_follower_read_only', 'schema_migration_durability_unavailable', 'schema_migration_postcondition_failed', 'schema_migration_identity_mismatch']),
   'SchemaMigrationWarning': Object.freeze(['server_global_registration_blast_radius', 'maintenance_fence_required', 'recovery_requires_postcondition', 'dependency_list_must_be_reviewed', 'data_dml_not_admitted']),
   'SchemaMigrationChecksumValidation': Object.freeze(['valid', 'missing_body', 'mismatch', 'unknown_version', 'not_checked']),
@@ -350,6 +351,18 @@ export const SLICE_EXT_ENUMS = Object.freeze({
       Object.freeze({ index: 0, wire: 'pause', unit: true, fields: Object.freeze([]) }),
       Object.freeze({ index: 1, wire: 'resume', unit: true, fields: Object.freeze([]) }),
       Object.freeze({ index: 2, wire: 'set_profile', unit: false, newtype: true, fields: Object.freeze([Object.freeze({ index: 0, wire: '0', type: 'string', option: false, serde: [] })]) }),
+    ]),
+  }),
+  'Actor': Object.freeze({
+    deny: false,
+    variants: Object.freeze([
+      Object.freeze({ index: 0, wire: 'System', unit: true, fields: Object.freeze([]) }),
+      Object.freeze({ index: 1, wire: 'Admin', unit: false, newtype: true, fields: Object.freeze([
+        Object.freeze({ index: 0, wire: '0', type: 'u64', option: false, serde: [] }),
+      ]) }),
+      Object.freeze({ index: 2, wire: 'User', unit: false, newtype: true, fields: Object.freeze([
+        Object.freeze({ index: 0, wire: '0', type: 'u64', option: false, serde: [] }),
+      ]) }),
     ]),
   }),
 });
@@ -1211,6 +1224,27 @@ export const SLICE_STRUCTS = Object.freeze({
       Object.freeze({ index: 0, wire: 'replication_status', type: 'bool', option: false, dv: false, serde: [['default'], ['skip_serializing_if', 'is_false']] }),
     ]),
   }),
+  'ReplicatedEvent': Object.freeze({
+    deny: false,
+    fields: Object.freeze([
+      Object.freeze({ index: 0, wire: 'repo', type: 'string', option: false, serde: [] }),
+      Object.freeze({ index: 1, wire: 'commit_version', type: 'u64', option: false, serde: [] }),
+      Object.freeze({ index: 2, wire: 'tx_id', type: 'u64', option: false, serde: [] }),
+      Object.freeze({ index: 3, wire: 'actor', type: 'Actor', option: false, serde: [] }),
+      Object.freeze({ index: 4, wire: 'timestamp_ns', type: 'u64', option: false, serde: [] }),
+      Object.freeze({ index: 5, wire: 'changes', type: 'ReplicatedRecordChange', option: false, vec: true, serde: [] }),
+      Object.freeze({ index: 6, wire: 'field_bindings', type: 'u64-string', option: false, vec: true, serde: [] }),
+    ]),
+  }),
+  'ReplicatedRecordChange': Object.freeze({
+    deny: false,
+    fields: Object.freeze([
+      Object.freeze({ index: 0, wire: 'table', type: 'string', option: false, serde: [] }),
+      Object.freeze({ index: 1, wire: 'key', type: 'bytes', option: false, serde: [['with', 'serde_bytes']] }),
+      Object.freeze({ index: 2, wire: 'op', type: 'ReplicatedChangeOp', option: false, serde: [] }),
+      Object.freeze({ index: 3, wire: 'value', type: 'bytes', option: true, serde: [['with', 'optional_bin']] }),
+    ]),
+  }),
   'SchemaMigrationTarget': Object.freeze({
     deny: true,
     fields: Object.freeze([
@@ -1324,6 +1358,7 @@ export const SLICE_ADAPTERS = Object.freeze({
   'Filter': Object.freeze({ adapter: 'filter', members: 0 }),
   'FilterValue': Object.freeze({ adapter: 'filter-value', members: 0 }),
   'FieldRuleDto': Object.freeze({ adapter: 'field-rule-dto', members: 4 }),
+  'SchemaMigrationAdminOp': Object.freeze({ adapter: 'schema-migration-admin-op', members: 0 }),
   'SchemaMigrationSubmission': Object.freeze({ adapter: 'schema-migration-submission', members: 4 }),
   'SchemaMigrationMetadata': Object.freeze({ adapter: 'schema-migration-metadata', members: 4 }),
   'SchemaMigrationFunctionDependencies': Object.freeze({ adapter: 'schema-migration-function-dependencies', members: 2 }),

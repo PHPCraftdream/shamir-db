@@ -68,7 +68,7 @@ fn numeric_request_bytes_equal_wire_encode() {
     assert_eq!(buf[1], 20, "GetDdlOpStatus declaration index");
 }
 
-/// The reply entry accepts the named `Pong` bytes and reports `Named`.
+/// Named replies remain supported as an explicit compatibility codec.
 #[test]
 fn reply_entry_accepts_named_pong() {
     let bytes = rmp_serde::to_vec_named(&DbResponse::Pong).expect("named pong");

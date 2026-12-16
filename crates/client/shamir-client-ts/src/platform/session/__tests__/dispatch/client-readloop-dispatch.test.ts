@@ -13,6 +13,13 @@ import type { Socket, Platform } from '../../../../core/support/platform.js';
 import { encode, decode } from '../../../../core/protocol/framing.js';
 import { ShamirClient } from '../../../../core/client/client.js';
 import { ShamirDbError, ShamirTimeoutError } from '../../../../core/support/errors.js';
+import { encodeDbResponse } from '../../../../core/support/wire-dict/root/response.js';
+import { decodeDbReply } from '../../../../core/support/wire-dict/adapters/impl/c4d/bridge/db-bridge.js';
+import { decodeResponseEnvelope } from '../../../../core/support/wire-dict/adapters/impl/c4d/session-envelope.js';
+import {
+  numericErrorEnvelope,
+  numericResponseEnvelope,
+} from '../../../../core/support/wire-dict/__tests__/numeric-envelope.js';
 import type { ResumeOptions } from '../../../../core/types/connection.js';
 import {
   assertTyped,
@@ -127,19 +134,18 @@ async function clientWithValidPeer(
   return { client, socket };
 }
 
-/** Producer seed: the response envelope shape the client dispatches on. */
+/** Producer seed: `api_token_revoked` is numeric DbResponse root 9. */
 function responseSeed(): Uint8Array {
-  return encode({ rid: 1, res: encode({ kind: 'pong' }) });
+  return numericResponseEnvelope(1, encodeDbResponse({ kind: 'api_token_revoked' }));
 }
 
 /**
  * Producer fallback reply for the SAME pending `rid: 1`, deliberately
- * distinguishable from the seed's nested res via the fallback-only `via`
- * field. Both replies come from the framing producer — no hand-typed wire
- * bytes — so a routed seed and an unrouted fallback are never confusable.
+ * distinguishable from the seed's nested `res` via the valid unit root
+ * `change_password_ok` (numeric DbResponse root 21).
  */
 function fallbackReply(): Uint8Array {
-  return encode({ rid: 1, res: encode({ kind: 'pong', via: 'fallback' }) });
+  return numericResponseEnvelope(1, encodeDbResponse({ kind: 'change_password_ok' }));
 }
 
 /** Deep value equality without throwing (for oracle control flow). */
@@ -172,8 +178,8 @@ function assertCallerRecord(
 
 /**
  * The caller-level oracle with TWO DISTINCT producer-made replies: the clean
- * seed (`rid=1,res=pong`) and a distinguishable valid fallback
- * (`rid=1,res={kind:'pong',via:'fallback'}`). During byte mutations the
+ * seed (`rid=1,res=api_token_revoked`) and a distinguishable valid fallback
+ * (`rid=1,res=change_password_ok`). During byte mutations the
  * mutated frame is delivered and then the fallback: a returned value equal
  * to the mutant's own nested `res` (and differing from BOTH the fallback and
  * the seed) means the mutant frame was ROUTED; the fallback value means the
@@ -231,30 +237,7 @@ function classifyOutcome(
 
 /** The decoded nested `res` bytes of an envelope-shaped frame. */
 function nestedRes(bytes: Uint8Array): Uint8Array {
-  const env = decode(bytes);
-  if (env === null || typeof env !== 'object' || Array.isArray(env)) {
-    throw new Error(`expected envelope map, got ${String(env)}`);
-  }
-  const res = (env as Record<string, unknown>).res;
-  if (!(res instanceof Uint8Array)) throw new Error(`expected res bytes, got ${String(res)}`);
-  return res;
-}
-
-/**
- * Decoded-structure predicate: the decoded nested `res` of an envelope is a
- * record whose `kind` is NOT a string. Exactly these byte mutants form the
- * excluded set of the ordinary matrix (and the no-kind oracle below).
- */
-function decodedResLacksStringKind(bytes: Uint8Array): boolean {
-  try {
-    const res = decode(nestedRes(bytes));
-    if (res === null || typeof res !== 'object' || Array.isArray(res) || res instanceof Uint8Array) {
-      return false;
-    }
-    return typeof (res as Record<string, unknown>).kind !== 'string';
-  } catch {
-    return false;
-  }
+  return decodeResponseEnvelope(bytes).res;
 }
 
 describe('client readLoop dispatch under hostile peer frames', () => {
@@ -262,14 +245,14 @@ describe('client readLoop dispatch under hostile peer frames', () => {
 
   it('control: fresh fake peer routes the seed reply, not the fallback', async () => {
     const { client, socket } = await clientWithValidPeer();
-    const seedRes = assertCallerRecord('seed', seed, decode(nestedRes(seed)));
-    const fallbackRes = assertCallerRecord('fallback', fallbackReply(), decode(nestedRes(fallbackReply())));
+    const seedRes = assertCallerRecord('seed', seed, decodeDbReply(nestedRes(seed)));
+    const fallbackRes = assertCallerRecord('fallback', fallbackReply(), decodeDbReply(nestedRes(fallbackReply())));
     expect(sameValue(seedRes, fallbackRes)).toBe(false);
     const pending = client.ping();
     socket.pushFrame(seed);
     // Caller-level oracle: the caller sees the DECODED NESTED `res`, never
     // the whole `{rid, res}` envelope — and it is the SEED that routed: the
-    // exact pong value, with no fallback-only field, and the fallback frame
+    // exact api_token_revoked value, with no extra property, and the fallback frame
     // was never even delivered.
     await expect(pending).resolves.toEqual(seedRes);
     const routed = (await pending) as Record<string, unknown>;
@@ -279,24 +262,29 @@ describe('client readLoop dispatch under hostile peer frames', () => {
 
   it('every single-byte replacement of the response frame ends typed for the caller', async () => {
     const seedBytes = responseSeed();
-    const seedRes = assertCallerRecord('seed', seedBytes, decode(nestedRes(seedBytes)));
+    const seedRes = assertCallerRecord('seed', seedBytes, decodeDbReply(nestedRes(seedBytes)));
     const fallbackBytes = fallbackReply();
-    const fallbackRes = assertCallerRecord('fallback', fallbackBytes, decode(nestedRes(fallbackBytes)));
+    const fallbackRes = assertCallerRecord('fallback', fallbackBytes, decodeDbReply(nestedRes(fallbackBytes)));
     expect(sameValue(seedRes, fallbackRes)).toBe(false);
     const mutants = byteMutants(seedBytes);
-    // Ordinary matrix excludes EXACTLY the byte mutants whose decoded nested
-    // response lacks a string `kind` (decoded values, not offsets) — those
-    // are the no-kind oracle below. No other mutated envelope is skipped.
-    const noKindMutants = mutants.filter((m) => decodedResLacksStringKind(m.bytes));
-    const excluded = noKindMutants.length;
-    const noKindNames = new Set(noKindMutants.map((m) => m.name));
+    // Source trace: DB_RESPONSE_IDS maps api_token_revoked to unit root 9;
+    // its nested `res` is the final byte 09. Stamping that byte 00 produces
+    // the valid, distinct Pong root 0, so at least this mutation must route.
+    const seedResBytes = nestedRes(seedBytes);
+    expect(seedResBytes[seedResBytes.length - 1]).toBe(0x09);
+    const pongMutation = mutants.find((m) => m.offset === seedBytes.length - 1 && m.byte === 0x00);
+    expect(pongMutation).toBeDefined();
+    expect(nestedRes(pongMutation!.bytes)).toEqual(Uint8Array.of(0x00));
+    expect(decodeDbReply(nestedRes(pongMutation!.bytes))).toEqual({ kind: 'pong' });
+    // The valid fallback root 21 was confirmed against DB_RESPONSE_IDS and
+    // the bridge's bare-unit reply projection (`change_password_ok`).
+    expect(fallbackRes).toEqual({ kind: 'change_password_ok' });
     let cases = 0;
     let categorized = 0;
     let routed = 0;
     let unrouted = 0;
     let refused = 0;
     for (const m of mutants) {
-      if (noKindNames.has(m.name)) continue;
       const { client, socket } = await clientWithValidPeer();
       const pending = outcome(() => client.ping(), m.name, 2000, m.bytes, m.offset, m.byte);
       // Mutated frame FIRST, then the distinguishable fallback reply: a
@@ -310,11 +298,12 @@ describe('client readLoop dispatch under hostile peer frames', () => {
       const o = await pending;
       let mutValue: unknown;
       try {
-        mutValue = decode(nestedRes(m.bytes));
+        mutValue = decodeDbReply(nestedRes(m.bytes));
       } catch {
         mutValue = undefined;
       }
       const c = classifyOutcome(m.name, m.bytes, o, seedRes, fallbackRes, mutValue, m.offset, m.byte);
+      if (m.offset === seedBytes.length - 1 && m.byte === 0x00) expect(c.kind).toBe('accepted');
       withDiagnostics(m.name, m.bytes, m.offset, m.byte, () => {
         if (c.kind === 'refused') {
           refused++;
@@ -324,8 +313,8 @@ describe('client readLoop dispatch under hostile peer frames', () => {
           // codec round-trip.
           routed++;
         } else {
-          // Unrouted mutant: the caller got the distinct fallback reply, not
-          // a partial mutant, not the seed, and not a timeout.
+          // Unrouted mutant: the caller got the distinct change_password_ok
+          // fallback reply, not a partial mutant, not the seed, and not a timeout.
           unrouted++;
         }
       });
@@ -333,14 +322,6 @@ describe('client readLoop dispatch under hostile peer frames', () => {
       categorized++;
       cases++;
     }
-    // Exclusion-count assertion with a recomputed message: excluded no-kind
-    // cases plus categorized cases must recount the full corpus exactly.
-    expect(
-      `excluded=${excluded} categorized=${categorized} corpus=${mutants.length}`,
-    ).toBe(
-      `excluded=${noKindMutants.length} categorized=${mutants.length - noKindMutants.length} corpus=${mutants.length}`,
-    );
-    expect(excluded).toBeGreaterThan(0);
     expect(routed + unrouted + refused).toBe(categorized);
     expect(routed).toBeGreaterThan(0);
     expect(cases).toBe(categorized);
@@ -378,9 +359,9 @@ describe('client readLoop dispatch under hostile peer frames', () => {
 
   it('msgpack header count rewrites of the response envelope end typed', async () => {
     const seedBytes = responseSeed();
-    const seedRes = assertCallerRecord('seed', seedBytes, decode(nestedRes(seedBytes)));
+    const seedRes = assertCallerRecord('seed', seedBytes, decodeDbReply(nestedRes(seedBytes)));
     const fallbackBytes = fallbackReply();
-    const fallbackRes = assertCallerRecord('fallback', fallbackBytes, decode(nestedRes(fallbackBytes)));
+    const fallbackRes = assertCallerRecord('fallback', fallbackBytes, decodeDbReply(nestedRes(fallbackBytes)));
     expect(sameValue(seedRes, fallbackRes)).toBe(false);
     const mutants = countMutants(seedBytes);
     assertCountCorpus(seedBytes, mutants, 3);
@@ -400,7 +381,7 @@ describe('client readLoop dispatch under hostile peer frames', () => {
       const o = await pending;
       let mutValue: unknown;
       try {
-        mutValue = decode(nestedRes(m.bytes));
+        mutValue = decodeDbReply(nestedRes(m.bytes));
       } catch {
         mutValue = undefined;
       }
@@ -427,9 +408,9 @@ describe('client readLoop dispatch under hostile peer frames', () => {
 
   it('64 pseudo-random byte strings end typed for the caller', async () => {
     const seedBytes = responseSeed();
-    const seedRes = assertCallerRecord('seed', seedBytes, decode(nestedRes(seedBytes)));
+    const seedRes = assertCallerRecord('seed', seedBytes, decodeDbReply(nestedRes(seedBytes)));
     const fallbackBytes = fallbackReply();
-    const fallbackRes = assertCallerRecord('fallback', fallbackBytes, decode(nestedRes(fallbackBytes)));
+    const fallbackRes = assertCallerRecord('fallback', fallbackBytes, decodeDbReply(nestedRes(fallbackBytes)));
     expect(sameValue(seedRes, fallbackRes)).toBe(false);
     const mutants = randomMutants(seedBytes, 64, 0x7b3aa5);
     let cases = 0;
@@ -460,10 +441,23 @@ describe('client readLoop dispatch under hostile peer frames', () => {
     expect(refused).toBeGreaterThan(0);
   });
 
+  // On the numeric bridge every successful DbResponse decodes with a string
+  // `kind`, so a no-kind response premise is not meaningful here.
+  it('control: unknown numeric response rid leaves the ping pending for rid 1', async () => {
+    const { client, socket } = await clientWithValidPeer();
+    const pending = client.ping();
+    socket.pushFrame(numericResponseEnvelope(99, encodeDbResponse({ kind: 'api_token_revoked' })));
+    socket.pushFrame(numericResponseEnvelope(1, encodeDbResponse({ kind: 'pong' })));
+    // Unknown rid carries a different valid body; only the matching-rid Pong
+    // is the public result, proving the unknown response was ignored.
+    await expect(pending).resolves.toEqual({ kind: 'pong' });
+    await client.close();
+  });
+
   it('fatal rid-less error frame rejects pending typed and stops the loop', async () => {
     const { client, socket } = await clientWithValidPeer();
     const pending = outcome(() => client.ping(), 'fatal-error-frame');
-    socket.pushFrame(encode({ error: 'peer went away' }));
+    socket.pushFrame(numericErrorEnvelope(undefined, 'peer went away'));
     const o = await pending;
     expect(o.kind).toBe('rejected');
     assertTyped('fatal-error-frame', responseSeed(), (o as { error: unknown }).error);
@@ -592,59 +586,4 @@ describe('client readLoop dispatch under hostile peer frames', () => {
     await client.close();
   });
 
-  /**
-   * A nested response whose `kind` is absent or not a string must REJECT the
-   * pending ping with a typed Error; a resolved caller value is the failure.
-   * The mutant is found by decoded structure over the producer corpus (never
-   * a hardcoded byte offset), and the pending promise is raced against a
-   * bounded local timer so it is always handled.
-   */
-  async function response_without_kind_rejects_typed(): Promise<void> {
-    const seedBytes = responseSeed();
-    const mutant = byteMutants(seedBytes).find((m) => decodedResLacksStringKind(m.bytes));
-    if (mutant === undefined) {
-      failCase('no_kind', seedBytes, 'no producer byte mutant yields a nested response without a string `kind`');
-    }
-    const { client, socket } = await clientWithValidPeer(60_000);
-    const pending = client.ping();
-    // Bounded local race that RESOLVES to the 'hang' marker instead of
-    // throwing, so the oracle below (not the harness) is the failure;
-    // both race branches keep the pending promise handled.
-    const timer = new Promise<'hang'>((resolve) => {
-      const t = setTimeout(() => resolve('hang'), 2000);
-      (t as { unref?: () => void }).unref?.();
-    });
-    socket.pushFrame(mutant.bytes);
-    const settled = await Promise.race([
-      pending.then(
-        () => ({ kind: 'resolved' }) as { kind: 'resolved' },
-        (error: unknown) => ({ kind: 'rejected', error }) as { kind: 'rejected'; error: unknown },
-      ),
-      timer,
-    ]);
-    await client.close();
-    // Strict oracle: hang fails, a resolved caller value IS the defect, and
-    // the rejection must be a typed Error (never RangeError/TypeError, never
-    // a raw library refusal standing in for a module outcome).
-    if (settled === 'hang') {
-      failCase('no_kind', mutant.bytes, 'hang: pending request never settled', mutant.offset, mutant.byte);
-    }
-    if (settled.kind !== 'rejected') {
-      failCase(
-        'no_kind',
-        mutant.bytes,
-        `nested response without a string \`kind\` was delivered to the caller (${settled.kind})`,
-        mutant.offset,
-        mutant.byte,
-      );
-    }
-    if (isLibraryRefusal(settled.error)) {
-      failCase('no_kind', mutant.bytes, `library refusal is not a typed module outcome: ${String(settled.error)}`, mutant.offset, mutant.byte);
-    }
-    assertTyped('no_kind', mutant.bytes, settled.error, mutant.offset, mutant.byte);
-  }
-
-  it('response without a string kind rejects typed, never delivered to the caller', async () => {
-    await response_without_kind_rejects_typed();
-  });
 });

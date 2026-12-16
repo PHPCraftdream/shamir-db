@@ -71,6 +71,10 @@ const TABLE: &[(&str, RoundtripFn)] = &[
     ("BatchOp", roundtrip::<BatchOp>),
     ("QueryEntry", roundtrip::<QueryEntry>),
     ("ReplRequest", roundtrip::<ReplRequest>),
+    (
+        "ReplicatedEvent",
+        roundtrip::<crate::wire::replicated::ReplicatedEvent>,
+    ),
     ("ActivityRow", roundtrip::<ActivityRow>),
     ("ResetShapeStatsReq", roundtrip::<ResetShapeStatsReq>),
     ("ListShapeStatsReq", roundtrip::<ListShapeStatsReq>),
@@ -434,6 +438,10 @@ const TABLE: &[(&str, RoundtripFn)] = &[
 /// same cases are asserted per root through the SAME classifier source as
 /// `typed_error_contract.rs`.
 const REJECT_TABLE: &[(&str, ObserveFn)] = &[
+    (
+        "ReplicatedEvent",
+        observe_reject::<crate::wire::replicated::ReplicatedEvent>,
+    ),
     ("FilterValue", observe_reject::<FilterValue>),
     // Task #242 continuation 2: the nested slice struct with required
     // `FkAction` members — a wrong member type (string where the unit enum
@@ -828,6 +836,16 @@ fn wire_dictionary_numeric_vectors() {
             failures.push(format!("duplicate vector name `{}`", vectors[i].name));
         }
     }
+
+    // The three session envelopes are defined in shamir-connect, which pins
+    // these vectors byte for byte in its own tests; they have no table entry here.
+    const CONNECT_OWNED: &[&str] = &[
+        "RequestEnvelope",
+        "ResponseEnvelope",
+        "ErrorEnvelope",
+        "PushEnvelope",
+    ];
+    vectors.retain(|v| !(v.family == "session-envelope" && CONNECT_OWNED.contains(&v.ty.as_str())));
 
     // Accepts: dispatch through the exhaustive table, assert exact bytes.
     // A `nilForm` vector carries the `{id: nil}` map form of a unit variant:

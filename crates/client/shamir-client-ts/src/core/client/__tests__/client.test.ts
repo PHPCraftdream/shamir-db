@@ -25,13 +25,20 @@
  */
 
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import type { Socket, Platform } from '../../support/platform.js';
-import { encode, decode } from '../../protocol/framing.js';
+import { encode } from '../../protocol/framing.js';
+import { decodeDbRequest } from '../../support/wire-dict/root/request.js';
+import { encodeDbResponse } from '../../support/wire-dict/root/response.js';
+import { ShamirDbError, ShamirTimeoutError } from '../../support/errors.js';
 import { ShamirClient } from '../client.js';
-import { encodePush } from '../../support/wire-dict/adapters/impl/c4k/subscription/push.js';
+import { decodeRequestEnvelope } from '../../support/wire-dict/adapters/impl/c4d/session-envelope.js';
+import {
+  numericPushEnvelope,
+  numericPushEnvelopeFromPayload,
+  numericResponseEnvelope,
+} from '../../support/wire-dict/__tests__/numeric-envelope.js';
 import type { ResumeOptions } from '../../types/index.js';
 import { CURRENT_QUERY_LANG_VERSION } from '../../protocol/scram.js';
-import { ShamirDbError, ShamirTimeoutError } from '../../support/errors.js';
+import type { Socket, Platform } from '../../support/platform.js';
 
 // Track opened clients so afterEach can close them — otherwise the persistent
 // readLoop keeps the socket handle alive and vitest hangs on exit.
@@ -158,16 +165,15 @@ function resumeOkFrame(opts?: { serverQueryVersion?: number }): Uint8Array {
  *
  * `socket.sent` holds the raw bytes passed to `Socket.send()`, which (per
  * WsFramer.send) is the 4-byte length prefix + the msgpack envelope body.
- * We strip the prefix, decode the outer envelope `{ sid, rid, req }`, then
- * decode the inner `req` bytes (msgpack bytes of the DbRequest).
+ * We strip the prefix, decode the positional request envelope, then decode
+ * the inner `req` bytes (msgpack bytes of the DbRequest).
  */
 function decodeLastRequest(socket: FakeSocket): Record<string, unknown> {
   const frame = socket.sent[socket.sent.length - 1];
   // Strip the 4-byte big-endian length prefix that WsFramer.send prepends.
   const envelopeBytes = frame.subarray(4);
-  const outer = decode(envelopeBytes) as Record<string, unknown>;
-  const reqBytes = outer['req'] as Uint8Array;
-  return decode(reqBytes) as Record<string, unknown>;
+  const outer = decodeRequestEnvelope(envelopeBytes);
+  return decodeDbRequest(outer.req) as unknown as Record<string, unknown>;
 }
 
 /**
@@ -179,7 +185,7 @@ function pushDbResponse(
   rid: number,
   dbResponse: Record<string, unknown>,
 ): void {
-  socket.pushFrame(encode({ rid, res: encode(dbResponse) }));
+  socket.pushFrame(numericResponseEnvelope(rid, encodeDbResponse(dbResponse as never)));
 }
 
 // ─── tests ──────────────────────────────────────────────────────────────────
@@ -296,14 +302,23 @@ describe('ShamirClient request envelopes carry CURRENT_QUERY_LANG_VERSION', () =
       materialized: false,
       error: 'wal_durability',
       visibility: {
-        state: 'pending',
+        variant: 'pending',
         visible_through: 9007199254740992n,
         blocking_version: 9007199254740993n,
         reason: 'timeout',
       },
     };
     pushDbResponse(socket, 1, { kind: 'tx_committed', transaction });
-    expect(await pending).toEqual(transaction);
+    expect(await pending).toEqual({
+      ...transaction,
+      tx_id: 7n,
+      visibility: {
+        state: 'pending',
+        visible_through: 9007199254740992n,
+        blocking_version: 9007199254740993n,
+        reason: 'timeout',
+      },
+    });
   });
 
   it('txExecute() sends query_version = CURRENT_QUERY_LANG_VERSION (not the stale 1)', async () => {
@@ -529,7 +544,7 @@ describe('ShamirClient numeric subscription demux (unit, fake WS socket)', () =>
 
     const received: Array<Record<string, unknown>> = [];
     client.subscriptions.register(1, (ev) => received.push(ev as unknown as Record<string, unknown>));
-    socket.pushFrame(hexToBytes(NUMERIC_EVENT_HEX));
+    socket.pushFrame(numericPushEnvelopeFromPayload(hexToBytes(NUMERIC_EVENT_HEX)));
     await new Promise((r) => setTimeout(r, 10));
 
     expect(received).toHaveLength(1);
@@ -553,13 +568,16 @@ describe('ShamirClient numeric subscription demux (unit, fake WS socket)', () =>
     const first = client.ping();
     const second = client.ping();
     // Push BEFORE both acks; acks resolve out of order (second first).
-    socket.pushFrame(encodePush({ kind: 'event', kindId: 0, sub: 7, seq: 2, data: hexToBytes('010203') }));
-    socket.pushFrame(encode({ rid: 2, res: encode({ kind: 'pong', n: 2 }) }));
+    socket.pushFrame(numericPushEnvelope('event', 7, 2, { data: hexToBytes('010203') }));
+    socket.pushFrame(numericResponseEnvelope(2, encodeDbResponse({ kind: 'api_token_revoked' })));
     // Gap for sub 7 (seq 100, gap_at 50) — same shape as GAP_HEX.
-    socket.pushFrame(hexToBytes('840001010702640432'));
-    socket.pushFrame(encode({ rid: 1, res: encode({ kind: 'pong', n: 1 }) }));
+    socket.pushFrame(numericPushEnvelopeFromPayload(hexToBytes('840001010702640432')));
+    socket.pushFrame(numericResponseEnvelope(1, encodeDbResponse({ kind: 'pong' })));
 
-    await Promise.all([first, second]);
+    expect(await Promise.all([first, second])).toEqual([
+      { kind: 'pong' },
+      { kind: 'api_token_revoked' },
+    ]);
     await new Promise((r) => setTimeout(r, 10));
     // The two pushes for sub 7 arrived in wire order, interleaved with
     // the rid replies without losing either.
@@ -575,8 +593,8 @@ describe('ShamirClient numeric subscription demux (unit, fake WS socket)', () =>
 
     const received: Array<{ seq: unknown }> = [];
     client.subscriptions.register(9007199254740993n, (ev) => received.push({ seq: ev.seq }));
-    socket.pushFrame(hexToBytes(NUMERIC_ROUTING_WIDTH_HEX));
-    socket.pushFrame(hexToBytes(NUMERIC_READY_WIDE_HEX));
+    socket.pushFrame(numericPushEnvelopeFromPayload(hexToBytes(NUMERIC_ROUTING_WIDTH_HEX)));
+    socket.pushFrame(numericPushEnvelopeFromPayload(hexToBytes(NUMERIC_READY_WIDE_HEX)));
     await new Promise((r) => setTimeout(r, 10));
 
     expect(received).toHaveLength(1);
@@ -590,30 +608,45 @@ describe('ShamirClient numeric subscription demux (unit, fake WS socket)', () =>
     const client = await ShamirClient.resume(platform, makeResumeOpts());
     openedClients.push(client);
 
-    socket.pushFrame(hexToBytes(NUMERIC_UNKNOWN_KIND_HEX));
+    socket.pushFrame(numericPushEnvelopeFromPayload(hexToBytes(NUMERIC_UNKNOWN_KIND_HEX)));
     await new Promise((r) => setTimeout(r, 10));
     // Terminal: every FUTURE request rejects with the same typed error.
     await expect(client.ping()).rejects.toMatchObject({ name: 'ShamirDbError' });
     await client.close().catch(() => undefined);
   });
 
-  it('named frames still take the string-keyed path (no format bleed)', async () => {
+  it('routes a role-tagged push interleaved with a pending reply', async () => {
     const { platform, socket } = platformWithSocket();
     socket.pushFrame(resumeOkFrame());
     const client = await ShamirClient.resume(platform, makeResumeOpts());
     openedClients.push(client);
 
-    const unrouted: Array<Record<string, unknown>> = [];
-    client.onUnroutedFrame = (frame) => unrouted.push(frame);
+    const events: number[] = [];
+    client.subscriptions.register(7, (ev) => events.push(ev.seq as number));
     const pending = client.ping();
-    socket.pushFrame(encode({ rid: 1, res: encode({ kind: 'pong' }) }));
-    socket.pushFrame(encode({ push: 'ready', sub: 4, seq: 0 })); // named push
-    socket.pushFrame(encode({ sub: 7 })); // data lookalike, no `push` key
-    await pending;
+    socket.pushFrame(numericPushEnvelope('event', 7, 5, { data: hexToBytes('010203') }));
+    socket.pushFrame(numericResponseEnvelope(1, encodeDbResponse({ kind: 'pong' })));
+    await expect(pending).resolves.toEqual({ kind: 'pong' });
     await new Promise((r) => setTimeout(r, 10));
-    // Named push routed to the router; the lookalike ignored.
-    expect(unrouted).toHaveLength(1);
-    expect(unrouted[0]).toEqual({ sub: 7 });
+    expect(events).toEqual([5]);
     await client.close();
+  });
+
+  it('named-map frames are refused (no named fallback)', async () => {
+    for (const named of [
+      encode({ rid: 1, res: encodeDbResponse({ kind: 'pong' }) }),
+      encode({ push: 'ready', sub: 4, seq: 0 }),
+      encode({ sub: 7 }),
+    ]) {
+      const { platform, socket } = platformWithSocket();
+      socket.pushFrame(resumeOkFrame());
+      const client = await ShamirClient.resume(platform, makeResumeOpts());
+      openedClients.push(client);
+      const pending = client.ping();
+      socket.pushFrame(named);
+      await expect(pending).rejects.toBeInstanceOf(ShamirDbError);
+      await expect(client.ping()).rejects.toBeInstanceOf(ShamirDbError);
+      await client.close().catch(() => undefined);
+    }
   });
 });

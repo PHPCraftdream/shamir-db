@@ -6,6 +6,7 @@
  * broke CI — and the snapshot load happens once, here.
  */
 import { readFileSync } from 'node:fs';
+import { OPTIONAL_BIN_MEMBER_SEEDS } from '../nested-seeds.js';
 
 /** The part of the snapshot the mirror reads. */
 export interface SnapshotType {
@@ -19,6 +20,14 @@ export interface SnapshotType {
     readonly fields?: readonly { readonly wire: string; readonly type: string; readonly serde?: readonly { readonly name: string; readonly value?: string }[] }[];
   }[];
   readonly fields?: readonly { readonly wire: string; readonly type: string; readonly serde?: readonly { readonly name: string; readonly value?: string }[] }[];
+}
+
+/** Exact owner/field-wire + member type + single `with` fact matcher (mirror of `fieldRidesOptionalBin` in `../generate-nested.ts`); an unseeded owner key fails closed. */
+function fieldRidesOptionalBin(field: { readonly type: string; readonly serde?: readonly { readonly name: string; readonly value?: string }[] }, owner?: string): boolean {
+  if (owner === undefined) return false;
+  const seed = OPTIONAL_BIN_MEMBER_SEEDS[owner];
+  const facts = (field.serde ?? []).filter((fact) => fact.name === 'with');
+  return seed !== undefined && field.type === seed.type && facts.length === 1 && facts[0]!.value === seed.fact;
 }
 
 export interface Snapshot {
@@ -67,6 +76,7 @@ export const ADAPTER_MODULE_NAMES: Readonly<Record<string, string>> = {
   SchemaMigrationMetadata: 'schema-migration-metadata',
   SchemaMigrationFunctionDependencies: 'schema-migration-function-dependencies',
   SchemaMigrationOp: 'schema-migration-op',
+  SchemaMigrationAdminOp: 'schema-migration-admin-op',
   // Round C4m: the batch request graph adapters (mirror of
   // `C4M_ADAPTER_MODULE_NAMES` in `../../c4l-seeds.ts`; the oracles are
   // cited there — execute_oracle_tests.rs FRAME A/B/C, request_tests.rs
@@ -90,6 +100,7 @@ export const C4L_ADAPTER_MODULES: Readonly<Record<string, string>> = {
   SchemaMigrationMetadata: 'schema-migration-metadata',
   SchemaMigrationFunctionDependencies: 'schema-migration-function-dependencies',
   SchemaMigrationOp: 'schema-migration-op',
+  SchemaMigrationAdminOp: 'schema-migration-admin-op',
 };
 // Round C4m mirror (of `C4M_ADAPTER_IMPL` in `../../c4l-seeds.ts`): the
 // snapshot `impl` each C4m seed must carry (BatchOp/QueryEntry are
@@ -330,7 +341,7 @@ export function sliceSelection(
                   (PINNED_WRITE_SLOT_OPERAND_HELPERS[`${name}.${field.wire}`] !== undefined &&
                     PINNED_WRITE_SLOT_OPERAND_HELPERS[`${name}.${field.wire}`]![0] === field.type &&
                     PINNED_WRITE_SLOT_OPERAND_HELPERS[`${name}.${field.wire}`]![2] === fact.value)) &&
-                (fact.name !== 'with' || (fact.value === 'serde_bytes' && field.type === 'Vec<u8>') ||
+                (fact.name !== 'with' || (fact.value === 'serde_bytes' && field.type === 'Vec<u8>') || fieldRidesOptionalBin(field, `${name}.${field.wire}`) ||
                   // Round C4f: the closed base58 `RecordId` member forms are
                   // pinned byte rules (scalars/record_id_string.rs and the
                   // cited converted oracles). Audit hardening: the WHOLE
@@ -343,7 +354,7 @@ export function sliceSelection(
         });
         const allIn =
           pinnedBytes &&
-          fields.every((field) => structMemberAdmissible(field, slice)) &&
+          fields.every((field) => structMemberAdmissible(field, slice, `${name}.${field.wire}`)) &&
           // Admissible without adapters keeps the C4c-1 gate; an adapter-riding struct needs its seed.
           (!structNeedsC4C1Seed(fields, slice) || STRUCT_ORACLE_SEEDS.has(name)) &&
           (!structRidesAdapterMembership(fields) || adapterStructSeeds.has(name)) &&
@@ -358,6 +369,9 @@ export function sliceSelection(
           // Round grammar: the two new member forms are seeded closures.
           (!structRidesDoubleOption(fields) || DOUBLE_OPTION_STRUCT_SEEDS.has(name)) &&
           (!structRidesTuplePair(fields) || TUPLE_PAIR_STRUCT_SEEDS.has(name)) &&
+          // Round replication: the exact `optional_bin` member closure is seeded
+          // (mirror of `../generate-nested.ts`); unseeded riders fail closed.
+          (!fields.some((field) => fieldRidesOptionalBin(field, `${name}.${field.wire}`)) || STRUCT_ORACLE_SEEDS.has(name)) &&
           // Round C4hi MEMBER-LEVEL pair gate (mirror of `../generate-nested.ts`):
           // every exact `Vec<FieldPath>` member must be pair-seeded.
           fields.every(
@@ -441,7 +455,7 @@ function structRidesAdapterMembership(fields: readonly { readonly type: string; 
 
 /** Mirror of the generator's `structMemberAdmissible` (memberTag parity). */
 export function structMemberAdmissible(
-  field: { readonly type: string; readonly serde?: readonly { readonly name: string; readonly value?: string }[] }, slice: ReadonlySet<string>,
+  field: { readonly type: string; readonly wire?: string; readonly serde?: readonly { readonly name: string; readonly value?: string }[] }, slice: ReadonlySet<string>, owner?: string,
 ): boolean {
   const inner = /^Option<(.+)>$/.exec(field.type)?.[1] ?? field.type;
   const vecMatch = /^Vec<(.+)>$/.exec(inner);
@@ -451,6 +465,11 @@ export function structMemberAdmissible(
   // Round C4k remainder: the exact `Option<Vec<u64>>` member form (the
   // `QueryResult.versions` member; query_result_tests.rs FULL goldens).
   if (field.type === 'Option<Vec<u64>>') return true;
+  if (field.type === 'Option<Vec<u8>>') {
+    const seed = owner === undefined ? undefined : OPTIONAL_BIN_MEMBER_SEEDS[owner];
+    const facts = (field.serde ?? []).filter((fact) => fact.name === 'with');
+    return seed !== undefined && seed.type === field.type && facts.length === 1 && facts[0]!.value === seed.fact;
+  }
   if (
     field.type === 'Option<Option<u64>>' &&
     (field.serde ?? []).some((fact) => fact.name === 'deserialize_with' && fact.value === 'deserialize_double_option')
@@ -508,6 +527,10 @@ const EXT_ENUM_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   // Hello with nonempty publications, Pull and Error) pin the frames;
   // admitted through the dedicated verdict bypass in `sliceSelection`.
   'ReplResponse',
+  // Replicated Pull DTO mirror: `Actor`'s numeric enum IDs are pinned by the
+  // System/Admin(42)/User(73) event frames (`event_tests.rs`,
+  // `vectors/numeric_vectors.json`).
+  'Actor',
 ]);
 
 const C4C1_SLICE_ADDITIONS: ReadonlySet<string> = new Set([
@@ -522,6 +545,9 @@ const C4GH_SLICE_ADDITIONS: ReadonlySet<string> = new Set([
 ]);
 
 const STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set([
+  // Replicated Pull DTOs: numeric event vectors in the shared Rust oracle
+  // (`wire/replicated/event_tests.rs`, `vectors/numeric_vectors.json`).
+  'ReplicatedEvent', 'ReplicatedRecordChange',
   'BufferConfigDto', 'SetBufferConfigOp', 'BatchLimits', 'OrderBy', 'OrderByItem',
   'ChgrpOp', 'ChmodOp', 'ChownOp', 'PurgeHistoryOp', 'AlterSubscriptionOp',
   // Round grammar (mirror of `../nested-seeds.ts`; buffer_config_tests.rs
@@ -582,7 +608,7 @@ const STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set([
 const C4F_SLICE_ADDITIONS: ReadonlySet<string> = new Set(['StatusRepository', 'SchemaMigrationTarget']);
 // Round grammar seeds (mirror of `../nested-seeds.ts`).
 const DOUBLE_OPTION_STRUCT_SEEDS: ReadonlySet<string> = new Set(['BufferConfigPatch']);
-const TUPLE_PAIR_STRUCT_SEEDS: ReadonlySet<string> = new Set(['InternerDelta']);
+const TUPLE_PAIR_STRUCT_SEEDS: ReadonlySet<string> = new Set(['InternerDelta', 'ReplicatedEvent']);
 const GRAMMAR_SLICE_ADDITIONS: ReadonlySet<string> = new Set(['BufferConfigPatch']);
 // Round C4f base58-member seeds (independent mirror of
 // `BASE58_MEMBER_STRUCT_SEEDS` in `../nested-seeds.ts`; the pinning oracles

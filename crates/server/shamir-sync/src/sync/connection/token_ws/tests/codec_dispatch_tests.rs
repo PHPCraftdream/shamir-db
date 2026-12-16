@@ -14,7 +14,6 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde::Deserialize;
 use shamir_connect::common::envelope::RequestEnvelope;
 use shamir_connect::common::time::UnixNanos;
 use shamir_connect::server::audit_chain::{
@@ -25,6 +24,7 @@ use shamir_connect::server::session::Session;
 use shamir_connect::server::token::{OwnerFloors, TokenChannels, TokenId, TokenMode};
 use shamir_connect::server::token_session::TokenSocketCaps;
 use shamir_connect::server::TokenSessionStore;
+use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::preflight::{encode_reply, BodyCodec};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use shamir_transport_http::{
@@ -131,21 +131,58 @@ impl NativeDbHandler for CodecCapture {
     fn cleanup_session(&self, _: &[u8; 32]) {}
 }
 
-// ---------------------------------------------------------------------------
-// Outer reply frames (codec-neutral envelopes)
-// ---------------------------------------------------------------------------
-
-#[derive(Deserialize)]
-struct SuccessFrame {
-    rid: Option<u32>,
-    #[serde(with = "serde_bytes")]
-    res: Vec<u8>,
+/// Decode exactly one numeric positional response `[1, rid, res-bin]`.
+fn decode_success(bytes: &[u8]) -> (Option<u32>, Vec<u8>) {
+    assert_eq!(
+        shamir_connect::common::msgpack_extent::scan(bytes),
+        Some(bytes.len()),
+        "success reply must contain exactly one MessagePack value"
+    );
+    let value: rmpv::Value = rmp_serde::from_slice(bytes).expect("outer success envelope decodes");
+    let fields = value
+        .as_array()
+        .expect("outer success envelope is positional");
+    assert_eq!(fields.len(), 3, "outer success envelope arity");
+    assert_eq!(fields[0].as_u64(), Some(1), "outer success role");
+    let rid = match &fields[1] {
+        rmpv::Value::Nil => None,
+        rmpv::Value::Integer(id) => Some(
+            u32::try_from(id.as_u64().expect("response rid is unsigned")).expect("rid fits u32"),
+        ),
+        other => panic!("response rid has invalid type: {other:?}"),
+    };
+    let res = match &fields[2] {
+        rmpv::Value::Binary(bytes) => bytes.clone(),
+        other => panic!("response payload is not bin: {other:?}"),
+    };
+    (rid, res)
 }
 
-#[derive(Deserialize)]
-struct ErrorFrame {
-    rid: Option<u32>,
-    error: String,
+/// Decode exactly one numeric positional error `[2, rid-or-nil, string]`.
+fn decode_error(bytes: &[u8]) -> (Option<u32>, String) {
+    assert_eq!(
+        shamir_connect::common::msgpack_extent::scan(bytes),
+        Some(bytes.len()),
+        "error reply must contain exactly one MessagePack value"
+    );
+    let value: rmpv::Value = rmp_serde::from_slice(bytes).expect("outer error envelope decodes");
+    let fields = value
+        .as_array()
+        .expect("outer error envelope is positional");
+    assert_eq!(fields.len(), 3, "outer error envelope arity");
+    assert_eq!(fields[0].as_u64(), Some(2), "outer error role");
+    let rid = match &fields[1] {
+        rmpv::Value::Nil => None,
+        rmpv::Value::Integer(id) => {
+            Some(u32::try_from(id.as_u64().expect("error rid is unsigned")).expect("rid fits u32"))
+        }
+        other => panic!("error rid has invalid type: {other:?}"),
+    };
+    let error = fields[2]
+        .as_str()
+        .expect("error payload is string")
+        .to_owned();
+    (rid, error)
 }
 
 // ---------------------------------------------------------------------------
@@ -297,29 +334,19 @@ async fn recv_reply(response_rx: &mut mpsc::Receiver<Vec<u8>>) -> Vec<u8> {
 // inline at the construction site.
 // ---------------------------------------------------------------------------
 
-/// Named-classified alias-cap overflow body, shaped exactly like the
-/// request-decode preflight test: `{batch: {queries: <map16 with 1001
-/// entries, the last one truncated>}}`. The named preflight walker counts
-/// wire entries before typed decode, so the cap fires before any decode.
-fn named_alias_cap_overflow_body() -> Vec<u8> {
-    // Map16 header for 1001 entries: `de 03 e9` (1001 = 0x03e9; recounted:
-    // 0x03e9 = 3*256 + 0xe9 = 768 + 233 = 1001).
-    let map16_1001: [u8; 3] = [0xde, 0x03, 0xe9];
-    // One minimal queries-map entry: empty fixstr key (`a0`) + empty map
-    // value (`80`).
-    let minimal_entry: [u8; 2] = [0xa0, 0x80];
+fn numeric_alias_cap_overflow_body() -> Vec<u8> {
     let mut body = vec![
-        0x81, // fixmap1 — the named root
-        0xa5, b'b', b'a', b't', b'c', b'h', // fixstr5 "batch"
-        0x81, // fixmap1 — the Execute payload
-        0xa7, b'q', b'u', b'e', b'r', b'i', b'e', b's', // fixstr7 "queries"
+        0x81, 0x02, // Execute
+        0x82, 0x01, 0xa1, 0x78, // db: "x"
+        0x02, 0x82, 0x00, 0xc0, 0x07, // batch: {id: nil, queries: ...}
+        0xde, 0x03, 0xe9, // map16 with 1001 aliases
     ];
-    body.extend_from_slice(&map16_1001);
-    for _ in 0..1000 {
-        body.extend_from_slice(&minimal_entry);
+    // Each tiny numeric alias entry has an empty alias and a minimal
+    // numeric QueryEntry value. 1001 entries trigger the queries alias cap
+    // before typed decoding, matching the numeric preflight producer case.
+    for _ in 0..1001 {
+        body.extend_from_slice(&[0xa0, 0x81, 0x00, 0x81, 0x59, 0x00]);
     }
-    // The 1001st entry: a bare fixstr key with no value (truncated).
-    body.push(0xa0);
     body
 }
 
@@ -337,9 +364,9 @@ async fn expect_invalid_request(
     .expect("send bounded")
     .expect("send frame");
     let bytes = recv_reply(&mut harness.response_rx).await;
-    let error: ErrorFrame = rmp_serde::from_slice(&bytes).expect("decode outer error frame");
-    assert_eq!(error.rid, Some(rid));
-    assert_eq!(error.error, "invalid_request");
+    let (error_rid, error) = decode_error(&bytes);
+    assert_eq!(error_rid, Some(rid));
+    assert_eq!(error, "invalid_request");
     // A refused body never touches the session: the activity timestamp is
     // exactly the seeded value.
     assert_eq!(
@@ -357,32 +384,32 @@ async fn expect_invalid_request(
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn named_ping_is_answered_by_named_pong() {
+async fn numeric_ping_is_answered_by_numeric_pong() {
     let mut harness = harness().await;
     let seeded = harness
         .session
         .last_activity_ns
         .load(std::sync::atomic::Ordering::Relaxed);
 
-    let named_ping = rmp_serde::to_vec_named(&DbRequest::Ping).expect("encode named Ping");
+    let numeric_ping = wire_encode(&DbRequest::Ping).expect("encode numeric Ping");
     tokio::time::timeout(
         Duration::from_secs(5),
         harness
             .request_tx
-            .send(wire_frame(&[8; 32], 1, &named_ping)),
+            .send(wire_frame(&[8; 32], 1, &numeric_ping)),
     )
     .await
     .expect("send bounded")
     .expect("send frame");
 
     let bytes = recv_reply(&mut harness.response_rx).await;
-    let success: SuccessFrame = rmp_serde::from_slice(&bytes).expect("decode success frame");
-    assert_eq!(success.rid, Some(1));
-    // The handler received the SNIFFED codec and mirrored it: the inner bytes
-    // are exactly the named Pong encoding.
-    assert_eq!(harness.handler.codec_seen(), Some(BodyCodec::Named));
-    let named_pong = rmp_serde::to_vec_named(&DbResponse::Pong).expect("encode named Pong");
-    assert_eq!(success.res, named_pong);
+    let (success_rid, response) = decode_success(&bytes);
+    assert_eq!(success_rid, Some(1));
+    assert_eq!(harness.handler.codec_seen(), Some(BodyCodec::Numeric));
+    assert_eq!(
+        response,
+        wire_encode(&DbResponse::Pong).expect("encode numeric Pong")
+    );
     // A successful decode touched the session (strictly past the seed).
     let touched = harness
         .session
@@ -411,14 +438,13 @@ async fn numeric_ping_body_00_is_answered_by_numeric_pong() {
     .expect("send frame");
 
     let bytes = recv_reply(&mut harness.response_rx).await;
-    let success: SuccessFrame = rmp_serde::from_slice(&bytes).expect("decode success frame");
-    assert_eq!(success.rid, Some(2));
+    let (response_rid, response) = decode_success(&bytes);
+    assert_eq!(response_rid, Some(2));
     assert_eq!(harness.handler.codec_seen(), Some(BodyCodec::Numeric));
-    // The inner bytes are exactly the numeric Pong encoding (the bare Pong
-    // id under the strict numeric encoder).
-    let numeric_pong =
-        encode_reply(&DbResponse::Pong, BodyCodec::Numeric).expect("encode numeric Pong");
-    assert_eq!(success.res, numeric_pong);
+    assert_eq!(
+        response,
+        wire_encode(&DbResponse::Pong).expect("encode numeric Pong")
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -449,12 +475,12 @@ async fn numeric_unknown_id_81_63_c0_and_empty_map_80_are_invalid_request_withou
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn named_alias_cap_overflow_still_answers_invalid_request() {
+async fn numeric_alias_cap_overflow_still_answers_invalid_request() {
     let mut harness = harness().await;
     let seeded = harness
         .session
         .last_activity_ns
         .load(std::sync::atomic::Ordering::Relaxed);
-    let body = named_alias_cap_overflow_body();
+    let body = numeric_alias_cap_overflow_body();
     expect_invalid_request(&mut harness, 5, &body, seeded).await;
 }

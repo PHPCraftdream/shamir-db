@@ -544,12 +544,7 @@ impl Client {
             let body_vec: &mut Vec<u8> = &mut *body;
             // Zeroize-on-reuse: wipe whatever the previous request left.
             body_vec.zeroize();
-            // Card RV-CLIENT-35A189A9: the request body encodes via
-            // `encode_named_into`, keeping the typed rmp_serde source on
-            // failure. Partial output stays in `body_vec` and is zeroized by
-            // the `ScratchReturn` guard before the slot is refilled.
-            // Codec read ONCE per request from the client option (wire-dict-3):
-            // `Named` is the byte-identical `encode_named_into` path.
+            // Encode the body once using the selected numeric DB codec.
             let body_encoded = encode_request_into(body_vec, req, self.body_codec);
             // The `ScratchReturn` guards zeroize the partial output before
             // the slot is refilled (35A189A9 contract).
@@ -565,8 +560,11 @@ impl Client {
                 request_id: Some(rid),
                 req: &body_vec[..],
             };
-            let envelope_encoded = encode_named_into(framed_vec, &envelope);
-            envelope_encoded?;
+            // The positional envelope encoder reports its failures as a connect error.
+            let envelope_bytes = envelope
+                .to_msgpack()
+                .map_err(|e| ClientError::Protocol(format!("envelope encode: {e}")))?;
+            framed_vec.extend_from_slice(&envelope_bytes);
             let len = ((framed_vec.len() - 4) as u32).to_be_bytes();
             framed_vec[0..4].copy_from_slice(&len);
             Ok(())

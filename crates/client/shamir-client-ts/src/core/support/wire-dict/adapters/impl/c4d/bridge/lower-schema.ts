@@ -129,11 +129,19 @@ export const EXT_ENUM_NAMED: Readonly<Record<string, NamedRule>> = Object.freeze
 
 /**
  * The generated ext enums whose named form is plain external tagging
- * (`At`, `SubAction`, `DdlOpKind`, `DdlOpState`, `PurgeScope`, and the two
- * replication roots — those two are adapter-owned and ADAPTER_PASSTHROUGH).
+ * (`At`, `SubAction`, `DdlOpKind`, `DdlOpState`, `PurgeScope`, `Actor`, and
+ * the two replication roots — those two are adapter-owned and
+ * ADAPTER_PASSTHROUGH).
  */
 export const EXTERNAL_NAMED: ReadonlySet<string> = new Set([
   'At', 'SubAction', 'DdlOpKind', 'DdlOpState', 'PurgeScope',
+  // `Actor` (the replicated-pull DTO enum, shamir-types access.rs) carries NO
+  // enum-level serde facts in the snapshot (serde: []), so its NAMED form is
+  // plain external tagging: `{wire: payload}`, the bare wire string for the
+  // unit variant `System`. Its numeric enum IDs are pinned by the shared Rust
+  // oracle `wire/tests/replicated/event_tests.rs`
+  // (System / Admin(42) / User(73)).
+  'Actor',
   'ReplRequest', 'ReplResponse',
 ]);
 
@@ -150,7 +158,7 @@ export const ADAPTER_PASSTHROUGH: ReadonlySet<string> = new Set([
   'ResetShapeStatsReq', 'DurabilityOverride', 'TransactionInfo',
   'InsertedRecord', 'QueryRecord', 'FieldRuleDto',
   'SchemaMigrationSubmission', 'SchemaMigrationMetadata',
-  'SchemaMigrationFunctionDependencies', 'SchemaMigrationOp', 'RecordId',
+  'SchemaMigrationFunctionDependencies', 'SchemaMigrationOp', 'SchemaMigrationAdminOp', 'RecordId',
   'ByteBuf', 'BatchResponse',
 ]);
 

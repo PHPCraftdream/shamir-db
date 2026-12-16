@@ -32,6 +32,7 @@ export { REPL_REQUEST_ADAPTER, REPL_RESPONSE_ADAPTER } from './impl/c4l/repl-roo
 // Round C4l: the five adapter-owned structs (BatchResponse and the
 // SchemaMigration* family).
 export { BATCH_RESPONSE_ADAPTER } from './impl/c4l/batch-response.js';
+export { SCHEMA_MIGRATION_ADMIN_OP_ADAPTER } from './impl/c4d/schema-migration-admin-op.js';
 export { SCHEMA_MIGRATION_SUBMISSION_ADAPTER } from './impl/c4l/schema-migration-submission.js';
 export { SCHEMA_MIGRATION_METADATA_ADAPTER } from './impl/c4l/schema-migration-metadata.js';
 export { SCHEMA_MIGRATION_FUNCTION_DEPENDENCIES_ADAPTER } from './impl/c4l/schema-migration-function-dependencies.js';

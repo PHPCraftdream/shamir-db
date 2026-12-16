@@ -65,6 +65,8 @@ use shamir_query_types::admin::activity::{
     ActivityKind, ActivityRequestState, ActivityRow, ActivityScope, CancelOutcome, ListActivityReq,
 };
 use shamir_query_types::batch::{BatchLimits, BatchRequest, BatchResponse};
+use shamir_query_types::wire::codec::wire_encode;
+use shamir_query_types::wire::preflight::decode_db_response;
 use shamir_query_types::wire::{CursorId, DbRequest};
 use shamir_test_diag::{try_install_global_tracing_ring, FlakeGuard};
 
@@ -339,12 +341,14 @@ async fn run() {
             db: "app".into(),
             batch: b.build(),
         };
-        let bytes = rmp_serde::to_vec_named(&req).expect("encode seed insert");
+        let bytes = wire_encode(&req).expect("encode seed insert");
         let raw = handler
             .handle(&alice_arc, &bytes, &ConnectionServices::without_push(0))
             .await
             .expect("seed insert handle");
-        rmp_serde::from_slice::<DbResponse>(&raw).expect("decode seed insert response")
+        decode_db_response(&raw)
+            .expect("decode seed insert response")
+            .0
     };
     let seeded = tokio::time::timeout(CALL_TIMEOUT, seed)
         .await
@@ -391,7 +395,7 @@ async fn run() {
             query: Query::from("items").build(),
             page_size: 2,
         };
-        let bytes = rmp_serde::to_vec_named(&req).expect("encode CreateCursor");
+        let bytes = wire_encode(&req).expect("encode CreateCursor");
         let open_cursor = async {
             handler
                 .handle(&alice_arc, &bytes, &ConnectionServices::without_push(0))
@@ -401,7 +405,7 @@ async fn run() {
             .await
             .expect("bounded CreateCursor")
             .expect("CreateCursor must succeed");
-        let decoded: DbResponse = rmp_serde::from_slice(&raw).expect("decode CursorPage");
+        let (decoded, _) = decode_db_response(&raw).expect("decode CursorPage");
         let DbResponse::CursorPage {
             cursor_id,
             has_more,
@@ -451,7 +455,7 @@ async fn run() {
             db: "app".into(),
             batch: b.build(),
         };
-        let bytes = rmp_serde::to_vec_named(&req).expect("encode held write");
+        let bytes = wire_encode(&req).expect("encode held write");
         let handler_ref = &handler;
         let session_ref = &alice_arc;
         let mut fut = Box::pin(async move {
@@ -459,7 +463,9 @@ async fn run() {
                 .handle(session_ref, &bytes, &ConnectionServices::without_push(0))
                 .await
                 .expect("held write handle");
-            rmp_serde::from_slice::<DbResponse>(&raw).expect("decode held write response")
+            decode_db_response(&raw)
+                .expect("decode held write response")
+                .0
         });
         poll_fn(|cx| {
             assert!(

@@ -142,7 +142,12 @@ fn token_subset_zero_dial_proven_by_relay_counter() {
                 "{transport} limited token did not dial"
             );
             for (run, label) in [(&admin_run, "admin-owned"), (&limited_run, "limited-user")] {
-                assert_eq!(run.exit_code, 0, "{transport} {label} scoped token failed");
+                assert_eq!(
+                    run.exit_code,
+                    0,
+                    "{transport} {label} scoped token failed: stderr: {}",
+                    String::from_utf8_lossy(&run.stderr)
+                );
                 let value = envelope(run);
                 assert_eq!(value["kind"].as_str(), Some("result"));
                 assert!(value["data"].is_object(), "in-subset read lost its payload");

@@ -115,12 +115,12 @@ async fn fixture(
     (temp, executor, grant)
 }
 
-fn named_bytes(value: &DbResponse) -> Bytes {
-    Bytes::from(rmp_serde::to_vec_named(value).expect("encode named response"))
+fn numeric_bytes(value: &DbResponse) -> Bytes {
+    Bytes::from(wire_encode(value).expect("encode numeric response"))
 }
 
-fn named_request(request: &DbRequest) -> Bytes {
-    Bytes::from(rmp_serde::to_vec_named(request).expect("encode named request"))
+fn numeric_request(request: &DbRequest) -> Bytes {
+    Bytes::from(wire_encode(request).expect("encode numeric request"))
 }
 
 fn invalid_request_error() -> DbResponse {
@@ -131,15 +131,15 @@ fn invalid_request_error() -> DbResponse {
 }
 
 #[tokio::test]
-async fn named_ping_replies_with_byte_identical_named_pong() {
+async fn numeric_ping_replies_with_byte_identical_numeric_pong() {
     let spy = CodecSpy::default();
     let (_temp, executor, grant) = fixture(spy.clone(), TokenMode::ReadWrite, None).await;
 
-    let named_ping = named_request(&DbRequest::Ping);
-    let outcome = executor.execute(&grant, named_ping).await;
+    let ping = numeric_request(&DbRequest::Ping);
+    let outcome = executor.execute(&grant, ping).await;
     assert!(matches!(outcome.status, ExecStatus::Ok));
-    assert_eq!(outcome.body, named_bytes(&DbResponse::Pong));
-    assert_eq!(spy.codecs(), vec![BodyCodec::Named]);
+    assert_eq!(outcome.body, numeric_bytes(&DbResponse::Pong));
+    assert_eq!(spy.codecs(), vec![BodyCodec::Numeric]);
 }
 
 #[tokio::test]
@@ -162,50 +162,7 @@ async fn numeric_ping_dispatches_numeric_and_mirrors_numeric_pong() {
 }
 
 #[tokio::test]
-async fn bodyless_ping_selector_overrides_the_synthetic_named_ping_codec() {
-    let spy = CodecSpy::default();
-    let (_temp, executor, grant) = fixture(spy.clone(), TokenMode::ReadWrite, None).await;
-    let metadata = RequestMetadata {
-        body_codec_values: vec![b"numeric".to_vec()],
-        bodyless: true,
-        selector_eligible: true,
-        request_body: None,
-    };
-
-    let outcome = executor
-        .execute_with_metadata(&grant, named_request(&DbRequest::Ping), metadata)
-        .await;
-    assert!(matches!(outcome.status, ExecStatus::Ok));
-    assert_eq!(
-        outcome.body.as_ref(),
-        wire_encode(&DbResponse::Pong)
-            .expect("encode numeric Pong")
-            .as_slice()
-    );
-    assert_eq!(spy.codecs(), vec![BodyCodec::Numeric]);
-}
-
-#[tokio::test]
-async fn bodyless_ping_invalid_selector_is_status_only_bad_request() {
-    let spy = CodecSpy::default();
-    let (_temp, executor, grant) = fixture(spy.clone(), TokenMode::ReadWrite, None).await;
-    let metadata = RequestMetadata {
-        body_codec_values: vec![b"other".to_vec()],
-        bodyless: true,
-        selector_eligible: true,
-        request_body: None,
-    };
-
-    let outcome = executor
-        .execute_with_metadata(&grant, named_request(&DbRequest::Ping), metadata)
-        .await;
-    assert!(matches!(outcome.status, ExecStatus::BadRequest));
-    assert!(outcome.body.is_empty());
-    assert!(spy.codecs().is_empty());
-}
-
-#[tokio::test]
-async fn numeric_scope_refusal_mirrors_numeric_error_bytes() {
+async fn numeric_scope_refusal_matches_numeric_error_fixture() {
     let spy = CodecSpy::default();
     let (_temp, executor, grant) = fixture(
         spy.clone(),
@@ -213,32 +170,81 @@ async fn numeric_scope_refusal_mirrors_numeric_error_bytes() {
         Some(vec!["inside".into()]),
     )
     .await;
-    let write_batch = {
-        let mut batch = Batch::new();
-        batch.op("write", insert("items").row(doc()));
-        batch.build()
-    };
+    let mut batch = Batch::new();
+    batch.op("write", insert("items").row(doc()));
     let write = DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "inside".into(),
-        batch: write_batch,
+        batch: batch.build(),
     };
-    let numeric_request = wire_encode(&write).expect("encode numeric write request");
-
-    let outcome = executor.execute(&grant, Bytes::from(numeric_request)).await;
+    let outcome = executor.execute(&grant, numeric_request(&write)).await;
     assert!(matches!(outcome.status, ExecStatus::Forbidden));
     let expected = DbResponse::Error {
         code: "token_read_only".into(),
         message: "token_read_only".into(),
     };
-    assert_eq!(
-        outcome.body.as_ref(),
-        wire_encode(&expected)
-            .expect("encode numeric scope refusal")
-            .as_slice()
-    );
-    assert_ne!(outcome.body, named_bytes(&expected));
+    assert_eq!(outcome.body, numeric_bytes(&expected));
+    let legacy_body =
+        rmp_serde::to_vec_named(&expected).expect("legacy named scope error specimen");
+    assert!(wire_decode::<DbResponse>(&legacy_body).is_err());
     assert!(spy.codecs().is_empty());
+}
+
+#[tokio::test]
+async fn numeric_post_selector_header_does_not_override_complete_body() {
+    let spy = CodecSpy::default();
+    let (_temp, executor, grant) = fixture(spy.clone(), TokenMode::ReadWrite, None).await;
+    let ping = numeric_request(&DbRequest::Ping);
+    let metadata = RequestMetadata {
+        body_codec_values: vec![b"numeric".to_vec()],
+        bodyless: false,
+        selector_eligible: true,
+        request_body: Some(ping.clone()),
+    };
+
+    let outcome = executor.execute_with_metadata(&grant, ping, metadata).await;
+    assert!(matches!(outcome.status, ExecStatus::Ok));
+    assert_eq!(outcome.body, numeric_bytes(&DbResponse::Pong));
+    assert_eq!(spy.codecs(), vec![BodyCodec::Numeric]);
+}
+
+#[tokio::test]
+async fn bodyless_ping_invalid_selector_is_status_only_bad_request() {
+    let spy = CodecSpy::default();
+    let (_temp, executor, grant) = fixture(spy.clone(), TokenMode::ReadWrite, None).await;
+
+    for body_codec_values in [
+        vec![b"other".to_vec()],
+        vec![b"named".to_vec()],
+        vec![b"numeric".to_vec(), b"numeric".to_vec()],
+    ] {
+        let metadata = RequestMetadata {
+            body_codec_values,
+            bodyless: true,
+            selector_eligible: true,
+            request_body: None,
+        };
+
+        let outcome = executor
+            .execute_with_metadata(&grant, numeric_request(&DbRequest::Ping), metadata)
+            .await;
+        assert!(matches!(outcome.status, ExecStatus::BadRequest));
+        assert!(outcome.body.is_empty());
+        assert!(spy.codecs().is_empty());
+    }
+
+    let metadata = RequestMetadata {
+        body_codec_values: vec![b"numeric".to_vec()],
+        bodyless: true,
+        selector_eligible: true,
+        request_body: None,
+    };
+    let outcome = executor
+        .execute_with_metadata(&grant, numeric_request(&DbRequest::Ping), metadata)
+        .await;
+    assert!(matches!(outcome.status, ExecStatus::Ok));
+    assert_eq!(outcome.body, numeric_bytes(&DbResponse::Pong));
+    assert_eq!(spy.codecs(), vec![BodyCodec::Numeric]);
 }
 
 #[tokio::test]
@@ -254,19 +260,13 @@ async fn numeric_malformed_bytes_are_bad_request_with_numeric_invalid_request() 
     assert!(matches!(&response, DbResponse::Error { code, message }
         if code == "invalid_request" && message == "invalid_request"));
     let expected = invalid_request_error();
-    // The reply must be numeric-encoded, not the named error bytes.
-    assert_eq!(
-        outcome.body.as_ref(),
-        wire_encode(&expected)
-            .expect("encode numeric error")
-            .as_slice()
-    );
-    assert_ne!(outcome.body, named_bytes(&expected));
+    let legacy_body = rmp_serde::to_vec_named(&expected).expect("legacy named refusal specimen");
+    assert!(wire_decode::<DbResponse>(&legacy_body).is_err());
     assert!(spy.codecs().is_empty());
 }
 
 #[tokio::test]
-async fn unclassifiable_root_answers_named_invalid_request_bytes() {
+async fn numeric_unclassifiable_root_answers_numeric_invalid_request_bytes() {
     let spy = CodecSpy::default();
     let (_temp, executor, grant) = fixture(spy.clone(), TokenMode::ReadWrite, None).await;
 
@@ -275,46 +275,12 @@ async fn unclassifiable_root_answers_named_invalid_request_bytes() {
         .await;
     assert!(matches!(outcome.status, ExecStatus::BadRequest));
     let expected = invalid_request_error();
-    assert_eq!(outcome.body, named_bytes(&expected));
+    let legacy_body = rmp_serde::to_vec_named(&expected).expect("legacy named error specimen");
+    assert!(wire_decode::<DbResponse>(&legacy_body).is_err());
     assert!(matches!(
-        rmp_serde::from_slice::<DbResponse>(&outcome.body),
+        wire_decode::<DbResponse>(&outcome.body),
         Ok(DbResponse::Error { code, message })
             if code == "invalid_request" && message == "invalid_request"
-    ));
-    assert!(spy.codecs().is_empty());
-}
-
-#[tokio::test]
-async fn scope_refusal_keeps_named_error_bytes() {
-    let spy = CodecSpy::default();
-    let (_temp, executor, grant) = fixture(
-        spy.clone(),
-        TokenMode::ReadOnly,
-        Some(vec!["inside".into()]),
-    )
-    .await;
-
-    let write_batch = {
-        let mut batch = Batch::new();
-        batch.op("write", insert("items").row(doc()));
-        batch.build()
-    };
-    let write = DbRequest::Execute {
-        query_version: CURRENT_QUERY_LANG_VERSION,
-        db: "inside".into(),
-        batch: write_batch,
-    };
-    let outcome = executor.execute(&grant, named_request(&write)).await;
-    assert!(matches!(outcome.status, ExecStatus::Forbidden));
-    let expected = DbResponse::Error {
-        code: "token_read_only".into(),
-        message: "token_read_only".into(),
-    };
-    assert_eq!(outcome.body, named_bytes(&expected));
-    assert!(matches!(
-        rmp_serde::from_slice::<DbResponse>(&outcome.body),
-        Ok(DbResponse::Error { code, message })
-            if code == "token_read_only" && message == "token_read_only"
     ));
     assert!(spy.codecs().is_empty());
 }

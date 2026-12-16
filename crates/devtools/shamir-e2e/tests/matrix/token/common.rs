@@ -21,8 +21,8 @@ use shamir_client::builder::doc;
 use shamir_client::builder::write::insert;
 use shamir_client::builder::Query;
 use shamir_client::{
-    ApiToken, BatchRequest, Client, ConnectOptions, LoginOptions, TokenEndpoint, TokenHttpClient,
-    TokenHttpOptions, TokenTrust,
+    ApiToken, BatchRequest, BodyCodec, Client, ConnectOptions, LoginOptions, TokenEndpoint,
+    TokenHttpClient, TokenHttpOptions, TokenTrust,
 };
 
 use shamir_server::bootstrap::{ensure_superuser, BootstrapPolicy};
@@ -169,9 +169,11 @@ impl TokenFixture {
 
 pub async fn connect(endpoint: TokenEndpoint, token: &str) -> TokenHttpClient {
     let token = ApiToken::new(token).expect("well-formed token");
-    TokenHttpClient::connect(TokenHttpOptions::new(endpoint, token))
-        .await
-        .expect("token client connect")
+    TokenHttpClient::connect(
+        TokenHttpOptions::new(endpoint, token).with_body_codec(BodyCodec::Numeric),
+    )
+    .await
+    .expect("token client connect")
 }
 
 fn kdf() -> KdfConfig {

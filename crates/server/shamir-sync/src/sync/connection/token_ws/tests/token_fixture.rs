@@ -5,10 +5,8 @@
 //! mandated replacement/prefix/random corpora, the MessagePack
 //! declared-length inflater and the per-case worker-thread watchdog.
 //!
-//! Every seed byte comes from the crate's own producers
-//! (`rmp_serde::to_vec_named` over `DbRequest`); MessagePack declared-length
-//! inflation rewrites the REAL bin header found by parsing the produced
-//! frame (marker byte included), never a computed offset.
+//! Every seed byte comes from the numeric-only producers (`wire_encode` for
+//! DB bodies and `RequestEnvelope::to_msgpack` for the outer positional tuple).
 
 /// Per-case watchdog budget (all corpora are bounded small vectors).
 pub(crate) const CASE_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
@@ -213,75 +211,41 @@ mod mp {
     }
 }
 
-/// Locate the REAL MessagePack bin header of the named map field `key`
-/// by walking the produced frame (marker byte included, no arithmetic).
-/// Returns `(field_start, payload_start)` — the header spans
-/// `field_start..payload_start` and consists of the bin marker plus its
-/// marker-dependent fixed-width declared length (`0xC4` + 1 byte,
-/// `0xC5` + 2 bytes, `0xC6` + 4 bytes; rmp 0.8.15 `encode/bin.rs`), and
-/// the payload starts at `payload_start`. The declared length bytes are
-/// part of the located span. `None` when the frame does not parse or the
-/// field is not a bin value.
+/// Locate the REAL MessagePack bin header of a positional request-envelope field.
+/// Returns `(field_start, payload_start)` for `sid` or `req`; the header
+/// includes the marker and encoded declared-length bytes.
 pub(crate) fn locate_bin_field(frame: &[u8], key: &str) -> Option<(usize, usize)> {
-    let (map_marker, mut pos) = mp::read_u8(frame, 0)?;
-    let entries = match map_marker {
-        0x80..=0x8F => usize::from(map_marker & 0x0F),
-        0xDE => mp::read_width(frame, pos, 2)?,
-        0xDF => mp::read_width(frame, pos, 4)?,
+    let (marker, pos) = mp::read_u8(frame, 0)?;
+    if marker != 0x94 {
+        return None;
+    }
+    let target = match key {
+        "sid" => 1,
+        "req" => 3,
         _ => return None,
     };
-    if map_marker == 0xDE || map_marker == 0xDF {
-        pos += if map_marker == 0xDE { 2 } else { 4 };
-    }
-    for _ in 0..entries {
-        let klen_start = pos;
-        let ktotal = mp::value_len(frame, pos)?;
-        // Decode the key string.
-        let (km, kafter) = mp::read_u8(frame, pos)?;
-        let klen = match km {
-            0xA0..=0xBF => usize::from(km & 0x1F),
-            0xD9 => {
-                let (l, _) = mp::read_u8(frame, kafter)?;
-                usize::from(l)
-            }
-            0xDA => mp::read_width(frame, kafter, 2)?,
-            _ => return None,
-        };
-        let kbody = kafter
-            + if km == 0xD9 {
-                1
-            } else if km == 0xDA {
-                2
-            } else {
-                0
-            };
-        if kbody + klen > frame.len() {
-            return None;
-        }
-        let key_name = std::str::from_utf8(&frame[kbody..kbody + klen]).ok()?;
-        let vpos = klen_start + ktotal;
-        let (vm, _) = mp::read_u8(frame, vpos)?;
-        let vtotal = mp::value_len(frame, vpos)?;
-        if key_name == key {
-            let len_width = match vm {
+    let mut current = pos;
+    for index in 0..4 {
+        let value_marker = *frame.get(current)?;
+        let total = mp::value_len(frame, current)?;
+        if index == target {
+            let width = match value_marker {
                 0xC4 => 1,
                 0xC5 => 2,
                 0xC6 => 4,
                 _ => return None,
             };
-            // Bounds check before slicing: marker + declared-length bytes
-            // must exist (payload bounds were checked by `value_len`).
-            if vpos + 1 + len_width > frame.len() {
+            if current.checked_add(1 + width)? > frame.len() {
                 return None;
             }
-            return Some((vpos, vpos + 1 + len_width));
+            return Some((current, current + 1 + width));
         }
-        pos = vpos + vtotal;
+        current = current.checked_add(total)?;
     }
     None
 }
 
-/// Rewrite the REAL MessagePack bin header of the named map field `key`
+/// Rewrite the REAL MessagePack bin header of a request-envelope field
 /// so it declares `new_len` bytes, keeping the original payload bytes
 /// (which are then shorter than declared, or longer). The header is
 /// located by [`locate_bin_field`], never by arithmetic. A declared
@@ -330,59 +294,41 @@ pub(crate) fn inflate_bin_declared_len(frame: &[u8], key: &str, new_len: u64) ->
     Some(out)
 }
 
-/// Read the REAL top-level MessagePack map header of a producer frame:
-/// `(marker, declared_count, header_width_in_bytes)` at offset 0. `None`
-/// when the frame is empty or does not start with a map marker.
+/// Read the producer request-envelope array header: marker, element count,
+/// and encoded header width.
 pub(crate) fn read_map_header(frame: &[u8]) -> Option<(u8, usize, usize)> {
-    let &marker = frame.first()?;
-    let (count, width) = match marker {
-        0x80..=0x8F => (usize::from(marker & 0x0F), 1),
-        0xDE => (mp::read_width(frame, 1, 2)?, 3),
-        0xDF => (mp::read_width(frame, 1, 4)?, 5),
-        _ => return None,
-    };
-    Some((marker, count, width))
+    let marker = *frame.first()?;
+    match marker {
+        0x90..=0x9F => Some((marker, usize::from(marker & 0x0F), 1)),
+        0xDC => Some((marker, mp::read_width(frame, 1, 2)?, 3)),
+        0xDD => Some((marker, mp::read_width(frame, 1, 4)?, 5)),
+        _ => None,
+    }
 }
 
-/// Rewrite the REAL top-level map header of `frame` so it declares
-/// `new_count` entries, keeping every body byte unchanged (entries the
-/// header now claims but the body does not carry are simply missing).
-/// The replacement header is the minimal-width encoding of `new_count`
-/// (fixmap ≤ 15, map16 ≤ 65 535, map32 otherwise). `None` when the frame
-/// does not start with a map header. A count equal to the original
-/// preserves the original header width, so the rewrite is byte-identical
-/// (the byte-identity control).
+/// Rewrite a producer envelope's declared array element count.
 pub(crate) fn rewrite_map_count(frame: &[u8], new_count: usize) -> Option<Vec<u8>> {
     let (_, _, old_width) = read_map_header(frame)?;
     let mut out = Vec::with_capacity(frame.len() + 4);
     match new_count {
-        0..=15 => {
-            out.push(0x80 | u8::try_from(new_count).ok()?);
-        }
+        0..=15 => out.push(0x90 | u8::try_from(new_count).ok()?),
         16..=65_535 => {
-            out.push(0xDE);
+            out.push(0xDC);
             out.extend_from_slice(&u16::try_from(new_count).ok()?.to_be_bytes());
         }
         _ => {
-            let n = u32::try_from(new_count).ok()?;
-            out.push(0xDF);
-            out.extend_from_slice(&n.to_be_bytes());
+            out.push(0xDD);
+            out.extend_from_slice(&u32::try_from(new_count).ok()?.to_be_bytes());
         }
     }
     out.extend_from_slice(&frame[old_width..]);
     Some(out)
 }
 
-/// Producer-seeded map-frame mutation: append one UNKNOWN map field with
-/// key `key` and raw value bytes `value`, adjusting the top-level map
-/// count from the REAL producer header (count + 1). The key is encoded
-/// with the same producer stack (`rmp_serde::to_vec_named` over a `&str`,
-/// the msgpack str form serde's derived field names use). `None` when the
-/// frame does not start with a map header or the count overflows.
-pub(crate) fn append_unknown_map_field(frame: &[u8], key: &str, value: &[u8]) -> Option<Vec<u8>> {
+/// Append one extra array element to an encoded request envelope.
+pub(crate) fn append_unknown_map_field(frame: &[u8], _key: &str, value: &[u8]) -> Option<Vec<u8>> {
     let (_, count, _) = read_map_header(frame)?;
     let mut out = rewrite_map_count(frame, count.checked_add(1)?)?;
-    out.extend_from_slice(&rmp_serde::to_vec_named(&key).expect("encode unknown field key"));
     out.extend_from_slice(value);
     Some(out)
 }
@@ -393,6 +339,7 @@ mod locator_controls {
     use shamir_connect::common::envelope::RequestEnvelope;
     use shamir_query_builder::batch::Batch;
     use shamir_query_builder::Query;
+    use shamir_query_types::wire::codec::wire_encode;
     use shamir_query_types::wire::DbRequest;
 
     /// Producer-generated control seed — NO hand-written wire bytes: a
@@ -406,12 +353,12 @@ mod locator_controls {
         let mut batch = Batch::new();
         batch.id(1);
         batch.query("read_all", Query::from(table));
-        let req = rmp_serde::to_vec_named(&DbRequest::Execute {
+        let req = wire_encode(&DbRequest::Execute {
             query_version: 1,
             db: "main".to_owned(),
             batch: batch.build(),
         })
-        .expect("encode DbRequest::Execute");
+        .expect("encode numeric DbRequest::Execute");
         assert!(
             req.len() > 255,
             "producer req body must exceed 255 bytes to force the bin16 header"

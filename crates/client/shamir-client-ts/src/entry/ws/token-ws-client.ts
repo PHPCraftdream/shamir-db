@@ -1,7 +1,8 @@
 import { validateTokenBatchResponse } from '../token-response.js';
 import type { TokenWsClient as PublicTokenWsClient, TokenWsDb } from './token-client.js';
-import { decodeTokenFrame, decodeTokenPayload, decodeTokenPush, encodeTokenPayload } from '../../core/protocol/token/ws.js';
+import { decodeTokenPayload, encodeTokenPayload, type TokenPush } from '../../core/protocol/token/ws.js';
 import type { TokenRequestTransport } from '../../core/protocol/token/transport.js';
+import type { SessionEnvelope } from '../../core/support/wire-dict/adapters/impl/c4d/session-envelope.js';
 import type { TokenHttpRequest, TokenRequestOptions } from '../../core/protocol/token/options.js';
 import type { NodeTokenWsConnectOptions, BrowserTokenWsConnectOptions } from '../../core/types/connection.js';
 import type { TokenSocket, TokenPlatform, TokenSocketOptions } from '../../platform/token/types.js';
@@ -16,11 +17,10 @@ import type { ReadQuery } from '../../core/types/read/query.js';
 import { TokenCursor } from './token-cursor.js';
 import { SubscriptionRouter } from '../../core/client/subscription-router.js';
 import type { SubscriptionEvent } from '../../core/client/subscription-router.js';
+import type { SubId } from '../../core/types/stream/subscribe.js';
 import { Batch } from '../../core/builders/write/batch.js';
 import { unsubscribeOp } from '../../core/builders/stream/subscribe.js';
-import { namedGrantFromValue } from '../../core/support/wire-dict/adapters/impl/c4k/subscription/grant.js';
-import { deriveGrantExpectations, numericRequestForm, takeCheckedGrants } from '../../core/support/wire-dict/adapters/impl/c4k/subscription/grant-dial.js';
-import type { SubId } from '../../core/types/stream/subscribe.js';
+import { deriveGrantExpectations, takeCheckedGrants } from '../../core/support/wire-dict/adapters/impl/c4d/bridge/db-bridge.js';
 import { Query } from '../../core/builders/read/query.js';
 import type { WireValue } from '../../core/types/write/write.js';
 import { ShamirDbError } from '../../core/support/errors.js';
@@ -85,7 +85,7 @@ export class TokenWsClientImpl implements PublicTokenWsClient {
   private closed = false;
   constructor(base: TokenHttpClient, lifecycle: TokenWsLifecycle, platform: TokenPlatform) { this.base = base; this.lifecycle = lifecycle; this.platform = platform; this.sid = lifecycle.sid; this.expiresAtNs = lifecycle.expiresAtNs; this.lifecycleUnsubscribe = lifecycle.onTerminal((error) => { this.terminalController.abort(); this.transactionHandles.clear(); /* Server owns rollback after terminal close. */ }); }
   ping() { return this.base.ping(); }
-  execute(db: string, batch: object, wait?: Parameters<TokenHttpClient['execute']>[2]) { return this.lifecycle.numericRequestBody ? this.executeNumeric(db, batch, wait) : this.base.execute(db, batch, wait); }
+  execute(db: string, batch: object, wait?: Parameters<TokenHttpClient['execute']>[2]) { return this.executeNumeric(db, batch, wait); }
   /**
    * Numeric-dial Execute (task #470): the request body is encoded by the
    * numeric root adapters, the per-rid grant expectation travels with the
@@ -98,8 +98,8 @@ export class TokenWsClientImpl implements PublicTokenWsClient {
     try { normalized = structuredClone(batch) as BatchRequest; } catch { throw new TokenTransportError('token_request_denied', 'Token request denied'); }
     if (wait !== undefined) normalized.visibility_wait = wait;
     const expectedGrants = deriveGrantExpectations(normalized);
-    const wireRequest: TokenWsRequest = numericRequestForm({ op: 'execute', db, batch: normalized, query_version: 4 }) as TokenWsRequest;
-    const result = await this.request(wireRequest, { expectedGrants });
+    const request = { op: 'execute', db, batch: normalized, query_version: 4 };
+    const result = await this.request(request as TokenWsRequest, { expectedGrants });
     if (result.kind !== 'batch' || !isRecord(result.response)) throw new TokenTransportError('protocol_error', 'Malformed batch response');
     return validateTokenBatchResponse(result.response);
   }
@@ -117,12 +117,9 @@ export class TokenWsClientImpl implements PublicTokenWsClient {
   async txExecute(db: string, handle: number, batch: object): Promise<BatchResponse> {
     if (this.terminalController.signal.aborted || !this.transactionHandles.has(handle)) throw new TokenTransportError('connection_closed', 'Token transaction is closed');
     validateBatch(batch, true);
-    const numeric = this.lifecycle.numericRequestBody;
-    const expectedGrants = numeric ? deriveGrantExpectations(batch) : undefined;
-    const wireRequest: TokenWsRequest = numeric
-      ? numericRequestForm({ op: 'tx_execute', query_version: 4, db, tx_handle: handle, batch: batch as never }) as TokenWsRequest
-      : { op: 'tx_execute', query_version: 4, db, tx_handle: handle, batch: batch as never };
-    const r = await this.request(wireRequest, numeric ? { expectedGrants } : {});
+    const expectedGrants = deriveGrantExpectations(batch);
+    const request = { op: 'tx_execute', query_version: 4, db, tx_handle: handle, batch };
+    const r = await this.request(request as TokenWsRequest, { expectedGrants });
     if (r.kind !== 'tx_batch' || !isRecord(r.response)) throw new TokenTransportError('protocol_error', 'Malformed transaction batch response');
     return validateTokenBatchResponse(r.response);
   }
@@ -151,9 +148,8 @@ export class TokenWsClientImpl implements PublicTokenWsClient {
   }
   async runLive(db: string, batch: Batch): Promise<TokenLiveResult> {
     const request = batch.build();
-    const numeric = this.lifecycle.numericRequestBody;
-    const expectedGrants = numeric ? deriveGrantExpectations(request) : undefined;
-    const response = numeric ? await this.executeNumeric(db, request) : await this.execute(db, request);
+    const expectedGrants = deriveGrantExpectations(request);
+    const response = await this.executeNumeric(db, request);
     const subs: Record<string, TokenSubscription> = {};
     // Numeric dial (task #470): ONLY checked grants register — at the
     // designated alias, with the exact unsigned id; denied/cap-refused
@@ -161,13 +157,8 @@ export class TokenWsClientImpl implements PublicTokenWsClient {
     // default-off server was already refused fail-closed by the reply
     // decode. Named mode keeps the strict legacy reader below unchanged.
     const checked = takeCheckedGrants(response);
-    const grants = checked !== undefined
-      ? [...checked].flatMap(([alias, grant]) =>
-        grant.kind === 'subscribe' && grant.sub !== undefined ? [{ alias, id: grant.sub }] : [])
-      : Object.entries(response.results).flatMap(([alias, result]) => {
-        const named = namedGrantFromValue(result.value);
-        return named?.sub !== undefined ? [{ alias, id: named.sub }] : [];
-      });
+    const grants = checked === undefined ? [] : [...checked].flatMap(([alias, grant]) =>
+      grant.kind === 'subscribe' && grant.sub !== undefined ? [{ alias, id: grant.sub }] : []);
     const created: TokenSubscription[] = [];
     try {
       for (const { alias, id } of grants) {
@@ -227,7 +218,7 @@ export async function createTokenWsClient<T extends NodeTokenWsConnectOptions | 
   }
   const socketOptions = (signal: AbortSignal, connectTimeoutMs: number): TokenSocketOptions => ({ ...('tls' in options && options.tls ? { tls: options.tls } : {}), ...('origin' in options && options.origin ? { origin: options.origin } : {}), signal, connectTimeoutMs });
   const open: TokenWsSocketFactory = socketFactory ? (url, token, opts) => socketFactory(url, token, opts) : (url, token, opts) => platform.openTokenSocket(url, token, opts);
-  return TokenWsLifecycle.connect(wsUrl, options.token, options.signal, httpOptions.connectTimeoutMs, httpOptions.requestTimeoutMs, (url, token, signal, timeout) => open(url, token, socketOptions(signal, timeout)), platform.runtime === 'browser', options.bodyCodec === 'numeric').then((lifecycle) => {
+  return TokenWsLifecycle.connect(wsUrl, options.token, options.signal, httpOptions.connectTimeoutMs, httpOptions.requestTimeoutMs, (url, token, signal, timeout) => open(url, token, socketOptions(signal, timeout)), platform.runtime === 'browser').then((lifecycle) => {
     const operations = createTokenOperations({ auth: 'token', channel: 'http', url: httpOptions.url.href, token: options.token, requestTimeoutMs: httpOptions.requestTimeoutMs, connectTimeoutMs: httpOptions.connectTimeoutMs, signal: options.signal }, new WsOperationsTransport(lifecycle, platform), true);
     return new TokenWsClientImpl(operations, lifecycle, platform);
   }).catch(async (error: unknown) => {
@@ -235,7 +226,7 @@ export async function createTokenWsClient<T extends NodeTokenWsConnectOptions | 
     throw error;
   });
 }
-export type TokenWsEnvelope = ReturnType<typeof decodeTokenFrame>;
+export type TokenWsEnvelope = SessionEnvelope;
 export function decodeTokenWsPayload(bytes: Uint8Array): unknown { return decodeTokenPayload(bytes); }
 export function encodeTokenWsPayload(value: unknown): Uint8Array { return encodeTokenPayload(value); }
-export type TokenWsPush = ReturnType<typeof decodeTokenPush>;
+export type TokenWsPush = TokenPush;

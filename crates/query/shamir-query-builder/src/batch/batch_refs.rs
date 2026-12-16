@@ -11,6 +11,7 @@ use shamir_query_types::batch::extract_base_alias;
 use shamir_query_types::batch::{BatchOp, BatchRequest, QueryEntry};
 use shamir_query_types::filter::{Filter, FilterValue};
 use shamir_query_types::read::{ReadQuery, Select, SelectItem};
+use shamir_query_types::wire::codec::wire_encode;
 use shamir_types::types::value::QueryValue;
 
 #[derive(Serialize)]
@@ -60,9 +61,7 @@ impl<'a> From<&'a Batch> for BorrowedBatchRequest<'a> {
 impl Batch {
     // ── wire encoding (build + encode in one step) ─────────────────
 
-    /// Validate and encode as msgpack (named fields) — primary wire format.
-    /// Serialization borrows all request payloads, avoiding a deep clone.
-    ///
+    /// Validate and encode as numeric MessagePack dictionary-keyed wire bytes.
     /// Applies the same validation as [`Batch::try_build`] before encoding: deferred registration errors
     /// (duplicate alias, unknown `after`/`when` handle) and unresolved
     /// `$query` refs surface here as [`BuildError`] instead of being sent
@@ -70,7 +69,7 @@ impl Batch {
     /// request is mapped to [`BuildError::SerializationFailed`].
     pub fn to_msgpack(&self) -> Result<Vec<u8>, BuildError> {
         self.validate()?;
-        rmp_serde::to_vec_named(&BorrowedBatchRequest::from(self)).map_err(|e| {
+        wire_encode(&BorrowedBatchRequest::from(self)).map_err(|e| {
             BuildError::SerializationFailed {
                 alias: String::new(),
                 reason: e.to_string(),
@@ -78,17 +77,10 @@ impl Batch {
         })
     }
 
-    /// Build, encode to msgpack, and decode back into a `BatchRequest`.
-    ///
-    /// Round-trips the request through the wire codec (named msgpack) — the
-    /// same path a real client/server uses — so callers (notably tests)
-    /// exercise the builder AND the codec in one step.
+    /// Round-trips the request through the typed builder path without using
+    /// indexed wire bytes as a local `QueryValue` representation.
     pub fn to_request_via_msgpack(&self) -> Result<BatchRequest, BuildError> {
-        let bytes = self.to_msgpack()?;
-        rmp_serde::from_slice(&bytes).map_err(|e| BuildError::SerializationFailed {
-            alias: String::new(),
-            reason: e.to_string(),
-        })
+        self.try_build()
     }
 
     // ── build ──────────────────────────────────────────────────────

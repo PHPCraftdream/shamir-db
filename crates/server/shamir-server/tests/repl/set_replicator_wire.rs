@@ -96,11 +96,11 @@ fn session_key(session: &Session) -> [u8; 32] {
 }
 
 fn encode(req: &DbRequest) -> Vec<u8> {
-    rmp_serde::to_vec_named(req).expect("encode req")
+    shamir_query_types::wire::codec::wire_encode(req).expect("encode req")
 }
 
 fn decode(bytes: &[u8]) -> DbResponse {
-    rmp_serde::from_slice(bytes).expect("decode response")
+    shamir_query_types::wire::codec::wire_decode(bytes).expect("decode response")
 }
 
 fn expect_error(res: DbResponse) -> (String, String) {

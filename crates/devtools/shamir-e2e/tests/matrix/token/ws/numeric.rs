@@ -17,10 +17,9 @@
 //! Wire shape note: the token WS writer STRIPS the four-byte length
 //! prefix (`token_ws/framer.rs` `write_frame_prereserved` sends
 //! `buf[4..]`), so every WS binary message on the wire is the UNPREFIXED
-//! envelope. Keys `rid`/`res` are 3 characters → fixstr marker 0xa3;
-//! `error` is 5 → 0xa5; `invalid_request` is 15 → 0xaf. All decoding of
-//! replies goes through the existing envelope types
-//! (`ResponseEnvelope`/`ErrorEnvelope`), never a hand parser.
+//! envelope. Replies are positional role-1 envelopes containing either a
+//! numeric DB response or the codec-classified refusal body. All decoding
+//! of replies goes through the existing `ResponseEnvelope` type.
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -37,7 +36,7 @@ use shamir_test_diag::FlakeGuard;
 
 use crate::common::{
     expected_full_row, full_row, roundtrip_batch, seed_numeric_key_batch, INVALID_NUMERIC,
-    NAMED_PING, NAMED_PONG, NUM_PING, NUM_PONG, UNCLASSIFIABLE,
+    NUM_PING, NUM_PONG, UNCLASSIFIABLE,
 };
 use crate::token::common::boot;
 
@@ -255,21 +254,12 @@ fn expect_key(payload: &[u8], cursor: &mut usize, key: &[u8], str_marker: u8) {
 
 // --- the legs ----------------------------------------------------------------
 
-/// The exact success-envelope bytes for one request id and one body:
-/// fixmap2(0x82) "rid"(0xa3 72 69 64) fixint "res"(0xa3 72 65 73)
-/// bin8(len) + body.
-///
-/// Recount (1): 1 + 4 + 1 + 4 + 2 + N bytes. Recount (2): map header 1,
-/// key `rid` 4 (0xa3 + 3 chars), rid 1, key `res` 4 (0xa3 + 3), bin
-/// header 2, body N → 1+4+1+4+2+N.
+/// Exact positional success-envelope bytes: `[1, rid, bin(body)]`.
 fn success_envelope_bytes(rid: u8, body: &[u8]) -> Vec<u8> {
-    let mut out = vec![
-        0x82, 0xa3, b'r', b'i', b'd', rid, 0xa3, b'r', b'e', b's', 0xc4,
-    ];
     assert!(body.len() < 256, "test bodies stay in bin8 range");
-    out.push(body.len() as u8);
+    let mut out = vec![0x93, 0x01, rid, 0xc4, body.len() as u8];
     out.extend_from_slice(body);
-    assert_eq!(out.len(), 1 + 4 + 1 + 4 + 2 + body.len(), "recount");
+    assert_eq!(out.len(), 5 + body.len(), "recount");
     out
 }
 
@@ -293,8 +283,7 @@ async fn token_ws_numeric_ping_named_control_invalid_and_unclassifiable() {
     guard.mark("raw ws connected");
 
     // (i) numeric Ping: the request body is the single byte 0x00; the
-    // UNPREFIXED reply envelope carries the numeric Pong (0x00) — 13
-    // bytes total.
+    // positional role-1 response envelope carries numeric Pong (0x00).
     raw.send_request(1, NUM_PING).await;
     let payload = raw.recv_envelope().await;
     assert_eq!(
@@ -308,66 +297,40 @@ async fn token_ws_numeric_ping_named_control_invalid_and_unclassifiable() {
     assert_eq!(envelope.res, NUM_PONG, "inner reply is the numeric Pong");
     guard.mark("numeric ping done");
 
-    // (ii) the named control: named Ping bytes in, `to_vec_named(Pong)`
-    // bytes out — 23 bytes total.
-    raw.send_request(2, NAMED_PING).await;
+    // (ii) A numeric Ping control also returns numeric Pong bytes.
+    raw.send_request(2, NUM_PING).await;
     let payload = raw.recv_envelope().await;
-    assert_eq!(
-        payload,
-        success_envelope_bytes(2, NAMED_PONG),
-        "named ping reply envelope, byte for byte"
-    );
-    let envelope =
-        ResponseEnvelope::from_msgpack(&payload).expect("named ping reply envelope decodes");
+    assert_eq!(payload, success_envelope_bytes(2, NUM_PONG));
+    let envelope = ResponseEnvelope::from_msgpack(&payload).expect("numeric ping reply decodes");
     assert_eq!(envelope.request_id, Some(2));
-    assert_eq!(envelope.res, NAMED_PONG, "inner reply is named Pong");
-    guard.mark("named ping done");
+    assert_eq!(envelope.res, NUM_PONG, "inner reply is numeric Pong");
+    guard.mark("numeric ping control done");
 
-    // (iii) strict-invalid numeric root {99: nil}: the outer
-    // codec-neutral invalid_request envelope — the UNPREFIXED 28-byte
-    // body (the WS writer strips the 4-byte length prefix). `rid` is a
-    // 3-char key (0xa3), `error` a 5-char key (0xa5),
-    // `invalid_request` is 15 bytes → fixstr marker 0xa0 | 15 = 0xaf.
+    // (iii) a strict-invalid numeric root is refused by the token loop with
+    // the positional role-2 error envelope `[2, rid, "invalid_request"]`.
     raw.send_request(3, INVALID_NUMERIC).await;
     let payload = raw.recv_envelope().await;
-    let expected_error = crate::common::token_ws_error_body(3, "invalid_request");
-    assert_eq!(payload.len(), 28, "unprefixed error envelope is 28 bytes");
-    assert_eq!(
-        payload, expected_error,
-        "outer invalid_request envelope byte for byte"
-    );
-    // Recount (2), structural: 1 + 4 + 1 + 6 + 1 + 15 = 28.
-    assert_eq!(
-        payload.len(),
-        1 + (1 + 3) + 1 + (1 + 5) + 1 + 15,
-        "error envelope length recount"
-    );
-    let error = ErrorEnvelope::from_msgpack(&payload).expect("error envelope decodes");
-    assert_eq!(error.request_id, Some(3));
-    assert_eq!(error.error, "invalid_request");
+    let envelope = ErrorEnvelope::from_msgpack(&payload).expect("role-2 error envelope");
+    assert_eq!(envelope.request_id, Some(3));
+    assert_eq!(envelope.error, "invalid_request");
     guard.mark("strict-invalid refusal done");
 
-    // (iv) unclassifiable body (empty map): the same outer
-    // invalid_request envelope.
+    // (iv) a body the server cannot decode at all is refused with the
+    // positional role-2 error envelope `[2, rid, "invalid_request"]`.
     raw.send_request(4, UNCLASSIFIABLE).await;
     let payload = raw.recv_envelope().await;
-    assert_eq!(
-        payload,
-        crate::common::token_ws_error_body(4, "invalid_request"),
-        "outer invalid_request envelope byte for byte"
-    );
-    let error = ErrorEnvelope::from_msgpack(&payload).expect("error envelope decodes");
-    assert_eq!(error.request_id, Some(4));
-    assert_eq!(error.error, "invalid_request");
+    let envelope = ErrorEnvelope::from_msgpack(&payload).expect("role-2 error envelope");
+    assert_eq!(envelope.request_id, Some(4));
+    assert_eq!(envelope.error, "invalid_request");
     guard.mark("unclassifiable refusal done");
 
-    // The session is still usable: a following named Ping is answered.
-    raw.send_request(5, NAMED_PING).await;
+    // The session is still usable: a following numeric Ping is answered.
+    raw.send_request(5, NUM_PING).await;
     let payload = raw.recv_envelope().await;
-    assert_eq!(payload, success_envelope_bytes(5, NAMED_PONG));
+    assert_eq!(payload, success_envelope_bytes(5, NUM_PONG));
     let envelope = ResponseEnvelope::from_msgpack(&payload).expect("post-refusal ping decodes");
     assert_eq!(envelope.request_id, Some(5));
-    assert_eq!(envelope.res, NAMED_PONG);
+    assert_eq!(envelope.res, NUM_PONG);
     guard.mark("session still usable");
 
     raw.close(&guard, "closing raw ws").await;
@@ -525,10 +488,7 @@ async fn token_ws_public_connect_sets_codec_on_the_session() {
         .await
         .expect("fixture boot timeout");
     guard.mark("fixture booted");
-    for (codec, expected, label) in [
-        (BodyCodec::Named, NAMED_PING, "public-codec-named"),
-        (BodyCodec::Numeric, NUM_PING, "public-codec-numeric"),
-    ] {
+    for (codec, _expected, label) in [(BodyCodec::Numeric, NUM_PING, "public-codec-numeric")] {
         let listener = tokio::time::timeout(AWAIT, TcpListener::bind("127.0.0.1:0"))
             .await
             .expect("relay bind timeout")
@@ -566,26 +526,26 @@ async fn token_ws_public_connect_sets_codec_on_the_session() {
             .expect("relay join timeout")
             .expect("relay task");
         let captured = captured_result.expect("captured frame");
-        // Named: 59-byte envelope; numeric: 51-byte envelope.
-        assert_eq!(
-            captured.len(),
-            if codec == BodyCodec::Named { 59 } else { 51 }
-        );
+        // The positional request is `[0, bin32(sid), rid, bin(req)]`;
+        // the captured Ping request has a 32-byte sid and 1-byte body.
         let envelope = RequestEnvelope::from_msgpack(&captured).expect("request envelope");
-        assert_eq!(envelope.req, expected, "wire body for {codec:?}");
+        assert_eq!(envelope.request_id, Some(1));
+        assert_eq!(envelope.req, NUM_PING);
+        let mut expected = vec![0x94, 0x00, 0xc4, 0x20];
+        expected.extend_from_slice(&envelope.session_id);
+        expected.extend_from_slice(&[0x01, 0xc4, 0x01, 0x00]);
+        assert_eq!(captured.len(), expected.len(), "numeric request length");
+        assert_eq!(captured, expected, "numeric request envelope bytes");
         ping_result.expect("ping succeeds");
         guard.mark(format!("{codec:?} public-connect wire body verified"));
     }
     shutdown(fixture, &guard).await;
 }
 
-/// Public-client PING under both codecs: `with_body_codec(Numeric)` and
-/// `with_body_codec(Named)` sessions both carry `DbRequest::Ping`
-/// through the token WS decode point and return `DbResponse::Pong`.
-/// The raw-wire ping proof above stays the byte-for-byte wire evidence;
-/// this leg proves the real client API exercises the same decode point.
+/// Public-client numeric Ping through token WS validates the production
+/// numeric request and reply path.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn token_ws_public_client_typed_ping_under_both_codecs() {
+async fn token_ws_public_client_numeric_ping() {
     let guard = FlakeGuard::new("numeric token ws public-client ping leg");
     let fixture = tokio::time::timeout(AWAIT, boot())
         .await
@@ -593,39 +553,24 @@ async fn token_ws_public_client_typed_ping_under_both_codecs() {
     guard.mark("boot done");
     let numeric =
         connect_codec_client(&fixture, "numeric-ws-ping", BodyCodec::Numeric, &guard).await;
-    let named = connect_codec_client(&fixture, "named-ws-ping", BodyCodec::Named, &guard).await;
 
     tokio::time::timeout(AWAIT, numeric.ping())
         .await
         .expect("numeric codec ping timeout")
         .expect("numeric codec ping succeeds (server decoded numeric Ping)");
     guard.mark("numeric ping done");
-    tokio::time::timeout(AWAIT, named.ping())
-        .await
-        .expect("named codec ping timeout")
-        .expect("named codec ping succeeds (server decoded named Ping)");
-    guard.mark("named ping done");
 
     tokio::time::timeout(AWAIT, numeric.close())
         .await
         .expect("numeric close timeout");
-    tokio::time::timeout(AWAIT, named.close())
-        .await
-        .expect("named close timeout");
     guard.mark("clients closed");
     shutdown(fixture, &guard).await;
 }
 
-/// Public-client real batch under both codecs, REST-precedent shape
-/// (`token/http/numeric.rs`): seed the fixed key with a DIFFERENT
-/// marker through the NAMED public client first (a no-op numeric write
-/// would leave the seed row visible and fail the comparison), then run
-/// the same `roundtrip_batch` under Numeric and under Named and compare
-/// the WHOLE rows against each other and against `expected_full_row`.
-/// The named run deliberately runs AFTER the numeric run, so the named
-/// control never creates the numeric row for it.
+/// Public-client numeric batch through token WS proves strict request
+/// encoding and typed row decoding against the expected complete row.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn token_ws_numeric_public_client_batch_matches_the_named_public_client_run() {
+async fn token_ws_numeric_public_client_batch_matches_expected_row() {
     let guard = FlakeGuard::new("numeric token ws public-client batch leg");
     let fixture = tokio::time::timeout(AWAIT, boot())
         .await
@@ -633,10 +578,8 @@ async fn token_ws_numeric_public_client_batch_matches_the_named_public_client_ru
     guard.mark("boot done");
     let numeric =
         connect_codec_client(&fixture, "numeric-ws-batch", BodyCodec::Numeric, &guard).await;
-    let named = connect_codec_client(&fixture, "named-ws-batch", BodyCodec::Named, &guard).await;
 
-    // Seed with a different marker via the NAMED public client first.
-    tokio::time::timeout(AWAIT, named.execute("default", seed_numeric_key_batch()))
+    tokio::time::timeout(AWAIT, numeric.execute("default", seed_numeric_key_batch()))
         .await
         .expect("seed batch timeout")
         .expect("seed batch");
@@ -648,37 +591,18 @@ async fn token_ws_numeric_public_client_batch_matches_the_named_public_client_ru
             .expect("numeric batch timeout")
             .expect("numeric batch"),
     );
-    guard.mark("numeric batch done");
-    let named_row = full_row(
-        &tokio::time::timeout(AWAIT, named.execute("default", roundtrip_batch()))
-            .await
-            .expect("named batch timeout")
-            .expect("named batch"),
-    );
-    guard.mark("named batch done");
-    assert_eq!(
-        numeric_row, named_row,
-        "numeric public-client rows equal named public-client rows (whole typed row)"
-    );
-    assert_eq!(
-        numeric_row,
-        expected_full_row(),
-        "full row is exactly the expected k/marker/n row"
-    );
-    guard.mark("full rows compared");
+    assert_eq!(numeric_row, expected_full_row(), "full typed numeric row");
+    guard.mark("full row compared");
 
     tokio::time::timeout(AWAIT, numeric.close())
         .await
         .expect("numeric close timeout");
-    tokio::time::timeout(AWAIT, named.close())
-        .await
-        .expect("named close timeout");
-    guard.mark("clients closed");
+    guard.mark("client closed");
     shutdown(fixture, &guard).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn token_ws_numeric_batch_matches_the_named_public_client_run() {
+async fn token_ws_numeric_batch_matches_numeric_public_client() {
     let guard = FlakeGuard::new("numeric token ws batch leg");
     let fixture = boot().await;
     guard.mark("boot done");
@@ -688,25 +612,22 @@ async fn token_ws_numeric_batch_matches_the_named_public_client_run() {
     )
     .await
     .expect("issue ws token timeout");
-    // P1 fix: the named control is also a WS-channel token — the
-    // fixture's `read_write` token is REST-only and would be refused on
-    // this channel; the already-issued `ws_token` is reused here.
-    let rest_token = ApiToken::new(ws_token.clone()).expect("well-formed token");
-    let named = tokio::time::timeout(
+    let token = ApiToken::new(ws_token.clone()).expect("well-formed token");
+    let numeric = tokio::time::timeout(
         AWAIT,
-        Client::connect_token_ws(TokenWsOptions::new(fixture.plain_endpoint(), rest_token)),
+        Client::connect_token_ws(
+            TokenWsOptions::new(fixture.plain_endpoint(), token)
+                .with_body_codec(BodyCodec::Numeric),
+        ),
     )
     .await
-    .expect("named public token ws connect timeout")
-    .expect("named public token ws connect");
-    guard.mark("clients ready");
+    .expect("numeric public token ws connect timeout")
+    .expect("numeric public token ws connect");
+    guard.mark("numeric client ready");
 
-    // Seed the fixed key with a DIFFERENT marker through the named
-    // public client first: a no-op numeric write would leave the seed
-    // row visible and fail the comparison. The NAMED round-trip control
-    // below deliberately runs AFTER the numeric run, so the named
-    // control never creates the numeric row for it.
-    tokio::time::timeout(AWAIT, named.execute("default", seed_numeric_key_batch()))
+    // Seed with a different marker through the numeric public client; the
+    // following raw numeric upsert must replace it.
+    tokio::time::timeout(AWAIT, numeric.execute("default", seed_numeric_key_batch()))
         .await
         .expect("seed batch timeout")
         .expect("seed batch");
@@ -737,24 +658,17 @@ async fn token_ws_numeric_batch_matches_the_named_public_client_run() {
         expected_full_row(),
         "raw numeric batch full row is exactly the expected k/marker/n row"
     );
-    guard.mark("numeric batch done");
-
-    // NAMED control: the same batch through the public client AFTER the
-    // numeric run; the FULL row must match.
-    let named_row = full_row(
-        &tokio::time::timeout(AWAIT, named.execute("default", roundtrip_batch()))
+    let public_row = full_row(
+        &tokio::time::timeout(AWAIT, numeric.execute("default", roundtrip_batch()))
             .await
-            .expect("named batch timeout")
-            .expect("named batch"),
+            .expect("numeric batch timeout")
+            .expect("numeric batch"),
     );
-    guard.mark("named batch done");
-    assert_eq!(numeric_row, named_row, "numeric rows equal named rows");
-    guard.mark("full rows compared");
-
-    raw.close(&guard, "closing raw ws").await;
-    tokio::time::timeout(AWAIT, named.close())
+    assert_eq!(numeric_row, public_row, "raw and public numeric rows match");
+    guard.mark("numeric rows compared");
+    tokio::time::timeout(AWAIT, numeric.close())
         .await
-        .expect("named close timeout");
+        .expect("numeric close timeout");
     guard.mark("clients closed");
     shutdown(fixture, &guard).await;
 }

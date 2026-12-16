@@ -112,7 +112,7 @@ where
     R: tokio::io::AsyncRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
 {
-    let bytes = rmp_serde::to_vec_named(req).expect("encode req");
+    let bytes = shamir_query_types::wire::codec::wire_encode(req).expect("encode req");
     let rid = *next_rid;
     *next_rid += 1;
     let envelope = RequestEnvelope::new(sid, Some(rid), bytes);
@@ -127,7 +127,7 @@ where
     .expect("read response");
     let resp_envelope = ResponseEnvelope::from_msgpack(&resp_bytes).expect("response envelope");
     assert_eq!(resp_envelope.request_id, Some(rid), "request_id echoed");
-    rmp_serde::from_slice(&resp_envelope.res).expect("decode DbResponse")
+    shamir_query_types::wire::codec::wire_decode(&resp_envelope.res).expect("decode DbResponse")
 }
 
 type HalfStream = tokio_rustls::client::TlsStream<TcpStream>;

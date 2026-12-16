@@ -1,19 +1,4 @@
-//! Hostile-input tests for the REAL follower-loop Pull decode consumer
-//! (`loop_body.rs` step 7: `rmp_serde::from_slice(&events_bytes)` over the
-//! upstream `Pull` body), driven through `run_follower_loop` with the
-//! validated in-process producer `InProcessReplSource::pull` as the only
-//! seed source. Every mutation of the producer body must yield a typed
-//! decode refusal (classified with the exact same decode call the loop
-//! performs) and leave the follower's durable bookmark unchanged; a
-//! mutation that still decodes is asserted to decode to a DIFFERENT value
-//! (a silently-accepted identical value would be a test defect).
-//!
-//! FINDING (documented here, test stays green by asserting observed
-//! behaviour): the Pull body carries no checksum/MAC over the events bytes
-//! (`loop_body.rs` decodes whatever bytes the reply carries), so a
-//! single-byte replacement that keeps the MessagePack well-formed (e.g.
-//! inside a string payload) decodes and is applied. The Ok-arm below
-//! records exactly that outcome instead of pretending it is refused.
+//! Hostile-input tests for strict numeric Pull event decoding.
 
 use std::sync::Arc;
 
@@ -27,10 +12,14 @@ use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::doc;
 use shamir_query_builder::write::insert;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::repl::ReplResponse;
+use shamir_query_types::wire::replicated::ReplicatedEvent as WireEvent;
 use tokio_util::sync::CancellationToken;
 
 use crate::replication::error::ReplError;
+use crate::replication::follower_loop::loop_body::decode_events_strict;
+use crate::replication::follower_loop::test_support::{pull_body_events, wire_events};
 use crate::replication::follower_loop::{run_follower_loop, FollowerLoopConfig};
 use crate::replication::in_process::InProcessReplSource;
 use crate::replication::source::ReplSource;
@@ -100,7 +89,7 @@ async fn run_versioned_body(
     events: Vec<ReplicatedEvent>,
     reported_head: u64,
 ) -> (Result<(), ReplError>, u64, ShamirDb) {
-    let mutated = rmp_serde::to_vec_named(&events).expect("encode fixture events");
+    let mutated = wire_encode(&wire_events(&events)).expect("encode numeric fixture events");
     let source = Arc::new(MutatingSource {
         inner: InProcessReplSource::new(leader.clone()),
         events: mutated,
@@ -121,18 +110,13 @@ async fn run_versioned_body(
     (result, bookmark, follower)
 }
 
-/// The validated producer: the real `InProcessReplSource::pull` reply body.
+/// The numeric payload's producer-side decode helper.
 async fn producer_pull_body(leader: &ShamirDb) -> Vec<u8> {
     let source = InProcessReplSource::new(leader.clone());
     match source.pull("app", "main", 1, 1000, Some(1)).await {
         Ok(ReplResponse::Pull { events, .. }) => events,
         other => panic!("producer pull did not yield a Pull reply: {other:?}"),
     }
-}
-
-async fn pull_body_events(leader: &ShamirDb) -> Vec<ReplicatedEvent> {
-    let bytes = producer_pull_body(leader).await;
-    rmp_serde::from_slice(&bytes).expect("producer events decode")
 }
 
 async fn follower_bookmark(follower: &ShamirDb) -> u64 {
@@ -208,7 +192,7 @@ async fn run_case(
         .await
         .expect("reported leader head");
     let (classified, loop_result, bookmark) = within_budget(name, &mutated, async {
-        let classified = rmp_serde::from_slice::<Vec<ReplicatedEvent>>(&mutated);
+        let classified = decode_events_strict(&mutated);
         let source = Arc::new(MutatingSource {
             inner: InProcessReplSource::new(leader.clone()),
             events: mutated.clone(),
@@ -247,25 +231,25 @@ async fn run_case(
             );
             expected_bookmark
         }
-        Ok(decoded) => {
+        Ok(decoded_events) => {
+            let decoded_versions = decoded_events
+                .iter()
+                .map(|event| event.event.commit_version)
+                .collect::<Vec<_>>();
             if control {
                 assert_eq!(
-                    decoded, seed_events,
+                    decoded_events, seed_events,
                     "case {name}: accepted control must decode to the seed value; input={hex}"
                 );
             } else {
-                // Trailing bytes after the complete value are ignored by the loop's
-                // decode (the known trailing-byte leniency): the same events come
-                // back, which is the documented outcome for those cases only.
-                assert!(
-                    decoded != seed_events || name.starts_with("trailing_"),
-                    "case {name}: mutated body decoded to the UNMUTATED seed value \
-                     (silent identity acceptance); input={hex}"
+                assert_ne!(
+                    decoded_events, seed_events,
+                    "case {name}: mutated body decoded to unchanged seed events; input={hex}"
                 );
             }
-            if let Some(event_version) = decoded
+            if let Some(event_version) = decoded_versions
                 .iter()
-                .map(|event| event.event.commit_version)
+                .copied()
                 .find(|version| *version > reported_head)
             {
                 assert!(
@@ -335,14 +319,17 @@ async fn hostile_pull_bodies_never_advance_the_bookmark() {
         .current_commit_version("app", "main")
         .await
         .expect("leader version");
-    let source_events = pull_body_events(&leader).await;
+    let source_bytes = producer_pull_body(&leader).await;
+    let source_events = pull_body_events(&source_bytes);
     assert_eq!(source_events.len(), 2, "fixture needs a two-event page");
     let seed_bytes = producer_pull_body(&leader).await;
-    let seed_events: Vec<ReplicatedEvent> =
-        rmp_serde::from_slice(&seed_bytes).expect("producer seed decodes");
+    let seed_events = pull_body_events(&seed_bytes);
+    let seed_wire: Vec<WireEvent> =
+        wire_decode(&seed_bytes).expect("numeric producer seed decodes");
+    assert_eq!(seed_wire.len(), seed_events.len());
     let len = seed_bytes.len();
 
-    // Accepted seed control verifies application; mutations below each get a new store.
+    // Strict numeric producer control verifies application; mutations below each get a new store.
     let bookmark = run_case(
         "accepted_seed_control",
         seed_bytes.clone(),
@@ -442,7 +429,8 @@ async fn event_version_above_the_reported_head_is_rejected_before_apply() {
         .current_commit_version("app", "main")
         .await
         .expect("leader version");
-    let source_events = pull_body_events(&leader).await;
+    let source_bytes = producer_pull_body(&leader).await;
+    let source_events = pull_body_events(&source_bytes);
     let mut events_after_good = source_events.clone();
     events_after_good[0].event.commit_version = 1;
     events_after_good[1].event.commit_version = leader_version + 100;
@@ -531,7 +519,7 @@ async fn event_version_above_the_reported_head_is_rejected_before_apply() {
     ));
     assert_eq!(bookmark, 0);
 
-    let events = pull_body_events(&leader).await;
+    let events = pull_body_events(&producer_pull_body(&leader).await);
     let (result, bookmark, follower) = run_versioned_body(&leader, events, leader_version).await;
     assert!(
         result.is_ok(),
@@ -560,21 +548,18 @@ async fn event_version_above_the_reported_head_is_rejected_before_apply() {
     assert_eq!(follower_bookmark(&empty_follower).await, 0);
 }
 
-/// Nesting far beyond any sane bound, built by repeating the fixarray(1)
-/// header byte after checking the producer body is an array: the loop's own
-/// decode call must refuse it.
-/// Runs on a 32 MiB worker thread because a recursive decode needs stack
-/// headroom; the watchdog CANNOT preempt it if it never returns.
+/// The production numeric Pull decoder refuses a deeply nested numeric event;
+/// the follower loop must retain that depth refusal before recursive serde.
 #[tokio::test(start_paused = true)]
 async fn deeply_nested_pull_body_is_refused() {
     let leader = build_db("alice").await;
     write_one_row(&leader, "k0").await;
     write_one_row(&leader, "k1").await;
     let seed_bytes = producer_pull_body(&leader).await;
+    let _: Vec<WireEvent> = wire_decode(&seed_bytes).expect("numeric producer bytes");
     assert_eq!(
-        seed_bytes[0] & 0xf0,
-        0x90,
-        "producer body must start with a fixarray header"
+        seed_bytes[0], 0x92,
+        "producer body must start with two numeric events (one per committed row)"
     );
     // fixarray(1): every level holds exactly the next level, so the input is
     // structurally valid down to the leaf and only the depth bound can refuse it.
@@ -582,7 +567,7 @@ async fn deeply_nested_pull_body_is_refused() {
     deeply_nested.push(0xc0);
     let worker_input = deeply_nested.clone();
     let refused = run_in_big_stack_thread("deeply_nested", &deeply_nested, move || {
-        rmp_serde::from_slice::<Vec<ReplicatedEvent>>(&worker_input).is_err()
+        decode_events_strict(&worker_input).is_err()
     });
     assert!(
         refused,

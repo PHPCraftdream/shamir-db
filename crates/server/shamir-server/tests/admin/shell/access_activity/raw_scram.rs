@@ -363,7 +363,7 @@ where
 {
     let request_id = *next_request_id;
     *next_request_id += 1;
-    let payload = rmp_serde::to_vec_named(request).expect("encode request");
+    let payload = shamir_query_types::wire::codec::wire_encode(request).expect("encode request");
     let envelope = RequestEnvelope::new(session_id, Some(request_id), payload)
         .to_msgpack()
         .expect("encode request envelope");
@@ -373,5 +373,6 @@ where
         .expect("read response");
     let envelope = ResponseEnvelope::from_msgpack(&bytes).expect("decode response envelope");
     assert_eq!(envelope.request_id, Some(request_id), "request id echoed");
-    rmp_serde::from_slice(&envelope.res).expect("decode response")
+    shamir_query_types::wire::codec::wire_decode::<DbResponse>(&envelope.res)
+        .expect("decode response")
 }

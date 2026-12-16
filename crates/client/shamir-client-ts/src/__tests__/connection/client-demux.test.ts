@@ -12,7 +12,15 @@
 
 import { describe, it, expect, vi } from 'vitest';
 import type { Socket, Platform } from '../../core/support/platform.js';
-import { encode } from '../../core/protocol/framing.js';
+import { encodeDbResponse } from '../../core/support/wire-dict/root/response.js';
+import {
+  ROLE_RESPONSE,
+  type SessionEnvelope,
+} from '../../core/support/wire-dict/adapters/impl/c4d/session-envelope.js';
+import {
+  numericErrorEnvelope,
+  numericResponseEnvelope,
+} from '../../core/support/wire-dict/__tests__/numeric-envelope.js';
 import { WsFramer } from '../../core/protocol/framing.js';
 import { ShamirClient } from '../../core/client/client.js';
 
@@ -71,17 +79,16 @@ class FakeSocket implements Socket {
  * Encode a server response envelope as the server would send it.
  * `res` is already msgpack-encoded (inner DbResponse bytes).
  */
-function serverSuccessFrame(rid: number, dbResponse: object): Uint8Array {
-  const resBytes = encode(dbResponse);
-  return encode({ rid, res: resBytes });
+function serverSuccessFrame(rid: number, dbResponse: { kind: string } & Record<string, unknown>): Uint8Array {
+  return numericResponseEnvelope(rid, encodeDbResponse(dbResponse as never));
 }
 
 function serverErrorFrame(rid: number, errorMsg: string): Uint8Array {
-  return encode({ rid, error: errorMsg });
+  return numericErrorEnvelope(rid, errorMsg);
 }
 
 function serverFatalFrame(errorMsg: string): Uint8Array {
-  return encode({ error: errorMsg });
+  return numericErrorEnvelope(undefined, errorMsg);
 }
 
 /** Build a minimal fake Platform (no real crypto needed for these tests). */
@@ -173,14 +180,13 @@ describe('ShamirClient rid-demux (unit)', () => {
     await Promise.resolve();
 
     // Deliver rid=2 with payload A and rid=1 with payload B.
-    socket.pushFrame(serverSuccessFrame(2, { kind: 'batch', response: { id: 'B' } }));
-    socket.pushFrame(serverSuccessFrame(1, { kind: 'batch', response: { id: 'A' } }));
+    socket.pushFrame(serverSuccessFrame(2, { kind: 'api_token_revoked' }));
+    socket.pushFrame(serverSuccessFrame(1, { kind: 'change_password_ok' }));
 
     const [r1, r2] = await Promise.all([p1, p2]);
     // r1 came from rid=1 → payload B (sent last but destined for p1)
-    expect((r1 as { kind: string; response: { id: string } }).response.id).toBe('A');
-    // r2 came from rid=2 → payload A (sent first but destined for p2)
-    expect((r2 as { kind: string; response: { id: string } }).response.id).toBe('B');
+    expect((r1 as { kind: string }).kind).toBe('change_password_ok');
+    expect((r2 as { kind: string }).kind).toBe('api_token_revoked');
   });
 
   /**
@@ -213,24 +219,26 @@ describe('ShamirClient rid-demux (unit)', () => {
     const socket = new FakeSocket();
     const client = buildTestClient(socket);
 
-    const unrouted: Array<Record<string, unknown>> = [];
+    const unrouted: SessionEnvelope[] = [];
     client.onUnroutedFrame = (f) => unrouted.push(f);
 
     const p1 = client.ping(); // rid=1
 
     await Promise.resolve();
 
-    // Push a server-push frame (no rid, no error — a subscription event).
-    const pushFrame = encode({ kind: 'subscription_event', topic: 'updates' });
-    socket.pushFrame(pushFrame);
+    // A response envelope without a rid is unroutable but valid.
+    const res = encodeDbResponse({ kind: 'pong' });
+    socket.pushFrame(numericResponseEnvelope(undefined, res));
 
     // Now resolve the actual request.
     socket.pushFrame(serverSuccessFrame(1, { kind: 'pong' }));
 
     await expect(p1).resolves.toEqual({ kind: 'pong' });
-    expect(unrouted.length).toBe(1);
-    expect(unrouted[0].kind).toBe('subscription_event');
-    expect(unrouted[0].topic).toBe('updates');
+    expect(unrouted).toHaveLength(1);
+    const got = unrouted[0];
+    if (got === undefined || got.role !== ROLE_RESPONSE) throw new Error('expected response envelope');
+    expect(got.requestId).toBeUndefined();
+    expect(got.res).toEqual(res);
   });
 
   /**

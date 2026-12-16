@@ -300,7 +300,8 @@ async fn password_change_invalidation(tls: bool) {
             client_nonce_cp: client_nonce.to_vec(),
         })
         .await;
-    let challenge: DbResponse = rmp_serde::from_slice(&raw).expect("decode password challenge");
+    let challenge: DbResponse = shamir_query_types::wire::codec::wire_decode::<DbResponse>(&raw)
+        .expect("decode password challenge");
     let DbResponse::ChangePasswordChallenge {
         server_nonce_cp,
         salt,
@@ -346,7 +347,8 @@ async fn password_change_invalidation(tls: bool) {
             new_server_key: changed.new_server_key.to_vec(),
         }))
         .await;
-    let changed: DbResponse = rmp_serde::from_slice(&raw).expect("decode password-change result");
+    let changed: DbResponse = shamir_query_types::wire::codec::wire_decode::<DbResponse>(&raw)
+        .expect("decode password-change result");
     assert!(matches!(changed, DbResponse::ChangePasswordOk));
     guard.mark("password changed");
 

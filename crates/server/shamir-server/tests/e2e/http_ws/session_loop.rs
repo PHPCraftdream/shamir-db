@@ -84,7 +84,7 @@ pub(super) async fn send_request(
     rid: u32,
     request: &DbRequest,
 ) -> Vec<u8> {
-    let body = rmp_serde::to_vec_named(request).expect("encode DB request");
+    let body = shamir_query_types::wire::codec::wire_encode(request).expect("encode DB request");
     let envelope = RequestEnvelope::new(*sid, Some(rid), body)
         .to_msgpack()
         .expect("encode envelope");
@@ -110,12 +110,6 @@ pub(super) async fn send_request(
         response.request_id,
         Some(rid),
         "unexpected response request id"
-    );
-    let raw_map: std::collections::BTreeMap<String, serde::de::IgnoredAny> =
-        rmp_serde::from_slice(&bytes).expect("raw response map");
-    assert_eq!(
-        raw_map.keys().map(String::as_str).collect::<Vec<_>>(),
-        ["res", "rid"]
     );
     bytes.to_vec()
 }
@@ -252,7 +246,7 @@ pub(super) async fn assert_token_sid_rejected_over_scram(harness: &Harness, toke
     let request = RequestEnvelope::new(
         token_sid,
         Some(83),
-        rmp_serde::to_vec(&DbRequest::Ping).expect("encode ping"),
+        shamir_query_types::wire::codec::wire_encode(&DbRequest::Ping).expect("encode ping"),
     );
     let bytes = request.to_msgpack().expect("encode request envelope");
     tokio::time::timeout_at(deadline, write_frame(&mut w, &bytes))
@@ -263,7 +257,7 @@ pub(super) async fn assert_token_sid_rejected_over_scram(harness: &Harness, toke
         .await
         .expect("error response timeout")
         .expect("read error response");
-    let error = ErrorEnvelope::from_msgpack(&bytes).expect("decode error envelope");
+    let error = ErrorEnvelope::from_msgpack(&bytes).expect("role-2 error envelope");
     assert_eq!(error.request_id, Some(83));
     assert_eq!(error.error, "session_expired");
     let _ = tokio::time::timeout_at(deadline, w.shutdown()).await;
@@ -316,7 +310,7 @@ pub(super) async fn exercise_native_session(harness: &Harness) {
     let ping = send_request(&mut ws, &sid, 51, &DbRequest::Ping).await;
     let pong = ResponseEnvelope::from_msgpack(&ping).expect("response envelope");
     assert!(matches!(
-        rmp_serde::from_slice::<DbResponse>(&pong.res).expect("pong"),
+        shamir_query_types::wire::codec::wire_decode::<DbResponse>(&pong.res).expect("pong"),
         DbResponse::Pong
     ));
     let write = DbRequest::Execute {
@@ -335,7 +329,8 @@ pub(super) async fn exercise_native_session(harness: &Harness) {
     let denial = send_request(&mut ws, &sid, 52, &write).await;
     let response = ResponseEnvelope::from_msgpack(&denial).expect("response envelope");
     assert_eq!(response.request_id, Some(52));
-    let error = rmp_serde::from_slice::<DbResponse>(&response.res).expect("scope response");
+    let error = shamir_query_types::wire::codec::wire_decode::<DbResponse>(&response.res)
+        .expect("scope response");
     assert!(
         matches!(error, DbResponse::Error { ref code, ref message } if code == "token_read_only" && message == "token_read_only")
     );

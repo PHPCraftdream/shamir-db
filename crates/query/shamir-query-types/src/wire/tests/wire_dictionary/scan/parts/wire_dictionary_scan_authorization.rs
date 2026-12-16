@@ -10,7 +10,22 @@ use super::wire_dictionary_scan_source::collect_rs_files;
 
 /// (module scope, helper target, pinned snapshot owner).
 const REGISTERED_HELPER_TARGETS: &[(&str, &str, &str)] = &[
-    ("wire::repl", "serde_bytes", "ReplRequest"),
+    ("wire::replicated::repl", "serde_bytes", "ReplRequest"),
+    (
+        "wire::replicated::event",
+        "optional_bin",
+        "ReplicatedRecordChange",
+    ),
+    (
+        "wire::replicated::event",
+        "serde_bytes",
+        "ReplicatedRecordChange",
+    ),
+    (
+        "wire::replicated::event",
+        "actor_numeric",
+        "ReplicatedEvent",
+    ),
     (
         "wire::scalars::change_password_secrets",
         "serde_bytes",

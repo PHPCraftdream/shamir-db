@@ -698,13 +698,9 @@ Lost admin → `shamir-server --regen-bootstrap --confirm` (требует stop 
 
 Top-level `DbRequest` (не `BatchOp`), отправляется внутри активной auth-сессии superuser'а. Клиент шлёт **пароль-строку**; сервер сам выполняет Argon2id (gated, §8.1) и пишет запись в user directory:
 
-```
-Request:  { "op": "create_scram_user", "name": String, "password": String, "roles": Vec<String> (default []), "hmac": String (required hex HMAC-SHA256) }
-Response: { "kind": "user_created", "name": String, "user_id": bytes(16) }   // name — normalized
-Busy:     { "kind": "error", "code": "server_busy", "message": "password derivation is busy; retry later" }
-```
+Request is encoded on the numeric-only database wire. The variant and fields are defined by [wire-dictionary.json](wire-dictionary.json); these names describe SDK-level concepts, not a named wire body.
 
-На транспорте это не вложенные map конверта: `op`/`kind`, строка пароля, тег подтверждения, `user_created` и busy-тело — это MessagePack-БАЙТЫ в полях `req` и `res` конверта (`sid`/`rid` + `req` в запросе, `rid` + `res` в ответе).
+На транспорте current branch still carries the application body inside the request/response envelope. Its precise outer-header contract is an open question. Status: subject to owner decision, see open questions.
 
 HMAC key берётся из текущего session id (`derive_session_hmac_key`); клиент вычисляет tag для канонических байтов запроса. `canonical_db_request` — источник канонического кодирования: для `CreateScramUser` это префикс `shamir-db hmac canonical v2\0`, tag `0x0019` в big-endian, затем `name` и список `roles`; длина `name`, счётчик списка `roles` и длина каждой строки роли кодируются как `u32` big-endian (сам тег — `u16` big-endian). Password и сам `hmac` в канонические байты не входят. Это CONFIRMATION-тег, а не независимая аутентификация запроса: сверх самого session id он аутентификационной силы не добавляет и пароль не покрывает. Тег не шифрует запрос: при передаче по сети используйте TLS. Сервер выбирает свежую соль и `kdf_defaults`, выводит ключи и сохраняет запись. Порядок проверок сервером: superuser permission → HMAC tag (`hmac_required` / `hmac_mismatch`) → normalization → gated derivation (`server_busy`, без мутации) → insert (`user_exists` при коллизии). Старый контракт «клиент шлёт prederived `salt`/`stored_key`/`server_key`» не существует.
 

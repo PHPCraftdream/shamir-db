@@ -268,12 +268,12 @@ async fn build_readonly_handler(follower: Arc<ShamirDb>) -> ShamirDbHandler {
 async fn dispatch(handler: &ShamirDbHandler, req: &DbRequest) -> DbResponse {
     let session = alice_session();
     let conn = ConnectionServices::without_push(0);
-    let req_bytes = rmp_serde::to_vec_named(req).expect("encode req");
+    let req_bytes = shamir_query_types::wire::codec::wire_encode(req).expect("encode req");
     let resp_bytes = handler
         .handle(&session, &req_bytes, &conn)
         .await
         .expect("handler returns Ok(bytes) even for DB errors");
-    rmp_serde::from_slice(&resp_bytes).expect("decode DbResponse")
+    shamir_query_types::wire::codec::wire_decode(&resp_bytes).expect("decode DbResponse")
 }
 
 /// A client write batch: a single upsert of key `client-write` into `items`.

@@ -1,10 +1,12 @@
-import { decode, encode, MAX_FRAME_SIZE_DEFAULT } from '../framing.js';
+import { MAX_FRAME_SIZE_DEFAULT } from '../framing.js';
 import type { ApiToken } from '../../../entry/api-token.js';
 import { authorizationHeader } from './auth.js';
 import { TokenTransportError, isTokenTransportErrorCode, type TokenTransportErrorCode } from './errors.js';
 import { ShamirDbError, isRetryableCode } from '../../support/errors.js';
 import { VisibilityError } from '../../visibility/errors.js';
 import { position } from '../../visibility/positions.js';
+import { deriveGrantExpectations, lowerDbRequest, decodeDbReply } from '../../support/wire-dict/adapters/impl/c4d/bridge/db-bridge.js';
+import { encodeDbRequest } from '../../support/wire-dict/root/request.js';
 import type { TokenPlatform } from '../../../platform/token/types.js';
 import type { TokenHttpRequest, TokenRequestOptions } from './options.js';
 import type { TokenResponseMap } from './transport.js';
@@ -77,14 +79,15 @@ export class TokenHttpTransport {
 
   async request(request: TokenHttpRequest, options: TokenRequestOptions = {}): Promise<TokenResponseMap> {
     if (!request || typeof request !== 'object') throw fail('token_request_denied');
-    const op = (request as { op?: unknown }).op;
+    const requestValue = request as { op?: unknown };
+    const op = requestValue.op;
     if (op === 'tx_begin' || op === 'tx_execute' || op === 'tx_commit' || op === 'tx_rollback' || op === 'create_cursor' || op === 'fetch_next' || op === 'cancel_cursor') throw fail('not_supported_over_rest');
     if (op !== 'ping' && op !== 'execute' && op !== 'wait_for_visibility' && op !== 'get_ddl_op_status') {
       if (['subscribe','unsubscribe'].includes(String(op))) throw fail('not_supported_over_rest');
       throw fail('token_request_denied');
     }
     if (this.closed) throw fail('connection_closed');
-    const ping = request.op === 'ping';
+    const ping = requestValue.op === 'ping';
     const controller = new AbortController();
     this.active.add(controller);
     const signals = [this.lifetime.signal, this.transportOptions.signal, options.signal].filter((signal): signal is AbortSignal => signal !== undefined);
@@ -110,7 +113,7 @@ export class TokenHttpTransport {
     if (timeoutMs > 0) timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
     try {
       const headers: Record<string, string> = { Authorization: authorizationHeader(this.token), Accept: 'application/msgpack' };
-      const body = ping ? undefined : encode(request);
+      const body = ping ? undefined : encodeDbRequest(lowerDbRequest(request as { op: string }) as never);
       if (body) headers['Content-Type'] = 'application/msgpack';
       const pending = Promise.resolve().then(() => this.platform.requestHttp(new URL(ping ? '/shamir/v1/ping' : '/shamir/v1/request', this.baseUrl), this.token,
         { method: ping ? 'GET' : 'POST', headers, ...(body ? { body } : {}), signal: controller.signal, redirect: 'error', credentials: 'omit' }));
@@ -131,7 +134,7 @@ export class TokenHttpTransport {
           response.status === 413 ? 'http_body_too_large' : response.status === 415 ? 'http_unsupported_media_type' : response.status === 431 ? 'http_bad_headers' :
           response.status === 429 ? 'rate_limited' : response.status === 503 ? 'server_unavailable' : 'protocol_error';
         if ((response.status === 400 || response.status === 403) && response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() === 'application/msgpack') {
-          try { const error = appError(decode(response.body), response.status); if (error) throw error; } catch (error) {
+          try { const error = appError(decodeDbReply(response.body), response.status); if (error) throw error; } catch (error) {
             if (error instanceof TokenTransportError || error instanceof ShamirDbError) throw error;
           }
         }
@@ -139,7 +142,10 @@ export class TokenHttpTransport {
         throw new TokenTransportError(statusCode, 'Token HTTP request failed', { status: response.status, ...(retryAfterMs === undefined ? {} : { retryAfterMs }), retryable: response.status === 429 || response.status === 503 });
       }
       if (response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() !== 'application/msgpack') throw fail('protocol_error', response.status);
-      try { return validateResponse(decode(response.body)); }
+      try {
+        const expectations = deriveGrantExpectations((request as { batch?: object }).batch ?? {});
+        return validateResponse(decodeDbReply(response.body, expectations));
+      }
       catch (error) { if (error instanceof TokenTransportError || error instanceof ShamirDbError) throw error; throw fail('protocol_error', response.status); }
     } catch (error) {
       if (timedOut) throw fail('client_timeout');

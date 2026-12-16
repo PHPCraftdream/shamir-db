@@ -33,12 +33,13 @@ async fn http_rest_scope_denial_and_read_only_write_return_forbidden() {
             batch.build()
         },
     };
-    let scope_body = rmp_serde::to_vec_named(&scope_request).expect("encode scope request");
+    let scope_body =
+        shamir_query_types::wire::codec::wire_encode(&scope_request).expect("encode scope request");
     let (scope_status, _, scope_response) =
         request(harness.addr(), Some(&scoped), &scope_body).await;
     assert_eq!(scope_status, 403);
     assert!(matches!(
-        rmp_serde::from_slice::<DbResponse>(&scope_response).expect("decode scope denial"),
+        shamir_query_types::wire::codec::wire_decode::<DbResponse>(&scope_response).expect("decode scope denial"),
         DbResponse::Error { code, .. } if code == "token_database_denied"
     ));
 
@@ -57,11 +58,12 @@ async fn http_rest_scope_denial_and_read_only_write_return_forbidden() {
             batch.build()
         },
     };
-    let encoded = rmp_serde::to_vec_named(&write_request).expect("encode write");
+    let encoded =
+        shamir_query_types::wire::codec::wire_encode(&write_request).expect("encode write");
     let (write_status, _, body) = request(harness.addr(), Some(&readonly), &encoded).await;
     assert_eq!(write_status, 403);
     assert!(matches!(
-        rmp_serde::from_slice::<DbResponse>(&body).expect("decode read-only denial"),
+        shamir_query_types::wire::codec::wire_decode::<DbResponse>(&body).expect("decode read-only denial"),
         DbResponse::Error { code, .. } if code == "token_read_only"
     ));
     let report = harness.handle.shutdown().await;

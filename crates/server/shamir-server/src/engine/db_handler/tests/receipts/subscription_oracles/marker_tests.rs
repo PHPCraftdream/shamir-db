@@ -82,7 +82,7 @@ async fn nested_sub_batch_subscribe_is_a_marker_never_a_live_handle() {
             db_name: "test_db",
             batch: &request,
             actor: shamir_db::access::Actor::System,
-            codec: BodyCodec::Named,
+            codec: BodyCodec::Numeric,
             selector: CohortSelector::DEFAULT,
         },
         &mut response,

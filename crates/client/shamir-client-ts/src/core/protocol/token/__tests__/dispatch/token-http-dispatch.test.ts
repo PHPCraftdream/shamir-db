@@ -1,8 +1,8 @@
 /**
  * Hostile-input tests for the token HTTP transport dispatch: the response
  * handling a real `TokenHttpTransport.request` performs on the peer's HTTP
- * body (`validateResponse` / `appError`). Seeds come only from
- * `framing.encode`. Oracle: every mutant ends in a typed
+ * body (`validateResponse` / `appError`). Seeds use the numeric DB-response
+ * codec, never named payload objects. Oracle: every mutant ends in a typed
  * TokenTransportError / ShamirDbError / VisibilityError, never another
  * Error class, never a hang; a fresh valid peer still answers.
  */
@@ -14,6 +14,7 @@ import { TokenTransportError } from '../../errors.js';
 import { ShamirDbError } from '../../../../../core/support/errors.js';
 import { VisibilityError } from '../../../../../core/visibility/errors.js';
 import type { TokenPlatform } from '../../../../../platform/token/types.js';
+import { encodeDbResponse } from '../../../../../core/support/wire-dict/root/response.js';
 import { encode, decode } from '../../../../../core/protocol/framing.js';
 import {
   assertCountCorpus,
@@ -44,21 +45,17 @@ function peerWith(body: Uint8Array, status = 200, contentType = 'application/msg
 
 /** Producer seed: the response body shape for a ping. */
 function pongSeed(): Uint8Array {
-  return encode({ kind: 'pong' });
+  return Uint8Array.of(0);
 }
 
 function batchSeed(): Uint8Array {
-  return encode({
-    kind: 'batch',
-    response: {
+  return encodeDbResponse({ kind: 'batch', response: {
       results: {},
       execution_plan: [],
       execution_time_us: 1,
       id: 1,
-    },
-  });
+    } });
 }
-
 function assertHttpTyped(label: string, bytes: Uint8Array, error: unknown, offset?: number, byte?: number): void {
   const typed =
     error instanceof TokenTransportError ||
@@ -121,8 +118,8 @@ describe('token HTTP response dispatch under hostile peer bodies', () => {
     expect(refused).toBeGreaterThan(0);
   });
 
-  it('msgpack header count rewrites of the pong body end typed', async () => {
-    const seed = pongSeed();
+  it('msgpack header count rewrites of the container batch body end typed or resolve a differing value', async () => {
+    const seed = batchSeed();
     const mutants = countMutants(seed);
     // Corpus is exactly the representable mutations, each a real change.
     assertCountCorpus(seed, mutants, 3);
@@ -213,7 +210,7 @@ describe('token HTTP response dispatch under hostile peer bodies', () => {
   });
 
   it('64 pseudo-random bodies end typed', async () => {
-    const mutants = randomMutants(pongSeed(), 64, 0x5e9a77);
+    const mutants = randomMutants(batchSeed(), 64, 0x5e9a77);
     let cases = 0;
     for (const m of mutants) {
       const o = await requestOutcome(m.bytes, m.name);
@@ -221,7 +218,7 @@ describe('token HTTP response dispatch under hostile peer bodies', () => {
         if (o.kind === 'rejected') assertHttpTyped(m.name, m.bytes, o.error, m.offset);
         else if (o.kind === 'resolved') {
           const mut = decode(m.bytes) as Record<string, unknown>;
-          expect(mut).not.toEqual(decode(pongSeed()));
+          expect(mut).not.toEqual(decode(batchSeed()));
         } else {
           throw new Error(`HANG ${m.name}`);
         }
@@ -242,9 +239,10 @@ describe('token HTTP response dispatch under hostile peer bodies', () => {
       ['200-html', 200, 'text/html'],
     ];
     for (const [name, status, contentType] of cases) {
-      const o = await requestOutcome(encode({ kind: 'error', code: 'x' }), name, status, contentType);
+      const body = encodeDbResponse({ kind: 'pong' });
+      const o = await requestOutcome(body, name, status, contentType);
       expect(o.kind).toBe('rejected');
-      assertHttpTyped(name, encode({ kind: 'error', code: 'x' }), (o as { error: unknown }).error, 0);
+      assertHttpTyped(name, body, (o as { error: unknown }).error, 0);
     }
     expect(cases.length).toBe(7);
   });

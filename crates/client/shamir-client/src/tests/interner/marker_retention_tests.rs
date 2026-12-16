@@ -23,6 +23,7 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::write::Insert;
 use shamir_query_types::batch::{BatchOp, BatchRequest, BatchResponse, ResultEncoding};
 use shamir_query_types::read::{QueryRecord, QueryResult};
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use shamir_query_types::write::InsertOp;
 use shamir_transport_tcp::framing::{read_frame, write_frame, MAX_FRAME_SIZE_DEFAULT};
@@ -72,7 +73,7 @@ async fn harness(warm: &[(&str, u64)]) -> Harness {
             .await
             .expect("client request frame");
         let env = RequestEnvelope::from_msgpack(&frame).expect("request envelope");
-        let req: DbRequest = rmp_serde::from_slice(&env.req).expect("decode DbRequest");
+        let req: DbRequest = wire_decode(&env.req).expect("decode DbRequest");
         let DbRequest::Execute { batch, .. } = req else {
             panic!("expected Execute")
         };
@@ -96,7 +97,7 @@ async fn harness(warm: &[(&str, u64)]) -> Harness {
             transaction: None,
             interner_delta: new_map(),
         };
-        let payload = rmp_serde::to_vec_named(&DbResponse::Batch { response }).unwrap();
+        let payload = wire_encode(&DbResponse::Batch { response }).unwrap();
         let bytes = ResponseEnvelope::ok(env.request_id, payload)
             .to_msgpack()
             .unwrap();
@@ -222,11 +223,10 @@ async fn rv_client_7d21a03e_param_marker_nested_map_only_key_stays_in_values() {
 /// targets alias `w`.
 #[tokio::test]
 async fn rv_client_1c94bb52_query_marker_with_path_stays_in_values() {
-    // $query's wire shape is `{"$query": "<alias>", "path"?: "<path>"}` —
-    // the alias payload is a bare string, with `path` as a sibling key
-    // (FilterValue::QueryRef's named serde shape). Batch refs are classified
-    // on the read-filter path, so this never creates a client-side issue —
-    // but the fixture still prefers a valid earlier alias.
+    // `$query`'s wire shape is `{"$query": "<alias>", "path"?: "<path>"}`:
+    // QueryRef.path is an optional String and named serialization leaves it a string.
+    // Batch refs are classified on the read-filter path, so this never creates
+    // a client-side issue; the fixture uses the production path representation.
     let row = mpack!({ "sku": 1, "pick": { "$query": "@previous", "path": "[0].sku" } });
     let harness = harness(&[("sku", 1), ("pick", 2), ("$query", 3), ("path", 4)]).await;
     let op = execute_and_capture_with_read(harness, row.clone()).await;
@@ -266,7 +266,7 @@ async fn rv_client_58e0dd17_fn_marker_deep_nesting_stays_in_values() {
 async fn rv_client_29a4c8b6_cond_marker_in_list_stays_in_values() {
     // $cond's payload is a `Cond` struct: `if` is a `Filter` (tagged `op`),
     // `then`/`else` are FilterValues.
-    let row = mpack!({ "sku": 1, "flags": [ { "$cond": { "if": { "op": "eq", "field": "sku", "value": 1 }, "then": 1, "else": 0 } } ] });
+    let row = mpack!({ "sku": 1, "flags": [ { "$cond": { "if": { "op": "eq", "field": [ "sku" ], "value": 1 }, "then": 1, "else": 0 } } ] });
     let harness = harness(&[
         ("sku", 1),
         ("flags", 2),

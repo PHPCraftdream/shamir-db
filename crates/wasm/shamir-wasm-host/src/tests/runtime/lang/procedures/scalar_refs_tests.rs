@@ -7,9 +7,10 @@ use shamir_lang::{compile, CompileOptions, Stage};
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::filter::{and, value_eq, value_gte, value_lte};
 use shamir_query_builder::query::Query;
+use shamir_query_builder::shamir_query_types::batch::{BatchRequest, BatchResponse};
+use shamir_query_builder::shamir_query_types::read::QueryResult;
 use shamir_query_builder::val::{func, qref};
 use shamir_query_builder::write::{doc, insert};
-use shamir_types::types::common::new_map;
 use shamir_types::types::value::QueryValue;
 use std::sync::{Arc, Mutex};
 
@@ -18,16 +19,20 @@ struct RecordingDb {
 }
 
 fn canned_response() -> Vec<u8> {
-    let mut results = new_map();
-    for alias in ["source", "second", "target"] {
-        results.insert(alias.to_string(), QueryValue::Map(new_map()));
-    }
-    let mut root = new_map();
-    root.insert("results".to_string(), QueryValue::Map(results));
-    QueryValue::Map(root)
-        .to_bytes()
-        .expect("reference response encodes")
-        .to_vec()
+    rmp_serde::to_vec_named(&BatchResponse {
+        id: QueryValue::Null,
+        results: ["source", "second", "target"]
+            .into_iter()
+            .map(|alias| (alias.to_string(), QueryResult::default()))
+            .collect(),
+        execution_plan: Vec::new(),
+        execution_time_us: 0,
+        edge_provenance: Default::default(),
+        transaction: None,
+        interner_delta: Default::default(),
+    })
+    .expect("reference response encodes")
+    .to_vec()
 }
 
 #[async_trait::async_trait]
@@ -200,11 +205,16 @@ fn read_to_insert_batch() -> Batch {
 fn assert_request_matches_native(requests: &Mutex<Vec<Vec<u8>>>, native: &Batch) {
     let requests = requests.lock().expect("requests lock");
     assert_eq!(requests.len(), 1);
+    let expected = native.build();
+    let expected_bytes =
+        rmp_serde::to_vec_named(&expected).expect("native request encodes as named DTO");
     assert_eq!(
-        requests[0],
-        native.to_msgpack().expect("native batch encodes"),
-        "guest request including `when` guard bytes matches the native Batch/qref oracle"
+        requests[0], expected_bytes,
+        "gateway receives exact named bytes from native typed batch"
     );
+    let decoded: BatchRequest =
+        rmp_serde::from_slice(&requests[0]).expect("gateway receives named BatchRequest");
+    assert_eq!(decoded, expected, "gateway receives native typed batch");
 }
 
 #[tokio::test]

@@ -1,8 +1,8 @@
 //! Card RV-CLIENT-35A189A9 regression tests for the typed encode helper and
-//! a wire-identity check for the preframed scratch layout (card
-//! RV-TRANSPORT-TCP-79910BA5).
+//! a named-helper scratch-layout check (card RV-TRANSPORT-TCP-79910BA5).
 
 use shamir_connect::common::envelope::{RequestEnvelopeRef, ResponseEnvelope};
+use shamir_query_types::wire::codec::wire_encode;
 use shamir_transport_tcp::framing::write_frame;
 use tokio::io::{duplex, AsyncReadExt, AsyncWrite};
 
@@ -37,13 +37,13 @@ fn rv_client_35a189a9_envelope_encode_error_keeps_typed_source() {
     );
 }
 
-/// Wire-format compatibility: encoding `RequestEnvelopeRef` into the
+/// Named-helper layout check: encoding `RequestEnvelopeRef` into the
 /// preframed scratch (`4 placeholder bytes` → `encode_named_into` → patch
-/// the BE `u32` prefix) must produce byte-identical output to the old path —
-/// `to_msgpack()` (which is `to_vec_named` of the same struct) manually
-/// prefixed with the same length header.
+/// the BE `u32` prefix) must match an independent named serialization of the
+/// same value, prefixed with the same length header. The production-roundtrip
+/// test below separately verifies the actual positional envelope encoding.
 #[test]
-fn rv_client_79910ba5_preframed_scratch_bytes_match_to_msgpack_layout() {
+fn rv_client_79910ba5_named_helper_scratch_layout_matches_named_serialization() {
     let session_id = [0x42u8; 32];
     let body = b"hello-preframed-frame".to_vec();
     let envelope = RequestEnvelopeRef {
@@ -57,7 +57,7 @@ fn rv_client_79910ba5_preframed_scratch_bytes_match_to_msgpack_layout() {
     let len = ((scratch.len() - 4) as u32).to_be_bytes();
     scratch[0..4].copy_from_slice(&len);
 
-    let payload = envelope.to_msgpack().expect("reference to_msgpack encode");
+    let payload = rmp_serde::to_vec_named(&envelope).expect("independent named serialization");
     let mut expected = (payload.len() as u32).to_be_bytes().to_vec();
     expected.extend_from_slice(&payload);
 
@@ -66,7 +66,7 @@ fn rv_client_79910ba5_preframed_scratch_bytes_match_to_msgpack_layout() {
 
 /// A valid framed Pong answer so the production roundtrip completes.
 async fn answer_pong(writer: &mut (impl AsyncWrite + Unpin), rid: u32) {
-    let payload = rmp_serde::to_vec_named(&DbResponse::Pong).expect("encode pong");
+    let payload = wire_encode(&DbResponse::Pong).expect("encode pong");
     let env = ResponseEnvelope::ok(Some(rid), payload);
     let bytes = env.to_msgpack().expect("encode response envelope");
     write_frame(writer, &bytes).await.expect("write_frame");
@@ -115,7 +115,7 @@ async fn rv_client_79910ba5_production_roundtrip_bytes_match_envelope_encoding()
     let (res, raw) = tokio::join!(fut, peer);
     res.expect("ping roundtrip ok");
 
-    let req = rmp_serde::to_vec_named(&DbRequest::Ping).expect("encode DbRequest::Ping");
+    let req = wire_encode(&DbRequest::Ping).expect("encode DbRequest::Ping");
     let envelope = RequestEnvelopeRef {
         session_id: &client.session_id(),
         request_id: Some(7),

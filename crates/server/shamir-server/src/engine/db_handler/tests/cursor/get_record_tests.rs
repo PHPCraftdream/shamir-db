@@ -44,6 +44,7 @@ use shamir_query_builder::wire::admin::get_record;
 use shamir_query_builder::write::insert;
 use shamir_query_types::admin::{ReplDirection, ReplMode, ResourceRef};
 use shamir_query_types::read::QueryRecord;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{CursorId, DbRequest, DbResponse};
 
 use shamir_types::types::record_id::RecordId;
@@ -160,7 +161,7 @@ async fn build_handler_with_budget(
 /// Send a wire request through the REAL `RequestHandler::handle`,
 /// bounded by `CALL_TIMEOUT`.
 async fn send(handler: &ShamirDbHandler, session: &Session, req: DbRequest) -> DbResponse {
-    let bytes = rmp_serde::to_vec_named(&req).expect("encode request");
+    let bytes = wire_encode(&req).expect("encode request");
     let conn = ConnectionServices::without_push(0);
     let resp_bytes = tokio::time::timeout(
         CALL_TIMEOUT,
@@ -169,7 +170,7 @@ async fn send(handler: &ShamirDbHandler, session: &Session, req: DbRequest) -> D
     .await
     .expect("handle must complete within the 120s bound")
     .expect("handle must not error at the protocol level");
-    rmp_serde::from_slice(&resp_bytes).expect("decode response")
+    wire_decode(&resp_bytes).expect("decode response")
 }
 
 /// Insert one row through the ENGINE's real `execute_as` path and return
@@ -747,8 +748,8 @@ async fn get_record_byte_cap_does_not_mask_acl_denial() {
 fn get_record_wire_key_is_fixed_16_bytes_and_round_trips() {
     let key = RecordId([0x5A; 16]);
     let req = get_record("app", "main", "items", key);
-    let bytes = rmp_serde::to_vec_named(&req).expect("encode GetRecord");
-    let decoded: DbRequest = rmp_serde::from_slice(&bytes).expect("decode GetRecord");
+    let bytes = wire_encode(&req).expect("encode GetRecord");
+    let decoded: DbRequest = wire_decode(&bytes).expect("decode GetRecord");
     match decoded {
         DbRequest::GetRecord {
             db,
@@ -831,7 +832,7 @@ async fn get_record_in_flight_cap_positive_control() {
 #[test]
 fn get_record_17_byte_key_is_a_decoder_error() {
     let request = get_record("app", "main", "items", RecordId([0x5A; 16]));
-    let bytes = rmp_serde::to_vec_named(&request).expect("encode GetRecord");
+    let bytes = wire_encode(&request).expect("encode GetRecord");
 
     // Locate the key: bin8 header (0xC4, 0x10) followed by 16 x 0x5A.
     let start = bytes
@@ -842,7 +843,7 @@ fn get_record_17_byte_key_is_a_decoder_error() {
     malformed[start + 1] = 0x11; // bin8 length 0x10 -> 0x11 (17)
     malformed.insert(start + 2 + 16, 0x5A); // one extra key byte
 
-    let decoded: Result<DbRequest, _> = rmp_serde::from_slice(&malformed);
+    let decoded: Result<DbRequest, _> = wire_decode(&malformed);
     assert!(
         decoded.is_err(),
         "a 17-byte key must fail the fixed-width decode, got {decoded:?}"
@@ -859,7 +860,7 @@ async fn get_record_malformed_key_frame_is_invalid_request_at_the_handler() {
     let session = alice_session();
 
     let request = get_record("app", "main", "items", RecordId([0x5A; 16]));
-    let bytes = rmp_serde::to_vec_named(&request).expect("encode GetRecord");
+    let bytes = wire_encode(&request).expect("encode GetRecord");
     let start = bytes
         .windows(3)
         .position(|w| w == [0xC4, 0x10, 0x5A])
@@ -868,7 +869,7 @@ async fn get_record_malformed_key_frame_is_invalid_request_at_the_handler() {
     malformed[start + 1] = 0x11;
     malformed.insert(start + 2 + 16, 0x5A);
     // Decoder sanity first (cheap, same frame as the unit test above).
-    assert!(rmp_serde::from_slice::<DbRequest>(&malformed).is_err());
+    assert!(wire_decode::<DbRequest>(&malformed).is_err());
 
     let conn = ConnectionServices::without_push(0);
     let resp_bytes = tokio::time::timeout(
@@ -878,6 +879,6 @@ async fn get_record_malformed_key_frame_is_invalid_request_at_the_handler() {
     .await
     .expect("handle must complete within the 120s bound")
     .expect("malformed frames are typed responses, not transport errors");
-    let decoded: DbResponse = rmp_serde::from_slice(&resp_bytes).expect("decode response");
+    let decoded: DbResponse = wire_decode(&resp_bytes).expect("decode response");
     expect_error(decoded, "invalid_request", "17-byte key frame");
 }

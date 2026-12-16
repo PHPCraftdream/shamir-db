@@ -26,6 +26,7 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::doc;
 use shamir_query_builder::write::insert;
 use shamir_query_types::read::{OrderBy, ReadQuery};
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{CursorId, DbRequest, DbResponse};
 
 use crate::byte_budget::{run_with_guard_slot, take_stashed_guard, ByteBudget, ByteBudgetGuard};
@@ -196,14 +197,14 @@ async fn send_with_guard(
     session: &Session,
     req: DbRequest,
 ) -> (DbResponse, Option<ByteBudgetGuard>) {
-    let bytes = rmp_serde::to_vec_named(&req).expect("encode request");
+    let bytes = wire_encode(&req).expect("encode request");
     let conn = ConnectionServices::without_push(0);
     run_with_guard_slot(async {
         let resp_bytes = handler
             .handle(session, &bytes, &conn)
             .await
             .expect("handle must not error at the protocol level");
-        let resp: DbResponse = rmp_serde::from_slice(&resp_bytes).expect("decode response");
+        let resp: DbResponse = wire_decode(&resp_bytes).expect("decode response");
         (resp, take_stashed_guard())
     })
     .await
@@ -220,33 +221,29 @@ async fn send_with_guard_and_bytes(
     session: &Session,
     req: DbRequest,
 ) -> (DbResponse, Vec<u8>, Option<ByteBudgetGuard>) {
-    let bytes = rmp_serde::to_vec_named(&req).expect("encode request");
+    let bytes = wire_encode(&req).expect("encode request");
     let conn = ConnectionServices::without_push(0);
     run_with_guard_slot(async {
         let resp_bytes = handler
             .handle(session, &bytes, &conn)
             .await
             .expect("handle must not error at the protocol level");
-        let resp: DbResponse = rmp_serde::from_slice(&resp_bytes).expect("decode response");
+        let resp: DbResponse = wire_decode(&resp_bytes).expect("decode response");
         (resp, resp_bytes, take_stashed_guard())
     })
     .await
 }
 
-/// Measure the actual serialized size of one CreateCursor page's `page`
-/// payload by running it against an UNBOUNDED budget / UNLIMITED size cap
-/// first — this is what a production cap would be sized relative to, and
-/// keeps the test independent of the exact msgpack encoding overhead.
+/// Measure the actual serialized size of one CreateCursor reply by running it
+/// against an UNBOUNDED budget / UNLIMITED size cap first. The budget charges
+/// the full numeric `DbResponse::CursorPage` envelope, not its inner page.
 async fn measure_one_page_size(n_rows: usize, page_size: u32) -> usize {
     let handler = build_handler(n_rows, ByteBudget::unbounded(), QueryLimitsCap::UNLIMITED).await;
     let session = alice_session();
     let (resp, _guard) = send_with_guard(&handler, &session, create_cursor_req(page_size)).await;
-    match resp {
-        DbResponse::CursorPage { page, .. } => {
-            rmp_serde::to_vec_named(&page).expect("serialize").len()
-        }
-        other => panic!("expected CursorPage, got {other:?}"),
-    }
+    wire_encode(&resp)
+        .expect("serialize complete cursor reply")
+        .len()
 }
 
 // ---------------------------------------------------------------------------
@@ -285,6 +282,7 @@ async fn cursor_page_budget_blocks_until_release() {
     let (resp_a, guard_a) = send_with_guard(&handler, &session, create_cursor_req(50)).await;
     assert!(matches!(resp_a, DbResponse::CursorPage { .. }));
     let guard_a = guard_a.expect("bounded budget must stash a guard");
+    let first_size = wire_encode(&resp_a).expect("serialize first reply").len();
 
     let (resp_b, guard_b) = send_with_guard(&handler, &session, create_cursor_req(50)).await;
     assert!(matches!(resp_b, DbResponse::CursorPage { .. }));
@@ -292,10 +290,10 @@ async fn cursor_page_budget_blocks_until_release() {
 
     let used = budget.used();
     assert!(
-        used + 16 >= one_page * 2,
-        "two in-flight large pages must reserve at least ~2x one page's bytes (used={}, one={})",
+        used + 16 >= first_size * 2,
+        "two in-flight large pages must reserve at least ~2x one full reply (used={}, one={})",
         used,
-        one_page,
+        first_size,
     );
 
     // A third concurrent large-page CreateCursor cannot fit in the
@@ -725,8 +723,8 @@ async fn create_cursor_wire_bytes_are_byte_identical_to_a_fresh_reencode() {
     ));
     let _guard = guard.expect("bounded budget must stash a guard for an accepted page");
 
-    let decoded: DbResponse = rmp_serde::from_slice(&wire_bytes).expect("decode wire bytes");
-    let reencoded = rmp_serde::to_vec_named(&decoded).expect("reencode decoded response");
+    let decoded: DbResponse = wire_decode(&wire_bytes).expect("decode wire bytes");
+    let reencoded = wire_encode(&decoded).expect("reencode decoded response");
     assert_eq!(
         wire_bytes, reencoded,
         "wire bytes must be byte-identical to a fresh serialize of the same logical \
@@ -765,8 +763,8 @@ async fn fetch_next_wire_bytes_are_byte_identical_to_a_fresh_reencode() {
     assert!(matches!(resp, DbResponse::CursorPage { .. }));
     let _guard = guard.expect("bounded budget must stash a guard for an accepted page");
 
-    let decoded: DbResponse = rmp_serde::from_slice(&wire_bytes).expect("decode wire bytes");
-    let reencoded = rmp_serde::to_vec_named(&decoded).expect("reencode decoded response");
+    let decoded: DbResponse = wire_decode(&wire_bytes).expect("decode wire bytes");
+    let reencoded = wire_encode(&decoded).expect("reencode decoded response");
     assert_eq!(
         wire_bytes, reencoded,
         "FetchNext wire bytes must be byte-identical to a fresh serialize of the same \
@@ -837,7 +835,7 @@ async fn register_failure_does_not_leak_stale_cursor_page_bytes() {
     // stashed-then-reused stale `CursorPage` encoding from before
     // `register()` ran.
     let decoded_from_wire: DbResponse =
-        rmp_serde::from_slice(&wire2).expect("decode wire bytes for the rejected attempt");
+        wire_decode(&wire2).expect("decode wire bytes for the rejected attempt");
     match decoded_from_wire {
         DbResponse::Error { code, .. } => assert_eq!(code, "cursor_limit_exceeded"),
         other => panic!(

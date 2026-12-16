@@ -15,6 +15,7 @@ use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope};
 use shamir_query_builder::batch::Batch;
 use shamir_query_types::batch::{BatchOp, BatchResponse};
 use shamir_query_types::read::{QueryRecord, QueryResult};
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use shamir_transport_tcp::framing::{read_frame, write_frame, MAX_FRAME_SIZE_DEFAULT};
 use shamir_types::mpack;
@@ -38,7 +39,7 @@ async fn rv_client_4beb304c_real_dump_retry_after_protocol_error() {
                 .await
                 .unwrap();
             let env = RequestEnvelope::from_msgpack(&frame).unwrap();
-            let req: DbRequest = rmp_serde::from_slice(&env.req).unwrap();
+            let req: DbRequest = wire_decode(&env.req).unwrap();
             let DbRequest::Execute { batch, .. } = req else {
                 panic!("expected Execute")
             };
@@ -61,7 +62,7 @@ async fn rv_client_4beb304c_real_dump_retry_after_protocol_error() {
                 transaction: None,
                 interner_delta: new_map(),
             };
-            let payload = rmp_serde::to_vec_named(&DbResponse::Batch { response }).unwrap();
+            let payload = wire_encode(&DbResponse::Batch { response }).unwrap();
             let bytes = ResponseEnvelope::ok(env.request_id, payload)
                 .to_msgpack()
                 .unwrap();
@@ -117,7 +118,7 @@ async fn rv_client_2b10814d_real_touch_rejects_omitted_name() {
             transaction: None,
             interner_delta: new_map(),
         };
-        let payload = rmp_serde::to_vec_named(&DbResponse::Batch { response }).unwrap();
+        let payload = wire_encode(&DbResponse::Batch { response }).unwrap();
         let bytes = ResponseEnvelope::ok(env.request_id, payload)
             .to_msgpack()
             .unwrap();
@@ -149,7 +150,7 @@ async fn rv_client_3594376f_real_sparse_touch_does_not_advance_refresh_cursor() 
                 .await
                 .unwrap();
             let env = RequestEnvelope::from_msgpack(&frame).unwrap();
-            let req: DbRequest = rmp_serde::from_slice(&env.req).unwrap();
+            let req: DbRequest = wire_decode(&env.req).unwrap();
             let DbRequest::Execute { batch, .. } = req else {
                 panic!("expected Execute")
             };
@@ -192,7 +193,7 @@ async fn rv_client_3594376f_real_sparse_touch_does_not_advance_refresh_cursor() 
                 transaction: None,
                 interner_delta: new_map(),
             };
-            let payload = rmp_serde::to_vec_named(&DbResponse::Batch { response }).unwrap();
+            let payload = wire_encode(&DbResponse::Batch { response }).unwrap();
             let bytes = ResponseEnvelope::ok(env.request_id, payload)
                 .to_msgpack()
                 .unwrap();
@@ -236,7 +237,7 @@ async fn rv_client_f2bd01c0_real_execute_with_touch_deinterns_by_repo() {
             .await
             .unwrap();
         let env = RequestEnvelope::from_msgpack(&frame).unwrap();
-        let req: DbRequest = rmp_serde::from_slice(&env.req).unwrap();
+        let req: DbRequest = wire_decode(&env.req).unwrap();
         let DbRequest::Execute { batch, .. } = req else {
             panic!("expected Execute")
         };
@@ -276,7 +277,7 @@ async fn rv_client_f2bd01c0_real_execute_with_touch_deinterns_by_repo() {
             transaction: None,
             interner_delta: new_map(),
         };
-        let payload = rmp_serde::to_vec_named(&DbResponse::Batch { response }).unwrap();
+        let payload = wire_encode(&DbResponse::Batch { response }).unwrap();
         let bytes = ResponseEnvelope::ok(env.request_id, payload)
             .to_msgpack()
             .unwrap();
@@ -327,7 +328,7 @@ async fn rv_client_2f6c51ab_real_execute_with_touch_onconflict_no_touch_no_id_en
             .await
             .unwrap();
         let env = RequestEnvelope::from_msgpack(&frame).unwrap();
-        let req: DbRequest = rmp_serde::from_slice(&env.req).unwrap();
+        let req: DbRequest = wire_decode(&env.req).unwrap();
         let DbRequest::Execute { batch, .. } = req else {
             panic!("expected Execute")
         };
@@ -367,7 +368,7 @@ async fn rv_client_2f6c51ab_real_execute_with_touch_onconflict_no_touch_no_id_en
                     transaction: None,
                     interner_delta: new_map(),
                 };
-                let payload = rmp_serde::to_vec_named(&DbResponse::Batch { response }).unwrap();
+                let payload = wire_encode(&DbResponse::Batch { response }).unwrap();
                 let bytes = ResponseEnvelope::ok(env.request_id, payload)
                     .to_msgpack()
                     .unwrap();
@@ -415,7 +416,7 @@ async fn rv_client_caller_id_onconflict_preserves_encoding_without_touch() {
             .await
             .unwrap();
         let env = RequestEnvelope::from_msgpack(&frame).unwrap();
-        let req: DbRequest = rmp_serde::from_slice(&env.req).unwrap();
+        let req: DbRequest = wire_decode(&env.req).unwrap();
         let DbRequest::Execute { batch, .. } = req else {
             panic!("expected Execute")
         };
@@ -445,7 +446,7 @@ async fn rv_client_caller_id_onconflict_preserves_encoding_without_touch() {
             transaction: None,
             interner_delta: new_map(),
         };
-        let payload = rmp_serde::to_vec_named(&DbResponse::Batch { response }).unwrap();
+        let payload = wire_encode(&DbResponse::Batch { response }).unwrap();
         let bytes = ResponseEnvelope::ok(env.request_id, payload)
             .to_msgpack()
             .unwrap();
@@ -503,7 +504,7 @@ async fn rv_client_47644b74_concurrent_cold_dump_single_fetch() {
                 Err(_) => break, // client dropped — connection over
             };
             let env = RequestEnvelope::from_msgpack(&frame).expect("request envelope");
-            let req: DbRequest = rmp_serde::from_slice(&env.req).expect("decode DbRequest");
+            let req: DbRequest = wire_decode(&env.req).expect("decode DbRequest");
             let DbRequest::Execute { batch, .. } = &req else {
                 panic!("emulated server: unexpected request {req:?}");
             };
@@ -545,8 +546,7 @@ async fn rv_client_47644b74_concurrent_cold_dump_single_fetch() {
                 transaction: None,
                 interner_delta: new_map(),
             };
-            let payload =
-                rmp_serde::to_vec_named(&DbResponse::Batch { response }).expect("encode response");
+            let payload = wire_encode(&DbResponse::Batch { response }).expect("encode response");
             let bytes = ResponseEnvelope::ok(env.request_id, payload)
                 .to_msgpack()
                 .expect("encode envelope");

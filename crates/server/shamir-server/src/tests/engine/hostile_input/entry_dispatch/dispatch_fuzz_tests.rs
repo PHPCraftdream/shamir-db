@@ -28,6 +28,7 @@ use super::support::{
     deep_execute_request, deep_execute_request_spliced, dispatch, execute_request, fixture,
     hex_head, session, NESTING_DEPTH,
 };
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 
 /// Asserts a typed `invalid_request` refusal, naming the case. The
@@ -105,11 +106,11 @@ async fn empty_every_prefix_and_every_replacement_refuse_typed() {
             SeedEquivalent,
             Changed,
         }
-        let class = match rmp_serde::from_slice::<DbRequest>(body) {
+        let class = match wire_decode::<DbRequest>(body) {
             Err(_) => DecodeClass::Undecodable,
             Ok(decoded) => {
                 let canonical =
-                    rmp_serde::to_vec_named(&decoded).expect("canonical re-encode of decoded seed");
+                    wire_encode(&decoded).expect("canonical numeric re-encode of decoded seed");
                 if canonical == canonical_seed {
                     DecodeClass::SeedEquivalent
                 } else {
@@ -358,18 +359,18 @@ fn cap_boundary_fixtures() -> (Vec<u8>, Vec<u8>) {
     // (a shallow probe is dominated by the default projection branch and
     // would overstate the overhead by one).
     const PROBE_LEVELS: usize = 16;
-    let probe = deep_execute_request_spliced(PROBE_LEVELS);
+    let probe = super::support::deep_execute_request_spliced_numeric(PROBE_LEVELS);
     let overhead = shamir_connect::common::msgpack_extent::max_container_depth(&probe)
         .expect("producer probe fixture must scan")
         - PROBE_LEVELS; // the spliced filter arrays are PROBE_LEVELS of the levels
     let cap = shamir_query_types::wire::preflight::raw_cursor::MAX_RAW_WIRE_DEPTH;
-    let at_cap = deep_execute_request_spliced(cap - overhead);
+    let at_cap = super::support::deep_execute_request_spliced_numeric(cap - overhead);
     assert_eq!(
         shamir_connect::common::msgpack_extent::max_container_depth(&at_cap),
         Some(cap),
         "at-cap fixture must measure EXACTLY the protocol depth"
     );
-    let above_cap = deep_execute_request_spliced(cap - overhead + 1);
+    let above_cap = super::support::deep_execute_request_spliced_numeric(cap - overhead + 1);
     assert_eq!(
         shamir_connect::common::msgpack_extent::max_container_depth(&above_cap),
         Some(cap + 1),

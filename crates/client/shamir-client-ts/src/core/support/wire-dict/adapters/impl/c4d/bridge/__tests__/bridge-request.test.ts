@@ -24,7 +24,6 @@ import { sliceCodec } from '../../../../slice-codec.js';
 import { WireWriter } from '../../../../../primitives/writer.js';
 import { OperandExt } from '../../../c4j/query-value.js';
 import { BATCH_OP_VARIANTS } from '../../../../c4m/batch-op.js';
-import { BridgeUnsupportedError } from '../lower-schema.js';
 import { BATCH_OP_DISCRIMINATOR_KEYS, lowerDbRequest } from '../db-bridge.js';
 
 const hexOfBytes = (bytes: Uint8Array): string =>
@@ -264,13 +263,21 @@ describe('numeric dial bridge: request lowering', () => {
     expect(values[0]).toEqual({ entries: [{ key: 'total', value: { entries: [{ key: '$ref', value: ['price'] }] } }] });
   });
 
-  it('application_schema_is_a_typed_todo_naming_the_owning_lanes', () => {
+  it('application_schema_status_lowers_to_the_nested_external_enum_shape', () => {
     const request = executeRoot({
       id: 1,
       queries: { s: applicationSchemaStatus({ database_identity: '1111111111111111' }) },
     });
-    expect(() => lowerDbRequest(request)).toThrow(BridgeUnsupportedError);
-    expect(() => lowerDbRequest(request)).toThrow(/lanes A1\/A3/);
+    expect(loweredQueries(lowerDbRequest(request) as Record<string, unknown>)['s']).toMatchObject({
+      op: {
+        variant: 'application_schema',
+        application_schema: {
+          variant: 'application_schema_status',
+          protocol_version: 1,
+          target: { database_identity: '1111111111111111' },
+        },
+      },
+    });
   });
 
   it('lowering_is_idempotent_and_never_mutates_the_caller', () => {

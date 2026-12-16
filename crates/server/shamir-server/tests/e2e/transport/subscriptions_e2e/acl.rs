@@ -5,10 +5,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use shamir_connect::common::push_envelope::PushKind;
 use shamir_connect::common::types::{BindingMode, TransportKind};
 use shamir_connect::server::dispatch::RequestHandler;
 use shamir_connect::server::session::{Session, SessionPermissions};
+use shamir_query_types::subscription_wire::PushKind;
 
 use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
 use shamir_db::engine::table::TableConfig;
@@ -176,9 +176,11 @@ async fn crit5_acl_denied_table_delivers_nothing() {
     let mut sb = Batch::new();
     sb.id(1);
     sb.subscribe("m", sub_op);
+    let request = execute_built("app", sb.build());
     let resp = decode(
+        &request,
         &handler
-            .handle(&alice, &encode(&execute_built("app", sb.build())), &conn)
+            .handle(&alice, &encode(&request), &conn)
             .await
             .unwrap(),
     );
@@ -262,11 +264,12 @@ async fn crit5_preflight_refusal_precedes_batch_writes_and_is_indistinguishable(
             "sub",
             Subscribe::table(TableRef::with_repo("main", source)).build(),
         );
+        let request = execute_built("app", batch.build());
         let response = handler
-            .handle(&alice, &encode(&execute_built("app", batch.build())), &conn)
+            .handle(&alice, &encode(&request), &conn)
             .await
             .unwrap();
-        let decoded = decode(&response);
+        let decoded = decode(&request, &response);
         match &decoded {
             DbResponse::Error { code, message } => {
                 assert_eq!(code, "unknown_table");
@@ -300,13 +303,11 @@ async fn crit5_preflight_refusal_precedes_batch_writes_and_is_indistinguishable(
             "ok",
             Subscribe::table(TableRef::with_repo("main", "messages")).build(),
         );
+        let request = execute_built("app", success.build());
         let success_response = decode(
+            &request,
             &handler
-                .handle(
-                    &alice,
-                    &encode(&execute_built("app", success.build())),
-                    &conn,
-                )
+                .handle(&alice, &encode(&request), &conn)
                 .await
                 .unwrap(),
         );
@@ -353,9 +354,11 @@ async fn crit5_acl_authorized_table_still_delivers() {
     let mut sb = Batch::new();
     sb.id(1);
     sb.subscribe("m", sub_op);
+    let request = execute_built("app", sb.build());
     let resp = unwrap_batch(decode(
+        &request,
         &handler
-            .handle(&alice, &encode(&execute_built("app", sb.build())), &conn)
+            .handle(&alice, &encode(&request), &conn)
             .await
             .unwrap(),
     ));
@@ -379,7 +382,7 @@ async fn crit5_acl_authorized_table_still_delivers() {
         .await
         .expect("authorized subscriber must still receive events from `messages`");
     assert_eq!(env.sub, sub_id);
-    assert_eq!(env.push, PushKind::Event);
+    assert_eq!(env.kind, PushKind::Event);
 }
 
 /// One mixed-source subscription with a closed/unreadable source refuses the whole batch; no
@@ -402,9 +405,11 @@ async fn crit5_mixed_subscription_with_a_denied_source_is_refused_whole() {
     let mut sb = Batch::new();
     sb.id(1);
     sb.subscribe("m", sub_op);
+    let request = execute_built("app", sb.build());
     let resp = decode(
+        &request,
         &handler
-            .handle(&alice, &encode(&execute_built("app", sb.build())), &conn)
+            .handle(&alice, &encode(&request), &conn)
             .await
             .unwrap(),
     );

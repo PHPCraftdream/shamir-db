@@ -46,6 +46,7 @@ use shamir_query_types::admin::activity::{
 };
 use shamir_query_types::admin::shape_stats::{ListShapeStatsReq, ResetShapeStatsReq};
 use shamir_query_types::admin::{ShapeStatsPage, ShapeStatsRow, ShapeStatsTotals};
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{error_code, DbRequest, DbResponse};
 
 use shamir_types::access::{ResourceMeta, ResourcePath};
@@ -195,13 +196,13 @@ async fn grant_activity_manage(shamir: &ShamirDb, session: &Session) {
 }
 
 async fn send(handler: &ShamirDbHandler, session: &Session, req: &DbRequest) -> DbResponse {
-    let bytes = rmp_serde::to_vec_named(req).expect("encode request");
+    let bytes = wire_encode(req).expect("encode request");
     let conn = ConnectionServices::without_push(0);
     let raw = tokio::time::timeout(CALL_TIMEOUT, handler.handle(session, &bytes, &conn))
         .await
         .expect("handle within the per-call timeout")
         .expect("handle request");
-    rmp_serde::from_slice(&raw).expect("decode DbResponse")
+    wire_decode(&raw).expect("decode DbResponse")
 }
 
 fn list_req(db: &str, repo: &str, limit: Option<u32>) -> DbRequest {

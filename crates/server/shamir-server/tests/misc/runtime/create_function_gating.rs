@@ -36,6 +36,7 @@ use shamir_db::engine::function::{Security, Visibility};
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_query_types::hmac as canon;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_server::db_handler::{DbRequest, DbResponse, ShamirDbHandler};
 
 // --------------------------------------------------------------------------
@@ -69,11 +70,11 @@ async fn make_db(db: &str) -> Arc<ShamirDb> {
 }
 
 fn encode(req: &DbRequest) -> Vec<u8> {
-    rmp_serde::to_vec_named(req).expect("encode req")
+    wire_encode(req).expect("encode req")
 }
 
 fn decode(bytes: &[u8]) -> DbResponse {
-    rmp_serde::from_slice(bytes).expect("decode response")
+    wire_decode(bytes).expect("decode response")
 }
 
 fn execute_built(db: &str, batch: BatchRequest) -> DbRequest {

@@ -20,6 +20,7 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl::{repl_scope, replication_profile, subscription};
 use shamir_query_builder::query::Query;
 use shamir_query_types::admin::{ReplDirection, ReplMode};
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 
 use crate::db_handler::config::QueryLimitsCap;
 use crate::db_handler::handler::{DbResponse, ShamirDbHandler};
@@ -665,9 +666,9 @@ fn vis1_legacy_requests_reject_before_writes_and_commit_consumption() {
                 db: "app".into(),
                 batch: write.build(),
             };
-            let bytes = rmp_serde::to_vec_named(&request).unwrap();
+            let bytes = wire_encode(&request).unwrap();
             let reply = handler.handle(&session, &bytes, &conn).await.unwrap();
-            let response: DbResponse = rmp_serde::from_slice(&reply).unwrap();
+            let response: DbResponse = wire_decode(&reply).unwrap();
             assert!(matches!(
                 response,
                 DbResponse::Error { code, .. } if code == "unsupported_query_version"
@@ -686,9 +687,9 @@ fn vis1_legacy_requests_reject_before_writes_and_commit_consumption() {
                     batch: write.build(),
                 },
             ] {
-                let bytes = rmp_serde::to_vec_named(&request).unwrap();
+                let bytes = wire_encode(&request).unwrap();
                 let reply = handler.handle(&session, &bytes, &conn).await.unwrap();
-                let response: DbResponse = rmp_serde::from_slice(&reply).unwrap();
+                let response: DbResponse = wire_decode(&reply).unwrap();
                 assert!(matches!(
                     response,
                     DbResponse::Error { code, .. } if code == "unsupported_query_version"
@@ -717,9 +718,9 @@ fn vis1_legacy_requests_reject_before_writes_and_commit_consumption() {
                 db: "app".into(),
                 tx_handle: handle,
             };
-            let bytes = rmp_serde::to_vec_named(&request).unwrap();
+            let bytes = wire_encode(&request).unwrap();
             let reply = handler.handle(&session, &bytes, &conn).await.unwrap();
-            let response: DbResponse = rmp_serde::from_slice(&reply).unwrap();
+            let response: DbResponse = wire_decode(&reply).unwrap();
             assert!(matches!(
                 response,
                 DbResponse::Error { code, .. } if code == "unsupported_query_version"

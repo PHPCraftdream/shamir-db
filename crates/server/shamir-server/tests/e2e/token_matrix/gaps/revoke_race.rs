@@ -107,7 +107,7 @@ async fn send_ws_ping(
     sid: [u8; 32],
     rid: u32,
 ) -> Result<(), tokio_tungstenite::tungstenite::Error> {
-    let body = rmp_serde::to_vec_named(&DbRequest::Ping).expect("encode ping");
+    let body = shamir_query_types::wire::codec::wire_encode(&DbRequest::Ping).expect("encode ping");
     let envelope = RequestEnvelope::new(sid, Some(rid), body)
         .to_msgpack()
         .expect("encode request envelope");
@@ -128,7 +128,7 @@ async fn expect_ws_pong(socket: &mut WebSocketStream<TcpStream>, rid: u32) {
     let response = ResponseEnvelope::from_msgpack(&bytes).expect("decode response envelope");
     assert_eq!(response.request_id, Some(rid));
     assert!(matches!(
-        rmp_serde::from_slice::<DbResponse>(&response.res),
+        shamir_query_types::wire::codec::wire_decode::<DbResponse>(&response.res),
         Ok(DbResponse::Pong)
     ));
 }
@@ -186,7 +186,20 @@ async fn one_rest_request(
         .await
         .expect("REST connect timeout")
         .expect("REST connect");
-    let body = ping_body();
+    let body = if hold_partial {
+        shamir_query_types::wire::codec::wire_encode(&DbRequest::GetDdlOpStatus {
+            db: "db".into(),
+            repo: "repo".into(),
+            table: "table".into(),
+            op_id: "op".into(),
+        })
+        .expect("encode multi-byte numeric status request")
+    } else {
+        ping_body()
+    };
+    if hold_partial {
+        assert!(body.len() > 1, "held request body must remain incomplete");
+    }
     let head = format!(
         "POST /shamir/v1/request HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Type: application/msgpack\r\nContent-Length: {}\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n",
         body.len()
@@ -256,7 +269,7 @@ async fn rest_and_websocket_revoke_race_is_deterministic() {
         crate::http_rest::common::request(addr, Some(&token), &baseline_body).await;
     assert_eq!(baseline_status, 200, "REST token baseline ping");
     assert!(matches!(
-        rmp_serde::from_slice::<DbResponse>(&baseline_response),
+        shamir_query_types::wire::codec::wire_decode::<DbResponse>(&baseline_response),
         Ok(DbResponse::Pong)
     ));
 

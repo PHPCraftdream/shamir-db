@@ -101,9 +101,8 @@ pub(crate) fn check_reply_slots(
     if expected.is_empty() {
         return Ok(Vec::new());
     }
-    // The reply codec is classified from THIS body's bytes, never from a
-    // previous reply or the request codec. Named replies keep the legacy
-    // behavior byte-identical.
+    // An explicitly selected Named session keeps its legacy reader; Numeric
+    // sessions fail closed on any non-numeric body.
     if sniff_root(body).unwrap_or(BodyCodec::Named) == BodyCodec::Named {
         return Ok(Vec::new());
     }

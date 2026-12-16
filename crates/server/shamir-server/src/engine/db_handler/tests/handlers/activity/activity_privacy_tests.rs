@@ -41,6 +41,7 @@ use shamir_query_types::admin::activity::{
 };
 use shamir_query_types::admin::shape_stats::ListShapeStatsReq;
 use shamir_query_types::batch::BatchLimits;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 
 use crate::byte_budget::ByteBudget;
 use crate::db_handler::handler::{DbResponse, ShamirDbHandler};
@@ -257,13 +258,13 @@ fn call_raw<'a>(
     session: &'a Session,
     req: &DbRequest,
 ) -> Pin<Box<dyn Future<Output = (DbResponse, Vec<u8>)> + 'a>> {
-    let bytes = rmp_serde::to_vec_named(req).expect("encode req");
+    let bytes = wire_encode(req).expect("encode req");
     Box::pin(async move {
         let raw = handler
             .handle(session, &bytes, &ConnectionServices::without_push(0))
             .await
             .expect("handle request");
-        let decoded: DbResponse = rmp_serde::from_slice(&raw).expect("decode DbResponse");
+        let decoded: DbResponse = wire_decode(&raw).expect("decode DbResponse");
         (decoded, raw)
     })
 }
@@ -336,7 +337,7 @@ fn activity_privacy_no_literals_or_credentials() {
                 ..BatchLimits::default()
             }),
         };
-        let write_bytes = rmp_serde::to_vec_named(&write_req).expect("encode write");
+        let write_bytes = wire_encode(&write_req).expect("encode write");
         // Contrast control, taken BEFORE the bytes move into the future:
         // the WRITE REQUEST bytes do carry the canary — the scans below
         // are sensitive to exactly this sequence.
@@ -357,7 +358,8 @@ fn activity_privacy_no_literals_or_credentials() {
                 )
                 .await
                 .expect("handle write");
-            let decoded: DbResponse = rmp_serde::from_slice(&raw).expect("decode write response");
+            let decoded: DbResponse =
+                shamir_query_types::wire::codec::wire_decode(&raw).expect("decode write response");
             decoded
         });
         // One explicit poll proves the write is parked (held), not done.

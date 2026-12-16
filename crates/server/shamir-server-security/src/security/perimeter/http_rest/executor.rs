@@ -8,8 +8,7 @@ use shamir_connect::server::session::Session;
 use shamir_connect::server::token::{Endpoint as TokenEndpoint, Verified};
 use shamir_query_types::wire::preflight::raw_cursor::MAX_RAW_WIRE_DEPTH;
 use shamir_query_types::wire::preflight::{
-    decode_db_request, encode_reply, parse_body_codec_header, sniff_root, BodyCodec,
-    BodyCodecHeaderError, DecodedRequest,
+    decode_db_request, encode_reply, parse_body_codec_header, BodyCodec, DecodedRequest,
 };
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use shamir_transport_http::{ExecOutcome, ExecStatus, RequestMetadata, RestExecutor};
@@ -23,19 +22,6 @@ use super::RestGateRails;
 
 type OwnerName = dyn Fn(&[u8; 16]) -> String + Send + Sync;
 
-/// STRICT-DECODERS (#2203 part b): a NAMED REST peer request must be exactly
-/// one value and stays within [`MAX_RAW_WIRE_DEPTH`]. The early gate in
-/// `execute` uses the same cap before the classified decoder starts recursive
-/// alias validation; numeric bodies are independently checked by that decoder.
-/// Trailing bytes and malformed or truncated inputs preserve their typed
-/// `BadRequest` / `invalid_request` refusal.
-fn named_body_is_one_value(body: &[u8]) -> bool {
-    shamir_connect::common::msgpack_extent::scan_depth_bounded(
-        body,
-        shamir_connect::common::msgpack_extent::DEFAULT_MAX_INPUT,
-        MAX_RAW_WIRE_DEPTH,
-    ) == Some(body.len())
-}
 pub type NativeHandler = dyn for<'a> Fn(
         &'a Session,
         DbRequest,
@@ -252,12 +238,6 @@ impl RestHandler {
         )
     }
 
-    fn selected_codec(
-        metadata: &RequestMetadata,
-    ) -> Result<Option<BodyCodec>, BodyCodecHeaderError> {
-        parse_body_codec_header(metadata.body_codec_values.iter().map(Vec::as_slice))
-    }
-
     fn error_with_message(
         code: &'static str,
         message: &str,
@@ -310,28 +290,20 @@ impl RestExecutor<Verified> for RestHandler {
         metadata: RequestMetadata,
     ) -> ExecOutcome {
         let started = std::time::Instant::now();
-        // Selector resolution FIRST for eligible bodyless requests: an
-        // invalid or duplicate selector is a status-only 400 before any
-        // clock/validity error can mask it; an absent selector is Named.
-        // Non-bodyless requests keep the body-root sniff for early
-        // clock/validity refusals.
-        let request_codec = if metadata.bodyless {
-            match Self::selected_codec(&metadata) {
-                Ok(Some(codec)) => codec,
-                Ok(None) => BodyCodec::Named,
-                Err(_) => {
+        let request_codec = BodyCodec::Numeric;
+        if metadata.bodyless {
+            match parse_body_codec_header(metadata.body_codec_values.iter().map(Vec::as_slice)) {
+                Ok(None | Some(BodyCodec::Numeric)) => {}
+                Ok(Some(_)) | Err(_) => {
                     return ExecOutcome {
                         status: ExecStatus::BadRequest,
                         body: Bytes::new(),
                         retry_after_secs: None,
                         hold: None,
-                    }
+                    };
                 }
             }
-        } else {
-            sniff_root(metadata.request_body.as_deref().unwrap_or(&body))
-                .unwrap_or(BodyCodec::Named)
-        };
+        }
         let Some(now_ns) = (self.clock)() else {
             return Self::error("server_busy", ExecStatus::Unavailable, request_codec);
         };
@@ -352,25 +324,17 @@ impl RestExecutor<Verified> for RestHandler {
         {
             return Self::depth_limit_error(request_codec);
         }
-        let DecodedRequest { request, codec } = match decode_db_request(decoded_body) {
-            Ok(decoded) => decoded,
-            Err(err) => {
-                let error_codec = if metadata.bodyless {
-                    request_codec
-                } else {
-                    err.reply_codec()
-                };
-                return Self::error("invalid_request", ExecStatus::BadRequest, error_codec);
+        let DecodedRequest { request, .. } = match decode_db_request(decoded_body) {
+            Ok(decoded) if decoded.codec == BodyCodec::Numeric => decoded,
+            Ok(_) | Err(_) => {
+                return Self::error(
+                    "invalid_request",
+                    ExecStatus::BadRequest,
+                    BodyCodec::Numeric,
+                );
             }
         };
-        let reply_codec = if metadata.bodyless {
-            request_codec
-        } else {
-            codec
-        };
-        if matches!(codec, BodyCodec::Named) && !named_body_is_one_value(decoded_body) {
-            return Self::error("invalid_request", ExecStatus::BadRequest, reply_codec);
-        }
+        let reply_codec = BodyCodec::Numeric;
         let record = grant.state.record();
         let decision = classify_request(
             &request,

@@ -64,10 +64,12 @@ pub(in crate::wire::tests::wire_dictionary) const PLAIN_STRUCT_DRIFT_PROOFS: &[(
 ];
 
 pub(in crate::wire::tests::wire_dictionary) const PLAIN_UNIT_ENUM_DRIFT_PROOFS: &[(&str, &str)] =
-    &[(
-        "ChangeOpKind",
-        "crates/query/shamir-query-types/src/wire/tests/wire_dictionary/step7_leaf_tests/change_op_kind_tests.rs",
-    )];
+    &[
+        (
+            "ChangeOpKind",
+            "crates/query/shamir-query-types/src/wire/tests/wire_dictionary/step7_leaf_tests/change_op_kind_tests.rs",
+        ),
+    ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::wire::tests::wire_dictionary) enum Status {

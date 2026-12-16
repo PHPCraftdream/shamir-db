@@ -17,7 +17,6 @@
 
 use std::sync::Arc;
 
-use shamir_connect::common::push_envelope::{PushEnvelope, PushKind};
 use shamir_connect::server::conn_services::{PushRejected, PushSink};
 use shamir_db::access::{principal64, Actor, ResourceMeta, ResourcePath};
 use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
@@ -32,6 +31,7 @@ use shamir_query_builder::write::insert;
 use shamir_query_types::admin::types::repl_ops::{ReplDirection, ReplMode};
 use shamir_query_types::batch::BatchLimits;
 use shamir_query_types::subscribe::deliver_mode::DeliverMode;
+use shamir_query_types::subscription_wire::{decode_push, PushKind, SubscriptionPush};
 use shamir_query_types::wire::preflight::BodyCodec;
 use tokio::sync::mpsc;
 
@@ -113,12 +113,12 @@ async fn journal_drain_read_fails_closed_after_quarantine_flip() {
 // resource-meta opening are module-private there).
 // ---------------------------------------------------------------------------
 
-struct Sink(mpsc::Sender<PushEnvelope>);
+struct Sink(mpsc::Sender<SubscriptionPush>);
 
 impl PushSink for Sink {
     fn try_push(&self, frame: Vec<u8>) -> Result<(), PushRejected> {
         self.0
-            .try_send(rmp_serde::from_slice(&frame).unwrap())
+            .try_send(decode_push(&frame).unwrap())
             .map_err(|_| PushRejected)
     }
 }
@@ -132,8 +132,8 @@ struct Row {
     value: Option<QueryValue>,
 }
 
-fn row_id(frame: &PushEnvelope) -> String {
-    assert_eq!(frame.push, PushKind::Event);
+fn row_id(frame: &SubscriptionPush) -> String {
+    assert_eq!(frame.kind, PushKind::Event);
     let decoded: Row = rmp_serde::from_slice(frame.data.as_deref().unwrap()).unwrap();
     let value = decoded.value.expect("Records delivery includes the row");
     let Some(QueryValue::Str(key)) = value.get("_id") else {
@@ -214,13 +214,13 @@ async fn live_bridge_terminates_on_quarantine_and_stops_delivery() {
         .await
         .expect("snapshot event must arrive")
         .expect("sender alive");
-    assert_eq!(first.push, PushKind::Event);
+    assert_eq!(first.kind, PushKind::Event);
     assert_eq!(row_id(&first), "seed");
     let ready = tokio::time::timeout(std::time::Duration::from_secs(5), observed.recv())
         .await
         .expect("Ready must arrive")
         .expect("sender alive");
-    assert_eq!(ready.push, PushKind::Ready);
+    assert_eq!(ready.kind, PushKind::Ready);
 
     // Create the active subscription and wait for the Ready handshake before
     // writing live data, so the test observes a genuinely live event.
@@ -231,7 +231,7 @@ async fn live_bridge_terminates_on_quarantine_and_stops_delivery() {
         .await
         .expect("live event must arrive")
         .expect("sender alive");
-    assert_eq!(live.push, PushKind::Event);
+    assert_eq!(live.kind, PushKind::Event);
     assert_eq!(row_id(&live), "live");
 
     // Quarantine through the real persisted path (profile + subscription
@@ -247,7 +247,7 @@ async fn live_bridge_terminates_on_quarantine_and_stops_delivery() {
         .expect("bridge must emit Closed after quarantine")
         .expect("sender alive");
     assert_eq!(
-        closed.push,
+        closed.kind,
         PushKind::Closed,
         "first frame after the quarantine write must be Closed"
     );
@@ -256,7 +256,7 @@ async fn live_bridge_terminates_on_quarantine_and_stops_delivery() {
     // Closed was pushed) — nothing may carry the post-quarantine row.
     while let Ok(frame) = observed.try_recv() {
         assert_ne!(
-            frame.push,
+            frame.kind,
             PushKind::Event,
             "no event may follow the quarantine"
         );

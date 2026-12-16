@@ -3,8 +3,8 @@
 //!
 //! Seeds come from the crate's own producers: a real minted token
 //! (`TokenService::create`) verified through `RestGate::authenticate`, and
-//! the named request encoder pattern (`rmp_serde::to_vec_named` of a real
-//! `DbRequest::Execute` built with `shamir_query_builder`). Caps cited:
+//! the numeric request encoder (`wire_encode` of a real `DbRequest::Execute`
+//! built with `shamir_query_builder`). Caps cited:
 //! alias caps `shamir_query_types::validate_request_alias_caps` before
 //! decode (`executor.rs:236`); bucket admission before dispatch
 //! (`executor.rs:259-270`).

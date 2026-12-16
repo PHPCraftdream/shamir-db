@@ -5,7 +5,8 @@
   "DbResponse",
   "SubscriptionPush",
   "SubscriptionData",
-  "SubscriptionResultValue"
+  "SubscriptionResultValue",
+  "ReplicatedEvent"
  ],
  "types": {
   "DbRequest": {
@@ -1570,7 +1571,7 @@
   },
   "ReplRequest": {
    "crate": "shamir-query-types",
-   "path": "src/wire/repl.rs",
+   "path": "src/wire/replicated/repl.rs",
    "kind": "enum",
    "impl": "derived",
    "verdict": "named",
@@ -1688,7 +1689,7 @@
   },
   "ReplRepoInfo": {
    "crate": "shamir-query-types",
-   "path": "src/wire/repl.rs",
+   "path": "src/wire/replicated/repl.rs",
    "kind": "struct",
    "impl": "derived",
    "verdict": "indexed",
@@ -1817,7 +1818,7 @@
   },
   "ReplResponse": {
    "crate": "shamir-query-types",
-   "path": "src/wire/repl.rs",
+   "path": "src/wire/replicated/repl.rs",
    "kind": "enum",
    "impl": "derived",
    "verdict": "named",
@@ -15054,6 +15055,52 @@
       }
      ]
     }
+   ]
+  },
+  "ReplicatedEvent": {
+   "crate": "shamir-query-types",
+   "path": "src/wire/replicated/event.rs",
+   "kind": "struct",
+   "impl": "derived",
+   "verdict": "indexed",
+   "reason": "numeric Pull event; field_bindings is the sanctioned interner-rule download channel (id-to-name pairs)",
+   "serde": [],
+   "fields": [
+    {"name":"repo","wire":"repo","type":"String","serde":[]},
+    {"name":"commit_version","wire":"commit_version","type":"u64","serde":[]},
+    {"name":"tx_id","wire":"tx_id","type":"u64","serde":[]},
+    {"name":"actor","wire":"actor","type":"Actor","serde":[]},
+    {"name":"timestamp_ns","wire":"timestamp_ns","type":"u64","serde":[]},
+    {"name":"changes","wire":"changes","type":"Vec<ReplicatedRecordChange>","serde":[]},
+    {"name":"field_bindings","wire":"field_bindings","type":"Vec<(u64, String)>","serde":[],"note":"Interner-rule download channel: names bind numeric field ids only."}
+   ]
+  },
+  "ReplicatedRecordChange": {
+   "crate": "shamir-query-types",
+   "path": "src/wire/replicated/event.rs",
+   "kind": "struct",
+   "impl": "derived",
+   "verdict": "indexed",
+   "reason": "Pull event record DTO; byte fields use MessagePack bin in the new numeric format",
+   "serde": [],
+   "fields": [
+    {"name":"table","wire":"table","type":"String","serde":[]},
+    {"name":"key","wire":"key","type":"Vec<u8>","serde":[{"name":"with","value":"serde_bytes"}]},
+    {"name":"op","wire":"op","type":"ReplicatedChangeOp","serde":[]},
+    {"name":"value","wire":"value","type":"Option<Vec<u8>>","serde":[{"name":"with","value":"optional_bin"}]}
+   ]
+  },
+  "ReplicatedChangeOp": {
+   "crate": "shamir-query-types",
+   "path": "src/wire/replicated/event.rs",
+   "kind": "enum",
+   "impl": "derived",
+   "verdict": "indexed",
+   "reason": "plain unit enum; declaration-order variants are numeric ids",
+   "serde": [],
+   "variants": [
+    {"name":"Put","wire":"Put","shape":"unit","serde":[]},
+    {"name":"Delete","wire":"Delete","shape":"unit","serde":[]}
    ]
   },
   "ChangesSinceEvent": {

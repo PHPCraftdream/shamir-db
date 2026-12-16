@@ -17,6 +17,7 @@ use shamir_db::ShamirDb;
 use shamir_query_builder::batch::{Batch, Isolation};
 use shamir_query_builder::{doc, filter, write};
 use shamir_query_types::batch::IsolationLevel;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use shamir_sync::durability::tx_cancel::TxParkedState;
 use shamir_test_diag::FlakeGuard;
@@ -65,12 +66,12 @@ async fn fixture() -> (Arc<ShamirDb>, ShamirDbHandler, Actor) {
 }
 
 async fn wire(handler: &ShamirDbHandler, who: &Session, request: DbRequest) -> DbResponse {
-    let bytes = rmp_serde::to_vec_named(&request).unwrap();
+    let bytes = wire_encode(&request).unwrap();
     let reply = handler
         .handle(who, &bytes, &ConnectionServices::without_push(0))
         .await
         .unwrap();
-    rmp_serde::from_slice(&reply).unwrap()
+    wire_decode(&reply).unwrap()
 }
 
 fn execute(batch: shamir_query_builder::BatchRequest) -> DbRequest {

@@ -3,10 +3,11 @@
 use std::io::Cursor;
 use std::sync::Arc;
 
+use rmpv::Value;
 use serde::Deserialize;
-
 use tokio::sync::oneshot;
 
+use shamir_connect::common::envelope::{ROLE_ERROR, ROLE_PUSH, ROLE_RESPONSE};
 use shamir_connect::common::push_envelope::{PushEnvelope, PushKind};
 
 use shamir_query_types::subscription_wire::{decode_push, PushKind as WirePushKind};
@@ -40,55 +41,50 @@ enum DemuxResult {
     Push(PushEnvelope),
 }
 
-fn deserialize_present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    T::deserialize(deserializer).map(Some)
-}
+/// Container nesting a post-auth frame may carry: `[role, rid, bin]` is 1 deep and a
+/// push `[3, {..}]` 2 deep; anything deeper is hostile.
+const MAX_FRAME_DEPTH: usize = 8;
 
-#[derive(Deserialize)]
-struct IncomingEnvelope {
-    #[serde(default)]
-    rid: Option<u32>,
-    #[serde(default, deserialize_with = "deserialize_present")]
-    res: Option<serde_bytes::ByteBuf>,
-    #[serde(default, deserialize_with = "deserialize_present")]
-    error: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_present")]
-    push: Option<PushKind>,
-    #[serde(default)]
-    sub: Option<u64>,
-    #[serde(default)]
-    seq: Option<u64>,
-    #[serde(default)]
-    data: Option<serde_bytes::ByteBuf>,
-    #[serde(default)]
-    gap_at: Option<u64>,
-}
-
-/// The raw-root family of a post-auth frame, decided by the FIRST key's
-/// marker class alone, before any named deserialization: a nonempty map
-/// whose first key is an unsigned integer is a numeric push root; a
-/// string-keyed map is a checked named push OR an ordinary named
-/// response/error. Classified exactly once — never "try numeric, then
-/// named" and never a generic map normalization first.
-#[derive(PartialEq, Eq)]
-enum FrameClass {
-    NumericPush,
-    Named,
-}
-
-fn classify_frame(buf: &[u8]) -> FrameClass {
-    match crate::client::subscription::classify_root(buf) {
-        crate::client::subscription::RootClass::NumericMap => FrameClass::NumericPush,
-        crate::client::subscription::RootClass::NotNumericMap => FrameClass::Named,
+fn decode_frame(buf: &[u8]) -> Option<DemuxResult> {
+    // Bound the nesting BEFORE the recursive value decode below, so a peer
+    // cannot drive the reader into unbounded recursion.
+    if shamir_connect::common::msgpack_extent::depth_exceeds(buf, buf.len(), MAX_FRAME_DEPTH) {
+        return None;
+    }
+    let mut decoder = rmp_serde::Deserializer::new(Cursor::new(buf));
+    let value = Value::deserialize(&mut decoder).ok()?;
+    if decoder.get_ref().position() != buf.len() as u64 {
+        return None;
+    }
+    let fields = value.as_array()?;
+    let role = fields.first()?.as_u64()?;
+    match role {
+        role if role == u64::from(ROLE_RESPONSE) && fields.len() == 3 => {
+            let rid = decode_optional_rid(&fields[1])?;
+            let Value::Binary(payload) = &fields[2] else {
+                return None;
+            };
+            Some(DemuxResult::Response {
+                rid,
+                payload: payload.clone(),
+            })
+        }
+        role if role == u64::from(ROLE_ERROR) && fields.len() == 3 => {
+            let rid = decode_optional_rid(&fields[1])?;
+            let error = fields[2].as_str()?.to_owned();
+            Some(DemuxResult::Error { rid, error })
+        }
+        role if role == u64::from(ROLE_PUSH) && fields.len() == 2 => {
+            // Decode the push root from the ORIGINAL bytes: re-encoding the
+            // parsed value would launder non-canonical identifier encodings.
+            let payload = buf.strip_prefix(&[0x92, ROLE_PUSH][..])?;
+            let push = decode_push(payload).ok()?;
+            Some(DemuxResult::Push(push_root_to_envelope(push)))
+        }
+        _ => None,
     }
 }
 
-/// Map a strictly validated numeric push root onto the connect envelope.
-/// Exhaustive kind match; the `data` bin is kept byte-identical.
 fn push_root_to_envelope(
     push: shamir_query_types::subscription_wire::SubscriptionPush,
 ) -> PushEnvelope {
@@ -108,37 +104,13 @@ fn push_root_to_envelope(
     }
 }
 
-fn decode_frame(buf: &[u8]) -> Option<DemuxResult> {
-    if classify_frame(buf) == FrameClass::NumericPush {
-        // A numeric root that is not a strict push is refused outright:
-        // an accidental outer flip must terminate the mux, not decode as
-        // a garbled named envelope.
-        return decode_push(buf)
-            .map(push_root_to_envelope)
-            .map(DemuxResult::Push)
-            .ok();
-    }
-    let mut decoder = rmp_serde::Deserializer::new(Cursor::new(buf));
-    let env = IncomingEnvelope::deserialize(&mut decoder).ok()?;
-    if decoder.get_ref().position() != buf.len() as u64 {
-        return None;
-    }
-    match (env.res, env.error, env.push) {
-        (Some(payload), None, None) => Some(DemuxResult::Response {
-            rid: env.rid,
-            payload: payload.into_vec(),
-        }),
-        (None, Some(error), None) => Some(DemuxResult::Error {
-            rid: env.rid,
-            error,
-        }),
-        (None, None, Some(push)) => Some(DemuxResult::Push(PushEnvelope {
-            push,
-            sub: env.sub?,
-            seq: env.seq?,
-            data: env.data.map(serde_bytes::ByteBuf::into_vec),
-            gap_at: env.gap_at,
-        })),
+fn decode_optional_rid(value: &rmpv::Value) -> Option<Option<u32>> {
+    match value {
+        rmpv::Value::Nil => Some(None),
+        rmpv::Value::Integer(number) => number
+            .as_u64()
+            .and_then(|rid| u32::try_from(rid).ok())
+            .map(Some),
         _ => None,
     }
 }

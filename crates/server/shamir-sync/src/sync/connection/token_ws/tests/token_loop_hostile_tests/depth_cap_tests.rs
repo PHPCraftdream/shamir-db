@@ -1,15 +1,10 @@
-//! Token-WebSocket loop depth-gate boundary pair: the iterative extent
-//! gate in `token_loop.rs` runs BEFORE the recursive `IgnoredAny` alias
-//! preflight and typed decode. Both codecs accept an encoded request body at
-//! 256 containers, refuse 257 before recursion, and preserve a shallow control.
+//! Token-WebSocket numeric loop depth-gate boundaries: numeric bodies at
+//! 256 containers are accepted, 257 refused before recursion, then control works.
 
 use super::*;
+use shamir_query_types::wire::codec::wire_encode;
 
-/// Producer-encoded `DbRequest::Execute` WITHOUT building a deep Rust
-/// value: a real depth-1 producer request is spliced with raw repeated
-/// fixarray(1) markers around its own null leaf (no recursive
-/// `FilterValue` construction, clone, serialization or drop).
-fn spliced_execute_request(depth: usize) -> Vec<u8> {
+fn numeric_spliced_execute_request(depth: usize) -> Vec<u8> {
     let mut batch = Batch::new();
     batch.query(
         "t",
@@ -21,20 +16,12 @@ fn spliced_execute_request(depth: usize) -> Vec<u8> {
         ),
     );
     let request = batch.try_build().expect("build typed batch");
-    let shallow = rmp_serde::to_vec_named(&DbRequest::Execute {
+    let shallow = wire_encode(&DbRequest::Execute {
         query_version: 0,
         db: "main".to_owned(),
         batch: request,
     })
-    .expect("encode shallow DbRequest::Execute");
-    splice_filter_value(shallow, depth)
-}
-
-fn numeric_spliced_execute_request(depth: usize) -> Vec<u8> {
-    let request = rmp_serde::from_slice::<DbRequest>(&spliced_execute_request(1))
-        .expect("decode builder-produced request");
-    let shallow = shamir_query_types::wire::codec::wire_encode(&request)
-        .expect("encode numeric builder request");
+    .expect("encode shallow numeric DbRequest::Execute");
     splice_numeric_filter_value(shallow, depth)
 }
 
@@ -70,28 +57,6 @@ fn splice_numeric_filter_value(shallow: Vec<u8>, extra: usize) -> Vec<u8> {
     out
 }
 
-fn splice_filter_value(shallow: Vec<u8>, depth: usize) -> Vec<u8> {
-    let needle = [0x91_u8, 0xc0_u8];
-    let hits: Vec<usize> = shallow
-        .windows(2)
-        .enumerate()
-        .filter(|(_, window)| *window == needle)
-        .map(|(offset, _)| offset)
-        .collect();
-    assert_eq!(
-        hits.len(),
-        1,
-        "producer body must contain one filter array leaf"
-    );
-    let at = hits[0];
-    let mut out = Vec::with_capacity(shallow.len() - 2 + depth + 1);
-    out.extend_from_slice(&shallow[..at]);
-    out.extend(std::iter::repeat_n(0x91_u8, depth));
-    out.push(0xc0);
-    out.extend_from_slice(&shallow[at + 2..]);
-    out
-}
-
 fn numeric_cap_boundary_fixtures() -> (Vec<u8>, Vec<u8>) {
     const PROBE_LEVELS: usize = 16;
     let probe = numeric_spliced_execute_request(PROBE_LEVELS);
@@ -115,25 +80,7 @@ fn numeric_cap_boundary_fixtures() -> (Vec<u8>, Vec<u8>) {
 }
 
 fn cap_boundary_fixtures() -> (Vec<u8>, Vec<u8>) {
-    const PROBE_LEVELS: usize = 16;
-    let probe = spliced_execute_request(PROBE_LEVELS);
-    let overhead = shamir_connect::common::msgpack_extent::max_container_depth(&probe)
-        .expect("producer probe fixture must scan")
-        - PROBE_LEVELS;
-    let cap = shamir_query_types::wire::preflight::raw_cursor::MAX_RAW_WIRE_DEPTH;
-    let at_cap = spliced_execute_request(cap - overhead);
-    assert_eq!(
-        shamir_connect::common::msgpack_extent::max_container_depth(&at_cap),
-        Some(cap),
-        "at-cap fixture must measure exactly 256 containers from the body root"
-    );
-    let above_cap = spliced_execute_request(cap - overhead + 1);
-    assert_eq!(
-        shamir_connect::common::msgpack_extent::max_container_depth(&above_cap),
-        Some(cap + 1),
-        "cap+1 fixture must measure exactly 257 containers from the body root"
-    );
-    (at_cap, above_cap)
+    numeric_cap_boundary_fixtures()
 }
 
 /// At-cap boundary at the real token-WebSocket entrance: the inner request is
@@ -166,7 +113,7 @@ fn inner_req_at_encoded_depth_cap_traverses_gate_on_nominal_stack() {
                     assert_eq!(
                         shamir_connect::common::msgpack_extent::max_container_depth(&req),
                         Some(256),
-                        "named request body must be exactly 256 containers deep"
+                        "numeric request body must be exactly 256 containers deep"
                     );
                     let frame = RequestEnvelope::new(fixture.sid, Some(7), req)
                         .to_msgpack()
@@ -265,7 +212,7 @@ fn inner_req_at_encoded_depth_cap_traverses_gate_on_nominal_stack() {
 /// gets the typed request-depth reply and no handler dispatch.
 /// The same loop dispatches a shallow Ping control after the refusal.
 #[test]
-fn inner_req_past_encoded_depth_cap_is_invalid_request_without_dispatch() {
+fn inner_req_numeric_depth_cap_is_invalid_request_without_dispatch() {
     let case = "inner req depth cap".to_owned();
     with_watchdog(case.clone(), move || {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -274,11 +221,11 @@ fn inner_req_past_encoded_depth_cap_is_invalid_request_without_dispatch() {
             .expect("case runtime");
         runtime.block_on(async {
             let fixture = TokenFixture::open().await;
-            let (_at_cap, above_cap) = cap_boundary_fixtures();
+            let (_at_cap, above_cap) = numeric_cap_boundary_fixtures();
             assert_eq!(
                 shamir_connect::common::msgpack_extent::max_container_depth(&above_cap),
                 Some(257),
-                "named over-limit body must contain 257 physical containers"
+                "numeric over-limit body must contain 257 physical containers"
             );
             let frame = RequestEnvelope::new(fixture.sid, Some(7), above_cap)
                 .to_msgpack()
@@ -289,10 +236,10 @@ fn inner_req_past_encoded_depth_cap_is_invalid_request_without_dispatch() {
             harness.feed(&case, frame).await;
             match harness.wait_reply(&case).await {
                 Some(Reply::Error(ErrorMirror { rid, error })) => {
-                    assert_eq!(rid, Some(7), "{case}: named refusal rid not preserved");
+                    assert_eq!(rid, Some(7), "{case}: trusted rid preserved");
                     assert_eq!(error, "request_depth_limit");
                 }
-                other => panic!("{case}: named over-depth req not refused: {other:?}"),
+                other => panic!("{case}: numeric over-depth request not refused: {other:?}"),
             }
             harness.assert_no_more_replies(&case);
             assert_eq!(

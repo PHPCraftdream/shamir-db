@@ -13,7 +13,7 @@ use shamir_connect::server::TokenSessionStore;
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::{Batch, IntoBatchOp, Subscribe};
 use shamir_query_builder::write::{doc, insert};
-use shamir_query_types::wire::codec::wire_decode;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::CURRENT_QUERY_LANG_VERSION;
 use shamir_transport_http::{
     AuthHeader, Endpoint as HttpEndpoint, ExecStatus, GateDecision, PeerInfo, RestExecutor,
@@ -126,11 +126,11 @@ async fn fixture_with_audit(
 }
 
 fn request(request: &shamir_query_types::wire::DbRequest) -> Bytes {
-    Bytes::from(rmp_serde::to_vec_named(request).expect("encode request"))
+    Bytes::from(wire_encode(request).expect("encode request"))
 }
 
 fn response(outcome: &shamir_transport_http::ExecOutcome) -> shamir_query_types::wire::DbResponse {
-    rmp_serde::from_slice(&outcome.body).expect("decode response")
+    wire_decode(&outcome.body).expect("decode response")
 }
 
 #[tokio::test]
@@ -145,12 +145,14 @@ async fn executor_ping_returns_pong_and_malformed_bytes_are_400() {
         response(&outcome),
         shamir_query_types::wire::DbResponse::Pong
     ));
-    // A NAMED body that fails the named decode: a one-entry map whose key is the
-    // secret-shaped text (36 bytes, `str8`), so the error body must not echo it.
-    let mut named_malformed = vec![0x81, 0xd9, 36];
-    named_malformed.extend_from_slice(b"shk1-secret-shaped-sensitive-payload");
-    named_malformed.push(0xc0);
-    let malformed = executor.execute(&grant, Bytes::from(named_malformed)).await;
+    // A named body is refused by the numeric-only REST entrance without echoing its key.
+    let named_malformed = Bytes::from(
+        rmp_serde::to_vec_named(&serde_json::json!({
+            "shk1-secret-shaped-sensitive-payload": null
+        }))
+        .expect("encode named malformed request"),
+    );
+    let malformed = executor.execute(&grant, named_malformed).await;
     assert!(matches!(malformed.status, ExecStatus::BadRequest));
     assert!(matches!(
         response(&malformed),
@@ -332,10 +334,7 @@ async fn executor_denies_rest_scope_requests_before_native_dispatch_or_audit() {
     let scoped = ScopedHandler::with_handler(Arc::new(move |_, _, _, _| {
         observed.fetch_add(1, Ordering::SeqCst);
         Box::pin(async {
-            Ok(
-                rmp_serde::to_vec_named(&shamir_query_types::wire::DbResponse::Pong)
-                    .expect("encode pong"),
-            )
+            Ok(wire_encode(&shamir_query_types::wire::DbResponse::Pong).expect("encode pong"))
         })
     }));
     let _keep_temp_alive = temp;
@@ -710,7 +709,7 @@ async fn scoped_handler_cannot_call_native_handler_for_denied_scope() {
             },
             Endpoint::Rest,
             &conn,
-            shamir_query_types::wire::preflight::BodyCodec::Named,
+            shamir_query_types::wire::preflight::BodyCodec::Numeric,
         )
         .await;
     assert_eq!(
@@ -724,7 +723,7 @@ async fn scoped_handler_cannot_call_native_handler_for_denied_scope() {
     let allowed_handler = ScopedHandler::with_handler(Arc::new(move |_, _, _, _| {
         calls.fetch_add(1, Ordering::SeqCst);
         Box::pin(async {
-            rmp_serde::to_vec_named(&shamir_query_types::wire::DbResponse::Pong)
+            wire_encode(&shamir_query_types::wire::DbResponse::Pong)
                 .map_err(|error| error.to_string())
         })
     }));
@@ -734,14 +733,14 @@ async fn scoped_handler_cannot_call_native_handler_for_denied_scope() {
             shamir_query_types::wire::DbRequest::Ping,
             Endpoint::Rest,
             &conn,
-            shamir_query_types::wire::preflight::BodyCodec::Named,
+            shamir_query_types::wire::preflight::BodyCodec::Numeric,
         )
         .await;
     assert!(matches!(
         allowed,
         Ok(bytes)
             if matches!(
-                rmp_serde::from_slice::<shamir_query_types::wire::DbResponse>(&bytes),
+                wire_decode::<shamir_query_types::wire::DbResponse>(&bytes),
                 Ok(shamir_query_types::wire::DbResponse::Pong)
             )
     ));

@@ -21,6 +21,7 @@ use shamir_query_types::read::QueryResult;
 use shamir_query_types::subscribe::{DeliverMode, SubscribeOp, SubscriptionSource, UnsubscribeOp};
 use shamir_query_types::subscription_wire::decode_grant;
 use shamir_query_types::subscription_wire::SubscriptionResultValue;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::preflight::{encode_reply, BodyCodec};
 use shamir_query_types::wire::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
 use shamir_query_types::TableRef;
@@ -495,7 +496,7 @@ async fn activation_revalidates_source(cap: Option<usize>, nested_vanish: bool) 
         db: "test_db".into(),
         batch: batch.build(),
     };
-    let encoded = rmp_serde::to_vec_named(&request).expect("encode request");
+    let encoded = wire_encode(&request).expect("encode request");
     let hook = Arc::new(ActivationHook::new());
     let _release_hook = ActivationHookRelease(Arc::clone(&hook));
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -558,7 +559,7 @@ async fn activation_revalidates_source(cap: Option<usize>, nested_vanish: bool) 
         .await
         .expect("request completion deadline")
         .expect("handle request");
-    let response: DbResponse = rmp_serde::from_slice(&bytes).expect("decode response");
+    let response: DbResponse = wire_decode(&bytes).expect("decode response");
     assert!(matches!(
         response,
         DbResponse::Error { ref code, ref message }

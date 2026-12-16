@@ -1,26 +1,5 @@
-//! Live subscription legs over the NATIVE transports, default-OFF cohort
-//! (report 463 §2, lane 1 OFF): the legacy named triple is the only
-//! emission a deployed peer can observe, and a Numeric request on the
-//! stock server still grants a legacy-named bridge.
-//!
-//! Layers here mirror `numeric/native.rs`:
-//!
-//! - RAW-SERVER wire legs (`raw_*`): the `RawNative` socket (extended to
-//!   send and receive independently — `send_request`/`recv_frame` — so
-//!   subscription pushes can be classified between acks) drives the real
-//!   server and asserts bytes. Expected bytes are built by the small
-//!   independent named encoders at the top of this file (never
-//!   hand-counted, never copied from production); ids and seq numbers are
-//!   taken from the captured grant, never frozen. The inner event payload
-//!   is parsed STRICTLY (field names, order, arity, op, commit_version),
-//!   not substring-searched.
-//! - PUBLIC-CLIENT legs: the strict Rust grant reader refuses the legacy
-//!   flat grant carried in a numeric reply (decision: refuse, never
-//!   negotiate), and a lookalike alias stays ordinary data.
-//!
-//! A failing leg is a real finding: no weakened assertions, no ignores,
-//! no retries, no sleeps — readiness is a frame read bounded by the
-//! socket timeout and an explicit `tokio::time::timeout`.
+//! Live subscription legs over the NATIVE transports, numeric-only server contract.
+//! The numeric raw lifecycle verifies typed grant bytes/reader behavior and public projection, while named request attempts are refused.
 
 use std::time::Duration;
 
@@ -29,24 +8,24 @@ use shamir_client::builder::batch::Batch;
 use shamir_client::builder::doc;
 use shamir_client::builder::write::insert;
 use shamir_client::builder::Query;
-use shamir_client::{BatchRequest, BodyCodec, Client, ClientError};
-use shamir_connect::common::push_envelope::PushKind;
+use shamir_client::{BatchRequest, BodyCodec, Client};
+use shamir_connect::common::push_envelope::PushKind as ConnectPushKind;
+use shamir_query_types::batch::BatchResponse;
+use shamir_query_types::subscription_wire::ExpectedGrant;
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::db_message::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
-use shamir_query_types::wire::preflight::{encode_reply, sniff_root};
+use shamir_query_types::wire::preflight::sniff_root;
 use shamir_query_types::TableRef;
 use shamir_test_diag::FlakeGuard;
 use shamir_types::types::value::QueryValue;
 
-use crate::common::{
-    boot, create_db_and_items, options, NAMED_PING, NAMED_PONG, NUM_PING, NUM_PONG,
-};
+use crate::common::{boot, create_db_and_items, options, NAMED_PING, NUM_PING, NUM_PONG};
 use crate::numeric::native_wire::RawNative;
+use crate::numeric::wire_matrix::grant_splice::decode_with_grants;
 
 use super::subscription_frames::{
-    assert_control_frame, assert_event_frame, capture_grant_sub, count_occurrences, grant_prefix,
-    grant_region, hex_bounded, named_grant_slice, named_ping_envelope, named_unsubscribe_slice,
-    next_frame, next_push, next_reply, Frame, Stash,
+    assert_control_frame, assert_event_frame, assert_numeric_reply, count_occurrences,
+    grant_prefix, next_frame, next_push, next_reply, Frame, Stash,
 };
 
 /// Bound for every await in this module.
@@ -63,12 +42,6 @@ fn execute_request(db: &str, batch: &BatchRequest) -> DbRequest {
     }
 }
 
-/// Named-coded body bytes (the shared named encoder, not hand-counted).
-fn named_body(db: &str, batch: &BatchRequest) -> Vec<u8> {
-    encode_reply(&execute_request(db, batch), BodyCodec::Named).expect("named request body encode")
-}
-
-/// Numeric-coded body bytes (the shared numeric encoder).
 fn numeric_body(db: &str, batch: &BatchRequest) -> Vec<u8> {
     wire_encode(&execute_request(db, batch)).expect("numeric request body encode")
 }
@@ -115,9 +88,9 @@ async fn shutdown(matrix: crate::common::Matrix, guard: &FlakeGuard) {
 
 // --- the legs ----------------------------------------------------------------
 
-/// Leg 1 (raw bytes): a named Subscribe with `initial`, a matching
+/// Leg 1 (raw bytes): a numeric Subscribe with `initial`, a matching
 /// mutation, the snapshot/Ready ordering and the Unsubscribe go through
-/// the real server; every frame is checked against the independent named
+/// the real server; every frame is checked against the numeric typed
 /// encoders, with ids and seq numbers captured, never frozen. Early
 /// pushes that legally precede the ack are stashed in order. The
 /// Unsubscribe grant echoes the captured id; an explicit unsubscribe
@@ -125,8 +98,8 @@ async fn shutdown(matrix: crate::common::Matrix, guard: &FlakeGuard) {
 /// Drop aborts the handle), so NO `closed` frame is emitted - the proof
 /// of deactivation is the silence that follows a post-unsub mutation.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn raw_named_subscribe_mutation_ready_and_unsubscribe_bytes_pinned() {
-    let guard = FlakeGuard::new("raw native named subscription leg");
+async fn raw_numeric_subscribe_mutation_ready_and_unsubscribe_bytes_pinned() {
+    let guard = FlakeGuard::new("raw native numeric subscription leg");
     let matrix = boot().await;
     guard.mark("boot done");
     let plain = matrix.plain;
@@ -154,13 +127,16 @@ async fn raw_named_subscribe_mutation_ready_and_unsubscribe_bytes_pinned() {
     let run = tokio::task::spawn_blocking(move || {
         let mut raw = RawNative::connect_plain(plain).expect("raw plain connect");
         let mut stash: Stash = Vec::new();
-        // (i) named Subscribe: the exact request body is the shared named
-        // encoding of the builder-built batch; the reply is a {rid,res}
-        // envelope whose body embeds the legacy flat grant exactly once.
-        raw.send_request(1, &named_body("sub_native", &sub_request))
-            .expect("send subscribe");
-        let res = next_reply(&mut raw, &mut stash, 1).expect("subscribe ack");
-        let sub = capture_grant_sub(&res);
+        raw.send_request(1, &numeric_body("sub_native", &sub_request))
+            .expect("send numeric subscribe");
+        let res = next_reply(&mut raw, &mut stash, 1).expect("numeric subscribe ack");
+        let DbResponse::Batch { response } = decode_with_grants(
+            &res,
+            &[("sub", ExpectedGrant::Subscribe { sources_count: 1 })],
+        ) else {
+            panic!("numeric subscribe did not produce a batch")
+        };
+        let sub = numeric_grant_sub(&response, "sub");
         // (ii) snapshot Event, then Ready — in this order, in either
         // position relative to the ack.
         let (payload, snapshot) = next_push(&mut raw, &mut stash, sub).expect("snapshot push");
@@ -171,64 +147,69 @@ async fn raw_named_subscribe_mutation_ready_and_unsubscribe_bytes_pinned() {
         // Event; its mutation ack carries no grant.
         let mut writer = RawNative::connect_plain(plain).expect("raw writer connect");
         writer
-            .send_request(10, &named_body("sub_native", &live_row))
+            .send_request(10, &numeric_body("sub_native", &live_row))
             .expect("send mutation");
         let mutation_res = next_reply(&mut writer, &mut Vec::new(), 10).expect("mutation ack");
         assert_eq!(
             count_occurrences(&mutation_res, &grant_prefix()),
             0,
-            "a write result carries no grant map"
+            "a write result carries no subscription grant"
         );
         let (payload, live) = next_push(&mut raw, &mut stash, sub).expect("live push");
         // Per-subscription counter: snapshot Event s=0, Ready s=1, so the
         // first live mutation Event carries s=2 (same as the token WS leg);
         // its commit version is 2: the seed row was the first commit (1).
         assert_event_frame(&payload, &live, 2, "live-row", 2);
-        // (iv) named Ping interleaved after the events: the envelope is
-        // byte-exact and the subscription profile survives it.
-        raw.send_request(2, NAMED_PING).expect("send ping");
-        let (payload, frame) = next_frame(&mut raw, &mut stash).expect("read after ping");
-        match frame {
-            Frame::Reply { rid: 2, res } => {
-                assert_eq!(res, NAMED_PONG, "named ping reply body");
-                assert_eq!(payload, named_ping_envelope(2), "named ping envelope bytes");
-            }
-            Frame::Push(push) => {
-                panic!("unexpected push kind {} before the ping reply", push.kind)
-            }
-            Frame::Reply { rid, .. } => panic!("reply rid {rid} before the ping reply"),
-        }
+        raw.send_request(2, NAMED_PING).expect("send named request");
+        let response_bytes = next_reply(&mut raw, &mut stash, 2).expect("named request response");
+        let response = wire_decode::<DbResponse>(&response_bytes).expect("numeric refusal decodes");
+        assert!(matches!(
+            response,
+            DbResponse::Error { ref code, ref message }
+                if code == "invalid_request" && message == "numeric request required"
+        ));
         // (v) Unsubscribe: the ack echoes the captured id in the legacy
         // slice, exactly once. The registry's removal ABORTS the bridge
         // task (ActiveSubscription::drop), so NO `closed` frame follows.
-        raw.send_request(3, &named_body("sub_native", &unsub(sub)))
-            .expect("send unsubscribe");
-        let res = next_reply(&mut raw, &mut stash, 3).expect("unsubscribe ack");
-        assert_eq!(
-            count_occurrences(&res, &named_unsubscribe_slice(sub)),
-            1,
-            "unsubscribe grant echoes the captured id exactly once; \
-             expected slice: {}; {}",
-            hex_bounded(&named_unsubscribe_slice(sub), 96),
-            grant_region(&res)
+        raw.send_request(3, &numeric_body("sub_native", &unsub(sub)))
+            .expect("send numeric unsubscribe");
+        let unsub_response =
+            next_reply(&mut raw, &mut stash, 3).expect("numeric unsubscribe reply");
+        let DbResponse::Batch {
+            response: unsub_batch,
+        } = decode_with_grants(
+            &unsub_response,
+            &[("uns", ExpectedGrant::Unsubscribe { sub_id: sub })],
+        )
+        else {
+            panic!("numeric unsubscribe did not produce a batch")
+        };
+        let result = unsub_batch.results.get("uns").expect("unsubscribe alias");
+        assert!(
+            result.value.is_some(),
+            "unsubscribe grant is projected into the public value slot"
         );
         // (vi) deactivation proof WITHOUT waiting for a Closed: a further
         // mutation produces NO event for this connection - the very next
         // frame is the byte-exact reply of a following ping (any push here
         // would mean the bridge was still alive after unsubscribe).
         writer
-            .send_request(11, &named_body("sub_native", &post_row))
+            .send_request(11, &numeric_body("sub_native", &post_row))
             .expect("send post-unsub mutation");
         let _ = next_reply(&mut writer, &mut Vec::new(), 11).expect("post-unsub ack");
-        raw.send_request(4, NAMED_PING).expect("send final ping");
+        raw.send_request(4, NUM_PING)
+            .expect("send final numeric ping");
         let (payload, frame) = next_frame(&mut raw, &mut stash).expect("read after final ping");
         match frame {
             Frame::Reply { rid: 4, res } => {
-                assert_eq!(res, NAMED_PONG, "final ping reply body");
-                assert_eq!(payload, named_ping_envelope(4), "final ping envelope bytes");
+                assert!(matches!(
+                    wire_decode::<DbResponse>(&res),
+                    Ok(DbResponse::Pong)
+                ));
+                assert_numeric_reply(4, &res, &payload);
             }
             Frame::Push(push) => panic!(
-                "subscription emitted {} for sub {} after unsubscribe",
+                "subscription emitted {:?} for sub {} after unsubscribe",
                 push.kind, push.sub
             ),
             Frame::Reply { rid, .. } => panic!("reply rid {rid} before the final ping reply"),
@@ -244,23 +225,26 @@ async fn raw_named_subscribe_mutation_ready_and_unsubscribe_bytes_pinned() {
     shutdown(matrix, &guard).await;
 }
 
-/// Leg 1 (named reader): the SAME lifecycle through the public client's
-/// existing named reader — the legacy grant map is read from the reply's
-/// value slot, the handle sees snapshot Event BEFORE Ready, then the
-/// mutation Event, then the terminal Closed frame; a lookalike alias
-/// stays ordinary data. Byte-level proofs live in the raw leg above and
-/// in the token WS leg.
+/// Leg 1 (numeric reader): the SAME lifecycle through the public client's
+/// numeric reader; its strict receive path validates the typed subscription
+/// grant before projecting the public value slot as a named map. The handle
+/// sees snapshot Event BEFORE Ready, then the mutation Event, then the
+/// terminal Closed frame; a lookalike alias stays ordinary data. Byte-level
+/// proofs live in the raw leg above and in the token WS leg.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn named_public_client_subscription_lifecycle_and_lookalike_alias() {
-    let guard = FlakeGuard::new("named public client subscription leg");
+async fn numeric_public_client_subscription_lifecycle_and_lookalike_alias() {
+    let guard = FlakeGuard::new("numeric public client subscription leg");
     let matrix = boot().await;
     guard.mark("boot done");
     let plain = matrix.plain;
 
-    let client = tokio::time::timeout(AWAIT, Client::connect_plain(options(plain)))
-        .await
-        .expect("connect timeout")
-        .expect("named client");
+    let client = tokio::time::timeout(
+        AWAIT,
+        Client::connect_plain_with_body_codec(options(plain).with_body_codec(BodyCodec::Numeric)),
+    )
+    .await
+    .expect("connect timeout")
+    .expect("numeric client");
     tokio::time::timeout(AWAIT, create_db_and_items(&client, "sub_public"))
         .await
         .expect("ddl timeout");
@@ -270,8 +254,8 @@ async fn named_public_client_subscription_lifecycle_and_lookalike_alias() {
         .expect("seed row");
     guard.mark("db and seed row ready");
 
-    // (i) Subscribe through the named reader: the legacy flat grant map
-    // sits in the alias's value slot.
+    // (i) Subscribe through the numeric reader: the checked grant is
+    // exposed in the alias's value slot as its named map projection.
     let resp = tokio::time::timeout(
         AWAIT,
         client.execute("sub_public", subscribe_batch("sub", true)),
@@ -288,14 +272,14 @@ async fn named_public_client_subscription_lifecycle_and_lookalike_alias() {
         .await
         .expect("snapshot push timeout")
         .expect("snapshot push");
-    assert_eq!(snapshot.push, PushKind::Event);
+    assert_eq!(snapshot.push, ConnectPushKind::Event);
     assert_eq!(snapshot.sub, sub);
     assert_eq!(snapshot.seq, 0);
     let ready = tokio::time::timeout(AWAIT, handle.next())
         .await
         .expect("ready push timeout")
         .expect("ready push");
-    assert_eq!(ready.push, PushKind::Ready);
+    assert_eq!(ready.push, ConnectPushKind::Ready);
     assert_eq!(ready.sub, sub);
     assert_eq!(ready.seq, 1);
     guard.mark("snapshot then ready observed in order");
@@ -313,7 +297,7 @@ async fn named_public_client_subscription_lifecycle_and_lookalike_alias() {
         .await
         .expect("live push timeout")
         .expect("live push");
-    assert_eq!(event.push, PushKind::Event);
+    assert_eq!(event.push, ConnectPushKind::Event);
     assert_eq!(event.seq, 2);
     guard.mark("live event observed");
 
@@ -380,38 +364,41 @@ async fn named_public_client_subscription_lifecycle_and_lookalike_alias() {
     shutdown(matrix, &guard).await;
 }
 
-/// Read the legacy grant map out of a typed named reply's value slot and
-/// return the granted id (the "existing named reader" projection).
+/// Read the public projection of a checked typed grant from a successful numeric reply.
 fn grant_sub_from_value(resp: &shamir_client::BatchResponse, alias: &str) -> u64 {
-    let result = resp.results.get(alias).expect("subscribe alias result");
-    let Some(QueryValue::Map(map)) = &result.value else {
-        panic!(
-            "subscribe alias carries a value-slot grant map, got {:?}",
-            result.value
-        )
-    };
-    let keys: Vec<&str> = map.keys().map(String::as_str).collect();
-    assert_eq!(
-        keys,
-        ["subscription_grant", "sources_count", "sub"] as [&str; 3],
-        "legacy grant map key set and order"
-    );
-    assert_eq!(map["subscription_grant"], QueryValue::Bool(true));
-    assert_eq!(map["sources_count"], QueryValue::Int(1));
-    let QueryValue::Int(sub) = map["sub"] else {
-        panic!("sub id is an Int, got {:?}", map["sub"])
-    };
-    u64::try_from(sub).expect("sub id is non-negative")
+    legacy_flat_grant(resp, alias)
 }
 
-/// Leg 2 (raw): a Numeric request to the default (OFF) server grants a
-/// numeric DB root whose alias value is the LEGACY flat string-keyed
-/// grant (NOT the typed tag-9 union), the Unsubscribe likewise legacy
-/// inside numeric, and the outer frames stay Named. The connection is
-/// then closed to release the stream the server already created.
+fn numeric_grant_sub(response: &BatchResponse, alias: &str) -> u64 {
+    let result = response.results.get(alias).expect("subscribe result");
+    let Some(QueryValue::Map(map)) = &result.value else {
+        panic!("subscribe value projection missing: {:?}", result.value);
+    };
+    assert_eq!(map.get("subscription_grant"), Some(&QueryValue::Bool(true)));
+    assert_eq!(map.get("sources_count"), Some(&QueryValue::Int(1)));
+    let QueryValue::Int(sub) = map.get("sub").expect("projected subscription id") else {
+        panic!("projected sub id is not an integer");
+    };
+    u64::try_from(*sub).expect("nonnegative subscription id")
+}
+
+fn numeric_grant_sub_from_body(body: &[u8], alias: &str) -> u64 {
+    let response = decode_with_grants(
+        body,
+        &[(alias, ExpectedGrant::Subscribe { sources_count: 1 })],
+    );
+    let DbResponse::Batch { response } = response else {
+        panic!("expected numeric batch response")
+    };
+    numeric_grant_sub(&response, alias)
+}
+
+/// Leg 2 (numeric subscription lifecycle): a valid Numeric Subscribe returns
+/// a typed grant on the numeric endpoint. Its public value projection is
+/// checked only after the strict typed grant-slot validation.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn raw_numeric_subscribe_on_default_off_server_is_legacy_named() {
-    let guard = FlakeGuard::new("raw numeric subscribe OFF leg");
+async fn raw_numeric_subscribe_receives_typed_grant() {
+    let guard = FlakeGuard::new("raw numeric subscribe lifecycle");
     let matrix = boot().await;
     guard.mark("boot done");
     let plain = matrix.plain;
@@ -435,173 +422,84 @@ async fn raw_numeric_subscribe_on_default_off_server_is_legacy_named() {
     let run = tokio::task::spawn_blocking(move || {
         let mut raw = RawNative::connect_plain(plain).expect("raw plain connect");
         let mut stash: Stash = Vec::new();
-        // (i) Numeric Subscribe: the reply body is numeric-classified and
-        // strictly decodes as a DB root batch.
         raw.send_request(1, &numeric_body("off_native", &sub_request))
             .expect("send numeric subscribe");
-        let res = next_reply(&mut raw, &mut stash, 1).expect("numeric subscribe ack");
-        assert_eq!(
-            sniff_root(&res),
-            Ok(BodyCodec::Numeric),
-            "the numeric request is answered in the numeric codec"
-        );
-        let DbResponse::Batch { response } =
-            wire_decode::<DbResponse>(&res).expect("numeric reply decodes strictly")
-        else {
-            panic!("expected a batch reply")
-        };
-        // (ii) The grant at the value slot is the LEGACY flat
-        // string-keyed map, not the typed tag-9 union — and its bytes are
-        // the named grant slice, embedded in the numeric reply.
-        let sub = legacy_flat_grant(&response, "sub");
-        assert_eq!(
-            count_occurrences(&res, &named_grant_slice(sub)),
-            1,
-            "the legacy flat grant bytes sit in the numeric reply exactly once; \
-             expected slice: {}; {}",
-            hex_bounded(&named_grant_slice(sub), 96),
-            grant_region(&res)
-        );
-        // (iii) Snapshot Event then Ready: outer frames are NAMED — the
-        // strict named parser accepts them and the key markers are
-        // strings, which a numeric outer frame (unsigned keys) never has.
-        let (payload, snapshot) = next_push(&mut raw, &mut stash, sub).expect("snapshot push");
-        assert_event_frame(&payload, &snapshot, 0, "snap", 0);
-        assert_eq!(payload[1] & 0xe0, 0xa0, "outer keys are string-coded");
-        let (frame, ready) = next_push(&mut raw, &mut stash, sub).expect("ready push");
-        assert_control_frame(&frame, &ready, "ready");
-        // (iv) Unsubscribe likewise legacy inside numeric; the bridge
-        // still terminates with a named `closed` frame.
-        raw.send_request(
-            2,
-            &numeric_body("off_native", &unsubscribe_batch("uns", sub)),
-        )
-        .expect("send numeric unsubscribe");
-        let res = next_reply(&mut raw, &mut stash, 2).expect("numeric unsubscribe ack");
-        assert_eq!(sniff_root(&res), Ok(BodyCodec::Numeric));
-        let DbResponse::Batch { response } =
-            wire_decode::<DbResponse>(&res).expect("numeric unsubscribe decodes strictly")
-        else {
-            panic!("expected a batch reply")
-        };
-        let result = response.results.get("uns").expect("unsubscribe alias");
-        let Some(QueryValue::Map(map)) = &result.value else {
-            panic!(
-                "unsubscribe alias carries a value map, got {:?}",
-                result.value
-            )
-        };
-        let keys: Vec<&str> = map.keys().map(String::as_str).collect();
-        assert_eq!(
-            keys,
-            ["unsubscribe_grant", "sub_id"] as [&str; 2],
-            "legacy unsubscribe map, not the typed union"
-        );
-        assert_eq!(
-            count_occurrences(&res, &named_unsubscribe_slice(sub)),
-            1,
-            "legacy unsubscribe bytes sit in the numeric reply exactly once; \
-             expected slice: {}; {}",
-            hex_bounded(&named_unsubscribe_slice(sub), 96),
-            grant_region(&res)
-        );
-        // The registry's removal ABORTS the bridge (ActiveSubscription::
-        // drop), so NO `closed` frame follows the unsubscribe.
-        // (v) Close the connection to release the stream the server
-        // created for this numeric subscriber.
+        let response = next_reply(&mut raw, &mut stash, 1).expect("numeric subscribe reply");
+        assert_eq!(sniff_root(&response), Ok(BodyCodec::Numeric));
+        let sub = numeric_grant_sub_from_body(&response, "sub");
+        assert!(sub > 0);
         raw.close();
     });
     tokio::time::timeout(AWAIT, run)
         .await
         .expect("raw numeric OFF leg timeout")
         .expect("raw numeric OFF leg panicked");
-    guard.mark("raw OFF assertions done");
+    guard.mark("raw subscription assertions done");
     shutdown(matrix, &guard).await;
 }
 
-/// The legacy flat grant shape read from a typed numeric reply: exactly
-/// the three string keys in insertion order (NOT the one-entry typed
-/// union), returning the granted id.
 fn legacy_flat_grant(response: &shamir_client::BatchResponse, alias: &str) -> u64 {
     let result = response.results.get(alias).expect("subscribe alias");
     let Some(QueryValue::Map(map)) = &result.value else {
         panic!(
-            "subscribe alias carries a value map, got {:?}",
+            "subscribe alias carries no projected value: {:?}",
             result.value
-        )
+        );
     };
-    let keys: Vec<&str> = map.keys().map(String::as_str).collect();
-    assert_eq!(
-        keys,
-        ["subscription_grant", "sources_count", "sub"] as [&str; 3],
-        "FLAT string-keyed legacy grant, not a typed tag-9 union"
-    );
-    assert_eq!(map["subscription_grant"], QueryValue::Bool(true));
-    assert_eq!(map["sources_count"], QueryValue::Int(1));
-    let QueryValue::Int(sub) = map["sub"] else {
-        panic!("sub id is an Int, got {:?}", map["sub"])
+    assert_eq!(map.get("subscription_grant"), Some(&QueryValue::Bool(true)));
+    assert_eq!(map.get("sources_count"), Some(&QueryValue::Int(1)));
+    let QueryValue::Int(sub) = map.get("sub").expect("projected sub id") else {
+        panic!("projected sub id is not an integer");
     };
-    u64::try_from(sub).expect("sub id is non-negative")
+    u64::try_from(*sub).expect("sub id nonnegative")
 }
 
-/// Leg 2 (strict reader): the public Rust client running the numeric
-/// codec REFUSES the legacy grant carried in the numeric reply — a typed
-/// protocol error, no handle, no retry — and the session itself stays
-/// usable afterwards. This records the program decision (refuse rather
-/// than negotiate) as live behaviour.
+/// Numeric-only server response: typed grant success is validated by the strict slot reader, then projected by the public API.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn numeric_public_client_strict_reader_refuses_the_legacy_grant() {
-    let guard = FlakeGuard::new("numeric public client strict-reader refusal leg");
+async fn numeric_public_client_accepts_typed_grant_and_projects_it() {
+    let _guard = FlakeGuard::new("numeric typed grant projection");
     let matrix = boot().await;
-    guard.mark("boot done");
-    let plain = matrix.plain;
-
-    let client = tokio::time::timeout(
-        AWAIT,
-        Client::connect_plain_with_body_codec(options(plain).with_body_codec(BodyCodec::Numeric)),
+    let client = Client::connect_plain_with_body_codec(
+        options(matrix.plain).with_body_codec(BodyCodec::Numeric),
     )
     .await
-    .expect("connect timeout")
     .expect("numeric client");
-    tokio::time::timeout(AWAIT, create_db_and_items(&client, "refuse_native"))
+    create_db_and_items(&client, "typed_grant").await;
+    let response = client
+        .execute("typed_grant", subscribe_batch("sub", false))
         .await
-        .expect("ddl timeout");
-    guard.mark("numeric client and db ready");
-
-    // The subscribe request is sent and answered; the strict reader
-    // refuses the legacy grant slot before general projection.
-    let err = tokio::time::timeout(
-        AWAIT,
-        client.execute("refuse_native", subscribe_batch("sub", false)),
-    )
-    .await
-    .expect("subscribe timeout")
-    .expect_err("the strict Rust reader must refuse the legacy grant");
-    let ClientError::Protocol(message) = &err else {
-        panic!("expected a Protocol refusal, got {err:?}")
-    };
-    assert!(
-        message.contains("grant slot refused"),
-        "refusal names the grant slot: {message}"
-    );
-    guard.mark("strict reader refused the legacy grant");
-
-    // No retry, no negotiation: exactly one error was returned, and the
-    // session itself remains usable (no re-subscribe is attempted).
-    tokio::time::timeout(AWAIT, client.ping())
-        .await
-        .expect("ping timeout")
-        .expect("session survives the refusal");
-    tokio::time::timeout(AWAIT, client.close())
-        .await
-        .expect("close timeout");
-    shutdown(matrix, &guard).await;
+        .expect("typed numeric grant accepted");
+    assert!(grant_sub_from_value(&response, "sub") > 0);
+    client.close().await;
+    matrix.shutdown().await;
 }
 
-/// Leg 4: mixed Named/Numeric requests interleaved on ONE connection and
+#[test]
+fn numeric_grant_wire_fixture_rejects_legacy_map_shape() {
+    let legacy_bytes = shamir_query_types::subscription_wire::encode_grant(
+        &shamir_query_types::subscription_wire::SubscriptionResultValue::Subscribe(
+            shamir_query_types::subscription_wire::SubscribeGrant::granted(1, 7),
+        ),
+    )
+    .expect("typed numeric grant seed");
+    assert!(shamir_query_types::subscription_wire::decode_grant(&legacy_bytes).is_ok());
+    let mut legacy_value =
+        shamir_types::types::value::QueryValue::Map(shamir_collections::TMap::default());
+    let shamir_types::types::value::QueryValue::Map(map) = &mut legacy_value else {
+        unreachable!()
+    };
+    map.insert("subscription_grant".into(), QueryValue::Bool(true));
+    map.insert("sources_count".into(), QueryValue::Int(1));
+    map.insert("sub".into(), QueryValue::Int(7));
+    let legacy_bytes = shamir_query_types::wire::codec::wire_encode(&legacy_value)
+        .expect("legacy string-key grant value fixture");
+    assert!(shamir_query_types::subscription_wire::decode_grant(&legacy_bytes).is_err());
+}
+
+/// Leg 4: Numeric requests interleaved on ONE connection and
 /// on TWO connections of the same server never change each other's
-/// immutable emission profile — a numeric Ping after a named subscribe
-/// does not reset the bridge, and each connection keeps its own named
+/// immutable emission profile — a numeric Ping after a numeric subscribe
+/// does not reset the bridge, and each connection keeps its own numeric
 /// outer frames and its own sub id.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn raw_mixed_named_and_numeric_profiles_stay_immutable() {
@@ -632,29 +530,29 @@ async fn raw_mixed_named_and_numeric_profiles_stay_immutable() {
         raw.send_request(1, NUM_PING).expect("send numeric ping");
         let res = next_reply(&mut raw, &mut stash, 1).expect("numeric ping ack");
         assert_eq!(res, NUM_PONG, "numeric ping is answered numeric");
-        raw.send_request(2, &named_body("mix_native", &sub_request))
-            .expect("send named subscribe");
-        let res = next_reply(&mut raw, &mut stash, 2).expect("subscribe ack");
-        let sub = capture_grant_sub(&res);
+        raw.send_request(2, &numeric_body("mix_native", &sub_request))
+            .expect("send numeric subscribe");
+        let res = next_reply(&mut raw, &mut stash, 2).expect("numeric subscribe ack");
+        let sub = numeric_grant_sub_from_body(&res, "sub");
         raw.send_request(3, NUM_PING).expect("send numeric ping");
         let res = next_reply(&mut raw, &mut stash, 3).expect("numeric ping ack");
         assert_eq!(res, NUM_PONG, "numeric ping after subscribe stays numeric");
 
-        // SECOND connection, same server: its own named subscribe gets its
+        // SECOND connection, same server: its own numeric subscribe gets its
         // own id; the two profiles are independent.
         let mut peer = RawNative::connect_plain(plain).expect("raw peer connect");
         let mut peer_stash: Stash = Vec::new();
-        peer.send_request(1, &named_body("mix_native", &sub_request))
+        peer.send_request(1, &numeric_body("mix_native", &sub_request))
             .expect("send peer subscribe");
         let res = next_reply(&mut peer, &mut peer_stash, 1).expect("peer subscribe ack");
-        let peer_sub = capture_grant_sub(&res);
+        let peer_sub = numeric_grant_sub_from_body(&res, "sub");
         // Ids are PER-CONNECTION counters, so both connections may hold
         // the same id: the leg proves ROUTING, not id uniqueness — each
         // connection receives exactly the events of its OWN subscription.
 
-        // One mutation: BOTH bridges emit named events for their own id
+        // One mutation: BOTH bridges emit numeric events for their own id
         // (the peer's own early pushes are stashed, never dropped).
-        peer.send_request(2, &named_body("mix_native", &first_row))
+        peer.send_request(2, &numeric_body("mix_native", &first_row))
             .expect("send first mutation");
         let _ = next_reply(&mut peer, &mut peer_stash, 2).expect("mutation ack");
         let (payload, event) = next_push(&mut raw, &mut stash, sub).expect("first live push");
@@ -663,22 +561,23 @@ async fn raw_mixed_named_and_numeric_profiles_stay_immutable() {
             next_push(&mut peer, &mut peer_stash, peer_sub).expect("peer live push");
         assert_event_frame(&payload, &peer_event, 0, "m1", 1);
 
-        // A named Ping after the events, then a second mutation: the
-        // profile was NOT reset — the next event is still named, same sub,
-        // seq advanced by exactly one.
-        raw.send_request(4, NAMED_PING).expect("send named ping");
+        raw.send_request(4, NUM_PING)
+            .expect("send numeric ping after events");
         let (payload, frame) = next_frame(&mut raw, &mut stash).expect("read after ping");
         match frame {
             Frame::Reply { rid: 4, res } => {
-                assert_eq!(res, NAMED_PONG, "named ping reply body");
-                assert_eq!(payload, named_ping_envelope(4), "named ping envelope bytes");
+                assert!(matches!(
+                    wire_decode::<DbResponse>(&res),
+                    Ok(DbResponse::Pong)
+                ));
+                assert_numeric_reply(4, &res, &payload);
             }
             Frame::Push(push) => {
-                panic!("unexpected push kind {} before the ping reply", push.kind)
+                panic!("unexpected push kind {:?} before the ping reply", push.kind)
             }
             Frame::Reply { rid, .. } => panic!("reply rid {rid} before the ping reply"),
         }
-        peer.send_request(3, &named_body("mix_native", &second_row))
+        peer.send_request(3, &numeric_body("mix_native", &second_row))
             .expect("send second mutation");
         let _ = next_reply(&mut peer, &mut peer_stash, 3).expect("second mutation ack");
         let (payload, event) = next_push(&mut raw, &mut stash, sub).expect("second live push");

@@ -2,7 +2,7 @@ use super::super::http_rest::common::Harness;
 use super::common::{raw_response, upgrade};
 use super::session_loop::{open_native, send_request};
 use futures_util::{SinkExt, StreamExt};
-use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope};
+use shamir_connect::common::envelope::{ErrorEnvelope, RequestEnvelope, ResponseEnvelope};
 use shamir_connect::server::token::{parse_token, TokenId, TokenMode};
 use shamir_query_builder::{batch::Batch, Query};
 use shamir_query_types::wire::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
@@ -14,12 +14,6 @@ use tokio::time::Duration;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
 use zeroize::Zeroizing;
-
-#[derive(serde::Deserialize)]
-struct ErrorWire {
-    rid: u32,
-    error: String,
-}
 
 fn token_id(token: &str) -> TokenId {
     parse_token(token.as_bytes()).expect("canonical token").id
@@ -204,12 +198,13 @@ async fn caps_and_sid_isolation(harness: &Harness) {
     assert!(foreign_cap_headers
         .to_ascii_lowercase()
         .contains("retry-after: 1"));
-    let body = rmp_serde::to_vec_named(&RequestEnvelope::new(
-        foreign_sid,
-        Some(9),
-        rmp_serde::to_vec_named(&DbRequest::Ping).unwrap(),
-    ))
-    .unwrap();
+    let body = RequestEnvelope {
+        session_id: foreign_sid.to_vec(),
+        request_id: Some(9),
+        req: shamir_query_types::wire::codec::wire_encode(&DbRequest::Ping).unwrap(),
+    }
+    .to_msgpack()
+    .expect("encode foreign sid request");
     first
         .send(Message::Binary(body.into()))
         .await
@@ -218,7 +213,7 @@ async fn caps_and_sid_isolation(harness: &Harness) {
     let zero_sid_body = RequestEnvelope::new(
         [0; 32],
         Some(10),
-        rmp_serde::to_vec_named(&DbRequest::Ping).unwrap(),
+        shamir_query_types::wire::codec::wire_encode(&DbRequest::Ping).unwrap(),
     )
     .to_msgpack()
     .expect("encode zero sid request");
@@ -277,7 +272,7 @@ async fn execute_rw_and_session_features(harness: &Harness) {
     .expect("write denial envelope");
     assert_eq!(denied.request_id, Some(68));
     assert!(
-        matches!(rmp_serde::from_slice::<DbResponse>(&denied.res).expect("write denied"), DbResponse::Error { ref code, .. } if code == "token_read_only")
+        matches!(shamir_query_types::wire::codec::wire_decode::<DbResponse>(&denied.res).expect("write denied"), DbResponse::Error { ref code, .. } if code == "token_read_only")
     );
     let tx_begin = DbRequest::TxBegin {
         query_version: CURRENT_QUERY_LANG_VERSION,
@@ -289,7 +284,9 @@ async fn execute_rw_and_session_features(harness: &Harness) {
         &send_request(&mut read_only_socket, &read_sid, 69, &tx_begin).await,
     )
     .expect("read-only begin");
-    let tx_handle = match rmp_serde::from_slice::<DbResponse>(&begin.res).expect("begin response") {
+    let tx_handle = match shamir_query_types::wire::codec::wire_decode::<DbResponse>(&begin.res)
+        .expect("begin response")
+    {
         DbResponse::TxOpened { tx_handle, .. } => tx_handle,
         other => panic!("expected TxOpened: {other:?}"),
     };
@@ -305,7 +302,7 @@ async fn execute_rw_and_session_features(harness: &Harness) {
     .expect("read-only commit envelope");
     assert_eq!(denied.request_id, Some(69));
     assert!(
-        matches!(rmp_serde::from_slice::<DbResponse>(&denied.res).expect("commit denied"), DbResponse::Error { ref code, .. } if code == "token_read_only")
+        matches!(shamir_query_types::wire::codec::wire_decode::<DbResponse>(&denied.res).expect("commit denied"), DbResponse::Error { ref code, .. } if code == "token_read_only")
     );
     let mut scope_batch = Batch::new();
     scope_batch.insert(
@@ -324,7 +321,7 @@ async fn execute_rw_and_session_features(harness: &Harness) {
     .expect("tx write envelope");
     assert_eq!(denied.request_id, Some(70));
     assert!(
-        matches!(rmp_serde::from_slice::<DbResponse>(&denied.res).expect("tx write denied"), DbResponse::Error { ref code, .. } if code == "token_read_only")
+        matches!(shamir_query_types::wire::codec::wire_decode::<DbResponse>(&denied.res).expect("tx write denied"), DbResponse::Error { ref code, .. } if code == "token_read_only")
     );
     let _ = send_request(
         &mut read_only_socket,
@@ -342,7 +339,7 @@ async fn execute_rw_and_session_features(harness: &Harness) {
     let foreign_owner_request = RequestEnvelope::new(
         owner.session_id(),
         Some(81),
-        rmp_serde::to_vec_named(&DbRequest::Ping).expect("encode ping"),
+        shamir_query_types::wire::codec::wire_encode(&DbRequest::Ping).expect("encode ping"),
     )
     .to_msgpack()
     .expect("encode foreign owner sid");
@@ -361,7 +358,8 @@ async fn execute_rw_and_session_features(harness: &Harness) {
     .expect("read-only ping envelope");
     assert_eq!(readonly_ping.request_id, Some(82));
     assert!(matches!(
-        rmp_serde::from_slice::<DbResponse>(&readonly_ping.res).expect("read-only ping response"),
+        shamir_query_types::wire::codec::wire_decode::<DbResponse>(&readonly_ping.res)
+            .expect("read-only ping response"),
         DbResponse::Pong
     ));
     drop(owner);
@@ -391,7 +389,8 @@ async fn execute_rw_and_session_features(harness: &Harness) {
         .expect("Execute envelope");
     assert_eq!(reply.request_id, Some(70));
     assert!(matches!(
-        rmp_serde::from_slice::<DbResponse>(&reply.res).expect("Execute response"),
+        shamir_query_types::wire::codec::wire_decode::<DbResponse>(&reply.res)
+            .expect("Execute response"),
         DbResponse::Batch { .. }
     ));
     let begin_request = DbRequest::TxBegin {
@@ -403,7 +402,9 @@ async fn execute_rw_and_session_features(harness: &Harness) {
     let begin =
         ResponseEnvelope::from_msgpack(&send_request(&mut ws, &sid, 71, &begin_request).await)
             .expect("begin envelope");
-    let tx_handle = match rmp_serde::from_slice::<DbResponse>(&begin.res).expect("begin response") {
+    let tx_handle = match shamir_query_types::wire::codec::wire_decode::<DbResponse>(&begin.res)
+        .expect("begin response")
+    {
         DbResponse::TxOpened { tx_handle, .. } => tx_handle,
         other => panic!("expected TxOpened: {other:?}"),
     };
@@ -419,7 +420,7 @@ async fn execute_rw_and_session_features(harness: &Harness) {
         batch: tx_batch.build(),
     };
     assert!(matches!(
-        rmp_serde::from_slice::<DbResponse>(
+        shamir_query_types::wire::codec::wire_decode::<DbResponse>(
             &ResponseEnvelope::from_msgpack(&send_request(&mut ws, &sid, 72, &tx_execute).await)
                 .expect("tx execute envelope")
                 .res
@@ -434,7 +435,7 @@ async fn execute_rw_and_session_features(harness: &Harness) {
         tx_handle,
     };
     assert!(matches!(
-        rmp_serde::from_slice::<DbResponse>(
+        shamir_query_types::wire::codec::wire_decode::<DbResponse>(
             &ResponseEnvelope::from_msgpack(&send_request(&mut ws, &sid, 73, &commit).await)
                 .expect("commit envelope")
                 .res
@@ -453,11 +454,14 @@ async fn execute_rw_and_session_features(harness: &Harness) {
         ResponseEnvelope::from_msgpack(&send_request(&mut ws, &sid, 74, &create_cursor).await)
             .expect("cursor envelope");
     assert!(matches!(
-        rmp_serde::from_slice::<DbResponse>(&cursor_reply.res).expect("cursor page"),
+        shamir_query_types::wire::codec::wire_decode::<DbResponse>(&cursor_reply.res)
+            .expect("cursor page"),
         DbResponse::CursorPage { has_more: true, .. }
     ));
     let cursor_id =
-        match rmp_serde::from_slice::<DbResponse>(&cursor_reply.res).expect("cursor page") {
+        match shamir_query_types::wire::codec::wire_decode::<DbResponse>(&cursor_reply.res)
+            .expect("cursor page")
+        {
             DbResponse::CursorPage { cursor_id, .. } => cursor_id,
             other => panic!("expected cursor page: {other:?}"),
         };
@@ -469,7 +473,8 @@ async fn execute_rw_and_session_features(harness: &Harness) {
         ResponseEnvelope::from_msgpack(&send_request(&mut ws, &sid, 75, &fetch).await)
             .expect("fetch envelope");
     assert!(matches!(
-        rmp_serde::from_slice::<DbResponse>(&fetch_reply.res).expect("fetch page"),
+        shamir_query_types::wire::codec::wire_decode::<DbResponse>(&fetch_reply.res)
+            .expect("fetch page"),
         DbResponse::CursorPage { has_more: true, .. }
     ));
     let cancel_cursor = DbRequest::CancelCursor { cursor_id };
@@ -477,7 +482,8 @@ async fn execute_rw_and_session_features(harness: &Harness) {
         ResponseEnvelope::from_msgpack(&send_request(&mut ws, &sid, 76, &cancel_cursor).await)
             .expect("cancel envelope");
     assert!(matches!(
-        rmp_serde::from_slice::<DbResponse>(&cancel_reply.res).expect("cursor closed"),
+        shamir_query_types::wire::codec::wire_decode::<DbResponse>(&cancel_reply.res)
+            .expect("cursor closed"),
         DbResponse::CursorClosed { .. }
     ));
     let admin_req = DbRequest::Execute {
@@ -497,7 +503,7 @@ async fn execute_rw_and_session_features(harness: &Harness) {
             .expect("admin envelope");
     assert_eq!(admin_reply.request_id, Some(79));
     assert!(
-        matches!(rmp_serde::from_slice::<DbResponse>(&admin_reply.res).expect("admin error"), DbResponse::Error { ref code, .. } if code == "token_request_denied")
+        matches!(shamir_query_types::wire::codec::wire_decode::<DbResponse>(&admin_reply.res).expect("admin error"), DbResponse::Error { ref code, .. } if code == "token_request_denied")
     );
 
     let token_with_db_scope = harness
@@ -522,7 +528,7 @@ async fn execute_rw_and_session_features(harness: &Harness) {
     .expect("database restricted envelope");
     assert_eq!(database_reply.request_id, Some(80));
     assert!(
-        matches!(rmp_serde::from_slice::<DbResponse>(&database_reply.res).expect("database denied"), DbResponse::Error { ref code, .. } if code == "token_database_denied")
+        matches!(shamir_query_types::wire::codec::wire_decode::<DbResponse>(&database_reply.res).expect("database denied"), DbResponse::Error { ref code, .. } if code == "token_database_denied")
     );
     close_socket(&mut database_ws).await;
     let read_req = DbRequest::Execute {
@@ -538,7 +544,8 @@ async fn execute_rw_and_session_features(harness: &Harness) {
         ResponseEnvelope::from_msgpack(&send_request(&mut ws, &sid, 78, &read_req).await)
             .expect("read envelope");
     assert!(matches!(
-        rmp_serde::from_slice::<DbResponse>(&read_reply.res).expect("read response"),
+        shamir_query_types::wire::codec::wire_decode::<DbResponse>(&read_reply.res)
+            .expect("read response"),
         DbResponse::Batch { .. }
     ));
     close_socket(&mut ws).await;
@@ -613,13 +620,9 @@ async fn frame_close_cases(harness: &Harness) {
     else {
         panic!("expected invalid-envelope binary reply");
     };
-    let reply: std::collections::BTreeMap<String, String> =
-        rmp_serde::from_slice(&reply).expect("invalid-envelope reply map");
-    assert_eq!(reply.len(), 1);
-    assert_eq!(
-        reply.get("error").map(String::as_str),
-        Some("invalid_envelope")
-    );
+    let reply = ErrorEnvelope::from_msgpack(&reply).expect("invalid-envelope error envelope");
+    assert_eq!(reply.request_id, None);
+    assert_eq!(reply.error, "invalid_envelope");
     close_socket(&mut malformed_socket).await;
 
     let (mut invalid_request_socket, sid, _) = open_native(harness.addr(), &token).await;
@@ -642,16 +645,11 @@ async fn frame_close_cases(harness: &Harness) {
     else {
         panic!("expected invalid-request binary reply");
     };
-    let reply: std::collections::BTreeMap<String, serde::de::IgnoredAny> =
-        rmp_serde::from_slice(&reply_bytes).expect("invalid-request reply map");
-    assert_eq!(
-        reply.keys().map(String::as_str).collect::<Vec<_>>(),
-        ["error", "rid"]
-    );
-    let reply: ErrorWire =
-        rmp_serde::from_slice(&reply_bytes).expect("invalid-request reply fields");
-    assert_eq!(reply.rid, 91);
-    assert_eq!(reply.error, "invalid_request");
+    let response = ErrorEnvelope::from_msgpack(&reply_bytes)
+        .expect("invalid request is refused with the positional role-2 error envelope");
+    assert_eq!(response.request_id, Some(91));
+    assert_eq!(response.error, "invalid_request");
+
     close_socket(&mut invalid_request_socket).await;
 }
 
@@ -696,7 +694,7 @@ pub(super) async fn exercise_native_group(harness: &Harness, guard: &FlakeGuard)
     let (headers, body) = raw_response(harness.addr(), &rest_only_request).await;
     assert_eq!(headers.split_whitespace().nth(1), Some("403"), "{headers}");
     assert!(matches!(
-        rmp_serde::from_slice::<DbResponse>(&body).expect("REST-only denial body"),
+        shamir_query_types::wire::codec::wire_decode::<DbResponse>(&body).expect("REST-only denial body"),
         DbResponse::Error { ref code, .. } if code == "token_channel_denied"
     ));
     guard.mark("rest-only token ws denied 403 token_channel_denied");

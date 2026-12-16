@@ -28,13 +28,16 @@ pub(crate) fn resume_plain(
             // them in its own zeroizing buffer before the first poll; only an
             // empty Vec stays behind in the local wrapper.
             let ticket = std::mem::take(&mut *ticket);
-            core::Client::resume_plain(core::ResumeOptions {
-                addr,
-                // Plain TCP has no TLS, so the core ignores the server name.
-                server_name: String::new(),
-                ticket,
-                pinned_hash,
-            })
+            core::Client::resume_plain_with_body_codec(
+                core::ResumeOptions {
+                    addr,
+                    // Plain TCP has no TLS, so the core ignores the server name.
+                    server_name: String::new(),
+                    ticket,
+                    pinned_hash,
+                }
+                .with_body_codec(core::BodyCodec::Numeric),
+            )
             .await
         };
         let client = bounded(budget, "resume", resumed)

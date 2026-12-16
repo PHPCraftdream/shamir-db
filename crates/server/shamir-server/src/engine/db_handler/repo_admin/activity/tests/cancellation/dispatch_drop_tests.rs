@@ -26,6 +26,7 @@ use shamir_db::ShamirDb;
 use shamir_query_builder::batch::{Batch, Isolation};
 use shamir_query_builder::{doc, filter, write};
 use shamir_query_types::batch::IsolationLevel;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use tokio_util::task::AbortOnDropHandle;
 
@@ -72,12 +73,12 @@ async fn wire_request(
     caller: &Session,
     request: DbRequest,
 ) -> DbResponse {
-    let bytes = rmp_serde::to_vec_named(&request).expect("encode request");
+    let bytes = wire_encode(&request).expect("encode request");
     let raw = handler
         .handle(caller, &bytes, &ConnectionServices::without_push(0))
         .await
         .expect("handle request");
-    rmp_serde::from_slice(&raw).expect("decode reply")
+    wire_decode(&raw).expect("decode reply")
 }
 
 fn execute(batch: shamir_query_builder::BatchRequest) -> DbRequest {

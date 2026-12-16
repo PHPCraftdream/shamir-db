@@ -19,6 +19,7 @@ use shamir_query_builder::{
 use shamir_query_types::admin::activity::{CancelOutcome, RequestExecId};
 use shamir_query_types::batch::{BatchOp, IsolationLevel};
 use shamir_query_types::read::ReadQuery;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::{CursorId, DbRequest, DbResponse};
 use shamir_test_diag::FlakeGuard;
@@ -343,12 +344,12 @@ async fn cancel_refusal_replies_while_durable_audit_gate_is_held() {
     let conn = ConnectionServices::without_push(0);
     let bytes = tokio::time::timeout(
         TIMEOUT,
-        Box::pin(handler.handle_decoded(&control, request, &conn, BodyCodec::Named)),
+        Box::pin(handler.handle_decoded(&control, request, &conn, BodyCodec::Numeric)),
     )
     .await
     .expect("cancel reply waited for the audit writer")
     .unwrap();
-    let reply: DbResponse = rmp_serde::from_slice(&bytes).unwrap();
+    let reply: DbResponse = wire_decode(&bytes).unwrap();
     assert!(matches!(
         reply,
         DbResponse::CancelOutcome {
@@ -415,12 +416,12 @@ async fn wire_request(
     session: &Session,
     request: DbRequest,
 ) -> DbResponse {
-    let bytes = rmp_serde::to_vec_named(&request).expect("encode request");
+    let bytes = wire_encode(&request).expect("encode request");
     let raw = handler
         .handle(session, &bytes, &ConnectionServices::without_push(0))
         .await
         .expect("handle request");
-    rmp_serde::from_slice(&raw).expect("decode reply")
+    wire_decode(&raw).expect("decode reply")
 }
 
 /// Execute one built batch through the REAL wire path.

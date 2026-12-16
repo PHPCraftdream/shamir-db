@@ -37,7 +37,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use scc::hash_map::Entry;
-use shamir_client::{BodyCodec, BodyCodecOptions, Client, ConnectOptions};
+use shamir_client::{Client, ConnectOptions};
 use shamir_collections::THasher;
 use shamir_query_types::wire::repl::ReplResponse;
 use tokio::sync::Mutex;
@@ -59,17 +59,6 @@ struct ReplicatorCreds {
     password: ReplicatorPassword,
     server_name: String,
     pins: Arc<PinPolicy>,
-    body_codec: BodyCodec,
-}
-
-impl ReplicatorCreds {
-    /// The request body codec every dial of this factory's sources uses.
-    /// Module-private read (unit seam) — the codec is decided once at
-    /// factory build time and never mutated.
-    #[cfg(test)]
-    fn body_codec(&self) -> BodyCodec {
-        self.body_codec
-    }
 }
 
 /// Build a production [`ReplSourceFactory`] from the resolved replicator
@@ -77,31 +66,11 @@ impl ReplicatorCreds {
 /// is configured — with no credentials there is nothing to connect *as*, so
 /// the supervisor is constructed without a factory (any `active` subscription
 /// then logs and is skipped by reconcile until creds are configured).
-/// Every source dials with the `Named` body codec — byte-identical to the
-/// historical behaviour; the numeric opt-in is
-/// [`build_prod_factory_with_codec`].
 pub fn build_prod_factory(
     user: Option<String>,
     password: Option<ReplicatorPassword>,
     server_name: String,
     upstream_pins: UpstreamPins,
-) -> Option<ReplSourceFactory> {
-    build_prod_factory_with_codec(user, password, server_name, upstream_pins, BodyCodec::Named)
-}
-
-/// [`build_prod_factory`] with an explicit request body codec (wire-dict-3
-/// opt-in). Every source the factory builds — including a rebuilt source
-/// after the supervisor restarts a subscription — dials with `body_codec`;
-/// pin policy, auth, deadlines and the `None` credential semantics are
-/// identical to the default builder. The production launcher does not call
-/// this yet: the rollout decision stays with the owner, so `Named` remains
-/// the shipped default.
-pub fn build_prod_factory_with_codec(
-    user: Option<String>,
-    password: Option<ReplicatorPassword>,
-    server_name: String,
-    upstream_pins: UpstreamPins,
-    body_codec: BodyCodec,
 ) -> Option<ReplSourceFactory> {
     let (user, password) = match (user, password) {
         (Some(u), Some(p)) if !u.is_empty() && !p.reveal().is_empty() => (u, p),
@@ -111,7 +80,6 @@ pub fn build_prod_factory_with_codec(
         user,
         password,
         server_name,
-        body_codec,
         pins: Arc::new(PinPolicy {
             configured: upstream_pins,
             learned: scc::HashMap::with_hasher(THasher::default()),
@@ -190,10 +158,7 @@ impl LazyWireSource {
         }
     }
 
-    /// The exact dial options one [`LazyWireSource`] session uses, pinned
-    /// codec included (unit seam — the pure decision point `connected`
-    /// consumes, observable without a network).
-    fn dial_options(creds: &ReplicatorCreds, addr: SocketAddr) -> BodyCodecOptions {
+    fn dial_options(creds: &ReplicatorCreds, addr: SocketAddr) -> ConnectOptions {
         let opts = ConnectOptions {
             addr,
             server_name: creds.server_name.clone(),
@@ -211,7 +176,7 @@ impl LazyWireSource {
             handshake_timeout: None,
             request_timeout: Some(std::time::Duration::from_secs(35)),
         };
-        opts.with_body_codec(creds.body_codec)
+        opts
     }
 
     /// Return the connected inner source, establishing the session on first
@@ -224,7 +189,7 @@ impl LazyWireSource {
         }
         let addr = parse_upstream_addr(&self.upstream)
             .map_err(|e| ReplError::Transport(format!("upstream '{}': {e}", self.upstream)))?;
-        let client = Client::connect_with_body_codec(Self::dial_options(&self.creds, addr))
+        let client = Client::connect(Self::dial_options(&self.creds, addr))
             .await
             .map_err(|e| {
                 warn!(upstream = %self.upstream, error = %e, "supervisor: upstream connect failed");

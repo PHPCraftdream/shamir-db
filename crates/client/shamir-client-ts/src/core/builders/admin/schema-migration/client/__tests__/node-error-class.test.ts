@@ -5,8 +5,12 @@ import { MigrationError } from '../error.js';
 import { ApplicationMigrationSet } from '../../canonical/set.js';
 import { schemaMigration, migrationDdl } from '../../model/index.js';
 import type { Socket, Platform } from '../../../../../support/platform.js';
-import { encode, decode } from '../../../../../protocol/framing.js';
+import { encode } from '../../../../../protocol/framing.js';
 import { ShamirClient } from '../../../../../client/client.js';
+import { encodeDbResponse } from '../../../../../support/wire-dict/root/response.js';
+import { decodeDbRequest } from '../../../../../support/wire-dict/root/request.js';
+import { decodeRequestEnvelope } from '../../../../../support/wire-dict/adapters/impl/c4d/session-envelope.js';
+import { numericResponseEnvelope } from '../../../../../support/wire-dict/__tests__/numeric-envelope.js';
 import type { ResumeOptions } from '../../../../../types/index.js';
 
 // Node-binding look-alike: same stable shape, DIFFERENT prototype (never
@@ -19,10 +23,32 @@ class NodeShamirDbError {
   ) {}
 }
 
-const IDENTITY = '2222222222222222';
+const IDENTITY = '1111111111111111';
 const M1 = 'node-err-class-mig';
 const STATUS_ALIAS = 'application_schema_status';
 const APPLY_ALIAS = 'apply_application_schema_migration';
+
+function toAdapterValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(toAdapterValue);
+  if (value === null || typeof value !== 'object' || value instanceof Uint8Array) return value;
+  const entries = Object.entries(value as Record<string, unknown>).map(([key, item]) => ({ key, value: toAdapterValue(item) }));
+  return { entries };
+}
+
+function toAdapterResponse(response: Record<string, unknown>): Record<string, unknown> {
+  if (response.kind !== 'batch' && response.kind !== 'tx_batch') return response;
+  const batch = response.response as Record<string, unknown>;
+  const results = batch['results'] as Record<string, Record<string, unknown>>;
+  const adaptedResults: Record<string, unknown> = {};
+  for (const [alias, result] of Object.entries(results)) {
+    adaptedResults[alias] = {
+      ...(Array.isArray(result['records']) ? { records: result['records'].map(toAdapterValue) } : {}),
+      ...('value' in result ? { value: toAdapterValue(result['value']) } : {}),
+      ...Object.fromEntries(Object.entries(result).filter(([key]) => key !== 'records' && key !== 'value')),
+    };
+  }
+  return { ...response, response: { ...batch, id: toAdapterValue(batch['id']), results: adaptedResults } };
+}
 
 function emptyJournal(): Record<string, unknown> {
   return {
@@ -389,15 +415,46 @@ function resumeOkFrame(): Uint8Array {
   ]);
 }
 
-/** Decode the LAST sent frame's outer envelope `{ sid, rid, req }`. */
-function decodeLastEnvelope(socket: FakeSocket): Record<string, unknown> {
+/** Decode the LAST sent frame's positional request envelope. */
+function decodeLastEnvelope(socket: FakeSocket): { readonly rid: number; readonly req: Uint8Array } {
   const frame = socket.sent[socket.sent.length - 1];
-  return decode(frame.subarray(4)) as Record<string, unknown>;
+  const envelope = decodeRequestEnvelope(frame.subarray(4));
+  if (envelope.requestId === undefined) throw new Error('request envelope has no rid');
+  return { rid: envelope.requestId, req: envelope.req };
 }
 
-/** Push an actual framed reply envelope `{ rid, res }` for the given rid. */
+function decodeRequestAt(socket: FakeSocket, index: number): Record<string, unknown> {
+  const frame = socket.sent[index]!;
+  const envelope = decodeRequestEnvelope(frame.subarray(4));
+  return decodeDbRequest(envelope.req) as unknown as Record<string, unknown>;
+}
+
+function requestQueries(req: Record<string, unknown>): Record<string, unknown> | undefined {
+  const batch = req['batch'];
+  return batch !== null &&
+    typeof batch === 'object' &&
+    typeof (batch as { queries?: unknown }).queries === 'object' &&
+    (batch as { queries?: unknown }).queries !== null
+    ? ((batch as { queries: Record<string, unknown> }).queries as Record<
+        string,
+        unknown
+      >)
+    : undefined;
+}
+
+/** Push an actual framed reply envelope for the given rid. */
 function pushReply(socket: FakeSocket, rid: number, nested: unknown): void {
-  socket.pushFrame(encode({ rid, res: encode(nested) }));
+  const res = nested instanceof Uint8Array
+    ? nested
+    : (() => {
+        const normalized = nested !== null && typeof nested === 'object' && 'kind' in nested
+          ? toAdapterResponse(nested as Record<string, unknown>)
+          : nested;
+        return normalized !== null && typeof normalized === 'object' && 'kind' in normalized
+          ? encodeDbResponse(normalized as { kind: string })
+          : encode(normalized);
+      })();
+  socket.pushFrame(numericResponseEnvelope(rid, res));
 }
 
 /**
@@ -453,24 +510,15 @@ async function realApplyOutcome(
     await new Promise((resolve) => setTimeout(resolve, 0));
   }
   const envelope = decodeLastEnvelope(socket);
-  const rid = envelope['rid'];
-  if (typeof rid !== 'number') throw new Error('apply envelope has no rid');
-  const req = decode(envelope['req'] as Uint8Array) as Record<string, unknown>;
-  // Prove the final sent frame IS the apply request before replying to it.
-  // Wire shape of a ShamirClient execute request:
-  //   { op: 'execute', query_version, db, batch: { id, queries } }
-  // so the aliases live under `req.batch.queries`, not `req.queries`.
-  const batch = (req as { batch?: unknown }).batch;
-  const queries =
-    batch !== null &&
-    typeof batch === 'object' &&
-    typeof (batch as { queries?: unknown }).queries === 'object' &&
-    (batch as { queries?: unknown }).queries !== null
-      ? ((batch as { queries: Record<string, unknown> }).queries as Record<
-          string,
-          unknown
-        >)
-      : undefined;
+  const rid = envelope.rid;
+  const req = decodeRequestAt(socket, socket.sent.length - 1);
+  const statusReq = decodeRequestAt(socket, baseline);
+  const statusQueries = requestQueries(statusReq);
+  expect(statusQueries).toBeDefined();
+  expect(statusReq['op']).toBe('execute');
+  expect(statusReq['db']).toBe('db');
+  expect(Object.keys(statusQueries!)).toEqual([STATUS_ALIAS]);
+  const queries = requestQueries(req);
   expect(queries, `apply frame req shape: ${JSON.stringify(req, (_key, value) =>
     typeof value === 'bigint' ? value.toString() : value,
   )}`).toBeDefined();
@@ -490,14 +538,15 @@ describe('real ShamirClient transport: malformed framed replies after the apply 
     // Each malformed case runs in a SEPARATE session via realApplyOutcome:
     // fresh socket, fresh resumed client, fresh valid preflight.
     for (const [label, nested] of [
-      ['nil nested response', null],
+      ['nil nested response', encode(null)],
       [
         'kind-less nested map',
-        { migration_id: M1, status: 'applied' } as Record<string, unknown>,
+        encode({ migration_id: M1, status: 'applied' }),
       ],
-      ['error reply missing code', { kind: 'error', message: 'boom' }],
-      ['error reply missing message', { kind: 'error', code: 'validation' }],
+      ['error reply missing code', Uint8Array.of(0x81, 0x0e, 0x81, 0x01, 0xa4, 0x62, 0x6f, 0x6f, 0x6d)],
+      ['error reply missing message', Uint8Array.of(0x81, 0x0e, 0x81, 0x00, 0xaa, 0x76, 0x61, 0x6c, 0x69, 0x64, 0x61, 0x74, 0x69, 0x6f, 0x6e)],
     ] as const) {
+      if (!(nested instanceof Uint8Array)) throw new Error('unreachable');
       const caught = await realApplyOutcome(nested);
       expect(caught, label).toBeInstanceOf(MigrationError);
       expect((caught as MigrationError).code).toBe('unknown_outcome');

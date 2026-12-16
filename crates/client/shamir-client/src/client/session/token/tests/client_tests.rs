@@ -7,6 +7,7 @@ use std::time::Duration;
 use shamir_collections::TMap;
 use shamir_connect::server::token::{encode_token, generate_token_parts};
 use shamir_query_types::batch::BatchResponse;
+use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use shamir_types::types::value::QueryValue;
@@ -18,7 +19,7 @@ use crate::builder::query::Query;
 use crate::{ApiToken, ClientError, CloseCause, TokenEndpoint, TokenHttpClient, TokenHttpOptions};
 
 fn pong_body() -> Vec<u8> {
-    rmp_serde::encode::to_vec_named(&DbResponse::Pong).expect("encode pong")
+    wire_encode(&DbResponse::Pong).expect("encode pong")
 }
 
 fn find_head_end(buf: &[u8]) -> Option<usize> {
@@ -160,8 +161,7 @@ async fn with_closing_peer<T, F: Future<Output = T>>(
 
 #[tokio::test]
 async fn connect_once_ping_rejects_typed_non_pong_on_200() {
-    let body = rmp_serde::encode::to_vec_named(&DbResponse::DdlOpStatus { status: None })
-        .expect("encode DDL status");
+    let body = wire_encode(&DbResponse::DdlOpStatus { status: None }).expect("encode DDL status");
     let (err, _) = with_closing_peer(body, |addr| async move {
         let client = TokenHttpClient::connect_once(options(addr))
             .await
@@ -170,11 +170,15 @@ async fn connect_once_ping_rejects_typed_non_pong_on_200() {
         client.close().await;
 
         let client = connect(addr).await;
-        client
+        let ordinary_err = client
             .ping()
             .await
-            .expect("default SDK ping accepts HTTP 200");
+            .expect_err("ordinary connect also rejects typed non-Pong");
         client.close().await;
+        assert!(matches!(
+            ordinary_err,
+            ClientError::Protocol(message) if message == "expected Pong response"
+        ));
         err
     })
     .await;
@@ -230,7 +234,7 @@ async fn unauthorized_maps_to_http_error() {
 
 #[tokio::test]
 async fn forbidden_maps_to_db_error() {
-    let body = rmp_serde::encode::to_vec_named(&DbResponse::Error {
+    let body = wire_encode(&DbResponse::Error {
         code: "token_read_only".into(),
         message: "read only".into(),
     })
@@ -251,7 +255,7 @@ async fn execute_returns_batch_response() {
         transaction: None,
         interner_delta: TMap::default(),
     };
-    let body = rmp_serde::encode::to_vec_named(&DbResponse::Batch {
+    let body = wire_encode(&DbResponse::Batch {
         response: expected.clone(),
     })
     .expect("encode batch");
@@ -271,9 +275,8 @@ async fn execute_returns_batch_response() {
 #[tokio::test]
 async fn ping_get_carries_the_selector_only_for_numeric_clients() {
     let heads: HeadLog = Arc::new(Mutex::new(Vec::new()));
-    // The body is the numeric Pong byte: `ping()` on `connect` clients
-    // maps by HTTP status only, so it accepts either codec's Pong here —
-    // this test proves the HEAD, not the body decode.
+    // The body is a numeric Pong byte. Both clients decode it successfully;
+    // this test proves only the GET selector header.
     let addr = spawn_fake_recording("200 OK", vec![0x00], Some(Arc::clone(&heads))).await;
 
     let numeric = TokenHttpClient::connect(options(addr).with_body_codec(BodyCodec::Numeric))
@@ -282,7 +285,9 @@ async fn ping_get_carries_the_selector_only_for_numeric_clients() {
     numeric.ping().await.expect("numeric ping");
     numeric.close().await;
 
-    let named = connect(addr).await;
+    let named = TokenHttpClient::connect(options(addr).with_body_codec(BodyCodec::Named))
+        .await
+        .expect("named connect");
     named.ping().await.expect("named ping");
     named.close().await;
 

@@ -1,5 +1,5 @@
-//! Dispatch fixture: in-memory database, real session, the named request
-//! encoder, and typed-decode helpers for the native handler entrance.
+//! Dispatch fixture: in-memory database, real session, numeric request
+//! encoder, and strict-decode helpers for the native handler entrance.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,7 +13,7 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::query::Query;
 use shamir_query_types::filter::FilterValue;
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
-use shamir_query_types::wire::preflight::{sniff_root, BodyCodec};
+use shamir_query_types::wire::preflight::{decode_db_response, BodyCodec};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 
 use crate::db_handler::ShamirDbHandler;
@@ -38,7 +38,7 @@ pub(crate) fn session() -> Session {
     )
 }
 
-/// The crate's own named request encoder for a valid Execute.
+/// The crate's numeric request encoder for a valid Execute.
 pub(crate) fn execute_request() -> Vec<u8> {
     let mut b = Batch::new();
     b.id("v");
@@ -48,7 +48,7 @@ pub(crate) fn execute_request() -> Vec<u8> {
         db: String::from("prod"),
         batch: b.build(),
     };
-    rmp_serde::to_vec_named(&req).expect("encode valid request")
+    wire_encode(&req).expect("encode valid request")
 }
 
 /// Handler over a fresh in-memory database plus its shared handle.
@@ -72,14 +72,12 @@ pub(crate) async fn dispatch(
     )
     .await;
     match dispatched {
-        // A refusal is encoded in the codec its body classified as: numeric
-        // bodies answer numeric, everything else (named, unclassifiable) named.
-        Ok(Ok(bytes)) => match sniff_root(&bytes) {
-            Ok(BodyCodec::Numeric) => wire_decode::<DbResponse>(&bytes)
-                .expect("numeric handler response must decode as DbResponse"),
-            _ => rmp_serde::from_slice::<DbResponse>(&bytes)
-                .expect("handler response must decode as DbResponse"),
-        },
+            Ok(Ok(bytes)) => {
+                let (response, codec) = decode_db_response(&bytes)
+                    .expect("numeric handler response must decode as DbResponse");
+                assert_eq!(codec, BodyCodec::Numeric, "native entrance is numeric-only");
+                response
+            }
         Ok(Err(error)) => panic!(
             "case {case}: dispatch transport error: {error}; hex {}",
             hex_head(req)
@@ -92,7 +90,7 @@ pub(crate) async fn dispatch(
     }
 }
 
-/// Builds a real accepted `DbRequest::Execute` whose WHERE filter carries
+/// Builds a real accepted numeric `DbRequest::Execute` whose WHERE filter carries
 /// `depth`-deep `FilterValue::Array` nesting with a `Null` leaf — a nested
 /// request field the production deserializer visits (it decodes
 /// `ReadQuery.where` inside the batch), not a root-level array it can
@@ -110,7 +108,7 @@ pub(crate) fn deep_execute_request(depth: usize) -> Vec<u8> {
         db: String::from("prod"),
         batch: b.build(),
     };
-    rmp_serde::to_vec_named(&req).expect("encode deep request")
+    wire_encode(&req).expect("encode deep request")
 }
 
 /// Deep request bytes WITHOUT building a deep Rust value: a real
@@ -125,7 +123,7 @@ pub(crate) fn deep_execute_request_spliced(depth: usize) -> Vec<u8> {
 /// Numeric-codec equivalent of [`deep_execute_request_spliced`], using the
 /// same query-builder-produced request before encoding its numeric wire form.
 pub(crate) fn deep_execute_request_spliced_numeric(depth: usize) -> Vec<u8> {
-    let request = rmp_serde::from_slice::<DbRequest>(&deep_execute_request(1))
+    let request = wire_decode::<DbRequest>(&deep_execute_request(1))
         .expect("decode builder-produced request");
     let shallow = wire_encode(&request).expect("encode numeric builder request");
     splice_numeric_nested_value(shallow, depth)
@@ -164,11 +162,11 @@ fn splice_numeric_nested_value(shallow: Vec<u8>, extra: usize) -> Vec<u8> {
 }
 
 fn splice_nested_value(shallow: Vec<u8>, depth: usize) -> Vec<u8> {
-    let needle = [0x91_u8, 0xc0_u8]; // fixarray(1) + Null leaf
+    let needle = [0x81_u8, 0x06_u8, 0x91_u8, 0x00_u8]; // {Array: [Null]}
     let hits: Vec<usize> = shallow
-        .windows(2)
+        .windows(needle.len())
         .enumerate()
-        .filter(|(_, w)| *w == needle)
+        .filter(|(_, window)| *window == needle)
         .map(|(at, _)| at)
         .collect();
     assert_eq!(
@@ -177,11 +175,13 @@ fn splice_nested_value(shallow: Vec<u8>, depth: usize) -> Vec<u8> {
         "depth-1 producer request must contain exactly one array+null filter value"
     );
     let at = hits[0];
-    let mut out = Vec::with_capacity(shallow.len() - 2 + depth + 1);
+    let mut out = Vec::with_capacity(shallow.len() + (depth.saturating_sub(1)) * 3);
     out.extend_from_slice(&shallow[..at]);
-    out.extend(std::iter::repeat_n(0x91_u8, depth));
-    out.push(0xc0_u8);
-    out.extend_from_slice(&shallow[at + 2..]);
+    for _ in 1..depth {
+        out.extend_from_slice(&[0x81, 0x06, 0x91]);
+    }
+    out.push(0x00);
+    out.extend_from_slice(&shallow[at + needle.len()..]);
     out
 }
 

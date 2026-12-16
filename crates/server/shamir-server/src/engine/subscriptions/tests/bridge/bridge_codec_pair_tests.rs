@@ -1,0 +1,239 @@
+use std::hash::{BuildHasher, Hash, Hasher};
+use std::sync::Arc;
+use std::time::Duration;
+
+use shamir_collections::THasher;
+use shamir_connect::server::conn_services::{ConnectionServices, PushSink};
+use shamir_db::access::Actor;
+use shamir_db::types::common::new_map;
+use shamir_db::types::value::QueryValue;
+use shamir_query_builder::batch::subscribe::SourceBuilder;
+use shamir_query_builder::batch::Batch;
+use shamir_query_builder::doc;
+use shamir_query_builder::write::insert;
+use shamir_query_types::batch::BatchResponse;
+use shamir_query_types::read::QueryRecord;
+use shamir_query_types::subscribe::DeliverMode;
+use shamir_query_types::subscription_wire::{decode_subscription_data, PushKind, SubscriptionData};
+use shamir_query_types::wire::preflight::BodyCodec;
+use tokio::sync::mpsc;
+
+use crate::db_handler::subscribe_handler::{
+    activate_subscriptions, ActivationRequest, CohortSelector,
+};
+use crate::subscriptions::bridge::bridge_task;
+use crate::subscriptions::deliver_cache::{deliver_cache_evict_up_to, deliver_cache_get};
+use crate::subscriptions::payload::hex_encode;
+use crate::subscriptions::registry::SubscriptionRegistry;
+use crate::subscriptions::BridgeProfile;
+
+use super::bridge_snapshot_cut_tests::{
+    assert_payload, database_named, make_subscribe_batch, write_to, Sink,
+};
+
+// Codec-provenance oracle: two concurrent bridges over one journal version,
+// one per codec, in either cache fill order. Each subscriber must decode its
+// OWN payload from the shared deliver cache; the payloads must differ; and
+// eviction between the two orders must not merge the codec entries. Grant,
+// ack and live routing are asserted on the handler activation path (which
+// production still gates to Named until numeric push is opted in).
+async fn bridge_codec_pair(fill_numeric_first: bool, deliver: DeliverMode, db_name: &str) {
+    let db = database_named(db_name).await;
+    let written = write_to(&db, db_name, "seed", false).await;
+    let seed_hex = written
+        .get(&("users".to_owned(), "seed".to_owned()))
+        .expect("seed insert returned its record id")
+        .clone();
+    let version = db.changelog_visible_floor(db_name, "main").await.unwrap();
+    let db_id = Arc::as_ptr(&db) as u64;
+    let mut hasher = THasher::default().build_hasher();
+    db_id.hash(&mut hasher);
+    db_name.hash(&mut hasher);
+    let cache_db_id = hasher.finish();
+    let order: Vec<(u64, BodyCodec)> = if fill_numeric_first {
+        vec![(1, BodyCodec::Numeric), (2, BodyCodec::Named)]
+    } else {
+        vec![(1, BodyCodec::Named), (2, BodyCodec::Numeric)]
+    };
+    let registry = Arc::new(SubscriptionRegistry::with_cap(4));
+    let mut cache_receivers = Vec::new();
+    for (id, codec) in order {
+        registry.try_reserve().unwrap();
+        registry.reserve_pending(id);
+        let (frames, mut observed) = mpsc::channel(8);
+        let handle = tokio::spawn(bridge_task(
+            id,
+            Arc::clone(&db),
+            db_name.to_owned(),
+            vec![SourceBuilder::table("users").build()],
+            deliver.clone(),
+            Actor::System,
+            Arc::new(Sink(frames)),
+            Some(version),
+            false,
+            shamir_query_types::batch::BatchLimits::default(),
+            Arc::clone(&registry),
+            BridgeProfile::with_inner(codec),
+        ));
+        let event = tokio::time::timeout(Duration::from_secs(5), observed.recv())
+            .await
+            .expect("history delivery deadline")
+            .expect("history event");
+        assert_eq!(event.kind, PushKind::Event);
+        assert_eq!(event.sub, id);
+        assert_eq!(event.seq, 0);
+        assert_payload(&event, codec, &deliver, version, &seed_hex);
+        let mode = if matches!(deliver, DeliverMode::Records) {
+            0
+        } else {
+            1
+        };
+        let cached = deliver_cache_get(cache_db_id, "main", version, 0, mode, codec)
+            .expect("cache stores the codec-specific payload");
+        assert_eq!(cached.as_slice(), event.data.as_deref().unwrap());
+        let other_codec = match codec {
+            BodyCodec::Named => BodyCodec::Numeric,
+            BodyCodec::Numeric => BodyCodec::Named,
+        };
+        if cache_receivers.is_empty() {
+            assert!(
+                deliver_cache_get(cache_db_id, "main", version, 0, mode, other_codec).is_none()
+            );
+        } else {
+            let earlier = deliver_cache_get(cache_db_id, "main", version, 0, mode, other_codec)
+                .expect("previous subscriber's payload is independently cached");
+            assert_ne!(earlier.as_slice(), cached.as_slice());
+        }
+        cache_receivers.push((handle, observed));
+    }
+    for (handle, _) in cache_receivers {
+        handle.abort();
+        assert!(handle.await.unwrap_err().is_cancelled());
+    }
+    assert_eq!(registry.count(), 0);
+    deliver_cache_evict_up_to(u64::MAX);
+    let registry = Arc::new(SubscriptionRegistry::with_cap(4));
+    let (frames, mut observed) = mpsc::channel(8);
+    let conn = ConnectionServices {
+        conn_id: 7,
+        push: Some(Arc::new(Sink(frames)) as Arc<dyn PushSink>),
+        extensions: Some(registry.clone() as Arc<dyn std::any::Any + Send + Sync>),
+    };
+    let batch = make_subscribe_batch(deliver.clone(), false);
+    let mut response = BatchResponse {
+        id: QueryValue::Int(1),
+        results: Default::default(),
+        execution_plan: vec![],
+        edge_provenance: Default::default(),
+        execution_time_us: 0,
+        transaction: None,
+        interner_delta: Default::default(),
+    };
+    response.results.insert(
+        "watch".to_owned(),
+        shamir_query_types::read::QueryResult::with_value(QueryValue::Map(new_map())),
+    );
+    let mut activation = activate_subscriptions(
+        ActivationRequest {
+            conn: &conn,
+            db: &db,
+            db_name,
+            batch: &batch,
+            actor: Actor::System,
+            codec: BodyCodec::Named,
+            selector: CohortSelector::DEFAULT,
+        },
+        &mut response,
+    )
+    .await;
+    assert!(
+        !activation.failed(),
+        "activation with a push channel must grant the subscription"
+    );
+    activation.release_ok();
+    let grant = response.results["watch"]
+        .value
+        .as_ref()
+        .and_then(|value| value.get("sub"))
+        .cloned();
+    let grant_id = match grant {
+        Some(QueryValue::Int(value)) => u64::try_from(value).unwrap(),
+        other => panic!("grant acknowledgement missing subscription id: {other:?}"),
+    };
+    assert_eq!(registry.count(), 1);
+    let mut live_row = Batch::new();
+    live_row.insert("reactive", insert("users").row(doc! { "_id" => "live" }));
+    let live_response = db
+        .execute_as(Actor::System, db_name, &live_row.build())
+        .await
+        .unwrap();
+    let live_key_hex = match live_response.results["reactive"].records.first() {
+        Some(QueryRecord::Inserted(record)) => hex_encode(
+            record
+                .id
+                .as_ref()
+                .expect("the live insert reports its record id")
+                .as_bytes(),
+        ),
+        other => panic!("the live insert must report an inserted record: {other:?}"),
+    };
+    let event = tokio::time::timeout(Duration::from_secs(5), observed.recv())
+        .await
+        .expect("live delivery deadline")
+        .expect("live event after the grant");
+    assert_eq!(event.kind, PushKind::Event);
+    assert_eq!(event.sub, grant_id);
+    match deliver {
+        DeliverMode::Records => {
+            let SubscriptionData::Records(live) =
+                decode_subscription_data(event.data.as_deref().unwrap()).unwrap()
+            else {
+                panic!("the live event is the tagged Records payload");
+            };
+            assert_eq!(live.table, "users");
+            assert_eq!(
+                live.value.as_ref().and_then(|v| v.get("_id")),
+                Some(&QueryValue::Str("live".into()))
+            );
+            assert!(live.commit_version > version);
+        }
+        DeliverMode::Keys => {
+            let SubscriptionData::Keys(live) =
+                decode_subscription_data(event.data.as_deref().unwrap()).unwrap()
+            else {
+                panic!("the live event is the tagged Keys payload");
+            };
+            assert_eq!(live.table, "users");
+            assert_eq!(live.key, QueryValue::Str(live_key_hex));
+            assert!(live.commit_version > version);
+        }
+        _ => panic!("activation oracle only exercises Records and Keys"),
+    }
+    registry.close_all();
+    let mut released = false;
+    for _ in 0..10_000 {
+        if registry.count() == 0 {
+            released = true;
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        released,
+        "closed connection must release the subscription slot"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_named_and_numeric_bridges_decode_records_and_keys() {
+    bridge_codec_pair(false, DeliverMode::Records, "codec_named_records").await;
+    bridge_codec_pair(false, DeliverMode::Keys, "codec_named_keys").await;
+    bridge_codec_pair(true, DeliverMode::Records, "codec_numeric_records").await;
+    bridge_codec_pair(true, DeliverMode::Keys, "codec_numeric_keys").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_numeric_and_named_bridges_decode_keys_and_records_reverse_order() {
+    bridge_codec_pair(true, DeliverMode::Records, "codec_reverse_records").await;
+    bridge_codec_pair(true, DeliverMode::Keys, "codec_reverse_keys").await;
+}

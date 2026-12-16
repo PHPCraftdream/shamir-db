@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use futures::{SinkExt, StreamExt};
 use shamir_collections::TMap;
+use shamir_connect::common::envelope::RequestEnvelope;
 use shamir_connect::server::token::{encode_token, generate_token_parts};
+use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use tokio::io::{duplex, AsyncReadExt, AsyncWriteExt, DuplexStream};
@@ -237,93 +239,32 @@ async fn ws_client(codec: BodyCodec) -> (Arc<Client>, WebSocketStream<DuplexStre
     (Arc::new(client), server)
 }
 
-/// The exact `DbResponse::Pong` NAMED body: fixmap with one entry,
-/// key "kind", value "pong" (the named variant tag of `DbResponse` is
-/// `kind`, matching the shared sniffing decoder). 11 bytes total:
-/// `81` fixmap{1}, `a4` fixstr(4) "kind", `a4` fixstr(4) "pong".
 fn named_pong_body() -> Vec<u8> {
-    vec![
-        0x81, // fixmap, 1 entry
-        0xa4, b'k', b'i', b'n', b'd', // fixstr(4) "kind"
-        0xa4, b'p', b'o', b'n', b'g', // fixstr(4) "pong"
-    ]
+    rmp_serde::to_vec_named(&DbResponse::Pong).expect("encode named Pong")
 }
 
-/// The exact `DbResponse::Pong` NUMERIC body: bare positive fixint 0
-/// (variant index 0 of `DbResponse`).
 fn numeric_pong_body() -> Vec<u8> {
     vec![0x00]
 }
 
-/// The exact outer NAMED request envelope carrying `DbRequest::Ping`, over a
-/// session with `session_id = [0u8; 32]` and request id 1 (the first request
-/// of a fresh test client).
-///
-/// Byte-by-byte recount (59 bytes total):
-/// `83` fixmap, 3 entries (`sid`, `rid`, `req`)
-/// `a3 73 69 64` fixstr(3) "sid"
-/// `c4 20` bin8, 32 bytes
-/// 32 × `00` the all-zero test session id
-/// `a3 72 69 64` fixstr(3) "rid"
-/// `01` positive fixint 1 (the first request id)
-/// `a3 72 65 71` fixstr(3) "req"
-/// `c4 09` bin8, 9 bytes
-/// `81 a2 6f 70 a4 70 69 6e 67` the NAMED Ping body: fixmap{1},
-/// key fixstr(2) "op", value fixstr(4) "ping"
 fn named_ping_envelope() -> Vec<u8> {
-    let mut out = vec![0x83];
-    out.extend_from_slice(&[0xa3, b's', b'i', b'd']);
-    out.push(0xc4);
-    out.push(32);
+    let body = rmp_serde::to_vec_named(&DbRequest::Ping).expect("named ping body");
+    let mut out = vec![0x94, 0x00, 0xc4, 32];
     out.extend_from_slice(&[0u8; 32]);
-    out.extend_from_slice(&[0xa3, b'r', b'i', b'd']);
-    out.push(0x01);
-    out.extend_from_slice(&[0xa3, b'r', b'e', b'q']);
-    out.push(0xc4);
-    out.push(9);
-    out.extend_from_slice(&[0x81, 0xa2, 0x6f, 0x70, 0xa4, 0x70, 0x69, 0x6e, 0x67]);
+    out.extend_from_slice(&[0x01, 0xc4, body.len() as u8]);
+    out.extend_from_slice(&body);
     out
 }
-
-/// The exact outer NAMED envelope carrying the NUMERIC `DbRequest::Ping`
-/// body (`[00]`, variant index 0). Identical envelope structure to
-/// [`named_ping_envelope`] except the `req` field is bin8 of 1 byte
-/// (51 bytes total vs 59).
 fn numeric_ping_envelope() -> Vec<u8> {
-    let mut out = vec![0x83];
-    out.extend_from_slice(&[0xa3, b's', b'i', b'd']);
-    out.push(0xc4);
-    out.push(32);
+    let mut out = vec![0x94, 0x00, 0xc4, 32];
     out.extend_from_slice(&[0u8; 32]);
-    out.extend_from_slice(&[0xa3, b'r', b'i', b'd']);
-    out.push(0x01);
-    out.extend_from_slice(&[0xa3, b'r', b'e', b'q']);
-    out.push(0xc4);
-    out.push(1);
-    out.push(0x00); // the NUMERIC Ping body: bare fixint 0
+    out.extend_from_slice(&[0x01, 0xc4, 0x01, 0x00]);
     out
 }
 
-/// Complete a pending request: send the outer named response envelope
-/// `{ "rid": rid, "res": <body> }` as one server WebSocket message.
-///
-/// Byte-by-byte recount: `82` fixmap, 2 entries; `a3 72 69 64` fixstr(3)
-/// "rid"; one byte rid (< 128); `a3 72 65 73` fixstr(3) "res"; then the bin
-/// framing of the body (`c4` + 1 length byte when < 256, `c5` + 2 length
-/// bytes otherwise) and the raw reply body.
 async fn reply(server: &mut WebSocketStream<DuplexStream>, rid: u32, body: &[u8]) {
-    assert!(rid < 128, "single-byte rid recount");
-    let mut frame = vec![0x82];
-    frame.extend_from_slice(b"\xa3rid");
-    frame.push(rid as u8);
-    frame.extend_from_slice(b"\xa3res");
-    if body.len() < 256 {
-        frame.push(0xc4);
-        frame.push(body.len() as u8);
-    } else {
-        frame.push(0xc5);
-        frame.extend_from_slice(&(body.len() as u16).to_be_bytes());
-    }
+    assert!(rid < 128 && body.len() < 256, "fixture uses fixint/bin8");
+    let mut frame = vec![0x93, 0x01, rid as u8, 0xc4, body.len() as u8];
     frame.extend_from_slice(body);
     tokio::time::timeout(STEP, server.send(Message::Binary(frame.into())))
         .await
@@ -338,11 +279,7 @@ async fn named_ping_ws_message_bytes_are_exact() {
     let ping = tokio::spawn(async move { pinger.ping().await });
 
     let message = next_binary(&mut server).await;
-    // Byte-by-byte recount: the client wrote prefix `00 00 00 3B` (59 =
-    // envelope length, big-endian u32) before the envelope; `WsByteStream::raw`
-    // stripped those 4 bytes, so the observed message is exactly the 59-byte
-    // envelope: `83` + "sid" + bin32 + "rid" + `01` + "req" + bin8(9) + body.
-    assert_eq!(message.len(), 59);
+    assert_eq!(message.len(), 48);
     assert_eq!(message, named_ping_envelope());
 
     reply(&mut server, 1, &named_pong_body()).await;
@@ -360,11 +297,7 @@ async fn numeric_ping_ws_message_bytes_are_exact() {
     let ping = tokio::spawn(async move { pinger.roundtrip(&DbRequest::Ping).await });
 
     let message = next_binary(&mut server).await;
-    // Byte-by-byte recount: 51-byte envelope (`83` + "sid" + bin32 zeros +
-    // "rid" + `01` + "req" + bin8(1) + `00`), preceded on the write side by
-    // the stripped 4-byte prefix `00 00 00 33` (51 big-endian). The OUTER
-    // envelope stays named under both codecs; only the body codec changes.
-    assert_eq!(message.len(), 51);
+    assert_eq!(message.len(), 40);
     assert_eq!(message, numeric_ping_envelope());
 
     reply(&mut server, 1, &numeric_pong_body()).await;
@@ -375,9 +308,8 @@ async fn numeric_ping_ws_message_bytes_are_exact() {
     assert!(matches!(pong, Ok(DbResponse::Pong)));
 }
 
-/// Regression pin: the fixed bytes below are the declared Named MessagePack
-/// shape `[4-byte BE length][named envelope {sid, rid=1, req: bin(body)}]`;
-/// the Raw WebSocket stream removes the four-byte transport prefix.
+/// Regression pin: the fixed bytes below are the declared positional MessagePack
+/// request envelope `[0, sid bin, rid, req bin]`; the Raw WebSocket stream removes the four-byte prefix.
 #[tokio::test]
 async fn named_batch_frame_bytes_pin() {
     let (client, mut server) = ws_client(BodyCodec::Named).await;
@@ -447,23 +379,16 @@ async fn named_batch_frame_bytes_pin() {
     ];
     assert_eq!(EXPECTED_BODY.len(), 367);
 
-    // Envelope recount: 48-byte named header (map 1, sid key 4, bin8 header 2,
-    // 32 zero SID bytes, rid key 4 + value 1, req key 4), then bin16 header
-    // (3: c5 01 6f) + 367 body bytes = 418 total. The 4-byte write prefix is
-    // 00 00 01 a2 (418, big-endian), making the full prefixed frame 422 bytes.
+    // Positional envelope recount: the header is 40 bytes (`[0, sid bin32,
+    // rid=1, req bin16]`) plus the 367-byte named request body, totaling 407.
     let expected = [
-        &[0x83u8][..],
-        &b"\xa3sid"[..],
-        &[0xc4, 0x20],
+        &[0x94u8, 0x00, 0xc4, 0x20][..],
         &[0u8; 32],
-        &b"\xa3rid"[..],
-        &[0x01],
-        &b"\xa3req"[..],
-        &[0xc5, 0x01, 0x6f],
+        &[0x01, 0xc5, 0x01, 0x6f],
         EXPECTED_BODY,
     ]
     .concat();
-    assert_eq!(expected.len(), 418);
+    assert_eq!(expected.len(), 407);
     assert_eq!(message, expected);
 
     let batch_response = shamir_query_types::batch::BatchResponse {
@@ -572,21 +497,26 @@ async fn admin_requests_refused_before_encoding_under_both_codecs() {
             .await
             .expect("ping envelope in time")
             .expect("ping envelope read");
-        assert!(envelope.len() > 43, "codec {codec:?}: short envelope");
-        assert_eq!(&envelope[39..43], b"\xa3rid", "codec {codec:?}");
-        // In the outer MessagePack envelope, rid is the byte at offset 43.
-        assert_eq!(envelope[43], 1, "codec {codec:?}: first ping rid");
+        let expected_body = match codec {
+            BodyCodec::Named => rmp_serde::to_vec_named(&DbRequest::Ping).expect("named Ping"),
+            BodyCodec::Numeric => wire_encode(&DbRequest::Ping).expect("numeric Ping"),
+        };
+        let expected_envelope_len = 39 + expected_body.len();
+        assert_eq!(
+            envelope_len, expected_envelope_len,
+            "codec {codec:?}: positional envelope length"
+        );
+        let decoded =
+            RequestEnvelope::from_msgpack(&envelope).expect("positional request envelope");
+        assert_eq!(decoded.session_id.len(), 32, "codec {codec:?}: session id");
+        assert_eq!(decoded.request_id, Some(1), "codec {codec:?}: request id");
+        assert_eq!(decoded.req, expected_body, "codec {codec:?}: Ping body");
 
         let body = match codec {
             BodyCodec::Named => named_pong_body(),
             BodyCodec::Numeric => numeric_pong_body(),
         };
-        let mut response = vec![0x82];
-        response.extend_from_slice(b"\xa3rid");
-        response.push(1);
-        response.extend_from_slice(b"\xa3res");
-        response.push(0xc4);
-        response.push(body.len() as u8);
+        let mut response = vec![0x93, 0x01, 0x01, 0xc4, body.len() as u8];
         response.extend_from_slice(&body);
         tokio::time::timeout(STEP, to_client.write_all(&frame(&response)))
             .await
@@ -613,11 +543,11 @@ fn with_body_codec_leaves_timeouts_and_defaults_untouched() {
     let endpoint = TokenEndpoint::plain_loopback("127.0.0.1:1".parse().unwrap()).expect("endpoint");
 
     let fresh = TokenWsOptions::new(endpoint.clone(), any_token());
-    // Defaults recount: connect 10s, handshake 30s, request 60s, Named.
+    // Defaults recount: connect 10s, handshake 30s, request 60s, Numeric.
     assert_eq!(fresh.connect_timeout, Some(Duration::from_secs(10)));
     assert_eq!(fresh.handshake_timeout, Some(Duration::from_secs(30)));
     assert_eq!(fresh.request_timeout, Some(Duration::from_secs(60)));
-    assert_eq!(fresh.body_codec, BodyCodec::Named);
+    assert_eq!(fresh.body_codec, BodyCodec::Numeric);
 
     let selected = TokenWsOptions::new(endpoint, any_token())
         .with_connect_timeout(Some(Duration::from_secs(1)))
