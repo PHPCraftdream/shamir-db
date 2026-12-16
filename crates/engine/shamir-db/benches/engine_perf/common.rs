@@ -11,8 +11,6 @@ use shamir_query_builder::filter::{self as f};
 use shamir_query_builder::query::Query;
 use shamir_query_builder::select;
 use shamir_query_builder::write;
-use shamir_types::mpack;
-use shamir_types::types::value::QueryValue;
 use tokio::runtime::Runtime;
 
 #[path = "bench_scope.rs"]
@@ -23,7 +21,15 @@ use bench_scope::BenchScope;
 /// Every field spelling the `users` bench records carry — touched in the
 /// repo interner and lowered through the same dictionary at build time.
 pub(crate) const USER_FIELDS: &[&str] = &[
-    "id", "name", "email", "age", "city", "score", "active", "created_at_ns", "tags",
+    "id",
+    "name",
+    "email",
+    "age",
+    "city",
+    "score",
+    "active",
+    "created_at_ns",
+    "tags",
 ];
 
 // --------------------------------------------------------------------------
@@ -73,8 +79,11 @@ pub(super) fn gen_user(i: usize) -> write::Doc {
             1_700_000_000_000_000_000_i64 + (i as i64 * 60_000_000_000),
         )
         .expect("created_at_ns field");
-    doc.set("tags", vec![format!("tag_{}", i % 10), format!("tag_{}", (i / 10) % 7)])
-        .expect("tags field")
+    doc.set(
+        "tags",
+        vec![format!("tag_{}", i % 10), format!("tag_{}", (i / 10) % 7)],
+    )
+    .expect("tags field")
 }
 
 // --------------------------------------------------------------------------
@@ -196,9 +205,7 @@ async fn create_index_inner(
     if sorted {
         idx = idx.sorted();
     }
-    let op = idx
-        .build(&*resolver)
-        .expect("create index build");
+    let op = idx.build(&*resolver).expect("create index build");
     let mut b = Batch::new();
     b.id(2).create_index("i", op);
     b.scopes([scope.stable]);
@@ -211,6 +218,15 @@ async fn create_index_inner(
 /// today (`try_plan_index_scan`) — unique indexes are stored separately
 /// and the read planner doesn't currently look at them, so to get a
 /// fair "with index" baseline we create a regular one.
+/// [`seeded`] plus the bench's wire scope: every op factory takes the
+/// acquired [`BenchScope`] (interner ids + `ScopeTable`), so fixtures that
+/// hand a request factory to a bench loop need both halves together.
+pub(super) async fn seeded_scoped(n: usize, with_id_index: bool) -> (Arc<ShamirDb>, BenchScope) {
+    let shamir = seeded(n, with_id_index).await;
+    let scope = bench_scope::acquire(&shamir, "bench", "main", USER_FIELDS).await;
+    (shamir, scope)
+}
+
 pub(super) async fn seeded(n: usize, with_id_index: bool) -> Arc<ShamirDb> {
     let shamir = fresh_db().await;
     seed_users(&shamir, n).await;
@@ -243,24 +259,26 @@ pub(super) async fn seed_users_inner(shamir: &ShamirDb, n: usize, table: &str) {
 pub(super) fn req_set_one(scope: &BenchScope, target_id: &str, score: i64) -> BatchRequest {
     let resolver = bench_scope::resolver(scope);
     let mut b = Batch::new();
-    b.id(1).return_flagged().try_upsert(
-        "s",
-        write::upsert("users")
-            .key(write::doc().set("id", target_id).expect("key field"))
-            .value(
-                write::doc()
-                    .set("id", target_id)
-                    .expect("id field")
-                    .set("score", score)
-                    .expect("score field")
-                    .set("name", "Updated")
-                    .expect("name field")
-                    .set("active", true)
-                    .expect("active field"),
-            )
-            .scoped(Rc::clone(&resolver)),
-    )
-    .unwrap();
+    b.id(1)
+        .return_flagged()
+        .try_upsert(
+            "s",
+            write::upsert("users")
+                .key(write::doc().set("id", target_id).expect("key field"))
+                .value(
+                    write::doc()
+                        .set("id", target_id)
+                        .expect("id field")
+                        .set("score", score)
+                        .expect("score field")
+                        .set("name", "Updated")
+                        .expect("name field")
+                        .set("active", true)
+                        .expect("active field"),
+                )
+                .scoped(Rc::clone(&resolver)),
+        )
+        .unwrap();
     b.scopes([scope.stable.clone()]);
     b.build()
 }

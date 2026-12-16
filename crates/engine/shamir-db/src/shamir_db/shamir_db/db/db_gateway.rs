@@ -10,6 +10,7 @@ use crate::{access::Actor, shamir_db::shamir_db::ShamirDb, DbError};
 use async_trait::async_trait;
 use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_types::batch::BatchTreeVisitor;
+use shamir_query_types::ops::write::DVal;
 use shamir_query_types::read::{FieldId, OpSlot, ScopeTable};
 use std::rc::Rc;
 #[cfg(test)]
@@ -234,10 +235,58 @@ impl FacadeDbGateway {
     /// scalar key. A composite (`Map`) key is lowered per-entry only — its
     /// entries never include the `"id"` target, so an un-interned `"id"` does
     /// not refuse a composite-key `db_get`.
-    fn filter_fields(key: &QueryValue) -> Vec<String> {
+    fn filter_fields(key: &QueryValue) -> Vec<&str> {
         match key {
-            QueryValue::Map(entries) => entries.keys().cloned().collect(),
-            _ => vec!["id".to_owned()],
+            QueryValue::Map(entries) => entries.keys().map(String::as_str).collect(),
+            _ => vec!["id"],
+        }
+    }
+
+    /// Convert a textual-keyed `QueryValue` record into an id-keyed
+    /// [`DVal::Map`]: every `Map` key is lowered through the caller's
+    /// dictionary `scope` (an un-interned spelling is a refusal), scalars
+    /// map one-to-one, `List` recurses. `Set`/`Dec` have no field-id-keyed
+    /// record form and are refused with their shape named.
+    fn record_dval(scope: &dyn FieldResolver, val: &QueryValue) -> Result<DVal, String> {
+        match val {
+            QueryValue::Null => Ok(DVal::Null),
+            QueryValue::Bool(v) => Ok(DVal::Bool(*v)),
+            QueryValue::Int(v) => Ok(DVal::Int(*v)),
+            QueryValue::F64(v) => Ok(DVal::Float(*v)),
+            QueryValue::Str(v) => Ok(DVal::String(v.clone())),
+            QueryValue::Bin(v) => Ok(DVal::Binary(v.clone())),
+            QueryValue::List(items) => items
+                .iter()
+                .map(|v| Self::record_dval(scope, v))
+                .collect::<Result<Vec<_>, String>>()
+                .map(DVal::Array),
+            QueryValue::Big(big) => {
+                if let Ok(v) = i64::try_from(big.clone()) {
+                    Ok(DVal::Int(v))
+                } else if let Ok(v) = u64::try_from(big.clone()) {
+                    Ok(DVal::Uint(v))
+                } else {
+                    Err(format!(
+                        "insert document integer {big} exceeds the canonical u64 range"
+                    ))
+                }
+            }
+            QueryValue::Map(entries) => {
+                let mut out = crate::types::common::new_map();
+                for (field, value) in entries {
+                    let id = scope
+                        .field(field)
+                        .map_err(|e| format!("unknown field spelling {field:?}: {e}"))?;
+                    out.insert(id, Self::record_dval(scope, value)?);
+                }
+                Ok(DVal::Map(out))
+            }
+            QueryValue::Set(_) => {
+                Err("insert document set has no field-id-keyed record form".to_string())
+            }
+            QueryValue::Dec(_) => {
+                Err("insert document decimal has no field-id-keyed record form".to_string())
+            }
         }
     }
 
@@ -370,12 +419,17 @@ impl DbGateway for FacadeDbGateway {
         table: &str,
         doc: QueryValue,
     ) -> Result<QueryValue, DbGatewayError> {
+        let scope = self
+            .field_resolver(repo, &Self::filter_fields(&doc))
+            .await
+            .map_err(DbGatewayError::Execution)?;
+        let record = Self::record_dval(&scope, &doc).map_err(DbGatewayError::Execution)?;
+        let bytes = shamir_query_types::wire::codec::wire_encode(&record)
+            .map_err(|e| DbGatewayError::Execution(format!("insert: record encode error: {e}")))?;
         let insert = InsertOp {
             insert_into: Self::table_ref(repo, table),
-            values: vec![doc],
-            records_idmsgpack: Vec::new(),
+            records_idmsgpack: vec![shamir_query_types::write::ByteBuf::from(bytes)],
             select: None,
-
             on_conflict: None,
         };
         let request = self

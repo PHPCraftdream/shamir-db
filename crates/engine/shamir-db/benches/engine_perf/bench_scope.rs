@@ -18,6 +18,7 @@ use shamir_query_types::read::{FieldId, ScopeTable};
 
 /// Touched field spellings + the repo's wire scope, `Send` so it can cross
 /// a `bench_batched_async` setup closure.
+#[derive(Clone)]
 pub(crate) struct BenchScope {
     pub fields: Vec<(String, FieldId)>,
     pub stable: ScopeTable,
