@@ -193,26 +193,90 @@ impl QueryResultValue {
 /// which strictly rejects signed integers anywhere inside a (possibly
 /// nested) map/array key — stricter than rmpv's permissive key handling but
 /// intentionally so for the DVal/sub-batch key contract (unsigned slots and
-/// BIN keys). Non-key positions accept signed integers exactly like
-/// `rmpv::Value`'s own `Deserialize`.
+/// BIN keys). Value positions keep rmpv semantics: signed-positive scalar
+/// markers are legal `Int` data (§A: existing scalar-value rules do not
+/// change).
+///
+/// One narrow laundering vector remains and is closed contextually: any
+/// signed integer (even positive) would be re-encoded canonically by
+/// `QueryResultValue::resolve` via `write_uint`/`write_sint`, silently
+/// flipping a signed marker to unsigned before the strict receipt decoders
+/// run. Direct scalar values occupying typed-receipt identifier members —
+/// member 0 of a numeric-key-18 schema-receipt payload (op tag, design §12)
+/// or member 0 of a numeric-key-13 LIST INDEXES payload (target) — therefore
+/// carry [`ValueContext::StrictUnsignedIdentifier`], which refuses signed
+/// markers at observation. The context is armed ONLY in generic (value
+/// position) maps, only one level deep, and a container in the member-0
+/// position downgrades back to `Generic` — so a sub-batch slot 18 holding a
+/// whole child `QueryResult` (whose member 0 is a `TransactionInfo` map with
+/// a legal signed scalar `tx_id`) is unaffected.
 struct RawQueryResultValueVisitor {
     /// `true` while deserializing a map-key subtree: signed integer
     /// callbacks are rejected before conversion.
     in_key: bool,
+    /// Contextual strictness for the value being deserialized.
+    context: ValueContext,
+}
+
+/// Contextual marker strictness carried through [`RawValueSeed`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ValueContext {
+    /// Ordinary query-result data: rmpv scalar semantics, signed markers
+    /// allowed in value positions.
+    Generic,
+    /// Value under numeric key 18 in a generic map: a one-level
+    /// schema-receipt payload map whose member 0 is the op tag.
+    SchemaReceiptPayload,
+    /// Value under numeric key 13 in a generic map: a one-level
+    /// LIST INDEXES payload map whose member 0 is the target.
+    ListIndexesPayload,
+    /// Direct scalar in a typed-receipt identifier member (payload member
+    /// 0): signed markers refused. Containers downgrade back to
+    /// [`ValueContext::Generic`] — the strictness applies only to that
+    /// direct scalar and never leaks through nested containers.
+    StrictUnsignedIdentifier,
 }
 
 impl RawQueryResultValueVisitor {
     fn value_visitor() -> Self {
-        Self { in_key: false }
+        Self {
+            in_key: false,
+            context: ValueContext::Generic,
+        }
     }
 
-    fn reject_signed_key<E: DeError>(&self) -> Result<(), E> {
+    fn reject_signed_marker<E: DeError>(&self) -> Result<(), E> {
         if self.in_key {
             return Err(E::custom(
                 "map keys must use unsigned integer MessagePack markers",
             ));
         }
+        if self.context == ValueContext::StrictUnsignedIdentifier {
+            return Err(E::custom(
+                "typed receipt identifiers must use unsigned MessagePack integer markers",
+            ));
+        }
         Ok(())
+    }
+
+    /// Value context for a map entry of the current map, per its key.
+    ///
+    /// Explicit state machine: generic maps arm one-level typed-receipt
+    /// payload contexts on keys 18/13; those payload maps put member 0 into
+    /// the strict-identifier context; strict-identifier members never arm
+    /// anything (and their containers downgrade to generic in `visit_map`).
+    fn entry_value_context(&self, key: &rmpv::Value) -> ValueContext {
+        if self.in_key {
+            return ValueContext::Generic;
+        }
+        match (self.context, key.as_u64()) {
+            (ValueContext::Generic, Some(18)) => ValueContext::SchemaReceiptPayload,
+            (ValueContext::Generic, Some(13)) => ValueContext::ListIndexesPayload,
+            (ValueContext::SchemaReceiptPayload | ValueContext::ListIndexesPayload, Some(0)) => {
+                ValueContext::StrictUnsignedIdentifier
+            }
+            _ => ValueContext::Generic,
+        }
     }
 }
 
@@ -228,7 +292,10 @@ impl<'de> Visitor<'de> for RawQueryResultValueVisitor {
     }
 
     fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-        deserializer.deserialize_any(Self::value_visitor())
+        deserializer.deserialize_any(Self {
+            in_key: self.in_key,
+            context: self.context,
+        })
     }
 
     fn visit_none<E: DeError>(self) -> Result<Self::Value, E> {
@@ -269,31 +336,31 @@ impl<'de> Visitor<'de> for RawQueryResultValueVisitor {
     }
 
     fn visit_i8<E: DeError>(self, value: i8) -> Result<Self::Value, E> {
-        self.reject_signed_key::<E>()?;
-        Ok(rmpv::Value::from(i64::from(value)))
+        self.reject_signed_marker()?;
+        Ok(rmpv::Value::from(value))
     }
 
     fn visit_i16<E: DeError>(self, value: i16) -> Result<Self::Value, E> {
-        self.reject_signed_key::<E>()?;
-        Ok(rmpv::Value::from(i64::from(value)))
+        self.reject_signed_marker()?;
+        Ok(rmpv::Value::from(value))
     }
 
     fn visit_i32<E: DeError>(self, value: i32) -> Result<Self::Value, E> {
-        self.reject_signed_key::<E>()?;
-        Ok(rmpv::Value::from(i64::from(value)))
+        self.reject_signed_marker()?;
+        Ok(rmpv::Value::from(value))
     }
 
     fn visit_i64<E: DeError>(self, value: i64) -> Result<Self::Value, E> {
-        self.reject_signed_key()?;
+        self.reject_signed_marker()?;
         Ok(rmpv::Value::from(value))
     }
 
     fn visit_i128<E: DeError>(self, value: i128) -> Result<Self::Value, E> {
-        self.reject_signed_key()?;
         // Mirror rmpv, which only materialises i64 integers: wider signed
         // values are unsupported in value position too.
         let value =
             i64::try_from(value).map_err(|_| E::custom("signed integer out of i64 range"))?;
+        self.reject_signed_marker()?;
         Ok(rmpv::Value::from(value))
     }
 
@@ -326,9 +393,12 @@ impl<'de> Visitor<'de> for RawQueryResultValueVisitor {
         self,
         mut access: A,
     ) -> Result<Self::Value, A::Error> {
+        // Context never leaks through containers: array elements are always
+        // generic data (only generic MAPS arm typed-receipt payloads).
         let mut items = Vec::new();
         while let Some(item) = access.next_element_seed(RawValueSeed {
             in_key: self.in_key,
+            context: ValueContext::Generic,
         })? {
             items.push(item);
         }
@@ -336,9 +406,34 @@ impl<'de> Visitor<'de> for RawQueryResultValueVisitor {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut access: A) -> Result<Self::Value, A::Error> {
+        // A container in a strict-identifier position is not the direct
+        // typed-receipt scalar: downgrade to generic (no leak, no false
+        // rejection of e.g. a sub-batch slot-18 child `QueryResult` whose
+        // member 0 is a `TransactionInfo` map with legal signed scalars).
+        if self.context == ValueContext::StrictUnsignedIdentifier {
+            let mut entries = Vec::new();
+            while let Some(key) = access.next_key_seed(RawValueSeed {
+                in_key: true,
+                context: ValueContext::Generic,
+            })? {
+                let value = access.next_value_seed(RawValueSeed {
+                    in_key: false,
+                    context: ValueContext::Generic,
+                })?;
+                entries.push((key, value));
+            }
+            return Ok(rmpv::Value::Map(entries));
+        }
         let mut entries = Vec::new();
-        while let Some(key) = access.next_key_seed(RawValueSeed { in_key: true })? {
-            let value = access.next_value_seed(RawValueSeed { in_key: false })?;
+        while let Some(key) = access.next_key_seed(RawValueSeed {
+            in_key: true,
+            context: ValueContext::Generic,
+        })? {
+            let value_context = self.entry_value_context(&key);
+            let value = access.next_value_seed(RawValueSeed {
+                in_key: false,
+                context: value_context,
+            })?;
             entries.push((key, value));
         }
         Ok(rmpv::Value::Map(entries))
@@ -368,6 +463,7 @@ impl<'de> Visitor<'de> for RawQueryResultValueVisitor {
                 let tag = access
                     .next_element_seed(RawValueSeed {
                         in_key: self.in_key,
+                        context: ValueContext::Generic,
                     })?
                     .ok_or_else(|| A::Error::invalid_length(0, &self))?;
                 let bytes = access
@@ -394,9 +490,11 @@ impl<'de> Visitor<'de> for RawQueryResultValueVisitor {
 }
 
 /// `DeserializeSeed` wrapper so a single visitor type can be reused for map
-/// keys (strict key mode) and map/array elements/values (permissive mode).
+/// keys (strict key mode), typed-receipt identifier scalars, and generic
+/// values.
 struct RawValueSeed {
     in_key: bool,
+    context: ValueContext,
 }
 
 impl<'de> serde::de::DeserializeSeed<'de> for RawValueSeed {
@@ -405,6 +503,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for RawValueSeed {
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
         deserializer.deserialize_any(RawQueryResultValueVisitor {
             in_key: self.in_key,
+            context: self.context,
         })
     }
 }

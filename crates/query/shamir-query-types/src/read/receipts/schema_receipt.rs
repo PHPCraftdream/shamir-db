@@ -139,6 +139,18 @@ impl<'de> Deserialize<'de> for UnsignedU8 {
                     crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_IDENTIFIER,
                 ))
             }
+
+            fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                Err(E::custom(
+                    crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_IDENTIFIER,
+                ))
+            }
+
+            fn visit_string<E: serde::de::Error>(self, _: String) -> Result<Self::Value, E> {
+                Err(E::custom(
+                    crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_IDENTIFIER,
+                ))
+            }
         }
 
         // `deserialize_any` keeps exact MessagePack marker provenance under

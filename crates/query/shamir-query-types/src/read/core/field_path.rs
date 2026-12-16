@@ -232,8 +232,71 @@ impl<'de> Deserialize<'de> for BindingSlot {
 }
 
 /// Request-local output-column slot.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 pub struct OutputSlot(pub u64);
+
+impl<'de> Deserialize<'de> for OutputSlot {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct SlotVisitor;
+        impl<'de> Visitor<'de> for SlotVisitor {
+            type Value = OutputSlot;
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("an unsigned output column slot")
+            }
+            fn visit_u8<E: Error>(self, value: u8) -> Result<Self::Value, E> {
+                Ok(OutputSlot(u64::from(value)))
+            }
+            fn visit_u16<E: Error>(self, value: u16) -> Result<Self::Value, E> {
+                Ok(OutputSlot(u64::from(value)))
+            }
+            fn visit_u32<E: Error>(self, value: u32) -> Result<Self::Value, E> {
+                Ok(OutputSlot(u64::from(value)))
+            }
+            fn visit_u64<E: Error>(self, value: u64) -> Result<Self::Value, E> {
+                Ok(OutputSlot(value))
+            }
+            fn visit_u128<E: Error>(self, value: u128) -> Result<Self::Value, E> {
+                u64::try_from(value)
+                    .map(OutputSlot)
+                    .map_err(|_| E::custom("output column slot exceeds unsigned 64-bit range"))
+            }
+            fn visit_i8<E: Error>(self, _: i8) -> Result<Self::Value, E> {
+                Err(E::custom("output column slot must be unsigned"))
+            }
+            fn visit_i16<E: Error>(self, _: i16) -> Result<Self::Value, E> {
+                Err(E::custom("output column slot must be unsigned"))
+            }
+            fn visit_i32<E: Error>(self, _: i32) -> Result<Self::Value, E> {
+                Err(E::custom("output column slot must be unsigned"))
+            }
+            fn visit_i64<E: Error>(self, _: i64) -> Result<Self::Value, E> {
+                Err(E::custom("output column slot must be unsigned"))
+            }
+            fn visit_i128<E: Error>(self, _: i128) -> Result<Self::Value, E> {
+                Err(E::custom("output column slot must be unsigned"))
+            }
+            fn visit_f64<E: Error>(self, _: f64) -> Result<Self::Value, E> {
+                Err(E::custom("output column slot must be an integer"))
+            }
+            fn visit_str<E: Error>(self, _: &str) -> Result<Self::Value, E> {
+                Err(E::custom("output column slot must be an unsigned integer"))
+            }
+            fn visit_string<E: Error>(self, _: String) -> Result<Self::Value, E> {
+                Err(E::custom("output column slot must be an unsigned integer"))
+            }
+            fn visit_bytes<E: Error>(self, _: &[u8]) -> Result<Self::Value, E> {
+                Err(E::custom("output column slot must be an unsigned integer"))
+            }
+            fn visit_byte_buf<E: Error>(self, _: Vec<u8>) -> Result<Self::Value, E> {
+                Err(E::custom("output column slot must be an unsigned integer"))
+            }
+            fn visit_bool<E: Error>(self, _: bool) -> Result<Self::Value, E> {
+                Err(E::custom("output column slot must be an unsigned integer"))
+            }
+        }
+        deserializer.deserialize_any(SlotVisitor)
+    }
+}
 
 /// Request-local presentation label associated with an output slot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

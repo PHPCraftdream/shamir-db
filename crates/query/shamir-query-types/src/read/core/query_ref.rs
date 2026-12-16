@@ -205,7 +205,7 @@ impl RowIndex {
             Ok(RowIndex::Negative(value))
         } else {
             Ok(RowIndex::Unsigned(u64::try_from(value).map_err(|_| {
-                Error::custom("navigation index must be an integer")
+                <E as Error>::custom("navigation index must be an integer")
             })?))
         }
     }
