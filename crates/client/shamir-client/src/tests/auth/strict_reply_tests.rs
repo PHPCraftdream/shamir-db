@@ -182,7 +182,7 @@ fn reply_consumption_depth_and_kind_refusals_are_typed() {
 #[test]
 fn realistic_builder_request_bodies_pass_shared_preflight() {
     let mut batch = Batch::new();
-    batch.query("items", Query::from("items"));
+    batch.query("items", Query::from("items").unwrap_build());
     let request = DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "main".to_string(),

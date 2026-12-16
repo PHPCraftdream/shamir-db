@@ -38,10 +38,10 @@ macro_rules! script_peer {
                 let (rid, request) = bound(read_request(&mut reader))
                     .await
                     .expect("scripted peer reads the next request");
-                let (alias, op) = single_admin_op(&request);
+                let (slot, op) = single_admin_op(&request);
                 seen.push(op.clone());
                 if let $expect = &op {
-                    respond_admin_payload(&mut writer, rid, &alias, $answer).await;
+                    respond_admin_payload(&mut writer, rid, slot, &op, $answer).await;
                 } else {
                     panic!("unexpected operation on the wire: {op:?}");
                 }
@@ -411,13 +411,13 @@ async fn rust_migration_old_populated_head_without_new_fields_refuses_unsupporte
         let (rid, request) = bound(read_request(&mut server_reader))
             .await
             .expect("peer reads the preflight status request");
-        let (alias, op) = single_admin_op(&request);
+        let (slot, op) = single_admin_op(&request);
         assert!(
             is_status(&op),
             "the only send is the typed status operation"
         );
         seen.push(op);
-        respond_named_admin_payload(&mut server_writer, rid, &alias, head).await;
+        respond_named_admin_payload(&mut server_writer, rid, slot, head).await;
         (seen, server_reader)
     });
     let error = bound(client.apply_next(DB, target, &set))

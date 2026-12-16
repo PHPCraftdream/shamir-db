@@ -154,9 +154,14 @@ fn typed_inner_decoder_refusals_and_reactive_shapes() {
     assert_eq!(response.results.len(), 0);
     assert_eq!(response.execution_time_us, 5);
 
-    let data = decode_subscription_data(&hex_bytes("81038100a178")).expect("reactive error");
+    let data = decode_subscription_data(&hex_bytes("810381000a")).expect("reactive error");
     let SubscriptionData::ReactiveError(error) = data else {
         panic!("expected reactive error");
     };
-    assert_eq!(error.error, "x");
+    assert_eq!(
+        error.error,
+        shamir_query_types::wire::WireFault::code(
+            shamir_query_types::wire::WireFaultCode::Internal
+        )
+    );
 }

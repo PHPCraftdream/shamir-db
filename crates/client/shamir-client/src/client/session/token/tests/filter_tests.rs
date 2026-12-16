@@ -14,7 +14,7 @@ use crate::{ApiToken, ClientError, TokenEndpoint, TokenHttpClient, TokenHttpOpti
 
 fn small_batch() -> crate::BatchRequest {
     let mut batch = Batch::new();
-    batch.query("u", Query::from("users"));
+    batch.query("u", Query::from("users").unwrap_build());
     batch.build()
 }
 
@@ -85,7 +85,7 @@ fn tx_and_cursor_requests_are_not_supported() {
         DbRequest::CreateCursor {
             query_version: CURRENT_QUERY_LANG_VERSION,
             db: "db".into(),
-            query: Query::from("users").build(),
+            query: Query::from("users").unwrap_build(),
             page_size: 10,
         },
         DbRequest::FetchNext {

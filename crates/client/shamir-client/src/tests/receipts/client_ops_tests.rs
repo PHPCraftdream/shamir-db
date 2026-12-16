@@ -13,16 +13,15 @@ use shamir_query_types::batch::{
 };
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_types::types::common::TMap;
-use shamir_types::types::value::QueryValue;
 use tokio::sync::oneshot;
 
 use crate::builder::batch::Batch;
-use crate::builder::write::insert;
-use crate::builder::write::Insert;
+use crate::builder::write::{doc, insert, Insert};
 use crate::client::{await_pending_response, Lifecycle};
 use crate::interner_cache::InternerCacheRegistry;
 use crate::receipts::{changes_since_via, execute_with_receipts_via, wait_for_visibility_via};
 use crate::{ClientError, DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
+use shamir_query_types::write::DVal;
 
 const BIG: u64 = 9_007_199_254_740_993; // 2^53 + 1
 
@@ -41,25 +40,53 @@ fn shell(receipt: TransactionInfo) -> shamir_query_types::read::QueryResult {
     }
 }
 
+/// Always-resolving dictionary scope (FNV-1a of the spelling, mirroring the
+/// query-builder test dictionary): these inserts are structural fixtures,
+/// not dictionary-semantics probes.
+struct FixtureDict;
+
+impl shamir_query_builder::dict::FieldResolver for FixtureDict {
+    fn field(
+        &self,
+        name: &str,
+    ) -> Result<shamir_query_types::read::FieldId, shamir_query_builder::dict::DictError> {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in name.bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        shamir_query_types::read::FieldId::new(hash)
+            .ok_or(shamir_query_builder::dict::DictError::InvalidFieldId(hash))
+    }
+}
+
 fn two_write_batch() -> BatchRequest {
     let mut batch = Batch::new();
-    batch.insert("w1", insert("items").row(QueryValue::Null));
-    batch.insert(
-        "w2",
-        Insert::with_repo("hot", "sessions").row(QueryValue::Null),
-    );
+    let scope = FixtureDict;
+    batch
+        .try_insert(
+            "w1",
+            insert("items").row(doc().set_dval("f", DVal::Null)),
+            &scope,
+        )
+        .expect("literal fixture insert lowers through the fixture dictionary");
+    batch
+        .try_insert(
+            "w2",
+            Insert::with_repo("hot", "sessions").row(doc().set_dval("f", DVal::Null)),
+            &scope,
+        )
+        .expect("literal fixture insert lowers through the fixture dictionary");
     batch.build()
 }
 
-fn response_with(
-    results: impl IntoIterator<Item = (&'static str, TransactionInfo)>,
-) -> BatchResponse {
+fn response_with(results: impl IntoIterator<Item = (u64, TransactionInfo)>) -> BatchResponse {
     let mut map = TMap::default();
-    for (alias, receipt) in results {
-        map.insert(alias.to_string(), shell(receipt));
+    for (slot, receipt) in results {
+        map.insert(shamir_query_types::read::OpSlot(slot), shell(receipt));
     }
     BatchResponse {
-        id: QueryValue::Null,
+        id: 0,
         results: map,
         execution_plan: Vec::new(),
         edge_provenance: TMap::default(),
@@ -105,9 +132,9 @@ async fn execute_with_receipts_sends_one_implicit_execute_and_extracts() {
     let log: Arc<Mutex<Vec<Vec<u8>>>> = Arc::new(Mutex::new(Vec::new()));
     let capture = log.clone();
     let mut response = response_with([
-        ("w1", TransactionInfo::committed(7, 40, 43, true)),
+        (0, TransactionInfo::committed(7, 40, 43, true)),
         (
-            "w2",
+            1,
             TransactionInfo::committed(8, 40, 44, true)
                 .with_visibility(pending(43, VisibilityPendingReason::Timeout)),
         ),
@@ -175,8 +202,8 @@ async fn execute_with_receipts_sends_one_implicit_execute_and_extracts() {
     assert_eq!(fm.id_of("name"), Some(1), "delta entries must be inserted");
     // One visible + one pending receipt, scoped to their own repos.
     assert_eq!(receipts.len(), 2);
-    let w1 = receipts.iter().find(|r| r.alias == "w1").unwrap();
-    let w2 = receipts.iter().find(|r| r.alias == "w2").unwrap();
+    let w1 = receipts.iter().find(|r| r.alias == "op0").unwrap();
+    let w2 = receipts.iter().find(|r| r.alias == "op1").unwrap();
     assert_eq!(w1.visibility, VisibilityState::Visible);
     assert_eq!(w1.repo.as_deref(), Some("main"));
     assert_eq!(w2.visibility, pending(43, VisibilityPendingReason::Timeout));
@@ -229,11 +256,11 @@ async fn changes_since_sends_the_built_execute_request_and_decodes() {
     let capture = log.clone();
     let response = DbResponse::Batch {
         response: BatchResponse {
-            id: QueryValue::Null,
+            id: 0,
             results: {
                 let mut results = TMap::default();
                 results.insert(
-                    "changes_since".to_string(),
+                    shamir_query_types::read::OpSlot(0),
                     shamir_query_types::read::QueryResult {
                         records: vec![shamir_query_types::read::QueryRecord::TypedReply(
                             shamir_query_types::read::TypedReplyDto::ChangesSinceResponse(
@@ -281,7 +308,12 @@ async fn changes_since_sends_the_built_execute_request_and_decodes() {
     assert_eq!(query_version, CURRENT_QUERY_LANG_VERSION);
     assert_eq!(db, "db");
     assert!(!batch.transactional);
-    let BatchOp::ChangesSince(op) = &batch.queries.get("changes_since").unwrap().op else {
+    let BatchOp::ChangesSince(op) = &batch
+        .queries
+        .get(&shamir_query_types::read::OpSlot(0))
+        .unwrap()
+        .op
+    else {
         panic!("expected ChangesSince op");
     };
     assert_eq!(

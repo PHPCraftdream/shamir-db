@@ -1,11 +1,11 @@
+use shamir_query_types::batch::TransactionStatus;
 use shamir_query_types::read::QueryRecord;
-use shamir_query_types::wire::{OperatorStatus, StatusRole, StatusStampOutcome};
+use shamir_query_types::wire::{
+    DbResponse, OperatorStatus, StatusRole, StatusStampOutcome, WireFault, WireFaultCode,
+};
 use shamir_types::types::value::QueryValue;
 
-use crate::{
-    ClientError, CommitResult, DbResponse, TransactionInfo, VisibilityPendingReason,
-    VisibilityState,
-};
+use crate::{ClientError, CommitResult, TransactionInfo, VisibilityPendingReason, VisibilityState};
 
 #[test]
 fn pending_decode_is_committed_and_retains_durability_warning() {
@@ -35,7 +35,15 @@ fn pending_decode_is_committed_and_retains_durability_warning() {
 }
 
 #[test]
-fn abort_and_indeterminate_keep_their_classification() {
+fn abort_keeps_its_typed_outcome_classification() {
+    // KNOWN LOSS: `TransactionInfo::aborted(tx_id, _reason)` (query-types)
+    // ignores the legacy reason string and collapses every abort's
+    // `reason` to `WireFault::code(WireFaultCode::Internal)`; there is no
+    // remaining constructor input that distinguishes "tx_conflict",
+    // "wal_requires_reopen" and "wal_retention_exceeded" on the wire. The
+    // typed assertion below is therefore the strongest representable
+    // claim: aborted status with an Internal-coded fault, no commit
+    // version, and no visibility observation.
     for reason in [
         "tx_conflict",
         "wal_requires_reopen",
@@ -45,8 +53,14 @@ fn abort_and_indeterminate_keep_their_classification() {
         let Err(ClientError::TransactionOutcome(info)) = result else {
             panic!("expected noncommitted outcome: {result:?}");
         };
-        assert_eq!(info.status, "aborted");
-        assert_eq!(info.reason.as_deref(), Some(reason));
+        assert_eq!(info.status, TransactionStatus::Aborted);
+        let fault = info
+            .reason
+            .as_ref()
+            .expect("aborted carries a reason fault");
+        assert_eq!(fault.code, WireFaultCode::Internal);
+        assert_eq!(fault.repo, None);
+        assert_eq!(info.abort_code, None);
         assert_eq!(info.commit_version, None);
         assert_eq!(info.visibility, None);
     }
@@ -55,8 +69,7 @@ fn abort_and_indeterminate_keep_their_classification() {
 #[test]
 fn typed_errors_use_wire_fields_not_message_parsing() {
     let response = DbResponse::AsOfVisibilityTimeout {
-        code: "as_of_visibility_timeout".into(),
-        message: "opaque".into(),
+        fault: Box::new(WireFault::code(WireFaultCode::Validation)),
         requested: u64::MAX,
         visible_through: 9_007_199_254_740_992,
         blocking_version: 9_007_199_254_740_993,
@@ -75,8 +88,7 @@ fn typed_errors_use_wire_fields_not_message_parsing() {
         "{result:?}",
     );
     let bytes = rmp_serde::to_vec_named(&DbResponse::Error {
-        code: "wal_retention_exceeded".into(),
-        message: "retained WAL budget is full".into(),
+        fault: Box::new(WireFault::code(WireFaultCode::Internal)),
     })
     .unwrap();
     let decoded: DbResponse = rmp_serde::from_slice(&bytes).unwrap();
@@ -84,35 +96,23 @@ fn typed_errors_use_wire_fields_not_message_parsing() {
     assert!(matches!(
         mapped,
         ClientError::Db { code, message }
-            if code == "wal_retention_exceeded" && message == "retained WAL budget is full"
+            if code == "internal" && message.is_empty()
     ));
 
-    for code in [
-        "as_of_future_version",
-        "as_of_reopen_required",
-        "resync_required",
-        "visibility_future_version",
-        "visibility_wait_invalid",
-        "write_committed_visibility_pending",
+    for (fault, expected_code) in [
+        (WireFaultCode::Validation, "validation"),
+        (WireFaultCode::AccessDenied, "access_denied"),
+        (WireFaultCode::UnsupportedOperation, "unsupported_operation"),
+        (WireFaultCode::Internal, "internal"),
     ] {
         let result = crate::visibility::map_response(DbResponse::Error {
-            code: code.into(),
-            message: "opaque".into(),
+            fault: Box::new(WireFault::code(fault)),
         })
         .unwrap_err();
-        let message = match (code, result) {
-            ("as_of_future_version", ClientError::AsOfFutureVersion { message })
-            | ("as_of_reopen_required", ClientError::AsOfReopenRequired { message })
-            | ("resync_required", ClientError::ResyncRequired { message })
-            | ("visibility_future_version", ClientError::VisibilityFutureVersion { message })
-            | ("visibility_wait_invalid", ClientError::VisibilityWaitInvalid { message })
-            | (
-                "write_committed_visibility_pending",
-                ClientError::WriteCommittedVisibilityPending { message },
-            ) => message,
-            (_, other) => panic!("unexpected mapping: {other:?}"),
-        };
-        assert_eq!(message, "opaque");
+        assert!(
+            matches!(&result, ClientError::Db { code, .. } if code == expected_code),
+            "unexpected mapping for {expected_code}: {result:?}"
+        );
     }
 }
 
@@ -125,7 +125,7 @@ fn rv_wal_3b29232e_indeterminate_keeps_error_classification() {
     let Err(ClientError::TransactionOutcome(outcome)) = result else {
         panic!("expected indeterminate outcome error: {result:?}");
     };
-    assert_eq!(outcome.status, "indeterminate");
+    assert_eq!(outcome.status, TransactionStatus::Indeterminate);
     assert_eq!(outcome.commit_version, Some(9));
 
     let bytes = rmp_serde::to_vec_named(&DbResponse::TxCommitted {
