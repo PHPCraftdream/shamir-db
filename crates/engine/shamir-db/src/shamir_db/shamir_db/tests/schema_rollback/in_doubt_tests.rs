@@ -11,9 +11,9 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_types::types::record_id::RecordId;
 
-use super::registry_lifecycle_tests::{db_without_tables, no_rules, schema_rules};
+use super::registry_lifecycle_tests::{db_without_tables, no_rules};
+use crate::shamir_db::shamir_db::schema_management::schema_validator_name;
 use crate::DbError;
-use schema_rules::schema_validator_name;
 
 // ═══════════════════════════════════════════════════════════════════════
 // Round 7 (G4) — schema activation refuses an IN-DOUBT table BEFORE it

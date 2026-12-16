@@ -1,10 +1,7 @@
 use shamir_query_types::read::OpSlot;
 use std::time::Duration;
 
-#[path = "../../../execute/core/tests/dict_scope.rs"]
-mod dict_scope;
-
-use dict_scope::field_scope;
+use crate::shamir_db::dict_scope::field_scope;
 
 use crate::engine::query::batch::BatchError;
 use crate::engine::repo::repo_types::BoxRepoFactory;

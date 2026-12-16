@@ -85,18 +85,12 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_types::types::record_id::RecordId;
 
-#[path = "../../../execute/core/tests/dict_scope.rs"]
-mod dict_scope;
-
-use dict_scope::field_scope;
+use crate::shamir_db::dict_scope::field_scope;
 
 // The name is glob-ambiguous in `schema_management` (both children export
 // it), so the tests bind the defining file directly.
-#[path = "../../db/schema_management/schema_rules.rs"]
-pub(super) mod schema_rules;
-
+use crate::shamir_db::shamir_db::schema_management::schema_validator_name;
 use crate::ShamirDb;
-use schema_rules::schema_validator_name;
 
 /// An empty rule list is sufficient — these tests exercise the registry
 /// lifecycle, not rule semantics. `SchemaValidator::new(vec![])` is a valid

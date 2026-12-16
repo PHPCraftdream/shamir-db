@@ -147,7 +147,7 @@ const JOURNAL_TABLE: &str = "schema_migration_events";
 /// plus, when `patch` is a map, every patch key. Journal-seam builders must
 /// lower their textual keys through this dictionary — the numeric wire has no
 /// scope-free path.
-async fn journal_dict<'a>(
+async fn journal_dict(
     table: &TableManager,
     fields: &[&str],
     patch: Option<&QueryValue>,

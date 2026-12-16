@@ -292,7 +292,8 @@ async fn rv_db_c2dcac96_query_composite_filter_builder_equals_old_request() {
                 eq_field(5, FilterValue::Bool(true)),
             ],
         }),
-    );
+    )
+    .await;
 }
 
 // ============================================================================

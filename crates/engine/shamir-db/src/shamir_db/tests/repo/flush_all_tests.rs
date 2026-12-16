@@ -11,14 +11,11 @@ use shamir_query_types::read::OpSlot;
 use crate::engine::repo::{BoxRepoFactory, RepoConfig};
 use crate::engine::table::TableConfig;
 #[cfg(feature = "fjall")]
-#[path = "../../execute/core/tests/dict_scope.rs"]
-mod dict_scope;
-
+use crate::shamir_db::dict_scope::field_scope;
+#[cfg(feature = "fjall")]
 #[cfg(feature = "fjall")]
 use crate::shamir_db::SystemStoreConfig;
 use crate::ShamirDb;
-#[cfg(feature = "fjall")]
-use dict_scope::field_scope;
 
 /// Re-open the system store, retrying briefly while the previous session's
 /// store still holds the redb file lock (the MemBuffer-wrapped store releases

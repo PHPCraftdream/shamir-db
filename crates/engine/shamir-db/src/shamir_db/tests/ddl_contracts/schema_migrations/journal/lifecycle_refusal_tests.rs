@@ -23,9 +23,6 @@ use shamir_query_types::admin::types::schema_migration::{
 };
 use shamir_test_diag::FlakeGuard;
 
-#[path = "../../../../execute/core/tests/dict_scope.rs"]
-mod dict_scope;
-
 use super::super::helpers::on_big_stack;
 use super::super::helpers::{
     body, checksum, context, fence_generation_from_status, field, flush_and_reopen, journal_table,
@@ -35,6 +32,7 @@ use super::super::helpers::{
 use crate::engine::repo::repo_types::BoxRepoFactory;
 use crate::engine::repo::RepoConfig;
 use crate::query::batch::BatchError;
+use crate::shamir_db::dict_scope;
 use crate::shamir_db::system_store::{DatabaseIdentity, JournalEventKind};
 use crate::ShamirDb;
 

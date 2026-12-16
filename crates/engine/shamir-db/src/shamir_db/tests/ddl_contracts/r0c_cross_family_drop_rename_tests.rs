@@ -21,10 +21,7 @@ use crate::engine::repo::RepoConfig;
 use crate::engine::table::TableConfig;
 use crate::ShamirDb;
 
-#[path = "../../execute/core/tests/dict_scope.rs"]
-mod dict_scope;
-
-use dict_scope::field_scope;
+use crate::shamir_db::dict_scope::field_scope;
 
 /// In-memory `ShamirDb` with `testdb` / `main` / `items`, plus a regular
 /// index and a sorted index BOTH named `"shared_name"` — seeded directly

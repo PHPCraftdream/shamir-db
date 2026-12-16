@@ -14,10 +14,7 @@ use crate::engine::repo::RepoConfig;
 use crate::engine::table::TableConfig;
 use crate::ShamirDb;
 
-#[path = "../../../../execute/core/tests/dict_scope.rs"]
-mod dict_scope;
-
-use dict_scope::{field_scope, RepoScope};
+use crate::shamir_db::dict_scope::{field_scope, RepoScope};
 
 /// Resolver + wire scope for the fixture repo (FK1 numeric wire).
 async fn repo_scope(shamir: &ShamirDb) -> RepoScope {

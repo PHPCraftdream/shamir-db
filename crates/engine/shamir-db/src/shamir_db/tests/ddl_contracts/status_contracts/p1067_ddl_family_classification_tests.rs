@@ -19,10 +19,7 @@
 //! Uses the real `Batch`/`ddl::{drop_index,rename_index}` builder API,
 //! mirroring `p1065_ddl_status_contract_tests.rs`'s structure/API-usage style.
 
-#[path = "../../../execute/core/tests/dict_scope.rs"]
-mod dict_scope;
-
-use dict_scope::field_scope;
+use crate::shamir_db::dict_scope::field_scope;
 
 use shamir_engine::table::ddl_op_log;
 use shamir_query_builder::batch::Batch;

@@ -23,11 +23,8 @@ use shamir_query_builder::write::{doc, insert};
 use crate::engine::repo::repo_types::BoxRepoFactory;
 use crate::engine::repo::RepoConfig;
 use crate::engine::table::TableConfig;
-#[path = "../../execute/core/tests/dict_scope.rs"]
-mod dict_scope;
-
+use crate::shamir_db::dict_scope::field_scope;
 use crate::ShamirDb;
-use dict_scope::field_scope;
 
 /// In-memory ShamirDb with a user db "testdb", repo "main", table "users"
 /// (mirrors the layout used by the existing execute tests).

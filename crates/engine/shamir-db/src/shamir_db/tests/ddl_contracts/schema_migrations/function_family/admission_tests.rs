@@ -10,10 +10,7 @@ use super::helpers::{
 use crate::query::batch::BatchError;
 use crate::types::value::QueryValue;
 
-#[path = "../../../../execute/core/tests/dict_scope.rs"]
-mod dict_scope;
-
-use dict_scope::field_scope;
+use crate::shamir_db::dict_scope::field_scope;
 
 fn message(error: &BatchError) -> &str {
     match error {

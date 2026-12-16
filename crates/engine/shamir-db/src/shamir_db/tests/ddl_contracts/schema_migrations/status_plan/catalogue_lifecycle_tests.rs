@@ -16,9 +16,7 @@ use crate::shamir_db::system_store::DatabaseIdentity;
 use crate::types::value::QueryValue;
 use crate::ShamirDb;
 
-#[path = "../../../../execute/core/tests/dict_scope.rs"]
-mod dict_scope;
-
+use crate::shamir_db::dict_scope;
 const SERVING: &str = "serving";
 const TARGET: &str = "target";
 const EMPTY: &str = "empty_target";

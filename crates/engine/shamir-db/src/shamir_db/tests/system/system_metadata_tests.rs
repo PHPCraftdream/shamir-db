@@ -10,13 +10,10 @@ use shamir_query_types::read::OpSlot;
 
 use crate::engine::repo::{BoxRepoFactory, RepoConfig};
 use crate::engine::table::TableConfig;
-#[path = "../../execute/core/tests/dict_scope.rs"]
-mod dict_scope;
-
+use crate::shamir_db::dict_scope::field_scope;
 use crate::shamir_db::ShamirDb;
 #[cfg(feature = "fjall")]
 use crate::shamir_db::SystemStoreConfig;
-use dict_scope::field_scope;
 use shamir_types::types::value::QueryValue;
 
 // ============================================================================
