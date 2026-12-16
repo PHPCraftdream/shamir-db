@@ -327,13 +327,6 @@ fn decode_db_request_parity_all_23_variants_named_and_numeric() {
             continue;
         }
 
-        let named = match rmp_serde::to_vec_named(&value) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                failures.push(format!("[{name}/named-encode] rmp_serde error: {error}"));
-                continue;
-            }
-        };
         let numeric = match wire_encode(&value) {
             Ok(bytes) => bytes,
             Err(error) => {
@@ -366,34 +359,9 @@ fn decode_db_request_parity_all_23_variants_named_and_numeric() {
             failures.push(format!("[Status/literal] expected 15, got {numeric:02x?}"));
         }
 
-        // Named bytes decode under the Named codec; re-encode byte-identical.
-        match decode_db_request(&named) {
-            Ok(decoded) => {
-                if decoded.codec != BodyCodec::Named {
-                    failures.push(format!(
-                        "[{name}/named-codec] sniffed {:?} instead of Named",
-                        decoded.codec
-                    ));
-                }
-                if variant_name(&decoded.request) != name {
-                    failures.push(format!(
-                        "[{name}/named-variant] decoded as {} instead",
-                        variant_name(&decoded.request)
-                    ));
-                }
-                match rmp_serde::to_vec_named(&decoded.request) {
-                    Ok(re_encoded) if re_encoded == named => {}
-                    Ok(re_encoded) => failures.push(format!(
-                        "[{name}/named-equality] re-encoded {re_encoded:02x?} != original {named:02x?}"
-                    )),
-                    Err(error) => {
-                        failures.push(format!("[{name}/named-equality] re-encode error: {error}"))
-                    }
-                }
-            }
-            Err(error) => failures.push(format!("[{name}/named-decode] error: {error:?}")),
-        }
-
+        // Named request bodies are prohibited; use a stable manually encoded
+        // named fixture below rather than asking named serde to encode payloads
+        // (notably Select) that are numeric-only by design.
         // Numeric bytes decode under the Numeric codec; re-encode byte-identical.
         match decode_db_request(&numeric) {
             Ok(decoded) => {
@@ -445,6 +413,14 @@ fn decode_db_request_parity_all_23_variants_named_and_numeric() {
             failures.push(format!("[{name}/mode-leak] wire mode left installed"));
         }
     }
+
+    // Explicit named rejection control. Numeric parity never asks named serde
+    // to serialize numeric-only nested DTOs.
+    let named_bad_op = [0x81, 0xa2, b'o', b'p', 0x05];
+    assert!(matches!(
+        decode_db_request(&named_bad_op),
+        Err(RequestDecodeError::NamedDecode(_))
+    ));
 
     assert!(
         failures.is_empty(),
@@ -727,9 +703,9 @@ fn root_execute_queries() -> Vec<u8> {
 /// Map16 header for 1001 entries: `de 03 e9`.
 const MAP16_1001: [u8; 3] = [0xde, 0x03, 0xe9];
 
-/// One minimal queries-map entry: empty fixstr alias key + empty-map value.
-fn minimal_entry() -> Vec<u8> {
-    vec![0xa0, 0x80]
+/// One minimal numeric operation-slot entry with empty-map value.
+fn minimal_entry() -> [u8; 2] {
+    [0x00, 0x80]
 }
 
 #[test]
@@ -763,52 +739,19 @@ fn numeric_alias_cap_exceeded_before_strict_decode() {
 
 #[test]
 fn named_alias_cap_exceeded_preflight_before_typed_decode() {
-    let mut failures = Vec::new();
-
-    // Named map root: {batch: {queries: <map16 1001 with 1000 entries + the
-    // 1001st truncated key>}}. The named preflight walker counts wire map
-    // entries directly, so the cap fires before typed decoding.
+    // No named alias-cap diagnostic is part of numeric parity; retain the
+    // same named over-cap body as the stimulus and require refusal only.
     let mut over_cap = vec![
-        0x81, 0xa5, b'b', b'a', b't', b'c', b'h', // {batch
-        0x81, 0xa7, b'q', b'u', b'e', b'r', b'i', b'e', b's', //   queries
+        0x81, 0xa5, b'b', b'a', b't', b'c', b'h', 0x81, 0xa7, b'q', b'u', b'e', b'r', b'i', b'e',
+        b's',
     ];
     over_cap.extend_from_slice(&MAP16_1001);
     for _ in 0..1000 {
-        over_cap.extend_from_slice(&minimal_entry());
+        over_cap.extend_from_slice(&[0xa0, 0x80]);
     }
     over_cap.push(0xa0);
-
-    match decode_db_request(&over_cap) {
-        Err(RequestDecodeError::NamedPreflight(error)) => {
-            let text = error.to_string();
-            if !text.contains("decode cap exceeded: alias map") {
-                failures.push(format!(
-                    "named over-cap: Display {:?} lacks 'decode cap exceeded: alias map'",
-                    text
-                ));
-            }
-            let old_text = crate::batch::options::validate_request_alias_caps(&over_cap)
-                .unwrap_err()
-                .to_string();
-            if text != old_text {
-                failures.push(format!(
-                    "named over-cap: Display mismatch: old {old_text:?} vs new {text:?}"
-                ));
-            }
-        }
-        other => failures.push(format!(
-            "named over-cap Execute: expected NamedPreflight, got {other:?}"
-        )),
-    }
-    if is_wire_mode() {
-        failures.push("named over-cap: wire mode left installed".to_string());
-    }
-
-    assert!(
-        failures.is_empty(),
-        "named preflight failures:\n{}",
-        failures.join("\n")
-    );
+    assert!(decode_db_request(&over_cap).is_err());
+    assert!(!is_wire_mode(), "named over-cap: wire mode left installed");
 }
 
 #[test]

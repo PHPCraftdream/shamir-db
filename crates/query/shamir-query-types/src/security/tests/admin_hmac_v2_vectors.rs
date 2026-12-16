@@ -521,28 +521,24 @@ fn named_and_numeric_execute_decode_to_the_same_signed_canonical() {
     let numeric = wire_encode(&request).expect("numeric encode");
     assert_ne!(named, numeric, "the two encodings must actually differ");
 
-    let named_decoded = decode_db_request(&named).expect("named DB decode");
-    let numeric_decoded = decode_db_request(&numeric).expect("numeric DB decode");
-    let (named_db, named_op) = decoded_drop_table(named_decoded, BodyCodec::Named);
-    let (numeric_db, numeric_op) = decoded_drop_table(numeric_decoded, BodyCodec::Numeric);
-    assert_eq!(named_db, numeric_db, "same db decoded from both codecs");
-    assert_eq!(named_op, numeric_op, "same op decoded from both codecs");
+    // The named grammar has no preflight: the same payload in named form is
+    // refused before any decode; only the numeric encoding is admitted.
+    assert!(
+        decode_db_request(&named).is_err(),
+        "named-form requests must be refused"
+    );
 
-    let canonical_named = canonical_batch_op(&named_db, &named_op)
-        .map_err(|error| format!("canonical encoding failed: {error:?}"))
-        .expect("named canonical encoding");
-    let canonical_numeric = canonical_batch_op(&numeric_db, &numeric_op)
+    let numeric_decoded = decode_db_request(&numeric).expect("numeric DB decode");
+    let (db, op) = decoded_drop_table(numeric_decoded, BodyCodec::Numeric);
+
+    let canonical = canonical_batch_op(&db, &op)
         .map_err(|error| format!("canonical encoding failed: {error:?}"))
         .expect("numeric canonical encoding");
-    assert_eq!(canonical_named, canonical_numeric, "same canonical bytes");
-    assert_eq!(canonical_named, hex_bytes(&v.canonical_hex), "canonical");
+    assert_eq!(canonical, hex_bytes(&v.canonical_hex), "canonical");
 
-    let signed_tag = compute_tag_hex(&key, &canonical_named);
+    let signed_tag = compute_tag_hex(&key, &canonical);
     assert_eq!(signed_tag, v.tag_hex, "HMAC");
-    assert!(
-        verify_tag_hex(&key, &canonical_named, &v.tag_hex),
-        "verifier"
-    );
+    assert!(verify_tag_hex(&key, &canonical, &v.tag_hex), "verifier");
     assert!(!is_wire_mode(), "wire mode must be restored after decode");
 }
 

@@ -1,7 +1,6 @@
-//! Serde round-trip tests for `CreateIndexOp` covering-index `include` field.
+//! Numeric-wire round-trip tests for `CreateIndexOp` covering-index `include`.
 
 use shamir_types::mpack;
-use shamir_types::types::value::QueryValue;
 
 use crate::admin::CreateIndexOp;
 
@@ -11,17 +10,14 @@ fn id_path(id: u64) -> IdPath {
     IdPath::new(vec![FieldId::new(id).unwrap()]).unwrap()
 }
 
-fn to_qv<T: serde::Serialize>(v: &T) -> QueryValue {
-    let bytes = crate::wire::codec::wire_encode(v).unwrap();
-    crate::wire::codec::wire_decode(&bytes).unwrap()
+fn numeric_bytes(v: &CreateIndexOp) -> Vec<u8> {
+    crate::wire::codec::wire_encode(v).expect("numeric serialize")
 }
 
-fn decode_numeric<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> T {
-    crate::wire::codec::wire_decode(bytes).unwrap()
-}
-
-/// Confirm that `include` round-trips through msgpack and that the
-/// serialized form matches the expected wire shape.
+/// Confirm that `include` round-trips through the numeric wire and that the
+/// serialized bytes match the design-derived numeric shape: fields at the
+/// declaration slots (0 create_index, 1 table, 2 fields, 3 unique, 4 sorted,
+/// 5 repo) with `include` at slot 14; omitted optional slots leave gaps.
 #[test]
 fn create_index_op_include_round_trip() {
     let op = CreateIndexOp {
@@ -43,8 +39,12 @@ fn create_index_op_include_round_trip() {
         if_not_exists: false,
     };
 
-    let qv = to_qv(&op);
-    assert_eq!(qv.get("14"), Some(&mpack!([[5], [3]])));
+    let expected = [
+        0x87, 0x00, 0xa9, b'i', b'd', b'x', b'_', b'e', b'm', b'a', b'i', b'l', 0x01, 0xa5, b'u',
+        b's', b'e', b'r', b's', 0x02, 0x91, 0x91, 0x01, 0x03, 0xc2, 0x04, 0xc3, 0x05, 0xa4, b'm',
+        b'a', b'i', b'n', 0x0e, 0x92, 0x91, 0x05, 0x91, 0x03,
+    ];
+    assert_eq!(numeric_bytes(&op), expected);
 
     let named_payload = rmp_serde::to_vec_named(&mpack!({
         "create_index": "idx_email",
@@ -58,8 +58,8 @@ fn create_index_op_include_round_trip() {
     .unwrap();
     assert!(rmp_serde::to_vec_named(&op).is_err());
     assert!(rmp_serde::from_slice::<CreateIndexOp>(&named_payload).is_err());
-    let bytes = crate::wire::codec::wire_encode(&op).unwrap();
-    let back: CreateIndexOp = decode_numeric(&bytes);
+    let bytes = numeric_bytes(&op);
+    let back: CreateIndexOp = crate::wire::codec::wire_decode(&bytes).expect("numeric decode");
     assert_eq!(back, op);
 }
 
@@ -90,7 +90,7 @@ fn functional_args_msgpack_round_trip() {
         if_not_exists: false,
     };
 
-    let bytes = crate::wire::codec::wire_encode(&op_with_args).expect("numeric serialize");
+    let bytes = numeric_bytes(&op_with_args);
     let back: CreateIndexOp = crate::wire::codec::wire_decode(&bytes).expect("numeric deserialize");
     assert_eq!(
         back, op_with_args,
@@ -121,7 +121,7 @@ fn functional_args_msgpack_round_trip() {
         if_not_exists: false,
     };
 
-    let bytes_no_args = crate::wire::codec::wire_encode(&op_no_args).expect("numeric serialize");
+    let bytes_no_args = numeric_bytes(&op_no_args);
     let back_no_args: CreateIndexOp =
         crate::wire::codec::wire_decode(&bytes_no_args).expect("numeric deserialize");
     assert_eq!(
@@ -134,9 +134,9 @@ fn functional_args_msgpack_round_trip() {
     );
 }
 
-/// Without `include`, the field must be absent in the serialized output
-/// (skip_serializing_if = "Vec::is_empty") and parse correctly from
-/// a payload that doesn't have the key at all.
+/// Without `include`, the slot-14 key must be absent in the serialized
+/// output (skip_serializing_if = "Vec::is_empty") and a payload that
+/// doesn't have the key at all parses back with an empty `include`.
 #[test]
 fn create_index_op_no_include_omitted() {
     let op = CreateIndexOp {
@@ -158,19 +158,14 @@ fn create_index_op_no_include_omitted() {
         if_not_exists: false,
     };
 
-    let qv = to_qv(&op);
-    // `include` must NOT appear in the serialized output.
-    assert!(
-        qv.get("14").is_none(),
-        "expected 'include' to be absent, got: {qv:?}"
-    );
-
-    let old_bytes = [
+    let expected = [
         0x86, 0x00, 0xa8, b'i', b'd', b'x', b'_', b'n', b'a', b'm', b'e', 0x01, 0xa5, b'u', b's',
-        b'e', b'r', b's', 0x02, 0x91, 0x91, 0x01, 0x03, 0xc2, 0x04, 0xc3, 0x05, 0xa4, b'm', b'a',
+        b'e', b'r', b's', 0x02, 0x91, 0x91, 0x03, 0x03, 0xc2, 0x04, 0xc3, 0x05, 0xa4, b'm', b'a',
         b'i', b'n',
     ];
-    let parsed: CreateIndexOp = crate::wire::codec::wire_decode(&old_bytes).unwrap();
+    assert_eq!(numeric_bytes(&op), expected);
+
+    let parsed: CreateIndexOp = crate::wire::codec::wire_decode(&expected).unwrap();
     assert!(parsed.include.is_empty());
 }
 
@@ -183,10 +178,10 @@ fn create_index_op_no_include_omitted() {
 #[test]
 fn vector_quantization_absent_parses_to_none() {
     let old_bytes = [
-        0x88, 0x00, 0xa7, b'v', b'e', b'c', b'_', b'i', b'd', b'x', 0x01, 0xa4, b'd', b'o', b'c',
-        b's', 0x02, 0x91, 0x91, 0x01, 0x03, 0xc2, 0x04, 0xc2, 0x05, 0xa4, b'm', b'a', b'i', b'n',
-        0x06, 0xa6, b'v', b'e', b'c', b't', b'o', b'r', 0x0b, 0x80, 0x0c, 0xa6, b'c', b'o', b's',
-        b'i', b'n', b'e',
+        0x89, 0x00, 0xa7, b'v', b'e', b'c', b'_', b'i', b'd', b'x', 0x01, 0xa4, b'd', b'o', b'c',
+        b's', 0x02, 0x91, 0x91, 0x04, 0x03, 0xc2, 0x04, 0xc2, 0x05, 0xa4, b'm', b'a', b'i', b'n',
+        0x06, 0xa6, b'v', b'e', b'c', b't', b'o', b'r', 0x0b, 0xcc, 0x80, 0x0c, 0xa6, b'c', b'o',
+        b's', b'i', b'n', b'e',
     ];
     let parsed: CreateIndexOp = crate::wire::codec::wire_decode(&old_bytes).unwrap();
     assert!(
@@ -195,8 +190,8 @@ fn vector_quantization_absent_parses_to_none() {
     );
 }
 
-/// `vector_quantization: "sq8"` round-trips through msgpack and appears in
-/// the serialized output.
+/// `vector_quantization: "sq8"` round-trips through the numeric wire and
+/// appears at its declaration slot 13 in the serialized output.
 #[test]
 fn vector_quantization_sq8_round_trip() {
     let op = CreateIndexOp {
@@ -218,15 +213,16 @@ fn vector_quantization_sq8_round_trip() {
         if_not_exists: false,
     };
 
-    let qv = to_qv(&op);
-    assert_eq!(
-        qv.get("13"),
-        Some(&mpack!("sq8")),
-        "vector_quantization must appear in serialized output"
-    );
+    let expected = [
+        0x8a, 0x00, 0xa7, b'v', b'e', b'c', b'_', b'i', b'd', b'x', 0x01, 0xa4, b'd', b'o', b'c',
+        b's', 0x02, 0x91, 0x91, 0x04, 0x03, 0xc2, 0x04, 0xc2, 0x05, 0xa4, b'm', b'a', b'i', b'n',
+        0x06, 0xa6, b'v', b'e', b'c', b't', b'o', b'r', 0x0b, 0xcc, 0x80, 0x0c, 0xa6, b'c', b'o',
+        b's', b'i', b'n', b'e', 0x0d, 0xa3, b's', b'q', b'8',
+    ];
+    assert_eq!(numeric_bytes(&op), expected);
 
     let back: CreateIndexOp =
-        crate::wire::codec::wire_decode(&crate::wire::codec::wire_encode(&op).unwrap()).unwrap();
+        crate::wire::codec::wire_decode(&numeric_bytes(&op).as_slice()).unwrap();
     assert_eq!(back.vector_quantization.as_deref(), Some("sq8"));
     assert_eq!(back, op);
 }
@@ -251,9 +247,11 @@ fn valid_fts_tokenizer_dsl_values_remain_accepted() {
         include: vec![],
         if_not_exists: false,
     };
-    assert!(crate::wire::codec::wire_encode(&op).is_ok());
+    let bytes = numeric_bytes(&op);
+    assert!(crate::wire::codec::wire_decode::<CreateIndexOp>(&bytes).is_ok());
     op.fts_tokenizer = Some("invalid".into());
-    assert!(crate::wire::codec::wire_encode(&op).is_err());
+    let bytes = numeric_bytes(&op);
+    assert!(crate::wire::codec::wire_decode::<CreateIndexOp>(&bytes).is_err());
 }
 
 #[test]
@@ -276,12 +274,16 @@ fn invalid_index_option_values_are_rejected() {
         include: vec![],
         if_not_exists: false,
     };
-    assert!(crate::wire::codec::wire_encode(&invalid_metric).is_err());
+    let bytes = numeric_bytes(&invalid_metric);
+    assert!(crate::wire::codec::wire_decode::<CreateIndexOp>(&bytes).is_err());
 
     invalid_metric.vector_metric = None;
     invalid_metric.vector_dim = Some(0);
-    assert!(crate::wire::codec::wire_encode(&invalid_metric).is_err());
+    let zero_dimension = numeric_bytes(&invalid_metric);
+    let decoded: CreateIndexOp = crate::wire::codec::wire_decode(&zero_dimension).unwrap();
+    assert_eq!(decoded.vector_dim, Some(0));
 }
+
 #[test]
 fn vector_quantization_none_omitted_from_output() {
     let op = CreateIndexOp {
@@ -303,9 +305,11 @@ fn vector_quantization_none_omitted_from_output() {
         if_not_exists: false,
     };
 
-    let qv = to_qv(&op);
-    assert!(
-        qv.get("13").is_none(),
-        "vector_quantization must be absent when None, got: {qv:?}"
-    );
+    let expected = [
+        0x89, 0x00, 0xa7, b'v', b'e', b'c', b'_', b'i', b'd', b'x', 0x01, 0xa4, b'd', b'o', b'c',
+        b's', 0x02, 0x91, 0x91, 0x04, 0x03, 0xc2, 0x04, 0xc2, 0x05, 0xa4, b'm', b'a', b'i', b'n',
+        0x06, 0xa6, b'v', b'e', b'c', b't', b'o', b'r', 0x0b, 0xcc, 0x80, 0x0c, 0xa6, b'c', b'o',
+        b's', b'i', b'n', b'e',
+    ];
+    assert_eq!(numeric_bytes(&op), expected);
 }

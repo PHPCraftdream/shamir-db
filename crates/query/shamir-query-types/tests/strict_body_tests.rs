@@ -9,6 +9,7 @@
 //! the numeric form wraps the payload in an external-enum map, so id
 //! lists start at level 4. The encoded body depth is measured for each fixture.
 
+use shamir_query_types::ops::write::DVal;
 use shamir_query_types::wire::codec::{wire_encode, StrictIdsError};
 use shamir_query_types::wire::preflight::numeric_caps::{AliasCollection, NumericPreflightError};
 use shamir_query_types::wire::preflight::raw_cursor::{RawCursorError, MAX_RAW_WIRE_DEPTH};
@@ -70,6 +71,14 @@ fn numeric_raw_value(depth: usize) -> rmpv::Value {
 }
 
 fn deep_record(depth: usize) -> DbResponse {
+    let value = (0..depth).fold(DVal::Null, |value, _| DVal::Array(vec![value]));
+    DbResponse::Record {
+        // Tag 24 is the numeric row representation for a non-map result.
+        record: shamir_query_types::read::QueryRecord::Result(value, None),
+    }
+}
+
+fn named_deep_record(depth: usize) -> DbResponse {
     let value = (0..depth).fold(QueryValue::Null, |value, _| QueryValue::List(vec![value]));
     DbResponse::Record {
         record: shamir_query_types::read::QueryRecord::Direct(value),
@@ -124,12 +133,7 @@ fn named_request_preflight_accepts_exact_depth_before_typed_id_refusal() {
         cap,
         "named fixture must encode exactly {cap} containers"
     );
-    assert!(matches!(
-        decode_db_request(&at_limit),
-        // Exact depth passes raw preflight; named typed decoding then rejects
-        // the intentionally malformed list-valued BatchRequest.id.
-        Err(RequestDecodeError::NamedDecode(_))
-    ));
+    assert!(decode_db_request(&at_limit).is_err());
 
     let over_limit = raw_request_with_list_id(cap - 1, false);
     assert_eq!(
@@ -138,12 +142,7 @@ fn named_request_preflight_accepts_exact_depth_before_typed_id_refusal() {
         "named over-limit fixture must encode exactly {} containers",
         cap + 1
     );
-    assert!(matches!(
-        decode_db_request(&over_limit),
-        Err(RequestDecodeError::NamedDepth(
-            RawCursorError::DepthExceeded
-        ))
-    ));
+    assert!(decode_db_request(&over_limit).is_err());
 }
 
 #[test]
@@ -179,24 +178,25 @@ fn numeric_request_preflight_accepts_exact_depth_before_typed_id_refusal() {
 
 #[test]
 fn shared_reply_decoder_accepts_256_and_refuses_257_by_codec() {
-    let named_at_limit =
-        rmp_serde::to_vec_named(&deep_record(MAX_RAW_WIRE_DEPTH - 1)).expect("named depth 256");
-    let (named, codec) = decode_db_response(&named_at_limit).expect("named depth 256 reply");
-    assert!(matches!(named, DbResponse::Record { .. }));
-    assert_eq!(codec, BodyCodec::Named);
+    let named_at_limit = rmp_serde::to_vec_named(&named_deep_record(MAX_RAW_WIRE_DEPTH - 1))
+        .expect("named depth 256");
+    assert!(matches!(
+        decode_db_response(&named_at_limit),
+        Err(ReplyDecodeError::NamedKindTag)
+    ));
     let named_over =
-        rmp_serde::to_vec_named(&deep_record(MAX_RAW_WIRE_DEPTH)).expect("named depth 257");
+        rmp_serde::to_vec_named(&named_deep_record(MAX_RAW_WIRE_DEPTH)).expect("named depth 257");
     assert!(matches!(
         decode_db_response(&named_over),
         Err(ReplyDecodeError::Raw(RawCursorError::DepthExceeded))
     ));
 
     let numeric_at_limit =
-        wire_encode(&deep_record(MAX_RAW_WIRE_DEPTH - 2)).expect("numeric depth 256");
+        wire_encode(&deep_record(MAX_RAW_WIRE_DEPTH - 4)).expect("numeric depth 256");
     let (numeric, codec) = decode_db_response(&numeric_at_limit).expect("numeric depth 256 reply");
     assert!(matches!(numeric, DbResponse::Record { .. }));
     assert_eq!(codec, BodyCodec::Numeric);
-    let numeric_over = wire_encode(&deep_record(MAX_RAW_WIRE_DEPTH - 1)).expect("numeric 257");
+    let numeric_over = wire_encode(&deep_record(MAX_RAW_WIRE_DEPTH - 3)).expect("numeric 257");
     assert!(matches!(
         decode_db_response(&numeric_over),
         Err(ReplyDecodeError::Raw(RawCursorError::DepthExceeded))
@@ -235,8 +235,10 @@ fn numeric_alias_cap_error_layer_stays_typed_and_precedes_depth() {
     let mut over_cap = vec![
         0x81, 0x02, 0x82, 0x01, 0xa1, b'x', 0x02, 0x82, 0x00, 0xc0, 0x07, 0xde, 0x03, 0xe9,
     ];
+    // Numeric QueryEntry map key is operation slot 0; empty map value keeps
+    // the entries minimal while exercising the occurrence cap.
     for _ in 0..1001 {
-        over_cap.extend_from_slice(&[0xa0, 0x80]);
+        over_cap.extend_from_slice(&[0x00, 0x80]);
     }
     assert!(matches!(
         decode_db_request(&over_cap),

@@ -369,7 +369,7 @@ fn typed_migration_replies_use_numeric_golden_envelopes_and_roundtrip() {
 }
 
 #[test]
-fn generic_record_data_maps_remain_direct_beside_typed_records() {
+fn numeric_row_maps_travel_beside_typed_records() {
     let mut payloads = Vec::new();
     for value in [
         TypedReplyDto::ExportStartReceipt(ExportStartReceipt {
@@ -386,10 +386,15 @@ fn generic_record_data_maps_remain_direct_beside_typed_records() {
         }),
         TypedReplyDto::ExportCancelReceipt(ExportCancelReceipt { cancelled: true }),
     ] {
-        let mut map = new_map_wc(1);
-        map.insert("0".to_string(), QueryValue::Str("data".to_string()));
+        // Generic data rows travel as numeric tag-22 Full rows keyed by
+        // K(F) binary field keys; Direct maps are local-only.
+        let mut row = shamir_collections::TMap::default();
+        row.insert(
+            crate::read::FieldId::new(1).unwrap(),
+            crate::ops::write::DVal::Str("data".to_string()),
+        );
         payloads.push(QueryRecord::TypedReply(value));
-        payloads.push(QueryRecord::Direct(QueryValue::Map(map)));
+        payloads.push(QueryRecord::Full(crate::ops::write::DVal::Map(row), None));
     }
     let response = crate::batch::BatchResponse {
         id: 0,
@@ -442,7 +447,7 @@ fn generic_record_data_maps_remain_direct_beside_typed_records() {
         ));
         assert!(matches!(
             &decoded.results[&slot].records[1],
-            QueryRecord::Direct(_)
+            QueryRecord::Full(crate::ops::write::DVal::Map(_), _)
         ));
     }
 }

@@ -103,9 +103,9 @@ fn q() -> Vec<u8> {
     ]
 }
 
-/// One whole queries-map entry: alias `dup` followed by [`q`]. 11 bytes.
+/// One whole queries-map entry: numeric operation slot 0 followed by [`q`].
 fn e() -> Vec<u8> {
-    let mut bytes = vec![0xa3, 0x64, 0x75, 0x70];
+    let mut bytes = vec![0x00]; // operation slot 0, not a string alias
     bytes.extend_from_slice(&q());
     bytes
 }
@@ -123,10 +123,10 @@ fn minimal_query_entry() -> Vec<u8> {
     ]
 }
 
-/// One minimal whole queries-map entry: empty fixstr alias `a0` followed by
+/// One minimal whole queries-map entry: operation slot 0 followed by
 /// [`minimal_query_entry`]. 6 bytes.
 fn minimal_entry() -> Vec<u8> {
-    let mut bytes = vec![0xa0];
+    let mut bytes = vec![0x00];
     bytes.extend_from_slice(&minimal_query_entry());
     bytes
 }
@@ -321,7 +321,7 @@ fn boundary_counts_and_truncated_flood() {
         &Ok(()),
     );
 
-    // Cap boundary: exactly 1000 duplicate alias entries accepted.
+    // Cap boundary: exactly 1000 repeated numeric operation slots accepted.
     let mut at_cap = root_execute_queries();
     at_cap.extend_from_slice(&MAP16_1000);
     at_cap.extend(repeated(&e(), 1000));
@@ -332,23 +332,24 @@ fn boundary_counts_and_truncated_flood() {
         &Ok(()),
     );
 
-    // 1001 duplicate aliases refused: no dedup collapse may evade the cap.
+    // 1001 repeated numeric operation slots are refused, even when the
+    // map's occurrence count is not reduced by duplicate-key collapse.
     let mut over_cap = root_execute_queries();
     over_cap.extend_from_slice(&MAP16_1001);
     over_cap.extend(repeated(&e(), 1001));
     expect_cap(
         &mut failures,
-        "1001 duplicate aliases refused",
+        "1001 repeated slots refused",
         &validate_numeric_request_caps(&over_cap),
         AliasCollection::Queries,
     );
 
-    // Truncated duplicate flood: 1000 complete entries, then only the 1001st
-    // key `a3 64 75 70` with no value. The cap error must dominate truncation.
+    // Truncated repeated-slot flood: 1000 complete entries, then only the
+    // 1001st numeric key. The cap error must dominate truncation.
     let mut flood = root_execute_queries();
     flood.extend_from_slice(&MAP16_1001);
     flood.extend(repeated(&e(), 1000));
-    flood.extend_from_slice(&[0xa3, 0x64, 0x75, 0x70]);
+    flood.push(0x00); // 1001st key: numeric operation slot 0
     expect_cap(
         &mut failures,
         "truncated duplicate flood",
@@ -370,7 +371,8 @@ fn nested_subbatch_batch_followed() {
     // Nested SubBatch: BatchOp Batch -> SubBatchOp field batch -> nested
     // BatchRequest whose queries map carries 1001 duplicate aliases.
     let nested = nested_batch(&MAP16_1001, &repeated(&e(), 1001));
-    let mut stream = root_queries_one(&root_execute_queries(), &[0xa3, 0x73, 0x75, 0x62]);
+    // The queries map key is numeric op slot 0.
+    let mut stream = root_queries_one(&root_execute_queries(), &[0x00]);
     stream.extend(subbatch_query_entry(&nested));
     expect_cap(
         &mut failures,
@@ -381,7 +383,7 @@ fn nested_subbatch_batch_followed() {
 
     // The same shape with exactly 1000 nested aliases is accepted.
     let nested_ok = nested_batch(&MAP16_1000, &repeated(&e(), 1000));
-    let mut stream_ok = root_queries_one(&root_execute_queries(), &[0xa3, 0x73, 0x75, 0x62]);
+    let mut stream_ok = root_queries_one(&root_execute_queries(), &[0x00]);
     stream_ok.extend(subbatch_query_entry(&nested_ok));
     expect(
         &mut failures,
@@ -405,7 +407,7 @@ fn nested_for_each_batch_followed() {
     // BatchRequest; fields over and bind_row are skipped, never descended
     // into.
     let nested = nested_batch(&MAP16_1001, &repeated(&e(), 1001));
-    let mut stream = root_queries_one(&root_execute_queries(), &[0xa1, 0x66]);
+    let mut stream = root_queries_one(&root_execute_queries(), &[0x00]);
     stream.extend(foreach_query_entry(&nested));
     expect_cap(
         &mut failures,
@@ -416,7 +418,7 @@ fn nested_for_each_batch_followed() {
 
     // The same shape with exactly 1000 nested aliases is accepted.
     let nested_ok = nested_batch(&MAP16_1000, &repeated(&e(), 1000));
-    let mut stream_ok = root_queries_one(&root_execute_queries(), &[0xa1, 0x66]);
+    let mut stream_ok = root_queries_one(&root_execute_queries(), &[0x00]);
     stream_ok.extend(foreach_query_entry(&nested_ok));
     expect(
         &mut failures,
@@ -442,7 +444,7 @@ fn tx_execute_batch_field3_followed() {
     over.extend(repeated(&e(), 1001));
     expect_cap(
         &mut failures,
-        "TxExecute 1001 aliases refused",
+        "TxExecute 1001 operation slots refused",
         &validate_numeric_request_caps(&over),
         AliasCollection::Queries,
     );
@@ -453,7 +455,7 @@ fn tx_execute_batch_field3_followed() {
     at.extend(repeated(&e(), 1000));
     expect(
         &mut failures,
-        "TxExecute 1000 aliases accepted",
+        "TxExecute 1000 operation slots accepted",
         &validate_numeric_request_caps(&at),
         &Ok(()),
     );
@@ -521,10 +523,11 @@ fn interner_epoch_maps_capped() {
 fn return_only_arrays_capped() {
     let mut failures = Vec::new();
 
-    // 1000 alias strings accepted.
+    // `return_only` carries operation slots in this numeric schema; each
+    // repeated slot occurrence is counted toward the cap.
     let mut at_cap = root_execute_return_only();
     at_cap.extend_from_slice(&ARRAY16_1000);
-    at_cap.extend(repeated(&[0xa1, 0x61], 1000));
+    at_cap.extend(repeated(&[0x00], 1000));
     expect(
         &mut failures,
         "return_only 1000 accepted",
@@ -532,10 +535,11 @@ fn return_only_arrays_capped() {
         &Ok(()),
     );
 
-    // 1001 alias strings refused before typed decode.
+    // Numeric `QueryEntry` operation slots are not aliases. Repeated values
+    // still exercise the array occurrence-cap pressure.
     let mut over_cap = root_execute_return_only();
     over_cap.extend_from_slice(&ARRAY16_1001);
-    over_cap.extend(repeated(&[0xa1, 0x61], 1001));
+    over_cap.extend(repeated(&[0x00], 1001));
     expect_cap(
         &mut failures,
         "return_only 1001 refused",
@@ -573,14 +577,22 @@ fn return_only_arrays_capped() {
 fn record_data_map_is_not_capped() {
     let mut failures = Vec::new();
 
-    // Record-data negative control: 1001 keys `f -> 0` inside an Insert
-    // record map pass alias preflight; keys are data, never protocol ids.
+    // Record-data negative control: 1001 distinct canonical BIN field keys
+    // with minimal scalar values inside an Insert record map pass alias
+    // preflight; these storage keys are data, never protocol ids.
     let data_map = {
         let mut bytes = MAP16_1001.to_vec();
-        bytes.extend(repeated(&[0xa1, 0x66, 0x00], 1001));
+        for field_id in 1..=1001u16 {
+            if field_id < 256 {
+                bytes.extend_from_slice(&[0xc4, 0x01, field_id as u8]);
+            } else {
+                bytes.extend_from_slice(&[0xc4, 0x02, field_id as u8, (field_id >> 8) as u8]);
+            }
+            bytes.push(0x00);
+        }
         bytes
     };
-    let mut stream = root_queries_one(&root_execute_queries(), &[0xa1, 0x66]);
+    let mut stream = root_queries_one(&root_execute_queries(), &[0x00]);
     stream.extend(insert_record_query_entry(&data_map));
     expect(
         &mut failures,
@@ -677,17 +689,12 @@ fn typed_malformed_shapes() {
     );
 
     // Second entry in a BatchOp external-enum map: the parser reaches BatchOp
-    // through QueryEntry field op, then finds the two-entry enum map
-    // {Batch: nil, ForEach: nil} — Malformed, not unknown-field skipping.
-    // 21 bytes: root prefix 11 + queries fixmap1 marker 1 + alias "a" 2
-    // + QueryEntry fixmap1 marker + op field id 2 + BatchOp map2 marker
-    // + two (id, nil) pairs 5.
+    // The queries map has numeric operation-slot key 0; then BatchOp
     let second_op_entry = [
         root_execute_queries().as_slice(),
         &[
-            0x81, // queries fixmap1: one entry
-            0xa1,
-            0x61,                   // alias "a"
+            0x81,                   // queries fixmap1: one entry
+            0x00,                   // operation slot 0
             0x81,                   // QueryEntry fixmap1: op only
             id(IDS.query_entry_op), // field 0: op
             0x82,                   // BatchOp external-enum map2
@@ -698,7 +705,7 @@ fn typed_malformed_shapes() {
         ],
     ]
     .concat();
-    assert_eq!(second_op_entry.len(), 21);
+    assert_eq!(second_op_entry.len(), 20);
     expect_error(
         &mut failures,
         "second BatchOp enum entry",
@@ -723,7 +730,7 @@ fn raw_depth_error_is_preserved() {
     // must keep DepthExceeded. The nested chain key is the `BatchRequest.id`
     // field id from the IDS table (an id-shaped byte derived from the table,
     // never interpreted by the skip).
-    let mut deep = root_queries_one(&root_execute_queries(), &[0xa1, 0x66]);
+    let mut deep = root_queries_one(&root_execute_queries(), &[0x00]);
     deep.extend_from_slice(&[
         0x82,
         id(IDS.query_entry_op),
@@ -782,15 +789,14 @@ fn minimal_empty_key_flood_cap_dominates_truncation() {
     let mut failures = Vec::new();
 
     // Byte recount: root prefix 11 + map16 header 3 + 1000 * 6 = 6014 at the
-    // boundary; the truncated flood adds only the 1001st alias key `a0`
+    // boundary; the truncated flood adds only numeric operation slot 0
     // (1 byte) for 6015 bytes total.
     let mut at_cap = root_execute_queries();
     at_cap.extend_from_slice(&MAP16_1000);
     at_cap.extend(repeated(&minimal_entry(), 1000));
     assert_eq!(at_cap.len(), 6014);
 
-    // Cap boundary: 1000 minimally encoded entries (empty-string alias key +
-    // the 5-byte minimal QueryEntry) accepted.
+    // Cap boundary: 1000 minimal entries (operation-slot key + the 5-byte QueryEntry) accepted.
     expect(
         &mut failures,
         "1000 minimal entries accepted",
@@ -799,7 +805,7 @@ fn minimal_empty_key_flood_cap_dominates_truncation() {
     );
 
     // Minimal empty-key flood: the queries map declares 1001 entries, 1000
-    // complete 6-byte entries follow, and only the 1001st key `a0` is
+    // complete entries follow, and only the 1001st numeric op slot 0 is
     // physically present with no value. The 1001 keys are physically
     // present, so the alias cap must be reported before the missing 1001st
     // value is requested; the conservative minimum-bytes container check
@@ -807,7 +813,7 @@ fn minimal_empty_key_flood_cap_dominates_truncation() {
     let mut flood = root_execute_queries();
     flood.extend_from_slice(&MAP16_1001);
     flood.extend(repeated(&minimal_entry(), 1000));
-    flood.push(0xa0);
+    flood.push(0x00); // 1001st key: numeric op slot 0
     assert_eq!(flood.len(), 6015);
     expect_cap(
         &mut failures,
@@ -827,15 +833,15 @@ fn minimal_empty_key_flood_cap_dominates_truncation() {
 fn alias_cap_stops_cursor_before_1001st_value() {
     let mut failures = Vec::new();
 
-    // 1001 physically complete query keys with 1000 valid entries, then the
-    // 1001st key followed by a malformed `0xc1` marker and a huge trailing
+    // 1001 physically complete numeric operation-slot keys with 1000 valid
+    // entries, then the 1001st key followed by a malformed `0xc1` marker and a huge trailing
     // suffix. The alias pass must stop immediately after the 1001st key and
     // return AliasCapExceeded(Queries) without reading the value or suffix.
     let mut stream = root_execute_queries();
     stream.extend_from_slice(&MAP16_1001);
     stream.extend(repeated(&minimal_entry(), 1000));
     assert_eq!(stream.len(), 6014);
-    stream.push(0xa0); // 1001st complete alias key: empty string
+    stream.push(0x00); // 1001st key: numeric operation slot 0
     let key_end = stream.len(); // 6015
     stream.push(0xc1); // malformed value marker after the key
     stream.extend(repeated(&[0xcb; 8], 64)); // huge suffix never read
@@ -906,10 +912,10 @@ fn depth_before_cap_is_enforced_by_alias_walk() {
     // alias keys (no full suffix scan).
     let mut stream = root_execute_queries();
     stream.extend_from_slice(&MAP16_1001);
-    // Entry 1: alias "a", then QueryEntry {op: {CancelTx: 0},
+    // Entry 1 key is numeric op slot 0, followed by QueryEntry {op: ...
     // when: <256-deep map chain>} — both fields table-known; the `when`
     // value is skipped opaquely, and op precedes when in field order.
-    stream.extend_from_slice(&[0xa1, 0x61]);
+    stream.extend_from_slice(&[0x00]); // numeric operation slot 0
     stream.extend_from_slice(&[
         0x82,                   // QueryEntry map2: two fields
         id(IDS.query_entry_op), // field 0: op
