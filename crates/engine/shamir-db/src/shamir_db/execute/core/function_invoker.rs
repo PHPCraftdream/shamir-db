@@ -4,8 +4,7 @@ use crate::access::Actor;
 use crate::query::batch::{BatchError, FunctionInvoker};
 use crate::query::read::QueryResult;
 use crate::types::common::TMap;
-use shamir_query_types::read::query_result::QueryResultValue;
-use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::{OpSlot, QueryResultValue};
 
 use super::super::shamir_db::ShamirDb;
 use super::helpers::{filter_value_to_query_value, query_value_to_dval};
