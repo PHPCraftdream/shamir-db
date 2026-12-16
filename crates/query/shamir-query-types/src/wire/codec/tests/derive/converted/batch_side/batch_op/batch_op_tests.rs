@@ -444,8 +444,15 @@ fn batch_op_samples_cover_every_snapshot_variant_with_ids_and_bytes() {
         let named = rmp_serde::to_vec_named(value);
         let named_only_refusal = matches!(
             *variant,
-            "Read" | "Update" | "Set" | "Delete" | "CreateIndex" | "AddSchemaRule"
-                | "RemoveSchemaRule" | "Batch" | "ForEach"
+            "Read"
+                | "Update"
+                | "Set"
+                | "Delete"
+                | "CreateIndex"
+                | "AddSchemaRule"
+                | "RemoveSchemaRule"
+                | "Batch"
+                | "ForEach"
         );
         if named_only_refusal || *variant == "Insert" {
             match named {

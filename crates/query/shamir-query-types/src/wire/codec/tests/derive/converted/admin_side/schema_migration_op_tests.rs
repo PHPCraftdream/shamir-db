@@ -341,7 +341,10 @@ fn schema_migration_op_named_forms_are_refused_and_numeric_roundtrips_cover_all_
         assert_eq!(name, expected_name);
         let named = rmp_serde::to_vec_named(value);
         assert!(wire_encode(value).is_ok(), "{name}: numeric serialization");
-        if matches!(*name, "CreateTable" | "SetTableSchema" | "AddSchemaRule" | "RemoveSchemaRule") {
+        if matches!(
+            *name,
+            "CreateTable" | "SetTableSchema" | "AddSchemaRule" | "RemoveSchemaRule"
+        ) {
             if let Ok(named) = named {
                 assert!(wire_decode::<SchemaMigrationOp>(&named).is_err(), "{name}");
             }
