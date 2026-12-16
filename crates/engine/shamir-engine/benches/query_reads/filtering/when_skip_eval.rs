@@ -107,7 +107,7 @@ use shamir_storage::error::DbResult;
 use shamir_storage::storage_in_memory::InMemoryRepo;
 use shamir_types::access::{AccessError, Action, Actor, ResourcePath};
 use shamir_types::types::common::{new_map, new_map_wc};
-use shamir_types::types::value::{InnerValue, QueryValue};
+use shamir_types::types::value::InnerValue;
 
 /// Bench-only always-allow [`AccessGate`] (#1199): this bench measures
 /// execution mechanics, not the authorization seam, so the bypass is an
@@ -247,7 +247,7 @@ fn build_read_batch(n: usize, skip_half: bool, scope: Rc<dyn FieldResolver>) -> 
         );
     }
     BatchRequest {
-        id: QueryValue::Int(1),
+        id: 1,
         name: None,
         transactional: false,
         isolation: None,

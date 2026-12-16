@@ -15,7 +15,7 @@ use shamir_storage::error::DbError;
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::Store;
 use shamir_tx::{ChangelogStore, MvccStore, RepoTxGate};
-use shamir_types::types::common::new_map;
+use shamir_types::types::common::{new_map, TMap};
 
 struct CountingAllocator;
 
@@ -98,12 +98,16 @@ async fn empty_pagination_and_journal_preallocations_are_bounded() {
     let order = OrderBy::asc(FieldTarget::Source(
         IdPath::new(vec![FieldId::new(score_id).unwrap()]).unwrap(),
     ));
+    // TopKHeap::new now takes the interner and the output-slot key map; the
+    // heap is never pushed to below, so an empty slot map preserves the
+    // original empty-heap / bounded-preallocation accounting.
+    let slot_keys: TMap<u64, String> = new_map();
 
     LARGEST.store(0, Ordering::Relaxed);
     COUNTING.store(true, Ordering::Relaxed);
     let guard = CountingGuard;
     for (skip, take) in [(0, usize::MAX), (usize::MAX, 1), (usize::MAX, usize::MAX)] {
-        let heap = TopKHeap::new(&order, skip, take, false);
+        let heap = TopKHeap::new(&order, interner, &slot_keys, skip, take, false);
         assert!(heap.is_empty());
         assert!(heap.into_sorted().0.is_empty());
     }
