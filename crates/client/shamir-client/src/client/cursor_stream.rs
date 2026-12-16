@@ -130,8 +130,29 @@ async fn step<'a>(
                 db,
                 query,
                 page_size,
+                scopes,
             } => {
-                let req = create_cursor(db, *query, page_size, scopes);
+                // The caller supplies the §B.6 scope fence (the client has no
+                // independent incarnation source — owner decision pending);
+                // the builder derives the wire scopes from the fence's
+                // first (repo, incarnation) pair.
+                let Some(fence) = scopes.first() else {
+                    return Some((
+                        Err(ClientError::Protocol(
+                            "scope fence must name at least one repo".to_owned(),
+                        )),
+                        State::Exhausted,
+                    ));
+                };
+                let Ok(incarnation) = <[u8; 16]>::try_from(fence.incarnation.as_slice()) else {
+                    return Some((
+                        Err(ClientError::Protocol(
+                            "scope fence incarnation must be 16 bytes".to_owned(),
+                        )),
+                        State::Exhausted,
+                    ));
+                };
+                let req = create_cursor(db, *query, page_size, &fence.repo, incarnation);
                 match client.roundtrip(&req).await {
                     Ok(DbResponse::CursorPage {
                         cursor_id,

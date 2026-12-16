@@ -2,7 +2,7 @@
 //! wire bodies (wire-dict-3, client side).
 
 use shamir_query_types::batch::{BatchOp, BatchRequest};
-use shamir_query_types::read::query_record::ProducerRole;
+use shamir_query_types::read::query_record::{ProducerRole, QueryRecord};
 use shamir_query_types::read::select::SelectItem;
 use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::preflight::BodyCodec;

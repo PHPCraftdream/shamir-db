@@ -179,8 +179,8 @@ async fn valid_receipt_is_accepted() {
 
 #[tokio::test]
 async fn missing_alias_is_exact_static_refusal() {
-    let valid_reply =
-        QueryRecord::TypedReply(Box::new(TypedReplyDto::ExportStatusReceipt(ExportStatusReceipt {
+    let valid_reply = QueryRecord::TypedReply(Box::new(TypedReplyDto::ExportStatusReceipt(
+        ExportStatusReceipt {
             export_id: "job-1".into(),
             phase: ExportPhase::Exporting,
             sections: 2,
@@ -188,7 +188,8 @@ async fn missing_alias_is_exact_static_refusal() {
             bytes: 4096,
             artifact_name: None,
             failure: None,
-        })));
+        },
+    )));
     let err = scripted_status(batch_with(SLOT_OTHER, valid_reply))
         .await
         .expect_err("missing slot must refuse");
@@ -262,19 +263,17 @@ async fn two_records_are_exact_static_refusal() {
         .results
         .get_mut(&shamir_query_types::read::OpSlot(0))
         .expect("seeded result");
-    result
-        .records
-        .push(QueryRecord::TypedReply(Box::new(
-            TypedReplyDto::ExportStatusReceipt(ExportStatusReceipt {
-                export_id: "job-1".into(),
-                phase: ExportPhase::Exporting,
-                sections: 2,
-                items: 40,
-                bytes: 4096,
-                artifact_name: None,
-                failure: None,
-            },
-        ))));
+    result.records.push(QueryRecord::TypedReply(Box::new(
+        TypedReplyDto::ExportStatusReceipt(ExportStatusReceipt {
+            export_id: "job-1".into(),
+            phase: ExportPhase::Exporting,
+            sections: 2,
+            items: 40,
+            bytes: 4096,
+            artifact_name: None,
+            failure: None,
+        }),
+    )));
     let err = scripted_status(reply)
         .await
         .expect_err("two records must refuse");

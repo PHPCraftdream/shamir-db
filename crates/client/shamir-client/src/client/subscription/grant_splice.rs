@@ -9,6 +9,7 @@
 //! projection keeps the legacy `as i64` cast and is never a source of
 //! ids.
 
+use shamir_collections::TMap;
 use shamir_query_types::subscription_wire::CheckedGrant;
 use shamir_types::types::value::QueryValue;
 
@@ -49,14 +50,63 @@ pub(crate) fn splice_named_grant_values(
     Ok(patched)
 }
 
-/// The named projection bytes of one checked grant (reuses the shared
-/// `to_named_value` projection — no second projection here).
+/// The named projection bytes of one checked grant. The typed
+/// `to_named_value` projection was removed from the wire crate with the
+/// typed `error: WireFault`; the client keeps the string-keyed named
+/// projection here (the generic numeric decode accepts only string-keyed
+/// `Value` maps in a value slot), rendering a typed refusal fault through
+/// the shared [`crate::error::render_fault`] prose — the projected slot
+/// is overwritten with the typed grant union right after decode by
+/// [`super::super::api::request::grant_projection::project_checked_grants`],
+/// so this projection only has to be decodable, not authoritative.
 fn named_bytes(grant: &CheckedGrant) -> Result<Vec<u8>, ClientError> {
     let value: QueryValue = match grant {
-        CheckedGrant::Subscribe(grant) => grant.to_named_value(),
-        CheckedGrant::Unsubscribe(grant) => grant.to_named_value(),
+        CheckedGrant::Subscribe(grant) => {
+            let mut map = TMap::default();
+            map.insert(String::from("subscription_grant"), QueryValue::Bool(true));
+            // Legacy producer cast; the numeric contract keeps the u64 exact.
+            map.insert(
+                String::from("sources_count"),
+                QueryValue::Int(grant.sources_count as i64),
+            );
+            if let Some(sub) = grant.sub {
+                map.insert(String::from("sub"), QueryValue::Int(sub as i64));
+            }
+            if let Some(fault) = &grant.error {
+                map.insert(String::from("error"), QueryValue::Str(fault_text(fault)));
+            }
+            QueryValue::Map(map)
+        }
+        CheckedGrant::Unsubscribe(grant) => {
+            let mut map = TMap::default();
+            map.insert(String::from("unsubscribe_grant"), QueryValue::Bool(true));
+            map.insert(String::from("sub_id"), QueryValue::Int(grant.sub_id as i64));
+            QueryValue::Map(map)
+        }
     };
     rmp_serde::to_vec_named(&value).map_err(ClientError::Encode)
+}
+
+/// Local prose rendering of a typed refusal fault (stable code plus the
+/// structured detail, no server text).
+fn fault_text(fault: &shamir_query_types::wire::WireFault) -> String {
+    let (code, detail) = crate::error::render_fault(fault);
+    if detail.is_empty() {
+        code
+    } else {
+        format!("{code}:{detail}")
+    }
+}
+
+/// Local prose rendering of a typed refusal fault (stable code plus the
+/// structured detail, no server text).
+fn fault_text(fault: &shamir_query_types::wire::WireFault) -> String {
+    let (code, detail) = crate::error::render_fault(fault);
+    if detail.is_empty() {
+        code
+    } else {
+        format!("{code}:{detail}")
+    }
 }
 
 /// Offset and length of `results[slot].value` inside `body`; `None`
