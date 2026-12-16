@@ -6,7 +6,7 @@ use std::fmt;
 
 use crate::read::filter::{FilterExpr, FilterExprOp, FilterValue};
 use crate::read::FieldTarget;
-use crate::wire::codec::{is_wire_mode, IndexedKeys, WireCodec};
+use crate::wire::codec::{is_wire_mode, serialize_indexed, WireCodec};
 
 /// Simple expressions (for future expansion)
 #[derive(Debug, Clone, PartialEq)]
@@ -92,7 +92,7 @@ impl Serialize for SelectExpr {
             Self::Field { path } => Repr::Field { path },
             Self::Literal { value } => Repr::Literal { value },
         };
-        repr.serialize(IndexedKeys(serializer))
+        serialize_indexed(&repr, serializer)
     }
 }
 

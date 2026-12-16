@@ -8,7 +8,7 @@ use crate::read::IdPath;
 use crate::wire::codec::external_enum::{
     EXTERNAL_ENUM_INVALID_IDENTIFIER, EXTERNAL_ENUM_INVALID_SHAPE, EXTERNAL_ENUM_MULTIPLE_ENTRIES,
 };
-use crate::wire::codec::{is_wire_mode, IndexedKeys};
+use crate::wire::codec::{is_wire_mode, serialize_indexed};
 
 /// Aggregation functions
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,7 +46,7 @@ impl Serialize for AggregateField {
             Self::Field(path) => Repr::Field(path),
             Self::All => Repr::All,
         };
-        repr.serialize(IndexedKeys(serializer))
+        serialize_indexed(&repr, serializer)
     }
 }
 

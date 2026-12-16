@@ -13,6 +13,15 @@ use std::io::Cursor;
 pub struct IndexedKeys<S>(pub S);
 struct IndexedValue<'a, T: ?Sized>(&'a T);
 
+/// Serializes `value` through the indexed-keys adapter, so hand-written wire
+/// types never construct the adapter outside the codec.
+pub(crate) fn serialize_indexed<T: Serialize + ?Sized, S: Serializer>(
+    value: &T,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    value.serialize(IndexedKeys(serializer))
+}
+
 impl<T: Serialize + ?Sized> Serialize for IndexedValue<'_, T> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         self.0.serialize(IndexedKeys(serializer))

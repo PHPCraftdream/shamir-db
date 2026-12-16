@@ -6,7 +6,7 @@ use std::fmt;
 
 use crate::filter::FilterValue;
 use crate::read::{AggFunc, AggregateField, FieldTarget, OutputSlot, SelectExpr};
-use crate::wire::codec::{is_wire_mode, IndexedKeys};
+use crate::wire::codec::{is_wire_mode, serialize_indexed};
 
 /// Called only for a present field; absent input remains None.
 /// Deserialize FilterValue directly so JSON null / MessagePack nil become
@@ -97,7 +97,7 @@ impl Serialize for SelectItem {
             Self::Function { name, args, alias } => Repr::Function { name, args, alias },
             Self::Expression { expr, alias } => Repr::Expression { expr, alias },
         };
-        repr.serialize(IndexedKeys(serializer))
+        serialize_indexed(&repr, serializer)
     }
 }
 
@@ -354,11 +354,13 @@ impl Serialize for Select {
             #[serde(default)]
             distinct: bool,
         }
-        Repr {
-            items: &self.items,
-            distinct: self.distinct,
-        }
-        .serialize(IndexedKeys(serializer))
+        serialize_indexed(
+            &Repr {
+                items: &self.items,
+                distinct: self.distinct,
+            },
+            serializer,
+        )
     }
 }
 

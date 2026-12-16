@@ -33,7 +33,7 @@
 # [counters] class<TAB>live rows; must equal the live rows of [identities].
 [counters]
 acceptor	17
-emitter	21
+emitter	20
 fixture	4
 selector	9
 # [identities] the legacy named-network identities, OBSERVED at this baseline.
@@ -71,7 +71,7 @@ acceptor	rust-client-api	DbResponse	s2c	-	client_decode_db_response	-	rust-clien
 acceptor	rust-client-grant	QueryResult.value	s2c	-	grant_reader_sniff	-	rust-client	crates/client/shamir-client/src/client/subscription/grant_reader.rs	sniff_root	live
 acceptor	token-ws	DbRequest	c2s	-	token_loop_named_decode	-	token-ws-server	crates/server/shamir-sync/src/sync/connection/token_ws/token_loop.rs	BodyCodec::Named	retired
 acceptor	ts-client	QueryResult.value	s2c	-	namedGrantFromValue	-	ts-sdk	crates/client/shamir-client-ts/src/core/support/wire-dict/adapters/impl/c4k/subscription/grant.ts	namedGrantFromValue	live
-emitter	builder-public	BatchRequest	c2s	Batch::to_msgpack	-	-	builder-callers	crates/query/shamir-query-builder/src/batch/batch_refs.rs	to_vec_named	live
+emitter	builder-public	BatchRequest	c2s	Batch::to_msgpack	-	-	builder-callers	crates/query/shamir-query-builder/src/batch/batch_refs.rs	to_vec_named	retired
 emitter	client-dial	DbRequest	c2s	encode_named_into	-	-	server-db-handler	crates/client/shamir-client/src/client/api/codec.rs	encode_named_into	live
 emitter	db-body	DbResponse	s2c	encode_reply_named	-	-	rust-client	crates/query/shamir-query-types/src/wire/preflight/reply/encode.rs	to_vec_named	live
 emitter	db-rest	DbResponse	s2c	http_rest_encode_reply	-	-	rest-client	crates/server/shamir-server-security/src/security/perimeter/http_rest/executor.rs	BodyCodec::Named	retired

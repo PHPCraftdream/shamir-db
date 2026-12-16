@@ -302,8 +302,7 @@ struct IndexedInsertValue<'a, T>(&'a T);
 
 impl<T: Serialize> Serialize for IndexedInsertValue<'_, T> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.0
-            .serialize(crate::wire::codec::IndexedKeys(serializer))
+        crate::wire::codec::serialize_indexed(self.0, serializer)
     }
 }
 

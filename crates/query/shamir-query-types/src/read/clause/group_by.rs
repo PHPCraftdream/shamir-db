@@ -6,7 +6,7 @@ use std::fmt;
 
 use crate::filter::Filter;
 use crate::read::{IdPath, OutputSlot};
-use crate::wire::codec::{is_wire_mode, IndexedKeys};
+use crate::wire::codec::{is_wire_mode, serialize_indexed};
 
 /// GROUP BY clause
 #[derive(Debug, Clone, PartialEq)]
@@ -50,12 +50,14 @@ impl Serialize for GroupBy {
             having: Option<&'a Filter>,
             output_slots: &'a [OutputSlot],
         }
-        Repr {
-            fields: &self.fields,
-            having: self.having.as_ref(),
-            output_slots: &self.output_slots,
-        }
-        .serialize(IndexedKeys(serializer))
+        serialize_indexed(
+            &Repr {
+                fields: &self.fields,
+                having: self.having.as_ref(),
+                output_slots: &self.output_slots,
+            },
+            serializer,
+        )
     }
 }
 
