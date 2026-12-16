@@ -1,14 +1,17 @@
 //! Per-call interactive deadlines and caller-owned rollback compatibility.
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use shamir_query_builder::batch::Batch;
-use shamir_query_builder::dict::{DictError, FieldResolver};
+use shamir_query_builder::dict::FieldResolver;
 use shamir_query_builder::query::Query;
-use shamir_query_builder::write::{doc, insert};
+use shamir_query_builder::write::{doc, insert, LocalFieldDictionary};
 use shamir_query_types::batch::BatchLimits;
-use shamir_query_types::read::{FieldId, OpSlot};
+use shamir_query_types::read::{FieldId, OpSlot, QueryRecord};
 use shamir_types::access::Actor;
+use shamir_types::core::interner::{InternerKey, TouchInd};
+use shamir_types::record_view::RecordView;
 
 use crate::query::batch::interactive_tx::execute_in_open_tx_with_scope;
 use crate::query::batch::{
@@ -43,29 +46,42 @@ impl BatchResolver for TxTestResolver {
 
 // ── field-id dictionary scope ───────────────────────────────────────
 
-/// Deterministic test dictionary: every spelling maps to a stable nonzero
-/// `FieldId` (FNV-1a), mirroring a repo-published dump without network I/O.
-#[derive(Debug, Clone, Copy, Default)]
-struct TestDict;
-
-fn fid(name: &str) -> FieldId {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in name.bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    FieldId::new(hash).expect("FNV-1a hash must be nonzero")
+/// Interner-backed dictionary for the REAL `users` table: touch/persist the
+/// `name` spelling and publish its interner key id as the [`FieldId`] scope,
+/// so the built records carry IDs that match the table's published
+/// dictionary (the write boundary refuses unregistered IDs).
+async fn users_interner_scope(repo: &RepoInstance) -> Rc<LocalFieldDictionary> {
+    let tbl = repo.get_table("users").await.unwrap();
+    let interner = tbl.interner().get().await.unwrap();
+    let mut dict = LocalFieldDictionary::new();
+    let id = match interner.touch_ind("name").unwrap() {
+        TouchInd::Exists(k) | TouchInd::New(k) => k.id(),
+    };
+    dict.touch("name", FieldId::new(id).expect("interner ids are nonzero"))
+        .unwrap();
+    tbl.interner().persist().await.unwrap();
+    Rc::new(dict)
 }
 
-impl FieldResolver for TestDict {
-    fn field(&self, name: &str) -> Result<FieldId, DictError> {
-        Ok(fid(name))
+// `Batch::build` negotiates `ResultEncoding::Id`, so read rows arrive as
+// `QueryRecord::IdBytes` — opaque id-keyed msgpack; the named getters read
+// name-keyed rows and would return `None` on every ID row. Decode through
+// the real [`RecordView`] and look `name` up by its actual [`FieldId`] from
+// the same interner-backed scope that built the request.
+fn id_row_name(record: &QueryRecord, scope: &LocalFieldDictionary) -> Option<String> {
+    let name_id = scope
+        .field("name")
+        .expect("name must resolve in the interner-backed scope")
+        .get();
+    match record {
+        QueryRecord::IdBytes(bytes) => {
+            let view = RecordView::new(bytes).expect("IdBytes row must be valid id-keyed msgpack");
+            view.get_str(InternerKey::new(name_id)).map(str::to_owned)
+        }
+        other => panic!(
+            "ResultEncoding::Id rows must be QueryRecord::IdBytes, got {other:?}"
+        ),
     }
-}
-
-/// A fresh query bound to the test dictionary scope.
-fn q(table: &str) -> Query {
-    Query::from(table).with_scope(std::rc::Rc::new(TestDict))
 }
 
 #[tokio::test]
@@ -78,6 +94,7 @@ async fn fast_interactive_batch_keeps_tx_usable_and_rollback_discards_writes() {
     .await
     .unwrap();
     let resolver = TxTestResolver { repo: repo.clone() };
+    let scope = users_interner_scope(&repo).await;
     let (mut tx, guard) = open_interactive_tx(&repo.core, shamir_tx::IsolationLevel::Snapshot)
         .await
         .unwrap();
@@ -88,7 +105,7 @@ async fn fast_interactive_batch_keeps_tx_usable_and_rollback_discards_writes() {
         .try_insert(
             "ins",
             insert("users").row(doc().set("name", "alice").unwrap()),
-            &TestDict,
+            scope.as_ref(),
         )
         .unwrap();
     let request = batch.build();
@@ -107,7 +124,12 @@ async fn fast_interactive_batch_keeps_tx_usable_and_rollback_discards_writes() {
     assert_eq!(response.results[&OpSlot(ins.slot())].records.len(), 1);
 
     let mut batch = Batch::new();
-    let rows = batch.try_query("rows", q("users")).unwrap();
+    let rows = batch
+        .try_query(
+            "rows",
+            Query::from("users").with_scope(Rc::clone(&scope) as Rc<dyn FieldResolver>),
+        )
+        .unwrap();
     let request = batch.build();
     let response = execute_in_open_tx(
         &request,
@@ -123,8 +145,11 @@ async fn fast_interactive_batch_keeps_tx_usable_and_rollback_discards_writes() {
     assert!(response.transaction.is_none(), "the same tx stays open");
     assert_eq!(response.results[&OpSlot(rows.slot())].records.len(), 1);
     assert_eq!(
-        response.results[&OpSlot(rows.slot())].records[0].get_value_str("name"),
-        Some("alice")
+        id_row_name(
+            &response.results[&OpSlot(rows.slot())].records[0],
+            &scope
+        ),
+        Some("alice".to_owned())
     );
 
     let (mut observer, observer_guard) =
@@ -186,6 +211,7 @@ async fn expired_interactive_deadline_returns_timeout_and_allows_caller_rollback
     .await
     .unwrap();
     let resolver = TxTestResolver { repo: repo.clone() };
+    let scope = users_interner_scope(&repo).await;
     let (mut tx, guard) = open_interactive_tx(&repo.core, shamir_tx::IsolationLevel::Snapshot)
         .await
         .unwrap();
@@ -196,7 +222,7 @@ async fn expired_interactive_deadline_returns_timeout_and_allows_caller_rollback
         .try_insert(
             "prior",
             insert("users").row(doc().set("name", "alice").unwrap()),
-            &TestDict,
+            scope.as_ref(),
         )
         .unwrap();
     let request = batch.build();
@@ -219,7 +245,7 @@ async fn expired_interactive_deadline_returns_timeout_and_allows_caller_rollback
         .try_insert(
             "expired",
             insert("users").row(doc().set("name", "bob").unwrap()),
-            &TestDict,
+            scope.as_ref(),
         )
         .unwrap();
     let request = batch.build();
@@ -244,7 +270,12 @@ async fn expired_interactive_deadline_returns_timeout_and_allows_caller_rollback
     // fresh per-call budget can still read the earlier staged write, and the
     // rejected insert has not run. The caller must now roll back the whole tx.
     let mut batch = Batch::new();
-    let rows = batch.try_query("rows", q("users")).unwrap();
+    let rows = batch
+        .try_query(
+            "rows",
+            Query::from("users").with_scope(Rc::clone(&scope) as Rc<dyn FieldResolver>),
+        )
+        .unwrap();
     let request = batch.build();
     let response = execute_in_open_tx(
         &request,
@@ -260,8 +291,11 @@ async fn expired_interactive_deadline_returns_timeout_and_allows_caller_rollback
     assert!(response.transaction.is_none());
     assert_eq!(response.results[&OpSlot(rows.slot())].records.len(), 1);
     assert_eq!(
-        response.results[&OpSlot(rows.slot())].records[0].get_value_str("name"),
-        Some("alice")
+        id_row_name(
+            &response.results[&OpSlot(rows.slot())].records[0],
+            &scope
+        ),
+        Some("alice".to_owned())
     );
     drop(tx);
     drop(guard);

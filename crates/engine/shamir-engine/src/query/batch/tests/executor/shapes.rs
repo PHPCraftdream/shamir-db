@@ -1,11 +1,11 @@
 use std::rc::Rc;
 
 use shamir_query_builder::batch::Batch;
-use shamir_query_builder::dict::{DictError, FieldResolver};
 use shamir_query_builder::query::Query;
 use shamir_query_builder::select;
 use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
+use shamir_query_builder::dict::FieldResolver;
 use shamir_query_types::filter::FilterValue;
 use shamir_query_types::read::{FieldId, FieldTarget, IdPath};
 use shamir_types::access::Actor;
@@ -17,42 +17,41 @@ use crate::query::batch::{
 
 use super::common::setup_metrics_resolver;
 
-/// Deterministic test dictionary: every spelling maps to a stable nonzero
-/// `FieldId` (FNV-1a), mirroring a repo-published dump without network I/O.
-#[derive(Debug, Clone, Copy, Default)]
-struct TestDict;
-
-fn fid(name: &str) -> FieldId {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in name.bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+/// Dictionary over the `users` table's REAL interner: touch every spelling
+/// the test seeds, filters or projects so the built records carry field IDs
+/// that MATCH the table's published dictionary (the write boundary refuses
+/// unregistered IDs).
+async fn users_scope(
+    resolver: &super::common::MetricsResolver,
+    fields: &[&str],
+) -> Rc<dyn FieldResolver> {
+    let table = resolver.db.get_table(&resolver.repo, "users").await.unwrap();
+    let interner = table.interner().get().await.unwrap();
+    let mut dict = write::LocalFieldDictionary::new();
+    for name in fields {
+        let key = interner.touch_ind(name).unwrap().into_key();
+        dict.touch(name, FieldId::new(key.id()).unwrap())
+            .expect("valid field id");
     }
-    FieldId::new(hash).expect("FNV-1a hash must be nonzero")
+    table.interner().persist().await.unwrap();
+    let scope: Rc<dyn FieldResolver> = Rc::new(dict);
+    scope
 }
 
-impl FieldResolver for TestDict {
-    fn field(&self, name: &str) -> Result<FieldId, DictError> {
-        Ok(fid(name))
-    }
+/// A fresh query bound to the interner-backed scope.
+fn q(table: &str, scope: &Rc<dyn FieldResolver>) -> Query {
+    Query::from(table).with_scope(Rc::clone(scope))
 }
 
-fn scope() -> Rc<dyn FieldResolver> {
-    Rc::new(TestDict)
-}
-
-/// A fresh query bound to the test dictionary scope.
-fn q(table: &str) -> Query {
-    Query::from(table).with_scope(scope())
-}
-
-fn aggregate_read(active: bool) -> Query {
-    let age = IdPath::new(vec![fid("age")]).expect("single segment is nonempty");
-    q("users")
-        .select([select::sum_of(
-            FilterValue::field_ref(FieldTarget::Source(age)),
-            0,
-        )])
+fn aggregate_read(scope: &Rc<dyn FieldResolver>, active: bool) -> Query {
+    // Build the aggregate's FieldTarget from the real scope: the `age`
+    // spelling resolves to the table interner's actual `FieldId`.
+    let age = scope
+        .field("age")
+        .expect("age must resolve in the interner-backed scope");
+    let age_path = IdPath::new(vec![age]).expect("single segment is nonempty");
+    q("users", scope)
+        .select([select::sum_of(FilterValue::field_ref(FieldTarget::Source(age_path)), 0)])
         .where_eq("active", active)
 }
 
@@ -61,6 +60,7 @@ fn aggregate_read(active: bool) -> Query {
 #[tokio::test]
 async fn executions_errors_and_time_are_accounted_by_shape() {
     let resolver = setup_metrics_resolver().await;
+    let scope = users_scope(&resolver, &["active", "age"]).await;
 
     let mut seed = Batch::new();
     seed.id(1);
@@ -68,7 +68,9 @@ async fn executions_errors_and_time_are_accounted_by_shape() {
         "seed",
         write::insert("users")
             .row(doc().set("active", true).unwrap().set("age", 5).unwrap())
-            .row(doc().set("active", true).unwrap().set("age", 6).unwrap()),
+            .row(doc().set("active", true).unwrap().set("age", 6).unwrap())
+            .build(&*scope)
+            .unwrap(),
     );
     execute_batch(&seed.build(), &resolver, None, None, Actor::System, "test")
         .await
@@ -79,8 +81,12 @@ async fn executions_errors_and_time_are_accounted_by_shape() {
 
     let mut reads = Batch::new();
     reads.id(2);
-    reads.try_query("on", aggregate_read(true)).unwrap();
-    reads.try_query("off", aggregate_read(false)).unwrap();
+    reads
+        .try_query("on", aggregate_read(&scope, true))
+        .unwrap();
+    reads
+        .try_query("off", aggregate_read(&scope, false))
+        .unwrap();
     execute_batch(&reads.build(), &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -100,13 +106,16 @@ async fn executions_errors_and_time_are_accounted_by_shape() {
     malformed.id(3);
     malformed.insert(
         "malformed",
-        write::insert("users").row(
-            doc()
-                .set("active", true)
-                .unwrap()
-                .set("age", "not a number")
-                .unwrap(),
-        ),
+        write::insert("users")
+            .row(
+                doc()
+                    .set("active", true)
+                    .unwrap()
+                    .set("age", "not a number")
+                    .unwrap(),
+            )
+            .build(&*scope)
+            .unwrap(),
     );
     execute_batch(
         &malformed.build(),
@@ -121,7 +130,7 @@ async fn executions_errors_and_time_are_accounted_by_shape() {
 
     let mut failing = Batch::new();
     failing.id(4);
-    failing.try_query("on", aggregate_read(true)).unwrap();
+    failing.try_query("on", aggregate_read(&scope, true)).unwrap();
     assert!(execute_batch(
         &failing.build(),
         &resolver,

@@ -1,15 +1,36 @@
 //! Tests for transactional batch execution (SI happy path, TxOutcome mapping).
 
+use std::rc::Rc;
+
 use shamir_query_builder::batch::Batch;
-use shamir_query_builder::write;
-use shamir_query_builder::write::doc;
+use shamir_query_builder::write::{self, doc, LocalFieldDictionary};
 use shamir_query_types::batch::TransactionStatus;
+use shamir_query_types::read::FieldId;
 use shamir_query_types::wire::{WireFault, WireFaultCode};
 use shamir_types::access::Actor;
+use shamir_types::core::interner::TouchInd;
 
 use crate::query::batch::execute_batch_unchecked as execute_batch;
 
 use super::super::common::TxTestResolver;
+
+// ── field-id dictionary scope ───────────────────────────────────────
+
+/// Builds a per-repo `LocalFieldDictionary` from the REAL `users` table
+/// interner: touches/persists only the `name` spelling the test writes and
+/// publishes its interner key id as the `FieldId` scope.
+async fn users_interner_scope(repo: &crate::repo::RepoInstance) -> Rc<LocalFieldDictionary> {
+    let tbl = repo.get_table("users").await.unwrap();
+    let interner = tbl.interner().get().await.unwrap();
+    let mut dict = LocalFieldDictionary::new();
+    let id = match interner.touch_ind("name").unwrap() {
+        TouchInd::Exists(k) | TouchInd::New(k) => k.id(),
+    };
+    dict.touch("name", FieldId::new(id).expect("interner ids are nonzero"))
+        .expect("valid field id");
+    tbl.interner().persist().await.unwrap();
+    Rc::new(dict)
+}
 
 // ============================================================================
 // execute_batch — transactional SI happy path
@@ -28,17 +49,21 @@ async fn execute_batch_transactional_si_happy_path() {
     .await
     .unwrap();
 
+    let scope = users_interner_scope(&repo).await;
+
     let resolver = TxTestResolver { repo: repo.clone() };
 
     let mut b = Batch::new();
     b.id(1);
     b.transactional();
-    b.insert(
+    b.try_insert(
         "ins",
         write::insert("users")
             .row(doc().set("name", "alice").unwrap())
             .row(doc().set("name", "bob").unwrap()),
-    );
+        scope.as_ref(),
+    )
+    .unwrap();
     let request = b.build();
 
     let response = execute_batch(&request, &resolver, None, None, Actor::System, "test")

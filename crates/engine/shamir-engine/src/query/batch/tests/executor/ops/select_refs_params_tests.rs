@@ -1,16 +1,28 @@
 //! B14 regressions: execution-local SELECT references and parameters.
+//!
+//! FK1 migration note: field spellings are lowered through a
+//! [`LocalFieldDictionary`] backed by the `rows` table's REAL interner
+//! (`touch_ind`), so every [`FieldId`] carried by seed rows, query/filter
+//! refs and projections matches the table's published dictionary. Under
+//! `Batch::build`'s `ResultEncoding::Id`, plain field projections come back
+//! as `QueryRecord::IdBytes` (opaque id-keyed msgpack), so assertions decode
+//! rows through [`RecordView`] with the actual interner IDs; aggregates and
+//! scalar functions fall back to name-keyed rows, which keep the named
+//! getters working.
 
 use std::rc::Rc;
 
 use shamir_query_builder::batch::Batch;
-use shamir_query_builder::dict::{DictError, FieldResolver};
+use shamir_query_builder::dict::FieldResolver;
 use shamir_query_builder::val::NavStepInput;
 use shamir_query_builder::{select, val, write, Query};
 use shamir_query_types::batch::{BatchLimits, BatchPlanner};
 use shamir_query_types::read::query_result::{QueryResultValue, QueryResultValueKind};
-use shamir_query_types::read::{FieldId, OpSlot};
+use shamir_query_types::read::{FieldId, OpSlot, QueryRecord};
 use shamir_storage::error::{DbError, DbResult};
 use shamir_types::access::Actor;
+use shamir_types::core::interner::InternerKey;
+use shamir_types::record_view::RecordView;
 use shamir_types::types::value::QueryValue;
 
 use crate::db_instance::db_instance::DbInstance;
@@ -20,51 +32,76 @@ use crate::repo::repo_types::BoxRepoFactory;
 use crate::repo::RepoConfig;
 use crate::table::{TableConfig, TableManager};
 
-// ── field-id dictionary scope ───────────────────────────────────────
+// ── interner-backed dictionary scope ────────────────────────────────
 
-/// Deterministic test dictionary: every spelling maps to a stable nonzero
-/// `FieldId` (FNV-1a), mirroring a repo-published dump without network I/O.
-#[derive(Debug, Clone, Copy, Default)]
-struct TestDict;
-
-fn fid(name: &str) -> FieldId {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in name.bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+/// Dictionary over the `rows` table's REAL interner: touch every spelling
+/// the test seeds, filters or projects so the built records carry field IDs
+/// that MATCH the table's published dictionary (the write boundary refuses
+/// unregistered IDs).
+async fn rows_scope(resolver: &Resolver, fields: &[&str]) -> Rc<dyn FieldResolver> {
+    let table = resolver.db.get_table("default", "rows").await.unwrap();
+    let interner = table.interner().get().await.unwrap();
+    let mut dict = write::LocalFieldDictionary::new();
+    for name in fields {
+        let key = interner.touch_ind(name).unwrap().into_key();
+        dict.touch(name, FieldId::new(key.id()).unwrap())
+            .expect("valid field id");
     }
-    FieldId::new(hash).expect("FNV-1a hash must be nonzero")
+    table.interner().persist().await.unwrap();
+    let scope: Rc<dyn FieldResolver> = Rc::new(dict);
+    scope
 }
 
-impl FieldResolver for TestDict {
-    fn field(&self, name: &str) -> Result<FieldId, DictError> {
-        Ok(fid(name))
-    }
+/// A fresh query bound to the interner-backed scope.
+fn q(table: &str, scope: &Rc<dyn FieldResolver>) -> Query {
+    Query::from(table).with_scope(Rc::clone(scope))
 }
 
-fn scope() -> Rc<dyn FieldResolver> {
-    Rc::new(TestDict)
-}
-
-/// A fresh query bound to the test dictionary scope.
-fn q(table: &str) -> Query {
-    Query::from(table).with_scope(scope())
-}
-
-/// Column reference resolved through the test dictionary scope.
-fn colf(name: &str) -> shamir_query_types::filter::FilterValue {
-    val::col(scope().as_ref(), name).expect("field must resolve")
+/// Column reference resolved through the interner-backed scope.
+fn colf(scope: &dyn FieldResolver, name: &str) -> shamir_query_types::filter::FilterValue {
+    val::col(scope, name).expect("field must resolve in the interner-backed scope")
 }
 
 /// Op-slot reference to row 0's field, resolved through the scope
 /// (the textual `"[0].m"` form's numeric-slot equivalent).
-fn qref_row0_field(op: u64, field: &str) -> shamir_query_types::filter::FilterValue {
+fn qref_row0_field(
+    op: u64,
+    scope: &dyn FieldResolver,
+    field: &str,
+) -> shamir_query_types::filter::FilterValue {
     val::qref(
         op,
-        scope().as_ref(),
-        [NavStepInput::Index(0), NavStepInput::Key(field.to_string())],
+        scope,
+        [
+            NavStepInput::Index(0),
+            NavStepInput::Key(field.to_string()),
+        ],
     )
-    .expect("field must resolve")
+    .expect("field must resolve in the interner-backed scope")
+}
+
+/// Decode a result row into its id-keyed [`RecordView`], asserting the real
+/// wire representation: `ResultEncoding::Id` rows must be
+/// [`QueryRecord::IdBytes`] and the bytes must be valid id-keyed msgpack.
+fn id_row_view(record: &QueryRecord) -> RecordView<'_> {
+    match record {
+        QueryRecord::IdBytes(bytes) => {
+            RecordView::new(bytes.as_ref()).expect("IdBytes row must be valid id-keyed msgpack")
+        }
+        other => panic!(
+            "ResultEncoding::Id rows must be QueryRecord::IdBytes, got {other:?}"
+        ),
+    }
+}
+
+/// ID-aware integer read: resolve `field` to its real [`FieldId`] via the
+/// interner-backed scope, then read that id-keyed slot from the decoded row.
+fn id_row_i64(view: &RecordView<'_>, scope: &dyn FieldResolver, field: &str) -> Option<i64> {
+    let key = scope
+        .field(field)
+        .expect("field must resolve in the interner-backed scope")
+        .get();
+    view.get_int(InternerKey::new(key))
 }
 
 struct Resolver {
@@ -88,7 +125,7 @@ impl BatchResolver for Resolver {
     }
 }
 
-async fn setup() -> Resolver {
+async fn setup() -> (Resolver, Rc<dyn FieldResolver>) {
     let db = DbInstance::with_repos(vec![RepoConfig {
         name: "default".into(),
         factory: BoxRepoFactory::in_memory(),
@@ -97,26 +134,34 @@ async fn setup() -> Resolver {
     .await
     .unwrap();
     let resolver = Resolver { db };
+    let scope = rows_scope(&resolver, &["v", "m"]).await;
     let mut seed = Batch::new();
     seed.insert(
         "seed",
         write::insert("rows")
-            .row(write::doc().set("v", 3).unwrap().set("m", 7).unwrap())
-            .build(&TestDict)
+            .row(
+                write::doc()
+                    .set("v", 3)
+                    .unwrap()
+                    .set("m", 7)
+                    .unwrap(),
+            )
+            .build(&*scope)
             .unwrap(),
     );
     execute_batch_unchecked(&seed.build(), &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
-    resolver
+    (resolver, scope)
 }
 
 /// Red before B14: SELECT contributes no DAG edge and evaluates with empty
-/// refs. SelectExpr cannot represent a QueryRef, so use the builder's
-/// FilterValue arithmetic tree inside a scalar SELECT slot.
+/// refs. Function SELECT items are not id-native, so their rows stay
+/// name-keyed under the function's own name; q1's plain field projection
+/// comes back id-keyed and is decoded through `RecordView`.
 #[tokio::test]
 async fn select_arithmetic_ref_is_staged_and_resolved() {
-    let resolver = setup().await;
+    let (resolver, scope) = setup().await;
     let mut batch = Batch::new();
     // Deliberately insert the consumer first: incidental insertion order
     // cannot hide a missing dependency. q2 is declared first (slot 0) and
@@ -124,10 +169,9 @@ async fn select_arithmetic_ref_is_staged_and_resolved() {
     let q2 = batch
         .try_query(
             "q2",
-            q("rows").select([select::func(
-                "total",
+            q("rows", &scope).select([select::func(
                 "math/max",
-                [val::add(colf("v"), qref_row0_field(1, "m"))],
+                [val::add(colf(&*scope, "v"), qref_row0_field(1, &*scope, "m"))],
                 0,
             )]),
         )
@@ -135,7 +179,7 @@ async fn select_arithmetic_ref_is_staged_and_resolved() {
     let q1 = batch
         .try_query(
             "q1",
-            q("rows").select([select::field(&TestDict, "m").unwrap()]),
+            q("rows", &scope).select([select::field(&*scope, "m").unwrap()]),
         )
         .unwrap();
     assert_eq!(q1.slot(), 1, "q1 must occupy the slot the q2 ref targets");
@@ -153,31 +197,25 @@ async fn select_arithmetic_ref_is_staged_and_resolved() {
         .unwrap();
     assert_eq!(response.results[&OpSlot(q2.slot())].records.len(), 1);
     assert_eq!(
-        response.results[&OpSlot(q2.slot())].records[0].get_value_i64("total"),
+        response.results[&OpSlot(q2.slot())].records[0].get_value_i64("math/max"),
         Some(10)
     );
+    // q1's field projection is id-native: decode through the real interner id.
+    let view = id_row_view(&response.results[&OpSlot(q1.slot())].records[0]);
+    assert_eq!(id_row_i64(&view, &*scope, "m"), Some(7));
 }
 
 #[tokio::test]
 async fn repeated_batch_select_query_ref_uses_current_execution() {
-    let resolver = setup().await;
+    let (resolver, scope) = setup().await;
     for (field, expected) in [("m", 7), ("v", 3)] {
         let mut batch = Batch::new();
         let q2 = batch
             .try_query(
                 "q2",
-                q("rows").select([select::func(
-                    "tag",
+                q("rows", &scope).select([select::func(
                     "math/max",
-                    [val::qref(
-                        1,
-                        scope().as_ref(),
-                        [
-                            NavStepInput::Index(0),
-                            NavStepInput::Key("value".to_string()),
-                        ],
-                    )
-                    .unwrap()],
+                    [qref_row0_field(1, &*scope, field)],
                     0,
                 )]),
             )
@@ -185,7 +223,7 @@ async fn repeated_batch_select_query_ref_uses_current_execution() {
         let q1 = batch
             .try_query(
                 "q1",
-                q("rows").select([select::field_as(&TestDict, field, 0).unwrap()]),
+                q("rows", &scope).select([select::field_as(&*scope, field, 0).unwrap()]),
             )
             .unwrap();
         assert_eq!(q1.slot(), 1, "q1 must occupy the slot the q2 ref targets");
@@ -193,14 +231,13 @@ async fn repeated_batch_select_query_ref_uses_current_execution() {
             execute_batch_unchecked(&batch.build(), &resolver, None, None, Actor::System, "test")
                 .await
                 .unwrap();
-        assert_eq!(response.results[&OpSlot(q1.slot())].records.len(), 1);
-        assert_eq!(
-            response.results[&OpSlot(q1.slot())].records[0].get_value_i64("value"),
-            Some(expected)
-        );
+        // q1's field projection is id-native: decode through the real
+        // interner id of the projected field.
+        let view = id_row_view(&response.results[&OpSlot(q1.slot())].records[0]);
+        assert_eq!(id_row_i64(&view, &*scope, field), Some(expected));
         assert_eq!(response.results[&OpSlot(q2.slot())].records.len(), 1);
         assert_eq!(
-            response.results[&OpSlot(q2.slot())].records[0].get_value_i64("tag"),
+            response.results[&OpSlot(q2.slot())].records[0].get_value_i64("math/max"),
             Some(expected)
         );
     }
@@ -208,14 +245,15 @@ async fn repeated_batch_select_query_ref_uses_current_execution() {
 
 /// Red before B14: both tags were Null. Exact per-iteration outputs also
 /// catch a projection/parameter snapshot reused from the first iteration.
+/// The function SELECT row stays name-keyed under the function's own name.
 #[tokio::test]
 async fn foreach_select_params_are_fresh_per_iteration() {
-    let resolver = setup().await;
+    let (resolver, _scope) = setup().await;
     let mut body = Batch::new();
     let tagged = body
         .try_query(
             "tagged",
-            q("rows").select([select::func("tag", "math/max", [val::param(0)], 0)]),
+            Query::from("rows").select([select::func("math/max", [val::param(0)], 0)]),
         )
         .unwrap();
     let mut outer = Batch::new();
@@ -241,22 +279,24 @@ async fn foreach_select_params_are_fresh_per_iteration() {
             .expect("each iteration must carry the body op's result");
         assert_eq!(result.records.len(), 1);
         let tag = result.records[0]
-            .get_value_owned("tag")
-            .expect("projected row must carry the tag");
+            .get_value_owned("math/max")
+            .expect("projected row must carry the function output");
         assert_eq!(tag, QueryValue::Int(expected));
     }
 }
 
 /// Red before B14: the function slot in aggregate.rs emitted Null even
 /// though q1 had completed. Also exercises GROUP BY's context forwarding.
+/// Aggregate/function rows fall back to name-keyed records (derived labels:
+/// `count` for COUNT(*), the function's own name for a scalar function).
 #[tokio::test]
 async fn aggregate_select_function_argument_resolves_query_ref() {
-    let resolver = setup().await;
+    let (resolver, scope) = setup().await;
     for grouped in [false, true] {
         let mut batch = Batch::new();
-        let mut query = q("rows").select([
+        let mut query = q("rows", &scope).select([
             select::count_all(0),
-            select::func("tag", "math/max", [qref_row0_field(1, "m")], 1),
+            select::func("math/max", [qref_row0_field(1, &*scope, "m")], 1),
         ]);
         if grouped {
             query = query.group_by("v");
@@ -265,7 +305,7 @@ async fn aggregate_select_function_argument_resolves_query_ref() {
         let q1 = batch
             .try_query(
                 "q1",
-                q("rows").select([select::field(&TestDict, "m").unwrap()]),
+                q("rows", &scope).select([select::field(&*scope, "m").unwrap()]),
             )
             .unwrap();
         assert_eq!(q1.slot(), 1, "q1 must occupy the slot the q2 ref targets");
@@ -276,24 +316,25 @@ async fn aggregate_select_function_argument_resolves_query_ref() {
         assert_eq!(response.results[&OpSlot(q2.slot())].records.len(), 1);
         let record = &response.results[&OpSlot(q2.slot())].records[0];
         assert_eq!(record.get_value_i64("count"), Some(1));
-        assert_eq!(record.get_value_i64("tag"), Some(7));
+        assert_eq!(record.get_value_i64("math/max"), Some(7));
     }
 }
 
 /// Dependency extraction includes AggregateFn parameters even though the
 /// current aggregate validator still requires literal parameters.
-#[test]
-fn aggregate_parameters_contribute_select_dependencies() {
+#[tokio::test]
+async fn aggregate_parameters_contribute_select_dependencies() {
+    let (_resolver, scope) = setup().await;
     let mut batch = Batch::new();
     let q2 = batch
         .try_query(
             "q2",
-            q("rows").select([select::agg_fn_with_args(
-                &TestDict,
+            q("rows", &scope).select([select::agg_fn_with_args(
+                &*scope,
                 "percentile",
                 "v",
                 0,
-                [qref_row0_field(1, "m")],
+                [qref_row0_field(1, &*scope, "m")],
             )
             .unwrap()]),
         )
@@ -301,7 +342,7 @@ fn aggregate_parameters_contribute_select_dependencies() {
     let q1 = batch
         .try_query(
             "q1",
-            q("rows").select([select::field(&TestDict, "m").unwrap()]),
+            q("rows", &scope).select([select::field(&*scope, "m").unwrap()]),
         )
         .unwrap();
     assert_eq!(q1.slot(), 1, "q1 must occupy the slot the q2 ref targets");

@@ -4,11 +4,10 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use shamir_query_builder::batch::Batch;
-use shamir_query_builder::dict::{DictError, FieldResolver};
+use shamir_query_builder::dict::FieldResolver;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::val;
-use shamir_query_builder::write;
-use shamir_query_builder::write::doc;
+use shamir_query_builder::write::{self, doc, LocalFieldDictionary};
 use shamir_query_types::batch::BatchRequest;
 use shamir_query_types::read::FieldId;
 use shamir_types::access::{AccessError, Action, Actor, ResourcePath};
@@ -24,7 +23,7 @@ use crate::repo::RepoConfig;
 use crate::table::{TableConfig, TableManager};
 use shamir_storage::error::{DbError, DbResult};
 
-use super::super::common::setup_resolver;
+use super::super::common::{setup_resolver, TestResolver};
 
 /// Every awaited call in this module is bounded, so a regression that parks
 /// a call can never hang the suite.
@@ -32,28 +31,35 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 
 // ── dictionary scope ─────────────────────────────────────────────────
 
-/// Deterministic test dictionary: every spelling maps to a stable nonzero
-/// `FieldId` (FNV-1a), mirroring a repo-published dump without network I/O.
-#[derive(Debug, Clone, Copy, Default)]
-struct TestDict;
-
-fn fid(name: &str) -> FieldId {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in name.bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+/// Interner-backed dictionary for the `users` table: touches every spelling
+/// the test writes or navigates (`name`, and `id` for the qref nav steps)
+/// so the built records carry the REAL `FieldId`s the table's interner
+/// assigned, matching the ids the seeded rows are stored under.
+async fn users_scope(resolver: &TestResolver) -> Rc<dyn FieldResolver> {
+    let table = resolver
+        .db
+        .get_table(&resolver.repo, "users")
+        .await
+        .unwrap();
+    let interner = table.interner().get().await.unwrap();
+    let mut dict = LocalFieldDictionary::new();
+    for name in ["name", "id"] {
+        let key = interner
+            .touch_ind(name)
+            .expect("interner touch succeeds")
+            .into_key();
+        dict.touch(
+            name,
+            FieldId::new(key.id()).expect("interner ids are nonzero"),
+        )
+        .expect("valid field id");
     }
-    FieldId::new(hash).expect("FNV-1a hash must be nonzero")
-}
-
-impl FieldResolver for TestDict {
-    fn field(&self, name: &str) -> Result<FieldId, DictError> {
-        Ok(fid(name))
-    }
-}
-
-fn scope() -> Rc<dyn FieldResolver> {
-    Rc::new(TestDict)
+    table
+        .interner()
+        .persist()
+        .await
+        .expect("interner persist succeeds");
+    Rc::new(dict)
 }
 
 // ============================================================================
@@ -63,6 +69,7 @@ fn scope() -> Rc<dyn FieldResolver> {
 #[tokio::test]
 async fn test_circular_dependency_error() {
     let resolver = setup_resolver().await;
+    let scope = users_scope(&resolver).await;
 
     // a depends on b, b depends on a
     let mut b = Batch::new();
@@ -75,7 +82,7 @@ async fn test_circular_dependency_error() {
     // `qref(alias, "[0].id")` shape.
     let ref_to_b = val::qref(
         1,
-        scope().as_ref(),
+        &scope,
         [
             val::NavStepInput::Index(0),
             val::NavStepInput::Key("id".to_string()),
@@ -85,13 +92,13 @@ async fn test_circular_dependency_error() {
     b.try_query(
         "a",
         Query::from("users")
-            .with_scope(scope())
+            .with_scope(Rc::clone(&scope))
             .where_eq("id", ref_to_b),
     )
     .unwrap();
     let ref_to_a = val::qref(
         0,
-        scope().as_ref(),
+        &scope,
         [
             val::NavStepInput::Index(0),
             val::NavStepInput::Key("id".to_string()),
@@ -101,7 +108,7 @@ async fn test_circular_dependency_error() {
     b.try_query(
         "b",
         Query::from("users")
-            .with_scope(scope())
+            .with_scope(Rc::clone(&scope))
             .where_eq("id", ref_to_a),
     )
     .unwrap();
@@ -123,17 +130,17 @@ async fn test_circular_dependency_error() {
 #[tokio::test]
 async fn test_unknown_table_fails_early() {
     let resolver = setup_resolver().await;
+    let scope = users_scope(&resolver).await;
 
     let mut b = Batch::new();
     b.id(1);
     b.try_insert(
         "good",
         write::insert("users").row(doc().set("name", "Alice").unwrap()),
-        &TestDict,
+        &scope,
     )
     .unwrap();
-    b.try_query("bad", Query::from("nonexistent_table"))
-        .unwrap();
+    b.try_query("bad", Query::from("nonexistent_table")).unwrap();
     let req = b.build();
 
     let err = execute_batch(&req, &resolver, None, None, Actor::System, "test")
@@ -212,8 +219,7 @@ impl AccessGate for ClosedTableGate {
 fn single_read_batch(alias: &str, table: &str) -> BatchRequest {
     let mut b = Batch::new();
     b.id(1);
-    b.try_query(alias, Query::with_repo("default", table))
-        .unwrap();
+    b.try_query(alias, Query::with_repo("default", table)).unwrap();
     b.build()
 }
 

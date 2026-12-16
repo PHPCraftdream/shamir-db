@@ -1,7 +1,9 @@
 //! Basic single-op and multi-op batch execution tests.
 
+use std::rc::Rc;
+
 use shamir_query_builder::batch::Batch;
-use shamir_query_builder::dict::{DictError, FieldResolver};
+use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::query::Query;
 use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
@@ -10,37 +12,33 @@ use shamir_types::access::Actor;
 
 use crate::query::batch::execute_batch_unchecked as execute_batch;
 
-use super::super::common::setup_resolver;
+use super::super::common::{setup_resolver, TestResolver};
 
-// ── field-id dictionary scope ───────────────────────────────────────
+// ── interner-backed field dictionary scope ──────────────────────────
 
-/// Deterministic test dictionary: every spelling maps to a stable nonzero
-/// `FieldId` (FNV-1a), mirroring a repo-published dump without network I/O.
-#[derive(Debug, Clone, Copy, Default)]
-struct TestDict;
-
-fn fid(name: &str) -> FieldId {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in name.bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+/// Interner-backed dictionary for one fixture table: touch every spelling
+/// the test writes or reads so builders carry field IDs that MATCH the
+/// table's published interner (the write boundary refuses unregistered
+/// IDs; the FNV-minted IDs of the old `TestDict` did not).
+async fn table_scope(
+    resolver: &TestResolver,
+    table: &str,
+    fields: &[&str],
+) -> Rc<dyn FieldResolver> {
+    let table = resolver.db.get_table(&resolver.repo, table).await.unwrap();
+    let interner = table.interner().get().await.unwrap();
+    let mut dict = LocalFieldDictionary::new();
+    for name in fields {
+        let key = interner.touch_ind(name).unwrap().into_key();
+        dict.touch(name, FieldId::new(key.id()).unwrap()).unwrap();
     }
-    FieldId::new(hash).expect("FNV-1a hash must be nonzero")
+    table.interner().persist().await.unwrap();
+    Rc::new(dict)
 }
 
-impl FieldResolver for TestDict {
-    fn field(&self, name: &str) -> Result<FieldId, DictError> {
-        Ok(fid(name))
-    }
-}
-
-fn scope() -> std::rc::Rc<dyn FieldResolver> {
-    std::rc::Rc::new(TestDict)
-}
-
-/// A fresh query bound to the test dictionary scope.
-fn q(table: &str) -> Query {
-    Query::from(table).with_scope(scope())
+/// A fresh query bound to the interner-backed dictionary scope.
+fn q(table: &str, scope: &Rc<dyn FieldResolver>) -> Query {
+    Query::from(table).with_scope(Rc::clone(scope))
 }
 
 // ============================================================================
@@ -50,6 +48,7 @@ fn q(table: &str) -> Query {
 #[tokio::test]
 async fn test_single_read_query() {
     let resolver = setup_resolver().await;
+    let users_scope = table_scope(&resolver, "users", &["name", "age"]).await;
 
     // Insert some data first
     let mut b = Batch::new();
@@ -60,7 +59,7 @@ async fn test_single_read_query() {
             write::insert("users")
                 .row(doc().set("name", "Alice").unwrap().set("age", 30).unwrap())
                 .row(doc().set("name", "Bob").unwrap().set("age", 25).unwrap()),
-            &TestDict,
+            &*users_scope,
         )
         .unwrap();
     let insert_req = b.build();
@@ -72,7 +71,7 @@ async fn test_single_read_query() {
     // Now read
     let mut b = Batch::new();
     b.id(1);
-    let users = b.try_query("users", q("users")).unwrap();
+    let users = b.try_query("users", q("users", &users_scope)).unwrap();
     let req = b.build();
 
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
@@ -99,6 +98,7 @@ async fn test_single_read_query() {
 #[tokio::test]
 async fn test_read_query_limit_bounds_results() {
     let resolver = setup_resolver().await;
+    let users_scope = table_scope(&resolver, "users", &["name"]).await;
 
     let mut b = Batch::new();
     b.id(1);
@@ -106,7 +106,7 @@ async fn test_read_query_limit_bounds_results() {
     for i in 0..5 {
         insert = insert.row(doc().set("name", format!("user{i}")).unwrap());
     }
-    let insert = b.try_insert("insert", insert, &TestDict).unwrap();
+    let insert = b.try_insert("insert", insert, &*users_scope).unwrap();
     let insert_req = b.build();
     let resp = execute_batch(&insert_req, &resolver, None, None, Actor::System, "test")
         .await
@@ -115,7 +115,9 @@ async fn test_read_query_limit_bounds_results() {
 
     let mut b = Batch::new();
     b.id(1);
-    let read = b.try_query("read", q("users").limit(2)).unwrap();
+    let read = b
+        .try_query("read", q("users", &users_scope).limit(2))
+        .unwrap();
     let req = b.build();
 
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
@@ -134,6 +136,8 @@ async fn test_read_query_limit_bounds_results() {
 #[tokio::test]
 async fn test_independent_queries_same_stage() {
     let resolver = setup_resolver().await;
+    let users_scope = table_scope(&resolver, "users", &["name"]).await;
+    let orders_scope = table_scope(&resolver, "orders", &["item"]).await;
 
     // Seed data
     let mut b = Batch::new();
@@ -142,14 +146,14 @@ async fn test_independent_queries_same_stage() {
         "s1",
         write::insert("users")
             .row(doc().set("name", "Alice").unwrap())
-            .build(&TestDict)
+            .build(&*users_scope)
             .unwrap(),
     );
     b.op_silent(
         "s2",
         write::insert("orders")
             .row(doc().set("item", "Book").unwrap())
-            .build(&TestDict)
+            .build(&*orders_scope)
             .unwrap(),
     );
     let seed_req = b.build();
@@ -160,8 +164,8 @@ async fn test_independent_queries_same_stage() {
     // Two independent reads
     let mut b = Batch::new();
     b.id(1);
-    let users = b.try_query("users", q("users")).unwrap();
-    let orders = b.try_query("orders", q("orders")).unwrap();
+    let users = b.try_query("users", q("users", &users_scope)).unwrap();
+    let orders = b.try_query("orders", q("orders", &orders_scope)).unwrap();
     let req = b.build();
 
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
@@ -181,6 +185,7 @@ async fn test_independent_queries_same_stage() {
 #[tokio::test]
 async fn test_insert_then_read() {
     let resolver = setup_resolver().await;
+    let users_scope = table_scope(&resolver, "users", &["name", "score"]).await;
 
     let mut b = Batch::new();
     b.id(1);
@@ -196,10 +201,10 @@ async fn test_insert_then_read() {
                         .unwrap(),
                 )
                 .row(doc().set("name", "Bob").unwrap().set("score", 50).unwrap()),
-            &TestDict,
+            &*users_scope,
         )
         .unwrap();
-    let read = b.try_query("read", q("users")).unwrap();
+    let read = b.try_query("read", q("users", &users_scope)).unwrap();
     let req = b.build();
 
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
@@ -220,6 +225,7 @@ async fn test_insert_then_read() {
 #[tokio::test]
 async fn test_return_only() {
     let resolver = setup_resolver().await;
+    let users_scope = table_scope(&resolver, "users", &["name"]).await;
 
     let mut b = Batch::new();
     b.id(1);
@@ -227,10 +233,10 @@ async fn test_return_only() {
         .try_insert(
             "insert",
             write::insert("users").row(doc().set("name", "Alice").unwrap()),
-            &TestDict,
+            &*users_scope,
         )
         .unwrap();
-    let read = b.try_query("read", q("users")).unwrap();
+    let read = b.try_query("read", q("users", &users_scope)).unwrap();
     b.return_only(["read"]);
     let req = b.build();
 
@@ -252,6 +258,7 @@ async fn test_return_only() {
 #[tokio::test]
 async fn test_return_result_false() {
     let resolver = setup_resolver().await;
+    let users_scope = table_scope(&resolver, "users", &["name"]).await;
 
     let mut b = Batch::new();
     b.id(1);
@@ -262,10 +269,10 @@ async fn test_return_result_false() {
         "setup",
         write::insert("users")
             .row(doc().set("name", "Alice").unwrap())
-            .build(&TestDict)
+            .build(&*users_scope)
             .unwrap(),
     );
-    let read = b.try_query("read", q("users")).unwrap();
+    let read = b.try_query("read", q("users", &users_scope)).unwrap();
     let req = b.build();
 
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
@@ -286,6 +293,7 @@ async fn test_return_result_false() {
 #[tokio::test]
 async fn test_batch_with_delete() {
     let resolver = setup_resolver().await;
+    let users_scope = table_scope(&resolver, "users", &["name", "status"]).await;
 
     // Seed
     let mut b = Batch::new();
@@ -307,7 +315,7 @@ async fn test_batch_with_delete() {
                     .set("status", "inactive")
                     .unwrap(),
             )
-            .build(&TestDict)
+            .build(&*users_scope)
             .unwrap(),
     );
     let seed_req = b.build();
@@ -322,7 +330,7 @@ async fn test_batch_with_delete() {
         .try_delete(
             "cleanup",
             write::delete("users").where_(
-                shamir_query_builder::filter::eq(&TestDict, "status", "inactive")
+                shamir_query_builder::filter::eq(&*users_scope, "status", "inactive")
                     .expect("field must resolve"),
             ),
         )
