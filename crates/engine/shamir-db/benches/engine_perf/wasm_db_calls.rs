@@ -168,10 +168,9 @@ fn main() {
 
     let scope = {
         let shamir = shamir.clone();
-        run(
-            &rt,
-            async move { bench_scope::acquire(&shamir, DB, REPO, &["id", "name", "age"]).await },
-        )
+        run(&rt, async move {
+            bench_scope::acquire(&shamir, DB, REPO, &["id", "name", "age"]).await
+        })
     };
     let key = key_map(TARGET_ID).to_bytes().expect("key bytes").to_vec();
     let doc = person(ROWS + 1).to_bytes().expect("doc bytes").to_vec();
