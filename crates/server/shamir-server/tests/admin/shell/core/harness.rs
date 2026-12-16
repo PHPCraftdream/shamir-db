@@ -575,18 +575,18 @@ pub fn write_profile_with_pin(fixture: &ShellFixture, pin_hex: &str) -> PathBuf 
     create_private_dir(&dir).expect("create private profiles dir");
     verify_private_dir(&dir);
     let path = dir.join(format!("{PROFILE_NAME}.ktav"));
-    let pin_line = if pin_hex.is_empty() {
-        String::new()
-    } else {
-        format!("pin: {pin_hex}\n")
-    };
-    let text = profile_text(
+    let profile = profile_text(
         "tls-tcp",
         &format!("127.0.0.1:{}", fixture.tls_addr.port()),
         Some("localhost"),
         Some(DB_NAME),
-    )
-    .replacen("pin: <PIN>\n", &pin_line, 1);
+    );
+    let text = if pin_hex.is_empty() {
+        super::ktav_edit::remove_setting(&profile, "pin")
+    } else {
+        super::ktav_edit::set_string(&profile, "pin", pin_hex)
+    };
+
     write_private_file(&path, &text);
     path
 }

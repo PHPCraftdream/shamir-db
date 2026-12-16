@@ -66,13 +66,16 @@ fn catalogue_command_ids_have_frozen_payload_field_sets() {
     );
     let fixture = harness::boot("catalogue_command_ids_have_frozen_payload_field_sets");
     harness::seed_catalogue(&fixture);
-    let profile = harness::profile_text(
-        "tls-tcp",
-        &fixture.tls_addr.to_string(),
-        Some("localhost"),
-        Some(harness::DB_NAME),
-    )
-    .replace("pin: <PIN>\n", &format!("pin: {}\n", fixture.pin_hex()));
+    let profile = crate::shell_tests::ktav_edit::set_string(
+        &harness::profile_text(
+            "tls-tcp",
+            &fixture.tls_addr.to_string(),
+            Some("localhost"),
+            Some(harness::DB_NAME),
+        ),
+        "pin",
+        &fixture.pin_hex(),
+    );
     assert!(
         !profile.contains("<PIN>"),
         "profile pin placeholder was not replaced"
@@ -115,13 +118,16 @@ fn catalogue_command_ids_have_frozen_payload_field_sets() {
 fn schedule_result_field_set_is_frozen() {
     let fixture = harness::boot_scheduled_backup("schedule_result_field_set_is_frozen");
     harness::seed_catalogue(&fixture);
-    let profile = harness::profile_text(
-        "tls-tcp",
-        &fixture.tls_addr.to_string(),
-        Some("localhost"),
-        Some(harness::DB_NAME),
-    )
-    .replace("pin: <PIN>\n", &format!("pin: {}\n", fixture.pin_hex()));
+    let profile = crate::shell_tests::ktav_edit::set_string(
+        &harness::profile_text(
+            "tls-tcp",
+            &fixture.tls_addr.to_string(),
+            Some("localhost"),
+            Some(harness::DB_NAME),
+        ),
+        "pin",
+        &fixture.pin_hex(),
+    );
     assert!(
         !profile.contains("<PIN>"),
         "profile pin placeholder was not replaced"
@@ -165,13 +171,16 @@ fn assert_payload_fields(record: &Json, command: &str, fields: &[&str]) {
 fn maintenance_new_command_result_field_sets_are_frozen() {
     let fixture = harness::boot_export("maintenance_new_command_result_field_sets_are_frozen");
     harness::seed_catalogue(&fixture);
-    let profile = harness::profile_text(
-        "tls-tcp",
-        &fixture.tls_addr.to_string(),
-        Some("localhost"),
-        Some(harness::DB_NAME),
-    )
-    .replace("pin: <PIN>\n", &format!("pin: {}\n", fixture.pin_hex()));
+    let profile = crate::shell_tests::ktav_edit::set_string(
+        &harness::profile_text(
+            "tls-tcp",
+            &fixture.tls_addr.to_string(),
+            Some("localhost"),
+            Some(harness::DB_NAME),
+        ),
+        "pin",
+        &fixture.pin_hex(),
+    );
     assert!(
         !profile.contains("<PIN>"),
         "profile pin placeholder was not replaced"

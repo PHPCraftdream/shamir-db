@@ -39,8 +39,11 @@ const NON_OWNER: &str = "shelloutsider";
 
 /// Point the shell's profile at a named principal over TLS-TCP.
 fn use_profile(fixture: &ShellFixture, user: &str) {
-    let text = scram_profile(fixture, "tls-tcp", &fixture.tls_addr.to_string())
-        .replace("username: admin\n", &format!("username: {user}\n"));
+    let text = super::super::ktav_edit::set_string(
+        &scram_profile(fixture, "tls-tcp", &fixture.tls_addr.to_string()),
+        "username",
+        user,
+    );
     overwrite_profile(fixture, &text);
 }
 

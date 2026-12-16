@@ -370,10 +370,10 @@ fn pinned_profile(
     sni: Option<&str>,
     database: &str,
 ) -> String {
-    profile_text(transport, address, sni, Some(database)).replacen(
-        "pin: <PIN>\n",
-        &format!("pin: {}\n", fixture.pin_hex()),
-        1,
+    super::ktav_edit::set_string(
+        &profile_text(transport, address, sni, Some(database)),
+        "pin",
+        &fixture.pin_hex(),
     )
 }
 
@@ -461,9 +461,8 @@ fn shell_transport_typed_refusals() {
         );
     }
 
-    // Wrong credentials: a profile whose username does not exist — the
-    // live server rejects SCRAM → exit 3.
-    let ghost = pinned("tls-tcp", DB_NAME).replacen("username: admin\n", "username: ghost\n", 1);
+    // Wrong credentials: a profile whose username does not exist — the live server rejects SCRAM → exit 3.
+    let ghost = super::ktav_edit::set_string(&pinned("tls-tcp", DB_NAME), "username", "ghost");
     refuse_profile_text(&fixture, ghost, "authentication_failed", 3);
 
     // `--accept-new-host` does not exist in any stage: a malformed startup
@@ -859,19 +858,20 @@ fn shell_transport_non_superuser_denied() {
     let path = write_profile(&fixture);
     seed_catalogue(&fixture);
     let user_secret = seed_shell_user(&fixture);
-    // ADMIN positive control FIRST — the profile still carries admin
-    // credentials here, so this run proves the server itself serves the
-    // catalogue probe. The limited-credential profile replaces it after.
+    // ADMIN positive control FIRST — the profile still carries admin credentials here, so this run proves the server itself serves the catalogue probe. The limited-credential profile replaces it after.
     let run = run_shell_ok(&fixture, &["db", "list"]);
     assert_no_leak(&fixture, &run);
-    let text = pinned_profile(
-        &fixture,
-        "tls-tcp",
-        &fixture.tls_addr.to_string(),
-        Some("localhost"),
-        DB_NAME,
-    )
-    .replacen("username: admin\n", &format!("username: {SHELL_USER}\n"), 1);
+    let text = super::ktav_edit::set_string(
+        &pinned_profile(
+            &fixture,
+            "tls-tcp",
+            &fixture.tls_addr.to_string(),
+            Some("localhost"),
+            DB_NAME,
+        ),
+        "username",
+        SHELL_USER,
+    );
     // The limited profile never carries the user's secret.
     assert!(
         !text.contains(user_secret.as_str()),

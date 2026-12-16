@@ -152,7 +152,7 @@ fn shell_secure_native_wss_scram_catalogue() {
     repo_description(&admin_run);
 
     let profile_text = std::fs::read_to_string(&profile).expect("read pinned profile");
-    let limited = profile_text.replace("username: admin", &format!("username: {SHELL_USER}"));
+    let limited = crate::shell_tests::ktav_edit::set_string(&profile_text, "username", SHELL_USER);
     assert!(limited != profile_text, "change the profile principal");
     overwrite_profile(shell, &limited);
     let user_run = |args: &[&str]| {
@@ -199,7 +199,7 @@ fn shell_secure_native_wss_scram_reflection_and_pin_refusal() {
     assert_human_reflection(&fixture.shell, &fixture.shell.canary);
 
     let profile_text = std::fs::read_to_string(&profile).expect("read pinned profile");
-    let bad_pin = profile_text.replacen(&shell.pin_hex(), &"00".repeat(32), 1);
+    let bad_pin = crate::shell_tests::ktav_edit::set_string(&profile_text, "pin", &"00".repeat(32));
     assert!(bad_pin != profile_text, "change the enrolled pin");
     overwrite_profile(shell, &bad_pin);
     error(
@@ -310,7 +310,8 @@ fn shell_secure_https_and_token_wss_catalogue() {
         }
 
         let trusted_text = std::fs::read_to_string(profile).expect("read trusted token profile");
-        let wrong_host = trusted_text.replace("sni: localhost", "sni: wrong-name.invalid");
+        let wrong_host =
+            crate::shell_tests::ktav_edit::set_string(&trusted_text, "sni", "wrong-name.invalid");
         assert!(
             wrong_host != trusted_text,
             "change the certificate name oracle"

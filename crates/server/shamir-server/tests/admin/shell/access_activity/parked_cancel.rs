@@ -39,9 +39,10 @@ fn use_admin_profile(fixture: &ShellFixture) {
     overwrite_profile(fixture, &text);
 }
 fn use_foreign_profile(fixture: &ShellFixture) {
-    let text = scram_profile(fixture, "tls-tcp", &fixture.tls_addr.to_string()).replace(
-        &format!("username: {ADMIN}\n"),
-        &format!("username: {FOREIGN_USER}\n"),
+    let text = super::ktav_edit::set_string(
+        &scram_profile(fixture, "tls-tcp", &fixture.tls_addr.to_string()),
+        "username",
+        FOREIGN_USER,
     );
     overwrite_profile(fixture, &text);
 }

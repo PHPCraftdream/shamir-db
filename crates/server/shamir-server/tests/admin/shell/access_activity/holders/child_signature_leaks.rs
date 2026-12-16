@@ -30,8 +30,11 @@ fn remaining(deadline: Instant) -> Duration {
 }
 
 fn pinned_ipc_profile(fixture: &ShellFixture, address: &str) -> String {
-    profile_text("ipc", address, None, Some(DB_NAME))
-        .replace("pin: <PIN>\n", &format!("pin: {}\n", fixture.pin_hex()))
+    super::super::ktav_edit::set_string(
+        &profile_text("ipc", address, None, Some(DB_NAME)),
+        "pin",
+        &fixture.pin_hex(),
+    )
 }
 
 fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
