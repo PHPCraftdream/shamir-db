@@ -23,6 +23,7 @@ use shamir_types::types::common::new_map_wc;
 use shamir_types::types::value::InnerValue;
 
 use crate::index2_backfill_hook::BackfillPauseHook;
+use crate::support::test_seams::test_support::filter_field_target;
 use crate::TableManager;
 use shamir_index::backend::{IndexQuery, IndexResult};
 use shamir_index::build_index2_backend_with_resolver;
@@ -278,9 +279,7 @@ async fn planner_ready_gate_hides_building_backend() {
     let interner = mgr.interner().get().await.unwrap();
     let filter = Filter::Computed {
         expr_op: "lower".into(),
-        field: crate::support::test_seams::test_support::filter_field_target::field_target(
-            &interner, "name",
-        ),
+        field: filter_field_target::field_target(&interner, "name"),
         expr_args: None,
         cmp: "eq".into(),
         value: FilterValue::String("alice".into()),

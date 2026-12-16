@@ -21,7 +21,7 @@
 //! `thiserror` Display is `"Validation error: <msg>"`, so the inner `msg`
 //! asserted here is exactly what rides the wire inside that wrapper.
 
-use crate::support::test_seams::test_support::filter_field_target::field_target;
+use crate::support::test_seams::test_support::filter_field_target::{field_target, id_path};
 use crate::TableManager;
 use shamir_engine_query::query::filter::eval_context::FilterContext;
 use shamir_query_types::read::select::Select;
@@ -248,11 +248,7 @@ async fn group_by_with_version_is_rejected() {
         distinct: false,
     });
     q.group_by = Some(GroupBy {
-        fields: vec![
-            crate::support::test_seams::test_support::filter_field_target::id_path(
-                interner, "score",
-            ),
-        ],
+        fields: vec![filter_field_target::id_path(interner, "score")],
         having: None,
         output_slots: vec![shamir_query_types::read::OutputSlot(0)],
     });
@@ -295,11 +291,7 @@ async fn aggregate_with_version_is_rejected() {
     let mut q_sum = ReadQuery::new("t").select(Select {
         items: vec![SelectItem::Aggregate {
             func: AggFunc::Sum,
-            field: AggregateField::Field(
-                crate::support::test_seams::test_support::filter_field_target::id_path(
-                    interner, "score",
-                ),
-            ),
+            field: AggregateField::Field(filter_field_target::id_path(interner, "score")),
             input: None,
             alias: shamir_query_types::read::OutputSlot(0),
             distinct: false,

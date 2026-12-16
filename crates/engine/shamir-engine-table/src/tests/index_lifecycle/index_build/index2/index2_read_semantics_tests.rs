@@ -171,7 +171,7 @@ async fn fts_projection() {
             (
                 Query::from("rows")
                     .with_scope(dict_rc(d))
-                    .select([select::field(&*d, "title").unwrap()]),
+                    .select([select::field(d, "title").unwrap()]),
                 fts(d),
             )
         },
@@ -196,7 +196,7 @@ async fn fts_count_and_sum() {
                 let item = if alias == "count" {
                     select::count_all(0)
                 } else {
-                    select::sum(&*d, "amount", 0).unwrap()
+                    select::sum(d, "amount", 0).unwrap()
                 };
                 (
                     Query::from("rows").with_scope(dict_rc(d)).select([item]),
@@ -229,7 +229,7 @@ async fn fts_distinct() {
             (
                 Query::from("rows")
                     .with_scope(dict_rc(d))
-                    .select([select::field(&*d, "title").unwrap()])
+                    .select([select::field(d, "title").unwrap()])
                     .distinct(),
                 fts(d),
             )
@@ -379,7 +379,7 @@ async fn corrupt_fts_candidate() {
             table,
             Query::from("rows")
                 .with_scope(dict_rc(&scope))
-                .select([select::field(&*scope, "title").unwrap()]),
+                .select([select::field(scope.as_ref(), "title").unwrap()]),
             fts(&scope),
         )
         .await;
@@ -558,7 +558,7 @@ async fn filtered_vector_count_distinct_and_page() {
             (
                 Query::from("rows")
                     .with_scope(dict_rc(d))
-                    .select([select::field(&*d, "title").unwrap()])
+                    .select([select::field(d, "title").unwrap()])
                     .distinct(),
                 vector(d, true),
             )
@@ -630,7 +630,7 @@ async fn vector_lease_error_is_typed() {
             .build()
             .unwrap();
         let result = table
-            .read(&query.filter(vector(&*scope, filtered)), &ctx)
+            .read(&query.filter(vector(&scope, filtered)), &ctx)
             .await;
         drop(drain);
         assert!(

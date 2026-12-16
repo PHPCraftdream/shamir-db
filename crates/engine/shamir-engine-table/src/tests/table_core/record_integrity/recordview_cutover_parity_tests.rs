@@ -6,6 +6,7 @@
 //! same result via InnerValue (the old tree path), and asserts the outputs
 //! match after normalising `execution_time_us`.
 
+use crate::support::test_seams::test_support::filter_field_target;
 use crate::support::test_seams::test_support::filter_field_target::field_target;
 use crate::TableManager;
 use shamir_engine_query::query::filter::eval::compile_filter;
@@ -504,11 +505,7 @@ async fn parity_group_by_agg() {
                 },
                 SelectItem::Aggregate {
                     func: AggFunc::Sum,
-                    field: AggregateField::Field(
-                        crate::support::test_seams::test_support::filter_field_target::id_path(
-                            interner, "age",
-                        ),
-                    ),
+                    field: AggregateField::Field(filter_field_target::id_path(interner, "age")),
                     input: None,
                     alias: shamir_query_types::read::OutputSlot(2),
                     distinct: false,
@@ -517,11 +514,7 @@ async fn parity_group_by_agg() {
             distinct: false,
         })
         .group_by(shamir_query_types::read::GroupBy {
-            fields: vec![
-                crate::support::test_seams::test_support::filter_field_target::id_path(
-                    interner, "city",
-                ),
-            ],
+            fields: vec![filter_field_target::id_path(interner, "city")],
             having: None,
             output_slots: vec![shamir_query_types::read::OutputSlot(0)],
         });

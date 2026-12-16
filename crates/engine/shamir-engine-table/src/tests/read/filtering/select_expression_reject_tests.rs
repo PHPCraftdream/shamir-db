@@ -15,6 +15,7 @@
 //! type surfaces the same correct result AND that the old rejection error
 //! no longer fires for any of them.
 
+use crate::support::test_seams::test_support::filter_field_target;
 use crate::TableManager;
 use shamir_engine_query::query::filter::eval_context::FilterContext;
 use shamir_query_types::filter::{Filter, FilterValue};
@@ -33,13 +34,13 @@ fn select_with_expression(interner: &shamir_types::core::interner::Interner) -> 
     Select {
         items: vec![
             SelectItem::Field {
-                path: crate::support::test_seams::test_support::filter_field_target::field_target(interner, "age"),
+                path: filter_field_target::field_target(interner, "age"),
                 alias: shamir_query_types::read::OutputSlot(0),
             },
             SelectItem::Expression {
                 expr: SelectExpr::Add {
                     left: Box::new(SelectExpr::Field {
-                        path: crate::support::test_seams::test_support::filter_field_target::field_target(interner, "age"),
+                        path: filter_field_target::field_target(interner, "age"),
                     }),
                     right: Box::new(SelectExpr::Literal {
                         value: SelectExprValue::Int(1),
@@ -130,9 +131,7 @@ async fn index2_scan_evaluates_select_expression() {
     let query = ReadQuery::new("t")
         .select(select_with_expression(interner))
         .filter(Filter::Eq {
-            field: crate::support::test_seams::test_support::filter_field_target::field_target(
-                interner, "age",
-            ),
+            field: filter_field_target::field_target(interner, "age"),
             value: FilterValue::Int(30),
         });
     let result = tbl.read(&query, &ctx).await.unwrap();
