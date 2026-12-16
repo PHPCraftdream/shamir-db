@@ -348,7 +348,7 @@ pub(super) fn req_delete_by_id(scope: &BenchScope, target_id: &str) -> BatchRequ
 
 pub(super) fn req_read_complex_filter(scope: &BenchScope) -> BatchRequest {
     let mut b = Batch::new();
-    b.id(6).try_query(
+    let _ = b.id(6).try_query(
         "r",
         Query::from("users")
             .where_gte("age", 30)
@@ -361,7 +361,7 @@ pub(super) fn req_read_complex_filter(scope: &BenchScope) -> BatchRequest {
 
 pub(super) fn req_read_with_order_limit(scope: &BenchScope) -> BatchRequest {
     let mut b = Batch::new();
-    b.id(7).try_query(
+    let _ = b.id(7).try_query(
         "r",
         Query::from("users")
             .order_by_desc("score")
@@ -373,7 +373,7 @@ pub(super) fn req_read_with_order_limit(scope: &BenchScope) -> BatchRequest {
 
 pub(super) fn req_read_with_order_limit_asc(scope: &BenchScope) -> BatchRequest {
     let mut b = Batch::new();
-    b.id(8).try_query(
+    let _ = b.id(8).try_query(
         "r",
         Query::from("users")
             .order_by_asc("score")
@@ -385,7 +385,7 @@ pub(super) fn req_read_with_order_limit_asc(scope: &BenchScope) -> BatchRequest 
 
 pub(super) fn req_count_all(scope: &BenchScope) -> BatchRequest {
     let mut b = Batch::new();
-    b.id(9).try_query(
+    let _ = b.id(9).try_query(
         "c",
         Query::from("users")
             .select([select::count_all(0)])
@@ -396,7 +396,7 @@ pub(super) fn req_count_all(scope: &BenchScope) -> BatchRequest {
 
 pub(super) fn req_count_with_filter(scope: &BenchScope, city: &str) -> BatchRequest {
     let mut b = Batch::new();
-    b.id(10).try_query(
+    let _ = b.id(10).try_query(
         "c",
         Query::from("users")
             .where_eq("city", city)
@@ -409,7 +409,7 @@ pub(super) fn req_count_with_filter(scope: &BenchScope, city: &str) -> BatchRequ
 pub(super) fn req_min_max_score(scope: &BenchScope) -> BatchRequest {
     let mut b = Batch::new();
     let resolver = bench_scope::resolver(scope);
-    b.id(11).try_query(
+    let _ = b.id(11).try_query(
         "mm",
         Query::from("users")
             .select([
@@ -426,7 +426,7 @@ pub(super) fn req_min_max_score(scope: &BenchScope) -> BatchRequest {
 pub(super) fn req_min_score(scope: &BenchScope) -> BatchRequest {
     let mut b = Batch::new();
     let resolver = bench_scope::resolver(scope);
-    b.id(12).try_query(
+    let _ = b.id(12).try_query(
         "m",
         Query::from("users")
             .select([select::min(&*resolver, "score", 0).expect("min select")])
@@ -437,7 +437,7 @@ pub(super) fn req_min_score(scope: &BenchScope) -> BatchRequest {
 
 pub(super) fn req_range_age(scope: &BenchScope) -> BatchRequest {
     let mut b = Batch::new();
-    b.id(13).try_query(
+    let _ = b.id(13).try_query(
         "r",
         Query::from("users")
             .where_between("age", 30, 35)

@@ -10,3 +10,6 @@ mod validators;
 
 #[path = "../query_dml/changefeeds/scope_util.rs"]
 mod scope_util;
+
+#[path = "../query_dml/changefeeds/record_util.rs"]
+mod record_util;

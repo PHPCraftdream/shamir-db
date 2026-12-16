@@ -230,7 +230,7 @@ async fn insert_request(db: &ShamirDb, id: u64, record: QueryValue) -> BatchRequ
     b.scopes([scope.scope.clone()]);
     b.try_insert(
         "ins",
-        insert("users").row(crate::scope_util::record_doc(&record)),
+        insert("users").row(crate::record_util::record_doc(&record)),
         scope.resolver.as_ref(),
     )
     .unwrap();

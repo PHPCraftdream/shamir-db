@@ -470,7 +470,7 @@ async fn invoke_clients(
         let name = scenario.key(client);
         tasks.push(tokio::spawn(async move {
             barrier.wait().await;
-            run_strategy(&db, strategy, wire, &name, &format!("client-{client}")).await
+            run_strategy(&db, strategy, &wire, &name, &format!("client-{client}")).await
         }));
     }
     let mut results = Vec::with_capacity(clients);

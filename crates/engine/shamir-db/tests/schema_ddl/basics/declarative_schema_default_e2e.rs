@@ -18,7 +18,8 @@ use shamir_db::shamir_db::SystemStoreConfig;
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 
-use crate::scope_util::{field_scope, record_doc, record_field_names};
+use crate::record_util::{record_doc, record_field_names};
+use crate::scope_util::field_scope;
 use shamir_query_builder::ddl;
 use shamir_query_builder::write::insert;
 use shamir_query_builder::Query;

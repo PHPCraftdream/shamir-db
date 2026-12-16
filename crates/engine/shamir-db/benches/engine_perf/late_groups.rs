@@ -21,7 +21,7 @@ pub(crate) fn register_late_groups(h: &mut Harness, rt: &Runtime) {
     // ═══════════════════════════════════════════════════════════════════
 
     {
-        let (shamir, scope) = block_on_setup(&rt, seeded_scoped(1000, false));
+        let (shamir, scope) = block_on_setup(rt, seeded_scoped(1000, false));
 
         let resolver = bench_scope::resolver(&scope);
         let mut b_sum = Batch::new();
@@ -92,7 +92,7 @@ pub(crate) fn register_late_groups(h: &mut Harness, rt: &Runtime) {
     {
         // (a) no_subscribers.
         {
-            let (shamir, scope) = block_on_setup(&rt, seeded_scoped(100, false));
+            let (shamir, scope) = block_on_setup(rt, seeded_scoped(100, false));
             let req = super::req_single_insert(&scope);
             h.bench_async("changefeed_overhead/no_subscribers", move || {
                 let s = Arc::clone(&shamir);
@@ -105,7 +105,7 @@ pub(crate) fn register_late_groups(h: &mut Harness, rt: &Runtime) {
         // (b) with_subscriber — one live broadcast::Receiver held for the
         //     duration; never polled (measures send-side cost only).
         {
-            let (shamir, scope) = block_on_setup(&rt, seeded_scoped(100, false));
+            let (shamir, scope) = block_on_setup(rt, seeded_scoped(100, false));
             let _subscriber = rt
                 .block_on(shamir.subscribe_changelog("bench", "main"))
                 .expect("subscribe succeeds")
@@ -128,7 +128,7 @@ pub(crate) fn register_late_groups(h: &mut Harness, rt: &Runtime) {
 
         // (a) no_validators.
         {
-            let (shamir, scope) = block_on_setup(&rt, seeded_scoped(100, false));
+            let (shamir, scope) = block_on_setup(rt, seeded_scoped(100, false));
             let req = super::req_single_insert(&scope);
             h.bench_async("validator_overhead/no_validators", move || {
                 let s = Arc::clone(&shamir);
@@ -204,7 +204,7 @@ pub(crate) fn register_late_groups(h: &mut Harness, rt: &Runtime) {
         const TARGET: &str = "u00000999";
         const SCORE: i64 = 42;
 
-        let (shamir, scope) = block_on_setup(&rt, seeded_scoped(N, false));
+        let (shamir, scope) = block_on_setup(rt, seeded_scoped(N, false));
 
         // ── flat request ───────────────────────────────────────────────
         let resolver = bench_scope::resolver(&scope);
