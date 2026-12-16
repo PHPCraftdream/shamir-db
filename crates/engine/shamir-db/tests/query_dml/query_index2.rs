@@ -8,8 +8,6 @@
 
 use std::rc::Rc;
 
-use shamir_types::mpack;
-
 use shamir_db::engine::repo::repo_types::BoxRepoFactory;
 use shamir_db::engine::repo::RepoConfig;
 use shamir_db::engine::table::TableConfig;
@@ -21,6 +19,7 @@ use shamir_query_builder::doc;
 use shamir_query_builder::q;
 use shamir_query_builder::write::insert;
 use shamir_query_builder::Query;
+use shamir_query_types::ops::write::DVal;
 use shamir_query_types::read::OpSlot;
 
 use crate::scope_util::{self, field_scope};
@@ -265,8 +264,9 @@ async fn functional_lower_eq() {
     b.scopes([scope.scope.clone()]);
     b.try_query(
         "q",
-        q!(from posts where computed("lower", email, "eq", "alice@foo.com"))
-            .with_scope(Rc::clone(&scope.resolver)),
+        // q! bakes the dictionary scope and returns a built ReadQuery.
+        q!(Rc::clone(&scope.resolver); from posts where computed("lower", email, "eq", "alice@foo.com"))
+            .unwrap(),
     )
     .unwrap();
     let resp = exec_built(
@@ -315,21 +315,30 @@ async fn vector_hnsw_similarity() {
     b.insert(
         "w1",
         insert("posts")
-            .row(doc! { "label" => "x" }.set_value("embedding", mpack!([1.0, 0.0, 0.0])))
+            .row(doc! { "label" => "x" }.set_dval(
+                "embedding",
+                DVal::Array(vec![DVal::Float(1.0), DVal::Float(0.0), DVal::Float(0.0)]),
+            ))
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
     b.insert(
         "w2",
         insert("posts")
-            .row(doc! { "label" => "y" }.set_value("embedding", mpack!([0.0, 1.0, 0.0])))
+            .row(doc! { "label" => "y" }.set_dval(
+                "embedding",
+                DVal::Array(vec![DVal::Float(0.0), DVal::Float(1.0), DVal::Float(0.0)]),
+            ))
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
     b.insert(
         "w3",
         insert("posts")
-            .row(doc! { "label" => "x_near" }.set_value("embedding", mpack!([0.95, 0.1, 0.0])))
+            .row(doc! { "label" => "x_near" }.set_dval(
+                "embedding",
+                DVal::Array(vec![DVal::Float(0.95), DVal::Float(0.1), DVal::Float(0.0)]),
+            ))
             .build(scope.resolver.as_ref())
             .unwrap(),
     );

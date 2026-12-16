@@ -538,7 +538,7 @@ async fn alter_repo_synced_commit_has_recoverable_prefix_after_return() {
     .await
     .unwrap();
 
-    let scope = field_scope(db, "testdb", "r1", &["value"]).await;
+    let scope = field_scope(&db, "testdb", "r1", &["value"]).await;
     let mut batch = Batch::new();
     batch.id(4);
     batch.scopes([scope.scope.clone()]);

@@ -22,6 +22,7 @@ use shamir_query_builder::ddl;
 use shamir_query_builder::doc;
 use shamir_query_builder::write::Insert;
 use shamir_query_builder::Query;
+use shamir_query_types::read::OpSlot;
 
 // ═══════════════════════════════════════════════════════════════════════
 // Helpers
@@ -92,8 +93,11 @@ async fn rename_db_rekeys_all_catalogues_and_preserves_data() {
     b.id(2);
     b.set_table_schema(
         "sc",
-        ddl::set_table_schema("events")
-            .rules(vec![ddl::field(["name"]).string().required().build()]),
+        ddl::set_table_schema("events").rules(vec![ddl::field(["name"])
+            .string()
+            .required()
+            .build(scope.resolver.as_ref())
+            .unwrap()]),
     );
     let _ = exec(
         &shamir,
@@ -170,9 +174,15 @@ async fn rename_db_rekeys_all_catalogues_and_preserves_data() {
     );
 
     // Query the table data under the new db name — all 3 rows intact.
+    let read_scope = crate::scope_util::field_scope(&shamir, "production", "main", &["name"]).await;
     let mut b = Batch::new();
     b.id(6);
-    b.query("all", Query::with_repo("main", "events"));
+    b.scopes([read_scope.scope.clone()]);
+    b.try_query(
+        "all",
+        Query::with_repo("main", "events").with_scope(std::rc::Rc::clone(&read_scope.resolver)),
+    )
+    .unwrap();
     let resp = exec(
         &shamir,
         "production",
@@ -293,7 +303,13 @@ async fn rename_db_rekeys_all_catalogues_and_preserves_data() {
 
     let mut b = Batch::new();
     b.id(11);
-    b.query("final", Query::with_repo("main", "events"));
+    let read_scope = crate::scope_util::field_scope(&shamir, "production", "main", &["name"]).await;
+    b.scopes([read_scope.scope.clone()]);
+    b.try_query(
+        "final",
+        Query::with_repo("main", "events").with_scope(std::rc::Rc::clone(&read_scope.resolver)),
+    )
+    .unwrap();
     let resp = exec(
         &shamir,
         "production",
@@ -447,9 +463,15 @@ async fn rename_db_survives_durable_reopen() {
     );
 
     // Query the table data under the new db name — the row is intact.
+    let read_scope = crate::scope_util::field_scope(&shamir, "newdb", "main", &["sku"]).await;
     let mut b = Batch::new();
     b.id(10);
-    b.query("all", Query::with_repo("main", "items"));
+    b.scopes([read_scope.scope.clone()]);
+    b.try_query(
+        "all",
+        Query::with_repo("main", "items").with_scope(std::rc::Rc::clone(&read_scope.resolver)),
+    )
+    .unwrap();
     let resp = shamir
         .execute(
             "newdb",
@@ -602,9 +624,15 @@ async fn rename_db_preserves_table_data_on_same_handle() {
     .await;
 
     // Read under the new name.
+    let read_scope = crate::scope_util::field_scope(&shamir, "renamed", "main", &["label"]).await;
     let mut b = Batch::new();
     b.id(4);
-    b.query("q", Query::with_repo("main", "records"));
+    b.scopes([read_scope.scope.clone()]);
+    b.try_query(
+        "q",
+        Query::with_repo("main", "records").with_scope(std::rc::Rc::clone(&read_scope.resolver)),
+    )
+    .unwrap();
     let resp = exec(
         &shamir,
         "renamed",
@@ -629,7 +657,6 @@ async fn rename_db_preserves_table_data_on_same_handle() {
 async fn rename_db_wire_shape() {
     use shamir_query_types::admin::RenameDbOp;
     use shamir_query_types::batch::BatchOp;
-    use shamir_query_types::read::OpSlot;
 
     let op = ddl::rename_db("old", "new").build();
     match op {

@@ -383,7 +383,7 @@ async fn drop_table_cleans_validator_bound_in() {
 #[tokio::test]
 async fn drop_table_cascade_cleans_index_validator_schema() {
     let db = setup_db().await;
-    let scope = crate::helpers::field_scope(&db, "testdb", "main", &["name"]).await;
+    let scope = crate::helpers::field_scope(&db, "testdb", "main", &["name", "email"]).await;
 
     // 1. Create an index on "users".
     let mut b = Batch::new();
@@ -431,7 +431,11 @@ async fn drop_table_cascade_cleans_index_validator_schema() {
     b.id(14);
     b.set_table_schema(
         "op",
-        ddl::set_table_schema("users").rules([ddl::field(["email"]).string().required().build()]),
+        ddl::set_table_schema("users").rules([ddl::field(["email"])
+            .string()
+            .required()
+            .build(scope.resolver.as_ref())
+            .unwrap()]),
     );
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     db.execute("testdb", &req).await.unwrap();

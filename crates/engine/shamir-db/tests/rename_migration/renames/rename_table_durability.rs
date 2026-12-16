@@ -120,7 +120,12 @@ async fn rename_populated_survives_cold_restart() {
         // Verify data is readable BEFORE restart (sanity).
         let mut b = Batch::new();
         b.id(4);
-        b.query("all", Query::from("people"));
+        b.scopes([scope.scope.clone()]);
+        b.try_query(
+            "all",
+            Query::from("people").with_scope(std::rc::Rc::clone(&scope.resolver)),
+        )
+        .unwrap();
         let resp = shamir
             .execute(
                 "appdb",
@@ -141,7 +146,13 @@ async fn rename_populated_survives_cold_restart() {
     // The renamed table must resolve.
     let mut b = Batch::new();
     b.id(1);
-    b.query("all", Query::from("people"));
+    let read_scope = crate::scope_util::field_scope(&shamir, "appdb", "main", &["name"]).await;
+    b.scopes([read_scope.scope.clone()]);
+    b.try_query(
+        "all",
+        Query::from("people").with_scope(std::rc::Rc::clone(&read_scope.resolver)),
+    )
+    .unwrap();
     let resp = shamir
         .execute(
             "appdb",
@@ -168,7 +179,12 @@ async fn rename_populated_survives_cold_restart() {
     // The old name must NOT resolve after restart.
     let mut b = Batch::new();
     b.id(2);
-    b.query("old", Query::from("users"));
+    b.scopes([read_scope.scope.clone()]);
+    b.try_query(
+        "old",
+        Query::from("users").with_scope(std::rc::Rc::clone(&read_scope.resolver)),
+    )
+    .unwrap();
     let result = shamir
         .execute(
             "appdb",

@@ -127,7 +127,12 @@ async fn rename_table_migrates_empty_table() {
 
     let mut b = Batch::new();
     b.id(4);
-    b.query("all", Query::from("people"));
+    b.scopes([scope.scope.clone()]);
+    b.try_query(
+        "all",
+        Query::from("people").with_scope(std::rc::Rc::clone(&scope.resolver)),
+    )
+    .unwrap();
     let resp = exec(
         &shamir,
         b.to_request_via_msgpack().expect("batch request encoding"),
@@ -192,6 +197,7 @@ async fn rename_table_refuses_destination_exists() {
 async fn rename_table_refuses_schema_bearing() {
     let shamir = setup_shamir().await;
     create_table(&shamir, "users").await;
+    let scope = crate::scope_util::field_scope(&shamir, "testdb", "main", &["name"]).await;
 
     // Attach a declarative schema to `users`.
     let mut b = Batch::new();
@@ -200,7 +206,11 @@ async fn rename_table_refuses_schema_bearing() {
         "sc",
         ddl::set_table_schema("users")
             .repo("main")
-            .rules(vec![ddl::field(["name"]).string().required().build()]),
+            .rules(vec![ddl::field(["name"])
+                .string()
+                .required()
+                .build(scope.resolver.as_ref())
+                .unwrap()]),
     );
     let _ = exec(
         &shamir,
@@ -301,7 +311,12 @@ async fn rename_table_migrates_populated() {
     // New name resolves — query ALL rows back (data migrated via drain).
     let mut b = Batch::new();
     b.id(4);
-    b.query("all", Query::from("people"));
+    b.scopes([scope.scope.clone()]);
+    b.try_query(
+        "all",
+        Query::from("people").with_scope(std::rc::Rc::clone(&scope.resolver)),
+    )
+    .unwrap();
     let resp = exec(
         &shamir,
         b.to_request_via_msgpack().expect("batch request encoding"),
@@ -340,7 +355,12 @@ async fn rename_table_migrates_populated() {
 
     let mut b = Batch::new();
     b.id(6);
-    b.query("all2", Query::from("people"));
+    b.scopes([scope.scope.clone()]);
+    b.try_query(
+        "all2",
+        Query::from("people").with_scope(std::rc::Rc::clone(&scope.resolver)),
+    )
+    .unwrap();
     let resp = exec(
         &shamir,
         b.to_request_via_msgpack().expect("batch request encoding"),

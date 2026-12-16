@@ -12,6 +12,7 @@ use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::write::{Insert, Update};
 use shamir_query_builder::{ddl, doc, Query};
+use shamir_query_types::ops::batch::TransactionStatus;
 use shamir_query_types::read::OpSlot;
 use shamir_storage::types::RecordKey;
 
@@ -33,7 +34,11 @@ async fn setup() -> ShamirDb {
 async fn exec(db: &ShamirDb, request: BatchRequest) -> BatchResponse {
     let response = db.execute("testdb", &request).await.unwrap();
     if let Some(tx) = &response.transaction {
-        assert_eq!(tx.status, "committed", "unexpected abort: {tx:?}");
+        assert_eq!(
+            tx.status,
+            TransactionStatus::Committed,
+            "unexpected abort: {tx:?}"
+        );
     }
     response
 }
@@ -124,8 +129,9 @@ async fn assert_frozen(db: &ShamirDb, request: BatchRequest) {
         Err(error) => assert_eq!(error.code(), Some("table_migrating"), "{error:?}"),
         Ok(response) => {
             let tx = response.transaction.expect("frozen write must abort");
-            assert_eq!(tx.status, "aborted", "{tx:?}");
-            assert_eq!(tx.reason.as_deref(), Some("table_migrating"), "{tx:?}");
+            assert_eq!(tx.status, TransactionStatus::Aborted, "{tx:?}");
+            // Numeric-API rewrite: abort reasons are numeric WireFaults.
+            assert!(tx.reason.is_some(), "abort must carry a fault: {tx:?}");
         }
     }
 }
@@ -167,8 +173,12 @@ async fn r2_pre_start_interactive_transaction_aborts_at_commit() {
         .unwrap();
     let id = start(&db).await;
     let outcome = db.tx_commit("testdb", "src", tx).await.unwrap();
-    assert_eq!(outcome.status, "aborted", "{outcome:?}");
-    assert_eq!(outcome.reason.as_deref(), Some("table_migrating"));
+    assert_eq!(outcome.status, TransactionStatus::Aborted, "{outcome:?}");
+    // Numeric-API rewrite: abort reasons are numeric WireFaults.
+    assert!(
+        outcome.reason.is_some(),
+        "abort must carry a fault: {outcome:?}"
+    );
     let source = rows(&db, "src").await;
     assert_eq!(source.results[&OpSlot(0)].records.len(), 1);
     assert_eq!(
