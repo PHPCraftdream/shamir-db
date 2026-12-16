@@ -43,6 +43,14 @@ use super::helpers::{
 /// entry's named `parent_ref_field` is resolved to its numeric id through
 /// the parent table's tx-layered interner (`resolve_field_id_layered`), so
 /// membership is tested against the wire `set` document's `FieldId` keys.
+///
+/// FAIL CLOSED: a cache entry whose `parent_ref_field` name resolves to NO id
+/// (neither base nor this tx's overlay) is a stale/corrupt cache entry, not an
+/// ignorable dependent. Reverse-cache entries are built from BASE schema ids,
+/// so the name must resolve via the base interner; an overlay-only name can
+/// never appear here. Silently `continue`-ing on `None` would drop a real
+/// dependent from the fan-out entirely and let the parent UPDATE publish with
+/// a dangling child reference, so an unresolvable ref_field aborts the plan.
 pub(crate) async fn discover_on_update_refs(
     resolver: &dyn BatchResolver,
     parent_table_ref: &TableRef,
@@ -98,7 +106,18 @@ pub(crate) async fn discover_on_update_refs(
         let Some(parent_ref_field_id) =
             resolve_field_id_layered(interner, tx, &e.parent_ref_field).await
         else {
-            continue;
+            // Fail closed — see this function's doc. A cached dependent whose
+            // ref_field id cannot be resolved must abort the plan, never be
+            // silently skipped (dangling-ref hazard on publish).
+            return Err(BatchError::query_coded(
+                String::new(),
+                "fk_on_update_stale_cache",
+                format!(
+                    "fk_on_update: reverse-FK cache entry '{}.{}' references parent field '{}' \
+                     that is not interned in this repo (stale cache); refusing the update",
+                    e.child_table, e.child_field, e.parent_ref_field,
+                ),
+            ));
         };
         if !set_field_ids.contains(&parent_ref_field_id) {
             continue;

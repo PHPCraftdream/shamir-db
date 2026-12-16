@@ -4,6 +4,7 @@ use crate::query::read::{QueryRecord, QueryResult};
 use shamir_engine_query::query::read::value_bytes::ValueBytes;
 use shamir_query_types::read::ddl::DdlOpState;
 use shamir_query_types::read::query_result::QueryResultValue;
+use shamir_query_types::read::OpSlot;
 use shamir_query_types::read::TypedReplyDto;
 use shamir_query_types::wire::codec::with_named_mode;
 use shamir_query_types::write::DVal;
@@ -206,9 +207,9 @@ impl ResultSize {
     /// Newly assembled alias map and serialized result envelopes only. Inner
     /// payloads (including nested Batch/ForEach values) were charged at dispatch;
     /// do not traverse them again. Empty maps and empty records lists still pay.
-    pub(in crate::query::batch) fn assembled(results: &TMap<u64, QueryResult>) -> u64 {
+    pub(in crate::query::batch) fn assembled(results: &TMap<OpSlot, QueryResult>) -> u64 {
         let mut size = Self::SHELL;
-        for (slot, result) in results {
+        for (_slot, result) in results {
             size = size
                 .saturating_add(Self::ENTRY + 8)
                 .saturating_add(Self::SHELL)

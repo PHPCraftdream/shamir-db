@@ -180,7 +180,8 @@ impl<'a> QueryRunner<'a> {
                             self.result_encoding,
                             interner,
                             receipt,
-                        )),
+                        )
+                        .map_err(|e| (e, None))?),
                         Err(e) => Err((
                             e,
                             commit_unique_retry_cause(out.unique_key.as_deref(), &target_index_ids),
@@ -194,7 +195,7 @@ impl<'a> QueryRunner<'a> {
             wr,
             self.result_encoding,
             interner,
-        ))
+        )?)
     }
 
     pub(super) async fn run_update_arm(
@@ -412,7 +413,7 @@ impl<'a> QueryRunner<'a> {
                         self.result_encoding,
                         interner,
                         receipt,
-                    ))
+                    )?)
                 })
                 .await;
             }
@@ -421,7 +422,7 @@ impl<'a> QueryRunner<'a> {
             wr,
             self.result_encoding,
             interner,
-        ))
+        )?)
     }
 
     pub(super) async fn run_delete_arm(
@@ -622,7 +623,7 @@ impl<'a> QueryRunner<'a> {
                         self.result_encoding,
                         interner,
                         receipt,
-                    ))
+                    )?)
                 })
                 .await;
             }
@@ -631,7 +632,7 @@ impl<'a> QueryRunner<'a> {
             wr,
             self.result_encoding,
             interner,
-        ))
+        )?)
     }
 
     pub(super) async fn run_set_arm(
@@ -853,7 +854,8 @@ impl<'a> QueryRunner<'a> {
                                 self.result_encoding,
                                 interner,
                                 receipt,
-                            )),
+                            )
+                            .map_err(|e| (e, None))?),
                             Err(error) => Err((
                                 error,
                                 // #2196 item B2: COMMIT-time classification is
@@ -884,6 +886,6 @@ impl<'a> QueryRunner<'a> {
             wr,
             self.result_encoding,
             interner,
-        ))
+        )?)
     }
 }

@@ -79,7 +79,7 @@ fn unresolved_failure(value: &rmpv::Value) -> Option<(u64, u64)> {
                     visible_through.and_then(unsigned)?,
                 ));
             }
-            fields.values().find_map(|envelope| {
+            fields.iter().map(|(_, value)| value).find_map(|envelope| {
                 let rmpv::Value::Map(envelope) = envelope else {
                     return None;
                 };
@@ -135,7 +135,7 @@ fn has_nested_receipt(value: &QueryResultValue) -> bool {
         }),
         QueryResultValue::Unresolved(value) => match value {
             rmpv::Value::Array(values) => values.iter().any(has_nested_unresolved),
-            rmpv::Value::Map(aliases) => aliases.values().any(|value| {
+            rmpv::Value::Map(aliases) => aliases.iter().map(|(_, value)| value).any(|value| {
                 let rmpv::Value::Map(fields) = value else {
                     return false;
                 };
@@ -153,7 +153,7 @@ fn has_nested_receipt(value: &QueryResultValue) -> bool {
 fn has_nested_unresolved(value: &rmpv::Value) -> bool {
     match value {
         rmpv::Value::Array(values) => values.iter().any(has_nested_unresolved),
-        rmpv::Value::Map(aliases) => aliases.values().any(|value| {
+        rmpv::Value::Map(aliases) => aliases.iter().map(|(_, value)| value).any(|value| {
             let rmpv::Value::Map(fields) = value else {
                 return false;
             };
@@ -211,7 +211,7 @@ fn nested(value: &QueryResultValue) -> Option<(u64, u64)> {
 fn nested_unresolved(value: &rmpv::Value) -> Option<(u64, u64)> {
     match value {
         rmpv::Value::Array(iterations) => iterations.iter().find_map(nested_unresolved),
-        rmpv::Value::Map(aliases) => aliases.values().find_map(|envelope| {
+        rmpv::Value::Map(aliases) => aliases.iter().map(|(_, value)| value).find_map(|envelope| {
             let rmpv::Value::Map(fields) = envelope else {
                 return None;
             };

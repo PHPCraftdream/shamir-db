@@ -75,11 +75,11 @@ pub(in crate::query::batch) fn attach(
     encoding: ResultEncoding,
     interner: &Interner,
     receipt: TransactionInfo,
-) -> QueryResult {
-    QueryResult {
+) -> Result<QueryResult, BatchError> {
+    Ok(QueryResult {
         receipt: Some(receipt),
-        ..write_result_to_query_result_with_encoding(value, encoding, interner)
-    }
+        ..write_result_to_query_result_with_encoding(value, encoding, interner)?
+    })
 }
 
 /// Receipt-bearing non-transactional dispatch. Only pending receipts require

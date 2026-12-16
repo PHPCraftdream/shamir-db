@@ -16,8 +16,7 @@ use crate::table::TableManager;
 use super::apply::field_is_nullable;
 use super::helpers::cow_to_bytes;
 use super::helpers::{
-    action_name, classify_row_update, dval_scalar_to_qv, index_candidate_ids,
-    qv_is_supported_scalar,
+    action_name, classify_row_update, index_candidate_ids, qv_is_supported_scalar,
 };
 use super::scan::{
     any_child_references, collect_parent_values, discover_on_update_refs, resolve_field_id_layered,
