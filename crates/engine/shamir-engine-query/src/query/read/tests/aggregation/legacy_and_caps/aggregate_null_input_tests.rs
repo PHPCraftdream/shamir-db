@@ -1,7 +1,7 @@
 //! Builder output must retain literal NULL when decoded before execution.
 
 use bytes::Bytes;
-use shamir_query_types::read::{GroupBy, Select};
+use shamir_query_types::read::GroupBy;
 use shamir_types::codecs::interned::query_value_to_inner;
 use shamir_types::core::interner::Interner;
 use shamir_types::types::common::new_map_wc;
@@ -14,6 +14,7 @@ use shamir_query_types::filter::FilterValue;
 use shamir_query_types::read::{
     AggFunc, AggregateField, FieldId, IdPath, OutputSlot, Select, SelectItem,
 };
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 
 fn records(interner: &Interner) -> Vec<(RecordId, Bytes)> {
     [1, 1, 2]
@@ -103,8 +104,8 @@ fn ungrouped_literal_null_survives_builder_wire_and_execution() {
     let refs = new_map_wc(0);
     let ctx = FilterContext::new(&interner, &refs);
     let built = selection(&interner);
-    let wire = rmp_serde::to_vec_named(&built).unwrap();
-    let decoded: Select = rmp_serde::from_slice(&wire).unwrap();
+    let wire = wire_encode(&built).unwrap();
+    let decoded: Select = wire_decode(&wire).unwrap();
     let records = records(&interner);
     for select in [&decoded, &built] {
         let result = apply_aggregate_all_with_context(&records, select, &interner, &ctx).unwrap();
@@ -121,8 +122,8 @@ fn grouped_literal_null_survives_builder_wire_and_execution() {
     let refs = new_map_wc(0);
     let ctx = FilterContext::new(&interner, &refs);
     let built = selection(&interner);
-    let wire = rmp_serde::to_vec_named(&built).unwrap();
-    let decoded: Select = rmp_serde::from_slice(&wire).unwrap();
+    let wire = wire_encode(&built).unwrap();
+    let decoded: Select = wire_decode(&wire).unwrap();
     let records = records(&interner);
     for select in [&decoded, &built] {
         let result = try_apply_group_by(

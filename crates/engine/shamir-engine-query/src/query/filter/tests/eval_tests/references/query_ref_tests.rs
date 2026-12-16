@@ -8,7 +8,7 @@ use shamir_types::mpack;
 use shamir_types::types::common::{new_map, TMap};
 use shamir_types::types::value::InnerValue;
 
-use crate::query::filter::tests::eval_tests::shared::helpers::{empty_refs, fid};
+use crate::query::filter::tests::eval_tests::shared::helpers::{empty_refs, fid, id_path};
 
 #[test]
 fn test_query_ref_eq() {

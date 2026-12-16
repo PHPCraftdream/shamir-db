@@ -165,7 +165,7 @@ impl SelectProjection {
                             _ => None,
                         };
                         let key = field_source_label(interner, path)?;
-                        fields.push((interned, alias_slot, key.clone()));
+                        fields.push((interned, *alias_slot, key.clone()));
                         // `alias` is a required `OutputSlot` (item ordinal on
                         // the wire); the derived label is presentation-only.
                         output_keys.insert(alias_slot.0, key.clone());
@@ -180,7 +180,7 @@ impl SelectProjection {
                             call: FnCall::complex(name.clone(), args.clone()),
                         };
                         output_keys.insert(alias_slot.0, key.clone());
-                        funcs.push((alias_slot, key, fv));
+                        funcs.push((*alias_slot, key, fv));
                     }
                     SelectItem::Expression {
                         expr,
@@ -200,7 +200,7 @@ impl SelectProjection {
                         // (`SelectItem::Expression`, `read/select.rs`).
                         let key = "expr".to_string();
                         output_keys.insert(alias_slot.0, key.clone());
-                        funcs.push((alias_slot, key, expr.to_filter_value()));
+                        funcs.push((*alias_slot, key, expr.to_filter_value()));
                     }
                     _ => {}
                 }

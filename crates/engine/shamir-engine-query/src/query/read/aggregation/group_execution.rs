@@ -14,13 +14,15 @@ use shamir_types::types::value::{InnerValue, QueryValue};
 
 use crate::query::filter::{compile_filter_with_context, FilterContext};
 use crate::query::read::{GroupBy, QueryResult, Select, SelectItem};
+use shamir_query_types::read::{FieldTarget, IdPath};
 
 use super::accumulator::{
     aggregate_field_keys, group_key_item_complex, group_key_item_scalar, GroupKeyItem,
 };
 use super::function_inputs::make_aggregate_fn;
 use super::group_projection::{
-    build_aggregate_object, last_segment_spelling, scalar_ref_to_query, select_output_keys, RowView,
+    build_aggregate_object, item_alias_slot, last_segment_spelling, scalar_ref_to_query,
+    select_output_keys, RowView,
 };
 use super::validation::validate_aggregate_select;
 
@@ -46,6 +48,13 @@ pub fn try_apply_group_by(
     ctx: &FilterContext<'_>,
 ) -> DbResult<Vec<QueryValue>> {
     validate_aggregate_select(select)?;
+    // §6 validation runs on EVERY group execution (not only when a HAVING
+    // filter is present): `GroupBy.output_slots` must be exactly aligned
+    // one-to-one with the grouping fields, unique, and either REUSE a
+    // declared select-item slot for the SAME source `IdPath` or be fresh
+    // (no collision with any declared select slot). Source equality is
+    // compared on the actual `IdPath` — never on display labels.
+    validate_group_output_slots(group_by, select)?;
     // Validate bindings even when there are no groups to build.
     for item in &select.items {
         if let SelectItem::AggregateFn { name, args, .. } = item {
@@ -56,14 +65,15 @@ pub fn try_apply_group_by(
         return Ok(Vec::new());
     }
 
-    // Group-by field paths: numeric lens keys plus the default display
-    // label (registered spelling of the last path segment).
-    let group_paths: Vec<(String, Option<Vec<InternerKey>>)> = group_by
+    // Group-by field paths: numeric lens keys, the `IdPath` source (for
+    // output-slot reuse checks and key-value pairing) plus the default
+    // display label (registered spelling of the last path segment).
+    let group_paths: Vec<(String, IdPath, Option<Vec<InternerKey>>)> = group_by
         .fields
         .iter()
         .map(|f| {
             let display_name = last_segment_spelling(interner, f)?;
-            Ok((display_name, aggregate_field_keys(f)))
+            Ok((display_name, f.clone(), aggregate_field_keys(f)))
         })
         .collect::<DbResult<Vec<_>>>()?;
 
@@ -74,7 +84,7 @@ pub fn try_apply_group_by(
     #[allow(clippy::type_complexity)] // grouped aggregate accumulator; clarity over brevity
     let mut groups: TMap<
         Vec<GroupKeyItem>,
-        (Vec<(RecordId, Bytes)>, Vec<(String, QueryValue)>),
+        (Vec<(RecordId, Bytes)>, Vec<(String, IdPath, QueryValue)>),
     > = new_map_wc(0);
 
     // Per-execution counter backing GroupKeyItem::NanOnce — advanced once
@@ -87,14 +97,14 @@ pub fn try_apply_group_by(
         let key_items: Vec<GroupKeyItem> = match RecordView::new(bytes) {
             Ok(v) => group_paths
                 .iter()
-                .map(|(_, path)| {
+                .map(|(_, _, path)| {
                     group_key_from_lens(&v, path.as_deref(), interner, ctx, &mut nan_counter)
                 })
                 .collect(),
             Err(_) => match InnerValue::from_bytes(bytes.as_ref()) {
                 Ok(iv) => group_paths
                     .iter()
-                    .map(|(_, path)| {
+                    .map(|(_, _, path)| {
                         group_key_from_lens(&iv, path.as_deref(), interner, ctx, &mut nan_counter)
                     })
                     .collect(),
@@ -119,10 +129,10 @@ pub fn try_apply_group_by(
                         Err(_) => RowView::Tree(InnerValue::Null),
                     },
                 };
-                for (field_name, interned_path) in &group_paths {
+                for (field_name, field_source, interned_path) in &group_paths {
                     let qv =
                         view.with_ref(|r| group_value_to_query(r, interned_path.as_deref(), ctx));
-                    key_qv_values.push((field_name.clone(), qv));
+                    key_qv_values.push((field_name.clone(), field_source.clone(), qv));
                 }
                 v.insert((vec![(*id, bytes.clone())], key_qv_values));
             }
@@ -157,39 +167,17 @@ pub fn try_apply_group_by(
         // FieldTarget::Output is slot-native; there is no label lookup by
         // re-interning anywhere on this path.
         let mut item_slot_keys = select_output_keys(select, interner)?;
-        // §6: `GroupBy.output_slots` is aligned one-to-one with the grouping
-        // fields; each slot either REUSES a declared select-item slot for the
-        // same unaliased field or takes a fresh slot. Validate alignment,
-        // duplicate slots and label mismatch on reuse instead of silently
-        // overwriting a declared slot's label (a `count` reuse included).
-        if !group_by.output_slots.is_empty() && group_by.output_slots.len() != group_by.fields.len()
-        {
-            return Err(DbError::Validation(format!(
-                "GROUP BY output_slots has {} entries but {} grouping fields;                  they must be aligned one-to-one",
-                group_by.output_slots.len(),
-                group_by.fields.len()
-            )));
-        }
-        let mut seen_group_slots = new_set_wc(group_by.output_slots.len());
+        // Alignment / uniqueness / reuse-by-source of `output_slots` was
+        // already validated by `validate_group_output_slots` above (it runs
+        // whether or not a HAVING filter exists). Here, only the HAVING
+        // visibility surface is built: a group-key slot that reuses a
+        // declared select-item slot keeps the item's own label; a fresh
+        // slot becomes visible under the group field's derived label —
+        // never overwriting a declared item's label.
         for (index, slot) in group_by.output_slots.iter().enumerate() {
-            if !seen_group_slots.insert(slot.0) {
-                return Err(DbError::Validation(format!(
-                    "GROUP BY declares output slot {} more than once",
-                    slot.0
-                )));
-            }
             if let Some(field) = group_by.fields.get(index) {
                 let label = last_segment_spelling(interner, field)?;
-                if let Some(existing) = item_slot_keys.get(&slot.0) {
-                    if *existing != label {
-                        return Err(DbError::Validation(format!(
-                            "GROUP BY reuses output slot {} for field {:?} but the                              declared item label is {:?}",
-                            slot.0, label, existing
-                        )));
-                    }
-                } else {
-                    item_slot_keys.insert(slot.0, label);
-                }
+                item_slot_keys.entry(slot.0).or_insert(label);
             }
         }
         // Fail closed on ambiguity: if two output slots share one derived
@@ -226,6 +214,67 @@ pub fn try_apply_group_by(
     }
 
     Ok(result)
+}
+
+/// §6 — validate `GroupBy.output_slots` on every grouped execution
+/// (independent of whether a HAVING filter exists).
+///
+/// - exact alignment: when declared, one slot per grouping field;
+/// - uniqueness: no slot declared twice;
+/// - reuse by SOURCE: a slot may reuse a declared select item's slot only
+///   when that item is a plain `Field` projection over the SAME `IdPath`
+///   source as the grouping field — equality of the actual source path,
+///   never of display labels;
+/// - freshness: any other slot must not collide with a declared select
+///   item's slot (that would silently shadow the item's output).
+fn validate_group_output_slots(group_by: &GroupBy, select: &Select) -> DbResult<()> {
+    if group_by.output_slots.is_empty() {
+        // Legacy shape: no declared slots, nothing to check.
+        return Ok(());
+    }
+    if group_by.output_slots.len() != group_by.fields.len() {
+        return Err(DbError::Validation(format!(
+            "GROUP BY output_slots has {} entries but {} grouping fields; \
+             they must be aligned one-to-one",
+            group_by.output_slots.len(),
+            group_by.fields.len()
+        )));
+    }
+    let mut seen_group_slots = new_set_wc(group_by.output_slots.len());
+    for (index, slot) in group_by.output_slots.iter().enumerate() {
+        if !seen_group_slots.insert(slot.0) {
+            return Err(DbError::Validation(format!(
+                "GROUP BY declares output slot {} more than once",
+                slot.0
+            )));
+        }
+        let Some(field) = group_by.fields.get(index) else {
+            continue;
+        };
+        let reuses_same_source = select.items.iter().any(|item| {
+            matches!(
+                item,
+                SelectItem::Field {
+                    path: FieldTarget::Source(path),
+                    alias,
+                } if alias == slot && path == field
+            )
+        });
+        if !reuses_same_source
+            && select
+                .items
+                .iter()
+                .any(|item| item_alias_slot(item) == Some(*slot))
+        {
+            return Err(DbError::Validation(format!(
+                "GROUP BY output slot {} collides with a declared select item but is not \
+                 a plain field projection over the same source path — reuse requires the \
+                 exact same source IdPath",
+                slot.0
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Resolve a single group-by field to a `GroupKeyItem` from a `RecordRef`

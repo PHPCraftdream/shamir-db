@@ -91,12 +91,20 @@ fn try_compile_filter_inner(filter: &Filter) -> Result<FilterNode, String> {
                 regex,
             })
         }
-        _ => Ok(compile_non_pattern(filter)),
+        _ => compile_non_pattern(filter)?,
     }
 }
 
-fn compile_non_pattern(filter: &Filter) -> FilterNode {
-    match filter {
+/// Compile the leaf (non-logical) `Filter` shapes.
+///
+/// Every unsupported / invalid leaf (unknown comparison operator, extra
+/// `expr_args`, unbuildable `IndexExpr`) is a typed compile FAILURE — a
+/// `Result::Err` that propagates through `try_compile_filter_inner`'s
+/// `Not`/`And`/`Or` arms. Folding to `FilterNode::False` here instead would
+/// let `NOT <invalid>` compile to `Not(False)` = match-everything; the
+/// fail-closed boundary is the top-level adapters only.
+fn compile_non_pattern(filter: &Filter) -> Result<FilterNode, String> {
+    Ok(match filter {
         Filter::Eq { field, value } => compile_compare(field, value, CompareOp::Eq),
         Filter::Ne { field, value } => compile_compare(field, value, CompareOp::Ne),
         Filter::Gt { field, value } => compile_compare(field, value, CompareOp::Gt),
@@ -182,14 +190,23 @@ fn compile_non_pattern(filter: &Filter) -> FilterNode {
                 "gte" => CompareOp::Gte,
                 "lt" => CompareOp::Lt,
                 "lte" => CompareOp::Lte,
-                _ => return FilterNode::False,
+                _ => {
+                    return Err(format!(
+                        "unsupported computed-expression comparison operator {:?}",
+                        cmp
+                    ))
+                }
             };
             // Fail closed: `expr_args` are extra scalar-call arguments the
             // compiled `IndexExpr` cannot carry (it wraps only the field).
             // Silently discarding them would change the comparison's
             // meaning; a nonempty argument list refuses to compile.
             if expr_args.as_ref().is_some_and(|args| !args.is_empty()) {
-                return FilterNode::False;
+                return Err(
+                    "computed-expression comparison carries extra expr_args the compiled \
+                     node cannot represent"
+                        .to_string(),
+                );
             }
             match build_index_expr(expr_op, field) {
                 Some(expr) => FilterNode::ComputedCompare {
@@ -198,10 +215,15 @@ fn compile_non_pattern(filter: &Filter) -> FilterNode {
                     value: value.clone(),
                     op,
                 },
-                None => FilterNode::False,
+                None => {
+                    return Err(format!(
+                        "computed-expression operator {:?} has no compilable index expression",
+                        expr_op
+                    ))
+                }
             }
         }
-    }
+    })
 }
 
 fn build_index_expr(

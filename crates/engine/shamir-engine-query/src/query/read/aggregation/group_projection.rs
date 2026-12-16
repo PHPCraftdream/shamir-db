@@ -3,7 +3,6 @@
 
 use bytes::Bytes;
 use shamir_funclib::agg::{Aggregator, DistinctWrapper};
-use shamir_query_types::read::OutputSlot;
 use shamir_storage::error::{DbError, DbResult};
 use shamir_types::core::interner::{Interner, InternerKey};
 use shamir_types::record_view::{RecordRef, RecordView, ScalarRef};
@@ -17,7 +16,7 @@ use crate::query::filter::{
     FilterValue, FnCall,
 };
 use crate::query::read::{AggregateField, Select, SelectItem};
-use shamir_query_types::read::{FieldTarget, IdPath};
+use shamir_query_types::read::{FieldTarget, IdPath, OutputSlot};
 
 use super::accumulator::{aggregate_field_keys, step_aggregate_input, AggAccum, AggState};
 use super::function_inputs::{
@@ -37,7 +36,7 @@ use super::function_inputs::{
 pub(in crate::query::read) fn build_aggregate_object(
     group_records: &[(RecordId, Bytes)],
     select: &Select,
-    group_key_values: Option<&[(String, QueryValue)]>,
+    group_key_values: Option<&[(String, IdPath, QueryValue)]>,
     interner: &Interner,
     ctx: &FilterContext<'_>,
 ) -> DbResult<QueryValue> {
@@ -68,9 +67,16 @@ pub(in crate::query::read) fn build_aggregate_object(
         Ok(())
     }
 
-    // Add group key values if provided
+    // Add group key values if provided. Each entry carries the grouping
+    // field's actual source `IdPath` so a selected plain field over the SAME
+    // source reuses this already-projected value (output-slot reuse by
+    // source equality — validated by the executor — never by label text).
     if let Some(keys) = group_key_values {
-        for (key, val) in keys {
+        for (key, _source, val) in keys {
+            // A colliding label (e.g. a group key derived label `count`
+            // meeting a declared COUNT(*) item) is a validation error here —
+            // the string-keyed row cannot represent both, and overwriting
+            // would corrupt the other output.
             checked_insert(&mut obj, key.clone(), val.clone())?;
         }
     }
@@ -122,6 +128,15 @@ pub(in crate::query::read) fn build_aggregate_object(
                 let FieldTarget::Source(id_path) = path else {
                     continue;
                 };
+                // Output-slot reuse by SOURCE equality: a selected plain
+                // field over the exact same `IdPath` as a grouping field is
+                // already present under the group key's entry — re-adding
+                // it would collide; reuse the group-key value instead.
+                if let Some(keys) = group_key_values {
+                    if keys.iter().any(|(_, source, _)| source == id_path) {
+                        continue;
+                    }
+                }
                 let key = last_segment_spelling(interner, id_path)?;
                 // No containment pre-filter: a colliding label must FAIL at
                 // insert time (see `checked_insert`), never silently drop
@@ -506,7 +521,7 @@ pub(in crate::query::read) fn select_output_keys(
 }
 
 /// The output slot declared by a select item, if any.
-fn item_alias_slot(item: &SelectItem) -> Option<OutputSlot> {
+pub(in crate::query::read) fn item_alias_slot(item: &SelectItem) -> Option<OutputSlot> {
     match item {
         SelectItem::Field { alias, .. }
         | SelectItem::Aggregate { alias, .. }

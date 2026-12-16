@@ -54,10 +54,13 @@ pub(in crate::query::filter) fn resolve_query_ref_value(
 /// [`NavStep::All`] and the remainder applies per record. A request-directed
 /// `QueryResultValue::Call` carrying an array fans out over its elements too
 /// (§A row 7: `All` is list-fanout over whatever list the referenced result
-/// exposes — records array or Call array alike); the rest of `value` shapes
-/// have no `All` fanout and yield an empty column rather than being silently
-/// discarded into a records-only read. Records whose remaining navigation
-/// fails are skipped (absent), matching the old `filter_map` semantics.
+/// exposes — records array or Call array alike); a `Loop` value fans out
+/// over every iteration's typed sub-batch (remaining `NestedResult` steps
+/// applied per iteration, operation slots preserved). The rest of `value`
+/// shapes have no `All` fanout and yield an empty column rather than being
+/// silently discarded into a records-only read. Records whose remaining
+/// navigation fails are skipped (absent), matching the old `filter_map`
+/// semantics.
 pub fn resolve_query_ref_column(
     qr: &QueryResult,
     steps: &[NavStep],
@@ -66,12 +69,31 @@ pub fn resolve_query_ref_column(
     let Some((NavStep::All, rest)) = steps.split_first() else {
         return Vec::new();
     };
-    if let Some(QueryResultValue::Call(DVal::Array(items))) = &qr.value {
-        return items
-            .iter()
-            .filter_map(|item| navigate_dval(item, rest, interner))
-            .collect();
+    // A request-directed value drives the fanout by its own shape:
+    // - `Call` carrying an array fans out over its elements (§A row 7);
+    // - `Loop` fans out over every iteration, applying the remaining typed
+    //   steps inside each iteration's slot-keyed sub-batch via
+    //   `navigate_sub_batch` (operation slots stay typed — never
+    //   stringified; only contract-valid paths like
+    //   `All → NestedResult(op) → …` resolve, anything else yields typed
+    //   absence per iteration).
+    // - every other value shape has no `All` fanout and yields an EMPTY
+    //   column rather than silently falling back to the unrelated
+    //   `records` array.
+    if let Some(value) = &qr.value {
+        return match value {
+            QueryResultValue::Call(DVal::Array(items)) => items
+                .iter()
+                .filter_map(|item| navigate_dval(item, rest, interner))
+                .collect(),
+            QueryResultValue::Loop(iterations) => iterations
+                .iter()
+                .filter_map(|child| navigate_sub_batch(child.iter(), rest, interner))
+                .collect(),
+            _ => Vec::new(),
+        };
     }
+    // Read result: `All` fans out over the records array.
     qr.records
         .iter()
         .filter_map(|record| navigate_record(record, rest, interner))
