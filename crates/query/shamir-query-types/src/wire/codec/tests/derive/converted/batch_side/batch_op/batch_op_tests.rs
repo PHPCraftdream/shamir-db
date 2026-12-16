@@ -644,7 +644,7 @@ fn batch_op_numeric_refuses_each_retired_named_variant_frame() {
         let frame = if *name == "Insert" {
             INSERT_NAMED.to_vec()
         } else {
-            let value = samples
+            let value = &samples
                 .iter()
                 .find(|(variant, _)| variant == name)
                 .unwrap_or_else(|| panic!("{name}: sample source must cover every retired variant"))
