@@ -314,6 +314,16 @@ const REGISTERED_HELPER_TARGETS: &[(&str, &str, &str)] = &[
         "deserialize_artifact_refusal",
         "CheckFunctionSpec",
     ),
+    (
+        "admin::types::ddl::validator_ops",
+        "serialize_artifact_refusal",
+        "CreateValidatorOp",
+    ),
+    (
+        "admin::types::ddl::validator_ops",
+        "deserialize_artifact_refusal",
+        "CreateValidatorOp",
+    ),
 ];
 
 pub(in crate::wire::tests::wire_dictionary) fn snapshot_file() -> Result<PathBuf, String> {

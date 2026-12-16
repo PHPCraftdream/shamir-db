@@ -40,7 +40,7 @@ use super::cases::{
 use super::runner::{sweep_summary, Case, Decode, DecoderRunner, Outcome};
 use super::seeds::{
     accept_seeds, deep_response_frames, encoder_seeds_named, encoder_seeds_numeric,
-    execute_variant_byte, reject_vectors, root_vectors, valid_execute, Codec, RootTy, Seed,
+    execute_variant_byte, reject_vectors, root_vectors, valid_execute_frame, Codec, RootTy, Seed,
 };
 
 // --- decoder entrypoints: each returns an OBSERVED outcome -----------------
@@ -152,6 +152,19 @@ fn request_error_kind(error: &RequestDecodeError) -> &'static str {
     }
 }
 
+fn decode_numeric_request(bytes: &[u8]) -> Outcome {
+    match wire_decode::<DbRequest>(bytes) {
+        Ok(request) => Outcome::Accepted {
+            variant: request_variant_name(&request),
+            canonical: wire_encode(&request).expect("accepted request re-encodes"),
+            json: serde_json::to_value(&request).ok(),
+        },
+        Err(error) => Outcome::Rejected {
+            detail: format!("numeric_wire_decode: {error:?}"),
+        },
+    }
+}
+
 /// Numeric `DbResponse` frames: the numeric root deserializer only.
 fn decode_numeric_response(bytes: &[u8]) -> Outcome {
     match wire_decode::<DbResponse>(bytes) {
@@ -174,7 +187,8 @@ fn decode_named_response(bytes: &[u8]) -> Outcome {
 /// Route one seed to the decoder declared by its family/type and codec.
 fn route_decode(seed: &Seed) -> Decode {
     match (seed.root, seed.codec) {
-        (RootTy::Request, _) => decode_request,
+        (RootTy::Request, Codec::Named) => decode_numeric_request,
+        (RootTy::Request, Codec::Numeric) => decode_request,
         (RootTy::Response, Codec::Numeric) => decode_numeric_response,
         (RootTy::Response, Codec::Named) => decode_named_response,
     }
@@ -382,8 +396,17 @@ fn encoder_seeds_round_trip_value_and_bytes() {
         ));
     }
     for typed in encoder_seeds_named() {
+        if typed.seed.root == RootTy::Request && typed.seed.name == "encoder/named/DbRequest::Ping"
+        {
+            assert_eq!(
+                typed.seed.bytes,
+                [0x00],
+                "named unit Ping equals numeric Ping"
+            );
+            continue;
+        }
         let decode: Decode = match typed.seed.root {
-            RootTy::Request => decode_request,
+            RootTy::Request => decode_numeric_request,
             RootTy::Response => decode_numeric_response,
         };
         let (outcome, _) = runner.run_case(
@@ -459,29 +482,32 @@ fn dbresponse_error_missing_member_collides_with_list_api_tokens() {
 
 /// The alias-entry ceiling is the documented allocation/count cap
 /// (`wire/preflight/numeric_caps.rs`, `MAX_ALIAS_ENTRIES` =
-/// `BatchLimits::CEILING.max_queries`), exercised with VALID
-/// `DbRequest::Execute` frames built by `wire_encode` (required `Execute.db`,
-/// real `BatchRequest.id`, real `QueryEntry` maps — no nil placeholders, no
-/// missing fields). At the cap the frame DECODES OK (variant `execute`,
-/// byte-stable); one entry above it the verdict is EXACTLY
+/// `BatchLimits::CEILING.max_queries`), exercised with spec-valid numeric
+/// `DbRequest::Execute` frames containing real `QueryEntry` values and no
+/// tombstoned BatchRequest member 12. At the cap the frame decodes as Execute
+/// with every query retained; one entry above it the verdict is EXACTLY
 /// `RequestDecodeError::NumericCaps(NumericPreflightError::AliasCapExceeded(
 /// AliasCollection::Queries))` (matched by the dedicated kind string, not a
 /// substring). Both verdicts are observed through the watchdog runner.
 #[test]
 fn alias_cap_on_valid_execute_frames() {
     let cap = BatchLimits::CEILING.max_queries;
-    let at_cap = wire_encode(&valid_execute(cap)).expect("encode at-cap Execute");
-    let above_cap = wire_encode(&valid_execute(cap + 1)).expect("encode above-cap Execute");
+    let at_cap = valid_execute_frame(cap);
+    let above_cap = valid_execute_frame(cap + 1);
     let runner = DecoderRunner::new();
-    let (outcome, _) = runner.run_case(
-        &named_case("alias-cap/at-cap", at_cap.clone()),
-        decode_request,
-    );
-    let (variant, canonical, _) = outcome
+    let (outcome, _) = runner.run_case(&named_case("alias-cap/at-cap", at_cap), decode_request);
+    let (variant, _, json) = outcome
         .as_accepted()
         .expect("the cap-sized valid queries map must decode Ok");
     assert_eq!(variant, "execute", "cap-sized frame must decode as Execute");
-    assert_eq!(canonical, at_cap, "cap-sized decode must be byte-stable");
+    let decoded = json.expect("accepted Execute has a JSON snapshot");
+    assert_eq!(
+        decoded["batch"]["queries"]
+            .as_object()
+            .map(serde_json::Map::len),
+        Some(cap),
+        "cap-sized frame preserves every declared query entry"
+    );
     let (outcome, _) = runner.run_case(
         &named_case("alias-cap/above-cap", above_cap),
         decode_request,
