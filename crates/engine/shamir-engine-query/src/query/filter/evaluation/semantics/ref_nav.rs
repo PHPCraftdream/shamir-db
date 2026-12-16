@@ -271,8 +271,8 @@ fn navigate_projection(
 }
 
 /// Borrowing-step navigation through a `QueryValue`.
-pub(crate) fn navigate_query_value<'a>(
-    mut cur: &'a QueryValue,
+pub(crate) fn navigate_query_value(
+    mut cur: &QueryValue,
     steps: &[NavStep],
     interner: &Interner,
 ) -> Option<QueryValue> {

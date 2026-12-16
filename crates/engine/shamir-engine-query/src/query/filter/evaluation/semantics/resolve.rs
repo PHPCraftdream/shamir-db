@@ -48,15 +48,6 @@ pub(crate) fn field_spelling(interner: &Interner, id: FieldId) -> Option<String>
         .map(|spelling| spelling.to_string())
 }
 
-/// Presentation spellings of a whole path.
-#[inline]
-pub(crate) fn id_path_spellings(interner: &Interner, path: &IdPath) -> Option<Vec<String>> {
-    path.segments()
-        .iter()
-        .map(|&id| field_spelling(interner, id))
-        .collect()
-}
-
 /// Dispatch a scalar with runtime-aware argon2 offloading. Multi-thread Tokio
 /// runtimes hand off the worker, not the call to the blocking pool; do not call
 /// from a LocalSet driven by Runtime::block_on or Handle::block_on on a
