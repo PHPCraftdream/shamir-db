@@ -26,8 +26,8 @@ const SNAPSHOT_RECORDS_HEX: &str = "81008600a57573657273010002a16b0381a35f6964a1
 const SNAPSHOT_KEYS_HEX: &str = "81018500a57573657273010002a16b03000400";
 /// §2 reactive success: bare BatchResponse `{0:7, 1:{}, 2:[], 4:5}`.
 const REACTIVE_SUCCESS_HEX: &str = "8102840007018002900405";
-/// §2 reactive failure: `{3: {0: {0: 10}}}` uses numeric WireFault.
-const REACTIVE_ERROR_HEX: &str = "810381000a";
+/// §2 reactive failure: `{3: {0: WireFault(Internal)}}` carries numeric fault only.
+const REACTIVE_ERROR_HEX: &str = "8103810081000a";
 /// §1: a raw key `[c1]` rides as the hex TEXT `c1` (`a26331`).
 const HEX_KEY_FRAGMENT_HEX: &str = "a26331";
 /// §2 two-layer Event prefix: outer Event whose `data` bin claims the

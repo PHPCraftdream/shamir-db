@@ -198,7 +198,59 @@ pub(crate) fn find_value_pos(bytes: &[u8], path: &[&str]) -> Option<usize> {
     find_in_map(bytes, path, 0)
 }
 
-/// String/binary header families exercised by declared-length inflation.
+/// Parse an unsigned integer member ID from its MessagePack key value.
+pub(crate) fn uint_at(bytes: &[u8], pos: usize) -> Option<u64> {
+    let marker = *bytes.get(pos)?;
+    match marker {
+        0x00..=0x7f => Some(u64::from(marker)),
+        0xcc => Some(u64::from(*bytes.get(pos + 1)?)),
+        0xcd => Some(u64::from(u16_at(bytes, pos + 1)?)),
+        0xce => Some(u64::from(u32_at(bytes, pos + 1)?)),
+        0xcf => Some(u64::from(u64::from_be_bytes([
+            *bytes.get(pos + 1)?,
+            *bytes.get(pos + 2)?,
+            *bytes.get(pos + 3)?,
+            *bytes.get(pos + 4)?,
+            *bytes.get(pos + 5)?,
+            *bytes.get(pos + 6)?,
+            *bytes.get(pos + 7)?,
+            *bytes.get(pos + 8)?,
+        ]))),
+        _ => None,
+    }
+}
+
+/// Walk numeric map member IDs to a value offset; all keys and values are
+/// still parsed and skipped structurally.
+pub(crate) fn find_in_numeric_map(bytes: &[u8], path: &[u64], pos: usize) -> Option<usize> {
+    let header = read_header(bytes, pos)?;
+    if !header.is_map || path.is_empty() {
+        return None;
+    }
+    let mut cursor = pos.checked_add(header.len)?;
+    for _ in 0..header.declared {
+        let key_end = skip_value(bytes, cursor)?;
+        if uint_at(bytes, cursor) == Some(path[0]) {
+            return if path.len() == 1 {
+                Some(key_end)
+            } else {
+                find_in_numeric_map(bytes, &path[1..], key_end)
+            };
+        }
+        cursor = skip_value(bytes, key_end)?;
+    }
+    None
+}
+
+pub(crate) fn find_numeric_collection(bytes: &[u8], path: &[u64]) -> Option<Header> {
+    let pos = find_in_numeric_map(bytes, path, 0)?;
+    read_header(bytes, pos)
+}
+
+pub(crate) fn find_numeric_value_pos(bytes: &[u8], path: &[u64]) -> Option<usize> {
+    find_in_numeric_map(bytes, path, 0)
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum StrBinKind {
     Str8,
@@ -224,15 +276,20 @@ pub(crate) fn strbin_header_at(bytes: &[u8], pos: usize) -> Option<(u64, usize)>
     }
 }
 
-/// Rewrite the declared length of the string/binary value at `path` to one
-/// larger than the bytes remaining after that value, so the DECLARED length
-/// exceeds the actual body (inflation). The old header is PARSED (real
-/// marker parsing — fixstr, str8/16/32, bin8/16/32), and the new declared
-/// length must fit the selected header width exactly: if it does not fit,
-/// this returns `None` instead of writing a truncated low byte (a wrapped
-/// count would NOT prove a declared length beyond the remaining bytes).
+/// The old header is parsed and rewritten without scanning raw bytes.
 pub(crate) fn inflate_string_len(bytes: &[u8], path: &[&str], kind: StrBinKind) -> Option<Vec<u8>> {
-    let pos = find_value_pos(bytes, path)?;
+    inflate_string_len_at(bytes, find_value_pos(bytes, path)?, kind)
+}
+
+pub(crate) fn inflate_numeric_string_len(
+    bytes: &[u8],
+    path: &[u64],
+    kind: StrBinKind,
+) -> Option<Vec<u8>> {
+    inflate_string_len_at(bytes, find_numeric_value_pos(bytes, path)?, kind)
+}
+
+fn inflate_string_len_at(bytes: &[u8], pos: usize, kind: StrBinKind) -> Option<Vec<u8>> {
     let (marker, hdr_len, max_len) = match kind {
         StrBinKind::Str8 => (0xd9, 2usize, u64::from(u8::MAX)),
         StrBinKind::Str16 => (0xda, 3, u64::from(u16::MAX)),
@@ -245,8 +302,6 @@ pub(crate) fn inflate_string_len(bytes: &[u8], path: &[&str], kind: StrBinKind) 
     let remaining = bytes.len().checked_sub(pos)?.checked_sub(old_hdr_len)?;
     let declared = u64::from(u32::try_from(remaining.checked_add(1)?).ok()?);
     if declared > max_len {
-        // Widening the declared length beyond this header's width would wrap
-        // and no longer exceed the remaining bytes.
         return None;
     }
     let mut out = Vec::with_capacity(bytes.len() + hdr_len - old_hdr_len);

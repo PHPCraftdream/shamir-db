@@ -11,12 +11,12 @@ use rmp_serde::decode::Error as RmpError;
 use shamir_types::types::value::QueryValue;
 
 use super::preflight_harness::{
-    compact_seed, compact_seed_with_bin, compact_seed_with_bin8_tail, decode_typed,
-    decoded_execute_matches, diag, dup_queries_wire, find_collection, find_value_pos, full_seed,
-    inflate_collection, inflate_string_len, is_cap_refusal, last_epochs_wire, last_queries_wire,
-    last_return_only_wire, nested_dup_queries_wire, over_cap_return_only_wire, reencode_matches,
-    request_seed, seed_cases, stable_under_reencode, strbin_header_at, watched, StrBinKind,
-    Xorshift, CAP,
+    compact_seed, compact_seed_with_bin, decode_typed, decoded_execute_matches, diag,
+    dup_queries_wire, find_numeric_collection, find_numeric_value_pos, full_seed,
+    inflate_collection, inflate_numeric_string_len, is_cap_refusal, last_epochs_wire,
+    last_queries_wire, last_return_only_wire, nested_dup_queries_wire, over_cap_return_only_wire,
+    reencode_matches, request_seed, seed_cases, stable_under_reencode, strbin_header_at, watched,
+    StrBinKind, Xorshift, CAP,
 };
 
 /// The mutation byte table from the brief.
@@ -215,26 +215,24 @@ fn q302_seed_control_preflight_decoded_value_canonical_bytes_and_stability() {
         });
         assert!(
             ok.is_ok(),
-            "the crate's own seed must pass its preflight: {}",
+            "a semantically correct numeric request seed must pass preflight: {}",
             diag(name, None, None, &seed),
         );
-        // Decoded VALUE per producer, canonical bytes, and stability — each
-        // decode inside its own named watchdog worker.
         assert!(
             watched(&format!("{name}/value"), &seed, move |bytes| {
                 decoded_execute_matches(bytes, &producer)
             }),
-            "seed must decode to the actual producer DbRequest value (field-by-field): {}",
+            "seed must decode to the actual producer DbRequest value: {}",
             diag(name, None, None, &seed),
         );
         assert!(
             watched(&format!("{name}/canonical"), &seed, reencode_matches),
-            "seed bytes must be the canonical encoding of the decoded value: {}",
+            "seed must be canonical numeric wire bytes: {}",
             diag(name, None, None, &seed),
         );
         assert!(
             watched(&format!("{name}/stability"), &seed, stable_under_reencode),
-            "seed must be stable under decode/encode/decode: {}",
+            "seed must be stable under numeric decode/encode/decode: {}",
             diag(name, None, None, &seed),
         );
     }
@@ -247,7 +245,7 @@ fn q302_seed_control_preflight_decoded_value_canonical_bytes_and_stability() {
 #[test]
 fn q302_structural_locator_self_check_on_producer_seed() {
     let seed = full_seed();
-    let queries = find_collection(&seed, &["batch", "queries"]).unwrap_or_else(|| {
+    let queries = find_numeric_collection(&seed, &[2, 2, 7]).unwrap_or_else(|| {
         panic!(
             "batch.queries must be located by structural parse: {}",
             diag("q302_locator/queries", None, None, &seed)
@@ -258,7 +256,7 @@ fn q302_structural_locator_self_check_on_producer_seed() {
         queries.declared, 2,
         "producer queries map declares 2 entries"
     );
-    let return_only = find_collection(&seed, &["batch", "return_only"]).unwrap_or_else(|| {
+    let return_only = find_numeric_collection(&seed, &[2, 2, 9]).unwrap_or_else(|| {
         panic!(
             "batch.return_only must be located by structural parse: {}",
             diag("q302_locator/return_only", None, None, &seed)
@@ -272,7 +270,7 @@ fn q302_structural_locator_self_check_on_producer_seed() {
         return_only.declared, 2,
         "producer return_only declares 2 items"
     );
-    let epochs = find_collection(&seed, &["batch", "interner_epochs"]).unwrap_or_else(|| {
+    let epochs = find_numeric_collection(&seed, &[2, 2, 11]).unwrap_or_else(|| {
         panic!(
             "batch.interner_epochs must be located by structural parse: {}",
             diag("q302_locator/interner_epochs", None, None, &seed)
@@ -446,19 +444,11 @@ fn q302_inflated_selected_collections_refused_structurally_invalid_marker_read()
     }
     let mut cases = 0;
     for (name, body, path) in [
-        ("queries_map", &queries, &["batch", "queries"][..]),
-        (
-            "return_only_array",
-            &return_only,
-            &["batch", "return_only"][..],
-        ),
-        (
-            "interner_epochs_map",
-            &epochs,
-            &["batch", "interner_epochs"][..],
-        ),
+        ("queries_map", &queries, &[2, 2, 7][..]),
+        ("return_only_array", &return_only, &[2, 2, 9][..]),
+        ("interner_epochs_map", &epochs, &[2, 2, 11][..]),
     ] {
-        let header = find_collection(body, path)
+        let header = find_numeric_collection(body, path)
             .unwrap_or_else(|| panic!("{name} header must be located by structural parse"));
         for count in [1001u32, 65_535, 65_536, u32::MAX] {
             let inflated = inflate_collection(body, &header, count).expect("header rewrite");
@@ -560,8 +550,7 @@ fn q302_at_cap_selected_collections_accepted_with_stable_typed_decode() {
 #[test]
 fn q302_allocation_requested_bytes_bounded_on_u32_max_declaration() {
     let body = last_queries_wire(CAP);
-    let header =
-        find_collection(&body, &["batch", "queries"]).expect("batch.queries header present");
+    let header = find_numeric_collection(&body, &[2, 2, 7]).expect("batch.queries header present");
     let inflated = inflate_collection(&body, &header, u32::MAX).expect("header rewrite");
     let bound = max_requested_bytes(inflated.len()).expect("the byte bound fits usize");
     let case = "q302_alloc/u32_max_queries_bytes";
@@ -646,7 +635,16 @@ fn q302_string_and_bin_declared_length_inflation_refused_structurally() {
                                                         // The appended-tail bin8 producer is itself a valid request the
                                                         // preflight accepts before any rewrite (real `batch` recognized, the
                                                         // final unknown `tail_bin` skipped via `IgnoredAny`).
-    let bin8_body = compact_seed_with_bin8_tail();
+                                                        // Numeric Execute extension member 3. Keep it final so the structural
+                                                        // preflight reaches its BIN8 value after the batch member.
+    let execute_header = find_numeric_collection(&str_body, &[2]).expect("Execute payload map");
+    let mut bin8_body = inflate_collection(&str_body, &execute_header, execute_header.declared + 1)
+        .expect("increase numeric Execute member count");
+    rmp::encode::write_uint(&mut bin8_body, 3).expect("encode unknown numeric member id");
+    bin8_body.extend_from_slice(
+        &crate::wire::codec::wire_encode(&QueryValue::Bin(vec![0xa5; 16]))
+            .expect("encode BIN8 value"),
+    );
     assert!(
         watched("q302_strlen/bin8_valid_control", &bin8_body, |bytes| {
             crate::validate_request_alias_caps(bytes)
@@ -656,40 +654,15 @@ fn q302_string_and_bin_declared_length_inflation_refused_structurally() {
         diag("q302_strlen/bin8_valid_control", None, None, &bin8_body),
     );
     for (name, body, path, kind) in [
-        (
-            "str8",
-            &str_body,
-            &["batch", "result_encoding"][..],
-            StrBinKind::Str8,
-        ),
-        (
-            "str16",
-            &str_body,
-            &["batch", "result_encoding"][..],
-            StrBinKind::Str16,
-        ),
-        (
-            "str32",
-            &str_body,
-            &["batch", "result_encoding"][..],
-            StrBinKind::Str32,
-        ),
-        ("bin8", &bin8_body, &["tail_bin"][..], StrBinKind::Bin8),
-        (
-            "bin16",
-            &bin16_body,
-            &["batch", "id"][..],
-            StrBinKind::Bin16,
-        ),
-        (
-            "bin32",
-            &bin32_body,
-            &["batch", "id"][..],
-            StrBinKind::Bin32,
-        ),
+        ("str8", &str_body, &[2u64, 2, 12][..], StrBinKind::Str8),
+        ("str16", &str_body, &[2u64, 2, 12][..], StrBinKind::Str16),
+        ("str32", &str_body, &[2u64, 2, 12][..], StrBinKind::Str32),
+        ("bin8", &bin8_body, &[2u64, 3][..], StrBinKind::Bin8),
+        ("bin16", &bin16_body, &[2u64, 2, 0][..], StrBinKind::Bin16),
+        ("bin32", &bin32_body, &[2u64, 2, 0][..], StrBinKind::Bin32),
     ] {
-        let pos = find_value_pos(body, path).expect("target value located structurally");
-        let inflated = inflate_string_len(body, path, kind)
+        let pos = find_numeric_value_pos(body, path).expect("target value located structurally");
+        let inflated = inflate_numeric_string_len(body, path, kind)
             .expect("declared length must fit the selected header width");
         // SELF-CHECK: parse the rewritten header back out of the output
         // bytes (real marker parsing) and require declared > remaining.
@@ -725,12 +698,19 @@ fn q302_string_and_bin_declared_length_inflation_refused_structurally() {
             &inflated,
             watched(&format!("{case}/typed"), &inflated, decode_typed),
         );
-        assert!(
-            matches!(typed, RmpError::InvalidDataRead(_)),
-            "typed decode must refuse the inflated length with InvalidDataRead \
-             (ReadReader::read_slice cannot supply the declared bytes), got {typed:?}: {}",
-            diag(&case, None, None, &inflated),
-        );
+        if name == "bin8" {
+            assert!(
+                matches!(typed, RmpError::Syntax(_)),
+                "typed numeric Execute decoder must reject the unknown member id, got {typed:?}: {}",
+                diag(&case, None, None, &inflated),
+            );
+        } else {
+            assert!(
+                matches!(typed, RmpError::InvalidDataRead(_)),
+                "typed decode must refuse the inflated length with InvalidDataRead, got {typed:?}: {}",
+                diag(&case, None, None, &inflated),
+            );
+        }
     }
 }
 

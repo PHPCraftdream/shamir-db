@@ -56,7 +56,7 @@ fn nested_batch_preserves_large_work_limit() {
         0x81, 0x42, 0x86, 0x00, 0x00, 0x02, 0xc2, 0x07, 0x80, 0x08, 0xc3, 0x0a, 0x81, 0x07, 0xcf,
     ];
     bytes.extend_from_slice(&u64::MAX.to_be_bytes());
-    bytes.extend_from_slice(&[0x0c, 0xa4, b'n', b'a', b'm', b'e']);
+    bytes.extend_from_slice(&[0x0c, 0x00]);
     let op: BatchOp = wire_decode(&bytes).unwrap();
     match op {
         BatchOp::Batch(op) => assert_eq!(op.batch.limits.max_total_work, u64::MAX),
@@ -145,11 +145,67 @@ fn decode(qv: &QueryValue) -> Result<BatchOp, Box<dyn std::error::Error>> {
 }
 
 #[test]
-fn numeric_read_unknown_member_is_refused() {
-    // Read = BatchOp variant 0; ReadQuery member 0 is `from`, while member
-    // 10 is not present in the current typed ReadQuery fields (0 through 9).
-    let bytes = [0x81, 0x00, 0x82, 0x00, 0xa1, b't', 0x0a, 0xc3];
-    assert!(wire_decode::<BatchOp>(&bytes).is_err());
+fn numeric_wire_refuses_named_operation_fields() {
+    // These malformed named-operation forms were accepted by the old named
+    // BatchOp decoder. They are not numeric wire forms, so the numeric entrance
+    // must refuse each raw MessagePack stimulus.
+    let cases = [
+        r#"{
+            "from": "t",
+            "wehre": {
+                "op": "is_null",
+                "field": ["x"]
+            }
+        }"#,
+        r#"{
+            "update": "t",
+            "set": {},
+            "expected_verison": 1
+        }"#,
+        r#"{
+            "from": "t",
+            "return_results": true
+        }"#,
+        r#"{
+            "from": "t",
+            "pagination": {
+                "mode": "LimitOffset",
+                "limt": 1
+            }
+        }"#,
+        r#"{
+            "create_table": "t",
+            "if_not_exist": true
+        }"#,
+        r#"{
+            "create_user": "u",
+            "password": "p",
+            "rolez": []
+        }"#,
+        r#"{
+            "subscribe": [],
+            "intial": true
+        }"#,
+        r#"{
+            "call": "f",
+            "paramz": []
+        }"#,
+        r#"{
+            "batch": {
+                "id": 1,
+                "queries": {}
+            },
+            "stray": true
+        }"#,
+    ];
+    for json in cases {
+        let value: QueryValue = serde_json::from_str(json).unwrap();
+        let bytes = rmp_serde::to_vec_named(&value).unwrap();
+        assert!(
+            wire_decode::<BatchOp>(&bytes).is_err(),
+            "named operation was accepted by numeric wire decoder: {json}"
+        );
+    }
 }
 
 #[test]

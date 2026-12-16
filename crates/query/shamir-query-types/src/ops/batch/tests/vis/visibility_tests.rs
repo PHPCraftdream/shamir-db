@@ -67,13 +67,10 @@ fn visibility_contract_roundtrips_every_variant_and_u64_boundary() {
 fn abort_code_is_optional_and_roundtrips_when_present() {
     // An older payload without `abort_code` must still decode; the field
     // defaults to `None` and does not affect validation.
-    let legacy = mpack!({
-        "tx_id": 7_i64,
-        "status": 1_i64,
-        "reason": {0: 10_i64}
-    });
-    let bytes = rmp_serde::to_vec_named(&legacy).expect("encode legacy payload");
-    let info: TransactionInfo = rmp_serde::from_slice(&bytes).expect("decode legacy payload");
+    // Hand-derived numeric TransactionInfo: tx_id=7, status=Aborted, reason
+    // WireFault(Internal); omitted member 3 defaults abort_code to None.
+    let legacy = [0x83, 0x00, 0x07, 0x01, 0x01, 0x02, 0x81, 0x00, 0x0a];
+    let info: TransactionInfo = wire_decode(&legacy).expect("decode legacy payload");
     assert_eq!(info.abort_code, None);
     assert_eq!(info.status, TransactionStatus::Aborted);
     assert_eq!(info.validate(), Ok(()));
