@@ -13,7 +13,7 @@ use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
 use shamir_query_builder::write::UpdateReturnMode;
 use shamir_query_types::admin::FkAction;
-use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::{FieldId, IdPath, OpSlot};
 use shamir_storage::error::{DbError, DbResult};
 use shamir_storage::storage_in_memory::InMemoryRepo;
 use shamir_types::access::Actor;
@@ -128,8 +128,13 @@ async fn fixture_with_action(action: FkAction) -> (WalkResolver, RepoInstance, R
     let repo = db.get_repo("default").unwrap();
 
     let registry = Arc::new(ValidatorRegistry::new());
+    let mut child_table = db.get_table("default", "child").await.unwrap();
+    let interner = child_table.interner().get().await.unwrap();
+    interner.touch_ind("parent_id").unwrap();
+    let k_parent_id = interner.get_ind("parent_id").unwrap().id();
+    drop(interner);
     let child_schema = SchemaValidator::new(vec![FieldRule {
-        path: vec!["parent_id".to_string()],
+        path: IdPath::new(vec![FieldId::new(k_parent_id).unwrap()]).unwrap(),
         ty: TypeTag::Int,
         constraints: Constraints {
             foreign_key: Some(ForeignKeyRef::with_on_delete("parent", "id", action)),
@@ -150,7 +155,6 @@ async fn fixture_with_action(action: FkAction) -> (WalkResolver, RepoInstance, R
         ops: smallvec![WriteOp::Delete],
         priority: 1000,
     };
-    let mut child_table = db.get_table("default", "child").await.unwrap();
     child_table.set_validator_registry(Arc::clone(&registry));
     child_table.add_validator_binding(binding).await.unwrap();
 

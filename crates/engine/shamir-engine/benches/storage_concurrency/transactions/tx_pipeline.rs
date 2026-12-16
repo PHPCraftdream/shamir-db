@@ -26,6 +26,7 @@
 //! disjoint-key counter across iterations (shared state living outside any
 //! single setup call) — same shape as the original Criterion `iter_custom`.
 
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -40,8 +41,10 @@ use shamir_engine::repo::BoxRepoFactory;
 use shamir_engine::repo::{BoxRepo, RepoInstance};
 use shamir_engine::table::{TableConfig, TableManager};
 use shamir_engine::tx::commit_tx;
+use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::query::Query;
 use shamir_query_builder::write::doc;
+use shamir_query_types::read::FieldId;
 use shamir_query_types::write::InsertOp;
 use shamir_query_types::TableRef;
 use shamir_storage::error::DbResult;
@@ -53,12 +56,10 @@ use shamir_types::mpack;
 use shamir_types::types::common::new_map;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::{InnerValue, QueryValue};
-
 /// Bench-only always-allow [`AccessGate`] (#1199): this bench measures
 /// execution mechanics, not the authorization seam, so the bypass is an
 /// explicit, named choice rather than a silent default.
 struct BenchAllowAll;
-
 #[async_trait::async_trait]
 impl AccessGate for BenchAllowAll {
     async fn check(
@@ -70,7 +71,6 @@ impl AccessGate for BenchAllowAll {
         Ok(())
     }
 }
-
 /// Pre-#1199 call shape, preserved for this bench: mints an [`Authorized`]
 /// token via [`BenchAllowAll`] and calls the real `execute_batch`.
 async fn execute_batch(
@@ -86,7 +86,15 @@ async fn execute_batch(
         .expect("BenchAllowAll never denies");
     execute_batch_raw(auth, resolver, admin, invoker).await
 }
-
+async fn dict_scope(table: &TableManager, names: &[&str]) -> Rc<dyn FieldResolver> {
+    let interner = table.interner_for_test().get().await.unwrap();
+    let mut dict = LocalFieldDictionary::new();
+    for name in names {
+        let key = interner.touch_ind(name).unwrap().into_key();
+        dict.touch(name, FieldId::new(key.id()).unwrap()).unwrap();
+    }
+    Rc::new(dict)
+}
 fn make_repo() -> RepoInstance {
     let repo = Arc::new(InMemoryRepo::new());
     let instance = RepoInstance::new("bench".into(), BoxRepo::InMemory(repo), Vec::new());
@@ -100,25 +108,21 @@ fn make_repo() -> RepoInstance {
     drop(permit);
     instance
 }
-
 struct Resolver {
     repo: RepoInstance,
 }
-
 #[async_trait::async_trait]
 impl TableResolver for Resolver {
     async fn resolve(&self, table_ref: &TableRef) -> DbResult<TableManager> {
         self.repo.get_table(&table_ref.table).await
     }
 }
-
 #[async_trait::async_trait]
 impl BatchResolver for Resolver {
     async fn resolve_repo(&self, _repo_name: &str) -> DbResult<shamir_engine::tx::RepoCore> {
         Ok(self.repo.core().clone())
     }
 }
-
 fn main() {
     let mut h = Harness::new("tx_pipeline", env!("CARGO_MANIFEST_DIR"));
 
@@ -136,7 +140,6 @@ fn main() {
             },
         );
     }
-
     {
         let repo = make_repo();
         h.bench_batched_async(
@@ -161,7 +164,6 @@ fn main() {
             },
         );
     }
-
     // ── bench_batch_insert_pipeline: N-record execute_batch, tx vs non_tx ──
     // Scaled ladder collapsed to n=1 (smallest variant); the harness owns
     // repetition count, so each call must stay a cheap unit.
@@ -220,7 +222,6 @@ fn main() {
             );
         }
     }
-
     // fire-and-forget variant — same as above but return_result=false,
     // exercising the result_build skip fast-path added in the P8 cycle.
     // Scaled ladder collapsed to n=1 (smallest variant).
@@ -778,7 +779,7 @@ fn main() {
     // 1000 rows are inserted ONCE before measurement (shared, read-only
     // fixture — safe to share across iterations since reads don't mutate).
     {
-        let repo = {
+        let (scope, repo) = {
             let r = make_repo();
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -838,21 +839,25 @@ fn main() {
                 execute_batch(&request, &resolver, None, None, Actor::System, "bench")
                     .await
                     .unwrap();
+                let tbl = r.get_table("bench_table").await.unwrap();
+                let scope = dict_scope(&tbl, &["category", "score"]).await;
+                (scope, r)
             });
-            r
         };
         let resolver = Resolver { repo: repo.clone() };
 
         // Variant 1: scan all rows — baseline; pure scan + projection cost.
         {
             let resolver = resolver.repo.clone();
-            let q = Query::from("bench_table");
+            let q = Query::from("bench_table")
+                .build()
+                .expect("bench scan query builds without a field scope");
             let req = {
                 let mut queries = new_map();
                 queries.insert(
                     "r".to_string(),
                     QueryEntry {
-                        op: BatchOp::Read(q.into()),
+                        op: BatchOp::Read(q),
                         return_result: true,
                         abort_on_skip: false,
                         after: Vec::new(),
@@ -891,13 +896,17 @@ fn main() {
         // Variant 2: selective filter 10% match (category == 5).
         {
             let resolver = resolver.repo.clone();
-            let q = Query::from("bench_table").where_eq("category", 5i64);
+            let q = Query::from("bench_table")
+                .with_scope(Rc::clone(&scope))
+                .where_eq("category", 5i64)
+                .build()
+                .expect("bench query requires interned fixture fields");
             let req = {
                 let mut queries = new_map();
                 queries.insert(
                     "r".to_string(),
                     QueryEntry {
-                        op: BatchOp::Read(q.into()),
+                        op: BatchOp::Read(q),
                         return_result: true,
                         abort_on_skip: false,
                         after: Vec::new(),
@@ -936,13 +945,17 @@ fn main() {
         // Variant 3: selective filter 0.1% match (score == 42).
         {
             let resolver = resolver.repo.clone();
-            let q = Query::from("bench_table").where_eq("score", 42i64);
+            let q = Query::from("bench_table")
+                .with_scope(Rc::clone(&scope))
+                .where_eq("score", 42i64)
+                .build()
+                .expect("bench query requires interned fixture fields");
             let req = {
                 let mut queries = new_map();
                 queries.insert(
                     "r".to_string(),
                     QueryEntry {
-                        op: BatchOp::Read(q.into()),
+                        op: BatchOp::Read(q),
                         return_result: true,
                         abort_on_skip: false,
                         after: Vec::new(),

@@ -29,6 +29,7 @@
 //! cost) so a future edge-provenance/DAG change can be compared against
 //! this number.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use bench_scale_tool::Harness;
@@ -40,7 +41,9 @@ use shamir_engine::query::batch::{
 use shamir_engine::query::read::ReadQuery;
 use shamir_engine::repo::{BoxRepo, RepoInstance};
 use shamir_engine::table::{TableConfig, TableManager};
+use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::query::Query;
+use shamir_query_types::read::FieldId;
 use shamir_query_types::TableRef;
 use shamir_storage::error::DbResult;
 use shamir_storage::storage_in_memory::InMemoryRepo;
@@ -130,13 +133,31 @@ async fn make_repo_with_rows(n_rows: usize) -> RepoInstance {
     instance
 }
 
+/// Explicit dictionary scope lowered from the actual fixture interner
+/// (FK1: textual field spellings must resolve to published `FieldId`s; the
+/// builder refuses unknown spellings rather than minting ids). Only `city`
+/// is needed — every `where_eq` below touches exactly that spelling.
+async fn dict_scope(table: &TableManager) -> Rc<dyn FieldResolver> {
+    let interner = table.interner_for_test().get().await.unwrap();
+    let key = match interner.touch_ind("city").unwrap() {
+        shamir_types::core::interner::TouchInd::Exists(k)
+        | shamir_types::core::interner::TouchInd::New(k) => k,
+    };
+    let mut dict = LocalFieldDictionary::new();
+    dict.touch("city", FieldId::new(key.id()).unwrap()).unwrap();
+    Rc::new(dict)
+}
+
 /// Build a batch of `n` mutually independent `Read` ops (no `after` edges,
 /// no `$query` references) — the planner places all of them into a single
 /// stage.
-fn build_independent_read_batch(n: usize) -> BatchRequest {
+fn build_independent_read_batch(n: usize, scope: Rc<dyn FieldResolver>) -> BatchRequest {
     let mut queries = new_map();
     for i in 0..n {
-        let read_q: ReadQuery = Query::from("rows").where_eq("city", "Jerusalem").into();
+        let read_q: ReadQuery = Query::from("rows")
+            .with_scope(Rc::clone(&scope))
+            .where_eq("city", "Jerusalem")
+            .unwrap_build();
         queries.insert(
             format!("r{i}"),
             QueryEntry {
@@ -174,13 +195,18 @@ fn main() {
             .enable_all()
             .build()
             .unwrap()
-            .block_on(make_repo_with_rows(200));
+            .block_on(async {
+                let repo = make_repo_with_rows(200).await;
+                let table = repo.get_table("rows").await.unwrap();
+                let scope = dict_scope(&table).await;
+                (repo, scope)
+            });
 
         h.bench_batched_async(
             &format!("batch_stage/reads_{n}"),
             move || {
                 let resolver = Resolver { repo: repo.clone() };
-                let request = build_independent_read_batch(n);
+                let request = build_independent_read_batch(n, Rc::clone(&scope));
                 async move { (resolver, request) }
             },
             move |(resolver, request)| async move {
@@ -196,7 +222,16 @@ fn main() {
     // No prior bench of `BatchPlanner::plan` existed; this is an absolute
     // baseline for future edge-provenance/DAG-construction changes.
     {
-        let request = build_independent_read_batch(50);
+        let scope = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let repo = make_repo_with_rows(200).await;
+                let table = repo.get_table("rows").await.unwrap();
+                dict_scope(&table).await
+            });
+        let request = build_independent_read_batch(50, scope);
         h.bench("batch_plan/plan_50_reads", move || {
             let plan = BatchPlanner::plan(&request.queries, &request.limits).unwrap();
             std::hint::black_box(plan);
