@@ -19,10 +19,13 @@
 
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
+
+use crate::scope_util::{field_scope, record_doc, record_field_names};
 use shamir_query_builder::ddl;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::write::{delete, insert};
 use shamir_query_types::admin::FkAction;
+use shamir_query_types::read::OpSlot;
 use shamir_test_diag::FlakeGuard;
 use shamir_types::mpack;
 
@@ -66,10 +69,15 @@ async fn setup() -> ShamirDb {
     // Parent row.
     let mut b = Batch::new();
     b.id(3);
-    b.insert(
+    let rec = mpack!({ "dept_id": 100, "name": "Engineering" });
+    let ins_scope = field_scope(db, "testdb", "main", &record_field_names(&rec)).await;
+    b.scopes([ins_scope.scope.clone()]);
+    b.try_insert(
         "ins",
-        insert("departments").row(mpack!({ "dept_id": 100, "name": "Engineering" })),
-    );
+        insert("departments").row(record_doc(&rec)),
+        ins_scope.resolver.as_ref(),
+    )
+    .unwrap();
     db.execute(
         "testdb",
         &b.to_request_via_msgpack().expect("batch request encoding"),
@@ -117,13 +125,18 @@ async fn insert_child_tx(db: &ShamirDb, dept_id: i64, name: &str) {
     let mut b = Batch::new();
     b.id(20);
     b.transactional();
-    b.insert(
+    let rec = mpack!({
+        "dept_id": @(shamir_types::types::value::QueryValue::Int(dept_id)),
+        "name": @(shamir_types::types::value::QueryValue::Str(name.to_string()))
+    });
+    let ins_scope = field_scope(db, "testdb", "main", &record_field_names(&rec)).await;
+    b.scopes([ins_scope.scope.clone()]);
+    b.try_insert(
         "ins",
-        insert("employees").row(mpack!({
-            "dept_id": @(shamir_types::types::value::QueryValue::Int(dept_id)),
-            "name": @(shamir_types::types::value::QueryValue::Str(name.to_string()))
-        })),
-    );
+        insert("employees").row(record_doc(&rec)),
+        ins_scope.resolver.as_ref(),
+    )
+    .unwrap();
     let resp = db
         .execute(
             "testdb",
@@ -144,11 +157,15 @@ async fn insert_child_tx(db: &ShamirDb, dept_id: i64, name: &str) {
 async fn count_employees(db: &ShamirDb, dept_id: Option<i64>) -> usize {
     let mut b = Batch::new();
     b.id(30);
+    let scope = field_scope(db, "testdb", "main", &["dept_id"]).await;
+    b.scopes([scope.scope.clone()]);
     let q = match dept_id {
-        Some(v) => Query::from("employees").where_eq("dept_id", v),
-        None => Query::from("employees"),
+        Some(v) => Query::from("employees")
+            .with_scope(scope.resolver.clone())
+            .where_eq("dept_id", v),
+        None => Query::from("employees").with_scope(scope.resolver.clone()),
     };
-    b.query("q", q);
+    b.try_query("q", q).unwrap();
     let resp = db
         .execute(
             "testdb",
@@ -156,7 +173,7 @@ async fn count_employees(db: &ShamirDb, dept_id: Option<i64>) -> usize {
         )
         .await
         .expect("count query execute");
-    resp.results["q"].records.len()
+    resp.results[&OpSlot(0)].records.len()
 }
 
 /// Delete the parent `dept_id=100`. `transactional` selects the explicit-tx
@@ -165,6 +182,8 @@ async fn delete_parent(
     db: &ShamirDb,
     transactional: bool,
 ) -> Result<shamir_query_types::batch::BatchResponse, String> {
+    let scope = field_scope(db, "testdb", "main", &["dept_id"]).await;
+    b.scopes([scope.scope.clone()]);
     let mut b = Batch::new();
     b.id(40);
     if transactional {
@@ -172,7 +191,9 @@ async fn delete_parent(
     }
     b.try_delete(
         "d",
-        delete("departments").where_(shamir_query_builder::filter::eq("dept_id", 100)),
+        delete("departments").where_(
+            shamir_query_builder::filter::eq(scope.resolver.as_ref(), "dept_id", 100).unwrap(),
+        ),
     )
     .unwrap();
     db.execute(

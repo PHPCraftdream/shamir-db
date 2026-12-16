@@ -7,3 +7,6 @@ mod lifecycle;
 mod native_stored_call;
 mod stored_proc_e2e;
 mod validators;
+
+#[path = "../query_dml/changefeeds/scope_util.rs"]
+mod scope_util;
