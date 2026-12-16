@@ -264,9 +264,14 @@ impl BatchRequest {
             return_only,
             limits,
             interner_epochs,
+            retired_result_encoding_tombstone,
             scopes,
             ..
         } = wire;
+        debug_assert!(
+            retired_result_encoding_tombstone.is_none(),
+            "retired member 12 is refused at decode"
+        );
         Self {
             id,
             name,

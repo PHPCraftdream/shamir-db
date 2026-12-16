@@ -21,8 +21,8 @@ use crate::admin::types::changes_since_response::{
 };
 use crate::admin::types::schema_migration::{
     SchemaMigrationAppliedEntry, SchemaMigrationApplyResult, SchemaMigrationChecksumValidation,
-    SchemaMigrationInFlight, SchemaMigrationMetadata, SchemaMigrationPlanResult,
-    SchemaMigrationPlannedOperation, SchemaMigrationPredecessor, SchemaMigrationStatusResult,
+    SchemaMigrationInFlight, SchemaMigrationMetadata, SchemaMigrationOperationKind,
+    SchemaMigrationPlanResult, SchemaMigrationPlannedOperation, SchemaMigrationPredecessor, SchemaMigrationStatusResult,
     SchemaMigrationTarget, SchemaMigrationWarning,
 };
 use crate::wire::codec::{wire_decode, wire_encode};
@@ -147,14 +147,10 @@ const INFLIGHT_NUMERIC: &[u8] = &[
 const PLANNED_NAMED: &[u8] = &[
     0x83, 0xaf, 0x6f, 0x70, 0x65, 0x72, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x5f, 0x69, 0x6e, 0x64, 0x65,
     0x78, 0x01, 0xae, 0x6f, 0x70, 0x65, 0x72, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x5f, 0x6b, 0x69, 0x6e,
-    0x64, 0xac, 0x63, 0x72, 0x65, 0x61, 0x74, 0x65, 0x5f, 0x74, 0x61, 0x62, 0x6c, 0x65, 0xa6, 0x74,
-    0x61, 0x72, 0x67, 0x65, 0x74, 0xa1, 0x74,
+    0x64, 0x01, 0xa6, 0x74, 0x61, 0x72, 0x67, 0x65, 0x74, 0xa1, 0x74,
 ];
 
-const PLANNED_NUMERIC: &[u8] = &[
-    0x83, 0x00, 0x01, 0x01, 0xac, 0x63, 0x72, 0x65, 0x61, 0x74, 0x65, 0x5f, 0x74, 0x61, 0x62, 0x6c,
-    0x65, 0x02, 0xa1, 0x74,
-];
+const PLANNED_NUMERIC: &[u8] = &[0x83, 0x00, 0x01, 0x01, 0x01, 0x02, 0xa1, 0x74];
 
 fn sample_entry() -> SchemaMigrationAppliedEntry {
     SchemaMigrationAppliedEntry {
@@ -178,7 +174,7 @@ fn sample_in_flight() -> SchemaMigrationInFlight {
 fn sample_planned() -> SchemaMigrationPlannedOperation {
     SchemaMigrationPlannedOperation {
         operation_index: 1,
-        operation_kind: String::from("create_table"),
+        operation_kind: SchemaMigrationOperationKind::CreateTable,
         target: String::from("t"),
         work_bound: None,
         dependent_functions: Vec::new(),

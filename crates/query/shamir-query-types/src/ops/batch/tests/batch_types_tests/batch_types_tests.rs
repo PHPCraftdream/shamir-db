@@ -29,12 +29,11 @@ fn to_qv<T: serde::Serialize>(v: &T) -> QueryValue {
 /// wire maps are never string-keyed `QueryValue`s.
 fn numeric_member<'a>(qv: &'a QueryValue, member: u64) -> Option<&'a QueryValue> {
     match qv {
-        QueryValue::Map(map) => map.iter().find_map(|(key, value)| match key {
-            // `QueryValue`'s only integer variant is `Int(i64)`; a numeric
-            // wire map key equal to `member` is a non-negative `Int`.
-            QueryValue::Int(id) if id >= 0 && (id as u64) == member => Some(value),
-            _ => None,
-        }),
+        // A numeric wire map decoded into `QueryValue` carries its integer
+        // keys as their decimal text.
+        QueryValue::Map(map) => map
+            .iter()
+            .find_map(|(key, value)| (key.parse::<u64>() == Ok(member)).then_some(value)),
         _ => None,
     }
 }

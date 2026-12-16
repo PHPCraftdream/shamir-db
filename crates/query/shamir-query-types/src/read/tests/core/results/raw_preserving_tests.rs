@@ -75,7 +75,7 @@ fn preserved_signed_positive_scalar_resolves_as_call_int() {
 fn grant_sub_identifier_signed_marker_refused_unsigned_accepted() {
     // tag 9 grant payload {0: true, 1: 1, 2: sub}
     let signed_payload = [0x81, 0x09, 0x83, 0xc3, 0x01, 0x01, 0xd0, 0x07];
-    let signed = QueryResult::decode_preserving_value(&parent_bytes(&signed_payload))
+    let mut signed = QueryResult::decode_preserving_value(&parent_bytes(&signed_payload))
         .expect("raw decode buffers the payload unchanged");
     let error = signed
         .resolve_value(QueryResultValueKind::Grant)
