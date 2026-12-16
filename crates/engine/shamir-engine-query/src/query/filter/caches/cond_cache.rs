@@ -278,6 +278,9 @@ pub fn prescan_cond_cache(fv: &FilterValue, interner: &Interner, cache: &mut Con
         | FilterValue::FieldRef { .. }
         | FilterValue::QueryRef { .. }
         | FilterValue::Param { .. }
+        // Reactive built-ins (wire tag 16) are event-scope fields, never
+        // evaluated on this path: typed refusal, no nested `$cond`.
+        | FilterValue::Reactive { .. }
         | FilterValue::LiteralKey { .. }
         | FilterValue::Navigation { .. } => {}
         // A literal document argument can carry an executable node in its
@@ -754,6 +757,13 @@ fn hash_fv<H: Hasher>(hasher: &mut H, value: &FilterValue) {
         // slot guard (the content map stays authoritative on miss/insert).
         FilterValue::LiteralDocument { .. } => {
             15u8.hash(hasher);
+        }
+        // Reactive built-ins (wire tag 16): hash by tag — event-scope
+        // fields are never compiled into a `$cond` guard here (typed
+        // refusal), so the payload carries no additional structure.
+        FilterValue::Reactive { field } => {
+            16u8.hash(hasher);
+            field.index().hash(hasher);
         }
     }
 }

@@ -129,7 +129,10 @@ pub fn prescan_query_ref_cache(fv: &FilterValue, cache: &mut QueryRefCache) {
         | FilterValue::String(_)
         | FilterValue::Binary(_)
         | FilterValue::FieldRef { .. }
-        | FilterValue::Param { .. } => {}
+        | FilterValue::Param { .. }
+        // Reactive built-ins (wire tag 16) are event-scope fields, never
+        // evaluated on this path: typed refusal, nothing to reserve.
+        | FilterValue::Reactive { .. } => {}
         FilterValue::QueryRef { .. } => {
             // Reserve a slot — an EMPTY `OnceLock`, no value yet. The value
             // is filled lazily on the first row via `get_or_init` (see
@@ -195,6 +198,8 @@ fn prescan_dval(dval: &DVal, cache: &mut QueryRefCache) {
         DVal::Null
         | DVal::Bool(_)
         | DVal::Int(_)
+        // Canonical unsigned literal (> i64::MAX): a leaf, no nested refs.
+        | DVal::Uint(_)
         | DVal::Float(_)
         | DVal::Binary(_)
         | DVal::String(_)
