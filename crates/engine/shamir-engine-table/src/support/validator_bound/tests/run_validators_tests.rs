@@ -131,8 +131,10 @@ async fn no_bindings_returns_ok() {
             None,
             &Actor::System,
             None,
-            0,
-            super::super::validator_db::ValidatorFkCtx::default(),
+            super::super::validator_db::ValidatorFkCtx {
+                repo: 0,
+                ..Default::default()
+            },
         )
         .await;
     assert!(result.is_ok());
@@ -166,8 +168,10 @@ async fn no_matching_op_returns_ok() {
             None,
             &Actor::System,
             None,
-            0,
-            super::super::validator_db::ValidatorFkCtx::default(),
+            super::super::validator_db::ValidatorFkCtx {
+                repo: 0,
+                ..Default::default()
+            },
         )
         .await;
     assert!(result.is_ok());
@@ -199,8 +203,10 @@ async fn accept_validator_returns_ok() {
             None,
             &Actor::System,
             None,
-            0,
-            super::super::validator_db::ValidatorFkCtx::default(),
+            super::super::validator_db::ValidatorFkCtx {
+                repo: 0,
+                ..Default::default()
+            },
         )
         .await;
     assert!(result.is_ok());
@@ -234,8 +240,10 @@ async fn reject_validator_returns_failed() {
             None,
             &Actor::System,
             None,
-            0,
-            super::super::validator_db::ValidatorFkCtx::default(),
+            super::super::validator_db::ValidatorFkCtx {
+                repo: 0,
+                ..Default::default()
+            },
         )
         .await;
     match result {
@@ -295,8 +303,10 @@ async fn priority_order_and_collect_all() {
             None,
             &Actor::System,
             None,
-            0,
-            super::super::validator_db::ValidatorFkCtx::default(),
+            super::super::validator_db::ValidatorFkCtx {
+                repo: 0,
+                ..Default::default()
+            },
         )
         .await;
     match result {
@@ -357,8 +367,10 @@ async fn stop_halts_remaining_validators() {
             None,
             &Actor::System,
             None,
-            0,
-            super::super::validator_db::ValidatorFkCtx::default(),
+            super::super::validator_db::ValidatorFkCtx {
+                repo: 0,
+                ..Default::default()
+            },
         )
         .await;
     match result {
@@ -391,8 +403,10 @@ async fn missing_validator_fails_closed() {
             None,
             &Actor::System,
             None,
-            0,
-            super::super::validator_db::ValidatorFkCtx::default(),
+            super::super::validator_db::ValidatorFkCtx {
+                repo: 0,
+                ..Default::default()
+            },
         )
         .await;
     match result {
@@ -429,8 +443,10 @@ async fn trap_validator_fails_closed() {
             None,
             &Actor::System,
             None,
-            0,
-            super::super::validator_db::ValidatorFkCtx::default(),
+            super::super::validator_db::ValidatorFkCtx {
+                repo: 0,
+                ..Default::default()
+            },
         )
         .await;
     match result {
@@ -469,8 +485,10 @@ async fn no_registry_returns_ok() {
             None,
             &Actor::System,
             None,
-            0,
-            super::super::validator_db::ValidatorFkCtx::default(),
+            super::super::validator_db::ValidatorFkCtx {
+                repo: 0,
+                ..Default::default()
+            },
         )
         .await;
     assert!(result.is_ok(), "no registry = validators disabled");

@@ -56,6 +56,7 @@ use shamir_query_types::read::{At, OrderBy, ReadQuery, Temporal};
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::Store;
 use shamir_tx::{MvccStore, RepoTxGate, Retention};
+use shamir_types::core::interner::Interner;
 use shamir_types::core::sort_codec;
 use shamir_types::record_view::RecordView;
 use shamir_types::types::common::new_map;

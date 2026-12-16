@@ -606,7 +606,6 @@ async fn parity_u64_overflow() {
     let tbl = make_table().await;
     seed_dataset(&tbl).await;
     let interner = tbl.interner().get().await.unwrap();
-    let interner = tbl.interner().get().await.unwrap();
 
     // SELECT big_id, name — the U64 > i64::MAX edge is stored as
     // InnerValue::Str(decimal) by the tree codec. The lens decodes U64 to

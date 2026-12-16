@@ -252,8 +252,8 @@ impl TableManager {
                         Some(&old_view),
                         actor,
                         tx,
-                        repo,
                         ValidatorFkCtx {
+                            repo,
                             resolver,
                             // SET (upsert) handles one record per call — no
                             // batch-scoped FK membership cache to share.
@@ -319,8 +319,8 @@ impl TableManager {
                     None,
                     actor,
                     tx,
-                    repo,
                     ValidatorFkCtx {
+                        repo,
                         resolver,
                         // SET (upsert) handles one record per call — no
                         // batch-scoped FK membership cache to share.
@@ -368,24 +368,6 @@ impl TableManager {
             execution_time_us: start.elapsed().as_micros() as u64,
         })
     }
-}
-
-/// Build the `Vec<InsertedRecord>` result for an INSERT response.
-///
-/// Returns `Direct` variants — no per-row map allocation needed.
-/// The serialiser emits the same msgpack map shape as the old legacy path.
-pub(crate) fn build_insert_result_records(
-    resolved_values: &[std::borrow::Cow<'_, QueryValue>],
-    ids: &[RecordId],
-) -> Vec<InsertedRecord> {
-    resolved_values
-        .iter()
-        .zip(ids.iter())
-        .map(|(value, id)| InsertedRecord {
-            id: Some(*id),
-            fields: (**value).clone(),
-        })
-        .collect()
 }
 
 /// Apply an optional field projection to a de-interned `QueryValue::Map`,

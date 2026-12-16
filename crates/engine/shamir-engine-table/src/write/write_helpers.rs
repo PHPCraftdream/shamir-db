@@ -45,7 +45,7 @@ pub(super) fn validator_failure_to_db_error(
                         out.push('/');
                     }
                     if let Some(path) = &fault.path {
-                        out.push_str("[");
+                        out.push('[');
                         for (i, seg) in path.segments().iter().enumerate() {
                             if i > 0 {
                                 out.push(',');
@@ -76,77 +76,6 @@ pub(super) fn validator_failure_to_db_error(
 // ============================================================================
 // Computed write values ("установка знаний" via inline `$fn`)
 // ============================================================================
-
-/// Detect whether a QueryValue field value encodes an inline function call
-/// (`{ "$fn": ... }`). Such fields are evaluated at write time and replaced
-/// by their computed result before the record is interned and persisted.
-pub(super) fn is_computed_field(v: &QueryValue) -> bool {
-    match v {
-        QueryValue::Map(m) => m.contains_key("$fn"),
-        _ => false,
-    }
-}
-
-/// Resolve any inline `$fn` computed fields in a record (the "computed value
-/// on write" feature). A field whose value is
-/// `{ "$fn": { "name": "strings/lower", "args": [{ "$ref": ["email"] }] } }`
-/// is evaluated through the scalar registry; `$ref` arguments resolve against
-/// the record's *literal* (non-computed) fields. The computed result replaces
-/// the field value.
-///
-/// **Fail-closed:** any evaluation failure (unknown function, unresolved
-/// `$ref`, type / arity error) aborts the write with an `Err` rather than
-/// storing a wrong or null value — a computed value is an integrity concern,
-/// not a best-effort hint.
-///
-/// Non-object values and records with no computed fields are returned
-/// unchanged, so the common (literal-only) write path pays nothing beyond one
-/// `any()` scan.
-pub(super) fn resolve_computed_record<'a>(
-    value: &'a QueryValue,
-    interner: &Interner,
-) -> Result<Cow<'a, QueryValue>, String> {
-    let obj = match value {
-        QueryValue::Map(m) => m,
-        _ => return Ok(Cow::Borrowed(value)),
-    };
-    if !obj.values().any(is_computed_field) {
-        return Ok(Cow::Borrowed(value));
-    }
-
-    // `$ref` resolves only against literal fields; a reference to another
-    // computed field is intentionally unresolved (fail-closed) so computed
-    // fields can't depend on evaluation order.
-    let literal: TMap<String, QueryValue> = obj
-        .iter()
-        .filter(|(_, v)| !is_computed_field(v))
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
-
-    let scalars = builtin_scalars();
-    let mut out: TMap<String, QueryValue> = obj.clone();
-    for (k, v) in obj {
-        if !is_computed_field(v) {
-            continue;
-        }
-        // Deserialize the computed field value as FilterValue via the
-        // msgpack round-trip: QueryValue → rmp_serde bytes → FilterValue.
-        // Both types share the same serde shape (untagged enum), so the
-        // msgpack encoding produced by QueryValue is byte-identical to
-        // what FilterValue's deserializer expects — no extra encoding involved.
-        let bytes = rmp_serde::to_vec_named(v)
-            .map_err(|e| format!("computed field '{k}': msgpack encode: {e}"))?;
-        let fv: FilterValue =
-            rmp_serde::from_slice(&bytes).map_err(|e| format!("computed field '{k}': {e}"))?;
-        // C6 (#80): eval_write_value now returns QueryValue directly — the
-        // $fn round-trip (inner→query→funclib→query→inner) is gone, and the
-        // result flows straight into the (already QueryValue) record map.
-        let result = eval_write_value(&fv, &literal, scalars, interner)
-            .map_err(|e| format!("computed field '{k}': {e}"))?;
-        out.insert(k.clone(), result);
-    }
-    Ok(Cow::Owned(QueryValue::Map(out)))
-}
 
 // ============================================================================
 // Literal DEFAULT stamp (Phase ②.4c — insert path)

@@ -20,7 +20,6 @@ use shamir_query_types::read::select::Select;
 use shamir_query_types::read::{OrderBy, Pagination, ReadQuery};
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::Store;
-use shamir_types::core::interner::Interner;
 use shamir_types::types::common::new_map;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::InnerValue;

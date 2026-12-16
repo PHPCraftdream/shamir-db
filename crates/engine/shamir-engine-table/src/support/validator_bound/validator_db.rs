@@ -281,6 +281,8 @@ pub struct ValidatorDb<'a> {
 /// batch-scoped [`BatchFkCache`].
 #[derive(Default)]
 pub struct ValidatorFkCtx<'a> {
+    /// Repo scope for typed validator faults.
+    pub repo: u64,
     /// Cross-table resolver for FK semi-joins. `None` when unavailable.
     pub resolver: Option<&'a dyn TableResolver>,
     /// Batch-scoped FK parent-membership cache; `None` for probe-per-call.

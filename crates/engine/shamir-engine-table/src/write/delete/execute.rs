@@ -199,8 +199,8 @@ impl TableManager {
                         Some(&view),
                         actor,
                         tx,
-                        repo,
                         ValidatorFkCtx {
+                            repo,
                             resolver,
                             // Deletes never gain FK parents; no batch cache.
                             fk_cache: None,

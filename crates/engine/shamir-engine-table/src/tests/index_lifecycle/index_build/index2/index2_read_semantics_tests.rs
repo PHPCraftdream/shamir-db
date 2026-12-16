@@ -170,7 +170,7 @@ async fn fts_projection() {
             (
                 Query::from("rows")
                     .with_scope(dict_rc(d))
-                    .select([select::field(d, "title").unwrap()]),
+                    .select([select::field(&*d, "title").unwrap()]),
                 fts(d),
             )
         },
@@ -221,7 +221,7 @@ async fn fts_distinct() {
             (
                 Query::from("rows")
                     .with_scope(dict_rc(d))
-                    .select([select::field(d, "title").unwrap()])
+                    .select([select::field(&*d, "title").unwrap()])
                     .distinct(),
                 fts(d),
             )
@@ -545,7 +545,7 @@ async fn filtered_vector_count_distinct_and_page() {
             (
                 Query::from("rows")
                     .with_scope(dict_rc(d))
-                    .select([select::field(d, "title").unwrap()])
+                    .select([select::field(&*d, "title").unwrap()])
                     .distinct(),
                 vector(d, true),
             )

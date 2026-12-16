@@ -429,8 +429,8 @@ impl TableManager {
                     None,
                     actor,
                     tx,
-                    repo,
                     ValidatorFkCtx {
+                        repo,
                         resolver,
                         fk_cache: Some(&fk_cache),
                     },

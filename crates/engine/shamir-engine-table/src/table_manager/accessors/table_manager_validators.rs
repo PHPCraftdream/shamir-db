@@ -359,7 +359,6 @@ impl TableManager {
         old_record: Option<&shamir_types::types::value::QueryValue>,
         actor: &shamir_types::access::Actor,
         tx: Option<&shamir_tx::TxContext>,
-        repo: u64,
         fk_ctx: ValidatorFkCtx<'_>,
     ) -> Result<(), ValidatorFailure> {
         // 1. No registry → validators disabled (system tables / tests).
@@ -422,11 +421,12 @@ impl TableManager {
                 Some(cache) => ValidatorDb::new_with_fk_cache(tx, self, fk_ctx.resolver, cache),
                 None => ValidatorDb::new(tx, self, fk_ctx.resolver),
             };
-            let ctx = ValidatorCtx::with_db(actor, repo, interner, scalar_res.as_ref(), &vdb);
+            let ctx =
+                ValidatorCtx::with_db(actor, fk_ctx.repo, interner, scalar_res.as_ref(), &vdb);
             self.run_validators_loop(&applicable, reg, &ctx, new_dyn, old_dyn)
                 .await
         } else {
-            let ctx = ValidatorCtx::with_scalars(actor, repo, interner, scalar_res.as_ref());
+            let ctx = ValidatorCtx::with_scalars(actor, fk_ctx.repo, interner, scalar_res.as_ref());
             self.run_validators_loop(&applicable, reg, &ctx, new_dyn, old_dyn)
                 .await
         }
@@ -458,7 +458,6 @@ impl TableManager {
         old_view: Option<&RecordView<'_>>,
         actor: &shamir_types::access::Actor,
         tx: &shamir_tx::TxContext,
-        repo: u64,
         fk_ctx: ValidatorFkCtx<'_>,
     ) -> Result<(), ValidatorFailure> {
         // 1. No registry → validators disabled.
@@ -513,7 +512,7 @@ impl TableManager {
             Some(cache) => ValidatorDb::new_with_fk_cache(tx, self, fk_ctx.resolver, cache),
             None => ValidatorDb::new(tx, self, fk_ctx.resolver),
         };
-        let ctx = ValidatorCtx::with_db(actor, repo, interner, scalar_res.as_ref(), &vdb);
+        let ctx = ValidatorCtx::with_db(actor, fk_ctx.repo, interner, scalar_res.as_ref(), &vdb);
 
         self.run_validators_loop(&applicable, reg, &ctx, new_dyn, old_dyn)
             .await
