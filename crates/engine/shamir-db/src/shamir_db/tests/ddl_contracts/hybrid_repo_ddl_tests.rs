@@ -112,7 +112,11 @@ async fn hybrid_repo_config_survives_restart_but_data_is_ephemeral() {
             "sch",
             ddl::set_table_schema("items")
                 .repo("hyrepo")
-                .rules([ddl::field(["name"]).string().required().build()]),
+                .rules([ddl::field(["name"])
+                    .string()
+                    .required()
+                    .build(scope.resolver.as_ref())
+                    .unwrap()]),
         );
         shamir
             .execute(
@@ -343,13 +347,18 @@ async fn hybrid_repo_validator_genuinely_enforces_post_restart() {
             .await
             .unwrap();
 
+        let scope = field_scope(&shamir, "appdb", "hyrepo", &["name"]).await;
         let mut b = Batch::new();
         b.id(2);
         b.set_table_schema(
             "sch",
             ddl::set_table_schema("items")
                 .repo("hyrepo")
-                .rules([ddl::field(["name"]).string().required().build()]),
+                .rules([ddl::field(["name"])
+                    .string()
+                    .required()
+                    .build(scope.resolver.as_ref())
+                    .unwrap()]),
         );
         shamir
             .execute(

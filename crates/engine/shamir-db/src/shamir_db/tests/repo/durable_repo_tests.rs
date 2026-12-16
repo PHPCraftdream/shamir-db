@@ -17,7 +17,11 @@ use shamir_query_builder::Query;
 use shamir_query_types::read::OpSlot;
 
 #[cfg(feature = "fjall")]
-use crate::shamir_db::execute::core::tests::dict_scope::field_scope;
+#[path = "../../execute/core/tests/dict_scope.rs"]
+mod dict_scope;
+
+#[cfg(feature = "fjall")]
+use dict_scope::field_scope;
 
 #[cfg(feature = "fjall")]
 use crate::shamir_db::SystemStoreConfig;

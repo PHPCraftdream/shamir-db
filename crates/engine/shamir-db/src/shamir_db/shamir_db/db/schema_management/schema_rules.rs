@@ -102,14 +102,12 @@ fn parse_one_rule(item: &QueryValue, interner: &Interner) -> DbResult<FieldRule>
         let id = id_val
             .as_i64()
             .ok_or_else(|| DbError::Validation("schema path element must be Int".to_string()))?;
-        let field_id = shamir_query_types::read::FieldId::new(id as u64).ok_or_else(|| {
-            DbError::Validation(format!("schema path: invalid field id {}", id))
-        })?;
+        let field_id = shamir_query_types::read::FieldId::new(id as u64)
+            .ok_or_else(|| DbError::Validation(format!("schema path: invalid field id {}", id)))?;
         segments.push(field_id);
     }
-    let path = shamir_query_types::read::IdPath::new(segments).ok_or_else(|| {
-        DbError::Validation("schema path must not be empty".to_string())
-    })?;
+    let path = shamir_query_types::read::IdPath::new(segments)
+        .ok_or_else(|| DbError::Validation("schema path must not be empty".to_string()))?;
 
     // ── type (required) ────────────────────────────────────────────
     let type_str = item
@@ -469,4 +467,3 @@ pub fn schema_validator_name(db: &str, repo: &str, table: &str) -> String {
 }
 
 // ── ShamirDb integration ────────────────────────────────────────────────
-

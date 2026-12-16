@@ -83,14 +83,21 @@ use shamir_engine::validator::schema::SchemaValidator;
 use shamir_engine::validator::RecordValidator;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
-use shamir_types::mpack;
 use shamir_types::types::record_id::RecordId;
 
-use crate::shamir_db::execute::core::tests::dict_scope::field_scope;
+#[path = "../../execute/core/tests/dict_scope.rs"]
+mod dict_scope;
 
-use super::super::schema_management::schema_validator_name;
+use dict_scope::field_scope;
+
+// The name is glob-ambiguous in `schema_management` (both children export
+// it), so the tests bind the defining file directly.
+#[path = "../db/schema_management/schema_rules.rs"]
+mod schema_rules;
+
 use crate::DbError;
 use crate::ShamirDb;
+use schema_rules::schema_validator_name;
 
 /// An empty rule list is sufficient — these tests exercise the registry
 /// lifecycle, not rule semantics. `SchemaValidator::new(vec![])` is a valid
@@ -387,18 +394,35 @@ fn tagged_rule(tag: &str) -> shamir_engine::validator::schema::FieldRule {
     use shamir_engine::validator::schema::constraints::Constraints;
     use shamir_engine::validator::schema::type_tag::TypeTag;
     shamir_engine::validator::schema::FieldRule {
-        path: vec![tag.to_string()],
+        path: tag_path(tag),
         ty: TypeTag::String,
         constraints: Constraints::default(),
         keyset_safe: false,
     }
 }
 
+/// The numeric single-segment `IdPath` a rule tag lowers to: the field-ID
+/// wire carries ids only, so the textual tag is folded into a stable,
+/// distinct nonzero field id (`tag_id(tag)`).
+fn tag_path(tag: &str) -> shamir_query_types::read::IdPath {
+    shamir_query_types::read::IdPath::new(vec![tag_id(tag)]).expect("one segment")
+}
+
+/// Stable, distinct nonzero field id for a rule tag (fold of its bytes).
+fn tag_id(tag: &str) -> shamir_query_types::read::FieldId {
+    let folded: u64 = tag.bytes().map(u64::from).fold(0x9e37u64, |acc, b| {
+        (acc ^ b).wrapping_mul(0x1_0000_0001_93 << 1)
+    });
+    let id = (folded & 0x000f_ffff_ffff_ffff).max(1);
+    shamir_query_types::read::FieldId::new(id).expect("nonzero field id")
+}
+
 /// Resolve the live validator for `id` and return its first rule's `path[0]`
-/// tag — the marker `tagged_rule` embeds — via the `as_schema_rules()`
-/// downcast hook. Panics if the id doesn't resolve or isn't a
-/// `SchemaValidator`, which would itself be a test-setup bug.
-fn live_rule_tag(db: &ShamirDb, id: &RecordId) -> String {
+/// tag — the marker `tagged_rule` embeds, compared as the folded field id —
+/// via the `as_schema_rules()` downcast hook. Panics if the id doesn't
+/// resolve or isn't a `SchemaValidator`, which would itself be a test-setup
+/// bug.
+fn live_rule_tag(db: &ShamirDb, id: &RecordId) -> shamir_query_types::read::FieldId {
     let artifact = db
         .validators()
         .get_by_id(id)
@@ -406,7 +430,7 @@ fn live_rule_tag(db: &ShamirDb, id: &RecordId) -> String {
     let rules = artifact
         .as_schema_rules()
         .expect("artifact must be a SchemaValidator");
-    rules[0].path[0].clone()
+    rules[0].path.segments()[0]
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -431,7 +455,11 @@ async fn alter_replace_artifact_restores_old_artifact_on_activation_failure() {
     db.validators()
         .register(id, &name, old)
         .expect("precondition register must succeed");
-    assert_eq!(live_rule_tag(&db, &id), "old", "precondition: old is live");
+    assert_eq!(
+        live_rule_tag(&db, &id),
+        tag_id("old"),
+        "precondition: old is live"
+    );
 
     // ALTER attempt with NEW rules for a non-existent table — `id_for_name`
     // finds `id` → takes the `replace_artifact` branch → `get_table` (a
@@ -460,7 +488,7 @@ async fn alter_replace_artifact_restores_old_artifact_on_activation_failure() {
     );
     assert_eq!(
         live_rule_tag(&db, &id),
-        "old",
+        tag_id("old"),
         "F-27b: a failed ALTER activation must restore the OLD compiled \
          artifact — the live registry must match the catalogue's rec_prev \
          rollback, not the never-fully-activated NEW rules"
@@ -539,7 +567,7 @@ async fn alter_replace_artifact_keeps_new_artifact_on_success() {
     // logic must not have fired for a successful call.
     assert_eq!(
         live_rule_tag(&db, &id),
-        "new",
+        tag_id("new"),
         "a successful ALTER must leave the NEW artifact live, not restore the old one"
     );
 }
@@ -588,15 +616,19 @@ async fn fk_cache_reflects_restored_state_after_rolled_back_alter_elsewhere_in_r
     .await
     .unwrap();
 
+    // The rule paths are numeric IdPaths on the field-ID wire: mint the
+    // dictionary entries first, then lower `dept_id` through the resolver.
+    let rs0 = field_scope(&db, "testdb", "main", &["dept_id", "name"]).await;
+    let dept_id_field = rs0.resolver.field("dept_id").expect("dept_id interned");
     let fk_id = RecordId::system("f28s4_fk");
     let rules = vec![shamir_engine::validator::schema::FieldRule {
-        path: vec!["dept_id".to_string()],
+        path: shamir_query_types::read::IdPath::new(vec![dept_id_field]).expect("one segment"),
         ty: shamir_engine::validator::schema::type_tag::TypeTag::Int,
         constraints: shamir_engine::validator::schema::constraints::Constraints {
             foreign_key: Some(
                 shamir_engine::validator::schema::ForeignKeyRef::with_on_delete(
                     "departments",
-                    "dept_id",
+                    dept_id_field,
                     shamir_query_types::admin::FkAction::Restrict,
                 ),
             ),
@@ -611,14 +643,19 @@ async fn fk_cache_reflects_restored_state_after_rolled_back_alter_elsewhere_in_r
 
     // Insert a department + a referencing employee (autocommit, real write
     // path — same shape as declarative_schema_fk_autocommit_e2e.rs).
-    let rs = field_scope(&db, "testdb", "main", &["dept_id", "name"]).await;
+    let rs = rs0;
     let mut b = Batch::new();
     b.id(2);
     b.scopes([rs.scope.clone()]);
     b.try_insert(
         "ins_dept",
-        shamir_query_builder::write::insert("departments")
-            .row(mpack!({ "dept_id": 100, "name": "Engineering" })),
+        shamir_query_builder::write::insert("departments").row(
+            shamir_query_builder::write::doc()
+                .set("dept_id", 100)
+                .expect("literal doc field interns")
+                .set("name", "Engineering")
+                .expect("literal doc field interns"),
+        ),
         &*rs.resolver,
     )
     .unwrap();
@@ -634,8 +671,13 @@ async fn fk_cache_reflects_restored_state_after_rolled_back_alter_elsewhere_in_r
     b.scopes([rs.scope.clone()]);
     b.try_insert(
         "ins_emp",
-        shamir_query_builder::write::insert("employees")
-            .row(mpack!({ "name": "Alice", "dept_id": 100 })),
+        shamir_query_builder::write::insert("employees").row(
+            shamir_query_builder::write::doc()
+                .set("name", "Alice")
+                .expect("literal doc field interns")
+                .set("dept_id", 100)
+                .expect("literal doc field interns"),
+        ),
         &*rs.resolver,
     )
     .unwrap();

@@ -23,6 +23,9 @@ use shamir_query_types::admin::types::schema_migration::{
 };
 use shamir_test_diag::FlakeGuard;
 
+#[path = "../../../../execute/core/tests/dict_scope.rs"]
+mod dict_scope;
+
 use super::super::helpers::on_big_stack;
 use super::super::helpers::{
     body, checksum, context, fence_generation_from_status, field, flush_and_reopen, journal_table,
@@ -68,18 +71,21 @@ async fn assert_alpha_intact(db: &ShamirDb, alpha: &DatabaseIdentity, context: &
         "{context}: the real table sentinel must survive untouched"
     );
     // The in-doubt state still refuses an ordinary write on ALPHA: nothing
-    // in the refused lifecycle operations cleared the marker.
+    // in the refused lifecycle operations cleared the marker. The probe
+    // lowers through ALPHA's real dictionary scope (field-ID wire).
+    let scope = dict_scope::field_scope(db, "alpha", "main", &["id"]).await;
     let mut b = Batch::new();
-    b.insert(
+    b.scopes([scope.scope.clone()]);
+    b.try_insert(
         "w",
-        shamir_query_builder::write::insert("sentinel_items")
-            .row(
-                shamir_query_builder::write::doc()
-                    .set("id", 1i64)
-                    .expect("typed doc field"),
-            )
-            .build(),
-    );
+        shamir_query_builder::write::insert("sentinel_items").row(
+            shamir_query_builder::write::doc()
+                .set("id", 1i64)
+                .expect("typed doc field"),
+        ),
+        scope.resolver.as_ref(),
+    )
+    .unwrap();
     let request = b.to_request_via_msgpack().unwrap();
     let error = db
         .execute_as(OWNER, "alpha", &request)

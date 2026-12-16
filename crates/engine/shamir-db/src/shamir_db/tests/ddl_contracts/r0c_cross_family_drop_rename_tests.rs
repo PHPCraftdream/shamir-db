@@ -21,6 +21,11 @@ use crate::engine::repo::RepoConfig;
 use crate::engine::table::TableConfig;
 use crate::ShamirDb;
 
+#[path = "../../execute/core/tests/dict_scope.rs"]
+mod dict_scope;
+
+use dict_scope::field_scope;
+
 /// In-memory `ShamirDb` with `testdb` / `main` / `items`, plus a regular
 /// index and a sorted index BOTH named `"shared_name"` — seeded directly
 /// through `TableManager` (the sorted branch bypasses `create_sorted_index_with_include`'s
@@ -205,9 +210,13 @@ async fn invalid_foreign_key_action_blocks_schema_rewrite_without_persisting() {
         .unwrap();
     let mut batch = Batch::new();
     batch.id(0);
+    let scope = field_scope(&db, "testdb", "main", &["first"]).await;
     batch.remove_schema_rule(
         "remove",
-        ddl::remove_schema_rule("items", ["first"]).repo("main"),
+        ddl::remove_schema_rule("items", ["first"])
+            .repo("main")
+            .build(scope.resolver.as_ref())
+            .unwrap(),
     );
     assert!(db
         .execute("testdb", &batch.to_request_via_msgpack().unwrap())
@@ -276,9 +285,13 @@ async fn rv_db_9257b8e1_removing_missing_rule_keeps_schema_version() {
 
     let mut batch = Batch::new();
     batch.id(0);
+    let scope = field_scope(&shamir, "testdb", "main", &["does_not_exist"]).await;
     batch.remove_schema_rule(
         "remove",
-        ddl::remove_schema_rule("items", ["does_not_exist"]).repo("main"),
+        ddl::remove_schema_rule("items", ["does_not_exist"])
+            .repo("main")
+            .build(scope.resolver.as_ref())
+            .unwrap(),
     );
     let request = batch
         .to_request_via_msgpack()

@@ -15,11 +15,15 @@ use crate::engine::repo::{BoxRepoFactory, RepoConfig};
 #[cfg(feature = "fjall")]
 use crate::engine::table::TableConfig;
 #[cfg(feature = "fjall")]
-use crate::shamir_db::execute::core::tests::dict_scope::field_scope;
+#[path = "../../execute/core/tests/dict_scope.rs"]
+mod dict_scope;
+
 #[cfg(feature = "fjall")]
 use crate::shamir_db::SystemStoreConfig;
 #[cfg(feature = "fjall")]
 use crate::ShamirDb;
+#[cfg(feature = "fjall")]
+use dict_scope::field_scope;
 
 #[cfg(feature = "fjall")]
 async fn reinit_with_retry(sys_path: std::path::PathBuf) -> ShamirDb {

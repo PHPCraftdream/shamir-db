@@ -17,7 +17,7 @@ use shamir_query_types::read::OpSlot;
 #[path = "../../core/tests/dict_scope.rs"]
 mod dict_scope;
 
-use dict_scope::{eq_filter, field_scope};
+use dict_scope::field_scope;
 
 use crate::engine::repo::repo_types::BoxRepoFactory;
 use crate::engine::repo::RepoConfig;

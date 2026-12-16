@@ -4,8 +4,6 @@
 //! parent folder is at the 7-entry layout cap, so this file lives beside the
 //! other migration tests and is `#[path]`-included from there.
 
-use std::rc::Rc;
-
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::write::{doc, insert, Doc};
 use shamir_query_builder::Query;

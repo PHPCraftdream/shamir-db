@@ -23,7 +23,10 @@ use shamir_query_types::admin::{ReplDirection, ReplMode};
 use shamir_query_types::batch::{BatchError, BatchResponse};
 use shamir_query_types::read::OpSlot;
 
-use crate::shamir_db::execute::core::tests::dict_scope::field_scope;
+#[path = "../../core/tests/dict_scope.rs"]
+mod dict_scope;
+
+use dict_scope::field_scope;
 
 /// In-memory ShamirDb with db "testdb", repos "main" + "side" (each with a
 /// "users" table).

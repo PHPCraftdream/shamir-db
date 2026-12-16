@@ -17,7 +17,7 @@ use shamir_query_builder::filter::eq;
 use shamir_query_builder::val::{func, lit};
 use shamir_query_builder::write::{doc, insert};
 use shamir_query_builder::Query;
-use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::{FieldTarget, IdPath, OpSlot};
 
 use crate::engine::repo::repo_types::BoxRepoFactory;
 use crate::engine::repo::RepoConfig;
