@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use shamir_collections::TMap;
 use shamir_query_builder::dict::{DictError, FieldResolver};
 use shamir_query_types::batch::{
-    BatchOp, BatchRequest, BatchResponse, QueryEntry, ResultEncoding, SubBatchOp, TransactionStatus,
+    BatchOp, BatchRequest, BatchResponse, QueryEntry, SubBatchOp, TransactionStatus,
 };
 use shamir_query_types::read::query_result::QueryResultValue;
 use shamir_query_types::read::FieldId;
@@ -126,6 +126,7 @@ fn sub_batch_request() -> BatchRequest {
         limits: Default::default(),
         scopes: Vec::new(),
         interner_epochs: TMap::default(),
+        scopes: Vec::new(),
     }
 }
 

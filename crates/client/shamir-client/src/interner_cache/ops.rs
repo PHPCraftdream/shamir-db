@@ -20,7 +20,7 @@ use serde::Deserialize;
 use shamir_collections::TFxMap;
 use shamir_query_builder::batch::{Batch, Handle};
 use shamir_query_builder::ddl;
-use shamir_query_types::batch::{BatchOp, BatchRequest, BatchResponse, QueryEntry, ResultEncoding};
+use shamir_query_types::batch::{BatchOp, BatchRequest, BatchResponse, QueryEntry};
 use shamir_query_types::filter::{Filter, FilterValue};
 use shamir_query_types::read::{OpSlot, QueryRecord, QueryResult};
 use shamir_query_types::write::{DeleteOp, UpdateOp};
@@ -327,10 +327,9 @@ impl Client {
     ///   (no `$fn`) INSERT record via [`query_value_to_storage_bytes`] into
     ///   `InsertOp.records_idmsgpack`; the original string-keyed values are
     ///   REMOVED from `values` (so they are not double-sent). Records containing
-    ///   a `$fn` marker stay on `values` unchanged. Requests `result_encoding = Id`
-    ///   so the server returns id-keyed rows (unless the batch carries refs or
-    ///   an `on_conflict` insert — those batches stay name-keyed; see the
-    ///   encoding gate below); the client de-interns them
+    ///   a `$fn` marker stay on `values` unchanged. The server returns
+    ///   id-keyed rows (there is no encoding knob any more); the client
+    ///   de-interns them
     ///   transparently before returning (public API stays name-keyed). §9.4: key
     ///   interning goes through `FieldMap::id_of(name)` — `"42"` resolves to the
     ///   id the server assigned to the FIELD named "42", never the integer 42.
@@ -338,46 +337,15 @@ impl Client {
     /// * **v1 server** (`server_query_version < 2`) or `$fn` records: the records
     ///   stay on `values` UNCHANGED (today's behaviour). No id-keyed encoding.
     ///
-    /// # result_encoding choice
-    /// `execute_with_touch` requests `result_encoding = Id` on v2 (unless the
-    /// batch carries refs or an `on_conflict` insert — see below). This
-    /// is the "smart-write path" that already pre-touches all fields, so the
-    /// FieldMap is guaranteed warm and de-interning always succeeds without an
-    /// extra roundtrip. The lower-level `execute` method does NOT set this —
-    /// admin/interner callers that call `execute` directly get name-keyed rows, which
-    /// is backward-compatible. This design keeps the smart path fully transparent
-    /// to callers (all rows come back as name-keyed `QueryValue`) while not
-    /// touching unrelated code.
+    /// # Encoding
+    /// The server always returns id-keyed rows; `deintern_response`
+    /// translates them transparently, so all rows come back as name-keyed
+    /// `QueryValue` to callers.
     pub async fn execute_with_touch(
         &self,
         db: &str,
         mut batch: BatchRequest,
     ) -> Result<BatchResponse, ClientError> {
-        // P1 guard (finding: caller-supplied Id encoding) — PREFLIGHT: this
-        // runs BEFORE any per-repo collection and BEFORE every network call,
-        // so a batch with uncached fields can never emit interner-touch
-        // requests (or any other traffic) before the typed rejection. A caller
-        // who EXPLICITLY set `batch.result_encoding = Id` on a batch carrying
-        // `$query`/`$param` refs must not be silently re-sent — under Id
-        // encoding the referenced intermediate becomes an opaque
-        // `QueryRecord::IdBytes` whose `as_value()` is `Null`, so ref
-        // path-resolution breaks (see
-        // `shamir-query-types … query_record.rs` IdBytes handling). Refuse
-        // loudly, naming the FIRST ref-bearing alias (TMap = IndexMap,
-        // insertion order is deterministic). We never rewrite the
-        // caller's explicit encoding.
-        if batch.result_encoding == ResultEncoding::Id {
-            if let Some((slot, _)) = batch
-                .queries
-                .iter()
-                .find(|(_, entry)| query_entry_has_refs(entry))
-            {
-                return Err(ClientError::IdEncodingWithRefs {
-                    alias: format!("op slot {}", slot.0),
-                });
-            }
-        }
-
         // Track source repos per assigned op slot; row decoding must not
         // probe peers. Field plans are lowered by the builder against its
         // pinned dictionary (records travel as id-keyed storage bytes in
@@ -391,17 +359,9 @@ impl Client {
             }
         }
 
-        // Request id-keyed result rows ONLY when the batch has no
-        // cross-query references (see `batch_has_refs` / `batch_has_conflict_insert`):
-        // ref-bearing and on-conflict batches keep the Name encoding so
-        // their rows stay resolvable, and any stray IdBytes row is still
-        // de-interned transparently by `deintern_response`.
-        if self.server_query_version() >= 2
-            && !batch_has_refs(&batch)
-            && !batch_has_conflict_insert(&batch)
-        {
-            batch.result_encoding = ResultEncoding::Id;
-        }
+        // FK1: there is no result-encoding knob any more — the server
+        // always returns id-keyed rows and `deintern_response` de-interns
+        // them transparently against the per-slot repo dictionary.
 
         // Track source repos per slot; row decoding must not probe peers.
         let response = self.execute(db, batch).await?;
@@ -415,7 +375,7 @@ impl Client {
 /// that requires the server's INTERMEDIATE results to stay name-keyed — namely
 /// a `$query` / `$param` [`FilterValue`] anywhere in a Read/Update/Delete
 /// filter, or a sub-batch op (whose `bind` map and inner queries can carry
-/// refs). Such batches must NOT request `ResultEncoding::Id`, because id-keyed
+/// refs). Such batches used to skip the (now removed) id-encoding request; the
 /// (`QueryRecord::IdBytes`) intermediates are opaque to path resolution.
 ///
 /// Mirrors the TS client's `batchHasRefs`.
@@ -425,7 +385,7 @@ pub(crate) fn batch_has_refs(batch: &BatchRequest) -> bool {
 
 /// #2196: `true` if any insert in the batch (recursing into nested
 /// sub-batches and ForEach bodies) carries an `on_conflict` clause. Such
-/// batches must NOT request `ResultEncoding::Id` — see the encoding gate in
+/// batches used to skip the Id request — see [`Client::execute_with_touch`].
 /// [`Client::execute_with_touch`].
 pub(crate) fn batch_has_conflict_insert(batch: &BatchRequest) -> bool {
     batch.queries.values().any(query_entry_has_conflict_insert)

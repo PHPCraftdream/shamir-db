@@ -70,17 +70,23 @@ async fn respond_typed_admin_payload<W: tokio::io::AsyncWriteExt + Unpin>(
         BatchOp::StartExport(_) => rmp_serde::to_vec_named(&payload)
             .ok()
             .and_then(|bytes| rmp_serde::from_slice::<ExportStartReceipt>(&bytes).ok())
-            .map(|receipt| QueryRecord::TypedReply(TypedReplyDto::ExportStartReceipt(receipt))),
+            .map(|receipt| QueryRecord::TypedReply(Box::new(TypedReplyDto::ExportStartReceipt(
+                receipt,
+            )))),
         BatchOp::ExportStatus(_) => rmp_serde::to_vec_named(&payload)
             .ok()
             .and_then(|bytes| rmp_serde::from_slice::<ExportStatusReceipt>(&bytes).ok())
-            .map(|receipt| QueryRecord::TypedReply(TypedReplyDto::ExportStatusReceipt(receipt))),
+            .map(|receipt| QueryRecord::TypedReply(Box::new(TypedReplyDto::ExportStatusReceipt(
+                receipt,
+            )))),
         BatchOp::CancelExport(_) => rmp_serde::to_vec_named(&payload)
             .ok()
             .and_then(|bytes| {
                 rmp_serde::from_slice::<shamir_query_types::admin::ExportCancelReceipt>(&bytes).ok()
             })
-            .map(|receipt| QueryRecord::TypedReply(TypedReplyDto::ExportCancelReceipt(receipt))),
+            .map(|receipt| QueryRecord::TypedReply(Box::new(TypedReplyDto::ExportCancelReceipt(
+                receipt,
+            )))),
         _ => None,
     }
     .unwrap_or(QueryRecord::Direct(payload));
@@ -488,7 +494,8 @@ async fn missing_result_fails_closed() {
         let (_, slot, _) = export_op(&request);
         assert_eq!(slot, OpSlot(0), "the sent op is assigned slot 0");
         let record =
-            QueryRecord::TypedReply(TypedReplyDto::ExportStatusReceipt(ExportStatusReceipt {
+            QueryRecord::TypedReply(Box::new(TypedReplyDto::ExportStatusReceipt(
+                ExportStatusReceipt {
                 export_id: "exp-1".into(),
                 phase: ExportPhase::Done,
                 sections: 12,
@@ -496,7 +503,9 @@ async fn missing_result_fails_closed() {
                 bytes: 8192,
                 artifact_name: Some("dump-2026.opaque".into()),
                 failure: None,
-            }));
+            },
+            )),
+        );
         let mut results = shamir_collections::new_map();
         results.insert(
             OpSlot(1),
