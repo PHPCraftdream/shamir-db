@@ -24,7 +24,7 @@ fn dval_from_query_value(value: QueryValue, interner: &Interner) -> Result<DVal,
                 .collect::<Result<Vec<_>, _>>()?,
         ),
         QueryValue::Map(map) => {
-            let mut out = TMap::with_capacity(map.len());
+            let mut out = TMap::default();
             for (key, item) in map {
                 let ind = interner
                     .get_ind(&key)
@@ -49,7 +49,7 @@ fn dval_from_query_value(value: QueryValue, interner: &Interner) -> Result<DVal,
 /// Preserve row encoding while attaching receipts without a second row map.
 pub(in crate::query::batch) fn write_result_to_query_result_with_encoding(
     wr: WriteResult,
-    encoding: ResultEncoding,
+    _encoding: ResultEncoding,
     interner: &Interner,
 ) -> Result<QueryResult, BatchError> {
     let records = if is_wire_mode() && !wr.records.is_empty() {

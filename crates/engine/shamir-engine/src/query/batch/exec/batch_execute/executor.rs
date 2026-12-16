@@ -1,5 +1,7 @@
 use std::time::Instant;
 
+#[cfg(test)]
+use crate::query::batch::QueryEntry;
 use crate::query::batch::authorized::Authorized;
 use crate::query::batch::batch_validate::{
     validate_abort_on_skip_scope, validate_executable_guards, validate_tables,
@@ -10,15 +12,13 @@ use crate::query::batch::execution_deadline::warn_if_op_slow;
 use crate::query::batch::executor_traits::{AdminExecutor, BatchResolver, FunctionInvoker};
 #[cfg(test)]
 use crate::query::batch::op_watchdog::register_op_watchdog;
+use crate::query::batch::query_runner::QueryRunner;
 #[cfg(test)]
 use crate::query::batch::query_runner::execute_single_impl;
-use crate::query::batch::query_runner::QueryRunner;
 #[cfg(test)]
 use crate::query::batch::query_runner::{build_resolved_refs, resolve_skip, skipped_query_result};
 #[cfg(test)]
 use crate::query::batch::result_size::ResultSize;
-#[cfg(test)]
-use crate::query::batch::QueryEntry;
 use crate::query::batch::{BatchError, BatchOp, BatchPlan, BatchRequest, BatchResponse};
 use crate::query::read::QueryResult;
 use shamir_query_types::batch::RequestDurability;
@@ -29,7 +29,7 @@ use shamir_query_types::wire::{WireFault, WireFaultCode};
 use shamir_types::access::Actor;
 #[cfg(test)]
 use shamir_types::types::common::new_map_wc;
-use shamir_types::types::common::{new_map, TMap};
+use shamir_types::types::common::{TMap, new_map};
 use shamir_types::types::value::QueryValue;
 
 use super::execute_transactional_impl;
@@ -547,8 +547,16 @@ pub async fn execute_batch_with_permissions(
     db_name: &str,
 ) -> Result<BatchResponse, BatchError> {
     // 0. Permission check — fail fast before any work
+    // `check_batch` is keyed by `TMap<String, QueryEntry>` while the batch
+    // accumulator is keyed by `OpSlot`; re-key by slot index (the alias
+    // string is only used in the denied-op error tuple).
+    let keyed: TMap<String, QueryEntry> = request
+        .queries
+        .iter()
+        .map(|(alias, entry)| (alias.0.to_string(), entry.clone()))
+        .collect();
     permissions
-        .check_batch(&request.queries, db_name)
+        .check_batch(&keyed, db_name)
         .map_err(|(alias, action, resource)| BatchError::QueryError {
             alias,
             message: format!("Permission denied: {:?} on {:?}", action, resource),
@@ -600,6 +608,25 @@ fn and_combine(
     }
 }
 
+/// Scoped runner-lane view: the `u64` keyed results for the declared
+/// dependencies only — the narrow view consumed by `build_resolved_refs` /
+/// `resolve_skip` while the accumulator itself stays keyed by `OpSlot`.
+pub(in crate::query::batch) fn scoped_results_u64(
+    all_results: &TMap<OpSlot, QueryResult>,
+    deps_u64: Option<&TMap<u64, shamir_query_types::batch::EdgeKind>>,
+) -> TMap<u64, QueryResult> {
+    let Some(deps) = deps_u64 else {
+        return new_map_wc(0);
+    };
+    let mut view = new_map_wc(deps.len());
+    for slot in deps.keys() {
+        if let Some(result) = all_results.get(&OpSlot(*slot)) {
+            view.insert(*slot, result.clone());
+        }
+    }
+    view
+}
+
 /// Execute a planned batch stage by stage.
 ///
 /// For each stage, executes all queries sequentially within a stage.
@@ -635,7 +662,7 @@ pub(in crate::query::batch) async fn execute_plan_impl(
     result_encoding: ResultEncoding,
     scope: &ExecScope,
 ) -> Result<TMap<OpSlot, QueryResult>, BatchError> {
-    let mut all_results: TMap<u64, QueryResult> = new_map_wc(queries.len());
+    let mut all_results: TMap<OpSlot, QueryResult> = new_map_wc(queries.len());
 
     for stage in &plan.stages {
         for alias in stage {
@@ -661,13 +688,14 @@ pub(in crate::query::batch) async fn execute_plan_impl(
                 }
                 view
             });
-            let resolved_refs = build_resolved_refs(&all_results, deps_u64.as_ref());
+            let results_u64 = scoped_results_u64(&all_results, deps_u64.as_ref());
+            let resolved_refs = build_resolved_refs(&results_u64, deps_u64.as_ref());
 
             // Epic03/B (#645): own `when` false, or cascaded from a
             // skipped DataFlow/Both dependency — do NOT execute the op.
             if resolve_skip(
                 entry,
-                &all_results,
+                &results_u64,
                 deps_u64.as_ref(),
                 &resolved_refs,
                 params,
@@ -677,7 +705,7 @@ pub(in crate::query::batch) async fn execute_plan_impl(
                 if scope.enforce_result_size() {
                     scope.charge_bytes(ResultSize::result(&result))?;
                 }
-                all_results.insert(alias.0, result);
+                all_results.insert(*alias, result);
                 continue;
             }
 
@@ -711,22 +739,11 @@ pub(in crate::query::batch) async fn execute_plan_impl(
                     scope.charge_bytes(ResultSize::result(&result))?;
                 }
             }
-            all_results.insert(alias.0, result);
+            all_results.insert(*alias, result);
         }
     }
 
-    Ok(slot_results(all_results))
-}
-
-/// Convert runner-lane u64 slot keys back to the wire's `OpSlot` keys once,
-/// at the execution/output boundary.
-#[cfg(test)]
-fn slot_results(all_results: TMap<u64, QueryResult>) -> TMap<OpSlot, QueryResult> {
-    let mut results = new_map_wc(all_results.len());
-    for (slot, result) in all_results {
-        results.insert(OpSlot(slot), result);
-    }
-    results
+    Ok(all_results)
 }
 
 /// Filter results based on return_all / return_only / return_result flags.

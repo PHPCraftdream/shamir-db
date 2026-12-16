@@ -214,7 +214,7 @@ fn replace_field(
 }
 
 pub(super) async fn field_is_nullable(table: &TableManager, field: &str) -> bool {
-    let view = match table.interner_read_view().await {
+    let view = match table.info_store_read_view().interner_read_view().await {
         Ok(v) => v,
         Err(_) => return false,
     };

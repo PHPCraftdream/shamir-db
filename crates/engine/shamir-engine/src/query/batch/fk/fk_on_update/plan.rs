@@ -8,9 +8,9 @@ use shamir_query_types::write::{DVal, UpdateOp};
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
 
+use crate::query::TableRef;
 use crate::query::batch::BatchResolver;
 use crate::query::filter::FilterContext;
-use crate::query::TableRef;
 use crate::table::TableManager;
 
 use super::apply::field_is_nullable;

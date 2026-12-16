@@ -2,6 +2,7 @@ use std::time::Instant;
 
 use crate::query::batch::exec_scope::ExecScope;
 use crate::query::batch::execution_deadline::warn_if_op_slow;
+use super::executor::scoped_results_u64;
 use crate::query::batch::executor_traits::{AdminExecutor, BatchResolver, FunctionInvoker};
 use crate::query::batch::op_watchdog::register_op_watchdog;
 use crate::query::batch::query_runner::{
@@ -75,7 +76,7 @@ pub(in crate::query::batch) async fn execute_plan_tx_impl(
     result_encoding: ResultEncoding,
     scope: &ExecScope,
 ) -> Result<TMap<OpSlot, QueryResult>, BatchError> {
-    let mut all_results: TMap<u64, QueryResult> = new_map_wc(queries.len());
+    let mut all_results: TMap<OpSlot, QueryResult> = new_map_wc(queries.len());
 
     for stage in &plan.stages {
         for alias in stage {
@@ -102,7 +103,8 @@ pub(in crate::query::batch) async fn execute_plan_tx_impl(
                 }
                 view
             });
-            let resolved_refs = build_resolved_refs(&all_results, deps_u64.as_ref());
+            let results_u64 = scoped_results_u64(&all_results, deps_u64.as_ref());
+            let resolved_refs = build_resolved_refs(&results_u64, deps_u64.as_ref());
 
             // Epic03/B (#645): own `when` false, or cascaded from a
             // skipped DataFlow/Both dependency — do NOT execute the op.
@@ -111,7 +113,7 @@ pub(in crate::query::batch) async fn execute_plan_tx_impl(
                 &alias_str,
                 resolve_skip(
                     entry,
-                    &all_results,
+                    &results_u64,
                     deps_u64.as_ref(),
                     &resolved_refs,
                     params,
@@ -122,7 +124,7 @@ pub(in crate::query::batch) async fn execute_plan_tx_impl(
                 if scope.enforce_result_size() {
                     scope.charge_bytes(ResultSize::result(&result))?;
                 }
-                all_results.insert(alias.0, result);
+                all_results.insert(*alias, result);
                 continue;
             }
 
@@ -155,21 +157,11 @@ pub(in crate::query::batch) async fn execute_plan_tx_impl(
                     scope.charge_bytes(ResultSize::result(&result))?;
                 }
             }
-            all_results.insert(alias.0, result);
+            all_results.insert(*alias, result);
         }
     }
 
-    Ok(slot_results(all_results))
-}
-
-/// Convert runner-lane u64 slot keys back to the wire's `OpSlot` keys once,
-/// at the execution/output boundary.
-fn slot_results(all_results: TMap<u64, QueryResult>) -> TMap<OpSlot, QueryResult> {
-    let mut results = new_map_wc(all_results.len());
-    for (slot, result) in all_results {
-        results.insert(OpSlot(slot), result);
-    }
-    results
+    Ok(all_results)
 }
 
 /// Open a tx, execute the plan inside it, commit (or propagate abort).

@@ -1,4 +1,5 @@
 use super::accounting::write_result_to_query_result_with_encoding;
+use crate::query::batch::exec::batch_execute::executor::scoped_results_u64;
 use crate::query::batch::exec_scope::ExecScope;
 use crate::query::batch::executor_traits::{AdminExecutor, BatchResolver, FunctionInvoker};
 use crate::query::batch::query_runner::{build_resolved_refs, resolve_skip, skipped_query_result};
@@ -10,7 +11,7 @@ use shamir_query_types::batch::{ResultEncoding, TransactionInfo, VisibilityWait}
 use shamir_query_types::read::OpSlot;
 use shamir_types::access::Actor;
 use shamir_types::core::interner::Interner;
-use shamir_types::types::common::{new_map_wc, TMap};
+use shamir_types::types::common::{TMap, new_map_wc};
 use shamir_types::types::value::QueryValue;
 
 impl QueryRunner<'_> {
@@ -99,7 +100,7 @@ pub(in crate::query::batch) async fn execute_plan(
     scope: &ExecScope,
     wait: Option<VisibilityWait>,
 ) -> Result<TMap<OpSlot, QueryResult>, BatchError> {
-    let mut results: TMap<u64, QueryResult> = new_map_wc(queries.len());
+    let mut results: TMap<OpSlot, QueryResult> = new_map_wc(queries.len());
     for stage in &plan.stages {
         for alias in stage {
             scope.check()?;
@@ -111,9 +112,7 @@ pub(in crate::query::batch) async fn execute_plan(
             let failed_dependency = deps.and_then(|deps| {
                 deps.iter()
                     .filter(|(_, kind)| kind.is_data_flow())
-                    .find_map(|(alias, _)| {
-                        results.get(&alias.0).and_then(super::dependency::failure)
-                    })
+                    .find_map(|dep| results.get(dep).and_then(super::dependency::failure))
             });
             let deps_u64 = deps.map(|deps| {
                 let mut view = new_map_wc(deps.len());
@@ -122,18 +121,19 @@ pub(in crate::query::batch) async fn execute_plan(
                 }
                 view
             });
-            let refs = build_resolved_refs(&results, deps_u64.as_ref());
+            let results_u64 = scoped_results_u64(&results, deps_u64.as_ref());
+            let refs = build_resolved_refs(&results_u64, deps_u64.as_ref());
             if let Some(position) = failed_dependency {
                 let result = super::dependency::failure_result(position)?;
                 if scope.enforce_result_size() {
                     scope.charge_bytes(ResultSize::result(&result))?;
                 }
-                results.insert(alias.0, result);
+                results.insert(*alias, result);
                 continue;
             }
             if resolve_skip(
                 entry,
-                &results,
+                &results_u64,
                 deps_u64.as_ref(),
                 &refs,
                 params,
@@ -143,16 +143,15 @@ pub(in crate::query::batch) async fn execute_plan(
                 if scope.enforce_result_size() {
                     scope.charge_bytes(ResultSize::result(&result))?;
                 }
-                results.insert(alias.0, result);
+                results.insert(*alias, result);
                 continue;
             }
             // Caller-reconcile contract: a pending commit never provides a
             // visibility fence. Fail just this read; independent aliases continue.
             let write_dependency = if matches!(&entry.op, BatchOp::Read(_)) {
                 deps.and_then(|deps| {
-                    deps.keys().find_map(|alias| {
-                        results.get(&alias.0).and_then(super::dependency::pending)
-                    })
+                    deps.keys()
+                        .find_map(|dep| results.get(dep).and_then(super::dependency::pending))
                 })
             } else {
                 None
@@ -163,7 +162,7 @@ pub(in crate::query::batch) async fn execute_plan(
                 if scope.enforce_result_size() {
                     scope.charge_bytes(ResultSize::result(&result))?;
                 }
-                results.insert(alias.0, result);
+                results.insert(*alias, result);
                 continue;
             }
             scope.charge_work(1)?;
@@ -202,12 +201,8 @@ pub(in crate::query::batch) async fn execute_plan(
             if let (Some(table), Some(receipt)) = (entry.op.table_ref(), &result.receipt) {
                 super::dependency::record(&table.repo, receipt);
             }
-            results.insert(alias.0, result);
+            results.insert(*alias, result);
         }
     }
-    let mut slot_results = new_map_wc(results.len());
-    for (slot, result) in results {
-        slot_results.insert(OpSlot(slot), result);
-    }
-    Ok(slot_results)
+    Ok(results)
 }
