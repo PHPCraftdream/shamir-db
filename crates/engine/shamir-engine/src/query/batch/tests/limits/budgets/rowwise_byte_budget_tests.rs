@@ -74,9 +74,10 @@ fn pad_cell(record: &QueryRecord, id: FieldId) -> String {
         })
     });
     match keyed {
-        Some((_, rmpv::Value::String(text))) => {
-            text.into_str().expect("pad cell must be valid UTF-8")
-        }
+        Some((_, rmpv::Value::String(text))) => text
+            .as_str()
+            .expect("pad cell must be valid UTF-8")
+            .to_owned(),
         other => panic!("stored row must carry the numeric pad cell, got {other:?}"),
     }
 }
@@ -182,6 +183,20 @@ async fn three_sinks_stop_at_first_row_and_opt_out_is_unchanged() {
     add_second_row(&resolver).await;
     let dict = interned_scope(&resolver).await;
     let pad = pad_field_id(&resolver).await;
+    // The stored-row byte size is measured from the REAL bytes on disk
+    // (same source of truth as grouped_raw_input below), never assumed.
+    let table = resolver.0.get_table("rows").await.unwrap();
+    let stream = table.list_stream(16);
+    futures::pin_mut!(stream);
+    let first = stream.next().await.unwrap().unwrap();
+    assert_eq!(first.len(), 1);
+    let raw_len = match &first[0].1 {
+        RecordCow::Borrowed(bytes) => bytes.len(),
+        RecordCow::Owned(value) => value.to_bytes().unwrap().len(),
+    };
+    // ScopeRowMeter charges a fixed 72-byte row shell + the raw row bytes;
+    // the stop fires at the FIRST row's charge.
+    let stop_charge = 72u64 + raw_len as u64;
     for query in [
         Query::from("rows"),
         Query::from("rows")
@@ -195,11 +210,11 @@ async fn three_sinks_stop_at_first_row_and_opt_out_is_unchanged() {
             run(&request, &resolver, &scope).await.unwrap_err(),
             BatchError::LimitExceeded {
                 kind: LimitKind::ResultBytes,
-                actual: 10_355,
+                actual: stop_charge,
                 max: 1024,
             },
         );
-        assert_eq!(scope.bytes(), 10_355);
+        assert_eq!(scope.bytes(), stop_charge);
         let off = ExecScope::root(&request.limits);
         let response = run(&request, &resolver, &off).await.unwrap();
         let records = &response.results[&OpSlot(0)].records;
@@ -240,25 +255,22 @@ async fn select_nested_batch_and_foreach_have_exact_composed_totals() {
         ROW_SLOT,
         body.build(),
     );
-    // Stored row (§14 fixed ID encoding): 10_283 bytes — the id-keyed
-    // msgpack map with the all-zero 8-byte record-id entry (its fixed
-    // key/value length is part of the total), the field-key entry and the
-    // 10_240-byte pad string. Scan charge 72 + 10_283 = 10_355 per row.
-    // SELECT result: 32 + sequence(1) 40 + record 32 + record bytes
-    // (24 + 10_283 = 10_307) + empty corrupt-records list shell 24 + stats
-    // 256 = 10_691; the scan charge is credited back in full, so the
-    // per-read finish only pays the 336-byte envelope.
-    // Newly assembled alias map: shell 24 + slot entry (ENTRY 16 + the
-    // 8-byte OpSlot key) 24 + result shell 24 + records key 23
-    // + sequence(1) 40 + stats key 21 = 156, plus the 80-byte
-    // default-result base → +236 over the bare result.
-    // SELECT scope total: 10_691 + 80 + 156 = 10_927.
-    // Nested: 10_927 + default-result base 80 + assembled 156 = 11_163.
-    // ForEach: source 10_691 + loop shell (80 + 24) + body 10_691
+    // One SELECT read finishes at: 32 result shell + sequence(1) 40
+    // + record 32 + IdBytes payload (24 shell + stored-row bytes, measured
+    // above) + empty corrupt-records list shell 24 + stats 256 = 10_691
+    // for the 10_283-byte stored row; the scan charge (72 + row bytes) is
+    // credited back in full, so the finish only pays the 336-byte envelope.
+    // ROOT Read/Batch/ForEach results are NOT charged at insertion
+    // (executor.rs skips Read/Batch/ForEach there); assembled/default-base
+    // charges happen only inside the container arms. Hence:
+    // plain SELECT scope total = 10_691.
+    // Nested = SELECT 10_691 + sub-batch container arm
+    //          (default-result base 80 + assembled 156) = 10_927.
+    // ForEach = source 10_691 + loop shell (80 + 24) + body 10_691
     //          + iteration envelope (ENTRY 16 + assembled 156) = 21_658.
     for (request, alias, slot, expected) in [
-        (plain, "r", OpSlot(0), 10_927),
-        (nested.build(), "n", OpSlot(0), 11_163),
+        (plain, "r", OpSlot(0), 10_691),
+        (nested.build(), "n", OpSlot(0), 10_927),
         (loop_batch.build(), "loop", OpSlot(1), 21_658),
     ] {
         let scope = ExecScope::root_with_result_size(&request.limits, true);

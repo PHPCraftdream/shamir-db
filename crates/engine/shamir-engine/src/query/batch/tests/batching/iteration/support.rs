@@ -502,7 +502,7 @@ pub(super) fn id_row_field(record: &QueryRecord, id: FieldId) -> Option<rmpv::Va
             let row = rmpv::decode::read_value(&mut cursor).ok()?;
             match map_field(&row, id)? {
                 rmpv::Value::Integer(value) => Cell::Int(value.as_i64()?),
-                rmpv::Value::String(text) => Cell::Str(text.into_str()?),
+                rmpv::Value::String(text) => Cell::Str(text.as_str()?.to_owned()),
                 _ => return None,
             }
         }
@@ -528,7 +528,54 @@ pub(super) fn id_row_i64(record: &QueryRecord, id: FieldId) -> Option<i64> {
 
 /// A string cell of a stored row, addressed by `FieldId`.
 pub(super) fn id_row_str(record: &QueryRecord, id: FieldId) -> Option<String> {
-    id_row_field(record, id).and_then(|value| value.into_str())
+    id_row_field(record, id).and_then(|value| value.as_str().map(str::to_owned))
+}
+
+/// The RAW cell of a stored row at `FieldId`, with NO scalar-shape
+/// restriction: a nested `Doc` map is returned as an rmpv map so callers
+/// can walk deeper levels with [`map_field`] (a `` inside a nested
+/// document is invisible to the scalar-only [`id_row_field`]).
+pub(super) fn id_row_raw_cell(record: &QueryRecord, id: FieldId) -> Option<rmpv::Value> {
+    match record {
+        QueryRecord::IdBytes(bytes) => {
+            let mut cursor = std::io::Cursor::new(bytes.as_slice());
+            let row = rmpv::decode::read_value(&mut cursor).ok()?;
+            map_field(&row, id).cloned()
+        }
+        QueryRecord::Full(DVal::Map(fields), _) | QueryRecord::Result(DVal::Map(fields), _) => {
+            dval_to_rmpv(fields.get(&id)?)
+        }
+        _ => None,
+    }
+}
+
+/// Convert a `DVal` cell into its rmpv shape (recursive, for raw nested
+/// maps). Executable operands and reflective keys have no data-cell shape
+/// and are refused.
+fn dval_to_rmpv(value: &DVal) -> Option<rmpv::Value> {
+    Some(match value {
+        DVal::Null => rmpv::Value::Nil,
+        DVal::Bool(flag) => rmpv::Value::Boolean(*flag),
+        DVal::Int(number) => rmpv::Value::from(*number),
+        DVal::Float(number) => rmpv::Value::from(*number),
+        DVal::Binary(bytes) => rmpv::Value::Binary(bytes.clone()),
+        DVal::String(text) => rmpv::Value::from(text.as_str()),
+        DVal::Array(items) => {
+            rmpv::Value::Array(items.iter().map(dval_to_rmpv).collect::<Option<Vec<_>>>()?)
+        }
+        DVal::Map(fields) => rmpv::Value::Map(
+            fields
+                .iter()
+                .map(|(key, item)| {
+                    Some((
+                        rmpv::Value::Binary(field_key_bin(*key)),
+                        dval_to_rmpv(item)?,
+                    ))
+                })
+                .collect::<Option<Vec<_>>>()?,
+        ),
+        DVal::Executable(_) | DVal::ReflectiveKey { .. } => return None,
+    })
 }
 
 // ── for_each loop bodies ───────────────────────────────────────────────

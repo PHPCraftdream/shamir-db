@@ -89,10 +89,11 @@ async fn for_each_body_table_not_found_fails_before_first_iteration_non_tx() {
     let users = user_ids(&resolver.db).await;
 
     // The loop body: a fully literal, valid `users` insert at body slot 0,
-    // then a READ of a table that does not exist at body slot 1. Because
-    // `validate_tables` recurses into ForEach bodies before ANY slot of
-    // the whole batch dispatches, the body's earlier valid write can never
-    // run — which is exactly what the zero-row read-back below proves.
+    // then a READ of a table that does not exist at body slot 1. The body
+    // is planned and validated ONCE in `run_for_each_arm` (via
+    // `plan_and_validate_batch`) BEFORE iteration 0 dispatches — so the
+    // body's earlier valid write can never run — which is exactly what the
+    // zero-row read-back below proves.
     let body = batch_req(
         102,
         false,
@@ -130,8 +131,8 @@ async fn for_each_body_table_not_found_fails_before_first_iteration_non_tx() {
 
     // Zero rows in BOTH tables — proves iteration 0 never even ran its
     // FIRST op, and that the body's valid literal write did not land
-    // either: `validate_tables` rejects the whole request up front, before
-    // any op of any slot dispatches (the valid body write proves the
+    // either: the body-level validation pass rejects the loop up front,
+    // before any iteration dispatches (the valid body write proves the
     // rejection is the body's missing READ target, not a blanket refusal).
     let read_req = batch_req(
         10,
