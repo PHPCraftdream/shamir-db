@@ -113,7 +113,8 @@ fn begin_pessimistic_tx(fixture: &ShellFixture, session: RawSession) -> (RawSess
     let (session, reply) = session.ask(fixture, request);
     match reply {
         DbResponse::TxOpened { tx_handle, .. } => (session, tx_handle),
-        DbResponse::Error { code, .. } => {
+        DbResponse::Error { fault } => {
+        let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
             panic!("session A begins its interactive transaction: server replied `{code}`")
         }
         _ => panic!("session A begins its interactive transaction: unexpected reply shape"),
@@ -876,10 +877,10 @@ fn parked_request_is_cancelled_through_the_shell() {
         Err(_) => panic!("the parked request task failed to join"),
     };
     match reply {
-        DbResponse::Error { code, .. } => assert_eq!(
+        DbResponse::Error { fault } => { let (code, message) = shamir_server::db_handler::db_fault_parts(&fault); assert_eq!(
             code, "cancelled",
             "the parked request must fail with the typed `cancelled` code"
-        ),
+        ) },
         DbResponse::Batch { .. } => panic!("the cancelled request unexpectedly completed"),
         _other => panic!("the parked request failed with an unexpected typed error"),
     }

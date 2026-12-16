@@ -137,10 +137,7 @@ fn name_in_bounds(name: &str) -> bool {
 /// Fixed-text refusal for an out-of-bounds name. Never echoes the input, so
 /// the `GetRecord` error envelope stays bounded by construction.
 fn invalid_name_response() -> DbResponse {
-    DbResponse::Error {
-        code: "invalid_request".to_string(),
-        message: "db, repo and table names must be 1..=255 UTF-8 bytes".to_string(),
-    }
+    crate::db_handler::db_error_response("invalid_request".to_string(), "db, repo and table names must be 1..=255 UTF-8 bytes".to_string())
 }
 
 /// Fixed-text refusal for a table that is ABSENT or EXISTS-but-CLOSED. The
@@ -155,19 +152,16 @@ pub(super) const TABLE_UNAVAILABLE_MESSAGE: &str = "table is unavailable";
 /// `BatchError` adapter below keeps the same code/message without a second
 /// literal.
 pub(super) fn table_unavailable_response() -> DbResponse {
-    DbResponse::Error {
-        code: "unknown_table".to_string(),
-        message: TABLE_UNAVAILABLE_MESSAGE.to_string(),
-    }
+    crate::db_handler::db_error_response("unknown_table".to_string(), TABLE_UNAVAILABLE_MESSAGE.to_string())
 }
 
 /// The SAME refusal as a [`BatchError`], for the cursor-support gate whose
 /// signature returns a `BatchError`. Built from [`table_unavailable_response`]
 /// so the code and the fixed message can never drift from the direct response.
 pub(super) fn table_unavailable_error() -> BatchError {
-    let DbResponse::Error { code, message } = table_unavailable_response() else {
+    let DbResponse::Error { fault } = table_unavailable_response() else {
         unreachable!("table_unavailable_response always builds an Error")
-    };
+    }; let (code, message) = crate::db_handler::db_fault_parts(&fault);
     BatchError::QueryError {
         alias: String::new(),
         message,
@@ -181,10 +175,7 @@ pub(super) fn table_unavailable_error() -> BatchError {
 /// when the name is not configured, which is `unknown_table`. Same typed code
 /// the ACL refusals use; the message never names the identity.
 fn changed_registration_response() -> DbResponse {
-    DbResponse::Error {
-        code: "access_denied".to_string(),
-        message: "the authorized table registration changed during the request".to_string(),
-    }
+    crate::db_handler::db_error_response("access_denied".to_string(), "the authorized table registration changed during the request".to_string())
 }
 
 /// Fixed-text refusal for a quarantined repository on the POINT-READ path. The
@@ -192,10 +183,7 @@ fn changed_registration_response() -> DbResponse {
 /// table reader without subscription-admin rights must not receive; the shared
 /// batch path keeps its own detail-carrying message. Same typed code.
 fn quarantined_repo_response() -> DbResponse {
-    DbResponse::Error {
-        code: "resync_required".to_string(),
-        message: "repository is quarantined; resynchronize before reading".to_string(),
-    }
+    crate::db_handler::db_error_response("resync_required".to_string(), "repository is quarantined; resynchronize before reading".to_string())
 }
 
 /// Final-lookup miss handling. A parent (database or repository) that
@@ -236,10 +224,7 @@ fn db_error_response(e: shamir_db::DbError) -> DbResponse {
         shamir_db::DbError::ResyncRequired(_) => "resync_required",
         _ => "query",
     };
-    DbResponse::Error {
-        code: code.to_string(),
-        message: e.to_string(),
-    }
+    crate::db_handler::db_error_response(code.to_string(), e.to_string())
 }
 
 /// CR-B2-shaped upfront RI-15 reservation, mirroring
@@ -320,7 +305,7 @@ impl ShamirDbHandler {
         let response = self
             .get_record_inner(session, db_name, repo_name, table_name, key, codec)
             .await;
-        if let (Some(audit), DbResponse::Error { code, .. }) = (&self.audit, &response) {
+        if let (Some(audit), DbResponse::Error { fault }) = (&self.audit, &response) {
             drop(enqueue_refused_read_audit(
                 &self.cancel_refusal_audit,
                 audit,
@@ -382,7 +367,7 @@ impl ShamirDbHandler {
         // catalogue cell for it.
         let Some(authorized_config) = repo.table_config(table_name) else {
             return table_unavailable_response();
-        };
+        }; let (code, _) = crate::db_handler::db_fault_parts(&fault);
         let authorized_store_id = authorized_config.store_id;
         // Fail closed: a registration that cannot be pinned is never read
         // after a park. `store_id` alone is NOT an identity — a legacy table
@@ -554,14 +539,8 @@ impl ShamirDbHandler {
                 // Rejected — release the pessimistic reservation; never
                 // stash the rejected payload.
                 drop(budget_guard);
-                return DbResponse::Error {
-                    code: "result_too_large".to_string(),
-                    message: format!(
-                        "encoded response is {} bytes; maximum is {}",
-                        bytes.len(),
-                        self.query_limits.max_result_size_bytes
-                    ),
-                };
+                return crate::db_handler::db_error_response("result_too_large".to_string(), format!(
+                        "encoded response is {} bytes; maximum is {}");
             }
             if budget_active {
                 let guard = match budget_guard {
@@ -689,16 +668,10 @@ impl ShamirDbHandler {
     pub(super) async fn operator_status(&self, session: &Session, codec: BodyCodec) -> DbResponse {
         let started = Instant::now();
         if !session.permissions.is_superuser {
-            return DbResponse::Error {
-                code: "permission_denied".to_string(),
-                message: "status requires superuser".to_string(),
-            };
+            return crate::db_handler::db_error_response("permission_denied".to_string(), "status requires superuser".to_string());
         }
         let Some(boot) = self.operator_boot.as_ref() else {
-            return DbResponse::Error {
-                code: "not_supported".to_string(),
-                message: "status is unavailable outside the server launch path".to_string(),
-            };
+            return crate::db_handler::db_error_response("not_supported".to_string(), "status is unavailable outside the server launch path".to_string());
         };
 
         // Take the application request slot exactly like the other typed
@@ -808,14 +781,8 @@ impl ShamirDbHandler {
         if self.query_limits.max_result_size_bytes < usize::MAX {
             if let Ok(bytes) = encode_reply(&response, codec) {
                 if bytes.len() > self.query_limits.max_result_size_bytes {
-                    return DbResponse::Error {
-                        code: "result_too_large".to_string(),
-                        message: format!(
-                            "encoded response is {} bytes; maximum is {}",
-                            bytes.len(),
-                            self.query_limits.max_result_size_bytes
-                        ),
-                    };
+                    return crate::db_handler::db_error_response("result_too_large".to_string(), format!(
+                            "encoded response is {} bytes; maximum is {}");
                 }
             }
         }

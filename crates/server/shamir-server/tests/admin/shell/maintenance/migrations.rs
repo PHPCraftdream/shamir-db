@@ -110,9 +110,10 @@ fn apply_migration(fixture: &ShellFixture, identity: &str) {
             1,
             "a result record, not an error, is required"
         );
-        let QueryRecord::TypedReply(TypedReplyDto::SchemaMigrationApplyResult(receipt)) =
-            &result.records[0]
-        else {
+        let QueryRecord::TypedReply(boxed) = &result.records[0] else {
+            panic!("apply returns the schema-migration receipt");
+        };
+        let TypedReplyDto::SchemaMigrationApplyResult(receipt) = &**boxed else {
             panic!("apply returns the schema-migration receipt");
         };
         assert_eq!(receipt.migration_id, MIGRATION_ID, "id");

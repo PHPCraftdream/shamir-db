@@ -166,8 +166,7 @@ async fn for_each_nested_busy_with_engine_byte_meter_on() {
     let fixture = busy_fixture(&gate, ByteBudget::new(Some(4608)), true).await;
     let response = execute(&fixture, wrapped_busy_batch(&fixture.session)).await;
     assert!(
-        matches!(&response, DbResponse::Error { code, message }
-        if code == "server_busy" && message == "server_busy"),
+        matches!(&response, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "server_busy" && crate::db_handler::db_fault_parts(&fault).1 == "server_busy"),
         "nested refusal must remain typed exactly once: {response:?}"
     );
     drop(fixture.held);

@@ -175,10 +175,7 @@ pub(in crate::engine::server::server_launcher) async fn start_http_listener(
     };
     let forbidden_body = Arc::new(
         |code: &str, _metadata: shamir_transport_http::RequestMetadata| {
-            let response = shamir_query_types::wire::DbResponse::Error {
-                code: code.to_string(),
-                message: code.to_string(),
-            };
+            let response = shamir_query_types::wire::crate::db_handler::db_error_response(code.to_string(), code.to_string());
             match wire_encode(&response) {
                 Ok(body) => shamir_transport_http::GateDenialResponse {
                     status: axum::http::StatusCode::FORBIDDEN,

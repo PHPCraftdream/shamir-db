@@ -311,10 +311,10 @@ async fn denied_commit_releases_exactly_once() {
         )
         .await
         .expect("narrow ACL");
-        let DbResponse::Error { code, message } = wire(&handler, &owner, commit_request(id)).await
+        let DbResponse::Error { fault } = wire(&handler, &owner, commit_request(id)).await
         else {
             panic!("expected denial")
-        };
+        }; let (code, message) = crate::db_handler::db_fault_parts(&fault);
         assert_eq!(code, "access_denied");
         assert!(message.contains("[access_denied]"));
         assert_eq!(count.load(Ordering::SeqCst), 1);
@@ -404,7 +404,7 @@ async fn drop_before_the_pipeline_releases() {
         let next = begin_locked_wire(&handler, &session(2, 2, true), 1).await;
         assert!(matches!(wire(&handler, &session(2, 2, true), DbRequest::TxRollback { db: DB.into(), tx_handle: next }).await, DbResponse::TxRolledBack { .. }));
         wait_for_lock_release(&mvcc, baseline).await;
-        assert!(matches!(wire(&handler, &owner, DbRequest::TxExecute { query_version: CURRENT_QUERY_LANG_VERSION, db: DB.into(), tx_handle: id, batch: Batch::new().build() }).await, DbResponse::Error { code, .. } if code == "tx_not_found"));
+        assert!(matches!(wire(&handler, &owner, DbRequest::TxExecute { query_version: CURRENT_QUERY_LANG_VERSION, db: DB.into(), tx_handle: id, batch: Batch::new().build() }).await, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "tx_not_found"));
     }).await.expect("scenario timeout");
     guard.mark("cleanup owned release");
 }
@@ -566,7 +566,7 @@ async fn begin_binds_the_repository_it_opened_on() {
                 },
             )
             .await,
-            DbResponse::Error { code, .. } if code == "tx_wrong_repo"
+            DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "tx_wrong_repo"
         ));
         assert!(matches!(
             wire(
@@ -580,7 +580,7 @@ async fn begin_binds_the_repository_it_opened_on() {
                 },
             )
             .await,
-            DbResponse::Error { code, .. } if code == "tx_not_found"
+            DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "tx_not_found"
         ));
 
         let tx_handle = match wire(&handler, &owner, begin_request()).await {
@@ -636,10 +636,10 @@ async fn refused_after_rename(recreate: bool, expected: &str, label: &str) {
             .await
             .unwrap();
         }
-        let DbResponse::Error { message, .. } = wire(&handler, &owner, commit_request(id)).await
+        let DbResponse::Error { fault } = wire(&handler, &owner, commit_request(id)).await
         else {
             panic!("a commit after the rename must be refused");
-        };
+        }; let (_, message) = crate::db_handler::db_fault_parts(&fault);
         assert!(message.contains(expected), "unexpected refusal: {message}");
         expect_waiter_proceeds(pending).await;
         let mut read = Batch::new();

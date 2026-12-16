@@ -87,7 +87,7 @@ fn execute_built(db: &str, batch: BatchRequest) -> DbRequest {
 
 fn expect_error(res: DbResponse) -> (String, String) {
     match res {
-        DbResponse::Error { code, message } => (code, message),
+        DbResponse::Error { fault } => { let (code, message) = shamir_server::db_handler::db_fault_parts(&fault); (code, message) },
         other => panic!("expected Error, got {:?}", other),
     }
 }

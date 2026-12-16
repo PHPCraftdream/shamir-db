@@ -87,7 +87,7 @@ fn session_key(session: &Session) -> [u8; 32] {
 
 fn expect_error(res: DbResponse) -> (String, String) {
     match res {
-        DbResponse::Error { code, message } => (code, message),
+        DbResponse::Error { fault } => { let (code, message) = shamir_server::db_handler::db_fault_parts(&fault); (code, message) },
         other => panic!("expected Error, got {:?}", other),
     }
 }
@@ -166,7 +166,8 @@ async fn exec_batch(
 ) -> BatchResponse {
     match exec_batch_raw(handler, session, req).await {
         DbResponse::Batch { response } => response,
-        DbResponse::Error { code, message } => {
+        DbResponse::Error { fault } => {
+        let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
             panic!("batch failed: code={code}, message={message}")
         }
         other => panic!("expected Batch, got {:?}", other),

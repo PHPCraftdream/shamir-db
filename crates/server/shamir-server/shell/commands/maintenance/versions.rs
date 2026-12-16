@@ -66,7 +66,10 @@ pub(in crate::shell) async fn query(
     };
     let value = match record {
         QueryRecord::Direct(value) => return project(value),
-        QueryRecord::TypedReply(TypedReplyDto::SchemaMigrationStatusResult(status)) => {
+        QueryRecord::TypedReply(boxed) => {
+            let TypedReplyDto::SchemaMigrationStatusResult(status) = &**boxed else {
+                return Err(ShellError::Server);
+            };
             let bytes = shamir_query_types::wire::codec::with_named_mode(|| {
                 rmp_serde::to_vec_named(status)
             })

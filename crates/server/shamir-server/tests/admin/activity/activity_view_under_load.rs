@@ -290,7 +290,7 @@ async fn run(guard: FlakeGuard) {
     )
     .await;
     assert!(
-        matches!(zero, DbResponse::Error { ref code, .. } if code == "invalid_request"),
+        matches!(zero, DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(&fault) == "invalid_request"),
         "limit 0 must be invalid_request: {zero:?}"
     );
     // A limit above the 256 cap is CLAMPED, not rejected (D4): the whole
