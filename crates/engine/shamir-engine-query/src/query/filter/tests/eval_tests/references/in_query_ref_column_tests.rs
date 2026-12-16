@@ -28,7 +28,7 @@ fn age_record(interner: &Interner, age: i64) -> InnerValue {
 }
 
 // ── helper: build a ref map with one alias → QueryResult ─────────
-fn ref_map(slot: u64, records: Vec<QueryRecord>) -> TMap<u64, QueryResult> {
+fn ref_map(slot: OpSlot, records: Vec<QueryRecord>) -> TMap<OpSlot, QueryResult> {
     let mut refs = new_map();
     refs.insert(slot, QueryResult::records_only(records));
     refs

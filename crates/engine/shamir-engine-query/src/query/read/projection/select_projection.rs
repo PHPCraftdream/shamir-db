@@ -9,7 +9,7 @@ use crate::query::filter::{
 };
 use crate::query::read::{QueryResult, Select, SelectItem};
 use shamir_funclib::scalar_resolver::ScalarResolver;
-use shamir_query_types::read::{FieldTarget, OutputSlot};
+use shamir_query_types::read::{FieldTarget, OpSlot, OutputSlot};
 use shamir_storage::error::{DbError, DbResult};
 use shamir_types::codecs::interned::inner_value_to_query_value;
 use shamir_types::codecs::CodecError;
@@ -38,7 +38,7 @@ pub struct SelectProjection {
     pub(in crate::query::read) funcs: Vec<(OutputSlot, String, FilterValue)>,
     /// Execution-local resolved references and parameter bindings, keyed by
     /// the typed operation/binding slots.
-    pub(in crate::query::read) resolved_refs: TMap<u64, QueryResult>,
+    pub(in crate::query::read) resolved_refs: TMap<OpSlot, QueryResult>,
     pub(in crate::query::read) params: TMap<u64, QueryValue>,
     /// Derived output-column labels keyed by output slot (item ordinals) so
     /// ORDER BY / HAVING can resolve a visible `{0:Cₒ}` target against the
@@ -164,7 +164,7 @@ impl SelectProjection {
                             ),
                             _ => None,
                         };
-                        let key = field_source_label(interner, path)?;
+                        let key = field_source_label(interner, interner_overlay.as_ref(), path)?;
                         fields.push((interned, *alias_slot, key.clone()));
                         // `alias` is a required `OutputSlot` (item ordinal on
                         // the wire); the derived label is presentation-only.
@@ -459,17 +459,28 @@ impl SelectProjection {
 }
 
 /// Derive a plain field select item's display label: the registered spelling
-/// of the last path segment. Output-slot and record-identity targets are not
+/// of the last path segment. Overlay-only (transaction-local, unpublished)
+/// field ids (`>= OVERLAY_ID_BASE`) resolve through the transaction overlay
+/// snapshot, never through the base interner and never by publishing a new
+/// base-interner entry. Output-slot and record-identity targets are not
 /// addressable as a plain field source and are refused here.
-fn field_source_label(interner: &Interner, target: &FieldTarget) -> DbResult<String> {
+fn field_source_label(
+    interner: &Interner,
+    overlay: Option<&shamir_collections::TFxMap<u64, String>>,
+    target: &FieldTarget,
+) -> DbResult<String> {
     match target {
         FieldTarget::Source(path) => path
             .segments()
             .last()
             .and_then(|&id| {
-                interner
-                    .get_str(&InternerKey::new(id.get()))
-                    .map(|spelling| spelling.to_string())
+                if id.get() >= shamir_tx::OVERLAY_ID_BASE {
+                    overlay.and_then(|o| o.get(&id.get()).cloned())
+                } else {
+                    interner
+                        .get_str(&InternerKey::new(id.get()))
+                        .map(|spelling| spelling.to_string())
+                }
             })
             .ok_or_else(|| DbError::Validation("field_not_registered".into())),
         _ => Err(DbError::Validation("field_target_not_addressable".into())),
