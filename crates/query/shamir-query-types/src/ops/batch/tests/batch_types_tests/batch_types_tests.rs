@@ -27,7 +27,7 @@ fn to_qv<T: serde::Serialize>(v: &T) -> QueryValue {
 
 /// Look up one numeric map member by its unsigned integer key; numeric
 /// wire maps are never string-keyed `QueryValue`s.
-fn numeric_member<'a>(qv: &'a QueryValue, member: u64) -> Option<&'a QueryValue> {
+fn numeric_member(qv: &QueryValue, member: u64) -> Option<&QueryValue> {
     match qv {
         // A numeric wire map decoded into `QueryValue` carries its integer
         // keys as their decimal text.

@@ -22,8 +22,8 @@ use crate::admin::types::changes_since_response::{
 use crate::admin::types::schema_migration::{
     SchemaMigrationAppliedEntry, SchemaMigrationApplyResult, SchemaMigrationChecksumValidation,
     SchemaMigrationInFlight, SchemaMigrationMetadata, SchemaMigrationOperationKind,
-    SchemaMigrationPlanResult, SchemaMigrationPlannedOperation, SchemaMigrationPredecessor, SchemaMigrationStatusResult,
-    SchemaMigrationTarget, SchemaMigrationWarning,
+    SchemaMigrationPlanResult, SchemaMigrationPlannedOperation, SchemaMigrationPredecessor,
+    SchemaMigrationStatusResult, SchemaMigrationTarget, SchemaMigrationWarning,
 };
 use crate::wire::codec::{wire_decode, wire_encode};
 use crate::wire::{WireFault, WireFaultCode};

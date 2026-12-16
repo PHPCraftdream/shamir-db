@@ -17,7 +17,7 @@ use shamir_query_types::ResultEncoding;
 
 #[test]
 fn result_encoding_is_exported_at_crate_root() {
-    assert_eq!(ResultEncoding::default(), ResultEncoding::Name);
+    assert_eq!(ResultEncoding::default(), ResultEncoding::Id);
 }
 
 /// A read whose only reference to producer alias `a` sits inside a HAVING
