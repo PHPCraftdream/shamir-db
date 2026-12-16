@@ -10,7 +10,7 @@
 //! non-aggregate branch (ORDER BY forces the collecting path), and
 //! `read_collecting`'s aggregate/`raw_acc` branch (GROUP BY).
 
-use crate::support::test_seams::test_support::filter_field_target;
+use crate::support::test_seams::test_support::filter_field_target::{field_target, id_path};
 use crate::TableManager;
 use shamir_engine_query::query::filter::eval_context::FilterContext;
 use shamir_query_types::filter::{Filter, FilterValue};
@@ -175,7 +175,7 @@ async fn read_collecting_aggregate_reports_corrupt_record() {
             distinct: false,
         })
         .group_by(GroupBy {
-            fields: vec![filter_field_target::id_path(interner, "city")],
+            fields: vec![id_path(interner, "city")],
             having: None,
             output_slots: vec![OutputSlot(0)],
         });
