@@ -274,12 +274,14 @@ async fn rv_db_c2dcac96_query_str_filter_builder_equals_old_request() {
     .await;
 }
 
-#[test]
-fn rv_db_c2dcac96_query_composite_filter_builder_equals_old_request() {
+#[tokio::test]
+async fn rv_db_c2dcac96_query_composite_filter_builder_equals_old_request() {
+    let (_shamir, gateway) = seeded_facade().await;
     let mut entries = new_map();
     entries.insert("a".to_string(), QueryValue::Int(1));
     entries.insert("b".to_string(), QueryValue::Bool(true));
     assert_requests_equal(
+        &gateway,
         "q",
         "archive",
         "items",

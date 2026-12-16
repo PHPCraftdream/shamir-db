@@ -540,7 +540,7 @@ fn every_refused_form_is_refused_before_checksum_and_before_journaling() {
         for admitted in ["lower", "upper", "trim", "length"] {
             for args in [
                 Vec::new(),
-                vec![shamir_types::types::value::QueryValue::Str("x".into())],
+                vec![shamir_query_types::write::DVal::String("x".into())],
             ] {
                 let body = mutated_with(&valid, |op| {
                     op.functional_op = Some(admitted.to_string());

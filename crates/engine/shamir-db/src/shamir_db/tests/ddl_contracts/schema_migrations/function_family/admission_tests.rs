@@ -225,15 +225,13 @@ async fn bind_on_a_populated_table_is_deferred_without_binding_or_history_change
     batch
         .try_insert(
             "seed",
-            write::Insert::with_repo(REPO, "items")
-                .row(
-                    write::doc()
-                        .set("_id", RecordId::new().to_string())
-                        .expect("typed doc field")
-                        .set("amount", -1i64)
-                        .expect("typed doc field"),
-                )
-                .with_repo_option(),
+            write::Insert::with_repo(REPO, "items").row(
+                write::doc()
+                    .set("_id", RecordId::new().to_string())
+                    .expect("typed doc field")
+                    .set("amount", -1i64)
+                    .expect("typed doc field"),
+            ),
             scope.resolver.as_ref(),
         )
         .unwrap();

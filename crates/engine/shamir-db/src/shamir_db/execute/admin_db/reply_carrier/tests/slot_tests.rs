@@ -14,7 +14,8 @@ use shamir_query_builder::{ddl, Query};
 use shamir_query_types::admin::SeedSubscriptionLiveStatus;
 use shamir_query_types::batch::ExecPolicy;
 use shamir_query_types::filter::FilterValue;
-use shamir_query_types::read::{OpSlot, QueryRecord, QueryResult, QueryResultValue, TypedReplyDto};
+use shamir_query_types::read::query_result::QueryResultValue;
+use shamir_query_types::read::{OpSlot, QueryRecord, QueryResult, TypedReplyDto};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_types::types::value::QueryValue;
 
