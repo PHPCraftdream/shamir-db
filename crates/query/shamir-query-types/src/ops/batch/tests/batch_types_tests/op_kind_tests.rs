@@ -538,15 +538,18 @@ fn every_discriminator_decodes_and_round_trips_its_variant() {
             assert_eq!(decoded, typed, "numeric round-trip payload {key}");
             decoded
         } else {
+            // The named BatchOp surface is removed (batch_op.rs `named_form`
+            // refuses statically, design §§3/§14): a legacy named frame for
+            // these kinds must refuse. Their positive numeric-wire coverage
+            // lives in the converted corpus under
+            // `wire/codec/tests/derive/converted/`; here the retired named
+            // channel is pinned as a refusal control.
             let wire = fixture(kind, key);
             let bytes = rmp_serde::to_vec_named(&wire).unwrap();
-            let op: BatchOp =
-                rmp_serde::from_slice(&bytes).unwrap_or_else(|error| panic!("{key}: {error}"));
-            let encoded = rmp_serde::to_vec_named(&op).unwrap();
-            let decoded: BatchOp = rmp_serde::from_slice(&encoded)
-                .unwrap_or_else(|error| panic!("round-trip {key}: {error}"));
-            assert_eq!(decoded, op, "round-trip payload {key}");
-            op
+            assert!(
+                rmp_serde::from_slice::<BatchOp>(&bytes).is_err(),
+                "the retired named frame must refuse for {key}"
+            );
         };
         assert_eq!(variant_kind(&op), kind, "wire discriminator {key}");
     }
@@ -571,50 +574,51 @@ fn for_each_numeric_batch_request_round_trips_without_local_only_name() {
 }
 
 /// Malformed-wire cases: the raw map IS the subject under test, so these
-/// inputs are hand-built `Value`/serializer maps rather than builder output.
-fn decode_malformed<T: Serialize>(wire: &T) -> Result<BatchOp, rmp_serde::decode::Error> {
-    let bytes = rmp_serde::to_vec_named(wire).unwrap();
-    rmp_serde::from_slice(&bytes)
+/// inputs are hand-built raw numeric frames rather than builder output.
+/// The BatchOp numeric decode is a one-entry external-enum map
+/// `{tag: payload}` reached through `wire_decode`; the legacy named decode
+/// refuses statically (batch_op.rs `named_form`), so the malformed cases
+/// below all use numeric frames. Frozen declaration-order tags (design
+/// §B/§11 pin 66 Batch / 67 ForEach / 68 Subscribe / 80 application_schema
+/// / 89 cancel_tx): CancelTx 89, CancelCursorAdmin 90, ListShapeStats 91,
+/// ResetShapeStats 92.
+fn numeric_op_frame(tag: u8, payload: &[u8]) -> Vec<u8> {
+    let mut bytes = vec![0x81, tag];
+    bytes.extend_from_slice(payload);
+    bytes
 }
 
-/// An ordered raw map: a `Value` map cannot hold duplicate keys, so a
-/// repeated discriminator is emitted at the serializer level. As with the
-/// other malformed-wire cases, the hand-built raw map IS the subject under
-/// test.
-struct RawMap(Vec<(&'static str, Value)>);
-
-impl Serialize for RawMap {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_map(self.0.iter().map(|(k, v)| (k, v)))
-    }
+fn decode_numeric_frame(bytes: &[u8]) -> Result<BatchOp, crate::wire::codec::StrictIdsError<rmp_serde::decode::Error>> {
+    wire_decode(bytes)
 }
 
 /// Named-channel refusals for the schema DDL ops moved to the numeric
-/// typed fixture above: their payloads nest `FieldRuleDto` / `IdPath`, and
-/// both types refuse the named channel outright (compile-level guards in
-/// `admin/types/db/schema_ops.rs` and `read/core/field_path.rs`), so the
-/// named serializers/deserializers must fail, not silently succeed.
+/// typed fixture above. The BatchOp named surface is removed statically
+/// (batch_op.rs `named_form`, design Â§Â§3/Â§Â§14): BOTH named directions
+/// refuse with the fixed BatchOp diagnostic BEFORE any payload serde runs,
+/// so the typed payload guards (`FieldRuleDto` / `IdPath` refuse the named
+/// channel in `admin/types/db/schema_ops.rs` / `read/core/field_path.rs`)
+/// sit one level deeper and are pinned by their own unit tests. Here the
+/// observable contract is the static BatchOp refusal, never silent
+/// success.
 #[test]
 fn add_schema_rule_named_channel_is_refused() {
     let op = numeric_typed_fixture(OpKind::AddSchemaRule).unwrap();
     let error =
         rmp_serde::to_vec_named(&op).expect_err("named encoding of AddSchemaRule must be refused");
     assert!(
-        error
-            .to_string()
-            .contains("FieldRuleDto requires numeric wire encoding"),
+        error.to_string().contains("BatchOp requires the numeric wire codec"),
         "unexpected error: {error}"
     );
-    let error = decode_malformed(&json!({
+    let error = rmp_serde::from_slice::<BatchOp>(
+        &rmp_serde::to_vec_named(&json!({
         "add_schema_rule": "users",
         "repo": "main",
         "rule": { "path": [1], "type": "string" }
-    }))
+    })))
     .expect_err("named decoding of AddSchemaRule must be refused");
     assert!(
-        error
-            .to_string()
-            .contains("FieldRuleDto requires numeric wire decoding"),
+        error.to_string().contains("BatchOp requires the numeric wire codec"),
         "unexpected error: {error}"
     );
 }
@@ -625,21 +629,18 @@ fn set_table_schema_named_channel_is_refused() {
     let error =
         rmp_serde::to_vec_named(&op).expect_err("named encoding of SetTableSchema must be refused");
     assert!(
-        error
-            .to_string()
-            .contains("FieldRuleDto requires numeric wire encoding"),
+        error.to_string().contains("BatchOp requires the numeric wire codec"),
         "unexpected error: {error}"
     );
-    let error = decode_malformed(&json!({
+    let error = rmp_serde::from_slice::<BatchOp>(
+        &rmp_serde::to_vec_named(&json!({
         "set_table_schema": "users",
         "repo": "main",
         "schema": [{ "path": [1], "type": "string" }]
-    }))
+    })))
     .expect_err("named decoding of SetTableSchema must be refused");
     assert!(
-        error
-            .to_string()
-            .contains("FieldRuleDto requires numeric wire decoding"),
+        error.to_string().contains("BatchOp requires the numeric wire codec"),
         "unexpected error: {error}"
     );
 }
@@ -650,65 +651,51 @@ fn remove_schema_rule_named_channel_is_refused() {
     let error = rmp_serde::to_vec_named(&op)
         .expect_err("named encoding of RemoveSchemaRule must be refused");
     assert!(
-        error
-            .to_string()
-            .contains("FieldId requires numeric wire encoding"),
+        error.to_string().contains("BatchOp requires the numeric wire codec"),
         "unexpected error: {error}"
     );
-    let error = decode_malformed(&json!({
+    let error = rmp_serde::from_slice::<BatchOp>(
+        &rmp_serde::to_vec_named(&json!({
         "remove_schema_rule": "users",
         "repo": "main",
         "path": [1]
-    }))
+    })))
     .expect_err("named decoding of RemoveSchemaRule must be refused");
     assert!(
-        error
-            .to_string()
-            .contains("FieldId requires numeric wire decoding"),
+        error.to_string().contains("BatchOp requires the numeric wire codec"),
         "unexpected error: {error}"
     );
 }
 
 #[test]
 fn cancel_tx_duplicate_discriminator_is_rejected() {
-    // mutant: drop the `cancel_tx` arm of the duplicate guard in `batch_op.rs`
-    // => the second key overwrites the first and the op decodes.
-    let wire = RawMap(vec![("cancel_tx", json!(5)), ("cancel_tx", json!(6))]);
-    let error = decode_malformed(&wire).expect_err("duplicated cancel_tx must not decode");
+    // Numeric frame {89: 5, 89: 6}: a second external-enum entry is
+    // ambiguous, so the numeric BatchOp decode refuses it (the legacy named
+    // channel refuses statically and cannot carry this stimulus).
+    let wire = [0x82, 89, 5, 89, 6];
     assert!(
-        error.to_string().contains("duplicate field"),
-        "unexpected error: {error}"
+        decode_numeric_frame(&wire).is_err(),
+        "duplicated cancel_tx discriminator must not decode"
     );
 }
 
 #[test]
 fn list_shape_stats_duplicate_discriminator_is_rejected() {
-    // mutant: drop the `list_shape_stats` arm of the duplicate guard at
-    // `batch_op.rs:402-407` => the second key overwrites the first and the op
-    // decodes.
-    let wire = RawMap(vec![
-        ("repo", json!("main")),
-        ("list_shape_stats", json!(true)),
-        ("list_shape_stats", json!(true)),
-    ]);
-    let error = decode_malformed(&wire).expect_err("duplicated list_shape_stats must not decode");
-    let message = error.to_string();
+    // Numeric frames: tag 91 (ListShapeStats), payload {0: "main"}.
+    let payload = [0x81, 0x00, 0xa4, b'm', b'a', b'i', b'n'];
+    let mut dup = vec![0x82, 91];
+    dup.extend_from_slice(&payload);
+    dup.push(91);
+    dup.extend_from_slice(&payload);
     assert!(
-        message.contains("duplicate field"),
-        "unexpected error: {message}"
+        decode_numeric_frame(&dup).is_err(),
+        "duplicated list_shape_stats discriminator must not decode"
     );
-    assert!(
-        message.contains("list_shape_stats"),
-        "the refusal must name the discriminator: {message}"
-    );
-    // Control: the same flat payload with the repeat REMOVED is a valid
-    // request, so the repeated discriminator is the only defect above.
+    // Control: the same frame with the repeat REMOVED decodes, so the
+    // repeated discriminator is the only defect above.
+    let control = numeric_op_frame(91, &payload);
     assert_eq!(
-        decode_malformed(&RawMap(vec![
-            ("repo", json!("main")),
-            ("list_shape_stats", json!(true)),
-        ]))
-        .expect("control decodes"),
+        decode_numeric_frame(&control).expect("control decodes"),
         BatchOp::ListShapeStats(ListShapeStatsReq {
             repo: "main".into(),
             limit: None,
@@ -718,32 +705,20 @@ fn list_shape_stats_duplicate_discriminator_is_rejected() {
 
 #[test]
 fn reset_shape_stats_duplicate_discriminator_is_rejected() {
-    // mutant: drop the `reset_shape_stats` arm of the duplicate guard at
-    // `batch_op.rs:402-407` => the second key overwrites the first and the op
-    // decodes.
-    let wire = RawMap(vec![
-        ("repo", json!("main")),
-        ("reset_shape_stats", json!(true)),
-        ("reset_shape_stats", json!(true)),
-    ]);
-    let error = decode_malformed(&wire).expect_err("duplicated reset_shape_stats must not decode");
-    let message = error.to_string();
+    // Numeric frames: tag 92 (ResetShapeStats), payload {0: "main"}.
+    let payload = [0x81, 0x00, 0xa4, b'm', b'a', b'i', b'n'];
+    let mut dup = vec![0x82, 92];
+    dup.extend_from_slice(&payload);
+    dup.push(92);
+    dup.extend_from_slice(&payload);
     assert!(
-        message.contains("duplicate field"),
-        "unexpected error: {message}"
+        decode_numeric_frame(&dup).is_err(),
+        "duplicated reset_shape_stats discriminator must not decode"
     );
-    assert!(
-        message.contains("reset_shape_stats"),
-        "the refusal must name the discriminator: {message}"
-    );
-    // Control: the same flat payload with the repeat REMOVED is a valid
-    // request, so the repeated discriminator is the only defect above.
+    // Control: the same frame with the repeat REMOVED decodes.
+    let control = numeric_op_frame(92, &payload);
     assert_eq!(
-        decode_malformed(&RawMap(vec![
-            ("repo", json!("main")),
-            ("reset_shape_stats", json!(true)),
-        ]))
-        .expect("control decodes"),
+        decode_numeric_frame(&control).expect("control decodes"),
         BatchOp::ResetShapeStats(ResetShapeStatsReq {
             repo: "main".into(),
         })
@@ -752,64 +727,51 @@ fn reset_shape_stats_duplicate_discriminator_is_rejected() {
 
 #[test]
 fn cancel_tx_missing_payload_is_rejected() {
-    // mutant: accept a map-shaped `cancel_tx` payload (tolerating an absent
-    // handle) => `BatchOp::CancelTx` decodes out of an empty payload map.
-    decode_malformed(&json!({ "cancel_tx": {} }))
-        .expect_err("cancel_tx with an empty payload map must not decode");
+    // Numeric frame {89: <absent>}: the declared entry has no payload, so
+    // the truncated frame must refuse.
+    let wire = [0x81, 89];
+    assert!(decode_numeric_frame(&wire).is_err());
 }
 
 #[test]
 fn cancel_tx_wrong_payload_type_is_rejected() {
-    // mutant: coerce the `cancel_tx` payload from a string => a string handle
-    // decodes instead of failing the `u64` newtype.
-    decode_malformed(&json!({ "cancel_tx": "not-a-number" }))
-        .expect_err("cancel_tx with a string handle must not decode");
+    // Numeric frame {89: "x"}: a string handle must fail the u64 newtype.
+    let wire = [0x81, 89, 0xa1, b'x'];
+    assert!(decode_numeric_frame(&wire).is_err());
 }
 
 #[test]
 fn cancel_tx_extra_field_is_rejected() {
-    // mutant: drop `deny_unknown_fields` from `CancelTxWire` => a payload with
-    // an extra field decodes.
-    decode_malformed(&json!({ "cancel_tx": 5, "extra": 1 }))
-        .expect_err("cancel_tx with an extra field must not decode");
+    // Numeric frame {89: {0: 5}}: CancelTx takes a bare u64 payload, so a
+    // map payload must refuse (no extra field is admissible).
+    let wire = [0x81, 89, 0x81, 0x00, 5];
+    assert!(decode_numeric_frame(&wire).is_err());
 }
 
 #[test]
 fn cancel_cursor_admin_duplicate_discriminator_is_rejected() {
-    // mutant: drop the `cancel_cursor_admin` arm of the duplicate guard in
-    // `batch_op.rs` => the second key overwrites the first and the op decodes.
-    let wire = RawMap(vec![
-        ("cancel_cursor_admin", json!(7)),
-        ("cancel_cursor_admin", json!(8)),
-    ]);
-    let error =
-        decode_malformed(&wire).expect_err("duplicated cancel_cursor_admin must not decode");
-    assert!(
-        error.to_string().contains("duplicate field"),
-        "unexpected error: {error}"
-    );
+    // Numeric frames: tag 90 (CancelCursorAdmin), payload = bare cursor id.
+    let wire = [0x82, 90, 7, 90, 8];
+    assert!(decode_numeric_frame(&wire).is_err());
 }
 
 #[test]
 fn cancel_cursor_admin_missing_payload_is_rejected() {
-    // mutant: accept a map-shaped `cancel_cursor_admin` payload (tolerating an
-    // absent id) => `BatchOp::CancelCursorAdmin` decodes from an empty map.
-    decode_malformed(&json!({ "cancel_cursor_admin": {} }))
-        .expect_err("cancel_cursor_admin with an empty payload map must not decode");
+    // Numeric frame {90: <absent>}: truncated entry must refuse.
+    let wire = [0x81, 90];
+    assert!(decode_numeric_frame(&wire).is_err());
 }
 
 #[test]
 fn cancel_cursor_admin_wrong_payload_type_is_rejected() {
-    // mutant: coerce the `cancel_cursor_admin` payload from a string => a
-    // string id decodes instead of failing the `CursorId` newtype.
-    decode_malformed(&json!({ "cancel_cursor_admin": "not-a-number" }))
-        .expect_err("cancel_cursor_admin with a string id must not decode");
+    // Numeric frame {90: "x"}: a string id must fail the u64 newtype.
+    let wire = [0x81, 90, 0xa1, b'x'];
+    assert!(decode_numeric_frame(&wire).is_err());
 }
 
 #[test]
 fn cancel_cursor_admin_extra_field_is_rejected() {
-    // mutant: drop `deny_unknown_fields` from `CancelCursorAdminWire` => a
-    // payload with an extra field decodes.
-    decode_malformed(&json!({ "cancel_cursor_admin": 5, "extra": 1 }))
-        .expect_err("cancel_cursor_admin with an extra field must not decode");
+    // Numeric frame {90: {0: 5}}: a map payload must refuse.
+    let wire = [0x81, 90, 0x81, 0x00, 5];
+    assert!(decode_numeric_frame(&wire).is_err());
 }

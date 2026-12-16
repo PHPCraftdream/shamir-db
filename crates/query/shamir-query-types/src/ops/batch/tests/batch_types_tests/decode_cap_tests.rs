@@ -252,18 +252,17 @@ fn rv_collections_da7d2cd3_stream_preflight_counts_nested_duplicate_aliases() {
 
 #[test]
 fn rv_collections_da7d2cd3_stream_preflight_valid_batch_controls() {
+    // `interner_epochs` (member 11) is a retired tombstone (design FK1 §B)
+    // and is never emitted by the numeric encoder, so the at-cap positive
+    // controls cover only the live collections: queries + return_only.
     let mut batch = batch_with(queries_map(1));
-    batch.interner_epochs = (0..BatchLimits::CEILING.max_queries)
-        .map(|i| (format!("r{i}"), i as u64))
-        .collect();
     batch.return_only = Some(
         (0..BatchLimits::CEILING.max_queries)
             .map(|i| OpSlot(i as u64))
             .collect(),
     );
     let bytes = execute_wire(batch);
-    decode_db_request(&bytes)
-        .expect("at-cap queries/interner_epochs/return_only must pass numeric preflight");
+    decode_db_request(&bytes).expect("at-cap queries/return_only must pass numeric preflight");
 
     let mut null_batch = batch_with(queries_map(1));
     null_batch.return_only = None;
@@ -351,14 +350,38 @@ fn rv_collections_da7d2cd3_queries_over_cap_rejected() {
     assert_preflight_cap(&bytes, AliasCollection::Queries, "1001 queries");
 }
 
+/// `interner_epochs` (member 11) is a retired tombstone (design FK1 §B):
+/// the numeric encoder never emits it, so it can never produce an
+/// alias-cap refusal. A raw wire occurrence is refused OUTRIGHT by the
+/// raw numeric preflight (`numeric_caps.rs` `FieldAction::Retired` ->
+/// `NumericPreflightError::Malformed`) before any typed decode and with
+/// no diagnostic echo — this is now a refusal test.
 #[test]
 fn rv_collections_da7d2cd3_interner_epochs_over_cap_rejected() {
-    let mut batch = batch_with(queries_map(1));
-    batch.interner_epochs = (0..BatchLimits::CEILING.max_queries + 1)
-        .map(|i| (format!("r{i}"), i as u64))
-        .collect();
-    let bytes = execute_wire(batch);
-    assert_preflight_cap(&bytes, AliasCollection::InternerEpochs, "1001 epochs");
+    struct RetiredEpochsBatchWire;
+    impl Serialize for RetiredEpochsBatchWire {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            let mut epochs = serializer.serialize_map(Some(1))?;
+            epochs.serialize_entry("r0", &0u64)?;
+            epochs.end()?;
+            let mut map = serializer.serialize_map(Some(2))?;
+            map.serialize_entry(&0u64, &0u64)?;
+            map.serialize_entry(&11u64, &epochs)?;
+            map.end()
+        }
+    }
+    let bytes = wire_encode(&RequestEnvelope(&RetiredEpochsBatchWire))
+        .expect("numeric request fixture with the tombstone member must encode");
+    let error = decode_db_request(&bytes)
+        .expect_err("the retired interner_epochs tombstone member must be refused");
+    assert!(
+        matches!(
+            error,
+            RequestDecodeError::NumericCaps(NumericPreflightError::Malformed)
+        ),
+        "the member-11 tombstone must be refused by the raw preflight as Malformed, \
+         got: {error:?}"
+    );
 }
 
 #[test]

@@ -352,13 +352,13 @@ fn nested_batch() -> BatchRequest {
     batch
 }
 
-/// Seed containing ALL THREE capped collections non-empty: `batch.queries`
-/// (2 entries), `batch.return_only` (2 entries), `batch.interner_epochs`
-/// (2 entries). Used by the locator self-check.
+/// Seed containing the capped collections non-empty: `batch.queries`
+/// (2 entries) and `batch.return_only` (2 entries). `interner_epochs`
+/// (member 11) is a retired tombstone (design FK1 §B) never emitted by
+/// the numeric encoder; the locator self-check locates `batch.limits`
+/// as its third map.
 pub fn full_seed() -> Vec<u8> {
-    let mut batch = queries_batch();
-    batch.interner_epochs = epochs_map(2);
-    encode(&execute(batch))
+    encode(&execute(queries_batch()))
 }
 
 /// Primary seed: the real request envelope the client sends.
@@ -708,11 +708,21 @@ pub fn dup_queries_wire(n: usize) -> Vec<u8> {
 }
 
 /// Envelope for [`depth_wire`]: a shallow, structurally located field the
-/// preflight skips with `IgnoredAny`. Produced by the crate's own encoder —
-/// no hand-authored wire bytes.
-#[derive(Serialize)]
+/// preflight skips with `IgnoredAny`. Serialized through an explicit
+/// `serialize_map` so the produced bytes are ALWAYS the string-keyed map
+/// `{"blob": nil}` (a derived struct would follow the crate's struct
+/// encoding mode, which the string-key locator [`find_value_pos`] cannot
+/// parse if it is not a map). No hand-authored wire bytes.
 struct ShallowBlobWire {
     blob: QueryValue,
+}
+
+impl Serialize for ShallowBlobWire {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(1))?;
+        map.serialize_entry("blob", &self.blob)?;
+        map.end()
+    }
 }
 
 /// Wire request with `n` levels of TRULY NESTED single-element arrays inside

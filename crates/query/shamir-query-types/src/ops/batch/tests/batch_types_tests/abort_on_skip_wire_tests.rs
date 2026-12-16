@@ -106,11 +106,10 @@ fn pre_flag_wire_shape_defaults_to_false() {
 #[test]
 fn when_guard_round_trips_through_numeric_member_three() {
     let entry = when_entry(false);
-    // Filter::Eq is variant 0 with members field=0, value=1; the source path
-    // [1] is a one-element array and FilterValue::Int(1) is variant 2.
-    let filter: &[u8] = &[
-        0x81, 0x00, 0x82, 0x00, 0x82, 0x00, 0x91, 0x01, 0x02, 0x81, 0x02, 0x01,
-    ];
+    // Filter::Eq is the external numeric variant map {0: payload}; the
+    // payload holds member 0 (the IdPath [1] array) and member 1
+    // (FilterValue::Int = {2: 1}).
+    let filter: &[u8] = &[0x81, 0x00, 0x82, 0x00, 0x91, 0x01, 0x01, 0x81, 0x02, 0x01];
     let expected: Vec<u8> = [0x83, 0x00]
         .iter()
         .copied()

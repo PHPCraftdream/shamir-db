@@ -16,9 +16,9 @@ use crate::wire::codec::wire_decode;
 fn large_typed_unsigned_values_survive_batch_dispatch() {
     // Hand-derived numeric ops: Update = variant 2 with members 0 (table),
     // 2 (set) and 4 (expected_version); Delete = variant 4 with members 0
-    // (table), 1 (where) and 3 (expected_version). The `where` value is
-    // Filter::Eq (external variant map {0: payload}): field 0 is the
-    // IdPath [1] and field 1 is FilterValue::String = {5: "x"}.
+    // (table), 1 (where) and 3 (expected_version). The `where` value is the
+    // external Filter::Eq variant map {0: payload} whose payload holds
+    // member 0 = IdPath [1] and member 1 = FilterValue::String = {5: "x"}.
     let set_empty = [0x80u8];
     let filter = [
         0x81, 0x00, 0x82, 0x00, 0x91, 0x01, 0x01, 0x81, 0x05, 0xa1, b'x',
@@ -56,14 +56,15 @@ fn nested_batch_preserves_large_work_limit() {
     // Hand-derived numeric BatchOp::Batch (variant 66): the single payload
     // map IS the SubBatchOp, whose member 0 is the BatchRequest and member 1
     // is the (empty) bind map; the request carries members 0 (id),
-    // 2 (transactional), 7 (queries), 8 (return_all), 10 (limits) and
-    // 12 (result_encoding). Limits member 7 is max_total_work.
+    // 2 (transactional), 7 (queries), 8 (return_all) and 10 (limits).
+    // Members 11/12 are retired tombstones (design FK1 §B) and are never
+    // written. Limits member 7 is max_total_work.
     let mut bytes = vec![
-        0x81, 0x42, 0x82, 0x00, 0x86, 0x00, 0x00, 0x02, 0xc2, 0x07, 0x80, 0x08, 0xc3, 0x0a, 0x81,
+        0x81, 0x42, 0x82, 0x00, 0x85, 0x00, 0x00, 0x02, 0xc2, 0x07, 0x80, 0x08, 0xc3, 0x0a, 0x81,
         0x07, 0xcf,
     ];
     bytes.extend_from_slice(&u64::MAX.to_be_bytes());
-    bytes.extend_from_slice(&[0x0c, 0x00, 0x01, 0xc0]);
+    bytes.extend_from_slice(&[0x01, 0x80]);
     let op: BatchOp = wire_decode(&bytes).unwrap();
     match op {
         BatchOp::Batch(op) => assert_eq!(op.batch.limits.max_total_work, u64::MAX),
@@ -265,13 +266,13 @@ fn user_data_and_entry_metadata_remain_open() {
     .concat();
     let entry2: Vec<u8> = [
         // QueryEntry {0: BatchOp::Read({0: "t"}), 1: return_result=true}
-        0x82, 0x00, 0x81, 0x00, 0x81, 0x00, 0xa1, b't', 0x01, 0xc3,
+        0x82, 0x00, 0x81, 0x00, 0xa1, b't', 0x01, 0xc3,
     ]
     .to_vec();
     let entry3: Vec<u8> = [
         // QueryEntry {0: BatchOp::Batch({0: BatchRequest{0:0, 7:empty},
         // 1: empty bind map}), 1: return_result=true}
-        0x82, 0x00, 0x81, 0x42, 0x82, 0x00, 0x82, 0x00, 0x00, 0x07, 0x80, 0x01, 0xc0, 0x01, 0xc3,
+        0x82, 0x00, 0x81, 0x42, 0x82, 0x00, 0x82, 0x00, 0x00, 0x07, 0x80, 0x01, 0x80, 0x01, 0xc3,
     ]
     .to_vec();
     let mut bytes: Vec<u8> = vec![0x83, 0x00, 0x01, 0x07, 0x83, 0x01];
@@ -305,10 +306,11 @@ fn rv_query_types_77bfc767_ambiguous_discriminators_rejected() {
 #[test]
 fn rv_query_types_77bfc767_update_with_set_payload_still_accepted() {
     // Hand-derived numeric UpdateOp (variant 2): members 0 (table),
-    // 1 (where), 2 (set). The write value map uses K(F) keys.
+    // 1 (where), 2 (set). The `where` value is the external Filter::Eq
+    // variant map {0: payload}; the write value map uses K(F) keys.
     let bytes: Vec<u8> = [&[
-        0x81, 0x02, 0x83, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0x82, 0x00, 0x91, 0x01,
-        0x01, 0x81, 0x05, 0xa1, b'x', 0x02, 0x81, 0xc4, 0x01, 0x01, 0xa1, b'x',
+        0x81, 0x02, 0x83, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0x81, 0x00, 0x82, 0x00,
+        0x91, 0x01, 0x01, 0x81, 0x05, 0xa1, b'x', 0x02, 0x81, 0xc4, 0x01, 0x01, 0xa1, b'x',
     ][..]]
     .concat();
     match wire_decode::<BatchOp>(&bytes).expect("update + set is a legal UpdateOp") {
@@ -357,10 +359,11 @@ fn rv_query_types_77bfc767_set_alone_still_decodes_as_set() {
 #[test]
 fn rv_query_types_77bfc767_read_with_payload_keys_decodes() {
     // Hand-derived numeric ReadOp (variant 0): members 0 (table),
-    // 2 (where), 6 (count_total).
+    // 2 (where), 6 (count_total). The `where` value is the external
+    // Filter::Eq variant map {0: payload} ({0: IdPath [1], 1: {5: "x"}}).
     let bytes: Vec<u8> = [&[
-        0x81, 0x00, 0x83, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x02, 0x82, 0x00, 0x91, 0x01,
-        0x01, 0x81, 0x05, 0xa1, b'x', 0x06, 0xc3,
+        0x81, 0x00, 0x83, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x02, 0x81, 0x00, 0x82, 0x00,
+        0x91, 0x01, 0x01, 0x81, 0x05, 0xa1, b'x', 0x06, 0xc3,
     ][..]]
     .concat();
     match wire_decode::<BatchOp>(&bytes).expect("payload keys belong to the typed op") {
