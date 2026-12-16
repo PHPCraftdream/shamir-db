@@ -9,13 +9,19 @@ use shamir_types::types::common::TMap;
 // only as numeric-decoder refusal stimuli — the named serializer itself may
 // legitimately succeed for these field-free values).
 const SIMPLE_NOW_NAMED: &[u8] = &[0xa3, b'N', b'O', b'W'];
-// `{name: "COALESCE", args: []}` — the exact untagged (named-field) Serde
-// frame for `FnCall::Complex` (untagged enums emit the struct map directly,
-// with no external variant tag).
-const COMPLEX_COALESCE_NAMED: &[u8] = &[
+// `{name: "COALESCE", args: [{"$ref": [17]}]}` — a genuine field-bearing
+// legacy (named-field) Serde frame for `FnCall::Complex`: the untagged enum
+// emits the struct map directly, and the argument carries the retired named
+// `FilterValue::FieldRef` frame `{"$ref": <IdPath>}` with a one-segment
+// `Source([FieldId(17)])` path. Unlike a field-free Complex frame, this one is
+// refused on its own merits by the numeric decoder (the `$ref` string key is
+// not a numeric FilterValue tag), so the refusal assertion cannot mask a
+// production regression.
+const COMPLEX_COALESCE_FIELDREF_NAMED: &[u8] = &[
     0x82, // two-entry struct map
     0xa4, b'n', b'a', b'm', b'e', 0xa8, b'C', b'O', b'A', b'L', b'E', b'S', b'C', b'E', 0xa4, b'a',
-    b'r', b'g', b's', 0x90,
+    b'r', b'g', b's', // args: [{"$ref": [17]}]
+    0x91, 0x81, 0xa4, b'$', b'r', b'e', b'f', 0x91, 0x11,
 ];
 
 // Hand-authored MessagePack wire goldens (variant id, then payload).
@@ -42,8 +48,24 @@ fn fn_call_named_forms_are_refused_and_numeric_forms_round_trip() {
         wire_decode::<FnCall>(COMPLEX_COALESCE_NUMERIC).unwrap(),
         complex
     );
-    // Explicit field-bearing legacy frame: refused by the numeric decoder.
-    assert!(wire_decode::<FnCall>(COMPLEX_COALESCE_NAMED).is_err());
+    // Genuine field-bearing legacy frame (field-ref argument): refused by the
+    // numeric decoder because the `$ref` string key is not a numeric tag.
+    assert!(wire_decode::<FnCall>(COMPLEX_COALESCE_FIELDREF_NAMED).is_err());
+
+    // The Rust value that frame corresponds to round trips in numeric form.
+    let field_bearing = FnCall::complex(
+        "COALESCE",
+        vec![FilterValue::FieldRef {
+            path: crate::read::FieldTarget::Source(
+                crate::read::IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap(),
+            ),
+        }],
+    );
+    let field_bearing_numeric = wire_encode(&field_bearing).unwrap();
+    assert_eq!(
+        wire_decode::<FnCall>(&field_bearing_numeric).unwrap(),
+        field_bearing
+    );
 }
 
 #[test]
