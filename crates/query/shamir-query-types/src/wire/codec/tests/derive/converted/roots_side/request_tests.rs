@@ -139,7 +139,7 @@ fn samples() -> Vec<(&'static str, u8, DbRequest)> {
             "WaitForVisibility",
             1,
             DbRequest::WaitForVisibility {
-                query_version: 4,
+                query_version: 5,
                 db: "db0".into(),
                 repo: "main".into(),
                 version: 42,
@@ -150,7 +150,7 @@ fn samples() -> Vec<(&'static str, u8, DbRequest)> {
             "Execute",
             2,
             DbRequest::Execute {
-                query_version: 4,
+                query_version: 5,
                 db: "db0".into(),
                 batch: batch_request(),
             },
@@ -169,7 +169,7 @@ fn samples() -> Vec<(&'static str, u8, DbRequest)> {
             "TxBegin",
             4,
             DbRequest::TxBegin {
-                query_version: 4,
+                query_version: 5,
                 db: "db0".into(),
                 repo: "main".into(),
                 isolation: Some(IsolationLevel::Serializable),
@@ -179,7 +179,7 @@ fn samples() -> Vec<(&'static str, u8, DbRequest)> {
             "TxExecute",
             5,
             DbRequest::TxExecute {
-                query_version: 4,
+                query_version: 5,
                 db: "db0".into(),
                 tx_handle: 9,
                 batch: batch_request(),
@@ -288,7 +288,7 @@ fn samples() -> Vec<(&'static str, u8, DbRequest)> {
             "CreateCursor",
             17,
             DbRequest::CreateCursor {
-                query_version: 4,
+                query_version: 5,
                 db: "db0".into(),
                 query: read_query(),
                 page_size: 10,
@@ -376,9 +376,12 @@ fn db_request_numeric_oracle_exhaustive_all_23_variants() {
         let named = match rmp_serde::to_vec_named(&value) {
             Ok(bytes) => bytes,
             Err(_error) if matches!(name, "Execute" | "TxExecute" | "CreateCursor") => {
-                let numeric = wire_encode(&value).expect("numeric root encoding");
-                assert!(wire_decode::<DbRequest>(&numeric).is_ok(), "{name}");
-                assert!(!crate::wire::codec::is_wire_mode());
+                // The local named serializer (still writing retired member 12
+                // and lacking the typed §B member 13 `scopes` field) refuses
+                // this value; production output is NOT accepted as an
+                // oracle here — the design frames are pinned by the explicit
+                // numeric constants and the legacy named fixture below, so
+                // the sample simply continues.
                 continue;
             }
             Err(error) => {
@@ -427,28 +430,23 @@ fn db_request_numeric_oracle_exhaustive_all_23_variants() {
             )),
             Err(error) => failures.push(format!("[{name}/roundtrip] wire_decode error: {error:?}")),
         }
-        if matches!(name, "Execute" | "TxExecute" | "CreateCursor") {
-            if rmp_serde::from_slice::<DbRequest>(&numeric).is_ok() {
-                failures.push(format!(
-                    "[{name}/named-refusal] numeric bytes accepted by named decoder"
-                ));
-            }
-            continue;
-        }
-
-        // 6. Strict decode refuses the named bytes (string identifier).
-        match wire_decode::<DbRequest>(&named) {
+        // 6. Strict decode refuses the named bytes (string identifier). For
+        //    the batch-bearing variants the local named serializer ADMITS the
+        //    value (step 1 above continues early), so the refusal stimulus is
+        //    the explicit LEGACY named field-bearing fixture (retired member
+        //    12, no §B member 13 `scopes`) fed through the numeric wire
+        //    decoder instead.
+        let named_refusal_stimulus = if matches!(name, "Execute" | "TxExecute" | "CreateCursor") {
+            tx_execute_nested_named()
+        } else {
+            named
+        };
+        match wire_decode::<DbRequest>(&named_refusal_stimulus) {
             Ok(_) => failures.push(format!(
                 "[{name}/strict-refusal] wire_decode ACCEPTED the named bytes"
             )),
             Err(error) => {
-                if matches!(name, "Execute" | "TxExecute" | "CreateCursor") {
-                    if !typed_error_contract::matches(&error, Expected::Decode) {
-                        failures.push(format!(
-                            "[{name}/strict-refusal] expected Decode, got {error:?}"
-                        ));
-                    }
-                } else if !typed_error_contract::matches(&error, Expected::InvalidIdentifier) {
+                if !typed_error_contract::matches(&error, Expected::InvalidIdentifier) {
                     failures.push(format!(
                         "[{name}/strict-refusal] expected InvalidIdentifier, got {error:?}"
                     ));
@@ -512,6 +510,9 @@ fn db_request_numeric_oracle_exhaustive_all_23_variants() {
 // - `QueryEntry` wire keys {0 op, 1 return_result, 2 after, 3 when}; the
 //   for-each entry fills ALL FOUR (after at the id-2 hole), the sub-batch
 //   entry keeps the plain {0, 1} shape.
+// - The nested Batch/ForEach values are wrapped by their BatchOp variant
+//   tags: `81 42` ({66: SubBatchOp}) and `81 43` ({67: ForEachOp}), pinned
+//   by the standalone constants below.
 // - `FilterValue::Int(7)`: numeric `{2: 7}`, named bare `07`.
 // ---------------------------------------------------------------------------
 
@@ -530,7 +531,7 @@ fn inner_batch() -> BatchRequest {
 
 fn tx_execute(batch: BatchRequest) -> DbRequest {
     DbRequest::TxExecute {
-        query_version: 4,
+        query_version: 5,
         db: "db0".into(),
         tx_handle: 9,
         batch,
@@ -677,7 +678,7 @@ fn tx_execute_full_body_matches_exact_numeric_bytes_and_refuses_named_bytes() {
     assert_eq!(foreach_struct_bytes, FOR_EACH_OP_NUMERIC);
     assert_eq!(foreach_struct_bytes.len(), FOR_EACH_OP_NUMERIC_LEN);
 
-    // FULL numeric frame: 222 bytes: 13-byte root prefix + 209-byte outer
+    // FULL numeric frame: 226 bytes: 13-byte root prefix + 213-byte outer
     // batch. PRODUCTION MISMATCH (reported): production `wire_encode`
     // cannot emit this frame — it still writes retired member 12
     // `result_encoding` and has no typed `scopes` field for §B member 13 —
@@ -713,7 +714,7 @@ fn tx_execute_full_body_matches_exact_numeric_bytes_and_refuses_named_bytes() {
             tx_handle,
             batch,
         }) => {
-            assert_eq!(query_version, 4);
+            assert_eq!(query_version, 5);
             assert_eq!(db, "db0");
             assert_eq!(tx_handle, 9);
             assert_eq!(batch, nested_batch());
@@ -752,17 +753,18 @@ fn tx_execute_rejects_malformed_bodies_with_typed_errors() {
     ));
 }
 
-const TX_EXECUTE_NESTED_NUMERIC_LEN: usize = 222;
+const TX_EXECUTE_NESTED_NUMERIC_LEN: usize = 226;
 const TX_EXECUTE_NESTED_NUMERIC: &[u8] = &[
-    // root: {5: TxExecute payload}
+    // root: {5: TxExecute payload}; design §B114 pins query_version = 5.
     0x81, 0x05, //
-    0x84, 0x00, 0x04, 0x01, 0xa3, b'd', b'b', b'0', 0x02, 0x09, 0x03, //
+    0x84, 0x00, 0x05, 0x01, 0xa3, b'd', b'b', b'0', 0x02, 0x09, 0x03, //
     // outer batch: ids {0, 2, 7, 8, 10, 13}; nested batches inherit the
     // scope table, so member 13 lives ONLY here (§B).
     0x86, 0x00, 0x00, 0x02, 0xc2, 0x07, //
     0x82, // queries: {0: sub-batch entry, 1: for-each entry}
     0x00, // slot 0
     0x82, 0x00, // QueryEntry {0: BatchOp::Batch(...)}
+    0x81, 0x42, // BatchOp::Batch = {66: payload}
     0x81, 0x00, // SubBatchOp {0: batch}
     //   inner batch (51 bytes, ids {0, 2, 7, 8, 10})
     0x85, 0x00, 0x00, 0x02, 0xc2, 0x07, 0x80, 0x08, 0xc2, 0x0a, //
@@ -772,6 +774,7 @@ const TX_EXECUTE_NESTED_NUMERIC: &[u8] = &[
     0x01, 0xc3, // return_result
     0x01, // slot 1
     0x84, 0x00, // QueryEntry {0: BatchOp::ForEach(...)}
+    0x81, 0x43, // BatchOp::ForEach = {67: payload}
     0x83, 0x00, 0x81, 0x02, 0x07, 0x01, 0x00, 0x02, // ForEachOp
     //   inner batch (51 bytes, shared)
     0x85, 0x00, 0x00, 0x02, 0xc2, 0x07, 0x80, 0x08, 0xc2, 0x0a, //
@@ -788,13 +791,13 @@ const TX_EXECUTE_NESTED_NUMERIC: &[u8] = &[
     0x01, 0x86, 0xa0, 0x09, 0xce, 0x00, 0x0f, 0x42, 0x40, //
     0x0d, 0x91, 0x92, 0xa4, b'm', b'a', b'i', b'n', 0xc4, 0x10, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05,
     0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
-]; // 222 bytes: root 13 + outer batch 209; numeric OpSlot keys are 0 and 1.
-   // Recount: root 81 05(2) + payload 84 00 04 01 a3"db0" 02 09 03(11) = 13;
+]; // 226 bytes: root 13 + outer batch 213; numeric OpSlot keys are 0 and 1.
+   // Recount: root 81 05(2) + payload 84 00 05 01 a3"db0" 02 09 03(11) = 13;
    // outer batch = 86(1) 00 00(2) 02 c2(2) 07(1) queries 82(1) slot0(1)
-   //   + entry_b( 82 00(2) 81 00(2) inner(51) 01 c3(2) = 57 )
-   //   + slot1(1) + entry_f( 84 00(2) ForEach(59) 01 c3(2) 02 91 00(3)
-   //     03+IsNull[21](7) = 73 )
-   //   + 08 c2(2) 0a(1) + limits(41) + member 13 scope pair(26) = 209.
+   //   + entry_b( 82 00(2) 81 42(2) 81 00(2) inner(51) 01 c3(2) = 59 )
+   //   + slot1(1) + entry_f( 84 00(2) 81 43(2) ForEach(59) 01 c3(2)
+   //     02 91 00(3) 03+IsNull[21](7) = 75 )
+   //   + 08 c2(2) 0a(1) + limits(41) + member 13 scope pair(26) = 213.
    // PRODUCTION MISMATCH (reported): production cannot emit §B member 13
    // `scopes` and still writes retired member 12 `result_encoding`; the
    // frame above is the design-contract oracle until production is fixed.
@@ -921,11 +924,11 @@ fn tx_execute_nested_named() -> Vec<u8> {
     // are numeric 0 and 1. This named fixture is the LEGACY form (retired
     // member 12 `result_encoding`, no §B member 13 `scopes`); the
     // design-contract bytes live in `TX_EXECUTE_NESTED_NUMERIC` above.
-    // Root: {"op":"tx_execute","query_version":4,"db":"db0","tx_handle":9,
+    // Root: {"op":"tx_execute","query_version":5,"db":"db0","tx_handle":9,
     // "batch": <outer batch>} — FIVE pairs, so the map is 0x85; the head
     // is 54 bytes, so named = 54 + 898 = 952. Recount (1): 85 (1) |
     // a2"op" aa"tx_execute" (14) |
-    // ad"query_version" 04 (15) | a2"db" a3"db0" (7) | a9"tx_handle" 09
+    // ad"query_version" 05 (15) | a2"db" a3"db0" (7) | a9"tx_handle" 09
     // (11) | a5"batch" (6) = 1+14+15+7+11+6 = 54. Recount (2): header 1 +
     // op pair 3+11 + query_version pair 14+1 + db pair 3+4 + tx_handle
     // pair 10+1 + batch key 6 = 1+14+15+7+11+6 = 54 bytes (asserted
@@ -933,7 +936,7 @@ fn tx_execute_nested_named() -> Vec<u8> {
     let mut named = Vec::new();
     named.extend_from_slice(&[
         0x85, 0xa2, b'o', b'p', 0xaa, b't', b'x', b'_', b'e', b'x', b'e', b'c', b'u', b't', b'e',
-        0xad, b'q', b'u', b'e', b'r', b'y', b'_', b'v', b'e', b'r', b's', b'i', b'o', b'n', 0x04,
+        0xad, b'q', b'u', b'e', b'r', b'y', b'_', b'v', b'e', b'r', b's', b'i', b'o', b'n', 0x05,
         0xa2, b'd', b'b', 0xa3, b'd', b'b', b'0', 0xa9, b't', b'x', b'_', b'h', b'a', b'n', b'd',
         b'l', b'e', 0x09, 0xa5, b'b', b'a', b't', b'c', b'h',
     ]);

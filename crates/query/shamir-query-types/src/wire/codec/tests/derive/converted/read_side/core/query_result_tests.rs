@@ -1,10 +1,10 @@
 use crate::batch::{TransactionInfo, TransactionStatus, VisibilityState};
-use crate::ops::write::operand::DVal;
 use crate::read::query_result::{QueryResultValue, QueryResultValueKind};
 use crate::read::{
     CorruptRecordRef, ExplainPlan, PaginationInfo, PlanType, QueryRecord, QueryResult, QueryStats,
 };
 use crate::wire::codec::{wire_decode, wire_encode};
+use crate::write::DVal;
 use shamir_types::types::record_id::RecordId;
 
 fn id16() -> RecordId {
@@ -82,10 +82,20 @@ fn query_result_empty_and_rows_have_exact_numeric_and_named_bytes() {
     const ROWS_NUMERIC: &[u8] = &[
         0x81, 0x01, 0x92, 0x81, 0x18, 0x81, 0x00, 0x07, 0x81, 0x18, 0x81, 0x00, 0xa1, b'x',
     ];
+    // Legacy named-map frame with `Direct` rows (bare `QueryValue`s, the
+    // canonical non-wire row shape). Design §14 defines no Direct row wire:
+    // the numeric decoder must refuse the whole frame, not unwrap the rows.
     const ROWS_NAMED: &[u8] = &[
+        0x81, 0xa7, b'r', b'e', b'c', b'o', b'r', b'd', b's', 0x92, 0x07, 0xa1, b'x',
+    ];
+    assert!(wire_decode::<QueryResult>(ROWS_NAMED).is_err());
+    // An outer-named frame that nonetheless embeds §14 numeric tag rows is
+    // refused as well (named key is not a legal QueryResult member).
+    const ROWS_NAMED_NUMERIC_TAG_ROWS: &[u8] = &[
         0x81, 0xa7, b'r', b'e', b'c', b'o', b'r', b'd', b's', 0x92, 0x81, 0x18, 0x81, 0x00, 0x07,
         0x81, 0x18, 0x81, 0x00, 0xa1, b'x',
     ];
+    assert!(wire_decode::<QueryResult>(ROWS_NAMED_NUMERIC_TAG_ROWS).is_err());
     assert_eq!(wire_encode(&rows).unwrap(), ROWS_NUMERIC);
     assert_eq!(wire_decode::<QueryResult>(ROWS_NUMERIC).unwrap(), rows);
     assert!(wire_decode::<QueryResult>(ROWS_NAMED).is_err());
