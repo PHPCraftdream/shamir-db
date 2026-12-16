@@ -16,13 +16,21 @@ pub enum DVal {
     Null,
     Bool(bool),
     Int(i64),
+    /// Unsigned integer value; the invariant is `value > i64::MAX`. Values
+    /// within the signed range must use `DVal::Int`, because the canonical
+    /// wire encoding of smaller unsigned values round-trips to `DVal::Int`
+    /// and encode/decode equality would not hold.
+    Uint(u64),
     Float(f64),
     Binary(Vec<u8>),
     String(String),
     Array(Vec<DVal>),
     Map(TMap<FieldId, DVal>),
     Executable(FilterValue),
-    ReflectiveKey { scope: u64, field: FieldId },
+    ReflectiveKey {
+        scope: u64,
+        field: FieldId,
+    },
 }
 
 #[derive(Serialize)]
@@ -42,6 +50,14 @@ impl Serialize for DValRef<'_> {
             DVal::Null => serializer.serialize_unit(),
             DVal::Bool(value) => serializer.serialize_bool(*value),
             DVal::Int(value) => serializer.serialize_i64(*value),
+            DVal::Uint(value) => {
+                if *value <= i64::MAX as u64 {
+                    return Err(serde::ser::Error::custom(
+                        "DVal::Uint must hold a value greater than i64::MAX; use DVal::Int",
+                    ));
+                }
+                serializer.serialize_u64(*value)
+            }
             DVal::Float(value) => serializer.serialize_f64(*value),
             DVal::Binary(value) => serializer.serialize_bytes(value),
             DVal::String(value) => serializer.serialize_str(value),
@@ -151,6 +167,8 @@ fn decode_dval_at_depth(value: rmpv::Value, depth: usize) -> Result<DVal, String
                 Ok(DVal::Int(value))
             } else if let Some(value) = value.as_u64().filter(|value| *value <= i64::MAX as u64) {
                 Ok(DVal::Int(value as i64))
+            } else if let Some(value) = value.as_u64() {
+                Ok(DVal::Uint(value))
             } else {
                 Err("MessagePack integer is outside the supported range".to_owned())
             }
@@ -313,6 +331,9 @@ fn valid_top_level_operand(value: &FilterValue) -> bool {
 fn valid_write_operand(value: &FilterValue, allow_ref: bool) -> bool {
     match value {
         FilterValue::FieldRef { .. } => allow_ref,
+        // Reactive (tag 16) values are resolved at read time and are never
+        // admissible as static write operands, at any nesting depth.
+        FilterValue::Reactive { .. } => false,
         FilterValue::FnCall { call } => {
             call.args().iter().all(|arg| valid_write_operand(arg, true))
         }
@@ -324,7 +345,17 @@ fn valid_write_operand(value: &FilterValue, allow_ref: bool) -> bool {
         FilterValue::Cond { cond } => {
             valid_write_operand(&cond.then, false) && valid_write_operand(&cond.or_else, false)
         }
-        _ => true,
+        FilterValue::Null
+        | FilterValue::Bool(_)
+        | FilterValue::Int(_)
+        | FilterValue::Float(_)
+        | FilterValue::Binary(_)
+        | FilterValue::String(_)
+        | FilterValue::QueryRef { .. }
+        | FilterValue::Param { .. }
+        | FilterValue::LiteralKey { .. }
+        | FilterValue::Navigation { .. }
+        | FilterValue::LiteralDocument { .. } => true,
     }
 }
 

@@ -61,8 +61,8 @@
 //! DELETE of an indexed row — both are cases a current-state index cannot
 //! correctly serve without the gate.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
 
 use shamir_query_types::read::select::Select;
 use shamir_query_types::read::{

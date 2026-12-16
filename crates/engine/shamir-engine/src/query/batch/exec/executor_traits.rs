@@ -74,6 +74,6 @@ pub trait FunctionInvoker: Send + Sync {
         &self,
         op: &CallOp,
         actor: &Actor,
-        resolved_refs: &TMap<String, QueryResult>,
+        resolved_refs: &TMap<u64, QueryResult>,
     ) -> Result<QueryResult, BatchError>;
 }

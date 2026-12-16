@@ -7,8 +7,12 @@
 //! alias/repo/return-only collection and enforces
 //! `BatchLimits::CEILING.max_queries` occurrences per collection:
 //!
-//! - `BatchRequest` numeric field 7 (`queries`): a map of alias ->
-//!   `QueryEntry`; every raw occurrence counts, duplicates included.
+//! - `BatchRequest` numeric field 7 (`queries`): a map of unsigned
+//!   operation-slot -> `QueryEntry`; every raw occurrence counts, duplicates
+//!   and over-cap entries are refused before the entry's value is read.
+//! - `SubBatchOp` numeric field 1 (`bind`): a map of unsigned binding slot ->
+//!   `FilterValue`; occurrences are capped and duplicates refused before the
+//!   value is walked.
 //! - `BatchRequest` numeric field 11 (`interner_epochs`): a map of repo name
 //!   -> epoch; every occurrence counts.
 //! - `BatchRequest` numeric field 9 (`return_only`): nil/absent or an array
@@ -17,7 +21,7 @@
 //! The count resets for each collection and for each nested batch: the walk
 //! follows `BatchOp` ids 66 (`Batch` -> `SubBatchOp` field 0) and 67
 //! (`ForEach` -> `ForEachOp` field 2) into nested `BatchRequest`s. `ForEachOp` fields `over` and `bind_row` are skipped and
-//! never descended into; `SubBatchOp.bind`, all other fields and ops, and all
+//! never descended into; all other fields and ops, and all
 //! user record-data maps are structurally skipped — their keys are never
 //! interpreted as protocol IDs.
 //!
@@ -46,9 +50,11 @@
 
 use crate::batch::batch_limits::BatchLimits;
 
+use alloc::collections::BTreeSet;
+
 use super::raw_cursor::{
-    read_frame, read_unsigned_id, skip_value_at_depth, walk_raw_body, Frame, RawCursor,
-    RawCursorError, MAX_RAW_WIRE_DEPTH,
+    read_frame, read_unsigned_id, skip_value_at_depth, walk_filter_value, walk_raw_body, Frame,
+    RawCursor, RawCursorError, MAX_RAW_WIRE_DEPTH,
 };
 
 /// Alias-entry ceiling: `BatchLimits::CEILING.max_queries`.
@@ -63,6 +69,8 @@ pub enum AliasCollection {
     InternerEpochs,
     /// `BatchRequest.return_only` alias array (field 9).
     ReturnOnly,
+    /// `SubBatchOp.bind` slot-keyed map (field 1).
+    Bind,
 }
 
 impl core::fmt::Display for AliasCollection {
@@ -71,6 +79,7 @@ impl core::fmt::Display for AliasCollection {
             AliasCollection::Queries => "queries",
             AliasCollection::InternerEpochs => "interner_epochs",
             AliasCollection::ReturnOnly => "return_only",
+            AliasCollection::Bind => "bind",
         };
         f.write_str(msg)
     }
@@ -266,6 +275,8 @@ enum FieldAction {
     ReturnOnly,
     /// Count the repo-name-keyed epoch map.
     InternerEpochs,
+    /// Count the bind map and walk each `FilterValue`.
+    Bind,
     /// Descend into the `BatchOp` external-enum map.
     Op,
 }
@@ -320,11 +331,11 @@ const QUERY_ENTRY_FIELDS: [(u64, FieldAction); 5] = [
     (IDS.query_entry_abort_on_skip, FieldAction::Skip),
 ];
 
-/// `SubBatchOp` struct fields (`bind` is skipped: its string keys are never
-/// protocol ids).
+/// `SubBatchOp` struct fields (`bind` is walked as a slot-keyed
+/// `FilterValue` map).
 const SUB_BATCH_OP_FIELDS: [(u64, FieldAction); 2] = [
     (IDS.sub_batch_op_batch, FieldAction::Batch),
-    (IDS.sub_batch_op_bind, FieldAction::Skip),
+    (IDS.sub_batch_op_bind, FieldAction::Bind),
 ];
 
 /// `ForEachOp` struct fields (`over`/`bind_row` are skipped; never descended
@@ -500,6 +511,7 @@ fn apply_field(
         FieldAction::InternerEpochs => {
             count_alias_map(cursor, depth, AliasCollection::InternerEpochs)
         }
+        FieldAction::Bind => count_bind_map(cursor, depth),
         FieldAction::Op => walk_batch_op(cursor, depth),
     }
 }
@@ -541,11 +553,16 @@ fn count_alias_map(
         _ => return Err(NumericPreflightError::Malformed),
     };
     let mut count = 0usize;
+    let mut seen = BTreeSet::new();
     for _ in 0..entries {
         if collection == AliasCollection::InternerEpochs {
             read_string(cursor)?;
         } else {
-            read_unsigned_id(cursor)?;
+            let slot = read_unsigned_id(cursor)?;
+            if !seen.insert(slot) {
+                // Duplicate operation slot: refused before its value.
+                return Err(NumericPreflightError::Malformed);
+            }
         }
         count += 1;
         if count > MAX_ALIAS_ENTRIES {
@@ -557,6 +574,37 @@ fn count_alias_map(
             // Epoch values are skipped at the epoch map's own depth.
             _ => skip_value_at_depth(cursor, depth)?,
         }
+    }
+    Ok(())
+}
+
+/// Count the `SubBatchOp.bind` slot-keyed map and walk each `FilterValue`.
+///
+/// Keys are unsigned binding slots; duplicates are refused and occurrences
+/// are capped before each entry's value is read. Values are walked with the
+/// shared raw `FilterValue` walk at the bind map's own depth.
+fn count_bind_map(cursor: &mut RawCursor<'_>, depth: usize) -> Result<(), NumericPreflightError> {
+    let depth = enter(depth)?;
+    let entries = match read_frame(cursor)? {
+        Frame::Map(entries) => entries,
+        _ => return Err(NumericPreflightError::Malformed),
+    };
+    let mut count = 0usize;
+    let mut seen = BTreeSet::new();
+    for _ in 0..entries {
+        let slot = read_unsigned_id(cursor)?;
+        if !seen.insert(slot) {
+            // Duplicate binding slot: refused before its value.
+            return Err(NumericPreflightError::Malformed);
+        }
+        count += 1;
+        if count > MAX_ALIAS_ENTRIES {
+            // Rejected before reading this entry's value.
+            return Err(NumericPreflightError::AliasCapExceeded(
+                AliasCollection::Bind,
+            ));
+        }
+        walk_filter_value(cursor, depth).map_err(NumericPreflightError::from)?;
     }
     Ok(())
 }

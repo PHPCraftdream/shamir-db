@@ -1,7 +1,7 @@
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use shamir_query_builder::ddl::{Metric, Quantization, Tokenizer, create_index};
+use shamir_query_builder::ddl::{create_index, Metric, Quantization, Tokenizer};
 use shamir_query_builder::write::field_dictionary::{DictError, FieldResolver};
 use shamir_query_types::batch::BatchOp;
 use shamir_query_types::read::FieldId;
@@ -18,7 +18,7 @@ use crate::repo::{BoxRepo, RepoInstance};
 use crate::table::table_manager::table_token_for;
 use crate::table::{TableConfig, TableManager};
 use crate::tx::apply_replicated::ApplyRejectReason;
-use crate::tx::{ApplyOutcome, ApplyPolicy, ReplicatedEvent, apply_replicated_batch};
+use crate::tx::{apply_replicated_batch, ApplyOutcome, ApplyPolicy, ReplicatedEvent};
 
 fn event(tables: &[&str]) -> ChangelogEvent {
     ChangelogEvent {
@@ -216,11 +216,10 @@ async fn missing_put_value_is_rejected_before_allocation() {
 async fn missing_mvcc_store_is_rejected_without_base_write() {
     let repo = follower();
     let table = repo.get_table("items").await.unwrap();
-    assert!(
-        repo.per_table_mvcc()
-            .remove_sync(&table_token_for("items"))
-            .is_some()
-    );
+    assert!(repo
+        .per_table_mvcc()
+        .remove_sync(&table_token_for("items"))
+        .is_some());
     assert_refused(&repo, &event(&["items"]), ApplyRejectReason::NoMvccStore).await;
     assert!(matches!(
         table

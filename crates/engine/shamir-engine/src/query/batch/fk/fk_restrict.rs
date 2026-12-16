@@ -353,21 +353,29 @@ async fn any_child_references(
     values: &[&QueryValue],
     tx: &shamir_tx::TxContext,
 ) -> shamir_storage::error::DbResult<bool> {
+    let interner = table.interner().get().await?;
+
+    // Lane-D: the child-table scan stream — and its Serializable
+    // `TableScan` predicate, recorded synchronously at construction inside
+    // `list_stream_tx` — is constructed BEFORE the field-id lookup below and
+    // before the RI barrier, so the predicate is registered, and observable,
+    // independently of the barrier, including on the never-interned-field
+    // bail-out and the index fast-path early return.
+    let batch_size = 1000;
+    let stream = table.list_stream_tx(Some(tx), batch_size);
+
     // F-40b (RI barrier): record this child-table scan REGARDLESS of
     // isolation, so an EXPLICIT `Snapshot`-isolation parent delete — which
     // never records a Serializable `predicate_set` entry — still gets a
     // commit-time re-check (`pre_commit.rs` Phase 2-bis) against concurrent
     // committers that touched this child table. This closes the
     // cross-transaction FK TOCTOU race for the explicit-Snapshot path.
-    //
-    // Recorded at function ENTRY (before the index fast-path below) so it
-    // fires even when a supporting index short-circuits the scan and
-    // `list_stream_tx` (which records the Serializable `TableScan` predicate)
-    // is never reached — a case the existing Serializable path itself misses
-    // for a well-formed FK whose referenced field has a supporting index.
+    // Recorded after the predicate registration above, but NOT gated on
+    // `field_id`: a never-interned field name here can only come from a
+    // stale cache entry, and skipping the barrier would let a concurrent
+    // re-interning insert commit a dangling child reference on the
+    // explicit-Snapshot path.
     tx.record_ri_barrier(table.table_token());
-
-    let interner = table.interner().get().await?;
 
     // F-28 Step 2: resolve the field id through the tx-layered interner
     // (base, then this tx's `interner_overlay`) — a field first interned
@@ -440,21 +448,16 @@ async fn any_child_references(
     // staged writes so a staged insert/update/delete on the child table is
     // correctly reflected (read-your-own-writes, closing D1 for this probe).
     //
-    // F-28 Step 5 (memo §2.4): `list_stream_tx` MUST run unconditionally here
-    // — even when `field_id` is unresolvable — because it records the
-    // Serializable `TableScan` predicate at CONSTRUCTION time (before the
-    // stream is even polled; see `TableManager::list_stream_tx`). A
+    // F-28 Step 5 (memo §2.4): the `list_stream_tx` construction above MUST
+    // be unconditional — even when `field_id` is unresolvable — because it
+    // records the Serializable `TableScan` predicate at CONSTRUCTION time
+    // (before the stream is even polled; see `TableManager::list_stream_tx`).
+    // A
     // brand-new/empty child table whose FK field was never interned is
     // exactly the common case a RESTRICT/CASCADE check hits, and skipping
     // the scan entirely there would skip recording the predicate too — the
     // scan (and its predicate recording) must run; only the row-level
     // MATCH is skipped when the field id can't be resolved.
-    let batch_size = 1000;
-    // Construct the stream UNCONDITIONALLY — `list_stream_tx` records the
-    // Serializable `TableScan` predicate synchronously at construction time,
-    // before this line returns, regardless of whether `field_id` resolved or
-    // whether the stream is ever polled below.
-    let stream = table.list_stream_tx(Some(tx), batch_size);
     let Some(field_id) = field_id else {
         // Field doesn't exist anywhere (base or this tx's overlay) — no row,
         // committed or staged, can possibly reference it. The predicate is

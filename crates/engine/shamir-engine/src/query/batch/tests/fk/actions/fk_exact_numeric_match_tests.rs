@@ -18,6 +18,7 @@ use shamir_query_builder::filter;
 use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
 use shamir_query_types::admin::FkAction;
+use shamir_query_types::read::OpSlot;
 use shamir_types::access::Actor;
 use shamir_types::record_view::ScalarRef;
 use shamir_types::types::value::QueryValue;
@@ -25,7 +26,7 @@ use shamir_types::types::value::QueryValue;
 use crate::db_instance::db_instance::DbInstance;
 use crate::query::batch::execute_batch_unchecked as execute_batch;
 use crate::query::batch::fk::fk_restrict::scalar_ref_matches_qv;
-use crate::query::batch::tests::fk::actions::support::bind_fk_validator;
+use crate::query::batch::tests::fk::actions::support::{bind_fk_validator, make_scope_for};
 use crate::query::batch::tests::fk::support::FkTestResolver;
 use crate::repo::repo_types::BoxRepoFactory;
 use crate::repo::RepoConfig;
@@ -153,6 +154,16 @@ async fn rv_funclib_5fa455f7_fk_restrict_parent_delete_with_exact_child() {
 
     let parent_key = 9007199254740993i64; // 2^53 + 1
 
+    let (parent_scope, _) =
+        make_scope_for(&resolver.db, &resolver.repo, "parent", &["id", "name"]).await;
+    let (child_scope, _) = make_scope_for(
+        &resolver.db,
+        &resolver.repo,
+        "child",
+        &["parent_id", "label"],
+    )
+    .await;
+
     // ── Case 1 (revert-sensitive): parent Int(1), child F64(1.0) ────────
     // The stored F64 round-trips the wire, so ONLY the FK predicate wiring
     // (numeric key equality) makes the restrict decision: the old
@@ -160,30 +171,30 @@ async fn rv_funclib_5fa455f7_fk_restrict_parent_delete_with_exact_child() {
     // delete would succeed → this test fails on the revert.
     let mut b = Batch::new();
     b.id(1);
-    b.insert(
+    b.try_insert(
         "ins_parent1",
-        write::insert("parent").row(
-            doc()
-                .set_value("id", QueryValue::Int(1))
-                .set("name", "P1")
-                .unwrap(),
-        ),
-    );
+        write::insert("parent").row(doc().set("id", 1_i64).unwrap().set("name", "P1").unwrap()),
+        parent_scope.as_ref(),
+    )
+    .unwrap();
     let req = b.build();
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
     let mut b = Batch::new();
     b.id(2);
-    b.insert(
+    b.try_insert(
         "ins_child1",
         write::insert("child").row(
             doc()
-                .set_value("parent_id", QueryValue::F64(1.0))
+                .set("parent_id", 1.0_f64)
+                .unwrap()
                 .set("label", "x")
                 .unwrap(),
         ),
-    );
+        child_scope.as_ref(),
+    )
+    .unwrap();
     let req = b.build();
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -192,7 +203,7 @@ async fn rv_funclib_5fa455f7_fk_restrict_parent_delete_with_exact_child() {
     b.id(3);
     b.try_delete(
         "del_parent1",
-        write::delete("parent").where_(filter::eq("id", 1)),
+        write::delete("parent").where_(filter::eq(parent_scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
     let req = b.build();
@@ -207,7 +218,7 @@ async fn rv_funclib_5fa455f7_fk_restrict_parent_delete_with_exact_child() {
         }
         Ok(r) => panic!(
             "Expected fk_restrict error, got success: {:?}",
-            r.results["del_parent1"]
+            r.results[&OpSlot(0)]
         ),
     }
 
@@ -215,15 +226,18 @@ async fn rv_funclib_5fa455f7_fk_restrict_parent_delete_with_exact_child() {
     // Insert the parent row.
     let mut b = Batch::new();
     b.id(4);
-    b.insert(
+    b.try_insert(
         "ins_parent",
         write::insert("parent").row(
             doc()
-                .set_value("id", QueryValue::Int(parent_key))
+                .set("id", parent_key)
+                .unwrap()
                 .set("name", "P")
                 .unwrap(),
         ),
-    );
+        parent_scope.as_ref(),
+    )
+    .unwrap();
     let req = b.build();
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -232,27 +246,31 @@ async fn rv_funclib_5fa455f7_fk_restrict_parent_delete_with_exact_child() {
     // Insert a child referencing it.
     let mut b = Batch::new();
     b.id(5);
-    b.insert(
+    b.try_insert(
         "ins_child",
         write::insert("child").row(
             doc()
-                .set_value("parent_id", QueryValue::Int(parent_key))
+                .set("parent_id", parent_key)
+                .unwrap()
                 .set("label", "x")
                 .unwrap(),
         ),
-    );
+        child_scope.as_ref(),
+    )
+    .unwrap();
     let req = b.build();
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
-    assert_eq!(resp.results["ins_child"].records.len(), 1);
+    assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
 
     // Delete the parent → restricted.
     let mut b = Batch::new();
     b.id(6);
     b.try_delete(
         "del_parent",
-        write::delete("parent").where_(filter::eq("id", parent_key)),
+        write::delete("parent")
+            .where_(filter::eq(parent_scope.as_ref(), "id", parent_key).unwrap()),
     )
     .unwrap();
     let req = b.build();
@@ -267,7 +285,7 @@ async fn rv_funclib_5fa455f7_fk_restrict_parent_delete_with_exact_child() {
         }
         Ok(r) => panic!(
             "Expected fk_restrict error, got success: {:?}",
-            r.results["del_parent"]
+            r.results[&OpSlot(0)]
         ),
     }
 }

@@ -15,8 +15,10 @@ use crate::table::TableConfig;
 use shamir_engine_repo::repo_types::BoxRepoFactory;
 use shamir_engine_table::test_support::schema_test_helpers::query_value_to_inner_tracked;
 use shamir_query_builder::filter::{and, eq, gte, lte};
+use shamir_query_builder::write::field_dictionary::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::Query;
 use shamir_query_types::filter::Filter;
+use shamir_query_types::read::FieldId;
 use shamir_types::types::common::new_map;
 use shamir_types::types::value::QueryValue;
 
@@ -98,6 +100,23 @@ async fn setup_pair(n: usize) -> (crate::table::TableManager, crate::table::Tabl
     (tbl_idx, tbl_ref)
 }
 
+/// Builder scope over the fixture dictionary (`x`, `name`, `color`, `rank`),
+/// resolved from the table's actual interner ids (FK1).
+async fn scope(tbl: &crate::table::TableManager) -> std::rc::Rc<dyn FieldResolver> {
+    let interner = tbl.interner().get().await.unwrap();
+    let pairs: Vec<(&str, FieldId)> = ["x", "name", "color", "rank"]
+        .iter()
+        .map(|name| {
+            (
+                *name,
+                FieldId::new(interner.get_ind(name).expect("fixture field interned").id())
+                    .expect("nonzero id"),
+            )
+        })
+        .collect();
+    std::rc::Rc::new(LocalFieldDictionary::from_pairs(pairs).unwrap())
+}
+
 /// Extract the `x` field (i64) from each record, sort, and return.
 fn sorted_x_values(result: &crate::query::read::QueryResult) -> Vec<i64> {
     let mut xs: Vec<i64> = result
@@ -116,6 +135,8 @@ fn sorted_x_values(result: &crate::query::read::QueryResult) -> Vec<i64> {
 #[tokio::test]
 async fn and_range_extraction_byte_identical_full_scan() {
     let (tbl_idx, tbl_ref) = setup_pair(1000).await;
+    let scope_idx = scope(&tbl_idx).await;
+    let scope_ref = scope(&tbl_ref).await;
 
     let names = ["alice", "bob", "charlie", "dave"];
     let colors = ["red", "green", "blue"];
@@ -127,35 +148,65 @@ async fn and_range_extraction_byte_identical_full_scan() {
         let lo = rng.next_i64(0, 150);
         let hi = rng.next_i64(lo, 200);
 
-        // Start with the range predicate.
-        let mut preds: Vec<Filter> = vec![gte("x", lo), lte("x", hi)];
-
-        // Add 0-3 equality predicates on other fields.
+        // Draw the predicate parameters first (identical for both tables).
         let n_eq = (rng.next() % 4) as usize;
-        if n_eq >= 1 {
-            let name = names[(rng.next() % names.len() as u64) as usize];
-            preds.push(eq("name", name));
-        }
-        if n_eq >= 2 {
-            let color = colors[(rng.next() % colors.len() as u64) as usize];
-            preds.push(eq("color", color));
-        }
-        if n_eq >= 3 {
-            let rank = rng.next_i64(0, 10);
-            preds.push(eq("rank", rank));
-        }
+        let name = if n_eq >= 1 {
+            Some(names[(rng.next() % names.len() as u64) as usize])
+        } else {
+            None
+        };
+        let color = if n_eq >= 2 {
+            Some(colors[(rng.next() % colors.len() as u64) as usize])
+        } else {
+            None
+        };
+        let rank = if n_eq >= 3 {
+            Some(rng.next_i64(0, 10))
+        } else {
+            None
+        };
 
-        let filter = and(preds);
+        // Lower the same predicate set through each table's dictionary scope.
+        let lower = |s: std::rc::Rc<dyn FieldResolver>| -> Filter {
+            let mut preds = vec![
+                gte(s.as_ref(), "x", lo).unwrap(),
+                lte(s.as_ref(), "x", hi).unwrap(),
+            ];
+            if let Some(name) = name {
+                preds.push(eq(s.as_ref(), "name", name).unwrap());
+            }
+            if let Some(color) = color {
+                preds.push(eq(s.as_ref(), "color", color).unwrap());
+            }
+            if let Some(rank) = rank {
+                preds.push(eq(s.as_ref(), "rank", rank).unwrap());
+            }
+            and(preds)
+        };
 
-        let q_idx: ReadQuery = Query::from("data").where_(filter.clone()).build();
-        let q_ref: ReadQuery = Query::from("data").where_(filter).build();
+        let q_idx: ReadQuery = Query::from("data")
+            .with_scope(scope_idx.clone())
+            .where_(lower(scope_idx.clone()))
+            .build()
+            .expect("query lowers through scope");
+        let q_ref: ReadQuery = Query::from("data")
+            .with_scope(scope_ref.clone())
+            .where_(lower(scope_ref))
+            .build()
+            .expect("query lowers through scope");
 
         let interner_idx = tbl_idx.interner().get().await.unwrap();
-        let refs_idx = new_map();
+        let refs_idx: shamir_types::types::common::TMap<
+            u64,
+            shamir_query_types::read::QueryResult,
+        > = new_map();
         let ctx_idx = FilterContext::new(interner_idx, &refs_idx);
 
         let interner_ref = tbl_ref.interner().get().await.unwrap();
-        let refs_ref = new_map();
+        let refs_ref: shamir_types::types::common::TMap<
+            u64,
+            shamir_query_types::read::QueryResult,
+        > = new_map();
         let ctx_ref = FilterContext::new(interner_ref, &refs_ref);
 
         let res_idx = tbl_idx.read(&q_idx, &ctx_idx).await.unwrap();
