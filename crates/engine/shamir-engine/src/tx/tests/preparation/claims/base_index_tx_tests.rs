@@ -23,8 +23,6 @@
 //! which is the load-bearing correctness property: a posting written
 //! with the wrong key scheme would be silent corruption.
 
-#![rustfmt::skip]
-
 use std::sync::atomic::Ordering as AtomicOrdering;
 use std::sync::Arc;
 
@@ -120,14 +118,28 @@ async fn committed_tx_populates_secondary_index() {
     let name_id = key_id(&tbl, "name").await;
 
     let (mut tx, _g) = repo.begin_tx(IsolationLevel::Snapshot).await.unwrap();
-    let rid = tbl.insert_tx(&record_with_str(name_id, "alice"), Some(&mut tx)).await.unwrap();
+    let rid = tbl
+        .insert_tx(&record_with_str(name_id, "alice"), Some(&mut tx))
+        .await
+        .unwrap();
 
     // The staged ops must carry the base_index posting key scheme.
-    assert!(!tx.index_write_set.is_empty(), "insert_tx must stage base_index index postings");
+    assert!(
+        !tx.index_write_set.is_empty(),
+        "insert_tx must stage base_index index postings"
+    );
     apply_staged_index_ops(tbl.info_store(), &tx).await;
 
-    let hits = tbl.lookup_by_index("by_name", &[InnerValue::Str("alice".into())]).await.unwrap();
-    assert!(hits.contains(&rid), "committed insert_tx posting must be findable via base_index index; got {:?}, rid {:?}", hits, rid);
+    let hits = tbl
+        .lookup_by_index("by_name", &[InnerValue::Str("alice".into())])
+        .await
+        .unwrap();
+    assert!(
+        hits.contains(&rid),
+        "committed insert_tx posting must be findable via base_index index; got {:?}, rid {:?}",
+        hits,
+        rid
+    );
 }
 
 /// A committed `insert_tx` populates the sorted/range index so
@@ -142,9 +154,15 @@ async fn committed_tx_populates_sorted_index() {
     let sidx_name = key_id(&tbl, "by_age").await;
 
     let (mut tx, _g) = repo.begin_tx(IsolationLevel::Snapshot).await.unwrap();
-    let rid = tbl.insert_tx(&record_with_int(age_id, 42), Some(&mut tx)).await.unwrap();
+    let rid = tbl
+        .insert_tx(&record_with_int(age_id, 42), Some(&mut tx))
+        .await
+        .unwrap();
 
-    assert!(!tx.index_write_set.is_empty(), "insert_tx must stage sorted index postings");
+    assert!(
+        !tx.index_write_set.is_empty(),
+        "insert_tx must stage sorted index postings"
+    );
     apply_staged_index_ops(tbl.info_store(), &tx).await;
 
     // Range covering 42.
@@ -152,8 +170,17 @@ async fn committed_tx_populates_sorted_index() {
     sort_codec::encode_i64(&mut lo, 40);
     let mut hi = Vec::new();
     sort_codec::encode_i64(&mut hi, 50);
-    let hits = tbl.sorted_indexes().lookup_range(sidx_name, Some(&lo), Some(&hi)).await.unwrap();
-    assert!(hits.contains(&rid), "committed insert_tx posting must be findable via sorted index; got {:?}, rid {:?}", hits, rid);
+    let hits = tbl
+        .sorted_indexes()
+        .lookup_range(sidx_name, Some(&lo), Some(&hi))
+        .await
+        .unwrap();
+    assert!(
+        hits.contains(&rid),
+        "committed insert_tx posting must be findable via sorted index; got {:?}, rid {:?}",
+        hits,
+        rid
+    );
 }
 
 /// A dropped (rolled-back) `insert_tx` leaves no base_index secondary-index
@@ -168,14 +195,24 @@ async fn dropped_tx_no_secondary_postings() {
 
     {
         let (mut tx, guard) = repo.begin_tx(IsolationLevel::Snapshot).await.unwrap();
-        let _ = tbl.insert_tx(&record_with_str(name_id, "bob"), Some(&mut tx)).await.unwrap();
+        let _ = tbl
+            .insert_tx(&record_with_str(name_id, "bob"), Some(&mut tx))
+            .await
+            .unwrap();
         // Drop WITHOUT applying index_write_set — models rollback.
         drop(tx);
         drop(guard);
     }
 
-    let hits = tbl.lookup_by_index("by_name", &[InnerValue::Str("bob".into())]).await.unwrap();
-    assert!(hits.is_empty(), "dropped insert_tx must leave no base_index index posting; got {:?}", hits);
+    let hits = tbl
+        .lookup_by_index("by_name", &[InnerValue::Str("bob".into())])
+        .await
+        .unwrap();
+    assert!(
+        hits.is_empty(),
+        "dropped insert_tx must leave no base_index index posting; got {:?}",
+        hits
+    );
 }
 
 /// `insert_tx` stages unique-index postings using the exact physical key
@@ -187,16 +224,29 @@ async fn committed_tx_populates_unique_index_and_rejects_duplicate() {
     let repo = make_repo();
     repo.add_table_for_test(TableConfig::new("t"));
     let tbl = repo.get_table("t").await.unwrap();
-    tbl.create_unique_index("by_email", &["email"]).await.unwrap();
+    tbl.create_unique_index("by_email", &["email"])
+        .await
+        .unwrap();
     let email_id = key_id(&tbl, "by_email").await;
     let email_field = key_id(&tbl, "email").await;
 
     let (mut tx, _g) = repo.begin_tx(IsolationLevel::Snapshot).await.unwrap();
-    let rid = tbl.insert_tx(&record_with_str(email_field, "a@x"), Some(&mut tx)).await.unwrap();
+    let rid = tbl
+        .insert_tx(&record_with_str(email_field, "a@x"), Some(&mut tx))
+        .await
+        .unwrap();
     apply_staged_index_ops(tbl.info_store(), &tx).await;
 
-    let found = tbl.index_manager().lookup_by_unique_index(email_id, &[InnerValue::Str("a@x".into())]).await.unwrap();
-    assert_eq!(found, Some(rid), "unique posting must resolve to the staged record id");
+    let found = tbl
+        .index_manager()
+        .lookup_by_unique_index(email_id, &[InnerValue::Str("a@x".into())])
+        .await
+        .unwrap();
+    assert_eq!(
+        found,
+        Some(rid),
+        "unique posting must resolve to the staged record id"
+    );
 
     // Stage-time validation now sees the committed posting and rejects a
     // second insert of the same unique value.
@@ -221,7 +271,9 @@ async fn staged_keys_match_non_tx_planner_output() {
     repo.add_table_for_test(TableConfig::new("t"));
     let tbl = repo.get_table("t").await.unwrap();
     repo.create_index("t", "by_name", &["name"]).await.unwrap();
-    tbl.create_sorted_index("by_name_sorted", &["name"]).await.unwrap();
+    tbl.create_sorted_index("by_name_sorted", &["name"])
+        .await
+        .unwrap();
     let name_id = key_id(&tbl, "name").await;
 
     let rec = record_with_str(name_id, "carol");
@@ -293,7 +345,9 @@ async fn concurrent_tx_unique_violation_one_aborts() {
     let repo = make_repo();
     repo.add_table_for_test(TableConfig::new("t"));
     let tbl = repo.get_table("t").await.unwrap();
-    tbl.create_unique_index("by_email", &["email"]).await.unwrap();
+    tbl.create_unique_index("by_email", &["email"])
+        .await
+        .unwrap();
     let email_id = key_id(&tbl, "by_email").await;
     let email_field = key_id(&tbl, "email").await;
 
@@ -357,7 +411,9 @@ async fn tx_update_to_own_unique_value_is_not_violation() {
     let repo = make_repo();
     repo.add_table_for_test(TableConfig::new("t"));
     let tbl = repo.get_table("t").await.unwrap();
-    tbl.create_unique_index("by_email", &["email"]).await.unwrap();
+    tbl.create_unique_index("by_email", &["email"])
+        .await
+        .unwrap();
     let email_id = key_id(&tbl, "by_email").await;
     let email_field = key_id(&tbl, "email").await;
 
@@ -395,7 +451,9 @@ async fn intra_tx_unique_collision_silently_overwrites() {
     let repo = make_repo();
     repo.add_table_for_test(TableConfig::new("t"));
     let tbl = repo.get_table("t").await.unwrap();
-    tbl.create_unique_index("by_email", &["email"]).await.unwrap();
+    tbl.create_unique_index("by_email", &["email"])
+        .await
+        .unwrap();
     let _email_id = key_id(&tbl, "by_email").await;
     let email_field = key_id(&tbl, "email").await;
 
@@ -450,7 +508,9 @@ async fn intra_tx_unique_collision_across_two_batches() {
     let repo = make_repo();
     repo.add_table_for_test(TableConfig::new("t"));
     let tbl = repo.get_table("t").await.unwrap();
-    tbl.create_unique_index("by_email", &["email"]).await.unwrap();
+    tbl.create_unique_index("by_email", &["email"])
+        .await
+        .unwrap();
     let email_field = key_id(&tbl, "email").await;
 
     // Stage two separate inserts in the SAME transaction, simulating two
@@ -490,7 +550,9 @@ async fn intra_tx_self_write_same_key_is_not_violation() {
     let repo = make_repo();
     repo.add_table_for_test(TableConfig::new("t"));
     let tbl = repo.get_table("t").await.unwrap();
-    tbl.create_unique_index("by_email", &["email"]).await.unwrap();
+    tbl.create_unique_index("by_email", &["email"])
+        .await
+        .unwrap();
     let email_id = key_id(&tbl, "by_email").await;
     let email_field = key_id(&tbl, "email").await;
 
@@ -544,7 +606,9 @@ async fn intra_tx_two_different_unique_indexes_no_collision() {
     let repo = make_repo();
     repo.add_table_for_test(TableConfig::new("t"));
     let tbl = repo.get_table("t").await.unwrap();
-    tbl.create_unique_index("by_email", &["email"]).await.unwrap();
+    tbl.create_unique_index("by_email", &["email"])
+        .await
+        .unwrap();
     tbl.create_unique_index("by_username", &["username"])
         .await
         .unwrap();
@@ -621,7 +685,9 @@ async fn intra_tx_update_off_then_reclaim_same_key() {
     let repo = make_repo();
     repo.add_table_for_test(TableConfig::new("t"));
     let tbl = repo.get_table("t").await.unwrap();
-    tbl.create_unique_index("by_email", &["email"]).await.unwrap();
+    tbl.create_unique_index("by_email", &["email"])
+        .await
+        .unwrap();
     let email_id = key_id(&tbl, "by_email").await;
     let email_field = key_id(&tbl, "email").await;
 
@@ -683,7 +749,9 @@ async fn intra_tx_delete_then_reclaim_same_key() {
     let repo = make_repo();
     repo.add_table_for_test(TableConfig::new("t"));
     let tbl = repo.get_table("t").await.unwrap();
-    tbl.create_unique_index("by_email", &["email"]).await.unwrap();
+    tbl.create_unique_index("by_email", &["email"])
+        .await
+        .unwrap();
     let email_id = key_id(&tbl, "by_email").await;
     let email_field = key_id(&tbl, "email").await;
 
@@ -784,7 +852,9 @@ async fn unique_violation_loser_does_not_merge_new_overlay_name_into_base() {
     let repo = make_repo();
     repo.add_table_for_test(TableConfig::new("t"));
     let tbl = repo.get_table("t").await.unwrap();
-    tbl.create_unique_index("by_email", &["email"]).await.unwrap();
+    tbl.create_unique_index("by_email", &["email"])
+        .await
+        .unwrap();
     let email_field = key_id(&tbl, "email").await;
 
     // Begin and stage BOTH transactions before either commit: otherwise the
