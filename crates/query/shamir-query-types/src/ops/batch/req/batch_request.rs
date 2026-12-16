@@ -1,14 +1,15 @@
 //! [`BatchRequest`] — the wire DTO for a batch of operations.
 
 use crate::read::{OpSlot, ScopeTable};
-use serde::{Deserialize, Serialize, SerializeMap, SerializeSeq, SerializeTuple, Serializer};
+use serde::ser::{SerializeMap, SerializeSeq, SerializeTuple};
+use serde::{Deserialize, Serialize, Serializer};
 use shamir_collections::TMap;
 use std::collections::BTreeSet;
 use std::fmt;
 
 use crate::batch::batch_limits::BatchLimits;
 use crate::batch::options::{
-    capped_vec_opt, deserialize_optional_field, IndexVisibility, IsolationLevel, RequestDurability,
+    IndexVisibility, IsolationLevel, RequestDurability, capped_vec_opt, deserialize_optional_field,
 };
 use crate::batch::query_entry::QueryEntry;
 
