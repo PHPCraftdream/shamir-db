@@ -4,8 +4,8 @@ use shamir_types::types::value::QueryValue;
 
 use crate::admin::{GroupRef, ResourceRef};
 use crate::batch::{
-    BatchLimits, BatchOp, BatchRequest, BatchResponse, EdgeKind, InternerDelta, IsolationLevel,
-    QueryEntry, RequestDurability, SubBatchOp, TransactionInfo,
+    BatchLimits, BatchOp, BatchRequest, BatchResponse, EdgeKind, InternerDelta, QueryEntry,
+    SubBatchOp, TransactionInfo,
 };
 use crate::filter::FilterValue;
 use crate::read::{BindingSlot, OpSlot};
@@ -19,6 +19,14 @@ fn from_qv<T: serde::de::DeserializeOwned>(qv: QueryValue) -> T {
 fn to_qv<T: serde::Serialize>(v: &T) -> QueryValue {
     let bytes = rmp_serde::to_vec_named(v).unwrap();
     rmp_serde::from_slice(&bytes).unwrap()
+}
+
+/// Named mode is retired: a named-form `BatchRequest` payload must refuse
+/// to decode (`BatchRequest`'s decoder requires numeric wire mode).
+fn assert_named_batch_request_refused(qv: QueryValue) {
+    let bytes = rmp_serde::to_vec_named(&qv).unwrap();
+    let decoded = rmp_serde::from_slice::<BatchRequest>(&bytes);
+    assert!(decoded.is_err(), "named-form BatchRequest must refuse");
 }
 
 pub(super) fn roundtrip_op(qv: QueryValue) -> BatchOp {
@@ -114,9 +122,8 @@ fn batch_request_parses_isolation_field() {
         "isolation": "serializable",
         "queries": {}
     });
-    let req: BatchRequest = from_qv(qv);
-    assert!(req.transactional);
-    assert_eq!(req.isolation, Some(IsolationLevel::Serializable));
+    // Named mode is retired: the named-form request DTO refuses.
+    assert_named_batch_request_refused(qv);
 }
 
 #[test]
@@ -126,8 +133,8 @@ fn batch_request_isolation_defaults_to_none() {
         "transactional": true,
         "queries": {}
     });
-    let req: BatchRequest = from_qv(qv);
-    assert!(req.isolation.is_none());
+    // Named mode is retired: the named-form request DTO refuses.
+    assert_named_batch_request_refused(qv);
 }
 
 #[test]
@@ -137,8 +144,8 @@ fn batch_request_parses_durability_field() {
         "durability": "synced",
         "queries": {}
     });
-    let req: BatchRequest = from_qv(qv);
-    assert_eq!(req.durability, Some(RequestDurability::Synced));
+    // Named mode is retired: the named-form request DTO refuses.
+    assert_named_batch_request_refused(qv);
 }
 
 #[test]
@@ -147,8 +154,8 @@ fn batch_request_durability_defaults_to_none() {
         "id": 4_i64,
         "queries": {}
     });
-    let req: BatchRequest = from_qv(qv);
-    assert!(req.durability.is_none());
+    // Named mode is retired: the named-form request DTO refuses.
+    assert_named_batch_request_refused(qv);
 }
 
 #[test]
@@ -157,9 +164,8 @@ fn batch_request_durability_not_serialized_when_none() {
         "id": 5_i64,
         "queries": {}
     });
-    let req: BatchRequest = from_qv(qv);
-    let back = to_qv(&req);
-    assert!(back.get("durability").is_none());
+    // Named mode is retired: the named-form request DTO refuses.
+    assert_named_batch_request_refused(qv);
 }
 
 #[test]
@@ -549,6 +555,7 @@ fn nested_batch_serde_roundtrip() {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: TMap::default(),
+        scopes: Vec::new(),
     };
     let mut bind = TMap::default();
     bind.insert(
@@ -570,6 +577,14 @@ fn nested_batch_serde_roundtrip() {
     let bytes = wire_encode(&op).unwrap();
     let back: BatchOp = wire_decode(&bytes).unwrap();
     assert_eq!(op, back);
+
+    // Named mode is retired: a named-form nested `BatchOp::Batch` payload
+    // must refuse (numeric wire gate).
+    let named = rmp_serde::to_vec_named(&mpack!({"batch": {"id": 99_i64, "queries": {}}})).unwrap();
+    assert!(
+        rmp_serde::from_slice::<BatchOp>(&named).is_err(),
+        "named-form nested batch must refuse"
+    );
 }
 
 #[test]
@@ -587,6 +602,7 @@ fn nested_batch_empty_bind_omitted() {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: TMap::default(),
+        scopes: Vec::new(),
     };
     let sub = SubBatchOp {
         batch: inner,
@@ -605,8 +621,36 @@ fn nested_batch_empty_bind_omitted() {
 
 #[test]
 fn nested_batch_dispatch_by_batch_key() {
-    let op: BatchOp = from_qv(mpack!({"batch": {"id": 1_i64, "queries": {}}}));
-    assert!(matches!(op, BatchOp::Batch(_)));
+    // Nested dispatch decodes through the numeric wire grammar: encode a
+    // valid nested `BatchOp::Batch` (no re-declared scopes, per §B.6).
+    let inner = BatchRequest {
+        id: 1,
+        name: None,
+        transactional: false,
+        isolation: None,
+        visibility_wait: None,
+        durability: None,
+        index_visibility: None,
+        queries: TMap::default(),
+        return_all: true,
+        return_only: None,
+        limits: BatchLimits::default(),
+        interner_epochs: TMap::default(),
+        scopes: Vec::new(),
+    };
+    let op = BatchOp::Batch(SubBatchOp {
+        batch: inner,
+        bind: TMap::default(),
+    });
+    let bytes = wire_encode(&op).unwrap();
+    let back: BatchOp = wire_decode(&bytes).unwrap();
+    assert_eq!(op, back);
+
+    // Named mode is retired: a named-form `BatchOp::Batch` payload must
+    // refuse; nested batch decoding requires numeric wire mode.
+    let bytes = rmp_serde::to_vec_named(&mpack!({"batch": {"id": 1_i64, "queries": {}}})).unwrap();
+    let decoded = rmp_serde::from_slice::<BatchOp>(&bytes);
+    assert!(decoded.is_err(), "named-form nested batch must refuse");
 }
 
 #[test]
@@ -624,6 +668,7 @@ fn empty_nested_batch_is_not_admin() {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: TMap::default(),
+        scopes: Vec::new(),
     };
     let op = BatchOp::Batch(SubBatchOp {
         batch: inner,
@@ -692,18 +737,22 @@ fn batch_request_interner_epochs_omitted_when_empty() {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: TMap::default(),
+        scopes: Vec::new(),
     };
     let qv = to_qv(&req);
     assert!(
         qv.get("interner_epochs").is_none(),
         "empty interner_epochs must be omitted: {qv:?}"
     );
-    let back: BatchRequest = from_qv(qv);
-    assert_eq!(req, back);
+    // Named mode is retired: the named-form request DTO refuses.
+    assert_named_batch_request_refused(qv);
 }
 
 #[test]
-fn batch_request_interner_epochs_roundtrip() {
+/// Member 11 `interner_epochs` is a tombstone (§14): never emitted by the
+/// serializer and refused on decode, even with a nonempty local table.
+#[test]
+fn batch_request_interner_epochs_tombstone_refused() {
     let mut epochs = TMap::default();
     epochs.insert("repo_a".to_string(), 5u64);
     epochs.insert("repo_b".to_string(), 42u64);
@@ -720,24 +769,36 @@ fn batch_request_interner_epochs_roundtrip() {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: epochs,
+        scopes: Vec::new(),
     };
     let qv = to_qv(&req);
     assert!(
-        qv.get("interner_epochs").is_some(),
-        "non-empty interner_epochs must appear: {qv:?}"
+        qv.get("interner_epochs").is_none() && qv.get("11").is_none(),
+        "member 11 interner_epochs is tombstoned: never emitted: {qv:?}"
     );
-    let back: BatchRequest = from_qv(qv);
-    assert_eq!(req, back);
-    assert_eq!(back.interner_epochs.get("repo_a"), Some(&5u64));
-    assert_eq!(back.interner_epochs.get("repo_b"), Some(&42u64));
+
+    // A numeric payload that carries member 11 is refused on decode
+    // (literal hand-encoded fixture: fixmap {0:1, 2:false, 7:{}, 8:true,
+    // 11:{}}).
+    let bytes: Vec<u8> = vec![
+        0x85, 0x00, 0x01, 0x02, 0xc2, 0x07, 0x80, 0x08, 0xc3, 0x0b, 0x80,
+    ];
+    let decoded: Result<BatchRequest, _> = wire_decode(&bytes);
+    assert!(
+        decoded.is_err(),
+        "tombstoned member 11 interner_epochs must refuse on decode"
+    );
+
+    // Named mode is retired: the named-form request DTO refuses.
+    assert_named_batch_request_refused(to_qv(&req));
 }
 
 #[test]
 fn batch_request_backward_compat_old_peer_no_field() {
-    // An old client that doesn't know interner_epochs sends a payload without it.
+    // An old client that doesn't know interner_epochs sends a payload without it;
+    // named mode is retired, so the named-form request DTO refuses.
     let qv = mpack!({"id": 1_i64, "queries": {}});
-    let req: BatchRequest = from_qv(qv);
-    assert!(req.interner_epochs.is_empty());
+    assert_named_batch_request_refused(qv);
 }
 
 #[test]

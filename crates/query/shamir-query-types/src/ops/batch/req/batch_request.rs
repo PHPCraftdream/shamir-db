@@ -9,7 +9,7 @@ use std::fmt;
 
 use crate::batch::batch_limits::BatchLimits;
 use crate::batch::options::{
-    IndexVisibility, IsolationLevel, RequestDurability, capped_vec_opt, deserialize_optional_field,
+    capped_vec_opt, deserialize_optional_field, IndexVisibility, IsolationLevel, RequestDurability,
 };
 use crate::batch::query_entry::QueryEntry;
 
@@ -206,7 +206,7 @@ struct BatchRequestWire {
     pub visibility_wait: Option<super::super::VisibilityWait>,
 
     /// Member 7.
-    #[serde(default, deserialize_with = "deserialize_query_slots")]
+    #[serde(deserialize_with = "deserialize_query_slots")]
     pub queries: TMap<OpSlot, QueryEntry>,
 
     /// Member 8.

@@ -1,8 +1,8 @@
 //! [`SubBatchOp`] — a nested sub-batch with explicit parameter bindings.
 
-use serde::Deserialize;
 use serde::de::{Deserializer, Error as DeError, MapAccess, Visitor};
 use serde::ser::{Error as SerError, SerializeMap, Serializer};
+use serde::Deserialize;
 
 use std::fmt;
 
