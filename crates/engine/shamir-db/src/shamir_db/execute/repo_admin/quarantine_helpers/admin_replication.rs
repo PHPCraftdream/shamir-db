@@ -12,7 +12,6 @@ use crate::types::value::QueryValue;
 use crate::{DbError, DbResult, ShamirDb};
 use futures::StreamExt;
 use shamir_types::access::Actor;
-use shamir_types::mpack;
 
 impl ShamirDb {
     /// Does the quarantine cover `(db_name, repo_name)`? Constant time: one
@@ -208,8 +207,13 @@ impl ShamirDb {
         }
         let set_op = crate::query::write::SetOp {
             set: crate::query::TableRef::new("subscriptions"),
-            key: mpack!({"name": @(QueryValue::Str(name.to_string()))}),
-            value: record,
+            key: crate::shamir_db::system_store::dval_map1(
+                &table,
+                "name",
+                QueryValue::Str(name.to_string()),
+            )
+            .await?,
+            value: crate::shamir_db::system_store::dval_from_qv(&table, &record).await?,
         };
         self.system_store()
             .set_via_implicit_tx(&table, &set_op)
@@ -388,9 +392,13 @@ async fn subscription_field_target(
     table: &TableManager,
     field: &str,
 ) -> DbResult<shamir_query_types::read::FieldTarget> {
-    let id = table.interned_field_id(field).await?.ok_or_else(|| {
-        DbError::Internal(format!("subscription field {field:?} is not interned"))
-    })?;
+    let id = table
+        .info_store_read_view()
+        .interned_field_id(field)
+        .await?
+        .ok_or_else(|| {
+            DbError::Internal(format!("subscription field {field:?} is not interned"))
+        })?;
     let id = shamir_query_types::read::FieldId::new(id)
         .ok_or_else(|| DbError::Internal(format!("interned id for {field:?} is zero")))?;
     shamir_query_types::read::IdPath::new(vec![id])

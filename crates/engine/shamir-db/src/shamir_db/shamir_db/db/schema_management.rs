@@ -23,7 +23,7 @@ use shamir_engine::validator::schema::{
     CompareOp, CrossFieldCompare, FieldRule, FkAction, SchemaValidator,
 };
 use shamir_engine::validator::{RecordValidator, ValidatorBinding, WriteOp};
-use shamir_types::core::interner::{Interner, InternerKey};
+use shamir_types::core::interner::Interner;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
 
@@ -117,17 +117,19 @@ fn parse_one_rule(item: &QueryValue, interner: &Interner) -> DbResult<FieldRule>
         .and_then(|v| v.as_array())
         .ok_or_else(|| DbError::Validation("schema rule missing 'path' List".to_string()))?;
 
-    let mut path = Vec::with_capacity(path_ids.len());
+    let mut segments = Vec::with_capacity(path_ids.len());
     for id_val in path_ids {
         let id = id_val
             .as_i64()
             .ok_or_else(|| DbError::Validation("schema path element must be Int".to_string()))?;
-        let key = InternerKey::new(id as u64);
-        let name = interner.get_str(&key).ok_or_else(|| {
-            DbError::Validation(format!("schema path: unknown interner id {}", id))
+        let field_id = shamir_query_types::read::FieldId::new(id as u64).ok_or_else(|| {
+            DbError::Validation(format!("schema path: invalid field id {}", id))
         })?;
-        path.push(name.to_string());
+        segments.push(field_id);
     }
+    let path = shamir_query_types::read::IdPath::new(segments).ok_or_else(|| {
+        DbError::Validation("schema path must not be empty".to_string())
+    })?;
 
     // ── type (required) ────────────────────────────────────────────
     let type_str = item
@@ -221,8 +223,8 @@ fn parse_one_rule(item: &QueryValue, interner: &Interner) -> DbResult<FieldRule>
     };
     // `compare`/`foreign_key`: outer key absent → Ok(None); present-but-
     // malformed inside → Err (was silent None).
-    let compare = parse_cross_field_compare(item)?;
-    let foreign_key = parse_foreign_key_ref(item)?;
+    let compare = parse_cross_field_compare(item, interner)?;
+    let foreign_key = parse_foreign_key_ref(item, interner)?;
     let unique = item
         .get("unique")
         .and_then(|v| v.as_bool())
@@ -324,6 +326,7 @@ fn parse_num_constraint(
 /// - `Ok(Some(..))` on success.
 fn parse_foreign_key_ref(
     item: &QueryValue,
+    interner: &Interner,
 ) -> DbResult<Option<shamir_engine::validator::schema::ForeignKeyRef>> {
     // Outer key absent → no FK constraint.
     let v = match item.get("foreign_key") {
@@ -340,13 +343,20 @@ fn parse_foreign_key_ref(
             DbError::Validation("schema 'foreign_key.ref_table' must be a Str".to_string())
         })?
         .to_string();
-    let ref_field = map
+    let ref_field_name = map
         .get("ref_field")
         .and_then(|v| v.as_str())
         .ok_or_else(|| {
             DbError::Validation("schema 'foreign_key.ref_field' must be a Str".to_string())
-        })?
-        .to_string();
+        })?;
+    let ref_key = interner.get_ind(ref_field_name).ok_or_else(|| {
+        DbError::Validation(format!(
+            "schema 'foreign_key.ref_field': unknown field spelling {ref_field_name:?}"
+        ))
+    })?;
+    let ref_field = shamir_query_types::read::FieldId::new(ref_key.id()).ok_or_else(|| {
+        DbError::Validation("schema 'foreign_key.ref_field': invalid field id".to_string())
+    })?;
     // Phase D / ②.2a: parse on_delete / on_update actions. Legacy catalogue
     // rows without the fields get NoAction (the FkAction serde/wire default),
     // preserving backward compatibility. A PRESENT-but-unrecognised string is
@@ -413,6 +423,7 @@ fn parse_fk_action(
 /// - `Ok(Some(..))` on success.
 fn parse_cross_field_compare(
     item: &QueryValue,
+    interner: &Interner,
 ) -> DbResult<Option<shamir_engine::validator::schema::CrossFieldCompare>> {
     // Outer key absent → no compare constraint.
     let v = match item.get("compare") {
@@ -425,11 +436,19 @@ fn parse_cross_field_compare(
     let other_arr = map.get("other").and_then(|v| v.as_array()).ok_or_else(|| {
         DbError::Validation("schema 'compare.other' must be a List[Str]".to_string())
     })?;
-    let other: Vec<String> = other_arr
+    let other: Vec<shamir_query_types::read::FieldId> = other_arr
         .iter()
         .map(|s| {
-            s.as_str().map(String::from).ok_or_else(|| {
+            let name = s.as_str().ok_or_else(|| {
                 DbError::Validation("schema 'compare.other' must be a List[Str]".to_string())
+            })?;
+            let key = interner.get_ind(name).ok_or_else(|| {
+                DbError::Validation(format!(
+                    "schema 'compare.other': unknown field spelling {name:?}"
+                ))
+            })?;
+            shamir_query_types::read::FieldId::new(key.id()).ok_or_else(|| {
+                DbError::Validation("schema 'compare.other': invalid field id".to_string())
             })
         })
         .collect::<DbResult<Vec<_>>>()?;
@@ -455,6 +474,9 @@ fn parse_cross_field_compare(
             )));
         }
     };
+    let other = shamir_query_types::read::IdPath::new(other).ok_or_else(|| {
+        DbError::Validation("schema 'compare.other' must not be empty".to_string())
+    })?;
     Ok(Some(CrossFieldCompare::new(other, op)))
 }
 

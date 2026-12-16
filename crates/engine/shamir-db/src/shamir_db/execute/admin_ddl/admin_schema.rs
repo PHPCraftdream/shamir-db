@@ -141,7 +141,7 @@ async fn validate_unique_indexes(
             };
 
             // The field path must be a single segment for a single-field index.
-            if rule.path.len() != 1 {
+            if rule.path.segments().len() != 1 {
                 return Err(err_code(
                     "unique_requires_index",
                     format!(
@@ -152,10 +152,21 @@ async fn validate_unique_indexes(
                 ));
             }
 
-            let field_name = &rule.path[0];
+            let field_id = rule.path.segments()[0].get();
+            let field_name = self_table
+                .info_store_read_view()
+                .interner_str(field_id)
+                .await
+                .map_err(|e| err_code("internal_error", e.to_string()))?
+                .ok_or_else(|| {
+                    err_code(
+                        "internal_error",
+                        format!("field id {field_id} has no dictionary spelling"),
+                    )
+                })?;
             let has_index = self_table
                 .info_store_read_view()
-                .interned_field_id(field_name)
+                .interned_field_id(&field_name)
                 .await
                 .map_err(|e| err_code("internal_error", e.to_string()))?
                 .is_some_and(|field_id| {
@@ -200,7 +211,7 @@ fn validate_nested_path_transforms(rules: &[FieldRuleDto]) -> Result<(), BatchEr
         let has_transform = rule.constraints.default.is_some()
             || rule.constraints.auto_now
             || rule.constraints.auto_now_add;
-        if has_transform && rule.path.len() != 1 {
+        if has_transform && rule.path.segments().len() != 1 {
             return Err(err_code(
                 "nested_path_transform_not_supported",
                 format!(
@@ -289,10 +300,32 @@ async fn validate_fk_indexes(
             };
 
             // Resolve the ref_field to an interner id and check for a
-            // single-field index.
+            // single-field index. The numeric path carries ids only —
+            // reverse-resolve the single-segment spelling first.
+            if fk.ref_field.segments().len() != 1 {
+                return Err(err_code(
+                    "fk_requires_index",
+                    format!(
+                        "foreign_key on {:?}: only single-segment ref_field paths are supported",
+                        rule.path
+                    ),
+                ));
+            }
+            let ref_field_id = fk.ref_field.segments()[0].get();
+            let ref_field_name = ref_table
+                .info_store_read_view()
+                .interner_str(ref_field_id)
+                .await
+                .map_err(|e| err_code("internal_error", e.to_string()))?
+                .ok_or_else(|| {
+                    err_code(
+                        "internal_error",
+                        format!("field id {ref_field_id} has no dictionary spelling"),
+                    )
+                })?;
             let has_index = ref_table
                 .info_store_read_view()
-                .interned_field_id(&fk.ref_field)
+                .interned_field_id(&ref_field_name)
                 .await
                 .map_err(|e| err_code("internal_error", e.to_string()))?
                 .is_some_and(|field_id| {
@@ -303,7 +336,7 @@ async fn validate_fk_indexes(
                 return Err(err_code(
                     "fk_requires_index",
                     format!(
-                        "foreign_key on {:?}: no index on '{}.{}' — \
+                        "foreign_key on {:?}: no index on '{}.{:?}' — \
                          create an index before adding a foreign_key constraint",
                         rule.path, fk.ref_table, fk.ref_field
                     ),
@@ -975,7 +1008,7 @@ impl ShamirAdminExecutor {
             .unwrap_or(0);
 
         // Serialise the DTO list to a QueryValue List of Maps (flat names).
-        let schema_qv = serialise_rules_flat(&schema_dto);
+        let schema_qv = serialise_rules_flat(&schema_dto, interner);
 
         Ok(admin_result(mpack!({
             "get_table_schema": @(QueryValue::Str(table.clone())),

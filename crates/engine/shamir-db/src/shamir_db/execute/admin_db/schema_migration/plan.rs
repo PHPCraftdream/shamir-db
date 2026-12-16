@@ -21,7 +21,8 @@ use shamir_collections::TFxSet;
 use shamir_query_types::admin::types::schema_migration::{
     canonical_body_checksum, SchemaMigrationBody, SchemaMigrationOp, SchemaMigrationOperationKind,
     SchemaMigrationPlanRequest, SchemaMigrationPlanResult, SchemaMigrationPlannedOperation,
-    SchemaMigrationPredecessor, SchemaMigrationSubmission, SchemaMigrationWarning,
+    SchemaMigrationPredecessor, SchemaMigrationRecoveryAdvice, SchemaMigrationSubmission,
+    SchemaMigrationWarning,
 };
 
 use crate::access::{Action, ResourcePath};
@@ -327,27 +328,16 @@ fn plan_result(
         warnings.push(SchemaMigrationWarning::ServerGlobalRegistrationBlastRadius);
         warnings.push(SchemaMigrationWarning::DependencyListMustBeReviewed);
     }
-    let mut recovery_summary =
-        "no down migrations; recovery is resume under a new fence, operator \
-         reconciliation, or restore of the pre-migration backup"
-            .to_string();
+    let mut recovery_summary = vec![
+        SchemaMigrationRecoveryAdvice::ResumeUnderNewFence,
+        SchemaMigrationRecoveryAdvice::Reconcile,
+        SchemaMigrationRecoveryAdvice::Restore,
+    ];
     if !dependencies_resolved {
-        recovery_summary.push_str("; apply is blocked by unresolved function dependencies");
+        recovery_summary.push(SchemaMigrationRecoveryAdvice::UnresolvedDependencies);
     }
     if !submission.function_dependencies.is_empty() {
-        recovery_summary.push_str(
-            "; apply requires current resolution of declared function dependencies \
-             (not a signature guarantee): ",
-        );
-        for (index, declaration) in submission.function_dependencies.iter().enumerate() {
-            if index != 0 {
-                recovery_summary.push_str("; ");
-            }
-            recovery_summary.push_str(&format!(
-                "{:?} depends on {:?}",
-                declaration.function, declaration.depends_on,
-            ));
-        }
+        recovery_summary.push(SchemaMigrationRecoveryAdvice::ReviewDeclaredDependencies);
     }
     SchemaMigrationPlanResult {
         protocol_version,

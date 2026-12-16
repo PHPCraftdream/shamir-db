@@ -339,9 +339,13 @@ async fn subscription_field_target(
     table: &TableManager,
     field: &str,
 ) -> DbResult<shamir_query_types::read::FieldTarget> {
-    let id = table.interned_field_id(field).await?.ok_or_else(|| {
-        DbError::Internal(format!("subscription field {field:?} is not interned"))
-    })?;
+    let id = table
+        .info_store_read_view()
+        .interned_field_id(field)
+        .await?
+        .ok_or_else(|| {
+            DbError::Internal(format!("subscription field {field:?} is not interned"))
+        })?;
     let id = shamir_query_types::read::FieldId::new(id)
         .ok_or_else(|| DbError::Internal(format!("interned id for {field:?} is zero")))?;
     shamir_query_types::read::IdPath::new(vec![id])

@@ -136,8 +136,14 @@ impl ShamirAdminExecutor {
             .map_err(|e| err(e.to_string()))?;
         let set_op = crate::query::write::SetOp {
             set: crate::query::TableRef::new("replication_profiles"),
-            key: mpack!({"name": @(QueryValue::Str(name.clone()))}),
-            value: record,
+            key: crate::shamir_db::system_store::dval_map1(
+                &table,
+                "name",
+                QueryValue::Str(name.clone()),
+            )
+            .map_err(|e| err(e.to_string()))?,
+            value: crate::shamir_db::system_store::dval_from_qv(&table, &record)
+                .map_err(|e| err(e.to_string()))?,
         };
         self.shamir
             .system_store()
@@ -259,8 +265,14 @@ impl ShamirAdminExecutor {
             .map_err(|e| err(e.to_string()))?;
         let set_op = crate::query::write::SetOp {
             set: crate::query::TableRef::new("publications"),
-            key: mpack!({"name": @(QueryValue::Str(name.clone()))}),
-            value: record,
+            key: crate::shamir_db::system_store::dval_map1(
+                &table,
+                "name",
+                QueryValue::Str(name.clone()),
+            )
+            .map_err(|e| err(e.to_string()))?,
+            value: crate::shamir_db::system_store::dval_from_qv(&table, &record)
+                .map_err(|e| err(e.to_string()))?,
         };
         self.shamir
             .system_store()
@@ -904,7 +916,7 @@ impl ShamirAdminExecutor {
                         .filter_context(&refs)
                         .await?;
                     owned_table
-                        .execute_delete_tx(&owned_op, &ctx, tx, None, &Actor::System)
+                        .execute_delete_tx(&owned_op, &ctx, tx, None, &Actor::System, 0)
                         .await
                 })
             })
@@ -960,6 +972,7 @@ async fn repl_field_target(
     field: &str,
 ) -> Result<shamir_query_types::read::FieldTarget, BatchError> {
     let id = table
+        .info_store_read_view()
         .interned_field_id(field)
         .await
         .map_err(|e| batch_err(e.to_string()))?

@@ -3,7 +3,7 @@ use shamir_types::types::value::QueryValue;
 
 use crate::DbResult;
 
-use super::store::{qv_map1, TABLE_FUNCTION_FOLDERS, TABLE_VALIDATORS};
+use super::store::{dval_map1, dval_from_qv, TABLE_FUNCTION_FOLDERS, TABLE_VALIDATORS};
 use super::SystemStore;
 
 impl SystemStore {
@@ -21,8 +21,8 @@ impl SystemStore {
         let table = self.table(TABLE_VALIDATORS).await?;
         let op = crate::query::write::SetOp {
             set: crate::query::TableRef::new(TABLE_VALIDATORS),
-            key: qv_map1("name", QueryValue::Str(name.to_string())),
-            value: rec,
+            key: dval_map1(&table, "name", QueryValue::Str(name.to_string())).await?,
+            value: dval_from_qv(&table, &rec).await?,
         };
         self.set_via_implicit_tx(&table, &op).await?;
         self.persist_table_interner(&table, None).await?;
@@ -109,8 +109,8 @@ impl SystemStore {
         let table = self.table(TABLE_FUNCTION_FOLDERS).await?;
         let op = crate::query::write::SetOp {
             set: crate::query::TableRef::new(TABLE_FUNCTION_FOLDERS),
-            key: qv_map1("path", QueryValue::Str(path_key.to_string())),
-            value: rec,
+            key: dval_map1(&table, "path", QueryValue::Str(path_key.to_string())).await?,
+            value: dval_from_qv(&table, &rec).await?,
         };
         self.set_via_implicit_tx(&table, &op).await?;
         self.persist_table_interner(&table, None).await?;
@@ -191,8 +191,8 @@ impl SystemStore {
     /// L3-RV-TYPES-A7B1FCEC (b) — known allocation: the single
     /// `path.join("/")` per ancestor lookup cannot be borrowed away. The
     /// folder record's stored identity IS the joined string: it is written
-    /// as the `path` field (`save_function_folder_meta` →
-    /// `qv_map1("path", path_key.to_string())`) and read back via
+    /// as the `path` field (`save_function_folder_meta` → a `dval_map1`
+    /// `DVal::Map` keyed by the `path` field id) and read back via
     /// `Filter::Eq { field: ["path"], value: FilterValue::String(..) }` in
     /// `load_function_folder` — the filter value is an owned `String`, and
     /// the read path offers no borrowed-match API. The join here is
@@ -219,8 +219,8 @@ impl SystemStore {
         let table = self.table(TABLE_FUNCTION_FOLDERS).await?;
         let op = crate::query::write::SetOp {
             set: crate::query::TableRef::new(TABLE_FUNCTION_FOLDERS),
-            key: qv_map1("path", QueryValue::Str(path_key.to_string())),
-            value: record.clone(),
+            key: dval_map1(&table, "path", QueryValue::Str(path_key.to_string())).await?,
+            value: dval_from_qv(&table, &record).await?,
         };
         self.set_via_implicit_tx(&table, &op).await?;
         self.persist_table_interner(&table, None).await?;
