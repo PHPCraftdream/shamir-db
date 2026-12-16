@@ -320,8 +320,7 @@ fn cached_uncached_identical_for_records_path() {
     // (`find(']')` / `parse::<usize>` / `strip_prefix('.')`) per row.
     // Field step: the spelling the record's document key uses must be the
     // registered spelling of the referenced field id.
-    let score_id =
-        fid(&interner, "score");
+    let score_id = fid(&interner, "score");
     let fv = FilterValue::query_ref_with_path(
         OpSlot(0),
         vec![

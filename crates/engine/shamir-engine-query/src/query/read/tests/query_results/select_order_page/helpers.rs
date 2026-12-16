@@ -178,4 +178,3 @@ pub(crate) fn sel_agg_fn_with_args(
         distinct: false,
     }
 }
-
