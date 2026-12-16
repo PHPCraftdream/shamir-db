@@ -452,7 +452,8 @@ async fn never_interned_child_field_still_records_predicate_and_catches_race() {
     let unused_base =
         assert_never_interned_and_first_unused_id(&repo, "child", &["parent_id", "label"]).await;
     let parent_id_fid = FieldId::new(unused_base).expect("nonzero field id");
-    let label_fid = FieldId::new(unused_base + 1).expect("nonzero field id");
+    let label_fid =
+        FieldId::new(unused_base.checked_add(1).expect("field id overflow")).expect("nonzero id");
     let mut b = Batch::new();
     b.id(1);
     b.try_insert(

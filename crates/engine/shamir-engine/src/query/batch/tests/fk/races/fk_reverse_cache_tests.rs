@@ -247,7 +247,6 @@ async fn make_scope(
         };
         pairs.push((*name, FieldId::new(id).expect("nonzero field id")));
     }
-    drop(interner);
     tbl.interner().persist().await.unwrap();
     Rc::new(LocalFieldDictionary::from_pairs(pairs).unwrap())
 }

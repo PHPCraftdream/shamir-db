@@ -143,7 +143,7 @@ pub(super) async fn make_scope_for(
     // Explicit trait-object coercion: every caller stores the scope as
     // `Rc<dyn FieldResolver>` so `.scoped()` / `.with_scope()` see the trait
     // object, not the concrete dictionary type.
-    let scope: Rc<dyn FieldResolver> = dict as Rc<dyn FieldResolver>;
+    let scope: Rc<dyn FieldResolver> = Rc::new(dict);
     (scope, ids)
 }
 

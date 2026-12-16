@@ -172,7 +172,6 @@ impl BatchResolver for RaceInjectingResolver {
                     for (name, id) in fields_to_intern {
                         interner.touch_with_id(&name, id).unwrap();
                     }
-                    drop(interner);
                     table.interner().persist().await.unwrap();
                 }
                 let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
@@ -220,7 +219,6 @@ pub(super) async fn make_scope(
         pairs.push((*name, fid));
         ids.push(fid);
     }
-    drop(interner);
     tbl.interner().persist().await.unwrap();
     let dict = LocalFieldDictionary::from_pairs(pairs).unwrap();
     let scope: Rc<dyn FieldResolver> = Rc::new(dict);
