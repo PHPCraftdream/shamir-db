@@ -1,7 +1,8 @@
 //! [`ForEachOp`] — a data-dependent loop: execute a nested [`BatchRequest`]
 //! once per element of `over`, binding the current element to `bind_row`.
 
-use serde::{Deserialize, Serialize};
+use serde::de::{Deserialize, Deserializer, Error as DeError};
+use serde::ser::{Error as SerError, Serialize, Serializer};
 
 use crate::filter::FilterValue;
 use crate::read::BindingSlot;
@@ -34,6 +35,35 @@ pub struct ForEachOp {
     /// `batch_op.rs` can distinguish a `ForEachOp` from a `SubBatchOp` by
     /// wire key alone — both structs would otherwise emit a `"batch"` key,
     /// making them indistinguishable on the wire.
-    #[serde(rename = "for_each")]
+    #[serde(
+        rename = "for_each",
+        deserialize_with = "reject_nested_scopes_de",
+        serialize_with = "reject_nested_scopes_ser"
+    )]
     pub batch: BatchRequest,
+}
+
+/// Nested `scopes` refusal (§B.6: a nested batch inherits the outer scope
+/// table and must not re-declare member 13). Static: no untrusted bytes.
+const NESTED_SCOPES: &str =
+    "nested for_each batch must not re-declare scopes (§B.6: nested batches inherit the outer scope table)";
+
+fn reject_nested_scopes_de<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BatchRequest, D::Error> {
+    let batch = BatchRequest::deserialize(deserializer)?;
+    if !batch.scopes.is_empty() {
+        return Err(DeError::custom(NESTED_SCOPES));
+    }
+    Ok(batch)
+}
+
+fn reject_nested_scopes_ser<S: Serializer>(
+    batch: &BatchRequest,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    if !batch.scopes.is_empty() {
+        return Err(SerError::custom(NESTED_SCOPES));
+    }
+    batch.serialize(serializer)
 }

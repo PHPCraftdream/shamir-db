@@ -321,8 +321,9 @@ where
     ))
 }
 
-/// unique repo names (§B.6, member 13), bounded at
-/// `BatchLimits::CEILING.max_queries` entries.
+/// Decodes member 13 `scopes` as a strict array of `[repo name, Inc16]`
+/// scope pairs (§B.6), refusing duplicate repo names and bounding the
+/// table at `BatchLimits::CEILING.max_queries` entries.
 fn deserialize_scopes<'de, D>(deserializer: D) -> Result<Vec<ScopeTable>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -341,9 +342,9 @@ where
             A: serde::de::SeqAccess<'de>,
         {
             let max_scopes = BatchLimits::CEILING.max_queries;
-            // Preallocate up to the ceiling; entry 1001 is refused before it
-            // is ever pushed.
-            let mut scopes = Vec::with_capacity(max_scopes);
+            // Preallocate from the sequence's actual length hint, capped at the
+            // ceiling; entry 1001 is refused before it is ever pushed.
+            let mut scopes = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(max_scopes));
             let mut seen_repos = BTreeSet::new();
             while scopes.len() < max_scopes {
                 let Some(entry) = seq.next_element::<ScopeEntry>()? else {

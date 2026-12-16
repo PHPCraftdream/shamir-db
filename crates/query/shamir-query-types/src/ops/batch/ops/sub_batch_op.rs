@@ -1,7 +1,7 @@
 //! [`SubBatchOp`] — a nested sub-batch with explicit parameter bindings.
 
 use serde::de::{Deserialize, Deserializer, Error as DeError, MapAccess, Visitor};
-use serde::Serialize;
+use serde::ser::{Error as SerError, Serializer};
 
 use std::fmt;
 
@@ -18,15 +18,37 @@ use crate::batch::batch_request::BatchRequest;
 /// [`BindingSlot`]'s own visitor), and a duplicate decoded slot is refused
 /// before any typed [`SubBatchOp`] value is returned, so an ordinary
 /// `IndexMap` insert can never silently collapse two declared bindings.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SubBatchOp {
     pub batch: BatchRequest,
-    #[serde(skip_serializing_if = "TMap::is_empty")]
     pub bind: TMap<BindingSlot, FilterValue>,
+}
+
+impl serde::Serialize for SubBatchOp {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // §B.6: a nested batch inherits the outer scope table and must not
+        // re-declare member 13. Refuse before emitting anything.
+        if !self.batch.scopes.is_empty() {
+            return Err(SerError::custom(NESTED_SCOPES));
+        }
+        // Wire map slot order: `{0 batch, 1 bind}`; an empty `bind` map is
+        // omitted entirely (matching the decoder's `#[serde(default)]`).
+        let members = 1 + (!self.bind.is_empty()) as usize;
+        let mut map = serializer.serialize_map(Some(members))?;
+        map.serialize_entry(&0u64, &self.batch)?;
+        if !self.bind.is_empty() {
+            map.serialize_entry(&1u64, &self.bind)?;
+        }
+        map.end()
+    }
 }
 
 /// Duplicate-slot refusal message. Static: no untrusted bytes are echoed.
 const DUPLICATE_BIND_SLOT: &str = "duplicate binding slot in sub-batch bind map";
+
+/// Nested `scopes` refusal. Static: no untrusted bytes are echoed.
+const NESTED_SCOPES: &str =
+    "nested sub-batch must not re-declare scopes (§B.6: nested batches inherit the outer scope table)";
 
 /// The `bind` member as a strict map: every entry must carry a fresh slot.
 struct StrictBind(TMap<BindingSlot, FilterValue>);
@@ -74,6 +96,11 @@ impl<'de> Deserialize<'de> for SubBatchOp {
         }
 
         let wire = SubBatchOpWire::deserialize(deserializer)?;
+        // §B.6: member 13 belongs to the outer request only; a nested
+        // sub-batch inherits the outer scope table and must not re-declare it.
+        if !wire.batch.scopes.is_empty() {
+            return Err(DeError::custom(NESTED_SCOPES));
+        }
         Ok(SubBatchOp {
             batch: wire.batch,
             bind: wire.bind.0,
