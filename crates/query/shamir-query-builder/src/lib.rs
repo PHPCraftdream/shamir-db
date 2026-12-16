@@ -150,8 +150,8 @@ pub use shamir_query_builder_macros as __macros;
 /// ```ignore
 /// use shamir_query_builder::{filter, val::*};
 ///
-/// let f = filter!(status == "active" && (role == "admin" || vip == true) && age > 18);
-/// let g = filter!(like(name, "Al%") && !is_null(email) && between(age, 18, 65));
+/// let f = filter!(sc(); status == "active" && (role == "admin" || vip == true) && age > 18);
+/// let g = filter!(sc(); like(name, "Al%") && !is_null(email) && between(age, 18, 65));
 /// ```
 /// Build a `Result<Filter, _>` from a natural boolean expression.
 ///
@@ -163,7 +163,17 @@ pub use shamir_query_builder_macros as __macros;
 /// mint an ID.
 #[macro_export]
 macro_rules! filter {
-    ($scope:expr; $($t:tt)*) => { $crate::__macros::__filter!($crate; $scope; $($t)*) };
+    ($scope:expr; $($t:tt)*) => {
+        // FK1: every scoped leaf in the lowered body carries a `?`, so the
+        // expansion must sit in a fallible context; the closure converts via
+        // `From<DictError>` and yields `Result<Filter, DictError>`.
+        (|| -> ::core::result::Result<
+            $crate::shamir_query_types::filter::Filter,
+            $crate::dict::DictError,
+        > {
+            ::core::result::Result::Ok($crate::__macros::__filter!($crate; $scope; $($t)*))
+        })()
+    };
 }
 
 /// Build a query or write operation from a SQL-like DSL.
@@ -269,25 +279,25 @@ macro_rules! filter {
 /// use shamir_query_builder::{q, val::*};
 ///
 /// // Read
-/// let query = q!(from users where age > 18 select id, name order_by age desc limit 20);
+/// let query = q!(sc(); from users where age > 18 select id, name order_by age desc limit 20);
 ///
 /// // Insert
-/// let ins = q!(insert into users values { "name" => "Alice", "age" => 30 });
+/// let ins = q!(sc(); insert into users values { "name" => "Alice", "age" => 30 });
 ///
 /// // Update with complex where (F-13, #803: q!(update/delete/upsert ...)
 /// // now yields a Result, mirroring Update::build()/Delete::build()/
 /// // Upsert::build())
-/// let upd = q!(update users set { "tier" => "gold" } where total > 1000 && !is_null(email)).unwrap();
+/// let upd = q!(sc(); update users set { "tier" => "gold" } where total > 1000 && !is_null(email)).unwrap();
 ///
 /// // Delete with complex where
-/// let del = q!(delete from users where status == "deleted" && age < 18).unwrap();
+/// let del = q!(sc(); delete from users where status == "deleted" && age < 18).unwrap();
 ///
 /// // Upsert
-/// let ups = q!(upsert cache key { "id" => "k1" } value { "v" => 42 }).unwrap();
+/// let ups = q!(sc(); upsert cache key { "id" => "k1" } value { "v" => 42 }).unwrap();
 ///
 /// // Call stored procedure
-/// let res = q!(call my_proc(1, "hello"));
-/// let res = q!(call "reports/daily"(2024, "Q1"));
+/// let res = q!(sc(); call my_proc(1, "hello"));
+/// let res = q!(sc(); call "reports/daily"(2024, "Q1"));
 /// ```
 /// Build a query or write operation from a SQL-like DSL.
 ///

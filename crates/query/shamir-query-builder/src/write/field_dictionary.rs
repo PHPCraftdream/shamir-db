@@ -12,6 +12,7 @@
 //! network call. No network I/O exists in this crate.
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use shamir_query_types::read::{FieldId, FieldTarget, IdPath};
 
@@ -114,6 +115,15 @@ impl LocalFieldDictionary {
 pub trait FieldResolver {
     /// Resolve one spelling.
     fn field(&self, name: &str) -> Result<FieldId, DictError>;
+}
+
+/// Plain delegation: lets an `Rc<dyn FieldResolver>` scope be used anywhere a
+/// `FieldResolver` implementor is expected (FK1: macro users may supply the
+/// owned `Rc` instead of a `&dict` borrow).
+impl FieldResolver for Rc<dyn FieldResolver> {
+    fn field(&self, name: &str) -> Result<FieldId, DictError> {
+        (**self).field(name)
+    }
 }
 
 impl FieldResolver for LocalFieldDictionary {

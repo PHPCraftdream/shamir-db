@@ -6,17 +6,15 @@
 
 use crate::batch::Batch;
 use crate::dict::{DictError, FieldResolver};
-use crate::val::{col, func, qref};
-use shamir_query_types::call::CallOp;
-use shamir_query_types::filter::FilterValue;
-use shamir_query_types::read::{FieldId, FieldTarget, IdPath, ReadQuery};
-use shamir_types::mpack;
-
 use crate::filter as filter_mod;
 use crate::q;
 use crate::query::Query;
 use crate::select;
+use crate::val::{col, func, qref};
 use crate::write;
+use shamir_query_types::call::CallOp;
+use shamir_query_types::filter::{Filter, FilterValue};
+use shamir_query_types::read::{FieldId, FieldTarget, IdPath, OpSlot, Pagination, ReadQuery};
 
 // ── deterministic scope ────────────────────────────────────────────
 
@@ -53,26 +51,26 @@ fn ft(names: &[&str]) -> FieldTarget {
 
 // ── scoped filter leaves (unwrap — the scope always resolves) ──────
 
-fn eq_(s: &dyn FieldResolver, f: &str, v: impl Into<FilterValue>) -> filter_mod::Filter {
+fn eq_(s: &dyn FieldResolver, f: &str, v: impl Into<FilterValue>) -> Filter {
     filter_mod::eq(s, f, v).expect("field resolved")
 }
-fn gt_(s: &dyn FieldResolver, f: &str, v: impl Into<FilterValue>) -> filter_mod::Filter {
+fn gt_(s: &dyn FieldResolver, f: &str, v: impl Into<FilterValue>) -> Filter {
     filter_mod::gt(s, f, v).expect("field resolved")
 }
-fn gte_(s: &dyn FieldResolver, f: &str, v: impl Into<FilterValue>) -> filter_mod::Filter {
+fn gte_(s: &dyn FieldResolver, f: &str, v: impl Into<FilterValue>) -> Filter {
     filter_mod::gte(s, f, v).expect("field resolved")
 }
-fn lt_(s: &dyn FieldResolver, f: &str, v: impl Into<FilterValue>) -> filter_mod::Filter {
+fn lt_(s: &dyn FieldResolver, f: &str, v: impl Into<FilterValue>) -> Filter {
     filter_mod::lt(s, f, v).expect("field resolved")
 }
-fn is_null_(s: &dyn FieldResolver, f: &str) -> filter_mod::Filter {
+fn is_null_(s: &dyn FieldResolver, f: &str) -> Filter {
     filter_mod::is_null(s, f).expect("field resolved")
 }
 fn in_(
     s: &dyn FieldResolver,
     f: &str,
     values: impl IntoIterator<Item = impl Into<FilterValue>>,
-) -> filter_mod::Filter {
+) -> Filter {
     filter_mod::in_(s, f, values).expect("field resolved")
 }
 fn computed_(
@@ -81,7 +79,7 @@ fn computed_(
     f: &str,
     cmp: &str,
     v: impl Into<FilterValue>,
-) -> filter_mod::Filter {
+) -> Filter {
     filter_mod::computed(s, op, f, cmp, v).expect("field resolved")
 }
 
@@ -92,10 +90,9 @@ fn assert_same_wire(a: &ReadQuery, b: &ReadQuery) {
     // numeric wire codec (named msgpack refuses FieldId serialization).
     let bytes_a = shamir_query_types::wire::codec::wire_encode(a).expect("encode a");
     let bytes_b = shamir_query_types::wire::codec::wire_encode(b).expect("encode b");
-    let ja: shamir_types::types::value::QueryValue =
-        rmp_serde::from_slice(&bytes_a).expect("decode a");
-    let jb: shamir_types::types::value::QueryValue =
-        rmp_serde::from_slice(&bytes_b).expect("decode b");
+    assert_eq!(bytes_a, bytes_b, "wire bytes differ");
+    let ja: ReadQuery = shamir_query_types::wire::codec::wire_decode(&bytes_a).expect("decode a");
+    let jb: ReadQuery = shamir_query_types::wire::codec::wire_decode(&bytes_b).expect("decode b");
     assert_eq!(
         ja, jb,
         "wire shape mismatch:\n  left:  {ja:?}\n  right: {jb:?}"
@@ -333,7 +330,13 @@ fn q_wire_msgpack_snapshot() {
         Some(shamir_query_types::filter::Filter::Gt { field, value })
             if field == ip(&["age"]) && value == FilterValue::Int(18)
     ));
-    assert_eq!(got.pagination.limit, Some(10));
+    assert!(matches!(
+        got.pagination,
+        Pagination::LimitOffset {
+            limit: Some(10),
+            offset: 0
+        }
+    ));
 }
 
 // ── from repo.table ───────────────────────────────────────────────
@@ -857,7 +860,7 @@ fn q_call_builder_and_batch_constructor_wire_parity() {
         [FilterValue::Int(7), FilterValue::String("x".into())],
     );
     let request = batch.build();
-    let entry_call = &request.queries["many"].op;
+    let entry_call = &request.queries[&OpSlot(0)].op;
     let expected_op = shamir_query_types::batch::BatchOp::Call(constructor_many.clone());
     let bytes_batch = rmp_serde::to_vec_named(entry_call).expect("serialize Batch call");
     let bytes_ctor = rmp_serde::to_vec_named(&expected_op).expect("serialize constructor BatchOp");
@@ -868,7 +871,7 @@ fn q_call_builder_and_batch_constructor_wire_parity() {
     let empty_request = empty_batch.build();
     let expected_empty = shamir_query_types::batch::BatchOp::Call(constructor_zero.clone());
     assert_eq!(
-        rmp_serde::to_vec_named(&empty_request.queries["zero"].op).unwrap(),
+        rmp_serde::to_vec_named(&empty_request.queries[&OpSlot(0)].op).unwrap(),
         rmp_serde::to_vec_named(&expected_empty).unwrap()
     );
 
@@ -882,7 +885,7 @@ fn q_call_builder_and_batch_constructor_wire_parity() {
     let repo_request = repo_batch.build();
     let expected_repo = shamir_query_types::batch::BatchOp::Call(constructor_repo.clone());
     assert_eq!(
-        rmp_serde::to_vec_named(&repo_request.queries["repo"].op).unwrap(),
+        rmp_serde::to_vec_named(&repo_request.queries[&OpSlot(0)].op).unwrap(),
         rmp_serde::to_vec_named(&expected_repo).unwrap()
     );
 }
@@ -914,21 +917,27 @@ fn q_call_no_args() {
 #[test]
 fn q_call_wire_msgpack() {
     let op: CallOp = q!(sc(); call my_fn(42, "hello", true));
-    let bytes = rmp_serde::to_vec_named(&op).expect("serialize");
-    let got: shamir_types::types::value::QueryValue =
-        rmp_serde::from_slice(&bytes).expect("decode");
-    let expected = mpack!({
-        "call": "my_fn",
-        "params": [42, "hello", true],
-        "repo": "main"
-    });
+    // FK1: `CallOp` params may carry numeric ids — assert exact typed
+    // equality through the canonical numeric wire codec round trip.
+    let expected = CallOp::new(
+        "my_fn",
+        [
+            FilterValue::Int(42),
+            FilterValue::String("hello".into()),
+            FilterValue::Bool(true),
+        ],
+    );
+    let bytes = shamir_query_types::wire::codec::wire_encode(&op).expect("encode");
+    let got: CallOp = shamir_query_types::wire::codec::wire_decode(&bytes).expect("decode");
     assert_eq!(got, expected);
+    let again = shamir_query_types::wire::codec::wire_encode(&got).expect("re-encode");
+    assert_eq!(bytes, again, "wire encoding must be canonical");
 }
 
 #[test]
 fn q_call_with_query_ref_expr() {
     let op: CallOp = q!(sc();
-        call process(qref(0, sc().as_ref(), ["[0].id"])?, 100)
+        call process(qref(0, sc().as_ref(), [crate::val::NavStepInput::Index(0), crate::val::NavStepInput::Key("id".to_owned())]).expect("qref resolves"), 100)
     );
     assert_eq!(op.call, "process");
     assert_eq!(op.params.len(), 2);
@@ -940,13 +949,16 @@ fn q_call_with_query_ref_expr() {
 fn q_call_composes_into_batch() {
     let mut b = Batch::new();
     b.op("p", q!(sc(); call my_proc(1, "x")));
-    let qv = b.build().to_query_value().unwrap();
-    let call_name = qv
-        .get("queries")
-        .and_then(|q| q.get("p"))
-        .and_then(|e| e.get("call"))
-        .and_then(|v| v.as_str());
-    assert_eq!(call_name, Some("my_proc"));
+    // FK1: alias `p` maps to declaration-order slot 0; the entry's op must
+    // be the typed `Call` with the expected function name.
+    let request = b.build();
+    let shamir_query_types::batch::BatchOp::Call(call) = &request.queries[&OpSlot(0)].op else {
+        panic!(
+            "expected a typed Call op, got {:?}",
+            request.queries[&OpSlot(0)].op
+        );
+    };
+    assert_eq!(call.call, "my_proc");
 }
 
 // ── insert with trailing comma in doc ────────────────────────────

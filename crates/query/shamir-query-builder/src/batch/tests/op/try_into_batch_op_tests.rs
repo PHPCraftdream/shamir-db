@@ -49,7 +49,7 @@ fn scope() -> Rc<dyn FieldResolver> {
 fn feq(
     field: &str,
     value: impl Into<shamir_query_types::filter::FilterValue>,
-) -> crate::filter::Filter {
+) -> shamir_query_types::filter::Filter {
     filter::eq(scope().as_ref(), field, value).expect("field resolved")
 }
 

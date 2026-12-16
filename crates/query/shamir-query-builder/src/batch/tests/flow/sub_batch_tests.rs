@@ -58,7 +58,7 @@ fn sub_batch_builds_batchop_batch() {
 
     // Bind slot 0 carries a literal.
     let mut bind = new_map();
-    bind.insert("0".to_string(), FilterValue::Int(42));
+    bind.insert(BindingSlot(0), FilterValue::Int(42));
 
     let mut outer = Batch::new();
     outer.sub_batch("proc", inner_req.clone(), bind.clone());
@@ -94,7 +94,7 @@ fn sub_batch_bind_with_query_ref() {
         .field(scope().as_ref(), [key("id")])
         .expect("field resolved");
     let mut bind = new_map();
-    bind.insert("0".to_string(), uid_ref.clone());
+    bind.insert(BindingSlot(0), uid_ref.clone());
 
     outer.sub_batch("proc", inner_req, bind);
     let req = outer.build();
@@ -103,7 +103,7 @@ fn sub_batch_bind_with_query_ref() {
     let entry = req.queries.get(&OpSlot(1)).expect("entry `proc` missing");
     match &entry.op {
         BatchOp::Batch(sub) => {
-            let got = sub.bind.get("0").expect("bind slot 0 missing");
+            let got = sub.bind.get(&BindingSlot(0)).expect("bind slot 0 missing");
             assert_eq!(
                 *got, uid_ref,
                 "bind value must be the query-ref FilterValue"

@@ -1,8 +1,39 @@
-use crate::wire::schema_migration::{SchemaMigration, SchemaMigrationSet};
 use shamir_query_types::admin::types::schema_migration::{SchemaMigrationError, SchemaMigrationOp};
 use shamir_query_types::batch::BatchOp;
 use shamir_query_types::read::{FieldId, IdPath};
 use shamir_query_types::write::DVal;
+
+use crate::dict::{DictError, FieldResolver};
+use crate::wire::schema_migration::{SchemaMigration, SchemaMigrationSet};
+
+// ── dictionary scope ────────────────────────────────────────────────
+
+/// Deterministic test dictionary (FNV-1a spelling → stable nonzero id).
+#[derive(Debug, Clone, Copy, Default)]
+struct TestDict;
+
+fn fid(name: &str) -> FieldId {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in name.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    FieldId::new(hash).expect("FNV-1a hash must be nonzero")
+}
+
+impl FieldResolver for TestDict {
+    fn field(&self, name: &str) -> Result<FieldId, DictError> {
+        Ok(fid(name))
+    }
+}
+
+fn sc() -> &'static dyn FieldResolver {
+    &TestDict
+}
+
+fn id_path(segments: &[&str]) -> IdPath {
+    IdPath::new(segments.iter().map(|s| fid(s)).collect()).expect("nonempty path")
+}
 
 fn body(
     id: &str,
@@ -66,7 +97,7 @@ fn functional_index_op(functional_op: &str, args: Option<Vec<DVal>>) -> BatchOp 
 /// One migration body carrying a single functional `create_index`.
 fn functional_body(
     functional_op: &str,
-    args: Option<Vec<QueryValue>>,
+    args: Option<Vec<DVal>>,
 ) -> Result<
     shamir_query_types::admin::types::schema_migration::SchemaMigrationBody,
     SchemaMigrationError,

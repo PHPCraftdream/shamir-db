@@ -46,6 +46,12 @@ fn scope() -> Rc<dyn FieldResolver> {
     Rc::new(TestDict)
 }
 
+/// Encode through the canonical numeric wire codec (named msgpack refuses
+/// `FieldId`).
+fn wire_bytes<T: serde::Serialize>(value: &T) -> Vec<u8> {
+    shamir_query_types::wire::codec::wire_encode(value).expect("wire encode")
+}
+
 fn key(name: &str) -> NavStepInput {
     NavStepInput::Key(name.to_string())
 }
@@ -63,15 +69,18 @@ fn q(table: &str) -> Query {
 fn owned_request_matches_reusable_borrowed_request_and_moves_insert_payload() {
     let mut batch = Batch::named("owned");
     let payload = String::from("allocation-identity");
-    batch.insert(
-        "items",
-        write::insert("items").row(doc().set("body", payload).unwrap()),
-    );
-    let first = rmp_serde::to_vec_named(&batch.try_build().unwrap()).unwrap();
-    let second = rmp_serde::to_vec_named(&batch.try_build().unwrap()).unwrap();
+    batch
+        .try_insert(
+            "items",
+            write::insert("items").row(doc().set("body", payload).unwrap()),
+            scope().as_ref(),
+        )
+        .unwrap();
+    let first = wire_bytes(&batch.try_build().unwrap());
+    let second = wire_bytes(&batch.try_build().unwrap());
     let owned = batch.try_into_request().unwrap();
     assert_eq!(first, second);
-    assert_eq!(first, rmp_serde::to_vec_named(&owned).unwrap());
+    assert_eq!(first, wire_bytes(&owned));
     // The row must land as one id-keyed storage record carrying the payload.
     match &owned.queries[&OpSlot(0)].op {
         BatchOp::Insert(insert) => {
@@ -402,9 +411,7 @@ fn update_entry() {
     let upd = write::update("users")
         .where_(filter::eq(scope().as_ref(), "id", 1).expect("field resolved"))
         .set(doc().set("name", "Bob").unwrap())
-        .scoped(scope())
-        .build()
-        .unwrap();
+        .scoped(scope());
     b.try_update("upd", upd).unwrap();
     let req = b.build();
     match &req.queries[&OpSlot(0)].op {
@@ -422,9 +429,7 @@ fn upsert_entry() {
     let ups = write::upsert("cache")
         .key_scalar("k1")
         .value(doc().set("v", 42).unwrap())
-        .scoped(scope())
-        .build()
-        .unwrap();
+        .scoped(scope());
     b.try_upsert("ups", ups).unwrap();
     let req = b.build();
     match &req.queries[&OpSlot(0)].op {
@@ -440,15 +445,16 @@ fn upsert_entry() {
 fn delete_entry() {
     let mut b = Batch::new();
     let del = write::delete("sessions")
-        .where_(filter::eq(scope().as_ref(), "expired", true).expect("field resolved"))
-        .build()
-        .unwrap();
+        .where_(filter::eq(scope().as_ref(), "expired", true).expect("field resolved"));
     b.try_delete("del", del).unwrap();
     let req = b.build();
     match &req.queries[&OpSlot(0)].op {
         BatchOp::Delete(op) => {
             assert_eq!(op.delete_from.table, "sessions");
-            assert!(op.where_clause.is_some());
+            assert!(matches!(
+                op.where_clause,
+                shamir_query_types::filter::Filter::Eq { .. }
+            ));
         }
         other => panic!("expected delete, got {other:?}"),
     }
@@ -595,7 +601,6 @@ fn try_build_finds_query_ref_inside_select_function_args() {
     b.try_query(
         "orders",
         q("orders").select([crate::select::func(
-            "matches_user",
             "strings/upper",
             [qref_all(9)],
             0,
@@ -740,8 +745,10 @@ fn batch_request_round_trip() {
     )
     .unwrap();
     let req = b.build();
-    let bytes = rmp_serde::to_vec_named(&req).unwrap();
-    let req2: shamir_query_types::batch::BatchRequest = rmp_serde::from_slice(&bytes).unwrap();
+    // FK1: FieldId only serializes under the numeric wire codec.
+    let bytes = shamir_query_types::wire::codec::wire_encode(&req).unwrap();
+    let req2: shamir_query_types::batch::BatchRequest =
+        shamir_query_types::wire::codec::wire_decode(&bytes).unwrap();
     assert_eq!(req.name, req2.name);
     assert_eq!(req.id, req2.id);
     assert_eq!(req.transactional, req2.transactional);
@@ -797,7 +804,7 @@ fn into_batch_op_insert_op() {
         .row(doc().set("a", 1).unwrap())
         .build(scope().as_ref())
         .unwrap();
-    let batch_op = op.into_batch_op();
+    let batch_op = shamir_query_types::batch::BatchOp::from(op);
     match batch_op {
         shamir_query_types::batch::BatchOp::Insert(_) => {}
         _ => panic!("expected Insert"),
@@ -812,7 +819,7 @@ fn into_batch_op_update_op() {
         .scoped(scope())
         .build()
         .unwrap();
-    let batch_op = op.into_batch_op();
+    let batch_op = shamir_query_types::batch::BatchOp::from(op);
     match batch_op {
         shamir_query_types::batch::BatchOp::Update(_) => {}
         _ => panic!("expected Update"),
@@ -827,7 +834,7 @@ fn into_batch_op_set_op() {
         .scoped(scope())
         .build()
         .unwrap();
-    let batch_op = op.into_batch_op();
+    let batch_op = shamir_query_types::batch::BatchOp::from(op);
     match batch_op {
         shamir_query_types::batch::BatchOp::Set(_) => {}
         _ => panic!("expected Set"),
@@ -840,7 +847,7 @@ fn into_batch_op_delete_op() {
         .where_(filter::eq(scope().as_ref(), "id", 1).expect("field resolved"))
         .build()
         .unwrap();
-    let batch_op = op.into_batch_op();
+    let batch_op = shamir_query_types::batch::BatchOp::from(op);
     match batch_op {
         shamir_query_types::batch::BatchOp::Delete(_) => {}
         _ => panic!("expected Delete"),

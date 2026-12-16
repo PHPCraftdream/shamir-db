@@ -147,7 +147,7 @@ impl Batch {
         let declared = self.queries.len() as u64;
         for (ordinal, (alias, entry)) in self.queries.iter().enumerate() {
             let own = OpSlot(ordinal as u64);
-            let mut check = |slot: OpSlot| -> Result<(), BuildError> {
+            let check = |slot: OpSlot| -> Result<(), BuildError> {
                 if slot == own {
                     return Err(BuildError::SelfReference {
                         alias: alias.clone(),

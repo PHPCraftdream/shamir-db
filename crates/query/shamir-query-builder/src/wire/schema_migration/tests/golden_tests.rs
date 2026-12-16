@@ -151,11 +151,14 @@ fn request_id_is_excluded_from_canonical_body() {
 #[test]
 fn msgpack_round_trip_preserves_checksum_and_nested_binary_values() {
     // Serde round-trip is the wire-format subject; DDL construction remains typed.
-    use shamir_types::types::value::QueryValue;
-    let nested = QueryValue::List(vec![
-        QueryValue::Map(shamir_collections::new_map()),
-        QueryValue::Bin(vec![0, 255, 1]),
-        QueryValue::List(vec![QueryValue::Bin(vec![4, 5])]),
+    // `one_of` carries literal `DVal`s (ID-based grammar), so the nested
+    // coverage uses array/binary literals instead of the old named
+    // `QueryValue::List`/`Bin`/`Map` shapes.
+    use shamir_query_types::write::DVal;
+    let nested = DVal::Array(vec![
+        DVal::Array(Vec::new()),
+        DVal::Binary(vec![0, 255, 1]),
+        DVal::Array(vec![DVal::Binary(vec![4, 5])]),
     ]);
     // Nested values travel through the schema constraint `one_of`: functional index
     // arguments are refused by admission and cannot carry this coverage.

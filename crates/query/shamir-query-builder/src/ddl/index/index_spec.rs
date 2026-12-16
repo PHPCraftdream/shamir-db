@@ -236,8 +236,8 @@ impl IndexSpec {
             ),
         };
 
-        let fields = resolve(scope, fields)?;
-        let include = resolve(scope, include)?;
+        let fields = resolve(scope, &fields)?;
+        let include = resolve(scope, &include)?;
         Ok(CreateIndexOp {
             create_index: name,
             table,

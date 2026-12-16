@@ -1,7 +1,6 @@
 //! Tests for the `filter!` proc-macro.
 
 use shamir_query_types::filter::Filter;
-use shamir_types::mpack;
 
 use std::rc::Rc;
 
@@ -28,16 +27,19 @@ impl FieldResolver for TestDict {
     }
 }
 
-fn sc() -> &'static dyn FieldResolver {
-    &TestDict
+fn sc() -> Rc<dyn FieldResolver> {
+    Rc::new(TestDict)
 }
 
 /// Scoped leaf builders (unwrapped — the scope always resolves).
 macro_rules! scoped_leaf {
     ($name:ident) => {
         #[allow(non_snake_case)]
-        fn $name(field: &str, value: impl Into<shamir_query_types::filter::FilterValue>) -> Filter {
-            filter_mod::$name(sc(), field, value).expect("field resolved")
+        fn $name(
+            field: impl IntoFieldPath,
+            value: impl Into<shamir_query_types::filter::FilterValue>,
+        ) -> Filter {
+            filter_mod::$name(sc().as_ref(), field, value).expect("field resolved")
         }
     };
 }
@@ -51,61 +53,83 @@ scoped_leaf!(like);
 scoped_leaf!(ilike);
 scoped_leaf!(regex);
 scoped_leaf!(contains);
-scoped_leaf!(contains_any);
-scoped_leaf!(contains_all);
-scoped_leaf!(in_);
-scoped_leaf!(not_in);
-scoped_leaf!(between);
+
+/// Array-membership leaves: values travel as an iterator of filter values.
+macro_rules! scoped_values_leaf {
+    ($name:ident) => {
+        #[allow(non_snake_case)]
+        fn $name(
+            field: impl IntoFieldPath,
+            values: impl IntoIterator<Item = impl Into<shamir_query_types::filter::FilterValue>>,
+        ) -> Filter {
+            filter_mod::$name(sc().as_ref(), field, values).expect("field resolved")
+        }
+    };
+}
+scoped_values_leaf!(contains_any);
+scoped_values_leaf!(contains_all);
+scoped_values_leaf!(in_);
+scoped_values_leaf!(not_in);
 
 #[allow(non_snake_case)]
-fn is_null(field: &str) -> Filter {
-    is_null(sc(), field).expect("field resolved")
+fn between(
+    field: impl IntoFieldPath,
+    from: impl Into<shamir_query_types::filter::FilterValue>,
+    to: impl Into<shamir_query_types::filter::FilterValue>,
+) -> Filter {
+    filter_mod::between(sc().as_ref(), field, from, to).expect("field resolved")
 }
 
 #[allow(non_snake_case)]
-fn is_not_null(field: &str) -> Filter {
-    is_not_null(sc(), field).expect("field resolved")
+fn is_null(field: impl IntoFieldPath) -> Filter {
+    filter_mod::is_null(sc().as_ref(), field).expect("field resolved")
 }
 
 #[allow(non_snake_case)]
-fn exists(field: &str) -> Filter {
-    exists(sc(), field).expect("field resolved")
+fn is_not_null(field: impl IntoFieldPath) -> Filter {
+    filter_mod::is_not_null(sc().as_ref(), field).expect("field resolved")
 }
 
 #[allow(non_snake_case)]
-fn not_exists(field: &str) -> Filter {
-    not_exists(sc(), field).expect("field resolved")
+fn exists(field: impl IntoFieldPath) -> Filter {
+    filter_mod::exists(sc().as_ref(), field).expect("field resolved")
+}
+
+#[allow(non_snake_case)]
+fn not_exists(field: impl IntoFieldPath) -> Filter {
+    filter_mod::not_exists(sc().as_ref(), field).expect("field resolved")
 }
 
 #[allow(non_snake_case)]
 fn computed(
     op: &str,
-    field: &str,
+    field: impl IntoFieldPath,
     cmp: &str,
     value: impl Into<shamir_query_types::filter::FilterValue>,
 ) -> Filter {
-    computed(sc(), op, field, cmp, value).expect("field resolved")
+    filter_mod::computed(sc().as_ref(), op, field, cmp, value).expect("field resolved")
 }
 
 #[allow(non_snake_case)]
 fn computed_with_args(
     op: &str,
-    field: &str,
+    field: impl IntoFieldPath,
     args: impl IntoIterator<Item = shamir_query_types::filter::FilterValue>,
     cmp: &str,
     value: impl Into<shamir_query_types::filter::FilterValue>,
 ) -> Filter {
-    computed_with_args(sc(), op, field, args, cmp, value).expect("field resolved")
+    filter_mod::computed_with_args(sc().as_ref(), op, field, args, cmp, value)
+        .expect("field resolved")
 }
 
 #[allow(non_snake_case)]
-fn fts(field: &str, query: &str, mode: &str) -> Filter {
-    filter_mod::fts(sc(), field, query, mode).expect("field resolved")
+fn fts(field: impl IntoFieldPath, query: &str, mode: &str) -> Filter {
+    filter_mod::fts(sc().as_ref(), field, query, mode).expect("field resolved")
 }
 
 #[allow(non_snake_case)]
-fn vector_similarity(field: &str, query: Vec<f32>, k: u32) -> Filter {
-    vector_similarity(sc(), field, query, k).expect("field resolved")
+fn vector_similarity(field: impl IntoFieldPath, query: Vec<f32>, k: u32) -> Filter {
+    filter_mod::vector_similarity(sc().as_ref(), field, query, k).expect("field resolved")
 }
 
 // The `filter!` proc-macro is re-exported at the crate root.
@@ -260,25 +284,21 @@ fn filter_complex_spec_example() {
 #[test]
 fn filter_wire_msgpack_snapshot() {
     let f = filter!(sc(); status == "active" && age > 18).unwrap();
-    let bytes = rmp_serde::to_vec_named(&f).expect("serialize");
-    let got: shamir_types::types::value::QueryValue =
-        rmp_serde::from_slice(&bytes).expect("decode");
-    let expected = mpack!({
-        "op": "and",
-        "filters": [
-            {
-                "op": "eq",
-                "field": ["status"],
-                "value": "active"
-            },
-            {
-                "op": "gt",
-                "field": ["age"],
-                "value": 18
-            }
-        ]
-    });
-    assert_eq!(got, expected);
+    // FK1: fields travel as numeric ids — the named-msgpack snapshot is
+    // replaced by the canonical numeric wire codec with exact typed `Filter`
+    // equality against the hand-built expected filter (same assertion
+    // strength; the numeric ids for `status`/`age` are the FNV-1a ids of
+    // this test dictionary).
+    let bytes = shamir_query_types::wire::codec::wire_encode(&f).expect("encode");
+    let got: Filter = shamir_query_types::wire::codec::wire_decode(&bytes).expect("decode");
+    let expected = filter_mod::and([eq("status", "active"), gt("age", 18)]);
+    assert_eq!(got, expected, "wire shape mismatch");
+    let again = shamir_query_types::wire::codec::wire_encode(&got).expect("re-encode");
+    assert_eq!(bytes, again, "wire encoding must be canonical");
+    // The textual spellings must never travel.
+    let text = String::from_utf8_lossy(&bytes).to_string();
+    assert!(!text.contains("status"), "textual keys must not travel");
+    assert!(!text.contains("age"), "textual keys must not travel");
 }
 
 // ── predicate-call forms ──────────────────────────────────────────

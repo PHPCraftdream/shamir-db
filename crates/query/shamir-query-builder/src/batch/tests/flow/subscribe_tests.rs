@@ -2,6 +2,7 @@ use shamir_collections::TMap;
 use shamir_query_types::batch::{BatchOp, BatchPlanner, SubBatchOp};
 use shamir_query_types::call::CallOp;
 use shamir_query_types::filter::FilterValue;
+use shamir_query_types::read::FieldId;
 use shamir_query_types::subscribe::{DeliverMode, EventMask};
 use shamir_query_types::TableRef;
 

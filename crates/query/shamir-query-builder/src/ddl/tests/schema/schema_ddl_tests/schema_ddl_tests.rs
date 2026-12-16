@@ -436,7 +436,10 @@ fn create_index_functional_with_args() {
             scope().as_ref(),
             vec!["price".to_string()],
             "mod",
-            vec![mpack!(10), mpack!("base")],
+            vec![
+                shamir_query_types::write::DVal::Int(10),
+                shamir_query_types::write::DVal::String("base".to_string()),
+            ],
         )
         .unwrap();
     let back = unwrap_create_index(wire_roundtrip(&op));
@@ -611,7 +614,10 @@ fn field_one_of_wire() {
         .rule(
             ddl::field(["status"])
                 .string()
-                .one_of(vec![mpack!("active"), mpack!("archived")]),
+                .one_of(vec![
+                    shamir_query_types::write::DVal::String("active".to_string()),
+                    shamir_query_types::write::DVal::String("archived".to_string()),
+                ]),
         )
         .build(scope().as_ref())
         .unwrap();

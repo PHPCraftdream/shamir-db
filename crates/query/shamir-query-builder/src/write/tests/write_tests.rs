@@ -149,7 +149,7 @@ fn doc_set_expr_fn_call() {
                 assert_eq!(
                     args,
                     &[shamir_query_types::filter::FilterValue::FieldRef {
-                        target: src(&["email"]),
+                        path: src(&["email"]),
                     }][..]
                 );
             }
@@ -165,10 +165,8 @@ fn doc_set_expr_field_ref() {
     let d = doc().set("copy", source).unwrap().build(sc()).unwrap();
     match d {
         DVal::Map(m) => match m.get(&fid("copy")) {
-            Some(DVal::Executable(shamir_query_types::filter::FilterValue::FieldRef {
-                target,
-            })) => {
-                assert_eq!(target, &src(&["source"]));
+            Some(DVal::Executable(shamir_query_types::filter::FilterValue::FieldRef { path })) => {
+                assert_eq!(path, &src(&["source"]));
             }
             other => panic!("expected executable field ref, got {other:?}"),
         },
@@ -353,7 +351,7 @@ fn insert_no_idmsgpack_absent_in_wire() {
     };
     assert!(op.records_idmsgpack.is_empty());
     let bytes = rmp_serde::to_vec_named(&op).unwrap();
-    let j: QueryValue = rmp_serde::from_slice(&bytes).unwrap();
+    let j: serde_json::Value = rmp_serde::from_slice(&bytes).unwrap();
     assert!(
         j.get("records_idmsgpack").is_none(),
         "must be absent when empty"
@@ -393,7 +391,7 @@ fn update_with_returning_all() {
         .scoped(scope())
         .build()
         .unwrap();
-    let select = op.select.expect("select present");
+    let select = op.select.clone().expect("select present");
     assert_eq!(select.return_mode, UpdateReturnMode::All);
     assert!(select.fields.is_none());
     wire_round_trip(&op);
@@ -409,7 +407,7 @@ fn update_with_returning_fields() {
         .scoped(scope())
         .build()
         .unwrap();
-    let select = op.select.expect("select present");
+    let select = op.select.clone().expect("select present");
     assert_eq!(select.return_mode, UpdateReturnMode::Changed);
     assert_eq!(
         select.fields,
@@ -519,7 +517,7 @@ fn delete_basic() {
         .unwrap();
     assert_eq!(op.delete_from.table, "sessions");
     let shamir_query_types::filter::Filter::Eq { field, value } =
-        op.where_clause.as_ref().expect("where clause")
+        &op.where_clause
     else {
         panic!("expected Eq filter");
     };
@@ -547,7 +545,7 @@ fn delete_complex_where() {
     assert_eq!(op.delete_from.table, "users");
     // The where clause is an And with two children.
     let shamir_query_types::filter::Filter::And { filters } =
-        op.where_clause.as_ref().expect("where clause")
+        &op.where_clause
     else {
         panic!("expected And filter");
     };

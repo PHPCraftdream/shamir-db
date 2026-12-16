@@ -240,10 +240,10 @@ fn test_expr_as_field_arithmetic() {
         expr_as(
             SelectExpr::Mul {
                 left: Box::new(SelectExpr::Field {
-                    path: vec!["price".to_string()],
+                    path: FieldTarget::Source(id_path(&["price"])),
                 }),
                 right: Box::new(SelectExpr::Field {
-                    path: vec!["qty".to_string()],
+                    path: FieldTarget::Source(id_path(&["qty"])),
                 }),
             },
             1,
@@ -251,10 +251,10 @@ fn test_expr_as_field_arithmetic() {
         SelectItem::Expression {
             expr: SelectExpr::Mul {
                 left: Box::new(SelectExpr::Field {
-                    path: vec!["price".to_string()],
+                    path: FieldTarget::Source(id_path(&["price"])),
                 }),
                 right: Box::new(SelectExpr::Field {
-                    path: vec!["qty".to_string()],
+                    path: FieldTarget::Source(id_path(&["qty"])),
                 }),
             },
             alias: OutputSlot(1),

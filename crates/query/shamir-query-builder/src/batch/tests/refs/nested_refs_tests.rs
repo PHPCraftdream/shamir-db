@@ -10,7 +10,7 @@ use std::rc::Rc;
 use shamir_collections::{new_map, TMap};
 use shamir_query_types::batch::BatchOp;
 use shamir_query_types::filter::FilterValue;
-use shamir_query_types::read::{FieldId, IdPath, OpSlot};
+use shamir_query_types::read::{BindingSlot, FieldId, IdPath, OpSlot};
 
 use crate::batch::build_error::BuildError;
 use crate::batch::Batch;
@@ -98,7 +98,7 @@ fn rv_query_builder_f3ed5a33_for_each_inner_internal_refs_accepted() {
 
     let mut outer = Batch::new();
     let over: FilterValue = param(0);
-    outer.for_each("loop", over, "row", inner.build());
+    outer.for_each("loop", over, 0, inner.build());
 
     outer
         .try_build()
@@ -110,8 +110,8 @@ fn rv_query_builder_f3ed5a33_for_each_inner_internal_refs_accepted() {
 fn rv_query_builder_f3ed5a33_bind_outer_ref_still_validated() {
     // A bind value IS a planner-counted outer-dependency position: a
     // reference to an unknown outer slot must still error.
-    let mut bind: TMap<String, FilterValue> = new_map();
-    bind.insert("x".to_string(), qref_key(9, "id"));
+    let mut bind: TMap<BindingSlot, FilterValue> = new_map();
+    bind.insert(BindingSlot(0), qref_key(9, "id"));
 
     let mut outer = Batch::new();
     outer.sub_batch("proc", Batch::new().build(), bind);
@@ -129,9 +129,9 @@ fn rv_query_builder_f3ed5a33_batch_op_arm_is_typed_not_fallback() {
     // through the new typed arm (sanity that discovery still sees bind).
     let mut outer = Batch::new();
     let user = outer.try_query("user", q("users")).unwrap();
-    let mut bind: TMap<String, FilterValue> = new_map();
+    let mut bind: TMap<BindingSlot, FilterValue> = new_map();
     bind.insert(
-        "uid".to_string(),
+        BindingSlot(0),
         user.first()
             .field(
                 scope().as_ref(),

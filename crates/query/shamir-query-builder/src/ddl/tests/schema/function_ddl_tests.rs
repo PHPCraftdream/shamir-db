@@ -13,7 +13,7 @@ use crate::write::BuilderError;
 
 use crate::ddl::tests::helpers::roundtrip;
 
-use shamir_query_types::read::{FieldId, IdPath};
+use shamir_query_types::read::{FieldId, IdPath, OpSlot};
 use std::rc::Rc;
 
 /// Deterministic test dictionary (FNV-1a spelling → stable nonzero id).
@@ -266,10 +266,14 @@ fn builder_composes_with_batch() {
     );
     let req = batch.build();
     assert_eq!(req.queries.len(), 4);
-    assert!(req.queries["db"].op.is_admin());
-    assert!(req.queries["repo"].op.is_admin());
-    assert!(req.queries["tbl"].op.is_admin());
-    assert!(req.queries["idx"].op.is_admin());
+    // FK1: aliases are presentation-only — entries are indexed by typed
+    // `OpSlot` in declaration order (db→0, repo→1, tbl→2, idx→3).
+    for slot in 0..4u64 {
+        assert!(
+            req.queries[&OpSlot(slot)].op.is_admin(),
+            "slot {slot} must carry the admin op"
+        );
+    }
 }
 
 // ============================================================================

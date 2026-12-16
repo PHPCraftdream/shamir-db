@@ -1,6 +1,7 @@
 use std::rc::Rc;
 
 use shamir_query_types::admin::GroupRef;
+use shamir_query_types::read::FieldId;
 
 use crate::batch::Batch;
 use crate::ddl;

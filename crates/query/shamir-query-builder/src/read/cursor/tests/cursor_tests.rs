@@ -1,11 +1,47 @@
+use std::rc::Rc;
+
+use shamir_query_types::read::{FieldId, ReadQuery};
 use shamir_query_types::wire::{CursorId, DbRequest, CURRENT_QUERY_LANG_VERSION};
 
 use crate::cursor::{cancel_cursor, create_cursor, create_cursor_with_version, fetch_next};
+use crate::dict::{DictError, FieldResolver};
 use crate::query::Query;
+
+// ── dictionary scope ────────────────────────────────────────────────
+
+/// Deterministic test dictionary: every spelling maps to a stable nonzero
+/// `FieldId` (FNV-1a) — no network I/O.
+#[derive(Debug, Clone, Copy, Default)]
+struct TestDict;
+
+fn fid(name: &str) -> FieldId {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in name.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    FieldId::new(hash).expect("FNV-1a hash must be nonzero")
+}
+
+impl FieldResolver for TestDict {
+    fn field(&self, name: &str) -> Result<FieldId, DictError> {
+        Ok(fid(name))
+    }
+}
+
+fn scope() -> Rc<dyn FieldResolver> {
+    Rc::new(TestDict)
+}
+
+/// Fresh query builder bound to the test dictionary scope (FK1: `.with_scope`
+/// is the explicit lowering step).
+fn q(table: &str) -> Query {
+    Query::from(table).with_scope(scope())
+}
 
 #[test]
 fn create_cursor_builds_expected_request() {
-    let req = create_cursor("app", Query::from("users"), 50);
+    let req = create_cursor("app", q("users").build().unwrap(), 50);
     match req {
         DbRequest::CreateCursor {
             query_version,
@@ -16,7 +52,10 @@ fn create_cursor_builds_expected_request() {
             assert_eq!(query_version, CURRENT_QUERY_LANG_VERSION);
             assert_eq!(db, "app");
             assert_eq!(page_size, 50);
-            assert_eq!(query.from, Query::from("users").build().unwrap().from);
+            assert_eq!(
+                query.from,
+                q("users").build().unwrap().from
+            );
         }
         other => panic!("expected DbRequest::CreateCursor, got {other:?}"),
     }
@@ -24,11 +63,11 @@ fn create_cursor_builds_expected_request() {
 
 #[test]
 fn create_cursor_matches_hand_constructed_request() {
-    let built = create_cursor("app", Query::from("users"), 50);
+    let built = create_cursor("app", q("users").build().unwrap(), 50);
     let expected = DbRequest::CreateCursor {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "app".to_string(),
-        query: Query::from("users").build().unwrap(),
+        query: q("users").build().unwrap(),
         page_size: 50,
     };
 
@@ -39,7 +78,7 @@ fn create_cursor_matches_hand_constructed_request() {
 
 #[test]
 fn create_cursor_with_version_pins_explicit_version() {
-    let req = create_cursor_with_version(1, "app", Query::from("users"), 10);
+    let req = create_cursor_with_version(1, "app", q("users").build().unwrap(), 10);
     match req {
         DbRequest::CreateCursor { query_version, .. } => assert_eq!(query_version, 1),
         other => panic!("expected DbRequest::CreateCursor, got {other:?}"),

@@ -431,7 +431,7 @@ fn try_build_is_byte_identical_to_build_for_valid_inputs() {
     ];
 
     for mk in &builders {
-        let build_op = mk().build(sc());
+        let build_op = mk().build(sc()).expect("build accepted");
         let try_op = mk()
             .try_build(sc())
             .expect("expected try_build() to accept");
@@ -453,7 +453,8 @@ fn explicit_btree_index_type_is_preserved_through_try_build() {
         create_index("idx", "users")
             .field("email")
             .index_type("btree")
-            .build(sc()),
+            .build(sc())
+            .expect("build accepted"),
     );
     assert_eq!(build_op.index_type.as_deref(), Some("btree"));
 

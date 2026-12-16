@@ -87,6 +87,7 @@ impl Query {
 
     /// Start a query targeting `table` in an explicit `repo`.
     pub fn with_repo(repo: impl Into<String>, table: impl Into<String>) -> Self {
+        let table = table.into();
         Self {
             from: TableRef::with_repo(repo, table.clone()),
             ..Self::from(table)
@@ -222,18 +223,14 @@ impl Query {
 
     /// Append an ascending order-by item.
     pub fn order_by_asc(self, field: impl IntoFieldPath) -> Self {
-        self.push_order(
-            dict::field_target(self.conds.scope.as_ref(), field),
-            OrderDirection::Asc,
-        )
+        let target = dict::field_target(self.conds.scope.as_ref(), field);
+        self.push_order(target, OrderDirection::Asc)
     }
 
     /// Append a descending order-by item.
     pub fn order_by_desc(self, field: impl IntoFieldPath) -> Self {
-        self.push_order(
-            dict::field_target(self.conds.scope.as_ref(), field),
-            OrderDirection::Desc,
-        )
+        let target = dict::field_target(self.conds.scope.as_ref(), field);
+        self.push_order(target, OrderDirection::Desc)
     }
 
     fn push_order(

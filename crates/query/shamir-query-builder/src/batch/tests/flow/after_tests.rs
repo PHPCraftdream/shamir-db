@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use crate::write::Doc;
 use shamir_query_types::batch::QueryEntry;
-use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::{FieldId, OpSlot};
 use shamir_query_types::write::DVal;
 
 use crate::batch::{Batch, BuildError, Handle};

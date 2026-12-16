@@ -159,7 +159,7 @@ fn parameter_inputs_do_not_create_query_dependencies() {
     assert!(
         plan.stages[0]
             .iter()
-            .all(|s| plan.dependencies[&s].is_empty()),
+            .all(|s| plan.dependencies[s].is_empty()),
         "parameters must not create data-flow edges"
     );
 }

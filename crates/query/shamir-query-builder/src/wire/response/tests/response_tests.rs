@@ -8,10 +8,46 @@ use shamir_query_types::write::InsertedRecord;
 use shamir_types::mpack;
 use shamir_types::types::value::QueryValue;
 
+use std::rc::Rc;
+
+use shamir_query_types::read::{FieldId, ReadQuery};
+
 use crate::batch::Batch;
 use crate::batch::Handle;
+use crate::dict::{DictError, FieldResolver};
+use crate::query::Query;
 use crate::response::{BatchResponseExt, ResponseError};
-use crate::Query;
+
+// ── dictionary scope ────────────────────────────────────────────────
+
+/// Deterministic test dictionary (FNV-1a spelling → stable nonzero id).
+#[derive(Debug, Clone, Copy, Default)]
+struct TestDict;
+
+fn fid(name: &str) -> FieldId {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in name.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    FieldId::new(hash).expect("FNV-1a hash must be nonzero")
+}
+
+impl FieldResolver for TestDict {
+    fn field(&self, name: &str) -> Result<FieldId, DictError> {
+        Ok(fid(name))
+    }
+}
+
+fn scope() -> Rc<dyn FieldResolver> {
+    Rc::new(TestDict)
+}
+
+/// Fresh query builder bound to the test dictionary scope, built into the
+/// wire-ready `ReadQuery` (FK1: `Batch::query` takes `Into<ReadQuery>`).
+fn q(table: &str) -> ReadQuery {
+    Query::from(table).with_scope(scope()).build().unwrap()
+}
 
 // ============================================================================
 // Helpers: build test fixtures using QueryValue directly
@@ -264,7 +300,7 @@ fn row_as_missing_slot() {
 #[test]
 fn get_via_handle() {
     let mut b = Batch::new();
-    let h = b.query("users", Query::from("users"));
+    let h = b.query("users", q("users"));
 
     let results = results_map([(0, vec![record(mpack!({"id": 1, "name": "Alice"}))])]);
     let resp = batch_resp(results, vec![vec![OpSlot(0)]], None);
@@ -276,7 +312,7 @@ fn get_via_handle() {
 #[test]
 fn get_rows_via_handle() {
     let mut b = Batch::new();
-    let h = b.query("orders", Query::from("orders"));
+    let h = b.query("orders", q("orders"));
 
     let results = results_map([(
         0,
@@ -294,7 +330,7 @@ fn get_rows_via_handle() {
 #[test]
 fn get_as_via_handle() {
     let mut b = Batch::new();
-    let h = b.query("users", Query::from("users"));
+    let h = b.query("users", q("users"));
 
     let results = results_map([(0, vec![record(mpack!({"id": 5, "name": "Eve"}))])]);
     let resp = batch_resp(results, vec![], None);
@@ -313,7 +349,7 @@ fn get_as_via_handle() {
 #[test]
 fn get_via_handle_absent() {
     let mut b = Batch::new();
-    let h = b.query("missing", Query::from("missing"));
+    let h = b.query("missing", q("missing"));
 
     let resp = batch_resp(TMap::default(), vec![], None);
 
@@ -342,7 +378,7 @@ fn is_committed_true_when_no_transaction() {
 fn is_committed_true_when_tx_committed() {
     let tx = TransactionInfo {
         tx_id: 42,
-        status: "committed".to_owned(),
+        status: shamir_query_types::batch::TransactionStatus::Committed,
         snapshot_version: Some(100),
         commit_version: Some(101),
         visibility: Some(shamir_query_types::batch::VisibilityState::Visible),
@@ -364,7 +400,7 @@ fn is_committed_true_when_tx_committed() {
 fn is_committed_false_when_tx_aborted() {
     let tx = TransactionInfo {
         tx_id: 7,
-        status: "aborted".to_owned(),
+        status: shamir_query_types::batch::TransactionStatus::Aborted,
         snapshot_version: None,
         commit_version: None,
         visibility: None,

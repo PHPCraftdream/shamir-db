@@ -42,7 +42,10 @@ fn dictionary_ids_are_stable() {
     assert_eq!(id_of("a"), id_of("a"));
 }
 
-fn feq(field: &str, value: impl Into<shamir_query_types::filter::FilterValue>) -> filter::Filter {
+fn feq(
+    field: &str,
+    value: impl Into<shamir_query_types::filter::FilterValue>,
+) -> shamir_query_types::filter::Filter {
     filter::eq(scope().as_ref(), field, value).expect("field resolved")
 }
 

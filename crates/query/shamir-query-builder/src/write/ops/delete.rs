@@ -42,6 +42,7 @@ impl Delete {
 
     /// Create a delete targeting `table` in a specific `repo`.
     pub fn with_repo(repo: impl Into<String>, table: impl Into<String>) -> Self {
+        let table = table.into();
         Self {
             table_ref: TableRef::with_repo(repo, table.clone()),
             ..Self::from_table(table)
