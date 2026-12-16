@@ -199,10 +199,9 @@ fn query_result_value_resolution_is_request_directed() {
     let encoded_nil = wire_encode(&present_nil).unwrap();
     let mut decoded_nil = wire_decode::<QueryResult>(&encoded_nil).unwrap();
     // §14: `None` and `Some(Unresolved(Nil))` remain distinct on the wire.
-    // PRODUCTION MISMATCH: serde's `Option` impl collapses the encoded Nil
-    // member to `None` during decode, so this strict assertion fails until
-    // production preserves the distinction; the design-derived expectation is
-    // intentionally kept unchanged.
+    // The production `nil_preserving_query_result_value` field deserializer
+    // preserves the encoded Nil as `Some(Unresolved(Nil))`, so this strict
+    // assertion holds (former production mismatch is fixed).
     assert_eq!(
         decoded_nil.value,
         Some(QueryResultValue::Unresolved(rmpv::Value::Nil))

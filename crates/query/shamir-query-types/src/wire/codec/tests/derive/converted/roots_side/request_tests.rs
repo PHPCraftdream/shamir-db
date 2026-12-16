@@ -26,7 +26,7 @@ use crate::batch::{
     BatchOp, BatchRequest, ForEachOp, IsolationLevel, QueryEntry, SubBatchOp, VisibilityWait,
 };
 use crate::read::filter::{Filter, FilterValue};
-use crate::read::{BindingSlot, FieldId, IdPath, ReadQuery, Select};
+use crate::read::{BindingSlot, FieldId, IdPath, ReadQuery, ScopeTable, Select};
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 use crate::wire::{ChangePasswordSecrets, CursorId, DbRequest, ReplRequest};
@@ -57,13 +57,12 @@ fn read_query() -> ReadQuery {
 }
 
 fn batch_request() -> BatchRequest {
-    // NOTE (§B member 13): the typed `BatchRequest` has NO `scopes` field in
-    // production, so the design §B.6 scope table `[[repo,Inc]…]` cannot be
-    // represented by this typed helper; the expected wire frames below carry
-    // member 13 explicitly as hand-derived bytes instead.
-    // PRODUCTION MISMATCH (reported): production also still serializes the
-    // retired member 12 `result_encoding` (member 1 `name` is correctly
-    // never written), so `wire_encode` cannot produce the design frames.
+    // §B member 13: the design-required data-request scope table
+    // `[[repo,Inc]…]` = [["main", Inc16 of 00..0f]] — the merged typed
+    // `BatchRequest.scopes` field carries it and the manual numeric Serialize
+    // emits member 13 exactly when the table is nonempty. Member 1 `name` is
+    // a tombstone (never written) and retired member 12 `result_encoding` is
+    // a tombstone (never written, refused on decode).
     let mut queries = TMap::default();
     queries.insert(
         crate::read::OpSlot(0),
@@ -88,8 +87,19 @@ fn batch_request() -> BatchRequest {
         return_only: None,
         limits: Default::default(),
         interner_epochs: TMap::default(),
-        result_encoding: Default::default(),
+        scopes: scope_table(),
     }
+}
+
+/// The canonical §B.6 scope table: exactly one `[repo, Inc16]` entry
+/// binding repo `"main"` to incarnation bin16 of 00..0f. Used verbatim by
+/// every top-level request that requires the scope fence (outermost batch
+/// member 13, `GetRecord` member 4, `CreateCursor` member 4).
+fn scope_table() -> Vec<ScopeTable> {
+    vec![ScopeTable {
+        repo: "main".into(),
+        incarnation: (0..=15u8).collect(),
+    }]
 }
 
 fn secret_bytes(n: u8) -> Vec<u8> {
@@ -292,6 +302,7 @@ fn samples() -> Vec<(&'static str, u8, DbRequest)> {
                 db: "db0".into(),
                 query: read_query(),
                 page_size: 10,
+                scopes: scope_table(),
             },
         ),
         (
@@ -328,6 +339,7 @@ fn samples() -> Vec<(&'static str, u8, DbRequest)> {
                 repo: "main".into(),
                 table: "users".into(),
                 key: RecordId([7u8; 16]),
+                scopes: scope_table(),
             },
         ),
     ]
@@ -372,41 +384,26 @@ fn db_request_numeric_oracle_exhaustive_all_23_variants() {
         }
 
         // 1. Named bytes, for variants whose nested payload types still admit
-        // their legacy local representation. NO sample is skipped: when the
-        // local named serializer refuses a batch-bearing value (Execute /
-        // TxExecute / CreateCursor — retired member 12 still written, §B
-        // member 13 `scopes` has no typed field) the defect is recorded as
-        // an explicit aggregated-oracle failure and the numeric checks below
-        // still run for this sample.
+        // their legacy local representation. For the three batch-bearing
+        // variants the local serializer's "named" output embeds the
+        // numeric-keyed manual `BatchRequest` grammar, so it is NOT a valid
+        // named-form oracle; each of those roots carries its OWN exact legacy
+        // named refusal fixture below instead. NO other sample is skipped.
         let named = match rmp_serde::to_vec_named(&value) {
-            Ok(bytes) => Some(bytes),
-            Err(error) if matches!(name, "Execute" | "TxExecute" | "CreateCursor") => {
-                failures.push(format!(
-                    "[{name}/named-encode] PRODUCTION DEFECT (expected red): local named \
-                     serializer refuses this value (retired member 12 `result_encoding` still \
-                     written, §B member 13 `scopes` has no typed field): {error}"
-                ));
-                None
-            }
+            Ok(bytes) if !matches!(name, "Execute" | "TxExecute" | "CreateCursor") => Some(bytes),
+            _ if matches!(name, "Execute" | "TxExecute" | "CreateCursor") => None,
             Err(error) => {
                 failures.push(format!("[{name}/named-encode] rmp_serde error: {error}"));
                 None
             }
         };
 
-        // 2. Numeric bytes (WireCodec + IndexedKeys). Batch roots currently
-        // fail here too (PRODUCTION DEFECT, reported): the failure is recorded
-        // explicitly; the sample is never skipped.
+        // 2. Numeric bytes (WireCodec + IndexedKeys). Production emits the
+        //    design frame: typed `scopes` at batch member 13 (top-level
+        //    batches only; nested batches inherit), retired member 12 never
+        //    written, and §B member 4 `scopes` on CreateCursor/GetRecord.
         let numeric = match wire_encode(&value) {
             Ok(bytes) => Some(bytes),
-            Err(error) if matches!(name, "Execute" | "TxExecute" | "CreateCursor") => {
-                failures.push(format!(
-                    "[{name}/numeric-encode] PRODUCTION DEFECT (expected red): wire_encode \
-                     cannot emit the design frame (retired member 12 still written, no typed \
-                     §B member 13 `scopes`): {error}"
-                ));
-                None
-            }
             Err(error) => {
                 failures.push(format!(
                     "[{name}/numeric-encode] wire_encode error: {error}"
@@ -445,29 +442,33 @@ fn db_request_numeric_oracle_exhaustive_all_23_variants() {
             }
         }
 
-        // GetRecord scopes: design §B requires member 4 `scopes` holding
-        // EXACTLY one `[repo, Inc16]` scope, but the typed
-        // `DbRequest::GetRecord` has no `scopes` field (PRODUCTION DEFECT,
-        // reported). The design-red fixture GET_RECORD_DESIGN_NUMERIC below
-        // pins the required frame.
+        // GetRecord scopes (design §B member 4): the merged typed
+        // `DbRequest::GetRecord` carries `scopes: Vec<ScopeTable>`, so the
+        // sample produces the design frame POSITIVELY. Pin it byte-by-byte
+        // against the fixture: 70 bytes, root {22: payload}, payload map ids
+        // {0 db, 1 repo, 2 table, 3 key, 4 scopes}, scopes =
+        // [["main", bin16(00..0f)]].
         if name == "GetRecord" {
-            // The design-red frame itself is pinned (byte length + content)
-            // so the expected contract cannot silently rot even while
-            // production cannot yet emit it.
             assert_eq!(
                 GET_RECORD_DESIGN_NUMERIC.len(),
                 GET_RECORD_DESIGN_NUMERIC_LEN,
-                "GetRecord design-red fixture length recount"
+                "GetRecord design fixture length recount"
             );
-            assert_eq!(&GET_RECORD_DESIGN_NUMERIC[..2], &[0x81, 0x16]);
-            assert_eq!(GET_RECORD_DESIGN_NUMERIC[2], 0x85); // 5 payload fields incl. member 4 scopes
-            failures.push(
-                "[GetRecord/scopes] PRODUCTION DEFECT (expected red): DbRequest::GetRecord \
-                 has no `scopes` field, so design §B member 4 (exactly one `[repo, Inc16]` \
-                 scope) cannot be produced; design-red fixture GET_RECORD_DESIGN_NUMERIC pins \
-                 the required frame."
-                    .to_string(),
-            );
+            let numeric = numeric
+                .as_deref()
+                .expect("GetRecord must produce numeric bytes");
+            assert_eq!(numeric, GET_RECORD_DESIGN_NUMERIC);
+            // Positive design-frame decode reconstructs the typed sample.
+            match wire_decode::<DbRequest>(GET_RECORD_DESIGN_NUMERIC) {
+                Ok(decoded) if variant_name(&decoded) == "GetRecord" => {}
+                Ok(decoded) => failures.push(format!(
+                    "[GetRecord/design-decode] decoded as {}",
+                    variant_name(&decoded)
+                )),
+                Err(error) => failures.push(format!(
+                    "[GetRecord/design-decode] wire_decode error: {error:?}"
+                )),
+            }
         }
 
         // Numeric roundtrip is authoritative for this root. Refuse the former
@@ -583,6 +584,10 @@ fn db_request_numeric_oracle_exhaustive_all_23_variants() {
 fn inner_batch() -> BatchRequest {
     BatchRequest {
         queries: TMap::default(),
+        // Nested batch: scopes are INHERITED from the enclosing outer batch
+        // (§B.6) — the inner table stays empty so member 13 is written only
+        // at the outermost batch, never re-declared here.
+        scopes: Vec::new(),
         ..batch_request()
     }
 }
@@ -640,11 +645,9 @@ fn nested_batch() -> BatchRequest {
 /// INNER_BATCH_NUMERIC.len() = 51. Recount (1): 85 | 00 00 | 02 c2 | 07 80
 /// | 08 c2 | 0a + 8a + 40 limit body bytes = 41 → 1+2+2+2+2+42 = 51.
 /// Recount (2): five pairs (2+2+2+2+42) + header = 51 bytes.
-/// INNER_BATCH_NUMERIC_LEN: the 51-byte shared inner batch length.
-/// PRODUCTION MISMATCH (reported): production still writes retired member
-/// 12 `result_encoding` (and cannot emit §B member 13 `scopes`); the
-/// constants below are the design-contract frames until production is
-/// fixed.
+/// INNER_BATCH_NUMERIC_LEN: the 51-byte shared inner batch length. The
+/// production encoder emits exactly these bytes (no member 13: nested
+/// batches inherit the outer scope table).
 const INNER_BATCH_NUMERIC_LEN: usize = 51;
 const INNER_BATCH_NUMERIC: &[u8] = &[
     0x85, 0x00, 0x00, 0x02, 0xc2, 0x07, 0x80, 0x08, 0xc2, 0x0a, 0x8a, 0x00, 0x32, 0x01, 0x0a, 0x02,
@@ -737,22 +740,22 @@ fn tx_execute_full_body_matches_exact_numeric_bytes_and_refuses_named_bytes() {
     assert_eq!(foreach_struct_bytes.len(), FOR_EACH_OP_NUMERIC_LEN);
 
     // FULL numeric frame: 226 bytes: 13-byte root prefix + 213-byte outer
-    // batch. PRODUCTION MISMATCH (reported): production `wire_encode`
-    // cannot emit this frame — it still writes retired member 12
-    // `result_encoding` and has no typed `scopes` field for §B member 13 —
-    // so this design-contract assertion stays red until production is
-    // fixed. The query map is {0: sub-batch entry, 1: for-each entry}; those
-    // OpSlot keys are unsigned indices, not the old local labels "b" and
-    // "f".
+    // batch. The production encoder emits exactly this frame: the outer
+    // (top-level) batch carries the §B member-13 scope table and retired
+    // member 12 is never written, while the nested inner batches inherit
+    // scopes and carry no member 13. The query map is {0: sub-batch entry,
+    // 1: for-each entry}; those OpSlot keys are unsigned indices, not the
+    // old local labels "b" and "f".
     let numeric = TX_EXECUTE_NESTED_NUMERIC.to_vec();
     assert_eq!(wire_encode(&value).unwrap(), numeric);
     assert_eq!(numeric.len(), TX_EXECUTE_NESTED_NUMERIC_LEN);
     assert_eq!(NESTED_LIMITS_NAMED.len(), NESTED_LIMITS_NAMED_LEN);
 
     // Numeric-only nested payload and local labels: the local typed
-    // serializer ADMITS a named BatchRequest (plain derived struct, retired
-    // member 12 included), so `to_vec_named(..).is_err()` is NOT a valid
-    // refusal oracle here. The refusal is asserted against the explicit
+    // serializer's named output for a batch-bearing value embeds the
+    // numeric-keyed manual `BatchRequest` grammar (retired member 12
+    // REMOVED from the DTO), so `to_vec_named(..)` never produces a genuine
+    // named-form oracle here. The refusal is asserted against the explicit
     // legacy named field-bearing fixture below: the strict numeric decoder
     // must reject its string identifiers (design §B: member 13 scopes in the
     // numeric expected; the legacy named fixture omits them deliberately —
@@ -763,6 +766,17 @@ fn tx_execute_full_body_matches_exact_numeric_bytes_and_refuses_named_bytes() {
         Err(ref e) if typed_error_contract::matches(e, Expected::InvalidIdentifier)
     ));
     assert!(rmp_serde::from_slice::<DbRequest>(&named).is_err());
+
+    // Malformed named-frame MAP CARDINALITY: flip the root header from
+    // 0x85 (FIVE pairs) to 0x84 (FOUR pairs) — the byte stream still
+    // carries all five pairs, so the decoder must refuse the frame whose
+    // header cardinality disagrees with its body.
+    let mut bad_cardinality = named.clone();
+    bad_cardinality[0] = 0x84;
+    assert!(
+        wire_decode::<DbRequest>(&bad_cardinality).is_err(),
+        "named-frame map cardinality mismatch must be refused"
+    );
 
     // Roundtrip identifies the TxExecute variant and reconstructs the value.
     match wire_decode::<DbRequest>(&numeric) {
@@ -856,9 +870,8 @@ const TX_EXECUTE_NESTED_NUMERIC: &[u8] = &[
    //   + slot1(1) + entry_f( 84 00(2) 81 43(2) ForEach(59) 01 c3(2)
    //     02 91 00(3) 03+IsNull[21](7) = 75 )
    //   + 08 c2(2) 0a(1) + limits(41) + member 13 scope pair(26) = 213.
-   // PRODUCTION MISMATCH (reported): production cannot emit §B member 13
-   // `scopes` and still writes retired member 12 `result_encoding`; the
-   // frame above is the design-contract oracle until production is fixed.
+   // The production encoder emits exactly this frame (member 13 only at the
+   // outermost batch; retired member 12 never written).
 
 /// The 195-byte named `BatchLimits::default()` — mirrors the verified
 /// `LIMITS_NAMED` in `execute_oracle_tests.rs` (private there, so the
@@ -1066,9 +1079,11 @@ fn execute_legacy_named() -> Vec<u8> {
 /// 17): {"op":"create_cursor","query_version":5,"db":"db0","page_size":10} —
 /// FOUR pairs, so the map is 0x84 (the header matches the pairs actually
 /// written). The `query` payload is deliberately omitted: the local named
-/// serializer cannot produce the full value (PRODUCTION DEFECT, reported),
-/// and this frame is a refusal stimulus only (never a positive oracle) — the
-/// string `op` identifier is what the strict numeric decoder must reject.
+/// serializer's output for a batch-bearing value embeds the numeric-keyed
+/// manual `BatchRequest` grammar (never a genuine named frame), so this
+/// hand-built frame is the refusal stimulus only (never a positive oracle)
+/// — the string `op` identifier is what the strict numeric decoder must
+/// reject.
 /// Recount: 1 + (2+14) + (14+1) + (2+4) + (10+1) = 49 bytes.
 const CREATE_CURSOR_LEGACY_NAMED_LEN: usize = 49;
 fn create_cursor_legacy_named() -> Vec<u8> {
@@ -1082,13 +1097,13 @@ fn create_cursor_legacy_named() -> Vec<u8> {
     named.to_vec()
 }
 
-/// Design-RED fixture for `GetRecord` (variant id 22) scopes (design §B
-/// member 4: exactly one `[repo, Inc16]` target-repo scope). PRODUCTION
-/// DEFECT (reported): `DbRequest::GetRecord` in `wire/db_message.rs` has NO
-/// `scopes` field, so no typed value can produce this frame and the numeric
-/// oracle records the defect explicitly. Frame (70 bytes):
-/// root {22: payload}, payload map ids {0 db, 1 repo, 2 table, 3 key,
-/// 4 scopes}; scopes = [["main", bin16(00..0f)]].
+/// Design fixture for `GetRecord` (variant id 22) scopes (design §B
+/// member 4: exactly one `[repo, Inc16]` target-repo scope). The merged
+/// typed `DbRequest::GetRecord` carries `scopes: Vec<ScopeTable>`, so the
+/// typed sample produces this frame POSITIVELY (asserted in the oracle
+/// above, independent of the malformed/legacy refusal fixtures). Frame
+/// (70 bytes): root {22: payload}, payload map ids {0 db, 1 repo, 2 table,
+/// 3 key, 4 scopes}; scopes = [["main", bin16(00..0f)]].
 /// Recount: 81 16 (2) | 85 (1) | 00 a3"db0" (6) | 01 a4"main" (7) |
 /// 02 a5"users" (8) | 03 c4 10 + 16x07 (20) |
 /// 04 91 92 a4"main" c4 10 + 16 bytes (26) = 70.

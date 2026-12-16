@@ -5,7 +5,7 @@
 //! `BatchRequest`, and all three composite constructors are public.
 
 use shamir_collections::TMap;
-use shamir_query_types::batch::{BatchOp, BatchRequest, ForEachOp, QueryEntry, ResultEncoding};
+use shamir_query_types::batch::{BatchOp, BatchRequest, ForEachOp, QueryEntry};
 use shamir_query_types::filter::{
     Cond, Filter, FilterExpr, FilterExprOp, FilterValue, FnCall, ValueCompareOp,
 };
@@ -63,7 +63,7 @@ fn batch_with(op: BatchOp) -> BatchRequest {
         return_all: true,
         return_only: None,
         limits: Default::default(),
-        result_encoding: ResultEncoding::Name,
+        scopes: Vec::new(),
         interner_epochs: TMap::default(),
     }
 }
@@ -247,7 +247,7 @@ fn rv_client_5212ed16_when_guard_and_foreach_are_scanned() {
         return_all: true,
         return_only: None,
         limits: Default::default(),
-        result_encoding: ResultEncoding::Name,
+        scopes: Vec::new(),
         interner_epochs: TMap::default(),
     };
     assert!(

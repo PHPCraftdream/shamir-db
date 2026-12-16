@@ -1,4 +1,4 @@
-use crate::batch::{BatchLimits, BatchOp, BatchRequest, QueryEntry, ResultEncoding, SubBatchOp};
+use crate::batch::{BatchLimits, BatchOp, BatchRequest, QueryEntry, SubBatchOp};
 use crate::call::CallOp;
 use crate::filter::{FieldId, Filter, FilterValue, IdPath};
 use crate::read::ReadQuery;
@@ -7,24 +7,20 @@ use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode};
 use shamir_collections::TMap;
 
-/// The BatchRequest subframe aligned with the §B contract: numeric field IDs
-/// and slot 0, member 0 id = fixint 0 (member 1 `name` is forbidden and never
-/// written), limits at 10, retired member 12 `result_encoding` OMITTED, and
-/// the required data-request scope table at member 13 (§B: `[[repo,Inc]…]`,
-/// `main` with the canonical 16-byte Inc `00…0f`). The frame is aligned with
-/// the redesigned `roots_side/execute_oracle_tests.rs` FRAME C batch.
+/// The NESTED BatchRequest subframe under `DeliverMode::Batch` (mirrors the
+/// merged `roots_side/execute_oracle_tests.rs` FRAME C batch MINUS the §B
+/// member-13 scope table): numeric field IDs and slot 0, member 0 id =
+/// fixint 0 (member 1 `name` is forbidden and never written), limits at 10,
+/// retired member 12 OMITTED, and NO member 13 — a nested batch inherits the
+/// enclosing scope table and must not re-declare it (§B.6; the production
+/// `deserialize_nested` decoder refuses any member-13 presence).
 /// `wire_decode` of these bytes is the positive design oracle below.
-/// PRODUCTION MISMATCH: production `BatchRequest` has no `scopes` field (it
-/// still emits retired member 12 and cannot emit member 13), so the decode
-/// oracle is RED until production is fixed (fix wave). The production
-/// encoder output is deliberately NOT compared to this golden: the
-/// production typed value cannot represent the design frame.
 /// Recount: 1 header + 2 (id) + 2 (tx) + 1 (queries key) + 2 (slot) +
 /// 4 (entry header) + 15 (select row) + 2 (return_result) + 1 (when key) +
-/// 6 (IsNull filter) + 2 (return_all) + 1 (limits key) + 41 (limits) +
-/// 26 (scope pair: 0d + 25-byte table) = 106 bytes.
+/// 6 (IsNull filter) + 2 (return_all) + 1 (limits key) + 41 (limits) = 80
+/// bytes.
 const EXECUTE_FRAME_C_BATCH: &[u8] = &[
-    0x86, //
+    0x85, //
     0x00, 0x00, // id = 0 (U; member 1 name forbidden)
     0x02, 0xc2, //
     0x07, //
@@ -39,9 +35,6 @@ const EXECUTE_FRAME_C_BATCH: &[u8] = &[
     0x8a, 0x00, 0x32, 0x01, 0x0a, 0x02, 0x1e, 0x03, 0xce, 0x00, 0xa0, 0x00, 0x00, 0x04, 0x04, 0x05,
     0xcd, 0x03, 0xe8, 0x06, 0xcd, 0x27, 0x10, 0x07, 0xce, 0x00, 0x0f, 0x42, 0x40, 0x08, 0xce, 0x00,
     0x01, 0x86, 0xa0, 0x09, 0xce, 0x00, 0x0f, 0x42, 0x40, //
-    0x0d, // §B member 13: scopes = [["main", Inc16]]
-    0x91, 0x92, 0xa4, b'm', b'a', b'i', b'n', 0xc4, 0x10, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06,
-    0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
 ];
 /// The BatchRequest value uses a sole read query at numeric OpSlot 0 per §7.
 fn frame_c_batch_value() -> BatchRequest {
@@ -73,7 +66,10 @@ fn frame_c_batch_value() -> BatchRequest {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: TMap::default(),
-        result_encoding: ResultEncoding::Name,
+        // Nested batch: scopes are inherited from the enclosing batch
+        // (§B.6) — the typed table stays empty so member 13 is never
+        // re-declared by this subframe.
+        scopes: Vec::new(),
     }
 }
 
@@ -92,18 +88,17 @@ fn deliver_mode_variants_have_exact_numeric_bytes() {
         DeliverMode::Keys
     );
 
-    // Newtype Batch: {2: {0: <EXECUTE_FRAME_C_BATCH>}}; 110 bytes total.
-    // DESIGN ORACLE: the exact §B design bytes must decode POSITIVELY once
-    // production matches the design. Under the current production decoder
-    // this assertion is RED (unknown member 13 / missing required members
-    // caused by the member-1 skip and the retired member 12 write) — that
-    // is the deliberate, documented production mismatch, kept as the
-    // acceptance oracle until the fix wave lands.
-    assert!(
-        wire_decode::<BatchRequest>(EXECUTE_FRAME_C_BATCH).is_ok(),
-        "PRODUCTION MISMATCH: BatchRequest cannot decode the §B design frame — fix BatchRequest (add scopes member 13, drop retired member 12, stop skipping member 1)"
+    // Newtype Batch: {2: {0: <EXECUTE_FRAME_C_BATCH>}}; 84 bytes total.
+    // POSITIVE DESIGN ORACLE (kept separate from the malformed-frame
+    // refusals below): the exact §B nested-batch frame — with NO member 13,
+    // because the nested batch inherits the outer scope table — decodes
+    // through the production decoder.
+    assert_eq!(
+        wire_decode::<BatchRequest>(EXECUTE_FRAME_C_BATCH).unwrap(),
+        frame_c_batch_value(),
+        "nested §B batch subframe must decode positively"
     );
-    assert_eq!(EXECUTE_FRAME_C_BATCH.len(), 106);
+    assert_eq!(EXECUTE_FRAME_C_BATCH.len(), 80);
     let sub = SubBatchOp {
         batch: frame_c_batch_value(),
         bind: TMap::default(),
@@ -111,23 +106,21 @@ fn deliver_mode_variants_have_exact_numeric_bytes() {
     // Typed-shape check only (no wire): the nested batch value is the
     // production DTO reconstruction of the design subframe.
     assert_eq!(sub.batch, frame_c_batch_value());
-    // The DeliverMode::Batch frame wraps the DESIGN payload bytes verbatim
-    // (variant {2: {0: <EXECUTE_FRAME_C_BATCH>}}); it is built from the
-    // golden constants, never from the defective production encoder, whose
-    // output cannot represent the design frame.
+    // The DeliverMode::Batch frame wraps the nested §B subframe bytes
+    // verbatim (variant {2: {0: <EXECUTE_FRAME_C_BATCH>}}).
     let batch_frame = [
         &[0x81u8, 0x02][..],
         &[0x81, 0x00][..],
         EXECUTE_FRAME_C_BATCH,
     ]
     .concat();
-    assert_eq!(batch_frame.len(), 110, "2 + 2 + 106");
-    // Same production mismatch as above, asserted POSITIVELY: the exact
-    // design DeliverMode::Batch frame must decode; RED until production is
-    // fixed.
+    assert_eq!(batch_frame.len(), 84, "2 + 2 + 80");
+    // Same positive design oracle for the whole DeliverMode::Batch frame
+    // (valid-positive expectation, kept separate from the malformed-frame
+    // refusals).
     assert!(
         wire_decode::<DeliverMode>(&batch_frame).is_ok(),
-        "PRODUCTION MISMATCH: DeliverMode::Batch cannot decode the §B design frame until BatchRequest gains scopes member 13 / drops member 12 / stops skipping member 1"
+        "DeliverMode::Batch must decode the nested §B subframe"
     );
     // DeliverMode::Call is deliberately NOT pinned here: no existing
     // `converted/` oracle supplies exact CallOp payload bytes, and inventing

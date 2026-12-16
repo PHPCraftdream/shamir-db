@@ -182,7 +182,7 @@ fn build_independent_read_batch(n: usize, scope: Rc<dyn FieldResolver>) -> Batch
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: Default::default(),
-        result_encoding: ResultEncoding::default(),
+        scopes: Vec::new(),
     }
 }
 

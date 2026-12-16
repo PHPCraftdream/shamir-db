@@ -17,7 +17,7 @@ use shamir_collections::TMap;
 
 use crate::batch::{
     BatchLimits, BatchOp, BatchRequest, IndexVisibility, IsolationLevel, QueryEntry,
-    RequestDurability, ResultEncoding, SubBatchOp, VisibilityWait,
+    RequestDurability, SubBatchOp, VisibilityWait,
 };
 use crate::read::OpSlot;
 use crate::wire::codec::{wire_decode, wire_encode};
@@ -61,7 +61,7 @@ fn batch_with(queries: TMap<OpSlot, QueryEntry>) -> BatchRequest {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: shamir_collections::new_map(),
-        result_encoding: ResultEncoding::default(),
+        scopes: Vec::new(),
     }
 }
 

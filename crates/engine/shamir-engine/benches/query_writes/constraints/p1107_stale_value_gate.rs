@@ -192,7 +192,7 @@ fn main() {
                     return_only: None,
                     limits: Default::default(),
                     interner_epochs: Default::default(),
-                    result_encoding: ResultEncoding::default(),
+                    scopes: Vec::new(),
                 };
 
                 // Build the update request (timed)
@@ -237,7 +237,7 @@ fn main() {
                     return_only: None,
                     limits: Default::default(),
                     interner_epochs: Default::default(),
-                    result_encoding: ResultEncoding::default(),
+                    scopes: Vec::new(),
                 };
 
                 // Insert rows (setup, not timed)

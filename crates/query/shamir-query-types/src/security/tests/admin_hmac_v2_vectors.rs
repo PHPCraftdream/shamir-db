@@ -11,7 +11,7 @@ use crate::admin::{
 use crate::auth::{CreateUserOp, DropUserOp, GrantRoleOp, RevokeRoleOp};
 use shamir_collections::TMap;
 
-use crate::batch::{BatchLimits, BatchOp, BatchRequest, QueryEntry, ResultEncoding};
+use crate::batch::{BatchLimits, BatchOp, BatchRequest, QueryEntry};
 use crate::hmac::{
     canonical_batch_op, canonical_db_request, compute_tag_hex, derive_session_hmac_key,
     verify_tag_hex,
@@ -485,7 +485,7 @@ fn single_op_request(db: &str, op: BatchOp) -> DbRequest {
             return_only: None,
             limits: BatchLimits::default(),
             interner_epochs: TMap::default(),
-            result_encoding: ResultEncoding::default(),
+            scopes: Vec::new(),
         },
     }
 }

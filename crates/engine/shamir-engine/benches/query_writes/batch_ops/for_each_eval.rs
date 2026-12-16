@@ -242,7 +242,7 @@ fn insert_order_body(bind_row: &str) -> BatchRequest {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: Default::default(),
-        result_encoding: ResultEncoding::default(),
+        scopes: Vec::new(),
     }
 }
 
@@ -272,7 +272,7 @@ fn wrap_for_each(fe: ForEachOp) -> BatchRequest {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: Default::default(),
-        result_encoding: ResultEncoding::default(),
+        scopes: Vec::new(),
     }
 }
 
@@ -325,7 +325,7 @@ fn build_flat_insert_batch(n: usize) -> BatchRequest {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: Default::default(),
-        result_encoding: ResultEncoding::default(),
+        scopes: Vec::new(),
     }
 }
 
@@ -378,7 +378,7 @@ fn build_for_each_query_ref_batch(id_field: FieldId) -> BatchRequest {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: Default::default(),
-        result_encoding: ResultEncoding::default(),
+        scopes: Vec::new(),
     }
 }
 
@@ -415,7 +415,7 @@ fn build_nested_for_each(outer_n: usize, inner_n: usize) -> BatchRequest {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: Default::default(),
-        result_encoding: ResultEncoding::default(),
+        scopes: Vec::new(),
     };
 
     let outer_fe = ForEachOp {

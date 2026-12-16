@@ -210,7 +210,7 @@ fn main() {
                         return_only: None,
                         limits: Default::default(),
                         interner_epochs: Default::default(),
-                        result_encoding: ResultEncoding::default(),
+                        scopes: Vec::new(),
                     };
                     async move {
                         let _ =
@@ -268,7 +268,7 @@ fn main() {
                         return_only: None,
                         limits: Default::default(),
                         interner_epochs: Default::default(),
-                        result_encoding: ResultEncoding::default(),
+                        scopes: Vec::new(),
                     };
                     async move {
                         let _ =
@@ -365,7 +365,7 @@ fn main() {
                         return_only: None,
                         limits: Default::default(),
                         interner_epochs: Default::default(),
-                        result_encoding: ResultEncoding::default(),
+                        scopes: Vec::new(),
                     };
                     async move {
                         execute_batch(&request, &resolver, None, None, Actor::System, "bench")
@@ -632,7 +632,7 @@ fn main() {
                     return_only: None,
                     limits: Default::default(),
                     interner_epochs: Default::default(),
-                    result_encoding: ResultEncoding::default(),
+                    scopes: Vec::new(),
                 };
                 (resolver, request, tempdir, repo)
             },
@@ -834,7 +834,7 @@ fn main() {
                     return_only: None,
                     limits: Default::default(),
                     interner_epochs: Default::default(),
-                    result_encoding: ResultEncoding::default(),
+                    scopes: Vec::new(),
                 };
                 execute_batch(&request, &resolver, None, None, Actor::System, "bench")
                     .await
@@ -877,7 +877,7 @@ fn main() {
                     return_only: None,
                     limits: Default::default(),
                     interner_epochs: Default::default(),
-                    result_encoding: ResultEncoding::default(),
+                    scopes: Vec::new(),
                 }
             };
             h.bench_async("read_scan/scan_all_1000", move || {
@@ -926,7 +926,7 @@ fn main() {
                     return_only: None,
                     limits: Default::default(),
                     interner_epochs: Default::default(),
-                    result_encoding: ResultEncoding::default(),
+                    scopes: Vec::new(),
                 }
             };
             h.bench_async("read_scan/scan_filtered_10pct", move || {
@@ -975,7 +975,7 @@ fn main() {
                     return_only: None,
                     limits: Default::default(),
                     interner_epochs: Default::default(),
-                    result_encoding: ResultEncoding::default(),
+                    scopes: Vec::new(),
                 }
             };
             h.bench_async("read_scan/scan_filtered_1pct", move || {

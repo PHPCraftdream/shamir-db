@@ -19,11 +19,11 @@
 //!   8 return_all (always written), 9 return_only(skip), 10 limits,
 //!   11 interner_epochs(skip-empty), 12 result_encoding (RETIRED by
 //!   design §B — never written), 13 scopes ([[repo,Inc]…], §B.6, written
-//!   at the OUTERMOST data batch only; nested batches inherit).
-//!   PRODUCTION MISMATCH (reported): production still serializes retired
-//!   member 12 `result_encoding` and has no typed `scopes` field, so it
-//!   cannot emit member 13; the numeric frames below are the
-//!   design-contract bytes and stay red against production until fixed.
+//!   at the OUTERMOST data batch only; nested batches inherit). The merged
+//!   production `BatchRequest` carries the typed `scopes` field and emits
+//!   member 13 whenever it is nonempty, so the numeric frames below are
+//!   both the design-contract bytes and the exact production encoder
+//!   output.
 //! - `QueryEntry` (`ops/batch/ops/query_entry.rs`) has TWO shapes: the named
 //!   path flattens `op` (payload keys first, then `return_result`, `after`,
 //!   `when`, `abort_on_skip`), the wire path is a plain field map with ids
@@ -55,8 +55,8 @@
 //!   ids 0..9 in declaration order, ten fields -> fixmap header `0x8a`;
 //!   defaults 50,10,30,10485760,4,1000,10000,1000000,100000,1000000.
 //! - `ResultEncoding` (`result_encoding.rs`, plain derived unit enum,
-//!   `rename_all = "lowercase"`): named bare unit string `Name` -> `"name"`;
-//!   numeric bare unit id 0.
+//!   `rename_all = "lowercase"`): RETIRED from `BatchRequest` (member 12 is
+//!   a tombstone); the type remains exported for consumers only.
 //! - `QueryValue` is terminal (`value.rs`): `Null` -> `0xc0`, maps stay
 //!   string-keyed msgpack maps with terminal ints.
 //! - `Filter`/`FilterValue` are converted (`filter_tests.rs` /
@@ -65,9 +65,9 @@
 //!   id 5 `{5: str}`; the NAMED form is the legacy `{"op":..,"field":..,..}`
 //!   map (the step-4 named flatten shows it verbatim inside `where`/`when`).
 
-use crate::batch::{BatchLimits, BatchOp, BatchRequest, QueryEntry, ResultEncoding};
+use crate::batch::{BatchLimits, BatchOp, BatchRequest, QueryEntry};
 use crate::read::filter::{Filter, FilterValue};
-use crate::read::{FieldId, IdPath, Pagination, ReadQuery, Select, Temporal};
+use crate::read::{FieldId, IdPath, Pagination, ReadQuery, ScopeTable, Select, Temporal};
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode};
 use crate::wire::DbRequest;
@@ -168,8 +168,18 @@ fn batch(queries: TMap<crate::read::OpSlot, QueryEntry>) -> BatchRequest {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: TMap::default(),
-        result_encoding: ResultEncoding::Name,
+        // §B member 13: the top-level Execute data-request scope table
+        // (outermost batch only).
+        scopes: scope_table(),
     }
+}
+
+/// The canonical §B.6 scope table: one `["main", Inc16 of 00..0f]` entry.
+fn scope_table() -> Vec<ScopeTable> {
+    vec![ScopeTable {
+        repo: "main".into(),
+        incarnation: (0..=15u8).collect(),
+    }]
 }
 
 fn batch_a() -> BatchRequest {
@@ -195,7 +205,7 @@ fn batch_c() -> BatchRequest {
 
 fn execute(batch: BatchRequest) -> DbRequest {
     DbRequest::Execute {
-        query_version: 4,
+        query_version: 5,
         db: "db0".into(),
         batch,
     }
@@ -347,7 +357,8 @@ const FILTER_IS_NULL_NAMED: &[u8] = &[
     b'l', b'd', 0x91, 0xa6, b'a', b'c', b't', b'i', b'v', b'e',
 ];
 
-/// Named root prefix: `{"op":"execute","query_version":4,"db":"db0","batch":`
+/// Named root prefix (LEGACY refusal stimulus): `{"op":"execute",
+/// "query_version":4,"db":"db0","batch":`
 /// — "op" 2=0xa2, "execute" 7=0xa7, "query_version" 13=0xad, "db" 2=0xa2,
 /// "db0" 3=0xa3, "batch" 5=0xa5.
 /// Recount: 1 + 3+8 + 14+1 + 3+4 + 6 = 40 bytes.
@@ -466,8 +477,8 @@ fn frame_c_named() -> Vec<u8> {
 ///
 /// Recount by segment:
 ///   root 81 02 (2)
-///   Execute payload: 83(1) 00 04(2) 01 a3"db0"(5) 02(1) = 9
-///   batch: 86(1) 00 c0(2) 02 c2(2) 07(1) queries 83(1) a1"r"(2)
+///   Execute payload: 83(1) 00 05(2) 01 a3"db0"(5) 02(1) = 9
+///   batch: 86(1) 00 00(2) 02 c2(2) 07(1) queries 83(1) a1"r"(2)
 ///   + ENTRY_R_NUMERIC(34) + a1"i"(2) + ENTRY_I_NUMERIC(13)
 ///     + a1"w"(2) + when entry(28) = 82
 ///
@@ -480,7 +491,7 @@ fn frame_a_numeric() -> Vec<u8> {
     [
         0x81, 0x02, // root: {2: Execute payload}
         0x83, // Execute payload: fields 0,1,2
-        0x00, 0x04, // 0 query_version = 4
+        0x00, 0x05, // 0 query_version = 5 (design §B114, CURRENT_QUERY_LANG_VERSION)
         0x01, 0xa3, b'd', b'b', b'0', // 1 db = "db0"
         0x02, // 2 batch
         0x86, // BatchRequest: ids 0,2,7,8,10,13 written (1 name forbidden,
@@ -523,7 +534,7 @@ fn frame_a_numeric() -> Vec<u8> {
 ///
 /// ```text
 /// Recount: root 2 + payload 9
-///   + batch( 86(1) 00 c0(2) 02 c2(2) 07(1) 81(1) a1"r"(2) + entry(44)
+///   + batch( 86(1) 00 00(2) 02 c2(2) 07(1) 81(1) a1"r"(2) + entry(44)
 ///     + 08 c2(2) 0a(1) + LIMITS(41) + member 13 scope pair(26) = 123 ).
 ///   entry = 82 00 81 00 [RQ_B] 01 c3 where
 ///     RQ_B = 83(1) + from(7) + select(7) + where(0x02 + FILTER_EQ 22 = 23)
@@ -533,10 +544,10 @@ fn frame_a_numeric() -> Vec<u8> {
 fn frame_b_numeric() -> Vec<u8> {
     [
         0x81, 0x02, //
-        0x83, 0x00, 0x04, //
+        0x83, 0x00, 0x05, //
         0x01, 0xa3, b'd', b'b', b'0', //
         0x02, //
-        0x86, 0x00, 0xc0, 0x02, 0xc2, 0x07, //
+        0x86, 0x00, 0x00, 0x02, 0xc2, 0x07, //
         0x81, 0xa1, b'r', // ONE alias
         0x82, 0x00, 0x81, 0x00, // QueryEntry {0: BatchOp::Read(...)}
         0x83, // ReadQuery: keys 0, 1, 2 (pagination None)
@@ -566,10 +577,10 @@ fn frame_b_numeric() -> Vec<u8> {
 fn frame_c_numeric() -> Vec<u8> {
     [
         0x81, 0x02, //
-        0x83, 0x00, 0x04, //
+        0x83, 0x00, 0x05, //
         0x01, 0xa3, b'd', b'b', b'0', //
         0x02, //
-        0x86, 0x00, 0xc0, 0x02, 0xc2, 0x07, //
+        0x86, 0x00, 0x00, 0x02, 0xc2, 0x07, //
         0x81, 0x00, // one operation slot, slot 0
         0x83, // QueryEntry: keys 0 op, 1 return_result, 3 when
         0x00, // op key
@@ -619,11 +630,9 @@ fn execute_complex_read_insert_frame_matches_numeric_bytes() {
     // Full numeric frame (169 bytes, hand-counted: batch = header 1 + id
     // pair 2 + transactional pair 2 + queries key 1 + queries map 82
     // + return_all pair 2 + limits key+limits 42 + scope pair 26 = 158;
-    // total = root 2 + payload 9 + batch 158).
-    // PRODUCTION MISMATCH (reported): production `wire_encode` still writes
-    // retired member 12 `result_encoding` (`0c 00`) and cannot emit §B
-    // member 13 `scopes` (no typed field), so this design-contract
-    // assertion stays red until production is fixed.
+    // total = root 2 + payload 9 + batch 158). The production encoder emits
+    // exactly these bytes (typed `scopes` at member 13, retired member 12
+    // never written).
     let numeric = frame_a_numeric();
     assert_eq!(wire_encode(&value).unwrap(), numeric);
     assert_eq!(numeric.len(), 169);
@@ -711,10 +720,8 @@ fn execute_where_filter_frame_matches_full_numeric_and_named_bytes() {
     let numeric = frame_b_numeric();
     assert_eq!(wire_encode(&value).unwrap(), numeric);
     assert_eq!(numeric.len(), 134);
-    // PRODUCTION MISMATCH (reported): production `wire_encode` still writes
-    // retired member 12 `result_encoding` and cannot emit §B member 13
-    // `scopes` (no typed field), so the exact-frame assertion above stays
-    // red until production is fixed.
+    // The production encoder emits exactly these bytes (typed `scopes` at
+    // member 13, retired member 12 never written).
 
     let named = frame_b_named();
     // The local typed serializer ADMITS a named BatchRequest (plain derived
@@ -761,10 +768,8 @@ fn execute_when_filter_frame_matches_full_numeric_and_named_bytes() {
     let numeric = frame_c_numeric();
     assert_eq!(wire_encode(&value).unwrap(), numeric);
     assert_eq!(numeric.len(), 118);
-    // PRODUCTION MISMATCH (reported): production `wire_encode` still writes
-    // retired member 12 `result_encoding` and cannot emit §B member 13
-    // `scopes` (no typed field), so the exact-frame assertion above stays
-    // red until production is fixed.
+    // The production encoder emits exactly these bytes (typed `scopes` at
+    // member 13, retired member 12 never written).
 
     let named = frame_c_named();
     // The local typed serializer ADMITS a named BatchRequest, so

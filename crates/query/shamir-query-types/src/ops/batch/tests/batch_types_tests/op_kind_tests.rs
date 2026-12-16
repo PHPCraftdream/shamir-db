@@ -10,7 +10,7 @@ use crate::admin::{
     AddSchemaRuleOp, ConstraintsDto, CreateIndexOp, FieldRuleDto, RemoveSchemaRuleOp,
     SetTableSchemaOp,
 };
-use crate::batch::{BatchLimits, BatchOp, BatchRequest, ForEachOp, ResultEncoding};
+use crate::batch::{BatchLimits, BatchOp, BatchRequest, ForEachOp};
 use crate::filter::{FieldId, Filter, FilterValue};
 use crate::read::{BindingSlot, FieldTarget, IdPath, ReadQuery};
 use crate::wire::codec::{wire_decode, wire_encode};
@@ -494,7 +494,7 @@ fn numeric_typed_fixture(kind: OpKind) -> Option<BatchOp> {
                 return_only: None,
                 limits: BatchLimits::default(),
                 interner_epochs: TMap::default(),
-                result_encoding: ResultEncoding::default(),
+                scopes: Vec::new(),
             },
         }),
         OpKind::SetTableSchema => BatchOp::SetTableSchema(SetTableSchemaOp {

@@ -5,7 +5,7 @@ use shamir_types::types::value::QueryValue;
 
 use crate::admin::{ReplDirection, ReplMode, SubAction};
 use crate::batch::{
-    BatchLimits, BatchOp, BatchRequest, ForEachOp, QueryEntry, ResultEncoding, SubBatchOp,
+    BatchLimits, BatchOp, BatchRequest, ForEachOp, QueryEntry, SubBatchOp,
 };
 use crate::filter::{Filter, FilterValue};
 use crate::read::{BindingSlot, FieldId, FieldTarget, IdPath, OpSlot};
@@ -73,7 +73,7 @@ fn single_query_batch(slot: OpSlot, inner: BatchOp) -> BatchRequest {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: TMap::default(),
-        result_encoding: ResultEncoding::default(),
+        scopes: Vec::new(),
     }
 }
 
@@ -362,7 +362,7 @@ fn is_write_subbatch_with_read_and_insert_is_true() {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: TMap::default(),
-        result_encoding: ResultEncoding::default(),
+        scopes: Vec::new(),
     };
     let op = BatchOp::Batch(SubBatchOp {
         batch,

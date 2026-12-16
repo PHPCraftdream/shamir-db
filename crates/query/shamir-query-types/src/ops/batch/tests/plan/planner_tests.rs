@@ -2,7 +2,7 @@ use shamir_collections::{new_map, TMap};
 
 use crate::batch::planner::BatchPlanner;
 use crate::batch::{
-    BatchError, BatchLimits, BatchOp, BatchRequest, QueryEntry, ResultEncoding, SubBatchOp,
+    BatchError, BatchLimits, BatchOp, BatchRequest, QueryEntry, SubBatchOp,
 };
 use crate::filter::{Cond, Filter, FilterExpr, FilterExprOp, FilterValue, FnCall, IdPath};
 use crate::read::{BindingSlot, FieldId, NavStep, OpSlot, ReadQuery};
@@ -61,7 +61,7 @@ fn empty_batch_request() -> BatchRequest {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: TMap::default(),
-        result_encoding: ResultEncoding::default(),
+        scopes: Vec::new(),
     }
 }
 
@@ -79,7 +79,7 @@ fn batch_request_with_queries(queries: TMap<OpSlot, QueryEntry>) -> BatchRequest
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: TMap::default(),
-        result_encoding: ResultEncoding::default(),
+        scopes: Vec::new(),
     }
 }
 

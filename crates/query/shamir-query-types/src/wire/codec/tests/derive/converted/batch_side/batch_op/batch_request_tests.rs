@@ -2,6 +2,7 @@
 //! field rejection, and the nested duplicate-alias decode cap.
 
 use crate::batch::{BatchOp, BatchRequest, QueryEntry};
+use crate::read::ScopeTable;
 use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode, StrictIdsError};
 use crate::wire::preflight::numeric_caps::{AliasCollection, NumericPreflightError};
 use crate::wire::preflight::request_decode::{decode_db_request, RequestDecodeError};
@@ -15,6 +16,15 @@ fn entry(op: BatchOp) -> QueryEntry {
         when: None,
         abort_on_skip: false,
     }
+}
+
+/// The canonical §B.6 scope table: one `["main", Inc16 of 00..0f]` entry —
+/// the top-level data-request scope fence that member 13 carries on the wire.
+fn scope_table() -> Vec<ScopeTable> {
+    vec![ScopeTable {
+        repo: "main".into(),
+        incarnation: (0..=15u8).collect(),
+    }]
 }
 
 fn request_with(queries: TMap<crate::read::OpSlot, QueryEntry>) -> BatchRequest {
@@ -31,7 +41,9 @@ fn request_with(queries: TMap<crate::read::OpSlot, QueryEntry>) -> BatchRequest 
         return_only: None,
         limits: Default::default(),
         interner_epochs: TMap::default(),
-        result_encoding: Default::default(),
+        // Top-level batch: the design-required data-request scope table at
+        // member 13 (the numeric grammar pinned by EXPECTED below).
+        scopes: scope_table(),
     }
 }
 
@@ -55,11 +67,10 @@ fn batch_request_numeric_operation_slots_round_trip() {
     // `BatchRequest.12 result_encoding`); §B member 13 carries the required
     // data-request scope table `[[repo,Inc]…]` = [["main", Inc16 of 00..0f]],
     // matching the canonical encoding in
-    // `roots_side/write_ops/deliver_mode_tests.rs` (EXECUTE_FRAME_C_BATCH).
-    // PRODUCTION MISMATCH (the defect): production `BatchRequest` still owns
-    // member 12 `result_encoding` and has no `scopes` field, so it emits 0x0c
-    // instead of the required 0x0d scope table. The encode/roundtrip
-    // assertions below therefore stay RED until production is fixed.
+    // `roots_side/write_ops/deliver_mode_tests.rs` (nested-batch subframe
+    // shape). The production encoder emits exactly this frame: member 13
+    // `scopes` is written whenever the typed table is nonempty, retired
+    // member 12 is never written.
     const EXPECTED: &[u8] = &[
         0x86, 0x00, 0x00, // id 0 as the unsigned zero (0x00), never nil 0xc0
         0x02, 0xc2, // transactional = false (member 1 absent)

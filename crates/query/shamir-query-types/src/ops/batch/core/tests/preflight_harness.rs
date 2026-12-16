@@ -14,7 +14,7 @@ use shamir_types::types::value::QueryValue;
 
 use crate::batch::{
     BatchLimits, BatchOp, BatchRequest, IndexVisibility, IsolationLevel, QueryEntry,
-    RequestDurability, ResultEncoding, SubBatchOp, VisibilityWait,
+    RequestDurability, SubBatchOp, VisibilityWait,
 };
 use crate::read::OpSlot;
 use crate::wire::{
@@ -299,7 +299,7 @@ fn base_batch() -> BatchRequest {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: shamir_collections::new_map(),
-        result_encoding: ResultEncoding::default(),
+        scopes: Vec::new(),
     }
 }
 

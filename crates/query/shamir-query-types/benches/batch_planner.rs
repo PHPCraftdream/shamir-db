@@ -60,7 +60,7 @@ fn make_batch(n: usize, chain: bool) -> BatchRequest {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: TMap::default(),
-        result_encoding: Default::default(),
+        scopes: Vec::new(),
     }
 }
 

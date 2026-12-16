@@ -1,4 +1,4 @@
-use crate::batch::{BatchLimits, BatchOp, BatchRequest, ForEachOp, QueryEntry, ResultEncoding};
+use crate::batch::{BatchLimits, BatchOp, BatchRequest, ForEachOp, QueryEntry};
 use crate::filter::FilterValue;
 use crate::filter::{FieldId, Filter, IdPath};
 use crate::read::ReadQuery;
@@ -6,23 +6,19 @@ use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode};
 use shamir_collections::TMap;
 
-/// The BatchRequest subframe aligned with the §B contract (mirrors the
-/// redesigned `roots_side/execute_oracle_tests.rs` FRAME C batch): numeric
-/// OpSlot 0, member 0 id = fixint 0 (member 1 `name` forbidden), retired
-/// member 12 `result_encoding` OMITTED, and the required data-request scope
-/// table at member 13 (`[["main", Inc16]]`, Inc bytes `00…0f`).
-/// `wire_decode` of these bytes is the positive design oracle below.
-/// PRODUCTION MISMATCH: production `BatchRequest` has no `scopes` field and
-/// still writes member 12, so the decode oracle is RED until production is
-/// fixed (fix wave); the production encoder output is never compared to
-/// this golden.
-/// The IsNull filter carries the NUMERIC IdPath [21] = 91 15, never the old
-/// string key "active".
-/// 106 bytes; recount 1: 1+2+2+1+2+4+15+2+1+6+3+41+26 = 106; recount 2: the
-/// copied list holds 106 entries and the design frames below must total
-/// prefix + exactly these bytes.
+/// The NESTED BatchRequest subframe under `ForEachOp.batch` (mirrors the
+/// merged `roots_side/execute_oracle_tests.rs` FRAME C batch MINUS the §B
+/// member-13 scope table): numeric OpSlot 0, member 0 id = fixint 0 (member
+/// 1 `name` forbidden), retired member 12 OMITTED, and NO member 13 — a
+/// nested batch inherits the enclosing scope table and must not re-declare
+/// it (§B.6; the production `deserialize_nested` decoder refuses any member
+/// 13 presence). The IsNull filter carries the NUMERIC IdPath [21] = 91 15,
+/// never the old string key "active".
+/// 80 bytes; recount: header(1) + id(2) + tx(2) + queries key(1) + slot(1)
+/// + entry header(1) + op(2) + ReadQuery(15) + return_result(2) + when
+/// key(1) + filter(6) + return_all(2) + limits key(1) + limits(41) = 80.
 const EXECUTE_FRAME_C_BATCH: &[u8] = &[
-    0x86, //
+    0x85, //
     0x00, 0x00, // id = 0 (U)
     0x02, 0xc2, //
     0x07, //
@@ -37,9 +33,6 @@ const EXECUTE_FRAME_C_BATCH: &[u8] = &[
     0x8a, 0x00, 0x32, 0x01, 0x0a, 0x02, 0x1e, 0x03, 0xce, 0x00, 0xa0, 0x00, 0x00, 0x04, 0x04, 0x05,
     0xcd, 0x03, 0xe8, 0x06, 0xcd, 0x27, 0x10, 0x07, 0xce, 0x00, 0x0f, 0x42, 0x40, 0x08, 0xce, 0x00,
     0x01, 0x86, 0xa0, 0x09, 0xce, 0x00, 0x0f, 0x42, 0x40, //
-    0x0d, // §B member 13: scopes = [["main", Inc16]]
-    0x91, 0x92, 0xa4, b'm', b'a', b'i', b'n', 0xc4, 0x10, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06,
-    0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
 ];
 
 /// The BatchRequest value the copied subframe decodes to, reconstructed from
@@ -75,7 +68,10 @@ fn frame_c_batch_value() -> BatchRequest {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: TMap::default(),
-        result_encoding: ResultEncoding::Name,
+        // Nested batch: scopes are inherited from the enclosing batch
+        // (§B.6) — the typed table stays empty so member 13 is never
+        // re-declared by this subframe.
+        scopes: Vec::new(),
     }
 }
 
@@ -94,20 +90,20 @@ fn for_each_op_exact_numeric_bytes_cover_the_over_hole_shapes() {
     // uses the declaration index 2). The nested batch bytes are the EXISTING
     // execute FRAME C golden subframe, never a hand-invented frame.
     // Frame A: over = String("x") = {5: a"x"} (4 bytes).
-    // 115 bytes; recount: 1 + 6 + 2 + 106 = 115.
+    // 89 bytes; recount: 1 + 6 + 2 + 80 = 89.
     // Frame B: over = Param("p") = {12: {0: 1}} (6 bytes).
-    // 116 bytes; recount: 1 + 8 + 2 + 106 = 116.
+    // 90 bytes; recount: 1 + 8 + 2 + 80 = 90.
     let cases: [(ForEachOp, usize, &[u8]); 2] = [
         (
             for_each(FilterValue::String("x".into())),
-            115,
+            89,
             &[0x83, 0x00, 0x81, 0x05, 0xa1, b'x', 0x01, 0x00, 0x02],
         ),
         (
             for_each(FilterValue::Param {
                 slot: crate::read::BindingSlot(1),
             }),
-            116,
+            90,
             &[0x83, 0x00, 0x81, 0x0c, 0x81, 0x00, 0x01, 0x01, 0x00, 0x02],
         ),
     ];
@@ -120,14 +116,14 @@ fn for_each_op_exact_numeric_bytes_cover_the_over_hole_shapes() {
         let mut design = prefix.to_vec();
         design.extend_from_slice(EXECUTE_FRAME_C_BATCH);
         assert_eq!(design.len(), len, "hand-count mismatch");
-        // DESIGN ORACLE: the exact §B design frame must decode POSITIVELY.
-        // RED under the current production decoder (nested BatchRequest
-        // cannot yet accept scopes member 13 / member-12 retirement /
-        // member-1 skip) — the documented production mismatch, kept until
-        // the fix wave lands.
-        assert!(
-            wire_decode::<ForEachOp>(&design).is_ok(),
-            "PRODUCTION MISMATCH: ForEachOp cannot decode the §B design frame until nested BatchRequest gains scopes member 13, drops retired member 12, stops skipping member 1"
+        // POSITIVE DESIGN ORACLE (kept separate from the malformed-frame
+        // refusals below): the exact §B nested-batch frame — with NO member
+        // 13, because the nested batch inherits the outer scope table —
+        // decodes through the production `ForEachOp` decoder.
+        assert_eq!(
+            wire_decode::<ForEachOp>(&design).unwrap(),
+            value,
+            "nested §B batch subframe must decode positively"
         );
         // Named form is refused because its nested batch contains numeric-only slots.
         assert!(rmp_serde::to_vec_named(&value).is_err());
@@ -150,13 +146,9 @@ fn assert_rejected(bytes: &[u8], expected: Expected) {
 
 #[test]
 fn for_each_op_rejects_frames_with_derived_decode_classes() {
-    // PRODUCTION-VALID BASE: the current typed decoder cannot yet accept
-    // the §B design subframe, so the malformed-frame tests below are
-    // anchored on a frame the CURRENT production encoder/decoder does
-    // roundtrip: the encoded production `frame_c_batch_value()` nested at
-    // ForEachOp member 2 (re-anchor on EXECUTE_FRAME_C_BATCH once the fix
-    // wave lands). The production encoder output is used only as a base —
-    // never compared to a golden.
+    // PRODUCTION-VALID BASE: `wire_encode(frame_c_batch_value())` is the
+    // exact nested §B subframe (no member 13 — nested batches inherit the
+    // outer scope table), so it doubles as the positive base here.
     let batch_base = wire_encode(&frame_c_batch_value()).unwrap();
     // Over = String("x") prefix: 00 81 05 a1"x" 01 00 02 (8 bytes after the
     // struct map header).

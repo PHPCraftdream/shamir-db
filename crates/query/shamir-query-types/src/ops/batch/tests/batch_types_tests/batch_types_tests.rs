@@ -549,6 +549,7 @@ fn nested_batch_serde_roundtrip() {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: TMap::default(),
+        scopes: Vec::new(),
     };
     let mut bind = TMap::default();
     bind.insert(
@@ -587,6 +588,7 @@ fn nested_batch_empty_bind_omitted() {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: TMap::default(),
+        scopes: Vec::new(),
     };
     let sub = SubBatchOp {
         batch: inner,
@@ -624,6 +626,7 @@ fn empty_nested_batch_is_not_admin() {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: TMap::default(),
+        scopes: Vec::new(),
     };
     let op = BatchOp::Batch(SubBatchOp {
         batch: inner,
@@ -692,6 +695,7 @@ fn batch_request_interner_epochs_omitted_when_empty() {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: TMap::default(),
+        scopes: Vec::new(),
     };
     let qv = to_qv(&req);
     assert!(

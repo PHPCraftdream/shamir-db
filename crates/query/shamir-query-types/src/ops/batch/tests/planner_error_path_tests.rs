@@ -4,7 +4,7 @@
 use crate::batch::planner::BatchPlanner;
 use crate::batch::{
     collect_required_access, BatchError, BatchLimits, BatchOp, BatchRequest, QueryEntry,
-    ResultEncoding, SubBatchOp,
+    SubBatchOp,
 };
 use crate::read::{OpSlot, Pagination, ReadQuery, Select, Temporal};
 use crate::TableRef;
@@ -47,7 +47,7 @@ fn batch_request(queries: TMap<OpSlot, QueryEntry>) -> BatchRequest {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: TMap::default(),
-        result_encoding: ResultEncoding::default(),
+        scopes: Vec::new(),
     }
 }
 

@@ -42,9 +42,20 @@ fn query_entry_refuses_named_only_nested_read_encoding() {
     let mut legacy_nested = vec![0x82u8, 0x00, 0x81, 0x00];
     legacy_nested.extend_from_slice(READ_NAMED);
     legacy_nested.extend_from_slice(&[0x01, 0xc3]);
+    // The refusal must fire at the NESTED text-key path, not at the outer
+    // numeric envelope: READ_NAMED is a valid legacy named ReadQuery shape
+    // (fixmap3 SelectItem with type/path/alias, lowercase "from"/"select"),
+    // so the only refusal condition on the wire path is its string field
+    // keys — asserted as the exact InvalidIdentifier class, never a generic
+    // Decode.
+    let error = wire_decode::<QueryEntry>(&legacy_nested)
+        .expect_err("named ReadQuery with a text field path must not decode numerically");
     assert!(
-        wire_decode::<QueryEntry>(&legacy_nested).is_err(),
-        "named ReadQuery with a text field path must not decode numerically"
+        crate::wire::codec::tests::derive::typed_error_contract::matches(
+            &error,
+            crate::wire::codec::tests::derive::typed_error_contract::Expected::InvalidIdentifier
+        ),
+        "refusal must come from the nested named text keys, got {error:?}"
     );
     assert!(
         !is_wire_mode(),

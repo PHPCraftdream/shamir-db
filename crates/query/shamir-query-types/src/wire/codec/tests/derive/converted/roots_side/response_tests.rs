@@ -493,7 +493,10 @@ const BATCH_RESPONSE_NUMERIC: &[u8] = &[
     0x86, 0x00, 0x07, 0x01, 0x81, 0x00, 0x81, 0x01, 0x90, 0x02, 0x90, 0x03, 0x81, 0x01, 0x81, 0x00,
     0x01, 0x04, 0x05, 0x05, 0x86, 0x00, 0x01, 0x01, 0x00, 0x05, 0x29, 0x06, 0x2a, 0x07, 0xc3, 0x08,
     0x00,
-]; // 34 bytes
+]; // 33 bytes — byte-by-byte recount: header 1 + pairs (2 + 6 + 2 + 6 + 2 + 14) = 33
+   // (member 0 `00 07` = 2; member 1 `01` + results {0: QueryResult{1: []}}
+   // = 1+5; member 2 `02 90` = 2; member 3 `03` + provenance {1: {0: 01}} =
+   // 1+5; member 4 `04 05` = 2; member 5 `05` + TransactionInfo(13) = 14).
    // TransactionInfo::committed(1, 41, 42, true): six written fields; ids
    // 2/3/4 (reason/abort_code/error) are skipped. The status member is the
    // pair {1: 0} — key 0x01 then TransactionStatus::Committed as the numeric
