@@ -63,7 +63,7 @@ impl Clone for QueryRecord {
 impl Serialize for QueryRecord {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
-            QueryRecord::Direct(value) if is_wire_mode() => Err(serde::ser::Error::custom(
+            QueryRecord::Direct(_) if is_wire_mode() => Err(serde::ser::Error::custom(
                 "Direct rows require numeric row encoding",
             )),
             QueryRecord::Inserted(_) if is_wire_mode() => Err(serde::ser::Error::custom(

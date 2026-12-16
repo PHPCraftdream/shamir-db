@@ -160,21 +160,21 @@ impl<'de> Deserialize<'de> for RowIndex {
                 Ok(RowIndex::Unsigned(value))
             }
             fn visit_i64<E: Error>(self, value: i64) -> Result<Self::Value, E> {
-                Self::from_signed(value)
+                RowIndex::from_signed(value)
             }
             fn visit_i8<E: Error>(self, value: i8) -> Result<Self::Value, E> {
-                Self::from_signed(i64::from(value))
+                RowIndex::from_signed(i64::from(value))
             }
             fn visit_i16<E: Error>(self, value: i16) -> Result<Self::Value, E> {
-                Self::from_signed(i64::from(value))
+                RowIndex::from_signed(i64::from(value))
             }
             fn visit_i32<E: Error>(self, value: i32) -> Result<Self::Value, E> {
-                Self::from_signed(i64::from(value))
+                RowIndex::from_signed(i64::from(value))
             }
             fn visit_u128<E: Error>(self, value: u128) -> Result<Self::Value, E> {
                 let value = i64::try_from(value)
                     .map_err(|_| E::custom("navigation index must fit a signed 64-bit integer"))?;
-                self.visit_i64(value)
+                RowIndex::from_signed::<E>(value)
             }
             fn visit_bytes<E: Error>(self, _: &[u8]) -> Result<Self::Value, E> {
                 Err(E::custom("navigation index must be an integer"))
@@ -205,7 +205,7 @@ impl RowIndex {
             Ok(RowIndex::Negative(value))
         } else {
             Ok(RowIndex::Unsigned(u64::try_from(value).map_err(|_| {
-                Error::custom("navigation index must be an integer")
+                <E as Error>::custom("navigation index must be an integer")
             })?))
         }
     }

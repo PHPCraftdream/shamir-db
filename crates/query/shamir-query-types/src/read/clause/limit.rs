@@ -137,6 +137,7 @@ fn dval_wire_eq(left: &DVal, right: &DVal) -> bool {
         (DVal::Null, DVal::Null) => true,
         (DVal::Bool(a), DVal::Bool(b)) => a == b,
         (DVal::Int(a), DVal::Int(b)) => a == b,
+        (DVal::Uint(a), DVal::Uint(b)) => a == b,
         (DVal::Float(a), DVal::Float(b)) => a.to_bits() == b.to_bits(),
         (DVal::Binary(a), DVal::Binary(b)) => a == b,
         (DVal::String(a), DVal::String(b)) => a == b,
