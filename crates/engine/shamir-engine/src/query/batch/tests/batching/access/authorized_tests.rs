@@ -400,10 +400,12 @@ async fn denied_database_read_keeps_access_denied() {
 async fn denied_table_write_keeps_access_denied() {
     let mut b = Batch::new();
     b.id(1);
-    b.insert(
+    b.try_insert(
         "i1",
         write::insert("users").row(write::doc().set("name", "Alice").unwrap()),
-    );
+        scope().as_ref(),
+    )
+    .unwrap();
     let req = b.build();
 
     let err = Authorized::authorize(
@@ -452,12 +454,14 @@ impl AccessGate for AllowCreateDenyReadGate {
 async fn on_conflict_insert_requires_read_beyond_create() {
     let mut b = Batch::new();
     b.id(1);
-    b.insert(
+    b.try_insert(
         "i1",
         write::insert("users")
             .row(write::doc().set("name", "Alice").unwrap())
             .on_conflict_select(["name"]),
-    );
+        scope().as_ref(),
+    )
+    .unwrap();
     let req = b.build();
 
     let err = Authorized::authorize(&req, Actor::User(7), "test", &AllowCreateDenyReadGate)
@@ -476,12 +480,14 @@ async fn on_conflict_insert_requires_read_beyond_create() {
 async fn on_conflict_insert_authorized_when_create_and_read_allowed() {
     let mut b = Batch::new();
     b.id(1);
-    b.insert(
+    b.try_insert(
         "i1",
         write::insert("users")
             .row(write::doc().set("name", "Alice").unwrap())
             .on_conflict_select(["name"]),
-    );
+        scope().as_ref(),
+    )
+    .unwrap();
     let req = b.build();
 
     Authorized::authorize(&req, Actor::User(7), "test", &AllowGate)
@@ -495,10 +501,12 @@ async fn on_conflict_insert_authorized_when_create_and_read_allowed() {
 async fn plain_insert_ignores_read_denial() {
     let mut b = Batch::new();
     b.id(1);
-    b.insert(
+    b.try_insert(
         "i1",
         write::insert("users").row(write::doc().set("name", "Alice").unwrap()),
-    );
+        scope().as_ref(),
+    )
+    .unwrap();
     let req = b.build();
 
     Authorized::authorize(&req, Actor::User(7), "test", &AllowCreateDenyReadGate)

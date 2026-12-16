@@ -20,16 +20,11 @@ fn pagination_ceiling_covers_reads_in_nested_batches_and_empty_loops() {
     for query in queries {
         let mut leaf = Batch::new();
         leaf.query("r", query);
-        let leaf = leaf.build().unwrap();
+        let leaf = leaf.build();
         let mut nested = Batch::new();
         nested.sub_batch_no_bind("nested", leaf.clone());
         let mut loop_batch = Batch::new();
-        loop_batch.for_each(
-            "loop",
-            FilterValue::Array(Vec::new()),
-            "row",
-            nested.build().unwrap(),
-        );
+        loop_batch.for_each("loop", FilterValue::Array(Vec::new()), 0, nested.build());
         for request in [leaf, loop_batch.build()] {
             let error = validate_pagination(&request.queries, &BatchLimits::default()).unwrap_err();
             match error {

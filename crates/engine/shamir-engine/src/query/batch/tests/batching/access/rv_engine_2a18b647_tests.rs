@@ -4,7 +4,7 @@ use shamir_query_types::admin::types::schema_ops::{
 use shamir_query_types::batch::{BatchLimits, BatchOp, BatchRequest, QueryEntry, ResultEncoding};
 use shamir_query_types::call::CallOp;
 use shamir_query_types::filter::{Cond, Filter, FilterValue};
-use shamir_query_types::read::{OpSlot, QueryResult};
+use shamir_query_types::read::{FieldId, FieldTarget, IdPath, OpSlot, QueryResult};
 use shamir_types::access::Actor;
 use shamir_types::types::common::{new_map, TMap};
 
@@ -75,11 +75,15 @@ fn request(op: BatchOp) -> BatchRequest {
     }
 }
 
+fn source(id: FieldId) -> FieldTarget {
+    FieldTarget::Source(IdPath::new(vec![id]).unwrap())
+}
+
 fn invalid_cond() -> FilterValue {
     FilterValue::Cond {
         cond: Box::new(Cond::new(
             Filter::Regex {
-                field: vec!["x".into()],
+                field: source(FieldId::new(7).unwrap()),
                 pattern: "(bad".into(),
             },
             FilterValue::Bool(true),
@@ -138,7 +142,7 @@ async fn rv_engine_2a18b647_over_cap_pattern_in_call_params_rejected() {
     let value = FilterValue::Cond {
         cond: Box::new(Cond::new(
             Filter::Regex {
-                field: vec!["x".into()],
+                field: source(FieldId::new(7).unwrap()),
                 pattern: "x".repeat(pattern_length_cap() + 1),
             },
             FilterValue::Bool(true),
@@ -163,7 +167,7 @@ async fn rv_engine_2a18b647_invalid_pattern_in_subscribe_filter_rejected() {
         subscribe: vec![SubscriptionSource {
             table: TableRef::new("users"),
             filter: Some(Filter::Regex {
-                field: vec!["x".into()],
+                field: source(FieldId::new(7).unwrap()),
                 pattern: "(bad".into(),
             }),
             events: Default::default(),
@@ -182,7 +186,7 @@ async fn rv_engine_2a18b647_over_cap_pattern_in_subscribe_filter_rejected() {
         subscribe: vec![SubscriptionSource {
             table: TableRef::new("users"),
             filter: Some(Filter::Regex {
-                field: vec!["x".into()],
+                field: source(FieldId::new(7).unwrap()),
                 pattern: "x".repeat(pattern_length_cap() + 1),
             }),
             events: Default::default(),
@@ -201,7 +205,7 @@ async fn rv_engine_2a18b647_valid_pattern_in_subscribe_filter_passes_pattern_gua
         subscribe: vec![SubscriptionSource {
             table: TableRef::new("users"),
             filter: Some(Filter::Regex {
-                field: vec!["x".into()],
+                field: source(FieldId::new(7).unwrap()),
                 pattern: "^ok".into(),
             }),
             events: Default::default(),
@@ -242,7 +246,7 @@ fn cond_default(pattern: &str) -> ConstraintsDto {
         default: Some(FilterValue::Cond {
             cond: Box::new(Cond::new(
                 Filter::Regex {
-                    field: vec!["x".into()],
+                    field: source(FieldId::new(7).unwrap()),
                     pattern: pattern.into(),
                 },
                 FilterValue::Bool(true),
@@ -260,7 +264,7 @@ async fn rv_engine_2a18b647_invalid_pattern_in_set_table_schema_default_rejected
         set_table_schema: "users".into(),
         repo: "main".into(),
         schema: vec![FieldRuleDto {
-            path: vec!["x".into()],
+            path: IdPath::new(vec![FieldId::new(7).unwrap()]).unwrap(),
             r#type: "bool".into(),
             constraints: cond_default("(bad"),
             keyset_safe: false,
@@ -277,7 +281,7 @@ async fn rv_engine_2a18b647_over_cap_pattern_in_add_schema_rule_default_rejected
         add_schema_rule: "users".into(),
         repo: "main".into(),
         rule: FieldRuleDto {
-            path: vec!["x".into()],
+            path: IdPath::new(vec![FieldId::new(7).unwrap()]).unwrap(),
             r#type: "bool".into(),
             constraints: cond_default(&"x".repeat(pattern_length_cap() + 1)),
             keyset_safe: false,
@@ -293,7 +297,7 @@ async fn rv_engine_2a18b647_valid_pattern_in_schema_defaults_passes() {
         set_table_schema: "users".into(),
         repo: "main".into(),
         schema: vec![FieldRuleDto {
-            path: vec!["x".into()],
+            path: IdPath::new(vec![FieldId::new(7).unwrap()]).unwrap(),
             r#type: "bool".into(),
             constraints: cond_default("^ok"),
             keyset_safe: false,
@@ -316,7 +320,7 @@ async fn rv_engine_2a18b647_valid_pattern_in_schema_defaults_passes() {
         add_schema_rule: "users".into(),
         repo: "main".into(),
         rule: FieldRuleDto {
-            path: vec!["y".into()],
+            path: IdPath::new(vec![FieldId::new(8).unwrap()]).unwrap(),
             r#type: "bool".into(),
             constraints: cond_default("^ok"),
             keyset_safe: false,

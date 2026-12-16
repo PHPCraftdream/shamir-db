@@ -395,6 +395,13 @@ async fn strict_implicit_waits_until_lower_settles() {
 
 struct BoundedResolver(Resolver);
 
+impl BoundedResolver {
+    fn db(&self) -> &DbInstance {
+        let Resolver(db) = &self.0;
+        db
+    }
+}
+
 #[async_trait::async_trait]
 impl TableResolver for BoundedResolver {
     async fn resolve(&self, table: &TableRef) -> DbResult<TableManager> {
@@ -415,14 +422,13 @@ impl BatchResolver for BoundedResolver {
 async fn repository_bounded_default_preflights_call_before_prior_write() {
     let resolver = BoundedResolver(fixture().await);
     let gate = resolver
-        .0
-         .0
+        .db()
         .get_repo("default")
         .unwrap()
         .tx_gate()
         .await
         .unwrap();
-    let scope = scope(&resolver.0 .0.get_repo("default").unwrap(), &["n"]).await;
+    let scope = scope(&resolver.db().get_repo("default").unwrap(), &["n"]).await;
     let mut batch = Batch::new();
     let written = batch
         .try_insert(
@@ -480,6 +486,13 @@ async fn receipt_preflight_reuses_root_classification_and_matches_fallback() {
 
 struct BoundedDefaultResolver(Resolver);
 
+impl BoundedDefaultResolver {
+    fn db(&self) -> &DbInstance {
+        let Resolver(db) = &self.0;
+        db
+    }
+}
+
 #[async_trait::async_trait]
 impl TableResolver for BoundedDefaultResolver {
     async fn resolve(&self, table: &TableRef) -> DbResult<TableManager> {
@@ -503,7 +516,7 @@ impl BatchResolver for BoundedDefaultResolver {
 #[tokio::test]
 async fn nested_preflight_sees_bounded_repository_of_deeper_body() {
     let resolver = BoundedDefaultResolver(fixture().await);
-    let scope = scope(&resolver.0 .0.get_repo("default").unwrap(), &["n"]).await;
+    let scope = scope(&resolver.db().get_repo("default").unwrap(), &["n"]).await;
     let mut innermost = Batch::new();
     innermost
         .try_insert(

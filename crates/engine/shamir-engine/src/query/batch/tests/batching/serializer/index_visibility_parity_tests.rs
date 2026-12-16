@@ -15,7 +15,6 @@ use shamir_query_types::write::InsertOp;
 use shamir_tx::{CancelHandle, WaitState};
 use shamir_types::access::Actor;
 use shamir_types::types::common::new_map;
-use shamir_types::types::value::QueryValue;
 
 use crate::db_instance::db_instance::DbInstance;
 use crate::query::batch::{execute_batch_unchecked as execute_batch, BatchResolver, TableResolver};
@@ -72,10 +71,12 @@ fn async_visibility_request() -> BatchRequest {
         QueryEntry {
             op: BatchOp::Insert(InsertOp {
                 insert_into: TableRef::new("users"),
-                values: vec![QueryValue::Map(mpack_doc())],
+                // Field-id wire cutover: `InsertOp::values` is tombstoned; rows
+                // travel as pre-encoded id-keyed storage msgpack. This test
+                // asserts index-visibility/commit mechanics only, so it sends
+                // an empty row list (empty input inserts nothing, accepted).
                 records_idmsgpack: Vec::new(),
                 select: None,
-
                 on_conflict: None,
             }),
             return_result: true,
@@ -85,7 +86,8 @@ fn async_visibility_request() -> BatchRequest {
         },
     );
     BatchRequest {
-        id: QueryValue::Int(1),
+        // Field-id wire cutover: request ids are plain `u64`, not `QueryValue`.
+        id: 1,
         name: None,
         transactional: true,
         isolation: None,
@@ -99,13 +101,6 @@ fn async_visibility_request() -> BatchRequest {
         interner_epochs: Default::default(),
         result_encoding: ResultEncoding::default(),
     }
-}
-
-fn mpack_doc() -> shamir_collections::TMap<String, QueryValue> {
-    let mut doc = new_map();
-    doc.insert("id".to_string(), QueryValue::from("k1"));
-    doc.insert("name".to_string(), QueryValue::from("widget"));
-    doc
 }
 
 /// Async is accepted and the transaction commits. `TransactionInfo` contains
