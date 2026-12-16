@@ -263,10 +263,6 @@ async fn rv_client_f2bd01c0_real_execute_with_touch_deinterns_by_repo() {
         let DbRequest::Execute { batch, .. } = req else {
             panic!("expected Execute")
         };
-        assert_eq!(
-            batch.result_encoding,
-            shamir_query_types::batch::ResultEncoding::Id
-        );
         let mut results = new_map();
         for (slot, id_value) in [(0u64, 1), (1, 2)] {
             let bytes = shamir_types::codecs::interned::query_value_to_storage_bytes(
@@ -340,11 +336,9 @@ async fn rv_client_f2bd01c0_real_execute_with_touch_deinterns_by_repo() {
 /// #2196: a batch carrying an `on_conflict` (get-or-create) insert must NOT
 /// pre-touch its field names (a conflict candidate may carry brand-new
 /// fields — touching them would persist interner mappings before any server
-/// write) and must NOT request `ResultEncoding::Id` (on-conflict rows stay
-/// name-keyed; the Id serializer rebuilds rows from fields only and would
-/// drop the separate record id). REAL frame oracle: the emulated server
-/// panics on any `interner_touch` frame and asserts the insert Execute frame
-/// carries `result_encoding = Name` with the record still on `values`.
+/// write). REAL frame oracle: the emulated server panics on any
+/// `interner_touch` frame and asserts the insert keeps its record on
+/// `values` (the old result-encoding request knob is removed — §14).
 #[tokio::test]
 async fn rv_client_2f6c51ab_real_execute_with_touch_onconflict_no_touch_no_id_encoding() {
     let (c2s_client, mut c2s_server) = duplex(64 * 1024);
@@ -368,11 +362,6 @@ async fn rv_client_2f6c51ab_real_execute_with_touch_onconflict_no_touch_no_id_en
                 panic!("#2196: on-conflict candidate must not trigger an interner_touch");
             }
             if let BatchOp::Insert(op) = &entry.op {
-                assert_eq!(
-                    batch.result_encoding,
-                    shamir_query_types::batch::ResultEncoding::Name,
-                    "#2196: on_conflict batch must keep name-keyed result encoding"
-                );
                 assert!(
                     op.on_conflict.is_some(),
                     "expected the on_conflict insert op"
@@ -456,10 +445,6 @@ async fn rv_client_caller_id_onconflict_preserves_encoding_without_touch() {
         let DbRequest::Execute { batch, .. } = req else {
             panic!("expected Execute")
         };
-        assert_eq!(
-            batch.result_encoding,
-            shamir_query_types::batch::ResultEncoding::Id
-        );
         let op = batch
             .queries
             .values()
@@ -500,8 +485,7 @@ async fn rv_client_caller_id_onconflict_preserves_encoding_without_touch() {
             &scope,
         )
         .expect("literal fixture insert lowers through the fixture dictionary");
-    let mut batch = batch.build();
-    batch.result_encoding = shamir_query_types::batch::ResultEncoding::Id;
+    let batch = batch.build();
     client.execute_with_touch("ic", batch).await.unwrap();
 
     drop(client);

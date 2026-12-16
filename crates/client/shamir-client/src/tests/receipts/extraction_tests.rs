@@ -221,7 +221,6 @@ fn request_with(queries: TMap<OpSlot, QueryEntry>) -> BatchRequest {
         return_all: true,
         return_only: None,
         limits: Default::default(),
-        scopes: Vec::new(),
         interner_epochs: TMap::default(),
         scopes: Vec::new(),
     }

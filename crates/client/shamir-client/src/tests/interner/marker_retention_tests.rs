@@ -67,7 +67,6 @@ use shamir_types::record_view::RecordView;
 use shamir_types::types::value::Value;
 
 use crate::client::LifecycleHooks;
-use crate::error::ClientError;
 use crate::interner_cache::FieldMap;
 use crate::Client;
 

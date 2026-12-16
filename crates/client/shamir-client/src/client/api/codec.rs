@@ -44,9 +44,8 @@ pub(crate) fn decode_db_response_checked(
 }
 
 /// Producer-directed row validation (numeric replies): re-decode every
-/// returned record envelope through
-/// [`QueryRecord::decode_for_producer`] against the producer role the
-/// EXECUTED request declares for that op slot. The generic numeric decode
+/// returned record envelope through `QueryRecord::decode_for_producer`
+/// against the producer role the EXECUTED request declares for that op slot. The generic numeric decode
 /// stays context-free (tag 22/23/24 all decode); this pass refuses a reply
 /// whose row tag does not match the request's op — a typed protocol error,
 /// never a silent mis-read and never a retry. Ops whose producer role is
@@ -150,7 +149,7 @@ fn raw_array_elements(span: &[u8]) -> Vec<&[u8]> {
 /// Bytes between the array marker and its element count (0 for fixarray,
 /// 1 for array16, 3 for array32).
 fn header_extra(marker: &u8) -> usize {
-    match marker {
+    match *marker {
         0xdc => 1,
         0xdd => 3,
         _ => 0,
