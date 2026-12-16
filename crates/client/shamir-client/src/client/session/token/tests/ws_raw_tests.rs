@@ -310,13 +310,14 @@ async fn numeric_ping_ws_message_bytes_are_exact() {
 
 /// Regression pin: the Raw WebSocket stream removes the four-byte frame
 /// prefix and the request travels as the positional MessagePack envelope
-/// `[0, sid bin32, rid=1, req bin32]`; the retired `result_encoding` batch
-/// member must never reappear in the encoded body (rewritten after §14
-/// removed the caller-supplied encoding knob in favor of the `scopes`
-/// fence).
+/// `[0, sid bin32, rid=1, req bin]`; under the session's NUMERIC codec the
+/// request body is the shared numeric `wire_encode` of the same typed
+/// value, and the retired `result_encoding` batch member must never
+/// reappear in the encoded body (rewritten after §14 removed the
+/// caller-supplied encoding knob in favor of the `scopes` fence).
 #[tokio::test]
-async fn named_batch_frame_bytes_pin() {
-    let (client, mut server) = ws_client(BodyCodec::Named).await;
+async fn numeric_batch_frame_bytes_pin() {
+    let (client, mut server) = ws_client(BodyCodec::Numeric).await;
     let mut batch = Batch::new();
     batch.query("u", Query::from("users").unwrap_build());
     let request = DbRequest::Execute {
@@ -324,27 +325,47 @@ async fn named_batch_frame_bytes_pin() {
         db: "db".to_string(),
         batch: batch.build(),
     };
+    let expected_body =
+        shamir_query_types::wire::codec::wire_encode(&request).expect("numeric batch body encodes");
     let executor = Arc::clone(&client);
     let roundtrip = tokio::spawn(async move { executor.roundtrip(&request).await });
 
     let message = next_binary(&mut server).await;
 
-    // Regression pin (rewritten for the §14 migration): the retired
-    // `result_encoding` member must NEVER reappear on the wire — the old
-    // hand-written golden bytes pinned `result_encoding="name"` as batch
-    // member 12, which no longer exists (and the request now carries the
-    // §B.6 `scopes` fence instead, emitted only when nonempty). The
-    // positional envelope framing is still asserted exactly: the WS frame
-    // is `[0, sid bin32, rid=1, req bin32]`.
+    // Regression pin: the retired `result_encoding` member must NEVER
+    // reappear on the wire. The positional envelope framing is asserted
+    // exactly: the WS frame is `[0, sid bin32, rid=1, req bin]` — sid at
+    // bytes 4..36, the fixint rid at byte 36, and the request body as a
+    // BIN header (bin8/bin16/bin32 by length) followed by the body bytes.
     assert_eq!(&message[..4], &[0x94u8, 0x00, 0xc4, 0x20][..]);
-    assert_eq!(&message[36..38], &[0xc5u8, 0x01]); // rid = 1 (bin16)
-    // The trailing bin32 header (`0xc6`, len_be32) declares the request
-    // body length that fills the rest of the frame.
-    assert_eq!(&message[36..37], &[0xc6u8]);
-    let body_len =
-        u32::from_be_bytes([message[37], message[38], message[39], message[40]]) as usize;
-    let body = &message[41..];
-    assert_eq!(body.len(), body_len, "declared body length must match the frame");
+    assert_eq!(&message[4..36], &[0u8; 32][..]);
+    assert_eq!(&message[36..37], &[0x01u8]); // rid = 1 (fixint)
+    let (header_len, body_len) = match message[37] {
+        0xc4 => (2usize, usize::from(message[38])),
+        0xc5 if message.len() >= 40 => (
+            3usize,
+            usize::from(message[38]) << 8 | usize::from(message[39]),
+        ),
+        0xc6 if message.len() >= 42 => (
+            5usize,
+            (usize::from(message[38]) << 24)
+                | (usize::from(message[39]) << 16)
+                | (usize::from(message[40]) << 8)
+                | usize::from(message[41]),
+        ),
+        other => panic!("expected a BIN request body header, got {other:#x}"),
+    };
+    let body = &message[37 + header_len..];
+    assert_eq!(
+        body.len(),
+        body_len,
+        "declared body length must match the frame"
+    );
+    assert_eq!(
+        body,
+        &expected_body[..],
+        "body must be the shared numeric encode"
+    );
     assert!(
         !body
             .windows(b"result_encoding".len())
@@ -361,10 +382,10 @@ async fn named_batch_frame_bytes_pin() {
         transaction: None,
         interner_delta: TMap::default(),
     };
-    let body = rmp_serde::to_vec_named(&DbResponse::Batch {
+    let body = shamir_query_types::wire::codec::wire_encode(&DbResponse::Batch {
         response: batch_response,
     })
-    .expect("named batch response encodes");
+    .expect("numeric batch response encodes");
     reply(&mut server, 1, &body).await;
     let response = tokio::time::timeout(STEP, roundtrip)
         .await
