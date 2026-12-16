@@ -88,6 +88,23 @@
 //!   Decision 1 "plan the body once per outer node" design does limit the
 //!   nesting cost to roughly one extra dispatch layer rather than compounding
 //!   per nesting level -- but it is not literally free either.
+//!
+//! ## Representation note (production blocker, reported)
+//!
+//! The previous value-dependent semantics (`user_id` bound to the current
+//! loop element via an executable write-value param) are BLOCKED by
+//! production: the byte-backed `InsertOp` carries only
+//! `records_idmsgpack` — there is no `values` member and no executable-param
+//! resolution contract for raw idmsgpack records (the batch write arm
+//! clones `records_idmsgpack` verbatim, and the storage preflight explicitly
+//! rejects EXT records, so an operand inside a record could never be bound).
+//! This fallback therefore encodes each insert as a literal id-keyed `DVal`
+//! record (interner field IDs of the `orders` table): it preserves the
+//! dispatch/body/insert-op COUNTS (each ForEach iteration and each flat op
+//! still executes exactly one insert), but NOT the variable `user_id`
+//! values — every loop iteration inserts a fixed literal. The production
+//! owner must restore/provide a supported resolution representation before
+//! claiming exact old-workload equivalence.
 
 use std::sync::Arc;
 
@@ -97,20 +114,21 @@ use shamir_engine::query::batch::{
     BatchLimits, BatchOp, BatchRequest, BatchResolver, BatchResponse, FunctionInvoker, QueryEntry,
     ResultEncoding, TableResolver,
 };
-use shamir_engine::query::read::ReadQuery;
 use shamir_engine::repo::{BoxRepo, RepoInstance};
 use shamir_engine::table::{TableConfig, TableManager};
 use shamir_query_builder::query::Query;
 use shamir_query_types::batch::ForEachOp;
 use shamir_query_types::filter::FilterValue;
-use shamir_query_types::read::{FieldId, NavStep, OpSlot, RefStep};
-use shamir_query_types::write::InsertOp;
-use shamir_query_types::TableRef;
+use shamir_query_types::read::{BindingSlot, FieldId, NavStep, OpSlot, RefStep};
+use shamir_query_types::wire::codec::wire_encode;
+use shamir_query_types::write::{DVal, InsertOp};
+use shamir_query_types::{ByteBuf, TableRef};
 use shamir_storage::error::DbResult;
 use shamir_storage::storage_in_memory::InMemoryRepo;
 use shamir_types::access::{AccessError, Action, Actor, ResourcePath};
+use shamir_types::core::interner::TouchInd;
 use shamir_types::types::common::{new_map, new_map_wc};
-use shamir_types::types::value::{InnerValue, QueryValue};
+use shamir_types::types::value::InnerValue;
 
 /// Bench-only always-allow [`AccessGate`] (#1199): this bench measures
 /// execution mechanics, not the authorization seam, so the bypass is an
@@ -202,14 +220,40 @@ async fn rows_id_field_id(repo: &RepoInstance) -> FieldId {
     FieldId::new(key.id()).unwrap()
 }
 
-/// A single-op `Insert` batch, taking `bind_row` (the `ForEach` `$param`
-/// name) as the source of `user_id`.
-fn insert_order_body(bind_row: &str) -> BatchRequest {
-    let mut param_obj = new_map();
-    param_obj.insert("$param".to_string(), QueryValue::Str(bind_row.to_string()));
-    let mut insert_value = new_map();
-    insert_value.insert("user_id".to_string(), QueryValue::Map(param_obj));
-    insert_value.insert("note".to_string(), QueryValue::Str("fe_bench".to_string()));
+/// Interner field IDs for the `orders` table's `user_id` / `note` fields —
+/// the keys used to encode literal id-keyed `DVal` insert records.
+async fn orders_field_ids(repo: &RepoInstance) -> (FieldId, FieldId) {
+    let table = repo.get_table("orders").await.unwrap();
+    let interner = table.interner_for_test().get().await.unwrap();
+    let key = |s: &str| match interner.touch_ind(s).unwrap() {
+        TouchInd::Exists(k) | TouchInd::New(k) => FieldId::new(k.id()).unwrap(),
+    };
+    (key("user_id"), key("note"))
+}
+
+/// Encode one literal id-keyed storage record (`DVal::Map` of field-ID ->
+/// `DVal`) as the MessagePack BIN `records_idmsgpack` expects. No executable
+/// operands are embedded — see the file-level representation note.
+fn id_dval_record(fields: impl IntoIterator<Item = (FieldId, DVal)>) -> ByteBuf {
+    let mut m = new_map();
+    for (field, value) in fields {
+        m.insert(field, value);
+    }
+    ByteBuf::from(wire_encode(&DVal::Map(m)).expect("literal DVal record always encodes"))
+}
+
+/// A single-op `Insert` batch whose body is one literal id-keyed record.
+///
+/// CANDID: the previous `$param`-bound `user_id` (the current loop element)
+/// is blocked by production — the byte-backed `InsertOp` has no
+/// executable-param resolution contract (see file-level note), so this body
+/// inserts a FIXED literal `user_id` every iteration. It preserves the
+/// dispatch/body/insert-op count only.
+fn insert_order_body(user_id_id: FieldId, note_id: FieldId) -> BatchRequest {
+    let record = id_dval_record([
+        (user_id_id, DVal::Int(0)),
+        (note_id, DVal::String("fe_bench".into())),
+    ]);
 
     let mut queries = new_map();
     queries.insert(
@@ -217,10 +261,8 @@ fn insert_order_body(bind_row: &str) -> BatchRequest {
         QueryEntry {
             op: BatchOp::Insert(InsertOp {
                 insert_into: TableRef::new("orders"),
-                values: vec![QueryValue::Map(insert_value)],
-                records_idmsgpack: Vec::new(),
+                records_idmsgpack: vec![record],
                 select: None,
-
                 on_conflict: None,
             }),
             return_result: true,
@@ -277,32 +319,35 @@ fn wrap_for_each(fe: ForEachOp) -> BatchRequest {
 }
 
 /// A `ForEach` over a literal-array `over` of `n` ints, 1-op insert body.
-fn build_for_each_literal(n: usize) -> BatchRequest {
+async fn build_for_each_literal(repo: &RepoInstance, n: usize) -> BatchRequest {
+    let (user_id_id, note_id) = orders_field_ids(repo).await;
     let fe = ForEachOp {
         over: FilterValue::Array((0..n as i64).map(FilterValue::Int).collect()),
-        bind_row: "uid".to_string(),
-        batch: insert_order_body("uid"),
+        bind_row: BindingSlot(0),
+        batch: insert_order_body(user_id_id, note_id),
     };
     wrap_for_each(fe)
 }
 
 /// A flat batch of `n` mutually independent `Insert` ops — the equivalent
-/// hand-written client-side work with no `ForEach` at all.
-fn build_flat_insert_batch(n: usize) -> BatchRequest {
+/// hand-written client-side work with no `ForEach` at all. Literal id-keyed
+/// records, same encoding as the loop bodies, so the comparison isolates the
+/// `ForEach` machinery, not the write encoding.
+async fn build_flat_insert_batch(repo: &RepoInstance, n: usize) -> BatchRequest {
+    let (user_id_id, note_id) = orders_field_ids(repo).await;
     let mut queries = new_map();
     for i in 0..n {
-        let mut insert_value = new_map();
-        insert_value.insert("user_id".to_string(), QueryValue::Int(i as i64));
-        insert_value.insert("note".to_string(), QueryValue::Str("fe_bench".to_string()));
+        let record = id_dval_record([
+            (user_id_id, DVal::Int(i as i64)),
+            (note_id, DVal::String("fe_bench".into())),
+        ]);
         queries.insert(
             OpSlot(i as u64),
             QueryEntry {
                 op: BatchOp::Insert(InsertOp {
                     insert_into: TableRef::new("orders"),
-                    values: vec![QueryValue::Map(insert_value)],
-                    records_idmsgpack: Vec::new(),
+                    records_idmsgpack: vec![record],
                     select: None,
-
                     on_conflict: None,
                 }),
                 return_result: true,
@@ -333,7 +378,8 @@ fn build_flat_insert_batch(n: usize) -> BatchRequest {
 /// resolved against a `seed` read of the `rows` table, plus the `ForEach`
 /// itself, in one batch. The iteration count is whatever the caller
 /// pre-seeded the `rows` table with (see `make_repo_with_rows`).
-fn build_for_each_query_ref_batch(id_field: FieldId) -> BatchRequest {
+async fn build_for_each_query_ref_batch(repo: &RepoInstance, id_field: FieldId) -> BatchRequest {
+    let (user_id_id, note_id) = orders_field_ids(repo).await;
     let fe = ForEachOp {
         over: FilterValue::QueryRef {
             reference: RefStep {
@@ -341,14 +387,18 @@ fn build_for_each_query_ref_batch(id_field: FieldId) -> BatchRequest {
                 steps: vec![NavStep::All, NavStep::Field(id_field)],
             },
         },
-        bind_row: "uid".to_string(),
-        batch: insert_order_body("uid"),
+        bind_row: BindingSlot(0),
+        batch: insert_order_body(user_id_id, note_id),
     };
     let mut queries = new_map();
     queries.insert(
         OpSlot(0),
         QueryEntry {
-            op: BatchOp::Read(ReadQuery::from(Query::from("rows"))),
+            op: BatchOp::Read(
+                Query::from("rows")
+                    .build()
+                    .expect("scope-free read of `rows` builds"),
+            ),
             return_result: true,
             abort_on_skip: false,
             after: Vec::new(),
@@ -385,11 +435,16 @@ fn build_for_each_query_ref_batch(id_field: FieldId) -> BatchRequest {
 /// Nested `ForEach`: outer loop of `outer_n` elements, each running an inner
 /// `ForEach` of `inner_n` elements (1-op insert body) — `outer_n * inner_n`
 /// total body executions.
-fn build_nested_for_each(outer_n: usize, inner_n: usize) -> BatchRequest {
+async fn build_nested_for_each(
+    repo: &RepoInstance,
+    outer_n: usize,
+    inner_n: usize,
+) -> BatchRequest {
+    let (user_id_id, note_id) = orders_field_ids(repo).await;
     let inner_fe = ForEachOp {
         over: FilterValue::Array((0..inner_n as i64).map(FilterValue::Int).collect()),
-        bind_row: "iid".to_string(),
-        batch: insert_order_body("iid"),
+        bind_row: BindingSlot(0),
+        batch: insert_order_body(user_id_id, note_id),
     };
     let mut inner_queries = new_map();
     inner_queries.insert(
@@ -420,7 +475,7 @@ fn build_nested_for_each(outer_n: usize, inner_n: usize) -> BatchRequest {
 
     let outer_fe = ForEachOp {
         over: FilterValue::Array((0..outer_n as i64).map(FilterValue::Int).collect()),
-        bind_row: "oid".to_string(),
+        bind_row: BindingSlot(0),
         batch: inner_batch,
     };
     wrap_for_each(outer_fe)
@@ -442,7 +497,7 @@ fn main() {
                 &format!("for_each/loop_over_flat_{n}"),
                 move || {
                     let resolver = Resolver { repo: repo.clone() };
-                    let request = build_for_each_literal(n);
+                    let request = rt.block_on(build_for_each_literal(&repo, n));
                     async move { (resolver, request) }
                 },
                 move |(resolver, request)| async move {
@@ -460,7 +515,7 @@ fn main() {
                 &format!("for_each/flat_batch_{n}"),
                 move || {
                     let resolver = Resolver { repo: repo.clone() };
-                    let request = build_flat_insert_batch(n);
+                    let request = rt.block_on(build_flat_insert_batch(&repo, n));
                     async move { (resolver, request) }
                 },
                 move |(resolver, request)| async move {
@@ -481,7 +536,7 @@ fn main() {
             "for_each/over_literal_10",
             move || {
                 let resolver = Resolver { repo: repo.clone() };
-                let request = build_for_each_literal(10);
+                let request = rt.block_on(build_for_each_literal(&repo, 10));
                 async move { (resolver, request) }
             },
             move |(resolver, request)| async move {
@@ -500,7 +555,7 @@ fn main() {
                 let resolver = Resolver { repo: repo.clone() };
                 let request = {
                     let id_field = rt.block_on(rows_id_field_id(&repo));
-                    build_for_each_query_ref_batch(id_field)
+                    rt.block_on(build_for_each_query_ref_batch(&repo, id_field))
                 };
                 async move { (resolver, request) }
             },
@@ -520,7 +575,7 @@ fn main() {
             "for_each/nested_5x10",
             move || {
                 let resolver = Resolver { repo: repo.clone() };
-                let request = build_nested_for_each(5, 10);
+                let request = rt.block_on(build_nested_for_each(&repo, 5, 10));
                 async move { (resolver, request) }
             },
             move |(resolver, request)| async move {
@@ -537,7 +592,7 @@ fn main() {
             "for_each/flat_loop_50",
             move || {
                 let resolver = Resolver { repo: repo.clone() };
-                let request = build_for_each_literal(50);
+                let request = rt.block_on(build_for_each_literal(&repo, 50));
                 async move { (resolver, request) }
             },
             move |(resolver, request)| async move {

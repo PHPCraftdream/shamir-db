@@ -34,10 +34,10 @@ async fn run_child_scenario_w2d(path: PathBuf) {
 
     let implicit = std::env::var(W2D_IMPLICIT_FLAG).unwrap_or("1".into()) == "1";
 
-    // Build an InsertOp with diverse field types. On the interactive path
-    // we use a brand-new field name ("w2d_new_field") that has never been
-    // interned before — this triggers the overlay-id → remap-on-bytes path
-    // at commit. On the implicit path field names go straight to base.
+    // Build one diverse QueryValue record (int/f64/str/bin/nested-map/list).
+    // The record stays NAME-KEYED here; it is encoded to id-keyed storage
+    // bytes AFTER the tx begins (see below) so the interning route can be
+    // chosen per-tx-mode.
     let record = if implicit {
         mpack!({
             "int_field": 42,
@@ -58,23 +58,59 @@ async fn run_child_scenario_w2d(path: PathBuf) {
         })
     };
 
+    let (mut tx, guard) = repo.begin_tx(IsolationLevel::Snapshot).await.unwrap();
+    tx.set_implicit(implicit);
+
+    // Encode the name-keyed record into id-keyed storage MessagePack via
+    // `query_value_to_storage_bytes`, interning every map key. The interning
+    // ROUTE preserves the original two scenarios:
+    //
+    // * implicit (flag=1) → `LayeredInterner::Direct` — field names intern
+    //   straight into the BASE interner; zero overlay ids, zero remap.
+    //
+    // * interactive (flag=0) → `LayeredInterner::Layered` over the tx
+    //   overlay — "w2d_new_field" has never been interned before, so it
+    //   lands in the OVERLAY with an id >= OVERLAY_ID_BASE, triggering the
+    //   overlay-id → remap_inner_value_bytes path at commit. The field is
+    //   NOT pre-registered anywhere; the overlay introduction happens here,
+    //   inside the staging closure, exactly as the `values` path used to.
+    let interner = tbl.interner().get().await.expect("interner handle");
+    let layered = if implicit {
+        shamir_tx::LayeredInterner::Direct(interner)
+    } else {
+        shamir_tx::LayeredInterner::Layered {
+            base: interner,
+            overlay: &tx.interner_overlay,
+            next_overlay_id: &tx.next_overlay_id,
+        }
+    };
+    let intern_fn = |key: &str| -> Result<InternerKey, shamir_types::codecs::CodecError> {
+        layered
+            .try_touch_sync(key)
+            .map(InternerKey::new)
+            .map_err(shamir_types::codecs::CodecError::from)
+    };
+    let records_idmsgpack = vec![serde_bytes::ByteBuf::from(
+        shamir_types::codecs::interned::query_value_to_storage_bytes(&record, &intern_fn)
+            .expect("encode record to id-keyed storage bytes")
+            .to_vec(),
+    )];
+
     let op = shamir_query_types::write::InsertOp {
         insert_into: shamir_query_types::TableRef::new(TABLE),
-        values: vec![record],
-        records_idmsgpack: Vec::new(),
+        records_idmsgpack,
         select: None,
-
         on_conflict: None,
     };
 
-    let (mut tx, guard) = repo.begin_tx(IsolationLevel::Snapshot).await.unwrap();
-    tx.set_implicit(implicit);
+    // Repo scope slot: numeric main slot (single-repo test harness).
     tbl.execute_insert_tx(
         &op,
         &mut tx,
         false,
         None,
         &shamir_types::access::Actor::System,
+        0,
     )
     .await
     .unwrap();

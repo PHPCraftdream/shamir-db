@@ -78,20 +78,25 @@ fn main() {
     };
     let id_path = |name: &str| IdPath::new(vec![fid(name)]).expect("paths are nonempty");
 
+    // Group-key output slots deliberately live OUTSIDE the select items'
+    // alias-slot range (0..=4): `validate_group_output_slots` rejects a group
+    // slot that collides with a declared select-item alias unless it is a
+    // plain field projection over the exact same source `IdPath`, and these
+    // selects alias `CountAll`/aggregates to slots 0..=4.
     let group_by_age = GroupBy {
         fields: vec![id_path("age")],
         having: None,
-        output_slots: vec![OutputSlot(0)],
+        output_slots: vec![OutputSlot(10)],
     };
     let group_by_city = GroupBy {
         fields: vec![id_path("city")],
         having: None,
-        output_slots: vec![OutputSlot(0)],
+        output_slots: vec![OutputSlot(10)],
     };
     let group_by_two = GroupBy {
         fields: vec![id_path("city"), id_path("age")],
         having: None,
-        output_slots: vec![OutputSlot(0), OutputSlot(1)],
+        output_slots: vec![OutputSlot(10), OutputSlot(11)],
     };
 
     let select = Select {
