@@ -22,6 +22,9 @@ use shamir_types::types::value::QueryValue;
 
 #[test]
 fn field_rule_rejects_unknown_constraint() {
+    // The numeric contract admits only declaration-slot keys; a payload
+    // spelling constraints by name (including the typo'd `requird`) is
+    // refused outright instead of being matched as an unknown field.
     let value = mpack!({
         "add_schema_rule": "users",
         "rule": {
@@ -31,8 +34,8 @@ fn field_rule_rejects_unknown_constraint() {
         }
     });
     let bytes = rmp_serde::to_vec_named(&value).unwrap();
-    let error = rmp_serde::from_slice::<crate::batch::BatchOp>(&bytes).unwrap_err();
-    assert!(error.to_string().contains("requird"));
+    assert!(crate::wire::codec::wire_decode::<crate::batch::BatchOp>(&bytes).is_err());
+    assert!(rmp_serde::from_slice::<crate::batch::BatchOp>(&bytes).is_err());
 }
 
 #[test]

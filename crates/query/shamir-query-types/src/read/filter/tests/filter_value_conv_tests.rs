@@ -44,17 +44,20 @@ fn filter_value_msgpack_wire_shapes_and_rejections() {
 
 #[test]
 fn rv_types_18ac0cfc_filter_value_numeric_wire_parity() {
+    // Magnitudes beyond the signed 64-bit range are no longer integers on
+    // the filter wire: raw msgpack uint64 is refused, and the decimal-string
+    // carrier is exercised on the JSON channel (see the decoder tests).
     let large = u64::MAX;
     let bytes = [0xcf, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff];
-    assert_eq!(
-        rmp_serde::from_slice::<FilterValue>(&bytes).unwrap(),
-        FilterValue::String(large.to_string())
-    );
-    assert_eq!(
+    let error = rmp_serde::from_slice::<FilterValue>(&bytes)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("exceeds signed 64-bit range"), "{error}");
+    let error =
         rmp_serde::from_slice::<Vec<FilterValue>>(&rmp_serde::to_vec(&vec![large]).unwrap())
-            .unwrap(),
-        vec![FilterValue::String(large.to_string())]
-    );
+            .unwrap_err()
+            .to_string();
+    assert!(error.contains("exceeds signed 64-bit range"), "{error}");
     assert_eq!(
         rmp_serde::from_slice::<FilterValue>(&rmp_serde::to_vec(&i64::MAX).unwrap()).unwrap(),
         FilterValue::Int(i64::MAX)
@@ -341,14 +344,28 @@ fn filter_rejects_named_serde_forms() {
 /// PASSES after the fix: decodes to `FilterValue::Binary(vec![1, 2, 3])`.
 #[test]
 fn real_wire_bytes_bin8_payload_decodes_as_binary_not_string() {
+    // The captured bytes spell the retired named grammar
+    // ({"op":"eq","field":19,"value":bin8}); under the numeric contract the
+    // stimulus is refused outright. The Binary-vs-String classification is
+    // preserved by the numeric `Eq` shape below.
     let hex = "83a26f70a26571a56669656c649113a576616c7565c403010203";
     let bytes: Vec<u8> = (0..hex.len())
         .step_by(2)
         .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
         .collect();
 
-    let filter: Filter = crate::wire::codec::wire_decode(&bytes)
-        .expect("real-wire Eq filter bytes must deserialize");
+    let error = crate::wire::codec::wire_decode::<Filter>(&bytes).unwrap_err();
+    assert!(
+        matches!(error, crate::wire::codec::StrictIdsError::InvalidIdentifier),
+        "{error:?}"
+    );
+
+    // Numeric `Eq` with a bin8 value: {0:{0:[19],1:{4:bin8}}}.
+    let numeric: Vec<u8> = vec![
+        0x81, 0x00, 0x82, 0x00, 0x91, 0x13, 0x01, 0x81, 0x04, 0xc4, 0x03, 0x01, 0x02, 0x03,
+    ];
+    let filter: Filter =
+        crate::wire::codec::wire_decode(&numeric).expect("numeric Eq filter bytes deserialize");
 
     match filter {
         Filter::Eq { field, value } => {
@@ -471,11 +488,11 @@ fn array_value_still_decodes_as_array_not_binary() {
 }
 
 #[test]
-fn rv_types_18ac0cfc_oversized_array_element_decodes_as_decimal_string() {
+fn rv_types_18ac0cfc_oversized_array_element_is_refused() {
     let mut bytes = vec![0x91];
     bytes.extend_from_slice(&[0xcf, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);
-    assert_eq!(
-        rmp_serde::from_slice::<FilterValue>(&bytes).unwrap(),
-        FilterValue::Array(vec![FilterValue::String(u64::MAX.to_string())])
-    );
+    let error = rmp_serde::from_slice::<FilterValue>(&bytes)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("exceeds signed 64-bit range"), "{error}");
 }
