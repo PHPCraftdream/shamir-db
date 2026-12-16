@@ -20,8 +20,6 @@ use shamir_types::record_view::RecordRef;
 use shamir_types::types::common::TMap;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::{InnerValue, QueryValue};
-use shamir_wasm_host::builtin_scalars;
-use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 

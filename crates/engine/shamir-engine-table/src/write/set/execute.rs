@@ -5,7 +5,6 @@ use shamir_types::codecs::interned::{
     record_view_to_query_value,
 };
 use shamir_types::record_view::RecordView;
-use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::{InnerValue, QueryValue, Value};
 use std::time::Instant;
 
