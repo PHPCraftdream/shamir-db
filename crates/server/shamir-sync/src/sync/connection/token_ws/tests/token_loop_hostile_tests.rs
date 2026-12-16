@@ -434,7 +434,7 @@ fn decode_reply(frame: &[u8]) -> Reply {
 /// after dispatch; the corpus exercises the envelope decode path.
 fn execute_request() -> Vec<u8> {
     let mut batch = Batch::new();
-    batch.query("t", Query::from("t").build());
+    batch.try_query("t", Query::from("t")).expect("query builds");
     let request = batch.try_build().expect("build typed batch");
     wire_encode(&DbRequest::Execute {
         query_version: 0,
