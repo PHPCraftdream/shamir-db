@@ -27,7 +27,7 @@ mod migration_api_gating;
 #[path = "identity/permission_e2e/mod.rs"]
 mod permission_e2e;
 #[path = "shell/mod.rs"]
-mod shell_tests;
+pub(crate) mod shell_tests;
 #[path = "identity/user_admin_port_wire.rs"]
 mod user_admin_port_wire;
 

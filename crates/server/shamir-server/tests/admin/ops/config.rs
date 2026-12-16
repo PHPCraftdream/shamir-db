@@ -159,7 +159,7 @@ listeners: [
     }
     {
         kind: unix
-        addr: __IPC_ADDR__
+        addr: 127.0.0.1:0
         profile: plain
     }
 ]
@@ -168,8 +168,8 @@ tls: {
     cert_path: /var/lib/shamir-db/cert.pem
     key_path: /var/lib/shamir-db/key.pem
 }
-"
-    .replace("__IPC_ADDR__", ipc_addr);
+";
+    let src = shell_tests::ktav_edit::set_string(&src, "listeners.5.addr", ipc_addr);
     let cfg: Config = ktav::from_str(&src).expect("parse ok");
     cfg.validate().expect("validate ok");
 
