@@ -9,8 +9,9 @@ use shamir_query_builder::write::field_dictionary::LocalFieldDictionary;
 use shamir_query_builder::write::Doc;
 use shamir_query_builder::Query;
 use shamir_query_types::admin::FkAction;
-use shamir_query_types::ops::write::DVal;
 use shamir_query_types::read::{FieldId, OpSlot, QueryRecord};
+use shamir_query_types::wire::codec::wire_decode;
+use shamir_query_types::write::DVal;
 use shamir_types::access::Actor;
 use shamir_types::core::interner::TouchInd;
 use shamir_types::types::record_id::RecordId;
@@ -113,8 +114,19 @@ pub(super) async fn make_scope(
     resolver: &FkTestResolver,
     table: &str,
     fields: &[&str],
-) -> (Rc<LocalFieldDictionary>, Vec<FieldId>) {
-    let tbl = resolver.db.get_table(&resolver.repo, table).await.unwrap();
+) -> (Rc<dyn FieldResolver>, Vec<FieldId>) {
+    make_scope_for(&resolver.db, &resolver.repo, table, fields).await
+}
+
+/// Same as `make_scope` but takes the db instance and repo name directly,
+/// so callers with a resolver of a different concrete type can reuse it.
+pub(super) async fn make_scope_for(
+    db: &DbInstance,
+    repo: &str,
+    table: &str,
+    fields: &[&str],
+) -> (Rc<dyn FieldResolver>, Vec<FieldId>) {
+    let tbl = db.get_table(repo, table).await.unwrap();
     let interner = tbl.interner().get().await.unwrap();
     let mut pairs = Vec::with_capacity(fields.len());
     let mut ids = Vec::with_capacity(fields.len());
@@ -128,16 +140,29 @@ pub(super) async fn make_scope(
     }
     drop(interner);
     tbl.interner().persist().await.unwrap();
-    (
-        Rc::new(LocalFieldDictionary::from_pairs(pairs).unwrap()),
-        ids,
-    )
+    let dict = LocalFieldDictionary::from_pairs(pairs).unwrap();
+    // Explicit trait-object coercion: every caller stores the scope as
+    // `Rc<dyn FieldResolver>` so `.scoped()` / `.with_scope()` see the trait
+    // object, not the concrete dictionary type.
+    let scope: Rc<dyn FieldResolver> = dict as Rc<dyn FieldResolver>;
+    (scope, ids)
 }
 
 /// Read one row value out of a numeric result record by FK1 field ID.
 fn record_field_value(record: &QueryRecord, field: FieldId) -> Option<QueryValue> {
     match record {
         QueryRecord::Full(DVal::Map(map), _) => map.get(&field).map(|v| dval_to_qv(field, v)),
+        QueryRecord::IdBytes(bytes) => {
+            let row: DVal = wire_decode(bytes.as_ref())
+                .unwrap_or_else(|e| panic!("failed to decode IdBytes row: {e}"));
+            match row {
+                DVal::Map(ref map) => map.get(&field).map(|v| dval_to_qv(field, v)),
+                other => panic!(
+                    "unexpected IdBytes row shape for field id {}: {other:?}",
+                    field.get()
+                ),
+            }
+        }
         other => panic!(
             "unexpected result record shape for field id {}: {other:?}",
             field.get()
