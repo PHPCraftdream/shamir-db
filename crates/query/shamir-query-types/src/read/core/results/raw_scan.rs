@@ -68,27 +68,27 @@ fn read_key(bytes: &[u8], start: usize) -> Result<(RawKey, usize), ScanError> {
     }
     match marker {
         0xcc => {
-            let value = *bytes
-                .get(start + 1)
-                .ok_or_else(|| ScanError("truncated MessagePack key".to_owned()))?;
+            if bytes.len() < start + 2 {
+                return err("truncated MessagePack key");
+            }
             Ok((RawKey::Unsigned, start + 2))
         }
         0xcd => {
-            let raw: [u8; 2] = bytes[start + 1..start + 3]
-                .try_into()
-                .map_err(|_| ScanError("truncated MessagePack key".to_owned()))?;
+            if bytes.len() < start + 3 {
+                return err("truncated MessagePack key");
+            }
             Ok((RawKey::Unsigned, start + 3))
         }
         0xce => {
-            let value: [u8; 4] = bytes[start + 1..start + 5]
-                .try_into()
-                .map_err(|_| ScanError("truncated MessagePack key".to_owned()))?;
+            if bytes.len() < start + 5 {
+                return err("truncated MessagePack key");
+            }
             Ok((RawKey::Unsigned, start + 5))
         }
         0xcf => {
-            let value: [u8; 8] = bytes[start + 1..start + 9]
-                .try_into()
-                .map_err(|_| ScanError("truncated MessagePack key".to_owned()))?;
+            if bytes.len() < start + 9 {
+                return err("truncated MessagePack key");
+            }
             Ok((RawKey::Unsigned, start + 9))
         }
         // Signed markers are refused in key positions even for nonnegative
@@ -221,9 +221,6 @@ pub(super) fn scan_item(bytes: &[u8], start: usize, depth: usize) -> Result<usiz
 }
 
 fn scan_seq(bytes: &[u8], mut pos: usize, count: usize, depth: usize) -> Result<usize, ScanError> {
-    if count > MAX_DEPTH {
-        return err("MessagePack sequence length exceeds scanner cap");
-    }
     for _ in 0..count {
         pos = scan_item(bytes, pos, depth - 1)?;
     }
@@ -231,9 +228,6 @@ fn scan_seq(bytes: &[u8], mut pos: usize, count: usize, depth: usize) -> Result<
 }
 
 fn scan_map(bytes: &[u8], mut pos: usize, count: usize, depth: usize) -> Result<usize, ScanError> {
-    if count > MAX_DEPTH {
-        return err("MessagePack map length exceeds scanner cap");
-    }
     for _ in 0..count {
         let (_, key_end) = read_key(bytes, pos)?;
         pos = scan_item(bytes, key_end, depth - 1)?;
@@ -322,19 +316,25 @@ pub(super) fn read_uint_key(bytes: &[u8], start: usize) -> Result<u64, ScanError
                 .ok_or_else(|| ScanError("truncated MessagePack key".to_owned()))?,
         ),
         0xcd => {
-            let raw: [u8; 2] = bytes[start + 1..start + 3]
+            let raw: [u8; 2] = bytes
+                .get(start + 1..start + 3)
+                .ok_or_else(|| ScanError("truncated MessagePack key".to_owned()))?
                 .try_into()
                 .map_err(|_| ScanError("truncated MessagePack key".to_owned()))?;
             u64::from(u16::from_be_bytes(raw))
         }
         0xce => {
-            let raw: [u8; 4] = bytes[start + 1..start + 5]
+            let raw: [u8; 4] = bytes
+                .get(start + 1..start + 5)
+                .ok_or_else(|| ScanError("truncated MessagePack key".to_owned()))?
                 .try_into()
                 .map_err(|_| ScanError("truncated MessagePack key".to_owned()))?;
             u64::from(u32::from_be_bytes(raw))
         }
         0xcf => {
-            let raw: [u8; 8] = bytes[start + 1..start + 9]
+            let raw: [u8; 8] = bytes
+                .get(start + 1..start + 9)
+                .ok_or_else(|| ScanError("truncated MessagePack key".to_owned()))?
                 .try_into()
                 .map_err(|_| ScanError("truncated MessagePack key".to_owned()))?;
             u64::from_be_bytes(raw)

@@ -12,7 +12,9 @@
 //! public `wire_decode` / `decode_preserving_value` / `resolve_value` APIs
 //! — no forged helpers, no re-encoding anywhere in the chain.
 
+use crate::ops::write::operand::DVal;
 use crate::read::core::results::query_result::{QueryResultValue, QueryResultValueKind};
+use crate::read::OpSlot;
 use crate::read::QueryResult;
 use crate::wire::codec::wire_decode;
 
@@ -60,9 +62,7 @@ fn preserved_signed_positive_scalar_resolves_as_call_int() {
         .expect("signed-positive scalar is legal Int data in a CALL value");
     assert_eq!(
         result.value,
-        Some(QueryResultValue::Call(
-            crate::ops::write::operand::DVal::Int(5)
-        )),
+        Some(QueryResultValue::Call(DVal::Int(5))),
         "exact bytes dispatched to the DVal decoder, resolved as Int(5)"
     );
 }
@@ -89,13 +89,17 @@ fn grant_sub_identifier_signed_marker_refused_unsigned_accepted() {
     let unsigned_payload = [0x81, 0x09, 0x83, 0xc3, 0x01, 0x01, 0x07];
     let mut unsigned = QueryResult::decode_preserving_value(&parent_bytes(&unsigned_payload))
         .expect("raw decode must succeed");
-    unsigned
-        .resolve_value(QueryResultValueKind::Grant)
-        .expect("unsigned sub identifier must be accepted");
     assert_eq!(
         unsigned.value,
         Some(QueryResultValue::UnresolvedRaw(unsigned_payload.to_vec())),
         "payload bytes preserved exactly before resolution"
+    );
+    unsigned
+        .resolve_value(QueryResultValueKind::Grant)
+        .expect("unsigned sub identifier must be accepted");
+    assert!(
+        matches!(unsigned.value, Some(QueryResultValue::Grant(_))),
+        "resolution replaces the raw carrier with the typed grant"
     );
 }
 
@@ -134,7 +138,7 @@ fn nested_sub_batch_child_preserves_value_bytes() {
     let QueryResultValue::SubBatch(children) = result.value.as_ref().expect("value present") else {
         panic!("expected SubBatch");
     };
-    let child = children.get(&crate::read::OpSlot(1)).expect("child slot 1");
+    let child = children.get(&OpSlot(1)).expect("child slot 1");
     assert_eq!(
         child.value,
         Some(QueryResultValue::UnresolvedRaw(vec![0xd0, 0x05])),
@@ -162,7 +166,7 @@ fn loop_iteration_child_preserves_value_bytes() {
     let QueryResultValue::Loop(iterations) = result.value.as_ref().expect("value present") else {
         panic!("expected Loop");
     };
-    let child = iterations[0].get(&crate::read::OpSlot(1)).expect("child");
+    let child = iterations[0].get(&OpSlot(1)).expect("child");
     assert_eq!(
         child.value,
         Some(QueryResultValue::UnresolvedRaw(vec![
@@ -219,10 +223,13 @@ fn rule_member12_field_ref_signed_field_id_refused_unsigned_accepted() {
     // original bytes.
     let mut signed_parent = vec![0x82, 0x01, 0x90, 0x04, 0x81, 0x01];
     signed_parent.extend_from_slice(&build_child(&[0xd0, 0x09]));
-    let signed_error = QueryResult::decode_preserving_value(&signed_parent)
-        .expect_err("signed FieldId in rule member 12 FieldRef must be refused");
+    let mut signed =
+        QueryResult::decode_preserving_value(&signed_parent).expect("parent buffers raw bytes");
+    let error = signed
+        .resolve_value(QueryResultValueKind::SubBatch)
+        .expect_err("signed FieldId in rule member 12 must be refused at child decode");
     assert!(
-        !signed_error.contains("d0"),
+        !error.contains("d0"),
         "error text must never echo raw/untrusted bytes"
     );
 
@@ -230,9 +237,13 @@ fn rule_member12_field_ref_signed_field_id_refused_unsigned_accepted() {
     unsigned_parent.extend_from_slice(&build_child(&[0x09]));
     let unsigned = QueryResult::decode_preserving_value(&unsigned_parent)
         .expect("unsigned FieldId in rule member 12 FieldRef must be accepted");
-    // The child carries no value slot of its own; the receipt record
-    // decoded strictly from the child's original bytes.
-    assert_eq!(unsigned.value, None, "child has no value wire slot");
+    // `unsigned` is the PARENT result: its value slot (4) is present, so
+    // the raw carrier preserved those bytes; the child receipt record
+    // decoded strictly from the child's own original bytes.
+    assert!(
+        matches!(unsigned.value, Some(QueryResultValue::UnresolvedRaw(_))),
+        "parent value bytes preserved as raw"
+    );
 }
 
 /// Raw carrier refuses serialization before resolution (honest wire API:

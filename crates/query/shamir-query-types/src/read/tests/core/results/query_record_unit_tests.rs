@@ -163,21 +163,25 @@ fn reply_type_ids_pin_export_and_reserved_slots() {
 #[test]
 fn typed_export_records_keep_legacy_named_projection_bytes() {
     let records = [
-        QueryRecord::TypedReply(TypedReplyDto::ExportStartReceipt(ExportStartReceipt {
-            export_id: "e".to_string(),
-        })),
-        QueryRecord::TypedReply(TypedReplyDto::ExportStatusReceipt(ExportStatusReceipt {
-            export_id: "e".to_string(),
-            phase: ExportPhase::Done,
-            sections: 1,
-            items: 2,
-            bytes: 3,
-            artifact_name: Some("n".to_string()),
-            failure: Some(ExportFailure::Io),
-        })),
-        QueryRecord::TypedReply(TypedReplyDto::ExportCancelReceipt(ExportCancelReceipt {
-            cancelled: true,
-        })),
+        QueryRecord::TypedReply(Box::new(TypedReplyDto::ExportStartReceipt(
+            ExportStartReceipt {
+                export_id: "e".to_string(),
+            },
+        ))),
+        QueryRecord::TypedReply(Box::new(TypedReplyDto::ExportStatusReceipt(
+            ExportStatusReceipt {
+                export_id: "e".to_string(),
+                phase: ExportPhase::Done,
+                sections: 1,
+                items: 2,
+                bytes: 3,
+                artifact_name: Some("n".to_string()),
+                failure: Some(ExportFailure::Io),
+            },
+        ))),
+        QueryRecord::TypedReply(Box::new(TypedReplyDto::ExportCancelReceipt(
+            ExportCancelReceipt { cancelled: true },
+        ))),
     ];
     let projections = [
         mpack!({ "export_id": "e" }),
@@ -204,39 +208,45 @@ fn typed_export_records_keep_legacy_named_projection_bytes() {
 fn typed_export_records_use_numeric_golden_envelopes_and_roundtrip() {
     let records = [
         (
-            QueryRecord::TypedReply(TypedReplyDto::ExportStartReceipt(ExportStartReceipt {
-                export_id: "e".to_string(),
-            })),
+            QueryRecord::TypedReply(Box::new(TypedReplyDto::ExportStartReceipt(
+                ExportStartReceipt {
+                    export_id: "e".to_string(),
+                },
+            ))),
             vec![0x81, 0x00, 0x81, 0x00, 0xa1, b'e'],
         ),
         (
-            QueryRecord::TypedReply(TypedReplyDto::ExportStatusReceipt(ExportStatusReceipt {
-                export_id: "e".to_string(),
-                phase: ExportPhase::Done,
-                sections: 1,
-                items: 2,
-                bytes: 3,
-                artifact_name: Some("n".to_string()),
-                failure: Some(ExportFailure::Io),
-            })),
+            QueryRecord::TypedReply(Box::new(TypedReplyDto::ExportStatusReceipt(
+                ExportStatusReceipt {
+                    export_id: "e".to_string(),
+                    phase: ExportPhase::Done,
+                    sections: 1,
+                    items: 2,
+                    bytes: 3,
+                    artifact_name: Some("n".to_string()),
+                    failure: Some(ExportFailure::Io),
+                },
+            ))),
             vec![
                 0x81, 0x01, 0x87, 0x00, 0xa1, b'e', 0x01, 0x03, 0x02, 0x01, 0x03, 0x02, 0x04, 0x03,
                 0x05, 0xa1, b'n', 0x06, 0x02,
             ],
         ),
         (
-            QueryRecord::TypedReply(TypedReplyDto::ExportCancelReceipt(ExportCancelReceipt {
-                cancelled: true,
-            })),
+            QueryRecord::TypedReply(Box::new(TypedReplyDto::ExportCancelReceipt(
+                ExportCancelReceipt { cancelled: true },
+            ))),
             vec![0x81, 0x02, 0x81, 0x00, 0xc3],
         ),
         (
-            QueryRecord::TypedReply(TypedReplyDto::ChangesSinceResponse(ChangesSinceResponse {
-                changes_since: 7,
-                events: Vec::new(),
-                gap_at: None,
-                visible_through: Some(8),
-            })),
+            QueryRecord::TypedReply(Box::new(TypedReplyDto::ChangesSinceResponse(
+                ChangesSinceResponse {
+                    changes_since: 7,
+                    events: Vec::new(),
+                    gap_at: None,
+                    visible_through: Some(8),
+                },
+            ))),
             vec![
                 0x81, 0x04, 0x84, 0x00, 0x07, 0x01, 0x90, 0x02, 0xc0, 0x03, 0x08,
             ],
@@ -277,7 +287,7 @@ fn typed_changes_since_reply_roundtrips_u64_max_and_binary_changes() {
         gap_at: Some(u64::MAX - 3),
         visible_through: Some(u64::MAX - 4),
     };
-    let record = QueryRecord::TypedReply(TypedReplyDto::ChangesSinceResponse(value));
+    let record = QueryRecord::TypedReply(Box::new(TypedReplyDto::ChangesSinceResponse(value)));
     let bytes = wire_encode(&record).unwrap();
     assert_eq!(&bytes[..2], &[0x81, 0x04]);
     assert_eq!(wire_decode::<QueryRecord>(&bytes).unwrap(), record);
@@ -331,7 +341,9 @@ fn typed_migration_replies_use_numeric_golden_envelopes_and_roundtrip() {
     };
     let records = [
         (
-            QueryRecord::TypedReply(TypedReplyDto::SchemaMigrationApplyResult(apply.clone())),
+            QueryRecord::TypedReply(Box::new(TypedReplyDto::SchemaMigrationApplyResult(
+                apply.clone(),
+            ))),
             vec![
                 0x81, 0x05, 0x87, 0x00, 0x01, 0x01, 0xa1, 0x6d, 0x02, 0x03, 0x03, 0xdc, 0x00, 0x20,
                 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -341,7 +353,9 @@ fn typed_migration_replies_use_numeric_golden_envelopes_and_roundtrip() {
             ],
         ),
         (
-            QueryRecord::TypedReply(TypedReplyDto::SchemaMigrationStatusResult(status.clone())),
+            QueryRecord::TypedReply(Box::new(TypedReplyDto::SchemaMigrationStatusResult(
+                status.clone(),
+            ))),
             vec![
                 0x81, 0x07, 0x85, 0x00, 0x01, 0x01, 0x81, 0x00, 0xb0, 0x31, 0x31, 0x31, 0x31, 0x31,
                 0x31, 0x31, 0x31, 0x31, 0x31, 0x31, 0x31, 0x31, 0x31, 0x31, 0x31, 0x03, 0x00, 0x05,
@@ -349,7 +363,9 @@ fn typed_migration_replies_use_numeric_golden_envelopes_and_roundtrip() {
             ],
         ),
         (
-            QueryRecord::TypedReply(TypedReplyDto::SchemaMigrationPlanResult(plan.clone())),
+            QueryRecord::TypedReply(Box::new(TypedReplyDto::SchemaMigrationPlanResult(
+                plan.clone(),
+            ))),
             vec![
                 0x81, 0x06, 0x86, 0x00, 0x01, 0x01, 0x84, 0x00, 0xa0, 0x01, 0x00, 0x02, 0xa0, 0x03,
                 0x01, 0x02, 0xdc, 0x00, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -393,7 +409,7 @@ fn numeric_row_maps_travel_beside_typed_records() {
             crate::read::FieldId::new(1).unwrap(),
             crate::ops::write::DVal::String("data".to_string()),
         );
-        payloads.push(QueryRecord::TypedReply(value));
+        payloads.push(QueryRecord::TypedReply(Box::new(value)));
         payloads.push(QueryRecord::Full(crate::ops::write::DVal::Map(row), None));
     }
     let response = crate::batch::BatchResponse {

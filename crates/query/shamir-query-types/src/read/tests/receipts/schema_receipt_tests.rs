@@ -149,20 +149,22 @@ fn schema_mutation_receipt_operation_tags_roundtrip_as_numeric_typed_replies() {
     };
 
     for (operation_tag, receipt) in [(52, set), (53, add), (54, remove.clone())] {
-        let record =
-            QueryRecord::TypedReply(TypedReplyDto::SchemaReceipt(SchemaReceiptDto::Mutation {
+        let record = QueryRecord::TypedReply(Box::new(TypedReplyDto::SchemaReceipt(
+            SchemaReceiptDto::Mutation {
                 operation_tag,
                 receipt,
-            }));
+            },
+        )));
         let bytes = wire_encode(&record).unwrap();
         assert_eq!(wire_decode::<QueryRecord>(&bytes).unwrap(), record);
     }
 
-    let miss_record =
-        QueryRecord::TypedReply(TypedReplyDto::SchemaReceipt(SchemaReceiptDto::Mutation {
+    let miss_record = QueryRecord::TypedReply(Box::new(TypedReplyDto::SchemaReceipt(
+        SchemaReceiptDto::Mutation {
             operation_tag: 54,
             receipt: remove_miss.clone(),
-        }));
+        },
+    )));
     let miss_bytes = wire_encode(&miss_record).unwrap();
     let miss_decoded = wire_decode::<QueryRecord>(&miss_bytes).unwrap();
     assert_eq!(miss_decoded, miss_record);
@@ -170,11 +172,12 @@ fn schema_mutation_receipt_operation_tags_roundtrip_as_numeric_typed_replies() {
     assert_eq!(remove_miss.ok, Some(Some(false)));
     assert_eq!(remove_miss.removed, Some(Some(false)));
 
-    let remove_record =
-        QueryRecord::TypedReply(TypedReplyDto::SchemaReceipt(SchemaReceiptDto::Mutation {
+    let remove_record = QueryRecord::TypedReply(Box::new(TypedReplyDto::SchemaReceipt(
+        SchemaReceiptDto::Mutation {
             operation_tag: 54,
             receipt: remove,
-        }));
+        },
+    )));
     let remove_bytes = wire_encode(&remove_record).unwrap();
     assert_eq!(
         wire_decode::<QueryRecord>(&remove_bytes).unwrap(),
@@ -250,15 +253,15 @@ fn schema_describe_indexes_and_receipt_record_are_typed_numeric_values() {
         schema: vec![rule()],
         schema_version: 9,
     });
-    let record = QueryRecord::TypedReply(TypedReplyDto::SchemaReceipt(receipt));
+    let record = QueryRecord::TypedReply(Box::new(TypedReplyDto::SchemaReceipt(receipt)));
     let bytes = wire_encode(&record).unwrap();
     assert_eq!(wire_decode::<QueryRecord>(&bytes).unwrap(), record);
 
-    let list_record = QueryRecord::TypedReply(TypedReplyDto::ListIndexes(list));
+    let list_record = QueryRecord::TypedReply(Box::new(TypedReplyDto::ListIndexes(list)));
     let bytes = wire_encode(&list_record).unwrap();
     assert_eq!(wire_decode::<QueryRecord>(&bytes).unwrap(), list_record);
 
-    let describe_record = QueryRecord::TypedReply(TypedReplyDto::DescribeTable(describe));
+    let describe_record = QueryRecord::TypedReply(Box::new(TypedReplyDto::DescribeTable(describe)));
     let bytes = wire_encode(&describe_record).unwrap();
     assert_eq!(wire_decode::<QueryRecord>(&bytes).unwrap(), describe_record);
 }
