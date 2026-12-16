@@ -8,6 +8,7 @@ use crate::read::{ReadQuery, ScopeTable};
 use crate::wire::codec::{wire_decode, wire_encode};
 use crate::wire::cursor_id::CursorId;
 use crate::wire::db_message::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
+use crate::wire::preflight::decode_db_request;
 use crate::wire::token_admin::{ApiTokenChannels, ApiTokenMode, ApiTokenView, CreatedApiToken};
 
 fn hex(s: &str) -> Vec<u8> {
@@ -251,10 +252,9 @@ fn api_token_admin_wire_requests_and_responses_roundtrip() {
 }
 
 #[test]
-fn current_query_lang_version_is_four() {
-    // v4: typed request options (`durability`, NEW `index_visibility`,
-    // strict `isolation`); unknown BatchRequest keys rejected.
-    assert_eq!(CURRENT_QUERY_LANG_VERSION, 4);
+fn current_query_lang_version_is_five() {
+    // v5: request-side field-ID/scope grammar + flat typed error response.
+    assert_eq!(CURRENT_QUERY_LANG_VERSION, 5);
 }
 
 #[test]
@@ -554,7 +554,7 @@ fn create_cursor_request_roundtrip_and_tag() {
         hex(concat!(
             "8111",
             "85",
-            "0004",
+            "0005",
             "01a3617070",
             "02",
             "8200a5757365727301",
@@ -584,7 +584,10 @@ fn create_cursor_request_roundtrip_and_tag() {
 }
 
 #[test]
-fn create_cursor_query_version_defaults_when_absent() {
+fn create_cursor_named_with_empty_scopes_is_refused_never_decoded() {
+    // Named grammar is retired: a named `create_cursor` with an empty scope
+    // table is refused by the shared numeric preflight entry point before any
+    // typed decode — it is never decoded into a `DbRequest`.
     let v = mpack!({
         "op": "create_cursor",
         "db": "app",
@@ -592,13 +595,11 @@ fn create_cursor_query_version_defaults_when_absent() {
         "page_size": 20_i64,
         "scopes": []
     });
-    let req: DbRequest = from_qv(v);
-    match req {
-        DbRequest::CreateCursor { query_version, .. } => {
-            assert_eq!(query_version, 0, "absent query_version is legacy");
-        }
-        _ => panic!("expected CreateCursor"),
-    }
+    let bytes = rmp_serde::to_vec_named(&v).unwrap();
+    assert!(
+        decode_db_request(&bytes).is_err(),
+        "named cursor request with empty scopes must be refused, never decoded"
+    );
 }
 
 #[test]

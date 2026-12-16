@@ -17,7 +17,9 @@ use crate::wire::codec::{is_wire_mode, wire_encode, StrictIdsError};
 use crate::wire::preflight::numeric_caps::{AliasCollection, NumericPreflightError};
 use crate::wire::preflight::raw_cursor::RawCursorError;
 use crate::wire::preflight::root_sniff::{BodyCodec, RootSniffError};
-use crate::wire::{ChangePasswordSecrets, CursorId, DbRequest, ReplRequest};
+use crate::wire::{
+    ChangePasswordSecrets, CursorId, DbRequest, ReplRequest, CURRENT_QUERY_LANG_VERSION,
+};
 use crate::TableRef;
 use shamir_collections::TMap;
 use shamir_types::types::record_id::RecordId;
@@ -69,7 +71,12 @@ fn batch_request() -> BatchRequest {
         return_only: None,
         limits: Default::default(),
         interner_epochs: TMap::default(),
-        scopes: Vec::new(),
+        // FK1 §B.6: outermost batch scope table; the shared main read is
+        // field-bearing, so the fence must be nonempty.
+        scopes: vec![ScopeTable {
+            repo: "main".into(),
+            incarnation: vec![0u8; 16],
+        }],
     }
 }
 
@@ -114,7 +121,7 @@ fn samples() -> Vec<(&'static str, u8, DbRequest)> {
             "WaitForVisibility",
             1,
             DbRequest::WaitForVisibility {
-                query_version: 4,
+                query_version: CURRENT_QUERY_LANG_VERSION,
                 db: "db0".into(),
                 repo: "main".into(),
                 version: 42,
@@ -125,7 +132,7 @@ fn samples() -> Vec<(&'static str, u8, DbRequest)> {
             "Execute",
             2,
             DbRequest::Execute {
-                query_version: 4,
+                query_version: CURRENT_QUERY_LANG_VERSION,
                 db: "db0".into(),
                 batch: batch_request(),
             },
@@ -144,7 +151,7 @@ fn samples() -> Vec<(&'static str, u8, DbRequest)> {
             "TxBegin",
             4,
             DbRequest::TxBegin {
-                query_version: 4,
+                query_version: CURRENT_QUERY_LANG_VERSION,
                 db: "db0".into(),
                 repo: "main".into(),
                 isolation: Some(IsolationLevel::Serializable),
@@ -154,7 +161,7 @@ fn samples() -> Vec<(&'static str, u8, DbRequest)> {
             "TxExecute",
             5,
             DbRequest::TxExecute {
-                query_version: 4,
+                query_version: CURRENT_QUERY_LANG_VERSION,
                 db: "db0".into(),
                 tx_handle: 9,
                 batch: batch_request(),
@@ -164,7 +171,7 @@ fn samples() -> Vec<(&'static str, u8, DbRequest)> {
             "TxCommit",
             6,
             DbRequest::TxCommit {
-                query_version: 4,
+                query_version: CURRENT_QUERY_LANG_VERSION,
                 visibility_wait: None,
                 db: "db0".into(),
                 tx_handle: 9,
@@ -263,7 +270,7 @@ fn samples() -> Vec<(&'static str, u8, DbRequest)> {
             "CreateCursor",
             17,
             DbRequest::CreateCursor {
-                query_version: 4,
+                query_version: CURRENT_QUERY_LANG_VERSION,
                 db: "db0".into(),
                 query: read_query(),
                 page_size: 10,
@@ -714,9 +721,21 @@ fn root_execute_queries() -> Vec<u8> {
 /// Map16 header for 1001 entries: `de 03 e9`.
 const MAP16_1001: [u8; 3] = [0xde, 0x03, 0xe9];
 
-/// One minimal numeric operation-slot entry with empty-map value.
-fn minimal_entry() -> [u8; 2] {
-    [0x00, 0x80]
+/// One numeric operation-slot entry with empty-map value: slot as the
+/// shortest unsigned marker, then the value 0x80. Slots must be DISTINCT
+/// across the 1001 entries so the alias-cap check (not the duplicate-slot
+/// check) fires.
+fn slot_entry(slot: usize) -> Vec<u8> {
+    let mut entry = Vec::new();
+    if slot < 0x80 {
+        entry.push(slot as u8);
+    } else {
+        entry.push(0xCD);
+        entry.push((slot >> 8) as u8);
+        entry.push(slot as u8);
+    }
+    entry.push(0x80);
+    entry
 }
 
 #[test]
@@ -725,8 +744,8 @@ fn numeric_alias_cap_exceeded_before_strict_decode() {
 
     let mut over_cap = root_execute_queries();
     over_cap.extend_from_slice(&MAP16_1001);
-    for _ in 0..1001 {
-        over_cap.extend_from_slice(&minimal_entry());
+    for slot in 0..=1000usize {
+        over_cap.extend_from_slice(&slot_entry(slot));
     }
 
     match decode_db_request(&over_cap) {
