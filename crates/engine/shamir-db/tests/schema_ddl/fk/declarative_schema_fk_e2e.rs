@@ -54,10 +54,16 @@ async fn exec_set_schema(
     table: &str,
     rules: Vec<ddl::FieldBuilder>,
     expected_version: Option<u64>,
+    rule_fields: &[&str],
 ) -> Result<QueryValue, String> {
-    let rules: Vec<_> = rules.into_iter().map(|b| b.build()).collect();
+    let scope = field_scope(db, db_name, "main", rule_fields).await;
+    let rules: Vec<_> = rules
+        .into_iter()
+        .map(|b| b.build(scope.resolver.as_ref()).expect("build field rule"))
+        .collect();
     let mut b = Batch::new();
     b.id(1);
+    b.scopes([scope.scope.clone()]);
     let mut builder = ddl::set_table_schema(table).rules(rules);
     if let Some(v) = expected_version {
         builder = builder.expected_version(v);
@@ -70,7 +76,10 @@ async fn exec_set_schema(
         )
         .await
         .map_err(|e| e.to_string())?;
-    Ok(resp.results[alias].records[0].as_value().as_ref().clone())
+    Ok(resp.results[&OpSlot(0)].records[0]
+        .as_value()
+        .as_ref()
+        .clone())
 }
 
 /// Insert a record in a **transactional** batch (so resolver is wired and
@@ -110,7 +119,7 @@ async fn try_insert_tx(
     if let Some(ref tx_info) = resp.transaction {
         if !tx_info.is_committed() {
             if let Some(ref reason) = tx_info.reason {
-                return Err(reason.clone());
+                return Err(format!("{reason:?}"));
             }
             return Err("transaction aborted (no reason)".into());
         }
@@ -154,11 +163,16 @@ async fn seed_with_parent_index(db: &ShamirDb) {
     .unwrap();
 
     // Create an index on departments.dept_id.
+    let idx_scope = field_scope(db, "testdb", "main", &["dept_id"]).await;
     let mut b = Batch::new();
     b.id(2);
+    b.scopes([idx_scope.scope.clone()]);
     b.create_index(
         "idx",
-        ddl::create_index("dept_id_idx", "departments").field("dept_id"),
+        ddl::create_index("dept_id_idx", "departments")
+            .field("dept_id")
+            .build(idx_scope.resolver.as_ref())
+            .expect("build create_index"),
     );
     db.execute(
         "testdb",
@@ -212,6 +226,7 @@ async fn fk_accept_existing_reject_missing() {
                 .foreign_key("departments", "dept_id"),
         ],
         None,
+        &["name", "dept_id"],
     )
     .await;
     assert!(
@@ -293,6 +308,7 @@ async fn fk_without_index_rejected_at_ddl() {
             .required()
             .foreign_key("departments", "dept_id")],
         None,
+        &["dept_id"],
     )
     .await;
     assert!(
@@ -332,6 +348,7 @@ async fn fk_survives_durable_reopen() {
                     .foreign_key("departments", "dept_id"),
             ],
             None,
+            &["name", "dept_id"],
         )
         .await;
         assert!(result.is_ok());

@@ -27,6 +27,7 @@ use shamir_query_builder::filter::eq;
 use shamir_query_builder::write::{insert, update};
 use shamir_query_builder::Query;
 use shamir_query_types::read::OpSlot;
+use shamir_query_types::write::DVal;
 use shamir_types::mpack;
 use shamir_types::types::value::QueryValue;
 
@@ -58,10 +59,19 @@ async fn reopen_durable(sys_path: std::path::PathBuf) -> ShamirDb {
     panic!("fjall lock was not released within the retry window");
 }
 
-async fn exec_set_schema(db: &ShamirDb, rules: Vec<ddl::FieldBuilder>) -> Result<(), String> {
-    let rules: Vec<_> = rules.into_iter().map(|b| b.build()).collect();
+async fn exec_set_schema(
+    db: &ShamirDb,
+    rules: Vec<ddl::FieldBuilder>,
+    rule_fields: &[&str],
+) -> Result<(), String> {
+    let scope = field_scope(db, "testdb", "main", rule_fields).await;
+    let rules: Vec<_> = rules
+        .into_iter()
+        .map(|b| b.build(scope.resolver.as_ref()).expect("build field rule"))
+        .collect();
     let mut b = Batch::new();
     b.id(1);
+    b.scopes([scope.scope.clone()]);
     b.set_table_schema("ss", ddl::set_table_schema("events").rules(rules));
     db.execute(
         "testdb",
@@ -98,13 +108,18 @@ async fn try_update(
     filter_val: &str,
     set_map: QueryValue,
 ) -> Result<(), String> {
+    let upd_scope = field_scope(db, "testdb", "main", &[filter_key]).await;
+    let filter =
+        eq(upd_scope.resolver.as_ref(), filter_key, filter_val).expect("lower update filter");
     let mut b = Batch::new();
     b.id(1);
+    b.scopes([upd_scope.scope.clone()]);
     b.try_update(
         "upd",
         update("events")
-            .where_(eq(filter_key, filter_val))
-            .set(set_map),
+            .scoped(upd_scope.resolver.clone())
+            .where_(filter)
+            .set(record_doc(&set_map)),
     )
     .unwrap();
     db.execute(
@@ -190,6 +205,7 @@ async fn auto_now_timestamps_not_restamped_on_durable_reopen() {
                 ddl::field(["created_at"]).int().auto_now_add(),
                 ddl::field(["updated_at"]).int().auto_now(),
             ],
+            &["name", "created_at", "updated_at"],
         )
         .await
         .expect("set_table_schema should succeed");
@@ -237,6 +253,7 @@ async fn auto_now_timestamps_not_restamped_on_durable_reopen() {
         updated_at_s2, updated_at_s1,
         "updated_at must be bit-identical after durable reopen \
          (AutoNow must NOT re-stamp on replay): was {updated_at_s1}, got {updated_at_s2}"
+            & ["name", "created_at", "updated_at"],
     );
 
     // ── Session 2 continued: UPDATE still works after reopen ───────────
@@ -308,8 +325,12 @@ async fn default_before_one_of_check_passes_when_default_is_valid() {
             ddl::field(["status"])
                 .string()
                 .default(mpack!("active"))
-                .one_of(vec![mpack!("active"), mpack!("inactive")]),
+                .one_of(vec![
+                    DVal::String("active".to_string()),
+                    DVal::String("inactive".to_string()),
+                ]),
         ],
+        &["name", "status"],
     )
     .await
     .expect("set_table_schema with default+one_of should succeed");
@@ -384,8 +405,12 @@ async fn default_before_one_of_check_rejects_when_default_is_invalid() {
             ddl::field(["status"])
                 .string()
                 .default(mpack!("draft"))
-                .one_of(vec![mpack!("active"), mpack!("inactive")]),
+                .one_of(vec![
+                    DVal::String("active".to_string()),
+                    DVal::String("inactive".to_string()),
+                ]),
         ],
+        &["name", "status"],
     )
     .await;
     // If the engine rejects the schema at DDL time (strict validation), skip gracefully.

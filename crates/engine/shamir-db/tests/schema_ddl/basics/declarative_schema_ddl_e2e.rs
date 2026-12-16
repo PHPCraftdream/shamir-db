@@ -20,7 +20,7 @@ use crate::scope_util::{field_scope, record_doc, record_field_names};
 use shamir_query_builder::ddl;
 use shamir_query_builder::write::insert;
 use shamir_query_types::filter::FilterValue;
-use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::{BindingSlot, OpSlot};
 use shamir_types::mpack;
 use shamir_types::types::value::QueryValue;
 
@@ -62,10 +62,16 @@ async fn exec_set_schema(
     table: &str,
     rules: Vec<ddl::FieldBuilder>,
     expected_version: Option<u64>,
+    rule_fields: &[&str],
 ) -> QueryValue {
-    let rules: Vec<_> = rules.into_iter().map(|b| b.build()).collect();
+    let scope = field_scope(db, db_name, "main", rule_fields).await;
+    let rules: Vec<_> = rules
+        .into_iter()
+        .map(|b| b.build(scope.resolver.as_ref()).expect("build field rule"))
+        .collect();
     let mut b = Batch::new();
     b.id(1);
+    b.scopes([scope.scope.clone()]);
     let mut builder = ddl::set_table_schema(table).rules(rules);
     if let Some(v) = expected_version {
         builder = builder.expected_version(v);
@@ -78,7 +84,10 @@ async fn exec_set_schema(
         )
         .await
         .expect("set_table_schema should succeed");
-    resp.results[alias].records[0].as_value().as_ref().clone()
+    resp.results[&OpSlot(0)].records[0]
+        .as_value()
+        .as_ref()
+        .clone()
 }
 
 /// Field accessors on a response `QueryValue::Map`.
@@ -146,6 +155,7 @@ async fn ddl_set_table_schema_persists_and_validates() {
             ddl::field(["age"]).int().min(0).max(150),
         ],
         None,
+        &["email", "age"],
     )
     .await;
 
@@ -217,6 +227,7 @@ async fn ddl_schema_survives_reopen() {
             "users",
             vec![ddl::field(["email"]).string().required()],
             None,
+            &["email"],
         )
         .await;
 
@@ -286,17 +297,24 @@ async fn ddl_expected_version_conflict() {
         "users",
         vec![ddl::field(["email"]).string().required()],
         None,
+        &["email"],
     )
     .await;
     assert_eq!(r_int(&r1, "schema_version"), Some(1));
 
     // Stale expected_version=0 → conflict.
+    let scope = field_scope(&db, "testdb", "main", &["email"]).await;
     let mut b = Batch::new();
     b.id(2);
+    b.scopes([scope.scope.clone()]);
     b.set_table_schema(
         "ss_stale",
         ddl::set_table_schema("users")
-            .rules(vec![ddl::field(["email"]).string().required().build()])
+            .rules(vec![ddl::field(["email"])
+                .string()
+                .required()
+                .build(scope.resolver.as_ref())
+                .expect("build field rule")])
             .expected_version(0),
     );
     let resp = db
@@ -323,6 +341,7 @@ async fn ddl_expected_version_conflict() {
             ddl::field(["age"]).int().min(0),
         ],
         Some(1),
+        &["email", "age"],
     )
     .await;
     assert_eq!(r_int(&r2, "schema_version"), Some(2));
@@ -355,15 +374,19 @@ async fn ddl_add_remove_get_schema() {
         "users",
         vec![ddl::field(["email"]).string().required()],
         None,
+        &["email"],
     )
     .await;
 
     // Add a rule: age int min 0.
+    let scope = field_scope(&db, "testdb", "main", &["age"]).await;
     let mut b = Batch::new();
     b.id(2);
+    b.scopes([scope.scope.clone()]);
     b.try_add_schema_rule(
         "ar",
         ddl::add_schema_rule("users").rule(ddl::field(["age"]).int().min(0).max(150)),
+        scope.resolver.as_ref(),
     )
     .unwrap();
     let resp = db
@@ -400,7 +423,12 @@ async fn ddl_add_remove_get_schema() {
     // Remove the age rule.
     let mut b = Batch::new();
     b.id(3);
-    b.remove_schema_rule("rr", ddl::remove_schema_rule("users", ["age"]));
+    b.remove_schema_rule(
+        "rr",
+        ddl::remove_schema_rule("users", ["age"])
+            .build(scope.resolver.as_ref())
+            .expect("build remove rule"),
+    );
     let resp = db
         .execute(
             "testdb",
@@ -499,6 +527,7 @@ async fn ddl_phase_b_through_reopen() {
                     .compare(["start".to_string()], ">="),
             ],
             None,
+            &["email", "end", "start"],
         )
         .await;
 
@@ -638,10 +667,11 @@ async fn ddl_legacy_rule_projection_survives_reopen() {
                 ddl::field(["created_by"])
                     .string()
                     .default(FilterValue::Param {
-                        name: "actor".to_string(),
+                        slot: BindingSlot("actor".to_string()),
                     }),
             ],
             None,
+            &["email", "created_by"],
         )
         .await;
         assert_eq!(r_bool(&result, "ok"), Some(true));

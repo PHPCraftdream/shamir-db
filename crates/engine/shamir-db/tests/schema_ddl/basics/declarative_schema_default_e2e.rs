@@ -60,10 +60,16 @@ async fn exec_set_schema(
     table: &str,
     rules: Vec<ddl::FieldBuilder>,
     expected_version: Option<u64>,
+    rule_fields: &[&str],
 ) -> Result<QueryValue, String> {
-    let rules: Vec<_> = rules.into_iter().map(|b| b.build()).collect();
+    let scope = field_scope(db, db_name, "main", rule_fields).await;
+    let rules: Vec<_> = rules
+        .into_iter()
+        .map(|b| b.build(scope.resolver.as_ref()).expect("build field rule"))
+        .collect();
     let mut b = Batch::new();
     b.id(1);
+    b.scopes([scope.scope.clone()]);
     let mut builder = ddl::set_table_schema(table).rules(rules);
     if let Some(v) = expected_version {
         builder = builder.expected_version(v);
@@ -76,7 +82,10 @@ async fn exec_set_schema(
         )
         .await
         .map_err(|e| e.to_string())?;
-    Ok(resp.results[alias].records[0].as_value().as_ref().clone())
+    Ok(resp.results[&OpSlot(0)].records[0]
+        .as_value()
+        .as_ref()
+        .clone())
 }
 
 /// Insert a record on the **autocommit** (non-transactional) batch path.
@@ -162,6 +171,7 @@ async fn default_stamps_absent_field_on_insert() {
             ddl::field(["status"]).string().default(mpack!("active")),
         ],
         None,
+        &["name", "status"],
     )
     .await;
     assert!(
@@ -210,6 +220,7 @@ async fn default_does_not_override_explicit_value() {
             ddl::field(["status"]).string().default(mpack!("active")),
         ],
         None,
+        &["name", "status"],
     )
     .await;
     assert!(result.is_ok());
@@ -258,6 +269,7 @@ async fn default_does_not_override_explicit_null() {
                 .default(mpack!("active")),
         ],
         None,
+        &["name", "status"],
     )
     .await;
     assert!(result.is_ok());
@@ -311,6 +323,7 @@ async fn required_plus_default_passes_on_absent_field() {
                 .default(mpack!("user")),
         ],
         None,
+        &["name", "role"],
     )
     .await;
     assert!(result.is_ok());
@@ -376,6 +389,7 @@ async fn default_stamp_survives_durable_reopen() {
                 ddl::field(["status"]).string().default(mpack!("active")),
             ],
             None,
+            &["name", "status"],
         )
         .await;
         assert!(result.is_ok());
@@ -429,6 +443,7 @@ async fn no_default_behaves_as_before() {
             ddl::field(["status"]).string().required(),
         ],
         None,
+        &["name", "status"],
     )
     .await;
     assert!(result.is_ok());

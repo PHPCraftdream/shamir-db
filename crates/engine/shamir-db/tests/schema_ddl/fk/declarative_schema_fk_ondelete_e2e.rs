@@ -49,15 +49,23 @@ async fn setup() -> ShamirDb {
     .unwrap();
 
     // Index on departments.dept_id (FK target) + employees.dept_id (FK field).
+    let idx_scope = field_scope(&db, "testdb", "main", &["dept_id"]).await;
     let mut b = Batch::new();
     b.id(2);
+    b.scopes([idx_scope.scope.clone()]);
     b.create_index(
         "idx_p",
-        ddl::create_index("dept_id_idx", "departments").field("dept_id"),
+        ddl::create_index("dept_id_idx", "departments")
+            .field("dept_id")
+            .build(idx_scope.resolver.as_ref())
+            .expect("build create_index"),
     );
     b.create_index(
         "idx_c",
-        ddl::create_index("emp_dept_idx", "employees").field("dept_id"),
+        ddl::create_index("emp_dept_idx", "employees")
+            .field("dept_id")
+            .build(idx_scope.resolver.as_ref())
+            .expect("build create_index"),
     );
     db.execute(
         "testdb",
@@ -70,7 +78,7 @@ async fn setup() -> ShamirDb {
     let mut b = Batch::new();
     b.id(3);
     let rec = mpack!({ "dept_id": 100, "name": "Engineering" });
-    let ins_scope = field_scope(db, "testdb", "main", &record_field_names(&rec)).await;
+    let ins_scope = field_scope(&db, "testdb", "main", &record_field_names(&rec)).await;
     b.scopes([ins_scope.scope.clone()]);
     b.try_insert(
         "ins",
@@ -99,12 +107,14 @@ async fn set_child_fk_schema(db: &ShamirDb, action: FkAction, nullable: bool) {
     };
     let field = field.foreign_key_on_delete("departments", "dept_id", action);
 
+    let scope = field_scope(db, "testdb", "main", &["dept_id"]).await;
+    let rules = vec![field
+        .build(scope.resolver.as_ref())
+        .expect("build field rule")];
     let mut b = Batch::new();
     b.id(10);
-    b.set_table_schema(
-        "ss",
-        ddl::set_table_schema("employees").rules(vec![field.build()]),
-    );
+    b.scopes([scope.scope.clone()]);
+    b.set_table_schema("ss", ddl::set_table_schema("employees").rules(rules));
     let resp = db
         .execute(
             "testdb",
@@ -114,7 +124,7 @@ async fn set_child_fk_schema(db: &ShamirDb, action: FkAction, nullable: bool) {
         .expect("set_table_schema execute");
     // Surface a DDL-level rejection (e.g. fk_requires_index) loudly.
     assert!(
-        resp.results.contains_key("ss"),
+        resp.results.contains_key(&OpSlot(0)),
         "set_table_schema produced no result for alias 'ss': {resp:?}"
     );
 }
@@ -129,7 +139,7 @@ async fn insert_child_tx(db: &ShamirDb, dept_id: i64, name: &str) {
         "dept_id": @(shamir_types::types::value::QueryValue::Int(dept_id)),
         "name": @(shamir_types::types::value::QueryValue::Str(name.to_string()))
     });
-    let ins_scope = field_scope(db, "testdb", "main", &record_field_names(&rec)).await;
+    let ins_scope = field_scope(&db, "testdb", "main", &record_field_names(&rec)).await;
     b.scopes([ins_scope.scope.clone()]);
     b.try_insert(
         "ins",
@@ -183,9 +193,9 @@ async fn delete_parent(
     transactional: bool,
 ) -> Result<shamir_query_types::batch::BatchResponse, String> {
     let scope = field_scope(db, "testdb", "main", &["dept_id"]).await;
-    b.scopes([scope.scope.clone()]);
     let mut b = Batch::new();
     b.id(40);
+    b.scopes([scope.scope.clone()]);
     if transactional {
         b.transactional();
     }

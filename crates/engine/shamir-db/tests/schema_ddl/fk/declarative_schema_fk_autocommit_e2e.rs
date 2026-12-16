@@ -75,11 +75,16 @@ async fn fk_autocommit_accepts_existing_rejects_missing() {
     .unwrap();
 
     // Index on departments.dept_id (required for FK).
+    let idx_scope = field_scope(&db, "testdb", "main", &["dept_id"]).await;
     let mut b = Batch::new();
     b.id(2);
+    b.scopes([idx_scope.scope.clone()]);
     b.create_index(
         "idx",
-        ddl::create_index("dept_id_idx", "departments").field("dept_id"),
+        ddl::create_index("dept_id_idx", "departments")
+            .field("dept_id")
+            .build(idx_scope.resolver.as_ref())
+            .expect("build create_index"),
     );
     db.execute(
         "testdb",
@@ -106,16 +111,23 @@ async fn fk_autocommit_accepts_existing_rejects_missing() {
     );
 
     // Set FK schema on employees: dept_id references departments.dept_id.
+    let scope = field_scope(&db, "testdb", "main", &["name", "dept_id"]).await;
     let rules = vec![
-        ddl::field(["name"]).string().required().build(),
+        ddl::field(["name"])
+            .string()
+            .required()
+            .build(scope.resolver.as_ref())
+            .expect("build field rule"),
         ddl::field(["dept_id"])
             .int()
             .required()
             .foreign_key("departments", "dept_id")
-            .build(),
+            .build(scope.resolver.as_ref())
+            .expect("build field rule"),
     ];
     let mut b = Batch::new();
     b.id(3);
+    b.scopes([scope.scope.clone()]);
     b.set_table_schema("ss", ddl::set_table_schema("employees").rules(rules));
     db.execute(
         "testdb",

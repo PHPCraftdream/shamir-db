@@ -35,7 +35,8 @@ use shamir_query_builder::batch::Batch;
 use crate::scope_util::{field_scope, record_doc, record_field_names};
 use shamir_query_builder::write::insert;
 use shamir_query_builder::Query;
-use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::{IdPath, OpSlot};
+use shamir_query_types::wire::WireFaultCode;
 use shamir_types::mpack;
 use shamir_types::types::value::QueryValue;
 
@@ -65,13 +66,13 @@ async fn setup_db_two_tables() -> ShamirDb {
 }
 
 async fn insert_request(
-    id: &str,
+    _id: &str,
     table: &str,
     record: QueryValue,
     shamir: &ShamirDb,
 ) -> BatchRequest {
     let mut b = Batch::new();
-    b.id(id);
+    b.id(1);
     let ins_scope = field_scope(shamir, "testdb", "main", &record_field_names(&record)).await;
     b.scopes([ins_scope.scope.clone()]);
     b.try_insert(
@@ -83,9 +84,10 @@ async fn insert_request(
     b.to_request_via_msgpack().expect("batch request encoding")
 }
 
-async fn read_all_request(id: &str, table: &str, shamir: &ShamirDb) -> BatchRequest {
+async fn read_all_request(_id: &str, table: &str, shamir: &ShamirDb) -> BatchRequest {
     let mut b = Batch::new();
-    b.id(id);
+    b.id(1);
+    let _ = _id;
     let rd_scope = field_scope(shamir, "testdb", "main", &[]).await;
     b.scopes([rd_scope.scope.clone()]);
     b.query("all", Query::from(table).unwrap_build());
@@ -106,19 +108,19 @@ fn sync_schema_check(schema: &SchemaValidator, new: Option<&dyn RecordFields>) -
     let mut v = Validation::accept();
 
     for rule in &schema.rules {
-        let path_refs: Vec<&str> = rule.path.iter().map(String::as_str).collect();
+        let path = rule.path.segments();
 
-        match fields.present(&path_refs) {
+        match fields.present(path) {
             None if rule.constraints.required => {
-                v.field_error(rule.path.clone(), "missing_required");
+                v.field_error(0, &rule.path, WireFaultCode::Validation);
             }
             None => {}
             Some(Kind::Null) if rule.constraints.nullable => {}
             Some(Kind::Null) => {
-                v.field_error(rule.path.clone(), "null_not_allowed");
+                v.field_error(0, &rule.path, WireFaultCode::Validation);
             }
             Some(_) => {
-                rule.check_for_test(fields, &path_refs, &mut v);
+                rule.check_for_test(fields, path, 0, &mut v);
             }
         }
     }
@@ -165,10 +167,16 @@ async fn register_and_bind_schema(
 #[tokio::test]
 async fn schema_rejects_invalid_and_accepts_valid() {
     let db = setup_db().await;
+    let scope = field_scope(&db, "testdb", "main", &["email", "age"]).await;
+    let fid = |n: &str| scope.resolver.field(n).unwrap();
 
     let rules = vec![
-        rule(["email"]).string().max_len(255).required().build(),
-        rule(["age"]).int().min(0).max(150).build(),
+        rule([fid("email")])
+            .string()
+            .max_len(255)
+            .required()
+            .build(),
+        rule([fid("age")]).int().min(0).max(150).build(),
     ];
     let schema = SchemaValidator::new(rules);
 
@@ -216,8 +224,10 @@ async fn schema_rejects_invalid_and_accepts_valid() {
 #[tokio::test]
 async fn schema_rejects_type_mismatch() {
     let db = setup_db().await;
+    let scope = field_scope(&db, "testdb", "main", &["age"]).await;
+    let fid = |n: &str| scope.resolver.field(n).unwrap();
 
-    let rules = vec![rule(["age"]).int().required().build()];
+    let rules = vec![rule([fid("age")]).int().required().build()];
     let schema = SchemaValidator::new(rules);
 
     register_and_bind_schema(&db, "users_schema", "testdb", "main", "users", schema).await;
@@ -240,11 +250,13 @@ async fn schema_rejects_type_mismatch() {
 #[tokio::test]
 async fn schema_accumulates_multiple_errors() {
     let db = setup_db().await;
+    let scope = field_scope(&db, "testdb", "main", &["email", "age", "name"]).await;
+    let fid = |n: &str| scope.resolver.field(n).unwrap();
 
     let rules = vec![
-        rule(["email"]).string().required().build(),
-        rule(["age"]).int().required().build(),
-        rule(["name"]).string().required().build(),
+        rule([fid("email")]).string().required().build(),
+        rule([fid("age")]).int().required().build(),
+        rule([fid("name")]).string().required().build(),
     ];
     let schema = SchemaValidator::new(rules);
 
@@ -293,8 +305,14 @@ async fn table_without_schema_writes_freely() {
 #[tokio::test]
 async fn schema_validates_nested_path() {
     let db = setup_db().await;
+    let scope = field_scope(&db, "testdb", "main", &["address", "zip"]).await;
+    let fid = |n: &str| scope.resolver.field(n).unwrap();
 
-    let rules = vec![rule(["address", "zip"]).string().len(5).required().build()];
+    let rules = vec![rule([fid("address"), fid("zip")])
+        .string()
+        .len(5)
+        .required()
+        .build()];
     let schema = SchemaValidator::new(rules);
 
     register_and_bind_schema(&db, "users_schema", "testdb", "main", "users", schema).await;
@@ -326,8 +344,10 @@ async fn schema_validates_nested_path() {
 #[tokio::test]
 async fn schema_one_of_constraint() {
     let db = setup_db().await;
+    let scope = field_scope(&db, "testdb", "main", &["status"]).await;
+    let fid = |n: &str| scope.resolver.field(n).unwrap();
 
-    let rules = vec![rule(["status"])
+    let rules = vec![rule([fid("status")])
         .string()
         .one_of(vec![
             QueryValue::Str("active".into()),
@@ -366,8 +386,10 @@ async fn schema_one_of_constraint() {
 #[tokio::test]
 async fn schema_int_unsigned() {
     let db = setup_db().await;
+    let scope = field_scope(&db, "testdb", "main", &["count"]).await;
+    let fid = |n: &str| scope.resolver.field(n).unwrap();
 
-    let rules = vec![rule(["count"]).int().unsigned().required().build()];
+    let rules = vec![rule([fid("count")]).int().unsigned().required().build()];
     let schema = SchemaValidator::new(rules);
 
     register_and_bind_schema(&db, "users_schema", "testdb", "main", "users", schema).await;
@@ -413,8 +435,10 @@ async fn schema_int_unsigned() {
 #[tokio::test]
 async fn schema_int_boundaries() {
     let db = setup_db().await;
+    let scope = field_scope(&db, "testdb", "main", &["age"]).await;
+    let fid = |n: &str| scope.resolver.field(n).unwrap();
 
-    let rules = vec![rule(["age"]).int().min(0).max(150).required().build()];
+    let rules = vec![rule([fid("age")]).int().min(0).max(150).required().build()];
     let schema = SchemaValidator::new(rules);
 
     register_and_bind_schema(&db, "users_schema", "testdb", "main", "users", schema).await;
@@ -452,8 +476,10 @@ async fn schema_int_boundaries() {
 #[tokio::test]
 async fn schema_nullable_field() {
     let db = setup_db().await;
+    let scope = field_scope(&db, "testdb", "main", &["bio"]).await;
+    let fid = |n: &str| scope.resolver.field(n).unwrap();
 
-    let rules = vec![rule(["bio"]).string().required().nullable().build()];
+    let rules = vec![rule([fid("bio")]).string().required().nullable().build()];
     let schema = SchemaValidator::new(rules);
 
     register_and_bind_schema(&db, "users_schema", "testdb", "main", "users", schema).await;
@@ -479,9 +505,11 @@ async fn schema_nullable_field() {
 #[tokio::test]
 async fn schema_null_not_allowed() {
     let db = setup_db().await;
+    let scope = field_scope(&db, "testdb", "main", &["email"]).await;
+    let fid = |n: &str| scope.resolver.field(n).unwrap();
 
     // required but NOT nullable.
-    let rules = vec![rule(["email"]).string().required().build()];
+    let rules = vec![rule([fid("email")]).string().required().build()];
     let schema = SchemaValidator::new(rules);
 
     register_and_bind_schema(&db, "users_schema", "testdb", "main", "users", schema).await;
@@ -531,9 +559,11 @@ async fn schema_and_native_validator_coexist() {
     use shamir_types::record_view::ScalarRef;
 
     let db = setup_db().await;
+    let scope = field_scope(&db, "testdb", "main", &["email", "age"]).await;
+    let fid = |n: &str| scope.resolver.field(n).unwrap();
 
     // Schema validator: email is required string.
-    let rules = vec![rule(["email"]).string().required().build()];
+    let rules = vec![rule([fid("email")]).string().required().build()];
     let schema = SchemaValidator::new(rules);
     register_and_bind_schema(&db, "users_schema", "testdb", "main", "users", schema).await;
 
@@ -544,7 +574,7 @@ async fn schema_and_native_validator_coexist() {
         |new: Option<&dyn RecordFields>,
          _prev: Option<&dyn RecordFields>,
          _ctx: &ValidatorCtx<'_>| {
-            let age = new.and_then(|f| f.scalar(&["age"])).and_then(|s| {
+            let age = new.and_then(|f| f.scalar(&[fid("age")])).and_then(|s| {
                 if let ScalarRef::Int(i) = s {
                     Some(i)
                 } else {
@@ -554,7 +584,11 @@ async fn schema_and_native_validator_coexist() {
             match age {
                 Some(a) if a < 18 => {
                     let mut v = Validation::accept();
-                    v.field_error(vec!["age".into()], "too_young");
+                    v.field_error(
+                        0,
+                        &IdPath::new(vec![fid("age")]).unwrap(),
+                        WireFaultCode::Validation,
+                    );
                     v
                 }
                 _ => Validation::accept(),
@@ -611,8 +645,10 @@ async fn schema_and_native_validator_coexist() {
 #[tokio::test]
 async fn drop_table_cleans_up_schema_binding() {
     let db = setup_db_two_tables().await;
+    let scope = field_scope(&db, "testdb", "main", &["email"]).await;
+    let fid = |n: &str| scope.resolver.field(n).unwrap();
 
-    let rules = vec![rule(["email"]).string().required().build()];
+    let rules = vec![rule([fid("email")]).string().required().build()];
     let schema = SchemaValidator::new(rules);
     register_and_bind_schema(&db, "users_schema", "testdb", "main", "users", schema).await;
 
@@ -655,8 +691,10 @@ async fn drop_table_cleans_up_schema_binding() {
 #[tokio::test]
 async fn schema_string_length_constraints() {
     let db = setup_db().await;
+    let scope = field_scope(&db, "testdb", "main", &["code"]).await;
+    let fid = |n: &str| scope.resolver.field(n).unwrap();
 
-    let rules = vec![rule(["code"])
+    let rules = vec![rule([fid("code")])
         .string()
         .min_len(2)
         .max_len(5)
@@ -689,11 +727,13 @@ async fn schema_string_length_constraints() {
 #[tokio::test]
 async fn schema_optional_field_absent_accepted() {
     let db = setup_db().await;
+    let scope = field_scope(&db, "testdb", "main", &["email", "age"]).await;
+    let fid = |n: &str| scope.resolver.field(n).unwrap();
 
     // age is NOT required — absent is fine.
     let rules = vec![
-        rule(["email"]).string().required().build(),
-        rule(["age"]).int().min(0).max(150).build(),
+        rule([fid("email")]).string().required().build(),
+        rule([fid("age")]).int().min(0).max(150).build(),
     ];
     let schema = SchemaValidator::new(rules);
     register_and_bind_schema(&db, "users_schema", "testdb", "main", "users", schema).await;
@@ -750,9 +790,11 @@ async fn register_and_bind_schema_validator(
 #[tokio::test]
 async fn phase_b_scalar_bridge_email_through_engine() {
     let db = setup_db().await;
+    let scope = field_scope(&db, "testdb", "main", &["email"]).await;
+    let fid = |n: &str| scope.resolver.field(n).unwrap();
 
     // scalar-bridge: validate "email" via the built-in `validate/is_email`.
-    let rules = vec![rule(["email"])
+    let rules = vec![rule([fid("email")])
         .string()
         .scalar("validate/is_email")
         .required()
@@ -784,8 +826,10 @@ async fn phase_b_format_email_through_engine() {
     use shamir_engine::validator::schema::FormatKind;
 
     let db = setup_db().await;
+    let scope = field_scope(&db, "testdb", "main", &["email"]).await;
+    let fid = |n: &str| scope.resolver.field(n).unwrap();
 
-    let rules = vec![rule(["email"])
+    let rules = vec![rule([fid("email")])
         .string()
         .format(FormatKind::Email)
         .required()
@@ -811,8 +855,10 @@ async fn phase_b_format_uuid_through_engine() {
     use shamir_engine::validator::schema::FormatKind;
 
     let db = setup_db().await;
+    let scope = field_scope(&db, "testdb", "main", &["device_id"]).await;
+    let fid = |n: &str| scope.resolver.field(n).unwrap();
 
-    let rules = vec![rule(["device_id"])
+    let rules = vec![rule([fid("device_id")])
         .string()
         .format(FormatKind::Uuid)
         .required()
@@ -844,8 +890,10 @@ async fn phase_b_format_date_through_engine() {
     use shamir_engine::validator::schema::FormatKind;
 
     let db = setup_db().await;
+    let scope = field_scope(&db, "testdb", "main", &["created_at"]).await;
+    let fid = |n: &str| scope.resolver.field(n).unwrap();
 
-    let rules = vec![rule(["created_at"])
+    let rules = vec![rule([fid("created_at")])
         .string()
         .format(FormatKind::Date)
         .required()
@@ -881,13 +929,15 @@ async fn phase_b_cross_field_le_through_engine() {
     use shamir_engine::validator::schema::CompareOp;
 
     let db = setup_db().await;
+    let scope = field_scope(&db, "testdb", "main", &["start", "end"]).await;
+    let fid = |n: &str| scope.resolver.field(n).unwrap();
 
     let rules = vec![
-        rule(["start"]).int().required().build(),
-        rule(["end"])
+        rule([fid("start")]).int().required().build(),
+        rule([fid("end")])
             .int()
             .required()
-            .compare(vec!["start".into()], CompareOp::Ge)
+            .compare(IdPath::new(vec![fid("start")]).unwrap(), CompareOp::Ge)
             .build(),
     ];
     let schema = SchemaValidator::new(rules);
@@ -914,11 +964,13 @@ async fn phase_b_cross_field_skipped_when_other_absent() {
     use shamir_engine::validator::schema::CompareOp;
 
     let db = setup_db().await;
+    let scope = field_scope(&db, "testdb", "main", &["end", "start"]).await;
+    let fid = |n: &str| scope.resolver.field(n).unwrap();
 
     // Rule: end >= start, but only `end` is provided (start absent).
-    let rules = vec![rule(["end"])
+    let rules = vec![rule([fid("end")])
         .int()
-        .compare(vec!["start".into()], CompareOp::Ge)
+        .compare(IdPath::new(vec![fid("start")]).unwrap(), CompareOp::Ge)
         .build()];
     let schema = SchemaValidator::new(rules);
     register_and_bind_schema_validator(&db, "xfield_skip", "testdb", "main", "users", schema).await;

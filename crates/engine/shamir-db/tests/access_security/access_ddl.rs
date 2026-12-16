@@ -11,7 +11,6 @@ use shamir_db::engine::table::TableConfig;
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 
-use crate::scope_util::{field_scope, record_doc, record_field_names};
 use shamir_query_builder::ddl;
 use shamir_query_types::read::OpSlot;
 use shamir_types::access::{Action, Actor, ResourceMeta, ResourcePath};
