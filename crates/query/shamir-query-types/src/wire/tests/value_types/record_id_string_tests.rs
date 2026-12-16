@@ -87,7 +87,11 @@ fn rv_query_types_a984dfed_ddl_op_status_envelope_is_base58_str() {
             "status",
             fixmap(&[
                 ("op_id", fixstr(&fixed_id().to_string())),
-                ("kind", fixmap(&[("other", Vec::new())])),
+                // `DdlOpKind::Other` is a unit variant of a plain
+                // externally-tagged enum (`read/clause/ddl.rs`), so the named
+                // envelope serializes it as the bare string "other", not a
+                // payload map.
+                ("kind", fixstr("other")),
                 ("state", fixstr("in_progress")),
             ]),
         ),

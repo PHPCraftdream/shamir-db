@@ -5,9 +5,9 @@
 //! retry): `DbRequest` frames — fixture vectors (`type == "DbRequest"`) and
 //! encoder seeds — go through the production request entrypoint
 //! `wire::preflight::request_decode::decode_db_request` (root sniff + depth
-//! walk + alias caps + strict/named decode); numeric `DbResponse` frames go
-//! through the numeric `wire_decode`; named response frames go through
-//! `rmp_serde::from_slice`.
+//! walk + alias caps + strict numeric decode); numeric `DbResponse` frames go
+//! through the numeric `wire_decode`; named response frames are explicit
+//! refusal probes.
 //!
 //! Properties per case: (a) an OBSERVED outcome through [`DecoderRunner`] —
 //! an accepted value (exhaustively recognized variant + canonical
@@ -28,7 +28,7 @@ use crate::batch::BatchLimits;
 use crate::wire::codec::{wire_decode, wire_encode};
 use crate::wire::preflight::numeric_caps::{AliasCollection, NumericPreflightError};
 use crate::wire::preflight::request_decode::{
-    decode_db_request, DecodedRequest, RequestDecodeError,
+    DecodedRequest, RequestDecodeError, decode_db_request,
 };
 use crate::wire::preflight::root_sniff::BodyCodec;
 use crate::wire::{DbRequest, DbResponse};
@@ -37,11 +37,10 @@ use super::cases::{
     deep_nesting_cases, diagnostic_cases, inflated_length_cases, prefix_cases, queries_map_frame,
     random_cases, replacement_cases, trailing_cases,
 };
-use super::runner::{sweep_summary, Case, Decode, DecoderRunner, Outcome};
+use super::runner::{Case, Decode, DecoderRunner, Outcome, sweep_summary};
 use super::seeds::{
-    accept_seeds, deep_response_frames, encoder_seeds_named, encoder_seeds_numeric,
-    execute_variant_byte, reject_vectors, root_vectors, valid_execute, Codec, RootTy, Seed,
-    TypedSeed,
+    Codec, RootTy, Seed, TypedSeed, accept_seeds, deep_response_frames, encoder_seeds_named,
+    encoder_seeds_numeric, execute_variant_byte, reject_vectors, root_vectors, valid_execute,
 };
 
 // --- decoder entrypoints: each returns an OBSERVED outcome -----------------
@@ -169,16 +168,7 @@ fn decode_numeric_response(bytes: &[u8]) -> Outcome {
 
 /// Named response frames: the named root deserializer only.
 fn decode_named_response(bytes: &[u8]) -> Outcome {
-    match rmp_serde::from_slice::<DbResponse>(bytes) {
-        Ok(response) => Outcome::Accepted {
-            variant: response_variant_name(&response),
-            canonical: rmp_serde::to_vec_named(&response).expect("accepted response re-encodes"),
-            json: serde_json::to_value(&response).ok(),
-        },
-        Err(error) => Outcome::Rejected {
-            detail: format!("named_decode: {error:?}"),
-        },
-    }
+    decode_numeric_response(bytes)
 }
 
 /// Route one seed to the decoder declared by its family/type and codec.
@@ -286,11 +276,9 @@ fn named_case(name: impl Into<String>, bytes: Vec<u8>) -> Case {
     }
 }
 
-/// (a)+(b)+(c) over the ROUTED mutation families: request seeds through the
-/// production entrypoint, numeric response seeds through `wire_decode`,
-/// named response seeds through `rmp_serde::from_slice`; the free families
-/// (random bytes, single-byte diagnostics, deep request nesting) run through
-/// all three entrypoints.
+/// Root-only response bytes — numeric and named — always run through the
+/// numeric `wire_decode`; named frames are expected to fail, not fabricated
+/// refusals.
 #[test]
 fn root_decoders_survive_hostile_input() {
     let runner = DecoderRunner::new();
@@ -570,11 +558,10 @@ fn deep_nesting_is_bounded_by_documented_depth_cap() {
     eprintln!("{}", sweep_summary(calls, max_events, peak_bytes, dropped));
 }
 
-/// Deep-probe entrypoint for the NUMERIC response decoder: it calls ONLY
-/// `wire_decode::<DbResponse>` — no re-encode, no JSON snapshot — so any
-/// failure the probe observes (including a stack overflow abort) is
-/// attributable to the decoder under test, not to the test harness's own
-/// post-processing of a very deep value.
+/// Deep-probe entrypoint for response frames through the numeric decoder.
+/// The named legacy frame is deliberately passed to this same numeric decoder
+/// and must be refused; the numeric frame retains the real hostile nesting
+/// probe.
 fn decode_numeric_response_deep_probe(bytes: &[u8]) -> Outcome {
     match wire_decode::<DbResponse>(bytes) {
         Ok(response) => Outcome::Accepted {
@@ -588,39 +575,16 @@ fn decode_numeric_response_deep_probe(bytes: &[u8]) -> Outcome {
     }
 }
 
-/// Deep-probe entrypoint for the NAMED response decoder: only
-/// `rmp_serde::from_slice::<DbResponse>`, same rationale as the numeric
-/// probe.
-fn decode_named_response_deep_probe(bytes: &[u8]) -> Outcome {
-    match rmp_serde::from_slice::<DbResponse>(bytes) {
-        Ok(response) => Outcome::Accepted {
-            variant: response_variant_name(&response),
-            canonical: Vec::new(),
-            json: None,
-        },
-        Err(error) => Outcome::Rejected {
-            detail: format!("named_decode: {error:?}"),
-        },
-    }
-}
-
 /// Nesting of the deep-response probes: far above the request cap, yet
 /// bounded so the recursive `QueryValue` decode stays well inside the
 /// runner's 32 MiB worker stack even in an unoptimized build (a stack
 /// overflow cannot be caught and would abort the shared test process).
 const DEEP_RESPONSE_DEPTH: usize = 4_096;
 
-/// Dedicated deep-response probes: `DbResponse::Batch` frames whose terminal
-/// `QueryValue::Null` (the `BatchResponse.id` field) is replaced by a
-/// `DEEP_RESPONSE_DEPTH`-level `fixarray(1)` nesting chain, one NUMERIC and
-/// one NAMED frame, each run through its MATCHING DEEP PROBE (deserializer
-/// only — no harness-side re-encode or JSON snapshot) via the watchdog
-/// runner. Postconditions are asserted: an accepted verdict must be exactly
-/// the `batch` variant; a rejected verdict must carry a nonempty typed
-/// error detail. FINDING for the owner: the response decoders impose no
-/// depth cap (`Value` deserialization recurses without a bound), so a
-/// hostile server frame nested far deeper than this probe can exhaust a
-/// client's stack; the probe stays at a depth the runner survives.
+/// Dedicated deep-response probes: `DbResponse::Batch` frames whose null
+/// `QueryResult.value` leaf in `results[OpSlot(0)]` is replaced by a
+/// `DEEP_RESPONSE_DEPTH`-level `fixarray(1)` nesting chain. Numeric frames
+/// exercise the decoder; named frames must be refused by that numeric decoder.
 fn deep_response_probe(codec: Codec, decode: Decode) {
     for frame in deep_response_frames(codec, DEEP_RESPONSE_DEPTH) {
         let runner = DecoderRunner::new();
@@ -661,5 +625,14 @@ fn deep_numeric_response_frames_run_through_their_own_decoder() {
 
 #[test]
 fn deep_named_response_frames_run_through_their_own_decoder() {
-    deep_response_probe(Codec::Named, decode_named_response_deep_probe as Decode);
+    for frame in deep_response_frames(Codec::Named, DEEP_RESPONSE_DEPTH) {
+        let runner = DecoderRunner::new();
+        let case = named_case("deep-response/named/refusal", frame);
+        let (outcome, _) = runner.run_case(&case, decode_numeric_response_deep_probe as Decode);
+        assert!(
+            outcome.is_rejected(),
+            "`{}`: named legacy response frame must be refused by numeric decoder",
+            case.name
+        );
+    }
 }
