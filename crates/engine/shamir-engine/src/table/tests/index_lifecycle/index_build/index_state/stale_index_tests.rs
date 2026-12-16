@@ -20,7 +20,7 @@ use shamir_engine_repo::repo_types::BoxRepoFactory;
 use shamir_engine_table::test_support::schema_test_helpers::query_value_to_inner_tracked;
 use shamir_query_builder::write::field_dictionary::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::{filter, write};
-use shamir_query_types::read::FieldId;
+use shamir_query_types::read::{FieldId, OpSlot};
 use shamir_types::types::common::new_map;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
@@ -126,7 +126,7 @@ async fn scope(tbl: &crate::table::TableManager) -> std::rc::Rc<dyn FieldResolve
 async fn test_stale_index_entry_skipped_in_lookup_records_via_index() {
     let (table, repo, _real_id) = setup_table_with_stale_index_entry().await;
 
-    let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
+    let refs: shamir_types::types::common::TMap<OpSlot, shamir_query_types::read::QueryResult> =
         new_map();
     let scope = scope(&table).await;
 

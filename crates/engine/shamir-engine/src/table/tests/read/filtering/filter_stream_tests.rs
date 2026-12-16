@@ -17,7 +17,7 @@ use shamir_engine_table::test_support::stream_utils::collect_filter_stream;
 use shamir_query_builder::filter::{and, eq, gt, gte, in_, lt, lte, ne, not, not_in, or};
 use shamir_query_builder::val::{qref, NavStepInput};
 use shamir_query_builder::write::field_dictionary::LocalFieldDictionary;
-use shamir_query_types::read::{FieldId, OutputSlot};
+use shamir_query_types::read::{FieldId, OpSlot, OutputSlot};
 use shamir_query_types::write::DVal;
 use shamir_types::mpack;
 use shamir_types::types::common::new_map;
@@ -399,7 +399,7 @@ async fn test_filter_stream_with_query_ref() {
     // projected column min_score at OutputSlot(0) = 70
     let mut refs = new_map();
     refs.insert(
-        0,
+        OpSlot(0),
         QueryResult::records_only(vec![projection_row(0, DVal::Int(70))]),
     );
 
@@ -484,11 +484,11 @@ async fn test_filter_stream_query_ref_in_and() {
     //   "scoring" -> [{Output(0): 60}]
     let mut refs = new_map();
     refs.insert(
-        0,
+        OpSlot(0),
         QueryResult::records_only(vec![projection_row(0, DVal::Int(25))]),
     );
     refs.insert(
-        1,
+        OpSlot(1),
         QueryResult::records_only(vec![projection_row(0, DVal::Int(60))]),
     );
 
@@ -539,7 +539,7 @@ async fn test_filter_stream_query_ref_in_or_with_literal() {
     // "vip_list" -> [{Output(0): 90}]
     let mut refs = new_map();
     refs.insert(
-        0,
+        OpSlot(0),
         QueryResult::records_only(vec![projection_row(0, DVal::Int(90))]),
     );
 
@@ -579,7 +579,7 @@ async fn test_filter_stream_not_query_ref() {
     // "limits" -> [{Output(0): 30}]
     let mut refs = new_map();
     refs.insert(
-        0,
+        OpSlot(0),
         QueryResult::records_only(vec![projection_row(0, DVal::Int(30))]),
     );
 
@@ -626,14 +626,14 @@ async fn test_filter_stream_deep_nesting_with_multiple_query_refs() {
     // "status_config" -> [{Output(0): "active"}]
     let mut refs = new_map();
     refs.insert(
-        0,
+        OpSlot(0),
         QueryResult::records_only(vec![projection_row_multi(&[
             (0, DVal::Int(24)),
             (1, DVal::Int(31)),
         ])]),
     );
     refs.insert(
-        1,
+        OpSlot(1),
         QueryResult::records_only(vec![projection_row(0, DVal::String("active".into()))]),
     );
 
@@ -737,7 +737,7 @@ async fn test_filter_stream_mixed_query_ref_field_ref_literal() {
     // "bonus" -> [{Output(0): 50}]
     let mut refs = new_map();
     refs.insert(
-        0,
+        OpSlot(0),
         QueryResult::records_only(vec![projection_row(0, DVal::Int(50))]),
     );
 
@@ -831,7 +831,7 @@ async fn test_filter_stream_in_query_ref_column() {
     // ["active", "inactive"]
     let mut refs = new_map();
     refs.insert(
-        0,
+        OpSlot(0),
         QueryResult::records_only(vec![
             projection_row(0, DVal::String("active".into())),
             projection_row(0, DVal::String("inactive".into())),
@@ -867,7 +867,7 @@ async fn test_filter_stream_not_in_query_ref_column() {
     // [45, 70]
     let mut refs = new_map();
     refs.insert(
-        0,
+        OpSlot(0),
         QueryResult::records_only(vec![
             projection_row(0, DVal::Int(45)),
             projection_row(0, DVal::Int(70)),
@@ -907,14 +907,14 @@ async fn test_filter_stream_in_query_ref_nested_and() {
     // "min_scores" -> [{Output(0): 60}]
     let mut refs = new_map();
     refs.insert(
-        0,
+        OpSlot(0),
         QueryResult::records_only(vec![
             projection_row(0, DVal::String("active".into())),
             projection_row(0, DVal::String("inactive".into())),
         ]),
     );
     refs.insert(
-        1,
+        OpSlot(1),
         QueryResult::records_only(vec![projection_row(0, DVal::Int(60))]),
     );
 
@@ -963,7 +963,7 @@ async fn test_filter_stream_not_in_query_ref_with_or() {
     // "blacklist" -> [{Output(0): "Dave"}, {Output(0): "Eve"}]
     let mut refs = new_map();
     refs.insert(
-        0,
+        OpSlot(0),
         QueryResult::records_only(vec![
             projection_row(0, DVal::String("Dave".into())),
             projection_row(0, DVal::String("Eve".into())),

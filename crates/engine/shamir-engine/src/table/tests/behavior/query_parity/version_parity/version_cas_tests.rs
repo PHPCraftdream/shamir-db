@@ -23,7 +23,7 @@ use serial_test::serial;
 use shamir_query_builder::write::doc;
 use shamir_query_builder::write::field_dictionary::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::{filter, write, Query};
-use shamir_query_types::read::FieldId;
+use shamir_query_types::read::{FieldId, OpSlot};
 use shamir_storage::error::DbError;
 use shamir_storage::storage_in_memory::InMemoryRepo;
 use shamir_tx::IsolationLevel;
@@ -74,7 +74,7 @@ async fn scope(tbl: &TableManager) -> std::rc::Rc<dyn FieldResolver> {
 async fn commit_update(repo: &RepoInstance, tbl: &TableManager, name: &str, new_name: &str) -> u64 {
     let (mut tx, _g) = repo.begin_tx(IsolationLevel::Serializable).await.unwrap();
     let interner = tbl.interner().get().await.unwrap();
-    let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
+    let refs: shamir_types::types::common::TMap<OpSlot, shamir_query_types::read::QueryResult> =
         shamir_types::types::common::new_map();
     let ctx = FilterContext::new(interner, &refs);
     let scope = scope(tbl).await;
@@ -110,7 +110,7 @@ async fn with_version_returns_per_record_versions() {
     let _rid2 = insert_row(&tbl, "bob").await;
 
     let interner = tbl.interner().get().await.unwrap();
-    let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
+    let refs: shamir_types::types::common::TMap<OpSlot, shamir_query_types::read::QueryResult> =
         shamir_types::types::common::new_map();
     let ctx = FilterContext::new(interner, &refs);
 
@@ -155,7 +155,7 @@ async fn version_increases_after_update() {
     let _rid = insert_row(&tbl, "alice").await;
 
     let interner = tbl.interner().get().await.unwrap();
-    let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
+    let refs: shamir_types::types::common::TMap<OpSlot, shamir_query_types::read::QueryResult> =
         shamir_types::types::common::new_map();
     let ctx = FilterContext::new(interner, &refs);
 
@@ -195,7 +195,7 @@ async fn expected_version_matching_succeeds_stale_fails() {
     let _rid = insert_row(&tbl, "alice").await;
 
     let interner = tbl.interner().get().await.unwrap();
-    let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
+    let refs: shamir_types::types::common::TMap<OpSlot, shamir_query_types::read::QueryResult> =
         shamir_types::types::common::new_map();
     let ctx = FilterContext::new(interner, &refs);
 
@@ -287,7 +287,7 @@ async fn expected_version_zero_match_is_noop() {
     let tbl = repo.get_table("t").await.unwrap();
 
     let interner = tbl.interner().get().await.unwrap();
-    let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
+    let refs: shamir_types::types::common::TMap<OpSlot, shamir_query_types::read::QueryResult> =
         shamir_types::types::common::new_map();
     let ctx = FilterContext::new(interner, &refs);
 
@@ -351,7 +351,7 @@ async fn concurrent_cas_exactly_one_wins() {
 
     // Read the initial version via the with_version read path.
     let interner = tbl.interner().get().await.unwrap();
-    let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
+    let refs: shamir_types::types::common::TMap<OpSlot, shamir_query_types::read::QueryResult> =
         shamir_types::types::common::new_map();
     let scope = scope(&tbl).await;
     let ctx = FilterContext::new(interner, &refs);
@@ -389,7 +389,7 @@ async fn concurrent_cas_exactly_one_wins() {
     let task_a = tokio::spawn(async move {
         let (mut tx, _g) = repo_a.begin_tx(IsolationLevel::Serializable).await.unwrap();
         let interner = tbl_a.interner().get().await.unwrap();
-        let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
+        let refs: shamir_types::types::common::TMap<OpSlot, shamir_query_types::read::QueryResult> =
             shamir_types::types::common::new_map();
         let ctx = FilterContext::new(interner, &refs);
         if tbl_a
@@ -418,7 +418,7 @@ async fn concurrent_cas_exactly_one_wins() {
     let task_b = tokio::spawn(async move {
         let (mut tx, _g) = repo_b.begin_tx(IsolationLevel::Serializable).await.unwrap();
         let interner = tbl_b.interner().get().await.unwrap();
-        let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
+        let refs: shamir_types::types::common::TMap<OpSlot, shamir_query_types::read::QueryResult> =
             shamir_types::types::common::new_map();
         let ctx = FilterContext::new(interner, &refs);
         if tbl_b
@@ -510,7 +510,7 @@ async fn concurrent_cas_exactly_one_wins_under_snapshot() {
     let rid = insert_row(&tbl, "counter").await;
 
     let interner = tbl.interner().get().await.unwrap();
-    let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
+    let refs: shamir_types::types::common::TMap<OpSlot, shamir_query_types::read::QueryResult> =
         shamir_types::types::common::new_map();
     let scope = scope(&tbl).await;
     let ctx = FilterContext::new(interner, &refs);
@@ -558,7 +558,7 @@ async fn concurrent_cas_exactly_one_wins_under_snapshot() {
     let task_a = tokio::spawn(async move {
         let (mut tx, _g) = repo_a.begin_tx(IsolationLevel::Snapshot).await.unwrap();
         let interner = tbl_a.interner().get().await.unwrap();
-        let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
+        let refs: shamir_types::types::common::TMap<OpSlot, shamir_query_types::read::QueryResult> =
             shamir_types::types::common::new_map();
         let ctx = FilterContext::new(interner, &refs);
         tbl_a
@@ -579,7 +579,7 @@ async fn concurrent_cas_exactly_one_wins_under_snapshot() {
     let task_b = tokio::spawn(async move {
         let (mut tx, _g) = repo_b.begin_tx(IsolationLevel::Snapshot).await.unwrap();
         let interner = tbl_b.interner().get().await.unwrap();
-        let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
+        let refs: shamir_types::types::common::TMap<OpSlot, shamir_query_types::read::QueryResult> =
             shamir_types::types::common::new_map();
         let ctx = FilterContext::new(interner, &refs);
         tbl_b
@@ -724,7 +724,7 @@ async fn non_cas_snapshot_writes_to_different_keys_do_not_serialize() {
     let task_a = tokio::spawn(async move {
         let (mut tx, _g) = repo_a.begin_tx(IsolationLevel::Snapshot).await.unwrap();
         let interner = tbl_a.interner().get().await.unwrap();
-        let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
+        let refs: shamir_types::types::common::TMap<OpSlot, shamir_query_types::read::QueryResult> =
             shamir_types::types::common::new_map();
         let ctx = FilterContext::new(interner, &refs);
         let wr_a = tbl_a
@@ -745,7 +745,7 @@ async fn non_cas_snapshot_writes_to_different_keys_do_not_serialize() {
     let task_b = tokio::spawn(async move {
         let (mut tx, _g) = repo_b.begin_tx(IsolationLevel::Snapshot).await.unwrap();
         let interner = tbl_b.interner().get().await.unwrap();
-        let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
+        let refs: shamir_types::types::common::TMap<OpSlot, shamir_query_types::read::QueryResult> =
             shamir_types::types::common::new_map();
         let ctx = FilterContext::new(interner, &refs);
         let wr_b = tbl_b
