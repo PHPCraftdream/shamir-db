@@ -64,6 +64,25 @@ impl<'de> Visitor<'de> for FieldIdVisitor {
     fn visit_u64<E: Error>(self, value: u64) -> Result<Self::Value, E> {
         FieldId::new(value).ok_or_else(|| E::custom("field id must be nonzero"))
     }
+
+    // Fixed generic identifier errors: no visitor callback may interpolate
+    // the observed (attacker-supplied) content into the diagnostic — serde's
+    // default `visit_str` would echo the string into `invalid type` text.
+    fn visit_str<E: Error>(self, _: &str) -> Result<Self::Value, E> {
+        Err(E::custom("field id must be an unsigned integer"))
+    }
+
+    fn visit_string<E: Error>(self, _: String) -> Result<Self::Value, E> {
+        Err(E::custom("field id must be an unsigned integer"))
+    }
+
+    fn visit_bytes<E: Error>(self, _: &[u8]) -> Result<Self::Value, E> {
+        Err(E::custom("field id must be an unsigned integer"))
+    }
+
+    fn visit_byte_buf<E: Error>(self, _: Vec<u8>) -> Result<Self::Value, E> {
+        Err(E::custom("field id must be an unsigned integer"))
+    }
 }
 
 /// An ordered, nonempty path of repository-published field identifiers.
@@ -365,6 +384,24 @@ impl<'de> Deserialize<'de> for FieldTargetId {
                 Err(E::custom("field target identifier must be unsigned"))
             }
             fn visit_i128<E: Error>(self, _: i128) -> Result<Self::Value, E> {
+                Err(E::custom("field target identifier must be unsigned"))
+            }
+
+            // Fixed generic identifier errors: never echo the observed key
+            // content (serde's default string callbacks would interpolate it).
+            fn visit_str<E: Error>(self, _: &str) -> Result<Self::Value, E> {
+                Err(E::custom("field target identifier must be unsigned"))
+            }
+
+            fn visit_string<E: Error>(self, _: String) -> Result<Self::Value, E> {
+                Err(E::custom("field target identifier must be unsigned"))
+            }
+
+            fn visit_bytes<E: Error>(self, _: &[u8]) -> Result<Self::Value, E> {
+                Err(E::custom("field target identifier must be unsigned"))
+            }
+
+            fn visit_byte_buf<E: Error>(self, _: Vec<u8>) -> Result<Self::Value, E> {
                 Err(E::custom("field target identifier must be unsigned"))
             }
         }

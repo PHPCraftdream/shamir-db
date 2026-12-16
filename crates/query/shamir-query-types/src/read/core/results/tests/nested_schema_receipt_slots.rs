@@ -141,20 +141,25 @@ fn generic_signed_positive_scalar_still_decodes() {
 /// whole child `QueryResult` whose member 0 is a `TransactionInfo` MAP (not
 /// the schema op tag), so its signed-positive `tx_id` scalar stays legal and
 /// the child resolves under slot 18. Wire shape:
-/// parent `{1: [], 4:{18: child}}`, child `{0: receipt}`, receipt
-/// `{0: i8(99) tx_id, 1: 0 committed}`.
+/// parent `{1: [], 4:{18: child}}`, child `{0: receipt, 1: records}`;
+/// committed receipt `{0: i8(99) tx_id, 1: 0 committed, 8: 0 visible}` —
+/// the v3 `TransactionInfo` contract (numeric ids: tx_id 0, status 1,
+/// visibility 8; `VisibilityState::Visible` wire byte `0x00`) requires an
+/// explicit `visibility` member for committed outcomes, and `records`
+/// (member 1) is a required `QueryResult` member.
 #[test]
 fn sub_batch_slot_18_child_receipt_map_is_not_typed_scalar() {
-    // parent {1: [], 4: value}; value {18: child}; child {0: receipt};
-    // receipt {0: d0 63, 1: cf 00..00} (status committed is a u64 marker)
-    let mut bytes = vec![
+    // parent {1: [], 4: value}; value {18: child}; child {0: receipt, 1: []};
+    // receipt {0: d0 63, 1: 0 committed, 8: 0x00 visible}
+    let bytes = vec![
         // parent: map(2) {1: [] records, 4: value}
         0x82, 0x01, 0x90, 0x04, // value: map(1) {18: child}
-        0x81, 0x12, // child: map(1) {0: receipt}
-        0x81, 0x00, // receipt: map(2) {0: tx_id, 1: status}
-        0x82, 0x00, 0xd0, 0x63, 0x01,
+        0x81, 0x12, // child: map(2) {0: receipt, 1: records}
+        0x82, 0x00, // receipt: map(3) {0: tx_id, 1: status, 8: visibility}
+        0x83, 0x00, 0xd0, 0x63, 0x01, 0x00, 0x08,
+        0x00, // child member 1: records (required, empty)
+        0x01, 0x90,
     ];
-    bytes.extend_from_slice(&[0xcf, 0, 0, 0, 0, 0, 0, 0, 0]);
     let mut result =
         wire_decode::<QueryResult>(&bytes).expect("container context must not arm strictness");
     result
@@ -174,4 +179,91 @@ fn sub_batch_slot_18_child_receipt_map_is_not_typed_scalar() {
         Some(true),
         "committed status must decode"
     );
+}
+
+/// Parent `QueryResult` `{1: [], 4: {1: child}}`; child `{1: records}`;
+/// records carry record 18 with a SchemaReceipt GET body
+/// `{0: 55, 1: SchemaGetPayload}` where the payload is
+/// `{0: table, 1: repo, 2: schema, 3: schema_version}`, `schema` is
+/// `Vec<FieldRuleDto>` and each `FieldRuleWire` record is
+/// `{0: path (IdPath array), 1: type}`. `field_id_bytes` is the single
+/// `FieldId` segment: either the unsigned fixint `05` or the noncanonical
+/// signed `d0 05`.
+fn get_receipt_parent_bytes(field_id_bytes: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    // parent: map(2) {1: records=[], 4: value}
+    bytes.extend_from_slice(&[0x82, 0x01, 0x90, 0x04]);
+    // value: map(1) {1: child}
+    bytes.extend_from_slice(&[0x81, 0x01]);
+    // child: map(1) {1: records}
+    bytes.extend_from_slice(&[0x81, 0x01]);
+    // records: array(1)
+    bytes.push(0x91);
+    // record 18: map(1) {18: body}
+    bytes.extend_from_slice(&[0x81, 0x12]);
+    // body: map(2) {0: 55, 1: payload}
+    bytes.extend_from_slice(&[0x82, 0x00, 0x37, 0x01]);
+    // payload: map(4) {0: "t", 1: "r", 2: schema, 3: 1}
+    bytes.extend_from_slice(&[0x84, 0x00, 0xa1, b't', 0x01, 0xa1, b'r']);
+    // schema: array(1); rule record: map(2) {0: path, 1: type}
+    bytes.extend_from_slice(&[0x02, 0x91, 0x82, 0x00]);
+    // path: array(1) of FieldId
+    bytes.push(0x91);
+    bytes.extend_from_slice(field_id_bytes);
+    // rule type: "s"; payload schema_version: 1
+    bytes.extend_from_slice(&[0x01, 0xa1, b's', 0x03, 0x01]);
+    bytes
+}
+
+/// A signed-positive `FieldId` segment inside the nested GET-receipt rule
+/// path (`{...18:{0:55,1:{2:[{0:[d0 05]}}]}}`) must be refused at raw
+/// `QueryResult` decode — not laundered to unsigned by the canonical
+/// re-encode in `QueryResultValue::resolve`.
+#[test]
+fn signed_get_receipt_field_path_segment_refused() {
+    let bytes = get_receipt_parent_bytes(&[0xd0, 0x05]);
+    let error = wire_decode::<QueryResult>(&bytes)
+        .expect_err("signed GET-receipt path segment must be refused");
+    assert!(
+        error
+            .to_string()
+            .contains("typed receipt identifiers must use unsigned MessagePack integer markers"),
+        "unexpected error: {error}"
+    );
+}
+
+/// The signed-only mutation oracle of the previous test, with the canonical
+/// unsigned segment, decodes and resolves to `SubBatch` under slot 1 with
+/// the typed `SchemaReceiptDto::Get` intact (path segment 5, type "s",
+/// schema_version 1).
+#[test]
+fn unsigned_get_receipt_field_path_resolves_sub_batch_slot_1() {
+    let bytes = get_receipt_parent_bytes(&[0x05]);
+    let mut result = wire_decode::<QueryResult>(&bytes).expect("unsigned path must decode");
+    result
+        .resolve_value(QueryResultValueKind::SubBatch)
+        .expect("sub-batch resolution must succeed");
+    let QueryResultValue::SubBatch(children) = result.value.as_ref().expect("value present") else {
+        panic!("expected SubBatch, got {:?}", result.value);
+    };
+    let child = children.get(&OpSlot(1)).expect("child slot 1");
+    let QueryRecord::TypedReply(TypedReplyDto::SchemaReceipt(SchemaReceiptDto::Get(receipt))) =
+        &child.records[0]
+    else {
+        panic!(
+            "expected typed schema GET receipt, got {:?}",
+            child.records[0]
+        );
+    };
+    assert_eq!(receipt.table, "t");
+    assert_eq!(receipt.repo, "r");
+    assert_eq!(receipt.schema_version, 1);
+    assert_eq!(receipt.schema.len(), 1, "one field rule");
+    assert_eq!(receipt.schema[0].path.segments().len(), 1, "one segment");
+    assert_eq!(
+        receipt.schema[0].path.segments()[0].get(),
+        5,
+        "path segment"
+    );
+    assert_eq!(receipt.schema[0].r#type, "s", "rule type");
 }
