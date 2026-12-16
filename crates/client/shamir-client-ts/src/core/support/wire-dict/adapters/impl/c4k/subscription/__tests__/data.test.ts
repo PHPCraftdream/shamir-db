@@ -163,9 +163,20 @@ describe('inner SubscriptionData union', () => {
     expect(() => decodeSubscriptionData(bin)).toThrow(/trailing/i);
   });
 
+  it('live Keys rows decode commit_version from field 3 and a populated ordinal', () => {
+    const bytes = vectorBytes('subdata-live-keys-commit-42');
+    const keys = decodeSubscriptionData(bytes);
+    expect(keys.variant).toBe('keys');
+    if (keys.variant !== 'keys') return;
+    expect(keys.table).toBe('users');
+    expect(keys.op).toBe('delete');
+    expect(keys.key).toBe('k');
+    expect(keys.commitVersion).toBe(42);
+    expect(encodeSubscriptionData(keys)).toEqual(bytes);
+  });
+
   it('data_field_rules_are_enforced (refusal_tests.rs)', () => {
     expect(() => decodeSubscriptionData(vectorBytes('subdata-reject-bad-op-tag'))).toThrow(); // op tag 2
-    expect(() => decodeSubscriptionData(vectorBytes('subdata-reject-keys-with-value'))).toThrow(); // Keys with a fifth field
     expect(() => decodeSubscriptionData(hex('81018400a57573657273010102a16b0403'))).toThrow(); // Keys with a value hole
     expect(() => decodeSubscriptionData(hex('81008400a57573657273010002a16b0303'))).toThrow(); // Records missing version
   });

@@ -69,6 +69,83 @@ const MAX_LEAF_FAULTS: usize = 32;
 
 struct LeafFault(WireFault);
 
+/// WireFault map keys must use unsigned integer markers (FK1 §15); the
+/// [`Deserializer`] drives this seed through `deserialize_any` so a signed
+/// marker is observed as such and refused even when its value is nonnegative.
+struct UnsignedKey;
+
+impl<'de> Visitor<'de> for UnsignedKey {
+    type Value = u64;
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("an unsigned integer WireFault member key")
+    }
+    fn visit_u64<E: de::Error>(self, k: u64) -> Result<Self::Value, E> {
+        Ok(k)
+    }
+    fn visit_i8<E: de::Error>(self, _: i8) -> Result<Self::Value, E> {
+        Err(E::custom(
+            "WireFault member key must use an unsigned integer",
+        ))
+    }
+    fn visit_i16<E: de::Error>(self, _: i16) -> Result<Self::Value, E> {
+        Err(E::custom(
+            "WireFault member key must use an unsigned integer",
+        ))
+    }
+    fn visit_i32<E: de::Error>(self, _: i32) -> Result<Self::Value, E> {
+        Err(E::custom(
+            "WireFault member key must use an unsigned integer",
+        ))
+    }
+    fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+        Err(E::custom(
+            "WireFault member key must use an unsigned integer",
+        ))
+    }
+    fn visit_i128<E: de::Error>(self, _: i128) -> Result<Self::Value, E> {
+        Err(E::custom(
+            "WireFault member key must use an unsigned integer",
+        ))
+    }
+    fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+        Err(E::custom(
+            "WireFault member key must use an unsigned integer",
+        ))
+    }
+    fn visit_borrowed_str<E: de::Error>(self, _: &'de str) -> Result<Self::Value, E> {
+        Err(E::custom(
+            "WireFault member key must use an unsigned integer",
+        ))
+    }
+    fn visit_string<E: de::Error>(self, _: String) -> Result<Self::Value, E> {
+        Err(E::custom(
+            "WireFault member key must use an unsigned integer",
+        ))
+    }
+    fn visit_bytes<E: de::Error>(self, _: &[u8]) -> Result<Self::Value, E> {
+        Err(E::custom(
+            "WireFault member key must use an unsigned integer",
+        ))
+    }
+    fn visit_borrowed_bytes<E: de::Error>(self, _: &'de [u8]) -> Result<Self::Value, E> {
+        Err(E::custom(
+            "WireFault member key must use an unsigned integer",
+        ))
+    }
+    fn visit_byte_buf<E: de::Error>(self, _: Vec<u8>) -> Result<Self::Value, E> {
+        Err(E::custom(
+            "WireFault member key must use an unsigned integer",
+        ))
+    }
+}
+
+impl<'de> DeserializeSeed<'de> for UnsignedKey {
+    type Value = u64;
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        d.deserialize_any(self)
+    }
+}
+
 impl<'de> Deserialize<'de> for LeafFault {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         struct LeafVisitor;
@@ -90,7 +167,7 @@ impl<'de> Deserialize<'de> for LeafFault {
                     mut numeric_limit,
                 ) = (None, None, None, None, None, None, None, None, None);
                 let mut seen = BTreeSet::new();
-                while let Some(k) = m.next_key::<u64>()? {
+                while let Some(k) = m.next_key_seed(UnsignedKey)? {
                     if !seen.insert(k) {
                         return Err(de::Error::custom("duplicate WireFault member"));
                     }
@@ -300,7 +377,7 @@ impl<'de> Deserialize<'de> for WireFault {
                     mut faults,
                 ) = (None, None, None, None, None, None, None, None, None, None);
                 let mut seen = BTreeSet::new();
-                while let Some(k) = m.next_key::<u64>()? {
+                while let Some(k) = m.next_key_seed(UnsignedKey)? {
                     if !seen.insert(k) {
                         return Err(de::Error::custom("duplicate WireFault member"));
                     }

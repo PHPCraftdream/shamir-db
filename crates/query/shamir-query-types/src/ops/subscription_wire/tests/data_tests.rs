@@ -8,8 +8,8 @@ use shamir_types::types::value::Value;
 
 use crate::ops::subscription_wire::{
     decode_subscription_data, encode_subscription_data, ReactiveError, SubscriptionData,
-    SubscriptionDataOp, SubscriptionRecord, KEYS_TAG, REACTIVE_ERROR_TAG, REACTIVE_SUCCESS_TAG,
-    RECORDS_TAG,
+    SubscriptionDataOp, SubscriptionRecord, SubscriptionWireError, KEYS_TAG, REACTIVE_ERROR_TAG,
+    REACTIVE_SUCCESS_TAG, RECORDS_TAG,
 };
 
 /// §2 row "Live Records": users put k=42 v7.
@@ -205,6 +205,41 @@ fn populated_reactive_parity_is_sixty_bytes() {
         .expect("alias u");
     assert!(alias.records.is_empty());
     assert_eq!(encode_subscription_data(&data).expect("re-encode"), full);
+}
+
+/// Field-id-wire ruling 18 order (walk before typed decode): a Records
+/// payload whose value member nests 257 singleton arrays over the scalar
+/// `0` is refused by the raw depth walker (`MAX_RAW_WIRE_DEPTH = 256`,
+/// deepest container level 259) before the typed recursive `Value`
+/// decode ever runs. Bytes are derived structurally from
+/// `{0:{0:table,1:op,2:key,3:value,4:commit_version,5:source_ordinal}}`
+/// with table `t`, Put, key `k`, commit 1, ordinal 1.
+#[test]
+fn depth_over_256_is_refused_before_typed_decode() {
+    let mut value = vec![0x00u8]; // innermost scalar
+    for _ in 0..257 {
+        let mut next = vec![0x91]; // one more singleton array
+        next.append(&mut value);
+        value = next;
+    }
+    let mut bytes = vec![0x81, 0x00, 0x86, 0x00]; // union root, record map, id 0
+    bytes.extend_from_slice(b"t");
+    bytes.extend_from_slice(&[0x01, 0x00, 0x02]); // op Put, id 2
+    bytes.extend_from_slice(b"k");
+    bytes.push(0x03); // id 3: the deeply nested value
+    bytes.append(&mut value);
+    bytes.extend_from_slice(&[0x04, 0x01, 0x05, 0x01]); // commit 1, ordinal 1
+    assert_eq!(bytes.len(), 274);
+    let error =
+        decode_subscription_data(&bytes).expect_err("nesting beyond the raw wire depth bound");
+    assert!(
+        matches!(
+            &error,
+            SubscriptionWireError::Decode(message)
+                if message.contains("nesting exceeds raw wire depth bound")
+        ),
+        "expected the raw depth-walker refusal, got {error}"
+    );
 }
 
 /// §2 two-layer Event: the bin payload is the complete 21-byte
