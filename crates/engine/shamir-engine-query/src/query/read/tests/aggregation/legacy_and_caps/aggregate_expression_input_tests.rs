@@ -1,8 +1,8 @@
 //! Strict aggregate expression inputs and loud legacy wrappers — numeric DTOs.
 
 use std::sync::{
-    Arc,
     atomic::{AtomicU64, Ordering},
+    Arc,
 };
 use std::time::Duration;
 
