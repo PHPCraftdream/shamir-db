@@ -66,12 +66,15 @@ fn test_plan_complex_dependencies() {
 
     assert_eq!(plan.stages.len(), 3);
 
-    assert_eq!(plan.stages[0].len(), 2);
-    assert!(plan.stages[0].contains(&OpSlot(0)));
-    assert!(plan.stages[0].contains(&OpSlot(1)));
-
+    assert_eq!(plan.stages[0], vec![OpSlot(0), OpSlot(1)]);
     assert_eq!(plan.stages[1], vec![OpSlot(2)]);
     assert_eq!(plan.stages[2], vec![OpSlot(3)]);
+
+    assert!(plan.dependencies[&OpSlot(0)].is_empty());
+    assert!(plan.dependencies[&OpSlot(1)].is_empty());
+    assert!(plan.dependencies[&OpSlot(2)].contains(&OpSlot(0)));
+    assert!(plan.dependencies[&OpSlot(2)].contains(&OpSlot(1)));
+    assert!(plan.dependencies[&OpSlot(3)].contains(&OpSlot(2)));
 }
 
 #[test]
@@ -113,8 +116,6 @@ fn test_plan_too_many_queries() {
 fn test_plan_circular_dependency() {
     let mut b = Batch::new();
     b.id(1);
-    // Circular: a -> c -> b -> a. Must use raw qref since Handle can't
-    // express forward references to not-yet-registered aliases.
     b.try_query(
         "a",
         Query::from("a")
@@ -230,8 +231,10 @@ fn test_plan_or_filter() {
     let plan = BatchPlanner::plan(&request.queries, &BatchLimits::default()).unwrap();
 
     assert_eq!(plan.stages.len(), 2);
-    assert_eq!(plan.stages[0].len(), 2);
-    assert_eq!(plan.stages[1], vec![OpSlot(1)]);
+    assert_eq!(plan.stages[0], vec![OpSlot(0), OpSlot(1)]);
+    assert_eq!(plan.stages[1], vec![OpSlot(2)]);
+    assert!(plan.dependencies[&OpSlot(2)].contains(&OpSlot(0)));
+    assert!(plan.dependencies[&OpSlot(2)].contains(&OpSlot(1)));
 }
 
 #[test]
@@ -298,8 +301,6 @@ fn test_plan_with_query_path() {
 
 #[test]
 fn test_plan_not_filter() {
-    // NOTE: original test used inline "$query": "active_users[0].id" syntax.
-    // Builder produces split form with @-prefix — planner handles both.
     let mut b = Batch::new();
     b.id(1);
     let active = b

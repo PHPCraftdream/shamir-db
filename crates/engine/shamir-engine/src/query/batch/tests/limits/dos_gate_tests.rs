@@ -667,7 +667,7 @@ async fn pessimistic_batch_timeout_releases_level3_locks_for_subsequent_tx() {
     .await
     .unwrap();
     let plain = RepoResolver { repo: repo.clone() };
-    let scope = scope_of(&["k", "v"]);
+    let scope = scope_of(&["k", "v", "note"]);
 
     // Seed the contended row (committed outside the batches under test).
     let mut seed_batch = Batch::new();

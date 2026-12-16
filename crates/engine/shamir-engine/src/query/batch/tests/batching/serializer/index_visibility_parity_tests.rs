@@ -5,16 +5,18 @@
 #[cfg(feature = "fjall")]
 use std::{sync::Arc, time::Duration};
 
+use shamir_query_builder::batch::Batch;
+use shamir_query_builder::write::{self, doc};
 #[cfg(feature = "fjall")]
 use shamir_query_builder::Query;
 use shamir_query_types::batch::{
     BatchLimits, BatchOp, BatchRequest, IndexVisibility, QueryEntry, ResultEncoding,
 };
-use shamir_query_types::write::InsertOp;
+use shamir_query_types::read::{FieldId, OpSlot};
 #[cfg(feature = "fjall")]
 use shamir_tx::{CancelHandle, WaitState};
 use shamir_types::access::Actor;
-use shamir_types::types::common::new_map;
+use shamir_types::core::interner::TouchInd;
 
 use crate::db_instance::db_instance::DbInstance;
 use crate::query::batch::{execute_batch_unchecked as execute_batch, BatchResolver, TableResolver};
@@ -64,43 +66,36 @@ async fn setup() -> TestResolver {
     TestResolver { db }
 }
 
-fn async_visibility_request() -> BatchRequest {
-    let mut queries = new_map();
-    queries.insert(
-        "ins".to_string(),
-        QueryEntry {
-            op: BatchOp::Insert(InsertOp {
-                insert_into: TableRef::new("users"),
-                // Field-id wire cutover: `InsertOp::values` is tombstoned; rows
-                // travel as pre-encoded id-keyed storage msgpack. This test
-                // asserts index-visibility/commit mechanics only, so it sends
-                // an empty row list (empty input inserts nothing, accepted).
-                records_idmsgpack: Vec::new(),
-                select: None,
-                on_conflict: None,
-            }),
-            return_result: true,
-            abort_on_skip: false,
-            after: Vec::new(),
-            when: None,
-        },
-    );
-    BatchRequest {
-        // Field-id wire cutover: request ids are plain `u64`, not `QueryValue`.
-        id: 1,
-        name: None,
-        transactional: true,
-        isolation: None,
-        durability: None,
-        index_visibility: Some(IndexVisibility::Async),
-        visibility_wait: None,
-        queries,
-        return_all: true,
-        return_only: None,
-        limits: BatchLimits::default(),
-        interner_epochs: Default::default(),
-        result_encoding: ResultEncoding::default(),
-    }
+/// Scope from the real `users` table interner: textual spellings lower to
+/// published field IDs explicitly (builders never mint IDs).
+async fn users_scope(resolver: &TestResolver) -> shamir_query_builder::dict::LocalFieldDictionary {
+    let table = resolver.resolve(&TableRef::new("users")).await.unwrap();
+    let interner = table.interner().get().await.unwrap();
+    let key = match interner.touch_ind("name").unwrap() {
+        TouchInd::Exists(k) | TouchInd::New(k) => k,
+    };
+    let pairs = [("name", FieldId::new(key.id()).unwrap())];
+    let scope = shamir_query_builder::dict::LocalFieldDictionary::from_pairs(pairs).unwrap();
+    // `touch_ind` is in-memory only; durability requires an explicit
+    // interner persist (same as iteration/support's `intern_into`).
+    table.interner().persist().await.unwrap();
+    scope
+}
+
+async fn async_visibility_request(resolver: &TestResolver) -> BatchRequest {
+    let scope = users_scope(resolver).await;
+    let mut b = Batch::new();
+    b.id(1)
+        .transactional()
+        .index_visibility(IndexVisibility::Async)
+        .return_all();
+    b.try_insert(
+        "ins",
+        write::insert("users").row(doc().set("name", "alice").unwrap()),
+        &scope,
+    )
+    .unwrap();
+    b.build()
 }
 
 /// Async is accepted and the transaction commits. `TransactionInfo` contains
@@ -109,7 +104,7 @@ fn async_visibility_request() -> BatchRequest {
 #[tokio::test]
 async fn async_index_visibility_batch_commits() {
     let resolver = setup().await;
-    let req = async_visibility_request();
+    let req = async_visibility_request(&resolver).await;
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "default")
         .await
         .expect("async-index-visibility batch must execute");
@@ -125,7 +120,7 @@ async fn async_index_visibility_batch_commits() {
 #[tokio::test]
 async fn default_visibility_batch_commits() {
     let resolver = setup().await;
-    let mut req = async_visibility_request();
+    let mut req = async_visibility_request(&resolver).await;
     req.index_visibility = None;
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "default")
         .await
@@ -154,15 +149,18 @@ async fn temporal_read_cancels_while_replay_lock_is_held() {
         let drainer = repo.drainer();
         let held = drainer.replay_lock_for_test().await;
         let resolver = TestResolver { db };
-        let mut req = async_visibility_request();
+        let mut req = async_visibility_request(&resolver).await;
         req.transactional = false;
         req.limits.max_execution_time_secs = 180;
         req.index_visibility = None;
         req.queries.clear();
         req.queries.insert(
-            "read".into(),
+            OpSlot(0),
             QueryEntry {
-                op: BatchOp::Read(Query::from("users").as_of_version(1).into()),
+                // Built `ReadQuery` (infallible here: the query uses no
+                // textual field paths, so the empty scope never refuses).
+                // Scope-bearing builders have no `From<Query> for BatchOp`.
+                op: BatchOp::Read(Query::from("users").as_of_version(1).build().unwrap()),
                 return_result: true,
                 abort_on_skip: false,
                 after: Vec::new(),
