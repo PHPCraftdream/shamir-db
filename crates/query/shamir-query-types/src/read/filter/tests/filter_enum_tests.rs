@@ -32,11 +32,13 @@ fn filter_named_grammar_is_refused_on_serialize_and_deserialize() {
         Filter::And {
             filters: vec![Filter::Not {
                 filter: Box::new(Filter::Eq {
-                    field: crate::read::FieldTarget::Source(IdPath::new(vec![
-                        FieldId::new(2).unwrap(),
-                        FieldId::new(3).unwrap(),
-                    ]))
-                    .unwrap(),
+                    field: crate::read::FieldTarget::Source(
+                        IdPath::new(vec![
+                            FieldId::new(2).unwrap(),
+                            FieldId::new(3).unwrap(),
+                        ])
+                        .unwrap(),
+                    ),
                     value: FilterValue::Int(7),
                 }),
             }],
