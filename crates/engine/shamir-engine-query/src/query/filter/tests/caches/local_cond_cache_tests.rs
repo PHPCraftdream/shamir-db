@@ -17,7 +17,7 @@
 
 use crate::query::filter::tests::eval_tests::shared::helpers::id_path;
 use shamir_types::core::interner::Interner;
-use shamir_types::types::common::{TMap, new_map};
+use shamir_types::types::common::{new_map, TMap};
 use shamir_types::types::value::{InnerValue, QueryValue};
 
 use crate::query::filter::cond_cache::{compile_cond_cached, new_local_cond_cache};

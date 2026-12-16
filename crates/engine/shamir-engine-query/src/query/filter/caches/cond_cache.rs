@@ -28,7 +28,7 @@ use shamir_types::types::common::{THasher, TMap};
 use crate::query::filter::evaluation::filter_node::FilterNode;
 use shamir_query_types::read::{FieldTarget, IdPath, NavStep};
 
-use crate::query::filter::{Filter, FilterValue, try_compile_filter};
+use crate::query::filter::{try_compile_filter, Filter, FilterValue};
 
 /// Content-keyed cache mapping a `$cond`'s `condition: Box<Filter>` to its
 /// pre-compiled `FilterNode`.

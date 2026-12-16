@@ -207,13 +207,17 @@ fn compile_non_pattern(filter: &Filter) -> Result<FilterNode, String> {
         Filter::ContainsAny { field, values } => match compile_leaf_target(field)? {
             LeafTarget::Source(field_path) => compile_contains_any_node(field_path, values),
             LeafTarget::Output(_) => {
-                return Err("contains_any is not supported on output-slot filter fields".to_string());
+                return Err(
+                    "contains_any is not supported on output-slot filter fields".to_string()
+                );
             }
         },
         Filter::ContainsAll { field, values } => match compile_leaf_target(field)? {
             LeafTarget::Source(field_path) => compile_contains_all_node(field_path, values),
             LeafTarget::Output(_) => {
-                return Err("contains_all is not supported on output-slot filter fields".to_string());
+                return Err(
+                    "contains_all is not supported on output-slot filter fields".to_string()
+                );
             }
         },
         Filter::Between { field, from, to } => FilterNode::Between {

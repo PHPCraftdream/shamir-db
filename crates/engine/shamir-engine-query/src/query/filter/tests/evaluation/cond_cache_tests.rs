@@ -25,7 +25,7 @@ use shamir_types::core::interner::Interner;
 use shamir_types::types::common::new_map;
 use shamir_types::types::value::{InnerValue, QueryValue};
 
-use crate::query::filter::cond_cache::{CondCache, cond_cache_get, prescan_cond_cache};
+use crate::query::filter::cond_cache::{cond_cache_get, prescan_cond_cache, CondCache};
 use crate::query::filter::eval::resolve_filter_query;
 use crate::query::filter::eval_context::FilterContext;
 use crate::query::filter::{Cond, Filter, FilterExpr, FilterValue, FnCall};

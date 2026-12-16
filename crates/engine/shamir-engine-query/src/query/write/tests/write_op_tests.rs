@@ -12,11 +12,11 @@ use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::write::DVal;
 use shamir_types::types::common::{new_map, new_map_wc};
 
-use crate::query::TableRef;
 use crate::query::write::{
     ConflictAction, DeleteOp, InsertConflict, InsertOp, InsertSelect, SetOp, UpdateOp,
     UpdateReturnMode, UpdateSelect,
 };
+use crate::query::TableRef;
 
 // ── numeric document helpers ─────────────────────────────────────────────
 

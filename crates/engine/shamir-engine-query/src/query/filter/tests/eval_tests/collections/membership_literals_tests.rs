@@ -8,7 +8,7 @@ use crate::query::read::{QueryRecord, QueryResult};
 use shamir_query_types::read::{NavStep, OpSlot};
 use shamir_types::core::interner::Interner;
 use shamir_types::mpack;
-use shamir_types::types::common::{TMap, new_map};
+use shamir_types::types::common::{new_map, TMap};
 use shamir_types::types::value::InnerValue;
 
 use crate::query::filter::tests::eval_tests::shared::helpers::{

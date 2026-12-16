@@ -13,7 +13,7 @@ use shamir_types::types::common::new_map_wc;
 use shamir_types::types::value::InnerValue;
 
 use crate::query::filter::eval_context::FilterContext;
-use crate::query::filter::{Filter, FilterValue, compile_filter};
+use crate::query::filter::{compile_filter, Filter, FilterValue};
 use shamir_query_types::read::FieldTarget;
 
 // ── helpers ──────────────────────────────────────────────────────────────────

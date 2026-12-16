@@ -25,12 +25,12 @@ use std::sync::Arc;
 
 use shamir_funclib::scalar_resolver::ScalarResolver;
 use shamir_types::core::interner::Interner;
-use shamir_types::types::common::{TMap, new_map};
+use shamir_types::types::common::{new_map, TMap};
 use shamir_types::types::value::{InnerValue, QueryValue};
 
 use crate::query::filter::eval::resolve_filter_query;
 use crate::query::filter::eval_context::FilterContext;
-use crate::query::filter::field_path_cache::{FieldPathCache, prescan_field_path_cache};
+use crate::query::filter::field_path_cache::{prescan_field_path_cache, FieldPathCache};
 use crate::query::filter::{Cond, Filter, FilterValue, FnCall};
 use crate::query::read::select_projection::SelectProjection;
 use crate::query::read::{QueryResult, Select, SelectItem};

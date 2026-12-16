@@ -1,6 +1,6 @@
-use crate::query::filter::Filter;
 use crate::query::filter::eval::compile_filter;
 use crate::query::filter::eval_context::FilterContext;
+use crate::query::filter::Filter;
 use shamir_types::core::interner::Interner;
 
 use crate::query::filter::tests::eval_tests::shared::helpers::{

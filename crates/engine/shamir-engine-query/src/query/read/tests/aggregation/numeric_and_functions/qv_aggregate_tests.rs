@@ -15,8 +15,8 @@ use crate::query::read::tests::query_results::select_order_page::qv_select_tests
     intern, make_test_records,
 };
 use crate::query::read::{
-    AggFunc, AggregateField, GroupBy, OrderBy, OrderByItem, OrderDirection, Select,
-    aggregate::AggAccum, apply_aggregate_all, apply_group_by,
+    aggregate::AggAccum, apply_aggregate_all, apply_group_by, AggFunc, AggregateField, GroupBy,
+    OrderBy, OrderByItem, OrderDirection, Select,
 };
 use shamir_query_types::filter::{Filter, FilterValue, ValueCompareOp};
 use shamir_query_types::read::{FieldTarget, OutputSlot};

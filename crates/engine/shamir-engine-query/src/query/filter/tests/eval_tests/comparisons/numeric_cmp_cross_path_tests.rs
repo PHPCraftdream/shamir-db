@@ -27,14 +27,14 @@ use crate::query::filter::tests::eval_tests::shared::helpers::{
 use bytes::Bytes;
 use shamir_funclib::scalar_resolver::ScalarResolver;
 use shamir_types::core::interner::{Interner, TouchInd};
-use shamir_types::types::common::{TMap, new_map, new_map_wc};
+use shamir_types::types::common::{new_map, new_map_wc, TMap};
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::{InnerValue, QueryValue};
 
 use crate::query::filter::eval::compile_filter;
 use crate::query::filter::eval_context::FilterContext;
 use crate::query::filter::{Filter, FilterValue};
-use crate::query::read::{OrderBy, Select, apply_aggregate_all, apply_order_by_qv};
+use crate::query::read::{apply_aggregate_all, apply_order_by_qv, OrderBy, Select};
 use shamir_query_types::read::FieldTarget;
 
 /// One Int/F64 edge-case pair plus its expected ordering relationship

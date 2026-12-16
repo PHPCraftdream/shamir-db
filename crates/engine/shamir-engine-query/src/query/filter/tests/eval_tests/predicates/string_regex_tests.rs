@@ -1,15 +1,15 @@
-use crate::query::filter::Filter;
 use crate::query::filter::eval::compile_filter;
 use crate::query::filter::eval_context::FilterContext;
+use crate::query::filter::Filter;
 use shamir_types::core::interner::Interner;
 
-use crate::query::filter::FilterNode;
 use crate::query::filter::compile::{
     compile_filter_with_context, try_compile_filter, try_compile_filter_with_context,
 };
 use crate::query::filter::tests::eval_tests::shared::helpers::{
     empty_refs, id_path, make_alice_record, make_email_record,
 };
+use crate::query::filter::FilterNode;
 use shamir_query_types::read::FieldTarget;
 
 // ============================================================================
@@ -303,10 +303,12 @@ fn unknown_field_id_compiles_directly_and_matches_nothing() {
     let ctx = FilterContext::new(&interner, &refs);
     // Field id u64::MAX is not present in the test record (and has no
     // registered spelling — irrelevant, ids are direct).
-    let field = shamir_query_types::read::IdPath::new(vec![
-        shamir_query_types::read::FieldId::new(u64::MAX).unwrap(),
-    ])
-    .unwrap();
+    let field =
+        shamir_query_types::read::IdPath::new(vec![shamir_query_types::read::FieldId::new(
+            u64::MAX,
+        )
+        .unwrap()])
+        .unwrap();
     for filter in [
         Filter::Regex {
             field: FieldTarget::Source(field.clone()),

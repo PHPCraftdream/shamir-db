@@ -36,7 +36,7 @@ fn select_v_count(v_id: u64) -> Select {
     }
 }
 use crate::query::filter::eval_context::FilterContext;
-use crate::query::read::aggregation::accumulator::{GroupKeyItem, group_key_item_complex};
+use crate::query::read::aggregation::accumulator::{group_key_item_complex, GroupKeyItem};
 use crate::query::read::*;
 use shamir_query_types::read::{FieldId, FieldTarget, IdPath, OutputSlot, SelectItem};
 use shamir_types::core::interner::{Interner, InternerKey};

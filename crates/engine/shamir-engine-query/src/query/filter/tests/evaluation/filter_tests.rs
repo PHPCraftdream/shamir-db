@@ -147,7 +147,7 @@ fn test_filter_multi_segment_path_roundtrips_distinctly() {
     let c = Filter::IsNull {
         field: FieldTarget::Source(
             shamir_query_types::read::IdPath::new(vec![
-                shamir_query_types::read::FieldId::new(3).unwrap(),
+                shamir_query_types::read::FieldId::new(3).unwrap()
             ])
             .unwrap(),
         ),

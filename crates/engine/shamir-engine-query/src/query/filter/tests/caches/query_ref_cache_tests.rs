@@ -28,7 +28,7 @@ use std::sync::Arc;
 
 use shamir_funclib::scalar_resolver::ScalarResolver;
 use shamir_types::core::interner::Interner;
-use shamir_types::types::common::{TMap, new_map};
+use shamir_types::types::common::{new_map, TMap};
 use shamir_types::types::value::QueryValue;
 
 use crate::query::filter::eval::resolve_filter_query;
@@ -36,7 +36,7 @@ use shamir_types::core::interner::InternerKey;
 
 use crate::query::filter::eval_context::FilterContext;
 use crate::query::filter::query_ref_cache::{
-    QueryRefCache, prescan_query_ref_cache, query_ref_key,
+    prescan_query_ref_cache, query_ref_key, QueryRefCache,
 };
 use shamir_query_types::read::query_result::QueryResultValue;
 use shamir_query_types::read::{FieldId, NavStep, OpSlot};
