@@ -87,7 +87,8 @@ fn validate_filter_value(
         | FilterValue::Param { .. }
         | FilterValue::LiteralKey { .. }
         | FilterValue::Navigation { .. }
-        | FilterValue::LiteralDocument { .. } => Err(SchemaMigrationError::UnsafeOperation(
+        | FilterValue::LiteralDocument { .. }
+        | FilterValue::Reactive { .. } => Err(SchemaMigrationError::UnsafeOperation(
             "schema defaults must be literal values; dynamic expressions are not admitted",
         )),
     }
@@ -120,6 +121,10 @@ fn validate_dval_inner(
     }
     match value {
         DVal::Null | DVal::Bool(_) | DVal::Int(_) => Ok(()),
+        DVal::Uint(value) if *value > i64::MAX as u64 => Ok(()),
+        DVal::Uint(_) => Err(SchemaMigrationError::UnsafeOperation(
+            "DVal::Uint must hold a value greater than i64::MAX; use DVal::Int",
+        )),
         DVal::Float(number) if number.is_finite() => Ok(()),
         DVal::Float(_) => Err(SchemaMigrationError::UnsafeOperation(
             "non-finite DVal float is not canonical",

@@ -38,7 +38,7 @@ pub enum QueryRecord {
     IdBytes(ByteBuf),
     /// Typed protocol reply DTO, only recognized from the strict numeric envelope.
     TypedReply(TypedReplyDto),
-    /// Numeric full, star, or DML row.
+    /// Numeric full, star, or DML row (tag 22: BIN `DVal` map + id).
     Full(DVal, Option<RecordId>),
     /// Numeric projection or grouped row.
     Projection(TMap<OutputSlot, DVal>, Option<RecordId>),
@@ -63,7 +63,7 @@ impl Clone for QueryRecord {
 impl Serialize for QueryRecord {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
-            QueryRecord::Direct(value) if is_wire_mode() => Err(serde::ser::Error::custom(
+            QueryRecord::Direct(_) if is_wire_mode() => Err(serde::ser::Error::custom(
                 "Direct rows require numeric row encoding",
             )),
             QueryRecord::Inserted(_) if is_wire_mode() => Err(serde::ser::Error::custom(
@@ -340,7 +340,25 @@ struct CanonicalRecordId(RecordId);
 
 impl<'de> Deserialize<'de> for CanonicalRecordId {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = String::deserialize(deserializer)?;
+        struct StrictStringVisitor;
+
+        impl<'de> Visitor<'de> for StrictStringVisitor {
+            type Value = String;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a UTF-8 string RecordId")
+            }
+
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                Ok(value.to_owned())
+            }
+
+            fn visit_string<E: de::Error>(self, value: String) -> Result<Self::Value, E> {
+                Ok(value)
+            }
+        }
+
+        let value = deserializer.deserialize_any(StrictStringVisitor)?;
         let id = RecordId::from_str(&value).map_err(de::Error::custom)?;
         if id.to_string() != value {
             return Err(de::Error::custom("non-canonical RecordId"));
@@ -464,7 +482,7 @@ impl<'de> Visitor<'de> for QueryRecordVisitor {
             };
             return match tag {
                 22..=24 => numeric_record(tag, map),
-                0..=8 => typed_reply_record(tag, map),
+                0..=8 | 13 | 18 | 25 => typed_reply_record(tag, map),
                 _ => Err(de::Error::custom(
                     crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_IDENTIFIER,
                 )),
@@ -479,7 +497,9 @@ impl<'de> Visitor<'de> for QueryRecordVisitor {
             QueryRecordMapKey::ReplyType(id) if self.wire_mode && matches!(id, 22..=24) => {
                 numeric_record(id, map)
             }
-            QueryRecordMapKey::ReplyType(id) if self.wire_mode && id <= 8 => {
+            QueryRecordMapKey::ReplyType(id)
+                if self.wire_mode && matches!(id, 0..=8 | 13 | 18 | 25) =>
+            {
                 typed_reply_record(id, map)
             }
             QueryRecordMapKey::ReplyType(_) if self.wire_mode => Err(de::Error::custom(
@@ -706,6 +726,20 @@ impl From<InsertedRecord> for QueryRecord {
 }
 
 impl QueryRecord {
+    /// Build a numeric DML output row from an ID-keyed `DVal` map and the
+    /// original record id, if any.
+    ///
+    /// The engine producer must convert write results into this ID-keyed
+    /// carrier (tag 22 BIN `DVal` map + id on the wire). Name-keyed
+    /// `QueryValue` payloads are deliberately not converted here — they lack
+    /// a safe id-keyed mapping.
+    pub fn dml_output(map: DVal, id: Option<RecordId>) -> Result<Self, String> {
+        if !matches!(&map, DVal::Map(_)) {
+            return Err("DML output row requires a DVal map".to_owned());
+        }
+        Ok(Self::Full(map, id))
+    }
+
     /// View this row as a `QueryValue`. Typed replies and opaque id bytes
     /// return `Null`, since they have no generic named-field view.
     pub fn as_value(&self) -> Cow<'_, QueryValue> {
@@ -796,6 +830,65 @@ impl QueryRecord {
             | QueryRecord::Result(_, _) => None,
         }
     }
+
+    /// Decode a numeric row envelope against the producer-side role that the
+    /// row's request context declares.
+    ///
+    /// Generic `Deserialize` stays context-free (tag 22 yields `Full`, tag 23
+    /// `Projection`, tag 24 `Result`); this additive API instead validates the
+    /// decoded tag/shape strictly against [`ProducerRole`]. A tag-22 map row
+    /// decoded under [`ProducerRole::Dml`] is carried by [`QueryRecord::Full`],
+    /// identical on the wire to the full/star row.
+    pub fn decode_for_producer(bytes: &[u8], role: ProducerRole) -> Result<Self, String> {
+        let record = wire_decode::<QueryRecord>(bytes).map_err(|error| error.to_string())?;
+        match (&record, role) {
+            (QueryRecord::Full(value, _), ProducerRole::Full) => {
+                if matches!(value, DVal::Map(_)) {
+                    Ok(record)
+                } else {
+                    Err("tag 22 row must contain a DVal map".to_owned())
+                }
+            }
+            (QueryRecord::Full(value, _), ProducerRole::Dml) => {
+                if matches!(value, DVal::Map(_)) {
+                    Ok(record)
+                } else {
+                    Err("tag 22 row must contain a DVal map".to_owned())
+                }
+            }
+            (QueryRecord::Projection(_, _), ProducerRole::Projection) => Ok(record),
+            (QueryRecord::Result(value, _), ProducerRole::Scalar) => {
+                if matches!(value, DVal::Map(_)) {
+                    Err("tag 24 row must contain a non-map DVal".to_owned())
+                } else {
+                    Ok(record)
+                }
+            }
+            (QueryRecord::TypedReply(_), ProducerRole::TypedReply) => Ok(record),
+            _ => Err(format!(
+                "row does not match expected producer role {role:?}"
+            )),
+        }
+    }
+}
+
+/// Producer-side decode context for numeric row envelopes.
+///
+/// The request determines which row shape is valid, so decoding with
+/// [`QueryRecord::decode_for_producer`] validates the wire tag strictly
+/// against the expected role.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProducerRole {
+    /// Tag 22 full row carrying a `DVal` map.
+    Full,
+    /// Tag 23 projection row.
+    Projection,
+    /// Tag 24 non-map scalar row.
+    Scalar,
+    /// Tag 22 row interpreted as a DML output (ID-keyed `DVal` map).
+    Dml,
+    /// Typed reply envelope (tags 0..=8, 13, 18, 25).
+    TypedReply,
 }
 
 impl PartialEq for QueryRecord {

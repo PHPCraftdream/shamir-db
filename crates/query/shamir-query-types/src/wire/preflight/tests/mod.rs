@@ -4,3 +4,4 @@ pub mod raw_cursor_tests;
 pub mod reply_encode_tests;
 pub mod request_decode_tests;
 pub mod sniff_tests;
+pub mod template_tests;

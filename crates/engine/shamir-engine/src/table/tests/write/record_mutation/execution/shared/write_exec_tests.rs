@@ -44,6 +44,7 @@ pub(crate) async fn insert_via_tx(
                     return_result,
                     None,
                     &shamir_types::access::Actor::System,
+                    0,
                 )
                 .await
         })
@@ -58,7 +59,7 @@ pub(crate) async fn update_via_tx(
     repo: &RepoInstance,
     table: &crate::table::TableManager,
     op: &shamir_query_types::write::UpdateOp,
-    refs: &shamir_types::types::common::TMap<String, crate::query::read::QueryResult>,
+    refs: &shamir_types::types::common::TMap<u64, crate::query::read::QueryResult>,
 ) -> Result<WriteResult, BatchError> {
     let owned_op = op.clone();
     let owned_table = table.clone();
@@ -74,6 +75,7 @@ pub(crate) async fn update_via_tx(
                     tx,
                     None,
                     &shamir_types::access::Actor::System,
+                    0,
                 )
                 .await
         })
@@ -86,7 +88,7 @@ pub(crate) async fn delete_via_tx(
     repo: &RepoInstance,
     table: &crate::table::TableManager,
     op: &shamir_query_types::write::DeleteOp,
-    refs: &shamir_types::types::common::TMap<String, crate::query::read::QueryResult>,
+    refs: &shamir_types::types::common::TMap<u64, crate::query::read::QueryResult>,
 ) -> Result<WriteResult, BatchError> {
     let owned_op = op.clone();
     let owned_table = table.clone();
@@ -102,6 +104,7 @@ pub(crate) async fn delete_via_tx(
                     tx,
                     None,
                     &shamir_types::access::Actor::System,
+                    0,
                 )
                 .await
         })
@@ -120,7 +123,7 @@ pub(crate) async fn set_via_tx(
     repo.run_implicit_batch_tx(Actor::System, "test_set", move |tx| {
         Box::pin(async move {
             owned_table
-                .execute_set_tx(&owned_op, tx, None, &shamir_types::access::Actor::System)
+                .execute_set_tx(&owned_op, tx, None, &shamir_types::access::Actor::System, 0)
                 .await
         })
     })

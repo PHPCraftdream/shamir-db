@@ -71,7 +71,6 @@ fn assert_rejected(bytes: &[u8], expected: Expected) {
 
 #[test]
 fn set_op_rejects_frames_with_derived_decode_classes() {
-    use crate::wire::codec::tests::derive::typed_error_contract::Expected;
     let unknown: &[u8] = &[&[0x84u8][..], &SET_PLAIN[1..], &[0x03, 0xc0][..]].concat();
     assert_eq!(unknown.len(), 19);
     assert_rejected(unknown, Expected::Decode);

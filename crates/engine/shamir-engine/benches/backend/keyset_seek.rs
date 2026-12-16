@@ -27,11 +27,12 @@ use shamir_engine::query::filter::eval_context::FilterContext;
 use shamir_engine::query::read::ReadQuery;
 use shamir_engine::table::table_manager::TableManager;
 use shamir_query_builder::query::Query;
+use shamir_query_types::ops::write::operand::DVal;
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::Store;
 use shamir_types::core::interner::TouchInd;
 use shamir_types::types::common::{new_map, new_map_wc};
-use shamir_types::types::value::{InnerValue, QueryValue};
+use shamir_types::types::value::InnerValue;
 
 fn parse_bool_env(name: &str) -> bool {
     std::env::var(name)
@@ -94,7 +95,7 @@ async fn build_table(n: usize) -> TableManager {
 fn query_page(k: u64) -> ReadQuery {
     Query::from("bench_table")
         .order_by_asc("y")
-        .after(vec![QueryValue::Int(5)], Some(k))
+        .after(vec![DVal::Int(5)], Some(k))
         .build()
 }
 

@@ -1,10 +1,10 @@
 use crate::batch::{TransactionInfo, TransactionStatus, VisibilityState};
-use crate::ops::write::operand::DVal;
 use crate::read::query_result::{QueryResultValue, QueryResultValueKind};
 use crate::read::{
     CorruptRecordRef, ExplainPlan, PaginationInfo, PlanType, QueryRecord, QueryResult, QueryStats,
 };
 use crate::wire::codec::{wire_decode, wire_encode};
+use crate::write::DVal;
 use shamir_types::types::record_id::RecordId;
 
 fn id16() -> RecordId {
@@ -67,7 +67,7 @@ fn query_result_empty_and_rows_have_exact_numeric_and_named_bytes() {
     const EMPTY_NAMED: &[u8] = &[0x81, 0xa7, b'r', b'e', b'c', b'o', b'r', b'd', b's', 0x90];
     assert_eq!(wire_encode(&empty).unwrap(), EMPTY_NUMERIC);
     assert_eq!(wire_decode::<QueryResult>(EMPTY_NUMERIC).unwrap(), empty);
-    assert!(rmp_serde::from_slice::<QueryResult>(EMPTY_NAMED).is_err());
+    assert!(wire_decode::<QueryResult>(EMPTY_NAMED).is_err());
 
     let rows = QueryResult {
         records: vec![
@@ -76,14 +76,27 @@ fn query_result_empty_and_rows_have_exact_numeric_and_named_bytes() {
         ],
         ..QueryResult::default()
     };
-    const ROWS_NUMERIC: &[u8] = &[0x81, 0x01, 0x92, 0x07, 0xa1, b'x'];
-    const ROWS_NAMED: &[u8] = &[
-        0x81, 0xa7, b'r', b'e', b'c', b'o', b'r', b'd', b's', 0x92, 0x07, 0xa1, b'x',
+    // §14 row-tag encoding: each legal non-map data row travels as
+    // `{24: {0: resultValue}}` (member 1 `record_id` absent when None), so
+    // scalars 7 and "x" are wrapped, never bare.
+    const ROWS_NUMERIC: &[u8] = &[
+        0x81, 0x01, 0x92, 0x81, 0x18, 0x81, 0x00, 0x07, 0x81, 0x18, 0x81, 0x00, 0xa1, b'x',
     ];
+    // Old malformed frame: numeric outer member 1 (`records`) carrying bare
+    // `Direct` rows (`[7, "x"]`, the canonical non-wire row shape). Design §14
+    // defines no Direct row wire: the numeric decoder must refuse the whole
+    // frame, not unwrap the rows.
+    const ROWS_NAMED: &[u8] = &[0x81, 0x01, 0x92, 0x07, 0xa1, b'x'];
+    assert!(wire_decode::<QueryResult>(ROWS_NAMED).is_err());
+    // An outer-named frame that nonetheless embeds §14 numeric tag rows is
+    // refused as well (named key is not a legal QueryResult member).
+    const ROWS_NAMED_NUMERIC_TAG_ROWS: &[u8] = &[
+        0x81, 0xa7, b'r', b'e', b'c', b'o', b'r', b'd', b's', 0x92, 0x81, 0x18, 0x81, 0x00, 0x07,
+        0x81, 0x18, 0x81, 0x00, 0xa1, b'x',
+    ];
+    assert!(wire_decode::<QueryResult>(ROWS_NAMED_NUMERIC_TAG_ROWS).is_err());
     assert_eq!(wire_encode(&rows).unwrap(), ROWS_NUMERIC);
     assert_eq!(wire_decode::<QueryResult>(ROWS_NUMERIC).unwrap(), rows);
-    assert!(rmp_serde::to_vec_named(&rows).is_err());
-    assert!(rmp_serde::from_slice::<QueryResult>(ROWS_NAMED).is_err());
 }
 
 #[test]
@@ -104,24 +117,31 @@ fn query_result_fully_populated_has_exact_numeric_bytes() {
     let mut decoded = wire_decode::<QueryResult>(FULL_NUMERIC).unwrap();
     decoded.resolve_value(QueryResultValueKind::Call).unwrap();
     assert_eq!(decoded, value);
-    assert!(rmp_serde::to_vec_named(&value).is_err());
 }
 
 #[test]
 fn reflective_key_call_value_matches_ext_plus2_wire_shape() {
     // Design §10: EXT +2 in computed result values carries exactly one
     // `[R, F]` tuple. With R=300 and F=7 the CALL value is
-    // `c7 05 02 92 cd 01 2c 07` and the one-member QueryResult outer map
-    // (member 4 = value) is `81 04` prefixed.
+    // `c7 05 02 92 cd 01 2c 07` and the reflective map is
+    // `{1: [], 4: EXT}`, so the two-member QueryResult outer map is
+    // `82 01 90 04` prefixed (records is always a present member).
     let f7 = crate::read::FieldId::new(7).unwrap();
-    let value = QueryResult::with_value(QueryResultValue::Call(DVal::ReflectiveKey {
-        scope: 300,
-        field: f7,
-    }));
+    // Built with explicit `records: Vec::new()` (not `with_value`) so the
+    // always-present `records` member is preserved and the outer numeric map
+    // is exactly the two-member `{1: [], 4: EXT}` shape.
+    let value = QueryResult {
+        value: Some(QueryResultValue::Call(DVal::ReflectiveKey {
+            scope: 300,
+            field: f7,
+        })),
+        records: Vec::new(),
+        ..QueryResult::default()
+    };
     let bytes = wire_encode(&value).unwrap();
     assert_eq!(
         bytes,
-        [0x81, 0x04, 0xc7, 0x05, 0x02, 0x92, 0xcd, 0x01, 0x2c, 0x07]
+        [0x82, 0x01, 0x90, 0x04, 0xc7, 0x05, 0x02, 0x92, 0xcd, 0x01, 0x2c, 0x07,]
     );
 
     // The decoded outer numeric shape is exactly the one-member map with the
@@ -154,8 +174,12 @@ fn reflective_key_call_value_matches_ext_plus2_wire_shape() {
         },
     )));
     assert!(wire_encode(&executable).is_err());
-    let plain_int = [0x81, 0x04, 0x07];
+    let plain_int = [0x82, 0x01, 0x90, 0x04, 0x07];
+    // §14: the request-directed Call outer map is the two-member
+    // `{1: records, 4: value}` shape (`records` always present), so a bare
+    // one-member `{4: 7}` frame is never a legal QueryResult encoding.
     let mut resolved_plain = wire_decode::<QueryResult>(&plain_int).unwrap();
+    assert_eq!(resolved_plain.records, Vec::<QueryRecord>::new());
     resolved_plain
         .resolve_value(QueryResultValueKind::Call)
         .unwrap();
@@ -174,6 +198,10 @@ fn query_result_value_resolution_is_request_directed() {
     let present_nil = QueryResult::with_value(QueryResultValue::Call(DVal::Null));
     let encoded_nil = wire_encode(&present_nil).unwrap();
     let mut decoded_nil = wire_decode::<QueryResult>(&encoded_nil).unwrap();
+    // §14: `None` and `Some(Unresolved(Nil))` remain distinct on the wire.
+    // The production `nil_preserving_query_result_value` field deserializer
+    // preserves the encoded Nil as `Some(Unresolved(Nil))`, so this strict
+    // assertion holds (former production mismatch is fixed).
     assert_eq!(
         decoded_nil.value,
         Some(QueryResultValue::Unresolved(rmpv::Value::Nil))

@@ -6,9 +6,12 @@ use serde::de::{Error as _, MapAccess, Visitor};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_bytes::ByteBuf;
+use std::collections::BTreeSet;
 use std::fmt;
 
-use crate::filter::Filter;
+use rmpv::Value as RmpvValue;
+
+use crate::filter::{Filter, FilterValue};
 use crate::read::FieldTarget;
 use crate::write::insert_conflict::InsertConflict;
 use crate::write::operand::{deserialize_write_dval, serialize_write_dval};
@@ -289,13 +292,226 @@ impl<'de> Deserialize<'de> for InsertRecord {
             }
 
             fn visit_byte_buf<E: serde::de::Error>(self, value: Vec<u8>) -> Result<Self::Value, E> {
-                crate::wire::preflight::raw_cursor::walk_storage_value(&value)
-                    .map_err(E::custom)?;
+                validate_insert_record(&value).map_err(E::custom)?;
                 Ok(InsertRecord(ByteBuf::from(value)))
             }
         }
         deserializer.deserialize_byte_buf(RecordVisitor)
     }
+}
+
+// ============================================================================
+// INSERT RECORD TEMPLATES (wire §8–§9)
+// ============================================================================
+//
+// A record BIN that passes the storage walker stays a literal row (byte-
+// compatible with the storage codec, including raw unsigned scalars beyond
+// `i64::MAX`, which are never decoded). Any other record is admitted only as
+// an executable-write template: its bytes must form one complete MessagePack
+// value whose maps use canonical shortest-width BIN field ids without
+// duplicates, and whose only permitted extension is the write-operand EXT
+// tag +1 carrying exactly one strict numeric executable `FilterValue` that
+// satisfies the same top-level/nested-context rule as `DVal`'s write
+// operand. Extension tag +2, unknown tags and malformed payloads are
+// refused. Error strings are static — no untrusted bytes are ever echoed.
+
+/// Executable-write operand extension tag (wire §9); the only EXT admitted
+/// inside an INSERT record BIN.
+const INSERT_OPERAND_EXTENSION_TAG: i8 = 1;
+
+/// Bounded depth for recursive walks over the decoded template AST and its
+/// operand payloads. The strict template raw walker
+/// (`walk_template_storage_value`) runs first and
+/// already rejects nesting past the raw wire depth; this counter additionally
+/// bounds every recursive tree walk in this module.
+const INSERT_TEMPLATE_MAX_WALK_DEPTH: usize = 64;
+
+/// Validates one INSERT record BIN for both decode and encode.
+///
+/// Storage-compatible literal records take the fast path unchanged. Records
+/// containing an extension marker fail the storage walker and are then
+/// admitted only under the strict template rules.
+fn validate_insert_record(record: &[u8]) -> Result<(), &'static str> {
+    if crate::wire::preflight::raw_cursor::walk_storage_value(record).is_ok() {
+        return Ok(());
+    }
+    insert_record_template_operands(record).map(|_| ())
+}
+
+/// Extracts every legal EXT +1 write operand from one INSERT record BIN.
+///
+/// This is the planner's dependency source (wire §9): the referenced slots
+/// inside template operands must become graph edges before execution. The
+/// record is re-validated from scratch on every call and fails closed with a
+/// static error on any malformed template — the caller must treat that as a
+/// planning failure, never stage or execute the bytes.
+pub(crate) fn insert_record_template_operands(
+    record: &[u8],
+) -> Result<Vec<FilterValue>, &'static str> {
+    // Literal fast path: a storage-compatible record carries no extension
+    // markers, so it can hold no template operand and no AST is built.
+    if crate::wire::preflight::raw_cursor::walk_storage_value(record).is_ok() {
+        return Ok(Vec::new());
+    }
+    // Mandatory strict-template physical bound (depth, declared lengths,
+    // trailing bytes, malformed markers, canonical BIN field ids) BEFORE any
+    // decoding or AST allocation.
+    crate::wire::preflight::raw_cursor::walk_template_storage_value(record)
+        .map_err(|_| "malformed messagepack insert record")?;
+    // `walk_template_storage_value` guarantees exactly one complete value and no trailing
+    // bytes, so a single `read_value` consumes the whole frame.
+    let mut cursor = std::io::Cursor::new(record);
+    let value =
+        rmpv::decode::read_value(&mut cursor).map_err(|_| "malformed messagepack insert record")?;
+    // The raw walker retains raw unsigned scalars (`Value::Integer` holds
+    // u64), so template records with values beyond `i64::MAX` are validated
+    // here without ever being narrowed into a signed representation.
+    let mut operands = Vec::new();
+    template_walk(&value, 0, &mut operands)?;
+    Ok(operands)
+}
+
+/// Recursively validates one template AST node, collecting EXT +1 operands.
+///
+/// Depth is bounded by an explicit counter ([`INSERT_TEMPLATE_MAX_WALK_DEPTH`]);
+/// the raw walker has already bounded the physical nesting.
+fn template_walk(
+    value: &RmpvValue,
+    depth: usize,
+    operands: &mut Vec<FilterValue>,
+) -> Result<(), &'static str> {
+    if depth > INSERT_TEMPLATE_MAX_WALK_DEPTH {
+        return Err("insert record nesting exceeds template decode depth");
+    }
+    match value {
+        RmpvValue::Nil
+        | RmpvValue::Boolean(_)
+        | RmpvValue::Integer(_)
+        | RmpvValue::F32(_)
+        | RmpvValue::F64(_)
+        | RmpvValue::String(_)
+        | RmpvValue::Binary(_) => Ok(()),
+        RmpvValue::Array(items) => {
+            for item in items {
+                template_walk(item, depth + 1, operands)?;
+            }
+            Ok(())
+        }
+        RmpvValue::Map(entries) => {
+            let mut seen: BTreeSet<u64> = BTreeSet::new();
+            for (key, child) in entries {
+                let field_id = template_map_key(key)?;
+                if !seen.insert(field_id) {
+                    return Err("duplicate insert record field id");
+                }
+                template_walk(child, depth + 1, operands)?;
+            }
+            Ok(())
+        }
+        RmpvValue::Ext(tag, payload) => {
+            if *tag != INSERT_OPERAND_EXTENSION_TAG {
+                return Err("unexpected extension tag in insert record");
+            }
+            // The EXT payload is opaque to the outer record walk, so its
+            // physical shape (depth, lengths, completeness) is independently
+            // bounded before typed decoding; otherwise a nested +1 operand
+            // could bypass the raw depth bound.
+            crate::wire::preflight::raw_cursor::walk_raw_body(payload)
+                .map_err(|_| "malformed insert record operand payload")?;
+            let operand: FilterValue = crate::wire::codec::wire_decode(payload)
+                .map_err(|_| "malformed insert record operand payload")?;
+            if !valid_template_top_level_operand(&operand) {
+                return Err("operand node is not valid in this insert-record context");
+            }
+            operands.push(operand);
+            Ok(())
+        }
+    }
+}
+
+/// Decodes one canonical shortest-width little-endian nonzero BIN field id
+/// (the same rule the storage walker enforces for record map keys).
+fn template_map_key(key: &RmpvValue) -> Result<u64, &'static str> {
+    let bytes = match key {
+        RmpvValue::Binary(bytes) => bytes.as_slice(),
+        _ => return Err("insert record map key is not a BIN field id"),
+    };
+    let decoded = match bytes {
+        [low] => Ok(u64::from(*low)),
+        [low, high] => Ok(u64::from(u16::from_le_bytes([*low, *high]))),
+        [a, b, c, d] => Ok(u64::from(u32::from_le_bytes([*a, *b, *c, *d]))),
+        [a, b, c, d, e, f, g, h] => Ok(u64::from_le_bytes([*a, *b, *c, *d, *e, *f, *g, *h])),
+        _ => Err("insert record map key has invalid field id width"),
+    }?;
+    let canonical = match bytes.len() {
+        1 => decoded != 0,
+        2 => decoded > u64::from(u8::MAX),
+        4 => decoded > u64::from(u16::MAX),
+        _ => decoded > u64::from(u32::MAX),
+    };
+    if canonical {
+        Ok(decoded)
+    } else {
+        Err("insert record map key is not canonically encoded")
+    }
+}
+
+/// Bounded re-derivation of the write-operand context rule (`valid_write_
+/// operand` in `write/operand.rs`, which is module-private): a `$ref` field
+/// reference is only admitted nested inside a `$fn` argument list; every
+/// other admitted node shape recurses with `allow_ref` reset to `false`.
+fn valid_template_operand(value: &FilterValue, allow_ref: bool, depth: usize) -> bool {
+    if depth > INSERT_TEMPLATE_MAX_WALK_DEPTH {
+        return false;
+    }
+    match value {
+        FilterValue::FieldRef { .. } => allow_ref,
+        // Reactive (tag 16) values are resolved at read time and are never
+        // admissible inside EXT +1 template operands, at any nesting depth.
+        FilterValue::Reactive { .. } => false,
+        FilterValue::FnCall { call } => call
+            .args()
+            .iter()
+            .all(|arg| valid_template_operand(arg, true, depth + 1)),
+        FilterValue::Array(values) => values
+            .iter()
+            .all(|value| valid_template_operand(value, false, depth + 1)),
+        FilterValue::Expr { expr } => expr
+            .args
+            .iter()
+            .all(|value| valid_template_operand(value, false, depth + 1)),
+        FilterValue::Cond { cond } => {
+            valid_template_operand(&cond.then, false, depth + 1)
+                && valid_template_operand(&cond.or_else, false, depth + 1)
+        }
+        FilterValue::Null
+        | FilterValue::Bool(_)
+        | FilterValue::Int(_)
+        | FilterValue::Float(_)
+        | FilterValue::Binary(_)
+        | FilterValue::String(_)
+        | FilterValue::QueryRef { .. }
+        | FilterValue::Param { .. }
+        | FilterValue::LiteralKey { .. }
+        | FilterValue::Navigation { .. }
+        | FilterValue::LiteralDocument { .. } => true,
+    }
+}
+
+/// Top-level EXT +1 payload rule (`valid_top_level_operand` in
+/// `write/operand.rs`): the payload must be exactly one numeric executable
+/// node (`$query`/`$fn`/`$expr`/`$cond`/binding param), not a bare literal
+/// masquerading as an executable node, and must satisfy the nested-context
+/// rule above.
+fn valid_template_top_level_operand(value: &FilterValue) -> bool {
+    matches!(
+        value,
+        FilterValue::QueryRef { .. }
+            | FilterValue::FnCall { .. }
+            | FilterValue::Expr { .. }
+            | FilterValue::Cond { .. }
+            | FilterValue::Param { .. }
+    ) && valid_template_operand(value, false, 0)
 }
 
 struct IndexedInsertValue<'a, T>(&'a T);
@@ -314,8 +530,7 @@ impl Serialize for InsertOp {
             ));
         }
         for record in &self.records_idmsgpack {
-            crate::wire::preflight::raw_cursor::walk_storage_value(record)
-                .map_err(serde::ser::Error::custom)?;
+            validate_insert_record(record).map_err(serde::ser::Error::custom)?;
         }
         let mut member_count = 1;
         if !self.records_idmsgpack.is_empty() {

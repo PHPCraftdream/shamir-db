@@ -60,7 +60,7 @@ fn legacy_request(alias: &str, id: &str, op: BatchOp) -> BatchRequest {
         return_only: Some(vec![alias.to_string()]),
         limits: BatchLimits::default(),
         interner_epochs: Default::default(),
-        result_encoding: ResultEncoding::default(),
+        scopes: Vec::new(),
     }
 }
 

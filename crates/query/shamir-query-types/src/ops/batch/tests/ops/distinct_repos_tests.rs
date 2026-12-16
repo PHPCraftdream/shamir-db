@@ -4,7 +4,7 @@
 use shamir_collections::TMap;
 
 use crate::batch::{
-    distinct_repos, BatchLimits, BatchOp, BatchRequest, ForEachOp, QueryEntry, ResultEncoding,
+    distinct_repos, BatchLimits, BatchOp, BatchRequest, ForEachOp, QueryEntry,
     SubBatchOp,
 };
 use crate::filter::FilterValue;
@@ -27,7 +27,7 @@ fn empty_batch() -> BatchRequest {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: TMap::default(),
-        result_encoding: ResultEncoding::default(),
+        scopes: Vec::new(),
     }
 }
 

@@ -69,7 +69,7 @@ fn batch_request() -> BatchRequest {
         return_only: None,
         limits: Default::default(),
         interner_epochs: TMap::default(),
-        result_encoding: Default::default(),
+        scopes: Vec::new(),
     }
 }
 

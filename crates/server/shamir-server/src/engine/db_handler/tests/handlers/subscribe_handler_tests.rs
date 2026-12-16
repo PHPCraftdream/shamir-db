@@ -129,7 +129,7 @@ async fn activate_subscriptions_injects_sub_id_into_response() {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: Default::default(),
-        result_encoding: ResultEncoding::default(),
+        scopes: Vec::new(),
     };
 
     let mut response = BatchResponse {
@@ -251,7 +251,7 @@ async fn activate_subscriptions_enforces_per_connection_cap() {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: Default::default(),
-        result_encoding: ResultEncoding::default(),
+        scopes: Vec::new(),
     };
 
     let mut response = BatchResponse {
@@ -370,7 +370,7 @@ async fn bridge_self_exit_releases_registry_slot() {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: Default::default(),
-        result_encoding: ResultEncoding::default(),
+        scopes: Vec::new(),
     };
 
     let mut response = BatchResponse {
@@ -682,7 +682,7 @@ fn batch_with_ops(ops: Vec<(&str, BatchOp)>) -> BatchRequest {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: Default::default(),
-        result_encoding: ResultEncoding::default(),
+        scopes: Vec::new(),
     }
 }
 

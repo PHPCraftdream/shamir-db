@@ -27,11 +27,13 @@ use shamir_engine::query::batch::{
 use shamir_engine::query::filter::{Filter, FilterValue};
 use shamir_engine::repo::{BoxRepo, RepoInstance};
 use shamir_engine::table::{TableConfig, TableManager};
+use shamir_query_types::read::{FieldId, FieldTarget, IdPath, OpSlot};
 use shamir_query_types::write::{InsertOp, UpdateOp};
 use shamir_query_types::TableRef;
 use shamir_storage::error::DbResult;
 use shamir_storage::storage_in_memory::InMemoryRepo;
 use shamir_types::access::{AccessError, Action, Actor, ResourcePath};
+use shamir_types::core::interner::TouchInd;
 use shamir_types::mpack;
 use shamir_types::types::common::new_map;
 
@@ -87,6 +89,13 @@ impl BatchResolver for Resolver {
     }
 }
 
+async fn key_id(tbl: &TableManager, name: &str) -> u64 {
+    let interner = tbl.interner_for_test().get().await.unwrap();
+    match interner.touch_ind(name).unwrap() {
+        TouchInd::Exists(k) | TouchInd::New(k) => k.id(),
+    }
+}
+
 fn main() {
     let mut h = Harness::new("p1099_touched_probe", env!("CARGO_MANIFEST_DIR"));
 
@@ -119,6 +128,7 @@ fn main() {
                 tbl.create_unique_index("uniq_email", &["email"])
                     .await
                     .unwrap();
+                let score_id = key_id(&tbl, "score").await;
                 drop(tbl);
 
                 let resolver = Resolver {
@@ -137,7 +147,7 @@ fn main() {
                 // First, insert N rows (setup, not timed)
                 let mut insert_queries = new_map();
                 insert_queries.insert(
-                    "ins".to_string(),
+                    OpSlot(0),
                     QueryEntry {
                         op: BatchOp::Insert(InsertOp {
                             insert_into: TableRef::new("users"),
@@ -154,7 +164,7 @@ fn main() {
                     },
                 );
                 let insert_request = BatchRequest {
-                    id: QueryValue::Int(1),
+                    id: 1,
                     name: None,
                     transactional: false, // non-tx insert for fast setup
                     isolation: None,
@@ -166,7 +176,7 @@ fn main() {
                     return_only: None,
                     limits: Default::default(),
                     interner_epochs: Default::default(),
-                    result_encoding: ResultEncoding::default(),
+                    scopes: Vec::new(),
                 };
 
                 // Build the update request (timed)
@@ -176,12 +186,14 @@ fn main() {
 
                 let mut update_queries = new_map();
                 update_queries.insert(
-                    "upd".to_string(),
+                    OpSlot(1),
                     QueryEntry {
                         op: BatchOp::Update(UpdateOp {
                             update: TableRef::new("users"),
                             where_clause: Some(Filter::Gt {
-                                field: vec!["score".to_string()],
+                                field: FieldTarget::Source(
+                                    IdPath::new(vec![FieldId::new(score_id).unwrap()]).unwrap(),
+                                ),
                                 value: FilterValue::Int(0),
                             }),
                             set: update_values,
@@ -195,7 +207,7 @@ fn main() {
                     },
                 );
                 let update_request = BatchRequest {
-                    id: QueryValue::Int(2),
+                    id: 2,
                     name: None,
                     transactional: true, // TRANSACTIONAL UPDATE (the measured path)
                     isolation: None,
@@ -207,7 +219,7 @@ fn main() {
                     return_only: None,
                     limits: Default::default(),
                     interner_epochs: Default::default(),
-                    result_encoding: ResultEncoding::default(),
+                    scopes: Vec::new(),
                 };
 
                 // Insert rows (setup, not timed)

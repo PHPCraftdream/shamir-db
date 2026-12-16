@@ -7,17 +7,30 @@
 //! alias/repo/return-only collection and enforces
 //! `BatchLimits::CEILING.max_queries` occurrences per collection:
 //!
-//! - `BatchRequest` numeric field 7 (`queries`): a map of alias ->
-//!   `QueryEntry`; every raw occurrence counts, duplicates included.
-//! - `BatchRequest` numeric field 11 (`interner_epochs`): a map of repo name
-//!   -> epoch; every occurrence counts.
+//! - `BatchRequest` numeric field 7 (`queries`): a map of unsigned
+//!   operation-slot -> `QueryEntry`; every raw occurrence counts, duplicates
+//!   and over-cap entries are refused before the entry's value is read.
+//! - `SubBatchOp` numeric field 1 (`bind`): a map of unsigned binding slot ->
+//!   `FilterValue`; occurrences are capped and duplicates refused before the
+//!   value is walked.
 //! - `BatchRequest` numeric field 9 (`return_only`): nil/absent or an array
 //!   of alias strings; every element counts.
 //!
+//! Retired members are REFUSED at the raw layer before any typed decode:
+//! `BatchRequest` numeric fields 11 (`interner_epochs`) and 12
+//! (`result_encoding`) are tombstoned ambient-name channels (FK1 §B) and
+//! yield [`NumericPreflightError::Malformed`]; member 13 (`scopes`) is the
+//! scope table, walked as an array of `[repo: str, incarnation: exact
+//! BIN16]` tuples. GetRecord's `key` and every scope incarnation are
+//! checked here as an exact raw MessagePack BIN marker (bin 8, 0xc4) of
+//! exactly 16 payload bytes: rmp-serde's `deserialize_any` cannot prove
+//! marker provenance (an invalid-UTF-8 STR falls back to the same
+//! `visit_bytes` callback as a genuine BIN), so the marker type is
+//! enforced on the raw bytes before the typed decoder runs.
 //! The count resets for each collection and for each nested batch: the walk
 //! follows `BatchOp` ids 66 (`Batch` -> `SubBatchOp` field 0) and 67
 //! (`ForEach` -> `ForEachOp` field 2) into nested `BatchRequest`s. `ForEachOp` fields `over` and `bind_row` are skipped and
-//! never descended into; `SubBatchOp.bind`, all other fields and ops, and all
+//! never descended into; all other fields and ops, and all
 //! user record-data maps are structurally skipped — their keys are never
 //! interpreted as protocol IDs.
 //!
@@ -46,9 +59,11 @@
 
 use crate::batch::batch_limits::BatchLimits;
 
+use std::collections::BTreeSet;
+
 use super::raw_cursor::{
-    read_frame, read_unsigned_id, skip_value_at_depth, walk_raw_body, Frame, RawCursor,
-    RawCursorError, MAX_RAW_WIRE_DEPTH,
+    read_frame, read_unsigned_id, skip_value_at_depth, walk_filter_value, walk_raw_body, Frame,
+    RawCursor, RawCursorError, MAX_RAW_WIRE_DEPTH,
 };
 
 /// Alias-entry ceiling: `BatchLimits::CEILING.max_queries`.
@@ -60,9 +75,15 @@ pub enum AliasCollection {
     /// `BatchRequest.queries` alias map (field 7).
     Queries,
     /// `BatchRequest.interner_epochs` repo-name map (field 11).
+    ///
+    /// RETIRED (FK1 §B): member 11 is a tombstone and is refused outright
+    /// by the walker; the variant remains only so legacy diagnostics and
+    /// existing callers keep compiling until the retirement lands fully.
     InternerEpochs,
     /// `BatchRequest.return_only` alias array (field 9).
     ReturnOnly,
+    /// `SubBatchOp.bind` slot-keyed map (field 1).
+    Bind,
 }
 
 impl core::fmt::Display for AliasCollection {
@@ -71,6 +92,7 @@ impl core::fmt::Display for AliasCollection {
             AliasCollection::Queries => "queries",
             AliasCollection::InternerEpochs => "interner_epochs",
             AliasCollection::ReturnOnly => "return_only",
+            AliasCollection::Bind => "bind",
         };
         f.write_str(msg)
     }
@@ -169,10 +191,36 @@ pub(crate) struct IdTable {
     pub(crate) batch_request_return_only: u64,
     /// `BatchRequest.limits` field id.
     pub(crate) batch_request_limits: u64,
-    /// `BatchRequest.interner_epochs` field id.
+    /// Retired `BatchRequest.interner_epochs` tombstone id (refused).
     pub(crate) batch_request_interner_epochs: u64,
-    /// `BatchRequest.result_encoding` field id.
+    /// Retired `BatchRequest.result_encoding` tombstone id (refused).
     pub(crate) batch_request_result_encoding: u64,
+    /// `BatchRequest.scopes` field id (outermost batch only; FK1 §B.6).
+    pub(crate) batch_request_scopes: u64,
+    /// `DbRequest::CreateCursor` external variant declaration index.
+    pub(crate) db_request_create_cursor: u64,
+    /// `DbRequest::GetRecord` external variant declaration index.
+    pub(crate) db_request_get_record: u64,
+    /// `CreateCursor` payload `query_version` field id.
+    pub(crate) create_cursor_query_version_field: u64,
+    /// `CreateCursor` payload `db` field id.
+    pub(crate) create_cursor_db_field: u64,
+    /// `CreateCursor` payload `query` field id.
+    pub(crate) create_cursor_query_field: u64,
+    /// `CreateCursor` payload `page_size` field id.
+    pub(crate) create_cursor_page_size_field: u64,
+    /// `CreateCursor` payload `scopes` field id.
+    pub(crate) create_cursor_scopes_field: u64,
+    /// `GetRecord` payload `db` field id.
+    pub(crate) get_record_db_field: u64,
+    /// `GetRecord` payload `repo` field id.
+    pub(crate) get_record_repo_field: u64,
+    /// `GetRecord` payload `table` field id.
+    pub(crate) get_record_table_field: u64,
+    /// `GetRecord` payload `key` field id (exact BIN16).
+    pub(crate) get_record_key_field: u64,
+    /// `GetRecord` payload `scopes` field id.
+    pub(crate) get_record_scopes_field: u64,
     /// `QueryEntry.op` field id.
     pub(crate) query_entry_op: u64,
     /// `QueryEntry.return_result` field id.
@@ -234,6 +282,19 @@ pub(crate) const IDS: IdTable = IdTable {
     batch_request_limits: 10,
     batch_request_interner_epochs: 11,
     batch_request_result_encoding: 12,
+    batch_request_scopes: 13,
+    db_request_create_cursor: 17,
+    db_request_get_record: 22,
+    create_cursor_query_version_field: 0,
+    create_cursor_db_field: 1,
+    create_cursor_query_field: 2,
+    create_cursor_page_size_field: 3,
+    create_cursor_scopes_field: 4,
+    get_record_db_field: 0,
+    get_record_repo_field: 1,
+    get_record_table_field: 2,
+    get_record_key_field: 3,
+    get_record_scopes_field: 4,
     query_entry_op: 0,
     query_entry_return_result: 1,
     query_entry_after: 2,
@@ -264,8 +325,14 @@ enum FieldAction {
     Queries,
     /// Count the return-only alias array.
     ReturnOnly,
-    /// Count the repo-name-keyed epoch map.
-    InternerEpochs,
+    /// Count the bind map and walk each `FilterValue`.
+    Bind,
+    /// Refuse a retired tombstone member outright (never skip as unknown).
+    Retired,
+    /// Walk the scopes table: array of `[repo: str, incarnation: BIN16]`.
+    Scopes,
+    /// Require an exact raw MessagePack BIN marker of exactly 16 bytes.
+    Bin16,
     /// Descend into the `BatchOp` external-enum map.
     Op,
 }
@@ -291,8 +358,9 @@ const TX_EXECUTE_FIELDS: [(u64, FieldAction); 4] = [
     (IDS.tx_execute_batch_field, FieldAction::Batch),
 ];
 
-/// `BatchRequest` struct fields.
-const BATCH_REQUEST_FIELDS: [(u64, FieldAction); 13] = [
+/// `BatchRequest` struct fields. Retired members 11/12 are tombstones and
+/// refuse outright; member 13 is the scope table (FK1 §B.6).
+const BATCH_REQUEST_FIELDS: [(u64, FieldAction); 14] = [
     (IDS.batch_request_id, FieldAction::Skip),
     (IDS.batch_request_name, FieldAction::Skip),
     (IDS.batch_request_transactional, FieldAction::Skip),
@@ -304,11 +372,28 @@ const BATCH_REQUEST_FIELDS: [(u64, FieldAction); 13] = [
     (IDS.batch_request_return_all, FieldAction::Skip),
     (IDS.batch_request_return_only, FieldAction::ReturnOnly),
     (IDS.batch_request_limits, FieldAction::Skip),
-    (
-        IDS.batch_request_interner_epochs,
-        FieldAction::InternerEpochs,
-    ),
-    (IDS.batch_request_result_encoding, FieldAction::Skip),
+    (IDS.batch_request_interner_epochs, FieldAction::Retired),
+    (IDS.batch_request_result_encoding, FieldAction::Retired),
+    (IDS.batch_request_scopes, FieldAction::Scopes),
+];
+
+/// `CreateCursor` payload struct fields (`scopes` is the scope table).
+const CREATE_CURSOR_FIELDS: [(u64, FieldAction); 5] = [
+    (IDS.create_cursor_query_version_field, FieldAction::Skip),
+    (IDS.create_cursor_db_field, FieldAction::Skip),
+    (IDS.create_cursor_query_field, FieldAction::Skip),
+    (IDS.create_cursor_page_size_field, FieldAction::Skip),
+    (IDS.create_cursor_scopes_field, FieldAction::Scopes),
+];
+
+/// `GetRecord` payload struct fields (`key` must be an exact raw BIN16;
+/// `scopes` is the scope table).
+const GET_RECORD_FIELDS: [(u64, FieldAction); 5] = [
+    (IDS.get_record_db_field, FieldAction::Skip),
+    (IDS.get_record_repo_field, FieldAction::Skip),
+    (IDS.get_record_table_field, FieldAction::Skip),
+    (IDS.get_record_key_field, FieldAction::Bin16),
+    (IDS.get_record_scopes_field, FieldAction::Scopes),
 ];
 
 /// `QueryEntry` struct fields.
@@ -320,11 +405,11 @@ const QUERY_ENTRY_FIELDS: [(u64, FieldAction); 5] = [
     (IDS.query_entry_abort_on_skip, FieldAction::Skip),
 ];
 
-/// `SubBatchOp` struct fields (`bind` is skipped: its string keys are never
-/// protocol ids).
+/// `SubBatchOp` struct fields (`bind` is walked as a slot-keyed
+/// `FilterValue` map).
 const SUB_BATCH_OP_FIELDS: [(u64, FieldAction); 2] = [
     (IDS.sub_batch_op_batch, FieldAction::Batch),
-    (IDS.sub_batch_op_bind, FieldAction::Skip),
+    (IDS.sub_batch_op_bind, FieldAction::Bind),
 ];
 
 /// `ForEachOp` struct fields (`over`/`bind_row` are skipped; never descended
@@ -336,7 +421,7 @@ const FOR_EACH_OP_FIELDS: [(u64, FieldAction); 3] = [
 ];
 
 /// Maximum known fields per walked struct; bounds the fixed seen-id buffer.
-const MAX_KNOWN_FIELDS: usize = 13;
+const MAX_KNOWN_FIELDS: usize = 14;
 
 /// Compile-time guard that every schema field table fits the seen buffer.
 const _: () = {
@@ -347,6 +432,8 @@ const _: () = {
         QUERY_ENTRY_FIELDS.len(),
         SUB_BATCH_OP_FIELDS.len(),
         FOR_EACH_OP_FIELDS.len(),
+        CREATE_CURSOR_FIELDS.len(),
+        GET_RECORD_FIELDS.len(),
     ];
     let mut max_len = 0usize;
     let mut i = 0usize;
@@ -424,6 +511,10 @@ fn walk_aliases_cursor(cursor: &mut RawCursor<'_>) -> Result<(), NumericPrefligh
         walk_struct(cursor, 1, &EXECUTE_FIELDS)
     } else if variant == IDS.db_request_tx_execute {
         walk_struct(cursor, 1, &TX_EXECUTE_FIELDS)
+    } else if variant == IDS.db_request_create_cursor {
+        walk_struct(cursor, 1, &CREATE_CURSOR_FIELDS)
+    } else if variant == IDS.db_request_get_record {
+        walk_struct(cursor, 1, &GET_RECORD_FIELDS)
     } else {
         // Other DB request variants carry no capped collection. The root
         // external-enum map is level 1, so the skipped payload starts at
@@ -495,11 +586,16 @@ fn apply_field(
             skip_value_at_depth(cursor, depth).map_err(NumericPreflightError::from)
         }
         FieldAction::Batch => walk_struct(cursor, depth, &BATCH_REQUEST_FIELDS),
-        FieldAction::Queries => count_alias_map(cursor, depth, AliasCollection::Queries),
+        FieldAction::Queries => count_alias_map(cursor, depth),
         FieldAction::ReturnOnly => count_return_only(cursor, depth),
-        FieldAction::InternerEpochs => {
-            count_alias_map(cursor, depth, AliasCollection::InternerEpochs)
+        FieldAction::Retired => {
+            // Retired tombstone member: refused before its value is read;
+            // never skipped as an unknown extension (FK1 §A "How to read").
+            Err(NumericPreflightError::Malformed)
         }
+        FieldAction::Scopes => read_scope_table(cursor, depth),
+        FieldAction::Bin16 => read_exact_bin16(cursor).map_err(NumericPreflightError::from),
+        FieldAction::Bind => count_bind_map(cursor, depth),
         FieldAction::Op => walk_batch_op(cursor, depth),
     }
 }
@@ -526,37 +622,63 @@ fn walk_batch_op(cursor: &mut RawCursor<'_>, depth: usize) -> Result<(), Numeric
     }
 }
 
-/// Count the entries of an alias/repo-keyed map at the cursor.
+/// Count the entries of the unsigned-slot-keyed `queries` map at the cursor.
 ///
-/// Keys for `Queries` and `ReturnOnly` are unsigned operation slots; repo
-/// keys in `InternerEpochs` remain strings. Values are otherwise skipped.
-fn count_alias_map(
-    cursor: &mut RawCursor<'_>,
-    depth: usize,
-    collection: AliasCollection,
-) -> Result<(), NumericPreflightError> {
+/// Keys are unsigned operation slots; values are walked as `QueryEntry`
+/// structs.
+fn count_alias_map(cursor: &mut RawCursor<'_>, depth: usize) -> Result<(), NumericPreflightError> {
     let depth = enter(depth)?;
     let entries = match read_frame(cursor)? {
         Frame::Map(entries) => entries,
         _ => return Err(NumericPreflightError::Malformed),
     };
     let mut count = 0usize;
+    let mut seen = BTreeSet::new();
     for _ in 0..entries {
-        if collection == AliasCollection::InternerEpochs {
-            read_string(cursor)?;
-        } else {
-            read_unsigned_id(cursor)?;
+        let slot = read_unsigned_id(cursor)?;
+        if !seen.insert(slot) {
+            // Duplicate operation slot: refused before its value.
+            return Err(NumericPreflightError::Malformed);
         }
         count += 1;
         if count > MAX_ALIAS_ENTRIES {
             // Rejected before reading this entry's value.
-            return Err(NumericPreflightError::AliasCapExceeded(collection));
+            return Err(NumericPreflightError::AliasCapExceeded(
+                AliasCollection::Queries,
+            ));
         }
-        match collection {
-            AliasCollection::Queries => walk_struct(cursor, depth, &QUERY_ENTRY_FIELDS)?,
-            // Epoch values are skipped at the epoch map's own depth.
-            _ => skip_value_at_depth(cursor, depth)?,
+        walk_struct(cursor, depth, &QUERY_ENTRY_FIELDS)?;
+    }
+    Ok(())
+}
+
+/// Count the `SubBatchOp.bind` slot-keyed map and walk each `FilterValue`.
+///
+/// Keys are unsigned binding slots; duplicates are refused and occurrences
+/// are capped before each entry's value is read. Values are walked with the
+/// shared raw `FilterValue` walk at the bind map's own depth.
+fn count_bind_map(cursor: &mut RawCursor<'_>, depth: usize) -> Result<(), NumericPreflightError> {
+    let depth = enter(depth)?;
+    let entries = match read_frame(cursor)? {
+        Frame::Map(entries) => entries,
+        _ => return Err(NumericPreflightError::Malformed),
+    };
+    let mut count = 0usize;
+    let mut seen = BTreeSet::new();
+    for _ in 0..entries {
+        let slot = read_unsigned_id(cursor)?;
+        if !seen.insert(slot) {
+            // Duplicate binding slot: refused before its value.
+            return Err(NumericPreflightError::Malformed);
         }
+        count += 1;
+        if count > MAX_ALIAS_ENTRIES {
+            // Rejected before reading this entry's value.
+            return Err(NumericPreflightError::AliasCapExceeded(
+                AliasCollection::Bind,
+            ));
+        }
+        walk_filter_value(cursor, depth).map_err(NumericPreflightError::from)?;
     }
     Ok(())
 }
@@ -596,13 +718,51 @@ fn count_return_only(
     }
 }
 
-/// Consume one complete MessagePack string (any str width) at the cursor.
-fn read_string(cursor: &mut RawCursor<'_>) -> Result<(), RawCursorError> {
-    match cursor.peek_marker()? {
-        0xa0..=0xbf | 0xd9..=0xdb => {
-            read_frame(cursor)?;
-            Ok(())
-        }
-        _ => Err(RawCursorError::Malformed),
+/// Walk a scope table (FK1 §B.6): an array whose entries are exact 2-tuples
+/// `[repo: str, incarnation: exact BIN16]`, capped at the alias ceiling.
+/// The incarnation marker type is checked on the raw bytes here because the
+/// serde layer cannot distinguish a genuine BIN from an invalid-UTF-8 STR
+/// fallback in rmp-serde's `deserialize_any`.
+fn read_scope_table(cursor: &mut RawCursor<'_>, depth: usize) -> Result<(), NumericPreflightError> {
+    let depth = enter(depth)?;
+    let entries = match read_frame(cursor)? {
+        Frame::Array(entries) => entries,
+        _ => return Err(NumericPreflightError::Malformed),
+    };
+    if entries > MAX_ALIAS_ENTRIES {
+        return Err(NumericPreflightError::Malformed);
     }
+    for _ in 0..entries {
+        // Each entry is an exact 2-tuple.
+        match read_frame(cursor)? {
+            Frame::Array(2) => {}
+            _ => return Err(NumericPreflightError::Malformed),
+        }
+        // Repo name: any MessagePack str width, consumed whole.
+        match cursor.peek_marker().map_err(NumericPreflightError::from)? {
+            0xa0..=0xbf | 0xd9..=0xdb => {
+                read_frame(cursor).map_err(NumericPreflightError::from)?;
+            }
+            _ => return Err(NumericPreflightError::Malformed),
+        }
+        read_exact_bin16(cursor).map_err(NumericPreflightError::from)?;
+    }
+    Ok(())
+}
+
+/// Require and consume an exact raw MessagePack BIN marker (bin 8, `0xc4`)
+/// whose payload is exactly 16 bytes. Marker provenance is provable only at
+/// this raw layer; the typed decoder alone would also accept an
+/// invalid-UTF-8 STR routed to the same serde bytes callback.
+fn read_exact_bin16(cursor: &mut RawCursor<'_>) -> Result<(), RawCursorError> {
+    if cursor.peek_marker()? != 0xc4 {
+        return Err(RawCursorError::Malformed);
+    }
+    cursor.take(1)?;
+    let len = usize::from(cursor.take(1)?[0]);
+    if len != 16 {
+        return Err(RawCursorError::Malformed);
+    }
+    cursor.take(16)?;
+    Ok(())
 }

@@ -44,8 +44,9 @@ const NUMERIC: &[u8] = &[
 #[test]
 fn add_schema_rule_exact_numeric_bytes_and_named_refusal() {
     let value = value();
-    assert!(rmp_serde::to_vec_named(&value).is_err());
-    assert!(rmp_serde::from_slice::<AddSchemaRuleOp>(NAMED).is_err());
+    // The retired named frame (field-bearing legacy form) is refused by the
+    // numeric wire decoder; no generic local named-serializer assumption.
+    assert!(wire_decode::<AddSchemaRuleOp>(NAMED).is_err());
     assert_eq!(wire_encode(&value).unwrap(), NUMERIC);
     assert_eq!(wire_decode::<AddSchemaRuleOp>(NUMERIC).unwrap(), value);
     assert!(!is_wire_mode());
@@ -61,17 +62,22 @@ fn add_schema_rule_rejects_unknown_and_positional_payloads() {
     ];
     assert!(rmp_serde::from_slice::<AddSchemaRuleOp>(&named_unknown).is_err());
     let unknown_id = [
-        0x84, 0x00, 0xa1, b't', 0x01, 0xa4, b'm', b'a', b'i', b'n', 0x02, 0x84, 0x00, 0x91, 0xa4,
-        b'n', b'a', b'm', b'e', 0x01, 0xa6, b's', b't', b'r', b'i', b'n', b'g', 0x03, 0xc3, 0x0a,
-        0x02, 0x03, 0xc0,
+        0x83, 0x00, 0xa1, b't', 0x01, 0xa4, b'm', b'a', b'i', b'n', 0x02, 0x85, 0x00, 0x91, 0x01,
+        0x01, 0xa6, b's', b't', b'r', b'i', b'n', b'g', 0x03, 0xc3, 0x15, 0xc0, 0x0a, 0x02,
     ];
     let error = wire_decode::<AddSchemaRuleOp>(&unknown_id).unwrap_err();
     assert!(
         typed_error_contract::matches(&error, Expected::Decode),
         "{error:?}"
     );
+    // The wire path of `FieldRuleDto` writes the 21 flat `FieldRuleWire`
+    // members by declaration index (path=0, type=1, keyset_safe=2, required=3,
+    // nullable=4, ..., min_len=10, ..., auto_now_add=20). This fixture
+    // exercises only in-range members actually present (path=0, type=1,
+    // required=3, min_len=10) plus the truly unknown member 21, one past
+    // the declared field count; nothing in 0..=21 is silently accepted.
     assert!(format!("{error:?}")
-        .contains("invalid value: integer `3`, expected field index 0 <= i < 3"));
+        .contains("invalid value: integer `21`, expected field index 0 <= i < 21"));
     let error =
         wire_decode::<AddSchemaRuleOp>(&[0x93, 0xa1, b't', 0xa4, b'm', b'a', b'i', b'n', 0x80])
             .unwrap_err();

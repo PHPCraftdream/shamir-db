@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use std::str::FromStr;
 
 use super::query_record::QueryRecord;
+use super::raw_value::RawQueryResultValueVisitor;
 use crate::read::PaginationInfo;
 
 /// Request-directed interpretation of the `QueryResult.value` wire slot.
@@ -46,7 +47,68 @@ pub enum QueryResultValue {
     Grant(SubscriptionResultValue),
 }
 
+/// Field-level deserializer for `QueryResult::value`.
+///
+/// Only invoked when the key is present, so absence still yields `None` via
+/// `#[serde(default)]`. A present nil becomes `Some(Unresolved(Nil))` instead
+/// of conflating with absence.
+fn nil_preserving_query_result_value<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<QueryResultValue>, D::Error> {
+    struct NilPreservingVisitor;
+
+    impl<'de> Visitor<'de> for NilPreservingVisitor {
+        type Value = Option<QueryResultValue>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a query result value or nil")
+        }
+
+        fn visit_unit<E: DeError>(self) -> Result<Self::Value, E> {
+            Ok(Some(QueryResultValue::Unresolved(rmpv::Value::Nil)))
+        }
+
+        fn visit_none<E: DeError>(self) -> Result<Self::Value, E> {
+            Ok(Some(QueryResultValue::Unresolved(rmpv::Value::Nil)))
+        }
+
+        fn visit_some<D: Deserializer<'de>>(
+            self,
+            deserializer: D,
+        ) -> Result<Self::Value, D::Error> {
+            QueryResultValue::deserialize(deserializer).map(Some)
+        }
+    }
+
+    deserializer.deserialize_option(NilPreservingVisitor)
+}
+
 impl QueryResultValue {
+    /// Resolve nested `SubBatch` / `Loop` children with caller-supplied
+    /// context, invoked once per child together with its operation slot.
+    /// Non-nested values resolve trivially.
+    pub fn resolve_nested<F>(&mut self, mut resolver: F) -> Result<(), String>
+    where
+        F: FnMut(OpSlot, &mut QueryResult) -> Result<(), String>,
+    {
+        match self {
+            Self::SubBatch(children) => {
+                for (slot, child) in children.iter_mut() {
+                    resolver(*slot, child)?;
+                }
+            }
+            Self::Loop(batches) => {
+                for batch in batches {
+                    for (slot, child) in batch.iter_mut() {
+                        resolver(*slot, child)?;
+                    }
+                }
+            }
+            Self::Unresolved(_) | Self::Call(_) | Self::Grant(_) => {}
+        }
+        Ok(())
+    }
+
     /// Resolve a generic value with the result role supplied by its request.
     pub fn resolve(self, expected: QueryResultValueKind) -> Result<Self, String> {
         let raw = match self {
@@ -68,12 +130,29 @@ impl QueryResultValue {
                 };
             }
         };
+        // Wire deserialization checks marker provenance BEFORE buffering (see
+        // `RawQueryResultValueVisitor`). Manually constructed or buffered
+        // `Unresolved` values no longer retain that provenance; resolution
+        // re-encodes them canonically here. Callers decoding wire bytes should
+        // use `QueryResultValue::decode` on the original bytes instead.
         let mut bytes = Vec::new();
         rmpv::encode::write_value(&mut bytes, &raw).map_err(|error| error.to_string())?;
         Self::decode(&bytes, expected)
     }
 
-    /// Decode a value payload only with the result role supplied by its request.
+    /// Decode a value payload from the ORIGINAL byte stream, only with the
+    /// result role supplied by its request.
+    ///
+    /// Wire deserialization checks MessagePack marker provenance before
+    /// buffering (see `RawQueryResultValueVisitor`); manually constructed or
+    /// buffered `Unresolved` values no longer retain that provenance and
+    /// `resolve` re-encodes them canonically. Callers decoding wire bytes
+    /// should use this `decode(original_bytes, expected)` raw-byte path, which
+    /// dispatches the original bytes directly to the strict decoder for the
+    /// request kind: slot-map, loop, and grant payloads go through
+    /// `SlotMap`/`UnsignedSlot` and wire codecs that preserve identifier
+    /// callbacks, while `Call` payloads decode a `DVal` whose wire form uses
+    /// BIN map keys, validated by the `DVal` decoder itself.
     pub fn decode(bytes: &[u8], expected: QueryResultValueKind) -> Result<Self, String> {
         match expected {
             QueryResultValueKind::Call => {
@@ -107,6 +186,7 @@ fn contains_executable(value: &DVal) -> bool {
         DVal::Null
         | DVal::Bool(_)
         | DVal::Int(_)
+        | DVal::Uint(_)
         | DVal::Float(_)
         | DVal::Binary(_)
         | DVal::String(_)
@@ -204,7 +284,12 @@ impl Serialize for QueryResultValue {
 
 impl<'de> Deserialize<'de> for QueryResultValue {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        rmpv::Value::deserialize(deserializer).map(Self::Unresolved)
+        // Raw visitor: map keys are inspected from serde callbacks BEFORE any
+        // rmpv conversion, so signed-integer key markers are rejected at the
+        // point of observation (see `RawQueryResultValueVisitor`).
+        deserializer
+            .deserialize_any(RawQueryResultValueVisitor::value_visitor())
+            .map(Self::Unresolved)
     }
 }
 
@@ -333,8 +418,14 @@ pub struct QueryResult {
     pub pagination: Option<PaginationInfo>,
     /// Typed result value. Generic deserialization preserves raw MessagePack
     /// until the caller supplies the request-directed value kind.
-    /// `None` and `Some(Unresolved(Nil))` remain distinct.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// `None` and `Some(Unresolved(Nil))` remain distinct: a present nil is
+    /// decoded as `Some(Unresolved(Nil))` (absence stays `None`), while
+    /// serialization keeps its skip-none behaviour.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "nil_preserving_query_result_value"
+    )]
     pub value: Option<QueryResultValue>,
     /// EXPLAIN plan preview (present only when `ReadQuery::explain == true`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -412,6 +503,12 @@ impl QueryResult {
     /// Resolve the value using the result role supplied by its request.
     ///
     /// If resolution fails, the original value is retained unchanged.
+    ///
+    /// Wire deserialization checks MessagePack marker provenance before
+    /// buffering; manually constructed or buffered `Unresolved` values no
+    /// longer retain that provenance and `resolve` re-encodes them
+    /// canonically. Callers holding the original payload bytes must use
+    /// [`QueryResultValue::decode`] instead.
     pub fn resolve_value(&mut self, expected: QueryResultValueKind) -> Result<(), String> {
         if let Some(value) = &self.value {
             let resolved = value.clone().resolve(expected)?;

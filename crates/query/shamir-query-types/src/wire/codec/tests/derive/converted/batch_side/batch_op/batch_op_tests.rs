@@ -1,9 +1,17 @@
 //! BatchOp numeric/named wire oracles, table driven from the snapshot `ops` array.
 
+use crate::admin::{
+    AddSchemaRuleOp, ConstraintsDto, CreateIndexOp, FieldRuleDto, RemoveSchemaRuleOp,
+};
+use crate::batch::{BatchOp, BatchRequest, ForEachOp, SubBatchOp};
+use crate::filter::{Filter, FilterValue};
+use crate::ops::write::types::{DeleteOp, SetOp, UpdateOp};
+use crate::ops::write::{DVal, InsertOp};
+use crate::read::{BindingSlot, FieldId, FieldTarget, IdPath, ReadQuery};
 use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode, StrictIdsError};
-use crate::write::InsertOp;
 use crate::TableRef;
 use serde::Deserialize;
+use shamir_collections::TMap;
 use std::path::PathBuf;
 
 #[derive(Deserialize)]
@@ -184,11 +192,11 @@ const SAMPLE_JSON: &[(&str, &str)] = &[
     ("Call", r#"{"call":"x","repo":"main"}"#),
     (
         "Batch",
-        r#"{"batch":{"id":1,"transactional":false,"queries":{"a":{"from":"users","select":{"items":[{"type":"all"}],"distinct":false},"return_result":true}},"return_all":true,"limits":{"max_queries":50,"max_dependency_depth":10,"max_execution_time_secs":30,"max_result_size":10485760,"max_nesting_depth":4,"max_iterations":1000,"max_total_queries":10000,"max_total_work":1000000,"max_page_size":100000,"max_offset":1000000},"result_encoding":"name"}}"#,
+        r#"{"batch":{"id":1,"transactional":false,"queries":{"a":{"from":"users","select":{"items":[{"type":"all"}],"distinct":false},"return_result":true}},"return_all":true,"limits":{"max_queries":50,"max_dependency_depth":10,"max_execution_time_secs":30,"max_result_size":10485760,"max_nesting_depth":4,"max_iterations":1000,"max_total_queries":10000,"max_total_work":1000000,"max_page_size":100000,"max_offset":1000000}}}"#,
     ),
     (
         "ForEach",
-        r#"{"over":1,"bind_row":0,"for_each":{"id":1,"transactional":false,"queries":{"a":{"from":"users","select":{"items":[{"type":"all"}],"distinct":false},"return_result":true}},"return_all":true,"limits":{"max_queries":50,"max_dependency_depth":10,"max_execution_time_secs":30,"max_result_size":10485760,"max_nesting_depth":4,"max_iterations":1000,"max_total_queries":10000,"max_total_work":1000000,"max_page_size":100000,"max_offset":1000000},"result_encoding":"name"}}"#,
+        r#"{"over":1,"bind_row":0,"for_each":{"id":1,"transactional":false,"queries":{"a":{"from":"users","select":{"items":[{"type":"all"}],"distinct":false},"return_result":true}},"return_all":true,"limits":{"max_queries":50,"max_dependency_depth":10,"max_execution_time_secs":30,"max_result_size":10485760,"max_nesting_depth":4,"max_iterations":1000,"max_total_queries":10000,"max_total_work":1000000,"max_page_size":100000,"max_offset":1000000}}}"#,
     ),
     (
         "Subscribe",
@@ -287,14 +295,117 @@ fn blocked_type(variant: &str) -> Option<&'static str> {
         .map(|(_, pending)| *pending)
 }
 
-fn samples() -> Vec<(&'static str, crate::batch::BatchOp)> {
+/// Nonempty source path [17] used by the converted typed samples.
+fn path17() -> IdPath {
+    IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap()
+}
+
+/// Minimal current-typed BatchRequest: no name, no retired members.
+fn sample_request() -> BatchRequest {
+    BatchRequest {
+        id: 1,
+        name: None,
+        transactional: false,
+        isolation: None,
+        durability: None,
+        index_visibility: None,
+        visibility_wait: None,
+        queries: TMap::default(),
+        return_all: true,
+        return_only: None,
+        limits: Default::default(),
+        interner_epochs: TMap::default(),
+        // Nested batch: scopes are inherited from the enclosing batch (§B.6),
+        // so the sample DTO carries an empty table (member 13 is never
+        // re-declared by a nested batch).
+        scopes: Vec::new(),
+    }
+}
+
+/// Typed construction for variants whose named JSON form is retired; the
+/// sample list below keeps the untouched JSON-only variants.
+fn typed_sample(variant: &str) -> Option<BatchOp> {
+    Some(match variant {
+        "Read" => BatchOp::Read(ReadQuery::new("x")),
+        "Update" => BatchOp::Update(UpdateOp {
+            update: TableRef::new("x"),
+            where_clause: None,
+            set: DVal::Int(1),
+            select: None,
+            expected_version: None,
+        }),
+        "Set" => BatchOp::Set(SetOp {
+            set: TableRef::new("x"),
+            key: DVal::Int(1),
+            value: DVal::Int(1),
+        }),
+        "Delete" => BatchOp::Delete(DeleteOp {
+            delete_from: TableRef::new("x"),
+            where_clause: Filter::Eq {
+                field: FieldTarget::Source(path17()),
+                value: FilterValue::Int(1),
+            },
+            select: None,
+            expected_version: None,
+        }),
+        "CreateIndex" => BatchOp::CreateIndex(CreateIndexOp {
+            create_index: "x".into(),
+            table: "x".into(),
+            fields: vec![path17()],
+            unique: false,
+            sorted: false,
+            repo: "main".into(),
+            index_type: None,
+            fts_tokenizer: None,
+            fts_language: None,
+            functional_op: None,
+            functional_args: None,
+            vector_dim: None,
+            vector_metric: None,
+            vector_quantization: None,
+            include: Vec::new(),
+            if_not_exists: false,
+        }),
+        "AddSchemaRule" => BatchOp::AddSchemaRule(AddSchemaRuleOp {
+            add_schema_rule: "x".into(),
+            repo: "main".into(),
+            rule: FieldRuleDto {
+                path: path17(),
+                r#type: "string".into(),
+                constraints: ConstraintsDto::default(),
+                keyset_safe: false,
+            },
+        }),
+        "RemoveSchemaRule" => BatchOp::RemoveSchemaRule(RemoveSchemaRuleOp {
+            remove_schema_rule: "x".into(),
+            repo: "main".into(),
+            path: path17(),
+        }),
+        "Batch" => BatchOp::Batch(SubBatchOp {
+            batch: sample_request(),
+            bind: TMap::default(),
+        }),
+        "ForEach" => BatchOp::ForEach(ForEachOp {
+            over: FilterValue::Int(1),
+            bind_row: BindingSlot(0),
+            batch: sample_request(),
+        }),
+        _ => return None,
+    })
+}
+
+fn samples() -> Vec<(&'static str, BatchOp)> {
     let mut decoded = Vec::new();
     let mut failures = Vec::new();
     for (variant, json) in SAMPLE_JSON {
+        if let Some(value) = typed_sample(variant) {
+            decoded.push((*variant, value));
+            continue;
+        }
         if *variant == "Insert" {
             decoded.push((
                 *variant,
-                crate::batch::BatchOp::Insert(InsertOp {
+                BatchOp::Insert(InsertOp {
                     insert_into: TableRef::new("x"),
                     records_idmsgpack: vec![],
                     select: None,
@@ -303,7 +414,7 @@ fn samples() -> Vec<(&'static str, crate::batch::BatchOp)> {
             ));
             continue;
         }
-        match serde_json::from_str::<crate::batch::BatchOp>(json) {
+        match serde_json::from_str::<BatchOp>(json) {
             Ok(value) => decoded.push((*variant, value)),
             Err(error) => failures.push(format!("{variant}: {error}")),
         }
@@ -321,8 +432,8 @@ fn samples() -> Vec<(&'static str, crate::batch::BatchOp)> {
 }
 
 /// Exhaustive over `BatchOp`: a new variant must fail to compile here.
-fn exhaustive(value: &crate::batch::BatchOp) {
-    use crate::batch::BatchOp as B;
+fn exhaustive(value: &BatchOp) {
+    use BatchOp as B;
     match value {
         B::Read(_)
         | B::Insert(_)
@@ -455,6 +566,9 @@ fn batch_op_samples_cover_every_snapshot_variant_with_ids_and_bytes() {
                 | "ForEach"
         );
         if named_only_refusal || *variant == "Insert" {
+            // The dedicated refusal oracle below covers every retired variant
+            // with hand-authored legacy named frames, so a serializer error
+            // here can never silently drop coverage.
             if let Ok(bytes) = named {
                 assert!(
                     wire_decode::<crate::batch::BatchOp>(&bytes).is_err(),
@@ -485,6 +599,69 @@ fn batch_op_samples_cover_every_snapshot_variant_with_ids_and_bytes() {
         }
     }
     assert!(!is_wire_mode());
+}
+
+/// The retired variants whose named forms the numeric decoder must refuse.
+/// Mirrors the `named_only_refusal` set in the table test plus `Insert`.
+const RETIRED_NAMED: &[&str] = &[
+    "Read",
+    "Insert",
+    "Update",
+    "Set",
+    "Delete",
+    "CreateIndex",
+    "AddSchemaRule",
+    "RemoveSchemaRule",
+    "Batch",
+    "ForEach",
+];
+
+#[test]
+fn batch_op_numeric_refuses_each_retired_named_variant_frame() {
+    // Current `BatchOp` serde is flattened: `named_form` serializes each
+    // variant's payload directly with no externally-tagged `{variant: payload}`
+    // wrapper (batch_op.rs `named_form`). For the nine serializable retired
+    // variants the accurate legacy named frame is therefore the
+    // `rmp_serde::to_vec_named` serialization — payload fields at the top
+    // level, nested named field forms (SelectItem text keys, IdPath paths,
+    // DVal scalars, slots) produced by the current serde attributes. The
+    // named InsertOp payload is REFUSED by its serializer, so its refusal
+    // stimulus below is hand-built and the oracle never depends on a
+    // `to_vec_named` Insert result (and never panics on one).
+    // Hand-built LEGACY named Insert refusal stimulus. The frame is a
+    // genuine legacy named body: `{"insert_into":"users","return_result":true}`
+    // — flatten shape with the wire key `insert_into`. Recount: 82(1)
+    // ab+11(12) a5+5(6) ad+13(14) c3(1) = 34 bytes.
+    const INSERT_NAMED: &[u8] = &[
+        0x82, 0xab, b'i', b'n', b's', b'e', b'r', b't', b'_', b'i', b'n', b't', b'o', 0xa5, b'u',
+        b's', b'e', b'r', b's', 0xad, b'r', b'e', b't', b'u', b'r', b'n', b'_', b'r', b'e', b's',
+        b'u', b'l', b't', 0xc3,
+    ];
+    assert_eq!(INSERT_NAMED.len(), 34);
+    let samples = samples();
+    assert_eq!(RETIRED_NAMED.len(), 10);
+    for name in RETIRED_NAMED {
+        let frame = if *name == "Insert" {
+            INSERT_NAMED.to_vec()
+        } else {
+            let value = samples
+                .iter()
+                .find(|(variant, _)| variant == name)
+                .unwrap_or_else(|| panic!("{name}: sample source must cover every retired variant"))
+                .1;
+            rmp_serde::to_vec_named(value)
+                .unwrap_or_else(|error| panic!("{name}: legacy named frame generation: {error}"))
+        };
+        let error = wire_decode::<crate::batch::BatchOp>(&frame).unwrap_err();
+        assert!(
+            matches!(error, StrictIdsError::InvalidIdentifier),
+            "{name}: legacy named frame must be refused as an invalid (text) field key, got {error:?}"
+        );
+        assert!(
+            !is_wire_mode(),
+            "wire mode must be restored after every refusal"
+        );
+    }
 }
 
 #[test]

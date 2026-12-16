@@ -755,7 +755,7 @@ pub(crate) fn single_batch_op_req(
         return_only: None,
         limits: Default::default(),
         interner_epochs: shamir_collections::TMap::default(),
-        result_encoding: Default::default(),
+        scopes: Vec::new(),
     };
     DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,

@@ -197,11 +197,16 @@ fn ddl_op_kind_variants_have_exact_numeric_and_named_bytes() {
     ];
 
     assert_eq!(cases.len(), 11);
+    // Generic local (non-wire-mode) named serialization of these plain
+    // serde values is allowed and stays byte-equal to the plain twin; only
+    // the numeric wire bytes and roundtrip are pinned on the numeric
+    // contract.
     for (value, twin, golden) in cases {
-        assert!(rmp_serde::to_vec_named(&value).is_err());
-        assert!(rmp_serde::to_vec_named(&twin).is_err());
         assert_eq!(wire_encode(&value).unwrap(), golden);
         assert_eq!(wire_decode::<DdlOpKind>(golden).unwrap(), value);
+        let named = rmp_serde::to_vec_named(&value).unwrap();
+        assert_eq!(named, rmp_serde::to_vec_named(&twin).unwrap());
+        assert_eq!(rmp_serde::from_slice::<DdlOpKind>(&named).unwrap(), value);
     }
 }
 

@@ -1,14 +1,11 @@
 //! Decode a raw request body into a [`DbRequest`], after the pre-decode
 //! classification performed by [`sniff_root`].
 //!
-//! The codec decision comes from the caller (or the root sniff) and is never
-//! retried under another codec: a body classified [`BodyCodec::Named`] goes
-//! through the named path only, a body classified [`BodyCodec::Numeric`]
-//! through the numeric path only.
+//! Only the numeric grammar is admitted: a body classified (or snuffed) as
+//! named is refused outright; there is no named decode and no fallback.
 
 use rmp_serde::decode::Error as RmpDecodeError;
 
-use crate::batch::options::validate_request_alias_caps;
 use crate::wire::codec::{wire_decode, StrictIdsError};
 use crate::wire::db_message::DbRequest;
 use crate::wire::preflight::numeric_caps::{
@@ -25,6 +22,10 @@ pub struct DecodedRequest {
 }
 
 /// Why a request body could not be decoded.
+///
+/// The named grammar is retired: bodies classified as named are
+/// refused outright and never decoded or retried; only the `Sniff` and `Named*`
+/// compatibility variants and diagnostics remain.
 #[derive(Debug)]
 pub enum RequestDecodeError {
     /// The root sniff could not classify the body.
@@ -44,26 +45,18 @@ pub enum RequestDecodeError {
 }
 
 impl RequestDecodeError {
-    /// Codec a failure reply is encoded in: the codec of the path that failed;
-    /// a body the sniff could not classify answers named.
+    /// Codec a failure reply is encoded in: always numeric; the sniff and
+    /// named compatibility variants also answer numeric under the
+    /// numeric-only grammar.
     pub fn reply_codec(&self) -> BodyCodec {
-        match self {
-            RequestDecodeError::Sniff(_)
-            | RequestDecodeError::NamedDepth(_)
-            | RequestDecodeError::NamedPreflight(_)
-            | RequestDecodeError::NamedDecode(_) => BodyCodec::Named,
-            RequestDecodeError::NumericDepth(_)
-            | RequestDecodeError::NumericCaps(_)
-            | RequestDecodeError::NumericDecode(_) => BodyCodec::Numeric,
-        }
+        BodyCodec::Numeric
     }
 }
 
 impl core::fmt::Display for RequestDecodeError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            // The named decode path surfaces the raw rmp_serde error text
-            // verbatim, matching the pre-existing native call site.
+            // Retired named-path diagnostics, kept for API compatibility.
             RequestDecodeError::NamedDepth(e) => write!(f, "named body depth walk failed: {e}"),
             RequestDecodeError::NamedPreflight(e) | RequestDecodeError::NamedDecode(e) => {
                 write!(f, "{e}")
@@ -73,8 +66,8 @@ impl core::fmt::Display for RequestDecodeError {
             RequestDecodeError::NumericCaps(e) => {
                 write!(f, "numeric body failed cap validation: {e}")
             }
-            RequestDecodeError::NumericDecode(e) => {
-                write!(f, "numeric body failed strict decode: {e}")
+            RequestDecodeError::NumericDecode(_) => {
+                write!(f, "numeric body failed strict decode")
             }
         }
     }
@@ -95,29 +88,25 @@ impl std::error::Error for RequestDecodeError {
 
 /// Decode a raw request body into a [`DbRequest`].
 ///
-/// The body is classified once by [`sniff_root`] and decoded under exactly one
-/// codec; there is no retry under the other codec. Each codec path runs the
-/// bounded iterative raw-depth walk exactly once over the whole body before
-/// any recursive decoding; the numeric alias-cap walk is a separate,
+/// Only the numeric grammar is admitted. The body is classified once by
+/// [`sniff_root`]; a body classified as named is refused before
+/// any parsing, with a fixed generic syntax diagnostic and no named decode,
+/// no fallback, no retry and no diagnostic echo of the untrusted bytes; a
+/// body the sniff itself cannot classify surfaces
+/// [`RequestDecodeError::Sniff`]. The numeric path runs the bounded
+/// iterative raw-depth walk exactly once over the whole body before any
+/// recursive decoding; the numeric alias-cap walk is a separate,
 /// schema-aware pass over the same cursor primitives.
 pub fn decode_db_request(body: &[u8]) -> Result<DecodedRequest, RequestDecodeError> {
+    /// Fixed, safe generic diagnostic for a body classified (or snuffed) as
+    /// named: the named grammar is retired and is never parsed or echoed.
+    fn named_refused_decode() -> RmpDecodeError {
+        RmpDecodeError::Syntax("numeric-only request body".to_owned())
+    }
+
     let codec = sniff_root(body).map_err(RequestDecodeError::Sniff)?;
     let request = match codec {
-        BodyCodec::Named => {
-            // The over-depth refusal comes first so the recursive serde alias
-            // visitor never sees a body past the physical bound; other raw
-            // errors are reported only after the alias walker's established
-            // diagnostics, preserving its error precedence.
-            let raw_walk = walk_raw_body(body);
-            if raw_walk == Err(RawCursorError::DepthExceeded) {
-                return Err(RequestDecodeError::NamedDepth(
-                    RawCursorError::DepthExceeded,
-                ));
-            }
-            validate_request_alias_caps(body).map_err(RequestDecodeError::NamedPreflight)?;
-            raw_walk.map_err(RequestDecodeError::NamedDepth)?;
-            rmp_serde::from_slice::<DbRequest>(body).map_err(RequestDecodeError::NamedDecode)?
-        }
+        BodyCodec::Named => return Err(RequestDecodeError::NamedDecode(named_refused_decode())),
         BodyCodec::Numeric => {
             // The shared iterative raw walk runs FIRST — before any recursive
             // schema traversal — so the physical depth bound guards the alias
@@ -126,7 +115,16 @@ pub fn decode_db_request(body: &[u8]) -> Result<DecodedRequest, RequestDecodeErr
             // NumericCaps after the walk succeeds).
             walk_raw_body(body).map_err(RequestDecodeError::NumericDepth)?;
             validate_numeric_request_alias_caps(body).map_err(RequestDecodeError::NumericCaps)?;
-            wire_decode::<DbRequest>(body).map_err(RequestDecodeError::NumericDecode)?
+            wire_decode::<DbRequest>(body).map_err(|error| {
+                RequestDecodeError::NumericDecode(match error {
+                    // Replace parser text from untrusted bytes with a fixed
+                    // generic diagnostic; typed variants carry no body text.
+                    StrictIdsError::Decode(_) => StrictIdsError::Decode(RmpDecodeError::Syntax(
+                        "numeric request decode failed".to_owned(),
+                    )),
+                    typed => typed,
+                })
+            })?
         }
     };
     Ok(DecodedRequest { request, codec })

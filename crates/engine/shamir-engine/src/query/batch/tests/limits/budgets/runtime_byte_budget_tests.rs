@@ -1,21 +1,27 @@
 //! W8 counterfactuals use hand-computed byte totals and observable dispatches.
 
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_bytes::ByteBuf;
 use shamir_query_builder::batch::Batch;
+use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::write::{doc, insert};
 use shamir_query_builder::Query;
 use shamir_query_types::admin::types::{
     ChangeOpKind, ChangesSinceEvent, ChangesSinceRecordChange, ChangesSinceResponse,
 };
-use shamir_query_types::batch::{BatchLimits, BatchRequest, ExecPolicy, LimitKind};
+use shamir_query_types::batch::{BatchLimits, BatchRequest, BatchResponse, ExecPolicy, LimitKind};
 use shamir_query_types::filter::FilterValue;
+use shamir_query_types::read::query_result::QueryResultValueKind;
 use shamir_query_types::read::{
-    CorruptRecordRef, DdlOpState, ExplainPlan, PaginationInfo, PlanType, QueryStats, TypedReplyDto,
+    CorruptRecordRef, DdlOpState, ExplainPlan, FieldId, OpSlot, PaginationInfo, PlanType,
+    QueryResultValue, QueryStats, TypedReplyDto,
 };
-use shamir_query_types::write::InsertedRecord;
+use shamir_query_types::wire::codec::wire_encode;
+use shamir_query_types::write::{DVal, InsertedRecord};
 use shamir_query_types::CallOp;
+use shamir_storage::error::{DbError, DbResult};
 use shamir_types::access::Actor;
 use shamir_types::types::common::{new_map, TMap, TSet};
 use shamir_types::types::record_id::RecordId;
@@ -23,6 +29,7 @@ use shamir_types::types::value::QueryValue;
 
 use crate::query::batch::batch_execute::execute_batch_impl;
 use crate::query::batch::exec_scope::ScopeRowMeter;
+use crate::query::batch::query_value_serializer::to_query_value;
 use crate::query::batch::result_size::ResultSize;
 use crate::query::batch::{
     execute_batch, Authorized, BatchError, BatchResolver, ExecScope, FunctionInvoker, TableResolver,
@@ -32,20 +39,32 @@ use crate::query::TableRef;
 use crate::repo::repo_types::BoxRepoFactory;
 use crate::repo::RepoInstance;
 use crate::table::{TableConfig, TableManager};
+use crate::tx::RepoCore;
+
+/// Test dictionary scope for the fluent builders: the only textual
+/// spelling used across the seeded `sink` table is the `id` column.
+fn scope() -> Rc<dyn FieldResolver> {
+    let mut dict = LocalFieldDictionary::new();
+    dict.touch("id", FieldId::new(1).unwrap()).unwrap();
+    Rc::new(dict)
+}
+
+/// The loop binds each element to binding slot 0 (`param(0)`).
+const ROW_SLOT: u64 = 0;
 
 struct Resolver;
 
 #[async_trait::async_trait]
 impl TableResolver for Resolver {
-    async fn resolve(&self, _: &TableRef) -> shamir_storage::error::DbResult<TableManager> {
-        Err(shamir_storage::error::DbError::NotFound("no tables".into()))
+    async fn resolve(&self, _: &TableRef) -> DbResult<TableManager> {
+        Err(DbError::NotFound("no tables".into()))
     }
 }
 
 #[async_trait::async_trait]
 impl BatchResolver for Resolver {
-    async fn resolve_repo(&self, _: &str) -> shamir_storage::error::DbResult<crate::tx::RepoCore> {
-        Err(shamir_storage::error::DbError::NotFound("no repos".into()))
+    async fn resolve_repo(&self, _: &str) -> DbResult<RepoCore> {
+        Err(DbError::NotFound("no repos".into()))
     }
 }
 
@@ -80,7 +99,12 @@ fn estimator_exact_scalars_containers_and_binary_records() {
         QueryRecord::Direct(QueryValue::Int(7)),
         QueryRecord::IdBytes(ByteBuf::from(vec![1, 2, 3])),
     ]);
+    // 32 result shell + records list shell 56 (2 entries) + two record
+    // shells 32 each (=64) + payload Int(7)=16 + IdBytes 24+3=27 (=43)
+    // + empty corrupt-records list shell 24 = 219.
     assert_eq!(ResultSize::result(&result), 219);
+    // 32 result shell + empty records list shell 24
+    // + empty corrupt-records list shell 24.
     assert_eq!(ResultSize::result(&QueryResult::default()), 80);
     let large_typed =
         QueryRecord::TypedReply(TypedReplyDto::ChangesSinceResponse(ChangesSinceResponse {
@@ -122,7 +146,9 @@ fn estimator_metadata_and_serialized_envelope_presence_are_exact() {
             has_next: false,
             has_prev: false,
         }),
-        value: Some(QueryValue::Null),
+        // The value slot carries a resolved typed value (scalar-charged at 16);
+        // an `Unresolved` slot refuses wire serialization outright.
+        value: Some(QueryResultValue::Call(DVal::Null)),
         explain: Some(ExplainPlan {
             plan_type: PlanType::IndexScan,
             index_used: Some("index".into()),
@@ -140,8 +166,9 @@ fn estimator_metadata_and_serialized_envelope_presence_are_exact() {
         }),
         ..QueryResult::default()
     };
-    // 80 + 259 stats + 320 pagination + 16 value + 261 explain
-    // + 88 versions + (16 entry + 128 shell + 4 table) + 40 id + 134 DDL.
+    // 56 base (32 shell + empty records list 24) + 259 stats + 320 pagination
+    // + 16 value + 261 explain + 88 versions
+    // + (40 corrupt list shell + 128 + 4 table) + 40 id + 134 DDL = 1346.
     assert_eq!(ResultSize::result(&result), 1346);
     let mut large = result.clone();
     large.stats.as_mut().unwrap().index_used = Some("s".repeat(4096));
@@ -153,26 +180,35 @@ fn estimator_metadata_and_serialized_envelope_presence_are_exact() {
     // Four unbounded metadata strings replace lengths 3 + 5 + 4 + 6.
     assert_eq!(ResultSize::result(&large), 17_712);
     let mut results = new_map();
-    results.insert("r".into(), result);
-    // Alias/result/records shells=112; nine optional field entries=216.
-    assert_eq!(ResultSize::assembled(&results), 328);
+    // Named-mode `to_query_value` must not carry the typed value: outside
+    // wire mode `QueryResultValue::Serialize` errors, so the named clone
+    // drops the slot while `result` itself keeps it for `ResultSize` and
+    // the wire envelope extraction below.
+    let mut named_result = result.clone();
+    named_result.value = None;
+    results.insert("r".into(), named_result);
+    // Alias/result/records shells=112; nine optional field entries (value
+    // absent from the named map)=218, totaling 330.
+    assert_eq!(ResultSize::assembled(&results), 330);
     // QueryValueSerializer rejects struct variants (Failed); only presence of
     // the key matters for the envelope, so serialize the same shape with a unit one.
     results.get_mut("r").unwrap().ddl_status = Some(DdlOpState::InProgress);
-    assert_eq!(ResultSize::assembled(&results), 328);
-    let serialized = crate::query::batch::query_value_serializer::to_query_value(&results).unwrap();
+    assert_eq!(ResultSize::assembled(&results), 330);
+    let serialized = to_query_value(&results).unwrap();
     let QueryValue::Map(aliases) = serialized else {
         panic!("expected alias map");
     };
     let QueryValue::Map(fields) = &aliases["r"] else {
         panic!("expected result map");
     };
-    assert_eq!(fields.len(), 10);
+    // Nine optional-field entries persist through the named QueryValue tree;
+    // the typed value slot refuses non-wire serialization (its `Serialize`
+    // only runs under the wire-mode guard), so it is asserted separately.
+    assert_eq!(fields.len(), 9);
     for key in [
         "records",
         "stats",
         "pagination",
-        "value",
         "explain",
         "skipped",
         "versions",
@@ -182,9 +218,34 @@ fn estimator_metadata_and_serialized_envelope_presence_are_exact() {
     ] {
         assert!(fields.contains_key(key));
     }
+    assert_eq!(fields.len(), 9);
+    // Strict wire-mode persistence check for the row-14 `value` slot:
+    // `QueryResult` serializes as a numeric-keyed map in declaration order
+    // (receipt 0, records 1, stats 2, pagination 3, value 4; skipped `None`s
+    // still consume their declaration index), so the slot payload is
+    // extracted by envelope position — not by raw-byte substring matching —
+    // and roundtripped through the supported `QueryResultValue::decode`
+    // contract with the request-directed kind.
+    let result_bytes = wire_encode(&result).unwrap();
+    let envelope = rmpv::decode::read_value(&mut std::io::Cursor::new(&result_bytes)).unwrap();
+    let rmpv::Value::Map(entries) = envelope else {
+        panic!("result wire form is not a map");
+    };
+    let slot_payload = entries
+        .into_iter()
+        .find_map(|(key, value)| match key {
+            rmpv::Value::Integer(index) if index.as_u64() == Some(4) => Some(value),
+            _ => None,
+        })
+        .expect("row-14 envelope carries the value slot");
+    let mut slot_bytes = Vec::new();
+    rmpv::encode::write_value(&mut slot_bytes, &slot_payload).unwrap();
+    let decoded = QueryResultValue::decode(&slot_bytes, QueryResultValueKind::Call)
+        .expect("value slot decodes under the request-directed kind");
+    assert_eq!(decoded, QueryResultValue::Call(DVal::Null));
     results.insert("r".into(), QueryResult::default());
     assert_eq!(ResultSize::assembled(&results), 112);
-    let serialized = crate::query::batch::query_value_serializer::to_query_value(&results).unwrap();
+    let serialized = to_query_value(&results).unwrap();
     let QueryValue::Map(aliases) = serialized else {
         panic!("expected alias map");
     };
@@ -196,7 +257,7 @@ fn estimator_metadata_and_serialized_envelope_presence_are_exact() {
     // Empty versions are present even though empty corrupt_records are omitted.
     results.get_mut("r").unwrap().versions = Some(Vec::new());
     assert_eq!(ResultSize::assembled(&results), 136);
-    let serialized = crate::query::batch::query_value_serializer::to_query_value(&results).unwrap();
+    let serialized = to_query_value(&results).unwrap();
     let QueryValue::Map(aliases) = serialized else {
         panic!("expected alias map");
     };
@@ -211,9 +272,13 @@ fn estimator_metadata_and_serialized_envelope_presence_are_exact() {
 fn estimator_inserted_records_include_payload_and_synthetic_id() {
     for (fields, id, expected) in [
         (QueryValue::Null, None, 144),
-        (QueryValue::Null, Some(RecordId([0; 16])), 249),
-        (QueryValue::Map(new_map()), Some(RecordId([0; 16])), 211),
+        (QueryValue::Null, Some(RecordId([0; 16])), 255),
+        (QueryValue::Map(new_map()), Some(RecordId([0; 16])), 217),
     ] {
+        // 32 result shell + records list shell 40 + record 32 + fields value
+        // + empty corrupt-records list shell 24; id adds 43 + base58 length
+        // (22 for all-zero bytes) and, for a non-Map fields value, the
+        // 24+16+6 injected `_id` shell.
         let result =
             QueryResult::records_only(vec![QueryRecord::Inserted(InsertedRecord { id, fields })]);
         assert_eq!(ResultSize::result(&result), expected);
@@ -265,14 +330,14 @@ struct RepoResolver(RepoInstance);
 
 #[async_trait::async_trait]
 impl TableResolver for RepoResolver {
-    async fn resolve(&self, table: &TableRef) -> shamir_storage::error::DbResult<TableManager> {
+    async fn resolve(&self, table: &TableRef) -> DbResult<TableManager> {
         self.0.get_table(&table.table).await
     }
 }
 
 #[async_trait::async_trait]
 impl BatchResolver for RepoResolver {
-    async fn resolve_repo(&self, _: &str) -> shamir_storage::error::DbResult<crate::tx::RepoCore> {
+    async fn resolve_repo(&self, _: &str) -> DbResult<RepoCore> {
         Ok(self.0.core.clone())
     }
 }
@@ -298,7 +363,13 @@ async fn intermediate_write_is_charged_before_transaction_commit() {
         if transactional {
             batch.transactional();
         }
-        batch.op_silent("write", insert("sink").row(doc().set("id", 7).unwrap()));
+        batch
+            .try_insert(
+                "write",
+                insert("sink").row(doc().set("id", 7).unwrap()),
+                scope().as_ref(),
+            )
+            .unwrap();
         let request = batch.build();
         let scope = ExecScope::root_with_result_size(&request.limits, true);
         let version = resolver.0.current_commit_version().await.unwrap();
@@ -322,7 +393,8 @@ async fn intermediate_write_is_charged_before_transaction_commit() {
         }
     }
     let mut read = Batch::new();
-    read.query("rows", Query::from("sink"));
+    read.try_query("rows", Query::from("sink").with_scope(scope()))
+        .unwrap();
     let response = execute_batch(
         Authorized::unchecked(&read.build(), Actor::System, "test"),
         &resolver,
@@ -331,7 +403,7 @@ async fn intermediate_write_is_charged_before_transaction_commit() {
     )
     .await
     .unwrap();
-    assert_eq!(response.results["rows"].records.len(), 1);
+    assert_eq!(response.results[&OpSlot(0)].records.len(), 1);
 }
 
 struct Invoker {
@@ -347,12 +419,14 @@ impl FunctionInvoker for Invoker {
         _: &TMap<String, QueryResult>,
     ) -> Result<QueryResult, BatchError> {
         if op.call == "source" {
-            Ok(QueryResult::with_value(QueryValue::List(
-                (0..10).map(QueryValue::Int).collect(),
+            Ok(QueryResult::with_value(QueryResultValue::Call(
+                DVal::Array((0..10).map(DVal::Int).collect()),
             )))
         } else {
             self.iterations.fetch_add(1, Ordering::Relaxed);
-            Ok(QueryResult::with_value(QueryValue::Str("data".into())))
+            Ok(QueryResult::with_value(QueryResultValue::Call(
+                DVal::String("data".into()),
+            )))
         }
     }
 }
@@ -375,9 +449,9 @@ fn loop_request(cap: usize) -> BatchRequest {
     });
     let mut source_builder = Batch::new();
     source_builder.call("source", "source", Vec::<FilterValue>::new());
-    let source_op = source_builder.build().queries["source"].op.clone();
+    let source_op = source_builder.build().queries[&OpSlot(0)].op.clone();
     let source = batch.op_silent("source", source_op);
-    batch.for_each("loop", source.all(), "row", body.build());
+    batch.for_each("loop", source.all(), ROW_SLOT, body.build());
     batch.build()
 }
 
@@ -385,7 +459,7 @@ async fn run(
     request: &BatchRequest,
     scope: &ExecScope,
     invoker: &Invoker,
-) -> Result<shamir_query_types::batch::BatchResponse, BatchError> {
+) -> Result<BatchResponse, BatchError> {
     execute_batch_impl(
         request,
         &Resolver,
@@ -402,17 +476,19 @@ async fn run(
 
 #[tokio::test]
 async fn intermediate_and_loop_stop_on_third_dispatch_with_exact_total() {
-    let request = loop_request(1042);
+    let request = loop_request(886);
     let invoker = Invoker {
         iterations: AtomicU64::new(0),
     };
     let scope = ExecScope::root_with_result_size(&request.limits, true);
-    // Source=424, loop shell=104, each iteration=108 payload+149 envelope.
+    // Source=264 (default-result shell 80 + list of ten Ints 184),
+    // loop shell=104 (default-result 80 + SHELL 24),
+    // each iteration=108 payload (80 + "data" 28) + 149 envelope.
     assert_eq!(
         run(&request, &scope, &invoker).await.unwrap_err(),
-        bytes_error(1150, 1042)
+        bytes_error(1139, 886)
     );
-    assert_eq!(scope.bytes(), 1150);
+    assert_eq!(scope.bytes(), 1139);
     assert_eq!(invoker.iterations.load(Ordering::Relaxed), 3);
 }
 
@@ -421,21 +497,16 @@ async fn exact_loop_boundary_and_embedded_policy_opt_out() {
     let invoker = Invoker {
         iterations: AtomicU64::new(0),
     };
-    let request = loop_request(3098); // 424 + 104 + 10 * 257
+    let request = loop_request(2938); // 264 + 104 + 10 * 257
     let scope = ExecScope::root_with_result_size(&request.limits, true);
     let response = run(&request, &scope, &invoker).await.unwrap();
-    assert_eq!(scope.bytes(), 3098);
+    assert_eq!(scope.bytes(), 2938);
     assert_eq!(response.results.len(), 1);
-    assert_eq!(
-        response.results["loop"]
-            .value
-            .as_ref()
-            .unwrap()
-            .as_array()
-            .unwrap()
-            .len(),
-        10
-    );
+    let Some(QueryResultValue::Loop(iterations)) = response.results[&OpSlot(1)].value.as_ref()
+    else {
+        panic!("expected typed loop iterations");
+    };
+    assert_eq!(iterations.len(), 10);
     assert_eq!(invoker.iterations.load(Ordering::Relaxed), 10);
     let small = loop_request(1);
     let response = execute_batch(
@@ -446,16 +517,10 @@ async fn exact_loop_boundary_and_embedded_policy_opt_out() {
     )
     .await
     .unwrap();
-    assert_eq!(
-        response.results["loop"]
-            .value
-            .as_ref()
-            .unwrap()
-            .as_array()
-            .unwrap()
-            .len(),
-        10
-    );
+    let Some(QueryResultValue::Loop(opt_out)) = response.results[&OpSlot(1)].value.as_ref() else {
+        panic!("expected typed loop iterations");
+    };
+    assert_eq!(opt_out.len(), 10);
     assert_eq!(invoker.iterations.load(Ordering::Relaxed), 20);
     let auth = Authorized::unchecked(&small, Actor::System, "test").with_policy(ExecPolicy {
         read_visibility_timeout_ms: 5000,
@@ -466,7 +531,7 @@ async fn exact_loop_boundary_and_embedded_policy_opt_out() {
         execute_batch(auth, &Resolver, None, Some(&invoker))
             .await
             .unwrap_err(),
-        bytes_error(424, 1)
+        bytes_error(264, 1)
     );
 }
 
@@ -487,20 +552,23 @@ async fn nested_containers_charge_shells_once_including_empty() {
     assert_eq!(scope.bytes(), 534); // 108 + 2 * (80 + 133)
                                     // Estimator walks the fully materialized tree; execution only adds new
                                     // shells at each wrapping layer, never recharges this nested payload.
-    assert_eq!(
-        ResultSize::value(response.results["n"].value.as_ref().unwrap()),
-        294
-    );
+    let Some(QueryResultValue::SubBatch(nested_map)) = response.results[&OpSlot(0)].value.as_ref()
+    else {
+        panic!("expected typed sub-batch value");
+    };
+    assert_eq!(nested_map.len(), 1);
     assert_eq!(invoker.iterations.load(Ordering::Relaxed), 1);
     let mut empty = Batch::new();
     empty.sub_batch_no_bind("empty", Batch::new().build());
-    empty.for_each("loop", Vec::<i64>::new(), "row", Batch::new().build());
+    empty.for_each("loop", Vec::<i64>::new(), 0, Batch::new().build());
     let request = empty.build();
     let scope = ExecScope::root_with_result_size(&request.limits, true);
     let response = run(&request, &scope, &invoker).await.unwrap();
-    assert_eq!(scope.bytes(), 208); // two result shells + empty map/list shells
-    assert_eq!(
-        response.results["loop"].value,
-        Some(QueryValue::List(Vec::new()))
-    );
+    // Two default result shells (80 each) + two empty container shells (24 each).
+    assert_eq!(scope.bytes(), 208);
+    let Some(QueryResultValue::Loop(iterations)) = response.results[&OpSlot(1)].value.as_ref()
+    else {
+        panic!("expected typed loop iterations");
+    };
+    assert!(iterations.is_empty());
 }

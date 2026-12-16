@@ -7,6 +7,7 @@ use crate::query::batch::{BatchError, BatchOp, BatchPlan, BatchRequest, QueryEnt
 use crate::query::read::QueryResult;
 use crate::query::write::WriteResult;
 use shamir_query_types::batch::{ResultEncoding, TransactionInfo, VisibilityWait};
+use shamir_query_types::read::OpSlot;
 use shamir_types::access::Actor;
 use shamir_types::core::interner::Interner;
 use shamir_types::types::common::{new_map_wc, TMap};
@@ -18,7 +19,7 @@ impl QueryRunner<'_> {
         &mut self,
         alias: &str,
         entry: &QueryEntry,
-        refs: &TMap<String, QueryResult>,
+        refs: &TMap<u64, QueryResult>,
     ) -> Result<QueryResult, BatchError> {
         let started = std::time::Instant::now();
         // Boxed: the per-op future is large and must not be copied by value
@@ -31,9 +32,9 @@ impl QueryRunner<'_> {
 }
 
 pub(in crate::query::batch) fn filter(
-    mut results: TMap<String, QueryResult>,
+    mut results: TMap<OpSlot, QueryResult>,
     request: &BatchRequest,
-) -> TMap<String, QueryResult> {
+) -> TMap<OpSlot, QueryResult> {
     for (alias, result) in &mut results {
         let selected = request.return_only.as_ref().map_or_else(
             || request.return_all || request.queries.get(alias).is_some_and(|e| e.return_result),
@@ -51,11 +52,11 @@ pub(in crate::query::batch) fn filter(
 }
 
 pub(in crate::query::batch) fn stamp(
-    mut results: TMap<String, QueryResult>,
-    queries: &TMap<String, QueryEntry>,
+    mut results: TMap<OpSlot, QueryResult>,
+    queries: &TMap<OpSlot, QueryEntry>,
     info: &TransactionInfo,
     depth: usize,
-) -> TMap<String, QueryResult> {
+) -> TMap<OpSlot, QueryResult> {
     if depth > 0 {
         for (alias, result) in &mut results {
             if !result.skipped && queries.get(alias).is_some_and(|e| e.op.is_write()) {
@@ -74,11 +75,11 @@ pub(in crate::query::batch) fn attach(
     encoding: ResultEncoding,
     interner: &Interner,
     receipt: TransactionInfo,
-) -> QueryResult {
-    QueryResult {
+) -> Result<QueryResult, BatchError> {
+    Ok(QueryResult {
         receipt: Some(receipt),
-        ..write_result_to_query_result_with_encoding(value, encoding, interner)
-    }
+        ..write_result_to_query_result_with_encoding(value, encoding, interner)?
+    })
 }
 
 /// Receipt-bearing non-transactional dispatch. Only pending receipts require
@@ -86,44 +87,54 @@ pub(in crate::query::batch) fn attach(
 #[allow(clippy::too_many_arguments)]
 pub(in crate::query::batch) async fn execute_plan(
     plan: &mut BatchPlan,
-    queries: &TMap<String, QueryEntry>,
+    queries: &TMap<OpSlot, QueryEntry>,
     resolver: &dyn BatchResolver,
     admin: Option<&dyn AdminExecutor>,
     invoker: Option<&dyn FunctionInvoker>,
     actor: &Actor,
     db_name: &str,
     depth: usize,
-    params: &TMap<String, QueryValue>,
+    params: &TMap<u64, QueryValue>,
     encoding: ResultEncoding,
     scope: &ExecScope,
     wait: Option<VisibilityWait>,
-) -> Result<TMap<String, QueryResult>, BatchError> {
-    let mut results: TMap<String, QueryResult> = new_map_wc(queries.len());
+) -> Result<TMap<OpSlot, QueryResult>, BatchError> {
+    let mut results: TMap<u64, QueryResult> = new_map_wc(queries.len());
     for stage in &plan.stages {
         for alias in stage {
             scope.check()?;
+            let alias_str = alias.0.to_string();
             let entry = queries.get(alias).ok_or_else(|| {
-                BatchError::query_coded(alias, "validation", "query entry not found")
+                BatchError::query_coded(alias_str.as_str(), "validation", "query entry not found")
             })?;
             let deps = plan.edge_provenance.get(alias);
             let failed_dependency = deps.and_then(|deps| {
                 deps.iter()
                     .filter(|(_, kind)| kind.is_data_flow())
-                    .find_map(|(alias, _)| results.get(alias).and_then(super::dependency::failure))
+                    .find_map(|(alias, _)| {
+                        results.get(&alias.0).and_then(super::dependency::failure)
+                    })
             });
-            let refs = build_resolved_refs(&results, deps);
+            let deps_u64 = deps.map(|deps| {
+                let mut view = new_map_wc(deps.len());
+                for (dep, kind) in deps {
+                    view.insert(dep.0, *kind);
+                }
+                view
+            });
+            let refs = build_resolved_refs(&results, deps_u64.as_ref());
             if let Some(position) = failed_dependency {
                 let result = super::dependency::failure_result(position)?;
                 if scope.enforce_result_size() {
                     scope.charge_bytes(ResultSize::result(&result))?;
                 }
-                results.insert(alias.clone(), result);
+                results.insert(alias.0, result);
                 continue;
             }
             if resolve_skip(
                 entry,
                 &results,
-                deps,
+                deps_u64.as_ref(),
                 &refs,
                 params,
                 resolver.scalar_resolver(),
@@ -132,15 +143,16 @@ pub(in crate::query::batch) async fn execute_plan(
                 if scope.enforce_result_size() {
                     scope.charge_bytes(ResultSize::result(&result))?;
                 }
-                results.insert(alias.clone(), result);
+                results.insert(alias.0, result);
                 continue;
             }
             // Caller-reconcile contract: a pending commit never provides a
             // visibility fence. Fail just this read; independent aliases continue.
             let write_dependency = if matches!(&entry.op, BatchOp::Read(_)) {
                 deps.and_then(|deps| {
-                    deps.keys()
-                        .find_map(|alias| results.get(alias).and_then(super::dependency::pending))
+                    deps.keys().find_map(|alias| {
+                        results.get(&alias.0).and_then(super::dependency::pending)
+                    })
                 })
             } else {
                 None
@@ -151,7 +163,7 @@ pub(in crate::query::batch) async fn execute_plan(
                 if scope.enforce_result_size() {
                     scope.charge_bytes(ResultSize::result(&result))?;
                 }
-                results.insert(alias.clone(), result);
+                results.insert(alias.0, result);
                 continue;
             }
             scope.charge_work(1)?;
@@ -168,13 +180,16 @@ pub(in crate::query::batch) async fn execute_plan(
                 scope,
                 pending_shape: None,
             };
-            let _guard = crate::query::batch::op_watchdog::register_op_watchdog(alias);
+            let _guard = crate::query::batch::op_watchdog::register_op_watchdog(&alias_str);
             let started = std::time::Instant::now();
-            let outcome = runner.run_with_wait(alias, entry, &refs, wait).await;
+            let outcome = runner.run_with_wait(&alias_str, entry, &refs, wait).await;
             runner.observe_op(entry, started.elapsed(), outcome.as_ref().err());
             let result = outcome?;
             if started.elapsed() > std::time::Duration::from_secs(1) {
-                log::warn!("batch op '{alias}' exceeded the one-second slow-op threshold");
+                log::warn!(
+                    "batch op '{}' exceeded the one-second slow-op threshold",
+                    alias_str
+                );
             }
             if scope.enforce_result_size()
                 && !matches!(
@@ -187,8 +202,12 @@ pub(in crate::query::batch) async fn execute_plan(
             if let (Some(table), Some(receipt)) = (entry.op.table_ref(), &result.receipt) {
                 super::dependency::record(&table.repo, receipt);
             }
-            results.insert(alias.clone(), result);
+            results.insert(alias.0, result);
         }
     }
-    Ok(results)
+    let mut slot_results = new_map_wc(results.len());
+    for (slot, result) in results {
+        slot_results.insert(OpSlot(slot), result);
+    }
+    Ok(slot_results)
 }
