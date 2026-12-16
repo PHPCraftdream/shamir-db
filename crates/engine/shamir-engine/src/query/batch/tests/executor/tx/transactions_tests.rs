@@ -1,13 +1,14 @@
 //! Tests for transactional batch execution (SI happy path, TxOutcome mapping).
 
+use std::rc::Rc;
+
 use shamir_query_builder::batch::Batch;
-use shamir_query_builder::dict::{DictError, FieldResolver};
-use shamir_query_builder::write;
-use shamir_query_builder::write::doc;
+use shamir_query_builder::write::{self, doc, LocalFieldDictionary};
 use shamir_query_types::batch::TransactionStatus;
 use shamir_query_types::read::FieldId;
 use shamir_query_types::wire::{WireFault, WireFaultCode};
 use shamir_types::access::Actor;
+use shamir_types::core::interner::TouchInd;
 
 use crate::query::batch::execute_batch_unchecked as execute_batch;
 
@@ -15,24 +16,20 @@ use super::super::common::TxTestResolver;
 
 // ── field-id dictionary scope ───────────────────────────────────────
 
-/// Deterministic test dictionary: every spelling maps to a stable nonzero
-/// `FieldId` (FNV-1a), mirroring a repo-published dump without network I/O.
-#[derive(Debug, Clone, Copy, Default)]
-struct UsersDict;
-
-fn fid(name: &str) -> FieldId {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in name.bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    FieldId::new(hash).expect("FNV-1a hash must be nonzero")
-}
-
-impl FieldResolver for UsersDict {
-    fn field(&self, name: &str) -> Result<FieldId, DictError> {
-        Ok(fid(name))
-    }
+/// Builds a per-repo `LocalFieldDictionary` from the REAL `users` table
+/// interner: touches/persists only the `name` spelling the test writes and
+/// publishes its interner key id as the `FieldId` scope.
+async fn users_interner_scope(repo: &crate::repo::RepoInstance) -> Rc<LocalFieldDictionary> {
+    let tbl = repo.get_table("users").await.unwrap();
+    let interner = tbl.interner().get().await.unwrap();
+    let mut dict = LocalFieldDictionary::new();
+    let id = match interner.touch_ind("name").unwrap() {
+        TouchInd::Exists(k) | TouchInd::New(k) => k.id(),
+    };
+    dict.touch("name", FieldId::new(id).expect("interner ids are nonzero"))
+        .expect("valid field id");
+    tbl.interner().persist().await.unwrap();
+    Rc::new(dict)
 }
 
 // ============================================================================
@@ -52,6 +49,8 @@ async fn execute_batch_transactional_si_happy_path() {
     .await
     .unwrap();
 
+    let scope = users_interner_scope(&repo).await;
+
     let resolver = TxTestResolver { repo: repo.clone() };
 
     let mut b = Batch::new();
@@ -62,7 +61,7 @@ async fn execute_batch_transactional_si_happy_path() {
         write::insert("users")
             .row(doc().set("name", "alice").unwrap())
             .row(doc().set("name", "bob").unwrap()),
-        &UsersDict,
+        scope.as_ref(),
     )
     .unwrap();
     let request = b.build();

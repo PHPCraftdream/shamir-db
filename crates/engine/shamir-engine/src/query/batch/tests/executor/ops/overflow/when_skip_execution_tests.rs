@@ -4,11 +4,25 @@
 //! Shared fixtures (`users_scope`, `target`) and imports come from the
 //! parent module via `use super::*;`.
 
+use futures::StreamExt;
+use shamir_query_types::batch::{BatchOp, BatchRequest};
+use shamir_query_types::ops::batch::TransactionStatus;
+use shamir_query_types::ops::write::InsertOp;
 use super::*;
 
 // ============================================================================
 // `when` execution / skip basics
 // ============================================================================
+
+// fluent `Insert` has no `IntoBatchOp` conversion, so every op-site
+// pre-lowers the builder through the fixture scope into a wire `InsertOp`
+// before registration.
+fn insert_op(scope: &dyn FieldResolver, name: &str) -> InsertOp {
+    write::insert("users")
+        .row(doc().set("name", name).unwrap())
+        .build(scope)
+        .expect("insert lowers in interner-backed test scope")
+}
 
 /// A `when` that evaluates to `true` (against the empty synthetic record)
 /// executes the op normally: `skipped: false`, real records.
@@ -18,9 +32,9 @@ async fn switch_without_cases_executes_default_exactly_once() {
     let scope = users_scope(&resolver.db).await;
     let mut batch = Batch::new();
     batch.id(1);
-    let cases: Vec<(&str, Filter, shamir_query_types::batch::BatchOp)> = Vec::new();
-    let default = write::insert("users").row(doc().set("name", "switch-default").unwrap());
-    let handles = batch.switch(cases, ("default", default));
+    let cases: Vec<(&str, Filter, BatchOp)> = Vec::new();
+    let default_op = insert_op(&scope, "switch-default");
+    let handles = batch.switch(cases, ("default", default_op));
     assert_eq!(handles.len(), 1);
     let default = &handles[0];
     let request = batch.try_build().unwrap();
@@ -98,10 +112,7 @@ async fn when_false_skips_op() {
     // the skip observable, not just "coincidentally empty").
     let mut seed = Batch::new();
     seed.id(1);
-    seed.op_silent(
-        "seed",
-        write::insert("users").row(doc().set("name", "Alice").unwrap()),
-    );
+    seed.op_silent("seed", insert_op(&scope, "Alice"));
     let seed_req = seed.build();
     execute_batch(&seed_req, &resolver, None, None, Actor::System, "test")
         .await
@@ -155,13 +166,16 @@ async fn cascade_skip_propagates_through_dataflow_edge() {
     seed.id(1);
     seed.op_silent(
         "seed",
-        write::insert("users").row(
-            doc()
-                .set("name", "Alice")
-                .unwrap()
-                .set("status", "active")
-                .unwrap(),
-        ),
+        write::insert("users")
+            .row(
+                doc()
+                    .set("name", "Alice")
+                    .unwrap()
+                    .set("status", "active")
+                    .unwrap(),
+            )
+            .build(&scope)
+            .expect("seed insert lowers in interner-backed test scope"),
     );
     let seed_req = seed.build();
     execute_batch(&seed_req, &resolver, None, None, Actor::System, "test")
@@ -229,13 +243,16 @@ async fn after_only_dependency_on_skipped_alias_does_not_cascade() {
     seed.id(1);
     seed.op_silent(
         "seed",
-        write::insert("users").row(
-            doc()
-                .set("name", "Alice")
-                .unwrap()
-                .set("status", "active")
-                .unwrap(),
-        ),
+        write::insert("users")
+            .row(
+                doc()
+                    .set("name", "Alice")
+                    .unwrap()
+                    .set("status", "active")
+                    .unwrap(),
+            )
+            .build(&scope)
+            .expect("seed insert lowers in interner-backed test scope"),
     );
     let seed_req = seed.build();
     execute_batch(&seed_req, &resolver, None, None, Actor::System, "test")
@@ -256,13 +273,16 @@ async fn after_only_dependency_on_skipped_alias_does_not_cascade() {
     // Explicit-only edge.
     let marker = b.op_silent(
         "marker",
-        write::insert("users").row(
-            doc()
-                .set("name", "Marker")
-                .unwrap()
-                .set("status", "marker")
-                .unwrap(),
-        ),
+        write::insert("users")
+            .row(
+                doc()
+                    .set("name", "Marker")
+                    .unwrap()
+                    .set("status", "marker")
+                    .unwrap(),
+            )
+            .build(&scope)
+            .expect("marker insert lowers in interner-backed test scope"),
     );
     b.after(&marker, &a);
     b.when(
@@ -304,8 +324,6 @@ async fn after_only_dependency_on_skipped_alias_does_not_cascade() {
 /// unconditional sibling insert that actually ran).
 #[tokio::test]
 async fn skipped_write_inside_transactional_batch_has_no_side_effect_on_commit() {
-    use futures::StreamExt;
-
     let factory = crate::repo::repo_types::BoxRepoFactory::in_memory();
     let repo = crate::repo::RepoInstance::from_factory(
         "test".into(),
@@ -316,43 +334,38 @@ async fn skipped_write_inside_transactional_batch_has_no_side_effect_on_commit()
     .unwrap();
     let resolver = TxTestResolver { repo: repo.clone() };
 
-    // Touch the guard spelling in this repo's interner so the `when`
-    // target carries a valid numeric FieldId (it still never matches the
-    // empty synthetic record).
+    // Interner-backed scope for this repo's `users` table: publishes the
+    // fields used by the inserts plus the guard-only spelling
+    // (`never_present`) as a real `LocalFieldDictionary` — the guard target
+    // and every query read bind through it (it never matches the empty
+    // synthetic record).
     let table = repo.get_table("users").await.unwrap();
     let interner = table.interner().get().await.unwrap();
-    interner
-        .touch_ind("never_present")
-        .expect("interner touch succeeds");
-    let guard_id = interner
-        .get_ind("never_present")
-        .expect("field was interned")
-        .id();
-    let dict = LocalFieldDictionary::new();
-    dict.touch(
-        "never_present",
-        FieldId::new(guard_id).expect("interner ids are nonzero"),
-    )
-    .expect("valid field id");
-    let guard_scope: Rc<dyn FieldResolver> = Rc::new(dict);
+    let mut dict = LocalFieldDictionary::new();
+    for name in ["name", "status", "never_present"] {
+        interner
+            .touch_ind(name)
+            .expect("interner touch succeeds");
+        let id = interner
+            .get_ind(name)
+            .expect("field was interned")
+            .id();
+        dict.touch(name, FieldId::new(id).expect("interner ids are nonzero"))
+            .expect("valid field id");
+    }
+    let scope: Rc<dyn FieldResolver> = Rc::new(dict);
 
     let mut b = Batch::new();
     b.id(1);
     b.transactional();
-    b.op_silent(
-        "unconditional",
-        write::insert("users").row(doc().set("name", "always").unwrap()),
-    );
-    let guarded = b.op_silent(
-        "guarded",
-        write::insert("users").row(doc().set("name", "never").unwrap()),
-    );
+    b.op_silent("unconditional", insert_op(&scope, "always"));
+    let guarded = b.op_silent("guarded", insert_op(&scope, "never"));
     // `IsNotNull` on a field that never exists on the empty synthetic
     // record evaluates false — guards this insert off.
     b.when(
         &guarded,
         Filter::IsNotNull {
-            field: target(&*guard_scope, "never_present"),
+            field: target(&*scope, "never_present"),
         },
     );
     let req = b.build();
@@ -362,7 +375,7 @@ async fn skipped_write_inside_transactional_batch_has_no_side_effect_on_commit()
         .unwrap();
 
     let info = resp.transaction.expect("transaction info present");
-    assert_eq!(info.status, "committed", "commit must succeed cleanly");
+    assert_eq!(info.status, TransactionStatus::Committed, "commit must succeed cleanly");
     assert!(
         resp.results[&OpSlot(guarded.slot())].skipped,
         "the guarded insert must be marked skipped"
@@ -416,7 +429,10 @@ async fn when_false_on_sub_batch_alias_skips_entire_inner_recursion() {
     inner.id(99);
     inner.op_silent(
         "inner_insert",
-        write::insert("users").row(doc().set("name", "from-sub-batch").unwrap()),
+        write::insert("users")
+            .row(doc().set("name", "from-sub-batch").unwrap())
+            .build(&scope)
+            .expect("inner insert lowers in interner-backed test scope"),
     );
     let inner_req = inner.build();
 
@@ -478,13 +494,16 @@ async fn after_edge_from_skipped_alias_combined_with_own_independent_when() {
     seed.id(1);
     seed.op_silent(
         "seed",
-        write::insert("users").row(
-            doc()
-                .set("name", "Alice")
-                .unwrap()
-                .set("status", "active")
-                .unwrap(),
-        ),
+        write::insert("users")
+            .row(
+                doc()
+                    .set("name", "Alice")
+                    .unwrap()
+                    .set("status", "active")
+                    .unwrap(),
+            )
+            .build(&scope)
+            .expect("seed insert lowers in interner-backed test scope"),
     );
     let seed_req = seed.build();
     execute_batch(&seed_req, &resolver, None, None, Actor::System, "test")
@@ -505,13 +524,16 @@ async fn after_edge_from_skipped_alias_combined_with_own_independent_when() {
     // AND its own independent `when`.
     let b_op = b.op_silent(
         "b_op",
-        write::insert("users").row(
-            doc()
-                .set("name", "B")
-                .unwrap()
-                .set("status", "b-marker")
-                .unwrap(),
-        ),
+        write::insert("users")
+            .row(
+                doc()
+                    .set("name", "B")
+                    .unwrap()
+                    .set("status", "b-marker")
+                    .unwrap(),
+            )
+            .build(&scope)
+            .expect("b_op insert lowers in interner-backed test scope"),
     );
     b.after(&b_op, &a);
     // Force `a` to be skipped; `b_op`'s own `when` is TRUE (independent of `a`).
@@ -559,7 +581,7 @@ async fn after_edge_from_skipped_alias_combined_with_own_independent_when() {
 /// its own guard (not merely "because a was skipped").
 async fn seed_req_for_after_own_when_false(
     resolver: &TestResolver,
-) -> shamir_query_types::batch::BatchRequest {
+) -> BatchRequest {
     let scope = users_scope(&resolver.db).await;
     let mut b = Batch::new();
     b.id(3);
@@ -573,13 +595,16 @@ async fn seed_req_for_after_own_when_false(
         .expect("a lowers in interner-backed test scope");
     let b_op = b.op_silent(
         "b_op",
-        write::insert("users").row(
-            doc()
-                .set("name", "B2")
-                .unwrap()
-                .set("status", "b-marker2")
-                .unwrap(),
-        ),
+        write::insert("users")
+            .row(
+                doc()
+                    .set("name", "B2")
+                    .unwrap()
+                    .set("status", "b-marker2")
+                    .unwrap(),
+            )
+            .build(&scope)
+            .expect("b_op insert lowers in interner-backed test scope"),
     );
     b.after(&b_op, &a);
     b.when(

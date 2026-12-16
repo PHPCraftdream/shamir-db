@@ -1,49 +1,49 @@
 //! End-to-end row counter coverage through the batch resolver boundary.
 
+use std::rc::Rc;
+
 use shamir_query_builder::batch::Batch;
-use shamir_query_builder::dict::{DictError, FieldResolver};
 use shamir_query_builder::query::Query;
 use shamir_query_builder::select;
-use shamir_query_builder::write;
-use shamir_query_builder::write::doc;
+use shamir_query_builder::write::{self, doc, LocalFieldDictionary};
 use shamir_query_types::read::{FieldId, OpSlot};
 use shamir_types::access::Actor;
+use shamir_types::core::interner::TouchInd;
 
 use super::super::common::setup_metrics_resolver;
 use crate::query::batch::execute_batch_unchecked as execute_batch;
 
-/// Deterministic test dictionary: every spelling maps to a stable nonzero
-/// `FieldId` (FNV-1a), mirroring a repo-published dump without network I/O.
-#[derive(Debug, Clone, Copy, Default)]
-struct TestDict;
-
-fn fid(name: &str) -> FieldId {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in name.bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+/// Field scope built from the REAL `users` table interner: every spelling the
+/// test writes or queries is touched there first, so builder-issued `FieldId`s
+/// match the ids the repo actually registers (persisted for the encode path).
+async fn users_interner_scope(
+    repo: &crate::repo::RepoInstance,
+    names: &[&str],
+) -> Rc<LocalFieldDictionary> {
+    let tbl = repo.get_table("users").await.unwrap();
+    let interner = tbl.interner().get().await.unwrap();
+    let mut dict = LocalFieldDictionary::new();
+    for name in names {
+        let id = match interner.touch_ind(name).unwrap() {
+            TouchInd::Exists(k) | TouchInd::New(k) => k.id(),
+        };
+        dict.touch(name, FieldId::new(id).expect("interner ids are nonzero"))
+            .expect("valid field id");
     }
-    FieldId::new(hash).expect("FNV-1a hash must be nonzero")
+    tbl.interner().persist().await.unwrap();
+    Rc::new(dict)
 }
 
-impl FieldResolver for TestDict {
-    fn field(&self, name: &str) -> Result<FieldId, DictError> {
-        Ok(fid(name))
-    }
-}
-
-fn scope() -> std::rc::Rc<dyn FieldResolver> {
-    std::rc::Rc::new(TestDict)
-}
-
-/// A fresh query bound to the test dictionary scope.
-fn q(table: &str) -> Query {
-    Query::from(table).with_scope(scope())
+/// A fresh query bound to the interner-sourced dictionary scope.
+fn q(table: &str, scope: Rc<LocalFieldDictionary>) -> Query {
+    Query::from(table).with_scope(scope)
 }
 
 #[tokio::test]
 async fn rows_viewed_and_returned_follow_actual_read_work() {
     let resolver = setup_metrics_resolver().await;
+    let repo = resolver.db.get_repo(&resolver.repo).unwrap();
+    let scope = users_interner_scope(&repo, &["active", "age"]).await;
 
     let mut seed = Batch::new();
     seed.id(1);
@@ -53,7 +53,7 @@ async fn rows_viewed_and_returned_follow_actual_read_work() {
             .row(doc().set("active", true).unwrap().set("age", 10).unwrap())
             .row(doc().set("active", true).unwrap().set("age", 20).unwrap())
             .row(doc().set("active", false).unwrap().set("age", 30).unwrap()),
-        &TestDict,
+        scope.as_ref(),
     )
     .unwrap();
     execute_batch(&seed.build(), &resolver, None, None, Actor::System, "test")
@@ -63,12 +63,12 @@ async fn rows_viewed_and_returned_follow_actual_read_work() {
     let mut reads = Batch::new();
     reads.id(2);
     reads
-        .try_query("page", q("users").count_total(true).limit(1))
+        .try_query("page", q("users", scope.clone()).count_total(true).limit(1))
         .unwrap();
     reads
         .try_query(
             "count",
-            q("users").select([select::count_all("n")]),
+            q("users", scope.clone()).select([select::count_all("n")]),
         )
         .unwrap();
     let response = execute_batch(&reads.build(), &resolver, None, None, Actor::System, "test")

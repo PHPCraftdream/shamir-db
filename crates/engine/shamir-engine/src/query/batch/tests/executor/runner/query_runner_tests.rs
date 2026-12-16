@@ -1,14 +1,16 @@
 //! Tests for the `QueryRunner` struct (tx: None path).
 
+use std::rc::Rc;
+
 use shamir_query_builder::batch::Batch;
-use shamir_query_builder::dict::{DictError, FieldResolver};
+use shamir_query_builder::dict::FieldResolver;
 use shamir_query_builder::query::Query;
-use shamir_query_builder::write;
-use shamir_query_builder::write::doc;
+use shamir_query_builder::write::{self, doc, LocalFieldDictionary};
 use shamir_query_types::batch::{BatchLimits, EdgeKind, ResultEncoding};
 use shamir_query_types::read::{FieldId, OpSlot};
 use shamir_types::access::Actor;
 use shamir_types::codecs::interned::record_view_to_query_value;
+use shamir_types::core::interner::TouchInd;
 use shamir_types::record_view::RecordView;
 use shamir_types::types::common::new_map;
 
@@ -18,33 +20,36 @@ use crate::query::read::{QueryRecord, QueryResult};
 
 use super::super::common::setup_resolver;
 
-/// Deterministic test dictionary: every spelling maps to a stable nonzero
-/// `FieldId` (FNV-1a), mirroring a repo-published dump without network I/O.
-#[derive(Debug, Clone, Copy, Default)]
-struct TestDict;
-
-fn fid(name: &str) -> FieldId {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in name.bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+/// Field scope built from the REAL `users` table interner: every spelling the
+/// test writes or queries is touched there first, so builder-issued `FieldId`s
+/// match the ids the repo actually registers (persisted for the encode path).
+async fn users_interner_scope(
+    repo: &crate::repo::RepoInstance,
+    names: &[&str],
+) -> Rc<LocalFieldDictionary> {
+    let tbl = repo.get_table("users").await.unwrap();
+    let interner = tbl.interner().get().await.unwrap();
+    let mut dict = LocalFieldDictionary::new();
+    for name in names {
+        let id = match interner.touch_ind(name).unwrap() {
+            TouchInd::Exists(k) | TouchInd::New(k) => k.id(),
+        };
+        dict.touch(name, FieldId::new(id).expect("interner ids are nonzero"))
+            .expect("valid field id");
     }
-    FieldId::new(hash).expect("FNV-1a hash must be nonzero")
+    tbl.interner().persist().await.unwrap();
+    Rc::new(dict)
 }
 
-impl FieldResolver for TestDict {
-    fn field(&self, name: &str) -> Result<FieldId, DictError> {
-        Ok(fid(name))
-    }
+fn repo_of(
+    resolver: &super::super::common::TestResolver,
+) -> crate::repo::RepoInstance {
+    resolver.db.get_repo(&resolver.repo).unwrap()
 }
 
-fn scope() -> std::rc::Rc<dyn FieldResolver> {
-    std::rc::Rc::new(TestDict)
-}
-
-/// A fresh query bound to the test dictionary scope.
-fn q(table: &str) -> Query {
-    Query::from(table).with_scope(scope())
+/// A fresh query bound to the interner-sourced dictionary scope.
+fn q(table: &str, scope: Rc<dyn FieldResolver>) -> Query {
+    Query::from(table).with_scope(scope)
 }
 
 // ============================================================================
@@ -54,6 +59,8 @@ fn q(table: &str) -> Query {
 #[tokio::test]
 async fn test_query_runner_none_tx_insert_and_read() {
     let resolver = setup_resolver().await;
+    let repo = repo_of(&resolver);
+    let scope = users_interner_scope(&repo, &["name", "age"]).await;
 
     // Insert via QueryRunner with tx: None
     let mut b = Batch::new();
@@ -61,7 +68,7 @@ async fn test_query_runner_none_tx_insert_and_read() {
     b.try_insert(
         "ins",
         write::insert("users").row(doc().set("name", "Eve").unwrap().set("age", 28).unwrap()),
-        &TestDict,
+        scope.as_ref(),
     )
     .unwrap();
     let insert_req = b.build();
@@ -93,7 +100,7 @@ async fn test_query_runner_none_tx_insert_and_read() {
     // Read via QueryRunner with tx: None
     let mut b = Batch::new();
     b.id(2);
-    b.try_query("q", q("users")).unwrap();
+    b.try_query("q", q("users", scope.clone())).unwrap();
     let read_req = b.build();
     let read_entry = read_req.queries.get(&OpSlot(0)).unwrap().clone();
     let empty_params2 = shamir_types::types::common::new_map();
@@ -130,6 +137,8 @@ async fn test_query_runner_none_tx_insert_and_read() {
 #[tokio::test]
 async fn insert_returning_id_encoding_yields_id_bytes() {
     let resolver = setup_resolver().await;
+    let repo = repo_of(&resolver);
+    let scope = users_interner_scope(&repo, &["name", "age", "city"]).await;
 
     // --- Id path: INSERT with ResultEncoding::Id ---
     let mut b = Batch::new();
@@ -145,7 +154,7 @@ async fn insert_returning_id_encoding_yields_id_bytes() {
                 .set("city", "NYC")
                 .unwrap(),
         ),
-        &TestDict,
+        scope.as_ref(),
     )
     .unwrap();
     let insert_req = b.build();
@@ -218,6 +227,8 @@ async fn insert_returning_id_encoding_yields_id_bytes() {
 async fn insert_returning_id_vs_name_encoding_parity() {
     // --- Name path resolver ---
     let resolver_name = setup_resolver().await;
+    let repo_name = repo_of(&resolver_name);
+    let scope_name = users_interner_scope(&repo_name, &["name", "score"]).await;
     let mut b = Batch::new();
     b.id(10);
     b.try_insert(
@@ -229,7 +240,7 @@ async fn insert_returning_id_vs_name_encoding_parity() {
                 .set("score", 99_i64)
                 .unwrap(),
         ),
-        &TestDict,
+        scope_name.as_ref(),
     )
     .unwrap();
     let req = b.build();
@@ -264,6 +275,8 @@ async fn insert_returning_id_vs_name_encoding_parity() {
 
     // --- Id path resolver (fresh resolver so interner is independent) ---
     let resolver_id = setup_resolver().await;
+    let repo_id = repo_of(&resolver_id);
+    let scope_id = users_interner_scope(&repo_id, &["name", "score"]).await;
     let mut b2 = Batch::new();
     b2.id(11);
     b2.try_insert(
@@ -275,7 +288,7 @@ async fn insert_returning_id_vs_name_encoding_parity() {
                 .set("score", 99_i64)
                 .unwrap(),
         ),
-        &TestDict,
+        scope_id.as_ref(),
     )
     .unwrap();
     let req2 = b2.build();

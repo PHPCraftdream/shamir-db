@@ -22,13 +22,16 @@ async fn cascade_skip_propagates_through_three_level_dataflow_chain() {
     seed.id(1);
     seed.op_silent(
         "seed",
-        write::insert("users").row(
-            doc()
-                .set("name", "Alice")
-                .unwrap()
-                .set("status", "active")
-                .unwrap(),
-        ),
+        write::insert("users")
+            .row(
+                doc()
+                    .set("name", "Alice")
+                    .unwrap()
+                    .set("status", "active")
+                    .unwrap(),
+            )
+            .build(&scope)
+            .expect("seed insert lowers in interner-backed test scope"),
     );
     let seed_req = seed.build();
     execute_batch(&seed_req, &resolver, None, None, Actor::System, "test")
@@ -123,9 +126,19 @@ async fn skipped_status_is_distinct_from_return_result_filtering() {
         )
         .expect("visible_skipped lowers in interner-backed test scope");
     // Silent (return_result: false) + when: false → absent regardless.
-    let hidden_skipped = b.query_silent("hidden_skipped", Query::from("users"));
+    let hidden_skipped = b
+        .try_query_silent(
+            "hidden_skipped",
+            Query::from("users").with_scope(Rc::clone(&scope)),
+        )
+        .expect("hidden_skipped lowers in interner-backed test scope");
     // Silent (return_result: false) + when: true (executes) → still absent.
-    let hidden_executed = b.query_silent("hidden_executed", Query::from("users"));
+    let hidden_executed = b
+        .try_query_silent(
+            "hidden_executed",
+            Query::from("users").with_scope(Rc::clone(&scope)),
+        )
+        .expect("hidden_executed lowers in interner-backed test scope");
 
     b.when(
         &visible,
@@ -250,13 +263,16 @@ async fn value_compare_makes_balance_gte_amount_scenario_work_sufficient_directi
     seed.id(1);
     seed.op_silent(
         "seed",
-        write::insert("users").row(
-            doc()
-                .set("name", "alice")
-                .unwrap()
-                .set("balance", 100_i64)
-                .unwrap(),
-        ),
+        write::insert("users")
+            .row(
+                doc()
+                    .set("name", "alice")
+                    .unwrap()
+                    .set("balance", 100_i64)
+                    .unwrap(),
+            )
+            .build(&scope)
+            .expect("seed insert lowers in interner-backed test scope"),
     );
     let seed_req = seed.build();
     execute_batch(&seed_req, &resolver, None, None, Actor::System, "test")
@@ -275,7 +291,10 @@ async fn value_compare_makes_balance_gte_amount_scenario_work_sufficient_directi
         .expect("balance_check lowers in interner-backed test scope");
     let debit = b.op_silent(
         "debit",
-        write::insert("users").row(doc().set("name", "debit-row").unwrap()),
+        write::insert("users")
+            .row(doc().set("name", "debit-row").unwrap())
+            .build(&scope)
+            .expect("debit insert lowers in interner-backed test scope"),
     );
     // balance (100, via $query ref to balance_check's first row) >= amount
     // (literal 40) — should evaluate true, so `debit` must run.
@@ -317,13 +336,16 @@ async fn value_compare_makes_balance_gte_amount_scenario_work_insufficient_direc
     seed.id(1);
     seed.op_silent(
         "seed",
-        write::insert("users").row(
-            doc()
-                .set("name", "bob")
-                .unwrap()
-                .set("balance", 10_i64)
-                .unwrap(),
-        ),
+        write::insert("users")
+            .row(
+                doc()
+                    .set("name", "bob")
+                    .unwrap()
+                    .set("balance", 10_i64)
+                    .unwrap(),
+            )
+            .build(&scope)
+            .expect("seed insert lowers in interner-backed test scope"),
     );
     let seed_req = seed.build();
     execute_batch(&seed_req, &resolver, None, None, Actor::System, "test")
@@ -342,7 +364,10 @@ async fn value_compare_makes_balance_gte_amount_scenario_work_insufficient_direc
         .expect("balance_check lowers in interner-backed test scope");
     let debit = b.op_silent(
         "debit",
-        write::insert("users").row(doc().set("name", "debit-row").unwrap()),
+        write::insert("users")
+            .row(doc().set("name", "debit-row").unwrap())
+            .build(&scope)
+            .expect("debit insert lowers in interner-backed test scope"),
     );
     // balance (10) >= amount (40) is false -> debit must be skipped.
     b.when(

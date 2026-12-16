@@ -1,11 +1,8 @@
 //! Tests for the transactional cross-repo guard (Stage 4.C).
 
-use std::rc::Rc;
-
 use shamir_query_builder::batch::Batch;
-use shamir_query_builder::dict::{DictError, FieldResolver};
 use shamir_query_builder::query::Query;
-use shamir_query_types::read::{FieldId, OpSlot};
+use shamir_query_types::read::OpSlot;
 
 use crate::db_instance::db_instance::DbInstance;
 use crate::query::batch::{
@@ -21,33 +18,10 @@ use shamir_storage::error::DbResult;
 use shamir_types::access::Actor;
 use shamir_types::types::common::TMap;
 
-/// Deterministic test dictionary: every spelling maps to a stable nonzero
-/// `FieldId` (FNV-1a), mirroring a repo-published dump without network I/O.
-#[derive(Debug, Clone, Copy, Default)]
-struct TestDict;
-
-fn fid(name: &str) -> FieldId {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in name.bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    FieldId::new(hash).expect("FNV-1a hash must be nonzero")
-}
-
-impl FieldResolver for TestDict {
-    fn field(&self, name: &str) -> Result<FieldId, DictError> {
-        Ok(fid(name))
-    }
-}
-
-fn scope() -> Rc<dyn FieldResolver> {
-    Rc::new(TestDict)
-}
-
-/// A fresh query bound to the test dictionary scope.
+/// A fresh query over `table` (table name only — no field paths, so no
+/// dictionary scope is needed).
 fn q(table: &str) -> Query {
-    Query::from(table).with_scope(scope())
+    Query::from(table)
 }
 
 struct TestResolver {
@@ -112,7 +86,7 @@ fn distinct_repos_multiple_repos() {
     let mut b = Batch::new();
     b.id(1);
     b.try_query("q1", q("users")).unwrap();
-    b.try_query("q2", Query::with_repo("hot", "sessions").with_scope(scope()))
+    b.try_query("q2", Query::with_repo("hot", "sessions"))
         .unwrap();
     let req = b.build();
     let repos = distinct_repos(&req.queries);
@@ -147,7 +121,7 @@ async fn cross_repo_transactional_batch_rejected() {
     b.id(1);
     b.transactional();
     b.try_query("q1", q("users")).unwrap();
-    b.try_query("q2", Query::with_repo("hot", "sessions").with_scope(scope()))
+    b.try_query("q2", Query::with_repo("hot", "sessions"))
         .unwrap();
     let req = b.build();
 
@@ -191,7 +165,7 @@ async fn non_transactional_cross_repo_batch_unaffected() {
     let mut b = Batch::new();
     b.id(1);
     b.try_query("q1", q("users")).unwrap();
-    b.try_query("q2", Query::with_repo("hot", "sessions").with_scope(scope()))
+    b.try_query("q2", Query::with_repo("hot", "sessions"))
         .unwrap();
     let req = b.build();
 

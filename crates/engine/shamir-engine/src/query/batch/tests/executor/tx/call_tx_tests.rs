@@ -14,6 +14,8 @@
 //! inside a NON-transactional batch (the working case) continues to execute
 //! exactly as before.
 
+use std::rc::Rc;
+
 use shamir_query_types::batch::{
     BatchLimits, BatchOp, BatchRequest, QueryEntry, ResultEncoding, TransactionStatus,
 };
@@ -333,24 +335,24 @@ async fn transactional_abort_carries_the_failing_op_stable_code() {
     );
 }
 
-/// Deterministic dictionary scope for the typed insert builder (same FNV-1a
-/// convention as `transactions_tests.rs`'s `UsersDict`).
-#[derive(Debug, Clone, Copy, Default)]
-struct UsersDict;
-
-fn fid(name: &str) -> FieldId {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in name.bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+/// Local dictionary adapter for the `users` table: touches every spelling the
+/// test writes through the table's REAL interner (`touch_ind` is idempotent),
+/// persists the interner before the scope is used, and publishes the mapped
+/// ids as a `LocalFieldDictionary` scope for the typed insert builder.
+async fn interner_scope(repo: &RepoInstance, fields: &[&str]) -> Rc<LocalFieldDictionary> {
+    let tbl = repo.get_table("users").await.unwrap();
+    let interner = tbl.interner().get().await.unwrap();
+    let mut dict = LocalFieldDictionary::new();
+    for name in fields {
+        let id = match interner.touch_ind(name).unwrap() {
+            shamir_types::core::interner::TouchInd::Exists(k)
+            | shamir_types::core::interner::TouchInd::New(k) => k.id(),
+        };
+        dict.touch(name, FieldId::new(id).expect("interner ids are nonzero"))
+            .expect("valid field id");
     }
-    FieldId::new(hash).expect("FNV-1a hash must be nonzero")
-}
-
-impl shamir_query_builder::dict::FieldResolver for UsersDict {
-    fn field(&self, name: &str) -> Result<FieldId, shamir_query_builder::dict::DictError> {
-        Ok(fid(name))
-    }
+    tbl.interner().persist().await.unwrap();
+    Rc::new(dict)
 }
 
 // ============================================================================
@@ -379,6 +381,10 @@ const BIND_ROW: u64 = 0;
 async fn foreach_committed_prefix_survives_a_later_iteration_abort() {
     let (repo, resolver) = setup_repo().await;
 
+    // `name`/`guard` spellings registered in the users interner and persisted
+    // BEFORE any builder path lowers them.
+    let users = interner_scope(&repo, &["name", "guard"]).await;
+
     // Body: a TRANSACTIONAL batch whose single entry is a templated insert —
     // `name` = the current iteration's element, `guard` = math/mod(1, element)
     // which divides by zero when the element is 0 and fails THAT iteration.
@@ -403,7 +409,7 @@ async fn foreach_committed_prefix_survives_a_later_iteration_abort() {
                 )
                 .unwrap(),
         ),
-        &UsersDict,
+        &users,
     )
     .expect("typed insert template lowers through the dictionary scope");
     let body = body.build();

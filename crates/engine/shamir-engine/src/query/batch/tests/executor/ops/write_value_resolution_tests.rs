@@ -25,14 +25,16 @@ use shamir_collections::new_map;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::filter;
 use shamir_query_builder::query::Query;
-use shamir_query_builder::val::{self, add, col, func, param, NavStepInput};
+use shamir_query_builder::val::{self, add, col, cond, func, param, NavStepInput};
+use shamir_query_builder::dict::FieldResolver;
 use shamir_query_builder::write::{self, doc, LocalFieldDictionary};
 use shamir_query_types::filter::FilterValue;
-use shamir_query_types::read::{BindingSlot, FieldId, OpSlot};
+use shamir_query_types::read::{BindingSlot, FieldId, OpSlot, QueryRecord};
 use shamir_query_types::write::DVal;
 use shamir_types::access::Actor;
-use shamir_types::core::interner::Interner;
+use shamir_types::core::interner::{Interner, InternerKey};
 use shamir_types::mpack;
+use shamir_types::record_view::RecordView;
 use shamir_types::types::value::InnerValue;
 use shamir_types::types::value::QueryValue;
 
@@ -52,7 +54,7 @@ async fn table_scope(
     resolver: &TestResolver,
     table: &str,
     fields: &[&str],
-) -> Rc<LocalFieldDictionary> {
+) -> Rc<dyn FieldResolver> {
     let table = resolver.db.get_table(&resolver.repo, table).await.unwrap();
     let interner = table.interner().get().await.unwrap();
     let mut dict = LocalFieldDictionary::new();
@@ -61,7 +63,57 @@ async fn table_scope(
         dict.touch(name, FieldId::new(key.id()).unwrap()).unwrap();
     }
     table.interner().persist().await.unwrap();
-    Rc::new(dict)
+    let scope: Rc<dyn FieldResolver> = Rc::new(dict);
+    scope
+}
+
+// ---------------------------------------------------------------------------
+// ID-aware result decoding helpers (shared with the extracted `overflow/`
+// sibling modules via `use super::*;`).
+//
+// `Batch::build` always negotiates `ResultEncoding::Id`, so every result row
+// arrives as `QueryRecord::IdBytes` — opaque id-keyed msgpack. The named
+// getters (`get_value_str`/`get_value_i64`) read name-keyed rows and return
+// `None` on every ID row; these helpers match the real `QueryRecord` variant
+// and look values up by the field's actual [`FieldId`] from the same
+// interner-backed scope that built the request.
+// ---------------------------------------------------------------------------
+
+/// Decode a result row into its id-keyed [`RecordView`], asserting the real
+/// wire representation: `ResultEncoding::Id` rows must be
+/// [`QueryRecord::IdBytes`] and the bytes must be valid id-keyed msgpack.
+fn id_row_view(record: &QueryRecord) -> RecordView<'_> {
+    match record {
+        QueryRecord::IdBytes(bytes) => {
+            RecordView::new(bytes).expect("IdBytes row must be valid id-keyed msgpack")
+        }
+        other => panic!(
+            "ResultEncoding::Id rows must be QueryRecord::IdBytes, got {other:?}"
+        ),
+    }
+}
+
+/// ID-aware string read: resolve `field` to its real [`FieldId`] via the
+/// interner-backed scope, then read that id-keyed slot from the decoded row.
+fn id_row_str<'a>(
+    view: &'a RecordView<'_>,
+    scope: &dyn FieldResolver,
+    field: &str,
+) -> Option<&'a str> {
+    let key = scope
+        .field(field)
+        .expect("field must resolve in the interner-backed scope")
+        .get();
+    view.get_str(InternerKey::new(key))
+}
+
+/// ID-aware integer read — same contract as [`id_row_str`].
+fn id_row_i64(view: &RecordView<'_>, scope: &dyn FieldResolver, field: &str) -> Option<i64> {
+    let key = scope
+        .field(field)
+        .expect("field must resolve in the interner-backed scope")
+        .get();
+    view.get_int(InternerKey::new(key))
 }
 
 // ============================================================================
@@ -83,7 +135,7 @@ async fn insert_value_with_query_ref_resolves_to_real_value() {
     seed.try_insert(
         "seed_users",
         write::insert("users").row(doc().set("name", "Alice").unwrap()),
-        &users_scope,
+        &*users_scope,
     )
     .unwrap();
     let seed_req = seed.build();
@@ -114,12 +166,12 @@ async fn insert_value_with_query_ref_resolves_to_real_value() {
                         "owner",
                         users
                             .first()
-                            .field(&users_scope, [NavStepInput::Key("name".to_string())])
+                            .field(&*users_scope, [NavStepInput::Key("name".to_string())])
                             .unwrap(),
                     )
                     .unwrap(),
             ),
-            &orders_scope,
+            &*orders_scope,
         )
         .unwrap();
     // Read the order back to inspect what was actually stored. `check` has
@@ -142,8 +194,9 @@ async fn insert_value_with_query_ref_resolves_to_real_value() {
 
     let rows = &resp.results[&OpSlot(check.slot())].records;
     assert_eq!(rows.len(), 1);
+    let view = id_row_view(&rows[0]);
     assert_eq!(
-        rows[0].get_value_str("owner"),
+        id_row_str(&view, &*orders_scope, "owner"),
         Some("Alice"),
         "the $query ref inside the INSERT value must resolve to the REAL \
          value it points to, not be stored as the literal marker map"
@@ -170,7 +223,7 @@ async fn update_set_value_with_query_ref_resolves_to_real_value() {
                     .unwrap(),
             )
             .row(doc().set("name", "").unwrap().set("tag", "target").unwrap()),
-        &users_scope,
+        &*users_scope,
     )
     .unwrap();
     let seed_req = seed.build();
@@ -192,14 +245,14 @@ async fn update_set_value_with_query_ref_resolves_to_real_value() {
         .try_update(
             "copy_name",
             write::update("users")
-                .where_(filter::eq(&users_scope, "tag", "target").expect("field must resolve"))
+                .where_(filter::eq(&*users_scope, "tag", "target").expect("field must resolve"))
                 .set(
                     doc()
                         .set(
                             "name",
                             source
                                 .first()
-                                .field(&users_scope, [NavStepInput::Key("name".to_string())])
+                                .field(&*users_scope, [NavStepInput::Key("name".to_string())])
                                 .unwrap(),
                         )
                         .unwrap(),
@@ -229,8 +282,9 @@ async fn update_set_value_with_query_ref_resolves_to_real_value() {
 
     let rows = &resp.results[&OpSlot(check.slot())].records;
     assert_eq!(rows.len(), 1);
+    let view = id_row_view(&rows[0]);
     assert_eq!(
-        rows[0].get_value_str("name"),
+        id_row_str(&view, &*users_scope, "name"),
         Some("Bob"),
         "UPDATE's `set` document must resolve an embedded $query ref to the \
          real value, not store the literal marker map"
@@ -254,7 +308,7 @@ async fn upsert_value_with_query_ref_resolves_to_real_value() {
     seed.try_insert(
         "seed_users",
         write::insert("users").row(doc().set("name", "Carol").unwrap()),
-        &users_scope,
+        &*users_scope,
     )
     .unwrap();
     let seed_req = seed.build();
@@ -281,7 +335,7 @@ async fn upsert_value_with_query_ref_resolves_to_real_value() {
                             "owner",
                             users
                                 .first()
-                                .field(&users_scope, [NavStepInput::Key("name".to_string())])
+                                .field(&*users_scope, [NavStepInput::Key("name".to_string())])
                                 .unwrap(),
                         )
                         .unwrap(),
@@ -304,8 +358,9 @@ async fn upsert_value_with_query_ref_resolves_to_real_value() {
 
     let rows = &resp.results[&OpSlot(check.slot())].records;
     assert_eq!(rows.len(), 1);
+    let view = id_row_view(&rows[0]);
     assert_eq!(
-        rows[0].get_value_str("owner"),
+        id_row_str(&view, &*orders_scope, "owner"),
         Some("Carol"),
         "SET(upsert)'s `value` must resolve an embedded $query ref to the \
          real value, not store the literal marker map"
@@ -338,7 +393,7 @@ async fn insert_value_with_fn_call_literal_arg_resolves() {
                 )
                 .unwrap(),
         ),
-        &users_scope,
+        &*users_scope,
     )
     .unwrap();
     let check = b
@@ -355,8 +410,9 @@ async fn insert_value_with_fn_call_literal_arg_resolves() {
 
     let rows = &resp.results[&OpSlot(check.slot())].records;
     assert_eq!(rows.len(), 1);
+    let view = id_row_view(&rows[0]);
     assert_eq!(
-        rows[0].get_value_str("name_norm"),
+        id_row_str(&view, &*users_scope, "name_norm"),
         Some("eve"),
         "the $fn marker inside the INSERT value must resolve to the REAL \
          computed value, not be stored as the literal marker map"

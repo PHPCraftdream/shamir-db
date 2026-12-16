@@ -141,8 +141,9 @@ async fn insert_value_with_param_still_resolves_via_sub_batch_bind() {
 
     let rows = &resp.results[&OpSlot(check.slot())].records;
     assert_eq!(rows.len(), 1);
+    let view = id_row_view(&rows[0]);
     assert_eq!(
-        rows[0].get_value_str("name"),
+        id_row_str(&view, &*users_scope, "name"),
         Some("Frank"),
         "$param resolution inside a write value (pre-existing behavior) \
          must be unchanged after generalizing the resolver"
@@ -253,8 +254,9 @@ async fn insert_value_with_top_level_expr_literal_resolves() {
 
     let rows = &resp.results[&OpSlot(check.slot())].records;
     assert_eq!(rows.len(), 1);
+    let view = id_row_view(&rows[0]);
     assert_eq!(
-        rows[0].get_value_i64("total"),
+        id_row_i64(&view, &*orders_scope, "total"),
         Some(5),
         "the $expr marker inside the INSERT value must resolve to the REAL \
          computed value (2+3=5), not be stored as the literal marker map"
@@ -613,7 +615,11 @@ async fn insert_with_param_preserves_idmsgpack_channel() {
     );
     let totals: Vec<_> = rows
         .iter()
-        .filter_map(|r| r.get_value_i64("total"))
+        .map(|row| {
+            let view = id_row_view(row);
+            id_row_i64(&view, &*orders_scope, "total")
+                .expect("both rows must carry an id-keyed 'total'")
+        })
         .collect();
     assert!(
         totals.contains(&99),

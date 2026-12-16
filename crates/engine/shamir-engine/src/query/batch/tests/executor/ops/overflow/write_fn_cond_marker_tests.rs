@@ -162,14 +162,15 @@ async fn insert_row_with_fn_ref_and_query_ref_siblings_both_resolve_correctly() 
 
     let rows = &resp.results[&OpSlot(check.slot())].records;
     assert_eq!(rows.len(), 1);
+    let view = id_row_view(&rows[0]);
     assert_eq!(
-        rows[0].get_value_str("email_norm"),
+        id_row_str(&view, &*orders_scope, "email_norm"),
         Some("j@x.com"),
         "the $fn+$ref field must be resolved by the table layer against the \
          row's own literal 'email' field"
     );
     assert_eq!(
-        rows[0].get_value_str("owner"),
+        id_row_str(&view, &*orders_scope, "owner"),
         Some("Judy"),
         "the sibling $query field must still resolve at the batch level, \
          proving the $ref pass-through fix doesn't break #641's own \
@@ -212,8 +213,9 @@ async fn insert_value_with_cond_resolves_true_branch() {
 
     let rows = &resp.results[&OpSlot(check.slot())].records;
     assert_eq!(rows.len(), 1);
+    let view = id_row_view(&rows[0]);
     assert_eq!(
-        rows[0].get_value_str("band"),
+        id_row_str(&view, &*orders_scope, "band"),
         Some("high"),
         "the $cond marker inside the INSERT value must resolve its TRUE \
          branch to the real value, not be stored as the literal marker map"
@@ -248,5 +250,6 @@ async fn insert_value_with_cond_resolves_false_branch() {
 
     let rows = &resp.results[&OpSlot(check.slot())].records;
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].get_value_str("band"), Some("low"));
+    let view = id_row_view(&rows[0]);
+    assert_eq!(id_row_str(&view, &*orders_scope, "band"), Some("low"));
 }

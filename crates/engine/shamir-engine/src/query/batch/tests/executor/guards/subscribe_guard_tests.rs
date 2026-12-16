@@ -1,14 +1,13 @@
 //! Tests for subscription feature-gate rejections (Etap 2, Live Subscriptions v1.1).
 
 use std::rc::Rc;
-
 use std::time::Duration;
 
 use shamir_query_builder::batch::subscribe::{SourceBuilder, Subscribe};
 use shamir_query_builder::batch::Batch;
-use shamir_query_builder::dict::{DictError, FieldResolver};
 use shamir_query_builder::filter;
 use shamir_query_builder::query::Query;
+use shamir_query_builder::write::LocalFieldDictionary;
 use shamir_query_types::filter::{Filter, FilterValue};
 use shamir_query_types::read::FieldId;
 use shamir_query_types::TableRef;
@@ -23,34 +22,12 @@ use crate::repo::RepoConfig;
 use crate::table::{TableConfig, TableManager};
 use shamir_storage::error::DbResult;
 use shamir_types::access::{AccessError, Action, Actor, ResourcePath};
+use shamir_types::core::interner::TouchInd;
 
 /// Every awaited call in this module is bounded, so a regression that parks
 /// a call can never hang the suite.
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// Deterministic test dictionary (mirrors the sibling executor-guard
-/// fixtures): every spelling maps to a stable nonzero `FieldId` (FNV-1a).
-#[derive(Debug, Clone, Copy, Default)]
-struct TestDict;
-
-fn fid(name: &str) -> FieldId {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in name.bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    FieldId::new(hash).expect("FNV-1a hash must be nonzero")
-}
-
-impl FieldResolver for TestDict {
-    fn field(&self, name: &str) -> Result<FieldId, DictError> {
-        Ok(fid(name))
-    }
-}
-
-fn scope() -> Rc<dyn FieldResolver> {
-    Rc::new(TestDict)
-}
 
 struct TestResolver {
     db: DbInstance,
@@ -156,14 +133,44 @@ impl AccessGate for ClosedSourceGate {
     }
 }
 
-fn skipped_nested_source_request(table: &str) -> shamir_query_types::batch::BatchRequest {
+/// Interner-backed dictionary for the REAL `users` table of the default
+/// repo: touch/persist the spellings the test filters reference and publish
+/// their interner key ids as the [`FieldId`] scope. `never_present` is a
+/// guard-only spelling that never matches any record; it is interned in the
+/// same real interner so no fake ids are needed.
+async fn interner_scope(db: &DbInstance, fields: &[&str]) -> Rc<LocalFieldDictionary> {
+    let tbl = db.get_table("default", "users").await.unwrap();
+    let interner = tbl.interner().get().await.unwrap();
+    let mut dict = LocalFieldDictionary::new();
+    for name in fields {
+        match interner.touch_ind(name).unwrap() {
+            TouchInd::Exists(k) | TouchInd::New(k) => {
+                dict.touch(
+                    name,
+                    FieldId::new(k.id()).expect("interner ids are nonzero"),
+                )
+                .expect("valid field id");
+            }
+        }
+    }
+    tbl.interner().persist().await.unwrap();
+    Rc::new(dict)
+}
+
+
+fn skipped_nested_source_request(
+    scope: &Rc<LocalFieldDictionary>,
+    table: &str,
+) -> shamir_query_types::batch::BatchRequest {
     let mut child = Batch::new();
+    // The nested read names only a table — no field paths — so it binds no
+    // dictionary scope; the `when` filter below uses the interner-backed one.
     let source = child
-        .try_query("inner_read", Query::from(table).with_scope(scope()))
-        .expect("inner read lowered against the test dictionary");
+        .try_query("inner_read", Query::from(table))
+        .expect("inner read lowered");
     child.when(
         &source,
-        filter::is_not_null(scope().as_ref(), "never_present")
+        filter::is_not_null(scope.as_ref(), "never_present")
             .expect("field resolved"),
     );
 
@@ -179,8 +186,10 @@ fn skipped_nested_source_request(table: &str) -> shamir_query_types::batch::Batc
 /// and lets the absent source through instead of producing the same refusal.
 #[tokio::test]
 async fn absent_and_closed_reads_in_skipped_nested_batch_refuse_identically() {
-    let closed_req = skipped_nested_source_request("closed_items");
-    let absent_req = skipped_nested_source_request("absent_items");
+    let resolver = setup_resolver().await;
+    let scope = interner_scope(&resolver.db, &["never_present"]).await;
+    let closed_req = skipped_nested_source_request(&scope, "closed_items");
+    let absent_req = skipped_nested_source_request(&scope, "absent_items");
 
     let closed = Authorized::authorize(&closed_req, Actor::User(7), "test", &ClosedSourceGate)
         .await
@@ -364,11 +373,12 @@ async fn subscribe_multi_repo_rejected() {
 #[tokio::test]
 async fn subscribe_with_filter_accepted() {
     let resolver = setup_resolver().await;
+    let scope = interner_scope(&resolver.db, &["name"]).await;
 
     let src = SourceBuilder::table(TableRef::with_repo("default", "users"))
         .filter(
             filter::eq(
-                scope().as_ref(),
+                scope.as_ref(),
                 "name",
                 FilterValue::String("alice".to_string()),
             )

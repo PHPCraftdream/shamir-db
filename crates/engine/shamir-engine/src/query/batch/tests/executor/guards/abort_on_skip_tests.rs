@@ -3,59 +3,77 @@
 use std::rc::Rc;
 
 use shamir_query_builder::batch::{Batch, Isolation};
-use shamir_query_builder::dict::{DictError, FieldResolver};
+use shamir_query_builder::dict::FieldResolver;
 use shamir_query_builder::filter;
 use shamir_query_builder::query::Query;
-use shamir_query_builder::write;
-use shamir_query_builder::write::doc;
+use shamir_query_builder::write::{self, doc, LocalFieldDictionary};
 use shamir_query_types::batch::{BatchResponse, TransactionStatus};
 use shamir_query_types::filter::{Filter, FilterValue};
 use shamir_query_types::read::{FieldId, OpSlot, QueryRecord};
 use shamir_query_types::wire::{WireFault, WireFaultCode};
 use shamir_types::access::Actor;
+use shamir_types::core::interner::InternerKey;
+use shamir_types::record_view::RecordView;
 use shamir_types::types::value::QueryValue;
 
 use crate::query::batch::{
     execute_batch_unchecked as execute_batch, execute_in_open_tx_unchecked as execute_in_open_tx,
     open_interactive_tx, BatchError,
 };
+use crate::table::TableManager;
 
 use super::super::common::{setup_resolver, TestResolver, TxTestResolver};
 
 const SCOPE_MESSAGE: &str = "abort_on_skip requires a single-call transactional batch";
 
-#[derive(Debug, Clone, Copy, Default)]
-struct TestDict;
-
-fn fid(name: &str) -> FieldId {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in name.bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+/// Interner-backed dictionary for the `users` table: touches every spelling
+/// the test writes, reads or filters on (`name`, `key`, `value` and the
+/// guard-only `never_present`, which never appears on a stored row) so the
+/// built records carry the REAL `FieldId`s the table's interner assigned —
+/// the write boundary refuses unregistered ids, and filters/queries must
+/// address the same ids the seeded rows were stored under.
+async fn interner_scope(table: TableManager) -> Rc<dyn FieldResolver> {
+    let interner = table.interner().get().await.unwrap();
+    let mut dict = LocalFieldDictionary::new();
+    for name in ["name", "key", "value", "never_present"] {
+        let key = interner
+            .touch_ind(name)
+            .expect("interner touch succeeds")
+            .into_key();
+        dict.touch(
+            name,
+            FieldId::new(key.id()).expect("interner ids are nonzero"),
+        )
+        .expect("valid field id");
     }
-    FieldId::new(hash).expect("FNV-1a hash must be nonzero")
+    table
+        .interner()
+        .persist()
+        .await
+        .expect("interner persist succeeds");
+    Rc::new(dict)
 }
 
-impl FieldResolver for TestDict {
-    fn field(&self, name: &str) -> Result<FieldId, DictError> {
-        Ok(fid(name))
-    }
+async fn users_scope(resolver: &TestResolver) -> Rc<dyn FieldResolver> {
+    let table = resolver.db.get_table(&resolver.repo, "users").await.unwrap();
+    interner_scope(table).await
 }
 
-fn scope() -> Rc<dyn FieldResolver> {
-    Rc::new(TestDict)
+async fn tx_users_scope(resolver: &TxTestResolver) -> Rc<dyn FieldResolver> {
+    let table = resolver.repo.get_table("users").await.unwrap();
+    interner_scope(table).await
 }
 
-fn q(table: &str) -> Query {
-    Query::from(table).with_scope(scope())
+fn q(table: &str, scope: &Rc<dyn FieldResolver>) -> Query {
+    Query::from(table).with_scope(Rc::clone(scope))
 }
 
-fn false_when() -> Filter {
-    filter::is_not_null(&TestDict, "never_present").expect("field must resolve")
+fn false_when(scope: &dyn FieldResolver) -> Filter {
+    filter::is_not_null(scope, "never_present").expect("field must resolve")
 }
 
-fn true_when() -> Filter {
-    filter::is_null(&TestDict, "never_present").expect("field must resolve")
+fn true_when(scope: &dyn FieldResolver) -> Filter {
+    filter::is_null(scope, "never_present").expect("field must resolve")
 }
 
 fn assert_skip_abort(response: BatchResponse) {
@@ -89,16 +107,49 @@ fn assert_validation(err: BatchError) {
     }
 }
 
-async fn read_names(resolver: &TestResolver) -> Vec<String> {
+/// Decode a result row into its id-keyed [`RecordView`]: `Batch::build`
+/// negotiates `ResultEncoding::Id`, so rows arrive as `QueryRecord::IdBytes`
+/// and the named getters would always read `None`.
+fn id_row_view(record: &QueryRecord) -> RecordView<'_> {
+    match record {
+        QueryRecord::IdBytes(bytes) => {
+            RecordView::new(bytes).expect("IdBytes row must be valid id-keyed msgpack")
+        }
+        other => panic!("ResultEncoding::Id rows must be QueryRecord::IdBytes, got {other:?}"),
+    }
+}
+
+/// ID-aware string read: resolve `field` to its real [`FieldId`] via the
+/// interner-backed scope, then read that id-keyed slot from the decoded row.
+fn id_row_str<'a>(view: &'a RecordView<'_>, scope: &dyn FieldResolver, field: &str) -> Option<&'a str> {
+    let key = scope
+        .field(field)
+        .expect("field must resolve in the interner-backed scope")
+        .get();
+    view.get_str(InternerKey::new(key))
+}
+
+/// ID-aware integer read — same contract as [`id_row_str`].
+fn id_row_i64(view: &RecordView<'_>, scope: &dyn FieldResolver, field: &str) -> Option<i64> {
+    let key = scope
+        .field(field)
+        .expect("field must resolve in the interner-backed scope")
+        .get();
+    view.get_int(InternerKey::new(key))
+}
+
+async fn read_names(resolver: &TestResolver, scope: &Rc<dyn FieldResolver>) -> Vec<String> {
     let mut batch = Batch::new();
-    batch.try_query("rows", q("users")).unwrap();
+    batch.try_query("rows", q("users", scope)).unwrap();
     let response = execute_batch(&batch.build(), resolver, None, None, Actor::System, "test")
         .await
         .expect("observer read should execute");
     let mut names = response.results[&OpSlot(0)]
         .records
         .iter()
-        .filter_map(|record| record.get_value_str("name").map(str::to_owned))
+        .filter_map(|record| {
+            id_row_str(&id_row_view(record), scope.as_ref(), "name").map(str::to_owned)
+        })
         .collect::<Vec<_>>();
     names.sort();
     names
@@ -107,23 +158,26 @@ async fn read_names(resolver: &TestResolver) -> Vec<String> {
 #[tokio::test]
 async fn false_when_aborts_transaction_with_stable_token_and_rolls_back_visibility() {
     let resolver = setup_resolver().await;
+    let scope = users_scope(&resolver).await;
     let mut batch = Batch::new();
     batch.id(1);
     batch.transactional();
-    let first = batch.try_insert(
-        "first",
-        write::insert("users").row(doc().set("name", "must_roll_back").unwrap()),
-        &TestDict,
-    )
-    .unwrap();
-    let guarded = batch.try_insert(
-        "guarded",
-        write::insert("users").row(doc().set("name", "must_not_insert").unwrap()),
-        &TestDict,
-    )
-    .unwrap();
+    let first = batch
+        .try_insert(
+            "first",
+            write::insert("users").row(doc().set("name", "must_roll_back").unwrap()),
+            &scope,
+        )
+        .unwrap();
+    let guarded = batch
+        .try_insert(
+            "guarded",
+            write::insert("users").row(doc().set("name", "must_not_insert").unwrap()),
+            &scope,
+        )
+        .unwrap();
     batch.after(&guarded, &first);
-    batch.when(&guarded, false_when());
+    batch.when(&guarded, false_when(scope.as_ref()));
     batch.abort_on_skip(&guarded);
 
     let response = execute_batch(&batch.build(), &resolver, None, None, Actor::System, "test")
@@ -131,7 +185,7 @@ async fn false_when_aborts_transaction_with_stable_token_and_rolls_back_visibili
         .expect("an execution abort is returned as a transaction outcome");
     assert_skip_abort(response);
     assert!(
-        read_names(&resolver).await.is_empty(),
+        read_names(&resolver, &scope).await.is_empty(),
         "a fresh observer must see neither the staged insert nor the skipped insert"
     );
 }
@@ -139,26 +193,28 @@ async fn false_when_aborts_transaction_with_stable_token_and_rolls_back_visibili
 #[tokio::test]
 async fn cascaded_read_dependency_skip_aborts_transaction() {
     let resolver = setup_resolver().await;
+    let scope = users_scope(&resolver).await;
     let mut batch = Batch::new();
     batch.id(2);
     batch.transactional();
-    let seed = batch.try_insert(
-        "seed",
-        write::insert("users").row(doc().set("name", "cascade_seed").unwrap()),
-        &TestDict,
-    )
-    .unwrap();
-    let source = batch.try_query("source", q("users")).unwrap();
+    let seed = batch
+        .try_insert(
+            "seed",
+            write::insert("users").row(doc().set("name", "cascade_seed").unwrap()),
+            &scope,
+        )
+        .unwrap();
+    let source = batch.try_query("source", q("users", &scope)).unwrap();
     batch.after(&source, &seed);
     let dependent = batch
         .try_query(
             "dependent",
             Query::from("users")
-                .with_scope(scope())
+                .with_scope(Rc::clone(&scope))
                 .where_eq("name", source.first().field("name")),
         )
         .unwrap();
-    batch.when(&source, false_when());
+    batch.when(&source, false_when(scope.as_ref()));
     batch.abort_on_skip(&dependent);
 
     let response = execute_batch(&batch.build(), &resolver, None, None, Actor::System, "test")
@@ -166,7 +222,7 @@ async fn cascaded_read_dependency_skip_aborts_transaction() {
         .expect("a dependency skip abort should be reported through transaction info");
     assert_skip_abort(response);
     assert!(
-        read_names(&resolver).await.is_empty(),
+        read_names(&resolver, &scope).await.is_empty(),
         "the staged seed write must roll back when the data-flow dependent cascades to skip"
     );
 }
@@ -174,41 +230,44 @@ async fn cascaded_read_dependency_skip_aborts_transaction() {
 #[tokio::test]
 async fn nested_batch_and_foreach_abort_preserve_the_exact_token() {
     let resolver = setup_resolver().await;
+    let scope = users_scope(&resolver).await;
 
     let mut inner = Batch::new();
-    let inner_read = inner.try_query("inner_skip", q("users")).unwrap();
-    inner.when(&inner_read, false_when());
+    let inner_read = inner.try_query("inner_skip", q("users", &scope)).unwrap();
+    inner.when(&inner_read, false_when(scope.as_ref()));
     inner.abort_on_skip(&inner_read);
     let mut outer = Batch::new();
     outer.id(3);
     outer.transactional();
-    let seed = outer.try_insert(
-        "seed",
-        write::insert("users").row(doc().set("name", "nested_batch_seed").unwrap()),
-        &TestDict,
-    )
-    .unwrap();
+    let seed = outer
+        .try_insert(
+            "seed",
+            write::insert("users").row(doc().set("name", "nested_batch_seed").unwrap()),
+            &scope,
+        )
+        .unwrap();
     let nested = outer.sub_batch_no_bind("nested", inner.build());
     outer.after(&nested, &seed);
     let response = execute_batch(&outer.build(), &resolver, None, None, Actor::System, "test")
         .await
         .expect("nested skip abort should be represented in the outer response");
     assert_skip_abort(response);
-    assert!(read_names(&resolver).await.is_empty());
+    assert!(read_names(&resolver, &scope).await.is_empty());
 
     let mut body = Batch::new();
-    let body_read = body.try_query("loop_skip", q("users")).unwrap();
-    body.when(&body_read, false_when());
+    let body_read = body.try_query("loop_skip", q("users", &scope)).unwrap();
+    body.when(&body_read, false_when(scope.as_ref()));
     body.abort_on_skip(&body_read);
     let mut outer = Batch::new();
     outer.id(4);
     outer.transactional();
-    let seed = outer.try_insert(
-        "seed",
-        write::insert("users").row(doc().set("name", "foreach_seed").unwrap()),
-        &TestDict,
-    )
-    .unwrap();
+    let seed = outer
+        .try_insert(
+            "seed",
+            write::insert("users").row(doc().set("name", "foreach_seed").unwrap()),
+            &scope,
+        )
+        .unwrap();
     let loop_entry = outer.for_each(
         "loop",
         FilterValue::Array(vec![FilterValue::Int(1)]),
@@ -220,44 +279,48 @@ async fn nested_batch_and_foreach_abort_preserve_the_exact_token() {
         .await
         .expect("ForEach skip abort should be represented in the outer response");
     assert_skip_abort(response);
-    assert!(read_names(&resolver).await.is_empty());
+    assert!(read_names(&resolver, &scope).await.is_empty());
 }
 
 #[tokio::test]
 async fn non_transactional_root_and_nested_flags_validate_before_any_insert() {
     let resolver = setup_resolver().await;
+    let scope = users_scope(&resolver).await;
     let mut root = Batch::new();
-    let root_insert = root.try_insert(
-        "insert",
-        write::insert("users").row(doc().set("name", "root_must_not_run").unwrap()),
-        &TestDict,
-    )
-    .unwrap();
-    root.when(&root_insert, true_when());
+    let root_insert = root
+        .try_insert(
+            "insert",
+            write::insert("users").row(doc().set("name", "root_must_not_run").unwrap()),
+            &scope,
+        )
+        .unwrap();
+    root.when(&root_insert, true_when(scope.as_ref()));
     root.abort_on_skip(&root_insert);
     assert_validation(
         execute_batch(&root.build(), &resolver, None, None, Actor::System, "test")
             .await
             .expect_err("a flag under a non-transactional root must be refused"),
     );
-    assert!(read_names(&resolver).await.is_empty());
+    assert!(read_names(&resolver, &scope).await.is_empty());
 
     let mut inner = Batch::new();
-    let inner_insert = inner.try_insert(
-        "inner_insert",
-        write::insert("users").row(doc().set("name", "nested_must_not_run").unwrap()),
-        &TestDict,
-    )
-    .unwrap();
-    inner.when(&inner_insert, true_when());
+    let inner_insert = inner
+        .try_insert(
+            "inner_insert",
+            write::insert("users").row(doc().set("name", "nested_must_not_run").unwrap()),
+            &scope,
+        )
+        .unwrap();
+    inner.when(&inner_insert, true_when(scope.as_ref()));
     inner.abort_on_skip(&inner_insert);
     let mut root = Batch::new();
-    let outer_insert = root.try_insert(
-        "insert",
-        write::insert("users").row(doc().set("name", "outer_must_not_run").unwrap()),
-        &TestDict,
-    )
-    .unwrap();
+    let outer_insert = root
+        .try_insert(
+            "insert",
+            write::insert("users").row(doc().set("name", "outer_must_not_run").unwrap()),
+            &scope,
+        )
+        .unwrap();
     let nested = root.sub_batch_no_bind("nested", inner.build());
     root.after(&nested, &outer_insert);
     assert_validation(
@@ -265,7 +328,7 @@ async fn non_transactional_root_and_nested_flags_validate_before_any_insert() {
             .await
             .expect_err("a nested flag must be refused before the root starts"),
     );
-    assert!(read_names(&resolver).await.is_empty());
+    assert!(read_names(&resolver, &scope).await.is_empty());
 }
 
 #[tokio::test]
@@ -278,25 +341,28 @@ async fn interactive_transaction_refuses_abort_on_skip_before_staging_writes() {
     .await
     .unwrap();
     let resolver = TxTestResolver { repo: repo.clone() };
+    let scope = tx_users_scope(&resolver).await;
     let (mut tx, guard) = open_interactive_tx(&repo.core, shamir_tx::IsolationLevel::Snapshot)
         .await
         .unwrap();
 
     let mut batch = Batch::new();
-    let first = batch.try_insert(
-        "first",
-        write::insert("users").row(doc().set("name", "interactive_must_not_stage").unwrap()),
-        &TestDict,
-    )
-    .unwrap();
-    let guarded = batch.try_insert(
-        "guarded",
-        write::insert("users").row(doc().set("name", "interactive_skip").unwrap()),
-        &TestDict,
-    )
-    .unwrap();
+    let first = batch
+        .try_insert(
+            "first",
+            write::insert("users").row(doc().set("name", "interactive_must_not_stage").unwrap()),
+            &scope,
+        )
+        .unwrap();
+    let guarded = batch
+        .try_insert(
+            "guarded",
+            write::insert("users").row(doc().set("name", "interactive_skip").unwrap()),
+            &scope,
+        )
+        .unwrap();
     batch.after(&guarded, &first);
-    batch.when(&guarded, false_when());
+    batch.when(&guarded, false_when(scope.as_ref()));
     batch.abort_on_skip(&guarded);
     let result = execute_in_open_tx(
         &batch.build(),
@@ -311,7 +377,7 @@ async fn interactive_transaction_refuses_abort_on_skip_before_staging_writes() {
     assert_validation(result.expect_err("interactive TxExecute must reject the flag"));
 
     let mut read = Batch::new();
-    read.try_query("rows", q("users")).unwrap();
+    read.try_query("rows", q("users", &scope)).unwrap();
     let response = execute_in_open_tx(
         &read.build(),
         &resolver,
@@ -328,22 +394,24 @@ async fn interactive_transaction_refuses_abort_on_skip_before_staging_writes() {
     drop(guard);
 }
 
-async fn run_true_when_case(flag_abort: bool) -> BatchResponse {
+async fn run_true_when_case(flag_abort: bool) -> (BatchResponse, Rc<dyn FieldResolver>) {
     let resolver = setup_resolver().await;
+    let scope = users_scope(&resolver).await;
     let mut batch = Batch::new();
     batch.id(if flag_abort { 5 } else { 6 });
     batch.transactional();
-    let inserted = batch.try_insert(
-        "inserted",
-        write::insert("users").row(doc().set("name", "committed_row").unwrap()),
-        &TestDict,
-    )
-    .unwrap();
-    batch.when(&inserted, true_when());
+    let inserted = batch
+        .try_insert(
+            "inserted",
+            write::insert("users").row(doc().set("name", "committed_row").unwrap()),
+            &scope,
+        )
+        .unwrap();
+    batch.when(&inserted, true_when(scope.as_ref()));
     if flag_abort {
         batch.abort_on_skip(&inserted);
     }
-    let read = batch.try_query("visible", q("users")).unwrap();
+    let read = batch.try_query("visible", q("users", &scope)).unwrap();
     batch.after(&read, &inserted);
     let mut response = execute_batch(&batch.build(), &resolver, None, None, Actor::System, "test")
         .await
@@ -389,22 +457,24 @@ async fn run_true_when_case(flag_abort: bool) -> BatchResponse {
             }
         }
     }
-    response
+    (response, scope)
 }
 
 #[tokio::test]
 async fn true_condition_commits_with_unflagged_result_parity() {
-    let flagged = run_true_when_case(true).await;
-    let unflagged = run_true_when_case(false).await;
+    let (flagged, scope) = run_true_when_case(true).await;
+    let (unflagged, _) = run_true_when_case(false).await;
     assert_eq!(flagged, unflagged);
     assert_eq!(flagged.results[&OpSlot(0)].records.len(), 1);
+    let flagged_view = id_row_view(&flagged.results[&OpSlot(0)].records[0]);
     assert_eq!(
-        flagged.results[&OpSlot(0)].records[0].get_value_str("name"),
+        id_row_str(&flagged_view, scope.as_ref(), "name"),
         Some("committed_row")
     );
     assert_eq!(flagged.results[&OpSlot(1)].records.len(), 1);
+    let inserted_view = id_row_view(&flagged.results[&OpSlot(1)].records[0]);
     assert_eq!(
-        flagged.results[&OpSlot(1)].records[0].get_value_str("name"),
+        id_row_str(&inserted_view, scope.as_ref(), "name"),
         Some("committed_row")
     );
 }
@@ -412,23 +482,26 @@ async fn true_condition_commits_with_unflagged_result_parity() {
 #[tokio::test]
 async fn unflagged_skip_still_commits_other_transactional_writes() {
     let resolver = setup_resolver().await;
+    let scope = users_scope(&resolver).await;
     let mut batch = Batch::new();
     batch.id(7);
     batch.transactional();
-    let first = batch.try_insert(
-        "first",
-        write::insert("users").row(doc().set("name", "still_committed").unwrap()),
-        &TestDict,
-    )
-    .unwrap();
-    let skipped = batch.try_insert(
-        "skipped",
-        write::insert("users").row(doc().set("name", "not_inserted").unwrap()),
-        &TestDict,
-    )
-    .unwrap();
+    let first = batch
+        .try_insert(
+            "first",
+            write::insert("users").row(doc().set("name", "still_committed").unwrap()),
+            &scope,
+        )
+        .unwrap();
+    let skipped = batch
+        .try_insert(
+            "skipped",
+            write::insert("users").row(doc().set("name", "not_inserted").unwrap()),
+            &scope,
+        )
+        .unwrap();
     batch.after(&skipped, &first);
-    batch.when(&skipped, false_when());
+    batch.when(&skipped, false_when(scope.as_ref()));
     let response = execute_batch(&batch.build(), &resolver, None, None, Actor::System, "test")
         .await
         .expect("an ordinary conditional skip is not a transaction failure");
@@ -440,7 +513,7 @@ async fn unflagged_skip_still_commits_other_transactional_writes() {
         Some(TransactionStatus::Committed)
     );
     assert!(response.results[&OpSlot(1)].skipped);
-    assert_eq!(read_names(&resolver).await, vec!["still_committed"]);
+    assert_eq!(read_names(&resolver, &scope).await, vec!["still_committed"]);
 }
 
 #[tokio::test]
@@ -453,6 +526,7 @@ async fn pessimistic_abort_releases_locks_for_a_followup_transaction() {
     .await
     .unwrap();
     let resolver = TxTestResolver { repo: repo.clone() };
+    let scope = tx_users_scope(&resolver).await;
     let mut seed = Batch::new();
     seed.try_insert(
         "seed",
@@ -463,7 +537,7 @@ async fn pessimistic_abort_releases_locks_for_a_followup_transaction() {
                 .set("value", 0_i64)
                 .unwrap(),
         ),
-        &TestDict,
+        &scope,
     )
     .unwrap();
     execute_batch(&seed.build(), &resolver, None, None, Actor::System, "test")
@@ -477,17 +551,15 @@ async fn pessimistic_abort_releases_locks_for_a_followup_transaction() {
     let update = aborting.update(
         "locked_update",
         write::update("users")
-            .where_(
-                filter::eq(&TestDict, "key", 1_i64).expect("field must resolve"),
-            )
+            .where_(filter::eq(scope.as_ref(), "key", 1_i64).expect("field must resolve"))
             .set(doc().set("value", 1_i64).unwrap())
-            .scoped(scope())
+            .scoped(Rc::clone(&scope))
             .build()
             .unwrap(),
     );
-    let skipped = aborting.try_query("skip", q("users")).unwrap();
+    let skipped = aborting.try_query("skip", q("users", &scope)).unwrap();
     aborting.after(&skipped, &update);
-    aborting.when(&skipped, false_when());
+    aborting.when(&skipped, false_when(scope.as_ref()));
     aborting.abort_on_skip(&skipped);
     let response = execute_batch(
         &aborting.build(),
@@ -508,11 +580,9 @@ async fn pessimistic_abort_releases_locks_for_a_followup_transaction() {
     followup.update(
         "same_key",
         write::update("users")
-            .where_(
-                filter::eq(&TestDict, "key", 1_i64).expect("field must resolve"),
-            )
+            .where_(filter::eq(scope.as_ref(), "key", 1_i64).expect("field must resolve"))
             .set(doc().set("value", 2_i64).unwrap())
-            .scoped(scope())
+            .scoped(Rc::clone(&scope))
             .build()
             .unwrap(),
     );
@@ -538,7 +608,7 @@ async fn pessimistic_abort_releases_locks_for_a_followup_transaction() {
     read.try_query(
         "row",
         Query::from("users")
-            .with_scope(scope())
+            .with_scope(Rc::clone(&scope))
             .where_eq("key", 1_i64),
     )
     .unwrap();
@@ -546,8 +616,6 @@ async fn pessimistic_abort_releases_locks_for_a_followup_transaction() {
         .await
         .expect("observer should read the committed follow-up update");
     assert_eq!(response.results[&OpSlot(0)].records.len(), 1);
-    assert_eq!(
-        response.results[&OpSlot(0)].records[0].get_value_i64("value"),
-        Some(2)
-    );
+    let view = id_row_view(&response.results[&OpSlot(0)].records[0]);
+    assert_eq!(id_row_i64(&view, scope.as_ref(), "value"), Some(2));
 }
