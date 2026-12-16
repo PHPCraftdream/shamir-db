@@ -17,7 +17,7 @@ use shamir_query_builder::write::doc;
 use shamir_query_builder::write::field_dictionary::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::{filter, write};
 use shamir_query_types::admin::types::CreateIndexOp;
-use shamir_query_types::read::{FieldId, IdPath};
+use shamir_query_types::read::{FieldId, IdPath, OpSlot};
 use shamir_storage::storage_in_memory::InMemoryRepo;
 use shamir_tx::IsolationLevel;
 use shamir_types::access::Actor;
@@ -293,7 +293,7 @@ async fn two_fts_indexes_update_one_field_only_owner_stats_change() {
 
     // Stage a NEW tx, update ONLY the `title` field to different text.
     let interner = tbl.interner().get().await.unwrap();
-    let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
+    let refs: shamir_types::types::common::TMap<OpSlot, shamir_query_types::read::QueryResult> =
         new_map();
     let ctx = FilterContext::new(interner, &refs);
 
@@ -490,7 +490,7 @@ async fn two_fts_indexes_delete_row_correct_backend_only_decremented() {
 
     // Stage a NEW tx, delete the row.
     let interner = tbl.interner().get().await.unwrap();
-    let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
+    let refs: shamir_types::types::common::TMap<OpSlot, shamir_query_types::read::QueryResult> =
         new_map();
     let ctx = FilterContext::new(interner, &refs);
 
