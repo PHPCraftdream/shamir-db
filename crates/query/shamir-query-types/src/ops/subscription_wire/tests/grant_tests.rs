@@ -24,8 +24,10 @@ const GRANT_INCOMPLETE_HEX: &str = "81098200c30101";
 /// §2 row "active (n=1, sub=7)": `{9: {0: true, 1: 1, 2: 7}}`.
 const GRANT_ACTIVE_HEX: &str = "81098300c301010207";
 const GRANT_CAP_PREFIX_HEX: &str = "81098300c3010103";
-/// Numeric refusal with fault code 10 (internal).
-const GRANT_CAP_FAULT_HEX: &str = "81098300c30101038100";
+/// §2 committed `subresultvalue-grant-cap-refusal` vector:
+/// `{9: {0: true, 1: 1, 3: {0: 10}}}` — numeric WireFault, code 10
+/// (internal); 11 bytes, recount 1: 81 09 | 83 | 00 c3 | 01 01 | 03 81 00 0a.
+const GRANT_CAP_FAULT_HEX: &str = "81098300c301010381000a";
 /// §2 row "unsubscribe 7": `{10: {0: true, 1: 7}}`.
 const UNSUBSCRIBE_GRANT_HEX: &str = "810a8200c30107";
 /// §2 max-id unsubscribe: sub_id = u64::MAX as an unsigned `cf`.
@@ -194,7 +196,7 @@ fn legacy_named_grant_value_is_refused() {
 #[test]
 fn request_directed_grant_decode_keeps_tags_9_and_10() {
     assert!(matches!(
-        QueryResultValue::decode(&hex(GRANT_INCOMPLETE_HEX), QueryResultValueKind::Grant),
+        QueryResultValue::decode(&hex(GRANT_ACTIVE_HEX), QueryResultValueKind::Grant),
         Ok(QueryResultValue::Grant(SubscriptionResultValue::Subscribe(
             _
         )))

@@ -11,14 +11,23 @@ use crate::batch::{
     BatchLimits, BatchOp, BatchRequest, IndexVisibility, IsolationLevel, QueryEntry,
     RequestDurability, ResultEncoding, SubBatchOp, VisibilityWait,
 };
-use crate::read::{OpSlot, ReadQuery};
+use crate::read::OpSlot;
 use crate::wire::codec::{wire_decode, wire_encode};
 use crate::wire::CURRENT_QUERY_LANG_VERSION;
 use crate::write::InsertOp;
 use crate::TableRef;
 
+/// Entry payload for the cap fixtures. The preflight walk only descends into
+/// `batch`/`for_each` ops, so a typed cancel op keeps the fixture free of
+/// read-side payload types while counting identically.
 fn entry() -> QueryEntry {
-    QueryEntry::from(ReadQuery::new("t"))
+    QueryEntry {
+        op: BatchOp::CancelTx(0),
+        return_result: true,
+        after: Vec::new(),
+        when: None,
+        abort_on_skip: false,
+    }
 }
 
 fn queries_map(n: usize) -> TMap<OpSlot, QueryEntry> {
@@ -44,59 +53,31 @@ fn batch_with(queries: TMap<OpSlot, QueryEntry>) -> BatchRequest {
     }
 }
 
-#[derive(Serialize)]
-struct WireQueries<'a> {
+/// Serializes a minimal numeric `BatchRequest` wire map `{0: id, 7: queries}`
+/// (plus any extra pairs) with values serialized under the numeric wire
+/// branch. Only the pair set is custom; the collection entries are the
+/// crate's own DTO values.
+struct MinimalBatchWire<'a> {
     id: u64,
     queries: &'a TMap<OpSlot, QueryEntry>,
 }
 
-#[derive(Serialize)]
-struct WireEpochs<'a> {
-    id: u64,
-    interner_epochs: &'a TMap<String, u64>,
+impl Serialize for MinimalBatchWire<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(2))?;
+        map.serialize_entry(&0u64, &self.id)?;
+        map.serialize_entry(&7u64, self.queries)?;
+        map.end()
+    }
 }
 
-#[derive(Serialize)]
-struct WireReturnOnly<'a> {
-    id: u64,
-    return_only: &'a [OpSlot],
-}
-
-/// Full wire-required shape for the null-compat test: `queries` is a
-/// required field, so the request must carry it even when only the
-/// `return_only: null` default is under test.
-#[derive(Serialize)]
-struct WireReturnOnlyOpt<'a> {
-    id: u64,
-    queries: &'a TMap<OpSlot, QueryEntry>,
-    return_only: Option<&'a [OpSlot]>,
-}
-
-#[derive(Serialize)]
-struct NestedWireEntry {
-    #[serde(rename = "totally_unknown_op")]
-    unknown: i64,
-}
-
-#[derive(Serialize)]
-struct NestedWireBatch {
-    id: u64,
-    queries: TMap<OpSlot, NestedWireEntry>,
-}
-
-#[derive(Serialize)]
-struct NestedWireOp {
-    batch: NestedWireBatch,
-}
-
-#[derive(Serialize)]
-struct NestedOuterRequest {
-    id: u64,
-    queries: TMap<OpSlot, NestedWireOp>,
+fn minimal_batch_bytes(id: u64, queries: &TMap<OpSlot, QueryEntry>) -> Vec<u8> {
+    wire_encode(&MinimalBatchWire { id, queries }).expect("numeric batch fixture must encode")
 }
 
 fn decode(bytes: &[u8]) -> Result<BatchRequest, String> {
-    rmp_serde::from_slice(bytes).map_err(|e| e.to_string())
+    wire_decode(bytes).map_err(|e| e.to_string())
 }
 
 #[test]
@@ -283,69 +264,52 @@ fn rv_collections_da7d2cd3_stream_preflight_does_not_cap_arbitrary_record_maps()
 
 #[test]
 fn rv_collections_da7d2cd3_queries_at_cap_decode() {
-    let wire = WireQueries {
-        id: 0,
-        queries: &queries_map(BatchLimits::CEILING.max_queries),
-    };
-    let bytes = rmp_serde::to_vec_named(&wire).unwrap();
+    let bytes = minimal_batch_bytes(0, &queries_map(BatchLimits::CEILING.max_queries));
     let req = decode(&bytes).expect("1000 entries must decode");
     assert_eq!(req.queries.len(), BatchLimits::CEILING.max_queries);
 }
 
 #[test]
 fn rv_collections_da7d2cd3_queries_over_cap_rejected() {
-    let wire = WireQueries {
-        id: 0,
-        queries: &queries_map(BatchLimits::CEILING.max_queries + 1),
-    };
-    let bytes = rmp_serde::to_vec_named(&wire).unwrap();
+    let bytes = minimal_batch_bytes(0, &queries_map(BatchLimits::CEILING.max_queries + 1));
     let err = decode(&bytes).expect_err("1001 entries must be rejected");
     assert!(err.contains("decode cap"), "unexpected error: {err}");
 }
 
 #[test]
 fn rv_collections_da7d2cd3_interner_epochs_over_cap_rejected() {
-    let over: TMap<String, u64> = (0..BatchLimits::CEILING.max_queries + 1)
+    let mut batch = batch_with(queries_map(1));
+    batch.interner_epochs = (0..BatchLimits::CEILING.max_queries + 1)
         .map(|i| (format!("r{i}"), i as u64))
         .collect();
-    let bytes = rmp_serde::to_vec_named(&WireEpochs {
-        id: 0,
-        interner_epochs: &over,
-    })
-    .unwrap();
+    let bytes = wire_encode(&batch).unwrap();
     let err = decode(&bytes).expect_err("1001 epochs must be rejected");
     assert!(err.contains("decode cap"), "unexpected error: {err}");
 }
 
 #[test]
 fn rv_collections_da7d2cd3_return_only_over_cap_rejected() {
-    let aliases: Vec<OpSlot> = (0..BatchLimits::CEILING.max_queries + 1)
-        .map(|i| OpSlot(i as u64))
-        .collect();
-    let bytes = rmp_serde::to_vec_named(&WireReturnOnly {
-        id: 0,
-        return_only: &aliases,
-    })
-    .unwrap();
+    let mut batch = batch_with(queries_map(1));
+    batch.return_only = Some(
+        (0..BatchLimits::CEILING.max_queries + 1)
+            .map(|i| OpSlot(i as u64))
+            .collect(),
+    );
+    let bytes = wire_encode(&batch).unwrap();
     let err = decode(&bytes).expect_err("1001 return_only entries must be rejected");
     assert!(err.contains("decode cap"), "unexpected error: {err}");
 }
 
 #[test]
 fn rv_collections_da7d2cd3_return_only_null_decodes_to_none() {
-    let mut one: TMap<OpSlot, QueryEntry> = shamir_collections::new_map();
-    one.insert(OpSlot(1), entry());
-    let bytes = rmp_serde::to_vec_named(&WireReturnOnlyOpt {
-        id: 0,
-        queries: &one,
-        return_only: None,
-    })
-    .unwrap();
+    let mut batch = batch_with(queries_map(1));
+    batch.return_only = None;
+    let bytes = wire_encode(&batch).unwrap();
     let req = decode(&bytes).expect("null return_only must decode");
     assert_eq!(req.return_only, None);
 }
 
-/// A wire map with `n` entries ALL sharing the same alias key. A `TMap`
+/// A wire map with `n` entries ALL sharing the same slot key. A `TMap`
 /// cannot hold duplicate keys, so this emits them at the serializer level
 /// (`collect_map` writes one entry per pair, duplicates included).
 struct DupQueries(usize);
@@ -356,17 +320,28 @@ impl Serialize for DupQueries {
     }
 }
 
-#[derive(Serialize)]
-struct DupKeyRequest {
+/// Numeric wire map `{0: id, 7: <duplicate queries>}` in the exact
+/// `BatchRequest` member layout.
+struct DupKeyBatchWire {
     id: u64,
     queries: DupQueries,
 }
 
+impl Serialize for DupKeyBatchWire {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(2))?;
+        map.serialize_entry(&0u64, &self.id)?;
+        map.serialize_entry(&7u64, &self.queries)?;
+        map.end()
+    }
+}
+
 #[test]
 fn rv_collections_da7d2cd3_duplicate_keys_over_cap_rejected() {
-    // 1001 wire entries ALL sharing the alias "dup": the old distinct-len
+    // 1001 wire entries ALL sharing the slot: the old distinct-len
     // visitor saw map.len() == 1 and accepted the whole payload.
-    let bytes = rmp_serde::to_vec_named(&DupKeyRequest {
+    let bytes = wire_encode(&DupKeyBatchWire {
         id: 0,
         queries: DupQueries(BatchLimits::CEILING.max_queries + 1),
     })
@@ -380,6 +355,24 @@ fn rv_collections_da7d2cd3_nested_batch_capped_before_typed_decode() {
     // Inner values cannot deserialize as QueryEntry (unresolvable op via
     // flatten), so without the pre-decode nested-cap walk the typed
     // SubBatchOp decode would fail on entry 1 with a NON-cap error.
+    #[derive(Serialize)]
+    struct NestedWireEntry {
+        unknown: i64,
+    }
+    #[derive(Serialize)]
+    struct NestedWireBatch {
+        id: u64,
+        queries: TMap<OpSlot, NestedWireEntry>,
+    }
+    #[derive(Serialize)]
+    struct NestedWireOp {
+        batch: NestedWireBatch,
+    }
+    #[derive(Serialize)]
+    struct NestedOuterRequest {
+        id: u64,
+        queries: TMap<OpSlot, NestedWireOp>,
+    }
     let inner: TMap<OpSlot, NestedWireEntry> = (0..BatchLimits::CEILING.max_queries + 1)
         .map(|i| (OpSlot(i as u64), NestedWireEntry { unknown: 1 }))
         .collect();
@@ -394,7 +387,12 @@ fn rv_collections_da7d2cd3_nested_batch_capped_before_typed_decode() {
         queries: outer_queries,
     })
     .unwrap();
-    let err = decode(&bytes).expect_err("nested over-cap batch must fail with the cap error");
+    // The named-buffered decode is the subject: the nested-cap walk must
+    // refuse before any typed decoding, so the error is the cap itself.
+    let err = rmp_serde::from_slice::<BatchRequest>(&bytes)
+        .err()
+        .map(|e| e.to_string())
+        .expect("nested over-cap batch must fail with the cap error");
     assert!(err.contains("decode cap"), "unexpected error: {err}");
 }
 
@@ -413,11 +411,7 @@ fn rv_collections_da7d2cd3_nested_sub_batch_over_cap_rejected() {
     };
     let mut outer: TMap<OpSlot, QueryEntry> = shamir_collections::new_map();
     outer.insert(OpSlot(1), sub);
-    let bytes = rmp_serde::to_vec_named(&WireQueries {
-        id: 0,
-        queries: &outer,
-    })
-    .unwrap();
+    let bytes = minimal_batch_bytes(0, &outer);
     let err = decode(&bytes).expect_err("nested over-cap sub-batch must be rejected");
     assert!(err.contains("decode cap"), "unexpected error: {err}");
 }
