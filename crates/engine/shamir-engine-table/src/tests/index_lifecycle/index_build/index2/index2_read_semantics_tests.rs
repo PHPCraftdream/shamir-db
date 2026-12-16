@@ -106,6 +106,7 @@ fn dict_rc(
     d: &LocalFieldDictionary,
 ) -> std::rc::Rc<dyn shamir_query_builder::write::field_dictionary::FieldResolver> {
     std::rc::Rc::new(d.clone())
+        as std::rc::Rc<dyn shamir_query_builder::write::field_dictionary::FieldResolver>
 }
 
 fn values(result: &QueryResult) -> Vec<QueryValue> {
@@ -169,7 +170,7 @@ async fn fts_projection() {
             (
                 Query::from("rows")
                     .with_scope(dict_rc(d))
-                    .select([select::field(&*dict_rc(d), "title").unwrap()]),
+                    .select([select::field(d, "title").unwrap()]),
                 fts(d),
             )
         },
@@ -220,7 +221,7 @@ async fn fts_distinct() {
             (
                 Query::from("rows")
                     .with_scope(dict_rc(d))
-                    .select([select::field(&*dict_rc(d), "title").unwrap()])
+                    .select([select::field(d, "title").unwrap()])
                     .distinct(),
                 fts(d),
             )
@@ -365,7 +366,7 @@ async fn corrupt_fts_candidate() {
             table,
             Query::from("rows")
                 .with_scope(dict_rc(&scope))
-                .select([select::field(&*dict_rc(&scope), "title").unwrap()]),
+                .select([select::field(&*scope, "title").unwrap()]),
             fts(&scope),
         )
         .await;
@@ -544,7 +545,7 @@ async fn filtered_vector_count_distinct_and_page() {
             (
                 Query::from("rows")
                     .with_scope(dict_rc(d))
-                    .select([select::field(&*dict_rc(d), "title").unwrap()])
+                    .select([select::field(d, "title").unwrap()])
                     .distinct(),
                 vector(d, true),
             )

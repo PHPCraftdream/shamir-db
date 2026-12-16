@@ -71,7 +71,7 @@ use shamir_tx::{MvccStore, RepoTxGate, Retention};
 use shamir_types::core::interner::Interner;
 use shamir_types::types::common::new_map;
 use shamir_types::types::record_id::RecordId;
-use shamir_types::types::value::{InnerValue, QueryValue};
+use shamir_types::types::value::InnerValue;
 use std::sync::Arc;
 
 // ─────────────────────────────────────────────────────────────────────────────

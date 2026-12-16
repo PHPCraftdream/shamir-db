@@ -10,7 +10,7 @@ use shamir_types::types::value::QueryValue;
 use crate::support::test_seams::test_support::filter_field_target::{field_target, id_path};
 use crate::write::write_helpers::apply_transforms;
 use shamir_engine_validator::validator::TransformSpec;
-use shamir_query_types::read::{FieldTarget, IdPath};
+use shamir_query_types::read::IdPath;
 use shamir_types::core::interner::Interner;
 use shamir_wasm_host::builtin_scalars;
 
@@ -430,7 +430,7 @@ fn empty_transforms_is_noop() {
 fn multi_segment_path_is_skipped() {
     let mut rec = map_with(&[("a", QueryValue::Int(1))]);
     let transforms = vec![(
-        vec![id_path(&test_interner(), "address.zip")],
+        id_path(&test_interner(), "address.zip"),
         TransformSpec::AutoNow,
     )];
 

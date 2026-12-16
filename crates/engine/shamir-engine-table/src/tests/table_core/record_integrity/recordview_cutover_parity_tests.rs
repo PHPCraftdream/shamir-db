@@ -345,8 +345,10 @@ async fn parity_select_with_alias() {
     // Verify the alias key appears in the output
     let first_qv = live.records[0].as_value();
     assert!(
-        first_qv.as_object().is_some_and(|m| m.contains_key("name")),
-        "expected the source field's default output label"
+        first_qv
+            .as_object()
+            .is_some_and(|m| m.contains_key("full_name")),
+        "expected the original full_name alias"
     );
 }
 

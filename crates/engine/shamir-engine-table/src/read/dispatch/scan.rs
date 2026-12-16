@@ -22,7 +22,7 @@ use crate::read::dispatch::explain::apply_select_value_bytes;
 use crate::read::execution::dispatch::collect_versions;
 use shamir_query_types::write::DVal;
 
-use crate::read::planning::read_planner::encode_dval_for_sort;
+use crate::read::planning::read_planner::{encode_dval_for_sort, encode_query_value_for_sort};
 
 impl TableManager {
     #[allow(clippy::too_many_arguments)]

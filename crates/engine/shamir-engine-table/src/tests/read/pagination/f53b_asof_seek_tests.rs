@@ -45,7 +45,6 @@ use shamir_query_types::write::DVal;
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::Store;
 use shamir_tx::{MvccStore, RepoTxGate, Retention};
-use shamir_types::core::interner::Interner;
 use shamir_types::types::common::new_map;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::InnerValue;
@@ -631,11 +630,12 @@ async fn f58_post_check_catches_mid_scan_delete() {
     // score order. The read enters `read_as_of_keyset_seek`, passes the
     // entry gate, and parks at the F-58 seam before the loop.
     let tbl_r = tbl.clone();
+    let interner = tbl.interner().get().await.unwrap();
+    let read_interner = interner.clone();
     let read_handle = tokio::spawn(async move {
-        let q = seek_query_asc(interner, i64::MIN, 3, pinned, None);
-        let interner = tbl_r.interner().get().await.unwrap();
+        let q = seek_query_asc(&read_interner, i64::MIN, 3, pinned, None);
         let refs = new_map();
-        let ctx = FilterContext::new(interner, &refs);
+        let ctx = FilterContext::new(&read_interner, &refs);
         tbl_r.read(&q, &ctx).await.unwrap()
     });
 

@@ -193,7 +193,7 @@ async fn as_of_reopen_required_is_typed_error() {
 async fn as_of_budget_returns_structured_timeout_without_data() {
     let (table, _mvcc, gate, _op) = fixture().await;
     let lower = gate.assign_next_version_guarded();
-    let query = Query::from("t").as_of_version(1).build();
+    let query = Query::from("t").as_of_version(1).build().unwrap();
     let interner = table.interner().get().await.unwrap();
     let refs = new_map();
     let ctx = FilterContext::new(interner, &refs)
@@ -223,7 +223,7 @@ async fn as_of_budget_returns_structured_timeout_without_data() {
 async fn as_of_explicit_strict_wait_outlives_bounded_budget() {
     let (table, _mvcc, gate, _op) = fixture().await;
     let lower = gate.assign_next_version_guarded();
-    let query = Query::from("t").as_of_version(1).build();
+    let query = Query::from("t").as_of_version(1).build().unwrap();
     let interner = table.interner().get().await.unwrap();
     let refs = new_map();
     let bounded_ctx = FilterContext::new(interner, &refs).with_read_visibility_wait(
