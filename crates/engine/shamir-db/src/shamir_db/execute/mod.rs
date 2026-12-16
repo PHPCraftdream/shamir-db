@@ -23,6 +23,9 @@
 #[path = "admin_ddl/admin_table_index.rs"]
 mod admin_table_index;
 
+#[path = "admin_ddl/admin_index_ops.rs"]
+mod admin_index_ops;
+
 #[path = "admin_ddl/admin_users_roles.rs"]
 mod admin_users_roles;
 
@@ -40,6 +43,9 @@ mod admin_interner;
 
 #[path = "admin_ddl/admin_schema.rs"]
 mod admin_schema;
+
+#[path = "admin_ddl/admin_schema_keyset.rs"]
+mod admin_schema_keyset;
 
 #[path = "admin_ddl/schema_codec.rs"]
 mod schema_codec;

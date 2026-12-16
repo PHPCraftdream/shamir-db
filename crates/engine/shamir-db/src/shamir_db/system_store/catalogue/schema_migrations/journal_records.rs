@@ -6,7 +6,7 @@ use shamir_types::types::value::QueryValue;
 use super::event::{JournalEventKind, JOURNAL_RECORD_VERSION};
 use super::history::MigrationHistory;
 use super::identity::DatabaseIdentity;
-use super::journal::ControlRecord;
+use super::journal::{control_key, ControlRecord};
 use crate::{DbError, DbResult};
 
 pub(super) fn decode_control(
