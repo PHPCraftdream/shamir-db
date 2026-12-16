@@ -466,7 +466,7 @@ async fn rv_client_e3a50b28_digit_key_42_interned_as_string_name() {
 #[tokio::test]
 async fn unknown_field_spelling_is_a_typed_build_refusal() {
     let (client_to_server, mut server_reader) = tokio::io::duplex(64 * 1024);
-    let (mut server_writer, client_reader) = tokio::io::duplex(64 * 1024);
+    let (server_writer, client_reader) = tokio::io::duplex(64 * 1024);
     let (client_reader, _server_write) = split(client_reader);
     let (unused_c2s_read, client_writer) = split(client_to_server);
     let client = Client::for_test(client_reader, client_writer, LifecycleHooks::default());
@@ -588,7 +588,7 @@ async fn rv_client_1c94bb52_refbearing_batch_is_sent_executable() {
 #[tokio::test]
 async fn rv_client_5212ed16_read_refbearing_batch_is_sent_unchanged() {
     let (client_to_server, mut server_reader) = tokio::io::duplex(64 * 1024);
-    let (server_writer, client_reader) = tokio::io::duplex(64 * 1024);
+    let (mut server_writer, client_reader) = tokio::io::duplex(64 * 1024);
     let (client_reader, _server_write) = split(client_reader);
     let (unused_c2s_read, client_writer) = split(client_to_server);
     let client = Client::for_test(client_reader, client_writer, LifecycleHooks::default());
