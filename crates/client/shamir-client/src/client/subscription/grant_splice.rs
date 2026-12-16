@@ -59,7 +59,9 @@ pub(crate) fn splice_named_grant_values(
 /// is overwritten with the typed grant union right after decode by
 /// [`super::super::api::request::grant_projection::project_checked_grants`],
 /// so this projection only has to be decodable, not authoritative.
-fn named_bytes(grant: &CheckedGrant) -> Result<Vec<u8>, ClientError> {
+/// `pub(super)` so the subscription byte-exactness tests can pin the
+/// exact projection bytes.
+pub(super) fn named_bytes(grant: &CheckedGrant) -> Result<Vec<u8>, ClientError> {
     let value: QueryValue = match grant {
         CheckedGrant::Subscribe(grant) => {
             let mut map = TMap::default();

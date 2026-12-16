@@ -5,10 +5,10 @@
 //! raw push `data` bin.
 
 use shamir_query_types::subscription_wire::{
-    decode_grant, decode_subscription_data, SubscribeGrant, SubscriptionData, SubscriptionDataOp,
-    UnsubscribeGrant,
+    decode_grant, decode_subscription_data, CheckedGrant, SubscribeGrant, SubscriptionData,
+    SubscriptionDataOp, UnsubscribeGrant,
 };
-use shamir_types::types::value::Value;
+use shamir_query_types::write::DVal;
 
 fn hex_bytes(s: &str) -> Vec<u8> {
     let clean: String = s.chars().filter(|c| !c.is_whitespace()).collect();
@@ -18,8 +18,10 @@ fn hex_bytes(s: &str) -> Vec<u8> {
         .collect()
 }
 
-fn named_bytes(value: &Value<String>) -> Vec<u8> {
-    rmp_serde::to_vec_named(value).expect("named projection encode")
+/// The local named splice projection the client really produces
+/// (`grant_splice::named_bytes`), for byte-exact assertions.
+fn named_bytes(grant: &CheckedGrant) -> Vec<u8> {
+    super::super::grant_splice::named_bytes(grant).expect("named projection encode")
 }
 
 /// Projection 1 — numeric access: the typed grant keeps the id an exact
@@ -55,11 +57,12 @@ fn numeric_projection_keeps_exact_u64_ids() {
     assert_eq!(grant.sub_id, u64::MAX);
 }
 
-/// Projection 2 — named local bytes: the legacy projection for the same
-/// input is byte-exact (§1 named grant twin with sub 7).
+/// Projection 2 — named local bytes: the local named splice projection
+/// (`grant_splice::named_bytes`) for the same input is byte-exact
+/// (§1 named grant twin with sub 7).
 #[test]
 fn named_projection_is_byte_exact() {
-    let bytes = named_bytes(&SubscribeGrant::granted(1, 7).to_named_value());
+    let bytes = named_bytes(&CheckedGrant::Subscribe(SubscribeGrant::granted(1, 7)));
     assert_eq!(
         bytes,
         hex_bytes(
@@ -67,7 +70,7 @@ fn named_projection_is_byte_exact() {
         ),
         "named subscribe grant bytes"
     );
-    let bytes = named_bytes(&UnsubscribeGrant::new(7).to_named_value());
+    let bytes = named_bytes(&CheckedGrant::Unsubscribe(UnsubscribeGrant::new(7)));
     // §1 unsubscribe literal, byte for byte.
     assert_eq!(
         bytes,
@@ -76,18 +79,21 @@ fn named_projection_is_byte_exact() {
     );
 }
 
-/// High-id legacy fixture: at the named boundary the historical `as i64`
-/// cast is preserved (-1 for u64::MAX) while the numeric projection keeps
-/// the exact u64 — the two projections stay separate.
+/// High-id legacy fixture: at the named splice boundary the historical
+/// `as i64` cast is preserved (-1 for u64::MAX) while the numeric
+/// projection keeps the exact u64 — the two projections stay separate.
 #[test]
 fn high_id_cast_is_a_named_boundary_fixture_only() {
-    let bytes = named_bytes(&UnsubscribeGrant::new(u64::MAX).to_named_value());
+    let bytes = named_bytes(&CheckedGrant::Unsubscribe(UnsubscribeGrant::new(u64::MAX)));
     assert_eq!(
         bytes,
         hex_bytes("82b1756e7375627363726962655f6772616e74c3a67375625f6964ff"),
         "named high-id cast"
     );
-    let bytes = named_bytes(&SubscribeGrant::granted(1, u64::MAX).to_named_value());
+    let bytes = named_bytes(&CheckedGrant::Subscribe(SubscribeGrant::granted(
+        1,
+        u64::MAX,
+    )));
     assert_eq!(
         bytes,
         hex_bytes(
@@ -109,17 +115,14 @@ fn typed_inner_decoder_decodes_the_section2_vectors() {
     assert_eq!(record.table, "users");
     assert_eq!(record.op, SubscriptionDataOp::Put);
     assert_eq!(record.commit_version, 7);
-    assert!(matches!(record.value, Some(Value::Int(42))));
+    assert!(matches!(record.value, Some(DVal::Int(42))));
 
     let data = decode_subscription_data(&hex_bytes("81008500a57573657273010002a16b03c00407"))
         .expect("records present-nil");
     let SubscriptionData::Records(record) = data else {
         panic!("expected records");
     };
-    assert!(
-        matches!(record.value, Some(Value::Null)),
-        "present nil kept"
-    );
+    assert!(matches!(record.value, Some(DVal::Null)), "present nil kept");
 
     let data = decode_subscription_data(&hex_bytes("81018400a57573657273010102a16b0309"))
         .expect("keys delete");
