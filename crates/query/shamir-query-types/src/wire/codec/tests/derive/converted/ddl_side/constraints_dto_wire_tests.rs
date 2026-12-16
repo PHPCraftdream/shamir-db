@@ -1,5 +1,5 @@
-//! Standalone exact-byte oracles for `ConstraintsDto` (a plain serde struct,
-//! no `deny_unknown_fields`). Numeric goldens use `wire_encode`'s
+//! Standalone exact-byte oracles for `ConstraintsDto` (a plain serde struct
+//! with `deny_unknown_fields`). Numeric goldens use `wire_encode`'s
 //! declaration-order ids; named metadata/literal goldens use the string-key form,
 //! checked against a same-attrs twin (`ConstraintsDtoTwin`). Nested reference
 //! fields (`compare` and `foreign_key`) remain numeric-only.
@@ -406,19 +406,23 @@ fn one_of_numeric_decoder_rejects_nested_executable_and_reflective_values() {
 }
 
 #[test]
-fn constraints_dto_accepts_unknown_member_and_rejects_positional_payload() {
-    // No `deny_unknown_fields`: an unknown member id 18 is IGNORED on decode
-    // (the struct decodes to the default), while the encoder never emits it.
-    // One written entry -> fixmap1 header.
+fn constraints_dto_rejects_unknown_member_and_positional_payload() {
+    // `deny_unknown_fields`: an unknown member id 18 is REFUSED on decode
+    // (§A: all new DTOs are closed). One written entry -> fixmap1 header.
     let unknown = [0x81, 0x12, 0xc0];
-    assert_eq!(
-        wire_decode::<ConstraintsDto>(&unknown).unwrap(),
-        ConstraintsDto::default()
-    );
+    assert!(wire_decode::<ConstraintsDto>(&unknown).is_err());
     // Positional arrays are rejected by the strict-ids wrapper.
     let positional = [0x92, 0xc3, 0xc2];
     assert!(matches!(
         wire_decode::<ConstraintsDto>(&positional),
         Err(StrictIdsError::PositionalStruct)
     ));
+}
+
+#[test]
+fn constraints_dto_rejects_duplicate_known_member() {
+    // Duplicate known member (unique, id 15) — written twice with different
+    // values; the serde derive refuses the second occurrence.
+    let duplicate = [0x82, 0x0f, 0xc3, 0x0f, 0xc2];
+    assert!(wire_decode::<ConstraintsDto>(&duplicate).is_err());
 }

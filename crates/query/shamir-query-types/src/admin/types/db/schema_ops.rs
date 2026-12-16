@@ -227,6 +227,7 @@ impl From<FieldRuleWire> for FieldRuleDto {
 ///
 /// All fields are optional; absent = unconstrained.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ConstraintsDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub required: Option<bool>,

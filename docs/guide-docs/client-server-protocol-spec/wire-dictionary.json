@@ -11394,7 +11394,11 @@
    "impl": "derived",
    "verdict": "indexed",
    "reason": "plain struct (only flattened INTO FieldRuleDto, which carries the named verdict)",
-   "serde": [],
+   "serde": [
+    {
+     "name": "deny_unknown_fields"
+    }
+   ],
    "fields": [
     {
      "name": "required",

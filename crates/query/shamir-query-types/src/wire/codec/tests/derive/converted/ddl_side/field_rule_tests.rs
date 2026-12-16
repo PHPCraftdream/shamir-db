@@ -95,30 +95,30 @@ fn full_rule() -> FieldRuleDto {
 /// and every other optional are skipped (`false` / `None`).
 const SIMPLE_NUMERIC: &[u8] = &[
     0x84, //
-    0x00, 0x91, 0xa4, 0x6e, 0x61, 0x6d, 0x65, // path: ["name"]
+    0x00, 0x91, 0x01, // path: [1]
     0x01, 0xa6, 0x73, 0x74, 0x72, 0x69, 0x6e, 0x67, // type: "string"
     0x03, 0xc3, // required: true
     0x0a, 0x02, // min_len: 2
 ];
 
-/// Hand-derived numeric bytes: `path:["name"]`, `type:"string"`, default
-/// constraints otherwise, with `keyset_safe=true` (id 2) and
+/// Hand-derived numeric bytes: `path:[1]` (numeric `P=[F…]`), `type:"string"`,
+/// default constraints otherwise, with `keyset_safe=true` (id 2) and
 /// `min=Some(NumDto::Int(5))` (id 6, nested `NumDto` wire `{0:5}`).
-/// fixmap4, 22 bytes; ids 3,4,5 and 7..10 remain unused holes.
+/// fixmap4, 18 bytes; ids 3,4,5 and 7..10 remain unused holes.
 const KEYSET_MIN_NUMERIC: &[u8] = &[
     0x84, //
-    0x00, 0x91, 0xa4, 0x6e, 0x61, 0x6d, 0x65, // path: ["name"]
+    0x00, 0x91, 0x01, // path: [1]
     0x01, 0xa6, 0x73, 0x74, 0x72, 0x69, 0x6e, 0x67, // type: "string"
     0x02, 0xc3, // keyset_safe: true
     0x06, 0x81, 0x00, 0x05, // min: NumDto::Int(5) = {0:5}
 ];
 
-/// Hand-derived minimal numeric bytes (10 bytes): only path (0) and type (1). All
+/// Hand-derived minimal numeric bytes (9 bytes): only path (0) and type (1). All
 /// optional constraints decode to `None`, flags to `false`; ids 2..20 are
 /// left unused by the omission.
 const MINIMAL_NUMERIC: &[u8] = &[
     0x82, //
-    0x00, 0x91, 0xa1, 0x61, // path: ["a"]
+    0x00, 0x91, 0x01, // path: [1]
     0x01, 0xa3, 0x69, 0x6e, 0x74, // type: "int"
 ];
 
@@ -159,8 +159,8 @@ const FULL_NAMED: &[u8] = &[
     0xc3, // "keyset_safe": true
 ];
 
-/// Hand-derived numeric bytes of [`full_rule`] (82 bytes = `de 00 15` header
-/// + 79 field bytes).
+/// Hand-derived numeric bytes of [`full_rule`] (80 bytes = `de 00 15` header
+/// + 77 field bytes).
 ///
 /// Ascending ids 0..20, all 21 present (every `Option` is `Some`, every flag
 /// `true`), hence the `map16` header. Nested numeric forms:
@@ -171,7 +171,7 @@ const FULL_NAMED: &[u8] = &[
 /// id 1 → `01`.
 const FULL_NUMERIC: &[u8] = &[
     0xde, 0x00, 0x15, // map16, 21 entries
-    0x00, 0x91, 0xa1, 0x61, // 0 path: ["a"]
+    0x00, 0x91, 0x01, // 0 path: [1]
     0x01, 0xa3, 0x69, 0x6e, 0x74, // 1 type: "int"
     0x02, 0xc3, // 2 keyset_safe: true
     0x03, 0xc3, // 3 required: true
@@ -187,7 +187,7 @@ const FULL_NUMERIC: &[u8] = &[
     0x0d, 0xa3, 0x69, 0x6e, 0x74, // 13 array_of: "int"
     0x0e, 0xa1, 0x73, // 14 scalar: "s"
     0x0f, 0xa4, 0x75, 0x75, 0x69, 0x64, // 15 format: "uuid"
-    0x10, 0x82, 0x00, 0x91, 0xa1, 0x62, 0x01, 0xa1, 0x3e, // 16 compare: {0:["b"],1:">"}
+    0x10, 0x82, 0x00, 0x91, 0x02, 0x01, 0xa1, 0x3e, // 16 compare: {0:[2],1:">"}
     0x11, 0x83, 0x00, 0xa1, 0x74, 0x01, 0x91, 0x03, 0x02,
     0x01, // 17 foreign_key: {0:"t",1:[3],2:Restrict}
     0x12, 0xc3, // 18 unique: true
@@ -437,7 +437,7 @@ fn decode_message(error: &StrictIdsError<rmp_serde::decode::Error>) -> Option<St
 /// each otherwise satisfies the required fields, so the failure comes only
 /// from the added entry.
 const VALID_PATH_TYPE_PREFIX: &[u8] = &[
-    0x00, 0x91, 0xa1, 0x61, // path: ["a"]
+    0x00, 0x91, 0x01, // path: [1]
     0x01, 0xa3, 0x69, 0x6e, 0x74, // type: "int"
 ];
 

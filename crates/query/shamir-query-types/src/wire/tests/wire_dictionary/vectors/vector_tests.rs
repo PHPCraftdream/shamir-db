@@ -33,7 +33,7 @@ use crate::batch::{
     ResultEncoding, TransactionInfo, VisibilityPendingReason, VisibilityState, VisibilityWait,
 };
 use crate::call::CallOp;
-use crate::read::filter::{Filter, FilterExprOp, FilterValue, ValueCompareOp};
+use crate::read::filter::{Filter, FilterExprOp, FilterValue, FnCall, ValueCompareOp};
 use crate::read::{
     AggFunc, At, CorruptRecordRef, DdlOpKind, DdlOpState, GroupBy, OrderBy, OrderByItem,
     OrderDirection, Pagination, QueryRecord, SelectItem,
@@ -379,8 +379,13 @@ const TABLE: &[(&str, RoundtripFn)] = &[
     // and ReadQuery FULL_NUMERIC respectively.
     ("Temporal", roundtrip::<crate::read::Temporal>),
     // - `ConstraintsDto` (`constraints_dto_wire_tests.rs` lines 92-347: the
-    //   default, each member alone, all members; no `deny_unknown_fields`).
+    //   default, each member alone, all members; closed via
+    //   `deny_unknown_fields`).
     ("ConstraintsDto", roundtrip::<ConstraintsDto>),
+    // Standalone row-10 `FnCall` vector (§A row 10: nonempty args carry tags
+    // 13/14/15; pinned byte for byte by the converted oracle
+    // `fn_call_tests.rs::fn_call_nonempty_row10_args_numeric_vector`).
+    ("FnCall", roundtrip::<FnCall>),
     // - `CreateIndexOp` (`create_index_op_tests.rs` lines 92-302: `unique`
     //   and `sorted` are ALWAYS written, the minimal op is fixmap6, and the
     //   FTS tokenizer validator accepts plain names, bare `ngram`, a positive
@@ -677,7 +682,17 @@ const REJECT_TABLE: &[(&str, ObserveFn)] = &[
     // `InvalidIdentifier`; the scalar-at-struct-site cases follow the same
     // handwritten typed-error contract).
     ("FieldRuleDto", observe_reject::<crate::admin::FieldRuleDto>),
+    // Standalone row-10 `FnCall` refusals: a duplicate known member (name)
+    // inside the Complex payload map is the serde `duplicate field` Decode.
+    ("FnCall", observe_reject::<FnCall>),
     ("CompareDto", observe_reject::<CompareDto>),
+    // `ConstraintsDto` is closed via `deny_unknown_fields`; its reject
+    // vectors (duplicate known member, unknown member) decode in this
+    // harness.
+    (
+        "ConstraintsDto",
+        observe_reject::<ConstraintsDto>,
+    ),
     ("RemoveSchemaRuleOp", observe_reject::<RemoveSchemaRuleOp>),
     // Round C4k remainder: `QueryRecord` refuses the three non-finite
     // top-level f64 frames as Decode (`query_record.rs` visit_f64
