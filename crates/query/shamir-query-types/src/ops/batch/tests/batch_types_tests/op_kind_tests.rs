@@ -6,7 +6,10 @@ use shamir_collections::TMap;
 
 use super::{op_kind, OpKind, ALL};
 use crate::admin::shape_stats::{ListShapeStatsReq, ResetShapeStatsReq};
-use crate::admin::CreateIndexOp;
+use crate::admin::{
+    AddSchemaRuleOp, ConstraintsDto, CreateIndexOp, FieldRuleDto, RemoveSchemaRuleOp,
+    SetTableSchemaOp,
+};
 use crate::batch::{BatchLimits, BatchOp, BatchRequest, ForEachOp, ResultEncoding};
 use crate::filter::{FieldId, Filter, FilterValue};
 use crate::read::{BindingSlot, FieldTarget, IdPath, ReadQuery};
@@ -498,6 +501,32 @@ fn numeric_typed_fixture(kind: OpKind) -> Option<BatchOp> {
                 result_encoding: ResultEncoding::default(),
             },
         }),
+        OpKind::SetTableSchema => BatchOp::SetTableSchema(SetTableSchemaOp {
+            set_table_schema: "users".into(),
+            repo: "main".into(),
+            schema: vec![FieldRuleDto {
+                path: IdPath::new(vec![id1]).unwrap(),
+                r#type: "string".into(),
+                constraints: ConstraintsDto::default(),
+                keyset_safe: false,
+            }],
+            expected_version: None,
+        }),
+        OpKind::AddSchemaRule => BatchOp::AddSchemaRule(AddSchemaRuleOp {
+            add_schema_rule: "users".into(),
+            repo: "main".into(),
+            rule: FieldRuleDto {
+                path: IdPath::new(vec![id1]).unwrap(),
+                r#type: "string".into(),
+                constraints: ConstraintsDto::default(),
+                keyset_safe: false,
+            },
+        }),
+        OpKind::RemoveSchemaRule => BatchOp::RemoveSchemaRule(RemoveSchemaRuleOp {
+            remove_schema_rule: "users".into(),
+            repo: "main".into(),
+            path: IdPath::new(vec![id1]).unwrap(),
+        }),
         _ => return None,
     })
 }
@@ -544,6 +573,86 @@ impl Serialize for RawMap {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_map(self.0.iter().map(|(k, v)| (k, v)))
     }
+}
+
+/// Named-channel refusals for the schema DDL ops moved to the numeric
+/// typed fixture above: their payloads nest `FieldRuleDto` / `IdPath`, and
+/// both types refuse the named channel outright (compile-level guards in
+/// `admin/types/db/schema_ops.rs` and `read/core/field_path.rs`), so the
+/// named serializers/deserializers must fail, not silently succeed.
+#[test]
+fn add_schema_rule_named_channel_is_refused() {
+    let op = numeric_typed_fixture(OpKind::AddSchemaRule).unwrap();
+    let error =
+        rmp_serde::to_vec_named(&op).expect_err("named encoding of AddSchemaRule must be refused");
+    assert!(
+        error
+            .to_string()
+            .contains("FieldRuleDto requires numeric wire encoding"),
+        "unexpected error: {error}"
+    );
+    let error = decode_malformed(&json!({
+        "add_schema_rule": "users",
+        "repo": "main",
+        "rule": { "path": [1], "type": "string" }
+    }))
+    .expect_err("named decoding of AddSchemaRule must be refused");
+    assert!(
+        error
+            .to_string()
+            .contains("FieldRuleDto requires numeric wire decoding"),
+        "unexpected error: {error}"
+    );
+}
+
+#[test]
+fn set_table_schema_named_channel_is_refused() {
+    let op = numeric_typed_fixture(OpKind::SetTableSchema).unwrap();
+    let error =
+        rmp_serde::to_vec_named(&op).expect_err("named encoding of SetTableSchema must be refused");
+    assert!(
+        error
+            .to_string()
+            .contains("FieldRuleDto requires numeric wire encoding"),
+        "unexpected error: {error}"
+    );
+    let error = decode_malformed(&json!({
+        "set_table_schema": "users",
+        "repo": "main",
+        "schema": [{ "path": [1], "type": "string" }]
+    }))
+    .expect_err("named decoding of SetTableSchema must be refused");
+    assert!(
+        error
+            .to_string()
+            .contains("FieldRuleDto requires numeric wire decoding"),
+        "unexpected error: {error}"
+    );
+}
+
+#[test]
+fn remove_schema_rule_named_channel_is_refused() {
+    let op = numeric_typed_fixture(OpKind::RemoveSchemaRule).unwrap();
+    let error = rmp_serde::to_vec_named(&op)
+        .expect_err("named encoding of RemoveSchemaRule must be refused");
+    assert!(
+        error
+            .to_string()
+            .contains("FieldId requires numeric wire encoding"),
+        "unexpected error: {error}"
+    );
+    let error = decode_malformed(&json!({
+        "remove_schema_rule": "users",
+        "repo": "main",
+        "path": [1]
+    }))
+    .expect_err("named decoding of RemoveSchemaRule must be refused");
+    assert!(
+        error
+            .to_string()
+            .contains("FieldId requires numeric wire decoding"),
+        "unexpected error: {error}"
+    );
 }
 
 #[test]

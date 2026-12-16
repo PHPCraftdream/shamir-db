@@ -741,10 +741,18 @@ pub fn depth_wire(n: u32) -> Vec<u8> {
     let leaf = frame
         .get(header.len..)
         .expect("the frame carries a leaf after its array header");
-    let shallow = wire_encode(&ShallowBlobWire {
+    // NAMED serialization: the fixture is a string-keyed top-level map
+    // `{"blob": nil}` (an unknown member the preflight skips with
+    // `IgnoredAny`), so the structural locator `find_value_pos` (which walks
+    // string map keys) can find the `blob` value. `wire_encode` (the crate's
+    // numeric field-ID encoder) would emit a numeric key that
+    // `find_value_pos` cannot match; this depth fixture is a depth-walker
+    // subject, not a query request, so the named encoder is the right
+    // producer here.
+    let shallow = rmp_serde::to_vec_named(&ShallowBlobWire {
         blob: QueryValue::Null,
     })
-    .expect("the crate's own encoder serializes the shallow envelope");
+    .expect("the named serializer serializes the shallow envelope");
     let pos = find_value_pos(&shallow, &["blob"]).expect("'blob' must be located structurally");
     let head_len = usize::try_from(n)
         .ok()
