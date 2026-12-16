@@ -165,7 +165,9 @@ async fn rv_db_48da8907_missing_table_status_uses_unknown_table_code() {
         },
     )
     .await;
-    assert!(matches!(response, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "unknown_table"));
+    assert!(
+        matches!(response, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "unknown_table")
+    );
 }
 
 /// An actor with NO access to the table must NOT be able to poll a REAL,
@@ -180,7 +182,7 @@ async fn get_ddl_op_status_denies_unauthorized_actor_with_correct_op_id() {
 
     match resp {
         DbResponse::Error { fault } => {
-        let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            let (code, message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(
                 code, "access_denied",
                 "bob has no grant on app.main.items -- must be denied, not served a status"
@@ -211,11 +213,17 @@ async fn get_ddl_op_status_unauthorized_response_indistinguishable_from_unknown_
     let fake_resp = send(&handler, &bob, get_ddl_op_status_req(&fake_op_id)).await;
 
     let real_code = match &real_resp {
-        DbResponse::Error { fault } => { let (code, message) = crate::db_handler::db_fault_parts(&fault); code.clone() },
+        DbResponse::Error { fault } => {
+            let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            code.clone()
+        }
         other => panic!("expected access_denied for the real op_id, got {other:?}"),
     };
     let fake_code = match &fake_resp {
-        DbResponse::Error { fault } => { let (code, _) = crate::db_handler::db_fault_parts(&fault); code.clone() },
+        DbResponse::Error { fault } => {
+            let (code, _) = crate::db_handler::db_fault_parts(&fault);
+            code.clone()
+        }
         other => panic!("expected access_denied for the fake op_id, got {other:?}"),
     };
 
@@ -292,11 +300,17 @@ async fn invalid_op_id_refusal_is_identical_for_closed_and_absent_tables() {
     .await;
 
     let (closed_code, closed_message) = match closed {
-        DbResponse::Error { fault } => { let (code, message) = crate::db_handler::db_fault_parts(&fault); (code, message) },
+        DbResponse::Error { fault } => {
+            let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            (code, message)
+        }
         other => panic!("expected the fixed refusal for the closed table, got {other:?}"),
     };
     let (absent_code, absent_message) = match absent {
-        DbResponse::Error { fault } => { let (code, message) = crate::db_handler::db_fault_parts(&fault); (code, message) },
+        DbResponse::Error { fault } => {
+            let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            (code, message)
+        }
         other => panic!("expected the fixed refusal for the absent table, got {other:?}"),
     };
 

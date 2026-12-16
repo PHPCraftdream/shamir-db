@@ -126,7 +126,10 @@ async fn fetch_next_offset_path_exact_multiple_result_no_spurious_empty_page() {
     // fired at the RIGHT point (the true last page), not one page late.
     let resp = send(&handler, &session, fetch_next_req(cursor_id, 2)).await;
     match resp {
-        DbResponse::Error { fault } => { let (code, message) = crate::db_handler::db_fault_parts(&fault); assert_eq!(code, "cursor_not_found") },
+        DbResponse::Error { fault } => {
+            let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            assert_eq!(code, "cursor_not_found")
+        }
         other => panic!("expected cursor_not_found after true exhaustion, got {other:?}"),
     }
 }
@@ -407,7 +410,7 @@ async fn mid_scroll_drop_table_produces_clean_error_not_stale_reads() {
     let resp = send(&handler, &session, fetch_next_req(cursor_id, 2)).await;
     match resp {
         DbResponse::Error { fault } => {
-        let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            let (code, message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(
                 code, "unknown_table",
                 "a concurrent drop_table mid-scroll must answer the fixed table refusal"
@@ -447,6 +450,10 @@ async fn create_cursor_against_unknown_db_reports_unknown_db() {
 
     let query = ReadQuery::new("items");
     let req = DbRequest::CreateCursor {
+        // TODO(FK1 scopes): success-path tests must present the live
+        // dictionary incarnation fence; the empty scope here only keeps the
+        // literal compiling and will be refused by the server fence check.
+        scopes: Vec::new(),
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "does_not_exist".to_string(),
         query,
@@ -455,7 +462,7 @@ async fn create_cursor_against_unknown_db_reports_unknown_db() {
     let resp = send(&handler, &session, req).await;
     match resp {
         DbResponse::Error { fault } => {
-        let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            let (code, message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(code, "unknown_db");
             assert!(message.contains("not found"), "got {message:?}");
         }
@@ -479,7 +486,7 @@ async fn create_cursor_against_unknown_repo_reports_unknown_repo_not_unknown_db(
     let resp = send(&handler, &session, create_cursor_req(query, 10)).await;
     match resp {
         DbResponse::Error { fault } => {
-        let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            let (code, message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(
                 code, "unknown_repo",
                 "a repo-not-found error (db exists, repo doesn't) must NOT be reported as \

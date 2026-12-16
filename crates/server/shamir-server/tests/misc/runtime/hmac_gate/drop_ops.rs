@@ -772,7 +772,10 @@ async fn drop_replication_catalogue_ops_hmac_gate_a3d93402() {
     ];
     for (name, op, kind) in cases {
         let missing = match submit(op.clone(), &session).await {
-            shamir_query_types::wire::DbResponse::Error { fault } => { let (code, message) = shamir_server::db_handler::db_fault_parts(&fault); code },
+            shamir_query_types::wire::DbResponse::Error { fault } => {
+                let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
+                code
+            }
             other => panic!("expected missing-HMAC rejection, got {other:?}"),
         };
         assert_eq!(missing, "hmac_required", "{name}");
@@ -793,7 +796,10 @@ async fn drop_replication_catalogue_ops_hmac_gate_a3d93402() {
             _ => unreachable!(),
         };
         let wrong = match submit(wrong_op, &session).await {
-            shamir_query_types::wire::DbResponse::Error { fault } => { let (code, message) = shamir_server::db_handler::db_fault_parts(&fault); code },
+            shamir_query_types::wire::DbResponse::Error { fault } => {
+                let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
+                code
+            }
             other => panic!("expected wrong-HMAC rejection, got {other:?}"),
         };
         assert_eq!(wrong, "hmac_mismatch", "{name}");

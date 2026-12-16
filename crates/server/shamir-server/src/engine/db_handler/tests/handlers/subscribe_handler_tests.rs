@@ -14,9 +14,7 @@ use shamir_db::engine::table::TableConfig;
 use shamir_db::types::common::new_map;
 use shamir_db::types::value::QueryValue;
 use shamir_db::ShamirDb;
-use shamir_query_types::batch::{
-    BatchLimits, BatchOp, BatchRequest, BatchResponse, QueryEntry,
-};
+use shamir_query_types::batch::{BatchLimits, BatchOp, BatchRequest, BatchResponse, QueryEntry};
 use shamir_query_types::read::QueryResult;
 use shamir_query_types::subscribe::{DeliverMode, SubscribeOp, SubscriptionSource, UnsubscribeOp};
 use shamir_query_types::subscription_wire::decode_grant;

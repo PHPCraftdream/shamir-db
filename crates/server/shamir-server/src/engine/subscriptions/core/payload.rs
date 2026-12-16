@@ -52,7 +52,10 @@ fn data_op(op: &ChangeOp) -> SubscriptionDataOp {
 /// `shamir-engine`'s `dval_from_query_value`. `Dec` has no exact `DVal`
 /// carrier and rides as its decimal string; `Big` maps to `DVal::Int` /
 /// `DVal::Uint` when it fits, else its decimal string.
-fn dval_from_query_value(value: &QueryValue, interner: Option<&InternerReadView>) -> DVal {
+pub(crate) fn dval_from_query_value(
+    value: &QueryValue,
+    interner: Option<&InternerReadView>,
+) -> DVal {
     match value {
         QueryValue::Null => DVal::Null,
         QueryValue::Bool(v) => DVal::Bool(*v),
@@ -70,12 +73,18 @@ fn dval_from_query_value(value: &QueryValue, interner: Option<&InternerReadView>
         }
         QueryValue::Str(v) => DVal::String(v.clone()),
         QueryValue::Bin(v) => DVal::Binary(v.clone()),
-        QueryValue::List(items) => {
-            DVal::Array(items.iter().map(|v| dval_from_query_value(v, interner)).collect())
-        }
-        QueryValue::Set(items) => {
-            DVal::Array(items.iter().map(|v| dval_from_query_value(v, interner)).collect())
-        }
+        QueryValue::List(items) => DVal::Array(
+            items
+                .iter()
+                .map(|v| dval_from_query_value(v, interner))
+                .collect(),
+        ),
+        QueryValue::Set(items) => DVal::Array(
+            items
+                .iter()
+                .map(|v| dval_from_query_value(v, interner))
+                .collect(),
+        ),
         QueryValue::Map(map) => {
             let mut out = shamir_collections::TMap::default();
             for (key, item) in map {

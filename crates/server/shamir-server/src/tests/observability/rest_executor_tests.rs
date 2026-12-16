@@ -587,6 +587,10 @@ async fn executor_denies_rest_scope_requests_before_native_dispatch_or_audit() {
             tx_handle: 1,
         },
         shamir_query_types::wire::DbRequest::CreateCursor {
+            // TODO(FK1 scopes): success-path tests must present the live
+            // dictionary incarnation fence; the empty scope here only keeps the
+            // literal compiling and will be refused by the server fence check.
+            scopes: Vec::new(),
             db: "inside".into(),
             query_version: CURRENT_QUERY_LANG_VERSION,
             query: shamir_query_builder::query::Query::from("items").build(),

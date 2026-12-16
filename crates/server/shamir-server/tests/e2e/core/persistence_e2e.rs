@@ -411,7 +411,7 @@ async fn data_written_via_wire_survives_restart() {
             );
         }
         DbResponse::Error { fault } => {
-        let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
+            let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
             panic!("expected persisted data, got error {{ code: {code:?}, message: {message:?} }}");
         }
         other => panic!("expected Batch on second boot read, got {:?}", other),

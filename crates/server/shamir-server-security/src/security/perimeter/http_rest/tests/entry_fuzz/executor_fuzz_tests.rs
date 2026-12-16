@@ -14,6 +14,7 @@ use super::support::{
 };
 use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::DbResponse;
+use shamir_query_types::wire::{WireFault, WireFaultCode};
 use shamir_transport_http::ExecStatus;
 
 /// `ExecStatus` has no `PartialEq`; asserts two statuses are the same
@@ -29,7 +30,8 @@ fn assert_status(outcome: &ExecStatus, expected: ExecStatus, case: &str, body: &
 /// Asserts the executor body decodes to a typed `invalid_request` error.
 fn assert_invalid_request_code(outcome: &super::support::ExecuteOutcome, case: &str, body: &[u8]) {
     match &outcome.response {
-        Some(DbResponse::Error { code, .. }) => {
+        Some(DbResponse::Error { fault }) => {
+            let (code, _) = fault_parts(fault);
             assert_eq!(
                 code,
                 "invalid_request",
@@ -584,7 +586,8 @@ fn numeric_spliced_nested_execute_request(depth: usize) -> Vec<u8> {
 /// entrance refuses them at all it must be a LATER typed reason, never
 /// the gate's distinctive `depth limit` message.
 fn assert_not_depth_gate(outcome: &super::support::ExecuteOutcome, case: &str, body: &[u8]) {
-    if let Some(DbResponse::Error { message, .. }) = &outcome.response {
+    if let Some(DbResponse::Error { fault }) = &outcome.response {
+        let (_, message) = fault_parts(fault);
         assert!(
             !message.contains("depth limit"),
             "case {case}: at-cap legal bytes must not be gate-refused, got `{message}`; hex {}",
@@ -597,7 +600,8 @@ fn assert_not_depth_gate(outcome: &super::support::ExecuteOutcome, case: &str, b
 /// code/status as the generic invalid_request refusal, different message.
 fn assert_depth_gate_refusal(outcome: &super::support::ExecuteOutcome, case: &str, body: &[u8]) {
     match &outcome.response {
-        Some(DbResponse::Error { code, message }) => {
+        Some(DbResponse::Error { fault }) => {
+            let (code, message) = fault_parts(fault);
             assert_eq!(
                 code,
                 "invalid_request",
@@ -816,4 +820,50 @@ async fn numeric_request_above_raw_walk_cap_is_refused_by_the_unified_depth_gate
         "numeric cap+1 nesting must never reach the native handler"
     );
     shutdown_gate(&f).await;
+}
+
+/// Legacy string classification -> numeric fault code (FK1 §15). Unknown
+/// classifications use the fixed safe code `InvalidRequest`.
+fn wire_fault_code(code: &str) -> WireFaultCode {
+    match code {
+        "access_denied"
+        | "permission_denied"
+        | "token_read_only"
+        | "token_database_denied"
+        | "token_request_denied" => WireFaultCode::AccessDenied,
+        "validation" => WireFaultCode::Validation,
+        "internal_error" => WireFaultCode::Internal,
+        "early_denial" | "late_denial" => WireFaultCode::InvalidRequest,
+        _ => WireFaultCode::InvalidRequest,
+    }
+}
+
+/// Build the flat `WireFault` error response from the legacy string
+/// classification (the fault carries no free-text message on the wire).
+fn wire_error(code: impl Into<String>) -> DbResponse {
+    DbResponse::Error {
+        fault: Box::new(WireFault::code(wire_fault_code(&code.into()))),
+    }
+}
+
+/// Local `(code, message)` reconstruction for assertions; `message`
+/// mirrors the label (prose is not carried on the wire).
+fn fault_parts(fault: &WireFault) -> (String, String) {
+    let label = match fault.code {
+        WireFaultCode::InvalidRequest => "invalid_request",
+        WireFaultCode::UnknownFieldId => "unknown_field_id",
+        WireFaultCode::DictionaryMismatch => "dictionary_mismatch",
+        WireFaultCode::AccessDenied => "access_denied",
+        WireFaultCode::InternerQuotaExceeded => "interner_quota_exceeded",
+        WireFaultCode::BadSlot => "bad_slot",
+        WireFaultCode::Validation => "validation",
+        WireFaultCode::UniqueViolation => "unique_violation",
+        WireFaultCode::FkViolation => "fk_violation",
+        WireFaultCode::UnsupportedOperation => "not_supported",
+        WireFaultCode::Internal => "internal_error",
+        WireFaultCode::ConflictingBinding => "conflicting_binding",
+        WireFaultCode::MissingBinding => "missing_binding",
+        WireFaultCode::AmbiguousOutput => "ambiguous_output",
+    };
+    (label.to_string(), label.to_string())
 }

@@ -3,6 +3,7 @@
 use shamir_connect::server::session::Session;
 use shamir_db::query::batch::BatchError;
 use shamir_db::query::read::{At, Pagination, ReadQuery, Temporal};
+use shamir_query_types::read::ScopeTable;
 use shamir_query_types::wire::CursorId;
 use shamir_types::types::common::{new_map, TMap};
 
@@ -35,21 +36,31 @@ impl ShamirDbHandler {
         db_name: &str,
         query: ReadQuery,
         page_size: u32,
+        scopes: Vec<ScopeTable>,
         codec: BodyCodec,
     ) -> DbResponse {
         let repo = query.from.repo.clone();
         let table = query.from.table.clone();
         let response = self
-            .create_cursor_inner(session, query_version, db_name, query, page_size, codec)
+            .create_cursor_inner(
+                session,
+                query_version,
+                db_name,
+                query,
+                page_size,
+                scopes,
+                codec,
+            )
             .await;
         if let (Some(audit), DbResponse::Error { fault }) = (&self.audit, &response) {
+            let (code, _) = crate::db_handler::db_fault_parts(fault);
             drop(enqueue_refused_read_audit(
                 &self.cancel_refusal_audit,
                 audit,
                 session,
                 "create_cursor",
                 (db_name, &repo, &table),
-                code,
+                &code,
             ));
         }
         response
@@ -62,10 +73,14 @@ impl ShamirDbHandler {
         db_name: &str,
         query: ReadQuery,
         page_size: u32,
+        scopes: Vec<ScopeTable>,
         codec: BodyCodec,
     ) -> DbResponse {
         if let Err(e) = crate::version::check_query_lang(query_version) {
-            return crate::db_handler::db_error_response("unsupported_query_version".into(), e.to_string());
+            return crate::db_handler::db_error_response(
+                "unsupported_query_version".into(),
+                e.to_string(),
+            );
         }
 
         let repo_name = query.from.repo.clone();
@@ -94,7 +109,13 @@ impl ShamirDbHandler {
         // Missing/unpinnable registrations share the fixed unavailable refusal.
         let Some(authorized_config) = repo.table_config(&table_name) else {
             return error_response(&crate::db_handler::operator_state::table_unavailable_error());
-        }; let (code, _) = crate::db_handler::db_fault_parts(&fault);
+        };
+        if let Err(e) =
+            crate::db_handler::cursor_support::validate_scope_fence(&repo, &repo_name, &scopes)
+                .await
+        {
+            return error_response(&e);
+        }
         let Some(authorized_registration) = repo.table_registration(&table_name) else {
             return error_response(&crate::db_handler::operator_state::table_unavailable_error());
         };
@@ -558,7 +579,10 @@ impl ShamirDbHandler {
                 // `RequestHandler::handle`, same as any other error response.
                 error_response(&BatchError::CursorLimitExceeded { limit })
             }
-            Err(_) => crate::db_handler::db_error_response("cursor_error".into(), "could not register cursor".into()),
+            Err(_) => crate::db_handler::db_error_response(
+                "cursor_error".into(),
+                "could not register cursor".into(),
+            ),
         }
     }
 }

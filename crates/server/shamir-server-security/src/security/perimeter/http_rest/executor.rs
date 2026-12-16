@@ -10,6 +10,7 @@ use shamir_query_types::wire::preflight::raw_cursor::MAX_RAW_WIRE_DEPTH;
 use shamir_query_types::wire::preflight::{
     decode_db_request, encode_reply, parse_body_codec_header, BodyCodec, DecodedRequest,
 };
+use shamir_query_types::wire::scalars::wire_fault::{WireFault, WireFaultCode};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use shamir_transport_http::{ExecOutcome, ExecStatus, RequestMetadata, RestExecutor};
 
@@ -50,6 +51,21 @@ type NativeHandlerRid = dyn for<'a> Fn(
 /// Native typed handler adapter for requests accepted by REST scope policy.
 pub struct ScopedHandler {
     handler: Arc<NativeHandlerRid>,
+}
+
+/// Legacy string classification -> numeric fault code (FK1 §15). Unknown
+/// classifications use the fixed safe code `InvalidRequest`.
+fn wire_fault_code(code: &str) -> WireFaultCode {
+    match code {
+        "access_denied"
+        | "permission_denied"
+        | "token_read_only"
+        | "token_database_denied"
+        | "token_request_denied" => WireFaultCode::AccessDenied,
+        "validation" => WireFaultCode::Validation,
+        "internal_error" => WireFaultCode::Internal,
+        _ => WireFaultCode::InvalidRequest,
+    }
 }
 
 impl ScopedHandler {
@@ -245,8 +261,7 @@ impl RestHandler {
         codec: BodyCodec,
     ) -> ExecOutcome {
         let response = DbResponse::Error {
-            code: code.to_string(),
-            message: message.to_string(),
+            fault: Box::new(WireFault::code(wire_fault_code(code))),
         };
         match encode_reply(&response, codec) {
             Ok(body) => ExecOutcome {

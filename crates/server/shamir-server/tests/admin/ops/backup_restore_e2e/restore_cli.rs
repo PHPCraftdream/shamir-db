@@ -311,7 +311,7 @@ async fn restore_cli_rolls_back_data_and_invalidates_tickets() {
             assert_eq!(rd.records[0].get_value_i64("qty"), Some(1));
         }
         DbResponse::Error { fault } => {
-        let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
+            let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
             panic!("expected restored data, got error {{ code: {code:?}, message: {message:?} }}");
         }
         other => panic!("expected Batch, got {:?}", other),

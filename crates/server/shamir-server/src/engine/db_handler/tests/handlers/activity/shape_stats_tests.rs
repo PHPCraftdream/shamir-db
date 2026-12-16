@@ -394,7 +394,7 @@ fn permission_denial_shapes() {
         ] {
             match send(&handler, &alice, &req).await {
                 DbResponse::Error { fault } => {
-        let (code, message) = crate::db_handler::db_fault_parts(&fault);
+                    let (code, message) = crate::db_handler::db_fault_parts(&fault);
                     assert_eq!(code, "permission_denied");
                     assert_eq!(message, MANAGE_REQUIRED);
                     assert_refusal_not_path_like(&message);
@@ -631,7 +631,7 @@ fn shape_stats_limits_order_and_typed_refusals() {
         ] {
             match send(&handler, &manager, &req).await {
                 DbResponse::Error { fault } => {
-        let (code, message) = crate::db_handler::db_fault_parts(&fault);
+                    let (code, message) = crate::db_handler::db_fault_parts(&fault);
                     assert_eq!(code, expected);
                     assert_refusal_not_path_like(&message);
                     assert!(
@@ -869,7 +869,10 @@ fn cancelled_reset_does_not_wipe() {
 
         parked_pause.unpark();
         match join_parked_reset(parked, reply_rx).await {
-            DbResponse::Error { fault } => { let (code, message) = crate::db_handler::db_fault_parts(&fault); assert_eq!(code, error_code::CANCELLED) },
+            DbResponse::Error { fault } => {
+                let (code, message) = crate::db_handler::db_fault_parts(&fault);
+                assert_eq!(code, error_code::CANCELLED)
+            }
             _ => panic!("a cancelled reset must answer the typed `cancelled` error"),
         }
 

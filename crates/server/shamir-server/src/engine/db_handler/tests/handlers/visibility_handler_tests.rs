@@ -63,7 +63,9 @@ async fn visibility_wire_authorization_overrides_and_legacy_gate() {
         wait_for_visibility("app", "main", 0, status),
     )
     .await;
-    assert!(matches!(denied, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "access_denied"));
+    assert!(
+        matches!(denied, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "access_denied")
+    );
     assert!(matches!(
         send(
             &handler,
@@ -155,7 +157,7 @@ async fn configured_zero_as_of_budget_reaches_real_server_execution() {
         &handler,
         &owner,
         DbRequest::Execute {
-            query_version: 4,
+            query_version: 5,
             db: "app".into(),
             batch: batch.build(),
         },

@@ -37,7 +37,7 @@ pub fn fault_code(code: &str) -> WireFaultCode {
 /// Inverse of [`fault_code`] for local test assertions only. Codes that
 /// folded onto the same fault resolve to that fault's primary legacy
 /// label. Never serialized to the wire.
-pub fn fault_label(fault: &WireFault) -> String {
+pub fn db_fault_label(fault: &WireFault) -> String {
     match fault.code {
         WireFaultCode::AccessDenied => "access_denied".to_string(),
         WireFaultCode::DictionaryMismatch => "dictionary_mismatch".to_string(),
@@ -60,17 +60,17 @@ pub fn fault_label(fault: &WireFault) -> String {
 /// no longer carried by the fault, so `message` mirrors the label (the
 /// historical single-word classification text) rather than any payload
 /// detail — never serialize this pair.
-pub fn fault_parts(fault: &WireFault) -> (String, String) {
-    let label = fault_label(fault);
+pub fn db_fault_parts(fault: &WireFault) -> (String, String) {
+    let label = db_fault_label(fault);
     (label.clone(), label)
 }
 
 /// Build the flat `WireFault` error response from the legacy string
 /// classification. The message is NOT carried on the wire; it exists
 /// only for local logs.
-pub fn db_error_response(code: impl AsRef<str>, message: impl std::fmt::Display) -> DbResponse {
-    let _ = message;
-    DbResponse::Error {{
-        fault: Box::new(WireFault::code(fault_code(code.as_ref()))),
+pub fn db_error_response(code: impl Into<String>, message: impl std::fmt::Display) -> DbResponse {
+    let _ = &message;
+    DbResponse::Error {
+        fault: Box::new(WireFault::code(fault_code(&code.into()))),
     }
 }

@@ -140,7 +140,7 @@ async fn enrolled_mutation_refused_during_authorization_answers_the_real_refusal
         Insert::with_repo("main", "items").row(doc().set("n", 1).unwrap()),
     );
     let request = DbRequest::Execute {
-        query_version: 4,
+        query_version: 5,
         db: "app".into(),
         batch: batch.build(),
     };
@@ -154,7 +154,8 @@ async fn enrolled_mutation_refused_during_authorization_answers_the_real_refusal
     let response: DbResponse = wire_decode(&wire).unwrap();
     let DbResponse::Error { fault } = response else {
         panic!("an unauthorized write must be refused, got: {response:?}");
-    }; let (code, message) = crate::db_handler::db_fault_parts(&fault);
+    };
+    let (code, message) = crate::db_handler::db_fault_parts(&fault);
     // Mutant: an armed drop after the join answers the cancelled code.
     assert_ne!(
         code,

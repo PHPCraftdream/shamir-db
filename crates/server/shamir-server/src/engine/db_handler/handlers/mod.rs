@@ -9,3 +9,4 @@ pub(crate) mod repl_handler;
 pub(crate) mod subscribe_handler;
 pub(crate) mod token_admin;
 pub(crate) mod visibility_handlers;
+pub(crate) mod wire_faults;

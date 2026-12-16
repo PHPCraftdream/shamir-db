@@ -86,7 +86,7 @@ fn writes(wait: Option<VisibilityWait>, transactional: bool) -> BatchRequest {
 
 fn execute(batch: BatchRequest) -> DbRequest {
     DbRequest::Execute {
-        query_version: 4,
+        query_version: 5,
         db: "app".into(),
         batch,
     }
@@ -94,7 +94,7 @@ fn execute(batch: BatchRequest) -> DbRequest {
 
 fn commit(handle: u64, wait: Option<VisibilityWait>) -> DbRequest {
     DbRequest::TxCommit {
-        query_version: 4,
+        query_version: 5,
         db: "app".into(),
         tx_handle: handle,
         visibility_wait: wait,
@@ -377,14 +377,16 @@ async fn tx_execute_still_rejects_commit_only_options_without_consuming_handle()
             &handler,
             &session,
             DbRequest::TxExecute {
-                query_version: 4,
+                query_version: 5,
                 db: "app".into(),
                 tx_handle: handle,
                 batch,
             },
         )
         .await;
-        assert!(matches!(response, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "validation"));
+        assert!(
+            matches!(response, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "validation")
+        );
         assert!(!handler.tx_registry().is_empty());
         assert_eq!(gate.version_allocation_high_water_mark(), 0);
     }

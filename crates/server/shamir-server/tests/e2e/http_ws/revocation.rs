@@ -393,6 +393,10 @@ async fn http_ws_revocation_expiry_group() {
     ));
 
     let cursor = DbRequest::CreateCursor {
+        // TODO(FK1 scopes): success-path tests must present the live
+        // dictionary incarnation fence; the empty scope here only keeps the
+        // literal compiling and will be refused by the server fence check.
+        scopes: Vec::new(),
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "default".into(),
         query: shamir_query_builder::Query::from("items").build(),

@@ -37,9 +37,7 @@ pub(crate) fn op_str(op: SubscriptionDataOp) -> String {
 /// canonical `_id` field id of the §2 snapshot vectors.
 fn interner_with_id_field() -> Arc<InternerReadView> {
     let mut interner = Interner::new();
-    interner
-        .touch_ind("_id")
-        .expect("intern _id field");
+    interner.touch_ind("_id").expect("intern _id field");
     Arc::new(InternerReadView::from_interner_for_test(interner))
 }
 
@@ -65,9 +63,8 @@ fn live_records_numeric_bytes_match_frozen_vector() {
     let change = put_change();
     let value = QueryValue::Int(42);
     let cell = interner_with_id_field();
-    let built =
-        make_event_data(&change, Some(&value), Some(&cell), 7, 0, BodyCodec::Numeric)
-            .expect("numeric records encode");
+    let built = make_event_data(&change, Some(&value), Some(&cell), 7, 0, BodyCodec::Numeric)
+        .expect("numeric records encode");
     assert_eq!(hex(&built), "81008600a57573657273010002a16b032a04070500");
     match assert_records_shape(&built) {
         SubscriptionData::Records(record) => {
@@ -165,7 +162,10 @@ fn snapshot_records_numeric_bytes_match_frozen_vector() {
         "81008600a57573657273010002a16b0381c40101a16b04000500"
     );
     let mut expected_value = shamir_collections::TMap::default();
-    expected_value.insert(FieldId::new(1).expect("field id 1"), DVal::String("k".into()));
+    expected_value.insert(
+        FieldId::new(1).expect("field id 1"),
+        DVal::String("k".into()),
+    );
     match assert_records_shape(&built) {
         SubscriptionData::Records(record) => {
             assert_eq!(record.commit_version, 0, "snapshot wire version is zero");

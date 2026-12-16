@@ -103,7 +103,7 @@ async fn shomer_dac_denies_non_owner_through_handler_wire() {
     );
     match res {
         DbResponse::Error { fault } => {
-        let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
+            let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
             // db/store are open here and only the TABLE is closed: the
             // refusal carries the SAME `unknown_table` code and text an
             // absent table answers (read-refusal parity: no existence
@@ -203,7 +203,7 @@ async fn tx_too_large_aborts_and_removes_handle() {
     );
     match res {
         DbResponse::Error { fault } => {
-        let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
+            let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
             assert_eq!(
                 code, "tx_too_large",
                 "expected tx_too_large, got {:?}",
@@ -237,7 +237,10 @@ async fn tx_too_large_aborts_and_removes_handle() {
             .unwrap(),
     );
     match after {
-        DbResponse::Error { fault } => { let (code, message) = shamir_server::db_handler::db_fault_parts(&fault); assert_eq!(code, "tx_not_found") },
+        DbResponse::Error { fault } => {
+            let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
+            assert_eq!(code, "tx_not_found")
+        }
         other => panic!("expected tx_not_found after abort, got {:?}", other),
     }
 }

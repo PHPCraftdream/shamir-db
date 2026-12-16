@@ -7,8 +7,8 @@
 //! itself is over its folder-entry limit while `repo_admin/` has room.
 
 use shamir_db::engine::repo::RepoInstance;
-use shamir_query_types::read::ScopeTable;
 use shamir_db::query::batch::BatchError;
+use shamir_query_types::read::ScopeTable;
 
 use super::operator_state::table_unavailable_error;
 

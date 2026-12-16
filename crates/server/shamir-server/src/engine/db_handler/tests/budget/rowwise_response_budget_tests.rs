@@ -85,7 +85,7 @@ async fn encoded_oversize_refuses_and_releases_with_or_without_global_budget() {
                 .await;
             match &response {
                 DbResponse::Error { fault } => {
-        let (code, message) = crate::db_handler::db_fault_parts(&fault);
+                    let (code, message) = crate::db_handler::db_fault_parts(&fault);
                     assert_eq!(code, "result_too_large", "{message}");
                     let encoded_len = message
                         .strip_prefix("encoded response is ")
@@ -260,8 +260,10 @@ async fn concurrent_fixed_refusals_block_on_writer_reservations() {
     let assert_refusal = |response: &DbResponse,
                           wire: &[u8],
                           guard: &crate::byte_budget::ByteBudgetGuard| {
-        assert!(matches!(response, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "unknown_table"
-                && crate::db_handler::db_fault_parts(&fault).1 == "table is unavailable"));
+        assert!(
+            matches!(response, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "unknown_table"
+                && crate::db_handler::db_fault_parts(&fault).1 == "table is unavailable")
+        );
         assert!(
             matches!(wire_decode::<DbResponse>(wire).unwrap(), DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "unknown_table"
                 && crate::db_handler::db_fault_parts(&fault).1 == "table is unavailable")
@@ -371,12 +373,11 @@ async fn tiny_caller_result_cap_keeps_the_fixed_error_envelope_and_its_code() {
 
     match dispatch(&handler, batch.build()).await {
         DbResponse::Error { fault } => {
-        let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            let (code, message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(code, "unknown_table");
             assert_eq!(message, "table is unavailable");
             assert!(!message.contains("secret-alias"));
-            let wire =
-                wire_encode(&DbResponse::Error { fault }).expect("encode bounded refusal");
+            let wire = wire_encode(&DbResponse::Error { fault }).expect("encode bounded refusal");
             assert!(
                 wire.len() <= 513,
                 "fixed allowance bound exceeded: {}",
@@ -402,7 +403,7 @@ async fn tiny_caller_result_cap_still_refuses_a_larger_data_reply() {
 
     match dispatch(&handler, batch.build()).await {
         DbResponse::Error { fault } => {
-        let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            let (code, message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(code, "result_too_large", "{message}");
             assert!(
                 message.contains("maximum is 1"),
@@ -443,7 +444,7 @@ async fn tiny_caller_result_cap_refuses_a_long_non_canonical_diagnostic() {
 
     match dispatch(&handler, batch.build()).await {
         DbResponse::Error { fault } => {
-        let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            let (code, message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(
                 code, "result_too_large",
                 "a caller-derived diagnostic must be fenced by the CALLER's cap, \
