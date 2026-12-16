@@ -10,8 +10,9 @@ use shamir_query_builder::write::doc;
 use shamir_query_builder::write::field_dictionary::LocalFieldDictionary;
 use shamir_query_builder::Query;
 use shamir_query_types::admin::FkAction;
-use shamir_query_types::ops::write::DVal;
 use shamir_query_types::read::{FieldId, OpSlot, QueryRecord};
+use shamir_query_types::wire::codec::wire_decode;
+use shamir_query_types::write::DVal;
 use shamir_types::access::Actor;
 use shamir_types::core::interner::TouchInd;
 use shamir_types::types::record_id::RecordId;
@@ -186,7 +187,7 @@ pub(super) async fn make_scope(
     resolver: &RaceInjectingResolver,
     table: &str,
     fields: &[&str],
-) -> (Rc<LocalFieldDictionary>, Vec<FieldId>) {
+) -> (Rc<dyn FieldResolver>, Vec<FieldId>) {
     let db = &resolver.db;
     let repo = &resolver.repo;
     let tbl = db.get_table(repo, table).await.unwrap();
@@ -203,16 +204,26 @@ pub(super) async fn make_scope(
     }
     drop(interner);
     tbl.interner().persist().await.unwrap();
-    (
-        Rc::new(LocalFieldDictionary::from_pairs(pairs).unwrap()),
-        ids,
-    )
+    let dict = LocalFieldDictionary::from_pairs(pairs).unwrap();
+    let scope: Rc<dyn FieldResolver> = Rc::new(dict);
+    (scope, ids)
 }
 
 /// Read one row value out of a numeric result record by FK1 field ID.
 fn record_field_value(record: &QueryRecord, field: FieldId) -> Option<QueryValue> {
     match record {
         QueryRecord::Full(DVal::Map(map), _) => map.get(&field).map(|v| dval_to_qv(field, v)),
+        QueryRecord::IdBytes(bytes) => match wire_decode::<DVal>(bytes.as_ref()) {
+            Ok(DVal::Map(map)) => map.get(&field).map(|v| dval_to_qv(field, v)),
+            Ok(other) => panic!(
+                "unexpected decoded IdBytes row for field id {}: {other:?}",
+                field.get()
+            ),
+            Err(e) => panic!(
+                "failed to decode IdBytes record for field id {}: {e}",
+                field.get()
+            ),
+        },
         other => panic!(
             "unexpected result record shape for field id {}: {other:?}",
             field.get()
@@ -412,7 +423,7 @@ pub(super) async fn arm_child_writer(
     parent_id: i64,
 ) {
     let mut wb = Batch::new();
-    wb.id("writer");
+    wb.id(0_u64);
     wb.try_insert(
         "ins_child_race",
         write::insert("child").row(
@@ -436,7 +447,7 @@ pub(super) async fn arm_child_writer(
 /// (`id`) from `from` to `to`, returning the batch response.
 pub(super) async fn rekey_parent(
     resolver: &RaceInjectingResolver,
-    scope: &Rc<LocalFieldDictionary>,
+    scope: &Rc<dyn FieldResolver>,
     from: i64,
     to: i64,
 ) -> Result<crate::query::batch::BatchResponse, crate::query::batch::BatchError> {

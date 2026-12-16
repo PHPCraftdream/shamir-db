@@ -33,7 +33,7 @@ use super::support::{
 #[tokio::test]
 async fn on_update_restrict_race_closed_end_to_end_via_execute_batch() {
     let (resolver, repo) = setup_race_test_on_update(FkAction::Restrict).await;
-    let scope = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
+    let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
     seed_parent(&resolver, scope.as_ref(), 1).await;
 
     // F-35 proof #1 — the upgrade DECISION: pre-F-35 the UPDATE arm consulted
@@ -98,7 +98,7 @@ async fn on_update_restrict_race_closed_end_to_end_via_execute_batch() {
 #[tokio::test]
 async fn on_update_cascade_race_closed_end_to_end_via_execute_batch() {
     let (resolver, repo) = setup_race_test_on_update(FkAction::Cascade).await;
-    let scope = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
+    let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
     seed_parent(&resolver, scope.as_ref(), 1).await;
 
     // F-35 proof #1 — the upgrade DECISION (see `assert_on_update_parent_flagged`).
@@ -187,7 +187,7 @@ async fn on_update_cascade_race_closed_end_to_end_via_execute_batch() {
 #[tokio::test]
 async fn on_update_set_null_race_closed_end_to_end_via_execute_batch() {
     let (resolver, repo) = setup_race_test_on_update(FkAction::SetNull).await;
-    let scope = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
+    let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
     seed_parent(&resolver, scope.as_ref(), 1).await;
 
     // F-35 proof #1 — the upgrade DECISION (see `assert_on_update_parent_flagged`).
@@ -266,7 +266,7 @@ async fn on_update_set_null_race_closed_end_to_end_via_execute_batch() {
 #[tokio::test]
 async fn on_update_no_action_does_not_upgrade_to_serializable() {
     let (resolver, repo) = setup_race_test_on_update(FkAction::NoAction).await;
-    let scope = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
+    let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
     seed_parent(&resolver, scope.as_ref(), 1).await;
 
     // The seed insert warmed the cache (its `require_footprint_if_fk_child`

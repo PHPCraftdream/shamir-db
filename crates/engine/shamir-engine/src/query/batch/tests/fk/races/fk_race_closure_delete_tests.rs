@@ -67,7 +67,7 @@ use crate::query::batch::execute_batch_unchecked as execute_batch;
 #[tokio::test]
 async fn restrict_race_closed_end_to_end_via_execute_batch() {
     let (resolver, repo) = setup_race_test(FkAction::Restrict).await;
-    let scope = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
+    let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
 
     // Seed the parent row (plain autocommit insert).
     let mut b = Batch::new();
@@ -86,7 +86,7 @@ async fn restrict_race_closed_end_to_end_via_execute_batch() {
     // child row referencing the SAME parent, fired at the exact
     // after-scan/before-commit seam (see module doc).
     let mut wb = Batch::new();
-    wb.id("writer");
+    wb.id(0_u64);
     wb.try_insert(
         "ins_child_race",
         write::insert("child").row(
@@ -190,7 +190,7 @@ async fn restrict_race_closed_end_to_end_via_execute_batch() {
 #[tokio::test]
 async fn cascade_race_closed_end_to_end_via_execute_batch() {
     let (resolver, repo) = setup_race_test(FkAction::Cascade).await;
-    let scope = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
+    let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
 
     let mut b = Batch::new();
     b.id(1);
@@ -205,7 +205,7 @@ async fn cascade_race_closed_end_to_end_via_execute_batch() {
         .unwrap();
 
     let mut wb = Batch::new();
-    wb.id("writer");
+    wb.id(0_u64);
     wb.try_insert(
         "ins_child_race",
         write::insert("child").row(
@@ -290,7 +290,8 @@ async fn cascade_race_closed_end_to_end_via_execute_batch() {
 async fn quiescent_restrict_delete_does_not_spuriously_abort() {
     for trial in 0..50 {
         let (resolver, _repo) = setup_race_test(FkAction::Restrict).await;
-        let scope = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
+        let (scope, _) =
+            make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
 
         let mut b = Batch::new();
         b.id(1);
@@ -338,7 +339,7 @@ async fn quiescent_restrict_delete_does_not_spuriously_abort() {
 #[tokio::test]
 async fn resolved_race_retried_transparently_no_client_visible_error() {
     let (resolver, repo) = setup_race_test(FkAction::Restrict).await;
-    let scope = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
+    let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
 
     let mut b = Batch::new();
     b.id(1);
@@ -361,7 +362,7 @@ async fn resolved_race_retried_transparently_no_client_visible_error() {
     // sees), but the retry re-plans against the now-quiescent state and
     // must succeed.
     let mut wb = Batch::new();
-    wb.id("writer");
+    wb.id(0_u64);
     wb.try_insert(
         "ins_child_race",
         write::insert("child").row(
@@ -427,7 +428,7 @@ async fn resolved_race_retried_transparently_no_client_visible_error() {
 #[tokio::test]
 async fn never_interned_child_field_still_records_predicate_and_catches_race() {
     let (resolver, repo) = setup_race_test(FkAction::Restrict).await;
-    let scope = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
+    let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
 
     // Seed the parent WITHOUT ever writing a row to `child` — so `child`'s
     // "parent_id" field has never been interned in `child`'s interner (base
@@ -455,7 +456,7 @@ async fn never_interned_child_field_still_records_predicate_and_catches_race() {
     // the parent — this is exactly the moment "parent_id" gets interned,
     // racing the outer delete's scan.
     let mut wb = Batch::new();
-    wb.id("writer");
+    wb.id(0_u64);
     wb.try_insert(
         "ins_child_first_ever",
         write::insert("child").row(
