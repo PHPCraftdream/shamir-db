@@ -12,6 +12,7 @@
 //!              -->  rmp_serde::to_vec_named (encode BatchResponse)
 //!              -->  back to native fn (decode, extract, return)
 
+use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -22,13 +23,27 @@ use shamir_db::ShamirDb;
 use shamir_engine::function::{FnBatch, FnCtx, FunctionError, Params, ShamirFunction};
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
+use shamir_query_builder::dict::FieldResolver;
 use shamir_query_builder::doc;
 use shamir_query_builder::val::lit;
 use shamir_query_builder::write::insert;
 use shamir_query_builder::Query;
 use shamir_query_types::filter::FilterValue;
+use shamir_query_types::read::{OpSlot, ScopeTable};
 use shamir_types::access::Actor;
 use shamir_types::types::value::QueryValue;
+
+use crate::scope_util::{field_scope, RepoScope};
+
+/// Resolver + wire scope for the `main.items` fields (FK1 numeric wire).
+async fn items_scope(shamir: &ShamirDb) -> RepoScope {
+    field_scope(shamir, "testdb", "main", &["n"]).await
+}
+
+/// Resolver + wire scope for the `hot.items` fields.
+async fn hot_items_scope(shamir: &ShamirDb) -> RepoScope {
+    field_scope(shamir, "testdb", "hot", &["n"]).await
+}
 
 // ============================================================================
 // Native test procedure: RunBatchProc
@@ -37,7 +52,12 @@ use shamir_types::types::value::QueryValue;
 /// Builds a `BatchRequest` (read `items` where `n >= 2`), encodes to msgpack,
 /// calls `ctx.db_gateway().execute()`, decodes the `BatchResponse`, and
 /// returns the number of matching rows as `QueryValue::Int`.
-struct RunBatchProc;
+struct RunBatchProc {
+    /// Dictionary resolver for the repo's published fields.
+    resolver: Rc<dyn FieldResolver>,
+    /// Wire scope (`ScopeTable`) stamped onto every emitted batch.
+    scope: ScopeTable,
+}
 
 #[async_trait]
 impl ShamirFunction for RunBatchProc {
@@ -50,7 +70,14 @@ impl ShamirFunction for RunBatchProc {
         // Build a BatchRequest via the query-builder: read "items" where n >= 2.
         let mut b = Batch::new();
         b.id("inner");
-        b.query("rows", Query::from("items").where_gte("n", 2_i64));
+        b.scopes([self.scope.clone()]);
+        b.try_query(
+            "rows",
+            Query::from("items")
+                .with_scope(Rc::clone(&self.resolver))
+                .where_gte("n", 2_i64),
+        )
+        .unwrap();
 
         let req: BatchRequest = b.to_request_via_msgpack().expect("batch request encoding");
         let bytes = rmp_serde::to_vec_named(&req)
@@ -69,10 +96,10 @@ impl ShamirFunction for RunBatchProc {
         let resp: BatchResponse = rmp_serde::from_slice(&resp_bytes)
             .map_err(|e| FunctionError::Compute(format!("decode BatchResponse: {e}")))?;
 
-        // Extract the row count from the "rows" result.
+        // Extract the row count from the rows result.
         let row_count = resp
             .results
-            .get("rows")
+            .get(&OpSlot(0))
             .map(|qr| qr.records.len() as i64)
             .unwrap_or(0);
 
@@ -125,6 +152,10 @@ struct GatewayExecuteProc {
     shape: GatewayRequestShape,
     invocations: Arc<AtomicUsize>,
     stop_after: Option<usize>,
+    /// Resolver + wire scope for `main.items` (insert shapes only).
+    main_scope: Option<RepoScope>,
+    /// Resolver + wire scope for `hot.items` (cross-repo shape only).
+    hot_scope: Option<RepoScope>,
 }
 
 #[async_trait]
@@ -151,7 +182,18 @@ impl ShamirFunction for GatewayExecuteProc {
                 request.for_each("loop", vec![lit(1_i64)], "row", inner.build());
             }
             GatewayRequestShape::WriteThenNestedBatch => {
-                let write = request.insert("write", insert("items").rows([doc! { "n" => 1 }]));
+                request.scopes([self.main_scope.as_ref().expect("main scope").scope.clone()]);
+                let write = request
+                    .try_insert(
+                        "write",
+                        insert("items").rows([doc! { "n" => 1 }]),
+                        self.main_scope
+                            .as_ref()
+                            .expect("main scope")
+                            .resolver
+                            .as_ref(),
+                    )
+                    .unwrap();
                 let mut nested = Batch::new();
                 nested.call("call", self.target.as_str(), [] as [FilterValue; 0]);
                 let nested_handle = request.sub_batch_no_bind("nested", nested.build());
@@ -163,12 +205,33 @@ impl ShamirFunction for GatewayExecuteProc {
             }
             GatewayRequestShape::TransactionalCrossRepo => {
                 request.transactional();
-                request.insert("main_write", insert("items").rows([doc! { "n" => 901 }]));
-                request.insert(
-                    "other_repo_write",
-                    shamir_query_builder::write::Insert::with_repo("hot", "items")
-                        .rows([doc! { "n" => 902 }]),
-                );
+                request.scopes([
+                    self.main_scope.as_ref().expect("main scope").scope.clone(),
+                    self.hot_scope.as_ref().expect("hot scope").scope.clone(),
+                ]);
+                request
+                    .try_insert(
+                        "main_write",
+                        insert("items").rows([doc! { "n" => 901 }]),
+                        self.main_scope
+                            .as_ref()
+                            .expect("main scope")
+                            .resolver
+                            .as_ref(),
+                    )
+                    .unwrap();
+                request
+                    .try_insert(
+                        "other_repo_write",
+                        shamir_query_builder::write::Insert::with_repo("hot", "items")
+                            .rows([doc! { "n" => 902 }]),
+                        self.hot_scope
+                            .as_ref()
+                            .expect("hot scope")
+                            .resolver
+                            .as_ref(),
+                    )
+                    .unwrap();
             }
         }
 
@@ -281,6 +344,8 @@ async fn db_gateway_execute_refuses_bounded_self_call_recursion() {
             target: "gateway_recurse".to_string(),
             shape: GatewayRequestShape::Direct,
             invocations: invocations.clone(),
+            main_scope: None,
+            hot_scope: None,
             stop_after: Some(
                 3 * usize::try_from(FnCtx::DEFAULT_DEPTH_LIMIT)
                     .expect("depth limit must fit in usize"),
@@ -314,6 +379,8 @@ async fn db_gateway_execute_refuses_direct_call_without_invoking_target() {
             target: "gateway_target".to_string(),
             shape: GatewayRequestShape::Direct,
             invocations: caller_invocations.clone(),
+            main_scope: None,
+            hot_scope: None,
             stop_after: None,
         }),
     )
@@ -345,6 +412,8 @@ async fn db_gateway_execute_refuses_call_buried_in_batch_before_write_dispatch()
             target: "gateway_batch_target".to_string(),
             shape: GatewayRequestShape::WriteThenNestedBatch,
             invocations: caller_invocations.clone(),
+            main_scope: Some(items_scope(&shamir).await),
+            hot_scope: None,
             stop_after: None,
         }),
     )
@@ -359,7 +428,9 @@ async fn db_gateway_execute_refuses_call_buried_in_batch_before_write_dispatch()
 
     let mut read = Batch::new();
     read.id("verify_no_write");
-    read.query("rows", Query::from("items"));
+    let scope = items_scope(&shamir).await;
+    read.scopes([scope.scope.clone()]);
+    read.query("rows", Query::from("items").unwrap_build());
     let response = shamir
         .execute(
             "testdb",
@@ -370,7 +441,7 @@ async fn db_gateway_execute_refuses_call_buried_in_batch_before_write_dispatch()
         .await
         .expect("read items after refusal");
     assert!(
-        response.results["rows"].records.is_empty(),
+        response.results[&OpSlot(0)].records.is_empty(),
         "the write before the buried Call must not be dispatched"
     );
 }
@@ -393,6 +464,8 @@ async fn db_gateway_execute_refuses_call_buried_in_for_each() {
             target: "gateway_foreach_target".to_string(),
             shape: GatewayRequestShape::ForEach,
             invocations: caller_invocations.clone(),
+            main_scope: None,
+            hot_scope: None,
             stop_after: None,
         }),
     )
@@ -424,6 +497,8 @@ async fn db_gateway_execute_refuses_call_in_transactional_request() {
             target: "gateway_tx_target".to_string(),
             shape: GatewayRequestShape::TransactionalDirect,
             invocations: caller_invocations.clone(),
+            main_scope: None,
+            hot_scope: None,
             stop_after: None,
         }),
     )
@@ -448,6 +523,8 @@ async fn db_gateway_execute_refuses_transactional_cross_repo_before_any_write() 
             target: String::new(),
             shape: GatewayRequestShape::TransactionalCrossRepo,
             invocations: caller_invocations.clone(),
+            main_scope: Some(items_scope(&shamir).await),
+            hot_scope: Some(hot_items_scope(&shamir).await),
             stop_after: None,
         }),
     )
@@ -466,7 +543,9 @@ async fn db_gateway_execute_refuses_transactional_cross_repo_before_any_write() 
 
     let mut main_read = Batch::new();
     main_read.id("verify_main_no_write");
-    main_read.query("rows", Query::from("items"));
+    let main_scope = items_scope(&shamir).await;
+    main_read.scopes([main_scope.scope.clone()]);
+    main_read.query("rows", Query::from("items").unwrap_build());
     let main_response = shamir
         .execute(
             "testdb",
@@ -477,13 +556,15 @@ async fn db_gateway_execute_refuses_transactional_cross_repo_before_any_write() 
         .await
         .expect("read main repository after refusal");
     assert!(
-        main_response.results["rows"].records.is_empty(),
+        main_response.results[&OpSlot(0)].records.is_empty(),
         "main-repository insert must not be dispatched"
     );
 
     let mut hot_read = Batch::new();
     hot_read.id("verify_hot_no_write");
-    hot_read.query("rows", Query::with_repo("hot", "items"));
+    let hot_scope = hot_items_scope(&shamir).await;
+    hot_read.scopes([hot_scope.scope.clone()]);
+    hot_read.query("rows", Query::with_repo("hot", "items").unwrap_build());
     let hot_response = shamir
         .execute(
             "testdb",
@@ -494,7 +575,7 @@ async fn db_gateway_execute_refuses_transactional_cross_repo_before_any_write() 
         .await
         .expect("read hot repository after refusal");
     assert!(
-        hot_response.results["rows"].records.is_empty(),
+        hot_response.results[&OpSlot(0)].records.is_empty(),
         "hot-repository insert must not be dispatched"
     );
 }
@@ -532,10 +613,14 @@ async fn db_gateway_execute_returns_correct_batch_response() {
     // Insert 3 rows with n = 1, 2, 3.
     let mut seed = Batch::new();
     seed.id("seed");
-    seed.insert(
+    let scope = items_scope(&shamir).await;
+    seed.scopes([scope.scope.clone()]);
+    seed.try_insert(
         "ins",
         insert("items").rows([doc! { "n" => 1 }, doc! { "n" => 2 }, doc! { "n" => 3 }]),
-    );
+        scope.resolver.as_ref(),
+    )
+    .unwrap();
     shamir
         .execute(
             "testdb",
@@ -565,7 +650,7 @@ async fn db_gateway_execute_returns_correct_batch_response() {
         .await
         .unwrap();
 
-    let qr = &resp.results["result"];
+    let qr = &resp.results[&OpSlot(0)];
     let value = qr.value.as_ref().expect("call result must have a value");
     assert_eq!(
         value,

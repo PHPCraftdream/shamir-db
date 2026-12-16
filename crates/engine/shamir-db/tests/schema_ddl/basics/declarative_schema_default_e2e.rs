@@ -17,9 +17,12 @@
 use shamir_db::shamir_db::SystemStoreConfig;
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
+
+use crate::scope_util::{field_scope, record_doc, record_field_names};
 use shamir_query_builder::ddl;
 use shamir_query_builder::write::insert;
 use shamir_query_builder::Query;
+use shamir_query_types::read::OpSlot;
 use shamir_types::mpack;
 use shamir_types::types::value::QueryValue;
 
@@ -85,7 +88,14 @@ async fn try_insert_autocommit(
 ) -> Result<(), String> {
     let mut b = Batch::new();
     b.id(1);
-    b.insert("ins", insert(table).row(record));
+    let ins_scope = field_scope(db, db_name, "main", &record_field_names(&record)).await;
+    b.scopes([ins_scope.scope.clone()]);
+    b.try_insert(
+        "ins",
+        insert(table).row(record_doc(&record)),
+        ins_scope.resolver.as_ref(),
+    )
+    .unwrap();
     db.execute(
         db_name,
         &b.to_request_via_msgpack().expect("batch request encoding"),
@@ -99,7 +109,9 @@ async fn try_insert_autocommit(
 async fn read_all(db: &ShamirDb, db_name: &str, table: &str) -> Vec<QueryValue> {
     let mut b = Batch::new();
     b.id(1);
-    b.query("all", Query::from(table));
+    let rd_scope = field_scope(db, db_name, "main", &[]).await;
+    b.scopes([rd_scope.scope.clone()]);
+    b.query("all", Query::from(table).unwrap_build());
     let resp = db
         .execute(
             db_name,
@@ -108,7 +120,7 @@ async fn read_all(db: &ShamirDb, db_name: &str, table: &str) -> Vec<QueryValue> 
         .await
         .map_err(|e| e.to_string())
         .unwrap();
-    resp.results["all"]
+    resp.results[&OpSlot(0)]
         .records
         .iter()
         .map(|r| r.as_value().into_owned())

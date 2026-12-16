@@ -31,8 +31,11 @@ use shamir_engine::validator::schema::rule_builder::rule;
 use shamir_engine::validator::schema::SchemaValidator;
 use shamir_engine::validator::{RecordFields, Validation, ValidatorCtx};
 use shamir_query_builder::batch::Batch;
+
+use crate::scope_util::{field_scope, record_doc, record_field_names};
 use shamir_query_builder::write::insert;
 use shamir_query_builder::Query;
+use shamir_query_types::read::OpSlot;
 use shamir_types::mpack;
 use shamir_types::types::value::QueryValue;
 
@@ -61,17 +64,31 @@ async fn setup_db_two_tables() -> ShamirDb {
     db
 }
 
-fn insert_request(id: &str, table: &str, record: QueryValue) -> BatchRequest {
+async fn insert_request(
+    id: &str,
+    table: &str,
+    record: QueryValue,
+    shamir: &ShamirDb,
+) -> BatchRequest {
     let mut b = Batch::new();
     b.id(id);
-    b.insert("ins", insert(table).row(record));
+    let ins_scope = field_scope(shamir, "testdb", "main", &record_field_names(&record)).await;
+    b.scopes([ins_scope.scope.clone()]);
+    b.try_insert(
+        "ins",
+        insert(table).row(record_doc(&record)),
+        ins_scope.resolver.as_ref(),
+    )
+    .unwrap();
     b.to_request_via_msgpack().expect("batch request encoding")
 }
 
-fn read_all_request(id: &str, table: &str) -> BatchRequest {
+async fn read_all_request(id: &str, table: &str, shamir: &ShamirDb) -> BatchRequest {
     let mut b = Batch::new();
     b.id(id);
-    b.query("all", Query::from(table));
+    let rd_scope = field_scope(shamir, "testdb", "main", &[]).await;
+    b.scopes([rd_scope.scope.clone()]);
+    b.query("all", Query::from(table).unwrap_build());
     b.to_request_via_msgpack().expect("batch request encoding")
 }
 
@@ -162,17 +179,19 @@ async fn schema_rejects_invalid_and_accepts_valid() {
         "ok",
         "users",
         mpack!({"email": "alice@example.com", "age": 30}),
-    );
+        &db,
+    )
+    .await;
     let resp = db.execute("testdb", &req).await;
     assert!(resp.is_ok(), "valid write should succeed: {:?}", resp.err());
 
     // Verify persisted.
-    let read = read_all_request("verify", "users");
+    let read = read_all_request("verify", "users", &db).await;
     let read_resp = db.execute("testdb", &read).await.unwrap();
-    assert_eq!(read_resp.results["all"].records.len(), 1);
+    assert_eq!(read_resp.results[&OpSlot(0)].records.len(), 1);
 
     // Invalid write — missing required "email".
-    let req_bad = insert_request("bad", "users", mpack!({"age": 25}));
+    let req_bad = insert_request("bad", "users", mpack!({"age": 25}), &db).await;
     let resp_bad = db.execute("testdb", &req_bad).await;
     assert!(
         resp_bad.is_err(),
@@ -185,9 +204,9 @@ async fn schema_rejects_invalid_and_accepts_valid() {
     );
 
     // Verify the bad write was NOT persisted (still 1 row).
-    let read2 = read_all_request("verify2", "users");
+    let read2 = read_all_request("verify2", "users", &db).await;
     let read_resp2 = db.execute("testdb", &read2).await.unwrap();
-    assert_eq!(read_resp2.results["all"].records.len(), 1);
+    assert_eq!(read_resp2.results[&OpSlot(0)].records.len(), 1);
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -204,7 +223,7 @@ async fn schema_rejects_type_mismatch() {
     register_and_bind_schema(&db, "users_schema", "testdb", "main", "users", schema).await;
 
     // Wrong type: string where int expected.
-    let req = insert_request("bad", "users", mpack!({"age": "twenty-five"}));
+    let req = insert_request("bad", "users", mpack!({"age": "twenty-five"}), &db).await;
     let resp = db.execute("testdb", &req).await;
     assert!(resp.is_err(), "type mismatch should be rejected");
     let err_msg = resp.unwrap_err().to_string();
@@ -232,7 +251,7 @@ async fn schema_accumulates_multiple_errors() {
     register_and_bind_schema(&db, "users_schema", "testdb", "main", "users", schema).await;
 
     // All three required fields missing.
-    let req = insert_request("bad", "users", mpack!({"x": 1}));
+    let req = insert_request("bad", "users", mpack!({"x": 1}), &db).await;
     let resp = db.execute("testdb", &req).await;
     assert!(resp.is_err(), "all-missing should be rejected");
     let err_msg = resp.unwrap_err().to_string();
@@ -252,7 +271,13 @@ async fn table_without_schema_writes_freely() {
     let db = setup_db().await;
 
     // No schema validator registered — any write should succeed.
-    let req = insert_request("free", "users", mpack!({"anything": "goes", "numbers": 42}));
+    let req = insert_request(
+        "free",
+        "users",
+        mpack!({"anything": "goes", "numbers": 42}),
+        &db,
+    )
+    .await;
     let resp = db.execute("testdb", &req).await;
     assert!(
         resp.is_ok(),
@@ -275,7 +300,7 @@ async fn schema_validates_nested_path() {
     register_and_bind_schema(&db, "users_schema", "testdb", "main", "users", schema).await;
 
     // Valid nested path.
-    let req = insert_request("ok", "users", mpack!({"address": {"zip": "12345"}}));
+    let req = insert_request("ok", "users", mpack!({"address": {"zip": "12345"}}), &db).await;
     let resp = db.execute("testdb", &req).await;
     assert!(
         resp.is_ok(),
@@ -284,7 +309,7 @@ async fn schema_validates_nested_path() {
     );
 
     // Invalid nested path (wrong length).
-    let req_bad = insert_request("bad", "users", mpack!({"address": {"zip": "123"}}));
+    let req_bad = insert_request("bad", "users", mpack!({"address": {"zip": "123"}}), &db).await;
     let resp_bad = db.execute("testdb", &req_bad).await;
     assert!(resp_bad.is_err(), "wrong zip length should be rejected");
     let err_msg = resp_bad.unwrap_err().to_string();
@@ -315,7 +340,7 @@ async fn schema_one_of_constraint() {
     register_and_bind_schema(&db, "users_schema", "testdb", "main", "users", schema).await;
 
     // Valid value.
-    let req = insert_request("ok", "users", mpack!({"status": "active"}));
+    let req = insert_request("ok", "users", mpack!({"status": "active"}), &db).await;
     let resp = db.execute("testdb", &req).await;
     assert!(
         resp.is_ok(),
@@ -324,7 +349,7 @@ async fn schema_one_of_constraint() {
     );
 
     // Invalid value.
-    let req_bad = insert_request("bad", "users", mpack!({"status": "deleted"}));
+    let req_bad = insert_request("bad", "users", mpack!({"status": "deleted"}), &db).await;
     let resp_bad = db.execute("testdb", &req_bad).await;
     assert!(resp_bad.is_err(), "invalid one_of should be rejected");
     let err_msg = resp_bad.unwrap_err().to_string();
@@ -348,7 +373,7 @@ async fn schema_int_unsigned() {
     register_and_bind_schema(&db, "users_schema", "testdb", "main", "users", schema).await;
 
     // Valid: positive int.
-    let req = insert_request("ok", "users", mpack!({"count": 42}));
+    let req = insert_request("ok", "users", mpack!({"count": 42}), &db).await;
     let resp = db.execute("testdb", &req).await;
     assert!(
         resp.is_ok(),
@@ -357,7 +382,7 @@ async fn schema_int_unsigned() {
     );
 
     // Valid: zero.
-    let req_zero = insert_request("zero", "users", mpack!({"count": 0}));
+    let req_zero = insert_request("zero", "users", mpack!({"count": 0}), &db).await;
     let resp_zero = db.execute("testdb", &req_zero).await;
     assert!(
         resp_zero.is_ok(),
@@ -371,7 +396,7 @@ async fn schema_int_unsigned() {
         m.insert("count".to_string(), QueryValue::Int(-1));
         QueryValue::Map(m)
     };
-    let req_neg = insert_request("neg", "users", neg_record);
+    let req_neg = insert_request("neg", "users", neg_record, &db).await;
     let resp_neg = db.execute("testdb", &req_neg).await;
     assert!(resp_neg.is_err(), "negative unsigned should be rejected");
     let err_msg = resp_neg.unwrap_err().to_string();
@@ -395,11 +420,11 @@ async fn schema_int_boundaries() {
     register_and_bind_schema(&db, "users_schema", "testdb", "main", "users", schema).await;
 
     // At lower boundary — accepted.
-    let req_min = insert_request("min", "users", mpack!({"age": 0}));
+    let req_min = insert_request("min", "users", mpack!({"age": 0}), &db).await;
     assert!(db.execute("testdb", &req_min).await.is_ok());
 
     // At upper boundary — accepted.
-    let req_max = insert_request("max", "users", mpack!({"age": 150}));
+    let req_max = insert_request("max", "users", mpack!({"age": 150}), &db).await;
     assert!(db.execute("testdb", &req_max).await.is_ok());
 
     // Below minimum — rejected.
@@ -408,13 +433,13 @@ async fn schema_int_boundaries() {
         m.insert("age".to_string(), QueryValue::Int(-1));
         QueryValue::Map(m)
     };
-    let req_low = insert_request("low", "users", low_record);
+    let req_low = insert_request("low", "users", low_record, &db).await;
     let resp_low = db.execute("testdb", &req_low).await;
     assert!(resp_low.is_err());
     assert!(resp_low.unwrap_err().to_string().contains("out_of_range"));
 
     // Above maximum — rejected.
-    let req_high = insert_request("high", "users", mpack!({"age": 200}));
+    let req_high = insert_request("high", "users", mpack!({"age": 200}), &db).await;
     let resp_high = db.execute("testdb", &req_high).await;
     assert!(resp_high.is_err());
     assert!(resp_high.unwrap_err().to_string().contains("out_of_range"));
@@ -434,7 +459,7 @@ async fn schema_nullable_field() {
     register_and_bind_schema(&db, "users_schema", "testdb", "main", "users", schema).await;
 
     // Null accepted because nullable.
-    let req = insert_request("ok_null", "users", mpack!({"bio": null}));
+    let req = insert_request("ok_null", "users", mpack!({"bio": null}), &db).await;
     let resp = db.execute("testdb", &req).await;
     assert!(
         resp.is_ok(),
@@ -443,7 +468,7 @@ async fn schema_nullable_field() {
     );
 
     // String value accepted.
-    let req_str = insert_request("ok_str", "users", mpack!({"bio": "hello"}));
+    let req_str = insert_request("ok_str", "users", mpack!({"bio": "hello"}), &db).await;
     assert!(db.execute("testdb", &req_str).await.is_ok());
 }
 
@@ -461,7 +486,7 @@ async fn schema_null_not_allowed() {
 
     register_and_bind_schema(&db, "users_schema", "testdb", "main", "users", schema).await;
 
-    let req = insert_request("bad", "users", mpack!({"email": null}));
+    let req = insert_request("bad", "users", mpack!({"email": null}), &db).await;
     let resp = db.execute("testdb", &req).await;
     assert!(resp.is_err(), "null on non-nullable should be rejected");
     let err_msg = resp.unwrap_err().to_string();
@@ -482,7 +507,13 @@ async fn empty_schema_accepts_anything() {
     let schema = SchemaValidator::new(vec![]);
     register_and_bind_schema(&db, "empty_schema", "testdb", "main", "users", schema).await;
 
-    let req = insert_request("free", "users", mpack!({"anything": "goes", "numbers": 42}));
+    let req = insert_request(
+        "free",
+        "users",
+        mpack!({"anything": "goes", "numbers": 42}),
+        &db,
+    )
+    .await;
     let resp = db.execute("testdb", &req).await;
     assert!(
         resp.is_ok(),
@@ -549,11 +580,13 @@ async fn schema_and_native_validator_coexist() {
         "ok",
         "users",
         mpack!({"email": "alice@example.com", "age": 30}),
-    );
+        &db,
+    )
+    .await;
     assert!(db.execute("testdb", &req).await.is_ok());
 
     // Schema fails (missing email) — rejected.
-    let req_no_email = insert_request("no_email", "users", mpack!({"age": 30}));
+    let req_no_email = insert_request("no_email", "users", mpack!({"age": 30}), &db).await;
     let resp = db.execute("testdb", &req_no_email).await;
     assert!(resp.is_err());
     assert!(resp.unwrap_err().to_string().contains("missing_required"));
@@ -563,7 +596,9 @@ async fn schema_and_native_validator_coexist() {
         "young",
         "users",
         mpack!({"email": "bob@example.com", "age": 12}),
-    );
+        &db,
+    )
+    .await;
     let resp = db.execute("testdb", &req_young).await;
     assert!(resp.is_err());
     assert!(resp.unwrap_err().to_string().contains("too_young"));
@@ -604,7 +639,7 @@ async fn drop_table_cleans_up_schema_binding() {
     }
 
     // The other table (posts) is unaffected — write freely.
-    let req = insert_request("free", "posts", mpack!({"title": "hello"}));
+    let req = insert_request("free", "posts", mpack!({"title": "hello"}), &db).await;
     let resp = db.execute("testdb", &req).await;
     assert!(
         resp.is_ok(),
@@ -631,19 +666,19 @@ async fn schema_string_length_constraints() {
     register_and_bind_schema(&db, "users_schema", "testdb", "main", "users", schema).await;
 
     // Too short.
-    let req_short = insert_request("short", "users", mpack!({"code": "a"}));
+    let req_short = insert_request("short", "users", mpack!({"code": "a"}), &db).await;
     let resp = db.execute("testdb", &req_short).await;
     assert!(resp.is_err());
     assert!(resp.unwrap_err().to_string().contains("too_short"));
 
     // Too long.
-    let req_long = insert_request("long", "users", mpack!({"code": "abcdef"}));
+    let req_long = insert_request("long", "users", mpack!({"code": "abcdef"}), &db).await;
     let resp = db.execute("testdb", &req_long).await;
     assert!(resp.is_err());
     assert!(resp.unwrap_err().to_string().contains("too_long"));
 
     // Just right.
-    let req_ok = insert_request("ok", "users", mpack!({"code": "abc"}));
+    let req_ok = insert_request("ok", "users", mpack!({"code": "abc"}), &db).await;
     assert!(db.execute("testdb", &req_ok).await.is_ok());
 }
 
@@ -663,7 +698,7 @@ async fn schema_optional_field_absent_accepted() {
     let schema = SchemaValidator::new(rules);
     register_and_bind_schema(&db, "users_schema", "testdb", "main", "users", schema).await;
 
-    let req = insert_request("ok", "users", mpack!({"email": "alice@example.com"}));
+    let req = insert_request("ok", "users", mpack!({"email": "alice@example.com"}), &db).await;
     let resp = db.execute("testdb", &req).await;
     assert!(
         resp.is_ok(),
@@ -727,12 +762,12 @@ async fn phase_b_scalar_bridge_email_through_engine() {
         .await;
 
     // Valid email — accepted.
-    let req = insert_request("ok", "users", mpack!({"email": "alice@example.com"}));
+    let req = insert_request("ok", "users", mpack!({"email": "alice@example.com"}), &db).await;
     let resp = db.execute("testdb", &req).await;
     assert!(resp.is_ok(), "valid email should pass: {:?}", resp.err());
 
     // Invalid email — rejected.
-    let req_bad = insert_request("bad", "users", mpack!({"email": "not-an-email"}));
+    let req_bad = insert_request("bad", "users", mpack!({"email": "not-an-email"}), &db).await;
     let resp_bad = db.execute("testdb", &req_bad).await;
     assert!(resp_bad.is_err(), "invalid email should be rejected");
     let err_msg = resp_bad.unwrap_err().to_string();
@@ -759,11 +794,11 @@ async fn phase_b_format_email_through_engine() {
     register_and_bind_schema_validator(&db, "fmt_email", "testdb", "main", "users", schema).await;
 
     // Valid email — accepted.
-    let req = insert_request("ok", "users", mpack!({"email": "bob@example.com"}));
+    let req = insert_request("ok", "users", mpack!({"email": "bob@example.com"}), &db).await;
     assert!(db.execute("testdb", &req).await.is_ok());
 
     // Invalid email — rejected.
-    let req_bad = insert_request("bad", "users", mpack!({"email": "garbage"}));
+    let req_bad = insert_request("bad", "users", mpack!({"email": "garbage"}), &db).await;
     let resp_bad = db.execute("testdb", &req_bad).await;
     assert!(resp_bad.is_err(), "bad format should be rejected");
     assert!(resp_bad.unwrap_err().to_string().contains("bad_format"));
@@ -790,11 +825,13 @@ async fn phase_b_format_uuid_through_engine() {
         "ok",
         "users",
         mpack!({"device_id": "550e8400-e29b-41d4-a716-446655440000"}),
-    );
+        &db,
+    )
+    .await;
     assert!(db.execute("testdb", &req).await.is_ok());
 
     // Invalid UUID — rejected.
-    let req_bad = insert_request("bad", "users", mpack!({"device_id": "not-a-uuid"}));
+    let req_bad = insert_request("bad", "users", mpack!({"device_id": "not-a-uuid"}), &db).await;
     let resp_bad = db.execute("testdb", &req_bad).await;
     assert!(resp_bad.is_err());
     assert!(resp_bad.unwrap_err().to_string().contains("bad_format"));
@@ -821,15 +858,17 @@ async fn phase_b_format_date_through_engine() {
         "ok",
         "users",
         mpack!({"created_at": "2024-01-31T08:30:00Z"}),
-    );
+        &db,
+    )
+    .await;
     assert!(db.execute("testdb", &req).await.is_ok());
 
     // Valid bare calendar date — accepted.
-    let req_bare = insert_request("bare", "users", mpack!({"created_at": "2024-01-31"}));
+    let req_bare = insert_request("bare", "users", mpack!({"created_at": "2024-01-31"}), &db).await;
     assert!(db.execute("testdb", &req_bare).await.is_ok());
 
     // Invalid date — rejected.
-    let req_bad = insert_request("bad", "users", mpack!({"created_at": "hello"}));
+    let req_bad = insert_request("bad", "users", mpack!({"created_at": "hello"}), &db).await;
     let resp_bad = db.execute("testdb", &req_bad).await;
     assert!(resp_bad.is_err());
     assert!(resp_bad.unwrap_err().to_string().contains("bad_format"));
@@ -855,11 +894,11 @@ async fn phase_b_cross_field_le_through_engine() {
     register_and_bind_schema_validator(&db, "xfield", "testdb", "main", "users", schema).await;
 
     // start=10, end=20 (end >= start) — accepted.
-    let req = insert_request("ok", "users", mpack!({"start": 10, "end": 20}));
+    let req = insert_request("ok", "users", mpack!({"start": 10, "end": 20}), &db).await;
     assert!(db.execute("testdb", &req).await.is_ok());
 
     // start=10, end=5 (end < start) — rejected.
-    let req_bad = insert_request("bad", "users", mpack!({"start": 10, "end": 5}));
+    let req_bad = insert_request("bad", "users", mpack!({"start": 10, "end": 5}), &db).await;
     let resp_bad = db.execute("testdb", &req_bad).await;
     assert!(resp_bad.is_err(), "end < start should be rejected");
     assert!(resp_bad
@@ -885,7 +924,7 @@ async fn phase_b_cross_field_skipped_when_other_absent() {
     register_and_bind_schema_validator(&db, "xfield_skip", "testdb", "main", "users", schema).await;
 
     // Only `end` present — cross-field check silently skips, write succeeds.
-    let req = insert_request("ok", "users", mpack!({"end": 42}));
+    let req = insert_request("ok", "users", mpack!({"end": 42}), &db).await;
     let resp = db.execute("testdb", &req).await;
     assert!(
         resp.is_ok(),

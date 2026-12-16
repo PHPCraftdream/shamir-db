@@ -12,8 +12,11 @@
 use shamir_db::shamir_db::SystemStoreConfig;
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
+
+use crate::scope_util::{field_scope, record_doc, record_field_names};
 use shamir_query_builder::ddl;
 use shamir_query_builder::write::insert;
+use shamir_query_types::read::OpSlot;
 use shamir_types::mpack;
 use shamir_types::types::value::QueryValue;
 
@@ -85,7 +88,14 @@ async fn try_insert_tx(
     let mut b = Batch::new();
     b.id(1);
     b.transactional();
-    b.insert("ins", insert(table).row(record));
+    let ins_scope = field_scope(db, db_name, "main", &record_field_names(&record)).await;
+    b.scopes([ins_scope.scope.clone()]);
+    b.try_insert(
+        "ins",
+        insert(table).row(record_doc(&record)),
+        ins_scope.resolver.as_ref(),
+    )
+    .unwrap();
     let resp = db
         .execute(
             db_name,
@@ -160,13 +170,18 @@ async fn seed_with_parent_index(db: &ShamirDb) {
     // Insert a parent row.
     let mut b = Batch::new();
     b.id(3);
-    b.insert(
+    let rec = mpack!({
+        "dept_id": 100,
+        "name": "Engineering"
+    });
+    let ins_scope = field_scope(db, "testdb", "main", &record_field_names(&rec)).await;
+    b.scopes([ins_scope.scope.clone()]);
+    b.try_insert(
         "ins",
-        insert("departments").row(mpack!({
-            "dept_id": 100,
-            "name": "Engineering"
-        })),
-    );
+        insert("departments").row(record_doc(&rec)),
+        ins_scope.resolver.as_ref(),
+    )
+    .unwrap();
     db.execute(
         "testdb",
         &b.to_request_via_msgpack().expect("batch request encoding"),

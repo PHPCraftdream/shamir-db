@@ -21,9 +21,12 @@
 use shamir_db::shamir_db::SystemStoreConfig;
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
+
+use crate::scope_util::{field_scope, record_doc, record_field_names};
 use shamir_query_builder::ddl;
 use shamir_query_builder::filter::eq;
 use shamir_query_builder::write::{insert, update};
+use shamir_query_types::read::OpSlot;
 use shamir_types::mpack;
 use shamir_types::types::value::QueryValue;
 
@@ -95,7 +98,14 @@ async fn try_insert_tx(
     let mut b = Batch::new();
     b.id(1);
     b.transactional();
-    b.insert("ins", insert(table).row(record));
+    let ins_scope = field_scope(db, db_name, "main", &record_field_names(&record)).await;
+    b.scopes([ins_scope.scope.clone()]);
+    b.try_insert(
+        "ins",
+        insert(table).row(record_doc(&record)),
+        ins_scope.resolver.as_ref(),
+    )
+    .unwrap();
     let resp = db
         .execute(
             db_name,
@@ -132,8 +142,22 @@ async fn try_insert_tx_two_stmts(
     let mut b = Batch::new();
     b.id(1);
     b.transactional();
-    b.insert("ins1", insert(table).row(r1));
-    b.insert("ins2", insert(table).row(r2));
+    let ins_scope = field_scope(db, db_name, "main", &record_field_names(&r1)).await;
+    b.scopes([ins_scope.scope.clone()]);
+    b.try_insert(
+        "ins1",
+        insert(table).row(record_doc(&r1)),
+        ins_scope.resolver.as_ref(),
+    )
+    .unwrap();
+    let ins_scope = field_scope(db, db_name, "main", &record_field_names(&r2)).await;
+    b.scopes([ins_scope.scope.clone()]);
+    b.try_insert(
+        "ins2",
+        insert(table).row(record_doc(&r2)),
+        ins_scope.resolver.as_ref(),
+    )
+    .unwrap();
     let resp = db
         .execute(
             db_name,
@@ -171,7 +195,14 @@ async fn try_insert_autocommit(
     let mut b = Batch::new();
     b.id(1);
     // NOTE: deliberately NOT calling b.transactional() — autocommit path.
-    b.insert("ins", insert(table).row(record));
+    let ins_scope = field_scope(db, db_name, "main", &record_field_names(&record)).await;
+    b.scopes([ins_scope.scope.clone()]);
+    b.try_insert(
+        "ins",
+        insert(table).row(record_doc(&record)),
+        ins_scope.resolver.as_ref(),
+    )
+    .unwrap();
     db.execute(
         db_name,
         &b.to_request_via_msgpack().expect("batch request encoding"),
@@ -625,13 +656,16 @@ async fn unique_update_skip_if_unchanged() {
     let mut b = Batch::new();
     b.id(1);
     b.transactional();
+    let scope = field_scope(db, "testdb", "main", &["email", "name"]).await;
+    b.scopes([scope.scope.clone()]);
     b.try_update(
         "upd",
         update("users")
-            .where_(eq("email", "alice@skip.com"))
-            .set(mpack!({
+            .scoped(scope.resolver.clone())
+            .where_(eq(scope.resolver.as_ref(), "email", "alice@skip.com").unwrap())
+            .set(record_doc(&mpack!({
                 "name": "Alicia"
-            })),
+            }))),
     )
     .unwrap();
     let resp = db

@@ -12,9 +12,12 @@ use std::sync::Arc;
 use shamir_db::shamir_db::SystemStoreConfig;
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
+
+use crate::scope_util::{field_scope, record_doc, record_field_names};
 use shamir_query_builder::ddl;
 use shamir_query_builder::filter::eq;
 use shamir_query_builder::write::{insert, update};
+use shamir_query_types::read::OpSlot;
 use shamir_types::mpack;
 use shamir_types::types::value::QueryValue;
 
@@ -82,7 +85,14 @@ async fn try_insert_tx(
     let mut b = Batch::new();
     b.id(1);
     b.transactional();
-    b.insert("ins", insert(table).row(record));
+    let ins_scope = field_scope(db, db_name, "main", &record_field_names(&record)).await;
+    b.scopes([ins_scope.scope.clone()]);
+    b.try_insert(
+        "ins",
+        insert(table).row(record_doc(&record)),
+        ins_scope.resolver.as_ref(),
+    )
+    .unwrap();
     let resp = db
         .execute(
             db_name,
@@ -105,18 +115,31 @@ async fn try_insert_tx(
 
 /// Update a record in a **transactional** batch (so ValidatorDb is wired
 /// and both FK + unique checks fire on the updated record).
+/// Resolver + wire scope for the `employees` fields.
+async fn employees_scope(db: &ShamirDb) -> RepoScope {
+    field_scope(db, "testdb", "main", &["badge", "dept_id", "name"]).await
+}
+
 async fn try_update_tx(
     db: &ShamirDb,
     db_name: &str,
     table: &str,
     filter: shamir_query_types::filter::Filter,
     set_doc: QueryValue,
+    scope: &RepoScope,
 ) -> Result<(), String> {
     let mut b = Batch::new();
     b.id(1);
     b.transactional();
-    b.try_update("upd", update(table).where_(filter).set(set_doc))
-        .unwrap();
+    b.scopes([scope.scope.clone()]);
+    b.try_update(
+        "upd",
+        update(table)
+            .scoped(scope.resolver.clone())
+            .where_(filter)
+            .set(record_doc(&set_doc)),
+    )
+    .unwrap();
     let resp = db
         .execute(
             db_name,
@@ -206,20 +229,30 @@ async fn seed_combined(db: &ShamirDb) {
     // Insert two parent departments.
     let mut b = Batch::new();
     b.id(4);
-    b.insert(
+    let rec = mpack!({
+        "dept_id": 10,
+        "name": "Engineering"
+    });
+    let ins_scope = field_scope(db, "testdb", "main", &record_field_names(&rec)).await;
+    b.scopes([ins_scope.scope.clone()]);
+    b.try_insert(
         "d1",
-        insert("departments").row(mpack!({
-            "dept_id": 10,
-            "name": "Engineering"
-        })),
-    );
-    b.insert(
+        insert("departments").row(record_doc(&rec)),
+        ins_scope.resolver.as_ref(),
+    )
+    .unwrap();
+    let rec = mpack!({
+        "dept_id": 20,
+        "name": "Marketing"
+    });
+    let ins_scope = field_scope(db, "testdb", "main", &record_field_names(&rec)).await;
+    b.scopes([ins_scope.scope.clone()]);
+    b.try_insert(
         "d2",
-        insert("departments").row(mpack!({
-            "dept_id": 20,
-            "name": "Marketing"
-        })),
-    );
+        insert("departments").row(record_doc(&rec)),
+        ins_scope.resolver.as_ref(),
+    )
+    .unwrap();
     db.execute(
         "testdb",
         &b.to_request_via_msgpack().expect("batch request encoding"),
@@ -541,10 +574,16 @@ async fn update_fk_violation_rejects() {
         &db,
         "testdb",
         "employees",
-        eq("badge", "UPD-001"),
+        eq(
+            employees_scope(&db).await.resolver.as_ref(),
+            "badge",
+            "UPD-001",
+        )
+        .unwrap(),
         mpack!({
             "dept_id": 999
         }),
+        &employees_scope(&db).await,
     )
     .await;
     assert!(
@@ -599,10 +638,16 @@ async fn update_unique_violation_rejects() {
         &db,
         "testdb",
         "employees",
-        eq("badge", "UPD-B"),
+        eq(
+            employees_scope(&db).await.resolver.as_ref(),
+            "badge",
+            "UPD-B",
+        )
+        .unwrap(),
         mpack!({
             "badge": "UPD-A"
         }),
+        &employees_scope(&db).await,
     )
     .await;
     assert!(
@@ -644,10 +689,16 @@ async fn update_non_constrained_field_ok() {
         &db,
         "testdb",
         "employees",
-        eq("badge", "NC-001"),
+        eq(
+            employees_scope(&db).await.resolver.as_ref(),
+            "badge",
+            "NC-001",
+        )
+        .unwrap(),
         mpack!({
             "name": "Alice Smith"
         }),
+        &employees_scope(&db).await,
     )
     .await;
     assert!(

@@ -6,3 +6,6 @@ mod describe_table_e2e;
 mod fk;
 mod retention_ddl;
 mod stamping;
+
+#[path = "../query_dml/changefeeds/scope_util.rs"]
+mod scope_util;
