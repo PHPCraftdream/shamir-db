@@ -237,16 +237,6 @@ const REGISTERED_HELPER_TARGETS: &[(&str, &str, &str)] = &[
     ),
     (
         "ops::batch::req::batch_request",
-        "capped_map",
-        "BatchRequest",
-    ),
-    (
-        "ops::batch::req::batch_request",
-        "capped_vec_opt",
-        "BatchRequest",
-    ),
-    (
-        "ops::batch::req::batch_request",
         "reject_wire_name",
         "BatchRequest",
     ),
