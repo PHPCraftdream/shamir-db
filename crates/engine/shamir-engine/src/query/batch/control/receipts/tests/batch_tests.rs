@@ -16,7 +16,8 @@ use shamir_query_builder::write::{doc, Insert};
 use shamir_query_types::batch::{
     BatchResponse, VisibilityPendingReason, VisibilityState, VisibilityWait,
 };
-use shamir_query_types::read::{FieldId, OpSlot, QueryResult, QueryResultValue};
+use shamir_query_types::read::query_result::QueryResultValue;
+use shamir_query_types::read::{FieldId, OpSlot, QueryResult};
 use shamir_query_types::wire::{WireFault, WireFaultCode};
 use shamir_storage::error::{DbError, DbResult};
 use shamir_types::access::Actor;

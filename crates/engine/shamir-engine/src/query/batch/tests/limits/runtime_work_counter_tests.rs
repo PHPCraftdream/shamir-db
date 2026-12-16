@@ -31,12 +31,17 @@ use crate::repo::RepoInstance;
 use crate::table::{TableConfig, TableManager};
 use crate::tx::RepoCore;
 
-/// Test dictionary scope for the fluent builders: the only textual
-/// spelling used across the seeded tables is the `id` column.
-fn scope() -> Rc<dyn FieldResolver> {
-    let mut dict = LocalFieldDictionary::new();
-    dict.touch("id", FieldId::new(1).unwrap()).unwrap();
-    Rc::new(dict)
+/// Test dictionary scope for the fluent builders: the only textual spelling
+/// used across the seeded tables is the `id` column, interned in the owning
+/// repo's real dictionary before any data write is lowered (FK1 §B).
+async fn interned_scope(repo: &RepoInstance) -> Rc<dyn FieldResolver> {
+    let table = repo.get_table("source").await.unwrap();
+    let interner = table.interner().get().await.unwrap();
+    let key = interner.touch_ind("id").unwrap().into_key();
+    let id = FieldId::new(key.id()).unwrap();
+    drop(interner);
+    table.interner().persist().await.unwrap();
+    Rc::new(LocalFieldDictionary::from_pairs([("id", id)]).unwrap())
 }
 
 /// The loop binds each element to binding slot 0 (`param(0)`).
@@ -70,11 +75,12 @@ async fn setup() -> Resolver {
         .await
         .unwrap(),
     };
+    let scope = interned_scope(&resolver.repo).await;
     let mut seed = Batch::new();
     seed.try_insert(
         "seed",
         insert("source").rows((0..10).map(|id| doc().set("id", id).unwrap())),
-        scope().as_ref(),
+        scope.as_ref(),
     )
     .unwrap();
     execute_batch_unchecked(&seed.build(), &resolver, None, None, Actor::System, "test")
@@ -85,9 +91,10 @@ async fn setup() -> Resolver {
 }
 
 async fn rows(resolver: &Resolver, table: &str) -> usize {
+    let scope = interned_scope(&resolver.repo).await;
     let mut batch = Batch::new();
     batch
-        .try_query("rows", Query::from(table).with_scope(scope()).limit(1000))
+        .try_query("rows", Query::from(table).with_scope(scope).limit(1000))
         .unwrap();
     execute_batch_unchecked(&batch.build(), resolver, None, None, Actor::System, "test")
         .await
@@ -115,21 +122,21 @@ fn slot_map(results: TMap<String, QueryResult>) -> TMap<OpSlot, QueryResult> {
         .collect()
 }
 
-fn nested(cap: u64, transactional: bool) -> BatchRequest {
+fn nested(cap: u64, transactional: bool, scope: &Rc<dyn FieldResolver>) -> BatchRequest {
     let mut leaf = Batch::new();
     leaf.try_insert(
         "write",
         insert("sink").row(doc().set("id", param(ROW_SLOT)).unwrap()),
-        scope().as_ref(),
+        scope.as_ref(),
     )
     .unwrap();
     let mut body = Batch::new();
     let src = body
-        .try_query("src", Query::from("source").with_scope(scope()))
+        .try_query("src", Query::from("source").with_scope(scope))
         .unwrap();
     body.for_each(
         "inner",
-        src.column(scope().as_ref(), [NavStepInput::Key("id".into())])
+        src.column(scope.as_ref(), [NavStepInput::Key("id".into())])
             .unwrap(),
         ROW_SLOT,
         leaf.build(),
@@ -143,11 +150,11 @@ fn nested(cap: u64, transactional: bool) -> BatchRequest {
         batch.transactional();
     }
     let src = batch
-        .try_query("src", Query::from("source").with_scope(scope()))
+        .try_query("src", Query::from("source").with_scope(scope))
         .unwrap();
     batch.for_each(
         "outer",
-        src.column(scope().as_ref(), [NavStepInput::Key("id".into())])
+        src.column(scope.as_ref(), [NavStepInput::Key("id".into())])
             .unwrap(),
         ROW_SLOT,
         body.build(),
@@ -186,7 +193,8 @@ async fn run(
 async fn dynamic_nested_work_limit_and_transactional_rollback() {
     for transactional in [false, true] {
         let resolver = setup().await;
-        let request = nested(50, transactional);
+        let scope = interned_scope(&resolver.repo).await;
+        let request = nested(50, transactional, &scope);
         let scope = ExecScope::root(&request.limits);
         assert_eq!(
             run(&request, &resolver, &scope).await.unwrap_err(),
@@ -209,7 +217,8 @@ async fn dynamic_nested_generous_and_exact_caps_count_122() {
     for cap in [1000, 122] {
         for transactional in [false, true] {
             let resolver = setup().await;
-            let request = nested(cap, transactional);
+            let scope = interned_scope(&resolver.repo).await;
+            let request = nested(cap, transactional, &scope);
             let scope = ExecScope::root(&request.limits);
             run(&request, &resolver, &scope).await.unwrap();
             assert_eq!(scope.work(), 122);
@@ -225,16 +234,17 @@ async fn dynamic_nested_generous_and_exact_caps_count_122() {
 #[tokio::test]
 async fn dynamic_precheck_rejects_before_iteration_zero_without_charging() {
     let resolver = setup().await;
+    let scope = interned_scope(&resolver.repo).await;
     let mut nested_body = Batch::new();
     nested_body
-        .try_query("read", Query::from("source").with_scope(scope()))
+        .try_query("read", Query::from("source").with_scope(scope.clone()))
         .unwrap();
     let mut body = Batch::new();
     let write = body
         .try_insert(
             "write",
             insert("sink").row(doc().set("id", param(ROW_SLOT)).unwrap()),
-            scope().as_ref(),
+            scope.as_ref(),
         )
         .unwrap();
     let nested = body.sub_batch_no_bind("nested", nested_body.build());
@@ -245,11 +255,11 @@ async fn dynamic_precheck_rejects_before_iteration_zero_without_charging() {
         ..BatchLimits::default()
     });
     let src = batch
-        .try_query("src", Query::from("source").with_scope(scope()))
+        .try_query("src", Query::from("source").with_scope(scope.clone()))
         .unwrap();
     batch.for_each(
         "loop",
-        src.column(scope().as_ref(), [NavStepInput::Key("id".into())])
+        src.column(scope.as_ref(), [NavStepInput::Key("id".into())])
             .unwrap(),
         ROW_SLOT,
         body.build(),
@@ -311,13 +321,14 @@ fn work_checks_do_not_charge_and_reject_overflow() {
 #[tokio::test]
 async fn exhausted_scope_is_rejected_before_closed_transaction_commit() {
     let resolver = setup().await;
+    let scope = interned_scope(&resolver.repo).await;
     let mut batch = Batch::new();
     batch.transactional().limits(BatchLimits {
         max_total_work: 1,
         ..BatchLimits::default()
     });
     batch
-        .try_query("src", Query::from("source").with_scope(scope()))
+        .try_query("src", Query::from("source").with_scope(scope))
         .unwrap();
     let request = batch.build();
     let scope = ExecScope::root(&request.limits);
@@ -355,10 +366,11 @@ async fn exhausted_scope_is_rejected_before_closed_transaction_commit() {
 #[tokio::test]
 async fn skipped_entries_are_not_charged_in_either_stage_loop() {
     let resolver = setup().await;
+    let scope = interned_scope(&resolver.repo).await;
     let mut batch = Batch::new();
     batch.return_all();
     let skipped = batch
-        .try_query("skipped", Query::from("source").with_scope(scope()))
+        .try_query("skipped", Query::from("source").with_scope(scope.clone()))
         .unwrap();
     batch.when(
         &skipped,
@@ -367,18 +379,18 @@ async fn skipped_entries_are_not_charged_in_either_stage_loop() {
         },
     );
     let mut body = Batch::new();
-    body.try_query("read", Query::from("source").with_scope(scope()))
+    body.try_query("read", Query::from("source").with_scope(scope.clone()))
         .unwrap();
     batch.for_each(
         "cascade",
         skipped
-            .column(scope().as_ref(), [NavStepInput::Key("id".into())])
+            .column(scope.as_ref(), [NavStepInput::Key("id".into())])
             .unwrap(),
         ROW_SLOT,
         body.build(),
     );
     batch
-        .try_query("live", Query::from("source").with_scope(scope()))
+        .try_query("live", Query::from("source").with_scope(scope))
         .unwrap();
     let request = batch.build();
     for transactional in [false, true] {
@@ -461,6 +473,7 @@ fn work_overflow_cannot_wrap_into_a_successful_budget_check() {
 #[tokio::test]
 async fn interactive_commit_does_not_charge_or_check_execution_budget() {
     let resolver = setup().await;
+    let scope = interned_scope(&resolver.repo).await;
     let mut batch = Batch::new();
     batch.limits(BatchLimits {
         max_total_work: 1,
@@ -470,7 +483,7 @@ async fn interactive_commit_does_not_charge_or_check_execution_budget() {
         .try_insert(
             "write",
             insert("sink").row(doc().set("id", 42).unwrap()),
-            scope().as_ref(),
+            scope.as_ref(),
         )
         .unwrap();
     let request = batch.build();

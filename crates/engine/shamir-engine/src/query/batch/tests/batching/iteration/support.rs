@@ -430,7 +430,7 @@ fn row_val_to_rmpv_filter(value: &RowVal) -> FilterValue {
                 args.iter().map(row_val_to_rmpv_filter).collect(),
             ),
         },
-        RowVal::Doc(fields) => {
+        RowVal::Doc(..) => {
             panic!("nested documents are data-only, never executable operands")
         }
     }

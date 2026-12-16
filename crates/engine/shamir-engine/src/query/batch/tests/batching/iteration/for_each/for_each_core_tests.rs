@@ -1,3 +1,4 @@
+use futures::StreamExt;
 use shamir_query_types::batch::{BatchLimits, BatchOp, TransactionStatus};
 use shamir_types::access::Actor;
 
@@ -202,8 +203,6 @@ async fn for_each_max_iterations_exceeded_errors_before_first_iteration() {
 
 #[tokio::test]
 async fn for_each_iteration_error_aborts_whole_tx_batch() {
-    use futures::StreamExt;
-
     let factory = BoxRepoFactory::in_memory();
     let repo = RepoInstance::from_factory("test".into(), factory, vec![TableConfig::new("users")])
         .await

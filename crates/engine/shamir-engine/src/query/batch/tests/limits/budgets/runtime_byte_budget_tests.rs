@@ -13,12 +13,13 @@ use shamir_query_types::admin::types::{
 };
 use shamir_query_types::batch::{BatchLimits, BatchRequest, BatchResponse, ExecPolicy, LimitKind};
 use shamir_query_types::filter::FilterValue;
-use shamir_query_types::read::query_result::QueryResultValueKind;
+use shamir_query_types::read::query_result::{QueryResultValue, QueryResultValueKind};
 use shamir_query_types::read::{
     CorruptRecordRef, DdlOpState, ExplainPlan, FieldId, OpSlot, PaginationInfo, PlanType,
-    QueryResultValue, QueryStats, TypedReplyDto,
+    QueryStats, TypedReplyDto,
 };
 use shamir_query_types::wire::codec::wire_encode;
+use shamir_query_types::wire::{WireFault, WireFaultCode};
 use shamir_query_types::write::{DVal, InsertedRecord};
 use shamir_query_types::CallOp;
 use shamir_storage::error::{DbError, DbResult};
@@ -28,7 +29,7 @@ use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
 
 use crate::query::batch::batch_execute::execute_batch_impl;
-use crate::query::batch::exec_scope::ScopeRowMeter;
+use crate::query::batch::exec::exec_scope::ScopeRowMeter;
 use crate::query::batch::query_value_serializer::to_query_value;
 use crate::query::batch::result_size::ResultSize;
 use crate::query::batch::{
@@ -42,11 +43,16 @@ use crate::table::{TableConfig, TableManager};
 use crate::tx::RepoCore;
 
 /// Test dictionary scope for the fluent builders: the only textual
-/// spelling used across the seeded `sink` table is the `id` column.
-fn scope() -> Rc<dyn FieldResolver> {
-    let mut dict = LocalFieldDictionary::new();
-    dict.touch("id", FieldId::new(1).unwrap()).unwrap();
-    Rc::new(dict)
+/// spelling used across the seeded `sink` table is the `id` column,
+/// interned in the owning repo's real dictionary before lowering.
+async fn interned_scope(repo: &RepoInstance) -> Rc<dyn FieldResolver> {
+    let table = repo.get_table("sink").await.unwrap();
+    let interner = table.interner().get().await.unwrap();
+    let key = interner.touch_ind("id").unwrap().into_key();
+    let id = FieldId::new(key.id()).unwrap();
+    drop(interner);
+    table.interner().persist().await.unwrap();
+    Rc::new(LocalFieldDictionary::from_pairs([("id", id)]).unwrap())
 }
 
 /// The loop binds each element to binding slot 0 (`param(0)`).
@@ -162,23 +168,25 @@ fn estimator_metadata_and_serialized_envelope_presence_are_exact() {
         }],
         op_id: Some(RecordId([0; 16])),
         ddl_status: Some(DdlOpState::Failed {
-            detail: "failed".into(),
+            fault: WireFault::code(WireFaultCode::Internal),
         }),
         ..QueryResult::default()
     };
     // 56 base (32 shell + empty records list 24) + 259 stats + 320 pagination
     // + 16 value + 261 explain + 88 versions
-    // + (40 corrupt list shell + 128 + 4 table) + 40 id + 134 DDL = 1346.
-    assert_eq!(ResultSize::result(&result), 1346);
+    // + (40 corrupt list shell + 128 + 4 table) + 40 id + 128 typed DDL fault
+    // = 1340.
+    assert_eq!(ResultSize::result(&result), 1340);
     let mut large = result.clone();
     large.stats.as_mut().unwrap().index_used = Some("s".repeat(4096));
     large.explain.as_mut().unwrap().index_used = Some("e".repeat(4096));
     large.corrupt_records[0].table = "t".repeat(4096);
     large.ddl_status = Some(DdlOpState::Failed {
-        detail: "d".repeat(4096),
+        fault: WireFault::code(WireFaultCode::Internal),
     });
-    // Four unbounded metadata strings replace lengths 3 + 5 + 4 + 6.
-    assert_eq!(ResultSize::result(&large), 17_712);
+    // Three unbounded metadata strings replace lengths 3 + 5 + 4; the typed
+    // DDL fault keeps its fixed 128-byte charge.
+    assert_eq!(ResultSize::result(&large), 13_616);
     let mut results = new_map();
     // Named-mode `to_query_value` must not carry the typed value: outside
     // wire mode `QueryResultValue::Serialize` errors, so the named clone
@@ -354,6 +362,7 @@ async fn intermediate_write_is_charged_before_transaction_commit() {
         .await
         .unwrap(),
     );
+    let dict = interned_scope(&resolver.0).await;
     for transactional in [false, true] {
         let mut batch = Batch::new();
         batch.return_flagged().limits(BatchLimits {
@@ -367,7 +376,7 @@ async fn intermediate_write_is_charged_before_transaction_commit() {
             .try_insert(
                 "write",
                 insert("sink").row(doc().set("id", 7).unwrap()),
-                scope().as_ref(),
+                dict.as_ref(),
             )
             .unwrap();
         let request = batch.build();
@@ -393,7 +402,7 @@ async fn intermediate_write_is_charged_before_transaction_commit() {
         }
     }
     let mut read = Batch::new();
-    read.try_query("rows", Query::from("sink").with_scope(scope()))
+    read.try_query("rows", Query::from("sink").with_scope(dict))
         .unwrap();
     let response = execute_batch(
         Authorized::unchecked(&read.build(), Actor::System, "test"),

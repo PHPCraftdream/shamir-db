@@ -43,14 +43,26 @@ use shamir_storage::error::{DbError, DbResult};
 // Shared infrastructure
 // ============================================================================
 
-/// Test dictionary scope: the given textual field spellings are the only
-/// ones lowered through this dictionary, at consecutive field ids.
-fn scope_of(fields: &[&str]) -> Rc<dyn FieldResolver> {
+/// Intern `fields` in `repo`'s own dictionary (FK1 §B: allocation happens
+/// against the owning repository) and publish the returned ids as a builder
+/// scope — no guessed fixture ids before a data write is lowered.
+async fn interned_scope(
+    repo: &RepoInstance,
+    table: &str,
+    fields: &[&str],
+) -> Rc<dyn FieldResolver> {
+    let tbl = repo.get_table(table).await.unwrap();
+    let interner = tbl.interner().get().await.unwrap();
     let mut dict = LocalFieldDictionary::new();
-    for (i, field) in fields.iter().enumerate() {
-        dict.touch(field, FieldId::new(i as u64 + 1).unwrap())
-            .unwrap();
+    for field in fields {
+        let key = interner
+            .touch_ind(field)
+            .unwrap_or_else(|_| panic!("failed to intern field {field:?}"))
+            .into_key();
+        dict.touch(field, FieldId::new(key.id()).unwrap()).unwrap();
     }
+    drop(interner);
+    tbl.interner().persist().await.unwrap();
     Rc::new(dict)
 }
 
@@ -192,8 +204,8 @@ async fn count_rows(repo: &RepoInstance, table: &str) -> usize {
 /// Single returned insert (`"ins"`, request slot 0) into `table`, setting
 /// the runtime-named `field` column to `value`. FK1 grammar: slots are
 /// numeric, so the insert is asserted via `OpSlot(0)`.
-fn insert_body_of(table: &str, field: &str, value: i64) -> BatchRequest {
-    let scope = scope_of(&[field]);
+async fn insert_body_of(repo: &RepoInstance, table: &str, field: &str, value: i64) -> BatchRequest {
+    let scope = interned_scope(repo, table, &[field]).await;
     let mut batch = Batch::new();
     batch.return_all();
     batch
@@ -283,7 +295,13 @@ fn for_each_max_iterations_below_ceiling_is_respected_unchanged() {
 async fn for_each_max_iterations_below_ceiling_end_to_end() {
     let resolver = setup().await;
 
-    let mut body = insert_body_of("orders", "user_id", 0);
+    let mut body = insert_body_of(
+        &resolver.db.get_repo("default").unwrap(),
+        "orders",
+        "user_id",
+        0,
+    )
+    .await;
     body.limits = BatchLimits {
         max_iterations: 2,
         ..BatchLimits::default()
@@ -341,7 +359,13 @@ async fn execute_batch_exceeding_time_budget_returns_execution_timed_out() {
         calls: AtomicUsize::new(0),
     };
 
-    let mut req = insert_body_of("orders", "user_id", 1);
+    let mut req = insert_body_of(
+        &resolver.db.get_repo("default").unwrap(),
+        "orders",
+        "user_id",
+        1,
+    )
+    .await;
     req.limits = BatchLimits {
         max_execution_time_secs: 1,
         ..BatchLimits::default()
@@ -366,7 +390,13 @@ async fn execute_batch_exceeding_time_budget_returns_execution_timed_out() {
 async fn execute_batch_within_time_budget_succeeds_unaffected() {
     let resolver = setup().await;
 
-    let mut req = insert_body_of("orders", "user_id", 2);
+    let mut req = insert_body_of(
+        &resolver.db.get_repo("default").unwrap(),
+        "orders",
+        "user_id",
+        2,
+    )
+    .await;
     req.limits = BatchLimits {
         max_execution_time_secs: 30, // default — generous, no artificial delay
         ..BatchLimits::default()
@@ -407,7 +437,13 @@ fn execution_deadline_from_absurd_budget_does_not_panic() {
 async fn execute_batch_with_absurd_budget_succeeds_without_panicking() {
     let resolver = setup().await;
 
-    let mut req = insert_body_of("orders", "user_id", 3);
+    let mut req = insert_body_of(
+        &resolver.db.get_repo("default").unwrap(),
+        "orders",
+        "user_id",
+        3,
+    )
+    .await;
     req.limits = BatchLimits {
         max_execution_time_secs: u64::MAX, // the QueryLimitsCap::UNLIMITED sentinel
         ..BatchLimits::default()
@@ -475,7 +511,7 @@ async fn execute_batch_timeout_during_transactional_batch_rolls_back_partial_wri
     // body — the only reachable shape inside a transactional outer batch
     // (the `nested_tx_not_supported` guard) — whose writes join the OUTER
     // tx via #661's tx threading.
-    let body = insert_body_of("users", "staged", 1);
+    let body = insert_body_of(&repo, "users", "staged", 1).await;
     let mut batch = Batch::new();
     batch
         .transactional()
@@ -577,7 +613,7 @@ async fn deadline_expired_before_commit_aborts_via_err_path_without_committing()
         slow_table_calls: AtomicUsize::new(0),
     };
 
-    let scope = scope_of(&["name"]);
+    let scope = interned_scope(&repo, "users", &["name"]).await;
     let mut batch = Batch::new();
     batch
         .id(667)
@@ -667,7 +703,7 @@ async fn pessimistic_batch_timeout_releases_level3_locks_for_subsequent_tx() {
     .await
     .unwrap();
     let plain = RepoResolver { repo: repo.clone() };
-    let scope = scope_of(&["k", "v", "note"]);
+    let scope = interned_scope(&repo, "users", &["k", "v", "note"]).await;
 
     // Seed the contended row (committed outside the batches under test).
     let mut seed_batch = Batch::new();

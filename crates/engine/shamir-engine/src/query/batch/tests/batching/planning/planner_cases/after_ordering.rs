@@ -66,7 +66,7 @@ fn test_after_unknown_alias_error() {
         matches!(
             &err,
             BatchError::UnknownAlias { alias, .. }
-            if alias == OpSlot(99)
+            if *alias == OpSlot(99)
         ),
         "expected UnknownAlias for slot 99, got: {:?}",
         err

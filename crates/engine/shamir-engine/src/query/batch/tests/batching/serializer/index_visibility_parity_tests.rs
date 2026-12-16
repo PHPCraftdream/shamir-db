@@ -5,14 +5,16 @@
 #[cfg(feature = "fjall")]
 use std::{sync::Arc, time::Duration};
 
-use shamir_query_builder::batch::Batch;
+use shamir_query_builder::batch::{Batch, IndexVisibility};
 use shamir_query_builder::write::{self, doc};
 #[cfg(feature = "fjall")]
 use shamir_query_builder::Query;
-use shamir_query_types::batch::{
-    BatchLimits, BatchOp, BatchRequest, IndexVisibility, QueryEntry, ResultEncoding,
-};
-use shamir_query_types::read::{FieldId, OpSlot};
+use shamir_query_types::batch::BatchRequest;
+#[cfg(feature = "fjall")]
+use shamir_query_types::batch::{BatchOp, QueryEntry};
+use shamir_query_types::read::FieldId;
+#[cfg(feature = "fjall")]
+use shamir_query_types::read::OpSlot;
 #[cfg(feature = "fjall")]
 use shamir_tx::{CancelHandle, WaitState};
 use shamir_types::access::Actor;
