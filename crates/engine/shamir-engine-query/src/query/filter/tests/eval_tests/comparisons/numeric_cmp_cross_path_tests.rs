@@ -23,7 +23,7 @@
 
 use bytes::Bytes;
 use shamir_funclib::scalar_resolver::ScalarResolver;
-use shamir_query_types::read::AggFunc;
+use shamir_query_types::read::{AggFunc, OpSlot};
 use shamir_types::core::interner::{Interner, TouchInd};
 use shamir_types::types::common::{new_map, new_map_wc, TMap};
 use shamir_types::types::record_id::RecordId;
@@ -141,7 +141,7 @@ fn make_inner_record(interner: &Interner, int_value: i64) -> InnerValue {
     InnerValue::Map(m)
 }
 
-fn empty_refs() -> TMap<u64, crate::query::read::QueryResult> {
+fn empty_refs() -> TMap<OpSlot, crate::query::read::QueryResult> {
     new_map()
 }
 

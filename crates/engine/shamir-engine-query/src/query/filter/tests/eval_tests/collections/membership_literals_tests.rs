@@ -89,9 +89,9 @@ fn test_in_query_ref_column() {
     let record = InnerValue::Map(map);
 
     // Query result: "allowed_users" => [{id: 1}, {id: 2}, {id: 5}]
-    let mut refs: TMap<u64, QueryResult> = new_map();
+    let mut refs: TMap<OpSlot, QueryResult> = new_map();
     refs.insert(
-        0u64,
+        OpSlot(0),
         QueryResult::records_only(vec![
             QueryRecord::Direct(mpack!({"id": 1})),
             QueryRecord::Direct(mpack!({"id": 2})),
@@ -122,9 +122,9 @@ fn test_in_query_ref_column_no_match() {
     map.insert(k, InnerValue::Int(99));
     let record = InnerValue::Map(map);
 
-    let mut refs: TMap<u64, QueryResult> = new_map();
+    let mut refs: TMap<OpSlot, QueryResult> = new_map();
     refs.insert(
-        0u64,
+        OpSlot(0),
         QueryResult::records_only(vec![
             QueryRecord::Direct(mpack!({"id": 1})),
             QueryRecord::Direct(mpack!({"id": 2})),
@@ -153,9 +153,9 @@ fn test_not_in_query_ref_column() {
     map.insert(k, InnerValue::Int(99));
     let record = InnerValue::Map(map);
 
-    let mut refs: TMap<u64, QueryResult> = new_map();
+    let mut refs: TMap<OpSlot, QueryResult> = new_map();
     refs.insert(
-        0u64,
+        OpSlot(0),
         QueryResult::records_only(vec![
             QueryRecord::Direct(mpack!({"id": 1})),
             QueryRecord::Direct(mpack!({"id": 2})),

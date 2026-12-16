@@ -226,9 +226,9 @@ fn test_cond_then_branch_is_query_ref() {
     let interner = Interner::new();
     let record = make_alice_record(&interner); // status: "active"
 
-    let mut refs: TMap<u64, QueryResult> = new_map();
+    let mut refs: TMap<OpSlot, QueryResult> = new_map();
     refs.insert(
-        0u64,
+        OpSlot(0),
         QueryResult::records_only(vec![QueryRecord::Direct(
             mpack!({"id": 42, "name": "Alice"}),
         )]),
