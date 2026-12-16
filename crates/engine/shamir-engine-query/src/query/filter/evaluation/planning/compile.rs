@@ -91,7 +91,7 @@ fn try_compile_filter_inner(filter: &Filter) -> Result<FilterNode, String> {
                 regex,
             })
         }
-        _ => compile_non_pattern(filter)?,
+        _ => compile_non_pattern(filter),
     }
 }
 
