@@ -10,7 +10,9 @@ use crate::access::Actor;
 use crate::engine::repo::RenamePersistOutcome;
 use crate::engine::table::record_cow::RecordCow;
 
-use super::super::store::{qv_map1, qv_map2, TABLE_DATABASES, TABLE_REPOSITORIES, TABLE_TABLES};
+use super::super::store::{
+    dval_from_qv, dval_map1, dval_map2, TABLE_DATABASES, TABLE_REPOSITORIES, TABLE_TABLES,
+};
 use super::super::SystemStore;
 use super::rename_key::TableRenameKey;
 
@@ -46,8 +48,8 @@ impl SystemStore {
         let table = self.table(TABLE_DATABASES).await?;
         let op = crate::query::write::SetOp {
             set: crate::query::TableRef::new(TABLE_DATABASES),
-            key: qv_map1("name", QueryValue::Str(name.to_string())),
-            value: rec.clone(),
+            key: dval_map1(&table, "name", QueryValue::Str(name.to_string())).await?,
+            value: dval_from_qv(&table, &rec).await?,
         };
         self.set_via_implicit_tx(&table, &op).await?;
         self.persist_table_interner(&table, Some(&rec)).await?;
@@ -180,13 +182,15 @@ impl SystemStore {
         let table = self.table(TABLE_REPOSITORIES).await?;
         let op = crate::query::write::SetOp {
             set: crate::query::TableRef::new(TABLE_REPOSITORIES),
-            key: qv_map2(
+            key: dval_map2(
+                &table,
                 "db_name",
                 QueryValue::Str(db_name.to_string()),
                 "repo_name",
                 QueryValue::Str(repo_name.to_string()),
-            ),
-            value: record,
+            )
+            .await?,
+            value: dval_from_qv(&table, &record).await?,
         };
         self.set_via_implicit_tx(&table, &op).await?;
         self.persist_table_interner(&table, None).await?;
@@ -351,8 +355,8 @@ impl SystemStore {
         );
         let op = crate::query::write::SetOp {
             set: crate::query::TableRef::new(TABLE_TABLES),
-            key: QueryValue::Map(key_m),
-            value: record,
+            key: dval_from_qv(&table, &QueryValue::Map(key_m)).await?,
+            value: dval_from_qv(&table, &record).await?,
         };
         self.set_via_implicit_tx(&table, &op).await?;
         self.persist_table_interner(&table, None).await?;
@@ -468,10 +472,11 @@ impl SystemStore {
         } else {
             fields.shift_remove("rename_from_store_id");
         }
+        let destination_doc = QueryValue::Map(fields);
         let destination_op = crate::query::write::SetOp {
             set: crate::query::TableRef::new(TABLE_TABLES),
-            key: table_catalogue_key(db_name, repo_name, to),
-            value: QueryValue::Map(fields),
+            key: dval_from_qv(&table, &table_catalogue_key(db_name, repo_name, to)).await?,
+            value: dval_from_qv(&table, &destination_doc).await?,
         };
         let source_op = crate::query::write::DeleteOp {
             delete_from: crate::query::TableRef::new(TABLE_TABLES),
@@ -504,7 +509,7 @@ impl SystemStore {
             expected_version: None,
         };
         if let Err(error) = self
-            .persist_table_interner(&table, Some(&destination_op.value))
+            .persist_table_interner(&table, Some(&destination_doc))
             .await
         {
             return RenamePersistOutcome::NotCommitted(error);
@@ -523,12 +528,12 @@ impl SystemStore {
                 let source_op = owned_source_op.clone();
                 Box::pin(async move {
                     table
-                        .execute_set_tx(&destination_op, tx, None, &Actor::System)
+                        .execute_set_tx(&destination_op, tx, None, &Actor::System, 0)
                         .await?;
                     let refs = crate::types::common::new_map();
                     let ctx = table.info_store_read_view().filter_context(&refs).await?;
                     table
-                        .execute_delete_tx(&source_op, &ctx, tx, None, &Actor::System)
+                        .execute_delete_tx(&source_op, &ctx, tx, None, &Actor::System, 0)
                         .await?;
                     Ok(crate::query::write::WriteResult {
                         affected: 1,
@@ -636,7 +641,10 @@ impl SystemStore {
             },
         );
         query.with_version = true;
-        query.select = crate::query::read::Select::fields(["name", "identity"]);
+        query.select = crate::query::read::Select::fields([
+            SystemStore::field_target(&table, "name").await?,
+            SystemStore::field_target(&table, "identity").await?,
+        ]);
         let result = table.read(&query, &ctx).await?;
         if !result.corrupt_records.is_empty() || result.records.len() > 1 {
             return Err(DbError::Internal(format!(
@@ -817,8 +825,8 @@ impl SystemStore {
         let table = self.table(TABLE_DATABASES).await?;
         let op = crate::query::write::SetOp {
             set: crate::query::TableRef::new(TABLE_DATABASES),
-            key: qv_map1("name", QueryValue::Str(name.to_string())),
-            value: record.clone(),
+            key: dval_map1(&table, "name", QueryValue::Str(name.to_string())).await?,
+            value: dval_from_qv(&table, &record).await?,
         };
         self.set_via_implicit_tx(&table, &op).await?;
         self.persist_table_interner(&table, Some(record)).await?;
@@ -843,13 +851,15 @@ impl SystemStore {
         let table = self.table(TABLE_REPOSITORIES).await?;
         let op = crate::query::write::SetOp {
             set: crate::query::TableRef::new(TABLE_REPOSITORIES),
-            key: qv_map2(
+            key: dval_map2(
+                &table,
                 "db_name",
                 QueryValue::Str(db_name),
                 "repo_name",
                 QueryValue::Str(repo_name),
-            ),
-            value: record.clone(),
+            )
+            .await?,
+            value: dval_from_qv(&table, record).await?,
         };
         self.set_via_implicit_tx(&table, &op).await?;
         self.persist_table_interner(&table, None).await?;
@@ -889,8 +899,8 @@ impl SystemStore {
         key_m.insert("table_name".to_string(), QueryValue::Str(table_name));
         let op = crate::query::write::SetOp {
             set: crate::query::TableRef::new(TABLE_TABLES),
-            key: QueryValue::Map(key_m),
-            value: record.clone(),
+            key: dval_from_qv(&table, &QueryValue::Map(key_m)).await?,
+            value: dval_from_qv(&table, record).await?,
         };
         self.set_via_implicit_tx(&table, &op).await?;
         self.persist_table_interner(&table, None).await?;

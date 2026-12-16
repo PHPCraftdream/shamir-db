@@ -235,7 +235,7 @@ pub(crate) fn quarantined_read_hit(
             .get(db_name)
             .and_then(|repos| repos.get(repo))
         {
-            return Some((visit.alias.to_string(), repo.clone(), reason.to_string()));
+            return Some((visit.op.0.to_string(), repo.clone(), reason.to_string()));
         }
     }
     None

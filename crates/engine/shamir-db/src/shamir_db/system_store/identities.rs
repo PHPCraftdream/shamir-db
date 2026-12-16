@@ -4,7 +4,9 @@ use shamir_types::types::value::QueryValue;
 
 use crate::{DbError, DbResult};
 
-use super::store::{qv_map1, TABLE_FUNCTIONS, TABLE_GROUPS, TABLE_USERS};
+use super::store::{
+    dval_from_qv, dval_map1, record_idmsgpack, TABLE_FUNCTIONS, TABLE_GROUPS, TABLE_USERS,
+};
 use super::SystemStore;
 
 impl SystemStore {
@@ -40,10 +42,8 @@ impl SystemStore {
         };
         let insert = crate::query::write::InsertOp {
             insert_into: crate::query::TableRef::new(TABLE_FUNCTIONS),
-            values: vec![record.clone()],
-            records_idmsgpack: Vec::new(),
+            records_idmsgpack: vec![record_idmsgpack(&table, record).await?],
             select: None,
-
             on_conflict: None,
         };
         let repo = self.system_repo()?;
@@ -56,10 +56,10 @@ impl SystemStore {
                     .filter_context(&refs)
                     .await?;
                 owned_table
-                    .execute_delete_tx(&delete, &ctx, tx, None, &Actor::System)
+                    .execute_delete_tx(&delete, &ctx, tx, None, &Actor::System, 0)
                     .await?;
                 owned_table
-                    .execute_insert_tx(&insert, tx, false, None, &Actor::System)
+                    .execute_insert_tx(&insert, tx, false, None, &Actor::System, 0)
                     .await
             })
         })
@@ -188,8 +188,8 @@ impl SystemStore {
         let table = self.table(TABLE_GROUPS).await?;
         let op = crate::query::write::SetOp {
             set: crate::query::TableRef::new(TABLE_GROUPS),
-            key: qv_map1("group_id", QueryValue::Int(group_id as i64)),
-            value: record,
+            key: dval_map1(&table, "group_id", QueryValue::Int(group_id as i64)).await?,
+            value: dval_from_qv(&table, &record).await?,
         };
         self.set_via_implicit_tx(&table, &op).await?;
         self.persist_table_interner(&table, None).await?;

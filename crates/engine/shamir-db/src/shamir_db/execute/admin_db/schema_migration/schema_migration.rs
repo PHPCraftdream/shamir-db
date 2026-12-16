@@ -283,12 +283,25 @@ fn applied_fields(
         // failed unresolved event. Additive: present from the first numeric
         // form (O2) and skipped on the wire when `None`, exactly like the
         // legacy named projection.
-        in_doubt_reason: matches!(
+        // The journal's free-form evidence string has no typed slot in the
+        // numeric WireFault shape — surface it as an INTERNAL fault marker
+        // (lossy; the durable evidence stays in the journal row).
+        in_doubt_reason: (matches!(
             event.kind,
             JournalEventKind::InDoubt | JournalEventKind::Failed
-        )
-        .then(|| event.evidence.clone())
-        .flatten(),
+        ) && event.evidence.is_some())
+        .then(|| shamir_query_types::wire::WireFault {
+            code: shamir_query_types::wire::WireFaultCode::Internal,
+            repo: None,
+            path: None,
+            op_trace: None,
+            row_index: None,
+            column: None,
+            iteration_index: None,
+            grammar_member: None,
+            numeric_limit: None,
+            faults: None,
+        }),
     });
     (
         applied.map(|event| event.migration.id.clone()),

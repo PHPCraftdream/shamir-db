@@ -5,8 +5,8 @@ use crate::engine::table::TableManager;
 use crate::DbResult;
 
 use super::store::{
-    qv_map1, TABLE_PUBLICATIONS, TABLE_REPLICATION_PROFILES, TABLE_ROLES, TABLE_SETTINGS,
-    TABLE_SUBSCRIPTIONS, TABLE_USERS,
+    dval_from_qv, dval_map1, TABLE_PUBLICATIONS, TABLE_REPLICATION_PROFILES, TABLE_ROLES,
+    TABLE_SETTINGS, TABLE_SUBSCRIPTIONS, TABLE_USERS,
 };
 use super::SystemStore;
 
@@ -60,8 +60,8 @@ impl SystemStore {
         rec_m.insert("value".to_string(), value.clone());
         let op = crate::query::write::SetOp {
             set: crate::query::TableRef::new(TABLE_SETTINGS),
-            key: qv_map1("key", QueryValue::Str(key.to_string())),
-            value: QueryValue::Map(rec_m),
+            key: dval_map1(&table, "key", QueryValue::Str(key.to_string())).await?,
+            value: dval_from_qv(&table, &QueryValue::Map(rec_m)).await?,
         };
         self.set_via_implicit_tx(&table, &op).await?;
         self.persist_table_interner(&table, None).await?;

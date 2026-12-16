@@ -17,7 +17,9 @@ use crate::query::filter::{Filter, FilterValue};
 use crate::query::read::ReadQuery;
 use crate::query::write::{InsertOp, UpdateOp};
 use crate::query::TableRef;
-use crate::shamir_db::system_store::store::TABLE_SCHEMA_MIGRATION_EVENTS;
+use crate::shamir_db::system_store::store::{
+    dval_from_qv, record_idmsgpack, TABLE_SCHEMA_MIGRATION_EVENTS,
+};
 use crate::shamir_db::system_store::SystemStore;
 use crate::{DbError, DbResult};
 use shamir_query_types::admin::types::schema_migration::{
@@ -677,36 +679,41 @@ impl SystemStore {
         self.catalogue_write_fault_gate()?;
         let table = self.table(TABLE_SCHEMA_MIGRATION_EVENTS).await?;
         let event_row = event_row(event)?;
-        let mut inserts = InsertOp {
+        let mut records = Vec::new();
+        if prior.is_none() {
+            records.push(record_idmsgpack(&table, &control_row).await?);
+        }
+        records.push(record_idmsgpack(&table, &event_row).await?);
+        let inserts = InsertOp {
             insert_into: TableRef::new(TABLE_SCHEMA_MIGRATION_EVENTS),
-            values: vec![event_row.clone()],
-            records_idmsgpack: Vec::new(),
+            records_idmsgpack: records,
             select: None,
             on_conflict: None,
         };
-        if prior.is_none() {
-            inserts.values.insert(0, control_row.clone());
-        }
         let expected = if prior.is_none() { 2 } else { 1 };
+        let record_key_target = SystemStore::field_target(&table, "record_key").await?;
+        let database_identity_target =
+            SystemStore::field_target(&table, "database_identity").await?;
+        let generation_target = SystemStore::field_target(&table, "generation").await?;
         let update = prior.map(|prior| UpdateOp {
             update: TableRef::new(TABLE_SCHEMA_MIGRATION_EVENTS),
             where_clause: Some(Filter::And {
                 filters: vec![
                     Filter::Eq {
-                        field: SystemStore::field_target(&table, "record_key").await?,
+                        field: record_key_target,
                         value: FilterValue::String(control_key(event.database_identity)),
                     },
                     Filter::Eq {
-                        field: SystemStore::field_target(&table, "database_identity").await?,
+                        field: database_identity_target,
                         value: FilterValue::String(event.database_identity.to_string()),
                     },
                     Filter::Eq {
-                        field: SystemStore::field_target(&table, "generation").await?,
+                        field: generation_target,
                         value: FilterValue::String(prior.generation.to_string()),
                     },
                 ],
             }),
-            set: control_row,
+            set: dval_from_qv(&table, &control_row).await?,
             select: None,
             expected_version: Some(prior.version),
         });
@@ -720,7 +727,7 @@ impl SystemStore {
                 let refs = new_map();
                 let context = table.info_store_read_view().filter_context(&refs).await?;
                 let updated = table
-                    .execute_update_tx(&update, &context, &mut tx, None, &Actor::System)
+                    .execute_update_tx(&update, &context, &mut tx, None, &Actor::System, 0)
                     .await?;
                 if updated.affected != 1 {
                     return Err(DbError::Validation(
@@ -729,7 +736,7 @@ impl SystemStore {
                 }
             }
             let inserted = table
-                .execute_insert_tx(&inserts, &mut tx, false, None, &Actor::System)
+                .execute_insert_tx(&inserts, &mut tx, false, None, &Actor::System, 0)
                 .await?;
             if inserted.affected != expected {
                 return Err(DbError::Validation(if expected == 1 {

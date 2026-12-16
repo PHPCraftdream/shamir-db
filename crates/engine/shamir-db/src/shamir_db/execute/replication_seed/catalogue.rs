@@ -7,7 +7,6 @@ use crate::types::value::QueryValue;
 use crate::{DbResult, ShamirDb};
 use shamir_engine::repo::{RepoInstance, SeedInstallState, SeedReceipt};
 use shamir_query_types::admin::{ReplDirection, ReplMode};
-use shamir_types::mpack;
 
 use super::SeedRefusal;
 
@@ -86,8 +85,13 @@ pub(super) async fn persist(home: &ShamirDb, record: QueryValue) -> DbResult<()>
     let table = home.system_store().subscriptions_table().await?;
     let op = SetOp {
         set: crate::query::TableRef::new("subscriptions"),
-        key: mpack!({"name": @(QueryValue::Str(name))}),
-        value: record,
+        key: crate::shamir_db::system_store::dval_map1(
+            &table,
+            "name",
+            QueryValue::Str(name),
+        )
+        .await?,
+        value: crate::shamir_db::system_store::dval_from_qv(&table, &record).await?,
     };
     home.system_store().set_via_implicit_tx(&table, &op).await?;
     home.system_store()
@@ -130,8 +134,14 @@ impl ShamirDb {
         let table = self.system_store().replication_profiles_table().await?;
         let op = SetOp {
             set: crate::query::TableRef::new("replication_profiles"),
-            key: mpack!({"name": @(QueryValue::Str(name.to_owned()))}),
-            value: QueryValue::Map(fields),
+            key: crate::shamir_db::system_store::dval_map1(
+                &table,
+                "name",
+                QueryValue::Str(name.to_owned()),
+            )
+            .await?,
+            value: crate::shamir_db::system_store::dval_from_qv(&table, &QueryValue::Map(fields))
+                .await?,
         };
         self.system_store().set_via_implicit_tx(&table, &op).await?;
         self.system_store()

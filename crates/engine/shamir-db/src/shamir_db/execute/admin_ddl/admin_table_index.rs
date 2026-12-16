@@ -394,17 +394,48 @@ impl ShamirAdminExecutor {
             ));
         }
 
-        let field_strs: Vec<Vec<&str>> = op
-            .fields
-            .iter()
-            .map(|f| f.iter().map(|s| s.as_str()).collect())
-            .collect();
+        // IdPath segments are published field ids — reverse-resolve each
+        // through the table's dictionary (a nameless id is corruption).
+        let view = table.info_store_read_view();
+        let mut field_names: Vec<Vec<String>> = Vec::with_capacity(op.fields.len());
+        for path in &op.fields {
+            let mut names = Vec::with_capacity(path.segments().len());
+            for seg in path.segments() {
+                let name = view
+                    .interner_str(seg.get())
+                    .await
+                    .map_err(|e| err(e.to_string()))?
+                    .ok_or_else(|| {
+                        err(format!("field id {} has no dictionary spelling", seg.get()))
+                    })?;
+                names.push(name);
+            }
+            field_names.push(names);
+        }
         // For single-segment paths, join as dot-separated for create_index API
-        let paths: Vec<String> = field_strs
+        let paths: Vec<String> = field_names
             .iter()
             .map(|segments| segments.join("."))
             .collect();
         let path_refs: Vec<&str> = paths.iter().map(|s| s.as_str()).collect();
+        let include_names: Vec<Vec<String>> = {
+            let mut out = Vec::with_capacity(op.include.len());
+            for path in &op.include {
+                let mut names = Vec::with_capacity(path.segments().len());
+                for seg in path.segments() {
+                    let name = view
+                        .interner_str(seg.get())
+                        .await
+                        .map_err(|e| err(e.to_string()))?
+                        .ok_or_else(|| {
+                            err(format!("field id {} has no dictionary spelling", seg.get()))
+                        })?;
+                    names.push(name);
+                }
+                out.push(names);
+            }
+            out
+        };
 
         // P1-6 (#970): cross-type validation that runs for EVERY index_type.
         // The original 3 checks below (sorted&&unique, include&&!sorted,
@@ -513,7 +544,7 @@ impl ShamirAdminExecutor {
                 ));
             }
             table
-                .create_sorted_index_with_include(&op.create_index, &path_refs, op.include.clone())
+                .create_sorted_index_with_include(&op.create_index, &path_refs, include_names)
                 .await
                 .map_err(|e| err(e.to_string()))?;
         } else if op.unique {

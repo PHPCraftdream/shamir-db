@@ -136,7 +136,7 @@ impl FacadeDbGateway {
     async fn field_resolver(
         &self,
         repo: &str,
-        fields: &[&str],
+        fields: &[String],
     ) -> Result<Rc<dyn FieldResolver>, String> {
         let repo_instance = self.repo_instance(repo).await?;
         let mgr = repo_instance
@@ -155,6 +155,28 @@ impl FacadeDbGateway {
                 .map_err(|e| format!("field dictionary touch failed for {field:?}: {e}"))?;
         }
         Ok(Rc::new(dict))
+    }
+
+    /// One record's id-keyed storage MessagePack BIN for a guest insert
+    /// document (FK1 §8). Unlike the read-path resolver this MINTS ids for
+    /// new spellings via `touch_ind` — the batch runner's commit_tx persists
+    /// the dictionary delta uniformly.
+    async fn record_idmsgpack(
+        &self,
+        repo: &str,
+        doc: &QueryValue,
+    ) -> Result<shamir_query_types::write::ByteBuf, DbGatewayError> {
+        let repo_instance = self.repo_instance(repo).await?;
+        let mgr = repo_instance
+            .repo_interner()
+            .await
+            .map_err(|e| e.to_string())?;
+        let interner = mgr.get().await.map_err(|e| e.to_string())?;
+        let intern_key =
+            |name: &str| shamir_types::codecs::interned::common::intern_string_key(interner, name);
+        shamir_types::codecs::interned::query_value_to_storage_bytes(doc, &intern_key)
+            .map(shamir_query_types::write::ByteBuf::from)
+            .map_err(|e| DbGatewayError::Execution(e.to_string()))
     }
 
     /// The request scope table entry for one repo route (FK1 §B.6): the repo
@@ -372,10 +394,8 @@ impl DbGateway for FacadeDbGateway {
     ) -> Result<QueryValue, DbGatewayError> {
         let insert = InsertOp {
             insert_into: Self::table_ref(repo, table),
-            values: vec![doc],
-            records_idmsgpack: Vec::new(),
+            records_idmsgpack: vec![self.record_idmsgpack(repo, &doc).await?],
             select: None,
-
             on_conflict: None,
         };
         let request = self
@@ -412,7 +432,10 @@ impl DbGateway for FacadeDbGateway {
         let scope = self
             .field_resolver(
                 repo,
-                &filter.as_ref().map(Self::filter_fields).unwrap_or_default(),
+                &filter
+                    .as_ref()
+                    .map(Self::filter_fields)
+                    .unwrap_or_default(),
             )
             .await
             .map_err(DbGatewayError::Execution)?;
