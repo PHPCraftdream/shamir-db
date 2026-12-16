@@ -7,18 +7,28 @@ use shamir_query_builder::query::Query;
 use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
 use shamir_query_types::filter::Filter;
-use shamir_query_types::read::{FieldId, OpSlot};
+use shamir_query_types::read::{FieldId, FieldTarget, IdPath, OpSlot};
 use shamir_storage::storage_in_memory::InMemoryRepo;
 use shamir_types::access::Actor;
 use shamir_types::core::interner::TouchInd;
 use std::sync::Arc;
 
 use crate::query::batch::{
-    commit_interactive_tx, execute_batch_unchecked as execute_batch,
-    execute_in_open_tx_unchecked as execute_in_open_tx, open_interactive_tx, BatchError,
+    BatchError, commit_interactive_tx, execute_batch_unchecked as execute_batch,
+    execute_in_open_tx_unchecked as execute_in_open_tx, open_interactive_tx,
 };
 
 use super::super::common::TxTestResolver;
+
+/// `FieldTarget::Source(IdPath([id(field)]))` for a spelling registered in
+/// the fixture scope — the numeric replacement for the legacy textual
+/// `field: vec!["...".to_string()]` literals.
+fn target(scope: &dyn FieldResolver, field: &str) -> FieldTarget {
+    let id = scope
+        .field(field)
+        .expect("spelling registered in fixture scope");
+    FieldTarget::Source(IdPath::new(vec![id]).expect("single-segment path"))
+}
 
 /// Field dictionary bound to the REAL interner ids of the underlying table:
 /// every requested spelling is interned via `touch_ind` before the fixture
@@ -29,10 +39,7 @@ struct InternerScope {
 }
 
 impl InternerScope {
-    async fn from_table(
-        table: &crate::table::TableManager,
-        spellings: &[&str],
-    ) -> Self {
+    async fn from_table(table: &crate::table::TableManager, spellings: &[&str]) -> Self {
         let interner = table.interner().get().await.unwrap();
         let mut fields = Vec::new();
         for spelling in spellings {
@@ -290,10 +297,7 @@ async fn interactive_tx_read_resolves_overlay_interned_field_names() {
             "conditional_sum",
             Query::from("users")
                 .with_scope(scope.clone())
-                .select([shamir_query_builder::select::sum_of(
-                    conditional,
-                    0,
-                )]),
+                .select([shamir_query_builder::select::sum_of(conditional, 0)]),
         )
         .unwrap();
     let response = execute_in_open_tx(
@@ -332,8 +336,7 @@ async fn interactive_tx_read_resolves_overlay_interned_field_names() {
         ]
     );
     assert_eq!(
-        response.results[&OpSlot(conditional_sum.slot())].records[0]
-            .get_value_i64("sum"),
+        response.results[&OpSlot(conditional_sum.slot())].records[0].get_value_i64("sum"),
         Some(1)
     );
 
@@ -593,9 +596,7 @@ async fn interactive_ssi_write_skew_across_calls_one_aborts() {
     b.try_update(
         "w",
         write::update("users")
-            .where_(
-                shamir_query_builder::filter::eq(scope.as_ref(), "name", "alice").unwrap(),
-            )
+            .where_(shamir_query_builder::filter::eq(scope.as_ref(), "name", "alice").unwrap())
             .set(doc().set("val", "a2").unwrap()),
     )
     .unwrap();
@@ -606,9 +607,7 @@ async fn interactive_ssi_write_skew_across_calls_one_aborts() {
     b.try_update(
         "w",
         write::update("users")
-            .where_(
-                shamir_query_builder::filter::eq(scope.as_ref(), "name", "bob").unwrap(),
-            )
+            .where_(shamir_query_builder::filter::eq(scope.as_ref(), "name", "bob").unwrap())
             .set(doc().set("val", "b2").unwrap()),
     )
     .unwrap();
@@ -896,10 +895,8 @@ async fn crash_mid_interactive_tx_leaves_no_durable_footprint() {
 /// Build a `Filter::Not` chain `depth` levels deep, wrapping a trivial
 /// `IsNotNull` leaf — the cheapest way to exceed `MAX_FILTER_DEPTH` (64)
 /// without needing real field data.
-fn deeply_nested_not_filter(depth: usize) -> Filter {
-    let mut f = Filter::IsNotNull {
-        field: vec!["x".to_string()],
-    };
+fn deeply_nested_not_filter(depth: usize, leaf: FieldTarget) -> Filter {
+    let mut f = Filter::IsNotNull { field: vec![leaf] };
     for _ in 0..depth {
         f = Filter::Not {
             filter: Box::new(f),
@@ -933,7 +930,7 @@ async fn execute_in_open_tx_rejects_deeply_nested_filter() {
         "r",
         Query::from("users")
             .with_scope(scope.clone())
-            .where_(deeply_nested_not_filter(100)),
+            .where_(deeply_nested_not_filter(100, target(scope.as_ref(), "x"))),
     )
     .unwrap();
     let req = b.build();
@@ -955,41 +952,8 @@ async fn execute_in_open_tx_rejects_deeply_nested_filter() {
     drop(guard);
 }
 
-/// Regression pairing: the SAME shape over the plain `execute_batch` path
-/// must ALSO reject — proving both call sites now agree (before #670 they
-/// silently diverged: `execute_batch` rejected, `execute_in_open_tx` did not).
-#[tokio::test]
-async fn execute_batch_rejects_deeply_nested_filter_parity_check() {
-    let factory = crate::repo::repo_types::BoxRepoFactory::in_memory();
-    let repo = crate::repo::RepoInstance::from_factory(
-        "test".into(),
-        factory,
-        vec![crate::table::TableConfig::new("users")],
-    )
-    .await
-    .unwrap();
-    let resolver = TxTestResolver { repo };
-
-    let users = repo.get_table("users").await.unwrap();
-    let scope = std::rc::Rc::new(InternerScope::from_table(&users, &["x"]).await);
-
-    let mut b = Batch::new();
-    b.id(1);
-    b.try_query(
-        "r",
-        Query::from("users")
-            .with_scope(scope.clone())
-            .where_(deeply_nested_not_filter(100)),
-    )
-    .unwrap();
-    let req = b.build();
-
-    let err = execute_batch(&req, &resolver, None, None, Actor::System, "test")
-        .await
-        .expect_err("execute_batch must reject the same over-deep filter");
-    assert!(
-        matches!(err, BatchError::QueryError { .. }),
-        "expected a QueryError naming the nesting-depth violation, got {:?}",
-        err
-    );
-}
+/// Overflow seam: the `execute_batch` depth-guard parity regression lives
+/// in `ops/overflow/` (that folder had room under its entry cap; `tx/`
+/// did not) but stays nested here for scope/helper access.
+#[path = "../ops/overflow/interactive_tx_depth_parity_tests.rs"]
+mod depth_parity_overflow;

@@ -18,12 +18,13 @@ use shamir_query_types::batch::{
     BatchLimits, BatchOp, BatchRequest, QueryEntry, ResultEncoding, TransactionStatus,
 };
 use shamir_query_types::wire::{WireFault, WireFaultCode};
-use shamir_query_types::read::OpSlot;
+use serde_bytes::ByteBuf;
+use shamir_query_types::read::{FieldId, OpSlot};
 use shamir_types::types::common::TMap;
 use shamir_query_types::call::CallOp;
 use shamir_types::access::Actor;
-use shamir_types::mpack;
 use shamir_types::types::common::new_map;
+use shamir_query_types::write::DVal;
 
 use crate::query::batch::{
     execute_in_open_tx_unchecked as execute_in_open_tx, open_interactive_tx, ExecScope, QueryRunner,
@@ -33,6 +34,31 @@ use crate::repo::repo_types::BoxRepoFactory;
 use crate::repo::RepoInstance;
 use crate::table::TableConfig;
 use shamir_query_types::write::InsertOp;
+
+/// Encode one literal id-keyed record through the repo's REAL interner: the
+/// write boundary refuses unregistered field ids, so `field`'s spelling is
+/// touched/persisted first, then the row lowers to a `DVal` map keyed by the
+/// interner id and goes through the numeric wire codec — exactly the bytes a
+/// scoped `write::insert(...).row(doc()...)` builder would produce.
+async fn seed_row_idmsgpack(
+    repo: &RepoInstance,
+    field: &str,
+    value: &str,
+) -> ByteBuf {
+    let table = repo.get_table("users").await.unwrap();
+    let interner = table.interner().get().await.unwrap();
+    let key = interner.touch_ind(field).unwrap().into_key();
+    table.interner().persist().await.unwrap();
+    let mut record = new_map::<FieldId, DVal>();
+    record.insert(
+        FieldId::new(key.id()).unwrap(),
+        DVal::String(value.to_string()),
+    );
+    ByteBuf::from(
+        shamir_query_types::wire::codec::wire_encode(&DVal::Map(record))
+            .expect("record wire-encodes as id-keyed storage msgpack"),
+    )
+}
 
 // ============================================================================
 // Shared infrastructure
@@ -159,17 +185,15 @@ async fn call_in_open_tx_rejected() {
 
 #[tokio::test]
 async fn call_in_transactional_batch_rejected() {
-    let (_repo, resolver) = setup_repo().await;
+    let (repo, resolver) = setup_repo().await;
 
     // Insert op (stage 1) — satisfies the distinct_repos / "no data ops" guard
     // so the transactional batch actually reaches the execution phase.
     let insert_entry = QueryEntry {
         op: BatchOp::Insert(InsertOp {
             insert_into: TableRef::new("users"),
-            values: vec![mpack!({ "name": "seed" })],
-            records_idmsgpack: Vec::new(),
+            records_idmsgpack: vec![seed_row_idmsgpack(&repo, "name", "seed").await],
             select: None,
-
             on_conflict: None,
         }),
         return_result: false,
@@ -216,7 +240,7 @@ async fn call_in_transactional_batch_rejected() {
     // A transactional batch error is converted to a tx ABORT (Ok response
     // with an aborted TransactionInfo), not propagated as Err — matching the
     // execute_transactional_impl error-handling contract. The stable code
-    // now appears in `abort_code`; `reason` keeps the debug-formatted text.
+    // now appears in `abort_code`; `reason` is the typed Internal WireFault.
     let resp = result.expect("transactional batch should return Ok with tx info");
     let tx_info = resp
         .transaction
@@ -226,13 +250,12 @@ async fn call_in_transactional_batch_rejected() {
         !tx_info.is_committed(),
         "transactional batch with Call should abort, not commit"
     );
-    let reason = tx_info
-        .reason
-        .as_ref()
-        .expect("aborted tx should carry a reason");
-    assert!(
-        reason.contains("call_in_tx_not_supported"),
-        "tx abort reason should contain call_in_tx_not_supported, got: {reason}"
+    // Production aborts via `TransactionInfo::aborted`, which sets the reason
+    // to a typed WireFault with the Internal code.
+    assert_eq!(
+        tx_info.reason,
+        Some(WireFault::code(WireFaultCode::Internal)),
+        "reason must be the typed Internal WireFault"
     );
 }
 
@@ -243,15 +266,13 @@ async fn call_in_transactional_batch_rejected() {
 
 #[tokio::test]
 async fn transactional_abort_carries_the_failing_op_stable_code() {
-    let (_repo, resolver) = setup_repo().await;
+    let (repo, resolver) = setup_repo().await;
 
     let insert_entry = QueryEntry {
         op: BatchOp::Insert(InsertOp {
             insert_into: TableRef::new("users"),
-            values: vec![mpack!({ "name": "seed" })],
-            records_idmsgpack: Vec::new(),
+            records_idmsgpack: vec![seed_row_idmsgpack(&repo, "name", "seed").await],
             select: None,
-
             on_conflict: None,
         }),
         return_result: false,
@@ -312,6 +333,26 @@ async fn transactional_abort_carries_the_failing_op_stable_code() {
     );
 }
 
+/// Deterministic dictionary scope for the typed insert builder (same FNV-1a
+/// convention as `transactions_tests.rs`'s `UsersDict`).
+#[derive(Debug, Clone, Copy, Default)]
+struct UsersDict;
+
+fn fid(name: &str) -> FieldId {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in name.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    FieldId::new(hash).expect("FNV-1a hash must be nonzero")
+}
+
+impl shamir_query_builder::dict::FieldResolver for UsersDict {
+    fn field(&self, name: &str) -> Result<FieldId, shamir_query_builder::dict::DictError> {
+        Ok(fid(name))
+    }
+}
+
 // ============================================================================
 // Test 2c: a ForEach whose transactional bodies commit independently — the
 // FIRST iteration commits, a LATER iteration aborts.
@@ -319,144 +360,102 @@ async fn transactional_abort_carries_the_failing_op_stable_code() {
 // The outer op fails on the first failing iteration, but the already-committed
 // prefix is NOT rolled back: each iteration owns its own transaction, so the
 // failure only says "stop here", never "undo what committed".
+//
+// The per-iteration insert template is expressed through the CURRENT typed
+// row-builder path: `write::insert(..).row(doc()..)` with
+// `val::param(BIND_ROW)` / `val::func("math/mod", ..)` template values,
+// registered via `Batch::try_insert`, inside a `Batch::for_each` body whose
+// `bind_row` is the NUMERIC binding slot 0 (`ForEachOp.bind_row:
+// BindingSlot(0)`). `math/mod(1, element)` rejects the zero divisor, so
+// iteration element=1 commits and element=0 aborts before its row is written.
 // ============================================================================
+
+/// The numeric binding slot the ForEach declares for the current iteration's
+/// element (`Batch::for_each(.., bind_row, ..)`), referenced by the body's
+/// insert template via `val::param(BIND_ROW)`.
+const BIND_ROW: u64 = 0;
 
 #[tokio::test]
 async fn foreach_committed_prefix_survives_a_later_iteration_abort() {
-    let (_repo, resolver) = setup_repo().await;
+    let (repo, resolver) = setup_repo().await;
 
-    // Body: ONE insert whose `guard` is `$fn: math/mod(1, $param uid)`.
-    // `math/mod` rejects a zero divisor, so iteration `uid = 1` inserts
-    // cleanly while iteration `uid = 0` fails before that row is written —
-    // the same per-iteration fault the for_each tests use.
-    let insert_value = mpack!({
-        "name": { "$param": "uid" },
-        "guard": { "$fn": { "name": "math/mod", "args": [1_i64, { "$param": "uid" }] } }
-    });
-    let mut body_queries: TMap<OpSlot, QueryEntry> = TMap::default();
-    body_queries.insert(
-        OpSlot(0),
-        QueryEntry {
-            op: BatchOp::Insert(InsertOp {
-                insert_into: TableRef::new("users"),
-                values: vec![insert_value],
-                records_idmsgpack: Vec::new(),
-                select: None,
+    // Body: a TRANSACTIONAL batch whose single entry is a templated insert —
+    // `name` = the current iteration's element, `guard` = math/mod(1, element)
+    // which divides by zero when the element is 0 and fails THAT iteration.
+    let mut body = shamir_query_builder::batch::Batch::new();
+    body.id(21);
+    body.transactional();
+    body.try_insert(
+        "ins",
+        shamir_query_builder::write::insert("users").row(
+            shamir_query_builder::write::doc()
+                .set("name", shamir_query_builder::val::param(BIND_ROW))
+                .unwrap()
+                .set(
+                    "guard",
+                    shamir_query_builder::val::func(
+                        "math/mod",
+                        [
+                            shamir_query_builder::val::lit(1_i64),
+                            shamir_query_builder::val::param(BIND_ROW),
+                        ],
+                    ),
+                )
+                .unwrap(),
+        ),
+        &UsersDict,
+    )
+    .expect("typed insert template lowers through the dictionary scope");
+    let body = body.build();
 
-                on_conflict: None,
-            }),
-            return_result: true,
-            abort_on_skip: false,
-            after: Vec::new(),
-            when: None,
-        },
+    // Outer (NON-transactional) batch: ForEach over the literal list [1, 0]
+    // with the iteration element bound to slot 0. When the outer runner has
+    // no open tx, each transactional body iteration owns its own tx: the
+    // element=1 iteration COMMITS, the element=0 iteration ABORTS, and the
+    // ForEach op fails with the abort's own stable code.
+    let mut outer = shamir_query_builder::batch::Batch::new();
+    outer.id(22);
+    outer.for_each(
+        "loop",
+        shamir_query_types::filter::FilterValue::Array(vec![
+            shamir_query_types::filter::FilterValue::Int(1),
+            shamir_query_types::filter::FilterValue::Int(0),
+        ]),
+        BIND_ROW,
+        body,
     );
-    let body = BatchRequest {
-        id: 730,
-        name: None,
-        // The body opens its OWN transaction on each iteration.
-        transactional: true,
-        isolation: None,
-        visibility_wait: None,
-        durability: None,
-        index_visibility: None,
-        queries: body_queries,
-        return_all: true,
-        return_only: None,
-        limits: BatchLimits::default(),
-        interner_epochs: Default::default(),
-        result_encoding: ResultEncoding::default(),
-    };
+    let req = outer.build();
 
-    let mut outer_queries: TMap<OpSlot, QueryEntry> = TMap::default();
-    outer_queries.insert(
-        OpSlot(0),
-        QueryEntry {
-            op: BatchOp::ForEach(shamir_query_types::batch::ForEachOp {
-                over: shamir_query_types::filter::FilterValue::Array(vec![
-                    shamir_query_types::filter::FilterValue::Int(1),
-                    shamir_query_types::filter::FilterValue::Int(0),
-                ]),
-                bind_row: "uid".to_string(),
-                batch: body,
-            }),
-            return_result: true,
-            abort_on_skip: false,
-            after: Vec::new(),
-            when: None,
-        },
-    );
-    let outer = BatchRequest {
-        id: 731,
-        name: None,
-        transactional: false,
-        isolation: None,
-        visibility_wait: None,
-        durability: None,
-        index_visibility: None,
-        queries: outer_queries,
-        return_all: true,
-        return_only: None,
-        limits: BatchLimits::default(),
-        interner_epochs: Default::default(),
-        result_encoding: ResultEncoding::default(),
-    };
-
-    crate::query::batch::execute_batch_unchecked(
-        &outer,
+    // The outer ForEach op fails (the element=0 iteration aborts); the
+    // element=1 iteration's commit is NOT rolled back.
+    let result = crate::query::batch::execute_batch_unchecked(
+        &req,
         &resolver,
-        None, // no admin
-        None, // no invoker
+        None,
+        None,
         Actor::System,
         "test",
     )
-    .await
-    .expect_err("the later iteration's abort must fail the outer op");
-
-    // Iteration 1 committed independently: its row is still there.
-    let mut read_queries: TMap<OpSlot, QueryEntry> = TMap::default();
-    read_queries.insert(
-        OpSlot(0),
-        QueryEntry {
-            op: BatchOp::Read(crate::query::read::ReadQuery::from(
-                shamir_query_builder::query::Query::from("users"),
-            )),
-            return_result: true,
-            abort_on_skip: false,
-            after: Vec::new(),
-            when: None,
-        },
+    .await;
+    assert!(
+        result.is_err(),
+        "the later (element=0) iteration's abort must fail the outer ForEach op, got: {:?}",
+        result
     );
-    let read_req = BatchRequest {
-        id: 732,
-        name: None,
-        transactional: false,
-        isolation: None,
-        visibility_wait: None,
-        durability: None,
-        index_visibility: None,
-        queries: read_queries,
-        return_all: true,
-        return_only: None,
-        limits: BatchLimits::default(),
-        interner_epochs: Default::default(),
-        result_encoding: ResultEncoding::default(),
-    };
-    let read_resp = crate::query::batch::execute_batch_unchecked(
-        &read_req,
-        &resolver,
-        None, // no admin
-        None, // no invoker
-        Actor::System,
-        "test",
-    )
-    .await
-    .unwrap();
+
+    // Fresh read of `users`: exactly ONE record — the committed prefix
+    // (iteration element=1) survived the later abort.
+    use futures::StreamExt;
+    let tbl = repo.get_table("users").await.unwrap();
+    let stream = tbl.list_stream(64);
+    futures::pin_mut!(stream);
+    let mut count = 0usize;
+    while let Some(batch) = stream.next().await {
+        count += batch.unwrap().len();
+    }
     assert_eq!(
-        read_resp.results[&OpSlot(0)].records.len(),
-        1,
-        "the first iteration's commit must survive the later abort — the \
-         contract does not imply that the committed prefix rolled back"
+        count, 1,
+        "the first iteration's committed row must survive the later abort"
     );
 }
 
