@@ -57,17 +57,38 @@ async fn fresh_db() -> Arc<ShamirDb> {
     let cfg = RepoConfig::new(REPO, BoxRepoFactory::in_memory()).add_table(TableConfig::new(TABLE));
     shamir.add_repo(DB, cfg).await.expect("add_repo");
 
-    let rows: Vec<QueryValue> = (0..ROWS).map(person).collect();
-    let mut seed = Batch::new();
-    seed.id("seed")
-        .return_flagged()
-        .insert("ins", write::insert(TABLE).rows(rows));
-    shamir.execute(DB, &seed.build()).await.expect("seed");
+    let scope = super::bench_scope::acquire(&shamir, DB, REPO, &["id", "name", "age"]).await;
+    let req = {
+        let resolver = super::bench_scope::resolver(&scope);
+        let rows: Vec<write::Doc> = (0..ROWS)
+            .map(|i| {
+                shamir_query_builder::doc! {
+                    "id" => i as i64,
+                    "name" => format!("name{i}"),
+                    "age" => 18 + (i % 60) as i64,
+                }
+            })
+            .collect();
+        let mut seed = Batch::new();
+        seed.id(1)
+            .return_flagged()
+            .try_insert("ins", write::insert(TABLE).rows(rows), &*resolver)
+            .expect("seed insert build");
+        seed.scopes([scope.stable.clone()]);
+        seed.build()
+    };
+    shamir.execute(DB, &req).await.expect("seed");
 
+    let op = {
+        let resolver = super::bench_scope::resolver(&scope);
+        ddl::create_index("by_id", TABLE)
+            .field("id")
+            .build(&*resolver)
+            .expect("create index build")
+    };
     let mut index = Batch::new();
-    index
-        .id("idx")
-        .create_index("i", ddl::create_index("by_id", TABLE).field("id").build());
+    index.id(2).create_index("i", op);
+    index.scopes([scope.stable]);
     shamir.execute(DB, &index.build()).await.expect("index");
     shamir
 }
@@ -142,12 +163,26 @@ fn main() {
     );
     let shamir = run(&rt, fresh_db());
 
+    let scope = run(
+        &rt,
+        super::bench_scope::acquire(&shamir, DB, REPO, &["id", "name", "age"]),
+    );
     let key = key_map(TARGET_ID).to_bytes().expect("key bytes").to_vec();
     let doc = person(ROWS + 1).to_bytes().expect("doc bytes").to_vec();
-    let mut read = Batch::new();
-    read.id("r")
-        .query("r", Query::with_repo(REPO, TABLE).where_eq("id", TARGET_ID));
-    let read_request = read.build();
+    let read_request = {
+        let resolver = super::bench_scope::resolver(&scope);
+        let mut read = Batch::new();
+        read.id(1)
+            .try_query(
+                "r",
+                Query::with_repo(REPO, TABLE)
+                    .where_eq("id", TARGET_ID)
+                    .with_scope(resolver),
+            )
+            .expect("read build");
+        read.scopes([scope.stable]);
+        read.build()
+    };
     let execute_bytes = rmp_serde::to_vec_named(&read_request).expect("request bytes");
 
     let table = TABLE.as_bytes().to_vec();

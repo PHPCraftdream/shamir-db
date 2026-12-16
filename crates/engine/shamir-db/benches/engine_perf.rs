@@ -766,7 +766,7 @@ fn main() {
 fn req_single_insert(scope: &bench_scope::BenchScope) -> shamir_query_builder::BatchRequest {
     let resolver = bench_scope::resolver(scope);
     let mut b = Batch::new();
-    b.id("b1")
+    b.id(1)
         .return_flagged()
         .try_insert("ins", write::insert("users").row(gen_user(999)), &*resolver)
         .expect("bench insert build");

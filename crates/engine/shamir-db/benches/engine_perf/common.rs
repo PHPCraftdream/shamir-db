@@ -1,6 +1,6 @@
+use std::rc::Rc;
 use std::sync::Arc;
 
-use shamir_collections::new_map;
 use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
 use shamir_db::engine::table::TableConfig;
 use shamir_db::query::batch::BatchRequest;
@@ -155,16 +155,18 @@ pub(super) async fn fresh_db_membuffer_fjall(path: &std::path::Path) -> Arc<Sham
 
 /// Seed `n` records via a single `insert_into` op (does NOT scan).
 async fn seed_users(shamir: &ShamirDb, n: usize) {
-    let values: Vec<write::Doc> = (0..n).map(gen_user).collect();
     let scope = bench_scope::acquire(shamir, "bench", "main", USER_FIELDS).await;
-    let resolver = bench_scope::resolver(&scope);
-    let mut b = Batch::new();
-    b.id(1)
-        .return_flagged()
-        .try_insert("ins", write::insert("users").rows(values), &*resolver)
-        .expect("seed insert build");
-    b.scopes([scope.stable]);
-    let req = b.build();
+    let req = {
+        let resolver = bench_scope::resolver(&scope);
+        let values: Vec<write::Doc> = (0..n).map(gen_user).collect();
+        let mut b = Batch::new();
+        b.id(1)
+            .return_flagged()
+            .try_insert("ins", write::insert("users").rows(values), &*resolver)
+            .expect("seed insert build");
+        b.scopes([scope.stable]);
+        b.build()
+    };
     shamir.execute("bench", &req).await.expect("seed");
 }
 
@@ -197,15 +199,17 @@ async fn create_index_inner(
     sorted: bool,
 ) {
     let scope = bench_scope::acquire(shamir, "bench", "main", &[field]).await;
-    let resolver = bench_scope::resolver(&scope);
-    let mut idx = ddl::create_index(index_name, table).field(field);
-    if unique {
-        idx = idx.unique();
-    }
-    if sorted {
-        idx = idx.sorted();
-    }
-    let op = idx.build(&*resolver).expect("create index build");
+    let op = {
+        let resolver = bench_scope::resolver(&scope);
+        let mut idx = ddl::create_index(index_name, table).field(field);
+        if unique {
+            idx = idx.unique();
+        }
+        if sorted {
+            idx = idx.sorted();
+        }
+        idx.build(&*resolver).expect("create index build")
+    };
     let mut b = Batch::new();
     b.id(2).create_index("i", op);
     b.scopes([scope.stable]);
@@ -238,16 +242,18 @@ pub(super) async fn seeded(n: usize, with_id_index: bool) -> Arc<ShamirDb> {
 
 pub(super) async fn seed_users_inner(shamir: &ShamirDb, n: usize, table: &str) {
     let scope = bench_scope::acquire(shamir, "bench", "main", USER_FIELDS).await;
-    let resolver = bench_scope::resolver(&scope);
     for chunk_start in (0..n).step_by(50) {
         let chunk_end = (chunk_start + 50).min(n);
-        let values: Vec<write::Doc> = (chunk_start..chunk_end).map(gen_user).collect();
-        let mut b = Batch::new();
-        b.id(chunk_start as u64)
-            .try_insert("s", write::insert(table).rows(values), &*resolver)
-            .expect("chunk insert build");
-        b.scopes([scope.stable.clone()]);
-        let req = b.build();
+        let req = {
+            let resolver = bench_scope::resolver(&scope);
+            let values: Vec<write::Doc> = (chunk_start..chunk_end).map(gen_user).collect();
+            let mut b = Batch::new();
+            b.id(chunk_start as u64)
+                .try_insert("s", write::insert(table).rows(values), &*resolver)
+                .expect("chunk insert build");
+            b.scopes([scope.stable.clone()]);
+            b.build()
+        };
         shamir.execute("bench", &req).await.unwrap();
     }
 }
@@ -382,7 +388,7 @@ pub(super) fn req_count_all(scope: &BenchScope) -> BatchRequest {
     b.id(9).try_query(
         "c",
         Query::from("users")
-            .select([select::count_all("n")])
+            .select([select::count_all(0)])
             .with_scope(bench_scope::resolver(scope)),
     );
     b.build()
@@ -394,7 +400,7 @@ pub(super) fn req_count_with_filter(scope: &BenchScope, city: &str) -> BatchRequ
         "c",
         Query::from("users")
             .where_eq("city", city)
-            .select([select::count_all("n")])
+            .select([select::count_all(0)])
             .with_scope(bench_scope::resolver(scope)),
     );
     b.build()
@@ -402,11 +408,15 @@ pub(super) fn req_count_with_filter(scope: &BenchScope, city: &str) -> BatchRequ
 
 pub(super) fn req_min_max_score(scope: &BenchScope) -> BatchRequest {
     let mut b = Batch::new();
+    let resolver = bench_scope::resolver(scope);
     b.id(11).try_query(
         "mm",
         Query::from("users")
-            .select([select::min("score", "lo"), select::max("score", "hi")])
-            .with_scope(bench_scope::resolver(scope)),
+            .select([
+                select::min(&*resolver, "score", 0).expect("min select"),
+                select::max(&*resolver, "score", 1).expect("max select"),
+            ])
+            .with_scope(resolver),
     );
     b.build()
 }
@@ -415,11 +425,12 @@ pub(super) fn req_min_max_score(scope: &BenchScope) -> BatchRequest {
 /// (single aggregate, no other select items, no filter/order/etc).
 pub(super) fn req_min_score(scope: &BenchScope) -> BatchRequest {
     let mut b = Batch::new();
+    let resolver = bench_scope::resolver(scope);
     b.id(12).try_query(
         "m",
         Query::from("users")
-            .select([select::min("score", "lo")])
-            .with_scope(bench_scope::resolver(scope)),
+            .select([select::min(&*resolver, "score", 0).expect("min select")])
+            .with_scope(resolver),
     );
     b.build()
 }

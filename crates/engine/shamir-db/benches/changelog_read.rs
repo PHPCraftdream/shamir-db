@@ -97,7 +97,7 @@ fn one_row_insert(
     scope: &shamir_query_types::read::ScopeTable,
 ) -> shamir_db::query::batch::BatchRequest {
     let mut b = Batch::new();
-    b.id("ins").transactional();
+    b.id(1).transactional();
     b.try_insert(
         "i",
         write::insert(TABLE).row(shamir_query_builder::doc! {

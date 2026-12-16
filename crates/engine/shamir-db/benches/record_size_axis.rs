@@ -156,7 +156,7 @@ async fn capture_change_bytes(
         .expect("subscribe_changelog");
 
     let mut bch = Batch::new();
-    bch.id("ins")
+    bch.id(1)
         .try_insert("ins", write::insert(TABLE).row(row), resolver)
         .expect("capture insert build");
     bch.scopes([scope.clone()]);
@@ -201,7 +201,7 @@ fn main() {
                     let req = {
                         let (resolver, scope) = bench_scope(&shamir).await;
                         let mut bch = Batch::new();
-                        bch.id("ins")
+                        bch.id(1)
                             .try_insert(
                                 "ins",
                                 write::insert(TABLE).row(shamir_query_builder::doc! {
@@ -225,12 +225,12 @@ fn main() {
     // Setup (one seeded record) shared across iterations — `bench_async`.
     for &(size, label) in sizes() {
         let key = format!("k_{label}");
-        let (shamir, id_filter) = rt.block_on(async {
+        let (shamir, id_filter, resolver) = rt.block_on(async {
             let s = fresh_db().await;
             let (resolver, scope) = bench_scope(&s).await;
             let id_filter = f::eq(resolver.as_ref(), "id", key.clone()).expect("id filter");
             let mut bch = Batch::new();
-            bch.id("seed")
+            bch.id(1)
                 .try_insert(
                     "ins",
                     write::insert(TABLE).row(one_big_row(&key, size)),
@@ -239,16 +239,24 @@ fn main() {
                 .expect("seed build");
             bch.scopes([scope]);
             s.execute(DB, &bch.build()).await.unwrap();
-            (s, id_filter)
+            (s, id_filter, resolver)
         });
         let id = format!("read_by_size/value_{label}");
         h.bench_async(&id, move || {
             let shamir = Arc::clone(&shamir);
-            let key = key.clone();
+            let id_filter = id_filter.clone();
+            let resolver = std::rc::Rc::clone(&resolver);
             async move {
                 let mut bch = Batch::new();
-                bch.id("r")
-                    .query("r", Query::from(TABLE).where_(id_filter.clone()).limit(1));
+                bch.id(1)
+                    .try_query(
+                        "r",
+                        Query::from(TABLE)
+                            .where_(id_filter)
+                            .limit(1)
+                            .with_scope(resolver),
+                    )
+                    .expect("read build");
                 let req = bch.build();
                 let r = shamir.execute(DB, &req).await.unwrap();
                 black_box(r);

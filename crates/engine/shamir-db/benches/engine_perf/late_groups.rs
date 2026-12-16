@@ -25,27 +25,36 @@ pub(crate) fn register_late_groups(h: &mut Harness, rt: &Runtime) {
 
         let resolver = bench_scope::resolver(&scope);
         let mut b_sum = Batch::new();
-        b_sum.id(1).query(
-            "g",
-            Query::from("users")
-                .with_scope(std::rc::Rc::clone(&resolver))
-                .select([
-                    select::field("city"),
-                    select::sum("score", "total_score"),
-                    select::count_all("n"),
-                ])
-                .group_by_many(["city"]),
-        );
+        b_sum
+            .id(1)
+            .try_query(
+                "g",
+                Query::from("users")
+                    .with_scope(std::rc::Rc::clone(&resolver))
+                    .select([
+                        select::field(&*resolver, "city").expect("city select"),
+                        select::sum(&*resolver, "score", 1).expect("sum select"),
+                        select::count_all(2),
+                    ])
+                    .group_by_many(["city"]),
+            )
+            .expect("group sum build");
         let req_group_sum = b_sum.build();
 
         let mut b_avg = Batch::new();
-        b_avg.id(2).query(
-            "g",
-            Query::from("users")
-                .with_scope(std::rc::Rc::clone(&resolver))
-                .select([select::field("city"), select::avg("score", "avg_score")])
-                .group_by_many(["city"]),
-        );
+        b_avg
+            .id(2)
+            .try_query(
+                "g",
+                Query::from("users")
+                    .with_scope(std::rc::Rc::clone(&resolver))
+                    .select([
+                        select::field(&*resolver, "city").expect("city select"),
+                        select::avg(&*resolver, "score", 1).expect("avg select"),
+                    ])
+                    .group_by_many(["city"]),
+            )
+            .expect("group avg build");
         let req_group_avg = b_avg.build();
 
         {
@@ -201,7 +210,7 @@ pub(crate) fn register_late_groups(h: &mut Harness, rt: &Runtime) {
         let resolver = bench_scope::resolver(&scope);
         let req_flat = {
             let mut b = Batch::new();
-            b.id("flat_nb").return_flagged();
+            b.id(1).return_flagged();
             b.try_query(
                 "user",
                 Query::from("users")
@@ -230,7 +239,7 @@ pub(crate) fn register_late_groups(h: &mut Harness, rt: &Runtime) {
         let req_nested = {
             let inner = {
                 let mut ib = Batch::new();
-                ib.id("inner_nb").return_flagged();
+                ib.id(1).return_flagged();
                 ib.try_upsert(
                     "write",
                     write::upsert("users")
@@ -248,7 +257,7 @@ pub(crate) fn register_late_groups(h: &mut Harness, rt: &Runtime) {
             };
 
             let mut ob = Batch::new();
-            ob.id("nested_nb").return_flagged();
+            ob.id(1).return_flagged();
             let user_handle = ob
                 .try_query(
                     "user",

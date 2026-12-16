@@ -44,8 +44,7 @@ use bench_scale_tool::Harness;
 
 #[path = "engine_perf/scope_util.rs"]
 mod scope_util;
-use shamir_types::mpack;
-use shamir_types::types::value::QueryValue;
+use shamir_query_builder::dict::FieldResolver;
 
 use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
 use shamir_db::engine::table::TableConfig;
@@ -88,7 +87,7 @@ fn req_insert(
 ) -> BatchRequest {
     let rows: Vec<shamir_query_builder::write::Doc> = (0..n).map(gen_row).collect();
     let mut b = Batch::new();
-    b.id("dur")
+    b.id(1)
         .durability(level)
         .try_insert("ins", write::insert("users").rows(rows), resolver)
         .expect("durability insert build");
