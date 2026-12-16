@@ -5,7 +5,7 @@
 //! the [`IDS`] table via the checked [`id`] helper, marker bytes stay
 //! literals.
 
-use super::super::numeric_caps::{
+use crate::wire::preflight::numeric_caps::{
     validate_numeric_request_caps, validate_subscription_push_raw_data, NumericPreflightError, IDS,
 };
 
@@ -14,9 +14,11 @@ fn id(id: u64) -> u8 {
     u8::try_from(id).expect("fixture protocol id fits fixint")
 }
 
-/// 16 payload bytes for an exact BIN16 fixture.
+/// 16 payload bytes for an exact BIN16 fixture; the trailing `0xff` byte
+/// makes the same content invalid UTF-8, so the negative STR incarnation is
+/// specifically an invalid-UTF-8 STR rather than merely a non-BIN marker.
 const SIXTEEN: [u8; 16] = [
-    0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
+    0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0xff,
 ];
 
 /// Root `GetRecord` prefix through the payload map header, ready for two
@@ -86,8 +88,9 @@ fn scope_incarnations_are_exact_raw_bin16() {
         "exact BIN16 scope incarnation accepted"
     );
 
-    // Negative: the incarnation is a STR of the same 16-byte content
-    // (str8, `d9 10`); the typed decoder could not distinguish it from BIN.
+    // Negative: the incarnation is an invalid-UTF-8 STR of the same 16
+    // bytes (str8, `d9 10`); the typed decoder cannot distinguish it from
+    // BIN — only the raw preflight can refuse it.
     let mut str_scope = root_get_record();
     str_scope.extend_from_slice(&[0xc4, 0x10]);
     str_scope.extend_from_slice(&SIXTEEN);
@@ -99,7 +102,7 @@ fn scope_incarnations_are_exact_raw_bin16() {
     assert_eq!(
         validate_numeric_request_caps(&str_scope),
         Err(NumericPreflightError::Malformed),
-        "STR incarnation with 16-byte content refused"
+        "STR incarnation with 16-byte (invalid-UTF-8) content refused"
     );
 
     // Negative: bin8 of 15 bytes is not an exact BIN16.
@@ -142,7 +145,8 @@ fn insert_record_rows_are_raw_bin_markers() {
         "INSERT BIN row accepted"
     );
 
-    // Negative: one records row as a fixstr3 — refused before typed decode.
+    // Negative: one records row as an invalid-UTF-8 str8 — refused before
+    // typed decode.
     let mut negative = root_execute_queries();
     negative.extend_from_slice(&insert_query_entry(&[
         0x82,
@@ -151,15 +155,16 @@ fn insert_record_rows_are_raw_bin_markers() {
         0x74,
         id(IDS.insert_op_records_idmsgpack),
         0x91,
-        0xa3,
+        0xd9,
+        0x03, // row: str8 of 3 bytes
         0x01,
         0x02,
-        0x03, // row: str of 3 bytes — refused
+        0xff, // row payload (invalid UTF-8) — refused
     ]));
     assert_eq!(
         validate_numeric_request_caps(&negative),
         Err(NumericPreflightError::Malformed),
-        "INSERT STR row refused"
+        "INSERT invalid-UTF-8 STR row refused"
     );
 }
 
@@ -187,7 +192,7 @@ fn subscription_push_data_is_raw_bin() {
         "push BIN data accepted"
     );
 
-    // Negative: data as a fixstr3 — refused before typed decode.
+    // Negative: data as an invalid-UTF-8 str8 — refused before typed decode.
     let negative = [
         0x84,
         id(IDS.subscription_push_kind),
@@ -197,14 +202,15 @@ fn subscription_push_data_is_raw_bin() {
         id(IDS.subscription_push_seq),
         0x02,
         id(IDS.subscription_push_data),
-        0xa3,
+        0xd9,
+        0x03, // data: str8 of 3 bytes
         0x01,
         0x02,
-        0x03, // data: str of 3 bytes — refused
+        0xff, // data payload (invalid UTF-8) — refused
     ];
     assert_eq!(
         validate_subscription_push_raw_data(&negative),
         Err(NumericPreflightError::Malformed),
-        "push STR data refused"
+        "push invalid-UTF-8 STR data refused"
     );
 }

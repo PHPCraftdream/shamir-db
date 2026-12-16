@@ -37,7 +37,10 @@ fn walk_id_path(cursor: &mut RawCursor<'_>, level: usize) -> Result<(), RawCurso
         _ => return Err(RawCursorError::Malformed),
     };
     for _ in 0..count {
-        read_unsigned_id(cursor)?;
+        // FieldId is nonzero on the wire; a zero segment is refused.
+        if read_unsigned_id(cursor)? == 0 {
+            return Err(RawCursorError::Malformed);
+        }
     }
     let _ = inner;
     Ok(())
@@ -317,20 +320,23 @@ fn walk_filter(
         0 => walk_field_target(cursor, inner),
         _ => Err(RawCursorError::Malformed),
     };
+    // Required structural members per `Filter` variant family (`walk_struct_fields`
+    // bitmask: bit `k` = member `k` mandatory), matching the `skip_serializing_if`
+    // Option fields in `read/filter/filter_enum/filter_type.rs`.
     match variant {
-        0..=5 | 22 => walk_struct_fields(cursor, inner, 2, 0, cmp),
-        6..=8 => walk_struct_fields(cursor, inner, 2, 0, pattern),
-        9 | 10 | 17 | 18 => walk_struct_fields(cursor, inner, 1, 0, presence),
-        11 | 12 | 14 | 15 => walk_struct_fields(cursor, inner, 2, 0, set),
-        13 => walk_struct_fields(cursor, inner, 2, 0, cmp),
+        0..=5 | 22 => walk_struct_fields(cursor, inner, 2, 0b11, cmp),
+        6..=8 => walk_struct_fields(cursor, inner, 2, 0b11, pattern),
+        9 | 10 | 17 | 18 => walk_struct_fields(cursor, inner, 1, 0b1, presence),
+        11 | 12 | 14 | 15 => walk_struct_fields(cursor, inner, 2, 0b11, set),
+        13 => walk_struct_fields(cursor, inner, 2, 0b11, cmp),
         // Between: {0: Target, 1: from, 2: to}.
-        16 => walk_struct_fields(cursor, inner, 3, 0, |cursor, inner, key| match key {
+        16 => walk_struct_fields(cursor, inner, 3, 0b111, |cursor, inner, key| match key {
             0 => walk_field_target(cursor, inner),
             1 | 2 => walk_filter_value_fd(cursor, inner, fdepth),
             _ => Err(RawCursorError::Malformed),
         }),
         // And/Or: {0: [Filter, ...]}; Not: {0: Filter}.
-        19 | 20 => walk_struct_fields(cursor, inner, 1, 0, |cursor, inner, key| {
+        19 | 20 => walk_struct_fields(cursor, inner, 1, 0b1, |cursor, inner, key| {
             if key != 0 {
                 return Err(RawCursorError::Malformed);
             }
@@ -344,14 +350,14 @@ fn walk_filter(
             }
             Ok(())
         }),
-        21 => walk_struct_fields(cursor, inner, 1, 0, |cursor, inner, key| {
+        21 => walk_struct_fields(cursor, inner, 1, 0b1, |cursor, inner, key| {
             if key != 0 {
                 return Err(RawCursorError::Malformed);
             }
             walk_filter(cursor, inner, fdepth + 1)
         }),
         // ValueCompare: {0: left, 1: cmp op index 0..=5, 2: right}.
-        23 => walk_struct_fields(cursor, inner, 3, 0, |cursor, inner, key| match key {
+        23 => walk_struct_fields(cursor, inner, 3, 0b111, |cursor, inner, key| match key {
             0 | 2 => walk_filter_value_fd(cursor, inner, fdepth),
             1 => match read_unsigned_id(cursor)? {
                 0..=5 => Ok(()),
@@ -360,8 +366,8 @@ fn walk_filter(
             _ => Err(RawCursorError::Malformed),
         }),
         // Fts: {0: Target, 1: query str, 2: mode str (serde default, always
-        // present), 3?: limit u32}.
-        24 => walk_struct_fields(cursor, inner, 4, 0, |cursor, inner, key| match key {
+        // present), 3?: limit u32} — members 0..=2 required, 3 optional.
+        24 => walk_struct_fields(cursor, inner, 4, 0b111, |cursor, inner, key| match key {
             0 => walk_field_target(cursor, inner),
             1 | 2 => skip_str(cursor),
             3 => {
@@ -372,7 +378,7 @@ fn walk_filter(
         }),
         // VectorSimilarity: {0: Target, 1: [f32], 2: k u32, 3?: ef_search,
         // 4?: oversample f32} — the V1.1 Option fields may be omitted.
-        25 => walk_struct_fields(cursor, inner, 5, 0, |cursor, inner, key| match key {
+        25 => walk_struct_fields(cursor, inner, 5, 0b111, |cursor, inner, key| match key {
             0 => walk_field_target(cursor, inner),
             1 => {
                 enter_level(inner)?;
@@ -393,8 +399,8 @@ fn walk_filter(
             _ => Err(RawCursorError::Malformed),
         }),
         // Computed: {0: expr_op str, 1: Target, 2?: expr_args (omittable),
-        // 3: cmp str, 4: value}.
-        26 => walk_struct_fields(cursor, inner, 5, 0, |cursor, inner, key| match key {
+        // 3: cmp str, 4: value} — members 0,1,3,4 required, 2 optional.
+        26 => walk_struct_fields(cursor, inner, 5, 0b1_1011, |cursor, inner, key| match key {
             0 | 3 => skip_str(cursor),
             1 => walk_field_target(cursor, inner),
             2 => walk_filter_value_array(cursor, inner, fdepth),

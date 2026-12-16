@@ -14,7 +14,7 @@
 //! production API directly and asserts the exact result.
 
 use crate::wire::preflight::raw_cursor::{
-    walk_filter_value, walk_template_storage_value, RawCursor, RawCursorError,
+    read_frame, walk_filter_value, walk_template_storage_value, RawCursor, RawCursorError,
 };
 
 /// Field id 17 as a canonical bin8 storage key (`K(F)`).
@@ -143,11 +143,13 @@ fn nested_filter_value_rejects_nesting_past_max_raw_wire_depth() {
         body
     };
     // 127 wrappers x 2 levels + tag-16 envelope + payload map = 256.
-    let mut cursor = RawCursor::new(&deep(127));
+    let deep127 = deep(127);
+    let mut cursor = RawCursor::new(&deep127);
     assert_eq!(walk_filter_value(&mut cursor, 0), Ok(()));
-    assert_eq!(cursor.position(), deep(127).len());
+    assert_eq!(cursor.position(), deep127.len());
     // 128 wrappers push the leaf payload map past the bound: DepthExceeded.
-    let mut cursor = RawCursor::new(&deep(128));
+    let deep128 = deep(128);
+    let mut cursor = RawCursor::new(&deep128);
     assert_eq!(
         walk_filter_value(&mut cursor, 0),
         Err(RawCursorError::DepthExceeded)
@@ -298,5 +300,174 @@ fn ext_operand_rejects_non_executable_top_level_tag() {
     assert_eq!(
         walk_template_storage_value(&body),
         Err(RawCursorError::Malformed)
+    );
+}
+
+#[test]
+fn tag16_reactive_nested_in_cond_value_compare_is_accepted() {
+    // The reactive tag 16 is a real nested `FilterValue` operand in a legal
+    // read/filter context: {11: {0: {23: {0: {16: {0: 0}}, 1: 0, 2: {2: 1}}},
+    // 1: {2: 1}, 2: 0}} — Cond.condition is Filter::ValueCompare whose LEFT
+    // operand is the reactive value, walked by the production template walker.
+    let value = &[
+        0x81, 0x0b, 0x81, 0x00, 0x83, 0x00, 0x81, 0x17, 0x83, 0x00, 0x81, 0x10, 0x81, 0x00, 0x00,
+        0x01, 0x00, 0x02, 0x81, 0x02, 0x01, 0x01, 0x81, 0x02, 0x01, 0x02, 0x00,
+    ];
+    assert_eq!(walk_template_storage_value(&template(value)), Ok(()));
+}
+
+#[test]
+fn tag16_payload_map_depth_ledger_boundary() {
+    // Physical-depth boundary for the tag-16 payload map's `enter_level`
+    // charge: the cursor is positioned after 255 consumed one-element array
+    // headers, so `walk_filter_value(cursor, 255)` places the tag-16
+    // ENVELOPE at physical depth 256 (still within the bound) and its
+    // payload map at 257 — only the payload map's own enter_level charge can
+    // refuse this body.
+    let body = |headers: usize| -> Vec<u8> {
+        let mut bytes = vec![0x91; headers];
+        bytes.extend_from_slice(&[0x81, 0x10, 0x81, 0x00, 0x00]);
+        bytes
+    };
+    let deep = body(255);
+    let mut cursor = RawCursor::new(&deep);
+    for _ in 0..255 {
+        assert_eq!(read_frame(&mut cursor).map(|_| ()), Ok(()));
+    }
+    assert_eq!(
+        walk_filter_value(&mut cursor, 255),
+        Err(RawCursorError::DepthExceeded),
+        "payload map at physical depth 257 refused"
+    );
+
+    // Positive boundary at parent depth 254: the envelope occupies 255 and
+    // the payload map exactly 256 — accepted, consuming the whole body.
+    let shallow = body(254);
+    let mut cursor = RawCursor::new(&shallow);
+    for _ in 0..254 {
+        assert_eq!(read_frame(&mut cursor).map(|_| ()), Ok(()));
+    }
+    assert_eq!(walk_filter_value(&mut cursor, 254), Ok(()));
+    assert_eq!(cursor.position(), shallow.len());
+}
+
+/// Wrap one Filter byte string in a legal `Cond` context for the template
+/// walker: {11: {0: <filter>, 1: {2: 1}, 2: 0}} — then/else always present,
+/// so any refusal below is attributable to the Filter itself.
+fn cond_with_filter(filter: &[u8]) -> Vec<u8> {
+    let mut value = vec![0x81, 0x0b, 0x81, 0x00, 0x83, 0x00];
+    value.extend_from_slice(filter);
+    value.extend_from_slice(&[0x01, 0x81, 0x02, 0x01, 0x02, 0x00]);
+    value
+}
+
+#[test]
+fn id_path_field_target_rejects_zero_segment() {
+    // FieldId is nonzero: the bare IdPath array target [0] is refused.
+    let zero = &[0x81, 0x00, 0x82, 0x00, 0x91, 0x00, 0x01, 0x81, 0x02, 0x01];
+    assert_eq!(
+        walk_template_storage_value(&template(&cond_with_filter(zero))),
+        Err(RawCursorError::Malformed)
+    );
+    // Positive control: a two-segment nonzero IdPath target is accepted.
+    let nonzero = &[
+        0x81, 0x00, 0x82, 0x00, 0x91, 0x11, 0x12, 0x01, 0x81, 0x02, 0x01,
+    ];
+    assert_eq!(
+        walk_template_storage_value(&template(&cond_with_filter(nonzero))),
+        Ok(())
+    );
+}
+
+#[test]
+fn filter_variant_families_require_declared_members() {
+    // One omission case per structurally distinct Filter payload family /
+    // required bitmask: each hand-built filter omits exactly one REQUIRED
+    // member and must be refused, including the families whose other members
+    // are omittable (Fts mode, VectorSimilarity k, Computed cmp).
+    let refusals: &[(&str, &[u8])] = &[
+        // Eq (0..=5, 22): {0: target} only — member 1 required.
+        ("Eq missing value", &[0x81, 0x00, 0x81, 0x00, 0x91, 0x11]),
+        // Like (6..=8): {0: target} only — member 1 required.
+        (
+            "Like missing pattern",
+            &[0x81, 0x06, 0x81, 0x00, 0x91, 0x11],
+        ),
+        // IsNull (9, 10, 17, 18): empty payload — member 0 required.
+        ("IsNull missing target", &[0x81, 0x09, 0x80]),
+        // In (11, 12, 14, 15): {0: target} only — member 1 required.
+        ("In missing values", &[0x81, 0x0b, 0x81, 0x00, 0x91, 0x11]),
+        // Contains (13): {0: target} only — member 1 required.
+        (
+            "Contains missing value",
+            &[0x81, 0x0d, 0x81, 0x00, 0x91, 0x11],
+        ),
+        // Between (16): {0: target, 1: from} only — member 2 required.
+        (
+            "Between missing to",
+            &[0x81, 0x10, 0x82, 0x00, 0x91, 0x11, 0x01, 0x81, 0x02, 0x01],
+        ),
+        // And (19, 20): empty payload — member 0 required.
+        ("And missing filters", &[0x81, 0x13, 0x80]),
+        // Not (21): empty payload — member 0 required.
+        ("Not missing filter", &[0x81, 0x15, 0x80]),
+        // ValueCompare (23): {0: left, 1: op} only — member 2 required.
+        (
+            "ValueCompare missing right",
+            &[0x81, 0x17, 0x82, 0x00, 0x81, 0x02, 0x01, 0x01, 0x00],
+        ),
+        // Fts (24): {0: target, 1: query} only — mode (2) is required even
+        // though it is a serde default field.
+        (
+            "Fts missing mode",
+            &[0x81, 0x18, 0x82, 0x00, 0x91, 0x11, 0x01, 0xa1, 0x71],
+        ),
+        // VectorSimilarity (25): {0: target, 1: query} only — k (2) required.
+        (
+            "VectorSimilarity missing k",
+            &[0x81, 0x19, 0x82, 0x00, 0x91, 0x11, 0x01, 0x90],
+        ),
+        // Computed (26): {0: expr_op, 1: target} only — cmp (3) and value
+        // (4) required; expr_args (2) stays optional.
+        (
+            "Computed missing cmp",
+            &[0x81, 0x1a, 0x82, 0x00, 0xa1, 0x78, 0x01, 0x91, 0x11],
+        ),
+    ];
+    for (name, filter) in refusals {
+        assert_eq!(
+            walk_template_storage_value(&template(&cond_with_filter(filter))),
+            Err(RawCursorError::Malformed),
+            "{name}: omitted required member must be refused"
+        );
+    }
+
+    // Positive controls: the omittable members really are optional — each
+    // family is accepted with only its required members present.
+    // Fts minimal: {0: [17], 1: "q", 2: "m"} (limit omitted).
+    let fts = &[
+        0x81, 0x18, 0x83, 0x00, 0x91, 0x11, 0x01, 0xa1, 0x71, 0x02, 0xa1, 0x6d,
+    ];
+    assert_eq!(
+        walk_template_storage_value(&template(&cond_with_filter(fts))),
+        Ok(())
+    );
+    // VectorSimilarity minimal: {0: [17], 1: [1.0f32], 2: k=1}.
+    let vector = &[
+        0x81, 0x19, 0x83, 0x00, 0x91, 0x11, 0x01, 0x91, 0xca, 0x3f, 0x80, 0x00, 0x00, 0x02, 0x01,
+    ];
+    assert_eq!(
+        walk_template_storage_value(&template(&cond_with_filter(vector))),
+        Ok(())
+    );
+    // Computed minimal: {0: "x", 1: [17], 3: "=", 4: {2: 1}} (expr_args
+    // omitted).
+    let computed = &[
+        0x81, 0x1a, 0x84, 0x00, 0xa1, 0x78, 0x01, 0x91, 0x11, 0x03, 0xa1, 0x3d, 0x04, 0x81, 0x02,
+        0x01,
+    ];
+    assert_eq!(
+        walk_template_storage_value(&template(&cond_with_filter(computed))),
+        Ok(())
     );
 }
