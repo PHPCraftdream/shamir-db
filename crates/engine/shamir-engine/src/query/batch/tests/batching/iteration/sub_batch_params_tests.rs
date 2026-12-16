@@ -201,7 +201,7 @@ async fn param_in_insert_nested() {
         .unwrap();
     let rows = &result(&read_resp, 0).records;
     assert_eq!(rows.len(), 1, "must find the inserted row by label");
-    let created_by_value = super::support::id_row_field(&rows[0], meta)
+    let created_by_value = super::support::id_row_raw_cell(&rows[0], meta)
         .as_ref()
         .and_then(|meta_doc| super::support::map_field(meta_doc, created_by))
         .and_then(rmpv::Value::as_i64);
