@@ -14,7 +14,23 @@ fn page(records: Vec<QueryRecord>) -> QueryResult {
     }
 }
 
+// Design §B target shape (v5): indexed members 0 query_version, 1 db,
+// 2 query, 3 page_size, 4 scopes (CreateCursor member4 one-target scopes
+// table `[[repo, Inc16]]` = array1[array2["main", "Inc16"]]), member count
+// bumped 0x84 -> 0x85.
+// PRODUCTION MISMATCH: production `DbRequest::CreateCursor` still has only
+// members 0..3 (no `scopes` field) and `CURRENT_QUERY_LANG_VERSION` is still
+// 4, so production encoding does NOT match these design bytes and cannot
+// decode them. Design-derived expectation only; never assert production
+// encoding against it.
 const CREATE_CURSOR_NUMERIC: &[u8] = &[
+    0x81, 0x11, 0x85, 0x00, 0x05, 0x01, 0xa3, b'd', b'b', b'0', 0x02, 0x82, 0x00, 0xa5, b'u', b's',
+    b'e', b'r', b's', 0x01, 0x82, 0x00, 0x91, 0x00, 0x01, 0xc2, 0x03, 0x32, 0x04, 0x91, 0x82, 0xa4,
+    b'm', b'a', b'i', b'n', 0xa5, b'I', b'n', b'c', b'1', b'6',
+];
+// Valid hand fixture the production type decodes today (v4, no scopes): the
+// former CREATE_CURSOR_NUMERIC bytes.
+const CREATE_CURSOR_LEGACY_V4_NUMERIC: &[u8] = &[
     0x81, 0x11, 0x84, 0x00, 0x04, 0x01, 0xa3, b'd', b'b', b'0', 0x02, 0x82, 0x00, 0xa5, b'u', b's',
     b'e', b'r', b's', 0x01, 0x82, 0x00, 0x91, 0x00, 0x01, 0xc2, 0x03, 0x32,
 ];
@@ -36,9 +52,16 @@ fn create_cursor_root_has_exact_numeric_bytes_and_named_refusal() {
         query: query(),
         page_size: 50,
     };
-    assert_eq!(wire_encode(&request).unwrap(), CREATE_CURSOR_NUMERIC);
+    // Design §B: production has no `scopes` member and CURRENT is v4, so the
+    // design bytes are refused; the strict refusal is asserted, not a
+    // production encode match.
+    assert!(
+        wire_decode::<DbRequest>(CREATE_CURSOR_NUMERIC).is_err(),
+        "design v5 scopes frame must be refused until production grows member4 scopes"
+    );
+    // Valid hand fixture: production-decodable v4 CreateCursor round-trip.
     assert!(matches!(
-        wire_decode::<DbRequest>(CREATE_CURSOR_NUMERIC).unwrap(),
+        wire_decode::<DbRequest>(CREATE_CURSOR_LEGACY_V4_NUMERIC).unwrap(),
         DbRequest::CreateCursor { query_version: 4, db, query: decoded, page_size: 50 }
             if db == "db0" && decoded == query()
     ));

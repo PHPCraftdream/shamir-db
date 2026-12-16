@@ -598,18 +598,6 @@ fn batch_op_samples_cover_every_snapshot_variant_with_ids_and_bytes() {
     assert!(!is_wire_mode());
 }
 
-/// Hand-built legacy externally-tagged named frame: fixmap {name: payload}.
-/// No serializer output is used; every byte below is authored by hand.
-fn named_frame(name: &str, payload: &[u8]) -> Vec<u8> {
-    let mut out = vec![0x81];
-    let bytes = name.as_bytes();
-    assert!(bytes.len() < 32, "helper covers fixstr only");
-    out.push(0xa0 | bytes.len() as u8);
-    out.extend_from_slice(bytes);
-    out.extend_from_slice(payload);
-    out
-}
-
 /// The retired variants whose named forms the numeric decoder must refuse.
 /// Mirrors the `named_only_refusal` set in the table test plus `Insert`.
 const RETIRED_NAMED: &[&str] = &[
@@ -627,112 +615,31 @@ const RETIRED_NAMED: &[&str] = &[
 
 #[test]
 fn batch_op_numeric_refuses_each_retired_named_variant_frame() {
-    // Hand-authored legacy named payload bodies for each retired variant,
-    // carrying the causal field forms (paths, DVal scalars, slots) that made
-    // the named shapes retire. The refusal fires at the string variant key,
-    // so the payload only needs to be representative, but each frame is
-    // still the full externally-tagged shape of its variant.
-    let payloads: &[(&str, &[u8])] = &[
-        // Read {"from":"x","select":{"items":[{"type":"all"}],"distinct":false}}
-        (
-            "Read",
-            &[
-                0x82, 0xa4, b'f', b'r', b'o', b'm', 0xa1, b'x', 0xa6, b's', b'e', b'l', b'e', b'c',
-                b't', 0x82, 0xa5, b'i', b't', b'e', b'm', b's', 0x91, 0x81, 0xa4, b't', b'y', b'p',
-                b'e', 0xa3, b'a', b'l', b'l', 0xa8, b'd', b'i', b's', b't', b'i', b'n', b'c', b't',
-                0xc2,
-            ],
-        ),
-        // Insert {"insert_into":"x","records_idmsgpack":[]}
-        (
-            "Insert",
-            &[
-                0x82, 0xab, b'i', b'n', b's', b'e', b'r', b't', b'_', b'i', b'n', b't', b'o', 0xa1,
-                b'x', 0xb1, b'r', b'e', b'c', b'o', b'r', b'd', b's', b'_', b'i', b'd', b'm', b's',
-                b'g', b'p', b'a', b'c', b'k', 0x90,
-            ],
-        ),
-        // Update {"update":"x","set":1}
-        (
-            "Update",
-            &[
-                0x82, 0xa6, b'u', b'p', b'd', b'a', b't', b'e', 0xa1, b'x', 0xa3, b's', b'e', b't',
-                0x01,
-            ],
-        ),
-        // Set {"set":"x","key":1,"value":1}
-        (
-            "Set",
-            &[
-                0x83, 0xa3, b's', b'e', b't', 0xa1, b'x', 0xa3, b'k', b'e', b'y', 0x01, 0xa5, b'v',
-                b'a', b'l', b'u', b'e', 0x01,
-            ],
-        ),
-        // Delete {"delete_from":"x","where":{"op":"eq","field":["x"],"value":1}}
-        (
-            "Delete",
-            &[
-                0x82, 0xab, b'd', b'e', b'l', b'e', b't', b'e', b'_', b'f', b'r', b'o', b'm', 0xa1,
-                b'x', 0xa5, b'w', b'h', b'e', b'r', b'e', 0x83, 0xa2, b'o', b'p', 0xa2, b'e', b'q',
-                0xa5, b'f', b'i', b'e', b'l', b'd', 0x91, 0xa1, b'x', 0xa5, b'v', b'a', b'l', b'u',
-                b'e', 0x01,
-            ],
-        ),
-        // CreateIndex {"create_index":"x","fields":[]}
-        (
-            "CreateIndex",
-            &[
-                0x82, 0xab, b'c', b'r', b'e', b'a', b't', b'e', b'_', b'i', b'n', b'd', b'e', b'x',
-                0xa1, b'x', 0xa6, b'f', b'i', b'e', b'l', b'd', b's', 0x90,
-            ],
-        ),
-        // AddSchemaRule {"add_schema_rule":"x","rule":{"path":[],"type":"string"}}
-        (
-            "AddSchemaRule",
-            &[
-                0x82, 0xae, b'a', b'd', b'd', b'_', b's', b'c', b'h', b'e', b'm', b'a', b'_', b'r',
-                b'u', b'l', b'e', 0xa1, b'x', 0xa4, b'r', b'u', b'l', b'e', 0x82, 0xa4, b'p', b'a',
-                b't', b'h', 0x90, 0xa4, b't', b'y', b'p', b'e', 0xa6, b's', b't', b'r', b'i', b'n',
-                b'g',
-            ],
-        ),
-        // RemoveSchemaRule {"remove_schema_rule":"x","path":[]}
-        (
-            "RemoveSchemaRule",
-            &[
-                0x82, 0xb1, b'r', b'e', b'm', b'o', b'v', b'e', b'_', b's', b'c', b'h', b'e', b'm',
-                b'a', b'_', b'r', b'u', b'l', b'e', 0xa1, b'x', 0xa4, b'p', b'a', b't', b'h', 0x90,
-            ],
-        ),
-        // Batch {"batch":{"id":1}}
-        (
-            "Batch",
-            &[
-                0x81, 0xa5, b'b', b'a', b't', b'c', b'h', 0x81, 0xa2, b'i', b'd', 0x01,
-            ],
-        ),
-        // ForEach {"over":1,"bind_row":0,"for_each":{"id":1}}
-        (
-            "ForEach",
-            &[
-                0x83, 0xa3, b'o', b'v', b'e', b'r', 0x01, 0xa8, b'b', b'i', b'n', b'd', b'_', b'r',
-                b'o', b'w', 0x00, 0xa8, b'f', b'o', b'r', b'_', b'e', b'a', b'c', b'h', 0x81, 0xa2,
-                b'i', b'd', 0x01,
-            ],
-        ),
-    ];
+    // Current `BatchOp` serde is flattened: `named_form` serializes each
+    // variant's payload directly with no externally-tagged `{variant: payload}`
+    // wrapper (batch_op.rs `named_form`). The accurate legacy named frame for
+    // a retired variant is therefore exactly its `rmp_serde::to_vec_named`
+    // serialization — payload fields at the top level, nested named field
+    // forms (SelectItem text keys, IdPath paths, DVal scalars, slots)
+    // produced by the current serde attributes from the same plain typed
+    // source the table test uses. Nothing is hand-authored here: generating
+    // the frames guarantees they are real, so the numeric refusal below
+    // fires at the true retired nested named-field path, not a synthetic
+    // outer variant key.
+    let samples = samples();
     assert_eq!(RETIRED_NAMED.len(), 10);
-    assert_eq!(payloads.len(), RETIRED_NAMED.len());
-    for (name, payload) in payloads {
-        assert!(
-            RETIRED_NAMED.contains(name),
-            "{name}: fixture list and retired set must agree"
-        );
-        let frame = named_frame(name, payload);
+    for name in RETIRED_NAMED {
+        let value = samples
+            .iter()
+            .find(|(variant, _)| variant == name)
+            .unwrap_or_else(|| panic!("{name}: sample source must cover every retired variant"))
+            .1;
+        let frame = rmp_serde::to_vec_named(value)
+            .unwrap_or_else(|error| panic!("{name}: legacy named frame generation: {error}"));
         let error = wire_decode::<crate::batch::BatchOp>(&frame).unwrap_err();
         assert!(
             matches!(error, StrictIdsError::InvalidIdentifier),
-            "{name}: legacy named frame must be refused as an invalid variant key, got {error:?}"
+            "{name}: legacy named frame must be refused as an invalid (text) field key, got {error:?}"
         );
         assert!(
             !is_wire_mode(),

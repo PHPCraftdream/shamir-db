@@ -541,14 +541,53 @@ const DB_RESPONSE_TX_BATCH_MIN_NUMERIC: &[u8] = &[
     0x81, 0x10, 0x81, 0x00, 0x84, 0x00, 0x07, 0x01, 0x80, 0x02, 0x90, 0x04, 0x05,
 ]; // 13 bytes
    // Malformed nested QueryResult: the wrapper still decodes (81 03 81 00);
-   // the failure happens inside `results` where {"u": {}} lacks `records`.
-   // Recount (1): 81 03 81 00 84 | 00 07 | 01 81 a1"u" 80 | 02 90 | 04 05 =
-   // 4+1+2+5+2+2 = 16. Recount (2): 4 wrapper bytes + body map header + four
-   // pairs (2+5+2+2) = 16 bytes for const BATCH_RESPONSE_BROKEN_NUMERIC.
-const BATCH_RESPONSE_BROKEN_NUMERIC_LEN: usize = 16;
+   // the failure happens inside `results`, which is keyed by NUMERIC OpSlot
+   // (no string slot keys): slot 0 maps to `{}` whose QueryResult lacks the
+   // REQUIRED `records` field.
+   // Recount (1): 81 03 81 00 84 | 00 07 | 01 81 00 80 | 02 90 | 04 05 =
+   // 4+1+2+4+2+2 = 15. Recount (2): 4 wrapper bytes + body map header + four
+   // pairs (2+4+2+2) = 15 bytes for const BATCH_RESPONSE_BROKEN_NUMERIC.
+const BATCH_RESPONSE_BROKEN_NUMERIC_LEN: usize = 15;
 const BATCH_RESPONSE_BROKEN_NUMERIC: &[u8] = &[
-    0x81, 0x03, 0x81, 0x00, 0x84, 0x00, 0x07, 0x01, 0x81, 0xa1, b'u', 0x80, 0x02, 0x90, 0x04, 0x05,
-]; // 16 bytes
+    0x81, 0x03, 0x81, 0x00, 0x84, 0x00, 0x07, 0x01, 0x81, 0x00, 0x80, 0x02, 0x90, 0x04, 0x05,
+]; // 15 bytes
+   // Retired ambient interner_delta probe: start from the fully valid
+   // BATCH_RESPONSE_NUMERIC body (all required fields present, member 1
+   // status {1: 0}, no ambient delta), bump the map header 0x86 -> 0x87 and
+   // append member id 6 with a syntactically complete payload (0x80). Field
+   // 6 is tombstoned by design §B, so the frame must be refused at decode
+   // time even though every other member is well-formed.
+   // Recount (1): 81 03 81 00 87 | 00 07 | 01 81 00 81 01 90 | 02 90 |
+   // 03 81 01 81 00 01 04 | 04 05 | 05 86 00 01 01 00 05 29 06 2a 07 c3 08 00 |
+   // 06 80 = 4+1+2+6+2+6+2+14+2 = 39. Recount (2): 4 wrapper bytes + 33
+   // valid body bytes + 1 new member pair (06 80) = 39 bytes for const
+   // BATCH_RESPONSE_MEMBER6_DELTA_NUMERIC. Id audit: the seven top-level
+   // member ids are 0,1,2,3,4,5,6 — each appears exactly once (member 3's
+   // `81 01 81 00 01 04` payload is the nested shape {1:{0:4}}, whose `01`
+   // and `00` are inner keys, not extra top-level pairs); no duplicate id5.
+const BATCH_RESPONSE_MEMBER6_DELTA_NUMERIC_LEN: usize = 39;
+const BATCH_RESPONSE_MEMBER6_DELTA_NUMERIC: &[u8] = &[
+    0x81, 0x03, 0x81, 0x00, 0x87, 0x00, 0x07, 0x01, 0x81, 0x00, 0x81, 0x01, 0x90, 0x02, 0x90, 0x03,
+    0x81, 0x01, 0x81, 0x00, 0x01, 0x04, 0x05, 0x05, 0x86, 0x00, 0x01, 0x01, 0x00, 0x05, 0x29, 0x06,
+    0x2a, 0x07, 0xc3, 0x08, 0x00, 0x06, 0x80,
+]; // 39 bytes
+
+#[test]
+fn batch_response_retired_member6_delta_is_refused() {
+    // Positive baseline keeps the ambient interner_delta (BatchResponse.6)
+    // empty and absent from the wire; this probe proves the refusal side.
+    assert_eq!(
+        BATCH_RESPONSE_MEMBER6_DELTA_NUMERIC.len(),
+        BATCH_RESPONSE_MEMBER6_DELTA_NUMERIC_LEN
+    );
+    let error = wire_decode::<DbResponse>(BATCH_RESPONSE_MEMBER6_DELTA_NUMERIC)
+        .expect_err("retired member 6 frame unexpectedly decoded");
+    assert!(
+        typed_error_contract::matches(&error, Expected::Decode),
+        "member-6 delta frame gave {error:?}, expected Decode"
+    );
+    assert!(!is_wire_mode(), "wire mode must be restored after errors");
+}
 
 // QueryResult::default(): 10 bytes; numeric slot-key maps carry numeric 0. Named golden follows DTO serialization.
 /// transaction TransactionInfo::committed(1, 41, 42, true). The ambient

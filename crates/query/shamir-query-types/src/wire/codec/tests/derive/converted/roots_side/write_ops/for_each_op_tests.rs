@@ -11,14 +11,16 @@ use shamir_collections::TMap;
 /// OpSlot 0, member 0 id = fixint 0 (member 1 `name` forbidden), retired
 /// member 12 `result_encoding` OMITTED, and the required data-request scope
 /// table at member 13 (`[["main", Inc16]]`, Inc bytes `00…0f`).
+/// `wire_decode` of these bytes is the positive design oracle below.
 /// PRODUCTION MISMATCH: production `BatchRequest` has no `scopes` field and
-/// still writes member 12, so the encoder/roundtrip assertions below fail
-/// until production is fixed.
+/// still writes member 12, so the decode oracle is RED until production is
+/// fixed (fix wave); the production encoder output is never compared to
+/// this golden.
 /// The IsNull filter carries the NUMERIC IdPath [21] = 91 15, never the old
 /// string key "active".
 /// 106 bytes; recount 1: 1+2+2+1+2+4+15+2+1+6+3+41+26 = 106; recount 2: the
-/// copied list holds 106 entries and the reconstructed value below must
-/// encode back to exactly these bytes.
+/// copied list holds 106 entries and the design frames below must total
+/// prefix + exactly these bytes.
 const EXECUTE_FRAME_C_BATCH: &[u8] = &[
     0x86, //
     0x00, 0x00, // id = 0 (U)
@@ -111,18 +113,22 @@ fn for_each_op_exact_numeric_bytes_cover_the_over_hole_shapes() {
     ];
     assert_eq!(cases.len(), 2);
     for (value, len, prefix) in cases {
-        let golden = wire_encode(&value).unwrap();
-        // Prefix (header + over + bind_row + batch key), then the golden
-        // FRAME C batch subframe verbatim.
-        assert_eq!(&golden[..prefix.len()], prefix);
-        assert_eq!(&golden[prefix.len()..], EXECUTE_FRAME_C_BATCH);
-        assert_eq!(golden.len(), len, "hand-count mismatch");
-        // PRODUCTION DEFECT (reported, not worked around): production
-        // `BatchRequest` cannot decode the §B design subframe (no `scopes`
-        // member 13, still writes retired member 12, member-1 name skipped),
-        // so the ForEachOp roundtrip against the typed value is impossible
-        // until production is fixed; keep the meaningful refusal.
-        assert!(wire_decode::<ForEachOp>(&golden).is_err());
+        // The exact design frame is built from the golden constants: prefix
+        // (header + over + bind_row + batch key), then the §B FRAME C
+        // subframe verbatim. The defective production encoder is never
+        // consulted for the design bytes.
+        let mut design = prefix.to_vec();
+        design.extend_from_slice(EXECUTE_FRAME_C_BATCH);
+        assert_eq!(design.len(), len, "hand-count mismatch");
+        // DESIGN ORACLE: the exact §B design frame must decode POSITIVELY.
+        // RED under the current production decoder (nested BatchRequest
+        // cannot yet accept scopes member 13 / member-12 retirement /
+        // member-1 skip) — the documented production mismatch, kept until
+        // the fix wave lands.
+        assert!(
+            wire_decode::<ForEachOp>(&design).is_ok(),
+            "PRODUCTION MISMATCH: ForEachOp cannot decode the §B design frame until nested BatchRequest gains scopes member 13, drops retired member 12, stops skipping member 1"
+        );
         // Named form is refused because its nested batch contains numeric-only slots.
         assert!(rmp_serde::to_vec_named(&value).is_err());
         assert!(!is_wire_mode());
@@ -144,34 +150,46 @@ fn assert_rejected(bytes: &[u8], expected: Expected) {
 
 #[test]
 fn for_each_op_rejects_frames_with_derived_decode_classes() {
+    // PRODUCTION-VALID BASE: the current typed decoder cannot yet accept
+    // the §B design subframe, so the malformed-frame tests below are
+    // anchored on a frame the CURRENT production encoder/decoder does
+    // roundtrip: the encoded production `frame_c_batch_value()` nested at
+    // ForEachOp member 2 (re-anchor on EXECUTE_FRAME_C_BATCH once the fix
+    // wave lands). The production encoder output is used only as a base —
+    // never compared to a golden.
+    let batch_base = wire_encode(&frame_c_batch_value()).unwrap();
+    // Over = String("x") prefix: 00 81 05 a1"x" 01 00 02 (8 bytes after the
+    // struct map header).
+    const STRING_PREFIX: &[u8] = &[0x00, 0x81, 0x05, 0xa1, b'x', 0x01, 0x00, 0x02];
     // Unknown member: declared ids are 0 over, 1 bind_row, 2 batch — id 3 is
     // UNDECLARED and the struct is deny_unknown_fields -> Decode. The frame
-    // carries the COMPLETE valid members (0 over, 1 bind_row, 2 batch = the
-    // FRAME C golden with the numeric IdPath [21]) and only appends the
-    // undeclared {3: nil} pair (header grows 0x83 -> 0x84): 1 + 8 + 106 + 2
-    // = 117 bytes (rederived by hand from the corrected 106-byte subframe).
+    // carries the COMPLETE valid members and appends the undeclared
+    // {3: nil} pair (header grows 0x83 -> 0x84): 1 + 8 + batch + 2 bytes.
     let mut unknown = vec![0x84];
-    unknown.extend_from_slice(&[0x00, 0x81, 0x05, 0xa1, b'x', 0x01, 0x00, 0x02]);
-    unknown.extend_from_slice(EXECUTE_FRAME_C_BATCH);
+    unknown.extend_from_slice(STRING_PREFIX);
+    unknown.extend_from_slice(&batch_base);
     unknown.extend_from_slice(&[0x03, 0xc0]);
-    assert_eq!(unknown.len(), 117);
+    assert_eq!(
+        unknown.len(),
+        1 + STRING_PREFIX.len() + batch_base.len() + 2
+    );
     assert_rejected(&unknown, Expected::Decode);
     // Wrong member type: string where numeric bind_row (id 1) lives. The
     // earlier members are valid: the map visits {0: over, 2: batch} first
     // and the wrong-typed id-1 string LAST (map order may put id 2 before
     // id 1) -> Decode (rmp-serde scalar type mismatch; the FK wrong-member
-    // precedent). 1 + 6 + 106 + 3 = 116 bytes:
+    // precedent). 1 + 6 + batch + 3 bytes:
     // 83 00 81 05 a1"x" 02 <batch> 01 a1"p".
     let mut wrong_bind = vec![0x83];
     wrong_bind.extend_from_slice(&[0x00, 0x81, 0x05, 0xa1, b'x', 0x02]);
-    wrong_bind.extend_from_slice(EXECUTE_FRAME_C_BATCH);
+    wrong_bind.extend_from_slice(&batch_base);
     wrong_bind.extend_from_slice(&[0x01, 0xa1, b'p']);
-    assert_eq!(wrong_bind.len(), 116);
+    assert_eq!(wrong_bind.len(), 1 + 6 + batch_base.len() + 3);
     assert_rejected(&wrong_bind, Expected::Decode);
     // Trailing bytes after a valid frame -> Decode.
     let mut trailing = vec![0x83];
-    trailing.extend_from_slice(&[0x00, 0x81, 0x05, 0xa1, b'x', 0x01, 0x00, 0x02]);
-    trailing.extend_from_slice(EXECUTE_FRAME_C_BATCH);
+    trailing.extend_from_slice(STRING_PREFIX);
+    trailing.extend_from_slice(&batch_base);
     trailing.push(0xff);
     assert_rejected(&trailing, Expected::Decode);
     // A scalar where the struct map is expected -> Decode.

@@ -2,6 +2,7 @@
 //! field rejection, and the nested duplicate-alias decode cap.
 
 use crate::batch::{BatchOp, BatchRequest, QueryEntry};
+use crate::validate_request_alias_caps;
 use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode, StrictIdsError};
 use shamir_collections::TMap;
 
@@ -59,7 +60,7 @@ fn batch_request_numeric_operation_slots_round_trip() {
     // instead of the required 0x0d scope table. The encode/roundtrip
     // assertions below therefore stay RED until production is fixed.
     const EXPECTED: &[u8] = &[
-        0x86, 0x00, 0xc0, // id 0
+        0x86, 0x00, 0x00, // id 0 as the unsigned zero (0x00), never nil 0xc0
         0x02, 0xc2, // transactional = false (member 1 absent)
         0x07, 0x82, // queries: 2 numeric slots
         0x00, 0x82, 0x00, 0x81, 0x59, 0x07, 0x01, 0xc3, // slot 0: {0:{89:7},1:true}
@@ -97,13 +98,38 @@ fn batch_request_refuses_local_name_on_wire() {
 }
 #[test]
 fn batch_request_numeric_rejects_unknown_container_field_ids() {
-    // Hand-built current-minimal valid base {0: nil} (id 0 = nil request id)
-    // plus exactly one unknown container member: id 14, which no design
-    // revision assigns (member 13 is the assigned `scopes` slot, so it must
-    // NOT be asserted unknown).
-    let unknown_field = [0x82, 0x00, 0xc0, 0x0e, 0xc0];
+    // Hand-built valid minimal base (unsigned request id 0 at member 0,
+    // required `queries` map at member 7) plus exactly one unknown container
+    // member: id 14, which no design revision assigns (member 13 is the
+    // assigned `scopes` slot, so it must NOT be asserted unknown). The base
+    // pair bytes are the shared empty-queries inner-batch frame from
+    // `roots_side/request_tests.rs` (`INNER_BATCH_NUMERIC`): members
+    // {0, 2, 7, 8, 10}, only the map header grows 0x85 -> 0x86 and the
+    // unknown pair {14: nil} is appended.
+    let mut frame = Vec::new();
+    frame.push(0x86);
+    frame.extend_from_slice(&[
+        0x00, 0x00, // id = unsigned zero
+        0x02, 0xc2, // transactional = false (member 1 forbidden)
+        0x07, 0x80, // queries = empty numeric-slot map (required member)
+        0x08, 0xc2, // return_all = false
+    ]);
+    frame.push(0x0a);
+    frame.push(0x8a);
+    frame.extend_from_slice(&[
+        0x00, 0x32, 0x01, 0x0a, 0x02, 0x1e, 0x03, 0xce, 0x00, 0xa0, 0x00, 0x00, 0x04, 0x04, 0x05,
+        0xcd, 0x03, 0xe8, 0x06, 0xcd, 0x27, 0x10, 0x07, 0xce, 0x00, 0x0f, 0x42, 0x40, 0x08, 0xce,
+        0x00, 0x01, 0x86, 0xa0, 0x09, 0xce, 0x00, 0x0f, 0x42, 0x40,
+    ]);
+    // Positive control: the baseline (map header 0x85, no extra member) is
+    // genuinely valid before the mutation.
+    frame[0] = 0x85;
+    assert!(wire_decode::<BatchRequest>(&frame).is_ok());
+    // Mutation: ONLY the unknown member 14 is added.
+    frame[0] = 0x86;
+    frame.extend_from_slice(&[0x0e, 0xc0]);
     assert!(matches!(
-        wire_decode::<BatchRequest>(&unknown_field),
+        wire_decode::<BatchRequest>(&frame),
         Err(StrictIdsError::Decode(_))
     ));
     assert!(!is_wire_mode());
@@ -133,6 +159,13 @@ fn nested_batch_numeric_alias_cap_counts_raw_duplicate_entries() {
     // SubBatchOp payload: {0: inner BatchRequest}; outer: {66: payload}.
     let mut bytes = vec![0x81, 0x42, 0x81, 0x00];
     bytes.extend_from_slice(&inner);
+    // Raw preflight is MANDATORY before typed decode (decode_caps module
+    // docs): typed `BatchOp` decoding buffers through `QueryValue`, so the
+    // raw-wire alias-cap walker must refuse these bytes first.
+    assert!(
+        validate_request_alias_caps(&bytes).is_err(),
+        "raw preflight must refuse the nested body before typed decode"
+    );
     assert!(
         wire_decode::<BatchOp>(&bytes).is_err(),
         "raw entry counting must reject the 1001st duplicate alias"

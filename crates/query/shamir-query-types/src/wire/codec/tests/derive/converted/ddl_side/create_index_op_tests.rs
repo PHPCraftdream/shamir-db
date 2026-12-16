@@ -11,6 +11,7 @@
 //! `de 00 10`, even when most members are skipped.
 
 use crate::admin::CreateIndexOp;
+use crate::filter::FilterValue;
 use crate::ops::write::DVal;
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
@@ -123,7 +124,6 @@ fn functional_args_numeric_dval_map_bytes_and_named_refusal() {
 
 #[test]
 fn functional_args_refuse_executable_and_reflective_dvals_on_numeric_encode() {
-    use crate::filter::FilterValue;
     let field = crate::read::FieldId::new(300).unwrap();
     let values = [
         DVal::Executable(FilterValue::Int(1)),
