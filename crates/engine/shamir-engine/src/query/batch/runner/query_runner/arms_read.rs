@@ -212,18 +212,9 @@ impl<'a> QueryRunner<'a> {
         // shape the old msgpack round-trip produced, without the encode +
         // re-parse + re-allocate cost. See `query_value_serializer`.
         if self.scope.enforce_result_size() {
-            // TEMPORARY (size accounting only, not execution):
-            // `ResultSize::assembled` still keys on `u64` slots (out-of-write
-            // dependency in `result_size.rs`); re-key the OpSlot-keyed map so
-            // the byte charge is unchanged. Owner must update `assembled` to
-            // accept `TMap<OpSlot, QueryResult>` and this conversion removed.
-            let size_view: TMap<u64, QueryResult> = inner_results
-                .iter()
-                .map(|(slot, result)| (slot.0, result.clone()))
-                .collect();
             self.scope.charge_bytes(
                 ResultSize::result(&QueryResult::default())
-                    .saturating_add(ResultSize::assembled(&size_view)),
+                    .saturating_add(ResultSize::assembled(&inner_results)),
             )?;
         }
         let sub_batch: BTreeMap<OpSlot, QueryResult> = inner_results
@@ -537,14 +528,8 @@ impl<'a> QueryRunner<'a> {
                 // replacing the old msgpack round-trip — F5) — collected into
                 // a List, one entry per iteration (ADR Decision 2).
                 if self.scope.enforce_result_size() {
-                    // TEMPORARY (size accounting only): u64 re-key for
-                    // `ResultSize::assembled` — see the sub-batch arm.
-                    let size_view: TMap<u64, QueryResult> = inner_results
-                        .iter()
-                        .map(|(slot, result)| (slot.0, result.clone()))
-                        .collect();
                     self.scope.charge_bytes(
-                        ResultSize::ENTRY.saturating_add(ResultSize::assembled(&size_view)),
+                        ResultSize::ENTRY.saturating_add(ResultSize::assembled(&inner_results)),
                     )?;
                 }
                 iterations.push(
