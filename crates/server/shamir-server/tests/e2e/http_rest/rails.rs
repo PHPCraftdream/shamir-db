@@ -102,7 +102,7 @@ async fn http_rest_remote_plaintext_opt_in_allows_executor_after_write_rail() {
     assert_eq!(status, 403);
     assert!(matches!(
         shamir_query_types::wire::codec::wire_decode::<DbResponse>(&body).expect("decode remote write denial"),
-        DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(&fault) == "token_plaintext_write_denied"
+        DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::AccessDenied
     ));
 
     let browser_request = "GET /shamir/v1/ws/browser HTTP/1.1\r\nHost: localhost\r\nOrigin: https://app.example\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: shamir-v1\r\n\r\n";
@@ -115,7 +115,7 @@ async fn http_rest_remote_plaintext_opt_in_allows_executor_after_write_rail() {
     assert_eq!(native_headers.split_whitespace().nth(1), Some("403"));
     assert!(matches!(
         shamir_query_types::wire::codec::wire_decode::<DbResponse>(&native_body).expect("decode remote write denial"),
-        DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(&fault) == "token_plaintext_write_denied"
+        DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::AccessDenied
     ));
 
     let read_only_token = harness.token("remote-read-only", TokenMode::ReadOnly).await;

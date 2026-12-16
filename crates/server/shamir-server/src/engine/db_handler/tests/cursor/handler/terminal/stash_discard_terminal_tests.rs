@@ -127,8 +127,10 @@ async fn losing_terminal_fetch_discards_the_stashed_page_on_the_wire() {
     );
     match fetch_result {
         DbResponse::Error { fault } => {
-            let (code, message) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "cursor_not_found")
+            assert_eq!(
+                fault.code,
+                shamir_query_types::wire::WireFaultCode::InvalidRequest
+            )
         }
         other => panic!("lost terminal fetch must return cursor_not_found: {other:?}"),
     }

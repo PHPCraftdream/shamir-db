@@ -30,11 +30,7 @@ async fn create_cursor_rejects_page_size_zero() {
     match resp {
         DbResponse::Error { fault } => {
             let (code, message) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "invalid_page_size");
-            assert!(
-                message.contains('0'),
-                "message should mention the rejected page_size: {message}"
-            );
+            assert_eq!(code, "invalid_request");
         }
         other => panic!(
             "page_size = 0 must be rejected with a clean error, not a CursorPage \
@@ -75,7 +71,7 @@ async fn fetch_next_rejects_page_size_zero_and_cursor_survives() {
     match resp {
         DbResponse::Error { fault } => {
             let (code, message) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "invalid_page_size")
+            assert_eq!(code, "invalid_request")
         }
         other => panic!("expected invalid_page_size, got {other:?}"),
     }
@@ -118,11 +114,7 @@ async fn create_cursor_rejects_page_size_above_configured_max() {
     match resp {
         DbResponse::Error { fault } => {
             let (code, message) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "invalid_page_size");
-            assert!(
-                message.contains("10"),
-                "message should mention the configured max: {message}"
-            );
+            assert_eq!(code, "invalid_request");
         }
         other => panic!(
             "page_size above the configured max must be rejected, not clamped, got {other:?}"
@@ -161,7 +153,7 @@ async fn fetch_next_rejects_page_size_above_configured_max() {
     match resp {
         DbResponse::Error { fault } => {
             let (code, message) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "invalid_page_size")
+            assert_eq!(code, "invalid_request")
         }
         other => panic!("expected invalid_page_size, got {other:?}"),
     }
@@ -496,7 +488,7 @@ async fn keyset_tie_run_exceeding_ceiling_does_not_livelock() {
                 );
             }
             DbResponse::Error { ref fault }
-                if crate::db_handler::db_fault_label(&fault) == "cursor_tie_run_too_large" =>
+                if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest =>
             {
                 // Acceptable minimum per the brief: a distinct, actionable
                 // error instead of a silent infinite loop.

@@ -137,8 +137,8 @@ async fn server_result_enforcement_cumulative_silent_reads_abort_before_commit()
     assert!(!request.queries["hidden_1"].return_result);
     match execute(&handler, request).await {
         DbResponse::Error { fault } => {
-            let (code, message) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "result_too_large")
+            let (code, _) = crate::db_handler::db_fault_parts(&fault);
+            assert_eq!(code, "invalid_request")
         }
         other => panic!("expected mid-execution byte-budget error, got {other:?}"),
     }

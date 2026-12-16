@@ -163,7 +163,7 @@ fn server_policy_rejects_total_queries_in_execute_and_tx_execute() {
 fn assert_code(response: DbResponse, expected: &str) {
     match response {
         DbResponse::Error { fault } => {
-            let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            let (code, _) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(code, expected)
         }
         other => panic!("expected {expected}, got {other:?}"),

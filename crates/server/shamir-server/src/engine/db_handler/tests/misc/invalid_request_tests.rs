@@ -267,7 +267,7 @@ async fn control_unmutated_batch_decodes_and_reaches_db_layer() {
         .expect("valid envelope must decode");
     let res: DbResponse = wire_decode(&res).expect("decode response");
     assert!(
-        matches!(&res, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "unknown_db"),
+        matches!(&res, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest),
         "control batch must reach the DB layer (unknown_db), got {res:?}"
     );
     assert_eq!(handler.decoded_request_count(), 1);

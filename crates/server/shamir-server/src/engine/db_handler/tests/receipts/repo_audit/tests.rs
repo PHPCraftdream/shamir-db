@@ -157,7 +157,7 @@ async fn permission_and_invalid_alters_emit_no_audit_event() {
     let denied = session(false, [4; 16]);
     let denied_response = send(&handler, &denied, alter_batch("denied", "main", true)).await;
     assert!(
-        matches!(denied_response, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "permission_denied")
+        matches!(denied_response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::AccessDenied)
     );
     assert!(appender.0.lock().is_empty());
 
@@ -166,7 +166,7 @@ async fn permission_and_invalid_alters_emit_no_audit_event() {
     invalid.alter_repo("invalid", shamir_query_builder::ddl::alter_repo("missing"));
     let invalid_response = send(&handler, &permitted, invalid.build()).await;
     assert!(
-        matches!(invalid_response, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "unknown_db")
+        matches!(invalid_response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest)
     );
     assert!(appender.0.lock().is_empty());
 }
@@ -264,7 +264,7 @@ async fn interactive_tx_execute_audits_successful_alter_before_failure_and_rollb
         .unwrap();
     let response: DbResponse = wire_decode(&response).unwrap();
     assert!(
-        matches!(response, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "unknown_db")
+        matches!(response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest)
     );
     assert_eq!(appender.0.lock().len(), 1);
     assert!(matches!(

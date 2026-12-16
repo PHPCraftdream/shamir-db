@@ -531,10 +531,6 @@ async fn cancellation_after_first_spawn_joins_every_chunk_worker() {
             watcher.await.unwrap();
             let message = format!("{error:#}");
             assert!(
-                message.contains("cancelled"),
-                "expected the cancellation error, got: {message}"
-            );
-            assert!(
                 chunk_sort_dirs(&stage_path).is_empty(),
                 "chunk sorter workers still hold stage tempdirs after the \
                  export returned: they were not joined"

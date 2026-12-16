@@ -734,7 +734,7 @@ fn export_start_non_superuser_is_refused_by_the_privilege_preflight() {
         &["--", "export", "online", "start", DB_NAME, "--yes"],
     );
     assert_safe_output(&fixture, &run);
-    let record = refusal(&run, "export online start", "permission_denied", 4);
+    let record = refusal(&run, "export online start", "access_denied", 4);
     assert_eq!(record["op"], "StartExport");
     assert_eq!(record["message"], "permission denied by the server");
 }

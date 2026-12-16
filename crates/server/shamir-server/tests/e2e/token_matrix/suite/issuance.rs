@@ -126,13 +126,13 @@ async fn ordinary_user_cannot_delegate_or_manage_foreign_tokens() {
     assert_eq!(own_listing.len(), 1);
     assert_eq!(own_listing[0].id, delegated_id);
     assert!(
-        matches!(user.list_api_tokens(Some("admin")).await, Err(ClientError::Db { code, .. }) if code == "permission_denied")
+        matches!(user.list_api_tokens(Some("admin")).await, Err(ClientError::Db { code, .. }) if code == "access_denied")
     );
     assert!(
         matches!(user.revoke_api_token(&foreign_id).await, Err(ClientError::Db { code, .. }) if code == "token_not_found")
     );
     assert!(
-        matches!(user.create_api_token(token_admin::create_api_token("delegate").for_user("admin")).await, Err(ClientError::Db { code, .. }) if code == "permission_denied")
+        matches!(user.create_api_token(token_admin::create_api_token("delegate").for_user("admin")).await, Err(ClientError::Db { code, .. }) if code == "access_denied")
     );
     drop(user);
     shutdown(harness).await;
@@ -257,7 +257,7 @@ async fn token_sessions_cannot_manage_tokens_over_rest() {
             )
             .expect("decode token administration response");
         assert!(
-            matches!(response, shamir_query_types::wire::DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(&fault) == "token_request_denied")
+            matches!(response, shamir_query_types::wire::DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::AccessDenied)
         );
     }
 

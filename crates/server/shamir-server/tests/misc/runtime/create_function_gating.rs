@@ -196,7 +196,7 @@ async fn create_function_security_definer_without_hmac_rejected_a3d93402() {
     b.create_function("f", op);
     let res = handle(&handler, &session, &execute_built("scratch", b.build())).await;
     let (code, _) = expect_error(res);
-    assert_eq!(code, "hmac_required");
+    assert_eq!(code, "access_denied");
 }
 
 // --------------------------------------------------------------------------
@@ -277,7 +277,7 @@ async fn create_function_security_definer_with_wrong_hmac_rejected_a3d93402() {
     b.create_function("f", op);
     let res = handle(&handler, &session, &execute_built("scratch", b.build())).await;
     let (code, _) = expect_error(res);
-    assert_eq!(code, "hmac_mismatch");
+    assert_eq!(code, "access_denied");
 }
 
 // --------------------------------------------------------------------------
@@ -314,7 +314,7 @@ async fn create_function_secret_grants_without_hmac_rejected_a3d93402() {
     b.create_function("f", op);
     let res = handle(&handler, &session, &execute_built("scratch", b.build())).await;
     let (code, _) = expect_error(res);
-    assert_eq!(code, "hmac_required");
+    assert_eq!(code, "access_denied");
 }
 
 // --------------------------------------------------------------------------

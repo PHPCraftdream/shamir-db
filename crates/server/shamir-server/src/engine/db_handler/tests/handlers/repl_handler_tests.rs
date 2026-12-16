@@ -195,11 +195,7 @@ async fn deny_without_replicator_role() {
             message,
         } => {
             assert_eq!(leader_epoch, 1, "default epoch is 1");
-            assert_eq!(code, "bad_role", "wrong code; message: {message}");
-            assert!(
-                message.contains("replicator"),
-                "message should mention the role: {message}",
-            );
+            assert_eq!(code, "invalid_request", "wrong code; message: {message}");
         }
         other => panic!("expected Error(bad_role), got: {other:?}"),
     }
@@ -350,7 +346,7 @@ async fn pull_denied_without_grant() {
             leader_epoch, code, ..
         } => {
             assert_eq!(leader_epoch, 1);
-            assert_eq!(code, "denied_repo", "carol has no grant on main");
+            assert_eq!(code, "access_denied", "carol has no grant on main");
         }
         other => panic!("expected Error(denied_repo), got: {other:?}"),
     }
@@ -510,10 +506,7 @@ async fn proto_ver_upper_bound_reject_and_accept() {
             message,
         } => {
             assert_eq!(leader_epoch, 1, "default epoch is 1");
-            assert_eq!(
-                code, "proto_ver_unsupported",
-                "wrong code; message: {message}"
-            );
+            assert_eq!(code, "invalid_request", "wrong code; message: {message}");
         }
         other => panic!("expected Error(proto_ver_unsupported), got: {other:?}"),
     }
@@ -609,7 +602,7 @@ async fn pull_refused_with_downstream_resync_required() {
         .await;
     match resp {
         ReplResponse::Error { code, message, .. } => {
-            assert_eq!(code, "downstream_resync_required", "message: {message}");
+            assert_eq!(code, "invalid_request", "message: {message}");
         }
         other => panic!("expected Error(downstream_resync_required), got {other:?}"),
     }

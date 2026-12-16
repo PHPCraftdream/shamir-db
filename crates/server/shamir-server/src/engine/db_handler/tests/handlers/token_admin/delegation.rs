@@ -12,17 +12,17 @@ async fn non_superuser_cannot_create_or_list_for_another_user() {
     if let DbRequest::CreateApiToken { for_user, .. } = &mut create_other {
         *for_user = Some(OTHER.into());
     }
-    Fixture::assert_error(f.call(&f.other, &create_other).await, "permission_denied");
+    Fixture::assert_error(f.call(&f.other, &create_other).await, "access_denied");
     let list_owner = DbRequest::ListApiTokens {
         for_user: Some(super::common::OWNER.into()),
         hmac: None,
     };
-    Fixture::assert_error(f.call(&f.other, &list_owner).await, "permission_denied");
+    Fixture::assert_error(f.call(&f.other, &list_owner).await, "access_denied");
     let list_other = DbRequest::ListApiTokens {
         for_user: Some(OTHER.into()),
         hmac: None,
     };
-    Fixture::assert_error(f.call(&f.other, &list_other).await, "permission_denied");
+    Fixture::assert_error(f.call(&f.other, &list_other).await, "access_denied");
 }
 
 #[tokio::test]

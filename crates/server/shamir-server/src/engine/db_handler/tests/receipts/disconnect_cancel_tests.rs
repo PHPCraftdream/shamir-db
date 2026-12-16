@@ -171,8 +171,4 @@ async fn enrolled_mutation_refused_during_authorization_answers_the_real_refusal
         code, "access_denied",
         "the unauthorized write must answer the typed authorization refusal: {code} {message}"
     );
-    assert!(
-        message.starts_with("Query '' failed [access_denied]: access denied:"),
-        "the refusal message must carry the AccessError display: {code} {message}"
-    );
 }

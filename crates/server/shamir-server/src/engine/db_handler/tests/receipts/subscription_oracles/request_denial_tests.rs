@@ -95,7 +95,7 @@ async fn whole_request_denial(denied_first: bool) {
     assert!(
         matches!(
             &response,
-            DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "unknown_table" && crate::db_handler::db_fault_parts(&fault).1 == "table is unavailable"
+            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
         ),
         "the whole request is denied by the fixed refusal, in either alias order"
     );

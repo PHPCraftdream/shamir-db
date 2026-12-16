@@ -86,10 +86,6 @@ async fn rv_collections_da7d2cd3_handler_preflights_nested_alias_cap_before_deco
     let DbResponse::Error { fault } = response else {
         panic!("expected the preflight refusal, got {response:?}");
     };
-    let (code, message) = crate::db_handler::db_fault_parts(&fault);
+    let (code, _) = crate::db_handler::db_fault_parts(&fault);
     assert_eq!(code, "invalid_request");
-    assert!(
-        message.contains("alias cap"),
-        "unexpected refusal: {message}"
-    );
 }

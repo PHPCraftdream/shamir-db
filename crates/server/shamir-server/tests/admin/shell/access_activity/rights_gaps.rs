@@ -287,7 +287,7 @@ fn ordinary_user_is_denied_every_rights_view() {
             !run.contains_canary(user_password.as_str()),
             "the restricted user's secret leaked"
         );
-        refusal(&run, command_part, "permission_denied", 4);
+        refusal(&run, command_part, "access_denied", 4);
     }
 
     use_admin_profile(fixture);

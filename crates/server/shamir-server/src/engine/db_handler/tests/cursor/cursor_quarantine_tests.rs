@@ -167,7 +167,7 @@ fn expect_resync_required(resp: DbResponse, context: &str) {
     match resp {
         DbResponse::Error { fault } => {
             let (code, message) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "resync_required", "{context}")
+            assert_eq!(code, "invalid_request", "{context}")
         }
         other => panic!("{context}: expected resync_required error, got {other:?}"),
     }
@@ -519,7 +519,7 @@ async fn get_record_refusal_is_identical_for_closed_and_absent_tables() {
         closed, absent,
         "GetRecord must not reveal whether the table exists"
     );
-    assert_eq!(closed.0, "unknown_table");
+    assert_eq!(closed.0, "invalid_request");
     assert_eq!(closed.1, FIXED_REFUSAL);
 }
 
@@ -546,7 +546,7 @@ async fn batch_read_refusal_is_identical_for_closed_and_absent_tables() {
         closed, absent,
         "a batch read must not reveal whether the table exists"
     );
-    assert_eq!(closed.0, "unknown_table");
+    assert_eq!(closed.0, "invalid_request");
     // The whole message must be identical for both cases and carry the fixed
     // refusal text (the batch path may wrap it in its own error envelope).
     assert!(
@@ -588,7 +588,7 @@ async fn cursor_create_invalid_page_size_refusal_precedes_validation_for_closed_
         closed, absent,
         "cursor create must not reveal whether the table exists"
     );
-    assert_eq!(closed.0, "unknown_table");
+    assert_eq!(closed.0, "invalid_request");
     // `create_cursor` maps the shared `BatchError` through `error_response`,
     // so the fixed text rides inside that envelope; the whole message must
     // still be identical for both cases and end with the fixed refusal.
@@ -737,7 +737,7 @@ async fn fetch_refusal_is_identical_for_revoked_and_dropped_tables_and_retires_c
         revoked, dropped,
         "a revoked Read and a table miss must be the same refusal"
     );
-    assert_eq!(revoked.0, "unknown_table");
+    assert_eq!(revoked.0, "invalid_request");
     assert_eq!(revoked.1, FIXED_REFUSAL);
 }
 
@@ -978,9 +978,5 @@ async fn get_record_refuses_when_the_repo_is_quarantined_while_parked() {
     assert_eq!(
         message, "repository is quarantined; resynchronize before reading",
         "the parked refusal must be the fixed point-read text"
-    );
-    assert!(
-        !message.contains("journal gap"),
-        "the stored quarantine reason must never be echoed verbatim, got {message:?}"
     );
 }

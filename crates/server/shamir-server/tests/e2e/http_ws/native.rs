@@ -272,7 +272,7 @@ async fn execute_rw_and_session_features(harness: &Harness) {
     .expect("write denial envelope");
     assert_eq!(denied.request_id, Some(68));
     assert!(
-        matches!(shamir_query_types::wire::codec::wire_decode::<DbResponse>(&denied.res).expect("write denied"), DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(&fault) == "token_read_only")
+        matches!(shamir_query_types::wire::codec::wire_decode::<DbResponse>(&denied.res).expect("write denied"), DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::AccessDenied)
     );
     let tx_begin = DbRequest::TxBegin {
         query_version: CURRENT_QUERY_LANG_VERSION,
@@ -302,7 +302,7 @@ async fn execute_rw_and_session_features(harness: &Harness) {
     .expect("read-only commit envelope");
     assert_eq!(denied.request_id, Some(69));
     assert!(
-        matches!(shamir_query_types::wire::codec::wire_decode::<DbResponse>(&denied.res).expect("commit denied"), DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(&fault) == "token_read_only")
+        matches!(shamir_query_types::wire::codec::wire_decode::<DbResponse>(&denied.res).expect("commit denied"), DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::AccessDenied)
     );
     let mut scope_batch = Batch::new();
     scope_batch.insert(
@@ -321,7 +321,7 @@ async fn execute_rw_and_session_features(harness: &Harness) {
     .expect("tx write envelope");
     assert_eq!(denied.request_id, Some(70));
     assert!(
-        matches!(shamir_query_types::wire::codec::wire_decode::<DbResponse>(&denied.res).expect("tx write denied"), DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(&fault) == "token_read_only")
+        matches!(shamir_query_types::wire::codec::wire_decode::<DbResponse>(&denied.res).expect("tx write denied"), DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::AccessDenied)
     );
     let _ = send_request(
         &mut read_only_socket,
@@ -507,7 +507,7 @@ async fn execute_rw_and_session_features(harness: &Harness) {
             .expect("admin envelope");
     assert_eq!(admin_reply.request_id, Some(79));
     assert!(
-        matches!(shamir_query_types::wire::codec::wire_decode::<DbResponse>(&admin_reply.res).expect("admin error"), DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(&fault) == "token_request_denied")
+        matches!(shamir_query_types::wire::codec::wire_decode::<DbResponse>(&admin_reply.res).expect("admin error"), DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::AccessDenied)
     );
 
     let token_with_db_scope = harness
@@ -532,7 +532,7 @@ async fn execute_rw_and_session_features(harness: &Harness) {
     .expect("database restricted envelope");
     assert_eq!(database_reply.request_id, Some(80));
     assert!(
-        matches!(shamir_query_types::wire::codec::wire_decode::<DbResponse>(&database_reply.res).expect("database denied"), DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(&fault) == "token_database_denied")
+        matches!(shamir_query_types::wire::codec::wire_decode::<DbResponse>(&database_reply.res).expect("database denied"), DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::AccessDenied)
     );
     close_socket(&mut database_ws).await;
     let read_req = DbRequest::Execute {
@@ -699,7 +699,7 @@ pub(super) async fn exercise_native_group(harness: &Harness, guard: &FlakeGuard)
     assert_eq!(headers.split_whitespace().nth(1), Some("403"), "{headers}");
     assert!(matches!(
         shamir_query_types::wire::codec::wire_decode::<DbResponse>(&body).expect("REST-only denial body"),
-        DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(&fault) == "token_channel_denied"
+        DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
     ));
     guard.mark("rest-only token ws denied 403 token_channel_denied");
     native_error_matrix(harness, &token).await;

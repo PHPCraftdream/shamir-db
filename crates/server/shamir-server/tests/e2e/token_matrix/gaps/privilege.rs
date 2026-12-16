@@ -252,7 +252,7 @@ async fn elevated_owner_tokens_cannot_call_privileged_requests_or_batches() {
             let response: shamir_query_types::wire::DbResponse =
                 shamir_query_types::wire::codec::wire_decode::<shamir_query_types::wire::DbResponse>(&response).expect("decode denial");
             assert!(
-                matches!(response, shamir_query_types::wire::DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(&fault) == "token_request_denied"),
+                matches!(response, shamir_query_types::wire::DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::AccessDenied),
                 "{label}"
             );
         }
@@ -272,7 +272,7 @@ async fn elevated_owner_tokens_cannot_call_privileged_requests_or_batches() {
             let response: shamir_query_types::wire::DbResponse =
                 shamir_query_types::wire::codec::wire_decode::<shamir_query_types::wire::DbResponse>(&response).expect("decode denial");
             assert!(
-                matches!(response, shamir_query_types::wire::DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(&fault) == "token_request_denied"),
+                matches!(response, shamir_query_types::wire::DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::AccessDenied),
                 "{label}"
             );
         }
@@ -416,7 +416,7 @@ async fn online_export_ops_fail_closed_without_gate_or_root() {
         assert!(
             matches!(
                 plain.execute("default", batch.clone()).await,
-                Err(ClientError::Db { ref code, .. }) if code == "permission_denied"
+                Err(ClientError::Db { ref code, .. }) if code == "access_denied"
             ),
             "{label}: non-superuser must get permission_denied"
         );
@@ -442,7 +442,7 @@ async fn online_export_ops_fail_closed_without_gate_or_root() {
     assert!(
         matches!(
             plain.execute("default", nested.clone()).await,
-            Err(ClientError::Db { ref code, .. }) if code == "permission_denied"
+            Err(ClientError::Db { ref code, .. }) if code == "access_denied"
         ),
         "nested export inside ForEach: non-superuser must get permission_denied"
     );

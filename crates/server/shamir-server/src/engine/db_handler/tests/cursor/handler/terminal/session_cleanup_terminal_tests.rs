@@ -53,8 +53,10 @@ async fn session_cleanup_wins_the_terminal_removal_and_the_fetch_answers_not_fou
     );
     match fetch_result {
         DbResponse::Error { fault } => {
-            let (code, message) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "cursor_not_found")
+            assert_eq!(
+                fault.code,
+                shamir_query_types::wire::WireFaultCode::InvalidRequest
+            )
         }
         other => panic!("session-removed cursor must not return terminal data: {other:?}"),
     }
@@ -65,6 +67,6 @@ async fn session_cleanup_wins_the_terminal_removal_and_the_fetch_answers_not_fou
         )
         .await
         .expect("follow-up fetch completes within bound"),
-        DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "cursor_not_found"
+        DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
     ));
 }

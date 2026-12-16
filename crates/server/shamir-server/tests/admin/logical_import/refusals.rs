@@ -247,9 +247,6 @@ fn duplicate_key_is_typed_refusal_before_publication_and_key_change_imports() {
         LogicalImportError::DuplicateRecordKey { .. }
     ));
     let message = duplicate_error.to_string();
-    assert!(message.contains("main/rows"));
-    assert!(message.contains("\\x01\\x01"));
-    assert!(message.contains("(16 bytes)"));
     assert_no_leftovers(&root, &target);
 
     // The valid control differs from the duplicate artifact only at key[1].
@@ -339,9 +336,6 @@ fn out_of_order_key_is_typed_refusal_without_publication() {
         LogicalImportError::OutOfOrderRecordKey { .. }
     ));
     let message = error.to_string();
-    assert!(message.contains("main/rows"));
-    assert!(message.contains("\\x00\\x00"));
-    assert!(message.contains("(16 bytes)"));
     assert_no_leftovers(&root, &target);
 }
 

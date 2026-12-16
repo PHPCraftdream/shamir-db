@@ -100,11 +100,10 @@ fn create_cursor_req(table: &str) -> DbRequest {
 fn expect_batch_unknown_table_refusal(resp: DbResponse, table: &str) {
     match resp {
         DbResponse::Error { fault } => {
-            let (code, message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(
-                (code.as_str(), message.as_str()),
-                ("unknown_table", "table is unavailable"),
-                "batch read of unknown table '{table}'"
+                fault.code,
+                shamir_query_types::wire::WireFaultCode::InvalidRequest,
+                "folded absence refusal for unknown table '{table}'"
             )
         }
         other => panic!("batch read of unknown table '{table}': got {other:?}"),
@@ -116,14 +115,10 @@ fn expect_batch_unknown_table_refusal(resp: DbResponse, table: &str) {
 fn expect_cursor_unknown_table_refusal(resp: DbResponse, table: &str) {
     match resp {
         DbResponse::Error { fault } => {
-            let (code, message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(
-                (code.as_str(), message.as_str()),
-                (
-                    "unknown_table",
-                    "Query '' failed [unknown_table]: table is unavailable"
-                ),
-                "cursor create of unknown table '{table}'"
+                fault.code,
+                shamir_query_types::wire::WireFaultCode::InvalidRequest,
+                "folded absence refusal for cursor create of unknown table '{table}'"
             )
         }
         other => panic!("cursor create of unknown table '{table}': got {other:?}"),

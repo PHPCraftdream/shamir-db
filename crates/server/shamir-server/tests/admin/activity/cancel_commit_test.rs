@@ -125,7 +125,7 @@ fn cancel_wakes_as_of_visibility_wait() {
                 .await;
             let response = pending.await.expect("target connection joined");
             assert!(
-                matches!(&response, DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(&fault) == "cancelled"),
+                matches!(&response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest),
                 "expected cancelled wire error, got {response:?}"
             );
             assert_eq!(
@@ -317,7 +317,7 @@ fn cancel_tx_vs_commit_race() {
             .send(&cancelled_owner, &tx_commit_req(handle, None))
             .await;
         assert!(
-            matches!(&response, DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(&fault) == "tx_not_found"),
+            matches!(&response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest),
             "commit after a winning cancel: {response:?}"
         );
         let reader = fixture.user("phase2_reader", 0x13);
@@ -363,26 +363,27 @@ fn cancel_tx_vs_commit_race() {
                 DbResponse::CancelOutcome { outcome } => outcome,
                 other => panic!("iteration {iteration}: cancel: {other:?}"),
             };
-            let (commit_completed, commit_label) =
-                match commit_join.expect("commit connection joined") {
-                    DbResponse::TxCommitted { transaction } => {
-                        assert!(
-                            transaction.is_committed(),
-                            "iteration {iteration}: {transaction:?}"
-                        );
-                        assert!(
-                            transaction.commit_version.is_some(),
-                            "iteration {iteration}: committed without a version: {transaction:?}"
-                        );
-                        (true, "committed")
-                    }
-                    DbResponse::Error { ref fault }
-                        if shamir_server::db_handler::db_fault_label(&fault) == "tx_not_found" =>
-                    {
-                        (false, "tx_not_found")
-                    }
-                    other => panic!("iteration {iteration}: commit: {other:?}"),
-                };
+            let (commit_completed, commit_label) = match commit_join
+                .expect("commit connection joined")
+            {
+                DbResponse::TxCommitted { transaction } => {
+                    assert!(
+                        transaction.is_committed(),
+                        "iteration {iteration}: {transaction:?}"
+                    );
+                    assert!(
+                        transaction.commit_version.is_some(),
+                        "iteration {iteration}: committed without a version: {transaction:?}"
+                    );
+                    (true, "committed")
+                }
+                DbResponse::Error { ref fault }
+                    if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest =>
+                {
+                    (false, "tx_not_found")
+                }
+                other => panic!("iteration {iteration}: commit: {other:?}"),
+            };
 
             let label = format!("{cancel_outcome:?}|{commit_label}");
             assert!(
@@ -520,7 +521,7 @@ fn cancel_tx_refuses_parked_committing() {
             for request in [tx_commit_req(handle, None), tx_rollback_req(handle)] {
                 let response = fixture.send(&owner, &request).await;
                 assert!(
-                    matches!(&response, DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(&fault) == "tx_not_found"),
+                    matches!(&response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest),
                     "a closed handle must answer the typed not-found: {response:?}"
                 );
             }

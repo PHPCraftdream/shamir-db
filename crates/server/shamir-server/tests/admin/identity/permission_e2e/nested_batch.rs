@@ -125,14 +125,9 @@ async fn nested_batch_read_of_forbidden_table_stays_denied() {
         DbResponse::Error { fault } => {
             let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
             assert_eq!(
-                code, "unknown_table",
+                code, "invalid_request",
                 "nested Batch{{Read(forbidden)}} must be refused by per-resource authorization, got code={}, msg={}",
                 code, message
-            );
-            assert!(
-                message.contains("table is unavailable"),
-                "message should be the fixed refusal: {}",
-                message
             );
         }
         other => panic!(

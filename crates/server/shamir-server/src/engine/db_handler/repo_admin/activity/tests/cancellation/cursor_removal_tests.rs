@@ -163,7 +163,7 @@ async fn final_page_fetch_preserves_replacement_cursor() {
         );
         assert!(matches!(
             fetch_result,
-            DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "cursor_not_found"
+            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
         ));
         assert!(handler
             .cursor_registry()
@@ -460,7 +460,7 @@ async fn cross_user_admin_cancel_blocks_nonfinal_page_publication() {
     );
     assert!(resumed, "page publication gate resumes within deadline");
     assert!(matches!(fetch_result,
-        DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "cursor_not_found"));
+        DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest));
     assert!(matches!(
         admin_result.expect("admin ran after page was built"),
         DbResponse::CancelOutcome {

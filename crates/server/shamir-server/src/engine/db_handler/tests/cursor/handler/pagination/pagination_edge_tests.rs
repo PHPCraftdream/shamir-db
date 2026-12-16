@@ -127,8 +127,10 @@ async fn fetch_next_offset_path_exact_multiple_result_no_spurious_empty_page() {
     let resp = send(&handler, &session, fetch_next_req(cursor_id, 2)).await;
     match resp {
         DbResponse::Error { fault } => {
-            let (code, message) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "cursor_not_found")
+            assert_eq!(
+                fault.code,
+                shamir_query_types::wire::WireFaultCode::InvalidRequest
+            )
         }
         other => panic!("expected cursor_not_found after true exhaustion, got {other:?}"),
     }
@@ -412,12 +414,8 @@ async fn mid_scroll_drop_table_produces_clean_error_not_stale_reads() {
         DbResponse::Error { fault } => {
             let (code, message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(
-                code, "unknown_table",
+                code, "invalid_request",
                 "a concurrent drop_table mid-scroll must answer the fixed table refusal"
-            );
-            assert!(
-                message.contains("table is unavailable"),
-                "the refusal must carry the fixed text: {message}"
             );
         }
         other => panic!(
@@ -463,8 +461,7 @@ async fn create_cursor_against_unknown_db_reports_unknown_db() {
     match resp {
         DbResponse::Error { fault } => {
             let (code, message) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "unknown_db");
-            assert!(message.contains("not found"), "got {message:?}");
+            assert_eq!(code, "invalid_request");
         }
         other => panic!("expected unknown_db Error, got {other:?}"),
     }
@@ -488,11 +485,10 @@ async fn create_cursor_against_unknown_repo_reports_unknown_repo_not_unknown_db(
         DbResponse::Error { fault } => {
             let (code, message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(
-                code, "unknown_repo",
+                code, "invalid_request",
                 "a repo-not-found error (db exists, repo doesn't) must NOT be reported as \
                  unknown_db -- got message: {message:?}"
             );
-            assert!(message.contains("not found"), "got {message:?}");
         }
         other => panic!("expected unknown_repo Error, got {other:?}"),
     }

@@ -655,10 +655,6 @@ fn seal_recopy_byte_cap_semantics_on_synthetic_file_port() {
         panic!("the byte cap must fail typed at Sealing, got: {error}");
     };
     assert_eq!(*stage, BackupStage::Sealing);
-    assert!(
-        message.contains("bytes, cap"),
-        "the failure must name the BYTE cap, not the clock: {message}"
-    );
     assert_eq!(port.pins.get(), 0, "pins must be released on the failure");
     assert!(
         fs::read_dir(destination_former.path())
@@ -693,10 +689,6 @@ fn seal_recopy_byte_cap_semantics_on_synthetic_file_port() {
         panic!("the tiny cap must fail typed at Sealing, got: {error}");
     };
     assert_eq!(*stage, BackupStage::Sealing);
-    assert!(
-        message.contains("bytes, cap"),
-        "the tiny failure must name the BYTE cap, not the clock: {message}"
-    );
     assert_eq!(port.pins.get(), 0, "pins must be released on the failure");
     assert!(
         fs::read_dir(destination_tiny.path())

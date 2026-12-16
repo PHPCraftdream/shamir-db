@@ -224,7 +224,7 @@ async fn set_superuser_missing_hmac_rejected() {
             .unwrap(),
     );
     let (code, _msg) = expect_error(res);
-    assert_eq!(code, "hmac_required");
+    assert_eq!(code, "access_denied");
 }
 
 /// Wrong HMAC → `hmac_mismatch`.
@@ -249,7 +249,7 @@ async fn set_superuser_wrong_hmac_rejected() {
             .unwrap(),
     );
     let (code, _msg) = expect_error(res);
-    assert_eq!(code, "hmac_mismatch");
+    assert_eq!(code, "access_denied");
 }
 
 /// Non-superuser session → `permission_denied`, checked BEFORE the HMAC
@@ -280,7 +280,7 @@ async fn set_superuser_non_superuser_session_denied() {
     );
     let (code, _msg) = expect_error(res);
     assert_eq!(
-        code, "permission_denied",
+        code, "access_denied",
         "permission check must fire before the HMAC check"
     );
 }
@@ -391,7 +391,7 @@ async fn set_superuser_revoke_last_uses_invalid_owner_code() {
     );
     let (code, _msg) = expect_error(res);
     assert_eq!(
-        code, "invalid_owner",
+        code, "invalid_request",
         "last-superuser refusal must use `invalid_owner` (matches admin_access.rs's \
          chown-to-OWNER_SYSTEM refusal precedent for a privileged mutation refused \
          on system-integrity grounds)"
@@ -433,7 +433,7 @@ async fn set_superuser_unknown_user_returns_not_found() {
     );
     let (code, msg) = expect_error(res);
     assert_eq!(
-        code, "not_found",
+        code, "invalid_request",
         "target user doesn't exist must surface `not_found` (matches GrantRole precedent): {msg}"
     );
 }

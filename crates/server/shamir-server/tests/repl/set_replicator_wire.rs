@@ -218,7 +218,7 @@ async fn set_replicator_missing_hmac_rejected() {
             .unwrap(),
     );
     let (code, _msg) = expect_error(res);
-    assert_eq!(code, "hmac_required");
+    assert_eq!(code, "access_denied");
 }
 
 /// Wrong HMAC → `hmac_mismatch`.
@@ -243,7 +243,7 @@ async fn set_replicator_wrong_hmac_rejected() {
             .unwrap(),
     );
     let (code, _msg) = expect_error(res);
-    assert_eq!(code, "hmac_mismatch");
+    assert_eq!(code, "access_denied");
 }
 
 /// Non-superuser session → `permission_denied`, checked BEFORE the HMAC
@@ -272,7 +272,7 @@ async fn set_replicator_non_superuser_session_denied() {
     );
     let (code, _msg) = expect_error(res);
     assert_eq!(
-        code, "permission_denied",
+        code, "access_denied",
         "permission check must fire before the HMAC check"
     );
 }
@@ -310,7 +310,7 @@ async fn set_replicator_unknown_user_returns_not_found() {
     );
     let (code, msg) = expect_error(res);
     assert_eq!(
-        code, "not_found",
+        code, "invalid_request",
         "target user doesn't exist must surface `not_found`: {msg}"
     );
 }

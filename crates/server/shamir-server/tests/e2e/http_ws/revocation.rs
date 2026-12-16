@@ -471,7 +471,7 @@ async fn http_ws_revocation_expiry_group() {
     .expect("cursor error envelope");
     assert!(matches!(
         shamir_query_types::wire::codec::wire_decode::<DbResponse>(&cursor_error.res).expect("cursor error"),
-        DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(&fault) == "cursor_not_found"
+        DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
     ), "cursor ownership mismatch is not proof of removal; the cursor is not visible to another session");
     let read = native_admin(&harness).await;
     let mut query = Batch::new();
