@@ -559,9 +559,9 @@ fn receipt_accounting_includes_metadata_and_nested_envelope_key() {
         super::super::accounting::receipt_size(&receipt),
     );
     let mut aliases = new_map();
-    aliases.insert("write".into(), result);
+    aliases.insert(OpSlot(0), result);
     let with = crate::query::batch::result_size::ResultSize::assembled(&aliases);
-    aliases.insert("write".into(), plain);
+    aliases.insert(OpSlot(0), plain);
     let without = crate::query::batch::result_size::ResultSize::assembled(&aliases);
     assert_eq!(with - without, 16 + 7);
 }

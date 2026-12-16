@@ -187,22 +187,24 @@ fn estimator_metadata_and_serialized_envelope_presence_are_exact() {
     // Three unbounded metadata strings replace lengths 3 + 5 + 4; the typed
     // DDL fault keeps its fixed 128-byte charge.
     assert_eq!(ResultSize::result(&large), 13_616);
-    let mut results = new_map();
+    let mut results: TMap<OpSlot, QueryResult> = new_map();
     // Named-mode `to_query_value` must not carry the typed value: outside
     // wire mode `QueryResultValue::Serialize` errors, so the named clone
     // drops the slot while `result` itself keeps it for `ResultSize` and
     // the wire envelope extraction below.
     let mut named_result = result.clone();
     named_result.value = None;
-    results.insert("r".into(), named_result);
+    results.insert(OpSlot(0), named_result);
     // Alias/result/records shells=112; nine optional field entries (value
     // absent from the named map)=218, totaling 330.
     assert_eq!(ResultSize::assembled(&results), 330);
     // QueryValueSerializer rejects struct variants (Failed); only presence of
     // the key matters for the envelope, so serialize the same shape with a unit one.
-    results.get_mut("r").unwrap().ddl_status = Some(DdlOpState::InProgress);
+    results.get_mut(&OpSlot(0)).unwrap().ddl_status = Some(DdlOpState::InProgress);
     assert_eq!(ResultSize::assembled(&results), 330);
-    let serialized = to_query_value(&results).unwrap();
+    let mut named: TMap<String, QueryResult> = new_map();
+    named.insert("r".into(), results[&OpSlot(0)].clone());
+    let serialized = to_query_value(&named).unwrap();
     let QueryValue::Map(aliases) = serialized else {
         panic!("expected alias map");
     };
@@ -251,9 +253,11 @@ fn estimator_metadata_and_serialized_envelope_presence_are_exact() {
     let decoded = QueryResultValue::decode(&slot_bytes, QueryResultValueKind::Call)
         .expect("value slot decodes under the request-directed kind");
     assert_eq!(decoded, QueryResultValue::Call(DVal::Null));
-    results.insert("r".into(), QueryResult::default());
+    results.insert(OpSlot(0), QueryResult::default());
     assert_eq!(ResultSize::assembled(&results), 112);
-    let serialized = to_query_value(&results).unwrap();
+    let mut named: TMap<String, QueryResult> = new_map();
+    named.insert("r".into(), results[&OpSlot(0)].clone());
+    let serialized = to_query_value(&named).unwrap();
     let QueryValue::Map(aliases) = serialized else {
         panic!("expected alias map");
     };
@@ -263,9 +267,10 @@ fn estimator_metadata_and_serialized_envelope_presence_are_exact() {
     assert_eq!(fields.len(), 1);
     assert!(fields.contains_key("records"));
     // Empty versions are present even though empty corrupt_records are omitted.
-    results.get_mut("r").unwrap().versions = Some(Vec::new());
+    results.get_mut(&OpSlot(0)).unwrap().versions = Some(Vec::new());
     assert_eq!(ResultSize::assembled(&results), 136);
-    let serialized = to_query_value(&results).unwrap();
+    named.insert("r".into(), results[&OpSlot(0)].clone());
+    let serialized = to_query_value(&named).unwrap();
     let QueryValue::Map(aliases) = serialized else {
         panic!("expected alias map");
     };
@@ -425,7 +430,7 @@ impl FunctionInvoker for Invoker {
         &self,
         op: &CallOp,
         _: &Actor,
-        _: &TMap<String, QueryResult>,
+        _: &TMap<u64, QueryResult>,
     ) -> Result<QueryResult, BatchError> {
         if op.call == "source" {
             Ok(QueryResult::with_value(QueryResultValue::Call(
