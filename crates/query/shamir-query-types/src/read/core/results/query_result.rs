@@ -129,19 +129,29 @@ impl QueryResultValue {
                 };
             }
         };
-        // Signed-positive map-key markers are already rejected at
-        // deserialization time by `RawQueryResultValueVisitor` (which observes
-        // each key from serde callbacks before any rmpv conversion). No
-        // secondary buffered-value scan is possible here: `rmpv::Value` loses
-        // marker provenance, so re-checking the buffered value could not
-        // verify that a positive `Integer` originally arrived via an unsigned
-        // marker.
+        // Wire deserialization checks marker provenance BEFORE buffering (see
+        // `RawQueryResultValueVisitor`). Manually constructed or buffered
+        // `Unresolved` values no longer retain that provenance; resolution
+        // re-encodes them canonically here. Callers decoding wire bytes should
+        // use `QueryResultValue::decode` on the original bytes instead.
         let mut bytes = Vec::new();
         rmpv::encode::write_value(&mut bytes, &raw).map_err(|error| error.to_string())?;
         Self::decode(&bytes, expected)
     }
 
-    /// Decode a value payload only with the result role supplied by its request.
+    /// Decode a value payload from the ORIGINAL byte stream, only with the
+    /// result role supplied by its request.
+    ///
+    /// Wire deserialization checks MessagePack marker provenance before
+    /// buffering (see `RawQueryResultValueVisitor`); manually constructed or
+    /// buffered `Unresolved` values no longer retain that provenance and
+    /// `resolve` re-encodes them canonically. Callers decoding wire bytes
+    /// should use this `decode(original_bytes, expected)` raw-byte path, which
+    /// dispatches the original bytes directly to the strict decoder for the
+    /// request kind: slot-map, loop, and grant payloads go through
+    /// `SlotMap`/`UnsignedSlot` and wire codecs that preserve identifier
+    /// callbacks, while `Call` payloads decode a `DVal` whose wire form uses
+    /// BIN map keys, validated by the `DVal` decoder itself.
     pub fn decode(bytes: &[u8], expected: QueryResultValueKind) -> Result<Self, String> {
         match expected {
             QueryResultValueKind::Call => {
@@ -198,7 +208,7 @@ impl RawQueryResultValueVisitor {
 
     fn reject_signed_key<E: DeError>(&self) -> Result<(), E> {
         if self.in_key {
-            return Err(DeError::custom(
+            return Err(E::custom(
                 "map keys must use unsigned integer MessagePack markers",
             ));
         }
@@ -233,6 +243,15 @@ impl<'de> Visitor<'de> for RawQueryResultValueVisitor {
         Ok(rmpv::Value::Boolean(value))
     }
 
+    // Unsigned-integer callbacks prove an unsigned MessagePack marker:
+    // rmp-serde 1.3.1 `any_num` (src/decode.rs) maps `FixPos`/`U8` to
+    // `visit_u8`, `U16`/`U32`/`U64` to the matching `visit_u*`, and
+    // `FixNeg`/`I8`-`I64` to `visit_i8`-`visit_i64`. All typed entry points
+    // (`deserialize_u64` etc.) are `forward_to_deserialize_any!`, so they
+    // route through the same marker-driven mapping and can never surface a
+    // signed marker via `visit_u*`. `RawValueSeed` always calls
+    // `deserialize_any`, so keys carry exact marker evidence and only the
+    // `visit_i*` guards below are needed.
     fn visit_u8<E: DeError>(self, value: u8) -> Result<Self::Value, E> {
         Ok(rmpv::Value::from(u64::from(value)))
     }
@@ -274,7 +293,7 @@ impl<'de> Visitor<'de> for RawQueryResultValueVisitor {
         // Mirror rmpv, which only materialises i64 integers: wider signed
         // values are unsupported in value position too.
         let value =
-            i64::try_from(value).map_err(|_| DeError::custom("signed integer out of i64 range"))?;
+            i64::try_from(value).map_err(|_| E::custom("signed integer out of i64 range"))?;
         Ok(rmpv::Value::from(value))
     }
 
@@ -714,6 +733,12 @@ impl QueryResult {
     /// Resolve the value using the result role supplied by its request.
     ///
     /// If resolution fails, the original value is retained unchanged.
+    ///
+    /// Wire deserialization checks MessagePack marker provenance before
+    /// buffering; manually constructed or buffered `Unresolved` values no
+    /// longer retain that provenance and `resolve` re-encodes them
+    /// canonically. Callers holding the original payload bytes must use
+    /// [`QueryResultValue::decode`] instead.
     pub fn resolve_value(&mut self, expected: QueryResultValueKind) -> Result<(), String> {
         if let Some(value) = &self.value {
             let resolved = value.clone().resolve(expected)?;
