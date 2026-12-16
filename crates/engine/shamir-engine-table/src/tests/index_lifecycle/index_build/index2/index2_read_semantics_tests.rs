@@ -84,7 +84,8 @@ async fn fixture(indexed: bool, vector: bool, versioned: bool) -> TableManager {
         } else {
             builder.field("body").index_type("fts")
         };
-        let BatchOp::CreateIndex(op) = builder.build() else {
+        let scope = rows_scope(&table).await;
+        let BatchOp::CreateIndex(op) = builder.build(&*scope).unwrap() else {
             panic!("expected CREATE INDEX")
         };
         table.create_index_v2(&op).await.unwrap();
@@ -189,12 +190,14 @@ async fn fts_projection() {
 #[tokio::test]
 async fn fts_count_and_sum() {
     // Old shortcut returns three raw rows, never reducing COUNT or SUM.
-    for (item, alias, expected) in [
-        (select::count_all("count"), "count", 3),
-        (select::sum("amount", "sum"), "sum", 60),
-    ] {
+    for (alias, expected) in [("count", 3), ("sum", 60)] {
         let r = differential(
             |d| {
+                let item = if alias == "count" {
+                    select::count_all(0)
+                } else {
+                    select::sum(d, "amount", 0).unwrap()
+                };
                 (
                     Query::from("rows").with_scope(dict_rc(d)).select([item]),
                     fts(d),
@@ -209,7 +212,10 @@ async fn fts_count_and_sum() {
         let QueryValue::Map(map) = &v[0] else {
             panic!("expected map")
         };
-        assert_eq!(map[alias], QueryValue::Int(expected));
+        assert_eq!(
+            map[&shamir_query_types::read::OutputSlot(0)],
+            QueryValue::Int(expected)
+        );
     }
 }
 
@@ -303,7 +309,7 @@ async fn empty_fts_count() {
             (
                 Query::from("rows")
                     .with_scope(dict_rc(d))
-                    .select([select::count_all("count")]),
+                    .select([select::count_all(0)]),
                 qf::fts(d, "body", "absent", "and").unwrap(),
             )
         },
@@ -316,7 +322,10 @@ async fn empty_fts_count() {
     let QueryValue::Map(map) = &v[0] else {
         panic!("expected map")
     };
-    assert_eq!(map["count"], QueryValue::Int(0));
+    assert_eq!(
+        map[&shamir_query_types::read::OutputSlot(0)],
+        QueryValue::Int(0)
+    );
 }
 
 #[tokio::test]
@@ -532,7 +541,7 @@ async fn filtered_vector_count_distinct_and_page() {
             (
                 Query::from("rows")
                     .with_scope(dict_rc(d))
-                    .select([select::count_all("count")]),
+                    .select([select::count_all(0)]),
                 vector(d, true),
             )
         },
