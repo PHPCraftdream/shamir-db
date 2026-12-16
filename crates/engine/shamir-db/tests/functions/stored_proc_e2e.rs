@@ -30,13 +30,14 @@ use shamir_db::ShamirDb;
 use shamir_engine::function::{FnBatch, FnCtx, FunctionError, Params, ShamirFunction};
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
-use shamir_query_builder::dict::FieldResolver;
 use shamir_query_builder::doc;
-use shamir_query_builder::read::val::filter_value::NavStepInput;
 use shamir_query_builder::val::qref;
+use shamir_query_builder::val::NavStepInput;
 use shamir_query_builder::write::insert;
 use shamir_query_builder::Query;
 use shamir_query_types::filter::FilterValue;
+use shamir_query_types::ops::write::DVal;
+use shamir_query_types::read::query_result::QueryResultValue;
 use shamir_query_types::read::OpSlot;
 
 use crate::scope_util::{field_scope, RepoScope};
@@ -58,7 +59,8 @@ use shamir_types::types::value::QueryValue;
 // Native test procedures
 // ============================================================================
 
-/// Returns an object: `{ "sum": a + b }` where a = params["0"], b = params["1"].
+/// Returns an object: `{ "sum": a + b }` where a = params["0"], b = params["1"]
+/// (refused on the numeric wire — the object-return test asserts the refusal).
 struct AddProc;
 
 #[async_trait]
@@ -226,7 +228,7 @@ async fn call_returns_object() {
     register_native_fn(&shamir, "add", Arc::new(AddProc)).await;
 
     let mut b = Batch::new();
-    b.id("call_obj");
+    b.id(0);
     // Exercises the q!(call ...) macro on the e2e path (object return).
     b.call(
         "result",
@@ -241,18 +243,20 @@ async fn call_returns_object() {
         .await
         .unwrap();
 
-    let qr = &resp.results[&OpSlot(0)];
+    // Map call results have NO field-id-keyed DVal form (numeric wire FK1):
+    // the object return is refused fail-closed instead of being encoded.
+    let error = shamir
+        .execute(
+            "testdb",
+            &b.to_request_via_msgpack().expect("batch request encoding"),
+        )
+        .await
+        .expect_err("a map call result must be refused on the numeric wire");
     assert!(
-        qr.records.is_empty(),
-        "records should be empty for a call result"
-    );
-    let value = qr.value.as_ref().expect("value must be Some for a call");
-    let mut expected_map = new_map();
-    expected_map.insert("sum".to_string(), QueryValue::Int(42));
-    assert_eq!(
-        value,
-        &QueryValue::Map(expected_map),
-        "object return: sum of 10 + 32"
+        error
+            .to_string()
+            .contains("call result map has no field-id-keyed DVal form"),
+        "expected the map-call-result refusal, got: {error}"
     );
 }
 
@@ -262,7 +266,7 @@ async fn call_returns_array() {
     register_native_fn(&shamir, "echo", Arc::new(EchoArrayProc)).await;
 
     let mut b = Batch::new();
-    b.id("call_arr");
+    b.id(1);
     b.call(
         "result",
         "echo",
@@ -284,11 +288,11 @@ async fn call_returns_array() {
     let value = qr.value.as_ref().expect("value must be Some");
     assert_eq!(
         value,
-        &QueryValue::List(vec![
-            QueryValue::Int(1),
-            QueryValue::Str("hello".to_string()),
-            QueryValue::Bool(true),
-        ]),
+        &QueryResultValue::Call(DVal::Array(vec![
+            DVal::Int(1),
+            DVal::String("hello".to_string()),
+            DVal::Bool(true),
+        ])),
         "array return: echo of params"
     );
 }
@@ -299,7 +303,7 @@ async fn call_returns_scalar() {
     register_native_fn(&shamir, "forty_two", Arc::new(ScalarProc)).await;
 
     let mut b = Batch::new();
-    b.id("call_scalar");
+    b.id(2);
     // Exercises the q!(call ...) macro on the e2e path (scalar return).
     b.call("result", "forty_two", [] as [FilterValue; 0]);
     let resp = shamir
@@ -312,7 +316,11 @@ async fn call_returns_scalar() {
 
     let qr = &resp.results[&OpSlot(0)];
     let value = qr.value.as_ref().expect("value must be Some");
-    assert_eq!(value, &QueryValue::Int(42), "scalar return: 42");
+    assert_eq!(
+        value,
+        &QueryResultValue::Call(DVal::Int(42)),
+        "scalar return: 42"
+    );
 }
 
 #[tokio::test]
@@ -321,7 +329,7 @@ async fn call_returns_null() {
     register_native_fn(&shamir, "null_fn", Arc::new(NullProc)).await;
 
     let mut b = Batch::new();
-    b.id("call_null");
+    b.id(3);
     b.call("result", "null_fn", [] as [FilterValue; 0]);
     let resp = shamir
         .execute(
@@ -336,7 +344,7 @@ async fn call_returns_null() {
         .value
         .as_ref()
         .expect("value must be Some (even for null)");
-    assert_eq!(value, &QueryValue::Null, "null return");
+    assert_eq!(value, &QueryResultValue::Call(DVal::Null), "null return");
 }
 
 // ============================================================================
@@ -353,7 +361,7 @@ async fn setup_with_secrets() -> ShamirDb {
     let shamir = setup_shamir().await;
 
     let mut b = Batch::new();
-    b.id("setup");
+    b.id(4);
     b.create_repo(
         "repo",
         ddl::create_repo("main")
@@ -381,7 +389,7 @@ async fn setup_with_secrets() -> ShamirDb {
 
     let scope = secrets_scope(&shamir).await;
     let mut seed = Batch::new();
-    seed.id("seed");
+    seed.id(5);
     seed.scopes([scope.scope.clone()]);
     seed.try_insert(
         "ins",
@@ -442,7 +450,7 @@ async fn setuid_call_lets_stranger_read_via_owner() {
 
     // B invokes via batch Call.
     let mut b = Batch::new();
-    b.id("setuid_call");
+    b.id(6);
     b.call("result", "read_secrets", [] as [FilterValue; 0]);
     let resp = shamir
         .execute_as(
@@ -457,7 +465,7 @@ async fn setuid_call_lets_stranger_read_via_owner() {
     let value = qr.value.as_ref().expect("value must be Some");
     assert_eq!(
         value,
-        &QueryValue::Int(2),
+        &QueryResultValue::Call(DVal::Int(2)),
         "setuid getter should see 2 rows via owner A's authority"
     );
 }
@@ -483,7 +491,7 @@ async fn without_setuid_call_is_denied() {
     .await;
 
     let mut b = Batch::new();
-    b.id("no_setuid_call");
+    b.id(7);
     b.call("result", "read_secrets", [] as [FilterValue; 0]);
     let resp = shamir
         .execute_as(
@@ -540,7 +548,8 @@ impl ShamirFunction for EchoFirstParamProc {
     }
 }
 
-/// Always returns `{ "id": 5 }`.
+/// Always returns the single-element list `[5]` (a map call result has no
+/// field-id-keyed DVal form on the numeric wire, so the "object" is a list).
 struct ConstObjectProc;
 
 #[async_trait]
@@ -551,9 +560,7 @@ impl ShamirFunction for ConstObjectProc {
         _batch: &FnBatch,
         _params: &Params,
     ) -> Result<QueryValue, FunctionError> {
-        let mut map = new_map();
-        map.insert("id".to_string(), QueryValue::Int(5));
-        Ok(QueryValue::Map(map))
+        Ok(QueryValue::List(vec![QueryValue::Int(5)]))
     }
 }
 
@@ -576,7 +583,7 @@ async fn phase2_params_from_read_ref() {
 
     // Create repo + table + seed data.
     let mut setup = Batch::new();
-    setup.id("setup");
+    setup.id(8);
     setup.create_repo(
         "repo",
         ddl::create_repo("main")
@@ -595,7 +602,7 @@ async fn phase2_params_from_read_ref() {
 
     let scope = items_scope(&shamir).await;
     let mut seed = Batch::new();
-    seed.id("seed");
+    seed.id(5);
     seed.scopes([scope.scope.clone()]);
     seed.try_insert(
         "ins",
@@ -622,7 +629,7 @@ async fn phase2_params_from_read_ref() {
     // Build the dependency batch: q1 (Read) -> p (Call with $query ref).
     let scope = items_scope(&shamir).await;
     let mut b = Batch::new();
-    b.id("phase2_params");
+    b.id(9);
     b.scopes([scope.scope.clone()]);
     b.try_query(
         "q1",
@@ -657,7 +664,7 @@ async fn phase2_params_from_read_ref() {
         resp.execution_plan
     );
     assert!(
-        resp.execution_plan[0].contains(&"q1".to_string()),
+        resp.execution_plan[0].contains(&OpSlot(0)),
         "stage 0 must contain q1: {:?}",
         resp.execution_plan
     );
@@ -665,7 +672,7 @@ async fn phase2_params_from_read_ref() {
     let p_stage = resp
         .execution_plan
         .iter()
-        .position(|stage| stage.contains(&"p".to_string()))
+        .position(|stage| stage.contains(&OpSlot(1)))
         .expect("p must appear in execution_plan");
     assert!(
         p_stage >= 1,
@@ -682,7 +689,7 @@ async fn phase2_params_from_read_ref() {
         .expect("call result must have value");
     assert_eq!(
         p_value,
-        &QueryValue::Int(7),
+        &QueryResultValue::Call(DVal::Int(7)),
         "echo_first should receive the resolved id=7 from q1[0].id"
     );
 }
@@ -690,7 +697,7 @@ async fn phase2_params_from_read_ref() {
 /// **params-from-call-ref**: a Call result feeds into another Call's param.
 ///
 /// Batch layout:
-///   - `p1`: Call `const_obj` (returns `{"id": 5}`).
+///   - `p1`: Call `const_obj` (returns the list `[5]`).
 ///   - `p2`: Call `echo_first` with params `[{ "$query": "@p1.id" }]`.
 ///
 /// Assertions:
@@ -704,18 +711,13 @@ async fn phase2_params_from_call_ref() {
 
     let scope = items_scope(&shamir).await;
     let mut b = Batch::new();
-    b.id("phase2_call_chain");
+    b.id(10);
     b.scopes([scope.scope.clone()]);
     b.call("p1", "const_obj", [] as [FilterValue; 0]);
     b.call(
         "p2",
         "echo_first",
-        [qref(
-            0,
-            scope.resolver.as_ref(),
-            [NavStepInput::Key("id".to_string())],
-        )
-        .unwrap()],
+        [qref(0, scope.resolver.as_ref(), [NavStepInput::Index(0)]).unwrap()],
     );
     let resp = shamir
         .execute(
@@ -739,7 +741,7 @@ async fn phase2_params_from_call_ref() {
         .expect("p2 must have value");
     assert_eq!(
         p2_value,
-        &QueryValue::Int(5),
+        &QueryResultValue::Call(DVal::Int(5)),
         "echo_first should receive id=5 from p1.id"
     );
 }
@@ -747,7 +749,7 @@ async fn phase2_params_from_call_ref() {
 /// **call-result-as-ref**: a Call's `value` is used in a Read's `where` filter.
 ///
 /// Batch layout:
-///   - `p`: Call `const_obj` (returns `{"id": 5}`).
+///   - `p`: Call `const_obj` (returns the list `[5]`).
 ///   - `q`: Read from `items` where `id == { "$query": "@p.id" }`.
 ///
 /// Assertions:
@@ -759,7 +761,7 @@ async fn phase2_call_result_as_read_filter_ref() {
 
     // Create repo + table + seed.
     let mut setup = Batch::new();
-    setup.id("setup");
+    setup.id(8);
     setup.create_repo(
         "repo",
         ddl::create_repo("main")
@@ -778,7 +780,7 @@ async fn phase2_call_result_as_read_filter_ref() {
 
     let scope = items_scope(&shamir).await;
     let mut seed = Batch::new();
-    seed.id("seed");
+    seed.id(5);
     seed.scopes([scope.scope.clone()]);
     seed.try_insert(
         "ins",
@@ -804,7 +806,7 @@ async fn phase2_call_result_as_read_filter_ref() {
 
     // Build: p (Call) -> q (Read with $query filter).
     let mut b = Batch::new();
-    b.id("phase2_call_to_read");
+    b.id(11);
     b.call("p", "const_obj", [] as [FilterValue; 0]);
     b.try_query(
         "q",
@@ -812,12 +814,7 @@ async fn phase2_call_result_as_read_filter_ref() {
             .with_scope(Rc::clone(&scope.resolver))
             .where_eq(
                 "id",
-                qref(
-                    0,
-                    scope.resolver.as_ref(),
-                    [NavStepInput::Key("id".to_string())],
-                )
-                .unwrap(),
+                qref(0, scope.resolver.as_ref(), [NavStepInput::Index(0)]).unwrap(),
             ),
     )
     .unwrap();
@@ -838,7 +835,7 @@ async fn phase2_call_result_as_read_filter_ref() {
     let q_stage = resp
         .execution_plan
         .iter()
-        .position(|stage| stage.contains(&"q".to_string()))
+        .position(|stage| stage.contains(&OpSlot(0)))
         .expect("q must appear in plan");
     assert!(
         q_stage >= 1,
@@ -875,7 +872,7 @@ async fn phase2_unknown_alias_in_call_params() {
 
     let scope = items_scope(&shamir).await;
     let mut b = Batch::new();
-    b.id("phase2_unknown");
+    b.id(12);
     b.scopes([scope.scope.clone()]);
     b.call(
         "p",
