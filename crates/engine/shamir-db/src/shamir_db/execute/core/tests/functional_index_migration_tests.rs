@@ -17,7 +17,6 @@
 //! VALID body at the trust boundary (the builder refuses these forms at
 //! `build()`; the server independently re-validates and refuses them).
 
-use shamir_query_types::read::OpSlot;
 use crate::access::Actor;
 use crate::engine::repo::{BoxRepoFactory, RepoConfig};
 use crate::query::batch::{BatchError, BatchResponse};
@@ -34,6 +33,7 @@ use shamir_query_types::admin::types::schema_migration::{
 };
 use shamir_query_types::admin::CreateIndexOp;
 use shamir_query_types::batch::BatchOp;
+use shamir_query_types::read::OpSlot;
 
 use super::super::admin_dispatch::ShamirAdminExecutor;
 

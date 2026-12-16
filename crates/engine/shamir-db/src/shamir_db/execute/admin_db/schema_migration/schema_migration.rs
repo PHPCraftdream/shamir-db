@@ -187,8 +187,8 @@ fn typed_status(outcome: StatusOutcome<'_>) -> QueryResult {
                     fence_generation,
                     applied,
                 },
-            )),
-        )],
+            ),
+        ))],
         ..QueryResult::default()
     }
 }

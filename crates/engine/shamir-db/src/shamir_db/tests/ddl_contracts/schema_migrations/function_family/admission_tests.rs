@@ -1,6 +1,6 @@
-use shamir_query_types::read::OpSlot;
 use shamir_query_builder::{batch::Batch, ddl, write::Insert, SchemaMigration};
 use shamir_query_types::admin::types::schema_migration::SchemaMigrationFunctionDependencies;
+use shamir_query_types::read::OpSlot;
 use shamir_types::types::{common::new_map, record_id::RecordId};
 
 use super::helpers::{

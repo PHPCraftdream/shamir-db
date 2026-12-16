@@ -440,9 +440,7 @@ impl<'a> QueryRunner<'a> {
                         self.scope.cancel_handle().cloned(),
                     )
                     .await?;
-                    crate::query::batch::receipts::attach(
-                        wr, interner, receipt,
-                    )
+                    crate::query::batch::receipts::attach(wr, interner, receipt)
                 })
                 .await;
             }
@@ -651,9 +649,7 @@ impl<'a> QueryRunner<'a> {
                         self.scope.cancel_handle().cloned(),
                     )
                     .await?;
-                    crate::query::batch::receipts::attach(
-                        wr, interner, receipt,
-                    )
+                    crate::query::batch::receipts::attach(wr, interner, receipt)
                 })
                 .await;
             }

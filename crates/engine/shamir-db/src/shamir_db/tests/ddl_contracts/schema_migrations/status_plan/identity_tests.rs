@@ -1,4 +1,3 @@
-use shamir_query_types::read::OpSlot;
 use crate::access::ResourceMeta;
 use crate::shamir_db::system_store::{
     DatabaseIdentity, JournalEventKind, SchemaMigrationStep, SystemStoreConfig,
@@ -8,6 +7,7 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_types::admin::types::schema_migration::{
     SchemaMigrationStatusRequest, SchemaMigrationTarget,
 };
+use shamir_query_types::read::OpSlot;
 use shamir_types::types::value::QueryValue;
 use std::str::FromStr;
 use std::time::Duration;

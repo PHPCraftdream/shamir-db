@@ -10,7 +10,6 @@
 //!    (clear error, not a silent wrong index).
 //! 4. A built-in scalar still resolves unchanged (user layer empty → builtin).
 
-use shamir_query_types::read::OpSlot;
 use shamir_funclib::registry::{arg_str, v_str, FnEntry};
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl::create_index;
@@ -18,6 +17,7 @@ use shamir_query_builder::filter::eq;
 use shamir_query_builder::val::{func, lit};
 use shamir_query_builder::write::{doc, insert};
 use shamir_query_builder::Query;
+use shamir_query_types::read::OpSlot;
 
 use crate::engine::repo::repo_types::BoxRepoFactory;
 use crate::engine::repo::RepoConfig;

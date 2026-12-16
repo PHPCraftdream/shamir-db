@@ -1,12 +1,12 @@
 //! Tests for ShamirDb::flush_all — draining repo MemBuffers on graceful
 //! shutdown so buffered commits survive a drop-and-reopen cycle.
 
-use shamir_query_types::read::OpSlot;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::doc;
 use shamir_query_builder::write;
 #[cfg(feature = "fjall")]
 use shamir_query_builder::Query;
+use shamir_query_types::read::OpSlot;
 
 use crate::engine::repo::{BoxRepoFactory, RepoConfig};
 use crate::engine::table::TableConfig;

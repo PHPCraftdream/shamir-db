@@ -2,7 +2,6 @@
 //! replication destination fail closed; status/DESCRIBE stay readable;
 //! healthy and non-replicated repos are unaffected.
 
-use shamir_query_types::read::OpSlot;
 use super::validation::assert_absent_quarantined;
 use crate::engine::repo::repo_types::BoxRepoFactory;
 use crate::engine::repo::RepoConfig;
@@ -22,6 +21,7 @@ use shamir_query_builder::write::insert;
 use shamir_query_builder::Query;
 use shamir_query_types::admin::{ReplDirection, ReplMode};
 use shamir_query_types::batch::{BatchError, BatchResponse};
+use shamir_query_types::read::OpSlot;
 
 /// In-memory ShamirDb with db "testdb", repos "main" + "side" (each with a
 /// "users" table).

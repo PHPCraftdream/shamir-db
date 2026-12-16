@@ -4,8 +4,6 @@
 //! survive a `ShamirDb` restart when the system store is durable, and that
 //! explicit `engine: "in_memory"` remains ephemeral even in a durable home.
 
-#[cfg(feature = "fjall")]
-use shamir_query_types::read::OpSlot;
 use shamir_query_builder::batch::Batch;
 #[cfg(feature = "fjall")]
 use shamir_query_builder::ddl;
@@ -15,6 +13,8 @@ use shamir_query_builder::doc;
 use shamir_query_builder::write;
 #[cfg(feature = "fjall")]
 use shamir_query_builder::Query;
+#[cfg(feature = "fjall")]
+use shamir_query_types::read::OpSlot;
 
 #[cfg(feature = "fjall")]
 use crate::shamir_db::SystemStoreConfig;

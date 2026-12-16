@@ -19,10 +19,10 @@
 //! Uses the real `Batch`/`ddl::{drop_index,rename_index}` builder API,
 //! mirroring `p1065_ddl_status_contract_tests.rs`'s structure/API-usage style.
 
-use shamir_query_types::read::OpSlot;
 use shamir_engine::table::ddl_op_log;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
+use shamir_query_types::read::OpSlot;
 use shamir_query_types::read::{DdlOpKind, DdlOpState};
 use shamir_types::types::record_id::RecordId;
 

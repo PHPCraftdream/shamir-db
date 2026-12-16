@@ -2,7 +2,6 @@
 //! coded guard errors), through the ADMIN DISPATCH surface
 //! (`shamir.execute(...)` + `err.code()`).
 
-use shamir_query_types::read::OpSlot;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl::{
     drop_db, drop_repo, drop_subscription, rename_repo, repl_scope, replication_profile,
@@ -12,6 +11,7 @@ use shamir_query_builder::doc;
 use shamir_query_builder::Query;
 use shamir_query_types::admin::{ReplDirection, ReplMode};
 use shamir_query_types::batch::{BatchError, BatchResponse};
+use shamir_query_types::read::OpSlot;
 
 use crate::engine::repo::repo_types::BoxRepoFactory;
 use crate::engine::repo::RepoConfig;

@@ -4,7 +4,6 @@
 //! through `DbTableResolver::resolve_unfenced`, so the fence must not break
 //! ordinary writes on the parent.
 
-use shamir_query_types::read::OpSlot;
 use crate::access::{Actor, ResourceMeta};
 use crate::shamir_db::shamir_db::catalog::validate_catalogue_db_names;
 use crate::shamir_db::shamir_db::{database_name_refusal_rule, is_reserved_db_name};
@@ -16,6 +15,7 @@ use shamir_query_builder::filter;
 use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
 use shamir_query_builder::write::UpdateReturnMode;
+use shamir_query_types::read::OpSlot;
 use shamir_types::mpack;
 use shamir_types::types::common::new_map;
 use shamir_types::types::record_id::RecordId;

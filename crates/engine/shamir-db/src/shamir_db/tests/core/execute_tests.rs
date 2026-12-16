@@ -1,10 +1,10 @@
 //! End-to-end tests for `ShamirDb::execute`.
 
-use shamir_query_types::read::OpSlot;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::filter::eq;
 use shamir_query_builder::write::{delete, doc, insert, update, UpdateReturnMode};
 use shamir_query_builder::Query;
+use shamir_query_types::read::OpSlot;
 
 use crate::engine::repo::repo_types::BoxRepoFactory;
 use crate::engine::repo::RepoConfig;

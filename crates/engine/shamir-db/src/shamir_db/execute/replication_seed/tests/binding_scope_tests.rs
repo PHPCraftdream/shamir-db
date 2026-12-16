@@ -4,7 +4,6 @@
 //! destination keeps serving its actual data, and overlapping quarantines
 //! clear independently.
 
-use shamir_query_types::read::OpSlot;
 use shamir_query_builder::batch::Batch;
 #[cfg(unix)]
 use shamir_query_builder::ddl::alter_subscription;
@@ -13,6 +12,7 @@ use shamir_query_builder::doc;
 use shamir_query_builder::Query;
 use shamir_query_types::admin::{ReplDirection, ReplMode};
 use shamir_query_types::batch::{BatchError, BatchResponse};
+use shamir_query_types::read::OpSlot;
 
 use crate::engine::repo::repo_types::BoxRepoFactory;
 use crate::engine::repo::RepoConfig;

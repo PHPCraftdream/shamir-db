@@ -5,12 +5,12 @@
 //! Fjall directory reopen helper (the `reinit_with_retry` pattern of the
 //! system metadata fixtures).
 
-use shamir_query_types::read::OpSlot;
 use shamir_query_builder::batch::Batch;
 use shamir_query_types::admin::types::schema_migration::{
     SchemaMigrationApplyRequest, SchemaMigrationBody, SchemaMigrationPredecessor,
     SchemaMigrationStatusRequest, SchemaMigrationSubmission, SchemaMigrationTarget,
 };
+use shamir_query_types::read::OpSlot;
 use shamir_types::access::{Actor, ResourceMeta, ResourcePath};
 use std::time::Duration;
 

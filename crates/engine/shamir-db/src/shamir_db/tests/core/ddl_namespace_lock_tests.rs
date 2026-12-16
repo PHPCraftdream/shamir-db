@@ -1,4 +1,3 @@
-use shamir_query_types::read::OpSlot;
 use crate::access::ResourceMeta;
 use crate::engine::repo::{BoxRepoFactory, RepoConfig};
 use crate::engine::table::TableConfig;
@@ -7,6 +6,7 @@ use crate::shamir_db::ShamirDb;
 use crate::types::value::QueryValue;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
+use shamir_query_types::read::OpSlot;
 
 async fn fixture() -> ShamirDb {
     ShamirDb::init_memory().await.unwrap()

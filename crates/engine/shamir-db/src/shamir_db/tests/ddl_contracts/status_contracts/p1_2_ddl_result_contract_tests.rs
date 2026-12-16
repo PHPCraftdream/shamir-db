@@ -10,9 +10,9 @@
 //!   dispatch site (`handle_drop_index`), not just at the lower engine
 //!   layer `p1051_op_id_uniqueness_tests.rs` (shamir-engine) already covers.
 
-use shamir_query_types::read::OpSlot;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
+use shamir_query_types::read::OpSlot;
 use shamir_types::types::record_id::RecordId;
 
 use crate::engine::repo::repo_types::BoxRepoFactory;

@@ -148,9 +148,7 @@ async fn f4b_nontx_insert_crash_recovery() {
 
         let interner = tbl.interner().get().await.unwrap();
         interner.touch_ind("name").unwrap();
-        let scope = TblScope {
-            interner,
-        };
+        let scope = TblScope { interner };
         let op = write::insert("t")
             .row(doc().set("name", "nontx_durable").unwrap())
             .build(&scope)
@@ -253,9 +251,7 @@ async fn c5_implicit_insert_new_field_recovers_with_preserved_id() {
         // "c5_fresh_field" is guaranteed new to the table's interner.
         let interner = tbl.interner().get().await.unwrap();
         interner.touch_ind("c5_fresh_field").unwrap();
-        let scope = TblScope {
-            interner,
-        };
+        let scope = TblScope { interner };
         let op = write::insert("t")
             .row(doc().set("c5_fresh_field", "v").unwrap())
             .build(&scope)

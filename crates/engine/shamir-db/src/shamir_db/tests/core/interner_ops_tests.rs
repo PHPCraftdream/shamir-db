@@ -2,10 +2,10 @@
 //! (Stage 5d). Ops are built via the query-builder and executed through
 //! the real pipeline (msgpack → BatchOp → admin executor).
 
-use shamir_query_types::read::OpSlot;
 use shamir_collections::TFxMap;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
+use shamir_query_types::read::OpSlot;
 use shamir_storage::types::Repo;
 use shamir_types::core::interner::InternerQuota;
 use shamir_types::types::value::QueryValue;

@@ -3,7 +3,6 @@
 //! replacement, same-name recreation, terminal flush failures, and
 //! DROP/RENAME of bound destinations (facade-level guards).
 
-use shamir_query_types::read::OpSlot;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl::{
     alter_subscription, drop_db, drop_replication_profile, drop_repo, drop_subscription,
@@ -13,6 +12,7 @@ use shamir_query_builder::doc;
 use shamir_query_builder::Query;
 use shamir_query_types::admin::{ReplDirection, ReplMode};
 use shamir_query_types::batch::{BatchError, BatchResponse};
+use shamir_query_types::read::OpSlot;
 use shamir_types::mpack;
 
 use crate::access::Actor;
