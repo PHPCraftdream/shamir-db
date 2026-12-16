@@ -45,10 +45,19 @@ async fn setup() -> ShamirDb {
     db
 }
 
-async fn exec_set_schema(db: &ShamirDb, rules: Vec<ddl::FieldBuilder>) -> Result<(), String> {
-    let rules: Vec<_> = rules.into_iter().map(|b| b.build()).collect();
+async fn exec_set_schema(
+    db: &ShamirDb,
+    rules: Vec<ddl::FieldBuilder>,
+    rule_fields: &[&str],
+) -> Result<(), String> {
+    let scope = field_scope(db, "testdb", "main", rule_fields).await;
+    let rules: Vec<_> = rules
+        .into_iter()
+        .map(|b| b.build(scope.resolver.as_ref()).expect("build field rule"))
+        .collect();
     let mut b = Batch::new();
     b.id(1);
+    b.scopes([scope.scope.clone()]);
     b.set_table_schema("ss", ddl::set_table_schema("events").rules(rules));
     db.execute(
         "testdb",
@@ -85,13 +94,18 @@ async fn try_update_autocommit(
     filter_val: &str,
     set_map: QueryValue,
 ) -> Result<(), String> {
+    let upd_scope = field_scope(db, "testdb", "main", &[filter_key]).await;
+    let filter =
+        eq(upd_scope.resolver.as_ref(), filter_key, filter_val).expect("lower update filter");
     let mut b = Batch::new();
     b.id(1);
+    b.scopes([upd_scope.scope.clone()]);
     b.try_update(
         "upd",
         update("events")
-            .where_(eq(filter_key, filter_val))
-            .set(set_map),
+            .scoped(upd_scope.resolver.clone())
+            .where_(filter)
+            .set(record_doc(&set_map)),
     )
     .unwrap();
     db.execute(
@@ -149,6 +163,7 @@ async fn insert_stamps_created_at_and_updated_at() {
             ddl::field(["created_at"]).int().auto_now_add(),
             ddl::field(["updated_at"]).int().auto_now(),
         ],
+        &["name", "created_at", "updated_at"],
     )
     .await
     .expect("set_table_schema should succeed");
@@ -209,6 +224,7 @@ async fn update_stamps_only_updated_at_preserves_created_at() {
             ddl::field(["created_at"]).int().auto_now_add(),
             ddl::field(["updated_at"]).int().auto_now(),
         ],
+        &["name", "created_at", "updated_at"],
     )
     .await
     .expect("set_table_schema should succeed");
@@ -282,6 +298,7 @@ async fn auto_now_overwrites_caller_supplied_updated_at() {
             ddl::field(["name"]).string().required(),
             ddl::field(["updated_at"]).int().auto_now(),
         ],
+        &["name", "updated_at"],
     )
     .await
     .expect("set_table_schema should succeed");
@@ -322,6 +339,7 @@ async fn auto_now_add_preserves_explicit_created_at() {
             ddl::field(["name"]).string().required(),
             ddl::field(["created_at"]).int().auto_now_add(),
         ],
+        &["name", "created_at"],
     )
     .await
     .expect("set_table_schema should succeed");

@@ -13,7 +13,7 @@ use shamir_db::shamir_db::SystemStoreConfig;
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 
-use crate::scope_util::{field_scope, record_doc, record_field_names};
+use crate::scope_util::{field_scope, record_doc, record_field_names, RepoScope};
 use shamir_query_builder::ddl;
 use shamir_query_builder::filter::eq;
 use shamir_query_builder::write::{insert, update};
@@ -55,10 +55,16 @@ async fn exec_set_schema(
     table: &str,
     rules: Vec<ddl::FieldBuilder>,
     expected_version: Option<u64>,
+    rule_fields: &[&str],
 ) -> Result<QueryValue, String> {
-    let rules: Vec<_> = rules.into_iter().map(|b| b.build()).collect();
+    let scope = field_scope(db, db_name, "main", rule_fields).await;
+    let rules: Vec<_> = rules
+        .into_iter()
+        .map(|b| b.build(scope.resolver.as_ref()).expect("build field rule"))
+        .collect();
     let mut b = Batch::new();
     b.id(1);
+    b.scopes([scope.scope.clone()]);
     let mut builder = ddl::set_table_schema(table).rules(rules);
     if let Some(v) = expected_version {
         builder = builder.expected_version(v);
@@ -71,7 +77,10 @@ async fn exec_set_schema(
         )
         .await
         .map_err(|e| e.to_string())?;
-    Ok(resp.results[alias].records[0].as_value().as_ref().clone())
+    Ok(resp.results[&OpSlot(0)].records[0]
+        .as_value()
+        .as_ref()
+        .clone())
 }
 
 /// Insert a record in a **transactional** batch (so ValidatorDb is wired
@@ -104,7 +113,7 @@ async fn try_insert_tx(
     if let Some(ref tx_info) = resp.transaction {
         if !tx_info.is_committed() {
             if let Some(ref reason) = tx_info.reason {
-                return Err(reason.clone());
+                return Err(format!("{reason:?}"));
             }
             return Err("transaction aborted (no reason)".into());
         }
@@ -151,7 +160,7 @@ async fn try_update_tx(
     if let Some(ref tx_info) = resp.transaction {
         if !tx_info.is_committed() {
             if let Some(ref reason) = tx_info.reason {
-                return Err(reason.clone());
+                return Err(format!("{reason:?}"));
             }
             return Err("transaction aborted (no reason)".into());
         }
@@ -277,6 +286,7 @@ async fn apply_combined_schema(db: &ShamirDb) {
             ddl::field(["badge"]).string().required().unique(),
         ],
         None,
+        &["name", "dept_id", "badge"],
     )
     .await;
     assert!(

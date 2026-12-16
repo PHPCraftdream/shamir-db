@@ -64,10 +64,16 @@ async fn exec_set_schema(
     table: &str,
     rules: Vec<ddl::FieldBuilder>,
     expected_version: Option<u64>,
+    rule_fields: &[&str],
 ) -> Result<QueryValue, String> {
-    let rules: Vec<_> = rules.into_iter().map(|b| b.build()).collect();
+    let scope = field_scope(db, db_name, "main", rule_fields).await;
+    let rules: Vec<_> = rules
+        .into_iter()
+        .map(|b| b.build(scope.resolver.as_ref()).expect("build field rule"))
+        .collect();
     let mut b = Batch::new();
     b.id(1);
+    b.scopes([scope.scope.clone()]);
     let mut builder = ddl::set_table_schema(table).rules(rules);
     if let Some(v) = expected_version {
         builder = builder.expected_version(v);
@@ -80,7 +86,10 @@ async fn exec_set_schema(
         )
         .await
         .map_err(|e| e.to_string())?;
-    Ok(resp.results[alias].records[0].as_value().as_ref().clone())
+    Ok(resp.results[&OpSlot(0)].records[0]
+        .as_value()
+        .as_ref()
+        .clone())
 }
 
 /// Insert a record in a **transactional** batch (so ValidatorDb is wired
@@ -118,7 +127,7 @@ async fn try_insert_tx(
     if let Some(ref tx_info) = resp.transaction {
         if !tx_info.is_committed() {
             if let Some(ref reason) = tx_info.reason {
-                return Err(reason.clone());
+                return Err(format!("{reason:?}"));
             }
             return Err("transaction aborted (no reason)".into());
         }
@@ -169,7 +178,7 @@ async fn try_insert_tx_two_stmts(
     if let Some(ref tx_info) = resp.transaction {
         if !tx_info.is_committed() {
             if let Some(ref reason) = tx_info.reason {
-                return Err(reason.clone());
+                return Err(format!("{reason:?}"));
             }
             return Err("transaction aborted (no reason)".into());
         }
@@ -244,11 +253,16 @@ async fn seed_with_index(db: &ShamirDb) {
     .unwrap();
 
     // Create an index on users.email.
+    let scope = field_scope(db, "testdb", "main", &["email"]).await;
     let mut b = Batch::new();
     b.id(2);
+    b.scopes([scope.scope.clone()]);
     b.create_index(
         "idx",
-        ddl::create_index("email_idx", "users").field("email"),
+        ddl::create_index("email_idx", "users")
+            .field("email")
+            .build(scope.resolver.as_ref())
+            .expect("build create_index"),
     );
     db.execute(
         "testdb",
@@ -277,6 +291,7 @@ async fn unique_accept_new_reject_duplicate() {
             ddl::field(["email"]).string().required().unique(),
         ],
         None,
+        &["name", "email"],
     )
     .await;
     assert!(
@@ -366,6 +381,7 @@ async fn unique_without_index_rejected_at_ddl() {
         "users",
         vec![ddl::field(["email"]).string().required().unique()],
         None,
+        &["email"],
     )
     .await;
     assert!(
@@ -398,6 +414,7 @@ async fn unique_batch_duplicate_within_tx() {
             ddl::field(["email"]).string().required().unique(),
         ],
         None,
+        &["name", "email"],
     )
     .await;
     assert!(result.is_ok());
@@ -454,6 +471,7 @@ async fn unique_survives_durable_reopen() {
                 ddl::field(["email"]).string().required().unique(),
             ],
             None,
+            &["name", "email"],
         )
         .await;
         assert!(result.is_ok());
@@ -560,6 +578,7 @@ async fn unique_null_bypass_allows_multiple_nulls() {
             ddl::field(["email"]).string().nullable().unique(),
         ],
         None,
+        &["name", "email"],
     )
     .await;
     assert!(
@@ -617,6 +636,7 @@ async fn unique_update_skip_if_unchanged() {
             ddl::field(["email"]).string().required().unique(),
         ],
         None,
+        &["name", "email"],
     )
     .await;
     assert!(
@@ -656,7 +676,7 @@ async fn unique_update_skip_if_unchanged() {
     let mut b = Batch::new();
     b.id(1);
     b.transactional();
-    let scope = field_scope(db, "testdb", "main", &["email", "name"]).await;
+    let scope = field_scope(&db, "testdb", "main", &["email", "name"]).await;
     b.scopes([scope.scope.clone()]);
     b.try_update(
         "upd",
@@ -709,6 +729,7 @@ async fn unique_autocommit_enforcement() {
             ddl::field(["email"]).string().required().unique(),
         ],
         None,
+        &["name", "email"],
     )
     .await;
     assert!(
@@ -784,11 +805,17 @@ async fn unique_bare_index_without_rule_rejects_duplicate() {
 
     // Create a UNIQUE index on items.sku — but do NOT set a schema unique
     // rule (no set_table_schema call at all).
+    let scope = field_scope(&db, "testdb", "main", &["sku"]).await;
     let mut b = Batch::new();
     b.id(2);
+    b.scopes([scope.scope.clone()]);
     b.create_index(
         "idx",
-        ddl::create_index("sku_idx", "items").field("sku").unique(),
+        ddl::create_index("sku_idx", "items")
+            .field("sku")
+            .unique()
+            .build(scope.resolver.as_ref())
+            .expect("build create_index"),
     );
     let resp = db
         .execute(
