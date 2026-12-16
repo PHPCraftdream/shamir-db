@@ -1,7 +1,5 @@
 //! Tests for per-request durability levels (v1: `buffered` vs `synced`).
 
-#[cfg(feature = "fjall")]
-use shamir_query_types::read::OpSlot;
 use shamir_query_builder::batch::{Batch, Durability};
 #[cfg(feature = "fjall")]
 use shamir_query_builder::doc;
@@ -9,11 +7,15 @@ use shamir_query_builder::doc;
 use shamir_query_builder::write;
 #[cfg(feature = "fjall")]
 use shamir_query_builder::Query;
+#[cfg(feature = "fjall")]
+use shamir_query_types::read::OpSlot;
 
 #[cfg(feature = "fjall")]
 use crate::engine::repo::{BoxRepoFactory, RepoConfig};
 #[cfg(feature = "fjall")]
 use crate::engine::table::TableConfig;
+#[cfg(feature = "fjall")]
+use crate::shamir_db::execute::core::tests::dict_scope::field_scope;
 #[cfg(feature = "fjall")]
 use crate::shamir_db::SystemStoreConfig;
 #[cfg(feature = "fjall")]
@@ -58,13 +60,17 @@ async fn synced_batch_survives_immediate_drop() {
         let mut b = Batch::new();
         b.id(1);
         b.durability(Durability::Synced);
-        b.insert(
+        let rs = field_scope(&shamir, "appdb", "data", &["name", "qty"]).await;
+        b.scopes([rs.scope]);
+        b.try_insert(
             "ins",
             write::Insert::with_repo("data", "items").row(doc! {
                 "name" => "widget",
                 "qty" => 42,
             }),
-        );
+            &*rs.resolver,
+        )
+        .expect("fixture insert build");
         let insert = b.to_request_via_msgpack().expect("batch request encoding");
         let resp = shamir.execute("appdb", &insert).await.unwrap();
         assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
@@ -77,7 +83,13 @@ async fn synced_batch_survives_immediate_drop() {
 
     let mut b = Batch::new();
     b.id(2);
-    b.query("r", Query::with_repo("data", "items"));
+    let rs = field_scope(&shamir, "appdb", "data", &["name", "qty"]).await;
+    b.scopes([rs.scope]);
+    b.try_query(
+        "r",
+        Query::with_repo("data", "items").with_scope(rs.resolver),
+    )
+    .expect("fixture query build");
     let read = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = shamir.execute("appdb", &read).await.unwrap();
     let records = &resp.results[&OpSlot(1)].records;
@@ -119,13 +131,17 @@ async fn buffered_batch_executes_successfully() {
     // durability absent → buffered (default).
     let mut b = Batch::new();
     b.id(1);
-    b.insert(
+    let rs = field_scope(&shamir, "appdb", "data", &["name", "qty"]).await;
+    b.scopes([rs.scope]);
+    b.try_insert(
         "ins",
         write::Insert::with_repo("data", "items").row(doc! {
             "name" => "widget",
             "qty" => 42,
         }),
-    );
+        &*rs.resolver,
+    )
+    .expect("fixture insert build");
     let insert = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = shamir.execute("appdb", &insert).await.unwrap();
     assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);

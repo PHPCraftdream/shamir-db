@@ -296,30 +296,28 @@ async fn migration_history(db: &ShamirDb) -> crate::shamir_db::system_store::Mig
 async fn preinsert_rows(db: &ShamirDb, scope: &RepoScope) {
     let mut b = Batch::new();
     b.id(1);
-    b.insert(
+    b.try_insert(
         "w1",
-        insert("posts")
-            .row(doc! {
-                "name" => "Alice@FOO.com",
-                "loud" => "école",
-                "pad" => "  hi  ",
-                "label" => "héllo",
-            })
-            .build(scope.resolver.as_ref())
-            .unwrap(),
-    );
-    b.insert(
+        insert("posts").row(doc! {
+            "name" => "Alice@FOO.com",
+            "loud" => "école",
+            "pad" => "  hi  ",
+            "label" => "héllo",
+        }),
+        scope.resolver.as_ref(),
+    )
+    .expect("insert build");
+    b.try_insert(
         "w2",
-        insert("posts")
-            .row(doc! {
-                "name" => "BOB@bar.org",
-                "loud" => "quiet",
-                "pad" => "padded",
-                "label" => "xyz",
-            })
-            .build(scope.resolver.as_ref())
-            .unwrap(),
-    );
+        insert("posts").row(doc! {
+            "name" => "BOB@bar.org",
+            "loud" => "quiet",
+            "pad" => "padded",
+            "label" => "xyz",
+        }),
+        scope.resolver.as_ref(),
+    )
+    .expect("insert build");
     b.scopes([scope.scope.clone()]);
     let request = b.to_request_via_msgpack().expect("batch request encoding");
     bounded(db.execute_as(Actor::System, "testdb", &request))
@@ -339,7 +337,8 @@ async fn query_computed(
         .where_(computed(scope.resolver.as_ref(), expr_op, field, "eq", value).unwrap());
     let mut b = Batch::new();
     b.id(2);
-    b.query("q", query);
+    b.try_query("q", query.with_scope(scope.resolver.clone()))
+        .expect("query build");
     let request = b.to_request_via_msgpack().expect("batch request encoding");
     bounded(db.execute_as(Actor::System, "testdb", &request))
         .await

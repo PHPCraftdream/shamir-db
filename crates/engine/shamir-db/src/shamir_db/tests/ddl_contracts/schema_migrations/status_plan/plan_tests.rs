@@ -18,8 +18,19 @@ use shamir_query_builder::application_schema_status;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::batch::IntoBatchOp;
 use shamir_query_builder::ddl;
+use shamir_query_builder::dict::{FieldResolver as _, LocalFieldDictionary};
 use shamir_query_builder::SchemaMigration;
 use shamir_query_builder::{filter, write};
+use shamir_query_types::read::FieldId;
+
+/// A minimal resolver carrying only the fixture field `name` (id 1): the
+/// typed-refusal fixtures below need a *built* op, never a served one.
+fn mini_dict() -> LocalFieldDictionary {
+    let mut d = LocalFieldDictionary::new();
+    d.touch("name", FieldId::new(1).expect("nonzero fixture id"))
+        .expect("fixture dictionary touch");
+    d
+}
 use shamir_query_types::admin::types::schema_migration::{
     protocol::SchemaMigrationOperationKind, SchemaMigrationApplyRequest, SchemaMigrationBody,
     SchemaMigrationOp, SchemaMigrationPlanRequest, SchemaMigrationPredecessor,
@@ -678,7 +689,8 @@ fn dml_operations_cannot_enter_a_schema_migration_body() {
     // typed refusal is not an artifact of a malformed fixture.
     let insert = write::insert("items_2")
         .row(write::doc().set("name", "Alice").expect("literal field"))
-        .build();
+        .build(&mini_dict())
+        .expect("fixture insert build");
     let error = SchemaMigrationOp::try_from(insert.into_batch_op())
         .expect_err("a builder-built insert must be refused by the typed model");
     assert!(
@@ -687,7 +699,7 @@ fn dml_operations_cannot_enter_a_schema_migration_body() {
     );
 
     let update = write::update("items_2")
-        .where_(filter::eq("name", "Alice"))
+        .where_(filter::eq(&mini_dict(), "name", "Alice").expect("fixture eq"))
         .set(write::doc().set("name", "Bob").expect("literal field"))
         .build()
         .expect("builder-built update op");

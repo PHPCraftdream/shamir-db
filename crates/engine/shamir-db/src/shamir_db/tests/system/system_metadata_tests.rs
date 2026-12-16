@@ -1,5 +1,3 @@
-#[cfg(feature = "fjall")]
-use shamir_query_types::read::OpSlot;
 use shamir_query_builder::batch::Batch;
 #[cfg(feature = "fjall")]
 use shamir_query_builder::doc;
@@ -7,9 +5,12 @@ use shamir_query_builder::doc;
 use shamir_query_builder::write;
 #[cfg(feature = "fjall")]
 use shamir_query_builder::Query;
+#[cfg(feature = "fjall")]
+use shamir_query_types::read::OpSlot;
 
 use crate::engine::repo::{BoxRepoFactory, RepoConfig};
 use crate::engine::table::TableConfig;
+use crate::shamir_db::execute::core::tests::dict_scope::field_scope;
 use crate::shamir_db::ShamirDb;
 #[cfg(feature = "fjall")]
 use crate::shamir_db::SystemStoreConfig;
@@ -147,7 +148,8 @@ async fn test_multiple_repos_persist() {
 async fn read_count(shamir: &ShamirDb, db: &str, repo: &str, table: &str) -> usize {
     let mut b = Batch::new();
     b.id(1);
-    b.query("q", Query::with_repo(repo, table));
+    b.try_query("q", Query::with_repo(repo, table))
+        .expect("fixture query build");
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = shamir.execute(db, &req).await.unwrap();
     resp.results[&OpSlot(0)].records.len()
@@ -208,13 +210,17 @@ async fn table_catalogue_survives_restart() {
         // persists interner + counter).
         let mut b = Batch::new();
         b.id(1);
-        b.insert(
+        let rs = field_scope(&shamir, "production", "data", &["name", "email"]).await;
+        b.scopes([rs.scope]);
+        b.try_insert(
             "ins",
             write::Insert::with_repo("data", "users").row(doc! {
                 "name" => "Alice",
                 "email" => "alice@example.com",
             }),
-        );
+            &*rs.resolver,
+        )
+        .expect("fixture insert build");
         let ins = b.to_request_via_msgpack().expect("batch request encoding");
         let resp = shamir.execute("production", &ins).await.unwrap();
         assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
@@ -273,12 +279,16 @@ async fn table_added_after_repo_survives_restart() {
 
         let mut b = Batch::new();
         b.id(1);
-        b.insert(
+        let rs = field_scope(&shamir, "production", "data", &["kind"]).await;
+        b.scopes([rs.scope]);
+        b.try_insert(
             "ins",
             write::Insert::with_repo("data", "events").row(doc! {
                 "kind" => "click",
             }),
-        );
+            &*rs.resolver,
+        )
+        .expect("fixture insert build");
         let ins = b.to_request_via_msgpack().expect("batch request encoding");
         shamir.execute("production", &ins).await.unwrap();
     }

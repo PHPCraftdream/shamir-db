@@ -11,9 +11,9 @@
 //! (DROP) / `TableManager::rename_index` (RENAME) refuse-on-collision guard
 //! fires.
 
-use shamir_query_types::read::OpSlot;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
+use shamir_query_types::read::OpSlot;
 use shamir_types::core::interner::TouchInd;
 
 use crate::engine::repo::repo_types::BoxRepoFactory;

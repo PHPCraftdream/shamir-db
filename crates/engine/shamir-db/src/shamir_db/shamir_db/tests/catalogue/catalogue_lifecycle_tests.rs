@@ -1,4 +1,3 @@
-use shamir_query_types::read::OpSlot;
 use crate::access::{Action, Actor, ResourceMeta, ResourcePath};
 use crate::engine::repo::{BoxRepoFactory, RepoConfig};
 use crate::engine::table::{TableConfig, TableManager};
@@ -9,6 +8,7 @@ use shamir_engine::function::{CreateFunctionOptions, FnBatch, FnCtx, Params};
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_query_types::admin::{ReplDirection, ReplMode};
+use shamir_query_types::read::OpSlot;
 use shamir_types::types::common::new_map;
 use shamir_types::types::value::QueryValue;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

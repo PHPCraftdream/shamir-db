@@ -101,7 +101,8 @@ async fn test_execute_single_read() {
     let mut b = Batch::new();
     b.id(1);
     b.scopes([scope.scope.clone()]);
-    b.query("users", Query::from("users"));
+    b.try_query("users", Query::from("users"))
+        .expect("query build");
     let req = b.to_request_via_msgpack().unwrap();
     let resp = shamir.execute("testdb", &req).await.unwrap();
 
@@ -161,7 +162,8 @@ async fn test_execute_crud_pipeline() {
         delete("users").where_(eq(scope.resolver.as_ref(), "name", "Carol").unwrap()),
     )
     .unwrap();
-    b.query("remaining", Query::from("users"));
+    b.try_query("remaining", Query::from("users"))
+        .expect("query build");
     let q3 = b.to_request_via_msgpack().unwrap();
     let resp = shamir.execute("testdb", &q3).await.unwrap();
 
@@ -291,13 +293,15 @@ async fn test_execute_multi_table_with_dependency() {
     let mut b = Batch::new();
     b.id(1);
     b.scopes([scope.scope.clone()]);
-    let vips = b.query(
-        "vips",
-        Query::from("users")
-            .with_scope(Rc::clone(&scope.resolver))
-            .where_eq("tier", "vip"),
-    );
-    b.query(
+    let vips = b
+        .try_query(
+            "vips",
+            Query::from("users")
+                .with_scope(Rc::clone(&scope.resolver))
+                .where_eq("tier", "vip"),
+        )
+        .expect("query build");
+    b.try_query(
         "vip_orders",
         Query::from("orders")
             .with_scope(Rc::clone(&scope.resolver))
@@ -310,7 +314,8 @@ async fn test_execute_multi_table_with_dependency() {
                     )
                     .unwrap(),
             ),
-    );
+    )
+    .expect("query build");
     let req = b.to_request_via_msgpack().unwrap();
 
     let resp = shamir.execute("testdb", &req).await.unwrap();
@@ -330,7 +335,7 @@ async fn test_execute_unknown_db() {
 
     let mut b = Batch::new();
     b.id(1);
-    b.query("r", Query::from("users"));
+    b.try_query("r", Query::from("users")).expect("query build");
     let req = b.to_request_via_msgpack().unwrap();
 
     let err = shamir.execute("nonexistent", &req).await.unwrap_err();
@@ -496,7 +501,8 @@ async fn test_execute_unknown_repo() {
     // Use a TableRef with a nonexistent repo (array format: ["repo", "table"])
     let mut b = Batch::new();
     b.id(1);
-    b.query("r", Query::with_repo("nonexistent", "users"));
+    b.try_query("r", Query::with_repo("nonexistent", "users"))
+        .expect("query build");
     let req = b.to_request_via_msgpack().unwrap();
 
     let err = shamir.execute("testdb", &req).await.unwrap_err();

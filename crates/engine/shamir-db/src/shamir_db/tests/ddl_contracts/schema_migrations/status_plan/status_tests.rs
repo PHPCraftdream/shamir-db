@@ -6,11 +6,11 @@
 //! (`application_schema_status`) and executed through the normal batch
 //! entry point (`execute_as` / `to_request_via_msgpack`).
 
-use shamir_query_types::read::OpSlot;
 use shamir_query_builder::batch::Batch;
 use shamir_query_types::admin::types::schema_migration::{
     SchemaMigrationStatusRequest, SchemaMigrationTarget,
 };
+use shamir_query_types::read::OpSlot;
 use shamir_types::access::{Actor, ResourceMeta, ResourcePath};
 
 use super::helpers::{body, checksum, context, rows};

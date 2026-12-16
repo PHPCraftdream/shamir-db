@@ -4,7 +4,6 @@
 //! through `DbTableResolver::resolve_unfenced`, so the fence must not break
 //! ordinary writes on the parent.
 
-use shamir_query_types::read::OpSlot;
 use crate::access::{Actor, ResourceMeta};
 use crate::shamir_db::shamir_db::catalog::validate_catalogue_db_names;
 use crate::shamir_db::shamir_db::{database_name_refusal_rule, is_reserved_db_name};
@@ -16,10 +15,16 @@ use shamir_query_builder::filter;
 use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
 use shamir_query_builder::write::UpdateReturnMode;
+use shamir_query_types::read::OpSlot;
 use shamir_types::mpack;
 use shamir_types::types::common::new_map;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
+
+#[path = "../../../execute/core/tests/dict_scope.rs"]
+mod dict_scope;
+
+use dict_scope::field_scope;
 
 #[tokio::test]
 async fn parent_update_and_delete_succeed_while_child_rename_in_doubt() {
@@ -64,12 +69,16 @@ async fn parent_update_and_delete_succeed_while_child_rename_in_doubt() {
             .expect("child FK schema activation must succeed");
 
         // Seed one parent row + one referencing child row via the public API.
+        let rs = field_scope(&db, "fk-walk", "main", &["dept_id", "name"]).await;
         let mut b = Batch::new();
         b.id(2);
-        b.insert(
+        b.scopes([rs.scope.clone()]);
+        b.try_insert(
             "ins_dept",
             write::insert("departments").row(mpack!({ "dept_id": 100, "name": "Engineering" })),
-        );
+            &*rs.resolver,
+        )
+        .unwrap();
         db.execute(
             "fk-walk",
             &b.to_request_via_msgpack().expect("batch request encoding"),
@@ -79,10 +88,13 @@ async fn parent_update_and_delete_succeed_while_child_rename_in_doubt() {
 
         let mut b = Batch::new();
         b.id(3);
-        b.insert(
+        b.scopes([rs.scope.clone()]);
+        b.try_insert(
             "ins_emp",
             write::insert("employees").row(mpack!({ "name": "Alice", "dept_id": 100 })),
-        );
+            &*rs.resolver,
+        )
+        .unwrap();
         db.execute(
             "fk-walk",
             &b.to_request_via_msgpack().expect("batch request encoding"),
@@ -121,7 +133,7 @@ async fn parent_update_and_delete_succeed_while_child_rename_in_doubt() {
         b.try_update(
             "upd_dept",
             write::update("departments")
-                .where_(filter::eq("dept_id", 100))
+                .where_(filter::eq(&*rs.resolver, "dept_id", 100).unwrap())
                 .set(doc().set("name", "Platform").unwrap())
                 .returning(UpdateReturnMode::All),
         )
@@ -143,7 +155,7 @@ async fn parent_update_and_delete_succeed_while_child_rename_in_doubt() {
         b.try_delete(
             "del_dept",
             write::delete("departments")
-                .where_(filter::eq("dept_id", 100))
+                .where_(filter::eq(&*rs.resolver, "dept_id", 100).unwrap())
                 .returning(),
         )
         .unwrap();

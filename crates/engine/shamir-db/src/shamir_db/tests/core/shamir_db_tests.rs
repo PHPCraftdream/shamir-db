@@ -1,9 +1,9 @@
-use shamir_query_types::read::OpSlot;
 use crate::engine::repo::{BoxRepoFactory, RepoConfig};
 use crate::engine::table::TableConfig;
 use crate::shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
+use shamir_query_types::read::OpSlot;
 
 /// Deterministic proof that `db_create_lock` actually brackets
 /// `handle_create_db`'s exists-check -> authorize -> create sequence.

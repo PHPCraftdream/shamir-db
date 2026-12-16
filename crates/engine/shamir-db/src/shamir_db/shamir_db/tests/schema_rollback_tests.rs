@@ -86,6 +86,8 @@ use shamir_query_builder::ddl;
 use shamir_types::mpack;
 use shamir_types::types::record_id::RecordId;
 
+use crate::shamir_db::execute::core::tests::dict_scope::field_scope;
+
 use super::super::schema_management::schema_validator_name;
 use crate::DbError;
 use crate::ShamirDb;
@@ -609,13 +611,17 @@ async fn fk_cache_reflects_restored_state_after_rolled_back_alter_elsewhere_in_r
 
     // Insert a department + a referencing employee (autocommit, real write
     // path — same shape as declarative_schema_fk_autocommit_e2e.rs).
+    let rs = field_scope(&db, "testdb", "main", &["dept_id", "name"]).await;
     let mut b = Batch::new();
     b.id(2);
-    b.insert(
+    b.scopes([rs.scope.clone()]);
+    b.try_insert(
         "ins_dept",
         shamir_query_builder::write::insert("departments")
             .row(mpack!({ "dept_id": 100, "name": "Engineering" })),
-    );
+        &*rs.resolver,
+    )
+    .unwrap();
     db.execute(
         "testdb",
         &b.to_request_via_msgpack().expect("batch request encoding"),
@@ -625,11 +631,14 @@ async fn fk_cache_reflects_restored_state_after_rolled_back_alter_elsewhere_in_r
 
     let mut b = Batch::new();
     b.id(3);
-    b.insert(
+    b.scopes([rs.scope.clone()]);
+    b.try_insert(
         "ins_emp",
         shamir_query_builder::write::insert("employees")
             .row(mpack!({ "name": "Alice", "dept_id": 100 })),
-    );
+        &*rs.resolver,
+    )
+    .unwrap();
     db.execute(
         "testdb",
         &b.to_request_via_msgpack().expect("batch request encoding"),
@@ -644,7 +653,7 @@ async fn fk_cache_reflects_restored_state_after_rolled_back_alter_elsewhere_in_r
     b.try_delete(
         "del_dept",
         shamir_query_builder::write::delete("departments")
-            .where_(shamir_query_builder::filter::eq("dept_id", 100)),
+            .where_(shamir_query_builder::filter::eq(&*rs.resolver, "dept_id", 100).unwrap()),
     )
     .unwrap();
     let pre = db
@@ -690,7 +699,7 @@ async fn fk_cache_reflects_restored_state_after_rolled_back_alter_elsewhere_in_r
     b.try_delete(
         "del_dept",
         shamir_query_builder::write::delete("departments")
-            .where_(shamir_query_builder::filter::eq("dept_id", 100)),
+            .where_(shamir_query_builder::filter::eq(&*rs.resolver, "dept_id", 100).unwrap()),
     )
     .unwrap();
     let post = db
