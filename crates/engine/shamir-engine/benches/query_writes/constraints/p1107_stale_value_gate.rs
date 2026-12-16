@@ -26,16 +26,15 @@ use std::sync::Arc;
 use bench_scale_tool::Harness;
 use shamir_engine::query::batch::{
     execute_batch as execute_batch_raw, AccessGate, AdminExecutor, Authorized, BatchError, BatchOp,
-    BatchRequest, BatchResolver, BatchResponse, FunctionInvoker, QueryEntry, ResultEncoding,
-    TableResolver,
+    BatchRequest, BatchResolver, BatchResponse, FunctionInvoker, QueryEntry, TableResolver,
 };
 use shamir_engine::query::filter::{Filter, FilterValue};
 use shamir_engine::repo::{BoxRepo, RepoInstance};
 use shamir_engine::table::{TableConfig, TableManager};
+use shamir_query_types::ops::write::ByteBuf;
 use shamir_query_types::read::{FieldId, FieldTarget, IdPath, OpSlot};
 use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::write::{DVal, InsertOp, UpdateOp};
-use shamir_query_types::ByteBuf;
 use shamir_query_types::TableRef;
 use shamir_storage::error::DbResult;
 use shamir_storage::storage_in_memory::InMemoryRepo;
@@ -210,7 +209,7 @@ fn main() {
                     return_only: None,
                     limits: Default::default(),
                     interner_epochs: Default::default(),
-                    result_encoding: ResultEncoding::default(),
+                    scopes: Vec::new(),
                 };
 
                 // Build the update request (timed)
@@ -225,7 +224,7 @@ fn main() {
 
                 let mut update_queries = new_map();
                 update_queries.insert(
-                    OpSlot(1),
+                    OpSlot(0),
                     QueryEntry {
                         op: BatchOp::Update(UpdateOp {
                             update: TableRef::new("users"),
@@ -258,7 +257,7 @@ fn main() {
                     return_only: None,
                     limits: Default::default(),
                     interner_epochs: Default::default(),
-                    result_encoding: ResultEncoding::default(),
+                    scopes: Vec::new(),
                 };
 
                 // Insert rows (setup, not timed)

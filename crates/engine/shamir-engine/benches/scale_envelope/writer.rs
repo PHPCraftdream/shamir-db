@@ -37,9 +37,9 @@ use shamir_engine::tx::IsolationLevel;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::write::{self, doc};
+use shamir_query_types::filter::FilterValue;
 use shamir_query_types::read::FieldId;
 use shamir_types::access::{AccessError, Action, Actor, ResourcePath};
-use shamir_types::types::value::QueryValue;
 
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -275,9 +275,11 @@ fn batch_request(start: u64, end: u64, scope: &dyn FieldResolver) -> Result<Batc
     // deadline; the default 30 s budget could clip a slow chunk).
     let mut op = write::insert(super::model::TABLE);
     for i in start..end {
-        let embedding: Vec<QueryValue> = (0..super::model::VECTOR_DIM)
-            .map(|d| QueryValue::F64((i as f64 + f64::from(d)).sin()))
-            .collect();
+        let embedding = FilterValue::Array(
+            (0..super::model::VECTOR_DIM)
+                .map(|d| FilterValue::Float((i as f64 + f64::from(d)).sin()))
+                .collect(),
+        );
         let d = doc()
             .set("id", i as i64)
             .map_err(|e| format!("doc id {e}"))?
@@ -287,7 +289,8 @@ fn batch_request(start: u64, end: u64, scope: &dyn FieldResolver) -> Result<Batc
             .map_err(|e| format!("doc title {e}"))?
             .set("qty", (i % 1000) as i64)
             .map_err(|e| format!("doc qty {e}"))?
-            .set_value("vec", QueryValue::List(embedding));
+            .set("vec", embedding)
+            .map_err(|e| format!("doc vec {e}"))?;
         op = op.row(d);
     }
     let _ = b

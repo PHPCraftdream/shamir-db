@@ -132,8 +132,11 @@ fn golden_value_compare_read_shape_is_pinned() {
     assert_eq!(folded.to_hex(), "ed003f45996653fa69dc7b2be1af78af");
 }
 
+/// FK1: field paths fold their numeric IDs, so distinct (even unregistered)
+/// IDs fold to DISTINCT keys — an unknown ID never collapses into another
+/// shape, and the fold never interns a spelling for it.
 #[test]
-fn unknown_fields_collapse_and_never_intern() {
+fn unknown_ids_fold_distinct_and_never_intern() {
     let interner = Interner::default();
     let before = interner.len();
     let mut keys = Vec::new();
@@ -146,7 +149,10 @@ fn unknown_fields_collapse_and_never_intern() {
         keys.push(key(&query, &interner));
         assert!(interner.get_ind(&format!("missing_{index}")).is_none());
     }
-    assert!(keys.windows(2).all(|pair| pair[0] == pair[1]));
+    assert!(
+        keys.windows(2).all(|pair| pair[0] != pair[1]),
+        "distinct numeric IDs must fold to distinct shape keys"
+    );
     assert_eq!(interner.len(), before);
 }
 
@@ -195,10 +201,11 @@ fn update_set_keys_fold_in_map_insertion_order_without_values() {
     );
 }
 
-/// Kills the mutant that interns an unknown `set` key (and the one that emits a
-/// per-key unknown tag instead of the single `tag(1)`).
+/// FK1: `set` keys fold their numeric IDs, so distinct (even unregistered)
+/// IDs fold to DISTINCT keys — a mutant that interns an unknown `set` key
+/// (or drops the key entirely) fails the `assert_ne!` below.
 #[test]
-fn update_set_unknown_keys_collapse_and_never_intern() {
+fn update_set_unknown_ids_fold_distinct_and_never_intern() {
     let interner = Interner::default();
     let before = interner.len();
     let first = {
@@ -211,7 +218,10 @@ fn update_set_unknown_keys_collapse_and_never_intern() {
         fields.insert(FieldId::new(10_001).unwrap(), DVal::Int(2));
         update_key(update_with(fields), &interner)
     };
-    assert_eq!(first, second, "unknown set keys collapse to one tag");
+    assert_ne!(
+        first, second,
+        "distinct set IDs fold to distinct shape keys"
+    );
     assert_eq!(interner.len(), before, "the fold never interns a set key");
     assert!(interner.get_ind("missing_alpha").is_none());
     assert!(interner.get_ind("missing_beta").is_none());
@@ -233,6 +243,7 @@ fn golden_read_shape_with_a_field_reference_is_pinned() {
         value: FilterValue::Int(5),
     });
     let folded = ShapeKey::fold(&BatchOp::Read(query), "orders", &interner);
-    // Derived from the independent shape-key script output.
-    assert_eq!(folded.to_hex(), "b8818a61a47c1af2509e381f0fd74624");
+    // Derived from the independent shape-key script output (FK1: the fold
+    // carries the resolved numeric field id, here 1 for `age`).
+    assert_eq!(folded.to_hex(), "c9dd27e32567849561d2b44c2c867c0e");
 }

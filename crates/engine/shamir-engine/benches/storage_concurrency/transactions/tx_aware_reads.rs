@@ -8,6 +8,7 @@
 //! ranking dispatch. Do NOT patch its semantics or relax the output oracle:
 //! an assertion failure is measurement-blocked, never a timing comparison.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use bench_scale_tool::Harness;
@@ -15,7 +16,7 @@ use shamir_engine::query::filter::FilterContext;
 use shamir_engine::query::read::QueryResult;
 use shamir_engine::repo::{BoxRepo, RepoInstance};
 use shamir_engine::table::{TableConfig, TableManager};
-use shamir_query_builder::dict::{FieldResolver as _, LocalFieldDictionary};
+use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::{ddl, filter, select, Query};
 use shamir_query_types::batch::BatchOp;
 use shamir_query_types::read::{FieldId, ReadQuery};
@@ -126,54 +127,57 @@ fn main() {
                         move || {
                             async move {
                                 let (repo, table) = fixture(n, vector).await;
+                                // All selections also project `physical_id`,
+                                // so the dictionary must contain its spelling.
                                 let scope = dict_scope(
                                     &table,
                                     if vector {
-                                        &["ordinal", "embedding"]
+                                        &["ordinal", "embedding", "physical_id"]
                                     } else {
-                                        &["ordinal"]
+                                        &["ordinal", "physical_id"]
                                     },
                                 )
                                 .await;
+                                // FK1: every query is explicitly scoped to the
+                                // bench dictionary; unknown spellings refuse.
+                                let scope_rc: Rc<dyn FieldResolver> = Rc::new(scope);
+                                let build = |q: Query| {
+                                    q.build()
+                                        .expect("bench query lowers through the dictionary scope")
+                                };
                                 let query = match class {
-                                    "point" => Query::from("items")
-                                        .select(["ordinal", "physical_id"])
-                                        .build()
-                                        .filter(
-                                            filter::eq(
-                                                &scope,
-                                                "ordinal",
-                                                i64::try_from(n).unwrap(),
-                                            )
-                                            .unwrap(),
-                                        ),
-                                    "range" => Query::from("items")
-                                        .select(["ordinal", "physical_id"])
-                                        .build()
-                                        .filter(
-                                            filter::gte(
-                                                &scope,
-                                                "ordinal",
-                                                i64::try_from(n / 2).unwrap(),
-                                            )
-                                            .unwrap(),
-                                        ),
-                                    "count" => Query::from("items")
-                                        .select([select::count_all("answer")])
-                                        .build(),
-                                    _ => Query::from("items")
-                                        .select(["ordinal", "physical_id"])
-                                        .build()
-                                        .filter(filter::and([
-                                            filter::vector_similarity(
-                                                &scope,
-                                                "embedding",
-                                                vec![0.0; 32],
-                                                10,
-                                            )
-                                            .unwrap(),
-                                            filter::gte(&scope, "ordinal", 0).unwrap(),
-                                        ])),
+                                    "point" => build(
+                                        Query::from("items")
+                                            .with_scope(Rc::clone(&scope_rc))
+                                            .select(["ordinal", "physical_id"])
+                                            .where_eq("ordinal", i64::try_from(n).unwrap()),
+                                    ),
+                                    "range" => build(
+                                        Query::from("items")
+                                            .with_scope(Rc::clone(&scope_rc))
+                                            .select(["ordinal", "physical_id"])
+                                            .where_gte("ordinal", i64::try_from(n / 2).unwrap()),
+                                    ),
+                                    "count" => build(
+                                        Query::from("items")
+                                            .with_scope(Rc::clone(&scope_rc))
+                                            .select([select::count_all(0)]),
+                                    ),
+                                    _ => build(
+                                        Query::from("items")
+                                            .with_scope(Rc::clone(&scope_rc))
+                                            .select(["ordinal", "physical_id"])
+                                            .where_(filter::and([
+                                                filter::vector_similarity(
+                                                    &*scope_rc,
+                                                    "embedding",
+                                                    vec![0.0; 32],
+                                                    10,
+                                                )
+                                                .unwrap(),
+                                                filter::gte(&*scope_rc, "ordinal", 0).unwrap(),
+                                            ])),
+                                    ),
                                 };
                                 let (mut tx, guard) = repo.begin_tx(isolation).await.unwrap();
                                 let mut staged_ids: Vec<RecordId> = Vec::with_capacity(n / 100);
@@ -206,8 +210,10 @@ fn main() {
                             let result = read(&table, &query, &tx).await;
                             if class == "count" {
                                 assert_eq!(result.records.len(), 1);
+                                // Local aggregate path yields a name-keyed
+                                // row under the default label `count`.
                                 assert_eq!(
-                                    result.records[0].get_value_i64("answer"),
+                                    result.records[0].get_value_i64("count"),
                                     Some(i64::try_from(n + n / 100).unwrap()),
                                 );
                             } else {
@@ -232,14 +238,7 @@ fn main() {
                                     let ids: Vec<_> = result
                                         .records
                                         .iter()
-                                        .map(|r| {
-                                            // Direct map serialization preserves the
-                                            // explicitly materialized physical-ID field.
-                                            let bytes = rmp_serde::to_vec_named(r).unwrap();
-                                            let back: shamir_engine::query::read::QueryRecord =
-                                                rmp_serde::from_slice(&bytes).unwrap();
-                                            back.get_value_str("physical_id").unwrap().to_owned()
-                                        })
+                                        .map(|r| r.get_value_str("physical_id").unwrap().to_owned())
                                         .collect();
                                     let expected_ids: Vec<_> =
                                         staged_ids[..10].iter().map(ToString::to_string).collect();

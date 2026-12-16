@@ -36,7 +36,7 @@ use bench_scale_tool::Harness;
 use shamir_engine::query::batch::{
     execute_batch as execute_batch_raw, AccessGate, AdminExecutor, Authorized, BatchError,
     BatchLimits, BatchOp, BatchPlanner, BatchRequest, BatchResolver, BatchResponse,
-    FunctionInvoker, QueryEntry, ResultEncoding, TableResolver,
+    FunctionInvoker, QueryEntry, TableResolver,
 };
 use shamir_engine::query::read::ReadQuery;
 use shamir_engine::repo::{BoxRepo, RepoInstance};
@@ -182,7 +182,7 @@ fn build_independent_read_batch(n: usize, scope: Rc<dyn FieldResolver>) -> Batch
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: Default::default(),
-        result_encoding: ResultEncoding::default(),
+        scopes: Vec::new(),
     }
 }
 

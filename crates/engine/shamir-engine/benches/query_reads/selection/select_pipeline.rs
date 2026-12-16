@@ -32,10 +32,12 @@ use shamir_engine::query::read::{
 };
 use shamir_engine::repo::{BoxRepo, RepoInstance};
 use shamir_funclib::scalar_resolver::ScalarResolver;
-use shamir_query_types::read::{FieldId, FieldTarget, IdPath, OutputSlot};
+use shamir_query_types::filter::{Filter, FilterValue};
+use shamir_query_types::read::{FieldId, FieldTarget, IdPath, OutputSlot, Temporal};
+use shamir_query_types::TableRef;
 use shamir_storage::storage_in_memory::InMemoryRepo;
 use shamir_types::core::interner::{Interner, TouchInd};
-use shamir_types::types::common::{new_map, new_map_wc};
+use shamir_types::types::common::{new_map, new_map_wc, TMap};
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::{InnerValue, QueryValue};
 
@@ -62,7 +64,7 @@ fn make_record(interner: &Interner, idx: u32) -> InnerValue {
         InnerValue::Str(format!("u{}@example.com", idx)),
     );
     m.insert(touch("city"), InnerValue::Str("Jerusalem".into()));
-    m.insert(touch("active"), InnerValue::Bool(idx.is_multiple_of(2)));
+    m.insert(touch("status"), InnerValue::Bool(idx.is_multiple_of(2)));
     InnerValue::Map(m)
 }
 
@@ -115,9 +117,12 @@ fn main() {
 
     // ── Setup ────────────────────────────────────────────────────
     let interner: &'static Interner = Box::leak(Box::new(Interner::new()));
-    for k in ["id", "name", "age", "score", "email", "city", "active"] {
+    for k in ["id", "name", "age", "score", "email", "city", "status"] {
         let _ = interner.touch_ind(k);
     }
+    // ORDER BY below targets source fields, not projected output slots:
+    // the output-slot key map stays empty.
+    let slot_keys = TMap::new();
     let records: Vec<(RecordId, InnerValue)> = (0..1000)
         .map(|i| (RecordId::new(), make_record(interner, i)))
         .collect();
@@ -226,7 +231,7 @@ fn main() {
             "apply_order_by_qv/single_int_1000",
             move || projected.clone(),
             move |mut recs| {
-                apply_order_by_qv(&mut recs, &order_by_single);
+                apply_order_by_qv(&mut recs, &order_by_single, interner, &slot_keys);
                 black_box(recs);
             },
         );
@@ -238,7 +243,7 @@ fn main() {
             "apply_order_by_qv/two_fields_1000",
             move || projected.clone(),
             move |mut recs| {
-                apply_order_by_qv(&mut recs, &order_by_two);
+                apply_order_by_qv(&mut recs, &order_by_two, interner, &slot_keys);
                 black_box(recs);
             },
         );
@@ -329,48 +334,60 @@ fn main() {
         let table = setup_rt.block_on(build_table_with_n(n));
 
         // (A) push-down active: WHERE + LIMIT 10, no ORDER BY.
-        let q_pushdown: ReadQuery = {
-            use shamir_types::mpack;
-            let raw = mpack!({
-                "from": "rows",
-                "where": {"op": "eq", "field": ["status"], "value": "active"},
-                "select": {
-                    "items": [
-                        {"type": "field", "path": ["name"]},
-                        {"type": "field", "path": ["age"]},
-                        {"type": "field", "path": ["score"]},
-                        {"type": "field", "path": ["email"]}
-                    ],
-                    "distinct": false
-                },
-                "pagination": {"mode": "LimitOffset", "limit": 10}
-            });
-            let bytes = rmp_serde::to_vec_named(&raw).unwrap();
-            rmp_serde::from_slice(&bytes).unwrap()
+        // FK1: field paths carry resolved numeric `FieldTarget`s, built
+        // through the bench's leaked interner; no named wire payload.
+        let q_pushdown: ReadQuery = ReadQuery {
+            from: TableRef::new("rows"),
+            select: Select {
+                items: vec![
+                    SelectItem::Field {
+                        path: field(interner, "name"),
+                        alias: OutputSlot(0),
+                    },
+                    SelectItem::Field {
+                        path: field(interner, "age"),
+                        alias: OutputSlot(1),
+                    },
+                    SelectItem::Field {
+                        path: field(interner, "score"),
+                        alias: OutputSlot(2),
+                    },
+                    SelectItem::Field {
+                        path: field(interner, "email"),
+                        alias: OutputSlot(3),
+                    },
+                ],
+                distinct: false,
+            },
+            r#where: Some(Filter::Eq {
+                field: field(interner, "status"),
+                value: FilterValue::String("active".into()),
+            }),
+            group_by: None,
+            order_by: None,
+            pagination: Pagination::LimitOffset {
+                limit: Some(10),
+                offset: 0,
+            },
+            count_total: false,
+            temporal: Temporal::Latest,
+            with_version: false,
+            explain: false,
         };
 
         // (B) push-down disabled: same shape + ORDER BY name (no sorted
         //     index → falls to `read_collecting` which projects every
         //     match before sorting + truncating).
         let q_full: ReadQuery = {
-            use shamir_types::mpack;
-            let raw = mpack!({
-                "from": "rows",
-                "where": {"op": "eq", "field": ["status"], "value": "active"},
-                "select": {
-                    "items": [
-                        {"type": "field", "path": ["name"]},
-                        {"type": "field", "path": ["age"]},
-                        {"type": "field", "path": ["score"]},
-                        {"type": "field", "path": ["email"]}
-                    ],
-                    "distinct": false
-                },
-                "order_by": {"items": [{"field": ["name"], "direction": "asc"}]},
-                "pagination": {"mode": "LimitOffset", "limit": 10}
+            let mut q = q_pushdown.clone();
+            q.order_by = Some(OrderBy {
+                items: vec![OrderByItem {
+                    field: field(interner, "name"),
+                    direction: OrderDirection::Asc,
+                    nulls: None,
+                }],
             });
-            let bytes = rmp_serde::to_vec_named(&raw).unwrap();
-            rmp_serde::from_slice(&bytes).unwrap()
+            q
         };
 
         {
