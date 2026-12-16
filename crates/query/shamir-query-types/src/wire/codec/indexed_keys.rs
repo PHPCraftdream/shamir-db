@@ -87,30 +87,40 @@ impl<M: SerializeMap> SerializeMap for IndexedMap<M> {
         self.0.end()
     }
 }
-/// Writes struct fields under consecutive numeric keys, accounting for skipped fields.
-/// `M` is the underlying map serializer state; `next` is the declaration index.
-pub struct IndexedStruct<M> {
-    map: M,
+/// Buffers struct fields as pre-encoded numeric entries and writes the map
+/// header with the actual entry count at `end`, so skipped declaration slots
+/// (e.g. skipped aggregate input) cannot leave the map header over-counting.
+/// The wrapped serializer is replayed only at `end`; field capture errors
+/// surface as serializer custom errors, preserving error propagation.
+pub struct IndexedStruct<S> {
+    serializer: S,
+    fields: Vec<(u64, Value)>,
     next: u64,
 }
-impl<M: SerializeMap> SerializeStruct for IndexedStruct<M> {
-    type Ok = M::Ok;
-    type Error = M::Error;
+impl<S: Serializer> SerializeStruct for IndexedStruct<S> {
+    type Ok = S::Ok;
+    type Error = S::Error;
     fn serialize_field<T: Serialize + ?Sized>(
         &mut self,
         _: &'static str,
         value: &T,
-    ) -> Result<(), M::Error> {
+    ) -> Result<(), S::Error> {
         let index = self.next;
         self.next += 1;
-        self.map.serialize_entry(&index, &IndexedValue(value))
+        self.fields
+            .push((index, capture_value(value).map_err(ser::Error::custom)?));
+        Ok(())
     }
-    fn skip_field(&mut self, _: &'static str) -> Result<(), M::Error> {
+    fn skip_field(&mut self, _: &'static str) -> Result<(), S::Error> {
         self.next += 1;
         Ok(())
     }
-    fn end(self) -> Result<M::Ok, M::Error> {
-        self.map.end()
+    fn end(self) -> Result<S::Ok, S::Error> {
+        let mut map = self.serializer.serialize_map(Some(self.fields.len()))?;
+        for (index, value) in &self.fields {
+            map.serialize_entry(index, value)?;
+        }
+        map.end()
     }
 }
 /// Encodes tuple variants as a one-entry numeric map containing an array payload.
@@ -200,7 +210,7 @@ impl<S: Serializer> Serializer for IndexedKeys<S> {
     type SerializeTupleStruct = IndexedTupleStruct<S::SerializeTupleStruct>;
     type SerializeTupleVariant = TupleVariant<S>;
     type SerializeMap = IndexedMap<S::SerializeMap>;
-    type SerializeStruct = IndexedStruct<S::SerializeMap>;
+    type SerializeStruct = IndexedStruct<S>;
     type SerializeStructVariant = IndexedStructVariant<S>;
     fn serialize_bool(self, v: bool) -> Result<S::Ok, S::Error> {
         self.0.serialize_bool(v)
@@ -291,7 +301,8 @@ impl<S: Serializer> Serializer for IndexedKeys<S> {
         len: usize,
     ) -> Result<Self::SerializeStruct, S::Error> {
         Ok(IndexedStruct {
-            map: self.0.serialize_map(Some(len))?,
+            serializer: self.0,
+            fields: Vec::with_capacity(len),
             next: 0,
         })
     }

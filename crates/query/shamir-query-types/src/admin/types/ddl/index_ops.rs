@@ -11,6 +11,67 @@ fn default_repo() -> String {
     "main".to_string()
 }
 
+/// Literal-only recursive admission for `functional_args` elements:
+/// executable and reflective DVal values (also nested in arrays/maps)
+/// are refused.
+fn contains_nonliteral_arg(value: &DVal) -> bool {
+    match value {
+        DVal::Executable(_) | DVal::ReflectiveKey { .. } => true,
+        DVal::Array(values) => values.iter().any(contains_nonliteral_arg),
+        DVal::Map(values) => values.values().any(contains_nonliteral_arg),
+        _ => false,
+    }
+}
+
+/// Decode `functional_args` so a PRESENT field must be a sequence of
+/// literal DVal values: explicit `nil` is rejected (so it cannot masquerade
+/// as the omitted/`None` default and slip past schema-migration admission),
+/// while an ABSENT field still decodes as `None` via `#[serde(default)]`.
+fn deserialize_nonnull_literal_dvals<'de, D>(deserializer: D) -> Result<Option<Vec<DVal>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct NonNullLiteralDVals;
+
+    impl<'de> serde::de::Visitor<'de> for NonNullLiteralDVals {
+        type Value = Option<Vec<DVal>>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str(
+                "a sequence of literal DVal values (explicit null is not allowed; \
+                 omit the field for None)",
+            )
+        }
+
+        fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Err(E::custom(
+                "functional_args: explicit null is not valid; omit the field for None",
+            ))
+        }
+
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Err(E::custom(
+                "functional_args: explicit null is not valid; omit the field for None",
+            ))
+        }
+
+        fn visit_some<D: serde::Deserializer<'de>>(
+            self,
+            deserializer: D,
+        ) -> Result<Self::Value, D::Error> {
+            let values = Vec::<DVal>::deserialize(deserializer)?;
+            if values.iter().any(contains_nonliteral_arg) {
+                return Err(serde::de::Error::custom(
+                    "executable and reflective values are not valid in literal DVal slots",
+                ));
+            }
+            Ok(Some(values))
+        }
+    }
+
+    deserializer.deserialize_option(NonNullLiteralDVals)
+}
+
 /// Create an index on a table.
 ///
 /// Variants (mutually exclusive):
@@ -160,10 +221,7 @@ impl<'de> Deserialize<'de> for CreateIndexOp {
             fts_language: Option<String>,
             #[serde(default)]
             functional_op: Option<String>,
-            #[serde(
-                default,
-                deserialize_with = "crate::ops::write::operand::deserialize_literal_dvals"
-            )]
+            #[serde(default, deserialize_with = "deserialize_nonnull_literal_dvals")]
             functional_args: Option<Vec<DVal>>,
             #[serde(default)]
             vector_dim: Option<u32>,
