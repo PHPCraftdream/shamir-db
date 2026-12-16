@@ -9,7 +9,7 @@ use futures::StreamExt;
 use shamir_query_builder::write::field_dictionary::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::{ddl, filter, select, Query};
 use shamir_query_types::batch::BatchOp;
-use shamir_query_types::read::{FieldId, FieldTarget, OrderByItem, ReadQuery};
+use shamir_query_types::read::{FieldId, FieldTarget, OrderByItem, OutputSlot, ReadQuery};
 use shamir_query_types::write::DVal;
 use shamir_storage::error::DbError;
 use shamir_storage::storage_in_memory::InMemoryRepo;
@@ -178,7 +178,13 @@ fn scores(result: &QueryResult) -> Vec<i64> {
     result
         .records
         .iter()
-        .map(|r| r.get_value_i64("score").unwrap())
+        .map(|r| match r {
+            QueryRecord::Projection(values, _) => match values.get(&OutputSlot(0)) {
+                Some(DVal::Int(score)) => *score,
+                other => panic!("expected strict Int at OutputSlot(0), got {other:?}"),
+            },
+            other => panic!("slot-keyed Projection expected, got {other:?}"),
+        })
         .collect()
 }
 
@@ -289,7 +295,14 @@ fn assert_oracle(result: &QueryResult, class: &str, rows: &[(RecordId, i64, bool
             _ => *expected.last().unwrap(),
         };
         assert_eq!(result.records.len(), 1);
-        assert_eq!(result.records[0].get_value_i64(label), Some(answer));
+        match &result.records[0] {
+            QueryRecord::Projection(values, _) => assert_eq!(
+                values.get(&OutputSlot(0)),
+                Some(&DVal::Int(answer)),
+                "{label} aggregate at OutputSlot(0)",
+            ),
+            other => panic!("slot-keyed Projection expected, got {other:?}"),
+        }
     } else if matches!(class, "order" | "keyset") {
         expected.truncate(2);
         assert_eq!(scores(result), expected, "{class}");
@@ -559,8 +572,8 @@ async fn tx_read_shortcut_keyset_ties_both_directions() {
                 .records
                 .iter()
                 .map(|r| match r {
-                    QueryRecord::Inserted(r) => r.id.unwrap(),
-                    _ => panic!("id-bearing result expected"),
+                    QueryRecord::Projection(_, Some(id)) => *id,
+                    _ => panic!("id-bearing projection expected"),
                 })
                 .collect();
             assert_eq!(ids, expected);
@@ -705,7 +718,13 @@ async fn read_tx_resolves_interactive_overlay_projection_and_order_path() {
     let overlay_rows: Vec<_> = result
         .records
         .iter()
-        .filter_map(|record| record.get_value_i64("overlay_field"))
+        .filter_map(|record| match record {
+            QueryRecord::Projection(values, _) => match values.get(&OutputSlot(0)) {
+                Some(DVal::Int(value)) => Some(*value),
+                other => panic!("expected strict Int at OutputSlot(0), got {other:?}"),
+            },
+            other => panic!("slot-keyed Projection expected, got {other:?}"),
+        })
         .collect();
     assert_eq!(overlay_rows, vec![7]);
 }
@@ -733,7 +752,13 @@ async fn read_tx_interactive_overlay_filter_and_order_paths_cover_plain_and_dire
     let plain_values = plain_result
         .records
         .iter()
-        .filter_map(|r| r.get_value_i64("overlay_field"))
+        .filter_map(|r| match r {
+            QueryRecord::Projection(values, _) => match values.get(&OutputSlot(0)) {
+                Some(DVal::Int(value)) => Some(*value),
+                other => panic!("expected strict Int at OutputSlot(0), got {other:?}"),
+            },
+            other => panic!("slot-keyed Projection expected, got {other:?}"),
+        })
         .collect::<Vec<_>>();
     let mut plain_values = plain_values;
     plain_values.sort_unstable();
@@ -765,7 +790,13 @@ async fn read_tx_interactive_overlay_filter_and_order_paths_cover_plain_and_dire
         let values = result
             .records
             .iter()
-            .filter_map(|r| r.get_value_i64("overlay_field"))
+            .filter_map(|r| match r {
+                QueryRecord::Projection(values, _) => match values.get(&OutputSlot(0)) {
+                    Some(DVal::Int(value)) => Some(*value),
+                    other => panic!("expected strict Int at OutputSlot(0), got {other:?}"),
+                },
+                other => panic!("slot-keyed Projection expected, got {other:?}"),
+            })
             .collect::<Vec<_>>();
         assert_eq!(values, expected);
     }
@@ -799,7 +830,13 @@ async fn read_tx_snapshot_keyset_filter_resolves_overlay_field() {
         result
             .records
             .iter()
-            .filter_map(|record| record.get_value_i64("overlay_rank"))
+            .filter_map(|record| match record {
+                QueryRecord::Projection(values, _) => match values.get(&OutputSlot(0)) {
+                    Some(DVal::Int(value)) => Some(*value),
+                    other => panic!("expected strict Int at OutputSlot(0), got {other:?}"),
+                },
+                other => panic!("slot-keyed Projection expected, got {other:?}"),
+            })
             .collect::<Vec<_>>(),
         vec![17]
     );

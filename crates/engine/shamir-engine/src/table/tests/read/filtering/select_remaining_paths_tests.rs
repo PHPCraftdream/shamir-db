@@ -499,7 +499,7 @@ async fn history_select_context_projects_each_version() {
         .unwrap();
     check_batch_and_foreach(
         &resolver,
-        Query::from("rows").history(),
+        Query::from("rows").history().with_version(),
         "temporal_history",
         &[3, 5],
         &[old, new],
