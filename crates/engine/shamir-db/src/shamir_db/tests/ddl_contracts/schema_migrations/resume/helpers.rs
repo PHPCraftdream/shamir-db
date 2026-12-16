@@ -5,6 +5,7 @@
 //! Fjall directory reopen helper (the `reinit_with_retry` pattern of the
 //! system metadata fixtures).
 
+use shamir_query_types::read::OpSlot;
 use shamir_query_builder::batch::Batch;
 use shamir_query_types::admin::types::schema_migration::{
     SchemaMigrationApplyRequest, SchemaMigrationBody, SchemaMigrationPredecessor,
@@ -177,7 +178,7 @@ pub(super) async fn run_apply(
     let request = b.to_request_via_msgpack().unwrap();
     let response = db.execute_as(OWNER, "testdb", &request).await?;
     Ok(super::super::helpers::reply_value(
-        &response.results["apply"].records[0],
+        &response.results[&OpSlot(0)].records[0],
     ))
 }
 
@@ -285,7 +286,7 @@ pub(super) async fn run_status(
     );
     let request = b.to_request_via_msgpack().unwrap();
     let response = db.execute_as(OWNER, "testdb", &request).await.unwrap();
-    super::super::helpers::reply_value(&response.results["status"].records[0])
+    super::super::helpers::reply_value(&response.results[&OpSlot(1)].records[0])
 }
 
 /// Leave the journal exactly as a crash after the given steps would: the

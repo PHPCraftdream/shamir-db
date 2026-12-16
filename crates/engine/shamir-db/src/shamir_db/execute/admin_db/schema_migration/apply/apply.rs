@@ -78,7 +78,8 @@ use super::super::function_family::admission::{
 };
 use super::super::function_family::gate::FunctionFamilyGate;
 use super::super::plan::{
-    applied_head, coded, map_store_error, operation_kind_and_target, submission_body,
+    applied_head, coded, map_store_error, operation_kind_and_target, operation_kind_name,
+    submission_body,
 };
 use super::apply_journal::{applied_value, map_fence_error, plain};
 use super::apply_operations::{run_operations, FencedRun};
@@ -396,7 +397,7 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
                         "operation '{}' of migration {} is HMAC-gated; migration bodies \
                          cannot carry verifiable session-HMAC tags in this step, so the \
                          migration is stopped before any intent is written",
-                        operation_kind_and_target(operation).0,
+                        operation_kind_name(operation_kind_and_target(operation).0),
                         submission.metadata.id
                     ),
                 ));

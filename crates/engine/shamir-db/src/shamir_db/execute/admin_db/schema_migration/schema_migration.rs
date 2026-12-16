@@ -171,7 +171,7 @@ fn typed_status(outcome: StatusOutcome<'_>) -> QueryResult {
         None => (0, Vec::new()),
     };
     QueryResult {
-        records: vec![QueryRecord::TypedReply(
+        records: vec![QueryRecord::TypedReply(Box::new(
             shamir_query_types::read::TypedReplyDto::SchemaMigrationStatusResult(
                 SchemaMigrationStatusResult {
                     protocol_version: outcome.protocol_version,
@@ -187,7 +187,7 @@ fn typed_status(outcome: StatusOutcome<'_>) -> QueryResult {
                     fence_generation,
                     applied,
                 },
-            ),
+            )),
         )],
         ..QueryResult::default()
     }

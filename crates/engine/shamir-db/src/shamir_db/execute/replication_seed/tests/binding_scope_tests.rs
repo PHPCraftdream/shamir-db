@@ -4,6 +4,7 @@
 //! destination keeps serving its actual data, and overlapping quarantines
 //! clear independently.
 
+use shamir_query_types::read::OpSlot;
 use shamir_query_builder::batch::Batch;
 #[cfg(unix)]
 use shamir_query_builder::ddl::alter_subscription;
@@ -164,7 +165,7 @@ async fn assert_serves_named_row(shamir: &ShamirDb, db: &str, repo: &str, name: 
     let resp = read_users(shamir, db, repo)
         .await
         .unwrap_or_else(|e| panic!("{db}/{repo} must stay readable: {e}"));
-    let served = resp.results["r"].records[0].as_value().into_owned();
+    let served = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
     assert_eq!(
         served.get("name").and_then(|v| v.as_str()),
         Some(name),
@@ -497,7 +498,7 @@ async fn binding_scope_resume_marker_removal_survives_reopen() {
     assert_eq!(row.get("resync_from_receipt"), None);
     assert_eq!(row.get("state").and_then(|v| v.as_str()), Some("active"));
     let resp = read_users(&shamir, "testdb", "main").await.unwrap();
-    let served = resp.results["r"].records[0].as_value().into_owned();
+    let served = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
     assert_eq!(
         served.get("name").and_then(|v| v.as_str()),
         Some("replacement")

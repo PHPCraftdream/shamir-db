@@ -8,6 +8,7 @@
 //! (`application_schema_plan`) and executed through the normal batch entry
 //! point (`execute` / `execute_as` / `to_request_via_msgpack`).
 
+use shamir_query_types::read::OpSlot;
 use std::time::Duration;
 
 use base64::engine::general_purpose::STANDARD;
@@ -125,7 +126,7 @@ async fn run_plan(
     let request = b.to_request_via_msgpack().unwrap();
     let response = db.execute("testdb", &request).await?;
     Ok(super::super::helpers::reply_value(
-        &response.results["plan"].records[0],
+        &response.results[&OpSlot(0)].records[0],
     ))
 }
 
@@ -804,7 +805,7 @@ async fn run_status(db: &ShamirDb, identity: DatabaseIdentity) -> QueryValue {
     );
     let request = b.to_request_via_msgpack().unwrap();
     let response = db.execute("testdb", &request).await.unwrap();
-    super::super::helpers::reply_value(&response.results["status"].records[0])
+    super::super::helpers::reply_value(&response.results[&OpSlot(0)].records[0])
 }
 
 /// Run one APPLY batch through the normal batch entry point (the sibling
@@ -821,7 +822,7 @@ async fn run_apply(
     let request = b.to_request_via_msgpack().unwrap();
     let response = db.execute("testdb", &request).await?;
     Ok(super::super::helpers::reply_value(
-        &response.results["apply"].records[0],
+        &response.results[&OpSlot(0)].records[0],
     ))
 }
 

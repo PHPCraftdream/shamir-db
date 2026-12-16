@@ -1,3 +1,4 @@
+use shamir_query_types::read::OpSlot;
 use crate::access::{Action, Actor, ResourceMeta, ResourcePath};
 use crate::engine::repo::{BoxRepoFactory, RepoConfig};
 use crate::engine::table::{TableConfig, TableManager};
@@ -768,7 +769,7 @@ async fn rv_db_55b0a5d9_admin_if_exists_second_drop_reports_false() {
         )
         .await
         .unwrap();
-    let dropped = resp.results["drop"].records[0].as_value().into_owned();
+    let dropped = resp.results[&OpSlot(3)].records[0].as_value().into_owned();
     assert_eq!(dropped.get("existed").and_then(|v| v.as_bool()), Some(true));
 
     let mut second = Batch::new();
@@ -790,7 +791,7 @@ async fn rv_db_55b0a5d9_admin_if_exists_second_drop_reports_false() {
         )
         .await
         .unwrap();
-    let dropped = resp.results["drop"].records[0].as_value().into_owned();
+    let dropped = resp.results[&OpSlot(3)].records[0].as_value().into_owned();
     assert_eq!(
         dropped.get("existed").and_then(|v| v.as_bool()),
         Some(false)

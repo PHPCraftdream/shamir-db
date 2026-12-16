@@ -1,5 +1,6 @@
 //! R1c target admission through the embedded admin batch entry point.
 
+use shamir_query_types::read::OpSlot;
 use std::{future::Future, path::Path, time::Duration};
 
 use shamir_query_builder::{batch::Batch, ddl, write, Query};
@@ -86,7 +87,7 @@ async fn assert_sentinel(db: &ShamirDb, name: &str, value: &str) {
     let mut batch = Batch::new();
     batch.op("read", Query::from(TABLE));
     let result = execute(db, name, &batch).await.unwrap();
-    let records = &result.results["read"].records;
+    let records = &result.results[&OpSlot(0)].records;
     assert_eq!(records.len(), 1, "{name}: sentinel row count");
     assert_eq!(records[0].as_value()["marker"].as_str(), Some(value));
 }

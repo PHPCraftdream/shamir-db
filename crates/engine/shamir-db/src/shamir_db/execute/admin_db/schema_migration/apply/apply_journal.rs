@@ -198,7 +198,7 @@ pub(super) fn applied_value(
     fence_generation: u64,
 ) -> QueryResult {
     QueryResult {
-        records: vec![QueryRecord::TypedReply(
+        records: vec![QueryRecord::TypedReply(Box::new(
             shamir_query_types::read::TypedReplyDto::SchemaMigrationApplyResult(
                 SchemaMigrationApplyResult {
                     protocol_version,
@@ -210,7 +210,7 @@ pub(super) fn applied_value(
                     fence_generation: Some(fence_generation),
                     error: None,
                 },
-            ),
+            )),
         )],
         ..QueryResult::default()
     }
