@@ -1,6 +1,7 @@
 use futures::StreamExt;
 use shamir_collections::new_map;
-use shamir_query_types::batch::{BatchOp, IsolationLevel};
+use shamir_query_builder::dict::FieldResolver;
+use shamir_query_types::batch::{BatchOp, IsolationLevel, TransactionStatus};
 use shamir_query_types::filter::FilterValue;
 use shamir_types::access::Actor;
 
@@ -55,7 +56,11 @@ impl crate::query::batch::TableResolver for CommitConflictResolver {
                 .await
                 .expect("the concurrent writer batch must execute");
                 let info = resp.transaction.expect("writer batch carries tx metadata");
-                assert_eq!(info.status, "committed", "writer must commit, got {info:?}");
+                assert_eq!(
+                    info.status,
+                    TransactionStatus::Committed,
+                    "writer must commit, got {info:?}"
+                );
             }
         }
         self.repo.get_table(&table_ref.table).await
@@ -343,7 +348,7 @@ async fn transactional_body_indeterminate_commit_stops_the_loop_with_wal_require
         .collect();
     let mut body = insert_order_body(&orders);
     body.transactional = true;
-    let fe = for_each_op(over, body);
+    let fe = for_each_op(FilterValue::Array(over), body);
     let req = wrap_for_each(fe);
 
     let wal = repo.wal_group().await.unwrap();

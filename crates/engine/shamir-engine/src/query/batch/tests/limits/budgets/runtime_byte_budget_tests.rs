@@ -13,12 +13,13 @@ use shamir_query_types::admin::types::{
 };
 use shamir_query_types::batch::{BatchLimits, BatchRequest, BatchResponse, ExecPolicy, LimitKind};
 use shamir_query_types::filter::FilterValue;
-use shamir_query_types::read::query_result::QueryResultValueKind;
+use shamir_query_types::read::query_result::{QueryResultValue, QueryResultValueKind};
 use shamir_query_types::read::{
     CorruptRecordRef, DdlOpState, ExplainPlan, FieldId, OpSlot, PaginationInfo, PlanType,
-    QueryResultValue, QueryStats, TypedReplyDto,
+    QueryStats, TypedReplyDto,
 };
 use shamir_query_types::wire::codec::wire_encode;
+use shamir_query_types::wire::{WireFault, WireFaultCode};
 use shamir_query_types::write::{DVal, InsertedRecord};
 use shamir_query_types::CallOp;
 use shamir_storage::error::{DbError, DbResult};
@@ -28,7 +29,7 @@ use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
 
 use crate::query::batch::batch_execute::execute_batch_impl;
-use crate::query::batch::exec_scope::ScopeRowMeter;
+use crate::query::batch::exec::exec_scope::ScopeRowMeter;
 use crate::query::batch::query_value_serializer::to_query_value;
 use crate::query::batch::result_size::ResultSize;
 use crate::query::batch::{
@@ -42,11 +43,15 @@ use crate::table::{TableConfig, TableManager};
 use crate::tx::RepoCore;
 
 /// Test dictionary scope for the fluent builders: the only textual
-/// spelling used across the seeded `sink` table is the `id` column.
-fn scope() -> Rc<dyn FieldResolver> {
-    let mut dict = LocalFieldDictionary::new();
-    dict.touch("id", FieldId::new(1).unwrap()).unwrap();
-    Rc::new(dict)
+/// spelling used across the seeded `sink` table is the `id` column,
+/// interned in the owning repo's real dictionary before lowering.
+async fn interned_scope(repo: &RepoInstance) -> Rc<dyn FieldResolver> {
+    let table = repo.get_table("sink").await.unwrap();
+    let interner = table.interner().get().await.unwrap();
+    let key = interner.touch_ind("id").unwrap().into_key();
+    let id = FieldId::new(key.id()).unwrap();
+    table.interner().persist().await.unwrap();
+    Rc::new(LocalFieldDictionary::from_pairs([("id", id)]).unwrap())
 }
 
 /// The loop binds each element to binding slot 0 (`param(0)`).
@@ -162,39 +167,43 @@ fn estimator_metadata_and_serialized_envelope_presence_are_exact() {
         }],
         op_id: Some(RecordId([0; 16])),
         ddl_status: Some(DdlOpState::Failed {
-            detail: "failed".into(),
+            fault: WireFault::code(WireFaultCode::Internal),
         }),
         ..QueryResult::default()
     };
     // 56 base (32 shell + empty records list 24) + 259 stats + 320 pagination
-    // + 16 value + 261 explain + 88 versions
-    // + (40 corrupt list shell + 128 + 4 table) + 40 id + 134 DDL = 1346.
-    assert_eq!(ResultSize::result(&result), 1346);
+    // + 9 value (Call(DVal::Null)) + 261 explain + 88 versions
+    // + (40 corrupt list shell + 128 + 4 table) + 40 id
+    // + (128 typed DDL fault + 16 Failed tag) = 1349.
+    assert_eq!(ResultSize::result(&result), 1349);
     let mut large = result.clone();
     large.stats.as_mut().unwrap().index_used = Some("s".repeat(4096));
     large.explain.as_mut().unwrap().index_used = Some("e".repeat(4096));
     large.corrupt_records[0].table = "t".repeat(4096);
     large.ddl_status = Some(DdlOpState::Failed {
-        detail: "d".repeat(4096),
+        fault: WireFault::code(WireFaultCode::Internal),
     });
-    // Four unbounded metadata strings replace lengths 3 + 5 + 4 + 6.
-    assert_eq!(ResultSize::result(&large), 17_712);
-    let mut results = new_map();
+    // Three unbounded metadata strings replace lengths 3 + 5 + 4; the typed
+    // DDL fault keeps its fixed 128-byte + 16 tag charge.
+    assert_eq!(ResultSize::result(&large), 13_625);
+    let mut results: TMap<OpSlot, QueryResult> = new_map();
     // Named-mode `to_query_value` must not carry the typed value: outside
     // wire mode `QueryResultValue::Serialize` errors, so the named clone
     // drops the slot while `result` itself keeps it for `ResultSize` and
     // the wire envelope extraction below.
     let mut named_result = result.clone();
     named_result.value = None;
-    results.insert("r".into(), named_result);
-    // Alias/result/records shells=112; nine optional field entries (value
-    // absent from the named map)=218, totaling 330.
-    assert_eq!(ResultSize::assembled(&results), 330);
+    results.insert(OpSlot(0), named_result);
+    // Alias/result/records shells=119; eight present optional-field entries
+    // (value absent from the named map)=195, totaling 314.
+    assert_eq!(ResultSize::assembled(&results), 314);
     // QueryValueSerializer rejects struct variants (Failed); only presence of
     // the key matters for the envelope, so serialize the same shape with a unit one.
-    results.get_mut("r").unwrap().ddl_status = Some(DdlOpState::InProgress);
-    assert_eq!(ResultSize::assembled(&results), 330);
-    let serialized = to_query_value(&results).unwrap();
+    results.get_mut(&OpSlot(0)).unwrap().ddl_status = Some(DdlOpState::InProgress);
+    assert_eq!(ResultSize::assembled(&results), 314);
+    let mut named: TMap<String, QueryResult> = new_map();
+    named.insert("r".into(), results[&OpSlot(0)].clone());
+    let serialized = to_query_value(&named).unwrap();
     let QueryValue::Map(aliases) = serialized else {
         panic!("expected alias map");
     };
@@ -243,9 +252,11 @@ fn estimator_metadata_and_serialized_envelope_presence_are_exact() {
     let decoded = QueryResultValue::decode(&slot_bytes, QueryResultValueKind::Call)
         .expect("value slot decodes under the request-directed kind");
     assert_eq!(decoded, QueryResultValue::Call(DVal::Null));
-    results.insert("r".into(), QueryResult::default());
-    assert_eq!(ResultSize::assembled(&results), 112);
-    let serialized = to_query_value(&results).unwrap();
+    results.insert(OpSlot(0), QueryResult::default());
+    assert_eq!(ResultSize::assembled(&results), 119);
+    let mut named: TMap<String, QueryResult> = new_map();
+    named.insert("r".into(), results[&OpSlot(0)].clone());
+    let serialized = to_query_value(&named).unwrap();
     let QueryValue::Map(aliases) = serialized else {
         panic!("expected alias map");
     };
@@ -255,9 +266,10 @@ fn estimator_metadata_and_serialized_envelope_presence_are_exact() {
     assert_eq!(fields.len(), 1);
     assert!(fields.contains_key("records"));
     // Empty versions are present even though empty corrupt_records are omitted.
-    results.get_mut("r").unwrap().versions = Some(Vec::new());
-    assert_eq!(ResultSize::assembled(&results), 136);
-    let serialized = to_query_value(&results).unwrap();
+    results.get_mut(&OpSlot(0)).unwrap().versions = Some(Vec::new());
+    assert_eq!(ResultSize::assembled(&results), 143);
+    named.insert("r".into(), results[&OpSlot(0)].clone());
+    let serialized = to_query_value(&named).unwrap();
     let QueryValue::Map(aliases) = serialized else {
         panic!("expected alias map");
     };
@@ -273,12 +285,13 @@ fn estimator_inserted_records_include_payload_and_synthetic_id() {
     for (fields, id, expected) in [
         (QueryValue::Null, None, 144),
         (QueryValue::Null, Some(RecordId([0; 16])), 255),
-        (QueryValue::Map(new_map()), Some(RecordId([0; 16])), 217),
+        (QueryValue::Map(new_map()), Some(RecordId([0; 16])), 193),
     ] {
         // 32 result shell + records list shell 40 + record 32 + fields value
         // + empty corrupt-records list shell 24; id adds 43 + base58 length
         // (22 for all-zero bytes) and, for a non-Map fields value, the
-        // 24+16+6 injected `_id` shell.
+        // 24+16+6 injected `_id` shell (a Map payload already pays its own
+        // container shell, so no shell is injected).
         let result =
             QueryResult::records_only(vec![QueryRecord::Inserted(InsertedRecord { id, fields })]);
         assert_eq!(ResultSize::result(&result), expected);
@@ -354,6 +367,7 @@ async fn intermediate_write_is_charged_before_transaction_commit() {
         .await
         .unwrap(),
     );
+    let dict = interned_scope(&resolver.0).await;
     for transactional in [false, true] {
         let mut batch = Batch::new();
         batch.return_flagged().limits(BatchLimits {
@@ -367,7 +381,7 @@ async fn intermediate_write_is_charged_before_transaction_commit() {
             .try_insert(
                 "write",
                 insert("sink").row(doc().set("id", 7).unwrap()),
-                scope().as_ref(),
+                dict.as_ref(),
             )
             .unwrap();
         let request = batch.build();
@@ -393,7 +407,7 @@ async fn intermediate_write_is_charged_before_transaction_commit() {
         }
     }
     let mut read = Batch::new();
-    read.try_query("rows", Query::from("sink").with_scope(scope()))
+    read.try_query("rows", Query::from("sink").with_scope(dict))
         .unwrap();
     let response = execute_batch(
         Authorized::unchecked(&read.build(), Actor::System, "test"),
@@ -416,7 +430,7 @@ impl FunctionInvoker for Invoker {
         &self,
         op: &CallOp,
         _: &Actor,
-        _: &TMap<String, QueryResult>,
+        _: &TMap<u64, QueryResult>,
     ) -> Result<QueryResult, BatchError> {
         if op.call == "source" {
             Ok(QueryResult::with_value(QueryResultValue::Call(
@@ -476,19 +490,23 @@ async fn run(
 
 #[tokio::test]
 async fn intermediate_and_loop_stop_on_third_dispatch_with_exact_total() {
-    let request = loop_request(886);
+    // Budget exactly covers the third body dispatch (194 source + 104 loop
+    // shell + 2 complete iterations + the third payload 93 = 889); the third
+    // iteration's envelope charge (16 + assembled 140 = 156) crosses it.
+    let request = loop_request(889);
     let invoker = Invoker {
         iterations: AtomicU64::new(0),
     };
     let scope = ExecScope::root_with_result_size(&request.limits, true);
-    // Source=264 (default-result shell 80 + list of ten Ints 184),
-    // loop shell=104 (default-result 80 + SHELL 24),
-    // each iteration=108 payload (80 + "data" 28) + 149 envelope.
+    // Source=194 (default-result shell 80 + Call array of ten Ints 114),
+    // loop shell=104 (default-result 80 + SHELL 24), each iteration=249
+    // (payload 93 = 80 + Call("data") 13, envelope 156 = ENTRY 16 +
+    // assembled 140).
     assert_eq!(
         run(&request, &scope, &invoker).await.unwrap_err(),
-        bytes_error(1139, 886)
+        bytes_error(1045, 889)
     );
-    assert_eq!(scope.bytes(), 1139);
+    assert_eq!(scope.bytes(), 1045);
     assert_eq!(invoker.iterations.load(Ordering::Relaxed), 3);
 }
 
@@ -497,10 +515,10 @@ async fn exact_loop_boundary_and_embedded_policy_opt_out() {
     let invoker = Invoker {
         iterations: AtomicU64::new(0),
     };
-    let request = loop_request(2938); // 264 + 104 + 10 * 257
+    let request = loop_request(2788); // 194 + 104 + 10 * 249
     let scope = ExecScope::root_with_result_size(&request.limits, true);
     let response = run(&request, &scope, &invoker).await.unwrap();
-    assert_eq!(scope.bytes(), 2938);
+    assert_eq!(scope.bytes(), 2788);
     assert_eq!(response.results.len(), 1);
     let Some(QueryResultValue::Loop(iterations)) = response.results[&OpSlot(1)].value.as_ref()
     else {
@@ -531,7 +549,7 @@ async fn exact_loop_boundary_and_embedded_policy_opt_out() {
         execute_batch(auth, &Resolver, None, Some(&invoker))
             .await
             .unwrap_err(),
-        bytes_error(264, 1)
+        bytes_error(194, 1)
     );
 }
 
@@ -549,7 +567,7 @@ async fn nested_containers_charge_shells_once_including_empty() {
     let request = root.build();
     let scope = ExecScope::root_with_result_size(&request.limits, true);
     let response = run(&request, &scope, &invoker).await.unwrap();
-    assert_eq!(scope.bytes(), 534); // 108 + 2 * (80 + 133)
+    assert_eq!(scope.bytes(), 533); // 93 + 2 * (80 + 140)
                                     // Estimator walks the fully materialized tree; execution only adds new
                                     // shells at each wrapping layer, never recharges this nested payload.
     let Some(QueryResultValue::SubBatch(nested_map)) = response.results[&OpSlot(0)].value.as_ref()

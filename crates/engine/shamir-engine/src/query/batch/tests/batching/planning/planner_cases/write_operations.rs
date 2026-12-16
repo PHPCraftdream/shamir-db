@@ -9,6 +9,7 @@ use shamir_query_builder::{filter, write};
 
 use super::scope;
 use crate::query::batch::{BatchLimits, BatchPlanner};
+use shamir_query_types::batch::EdgeKind;
 use shamir_query_types::read::OpSlot;
 
 #[test]
@@ -200,12 +201,21 @@ fn test_plan_insert_with_value_reference() {
     )
     .unwrap();
     let request = b.build();
+    // FK1 data-flow rule: an executable INSERT whose value references a
+    // prior op's output (`$query user[0].id`) MUST depend on that op — the
+    // producer runs in an earlier stage and the consumer carries the edge.
     let plan = BatchPlanner::plan(&request.queries, &BatchLimits::default()).unwrap();
 
-    assert_eq!(plan.stages.len(), 1);
-    assert_eq!(plan.stages[0], vec![OpSlot(0), OpSlot(1)]);
-    assert!(plan.dependencies[&OpSlot(0)].is_empty());
-    assert!(plan.dependencies[&OpSlot(1)].is_empty());
+    assert_eq!(plan.stages.len(), 2);
+    assert_eq!(plan.stages[0], vec![OpSlot(0)]);
+    assert_eq!(plan.stages[1], vec![OpSlot(1)]);
+    assert!(plan.dependencies[&OpSlot(1)].contains(&OpSlot(0)));
+    assert_eq!(
+        plan.edge_provenance
+            .get(&OpSlot(1))
+            .and_then(|p| p.get(&OpSlot(0))),
+        Some(&EdgeKind::DataFlow),
+    );
 }
 
 #[test]

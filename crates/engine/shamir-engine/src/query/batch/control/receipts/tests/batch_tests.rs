@@ -3,6 +3,7 @@ use std::rc::Rc;
 use std::task::Poll;
 
 use crate::db_instance::db_instance::DbInstance;
+use crate::query::batch::result_size::ResultSize;
 use crate::query::batch::{execute_batch_unchecked, BatchResolver, TableResolver};
 use crate::query::TableRef;
 use crate::repo::{BoxRepoFactory, RepoConfig};
@@ -16,7 +17,9 @@ use shamir_query_builder::write::{doc, Insert};
 use shamir_query_types::batch::{
     BatchResponse, VisibilityPendingReason, VisibilityState, VisibilityWait,
 };
-use shamir_query_types::read::{FieldId, OpSlot, QueryResult, QueryResultValue};
+use shamir_query_types::read::query_result::QueryResultValue;
+use shamir_query_types::read::{FieldId, OpSlot, QueryResult};
+use shamir_query_types::wire::{WireFault, WireFaultCode};
 use shamir_storage::error::{DbError, DbResult};
 use shamir_types::access::Actor;
 use shamir_types::types::common::new_map;
@@ -341,8 +344,9 @@ async fn implicit_durability_warning_keeps_pending_receipt() {
     let receipt = result(&response, 0).receipt.as_ref().unwrap();
     assert!(receipt.is_committed());
     // Known durability warning stays a typed receipt fault (never free text).
-    assert!(
-        receipt.error.is_some(),
+    assert_eq!(
+        receipt.error.as_ref().unwrap(),
+        &WireFault::code(WireFaultCode::Internal),
         "wal_durability must surface as a typed WireFault"
     );
     assert!(!receipt.is_visible());
@@ -550,16 +554,16 @@ fn receipt_accounting_includes_metadata_and_nested_envelope_key() {
         receipt: Some(receipt.clone()),
         ..plain.clone()
     };
-    let size = crate::query::batch::result_size::ResultSize::result(&result);
+    let size = ResultSize::result(&result);
     assert_eq!(
-        size - crate::query::batch::result_size::ResultSize::result(&plain),
+        size - ResultSize::result(&plain),
         super::super::accounting::receipt_size(&receipt),
     );
     let mut aliases = new_map();
-    aliases.insert("write".into(), result);
-    let with = crate::query::batch::result_size::ResultSize::assembled(&aliases);
-    aliases.insert("write".into(), plain);
-    let without = crate::query::batch::result_size::ResultSize::assembled(&aliases);
+    aliases.insert(OpSlot(0), result);
+    let with = ResultSize::assembled(&aliases);
+    aliases.insert(OpSlot(0), plain);
+    let without = ResultSize::assembled(&aliases);
     assert_eq!(with - without, 16 + 7);
 }
 

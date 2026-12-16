@@ -3,15 +3,16 @@
 //! Covers: bind resolution, param injection, tx-in-tx guard,
 //! unbound_param error, and sub-batch atomicity.
 
-use shamir_query_types::batch::{BatchOp, RequestDurability};
+use shamir_query_builder::dict::FieldResolver;
+use shamir_query_types::batch::{BatchOp, RequestDurability, TransactionStatus};
 use shamir_types::access::Actor;
 
 use super::support::{
     batch_req, entry, entry_after, entry_silent, f_eq, insert_row_op, nav_field, nav_index, param,
-    qref, read_all, read_where, result, setup, sub_batch_entry, sub_batch_map, RowVal,
-    TxTestResolver,
+    qref, read_where, result, setup, sub_batch_entry, sub_batch_map, RowVal, TxTestResolver,
 };
 use crate::query::batch::batch_execute::TEST_FAIL_SYNCED_FLUSH_DB;
+use crate::query::batch::execute_batch_unchecked as execute_batch;
 use crate::query::batch::execute_in_open_tx_unchecked as execute_in_open_tx;
 use crate::query::batch::open_interactive_tx;
 use crate::query::TableRef;
@@ -21,6 +22,7 @@ use crate::table::TableConfig;
 use futures::StreamExt;
 use shamir_query_types::filter::FilterValue;
 use shamir_query_types::read::{BindingSlot, OpSlot};
+use shamir_query_types::wire::{WireFault, WireFaultCode};
 
 // A committed transactional child whose post-commit synced flush fails keeps
 // its committed disposition and carries the flush error in the nested receipt.
@@ -74,15 +76,17 @@ async fn transactional_child_sync_warning_is_in_nested_receipt() {
         .as_ref()
         .expect("committed child must carry a nested receipt");
     assert_eq!(
-        receipt.status, "committed",
+        receipt.status,
+        TransactionStatus::Committed,
         "the flushed commit stays committed even when the synced flush fails"
     );
     assert!(
         receipt.commit_version.unwrap_or(0) > 0,
         "the committed nested receipt must carry its commit version"
     );
-    assert!(
-        receipt.error.is_some(),
+    assert_eq!(
+        receipt.error.as_ref().unwrap(),
+        &WireFault::code(WireFaultCode::Internal),
         "the synced-flush failure must be published in the nested receipt's error slot"
     );
 }
@@ -146,7 +150,11 @@ async fn sub_batch_runs_and_outer_reads_result() {
         "outer read should see the row inserted by the sub-batch; got {:?}",
         read.records
     );
-    assert_eq!(read.records[0].get_value_str("name"), Some("p3_alice"));
+    assert_eq!(
+        super::support::id_row_str(&read.records[0], name).as_deref(),
+        Some("p3_alice"),
+        "outer read must see the inner batch's numeric name cell",
+    );
 
     // The sub-batch result should be present and have a `value` (the inner
     // results map serialised).
@@ -233,7 +241,7 @@ async fn sub_batch_bind_injects_param() {
         match_result.records
     );
     assert_eq!(
-        match_result.records[0].get_value_i64("score"),
+        super::support::id_row_i64(&match_result.records[0], score),
         Some(42),
         "the returned record should have score=42"
     );

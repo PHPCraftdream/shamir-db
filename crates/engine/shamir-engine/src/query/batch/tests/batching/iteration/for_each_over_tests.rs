@@ -4,6 +4,7 @@
 // ForEach entry.
 // ============================================================================
 
+use shamir_query_builder::dict::FieldResolver;
 use shamir_query_types::batch::{BatchOp, BatchRequest, QueryEntry};
 use shamir_query_types::filter::{FilterValue, FnCall};
 use shamir_types::access::Actor;
@@ -95,7 +96,10 @@ async fn for_each_over_query_column_ref() {
     let mut ids: Vec<i64> = result(&read_resp, 0)
         .records
         .iter()
-        .map(|r| r.get_value_i64("user_id").unwrap())
+        .map(|r| {
+            super::support::id_row_i64(r, orders.user_id)
+                .expect("stored order row must carry the numeric user_id cell")
+        })
         .collect();
     ids.sort_unstable();
     assert_eq!(
@@ -155,7 +159,10 @@ async fn for_each_over_fn_call_array() {
     let mut ids: Vec<i64> = result(&read_resp, 0)
         .records
         .iter()
-        .map(|r| r.get_value_i64("user_id").unwrap())
+        .map(|r| {
+            super::support::id_row_i64(r, orders.user_id)
+                .expect("stored order row must carry the numeric user_id cell")
+        })
         .collect();
     ids.sort_unstable();
     assert_eq!(
@@ -230,7 +237,10 @@ async fn for_each_over_resolves_exactly_once_before_loop() {
     let mut ts: Vec<i64> = result(&read_resp, 0)
         .records
         .iter()
-        .map(|r| r.get_value_i64("user_id").unwrap())
+        .map(|r| {
+            super::support::id_row_i64(r, orders.user_id)
+                .expect("stored order row must carry the numeric user_id cell")
+        })
         .collect();
     ts.sort_unstable();
 
@@ -340,7 +350,10 @@ async fn for_each_iteration_error_stops_at_first_in_non_tx_batch() {
     let ids: Vec<i64> = result(&read_resp, 0)
         .records
         .iter()
-        .map(|r| r.get_value_i64("user_id").unwrap())
+        .map(|r| {
+            super::support::id_row_i64(r, orders.user_id)
+                .expect("stored order row must carry the numeric user_id cell")
+        })
         .collect();
     assert_eq!(
         ids,

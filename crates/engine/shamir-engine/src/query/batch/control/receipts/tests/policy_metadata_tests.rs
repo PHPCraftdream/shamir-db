@@ -2,9 +2,7 @@ use crate::query::batch::receipts::policy::body_metadata_test_probe;
 use crate::query::batch::{BatchLimits, BatchOp, BatchRequest, QueryEntry};
 use shamir_collections::{TFxSet, TMap};
 use shamir_query_builder::query::Query;
-use shamir_query_types::batch::{
-    distinct_repos, BatchRequest as Request, ResultEncoding, SubBatchOp,
-};
+use shamir_query_types::batch::{distinct_repos, BatchRequest as Request, SubBatchOp};
 use shamir_query_types::read::OpSlot;
 
 fn request(queries: TMap<OpSlot, QueryEntry>) -> BatchRequest {

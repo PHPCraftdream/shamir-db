@@ -136,7 +136,7 @@ async fn limit_enforcement_loop_rejects_before_first_iteration() {
     batch.for_each(
         "loop",
         FilterValue::Array(vec![1.into(), 2.into(), 3.into()]),
-        "row",
+        0,
         body.build(),
     );
     for mode in 0..3 {

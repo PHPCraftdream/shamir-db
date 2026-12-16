@@ -18,7 +18,7 @@ use shamir_query_types::read::{QueryRecord, QueryResult, TypedReplyDto};
 use shamir_query_types::wire::codec::wire_encode;
 use shamir_types::access::Actor;
 
-use crate::query::batch::exec_scope::ScopeRowMeter;
+use crate::query::batch::exec::exec_scope::ScopeRowMeter;
 use crate::query::batch::result_size::ResultSize;
 
 /// Drives [`ResultSize::result`] INSIDE the numeric wire mode and encodes the

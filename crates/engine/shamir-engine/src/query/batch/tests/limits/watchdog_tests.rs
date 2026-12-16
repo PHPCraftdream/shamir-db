@@ -10,7 +10,8 @@ use std::time::Duration;
 use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_types::batch::{BatchLimits, BatchOp, BatchRequest, QueryEntry};
 use shamir_query_types::call::CallOp;
-use shamir_query_types::read::{FieldId, OpSlot, QueryResultValue};
+use shamir_query_types::read::query_result::QueryResultValue;
+use shamir_query_types::read::{FieldId, OpSlot};
 use shamir_query_types::write::DVal;
 use shamir_storage::error::{DbError, DbResult};
 use shamir_types::access::Actor;
@@ -33,12 +34,18 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::write::{doc, insert};
 
-/// Test dictionary scope for the fluent builders: bare scans and the
-/// seeded `name`/`age` columns are the only textual spellings used here.
-fn scope() -> Rc<dyn FieldResolver> {
+/// Test dictionary scope for the fluent builders: the seeded `name`/`age`
+/// spellings are interned in the owning repo's real dictionary before any
+/// data write is lowered (FK1 §B: no guessed ids).
+async fn scope(db: &DbInstance) -> Rc<dyn FieldResolver> {
+    let table = db.get_table("default", "users").await.unwrap();
+    let interner = table.interner().get().await.unwrap();
     let mut dict = LocalFieldDictionary::new();
-    dict.touch("name", FieldId::new(1).unwrap()).unwrap();
-    dict.touch("age", FieldId::new(2).unwrap()).unwrap();
+    for name in ["name", "age"] {
+        let key = interner.touch_ind(name).unwrap().into_key();
+        dict.touch(name, FieldId::new(key.id()).unwrap()).unwrap();
+    }
+    table.interner().persist().await.unwrap();
     Rc::new(dict)
 }
 
@@ -115,7 +122,7 @@ impl FunctionInvoker for SlowFunctionInvoker {
         &self,
         op: &CallOp,
         _actor: &Actor,
-        _resolved_refs: &TMap<String, QueryResult>,
+        _resolved_refs: &TMap<u64, QueryResult>,
     ) -> Result<QueryResult, BatchError> {
         // Simulate a slow function by sleeping before returning.
         tokio::time::sleep(self.delay).await;
@@ -613,6 +620,7 @@ async fn watchdog_no_warnings_for_normal_ops() {
     log_sink.clear();
 
     // Seed data.
+    let scope = scope(&resolver.db).await;
     let mut b = Batch::new();
     b.id(1);
     b.try_insert(
@@ -620,7 +628,7 @@ async fn watchdog_no_warnings_for_normal_ops() {
         insert("users")
             .row(doc().set("name", "Alice").unwrap().set("age", 30).unwrap())
             .row(doc().set("name", "Bob").unwrap().set("age", 25).unwrap()),
-        scope().as_ref(),
+        scope.as_ref(),
     )
     .unwrap();
     let seed_req = b.build();
@@ -631,7 +639,7 @@ async fn watchdog_no_warnings_for_normal_ops() {
     // Read back.
     let mut b = Batch::new();
     b.id(2);
-    b.try_query("users", Query::from("users").with_scope(scope()))
+    b.try_query("users", Query::from("users").with_scope(scope))
         .unwrap();
     let req = b.build();
 

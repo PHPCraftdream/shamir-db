@@ -1,19 +1,17 @@
-use std::rc::Rc;
-
 use serde_bytes::ByteBuf;
 use shamir_funclib::registry::{FnEntry, ScalarResult};
 use shamir_funclib::scalar_resolver::{ScalarResolver, UserScalarLayer};
-use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
+use shamir_query_builder::dict::LocalFieldDictionary;
 use shamir_query_builder::write;
 use shamir_query_types::batch::{
-    BatchLimits, BatchOp, BatchRequest, BatchResponse, ForEachOp, QueryEntry, ResultEncoding,
-    SubBatchOp,
+    BatchLimits, BatchOp, BatchRequest, BatchResponse, ForEachOp, QueryEntry, SubBatchOp,
 };
 use shamir_query_types::filter::{Filter, FilterValue, FnCall};
+use shamir_query_types::read::query_result::QueryResultValue;
 use shamir_query_types::read::{
-    BindingSlot, FieldId, FieldTarget, IdPath, NavStep, OpSlot, QueryResult, QueryResultValue,
-    ReadQuery,
+    BindingSlot, FieldId, FieldTarget, IdPath, NavStep, OpSlot, QueryRecord, QueryResult, ReadQuery,
 };
+use shamir_query_types::write::DVal;
 use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::write::InsertOp;
 use shamir_storage::error::DbResult;
@@ -205,11 +203,6 @@ async fn intern_into(tbl: &TableManager, names: &[&str], dict: &mut LocalFieldDi
     tbl.interner().persist().await.unwrap();
 }
 
-/// Share one dictionary as a builder scope.
-pub(super) fn rc_scope(dict: LocalFieldDictionary) -> Rc<dyn FieldResolver> {
-    Rc::new(dict)
-}
-
 /// An empty scope: usable for rows that carry no textual spellings
 /// (id-keyed msgpack rows only).
 pub(super) fn empty_scope() -> LocalFieldDictionary {
@@ -244,8 +237,7 @@ pub(super) fn entry_silent(op: BatchOp) -> QueryEntry {
 }
 
 /// Assemble a `BatchRequest` with op slots assigned in declaration order
-/// (`queries: {O: QueryEntry}`, FK1 row 7). Local engine tests read rows
-/// back de-interned (name-keyed), so the request pins `ResultEncoding::Name`.
+/// (`queries: {O: QueryEntry}`, FK1 row 7).
 pub(super) fn batch_req(
     id: u64,
     transactional: bool,
@@ -430,7 +422,7 @@ fn row_val_to_rmpv_filter(value: &RowVal) -> FilterValue {
                 args.iter().map(row_val_to_rmpv_filter).collect(),
             ),
         },
-        RowVal::Doc(fields) => {
+        RowVal::Doc(..) => {
             panic!("nested documents are data-only, never executable operands")
         }
     }
@@ -472,6 +464,69 @@ pub(super) fn insert_rows(table: &str, rows: Vec<ByteBuf>) -> InsertOp {
 /// Convenience: one-row insert op from `(field, value)` cells.
 pub(super) fn insert_row_op(table: &str, fields: &[(FieldId, RowVal)]) -> InsertOp {
     insert_rows(table, vec![row_bytes(fields)])
+}
+
+// ── numeric-row decode (id-keyed rows / numeric carriers) ─────────────
+
+/// One decoded numeric row cell.
+enum Cell {
+    Int(i64),
+    Str(String),
+}
+
+/// Look up one `K(F)`-keyed cell inside an id-keyed row (a raw `Value::Map`
+/// whose keys are [`field_key_bin`] BIN field keys).
+pub(super) fn map_field<'a>(row: &'a rmpv::Value, id: FieldId) -> Option<&'a rmpv::Value> {
+    let rmpv::Value::Map(entries) = row else {
+        return None;
+    };
+    let key = field_key_bin(id);
+    entries.iter().find_map(|(entry_key, value)| match entry_key {
+        rmpv::Value::Binary(bytes) if bytes.as_slice() == key.as_slice() => Some(value),
+        _ => None,
+    })
+}
+
+/// Decode one numeric cell from a stored id-keyed row — the `IdBytes`
+/// carrier a star read returns (§A `records_idmsgpack`) — addressed by the
+/// fixture's `FieldId` (inverse of [`field_key_bin`]). The typed numeric
+/// carriers (`Full` / `Result` `DVal` maps keyed by `FieldId`) are read
+/// too, so the helper survives the producer cutover. The retired named
+/// `Direct` row shape is refused: it has no numeric lookup surface.
+pub(super) fn id_row_field(record: &QueryRecord, id: FieldId) -> Option<rmpv::Value> {
+    let cell = match record {
+        QueryRecord::IdBytes(bytes) => {
+            let mut cursor = std::io::Cursor::new(bytes.as_slice());
+            let row = rmpv::decode::read_value(&mut cursor).ok()?;
+            match map_field(&row, id)? {
+                rmpv::Value::Integer(value) => Cell::Int(value.as_i64()?),
+                rmpv::Value::String(text) => Cell::Str(text.into_str()?),
+                _ => return None,
+            }
+        }
+        QueryRecord::Full(DVal::Map(fields), _) | QueryRecord::Result(DVal::Map(fields), _) => {
+            match fields.get(&id)? {
+                DVal::Int(value) => Cell::Int(*value),
+                DVal::String(text) => Cell::Str(text.clone()),
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    Some(match cell {
+        Cell::Int(value) => rmpv::Value::from(value),
+        Cell::Str(text) => rmpv::Value::from(text.as_str()),
+    })
+}
+
+/// A signed integer cell of a stored row, addressed by `FieldId`.
+pub(super) fn id_row_i64(record: &QueryRecord, id: FieldId) -> Option<i64> {
+    id_row_field(record, id).and_then(|value| value.as_i64())
+}
+
+/// A string cell of a stored row, addressed by `FieldId`.
+pub(super) fn id_row_str(record: &QueryRecord, id: FieldId) -> Option<String> {
+    id_row_field(record, id).and_then(|value| value.into_str())
 }
 
 // ── for_each loop bodies ───────────────────────────────────────────────

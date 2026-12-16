@@ -9,14 +9,15 @@ use shamir_query_builder::val::NavStepInput;
 use shamir_query_builder::write::{doc, insert};
 use shamir_query_builder::Query;
 use shamir_query_types::batch::{BatchLimits, BatchRequest, BatchResponse, LimitKind};
-use shamir_query_types::read::{FieldId, OpSlot, QueryResultValue};
+use shamir_query_types::read::query_result::QueryResultValue;
+use shamir_query_types::read::{FieldId, OpSlot};
 use shamir_storage::error::DbResult;
 use shamir_types::access::Actor;
 use shamir_types::types::common::new_map;
 use shamir_types::types::value::QueryValue;
 
 use crate::query::batch::batch_execute::execute_batch_impl;
-use crate::query::batch::exec_scope::ScopeRowMeter;
+use crate::query::batch::exec::exec_scope::ScopeRowMeter;
 use crate::query::batch::{BatchError, BatchResolver, ExecScope, TableResolver};
 use crate::query::read::{QueryRecord, QueryResult};
 use crate::query::TableRef;
@@ -28,10 +29,15 @@ use crate::tx::RepoCore;
 
 /// Test dictionary scope for the fluent builders: the only textual
 /// spelling used across the seeded `rows` table is the `pad` column.
-fn scope() -> Rc<dyn FieldResolver> {
-    let mut dict = LocalFieldDictionary::new();
-    dict.touch("pad", FieldId::new(1).unwrap()).unwrap();
-    Rc::new(dict)
+/// The ID is the real interner ID from the owning `rows` table, so the
+/// storage layer accepts seed writes lowered against this scope.
+async fn interned_scope(resolver: &Resolver) -> Rc<dyn FieldResolver> {
+    let table = resolver.0.get_table("rows").await.unwrap();
+    let interner = table.interner().get().await.unwrap();
+    let key = interner.touch_ind("pad").unwrap().into_key();
+    let id = FieldId::new(key.id()).unwrap();
+    table.interner().persist().await.unwrap();
+    Rc::new(LocalFieldDictionary::from_pairs([("pad", id)]).unwrap())
 }
 
 /// The loop binds each element to binding slot 0 (`param(0)`).
@@ -82,11 +88,12 @@ async fn setup() -> Resolver {
         .await
         .unwrap(),
     );
+    let scope = interned_scope(&resolver).await;
     let mut seed = Batch::new();
     seed.try_insert(
         "seed",
         insert("rows").row(doc().set("pad", "x".repeat(10_240)).unwrap()),
-        scope().as_ref(),
+        scope.as_ref(),
     )
     .unwrap();
     let request = seed.build();
@@ -97,11 +104,12 @@ async fn setup() -> Resolver {
 }
 
 async fn add_second_row(resolver: &Resolver) {
+    let scope = interned_scope(resolver).await;
     let mut seed = Batch::new();
     seed.try_insert(
         "second",
         insert("rows").row(doc().set("pad", "y".repeat(10_240)).unwrap()),
-        scope().as_ref(),
+        scope.as_ref(),
     )
     .unwrap();
     let request = seed.build();
@@ -110,13 +118,15 @@ async fn add_second_row(resolver: &Resolver) {
         .unwrap();
 }
 
-fn request(query: Query, cap: usize) -> BatchRequest {
+fn request(query: Query, cap: usize, scope: &Rc<dyn FieldResolver>) -> BatchRequest {
     let mut batch = Batch::new();
     batch.limits(BatchLimits {
         max_result_size: cap,
         ..BatchLimits::default()
     });
-    batch.try_query("r", query.with_scope(scope())).unwrap();
+    batch
+        .try_query("r", query.with_scope(scope.clone()))
+        .unwrap();
     batch.build()
 }
 
@@ -127,12 +137,15 @@ fn request(query: Query, cap: usize) -> BatchRequest {
 async fn three_sinks_stop_at_first_row_and_opt_out_is_unchanged() {
     let resolver = setup().await;
     add_second_row(&resolver).await;
+    let dict = interned_scope(&resolver).await;
     for query in [
         Query::from("rows"),
-        Query::from("rows").with_scope(scope()).order_by_asc("pad"),
+        Query::from("rows")
+            .with_scope(dict.clone())
+            .order_by_asc("pad"),
         Query::from("rows").count_total(true),
     ] {
-        let request = request(query, 1024);
+        let request = request(query, 1024, &dict);
         let scope = ExecScope::root_with_result_size(&request.limits, true);
         assert_eq!(
             run(&request, &resolver, &scope).await.unwrap_err(),
@@ -168,21 +181,22 @@ async fn three_sinks_stop_at_first_row_and_opt_out_is_unchanged() {
 #[tokio::test]
 async fn select_nested_batch_and_foreach_have_exact_composed_totals() {
     let resolver = setup().await;
-    let plain = request(Query::from("rows"), 100_000);
+    let dict = interned_scope(&resolver).await;
+    let plain = request(Query::from("rows"), 100_000, &dict);
     let mut nested = Batch::new();
     nested.sub_batch_no_bind("n", plain.clone());
     let mut body = Batch::new();
-    body.try_query("r", Query::from("rows").with_scope(scope()))
+    body.try_query("r", Query::from("rows").with_scope(dict.clone()))
         .unwrap();
     let mut loop_batch = Batch::new();
     let source = loop_batch
-        .try_query("source", Query::from("rows").with_scope(scope()))
+        .try_query("source", Query::from("rows").with_scope(dict.clone()))
         .unwrap();
     // A Read's all() is not a list; column("pad") resolves one item per row.
     loop_batch.for_each(
         "loop",
         source
-            .column(scope().as_ref(), [NavStepInput::Key("pad".into())])
+            .column(dict.as_ref(), [NavStepInput::Key("pad".into())])
             .unwrap(),
         ROW_SLOT,
         body.build(),
@@ -229,6 +243,7 @@ async fn select_nested_batch_and_foreach_have_exact_composed_totals() {
 async fn grouped_raw_input_stops_before_aggregate_materialization() {
     let resolver = setup().await;
     add_second_row(&resolver).await;
+    let dict = interned_scope(&resolver).await;
     let table = resolver.0.get_table("rows").await.unwrap();
     let stream = table.list_stream(16);
     futures::pin_mut!(stream);
@@ -244,8 +259,9 @@ async fn grouped_raw_input_stops_before_aggregate_materialization() {
     // construction, so an unscoped query would record a dictionary refusal
     // and silently drop the path (`with_scope` never re-resolves it).
     let request = request(
-        Query::from("rows").with_scope(scope()).group_by("pad"),
+        Query::from("rows").with_scope(dict.clone()).group_by("pad"),
         1024,
+        &dict,
     );
     let scope = ExecScope::root_with_result_size(&request.limits, true);
     assert_eq!(

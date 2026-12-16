@@ -8,8 +8,10 @@ use shamir_query_builder::{ddl, write};
 
 use super::scope;
 use crate::query::batch::{BatchError, BatchLimits, BatchPlanner, BatchRequest};
-use shamir_query_types::batch::EdgeKind;
+use shamir_query_types::batch::{BatchOp, EdgeKind, QueryEntry};
 use shamir_query_types::read::OpSlot;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
+use shamir_types::types::common::new_map;
 
 // ============================================================================
 // EXPLICIT `after` ORDERING TESTS
@@ -66,7 +68,7 @@ fn test_after_unknown_alias_error() {
         matches!(
             &err,
             BatchError::UnknownAlias { alias, .. }
-            if alias == OpSlot(99)
+            if *alias == OpSlot(99)
         ),
         "expected UnknownAlias for slot 99, got: {:?}",
         err
@@ -210,72 +212,121 @@ fn edge_provenance_after_and_query_ref_on_same_alias_is_both() {
     assert_eq!(provenance.get(&OpSlot(0)), Some(&EdgeKind::Both));
 }
 
+/// A wire-mode-oracle fixture: a valid numeric `BatchRequest` whose slot-1
+/// entry declares `after: [0]`, encoded through the real numeric codec.
+///
+/// The retired-text refusal tests start from this control and mutate ONLY the
+/// `after` item, so a decode failure is specifically attributable to the
+/// malformed after slot rather than to some other non-wire fixture defect.
+/// (`rmp_serde::from_slice` outside wire mode refuses every `BatchRequest` —
+/// the request DTO is wire-only — so it can never be the decode oracle here.)
+fn numeric_after_control() -> BatchRequest {
+    let mut queries = new_map();
+    queries.insert(
+        OpSlot(0),
+        QueryEntry {
+            op: BatchOp::CancelTx(7),
+            return_result: true,
+            abort_on_skip: false,
+            after: Vec::new(),
+            when: None,
+        },
+    );
+    queries.insert(
+        OpSlot(1),
+        QueryEntry {
+            op: BatchOp::CancelTx(9),
+            return_result: true,
+            abort_on_skip: false,
+            after: vec![OpSlot(0)],
+            when: None,
+        },
+    );
+    BatchRequest {
+        id: 1,
+        name: None,
+        transactional: false,
+        isolation: None,
+        visibility_wait: None,
+        durability: None,
+        index_visibility: None,
+        queries,
+        return_all: true,
+        return_only: None,
+        limits: BatchLimits::default(),
+        interner_epochs: Default::default(),
+        scopes: Vec::new(),
+    }
+}
+
+/// Decode wire bytes into a raw rmpv tree, replace slot 1's `after` payload
+/// (wire field id 2) with a single text element, and re-encode numerically.
+fn with_text_after_slot(bytes: &[u8], text: &str) -> Vec<u8> {
+    let mut tree = rmpv::decode::read_value(&mut std::io::Cursor::new(bytes))
+        .expect("control encodes to a valid msgpack tree");
+    let rmpv::Value::Map(header) = &mut tree else {
+        panic!("request wire form is not a map");
+    };
+    let queries = header
+        .iter_mut()
+        .find_map(|(key, value)| match key {
+            rmpv::Value::Integer(index) if index.as_u64() == Some(7) => Some(value),
+            _ => None,
+        })
+        .expect("request wire form carries queries (field 7)");
+    let rmpv::Value::Map(entries) = queries else {
+        panic!("queries is not a map");
+    };
+    let slot1 = entries
+        .iter_mut()
+        .find_map(|(key, value)| match key {
+            rmpv::Value::Integer(slot) if slot.as_u64() == Some(1) => Some(value),
+            _ => None,
+        })
+        .expect("queries carries slot 1");
+    let rmpv::Value::Map(entry) = slot1 else {
+        panic!("slot 1 is not a map");
+    };
+    let after = entry
+        .iter_mut()
+        .find_map(|(key, value)| match key {
+            rmpv::Value::Integer(field) if field.as_u64() == Some(2) => Some(value),
+            _ => None,
+        })
+        .expect("entry carries after (field 2)");
+    *after = rmpv::Value::Array(vec![rmpv::Value::String(text.into())]);
+    let mut out = Vec::new();
+    rmpv::encode::write_value(&mut out, &tree).unwrap();
+    out
+}
+
+fn assert_text_after_slot_is_refused(text: &str) {
+    let control = numeric_after_control();
+    let bytes = wire_encode(&control).expect("numeric control encodes");
+    assert!(
+        wire_decode::<BatchRequest>(&bytes).is_ok(),
+        "numeric `after` control must decode in wire mode"
+    );
+    let mutated = with_text_after_slot(&bytes, text);
+    assert!(
+        wire_decode::<BatchRequest>(&mutated).is_err(),
+        "retired text `after` slot {text:?} must be refused at decode"
+    );
+}
+
 #[test]
 fn after_with_bracket_path_tail_is_rejected() {
     // FK1 row 7: `after` entries are numeric op slots; the retired text form
     // (including a value-path tail like "users[0].id") is refused at decode,
-    // not at planning.
-    //
-    // The fixture uses raw rmpv values because the `queries` map is keyed by
-    // numeric op slots on the wire, and mpack! can only emit string-keyed
-    // maps. The `after` entry stays a text string — exactly the retired form.
-    let rv = |s: &str| rmpv::Value::String(s.into());
-    let raw = rmpv::Value::Map(vec![
-        (rv("id"), rmpv::Value::Integer(1.into())),
-        (
-            rv("queries"),
-            rmpv::Value::Map(vec![
-                (
-                    rmpv::Value::Integer(0.into()),
-                    rmpv::Value::Map(vec![(rv("from"), rv("users"))]),
-                ),
-                (
-                    rmpv::Value::Integer(1.into()),
-                    rmpv::Value::Map(vec![
-                        (rv("insert_into"), rv("users")),
-                        (rv("records_idmsgpack"), rmpv::Value::Array(vec![])),
-                        (rv("after"), rmpv::Value::Array(vec![rv("users[0].id")])),
-                    ]),
-                ),
-            ]),
-        ),
-    ]);
-    let bytes = rmp_serde::to_vec_named(&raw).unwrap();
-    assert!(
-        rmp_serde::from_slice::<BatchRequest>(&bytes).is_err(),
-        "retired text `after` slot must be refused at decode"
-    );
+    // not at planning. The numeric control decodes; only the mutated text
+    // after slot is refused.
+    assert_text_after_slot_is_refused("users[0].id");
 }
 
 #[test]
 fn after_with_dot_path_tail_is_rejected() {
     // Same refusal for a dotted path tail: `after` is slot-only ordering.
-    let rv = |s: &str| rmpv::Value::String(s.into());
-    let raw = rmpv::Value::Map(vec![
-        (rv("id"), rmpv::Value::Integer(1.into())),
-        (
-            rv("queries"),
-            rmpv::Value::Map(vec![
-                (
-                    rmpv::Value::Integer(0.into()),
-                    rmpv::Value::Map(vec![(rv("from"), rv("users"))]),
-                ),
-                (
-                    rmpv::Value::Integer(1.into()),
-                    rmpv::Value::Map(vec![
-                        (rv("insert_into"), rv("users")),
-                        (rv("records_idmsgpack"), rmpv::Value::Array(vec![])),
-                        (rv("after"), rmpv::Value::Array(vec![rv("users.id")])),
-                    ]),
-                ),
-            ]),
-        ),
-    ]);
-    let bytes = rmp_serde::to_vec_named(&raw).unwrap();
-    assert!(
-        rmp_serde::from_slice::<BatchRequest>(&bytes).is_err(),
-        "retired text `after` slot with dotted path must be refused at decode"
-    );
+    assert_text_after_slot_is_refused("users.id");
 }
 
 // ============================================================================
