@@ -107,8 +107,71 @@ impl<'de> Deserialize<'de> for IdPath {
 }
 
 /// Request-local operation slot.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 pub struct OpSlot(pub u64);
+
+impl<'de> Deserialize<'de> for OpSlot {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct SlotVisitor;
+        impl<'de> Visitor<'de> for SlotVisitor {
+            type Value = OpSlot;
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("an unsigned operation slot")
+            }
+            fn visit_u8<E: Error>(self, value: u8) -> Result<Self::Value, E> {
+                Ok(OpSlot(u64::from(value)))
+            }
+            fn visit_u16<E: Error>(self, value: u16) -> Result<Self::Value, E> {
+                Ok(OpSlot(u64::from(value)))
+            }
+            fn visit_u32<E: Error>(self, value: u32) -> Result<Self::Value, E> {
+                Ok(OpSlot(u64::from(value)))
+            }
+            fn visit_u64<E: Error>(self, value: u64) -> Result<Self::Value, E> {
+                Ok(OpSlot(value))
+            }
+            fn visit_u128<E: Error>(self, value: u128) -> Result<Self::Value, E> {
+                u64::try_from(value)
+                    .map(OpSlot)
+                    .map_err(|_| E::custom("operation slot exceeds unsigned 64-bit range"))
+            }
+            fn visit_i8<E: Error>(self, _: i8) -> Result<Self::Value, E> {
+                Err(E::custom("operation slot must be unsigned"))
+            }
+            fn visit_i16<E: Error>(self, _: i16) -> Result<Self::Value, E> {
+                Err(E::custom("operation slot must be unsigned"))
+            }
+            fn visit_i32<E: Error>(self, _: i32) -> Result<Self::Value, E> {
+                Err(E::custom("operation slot must be unsigned"))
+            }
+            fn visit_i64<E: Error>(self, _: i64) -> Result<Self::Value, E> {
+                Err(E::custom("operation slot must be unsigned"))
+            }
+            fn visit_i128<E: Error>(self, _: i128) -> Result<Self::Value, E> {
+                Err(E::custom("operation slot must be unsigned"))
+            }
+            fn visit_f64<E: Error>(self, _: f64) -> Result<Self::Value, E> {
+                Err(E::custom("operation slot must be an integer"))
+            }
+            fn visit_str<E: Error>(self, _: &str) -> Result<Self::Value, E> {
+                Err(E::custom("operation slot must be an unsigned integer"))
+            }
+            fn visit_string<E: Error>(self, _: String) -> Result<Self::Value, E> {
+                Err(E::custom("operation slot must be an unsigned integer"))
+            }
+            fn visit_bytes<E: Error>(self, _: &[u8]) -> Result<Self::Value, E> {
+                Err(E::custom("operation slot must be an unsigned integer"))
+            }
+            fn visit_byte_buf<E: Error>(self, _: Vec<u8>) -> Result<Self::Value, E> {
+                Err(E::custom("operation slot must be an unsigned integer"))
+            }
+            fn visit_bool<E: Error>(self, _: bool) -> Result<Self::Value, E> {
+                Err(E::custom("operation slot must be an unsigned integer"))
+            }
+        }
+        deserializer.deserialize_any(SlotVisitor)
+    }
+}
 
 /// Request-local binding slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]

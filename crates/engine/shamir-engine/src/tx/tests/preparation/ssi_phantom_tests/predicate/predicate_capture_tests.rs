@@ -5,7 +5,13 @@
 //! concurrent inserts into captured ranges actually abort.
 
 use super::super::helpers::make_repo;
+use shamir_query_types::read::{FieldId, FieldTarget, IdPath};
 use shamir_tx::IsolationLevel;
+
+/// One-segment numeric `FieldTarget::Source` from a fixture interner id.
+fn one_segment_field_target(id: u64) -> FieldTarget {
+    FieldTarget::Source(IdPath::new(vec![FieldId::new(id).unwrap()]).unwrap())
+}
 
 /// SortedIndexManager::lookup_range_tx records an IndexRange predicate dep
 /// with bounds matching the physical range_bounds output.
@@ -221,7 +227,7 @@ async fn ssi_phantom_eq_on_sorted_indexed_field_records_degenerate_interval() {
     .unwrap();
 
     let filter = Filter::Eq {
-        field: vec!["age".into()],
+        field: one_segment_field_target(age_ind.id()),
         value: crate::query::filter::FilterValue::Int(30),
     };
 
@@ -250,7 +256,7 @@ async fn ssi_phantom_or_filter_records_table_scan_not_index_range() {
     use shamir_types::core::interner::Interner;
 
     let i = Interner::new();
-    let _age_ind = i.touch_ind("age").unwrap().into_key();
+    let age_ind = i.touch_ind("age").unwrap().into_key();
 
     let store: std::sync::Arc<dyn shamir_storage::types::Store> =
         std::sync::Arc::new(InMemoryStore::new());
@@ -261,11 +267,11 @@ async fn ssi_phantom_or_filter_records_table_scan_not_index_range() {
     let filter = Filter::Or {
         filters: vec![
             Filter::Eq {
-                field: vec!["age".into()],
+                field: one_segment_field_target(age_ind.id()),
                 value: crate::query::filter::FilterValue::Int(10),
             },
             Filter::Eq {
-                field: vec!["age".into()],
+                field: one_segment_field_target(age_ind.id()),
                 value: crate::query::filter::FilterValue::Int(20),
             },
         ],
@@ -289,6 +295,7 @@ async fn ssi_phantom_and_with_one_unmapped_conjunct_falls_back_to_table_scan() {
 
     let i = Interner::new();
     let age_ind = i.touch_ind("age").unwrap().into_key();
+    let name_ind = i.touch_ind("name").unwrap().into_key();
 
     let store: std::sync::Arc<dyn shamir_storage::types::Store> =
         std::sync::Arc::new(InMemoryStore::new());
@@ -307,12 +314,12 @@ async fn ssi_phantom_and_with_one_unmapped_conjunct_falls_back_to_table_scan() {
     let filter = Filter::And {
         filters: vec![
             Filter::Gte {
-                field: vec!["age".into()],
+                field: one_segment_field_target(age_ind.id()),
                 value: crate::query::filter::FilterValue::Int(18),
             },
             // Regex has no sorted index — unmapped conjunct.
             Filter::Regex {
-                field: vec!["name".into()],
+                field: one_segment_field_target(name_ind.id()),
                 pattern: "^A".into(),
             },
         ],
@@ -378,8 +385,9 @@ async fn ssi_phantom_filter_stream_tx_records_coarse_when_filter_has_no_sorted_i
     let (tx, _g) = repo.begin_tx(IsolationLevel::Serializable).await.unwrap();
 
     let interner = tbl.interner().get().await.unwrap();
+    let name_ind = interner.touch_ind("name").unwrap().into_key();
     let filter = crate::query::filter::Filter::Regex {
-        field: vec!["name".into()],
+        field: one_segment_field_target(name_ind.id()),
         pattern: "^A".into(),
     };
     let refs = shamir_types::types::common::new_map();

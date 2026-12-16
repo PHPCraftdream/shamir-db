@@ -5,11 +5,11 @@ use shamir_query_builder::query::Query;
 use shamir_query_types::batch::{
     distinct_repos, BatchRequest as Request, ResultEncoding, SubBatchOp,
 };
-use shamir_types::types::value::QueryValue;
+use shamir_query_types::read::OpSlot;
 
-fn request(queries: TMap<String, QueryEntry>) -> BatchRequest {
+fn request(queries: TMap<OpSlot, QueryEntry>) -> BatchRequest {
     Request {
-        id: QueryValue::Int(1),
+        id: 1,
         name: None,
         transactional: false,
         isolation: None,
@@ -43,10 +43,11 @@ fn chain() -> BatchRequest {
     let leaf = |level: usize| {
         let mut queries = TMap::default();
         queries.insert(
-            format!("read-{level}"),
+            OpSlot(0),
             entry(
                 Query::with_repo(format!("r{level}"), "items")
                     .build()
+                    .expect("field-free query must build")
                     .into(),
             ),
         );
@@ -56,7 +57,7 @@ fn chain() -> BatchRequest {
     for level in (0..DEPTH - 1).rev() {
         let mut queries = leaf(level);
         queries.insert(
-            "nested".into(),
+            OpSlot(1),
             entry(BatchOp::Batch(SubBatchOp {
                 batch: body,
                 bind: TMap::default(),
@@ -82,7 +83,7 @@ fn body_summaries_match_distinct_repos_at_every_depth_with_linear_entry_visits()
         let expected: TFxSet<String> = distinct_repos(&body.queries);
         assert_eq!(expected.len(), DEPTH - level);
         assert_eq!(summaries[&(body as *const Request as usize)], expected);
-        match body.queries.get("nested").map(|entry| &entry.op) {
+        match body.queries.get(&OpSlot(1)).map(|entry| &entry.op) {
             Some(BatchOp::Batch(sub)) => body = &sub.batch,
             Some(_) => unreachable!("only batch bodies are nested"),
             None => assert_eq!(level, DEPTH - 1),
