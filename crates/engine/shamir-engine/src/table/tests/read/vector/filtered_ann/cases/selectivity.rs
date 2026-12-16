@@ -34,7 +34,7 @@ async fn filtered_ann_50pct_selectivity_correct() {
     let interner = tbl.interner().get().await.unwrap();
     let refs = new_map();
     let ctx = FilterContext::new(interner, &refs);
-    let scope = super::super::shared::rows_scope(&tbl, &["embedding", "tag"]).await;
+    let scope = super::super::shared::scope::rows_scope(&tbl, &["embedding", "tag"]).await;
 
     let query_vec = vec![1.0, 0.01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
     let k = 10u32;
@@ -98,7 +98,8 @@ async fn filtered_ann_low_selectivity_finds_rare() {
     let repo = make_repo();
     repo.add_table_for_test(TableConfig::new("vecs"));
     let tbl = repo.get_table("vecs").await.unwrap();
-    tbl.create_index_v2(&vector_index_op(8)).await.unwrap();
+    let op = vector_index_op(&tbl, 8).await;
+    tbl.create_index_v2(&op).await.unwrap();
 
     let emb_id = field_id(&tbl, "embedding").await;
     let tag_id = field_id(&tbl, "tag").await;
@@ -130,7 +131,7 @@ async fn filtered_ann_low_selectivity_finds_rare() {
     let interner = tbl.interner().get().await.unwrap();
     let refs = new_map();
     let ctx = FilterContext::new(interner, &refs);
-    let scope = super::super::shared::rows_scope(&tbl, &["embedding", "tag"]).await;
+    let scope = super::super::shared::scope::rows_scope(&tbl, &["embedding", "tag"]).await;
 
     let query_vec = vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
     let k = 3u32;

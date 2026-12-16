@@ -8,16 +8,14 @@ use shamir_query_builder::val::{self, NavStepInput};
 use shamir_query_builder::write::field_dictionary::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::{filter, select, Query};
 use shamir_query_types::read::query_result::QueryResultValue;
-use shamir_query_types::read::{FieldId, NavStep, OpSlot, QueryRecord};
+use shamir_query_types::read::{FieldId, NavStep, OpSlot, OutputSlot, QueryRecord};
 use shamir_query_types::write::DVal;
 use shamir_storage::error::{DbError, DbResult};
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::{RecordKey, Store};
 use shamir_tx::{MvccStore, RepoTxGate, Retention};
 use shamir_types::access::Actor;
-use shamir_types::codecs::interned::record_view_to_query_value;
 use shamir_types::core::interner::Interner;
-use shamir_types::record_view::RecordView;
 use shamir_types::types::common::new_map;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::{InnerValue, QueryValue};
@@ -93,7 +91,11 @@ fn legacy_select_rejects_nested_external_bindings() {
                 val::lit(0),
                 binding.clone(),
             ),
-            val::cond(filter::eq(&*scope, "v", binding), val::lit(1), val::lit(0)),
+            val::cond(
+                filter::eq(&*scope, "v", binding).unwrap(),
+                val::lit(1),
+                val::lit(0),
+            ),
         ];
         for argument in arguments {
             let query = Query::from("rows")
@@ -247,6 +249,28 @@ fn assert_path(result: &QueryResult, path: &str, returned: u64) {
     assert!(result.corrupt_records.is_empty());
 }
 
+fn projection_slot(row: &QueryRecord, slot: OutputSlot) -> i64 {
+    match row {
+        QueryRecord::Projection(values, _) => match values.get(&slot) {
+            Some(DVal::Int(value)) => *value,
+            other => panic!("expected strict Int at {slot:?}, got {other:?}"),
+        },
+        // Projection must never be read via as_value(): it resolves to Null.
+        other => panic!("slot-keyed Projection expected, got {other:?}"),
+    }
+}
+
+fn assert_versions(result: &QueryResult, versions: &[u64]) {
+    if versions.is_empty() {
+        return;
+    }
+    assert_eq!(
+        result.versions.as_deref(),
+        Some(versions),
+        "aligned versions vector"
+    );
+}
+
 /// Counterfactual: without context binding, total is Null rather than v + 7,
 /// and ForEach tags are Null. Reusing the first parameter binding yields [1, 1].
 async fn check_batch_and_foreach(
@@ -274,28 +298,25 @@ async fn check_batch_and_foreach(
             .await
             .unwrap();
     assert_eq!(response.results[&OpSlot(1)].records.len(), 1);
-    let q1 = match &response.results[&OpSlot(1)].records[0] {
-        QueryRecord::IdBytes(bytes) => bytes.as_slice(),
-        other => panic!(
-            "single-column SELECT with default ResultEncoding::Id must yield IdBytes, got {other:?}"
-        ),
-    };
-    let interner = resolver.table.interner().get().await.unwrap();
-    let view = RecordView::new(q1).expect("IdBytes must be valid id-keyed msgpack");
-    let decoded =
-        record_view_to_query_value(&view, interner).expect("de-interning IdBytes must succeed");
-    assert_eq!(decoded.get("m").and_then(|v| v.as_i64()), Some(7));
+    let m = match &response.results[&OpSlot(1)].records[0] {
+        QueryRecord::Projection(values, _) => values.get(&OutputSlot(0)),
+        other => panic!("single-column SELECT must yield a slot-keyed Projection, got {other:?}"),
+    }
+    .and_then(|value| match value {
+        DVal::Int(value) => Some(*value),
+        _ => None,
+    })
+    .expect("m projection at OutputSlot(0)");
+    assert_eq!(m, 7);
     let result = &response.results[&OpSlot(0)];
     assert_path(result, path, u64::try_from(expected_values.len()).unwrap());
     assert_eq!(result.records.len(), expected_values.len());
     for (index, expected) in expected_values.iter().enumerate() {
         let row = &result.records[index];
-        assert_eq!(row.get_value_i64("v"), Some(*expected));
-        assert_eq!(row.get_value_i64("math/max"), Some(*expected + 7));
-        if !versions.is_empty() {
-            assert_eq!(row.get_value_u64("_version"), Some(versions[index]));
-        }
+        assert_eq!(projection_slot(row, OutputSlot(0)), *expected);
+        assert_eq!(projection_slot(row, OutputSlot(1)), *expected + 7);
     }
+    assert_versions(result, versions);
 
     let mut body = Batch::new();
     body.try_query("q2", projection(query, true, &*scope))
@@ -324,13 +345,11 @@ async fn check_batch_and_foreach(
         assert_eq!(result.records.len(), expected_values.len());
         for (row_index, expected) in expected_values.iter().enumerate() {
             let row = &result.records[row_index];
-            assert_eq!(row.get_value_i64("v"), Some(*expected));
-            assert_eq!(row.get_value_i64("math/max"), Some(*expected + 7));
-            assert_eq!(row.get_value_i64("math/min"), Some(tag));
-            if !versions.is_empty() {
-                assert_eq!(row.get_value_u64("_version"), Some(versions[row_index]),);
-            }
+            assert_eq!(projection_slot(row, OutputSlot(0)), *expected);
+            assert_eq!(projection_slot(row, OutputSlot(1)), *expected + 7);
+            assert_eq!(projection_slot(row, OutputSlot(2)), tag);
         }
+        assert_versions(result, versions);
     }
 }
 
@@ -480,7 +499,7 @@ async fn history_select_context_projects_each_version() {
         .unwrap();
     check_batch_and_foreach(
         &resolver,
-        Query::from("rows").history(),
+        Query::from("rows").history().with_version(),
         "temporal_history",
         &[3, 5],
         &[old, new],

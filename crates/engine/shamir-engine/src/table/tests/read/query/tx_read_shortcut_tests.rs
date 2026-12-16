@@ -7,16 +7,16 @@ use std::sync::Arc;
 
 use futures::StreamExt;
 use shamir_query_builder::write::field_dictionary::{FieldResolver, LocalFieldDictionary};
-use shamir_query_builder::{ddl, filter, select, write, Query};
+use shamir_query_builder::{ddl, filter, select, Query};
 use shamir_query_types::batch::BatchOp;
-use shamir_query_types::read::{FieldId, FieldTarget, OrderByItem, ReadQuery};
+use shamir_query_types::read::{FieldId, FieldTarget, OrderByItem, OutputSlot, ReadQuery};
 use shamir_query_types::write::DVal;
 use shamir_storage::error::DbError;
 use shamir_storage::storage_in_memory::InMemoryRepo;
 use shamir_storage::types::RecordKey;
 use shamir_tx::predicate_set::PredicateDep;
 use shamir_tx::{IsolationLevel, TxContext};
-use shamir_types::access::Actor;
+use shamir_types::core::interner::InternerKey;
 use shamir_types::record_view::RecordView;
 use shamir_types::types::common::new_map;
 use shamir_types::types::record_id::RecordId;
@@ -54,12 +54,75 @@ async fn row(table: &TableManager, score: i64, body: &str) -> InnerValue {
 async fn scope(table: &TableManager) -> Rc<LocalFieldDictionary> {
     let interner = table.interner().get().await.unwrap();
     let mut pairs = Vec::new();
-    for name in ["score", "body", "tag", "overlay_field", "overlay_rank"] {
-        let key = interner.touch_ind(name).unwrap().into_key();
-        pairs.push((name, FieldId::new(key.id()).expect("nonzero field id")));
+    for name in ["score", "body", "tag"] {
+        let id = interner
+            .get_ind(name)
+            .unwrap_or_else(|| panic!("field {name:?} not interned for test query"))
+            .id();
+        pairs.push((name, FieldId::new(id).expect("nonzero field id")));
     }
-    table.interner().persist().await.unwrap();
     Rc::new(LocalFieldDictionary::from_pairs(pairs).unwrap())
+}
+
+/// Overlay-only scope: every tested spelling is interned through the
+/// transaction's interner overlay (never the base interner) and the scope's
+/// builder IDs are exactly the overlay IDs.
+async fn overlay_scope(
+    table: &TableManager,
+    tx: &TxContext,
+    fields: &[&str],
+) -> Rc<LocalFieldDictionary> {
+    let base = table.interner().get().await.unwrap();
+    let mut pairs = Vec::new();
+    for name in fields {
+        assert!(
+            base.get_ind(name).is_none(),
+            "{name:?} must not be published in the base interner"
+        );
+        let layered = shamir_tx::LayeredInterner::Layered {
+            base,
+            overlay: &tx.interner_overlay,
+            next_overlay_id: &tx.next_overlay_id,
+        };
+        let id = layered
+            .try_touch_sync(name)
+            .unwrap_or_else(|error| panic!("{name:?} must intern into the tx overlay: {error:?}"));
+        assert!(
+            id >= shamir_tx::OVERLAY_ID_BASE,
+            "{name:?} must receive an overlay-only id, got {id}"
+        );
+        pairs.push((*name, FieldId::new(id).expect("nonzero field id")));
+    }
+    Rc::new(LocalFieldDictionary::from_pairs(pairs).unwrap())
+}
+
+/// One-field staged record keyed by the overlay FieldId itself (never the base
+/// interner): serialize with `InnerValue::to_bytes()` and stage via the
+/// storage-byte batch path so no test field is published in the base interner.
+fn staged_overlay_record(field: FieldId, value: i64) -> InnerValue {
+    let mut map = new_map();
+    map.insert(InternerKey::new(field.get()), InnerValue::Int(value));
+    InnerValue::Map(map)
+}
+
+async fn stage_overlay_records(
+    table: &TableManager,
+    tx: &mut TxContext,
+    field: FieldId,
+    values: &[i64],
+) {
+    let staged: Vec<bytes::Bytes> = values
+        .iter()
+        .map(|value| {
+            staged_overlay_record(field, *value)
+                .to_bytes()
+                .expect("serialize staged overlay record")
+        })
+        .collect();
+    table
+        .insert_tx_many_bytes(&staged, tx)
+        .await
+        .expect("stage overlay bytes");
 }
 
 async fn fixture(indexed: bool) -> (RepoInstance, TableManager, Vec<(RecordId, i64, bool)>) {
@@ -115,7 +178,13 @@ fn scores(result: &QueryResult) -> Vec<i64> {
     result
         .records
         .iter()
-        .map(|r| r.get_value_i64("score").unwrap())
+        .map(|r| match r {
+            QueryRecord::Projection(values, _) => match values.get(&OutputSlot(0)) {
+                Some(DVal::Int(score)) => *score,
+                other => panic!("expected strict Int at OutputSlot(0), got {other:?}"),
+            },
+            other => panic!("slot-keyed Projection expected, got {other:?}"),
+        })
         .collect()
 }
 
@@ -226,7 +295,14 @@ fn assert_oracle(result: &QueryResult, class: &str, rows: &[(RecordId, i64, bool
             _ => *expected.last().unwrap(),
         };
         assert_eq!(result.records.len(), 1);
-        assert_eq!(result.records[0].get_value_i64(label), Some(answer));
+        match &result.records[0] {
+            QueryRecord::Projection(values, _) => assert_eq!(
+                values.get(&OutputSlot(0)),
+                Some(&DVal::Int(answer)),
+                "{label} aggregate at OutputSlot(0)",
+            ),
+            other => panic!("slot-keyed Projection expected, got {other:?}"),
+        }
     } else if matches!(class, "order" | "keyset") {
         expected.truncate(2);
         assert_eq!(scores(result), expected, "{class}");
@@ -496,8 +572,8 @@ async fn tx_read_shortcut_keyset_ties_both_directions() {
                 .records
                 .iter()
                 .map(|r| match r {
-                    QueryRecord::Inserted(r) => r.id.unwrap(),
-                    _ => panic!("id-bearing result expected"),
+                    QueryRecord::Projection(_, Some(id)) => *id,
+                    _ => panic!("id-bearing projection expected"),
                 })
                 .collect();
             assert_eq!(ids, expected);
@@ -622,18 +698,11 @@ async fn read_tx_resolves_interactive_overlay_projection_and_order_path() {
     let (repo, table, _) = fixture(false).await;
     let (mut tx, _guard) = repo.begin_tx(IsolationLevel::Snapshot).await.unwrap();
     tx.set_implicit(false);
-    let scope = scope(&table).await;
-    let write = write::insert("t")
-        .rows([
-            write::doc().set("overlay_field", 42).unwrap(),
-            write::doc().set("overlay_field", 7).unwrap(),
-        ])
-        .build(&*scope)
-        .unwrap();
-    table
-        .execute_insert_tx(&write, &mut tx, false, None, &Actor::System)
-        .await
-        .unwrap();
+    let scope = overlay_scope(&table, &tx, &["overlay_field"]).await;
+    let field = scope
+        .field("overlay_field")
+        .expect("overlay field in scope");
+    stage_overlay_records(&table, &mut tx, field, &[42, 7]).await;
     let interner = table.interner().get().await.unwrap();
     let refs = new_map();
     let ctx = FilterContext::new(interner, &refs);
@@ -649,7 +718,13 @@ async fn read_tx_resolves_interactive_overlay_projection_and_order_path() {
     let overlay_rows: Vec<_> = result
         .records
         .iter()
-        .filter_map(|record| record.get_value_i64("overlay_field"))
+        .filter_map(|record| match record {
+            QueryRecord::Projection(values, _) => match values.get(&OutputSlot(0)) {
+                Some(DVal::Int(value)) => Some(*value),
+                other => panic!("expected strict Int at OutputSlot(0), got {other:?}"),
+            },
+            other => panic!("slot-keyed Projection expected, got {other:?}"),
+        })
         .collect();
     assert_eq!(overlay_rows, vec![7]);
 }
@@ -659,19 +734,11 @@ async fn read_tx_interactive_overlay_filter_and_order_paths_cover_plain_and_dire
     let (repo, table, _) = fixture(false).await;
     let (mut tx, _guard) = repo.begin_tx(IsolationLevel::Snapshot).await.unwrap();
     tx.set_implicit(false);
-    let scope = scope(&table).await;
-    let write = write::insert("t")
-        .rows([
-            write::doc().set("overlay_field", 29).unwrap(),
-            write::doc().set("overlay_field", 4).unwrap(),
-            write::doc().set("overlay_field", 17).unwrap(),
-        ])
-        .build(&*scope)
-        .unwrap();
-    table
-        .execute_insert_tx(&write, &mut tx, false, None, &Actor::System)
-        .await
-        .unwrap();
+    let scope = overlay_scope(&table, &tx, &["overlay_field"]).await;
+    let field = scope
+        .field("overlay_field")
+        .expect("overlay field in scope");
+    stage_overlay_records(&table, &mut tx, field, &[29, 4, 17]).await;
     let interner = table.interner().get().await.unwrap();
     let refs = new_map();
     let ctx = FilterContext::new(interner, &refs);
@@ -685,7 +752,13 @@ async fn read_tx_interactive_overlay_filter_and_order_paths_cover_plain_and_dire
     let plain_values = plain_result
         .records
         .iter()
-        .filter_map(|r| r.get_value_i64("overlay_field"))
+        .filter_map(|r| match r {
+            QueryRecord::Projection(values, _) => match values.get(&OutputSlot(0)) {
+                Some(DVal::Int(value)) => Some(*value),
+                other => panic!("expected strict Int at OutputSlot(0), got {other:?}"),
+            },
+            other => panic!("slot-keyed Projection expected, got {other:?}"),
+        })
         .collect::<Vec<_>>();
     let mut plain_values = plain_values;
     plain_values.sort_unstable();
@@ -717,7 +790,13 @@ async fn read_tx_interactive_overlay_filter_and_order_paths_cover_plain_and_dire
         let values = result
             .records
             .iter()
-            .filter_map(|r| r.get_value_i64("overlay_field"))
+            .filter_map(|r| match r {
+                QueryRecord::Projection(values, _) => match values.get(&OutputSlot(0)) {
+                    Some(DVal::Int(value)) => Some(*value),
+                    other => panic!("expected strict Int at OutputSlot(0), got {other:?}"),
+                },
+                other => panic!("slot-keyed Projection expected, got {other:?}"),
+            })
             .collect::<Vec<_>>();
         assert_eq!(values, expected);
     }
@@ -728,19 +807,9 @@ async fn read_tx_snapshot_keyset_filter_resolves_overlay_field() {
     let (repo, table, _) = fixture(false).await;
     let (mut tx, _guard) = repo.begin_tx(IsolationLevel::Snapshot).await.unwrap();
     tx.set_implicit(false);
-    let scope = scope(&table).await;
-    let write = write::insert("t")
-        .rows([
-            write::doc().set("overlay_rank", 23).unwrap(),
-            write::doc().set("overlay_rank", 5).unwrap(),
-            write::doc().set("overlay_rank", 17).unwrap(),
-        ])
-        .build(&*scope)
-        .unwrap();
-    table
-        .execute_insert_tx(&write, &mut tx, false, None, &Actor::System)
-        .await
-        .unwrap();
+    let scope = overlay_scope(&table, &tx, &["overlay_rank"]).await;
+    let field = scope.field("overlay_rank").expect("overlay field in scope");
+    stage_overlay_records(&table, &mut tx, field, &[23, 5, 17]).await;
     let interner = table.interner().get().await.unwrap();
     let refs = new_map();
     let ctx = FilterContext::new(interner, &refs);
@@ -761,7 +830,13 @@ async fn read_tx_snapshot_keyset_filter_resolves_overlay_field() {
         result
             .records
             .iter()
-            .filter_map(|record| record.get_value_i64("overlay_rank"))
+            .filter_map(|record| match record {
+                QueryRecord::Projection(values, _) => match values.get(&OutputSlot(0)) {
+                    Some(DVal::Int(value)) => Some(*value),
+                    other => panic!("expected strict Int at OutputSlot(0), got {other:?}"),
+                },
+                other => panic!("slot-keyed Projection expected, got {other:?}"),
+            })
             .collect::<Vec<_>>(),
         vec![17]
     );

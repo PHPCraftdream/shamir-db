@@ -43,7 +43,8 @@ async fn c1_partial_index_coverage_enforces_unindexed_predicate() {
     let repo = make_repo();
     repo.add_table_for_test(TableConfig::new("vecs"));
     let tbl = repo.get_table("vecs").await.unwrap();
-    tbl.create_index_v2(&vector_index_op(4)).await.unwrap();
+    let op = vector_index_op(&tbl, 4).await;
+    tbl.create_index_v2(&op).await.unwrap();
     // base_index btree index on "tag" only — "price" is NOT indexed.
     tbl.create_index("tag_idx", &["tag"]).await.unwrap();
 
@@ -78,7 +79,7 @@ async fn c1_partial_index_coverage_enforces_unindexed_predicate() {
     let interner = tbl.interner().get().await.unwrap();
     let refs = new_map();
     let ctx = FilterContext::new(interner, &refs);
-    let scope = super::super::shared::rows_scope(&tbl, &["embedding", "tag", "price"]).await;
+    let scope = super::super::shared::scope::rows_scope(&tbl, &["embedding", "tag", "price"]).await;
 
     // Query: top-5 closest AND tag="electronics" AND price > 100.
     // The btree on "tag" covers the Eq but NOT the Gt(price, 100).
@@ -175,7 +176,8 @@ async fn vr5_prefilter_sees_staged_and_filters_residual() {
     let repo = make_repo();
     repo.add_table_for_test(TableConfig::new("vecs"));
     let tbl = repo.get_table("vecs").await.unwrap();
-    tbl.create_index_v2(&vector_index_op(2)).await.unwrap();
+    let op = vector_index_op(&tbl, 2).await;
+    tbl.create_index_v2(&op).await.unwrap();
     // base_index btree on `tag` so `try_plan_index_scan` resolves `eq(tag, ...)`.
     tbl.create_index("tag_idx", &["tag"]).await.unwrap();
 
@@ -210,7 +212,7 @@ async fn vr5_prefilter_sees_staged_and_filters_residual() {
     let interner = tbl.interner().get().await.unwrap();
     let refs = new_map();
     let ctx = FilterContext::new(interner, &refs);
-    let scope = super::super::shared::rows_scope(&tbl, &["embedding", "tag"]).await;
+    let scope = super::super::shared::scope::rows_scope(&tbl, &["embedding", "tag"]).await;
 
     let query = ReadQuery::new("vecs").filter(qf::and(vec![
         qf::vector_similarity(&*scope, "embedding", vec![1.0, 0.0], 5).unwrap(),

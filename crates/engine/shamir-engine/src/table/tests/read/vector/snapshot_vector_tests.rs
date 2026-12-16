@@ -6,15 +6,15 @@ use std::sync::Arc;
 use shamir_query_builder::write::field_dictionary::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::{ddl, filter, Query};
 use shamir_query_types::batch::BatchOp;
-use shamir_query_types::read::{FieldId, FieldTarget, OrderByItem, ReadQuery};
+use shamir_query_types::read::{FieldId, FieldTarget, OrderByItem, OutputSlot, ReadQuery};
+use shamir_query_types::write::DVal;
 use shamir_storage::error::DbError;
 use shamir_storage::storage_in_memory::InMemoryRepo;
 use shamir_tx::{IsolationLevel, TxContext};
 use shamir_types::types::common::new_map;
 use shamir_types::types::record_id::RecordId;
-use shamir_types::types::value::{InnerValue, QueryValue};
+use shamir_types::types::value::InnerValue;
 
-use crate::query::filter::eval::intern_field_path;
 use crate::query::filter::FilterContext;
 use crate::query::read::{QueryRecord, QueryResult};
 use crate::repo::RepoInstance;
@@ -129,7 +129,13 @@ fn scores(result: &QueryResult) -> Vec<i64> {
     result
         .records
         .iter()
-        .map(|r| r.get_value_i64("score").unwrap())
+        .map(|r| match r {
+            QueryRecord::Projection(values, _) => match values.get(&OutputSlot(0)) {
+                Some(DVal::Int(score)) => *score,
+                other => panic!("expected strict Int at OutputSlot(0), got {other:?}"),
+            },
+            other => panic!("slot-keyed Projection expected, got {other:?}"),
+        })
         .collect()
 }
 
@@ -285,7 +291,7 @@ async fn snapshot_vector_inflight_allocation_rejects_live_graph() {
         // No committed floor bump: a last_committed-only gate is blind here.
         let pending = gate.assign_next_version_guarded();
         let interner = table.interner().get().await.unwrap();
-        let path = intern_field_path(&["embedding".into()], interner).unwrap();
+        let path = vec![interner.get_ind("embedding").unwrap().id()];
         let lease = table
             .index2_registry()
             .lease_by_field_and_kind(&path, "vector")
@@ -334,7 +340,7 @@ async fn snapshot_vector_equal_projection_cannot_certify_identity() {
         let (repo, table, ids) = fixture("cosine").await;
         let (tx, _guard) = repo.begin_tx(isolation).await.unwrap();
         let interner = table.interner().get().await.unwrap();
-        let path = intern_field_path(&["embedding".into()], interner).unwrap();
+        let path = vec![interner.get_ind("embedding").unwrap().id()];
         let lease = table
             .index2_registry()
             .lease_by_field_and_kind(&path, "vector")
@@ -364,9 +370,16 @@ async fn snapshot_vector_equal_projection_cannot_certify_identity() {
             ]));
         let result = read(&table, &q, Some(&tx)).await;
         assert_eq!(result.records.len(), 1);
+        let QueryRecord::Projection(values, _) = &result.records[0] else {
+            panic!(
+                "slot-keyed Projection expected, got {:?}",
+                result.records[0]
+            )
+        };
         assert_eq!(
-            result.records[0].get_value("keep"),
-            Some(&QueryValue::Bool(true)),
+            values.get(&OutputSlot(0)),
+            Some(&DVal::Bool(true)),
+            "keep projected at OutputSlot(0)"
         );
         assert!(result.pagination.is_some());
         assert!(result.corrupt_records.is_empty());
@@ -438,7 +451,7 @@ async fn snapshot_vector_nonfinite_batch_uses_total_order_before_topk() {
                 .unwrap();
         }
         let interner = table.interner().get().await.unwrap();
-        let path = intern_field_path(&["embedding".into()], interner).unwrap();
+        let path = vec![interner.get_ind("embedding").unwrap().id()];
         let lease = table
             .index2_registry()
             .lease_by_field_and_kind(&path, "vector")
@@ -507,7 +520,7 @@ async fn snapshot_id_order_and_keyset_matrix() {
                     };
                     let q = if cursor {
                         q.after_with_id(
-                            vec![QueryValue::Str(ids[1].to_string())],
+                            vec![DVal::String(ids[1].to_string())],
                             Some(2),
                             after_id.then_some(ids[1]),
                         )
@@ -521,8 +534,8 @@ async fn snapshot_id_order_and_keyset_matrix() {
                         .records
                         .iter()
                         .map(|r| match r {
-                            QueryRecord::Inserted(r) => r.id.unwrap(),
-                            _ => panic!("id-bearing result expected"),
+                            QueryRecord::Projection(_, Some(id)) => *id,
+                            _ => panic!("id-bearing projection expected"),
                         })
                         .collect();
                     let expected = if cursor {

@@ -8,7 +8,8 @@ use shamir_query_builder::val::{self, NavStepInput};
 use shamir_query_builder::write::field_dictionary::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::{select, Query};
 use shamir_query_types::read::query_result::QueryResultValue;
-use shamir_query_types::read::{FieldId, OpSlot};
+use shamir_query_types::read::{FieldId, OpSlot, OutputSlot, QueryRecord};
+use shamir_query_types::write::DVal;
 use shamir_storage::error::{DbError, DbResult};
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::Store;
@@ -111,14 +112,21 @@ fn aggregate(
     }
 }
 
-fn assert_values(row: &QueryValue, pct: i64, separator: &str) {
-    let QueryValue::Map(row) = row else {
-        panic!("expected aggregate map")
+fn assert_values(row: &QueryRecord, pct: i64, separator: &str) {
+    let QueryRecord::Projection(values, _) = row else {
+        panic!("slot-keyed Projection expected, got {row:?}")
     };
-    assert_eq!(row["percentile_v"], QueryValue::Int(pct));
+    assert_eq!(
+        values.get(&OutputSlot(0)),
+        Some(&DVal::Int(pct)),
+        "percentile_v at OutputSlot(0)"
+    );
     // Storage traversal order is not a string_agg ordering guarantee.
-    let QueryValue::Str(joined) = &row["string_agg_text"] else {
-        panic!("expected string")
+    let DVal::String(joined) = values
+        .get(&OutputSlot(1))
+        .expect("string_agg_text at OutputSlot(1)")
+    else {
+        panic!("expected string at OutputSlot(1)")
     };
     let mut parts: Vec<_> = joined.split(separator).collect();
     parts.sort_unstable();
@@ -184,7 +192,7 @@ async fn aggregate_batch_query_refs_grouped_and_ungrouped() {
             .unwrap();
             let result = &response.results[&OpSlot(1)];
             assert_eq!(result.records.len(), 1);
-            assert_values(&result.records[0].as_value(), 10, "|");
+            assert_values(&result.records[0], 10, "|");
             if mode == 1 {
                 assert_eq!(
                     result.stats.as_ref().unwrap().index_used.as_deref(),
@@ -240,7 +248,7 @@ async fn aggregate_foreach_factory_params_change_per_iteration() {
         for (iteration, pct) in iterations.iter().zip([10, 30]) {
             let result = iteration.get(&OpSlot(0)).expect("body q2 result at slot 0");
             assert_eq!(result.records.len(), 1);
-            assert_values(&result.records[0].as_value(), pct, "|");
+            assert_values(&result.records[0], pct, "|");
         }
 
         let mut body = Batch::new();
@@ -263,7 +271,7 @@ async fn aggregate_foreach_factory_params_change_per_iteration() {
         for (iteration, separator) in iterations.iter().zip(["|", ";"]) {
             let result = iteration.get(&OpSlot(0)).expect("body q2 result at slot 0");
             assert_eq!(result.records.len(), 1);
-            assert_values(&result.records[0].as_value(), 10, separator);
+            assert_values(&result.records[0], 10, separator);
         }
     }
 }

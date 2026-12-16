@@ -42,6 +42,7 @@ async fn rows_scope(table: &crate::table::TableManager) -> Rc<LocalFieldDictiona
         "val",
         "n",
         "s",
+        "value",
     ];
     let interner = table.interner().get().await.unwrap();
     let pairs: Vec<(&str, FieldId)> = fields
