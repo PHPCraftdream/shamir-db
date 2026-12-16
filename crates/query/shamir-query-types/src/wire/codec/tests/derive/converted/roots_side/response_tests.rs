@@ -479,12 +479,16 @@ fn db_response_numeric_oracle_exhaustive_all_28_variants() {
     );
 }
 
-// Populated BatchResponse numeric body: BATCH_RESPONSE_NUMERIC.len() = 34.
+// Populated BatchResponse numeric body: BATCH_RESPONSE_NUMERIC.len() = 33.
 // Numeric result/provenance maps are keyed by operation slot. The ambient
 // `interner_delta` field (BatchResponse.6) is tombstoned by design §B and
 // never appears on the wire; the sample leaves it empty.
-/// BATCH_RESPONSE_NUMERIC_LEN: the 34-byte numeric body length.
-const BATCH_RESPONSE_NUMERIC_LEN: usize = 34;
+/// BATCH_RESPONSE_NUMERIC_LEN: the 33-byte numeric body length.
+/// Hand count: 86 | 00 07 | 01 81 00 81 01 90 | 02 90 | 03 81 01 81 00 01 |
+/// 04 05 | 05 86 00 01 01 00 05 29 06 2a 07 c3 08 00 =
+/// 1+2+6+2+6+2+14 = 33. Recount (2): six (key,value) pairs of 2/6/6/14
+/// bytes + header = 33 bytes for const BATCH_RESPONSE_NUMERIC.
+const BATCH_RESPONSE_NUMERIC_LEN: usize = 33;
 const BATCH_RESPONSE_NUMERIC: &[u8] = &[
     0x86, 0x00, 0x07, 0x01, 0x81, 0x00, 0x81, 0x01, 0x90, 0x02, 0x90, 0x03, 0x81, 0x01, 0x81, 0x00,
     0x01, 0x04, 0x05, 0x05, 0x86, 0x00, 0x01, 0x01, 0x00, 0x05, 0x29, 0x06, 0x2a, 0x07, 0xc3, 0x08,
@@ -503,25 +507,25 @@ const TXI_NUMERIC: &[u8] = &[
 ]; // 13 bytes
    // Full enum frames: WireCodec wraps a named variant as {id: payload} where
    // the one-field Ref payload struct serializes as the ONE-ENTRY map
-   // {0: response}, so each frame is 81 <id> 81 00 <34-byte body> = 38 bytes.
-   // Recount (1): 81 03 | 81 00 | BATCH_RESPONSE_NUMERIC(34) = 2+2+34 = 38.
+   // {0: response}, so each frame is 81 <id> 81 00 <33-byte body> = 37 bytes.
+   // Recount (1): 81 03 | 81 00 | BATCH_RESPONSE_NUMERIC(33) = 2+2+33 = 37.
    // Recount (2): root map + variant id 3 + payload map + field id 0 + body
-   // = 1+1+1+1+34 = 38 bytes for const DB_RESPONSE_BATCH_NUMERIC.
-const DB_RESPONSE_BATCH_NUMERIC_LEN: usize = 38;
+   // = 1+1+1+1+33 = 37 bytes for const DB_RESPONSE_BATCH_NUMERIC.
+const DB_RESPONSE_BATCH_NUMERIC_LEN: usize = 37;
 const DB_RESPONSE_BATCH_NUMERIC: &[u8] = &[
     0x81, 0x03, 0x81, 0x00, 0x86, 0x00, 0x07, 0x01, 0x81, 0x00, 0x81, 0x01, 0x90, 0x02, 0x90, 0x03,
     0x81, 0x01, 0x81, 0x00, 0x01, 0x04, 0x05, 0x05, 0x86, 0x00, 0x01, 0x01, 0x00, 0x05, 0x29, 0x06,
     0x2a, 0x07, 0xc3, 0x08, 0x00,
-]; // 38 bytes
-   // TxBatch is declaration id 16; same 38-byte wrapper shape.
-   // Recount (1): 81 10 | 81 00 | body(34) = 2+2+34 = 38. Recount (2):
-   // 1+1+1+1+34 = 38 bytes for const DB_RESPONSE_TX_BATCH_NUMERIC.
-const DB_RESPONSE_TX_BATCH_NUMERIC_LEN: usize = 38;
+]; // 37 bytes
+   // TxBatch is declaration id 16; same 37-byte wrapper shape.
+   // Recount (1): 81 10 | 81 00 | body(33) = 2+2+33 = 37. Recount (2):
+   // 1+1+1+1+33 = 37 bytes for const DB_RESPONSE_TX_BATCH_NUMERIC.
+const DB_RESPONSE_TX_BATCH_NUMERIC_LEN: usize = 37;
 const DB_RESPONSE_TX_BATCH_NUMERIC: &[u8] = &[
     0x81, 0x10, 0x81, 0x00, 0x86, 0x00, 0x07, 0x01, 0x81, 0x00, 0x81, 0x01, 0x90, 0x02, 0x90, 0x03,
     0x81, 0x01, 0x81, 0x00, 0x01, 0x04, 0x05, 0x05, 0x86, 0x00, 0x01, 0x01, 0x00, 0x05, 0x29, 0x06,
     0x2a, 0x07, 0xc3, 0x08, 0x00,
-]; // 38 bytes
+]; // 37 bytes
    // Holes-only body: fields 0 id, 1 results, 2 plan, 4 time; 3/5/6 skipped.
    // Recount (1): 84 | 00 07 | 01 80 | 02 90 | 04 05 = 1+2+2+2+2 = 9.
    // Recount (2): four (key,value) pairs of 2 bytes + header = 9 bytes for
@@ -621,7 +625,7 @@ fn minimal_batch_response() -> BatchResponse {
 #[test]
 fn db_response_batch_and_tx_batch_have_exact_numeric_bytes_and_refuse_named() {
     // Numeric: Batch is declaration id 3, TxBatch id 16 — both wrap the
-    // SAME 34-byte BatchResponse payload as {id: {0: body}} (38-byte
+    // SAME 33-byte BatchResponse payload as {id: {0: body}} (37-byte
     // frames); the one-field Ref payload struct contributes 81 00. The
     // tombstoned interner_delta (design §B) never contributes bytes.
     let value = populated_batch_response();

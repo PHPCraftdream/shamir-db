@@ -189,7 +189,7 @@ fn samples() -> Vec<(&'static str, u8, DbRequest)> {
             "TxCommit",
             6,
             DbRequest::TxCommit {
-                query_version: 4,
+                query_version: 5,
                 visibility_wait: None,
                 db: "db0".into(),
                 tx_handle: 9,
@@ -372,74 +372,130 @@ fn db_request_numeric_oracle_exhaustive_all_23_variants() {
         }
 
         // 1. Named bytes, for variants whose nested payload types still admit
-        // their legacy local representation.
+        // their legacy local representation. NO sample is skipped: when the
+        // local named serializer refuses a batch-bearing value (Execute /
+        // TxExecute / CreateCursor — retired member 12 still written, §B
+        // member 13 `scopes` has no typed field) the defect is recorded as
+        // an explicit aggregated-oracle failure and the numeric checks below
+        // still run for this sample.
         let named = match rmp_serde::to_vec_named(&value) {
-            Ok(bytes) => bytes,
-            Err(_error) if matches!(name, "Execute" | "TxExecute" | "CreateCursor") => {
-                // The local named serializer (still writing retired member 12
-                // and lacking the typed §B member 13 `scopes` field) refuses
-                // this value; production output is NOT accepted as an
-                // oracle here — the design frames are pinned by the explicit
-                // numeric constants and the legacy named fixture below, so
-                // the sample simply continues.
-                continue;
+            Ok(bytes) => Some(bytes),
+            Err(error) if matches!(name, "Execute" | "TxExecute" | "CreateCursor") => {
+                failures.push(format!(
+                    "[{name}/named-encode] PRODUCTION DEFECT (expected red): local named \
+                     serializer refuses this value (retired member 12 `result_encoding` still \
+                     written, §B member 13 `scopes` has no typed field): {error}"
+                ));
+                None
             }
             Err(error) => {
                 failures.push(format!("[{name}/named-encode] rmp_serde error: {error}"));
-                continue;
+                None
             }
         };
 
-        // 2. Numeric bytes (WireCodec + IndexedKeys).
+        // 2. Numeric bytes (WireCodec + IndexedKeys). Batch roots currently
+        // fail here too (PRODUCTION DEFECT, reported): the failure is recorded
+        // explicitly; the sample is never skipped.
         let numeric = match wire_encode(&value) {
-            Ok(bytes) => bytes,
+            Ok(bytes) => Some(bytes),
+            Err(error) if matches!(name, "Execute" | "TxExecute" | "CreateCursor") => {
+                failures.push(format!(
+                    "[{name}/numeric-encode] PRODUCTION DEFECT (expected red): wire_encode \
+                     cannot emit the design frame (retired member 12 still written, no typed \
+                     §B member 13 `scopes`): {error}"
+                ));
+                None
+            }
             Err(error) => {
                 failures.push(format!(
                     "[{name}/numeric-encode] wire_encode error: {error}"
                 ));
-                continue;
+                None
             }
         };
 
         // 3. Numeric variant prefix/id: unit -> bare id; payload -> {id: ..}
         //    as a one-entry fixmap (every id here is < 16, so the header is
-        //    0x81 and the id is a single-byte positive fixint).
+        //    0x81 and the id is a single-byte positive fixint). Checked for
+        //    EVERY sample that produced numeric bytes.
         if is_unit {
-            if numeric != [id] {
-                failures.push(format!(
-                    "[{name}/numeric-prefix] expected bare id {id:#04x}, got {:02x?}",
-                    numeric
-                ));
+            match numeric.as_deref() {
+                Some(numeric) if numeric != [id] => failures.push(format!(
+                    "[{name}/numeric-prefix] expected bare id {id:#04x}, got {numeric:02x?}"
+                )),
+                Some(_) => {}
+                None => failures.push(format!(
+                    "[{name}/numeric-prefix] no numeric bytes (encode failed above)"
+                )),
             }
-        } else if numeric.len() < 2 || numeric[0] != 0x81 || numeric[1] != id {
-            failures.push(format!(
-                "[{name}/numeric-prefix] expected {{id {id}}} one-entry map \
-                 (0x81 {id:#04x} prefix), got {:02x?} prefix",
-                &numeric[..numeric.len().min(2)]
-            ));
+        } else {
+            match numeric.as_deref() {
+                Some(numeric) if numeric.len() < 2 || numeric[0] != 0x81 || numeric[1] != id => {
+                    failures.push(format!(
+                        "[{name}/numeric-prefix] expected {{id {id}}} one-entry map \
+                         (0x81 {id:#04x} prefix), got {:02x?} prefix",
+                        &numeric[..numeric.len().min(2)]
+                    ));
+                }
+                Some(_) => {}
+                None => failures.push(format!(
+                    "[{name}/numeric-prefix] no numeric bytes (encode failed above)"
+                )),
+            }
+        }
+
+        // GetRecord scopes: design §B requires member 4 `scopes` holding
+        // EXACTLY one `[repo, Inc16]` scope, but the typed
+        // `DbRequest::GetRecord` has no `scopes` field (PRODUCTION DEFECT,
+        // reported). The design-red fixture GET_RECORD_DESIGN_NUMERIC below
+        // pins the required frame.
+        if name == "GetRecord" {
+            // The design-red frame itself is pinned (byte length + content)
+            // so the expected contract cannot silently rot even while
+            // production cannot yet emit it.
+            assert_eq!(
+                GET_RECORD_DESIGN_NUMERIC.len(),
+                GET_RECORD_DESIGN_NUMERIC_LEN,
+                "GetRecord design-red fixture length recount"
+            );
+            assert_eq!(&GET_RECORD_DESIGN_NUMERIC[..2], &[0x81, 0x16]);
+            assert_eq!(GET_RECORD_DESIGN_NUMERIC[2], 0x85); // 5 payload fields incl. member 4 scopes
+            failures.push(
+                "[GetRecord/scopes] PRODUCTION DEFECT (expected red): DbRequest::GetRecord \
+                 has no `scopes` field, so design §B member 4 (exactly one `[repo, Inc16]` \
+                 scope) cannot be produced; design-red fixture GET_RECORD_DESIGN_NUMERIC pins \
+                 the required frame."
+                    .to_string(),
+            );
         }
 
         // Numeric roundtrip is authoritative for this root. Refuse the former
         // named form whenever nested field-bearing payloads are present.
-        let decoded = wire_decode::<DbRequest>(&numeric);
-        match decoded {
-            Ok(decoded) if variant_name(&decoded) == name => {}
-            Ok(decoded) => failures.push(format!(
-                "[{name}/roundtrip-variant] decoded as {}",
-                variant_name(&decoded)
-            )),
-            Err(error) => failures.push(format!("[{name}/roundtrip] wire_decode error: {error:?}")),
+        if let Some(numeric) = numeric.as_deref() {
+            let decoded = wire_decode::<DbRequest>(numeric);
+            match decoded {
+                Ok(decoded) if variant_name(&decoded) == name => {}
+                Ok(decoded) => failures.push(format!(
+                    "[{name}/roundtrip-variant] decoded as {}",
+                    variant_name(&decoded)
+                )),
+                Err(error) => {
+                    failures.push(format!("[{name}/roundtrip] wire_decode error: {error:?}"))
+                }
+            }
         }
-        // 6. Strict decode refuses the named bytes (string identifier). For
-        //    the batch-bearing variants the local named serializer ADMITS the
-        //    value (step 1 above continues early), so the refusal stimulus is
-        //    the explicit LEGACY named field-bearing fixture (retired member
-        //    12, no §B member 13 `scopes`) fed through the numeric wire
-        //    decoder instead.
-        let named_refusal_stimulus = if matches!(name, "Execute" | "TxExecute" | "CreateCursor") {
-            tx_execute_nested_named()
-        } else {
-            named
+        // 6. Strict decode refuses the named bytes (string identifier). Each
+        //    batch-bearing variant uses its OWN per-root exact LEGACY named
+        //    field-bearing fixture (correct map length for the pairs it
+        //    writes, retired member 12, no §B member 13 `scopes`) fed through
+        //    the numeric wire decoder — the TxExecute fixture is never reused
+        //    for Execute/CreateCursor.
+        let named_refusal_stimulus = match name {
+            "Execute" => execute_legacy_named(),
+            "TxExecute" => tx_execute_nested_named(),
+            "CreateCursor" => create_cursor_legacy_named(),
+            _ => named.clone().expect("named bytes for non-batch variants"),
         };
         match wire_decode::<DbRequest>(&named_refusal_stimulus) {
             Ok(_) => failures.push(format!(
@@ -456,10 +512,12 @@ fn db_request_numeric_oracle_exhaustive_all_23_variants() {
 
         // 7. The normal named codec refuses the numeric bytes (the buffered
         //    integer tag key never matches the string `op` tag).
-        if rmp_serde::from_slice::<DbRequest>(&numeric).is_ok() {
-            failures.push(format!(
-                "[{name}/named-refusal] from_slice ACCEPTED the numeric bytes"
-            ));
+        if let Some(numeric) = numeric.as_deref() {
+            if rmp_serde::from_slice::<DbRequest>(numeric).is_ok() {
+                failures.push(format!(
+                    "[{name}/named-refusal] from_slice ACCEPTED the numeric bytes"
+                ));
+            }
         }
 
         // 8. Unit variants also decode from the `{id: nil}` map form.
@@ -902,26 +960,10 @@ fn tx_execute_nested_named() -> Vec<u8> {
     assert_eq!(entry_b.len(), ENTRY_B_LEN);
     assert_eq!(entry_f.len(), ENTRY_F_LEN);
     // Outer batch named component lengths are asserted below.
-    let mut batch = Vec::new();
-    batch.extend_from_slice(&[
-        0x86, 0xa2, b'i', b'd', 0xc0, 0xad, b't', b'r', b'a', b'n', b's', b'a', b'c', b't', b'i',
-        b'o', b'n', b'a', b'l', 0xc2, 0xa7, b'q', b'u', b'e', b'r', b'i', b'e', b's',
-    ]);
-    batch.extend_from_slice(&[0x81, 0x00]);
-    batch.extend_from_slice(&entry_b);
-    batch.extend_from_slice(&[0x01]);
-    batch.extend_from_slice(&entry_f);
-    batch.extend_from_slice(&[
-        0xaa, b'r', b'e', b't', b'u', b'r', b'n', b'_', b'a', b'l', b'l', 0xc2, 0xa6, b'l', b'i',
-        b'm', b'i', b't', b's',
-    ]);
-    batch.extend_from_slice(NESTED_LIMITS_NAMED);
-    batch.extend_from_slice(&[
-        0xaf, b'r', b'e', b's', b'u', b'l', b't', b'_', b'e', b'n', b'c', b'o', b'd', b'i', b'n',
-        b'g', 0xa4, b'n', b'a', b'm', b'e',
-    ]);
+    let batch = legacy_outer_batch_named();
     // Five-field legacy batch is retained only to assert refusal; slot keys
-    // are numeric 0 and 1. This named fixture is the LEGACY form (retired
+    // are numeric 0 and 1 (the queries map header is 0x82 — TWO entries).
+    // This named fixture is the LEGACY form (retired
     // member 12 `result_encoding`, no §B member 13 `scopes`); the
     // design-contract bytes live in `TX_EXECUTE_NESTED_NUMERIC` above.
     // Root: {"op":"tx_execute","query_version":5,"db":"db0","tx_handle":9,
@@ -943,3 +985,121 @@ fn tx_execute_nested_named() -> Vec<u8> {
     named.extend_from_slice(&batch);
     named
 }
+
+/// The shared LEGACY named outer-batch payload (retired member 12
+/// `result_encoding` still present, no §B member 13 `scopes`), used by both
+/// the TxExecute and the Execute refusal fixtures. Recount: 86(1) id/txn(19)
+/// queries-key(9) + queries map 82(1) slot0(1) entry_b(286) slot1(1)
+/// entry_f(344) + return_all(12) limits-key(7) + limits(195) +
+/// result_encoding pair(22) = 1+19+9+1+1+286+1+344+12+7+195+22 = 898.
+fn legacy_outer_batch_named() -> Vec<u8> {
+    let inner = inner_batch_named();
+    // entry_b / entry_f are identical to the TxExecute fixture's parts.
+    let entry_b = [0x82, 0xa5, b'b', b'a', b't', b'c', b'h']
+        .iter()
+        .copied()
+        .chain(inner.iter().copied())
+        .chain([
+            0xad, b'r', b'e', b't', b'u', b'r', b'n', b'_', b'r', b'e', b's', b'u', b'l', b't',
+            0xc3,
+        ])
+        .collect::<Vec<u8>>();
+    let entry_f = [
+        0x86, 0xa4, b'o', b'v', b'e', b'r', 0x07, 0xa8, b'b', b'i', b'n', b'd', b'_', b'r', b'o',
+        b'w', 0x00, 0xa8, b'f', b'o', b'r', b'_', b'e', b'a', b'c', b'h',
+    ]
+    .iter()
+    .copied()
+    .chain(inner.iter().copied())
+    .chain([
+        0xad, b'r', b'e', b't', b'u', b'r', b'n', b'_', b'r', b'e', b's', b'u', b'l', b't', 0xc3,
+        0xa5, b'a', b'f', b't', b'e', b'r', 0x91, 0x00, 0xa4, b'w', b'h', b'e', b'n',
+    ])
+    .chain([
+        0x82, 0xa2, b'o', b'p', 0xa7, b'i', b's', b'_', b'n', b'u', b'l', b'l', 0xa5, b'f', b'i',
+        b'e', b'l', b'd', 0x91, 0xa6, b'a', b'c', b't', b'i', b'v', b'e',
+    ])
+    .collect::<Vec<u8>>();
+    assert_eq!(entry_b.len(), ENTRY_B_LEN);
+    assert_eq!(entry_f.len(), ENTRY_F_LEN);
+    let mut batch = Vec::new();
+    batch.extend_from_slice(&[
+        0x86, 0xa2, b'i', b'd', 0xc0, 0xad, b't', b'r', b'a', b'n', b's', b'a', b'c', b't', b'i',
+        b'o', b'n', b'a', b'l', 0xc2, 0xa7, b'q', b'u', b'e', b'r', b'i', b'e', b's',
+    ]);
+    batch.extend_from_slice(&[0x82, 0x00]);
+    batch.extend_from_slice(&entry_b);
+    batch.extend_from_slice(&[0x01]);
+    batch.extend_from_slice(&entry_f);
+    batch.extend_from_slice(&[
+        0xaa, b'r', b'e', b't', b'u', b'r', b'n', b'_', b'a', b'l', b'l', 0xc2, 0xa6, b'l', b'i',
+        b'm', b'i', b't', b's',
+    ]);
+    batch.extend_from_slice(NESTED_LIMITS_NAMED);
+    batch.extend_from_slice(&[
+        0xaf, b'r', b'e', b's', b'u', b'l', b't', b'_', b'e', b'n', b'c', b'o', b'd', b'i', b'n',
+        b'g', 0xa4, b'n', b'a', b'm', b'e',
+    ]);
+    batch
+}
+
+/// Per-root exact LEGACY named refusal fixture for `Execute` (variant id 2):
+/// {"op":"execute","query_version":5,"db":"db0","batch":<legacy batch>} —
+/// FOUR pairs, so the map is 0x84; the head is
+/// 1 + (2+8) + (14+1) + (2+4) + 6 = 38 bytes. Refusal stimulus only (never a
+/// positive oracle): retired member 12 present, no §B member 13 `scopes`.
+const EXECUTE_LEGACY_HEAD_LEN: usize = 38;
+fn execute_legacy_named() -> Vec<u8> {
+    let mut named = Vec::new();
+    let head = [
+        0x84, 0xa2, b'o', b'p', 0xa7, b'e', b'x', b'e', b'c', b'u', b't', b'e', 0xad, b'q', b'u',
+        b'e', b'r', b'y', b'_', b'v', b'e', b'r', b's', b'i', b'o', b'n', 0x05, 0xa2, b'd', b'b',
+        0xa3, b'd', b'b', b'0', 0xa5, b'b', b'a', b't', b'c', b'h',
+    ];
+    assert_eq!(head.len(), EXECUTE_LEGACY_HEAD_LEN);
+    named.extend_from_slice(&head);
+    named.extend_from_slice(&legacy_outer_batch_named());
+    named
+}
+
+/// Per-root exact LEGACY named refusal fixture for `CreateCursor` (variant id
+/// 17): {"op":"create_cursor","query_version":5,"db":"db0","page_size":10} —
+/// FOUR pairs, so the map is 0x84 (the header matches the pairs actually
+/// written). The `query` payload is deliberately omitted: the local named
+/// serializer cannot produce the full value (PRODUCTION DEFECT, reported),
+/// and this frame is a refusal stimulus only (never a positive oracle) — the
+/// string `op` identifier is what the strict numeric decoder must reject.
+/// Recount: 1 + (2+14) + (14+1) + (2+4) + (10+1) = 49 bytes.
+const CREATE_CURSOR_LEGACY_NAMED_LEN: usize = 49;
+fn create_cursor_legacy_named() -> Vec<u8> {
+    let named = [
+        0x84, 0xa2, b'o', b'p', 0xad, b'c', b'r', b'e', b'a', b't', b'e', b'_', b'c', b'u', b'r',
+        b's', b'o', b'r', 0xad, b'q', b'u', b'e', b'r', b'y', b'_', b'v', b'e', b'r', b's', b'i',
+        b'o', b'n', 0x05, 0xa2, b'd', b'b', 0xa3, b'd', b'b', b'0', 0xa9, b'p', b'a', b'g', b'e',
+        b'_', b's', b'i', b'z', b'e', 0x0a,
+    ];
+    assert_eq!(named.len(), CREATE_CURSOR_LEGACY_NAMED_LEN);
+    named.to_vec()
+}
+
+/// Design-RED fixture for `GetRecord` (variant id 22) scopes (design §B
+/// member 4: exactly one `[repo, Inc16]` target-repo scope). PRODUCTION
+/// DEFECT (reported): `DbRequest::GetRecord` in `wire/db_message.rs` has NO
+/// `scopes` field, so no typed value can produce this frame and the numeric
+/// oracle records the defect explicitly. Frame (70 bytes):
+/// root {22: payload}, payload map ids {0 db, 1 repo, 2 table, 3 key,
+/// 4 scopes}; scopes = [["main", bin16(00..0f)]].
+/// Recount: 81 16 (2) | 85 (1) | 00 a3"db0" (6) | 01 a4"main" (7) |
+/// 02 a5"users" (8) | 03 c4 10 + 16x07 (20) |
+/// 04 91 92 a4"main" c4 10 + 16 bytes (26) = 70.
+const GET_RECORD_DESIGN_NUMERIC_LEN: usize = 70;
+const GET_RECORD_DESIGN_NUMERIC: &[u8] = &[
+    0x81, 0x16, //
+    0x85, 0x00, 0xa3, b'd', b'b', b'0', //
+    0x01, 0xa4, b'm', b'a', b'i', b'n', //
+    0x02, 0xa5, b'u', b's', b'e', b'r', b's', //
+    0x03, 0xc4, 0x10, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07,
+    0x07, 0x07, 0x07, 0x07, //
+    0x04, 0x91, 0x92, 0xa4, b'm', b'a', b'i', b'n', 0xc4, 0x10, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05,
+    0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+];
