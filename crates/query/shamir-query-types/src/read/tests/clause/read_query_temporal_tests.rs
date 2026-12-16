@@ -53,7 +53,7 @@ fn read_query_with_version_and_as_of_serialized() {
     // {0:"events",1:{0:[All tag 0],1:false},7:{1:{0:{0:7}}},8:true}
     assert_eq!(
         bytes,
-        b"\x84\x00\xa6events\x01\x82\x00\x91\x00\x01\xc2\x07\x81\x00\x81\x00\x07\x08\xc3"
+        b"\x84\x00\xa6events\x01\x82\x00\x91\x00\x01\xc2\x07\x81\x01\x81\x00\x81\x00\x07\x08\xc3"
     );
 
     // Round-trip back.
