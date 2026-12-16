@@ -234,14 +234,14 @@ async fn rls_read_returns_only_matching_rows() {
             id_row_str(&id_row_view(r), scope.as_ref(), "name").map(str::to_owned)
         })
         .collect();
-    assert!(names.contains(&"Alice"), "Alice is active");
-    assert!(names.contains(&"Carol"), "Carol is active");
+    assert!(names.iter().any(|name| name == "Alice"), "Alice is active");
+    assert!(names.iter().any(|name| name == "Carol"), "Carol is active");
     assert!(
-        !names.contains(&"Bob"),
+        !names.iter().any(|name| name == "Bob"),
         "Bob is inactive — must be excluded"
     );
     assert!(
-        !names.contains(&"Dave"),
+        !names.iter().any(|name| name == "Dave"),
         "Dave is pending — must be excluded"
     );
 }
@@ -434,9 +434,7 @@ async fn rls_update_only_affects_matching_rows() {
         "upd",
         write::update("users")
             .set(doc().set("tag", "updated").unwrap())
-            .scoped(Rc::clone(&scope))
-            .build()
-            .unwrap(),
+            .scoped(Rc::clone(&scope)),
     )
     .unwrap();
     let update_req = b.build();

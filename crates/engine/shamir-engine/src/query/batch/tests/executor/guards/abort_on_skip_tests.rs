@@ -6,6 +6,7 @@ use shamir_query_builder::batch::{Batch, Isolation};
 use shamir_query_builder::dict::FieldResolver;
 use shamir_query_builder::filter;
 use shamir_query_builder::query::Query;
+use shamir_query_builder::val::NavStepInput;
 use shamir_query_builder::write::{self, doc, LocalFieldDictionary};
 use shamir_query_types::batch::{BatchResponse, TransactionStatus};
 use shamir_query_types::filter::{Filter, FilterValue};
@@ -211,7 +212,13 @@ async fn cascaded_read_dependency_skip_aborts_transaction() {
             "dependent",
             Query::from("users")
                 .with_scope(Rc::clone(&scope))
-                .where_eq("name", source.first().field("name")),
+                .where_eq(
+                    "name",
+                    source
+                        .first()
+                        .field(scope.as_ref(), [NavStepInput::Key("name".to_string())])
+                        .expect("field must resolve"),
+                ),
         )
         .unwrap();
     batch.when(&source, false_when(scope.as_ref()));
@@ -271,7 +278,7 @@ async fn nested_batch_and_foreach_abort_preserve_the_exact_token() {
     let loop_entry = outer.for_each(
         "loop",
         FilterValue::Array(vec![FilterValue::Int(1)]),
-        "item",
+        0,
         body.build(),
     );
     outer.after(&loop_entry, &seed);

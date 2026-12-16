@@ -167,8 +167,8 @@ async fn test_independent_queries_same_stage() {
     // Two independent reads
     let mut b = Batch::new();
     b.id(1);
-    let users = b.try_query("users", q("users", &users_scope)).unwrap();
-    let orders = b.try_query("orders", q("orders", &orders_scope)).unwrap();
+    b.try_query("users", q("users", &users_scope)).unwrap();
+    b.try_query("orders", q("orders", &orders_scope)).unwrap();
     let req = b.build();
 
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")

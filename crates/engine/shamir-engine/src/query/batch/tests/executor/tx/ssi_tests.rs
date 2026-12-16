@@ -33,7 +33,7 @@ async fn interner_scope(
     repo: &crate::repo::RepoInstance,
     table: &str,
     fields: &[&str],
-) -> Rc<LocalFieldDictionary> {
+) -> Rc<dyn FieldResolver> {
     let tbl = repo.get_table(table).await.unwrap();
     let interner = tbl.interner().get().await.unwrap();
     let mut dict = LocalFieldDictionary::new();
@@ -45,7 +45,8 @@ async fn interner_scope(
             .expect("valid field id");
     }
     tbl.interner().persist().await.unwrap();
-    Rc::new(dict)
+    let dict: Rc<dyn FieldResolver> = Rc::new(dict);
+    dict
 }
 
 /// Resolver for the I.1 write-skew test. Resolves tables from `repo`, and on
@@ -163,7 +164,11 @@ async fn ssi_write_skew_detected_through_execute_batch() {
     wb.try_update(
         "w",
         write::update("users")
-            .where_(shamir_query_builder::filter::eq("name", "alice"))
+            .where_(shamir_query_builder::filter::eq(
+                users.as_ref(),
+                "name",
+                "alice",
+            ))
             .set(doc().set("val", "rewritten").unwrap()),
     )
     .unwrap();
@@ -192,7 +197,7 @@ async fn ssi_write_skew_detected_through_execute_batch() {
             .where_eq(
                 "probe",
                 r.first()
-                    .field(&users, [NavStepInput::Key("name".to_string())])
+                    .field(users.as_ref(), [NavStepInput::Key("name".to_string())])
                     .expect("reference resolves in interner-backed test scope"),
             ),
     )
