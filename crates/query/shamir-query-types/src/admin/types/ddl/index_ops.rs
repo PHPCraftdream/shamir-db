@@ -59,13 +59,45 @@ where
             self,
             deserializer: D,
         ) -> Result<Self::Value, D::Error> {
-            let values = Vec::<DVal>::deserialize(deserializer)?;
-            if values.iter().any(contains_nonliteral_arg) {
-                return Err(serde::de::Error::custom(
-                    "executable and reflective values are not valid in literal DVal slots",
-                ));
-            }
+            // FW-3: format-independent shape guard. Decode through
+            // `deserialize_seq` with a visitor that only accepts an actual
+            // sequence marker (`visit_seq`). MessagePack BIN (bytes), strings,
+            // maps, and other non-sequence shapes reach the visitor's default
+            // `visit_bytes` / `visit_str` / `visit_map` forwarding and are
+            // rejected as invalid types instead of being silently interpreted
+            // as a sequence of byte elements.
+            let values = deserializer.deserialize_seq(NonNullLiteralDValSeq)?;
             Ok(Some(values))
+        }
+    }
+
+    /// SeqAccess-only visitor for `functional_args` elements: elements are
+    /// recursively deserialized as `DVal` and each is admitted only if it is
+    /// a literal (`contains_nonliteral_arg` still recurses into nested
+    /// arrays/maps).
+    struct NonNullLiteralDValSeq;
+
+    impl<'de> serde::de::Visitor<'de> for NonNullLiteralDValSeq {
+        type Value = Vec<DVal>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a sequence of literal DVal values")
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut values = Vec::new();
+            while let Some(value) = seq.next_element::<DVal>()? {
+                if contains_nonliteral_arg(&value) {
+                    return Err(serde::de::Error::custom(
+                        "executable and reflective values are not valid in literal DVal slots",
+                    ));
+                }
+                values.push(value);
+            }
+            Ok(values)
         }
     }
 

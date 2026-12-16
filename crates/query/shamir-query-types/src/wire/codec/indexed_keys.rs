@@ -87,14 +87,36 @@ impl<M: SerializeMap> SerializeMap for IndexedMap<M> {
         self.0.end()
     }
 }
-/// Buffers struct fields as pre-encoded numeric entries and writes the map
-/// header with the actual entry count at `end`, so skipped declaration slots
-/// (e.g. skipped aggregate input) cannot leave the map header over-counting.
-/// The wrapped serializer is replayed only at `end`; field capture errors
-/// surface as serializer custom errors, preserving error propagation.
-pub struct IndexedStruct<S> {
-    serializer: S,
-    fields: Vec<(u64, Value)>,
+/// Declared field-name -> wire slot table for `BatchRequest`. Its `name`
+/// member carries unconditional `#[serde(skip_serializing)]`, so Serde never
+/// calls `skip_field` for it and sequential numbering would shift every later
+/// field; the table pins each field to its declaration slot instead.
+const BATCH_REQUEST_SLOTS: &[(&str, u64)] = &[
+    ("id", 0),
+    ("name", 1),
+    ("transactional", 2),
+    ("isolation", 3),
+    ("durability", 4),
+    ("index_visibility", 5),
+    ("visibility_wait", 6),
+    ("queries", 7),
+    ("return_all", 8),
+    ("return_only", 9),
+    ("limits", 10),
+    ("interner_epochs", 11),
+    ("result_encoding", 12),
+];
+
+/// Streams struct fields as numeric-keyed map entries through the wrapped
+/// serializer. The map header uses the serializer-provided `len` contract
+/// (the count of fields actually written, since Serde never invokes
+/// `serialize_field` for skipped fields), and each entry is written as it
+/// arrives. Declaration slots come from `BATCH_REQUEST_SLOTS` for
+/// `BatchRequest` (whose skipped `name` field never reaches `skip_field`);
+/// other structs fall back to sequential numbering advanced by `skip_field`.
+pub struct IndexedStruct<S: Serializer> {
+    map: S::SerializeMap,
+    slots: Option<&'static [(&'static str, u64)]>,
     next: u64,
 }
 impl<S: Serializer> SerializeStruct for IndexedStruct<S> {
@@ -102,25 +124,30 @@ impl<S: Serializer> SerializeStruct for IndexedStruct<S> {
     type Error = S::Error;
     fn serialize_field<T: Serialize + ?Sized>(
         &mut self,
-        _: &'static str,
+        name: &'static str,
         value: &T,
     ) -> Result<(), S::Error> {
-        let index = self.next;
-        self.next += 1;
-        self.fields
-            .push((index, capture_value(value).map_err(ser::Error::custom)?));
-        Ok(())
+        let index = match self.slots.and_then(|slots| {
+            slots
+                .iter()
+                .find(|(field, _)| *field == name)
+                .map(|(_, slot)| *slot)
+        }) {
+            Some(slot) => slot,
+            None => {
+                let index = self.next;
+                self.next += 1;
+                index
+            }
+        };
+        self.map.serialize_entry(&index, &IndexedValue(value))
     }
     fn skip_field(&mut self, _: &'static str) -> Result<(), S::Error> {
         self.next += 1;
         Ok(())
     }
     fn end(self) -> Result<S::Ok, S::Error> {
-        let mut map = self.serializer.serialize_map(Some(self.fields.len()))?;
-        for (index, value) in &self.fields {
-            map.serialize_entry(index, value)?;
-        }
-        map.end()
+        self.map.end()
     }
 }
 /// Encodes tuple variants as a one-entry numeric map containing an array payload.
@@ -297,12 +324,17 @@ impl<S: Serializer> Serializer for IndexedKeys<S> {
     }
     fn serialize_struct(
         self,
-        _: &'static str,
+        name: &'static str,
         len: usize,
     ) -> Result<Self::SerializeStruct, S::Error> {
+        let slots = if name == "BatchRequest" {
+            Some(BATCH_REQUEST_SLOTS)
+        } else {
+            None
+        };
         Ok(IndexedStruct {
-            serializer: self.0,
-            fields: Vec::with_capacity(len),
+            map: self.0.serialize_map(Some(len))?,
+            slots,
             next: 0,
         })
     }
