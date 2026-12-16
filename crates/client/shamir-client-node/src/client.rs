@@ -463,7 +463,7 @@ impl ShamirClient {
                         on,
                     };
                     let bytes = encode_wire_buffer(&resp, "encode set_replicator response")?;
-                    Ok(Buffer::from(bytes))
+                    Ok(bytes)
                 }
                 Err(core::ClientError::Db { code, message }) => encode_db_error(code, message),
                 Err(error) => Err(infra_error(error)),

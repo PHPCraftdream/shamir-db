@@ -360,7 +360,7 @@ fn db_error_marker_is_the_typed_numeric_fault_record() {
     assert_eq!(
         bytes,
         [0x81, 0x0e, 0x81, 0x00, 0x06],
-        "one-entry map {Error variant 14: WireFault {0: validation(6)}}"
+        "one-entry map {{Error variant 14: WireFault {{0: validation(6)}}}}"
     );
     let decoded: DbResponse = numeric_decode(&bytes).expect("decode the error marker");
     let DbResponse::Error { fault } = &decoded else {
