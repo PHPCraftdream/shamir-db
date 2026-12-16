@@ -379,9 +379,11 @@ async fn nested_status_lowers_to_the_payload_map_not_the_outer_slot() {
         panic!("one inner record, got {}", inner_records.len());
     };
     assert!(
-        inner_record
-            .as_object()
-            .is_some_and(|fields| fields.contains_key("subscriptions")),
+        inner_record.as_map().is_some_and(|fields| {
+            fields
+                .iter()
+                .any(|(key, _)| key.as_str() == Some("subscriptions"))
+        }),
         "the nested typed reply lowers to its named payload map, got {inner_record:?}"
     );
 }

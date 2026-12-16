@@ -13,7 +13,6 @@ use shamir_types::types::record_id::RecordId;
 
 use super::registry_lifecycle_tests::{db_without_tables, no_rules, schema_rules};
 use crate::DbError;
-use crate::ShamirDb;
 use schema_rules::schema_validator_name;
 
 // ═══════════════════════════════════════════════════════════════════════

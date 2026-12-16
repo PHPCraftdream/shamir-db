@@ -662,7 +662,7 @@ fn main() {
     // ═══════════════════════════════════════════════════════════════════
 
     {
-        let (shamir, scope) = rt.block_on(async {
+        let (shamir, _unused_scope) = rt.block_on(async {
             let s = Arc::new(ShamirDb::init_memory().await.unwrap());
             s.create_db("bench").await.expect("create_db");
             let cfg = RepoConfig::new("main", BoxRepoFactory::in_memory())
@@ -678,18 +678,17 @@ fn main() {
             h.bench_async(&id, move || {
                 let shamir = Arc::clone(&shamir);
                 let counter = Arc::clone(&counter);
-                let scope = bench_scope::acquire(&shamir, "bench", "main", USER_FIELDS);
                 async move {
-                    let scope = scope.await;
+                    let scope = bench_scope::acquire(&shamir, "bench", "main", USER_FIELDS).await;
                     let mut handles = Vec::new();
                     for _w in 0..n_writers {
                         let s = Arc::clone(&shamir);
+                        // The resolver is an Rc, so it is dropped inside
+                        // this block, before the await: the spawned
+                        // future stays Send.
+                        let scope = scope.clone();
                         let id = counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         handles.push(tokio::spawn(async move {
-                            // The resolver is an Rc, so it is dropped inside
-                            // this block, before the await: the spawned
-                            // future stays Send.
-                            let scope = scope.clone();
                             let req = {
                                 let resolver = bench_scope::resolver(&scope);
                                 let mut b = Batch::new();

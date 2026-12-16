@@ -18,6 +18,9 @@ use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
 use shamir_db::engine::table::TableConfig;
 use shamir_db::ShamirDb;
 use shamir_engine::function::Params;
+#[path = "bench_scope.rs"]
+mod bench_scope;
+
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_query_builder::query::Query;
@@ -57,9 +60,9 @@ async fn fresh_db() -> Arc<ShamirDb> {
     let cfg = RepoConfig::new(REPO, BoxRepoFactory::in_memory()).add_table(TableConfig::new(TABLE));
     shamir.add_repo(DB, cfg).await.expect("add_repo");
 
-    let scope = super::bench_scope::acquire(&shamir, DB, REPO, &["id", "name", "age"]).await;
+    let scope = bench_scope::acquire(&shamir, DB, REPO, &["id", "name", "age"]).await;
     let req = {
-        let resolver = super::bench_scope::resolver(&scope);
+        let resolver = bench_scope::resolver(&scope);
         let rows: Vec<write::Doc> = (0..ROWS)
             .map(|i| {
                 shamir_query_builder::doc! {
@@ -80,7 +83,7 @@ async fn fresh_db() -> Arc<ShamirDb> {
     shamir.execute(DB, &req).await.expect("seed");
 
     let op = {
-        let resolver = super::bench_scope::resolver(&scope);
+        let resolver = bench_scope::resolver(&scope);
         ddl::create_index("by_id", TABLE)
             .field("id")
             .build(&*resolver)
@@ -165,12 +168,12 @@ fn main() {
 
     let scope = run(
         &rt,
-        super::bench_scope::acquire(&shamir, DB, REPO, &["id", "name", "age"]),
+        bench_scope::acquire(&shamir, DB, REPO, &["id", "name", "age"]),
     );
     let key = key_map(TARGET_ID).to_bytes().expect("key bytes").to_vec();
     let doc = person(ROWS + 1).to_bytes().expect("doc bytes").to_vec();
     let read_request = {
-        let resolver = super::bench_scope::resolver(&scope);
+        let resolver = bench_scope::resolver(&scope);
         let mut read = Batch::new();
         read.id(1)
             .try_query(

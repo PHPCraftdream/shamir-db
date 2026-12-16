@@ -95,7 +95,6 @@ use dict_scope::field_scope;
 #[path = "../../db/schema_management/schema_rules.rs"]
 pub(super) mod schema_rules;
 
-use crate::DbError;
 use crate::ShamirDb;
 use schema_rules::schema_validator_name;
 

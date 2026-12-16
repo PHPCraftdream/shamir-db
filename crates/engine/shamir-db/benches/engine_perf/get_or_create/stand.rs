@@ -458,10 +458,15 @@ async fn invoke_clients(
     clients: usize,
 ) -> Vec<Attempt> {
     let barrier = Arc::new(tokio::sync::Barrier::new(clients));
+    let wire = Arc::new(Wire {
+        dict: wire.dict.clone(),
+        scope: wire.scope.clone(),
+    });
     let mut tasks = Vec::with_capacity(clients);
     for client in 0..clients {
         let db = Arc::clone(&db);
         let barrier = Arc::clone(&barrier);
+        let wire = Arc::clone(&wire);
         let name = scenario.key(client);
         tasks.push(tokio::spawn(async move {
             barrier.wait().await;
