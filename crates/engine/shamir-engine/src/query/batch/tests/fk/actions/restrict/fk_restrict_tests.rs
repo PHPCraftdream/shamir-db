@@ -6,7 +6,6 @@
 
 use std::sync::Arc;
 
-use futures::StreamExt;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::filter;
 use shamir_query_builder::write;

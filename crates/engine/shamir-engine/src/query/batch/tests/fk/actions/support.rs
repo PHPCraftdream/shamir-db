@@ -138,7 +138,6 @@ pub(super) async fn make_scope_for(
         pairs.push((*name, fid));
         ids.push(fid);
     }
-    drop(interner);
     tbl.interner().persist().await.unwrap();
     let dict = LocalFieldDictionary::from_pairs(pairs).unwrap();
     // Explicit trait-object coercion: every caller stores the scope as
