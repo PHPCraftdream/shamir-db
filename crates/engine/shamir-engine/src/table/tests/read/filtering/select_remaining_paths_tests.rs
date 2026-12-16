@@ -8,16 +8,14 @@ use shamir_query_builder::val::{self, NavStepInput};
 use shamir_query_builder::write::field_dictionary::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::{filter, select, Query};
 use shamir_query_types::read::query_result::QueryResultValue;
-use shamir_query_types::read::{FieldId, NavStep, OpSlot, QueryRecord};
+use shamir_query_types::read::{FieldId, NavStep, OpSlot, OutputSlot, QueryRecord};
 use shamir_query_types::write::DVal;
 use shamir_storage::error::{DbError, DbResult};
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::{RecordKey, Store};
 use shamir_tx::{MvccStore, RepoTxGate, Retention};
 use shamir_types::access::Actor;
-use shamir_types::codecs::interned::record_view_to_query_value;
 use shamir_types::core::interner::Interner;
-use shamir_types::record_view::RecordView;
 use shamir_types::types::common::new_map;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::{InnerValue, QueryValue};
@@ -278,17 +276,16 @@ async fn check_batch_and_foreach(
             .await
             .unwrap();
     assert_eq!(response.results[&OpSlot(1)].records.len(), 1);
-    let q1 = match &response.results[&OpSlot(1)].records[0] {
-        QueryRecord::IdBytes(bytes) => bytes.as_slice(),
-        other => panic!(
-            "single-column SELECT with default ResultEncoding::Id must yield IdBytes, got {other:?}"
-        ),
-    };
-    let interner = resolver.table.interner().get().await.unwrap();
-    let view = RecordView::new(q1).expect("IdBytes must be valid id-keyed msgpack");
-    let decoded =
-        record_view_to_query_value(&view, interner).expect("de-interning IdBytes must succeed");
-    assert_eq!(decoded.get("m").and_then(|v| v.as_i64()), Some(7));
+    let m = match &response.results[&OpSlot(1)].records[0] {
+        QueryRecord::Projection(values, _) => values.get(&OutputSlot(0)),
+        other => panic!("single-column SELECT must yield a slot-keyed Projection, got {other:?}"),
+    }
+    .and_then(|value| match value {
+        DVal::Int(value) => Some(*value),
+        _ => None,
+    })
+    .expect("m projection at OutputSlot(0)");
+    assert_eq!(m, 7);
     let result = &response.results[&OpSlot(0)];
     assert_path(result, path, u64::try_from(expected_values.len()).unwrap());
     assert_eq!(result.records.len(), expected_values.len());

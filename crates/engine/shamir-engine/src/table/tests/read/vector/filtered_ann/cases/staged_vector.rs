@@ -79,7 +79,7 @@ async fn vr5_cofilter_sees_staged_and_filters_residual() {
     let interner = tbl.interner().get().await.unwrap();
     let refs = new_map();
     let ctx = FilterContext::new(interner, &refs);
-    let scope = super::super::shared::rows_scope(&tbl, &["embedding", "tag"]).await;
+    let scope = super::super::shared::scope::rows_scope(&tbl, &["embedding", "tag"]).await;
 
     let query = ReadQuery::new("vecs").filter(qf::and(vec![
         qf::vector_similarity(&*scope, "embedding", vec![1.0, 0.0], 5).unwrap(),

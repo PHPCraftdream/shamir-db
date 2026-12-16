@@ -150,7 +150,7 @@ pub(crate) async fn bare_vector_similarity_still_works() {
     let interner = tbl.interner().get().await.unwrap();
     let refs = new_map();
     let ctx = FilterContext::new(interner, &refs);
-    let scope = super::rows_scope(&tbl, &["embedding", "tag"]).await;
+    let scope = super::scope::rows_scope(&tbl, &["embedding", "tag"]).await;
 
     let query = ReadQuery::new("vecs")
         .filter(qf::vector_similarity(&*scope, "embedding", vec![1.0, 0.0], 2).unwrap());

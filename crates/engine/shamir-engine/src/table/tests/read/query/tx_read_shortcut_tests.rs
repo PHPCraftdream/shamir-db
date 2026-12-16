@@ -54,11 +54,45 @@ async fn row(table: &TableManager, score: i64, body: &str) -> InnerValue {
 async fn scope(table: &TableManager) -> Rc<LocalFieldDictionary> {
     let interner = table.interner().get().await.unwrap();
     let mut pairs = Vec::new();
-    for name in ["score", "body", "tag", "overlay_field", "overlay_rank"] {
-        let key = interner.touch_ind(name).unwrap().into_key();
-        pairs.push((name, FieldId::new(key.id()).expect("nonzero field id")));
+    for name in ["score", "body", "tag"] {
+        let id = interner
+            .get_ind(name)
+            .unwrap_or_else(|| panic!("field {name:?} not interned for test query"))
+            .id();
+        pairs.push((name, FieldId::new(id).expect("nonzero field id")));
     }
-    table.interner().persist().await.unwrap();
+    Rc::new(LocalFieldDictionary::from_pairs(pairs).unwrap())
+}
+
+/// Overlay-only scope: every tested spelling is interned through the
+/// transaction's interner overlay (never the base interner) and the scope's
+/// builder IDs are exactly the overlay IDs.
+async fn overlay_scope(
+    table: &TableManager,
+    tx: &TxContext,
+    fields: &[&str],
+) -> Rc<LocalFieldDictionary> {
+    let base = table.interner().get().await.unwrap();
+    let mut pairs = Vec::new();
+    for name in fields {
+        assert!(
+            base.get_ind(name).is_none(),
+            "{name:?} must not be published in the base interner"
+        );
+        let layered = shamir_tx::LayeredInterner::Layered {
+            base,
+            overlay: &tx.interner_overlay,
+            next_overlay_id: &tx.next_overlay_id,
+        };
+        let id = layered
+            .try_touch_sync(name)
+            .unwrap_or_else(|error| panic!("{name:?} must intern into the tx overlay: {error:?}"));
+        assert!(
+            id >= shamir_tx::OVERLAY_ID_BASE,
+            "{name:?} must receive an overlay-only id, got {id}"
+        );
+        pairs.push((name, FieldId::new(id).expect("nonzero field id")));
+    }
     Rc::new(LocalFieldDictionary::from_pairs(pairs).unwrap())
 }
 
@@ -622,7 +656,7 @@ async fn read_tx_resolves_interactive_overlay_projection_and_order_path() {
     let (repo, table, _) = fixture(false).await;
     let (mut tx, _guard) = repo.begin_tx(IsolationLevel::Snapshot).await.unwrap();
     tx.set_implicit(false);
-    let scope = scope(&table).await;
+    let scope = overlay_scope(&table, &tx, &["overlay_field"]).await;
     let write = write::insert("t")
         .rows([
             write::doc().set("overlay_field", 42).unwrap(),
@@ -659,7 +693,7 @@ async fn read_tx_interactive_overlay_filter_and_order_paths_cover_plain_and_dire
     let (repo, table, _) = fixture(false).await;
     let (mut tx, _guard) = repo.begin_tx(IsolationLevel::Snapshot).await.unwrap();
     tx.set_implicit(false);
-    let scope = scope(&table).await;
+    let scope = overlay_scope(&table, &tx, &["overlay_field"]).await;
     let write = write::insert("t")
         .rows([
             write::doc().set("overlay_field", 29).unwrap(),
@@ -728,7 +762,7 @@ async fn read_tx_snapshot_keyset_filter_resolves_overlay_field() {
     let (repo, table, _) = fixture(false).await;
     let (mut tx, _guard) = repo.begin_tx(IsolationLevel::Snapshot).await.unwrap();
     tx.set_implicit(false);
-    let scope = scope(&table).await;
+    let scope = overlay_scope(&table, &tx, &["overlay_rank"]).await;
     let write = write::insert("t")
         .rows([
             write::doc().set("overlay_rank", 23).unwrap(),

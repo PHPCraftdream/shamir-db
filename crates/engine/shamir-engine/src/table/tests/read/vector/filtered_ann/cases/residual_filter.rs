@@ -19,7 +19,7 @@ async fn filtered_ann_no_match_terminates_with_empty() {
     let interner = tbl.interner().get().await.unwrap();
     let refs = new_map();
     let ctx = FilterContext::new(interner, &refs);
-    let scope = super::super::shared::rows_scope(&tbl, &["embedding", "tag"]).await;
+    let scope = super::super::shared::scope::rows_scope(&tbl, &["embedding", "tag"]).await;
 
     let query_vec = vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
     let k = 5u32;
@@ -122,7 +122,7 @@ async fn oversample_higher_yields_at_least_as_many() {
     let interner = tbl.interner().get().await.unwrap();
     let refs = new_map();
     let ctx = FilterContext::new(interner, &refs);
-    let scope = super::super::shared::rows_scope(&tbl, &["embedding", "tag"]).await;
+    let scope = super::super::shared::scope::rows_scope(&tbl, &["embedding", "tag"]).await;
 
     let query_vec = vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
     let k = 4u32;
@@ -231,7 +231,7 @@ async fn tx_staged_vector_visible_and_filtered() {
     let interner = tbl.interner().get().await.unwrap();
     let refs = new_map();
     let ctx = FilterContext::new(interner, &refs);
-    let scope = super::super::shared::rows_scope(&tbl, &["embedding", "tag"]).await;
+    let scope = super::super::shared::scope::rows_scope(&tbl, &["embedding", "tag"]).await;
 
     let query = ReadQuery::new("vecs").filter(qf::and(vec![
         qf::vector_similarity(&*scope, "embedding", vec![1.0, 0.0], 10).unwrap(),

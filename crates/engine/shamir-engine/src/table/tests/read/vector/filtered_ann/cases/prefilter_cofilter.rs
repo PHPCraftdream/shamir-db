@@ -79,7 +79,7 @@ async fn c1_partial_index_coverage_enforces_unindexed_predicate() {
     let interner = tbl.interner().get().await.unwrap();
     let refs = new_map();
     let ctx = FilterContext::new(interner, &refs);
-    let scope = super::super::shared::rows_scope(&tbl, &["embedding", "tag", "price"]).await;
+    let scope = super::super::shared::scope::rows_scope(&tbl, &["embedding", "tag", "price"]).await;
 
     // Query: top-5 closest AND tag="electronics" AND price > 100.
     // The btree on "tag" covers the Eq but NOT the Gt(price, 100).
@@ -212,7 +212,7 @@ async fn vr5_prefilter_sees_staged_and_filters_residual() {
     let interner = tbl.interner().get().await.unwrap();
     let refs = new_map();
     let ctx = FilterContext::new(interner, &refs);
-    let scope = super::super::shared::rows_scope(&tbl, &["embedding", "tag"]).await;
+    let scope = super::super::shared::scope::rows_scope(&tbl, &["embedding", "tag"]).await;
 
     let query = ReadQuery::new("vecs").filter(qf::and(vec![
         qf::vector_similarity(&*scope, "embedding", vec![1.0, 0.0], 5).unwrap(),
