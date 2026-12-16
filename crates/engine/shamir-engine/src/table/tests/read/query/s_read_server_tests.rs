@@ -2,21 +2,24 @@
 //!
 //! Exercises the `ResultEncoding::Id` branch of `read_with_encoding`:
 //!
-//! 1. **SELECT * convergence (id-keyed ≡ name-keyed)**: reading with
-//!    `ResultEncoding::Id` yields `QueryRecord::IdBytes` whose bytes are the
-//!    verbatim stored bytes, and de-interning those bytes produces the same
-//!    `QueryValue` as the Name-path `Direct` rows for the same record.
+//! 1. **SELECT * convergence**: reading with `ResultEncoding::Id` yields
+//!    `QueryRecord::IdBytes` whose bytes are the verbatim stored bytes, and
+//!    de-interning those bytes produces the expected local document
+//!    `{ name: "Alice", age: 30, city: "NYC" }`.
 //!
-//! 2. **Field projection convergence**: `SELECT a, c` with `ResultEncoding::Id`
-//!    yields `IdBytes`; de-interning those bytes == the Name-path projected
-//!    `{ a, c }` QueryValue.
+//! 2. **Field projection convergence**: `SELECT a, c` with
+//!    `ResultEncoding::Id` yields `IdBytes`; de-interning those bytes == the
+//!    locally expected `{ a, c }` document.
 //!
-//! 3. **Aggregate/GROUP BY fallback**: a query with `ResultEncoding::Id` that
-//!    has an aggregate (`sum(age)`) falls back to the Name path and returns
-//!    `QueryRecord::Direct` rows with the correct result.
+//! 3. **Aggregate local path**: a query with `ResultEncoding::Id` that has an
+//!    aggregate (`sum(age)`) is computed on the local aggregate path and
+//!    returns a `Projection`/`Direct` row with the correct result.
 //!
-//! 4. **Default unchanged**: `ResultEncoding::Name` (or absent) → `Direct`
-//!    rows exactly as before.
+//! 4. **Default encoding**: `table.read` (or explicit `ResultEncoding::Id`)
+//!    → `IdBytes` rows whose de-interned content is the stored document.
+//!
+//! Only the compact numeric (`Id`) exchange exists: `ResultEncoding::Name`
+//! has been removed.
 
 use futures::StreamExt;
 
@@ -30,8 +33,10 @@ use shamir_query_types::batch::ResultEncoding;
 use shamir_query_types::read::{
     AggFunc, AggregateField, FieldId, FieldTarget, IdPath, OutputSlot, SelectItem,
 };
+use shamir_query_types::write::DVal;
 use shamir_types::access::Actor;
 use shamir_types::codecs::interned::record_view_to_query_value;
+use shamir_types::mpack;
 use shamir_types::record_view::RecordView;
 use shamir_types::types::common::new_map;
 use shamir_types::types::value::QueryValue;
@@ -101,7 +106,7 @@ async fn insert_alice_and_get_bytes(
 }
 
 // ============================================================================
-// Test 1 — SELECT * convergence: id-keyed ≡ name-keyed
+// Test 1 — SELECT * convergence: IdBytes de-interns to the local document
 // ============================================================================
 
 /// The KEY convergence test for S-read.
@@ -111,8 +116,7 @@ async fn insert_alice_and_get_bytes(
 /// 3. Assert the row is `QueryRecord::IdBytes`.
 /// 4. Assert IdBytes == stored bytes (verbatim pass-through).
 /// 5. De-intern the IdBytes → QueryValue.
-/// 6. Read the same row with `ResultEncoding::Name`.
-/// 7. Assert de-intern(IdBytes) == Name-path QueryValue.
+/// 6. Assert de-intern(IdBytes) == the locally expected document.
 #[tokio::test]
 async fn s_read_select_star_convergence() {
     let (table, repo) = setup_empty_table().await;
@@ -146,35 +150,16 @@ async fn s_read_select_star_convergence() {
         "SELECT* IdBytes must equal verbatim stored bytes"
     );
 
-    // --- Name path ---
-    let q_name = ReadQuery::new("users");
-    let result_name = table
-        .read_with_encoding(&q_name, &ctx, ResultEncoding::Name)
-        .await
-        .unwrap();
-
-    assert_eq!(
-        result_name.records.len(),
-        1,
-        "expected 1 record (Name path)"
-    );
-    let name_row = &result_name.records[0];
-
-    // Name path must return Direct(QueryValue).
-    let name_qv = match name_row {
-        QueryRecord::Direct(qv) => qv.clone(),
-        other => panic!("expected QueryRecord::Direct from Name path, got {other:?}"),
-    };
-
     // De-intern the IdBytes via RecordView.
     let view = RecordView::new(&id_bytes).expect("IdBytes must be valid msgpack");
     let id_qv =
         record_view_to_query_value(&view, interner).expect("de-interning IdBytes must succeed");
 
-    // Convergence: de-intern(IdBytes) == Name-path QueryValue.
+    // Convergence: de-intern(IdBytes) == the locally expected document.
+    let expected = mpack!({"name": "Alice", "age": 30, "city": "NYC"});
     assert_eq!(
-        id_qv, name_qv,
-        "de-intern(IdBytes) must equal the Name-path QueryValue:\n  id:   {id_qv:?}\n  name: {name_qv:?}"
+        id_qv, expected,
+        "de-intern(IdBytes) must equal the expected document:\n  id:       {id_qv:?}\n  expected: {expected:?}"
     );
 }
 
@@ -188,8 +173,7 @@ async fn s_read_select_star_convergence() {
 /// 2. Read `SELECT name, city` with `ResultEncoding::Id`.
 /// 3. Assert the row is `QueryRecord::IdBytes` with two fields.
 /// 4. De-intern the IdBytes → QueryValue.
-/// 5. Read `SELECT name, city` with `ResultEncoding::Name`.
-/// 6. Assert de-intern(IdBytes) == Name-path QueryValue.
+/// 5. Assert de-intern(IdBytes) == the locally expected two-field document.
 #[tokio::test]
 async fn s_read_projection_convergence() {
     let (table, repo) = setup_empty_table().await;
@@ -261,39 +245,25 @@ async fn s_read_projection_convergence() {
         "projected result must NOT contain 'age'"
     );
 
-    // --- Name path ---
-    let q_name = ReadQuery::new("users").select(proj_select);
-    let result_name = table
-        .read_with_encoding(&q_name, &ctx, ResultEncoding::Name)
-        .await
-        .unwrap();
-
+    // Convergence: de-intern(projected IdBytes) == the locally expected
+    // projected document.
+    let expected = mpack!({"name": "Alice", "city": "NYC"});
     assert_eq!(
-        result_name.records.len(),
-        1,
-        "expected 1 record (Name projection)"
-    );
-    let name_qv = match &result_name.records[0] {
-        QueryRecord::Direct(qv) => qv.clone(),
-        other => panic!("expected QueryRecord::Direct from Name projection, got {other:?}"),
-    };
-
-    // Convergence: de-intern(projected IdBytes) == Name-path projected QueryValue.
-    assert_eq!(
-        id_qv, name_qv,
-        "de-intern(projected IdBytes) must equal Name-path projection:\n  id:   {id_qv:?}\n  name: {name_qv:?}"
+        id_qv, expected,
+        "de-intern(projected IdBytes) must equal the expected projection:\n  id:       {id_qv:?}\n  expected: {expected:?}"
     );
 }
 
 // ============================================================================
-// Test 3 — Aggregate fallback: ResultEncoding::Id with SUM → Name path
+// Test 3 — Aggregate: ResultEncoding::Id → local aggregate path
 // ============================================================================
 
-/// An aggregate query with `ResultEncoding::Id` must fall back to the Name
-/// path (because aggregates require server-side computation and de-interning).
-/// The result is correct (`Direct`/msgpack-encoded) and not `IdBytes`.
+/// An aggregate query with `ResultEncoding::Id` must be computed on the local
+/// aggregate path (aggregates cannot round-trip as raw stored bytes). The
+/// result is a slot-keyed `Projection` row (or `Direct`) with the correct
+/// sum, and never `IdBytes`.
 #[tokio::test]
-async fn s_read_aggregate_falls_back_to_name() {
+async fn s_read_aggregate_local_path() {
     let (table, repo) = setup_empty_table().await;
 
     // Insert two records so the aggregate is non-trivial.
@@ -354,32 +324,44 @@ async fn s_read_aggregate_falls_back_to_name() {
         .await
         .unwrap();
 
-    // Aggregate fallback: must return 1 row, must NOT be IdBytes.
+    // Aggregate must return exactly 1 row and never IdBytes; the sum must be
+    // correct: sum(30, 25) == 55.
     assert_eq!(
         result.records.len(),
         1,
         "aggregate must return exactly 1 row"
     );
     let row = &result.records[0];
-    assert!(
-        !matches!(row, QueryRecord::IdBytes(_)),
-        "aggregate with ResultEncoding::Id must fall back to Name path (not IdBytes), got {row:?}"
-    );
-
-    // The aggregate result must be correct: sum(30, 25) == 55.
-    let qv = row.as_value().into_owned();
-    assert_eq!(qv["sum_age"], 55i64, "sum(age) must equal 55, got {qv:?}");
+    match row {
+        QueryRecord::Projection(values, _) => {
+            assert_eq!(
+                values.get(&OutputSlot(0)),
+                Some(&DVal::Int(55)),
+                "sum(age) must equal 55, got {values:?}"
+            );
+        }
+        QueryRecord::Direct(qv) => {
+            assert_eq!(
+                qv["sum_age"],
+                QueryValue::Int(55),
+                "sum(age) must equal 55, got {qv:?}"
+            );
+        }
+        other => panic!(
+            "aggregate with ResultEncoding::Id must use the local aggregate path (Projection or Direct), got {other:?}"
+        ),
+    }
 }
 
 // ============================================================================
-// Test 4 — Default unchanged: ResultEncoding::Name → Direct rows as before
+// Test 4 — Default encoding: table.read → IdBytes with the stored document
 // ============================================================================
 
-/// `ResultEncoding::Name` (or the default, not specifying encoding) must
-/// produce `QueryRecord::Direct(QueryValue)` rows, unchanged from the
-/// pre-S-read behaviour.
+/// The plain `read()` path (and explicit `ResultEncoding::Id`) must produce
+/// `QueryRecord::IdBytes` rows whose de-interned content is the stored
+/// document `{ name: "Alice", age: 30, city: "NYC" }`.
 #[tokio::test]
-async fn s_read_default_name_encoding_unchanged() {
+async fn s_read_default_encoding_is_id_bytes() {
     let (table, repo) = setup_empty_table().await;
     insert_alice_and_get_bytes(&table, &repo).await;
 
@@ -387,7 +369,7 @@ async fn s_read_default_name_encoding_unchanged() {
     let refs = new_map();
     let ctx = FilterContext::new(interner, &refs);
 
-    // Use the plain `read()` method (Name encoding, pre-S-read behaviour).
+    // Use the plain `read()` method (default encoding).
     let q = ReadQuery::new("users");
     let result_plain = table.read(&q, &ctx).await.unwrap();
 
@@ -396,29 +378,35 @@ async fn s_read_default_name_encoding_unchanged() {
         1,
         "expected 1 record (plain read)"
     );
-    match &result_plain.records[0] {
-        QueryRecord::Direct(_) => {} // correct
-        other => panic!("plain read() must return Direct, got {other:?}"),
-    }
+    let plain_bytes = match &result_plain.records[0] {
+        QueryRecord::IdBytes(b) => b.clone(),
+        other => panic!("plain read() must return IdBytes, got {other:?}"),
+    };
 
-    // Explicitly specifying Name must also return non-IdBytes.
-    let result_name = table
-        .read_with_encoding(&q, &ctx, ResultEncoding::Name)
+    // Explicit ResultEncoding::Id must also return IdBytes.
+    let result_id = table
+        .read_with_encoding(&q, &ctx, ResultEncoding::Id)
         .await
         .unwrap();
 
     assert_eq!(
-        result_name.records.len(),
+        result_id.records.len(),
         1,
-        "expected 1 record (Name encoding)"
+        "expected 1 record (explicit Id encoding)"
     );
-    assert!(
-        !matches!(&result_name.records[0], QueryRecord::IdBytes(_)),
-        "ResultEncoding::Name must never return IdBytes"
-    );
+    let _id_bytes = match &result_id.records[0] {
+        QueryRecord::IdBytes(b) => b.clone(),
+        other => panic!("explicit Id encoding must return IdBytes, got {other:?}"),
+    };
 
-    // The name-keyed result must contain Alice's fields.
-    let rec = &result_name.records[0];
-    assert_eq!(rec.get_value_str("name"), Some("Alice"));
-    assert_eq!(rec.get_value_i64("age"), Some(30));
+    // De-intern and assert the local document, keyed by the de-interned
+    // field spellings.
+    let view = RecordView::new(&plain_bytes).expect("IdBytes must be valid msgpack");
+    let doc =
+        record_view_to_query_value(&view, interner).expect("de-interning IdBytes must succeed");
+    let expected = mpack!({"name": "Alice", "age": 30, "city": "NYC"});
+    assert_eq!(
+        doc, expected,
+        "de-intern(plain read IdBytes) must equal the expected document:\n  doc:      {doc:?}\n  expected: {expected:?}"
+    );
 }
