@@ -1,7 +1,6 @@
-use bytes::Bytes;
-
 use crate::read::vector::filtered_vector::try_extract_filtered_vector_query;
 use crate::table_manager::TableManager;
+use bytes::Bytes;
 use shamir_engine_query::query::filter::eval_context::FilterContext;
 use shamir_engine_query::query::read::{
     exec, AggregateField, CorruptRecordRef, ExplainPlan, PaginationInfo, PlanType, ReadQuery,
@@ -11,7 +10,7 @@ use shamir_query_types::read::{FieldTarget, IdPath};
 use shamir_types::core::interner::InternerKey;
 use shamir_types::types::common::TMap;
 
-use shamir_storage::error::DbResult;
+use shamir_storage::error::{DbError, DbResult};
 use shamir_types::core::interner::Interner;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::{InnerValue, QueryValue};

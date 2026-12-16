@@ -15,9 +15,9 @@
 //! type surfaces the same correct result AND that the old rejection error
 //! no longer fires for any of them.
 
-use std::sync::Arc;
-
-use shamir_query_types::filter::{FieldPath, Filter, FilterValue};
+use crate::TableManager;
+use shamir_engine_query::query::filter::eval_context::FilterContext;
+use shamir_query_types::filter::{Filter, FilterValue};
 use shamir_query_types::read::select::Select;
 use shamir_query_types::read::{At, ReadQuery, SelectExpr, SelectExprValue, SelectItem, Temporal};
 use shamir_storage::storage_in_memory::InMemoryStore;
@@ -25,9 +25,7 @@ use shamir_storage::types::Store;
 use shamir_tx::{MvccStore, RepoTxGate, Retention};
 use shamir_types::types::common::new_map;
 use shamir_types::types::value::{InnerValue, QueryValue};
-
-use crate::TableManager;
-use shamir_engine_query::query::filter::eval_context::FilterContext;
+use std::sync::Arc;
 
 /// A `SELECT age, (age + 1) AS bumped` item list — proves a real arithmetic
 /// `SelectExpr::Add { Field, Literal }` tree, not just a bare literal.
@@ -132,7 +130,9 @@ async fn index2_scan_evaluates_select_expression() {
     let query = ReadQuery::new("t")
         .select(select_with_expression())
         .filter(Filter::Eq {
-            field: FieldPath::from(vec!["age".to_string()]),
+            field: crate::support::test_seams::test_support::filter_field_target::field_target(
+                interner, "age",
+            ),
             value: FilterValue::Int(30),
         });
     let result = tbl.read(&query, &ctx).await.unwrap();

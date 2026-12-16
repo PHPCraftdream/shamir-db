@@ -34,20 +34,19 @@
 //! the same transaction is caught at validation time, not deferred to
 //! commit-time `UniqueGuard` re-validation.
 
+use crate::TableManager;
+use crate::TableResolver;
 use async_trait::async_trait;
 use bytes::Bytes;
 use futures::StreamExt;
 use shamir_collections::THasher;
+use shamir_engine_validator::validator::ValidatorDbProbe;
+use shamir_query_types::TableRef;
 use shamir_storage::error::{DbError, DbResult};
 use shamir_tx::staging_store::StagedKind;
 use shamir_types::record_view::{RecordRef, RecordView, ScalarRef};
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::{InnerValue, QueryValue};
-
-use crate::TableManager;
-use crate::TableResolver;
-use shamir_engine_validator::validator::ValidatorDbProbe;
-use shamir_query_types::TableRef;
 
 /// Batch-scoped FK parent-membership cache (L4-RV-ENGINE-3C71057D).
 ///
@@ -126,9 +125,9 @@ impl BatchFkCache {
 
 #[cfg(any(test, feature = "test-util"))]
 thread_local! {
-    /// Test-only count of FULL parent-table scans in `exists_in_table`'s
-    /// fallback path — the observable for "N children referencing the same
-    /// parent perform exactly ONE parent scan per batch".
+    // Test-only count of FULL parent-table scans in `exists_in_table`'s
+    // fallback path — the observable for "N children referencing the same
+    // parent perform exactly ONE parent scan per batch".
     static FK_FULL_SCANS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 

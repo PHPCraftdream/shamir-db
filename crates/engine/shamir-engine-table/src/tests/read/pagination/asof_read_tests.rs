@@ -7,9 +7,10 @@
 //! values (not current values), that `AsOf(Timestamp)` resolves or errors
 //! clearly, and that `Latest` / `History` paths are unaffected.
 
-use std::sync::Arc;
-
-use shamir_query_types::filter::{FieldPath, Filter, FilterValue};
+use crate::support::test_seams::test_support::filter_field_target::field_target;
+use crate::TableManager;
+use shamir_engine_query::query::filter::eval_context::FilterContext;
+use shamir_query_types::filter::{Filter, FilterValue};
 use shamir_query_types::read::select::Select;
 use shamir_query_types::read::{At, ReadQuery, Temporal};
 use shamir_storage::error::DbError;
@@ -17,12 +18,11 @@ use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::RecordKey;
 use shamir_storage::types::Store;
 use shamir_tx::{MvccStore, RepoTxGate, Retention};
+use shamir_types::core::interner::Interner;
 use shamir_types::types::common::new_map;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::InnerValue;
-
-use crate::TableManager;
-use shamir_engine_query::query::filter::eval_context::FilterContext;
+use std::sync::Arc;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Helpers (mirror history_read_tests.rs)
@@ -87,16 +87,16 @@ async fn overwrite(mvcc: &MvccStore, id: RecordId, rec: &InnerValue) -> u64 {
         .unwrap()
 }
 
-fn eq_name(name: &str) -> Filter {
+fn eq_name(interner: &Interner, name: &str) -> Filter {
     Filter::Eq {
-        field: FieldPath::from(vec!["name".to_string()]),
+        field: field_target(interner, "name"),
         value: FilterValue::String(name.to_string()),
     }
 }
 
-fn eq_n(n: i64) -> Filter {
+fn eq_n(interner: &Interner, n: i64) -> Filter {
     Filter::Eq {
-        field: FieldPath::from(vec!["n".to_string()]),
+        field: field_target(interner, "n"),
         value: FilterValue::Int(n),
     }
 }
@@ -150,7 +150,7 @@ async fn asof_version_returns_state_at_that_version() {
     let mut q = asof_query(Temporal::AsOf {
         at: At::Version(v1),
     });
-    q.r#where = Some(eq_name("alice"));
+    q.r#where = Some(eq_name(interner, "alice"));
     let result = tbl.read(&q, &ctx).await.unwrap();
     assert_eq!(result.records.len(), 1, "AsOf(v1) returns one row");
     let n = result.records[0].get_value_i64("n").unwrap();
@@ -158,7 +158,7 @@ async fn asof_version_returns_state_at_that_version() {
 
     // Latest → must see n = 2
     let mut q2 = ReadQuery::new("t").select(Select::fields(["n"]));
-    q2.r#where = Some(eq_name("alice"));
+    q2.r#where = Some(eq_name(interner, "alice"));
     let res2 = tbl.read(&q2, &ctx).await.unwrap();
     assert_eq!(res2.records.len(), 1, "Latest returns one row");
     let n2 = res2.records[0].get_value_i64("n").unwrap();
@@ -265,7 +265,7 @@ async fn asof_where_filter_on_as_of_value() {
         .into_with_temporal(Temporal::AsOf {
             at: At::Version(v_old),
         });
-    q_asof.r#where = Some(eq_n(1));
+    q_asof.r#where = Some(eq_n(interner, 1));
     let res_asof = tbl.read(&q_asof, &ctx).await.unwrap();
     assert_eq!(
         res_asof.records.len(),
@@ -275,7 +275,7 @@ async fn asof_where_filter_on_as_of_value() {
 
     // Latest WHERE n == 1 → must return 0 rows (n is now 99).
     let mut q_latest = ReadQuery::new("t").select(Select::fields(["n"]));
-    q_latest.r#where = Some(eq_n(1));
+    q_latest.r#where = Some(eq_n(interner, 1));
     let res_latest = tbl.read(&q_latest, &ctx).await.unwrap();
     assert_eq!(
         res_latest.records.len(),
@@ -455,7 +455,7 @@ async fn latest_and_history_unchanged() {
     let q_latest = ReadQuery::new("t")
         .select(Select::fields(["n"]))
         .filter(Filter::Eq {
-            field: FieldPath::from(vec!["name".to_string()]),
+            field: field_target(interner, "name"),
             value: FilterValue::String("alice".to_string()),
         });
     let res_latest = tbl.read(&q_latest, &ctx).await.unwrap();
@@ -471,7 +471,7 @@ async fn latest_and_history_unchanged() {
     let mut q_hist = ReadQuery::new("t")
         .select(Select::fields(["n"]))
         .filter(Filter::Eq {
-            field: FieldPath::from(vec!["name".to_string()]),
+            field: field_target(interner, "name"),
             value: FilterValue::String("alice".to_string()),
         });
     q_hist.temporal = Temporal::History {

@@ -1,23 +1,19 @@
 //! Tests for TableManager::insert_tx (Stage 4.D.6.a) and
 //! execute_insert_tx (Stage 4.D.6.c.1).
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
-
+use crate::TableManager;
 use async_trait::async_trait;
-
+use shamir_engine_query::query::filter::eval_context::FilterContext;
 use shamir_query_builder::write::field_dictionary::{DictError, FieldResolver};
 use shamir_query_builder::{filter, write};
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::Store;
 use shamir_tx::{IsolationLevel, TxContext, TxId};
-use shamir_types::mpack;
 use shamir_types::types::common::new_map;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::InnerValue;
-
-use crate::TableManager;
-use shamir_engine_query::query::filter::eval_context::FilterContext;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
 struct FailSecondVectorPlan {
     descriptor: shamir_index::descriptor::IndexDescriptor,
@@ -278,6 +274,31 @@ async fn scope_of(tbl: &TableManager) -> TblScope<'_> {
     }
 }
 
+/// Owned dictionary scope (`'static`) for builders that bind their scope as
+/// `Rc<dyn FieldResolver>`: snapshots the given spellings' ids from the
+/// table's interner (lookup only — never interns).
+struct OwnedScope(Vec<(String, u64)>);
+
+impl FieldResolver for OwnedScope {
+    fn field(&self, name: &str) -> Result<shamir_query_types::read::FieldId, DictError> {
+        self.0
+            .iter()
+            .find(|(spelling, _)| spelling == name)
+            .and_then(|(_, id)| shamir_query_types::read::FieldId::new(*id))
+            .ok_or_else(|| DictError::UnknownField(name.to_owned()))
+    }
+}
+
+async fn owned_scope_of(tbl: &TableManager, names: &[&str]) -> std::rc::Rc<OwnedScope> {
+    let interner = tbl.interner().get().await.unwrap();
+    std::rc::Rc::new(OwnedScope(
+        names
+            .iter()
+            .filter_map(|n| interner.get_ind(*n).map(|k| ((*n).to_string(), k.id())))
+            .collect(),
+    ))
+}
+
 // ---- Stage 4.D.6.c.1: execute_insert_tx ----
 
 #[tokio::test]
@@ -298,9 +319,9 @@ async fn execute_insert_tx_stages_all_records() {
     // production shape); bare scalars are not valid top-level records.
     let op = write::insert("t")
         .rows([
-            mpack!({ "name": "v1" }),
-            mpack!({ "name": "v2" }),
-            mpack!({ "name": "v3" }),
+            write::doc().set("name", "v1").unwrap(),
+            write::doc().set("name", "v2").unwrap(),
+            write::doc().set("name", "v3").unwrap(),
         ])
         .build(&scope)
         .unwrap();
@@ -362,12 +383,11 @@ async fn execute_update_tx_stages_via_update_tx() {
     tbl.interner().persist().await.unwrap();
     let _rid = tbl.insert(&InnerValue::Map(m)).await.unwrap();
 
-    let scope = scope_of(&tbl).await;
     let mut tx = TxContext::new(TxId::new(50), 0, u64::MAX, IsolationLevel::Snapshot);
 
     let op = write::update("t")
-        .set(mpack!({ "name": "alice" }))
-        .scoped(&scope)
+        .set(write::doc().set("name", "alice").unwrap())
+        .scoped(owned_scope_of(&tbl, &["name"]).await)
         .build()
         .unwrap();
 
@@ -407,13 +427,12 @@ async fn execute_update_tx_no_match_zero_affected() {
             .unwrap();
         tbl.interner().persist().await.unwrap();
     }
-    let scope = scope_of(&tbl).await;
 
     let mut tx = TxContext::new(TxId::new(51), 0, u64::MAX, IsolationLevel::Snapshot);
 
     let op = write::update("t")
-        .set(mpack!({ "name": "alice" }))
-        .scoped(&scope)
+        .set(write::doc().set("name", "alice").unwrap())
+        .scoped(owned_scope_of(&tbl, &["name"]).await)
         .build()
         .unwrap();
 
@@ -511,13 +530,18 @@ async fn execute_set_tx_insert_path() {
         interner.touch_ind("name").unwrap();
         tbl.interner().persist().await.unwrap();
     }
-    let scope = scope_of(&tbl).await;
     let mut tx = TxContext::new(TxId::new(60), 0, u64::MAX, IsolationLevel::Snapshot);
 
     let op = write::upsert("t")
-        .key(mpack!({ "email": "a@b.c" }))
-        .value(mpack!({ "email": "a@b.c", "name": "alice" }))
-        .scoped(&scope)
+        .key(write::doc().set("email", "a@b.c").unwrap())
+        .value(
+            write::doc()
+                .set("email", "a@b.c")
+                .unwrap()
+                .set("name", "alice")
+                .unwrap(),
+        )
+        .scoped(owned_scope_of(&tbl, &["email", "name"]).await)
         .build()
         .unwrap();
 
@@ -551,13 +575,12 @@ async fn execute_set_tx_update_path() {
         tbl.insert(&InnerValue::Map(m)).await.unwrap();
     }
 
-    let scope = scope_of(&tbl).await;
     let mut tx = TxContext::new(TxId::new(61), 0, u64::MAX, IsolationLevel::Snapshot);
 
     let op = write::upsert("t")
-        .key(mpack!({ "email": "a@b.c" }))
-        .value(mpack!({ "name": "bob" }))
-        .scoped(&scope)
+        .key(write::doc().set("email", "a@b.c").unwrap())
+        .value(write::doc().set("name", "bob").unwrap())
+        .scoped(owned_scope_of(&tbl, &["email", "name"]).await)
         .build()
         .unwrap();
 

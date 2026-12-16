@@ -21,20 +21,20 @@
 //! `thiserror` Display is `"Validation error: <msg>"`, so the inner `msg`
 //! asserted here is exactly what rides the wire inside that wrapper.
 
-use std::sync::Arc;
-
+use crate::support::test_seams::test_support::filter_field_target::field_target;
+use crate::TableManager;
+use shamir_engine_query::query::filter::eval_context::FilterContext;
 use shamir_query_types::read::select::Select;
 use shamir_query_types::read::{AggFunc, AggregateField, GroupBy, OrderBy, ReadQuery, SelectItem};
 use shamir_storage::error::DbError;
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::Store;
 use shamir_tx::{MvccStore, RepoTxGate};
+use shamir_types::core::interner::Interner;
 use shamir_types::types::common::new_map;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::InnerValue;
-
-use crate::TableManager;
-use shamir_engine_query::query::filter::eval_context::FilterContext;
+use std::sync::Arc;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Helpers
@@ -127,7 +127,7 @@ async fn plain_order_by_with_version_threads_ids_through_sort() {
     let ctx = FilterContext::new(interner, &refs);
 
     // ── ASC ──────────────────────────────────────────────────────────────
-    let mut q_asc = ReadQuery::new("t").order_by(OrderBy::asc("score"));
+    let mut q_asc = ReadQuery::new("t").order_by(OrderBy::asc(field_target(interner, "score")));
     q_asc.with_version = true;
     let res_asc = tbl.read(&q_asc, &ctx).await.unwrap();
     let versions_asc = res_asc
@@ -159,7 +159,7 @@ async fn plain_order_by_with_version_threads_ids_through_sort() {
     );
 
     // ── DESC (reordering must be a true inverse, not identity) ───────────
-    let mut q_desc = ReadQuery::new("t").order_by(OrderBy::desc("score"));
+    let mut q_desc = ReadQuery::new("t").order_by(OrderBy::desc(field_target(interner, "score")));
     q_desc.with_version = true;
     let res_desc = tbl.read(&q_desc, &ctx).await.unwrap();
     let versions_desc = res_desc
@@ -182,7 +182,7 @@ async fn plain_order_by_with_version_threads_ids_through_sort() {
     // Forces the full-sort path (with_version excludes the top-K heap), so the
     // id-threading + apply_pagination lockstep slicing is exercised.
     let mut q_page = ReadQuery::new("t")
-        .order_by(OrderBy::asc("score"))
+        .order_by(OrderBy::asc(field_target(interner, "score")))
         .limit(2)
         .offset(1);
     q_page.with_version = true;
@@ -350,7 +350,7 @@ async fn order_by_with_version_non_mvcc_keeps_versions_none() {
     let refs = new_map();
     let ctx = FilterContext::new(interner, &refs);
 
-    let mut q = ReadQuery::new("t").order_by(OrderBy::asc("score"));
+    let mut q = ReadQuery::new("t").order_by(OrderBy::asc(field_target(interner, "score")));
     q.with_version = true;
     let res = tbl.read(&q, &ctx).await.unwrap();
 
@@ -420,7 +420,7 @@ async fn order_by_limit_with_version_and_count_total_compose() {
     // flags exclude the top-K heap, so the shared full-sort path must serve
     // id-threading AND total_count together.
     let mut q = ReadQuery::new("t")
-        .order_by(OrderBy::asc("score"))
+        .order_by(OrderBy::asc(field_target(interner, "score")))
         .limit(2)
         .offset(1);
     q.with_version = true;

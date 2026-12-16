@@ -1,5 +1,3 @@
-use std::time::Instant;
-
 use shamir_engine_query::query::write::{InsertedRecord, SetOp, WriteResult};
 use shamir_storage::error::DbResult;
 use shamir_types::codecs::interned::{
@@ -9,6 +7,7 @@ use shamir_types::codecs::interned::{
 use shamir_types::record_view::RecordView;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::{InnerValue, QueryValue, Value};
+use std::time::Instant;
 
 use crate::validator_bound::ValidatorFkCtx;
 use shamir_engine_validator::validator::WriteOp;
@@ -74,7 +73,7 @@ impl TableManager {
         // The key is an ID-keyed `DVal` document (FK1 §9): every entry is one
         // target field id with a literal scalar value — never interned here.
         let key_fields: Vec<(Vec<u64>, InnerValue)> = match &op.key {
-            shamir_engine_query::query::write::DVal::Map(map) => {
+            shamir_query_types::write::DVal::Map(map) => {
                 let mut fields = Vec::with_capacity(map.len());
                 for (id, v) in map {
                     let inner_v = crate::write::write_helpers::dval_scalar_to_inner(v)

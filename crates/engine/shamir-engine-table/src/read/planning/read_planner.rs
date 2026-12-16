@@ -4,6 +4,7 @@
 //! equality / In / And index scans, sorted-index range planning, and the
 //! ORDER BY + LIMIT K fast-path eligibility check.
 
+use crate::table_manager::TableManager;
 use shamir_engine_query::query::filter::Filter;
 use shamir_engine_query::query::filter::{filter_value_to_inner, FilterValue};
 use shamir_engine_query::query::read::{exec, ReadQuery};
@@ -15,8 +16,6 @@ use shamir_types::core::interner::Interner;
 use shamir_types::core::sort_codec;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::{InnerValue, QueryValue};
-
-use crate::table_manager::TableManager;
 
 /// The record-source `IdPath` of a filter leaf's field target, as raw ids.
 /// Output-slot and record-identity targets have no storage path and yield
@@ -543,10 +542,7 @@ impl TableManager {
         if !mgr.has_indexes() {
             return None;
         }
-        let field_path = match &item.field {
-            FieldTarget::Source(path) => path.segments().iter().map(|id| id.get()).collect(),
-            _ => return None,
-        };
+        let field_path: Vec<u64> = target_source_ids(&item.field)?;
         // F-72 (#899, P0): state-filtered (`find_by_field_ready`, not
         // `find_by_field`) — a `Building` sorted index must be invisible to
         // this fast-path eligibility check, same as every other planner
@@ -610,10 +606,7 @@ impl TableManager {
         if !mgr.has_indexes() {
             return None;
         }
-        let field_path = match &item.field {
-            FieldTarget::Source(path) => path.segments().iter().map(|id| id.get()).collect(),
-            _ => return None,
-        };
+        let field_path: Vec<u64> = target_source_ids(&item.field)?;
         // F-72 (#899, P0): state-filtered (`find_by_field_ready`, not
         // `find_by_field`) — a `Building` sorted index must be invisible to
         // this fast-path eligibility check, same as every other planner

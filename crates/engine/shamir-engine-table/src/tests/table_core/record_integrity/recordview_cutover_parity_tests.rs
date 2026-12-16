@@ -6,23 +6,23 @@
 //! same result via InnerValue (the old tree path), and asserts the outputs
 //! match after normalising `execution_time_us`.
 
-use std::sync::Arc;
-
-use shamir_funclib::scalar_resolver::ScalarResolver;
-use shamir_query_types::filter::{FieldPath, Filter, FilterValue};
-use shamir_query_types::read::select::Select;
-use shamir_query_types::read::{AggFunc, AggregateField, ReadQuery, SelectItem};
-use shamir_storage::storage_in_memory::InMemoryStore;
-use shamir_storage::types::Store;
-use shamir_types::types::common::new_map;
-use shamir_types::types::record_id::RecordId;
-use shamir_types::types::value::InnerValue;
-
+use crate::support::test_seams::test_support::filter_field_target::field_target;
 use crate::TableManager;
 use shamir_engine_query::query::filter::eval::compile_filter;
 use shamir_engine_query::query::filter::eval_context::FilterContext;
 use shamir_engine_query::query::read::exec::SelectProjection;
 use shamir_engine_query::query::read::{QueryRecord, QueryResult};
+use shamir_funclib::scalar_resolver::ScalarResolver;
+use shamir_query_types::filter::{Filter, FilterValue};
+use shamir_query_types::read::select::Select;
+use shamir_query_types::read::{AggFunc, AggregateField, ReadQuery, SelectItem};
+use shamir_storage::storage_in_memory::InMemoryStore;
+use shamir_storage::types::Store;
+use shamir_types::core::interner::Interner;
+use shamir_types::types::common::new_map;
+use shamir_types::types::record_id::RecordId;
+use shamir_types::types::value::InnerValue;
+use std::sync::Arc;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -244,9 +244,10 @@ fn assert_parity(label: &str, live: &QueryResult, tree: &QueryResult) {
 async fn parity_filter_city_eq() {
     let tbl = make_table().await;
     seed_dataset(&tbl).await;
+    let interner = tbl.interner().get().await.unwrap();
 
     let query = ReadQuery::new("t").filter(Filter::Eq {
-        field: FieldPath::from(vec!["city".into()]),
+        field: field_target(interner, "city"),
         value: FilterValue::String("NYC".into()),
     });
 
@@ -261,9 +262,10 @@ async fn parity_filter_city_eq() {
 async fn parity_filter_age_gte() {
     let tbl = make_table().await;
     seed_dataset(&tbl).await;
+    let interner = tbl.interner().get().await.unwrap();
 
     let query = ReadQuery::new("t").filter(Filter::Gte {
-        field: FieldPath::from(vec!["age".into()]),
+        field: field_target(interner, "age"),
         value: FilterValue::Int(30),
     });
 
@@ -281,9 +283,10 @@ async fn parity_filter_age_gte() {
 async fn parity_filter_active_true() {
     let tbl = make_table().await;
     seed_dataset(&tbl).await;
+    let interner = tbl.interner().get().await.unwrap();
 
     let query = ReadQuery::new("t").filter(Filter::Eq {
-        field: FieldPath::from(vec!["active".into()]),
+        field: field_target(interner, "active"),
         value: FilterValue::Bool(true),
     });
 
@@ -410,9 +413,10 @@ async fn parity_nested_select() {
 async fn parity_nested_filter() {
     let tbl = make_table().await;
     seed_dataset(&tbl).await;
+    let interner = tbl.interner().get().await.unwrap();
 
     let query = ReadQuery::new("t").filter(Filter::Eq {
-        field: FieldPath::from(vec!["addr".into(), "city".into()]),
+        field: field_target(interner, "addr", "city"),
         value: FilterValue::String("NYC".into()),
     });
 
@@ -426,6 +430,11 @@ async fn parity_nested_filter() {
 async fn parity_missing_field() {
     let tbl = make_table().await;
     seed_dataset(&tbl).await;
+    let interner = tbl.interner().get().await.unwrap();
+    // The typed path has no user-name fallback: the "nonexistent" spelling
+    // must be dictionary-registered (id-backed) but absent from records.
+    interner.touch_ind("nonexistent").unwrap();
+    tbl.interner().persist().await.unwrap();
 
     // SELECT nonexistent
     let query = ReadQuery::new("t").select(Select::fields(["nonexistent"]));
@@ -435,7 +444,7 @@ async fn parity_missing_field() {
 
     // WHERE nonexistent = 'x' (should match nothing)
     let query2 = ReadQuery::new("t").filter(Filter::Eq {
-        field: FieldPath::from(vec!["nonexistent".into()]),
+        field: field_target(interner, "nonexistent"),
         value: FilterValue::String("x".into()),
     });
     let live2 = run_live(&tbl, &query2).await;
@@ -449,9 +458,10 @@ async fn parity_missing_field() {
 async fn parity_contains() {
     let tbl = make_table().await;
     seed_dataset(&tbl).await;
+    let interner = tbl.interner().get().await.unwrap();
 
     let query = ReadQuery::new("t").filter(Filter::Contains {
-        field: FieldPath::from(vec!["tags".into()]),
+        field: field_target(interner, "tags"),
         value: FilterValue::String("rust".into()),
     });
 
@@ -571,6 +581,7 @@ async fn parity_streaming_limit() {
 async fn parity_u64_overflow() {
     let tbl = make_table().await;
     seed_dataset(&tbl).await;
+    let interner = tbl.interner().get().await.unwrap();
 
     // SELECT big_id, name — the U64 > i64::MAX edge is stored as
     // InnerValue::Str(decimal) by the tree codec. The lens decodes U64 to
@@ -579,7 +590,7 @@ async fn parity_u64_overflow() {
     let query = ReadQuery::new("t")
         .select(Select::fields(["big_id", "name"]))
         .filter(Filter::Eq {
-            field: FieldPath::from(vec!["name".into()]),
+            field: field_target(interner, "name"),
             value: FilterValue::String("Eve".into()),
         });
 

@@ -4,17 +4,15 @@
 //! (computed-field resolution, interning utilities) and the
 //! index-backed lookup helpers used by execute_update / execute_delete / execute_set.
 
-use std::borrow::Cow;
-use std::collections::BTreeSet;
-use std::sync::Arc;
-
+use crate::table_manager::TableManager;
 use futures::StreamExt;
-
 use shamir_engine_query::query::filter::eval::{compile_filter, FilterNode};
 use shamir_engine_query::query::filter::eval_context::FilterContext;
 use shamir_engine_query::query::filter::{Filter, FilterValue};
+use shamir_engine_validator::validator::{TransformSpec, ValidatorFailure};
 use shamir_funclib::registry::ScalarRegistry;
 use shamir_funclib::scalar_resolver::{ScalarResolver, UserScalarLayer};
+use shamir_query_types::read::FieldTarget;
 use shamir_storage::error::DbResult;
 use shamir_types::core::interner::{Interner, InternerKey};
 use shamir_types::record_view::scalar_ref_cmp;
@@ -23,10 +21,9 @@ use shamir_types::types::common::TMap;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::{InnerValue, QueryValue};
 use shamir_wasm_host::builtin_scalars;
-
-use shamir_engine_validator::validator::{TransformSpec, ValidatorFailure};
-
-use crate::table_manager::TableManager;
+use std::borrow::Cow;
+use std::collections::BTreeSet;
+use std::sync::Arc;
 
 /// Convert a [`ValidatorFailure`] into a [`DbError`](shamir_storage::error::DbError).
 pub(super) fn validator_failure_to_db_error(
@@ -107,7 +104,7 @@ pub(super) fn is_computed_field(v: &QueryValue) -> bool {
 /// `any()` scan.
 pub(super) fn resolve_computed_record<'a>(
     value: &'a QueryValue,
-    _interner: &Interner,
+    interner: &Interner,
 ) -> Result<Cow<'a, QueryValue>, String> {
     let obj = match value {
         QueryValue::Map(m) => m,
@@ -144,7 +141,7 @@ pub(super) fn resolve_computed_record<'a>(
         // C6 (#80): eval_write_value now returns QueryValue directly — the
         // $fn round-trip (inner→query→funclib→query→inner) is gone, and the
         // result flows straight into the (already QueryValue) record map.
-        let result = eval_write_value(&fv, &literal, scalars)
+        let result = eval_write_value(&fv, &literal, scalars, interner)
             .map_err(|e| format!("computed field '{k}': {e}"))?;
         out.insert(k.clone(), result);
     }
@@ -303,7 +300,7 @@ pub(crate) fn apply_transforms(
                     // that role belongs to CHECK rules.  The skip is logged
                     // at warn-level so a failing/typo'd default expression is
                     // discoverable rather than completely silent.
-                    match eval_write_value(expr, &literal, scalars) {
+                    match eval_write_value(expr, &literal, scalars, interner) {
                         Ok(v) => {
                             m.insert(field.clone(), v);
                         }
@@ -334,6 +331,7 @@ pub(super) fn eval_write_value(
     fv: &FilterValue,
     literal: &TMap<String, QueryValue>,
     scalars: &ScalarRegistry,
+    interner: &Interner,
 ) -> Result<QueryValue, String> {
     match fv {
         FilterValue::Null => Ok(QueryValue::Null),
@@ -342,15 +340,35 @@ pub(super) fn eval_write_value(
         FilterValue::Float(f) => Ok(QueryValue::F64(*f)),
         FilterValue::String(s) => Ok(QueryValue::Str(s.clone())),
         FilterValue::Binary(b) => Ok(QueryValue::Bin(b.clone())),
-        FilterValue::FieldRef { path } => qv_nav(literal, path)
-            .cloned()
-            .ok_or_else(|| format!("$ref '{}' not found among literal fields", path.join("."))),
+        FilterValue::FieldRef { path } => match path {
+            FieldTarget::Source(id_path) => {
+                let spelled: Vec<String> = id_path
+                    .segments()
+                    .iter()
+                    .map(|id| {
+                        interner
+                            .get_str(&InternerKey::new(id.get()))
+                            .map(|s| s.to_string())
+                            .ok_or_else(|| format!("unregistered field id {}", id.get()))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                qv_nav(literal, &spelled).cloned().ok_or_else(|| {
+                    format!(
+                        "$ref '{}' not found among literal fields",
+                        spelled.join(".")
+                    )
+                })
+            }
+            // Output slots and record identity are request-local read-side
+            // targets — never spellable names on the write path.
+            _ => Err("write $ref must reference a source field".to_string()),
+        },
         FilterValue::FnCall { call } => {
             // Args are QueryValue → straight to funclib; result kept as
             // QueryValue. Zero InnerValue, zero round-trip (C6 #80).
             let mut qv_args = Vec::with_capacity(call.args().len());
             for a in call.args() {
-                let qv = eval_write_value(a, literal, scalars)?;
+                let qv = eval_write_value(a, literal, scalars, interner)?;
                 qv_args.push(qv);
             }
             // Preserve the supplied registry, including shadowing, while giving
@@ -575,10 +593,10 @@ impl TableManager {
 /// executable write nodes need the scoped evaluation lane, which this local
 /// adapter does not implement.
 pub(super) fn dval_to_query_value_named(
-    value: &shamir_engine_query::query::write::DVal,
+    value: &shamir_query_types::write::DVal,
     interner: &Interner,
 ) -> Result<QueryValue, String> {
-    use shamir_engine_query::query::write::DVal as DV;
+    use shamir_query_types::write::DVal as DV;
     let spell = |id: shamir_query_types::read::FieldId| -> Result<String, String> {
         interner
             .get_str(&InternerKey::new(id.get()))
@@ -620,9 +638,9 @@ pub(super) fn dval_to_query_value_named(
 /// scalar (used for SET/UPDATE key fields). Non-scalar or executable
 /// operands are refused — keys are scalar-only.
 pub(super) fn dval_scalar_to_inner(
-    value: &shamir_engine_query::query::write::DVal,
+    value: &shamir_query_types::write::DVal,
 ) -> Result<InnerValue, String> {
-    use shamir_engine_query::query::write::DVal as DV;
+    use shamir_query_types::write::DVal as DV;
     Ok(match value {
         DV::Null => InnerValue::Null,
         DV::Bool(v) => InnerValue::Bool(*v),

@@ -3,19 +3,18 @@
 //! (new insert / committed owner / same-op duplicate), zero staging on
 //! conflict, and `affected` counting only inserted rows.
 
+use crate::TableManager;
 use shamir_query_builder::write;
+use shamir_query_builder::write::field_dictionary::{DictError, FieldResolver};
 use shamir_storage::error::DbError;
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::Store;
 use shamir_tx::{IsolationLevel, TxContext, TxId};
+use shamir_types::access::Actor;
+use shamir_types::core::interner::Interner;
 use shamir_types::mpack;
 use shamir_types::types::common::new_map;
 use shamir_types::types::value::InnerValue;
-
-use crate::TableManager;
-use shamir_query_builder::write::field_dictionary::{DictError, FieldResolver};
-use shamir_types::access::Actor;
-use shamir_types::core::interner::Interner;
 
 /// Test scope: resolves builder spellings through the table's own interner
 /// (lookup only — never interns).
@@ -46,7 +45,6 @@ async fn make_table() -> TableManager {
 
 async fn make_table_with_unique_name() -> TableManager {
     let tbl = make_table().await;
-    let scope = scope_of(&tbl).await;
     tbl.create_unique_index("by_name", &["name"]).await.unwrap();
     tbl
 }
@@ -76,7 +74,7 @@ async fn on_conflict_rejects_target_without_unique_index() {
         .touch_ind("name")
         .unwrap();
     let op = write::insert("t")
-        .row(mpack!({"name": "a"}))
+        .row(write::doc().set("name", "a").unwrap())
         .on_conflict_select(&scope, ["name"])
         .unwrap()
         .build(&scope)
@@ -93,7 +91,6 @@ async fn on_conflict_rejects_target_without_unique_index() {
 /// of one or a strict subset of the other matches NO index exactly.
 async fn make_table_with_name_and_city_zip() -> TableManager {
     let tbl = make_table().await;
-    let scope = scope_of(&tbl).await;
     tbl.create_unique_index("by_name", &["name"]).await.unwrap();
     tbl.create_unique_index("by_city_zip", &["city", "zip"])
         .await
@@ -110,7 +107,15 @@ async fn on_conflict_rejects_target_not_exactly_unique_index_fields() {
     // ready unique index — rejected, with NO staged writes and NO counter
     // delta (the refusal is pure validation, nothing observable moves).
     let op = write::insert("t")
-        .row(mpack!({"name": "a", "city": "n", "zip": "z"}))
+        .row(
+            write::doc()
+                .set("name", "a")
+                .unwrap()
+                .set("city", "n")
+                .unwrap()
+                .set("zip", "z")
+                .unwrap(),
+        )
         .on_conflict_select(&scope, ["name", "city", "zip"])
         .unwrap()
         .build(&scope)
@@ -136,7 +141,13 @@ async fn on_conflict_rejects_target_not_exactly_unique_index_fields() {
     // Subset of `by_city_zip` ([city] only), and disjoint from `by_name`:
     // matches NO ready unique index exactly — rejected, no writes.
     let op = write::insert("t")
-        .row(mpack!({"city": "n", "zip": "z"}))
+        .row(
+            write::doc()
+                .set("city", "n")
+                .unwrap()
+                .set("zip", "z")
+                .unwrap(),
+        )
         .on_conflict_select(&scope, ["city"])
         .unwrap()
         .build(&scope)
@@ -165,7 +176,7 @@ async fn on_conflict_rejects_empty_target() {
     let tbl = make_table_with_unique_name().await;
     let scope = scope_of(&tbl).await;
     let op = write::insert("t")
-        .row(mpack!({"name": "a"}))
+        .row(write::doc().set("name", "a").unwrap())
         .on_conflict_select(&scope, Vec::<String>::new())
         .unwrap()
         .build(&scope)
@@ -182,7 +193,7 @@ async fn on_conflict_rejects_duplicate_target_field() {
     let tbl = make_table_with_unique_name().await;
     let scope = scope_of(&tbl).await;
     let op = write::insert("t")
-        .row(mpack!({"name": "a"}))
+        .row(write::doc().set("name", "a").unwrap())
         .on_conflict_select(&scope, ["name", "name"])
         .unwrap()
         .build(&scope)
@@ -199,7 +210,7 @@ async fn on_conflict_rejects_record_missing_target_field() {
     let tbl = make_table_with_unique_name().await;
     let scope = scope_of(&tbl).await;
     let op = write::insert("t")
-        .row(mpack!({"other": 1}))
+        .row(write::doc().set("other", 1).unwrap())
         .on_conflict_select(&scope, ["name"])
         .unwrap()
         .build(&scope)
@@ -218,8 +229,17 @@ async fn on_conflict_rejects_record_missing_target_field() {
 async fn on_conflict_accepts_records_idmsgpack() {
     let tbl = make_table_with_unique_name().await;
     let scope = scope_of(&tbl).await;
+    // Encode one id-keyed storage record through the normal builder lane,
+    // then feed the raw BIN back in through the `row_idmsgpack` pass-through
+    // so this exercises the §8 records_idmsgpack path end to end.
+    let probe = write::insert("t")
+        .row(write::doc().set("name", "a").unwrap())
+        .build(&scope)
+        .unwrap();
+    let bytes = probe.records_idmsgpack[0].clone();
+    assert!(!bytes.is_empty(), "probe row must encode to a BIN record");
     let op = write::insert("t")
-        .row(mpack!({"name": "a"}))
+        .row_idmsgpack(bytes)
         .on_conflict_select(&scope, ["name"])
         .unwrap()
         .build(&scope)
@@ -234,7 +254,7 @@ async fn on_conflict_select_inserts_new_row() {
     let tbl = make_table_with_unique_name().await;
     let scope = scope_of(&tbl).await;
     let op = write::insert("t")
-        .row(mpack!({"name": "fresh"}))
+        .row(write::doc().set("name", "fresh").unwrap())
         .on_conflict_select(&scope, ["name"])
         .unwrap()
         .build(&scope)
@@ -264,7 +284,7 @@ async fn on_conflict_select_returns_committed_owner_without_staging() {
     let owner = tbl.insert(&InnerValue::Map(seed)).await.unwrap();
 
     let op = write::insert("t")
-        .row(mpack!({"name": "taken"}))
+        .row(write::doc().set("name", "taken").unwrap())
         .on_conflict_select(&scope, ["name"])
         .unwrap()
         .build(&scope)
@@ -299,7 +319,10 @@ async fn on_conflict_select_same_op_duplicate_resolves_first_staged_row() {
     let tbl = make_table_with_unique_name().await;
     let scope = scope_of(&tbl).await;
     let op = write::insert("t")
-        .rows([mpack!({"name": "dup"}), mpack!({"name": "dup"})])
+        .rows([
+            write::doc().set("name", "dup").unwrap(),
+            write::doc().set("name", "dup").unwrap(),
+        ])
         .on_conflict_select(&scope, ["name"])
         .unwrap()
         .build(&scope)
@@ -328,7 +351,7 @@ async fn on_conflict_select_projection_applies_to_existing_row() {
     let owner = tbl.insert(&InnerValue::Map(seed)).await.unwrap();
 
     let op = write::insert("t")
-        .row(mpack!({"name": "proj"}))
+        .row(write::doc().set("name", "proj").unwrap())
         .on_conflict_select(&scope, ["name"])
         .returning_fields(["name"])
         .unwrap()
@@ -365,7 +388,13 @@ async fn on_conflict_select_conflicting_candidate_leaves_no_interner_trace() {
     // The candidate carries a brand-new NON-target field. It must never
     // reach the interner: the probe encodes a TARGET-ONLY projection.
     let op = write::insert("t")
-        .row(mpack!({"name": "taken2", "brand_new_field": 1}))
+        .row(
+            write::doc()
+                .set("name", "taken2")
+                .unwrap()
+                .set("brand_new_field", 1)
+                .unwrap(),
+        )
         .on_conflict_select(&scope, ["name"])
         .unwrap()
         .build(&scope)
@@ -408,12 +437,17 @@ async fn on_conflict_select_returns_overlay_field_from_prior_staged_row() {
 
     // Op 1 introduces `notes` through this transaction's interner overlay.
     let op1 = write::insert("t")
-        .row(mpack!({"name": "overlay-prev", "notes": "staged value"}))
-        .unwrap()
+        .row(
+            write::doc()
+                .set("name", "overlay-prev")
+                .unwrap()
+                .set("notes", "staged value")
+                .unwrap(),
+        )
         .build(&scope)
         .unwrap();
     let first = tbl
-        .execute_insert_tx(&op1, &mut tx, true, None, &Actor::System)
+        .execute_insert_tx(&op1, &mut tx, true, None, &Actor::System, 0)
         .await
         .unwrap();
     let staged_id = first.records[0].id;
@@ -430,14 +464,14 @@ async fn on_conflict_select_returns_overlay_field_from_prior_staged_row() {
     // Op 2 resolves the duplicate through the staged row bytes. The returned
     // value proves decoding consults the overlay instead of the base interner.
     let op2 = write::insert("t")
-        .row(mpack!({"name": "overlay-prev"}))
+        .row(write::doc().set("name", "overlay-prev").unwrap())
         .on_conflict_select(&scope, ["name"])
         .returning_fields(["notes"])
         .unwrap()
         .build(&scope)
         .unwrap();
     let second = tbl
-        .execute_insert_tx(&op2, &mut tx, true, None, &Actor::System)
+        .execute_insert_tx(&op2, &mut tx, true, None, &Actor::System, 0)
         .await
         .unwrap();
     assert_eq!(second.records[0].id, staged_id);
@@ -456,9 +490,12 @@ async fn on_conflict_select_sees_previous_op_staged_row_in_same_tx() {
     let mut tx = TxContext::new(TxId::new(11), 0, u64::MAX, IsolationLevel::Snapshot);
 
     // Op 1: a PLAIN insert staged earlier in the SAME tx.
-    let op1 = write::insert("t").row(mpack!({"name": "prev"})).build();
+    let op1 = write::insert("t")
+        .row(write::doc().set("name", "prev").unwrap())
+        .build(&scope)
+        .unwrap();
     let first = tbl
-        .execute_insert_tx(&op1, &mut tx, true, None, &Actor::System)
+        .execute_insert_tx(&op1, &mut tx, true, None, &Actor::System, 0)
         .await
         .unwrap();
     let staged_id = first.records[0].id;
@@ -467,13 +504,13 @@ async fn on_conflict_select_sees_previous_op_staged_row_in_same_tx() {
     // op 1's staged row via `tx.unique_guards` (the committed probe cannot
     // see it), staging NOTHING extra.
     let op2 = write::insert("t")
-        .row(mpack!({"name": "prev"}))
+        .row(write::doc().set("name", "prev").unwrap())
         .on_conflict_select(&scope, ["name"])
         .unwrap()
         .build(&scope)
         .unwrap();
     let second = tbl
-        .execute_insert_tx(&op2, &mut tx, true, None, &Actor::System)
+        .execute_insert_tx(&op2, &mut tx, true, None, &Actor::System, 0)
         .await
         .unwrap();
     assert_eq!(
@@ -505,7 +542,7 @@ async fn on_conflict_rejects_target_backed_only_by_regular_index() {
         .await
         .unwrap();
     let op = write::insert("t")
-        .row(mpack!({"name": "a"}))
+        .row(write::doc().set("name", "a").unwrap())
         .on_conflict_select(&scope, ["name"])
         .unwrap()
         .build(&scope)
@@ -548,7 +585,7 @@ async fn on_conflict_stage_time_result_with_committed_plain_insert_of_same_key()
 
     // Stage the on_conflict op FIRST: the probe sees no committed owner.
     let op = write::insert("t")
-        .row(mpack!({"name": "raced"}))
+        .row(write::doc().set("name", "raced").unwrap())
         .on_conflict_select(&scope, ["name"])
         .unwrap()
         .build(&scope)
@@ -631,7 +668,19 @@ async fn on_conflict_rejects_target_matching_nested_composite_unique_index() {
         .touch_ind("email")
         .unwrap();
     let op = write::insert("t")
-        .row(mpack!({"profile": {"email": "a@x"}, "email": "top@x"}))
+        .row(
+            write::doc()
+                .set_dval(
+                    "profile",
+                    write::doc()
+                        .set("email", "a@x")
+                        .unwrap()
+                        .build(&scope)
+                        .unwrap(),
+                )
+                .set("email", "top@x")
+                .unwrap(),
+        )
         .on_conflict_select(&scope, ["profile", "email"])
         .unwrap()
         .build(&scope)
