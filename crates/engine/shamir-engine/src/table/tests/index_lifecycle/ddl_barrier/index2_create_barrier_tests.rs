@@ -401,12 +401,45 @@ async fn crashed_index2_id_is_not_reallocated_after_restart() {
             .create_index_v2(&functional_lower_op("lower_name", "people", create_name_id))
             .await
     });
-    hook.wait_until_parked().await;
+    // Rendezvous with the parked create WITHOUT assuming it parks: poll the
+    // hook AND the JoinHandle together, so an early-exiting create (e.g. an
+    // admission/validation error) is detected instead of hanging forever on
+    // a `reached` notification that will never fire.
+    let mut parked = false;
+    for _ in 0..400 {
+        tokio::select! {
+            _ = hook.wait_until_parked() => {
+                parked = true;
+                break;
+            }
+            _ = tokio::time::sleep(Duration::from_millis(25)) => {
+                if create.is_finished() {
+                    break;
+                }
+            }
+        }
+    }
+    if !parked {
+        // The create exited without reaching the window (early error or
+        // panic). Release the hook FIRST — if the task is genuinely dead no
+        // waiter is parked on `resume`, but a racing park must never be left
+        // hanging — then fail with the task's ACTUAL outcome instead of the
+        // cancelled-join `Err(IsCancelled)` we would otherwise see below.
+        hook.release();
+        let outcome = create
+            .await
+            .expect("create_index_v2 task must not panic before parking");
+        panic!(
+            "create_index_v2 exited before reaching the backfill window: {outcome:?}"
+        );
+    }
 
     // Interrupt: abort the parked create — the final `Ready` persist and the
-    // registry insert never run. Awaiting the cancelled join is intentional:
-    // it guarantees the task's guards (unique_write_lock, domain permit) are
-    // fully dropped before we simulate the crash.
+    // registry insert never run. The task was verifiably alive-and-parked
+    // above (checked BEFORE cancellation), so the join below can only yield
+    // a cancellation; awaiting it guarantees the task's guards
+    // (unique_write_lock, domain permit) are fully dropped before we
+    // simulate the crash.
     create.abort();
     let _ = create.await;
 
@@ -448,18 +481,40 @@ async fn crashed_index2_id_is_not_reallocated_after_restart() {
         "next_id watermark must have advanced past the reserved id"
     );
 
-    // A fresh registry seeded with the persisted watermark must never hand
-    // out the interrupted id again.
-    let reg = shamir_index::IndexRegistry::new();
-    reg.set_next_id(persisted.next_id);
-    let next = reg.allocate_id();
+    // Raw-marker inspection is complete; `repo2` has NOT had `get_table`
+    // called yet, so the on-disk `Building` marker has not triggered the
+    // open-path self-heal. Now open the REAL table manager on the same
+    // repository — its open path self-heals (rebuilds or removes) the
+    // persisted `Building` marker — and prove the id watermark survived the
+    // restart through the production create path, NOT a manually seeded
+    // registry: a genuine `create_index_v2` on the reopened manager must
+    // allocate an id strictly greater than the interrupted one.
+    let tbl2 = repo2.get_table("people").await.unwrap();
+    let create2_name_id = key_id(&tbl2, "name").await;
+    tbl2
+        .create_index_v2(&functional_lower_op(
+            "lower_name_after_restart",
+            "people",
+            create2_name_id,
+        ))
+        .await
+        .expect("post-restart create_index_v2 must succeed on the reopened table");
+
+    let descriptors = tbl2.index2_registry().all_descriptors().await;
+    let created = descriptors
+        .iter()
+        .find(|d| d.name == "lower_name_after_restart")
+        .expect("the post-restart create must register its descriptor");
     assert_ne!(
-        next, reserved_id,
+        created.id, reserved_id,
         "an interrupted-create index2 id must not be reallocated after restart"
     );
     assert!(
-        next > reserved_id,
-        "next_id watermark must have advanced past the interrupted id"
+        created.id > reserved_id,
+        "the reopened table's next index id must be past the interrupted \
+         reservation (reserved {reserved_id}, allocated {}) — proves the \
+         persisted watermark was restored by the real open path",
+        created.id
     );
 }
 
