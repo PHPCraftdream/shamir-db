@@ -42,7 +42,7 @@ fn agg_over(func: AggFunc, input: FilterValue, slot: u64) -> SelectItem {
 }
 
 /// Field id for a test field name (ids start at 1).
-fn fid(interner: &Interner, name: &str) -> u64 {
+fn fid(interner: &Interner, name: &str) -> FieldId {
     FieldId::new(interner.touch_ind(name).unwrap().into_key().id()).expect("nonzero test field id")
 }
 

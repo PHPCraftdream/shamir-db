@@ -19,7 +19,7 @@ use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::{InnerValue, QueryValue};
 
 /// Numeric field id of a test field name.
-fn fid_of(interner: &Interner, name: &str) -> u64 {
+fn fid_of(interner: &Interner, name: &str) -> FieldId {
     FieldId::new(intern(interner, name)).expect("nonzero test id")
 }
 
@@ -271,7 +271,7 @@ fn string_agg_with_custom_sep() {
         items: vec![sel_agg_fn_with_args(
             "string_agg",
             fid_of(&interner, "name"),
-            vec![FilterValue::String("; ")],
+            vec![FilterValue::String("; ".to_string())],
             0,
         )],
         distinct: false,

@@ -5,7 +5,6 @@ use shamir_funclib::scalar_resolver::ScalarResolver;
 
 use crate::query::filter::eval_context::FilterContext;
 use crate::query::read::aggregate::validate_aggregate_select;
-use crate::query::read::exec::*;
 use crate::query::read::tests::aggregation::numeric_and_functions::function_aggregate_tests::make_name_record;
 use crate::query::read::tests::query_results::select_order_page::helpers::{
     field_path, intern, make_records, sel_agg, sel_field, to_bytes_records,

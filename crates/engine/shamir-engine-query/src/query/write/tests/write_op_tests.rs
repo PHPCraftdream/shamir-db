@@ -9,7 +9,7 @@
 use shamir_query_types::filter::{Filter, FilterValue};
 use shamir_query_types::read::{FieldId, FieldTarget, IdPath};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
-use shamir_query_types::write::DVal;
+use shamir_query_types::write::{ByteBuf, DVal};
 use shamir_types::types::common::{new_map, new_map_wc};
 
 use crate::query::write::{
@@ -40,8 +40,10 @@ fn record(fields: &[(u64, DVal)]) -> DVal {
 }
 
 /// Encode one record to its id-keyed storage msgpack BIN.
-fn record_bin(fields: &[(u64, DVal)]) -> Vec<u8> {
-    wire_encode(&record(fields)).expect("encode numeric record")
+fn record_bin(fields: &[(u64, DVal)]) -> ByteBuf {
+    wire_encode(&record(fields))
+        .expect("encode numeric record")
+        .into()
 }
 
 // ============================================================================
@@ -308,5 +310,5 @@ fn test_hostile_string_key_document_is_refused_on_wire() {
 #[test]
 fn test_zero_field_id_is_refused() {
     assert!(FieldId::new(0).is_none());
-    let _ = new_map();
+    let _ = new_map::<u64, u64>();
 }

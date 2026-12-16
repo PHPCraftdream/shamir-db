@@ -36,7 +36,7 @@ fn selection(items: impl IntoIterator<Item = SelectItem>) -> Select {
 }
 
 /// Field id for a test field name (ids start at 1).
-fn fid(interner: &Interner, name: &str) -> u64 {
+fn fid(interner: &Interner, name: &str) -> FieldId {
     FieldId::new(interner.touch_ind(name).unwrap().into_key().id()).expect("nonzero test field id")
 }
 
@@ -297,9 +297,7 @@ fn expression_errors_are_typed_grouped_and_ungrouped() {
                 OpSlot(9),
                 vec![
                     shamir_query_types::read::NavStep::Index(0),
-                    shamir_query_types::read::NavStep::Field(
-                        shamir_types::core::interner::InternerKey::new(m_id),
-                    ),
+                    shamir_query_types::read::NavStep::Field(m_id),
                 ],
             ),
             "agg_input_unresolved",

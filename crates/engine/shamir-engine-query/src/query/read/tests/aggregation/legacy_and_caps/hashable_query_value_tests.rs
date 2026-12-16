@@ -1,7 +1,7 @@
 use num_bigint::BigInt;
 use rust_decimal::Decimal;
 use std::collections::hash_map::DefaultHasher;
-use std::hash::Hash;
+use std::hash::{Hash, Hasher};
 
 use crate::query::read::hashable_query_value::HashableQueryValue;
 use shamir_types::types::value::QueryValue;

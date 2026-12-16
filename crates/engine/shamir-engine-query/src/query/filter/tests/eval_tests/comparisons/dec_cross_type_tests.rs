@@ -302,7 +302,6 @@ fn compare_values_big_vs_dec_close_boundary_is_exact() {
 #[test]
 fn order_by_mixed_int_and_big_close_values_exact_total_order() {
     use crate::query::read::order::apply_order_by_qv;
-    use crate::query::read::OrderBy;
     use num_bigint::BigInt;
     use shamir_types::types::common::new_map_wc;
 
@@ -525,7 +524,6 @@ fn compare_values_int_f64_exact_integer_negative_operand_is_equal() {
 #[test]
 fn order_by_mixed_int_and_f64_negative_fractional_exact_total_order() {
     use crate::query::read::order::apply_order_by_qv;
-    use crate::query::read::OrderBy;
     use shamir_types::types::common::new_map_wc;
 
     fn qv_map(pairs: &[(&str, QueryValue)]) -> QueryValue {
@@ -577,7 +575,6 @@ fn compare_values_int_vs_f64_nan_is_none() {
 #[test]
 fn order_by_mixed_int_and_f64_close_values_exact_total_order() {
     use crate::query::read::order::apply_order_by_qv;
-    use crate::query::read::OrderBy;
     use shamir_types::types::common::new_map_wc;
 
     fn qv_map(pairs: &[(&str, QueryValue)]) -> QueryValue {

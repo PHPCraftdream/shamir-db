@@ -36,7 +36,7 @@ use crate::query::read::{apply_aggregate_all, apply_order_by_qv, Select, SelectI
 use shamir_query_types::read::FieldTarget;
 
 use crate::query::filter::tests::eval_tests::shared::helpers::{
-    empty_refs, empty_slot_keys, id_path, intern, order_asc,
+    empty_slot_keys, id_path, intern, order_asc,
 };
 
 /// Local copy of the `select_order_page` test-tree `sel_agg` helper (kept
