@@ -7,6 +7,7 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::val::{self, NavStepInput};
 use shamir_query_builder::write::field_dictionary::{FieldId, FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::{filter, select, Query};
+use shamir_query_types::read::OpSlot;
 use shamir_storage::error::{DbError, DbResult};
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::{RecordKey, Store};
@@ -228,12 +229,7 @@ fn projection(query: Query, params: bool, scope: &dyn FieldResolver) -> Query {
             "math/max",
             [val::add(
                 val::col(scope, "v").unwrap(),
-                val::qref(
-                    0,
-                    scope,
-                    [NavStepInput::Index(0), NavStepInput::Key("m".into())],
-                )
-                .unwrap(),
+                val::qref(0, scope, [NavStepInput::Index(0), NavStepInput::Output(0)]).unwrap(),
             )],
             1,
         ),
@@ -278,12 +274,12 @@ async fn check_batch_and_foreach(
         execute_batch_unchecked(&batch.build(), resolver, None, None, Actor::System, "test")
             .await
             .unwrap();
-    assert_eq!(response.results["q1"].records.len(), 1);
+    assert_eq!(response.results[OpSlot(0)].records.len(), 1);
     assert_eq!(
-        response.results["q1"].records[0].get_value_i64("m"),
+        response.results[OpSlot(0)].records[0].get_value_i64("m"),
         Some(7)
     );
-    let result = &response.results["q2"];
+    let result = &response.results[OpSlot(1)];
     assert_path(result, path, u64::try_from(expected_values.len()).unwrap());
     assert_eq!(result.records.len(), expected_values.len());
     for (index, expected) in expected_values.iter().enumerate() {
@@ -311,7 +307,7 @@ async fn check_batch_and_foreach(
         execute_batch_unchecked(&outer.build(), resolver, None, None, Actor::System, "test")
             .await
             .unwrap();
-    let QueryValue::List(iterations) = response.results["loop"].value.as_ref().unwrap() else {
+    let QueryValue::List(iterations) = response.results[OpSlot(0)].value.as_ref().unwrap() else {
         panic!("expected iteration list");
     };
     assert_eq!(iterations.len(), 2);

@@ -143,13 +143,13 @@ async fn aggregate_batch_query_refs_grouped_and_ungrouped() {
                 val::qref(
                     0,
                     scope.as_ref(),
-                    [NavStepInput::Index(0), NavStepInput::Key("p".into())],
+                    [NavStepInput::Index(0), NavStepInput::Output(0)],
                 )
                 .unwrap(),
                 val::qref(
                     0,
                     scope.as_ref(),
-                    [NavStepInput::Index(0), NavStepInput::Key("sep".into())],
+                    [NavStepInput::Index(0), NavStepInput::Output(1)],
                 )
                 .unwrap(),
             );
@@ -301,7 +301,7 @@ async fn aggregate_factory_errors_are_typed_even_without_rows() {
                 val::qref(
                     99,
                     scope.as_ref(),
-                    [NavStepInput::Index(0), NavStepInput::Key("p".into())],
+                    [NavStepInput::Index(0), NavStepInput::Output(0)],
                 )
                 .unwrap(),
                 "agg_param_unresolved",
