@@ -6,16 +6,18 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use futures::StreamExt;
-use shamir_query_builder::write::field_dictionary::{FieldId, FieldResolver, LocalFieldDictionary};
+use shamir_query_builder::write::field_dictionary::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::{ddl, filter, select, write, Query};
 use shamir_query_types::batch::BatchOp;
-use shamir_query_types::read::{FieldTarget, OrderByItem, ReadQuery};
+use shamir_query_types::read::{FieldId, FieldTarget, OrderByItem, ReadQuery};
 use shamir_query_types::write::DVal;
 use shamir_storage::error::DbError;
 use shamir_storage::storage_in_memory::InMemoryRepo;
 use shamir_storage::types::RecordKey;
 use shamir_tx::predicate_set::PredicateDep;
 use shamir_tx::{IsolationLevel, TxContext};
+use shamir_types::access::Actor;
+use shamir_types::record_view::RecordView;
 use shamir_types::types::common::new_map;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::InnerValue;
@@ -24,7 +26,7 @@ use crate::repo::RepoInstance;
 use crate::table::{TableConfig, TableManager};
 use crate::tx::CommitError;
 use shamir_engine_query::query::filter::FilterContext;
-use shamir_engine_query::query::read::QueryResult;
+use shamir_engine_query::query::read::{QueryRecord, QueryResult};
 use shamir_engine_repo::repo_types::BoxRepo;
 
 fn repo() -> RepoInstance {
@@ -494,7 +496,7 @@ async fn tx_read_shortcut_keyset_ties_both_directions() {
                 .records
                 .iter()
                 .map(|r| match r {
-                    shamir_engine_query::query::read::QueryRecord::Inserted(r) => r.id.unwrap(),
+                    QueryRecord::Inserted(r) => r.id.unwrap(),
                     _ => panic!("id-bearing result expected"),
                 })
                 .collect();
@@ -584,7 +586,7 @@ async fn tx_read_shortcut_filter_stream_decodable_nonmap_fallback() {
     let (repo, table, _) = fixture(false).await;
     let value = InnerValue::Int(7);
     let bytes = value.to_bytes().unwrap();
-    assert!(shamir_types::record_view::RecordView::new(&bytes).is_err());
+    assert!(RecordView::new(&bytes).is_err());
     assert_eq!(InnerValue::from_bytes(bytes).unwrap(), value);
     let id = table.insert(&value).await.unwrap();
     let interner = table.interner().get().await.unwrap();
@@ -629,13 +631,7 @@ async fn read_tx_resolves_interactive_overlay_projection_and_order_path() {
         .build(&*scope)
         .unwrap();
     table
-        .execute_insert_tx(
-            &write,
-            &mut tx,
-            false,
-            None,
-            &shamir_types::access::Actor::System,
-        )
+        .execute_insert_tx(&write, &mut tx, false, None, &Actor::System)
         .await
         .unwrap();
     let interner = table.interner().get().await.unwrap();
@@ -673,13 +669,7 @@ async fn read_tx_interactive_overlay_filter_and_order_paths_cover_plain_and_dire
         .build(&*scope)
         .unwrap();
     table
-        .execute_insert_tx(
-            &write,
-            &mut tx,
-            false,
-            None,
-            &shamir_types::access::Actor::System,
-        )
+        .execute_insert_tx(&write, &mut tx, false, None, &Actor::System)
         .await
         .unwrap();
     let interner = table.interner().get().await.unwrap();
@@ -748,13 +738,7 @@ async fn read_tx_snapshot_keyset_filter_resolves_overlay_field() {
         .build(&*scope)
         .unwrap();
     table
-        .execute_insert_tx(
-            &write,
-            &mut tx,
-            false,
-            None,
-            &shamir_types::access::Actor::System,
-        )
+        .execute_insert_tx(&write, &mut tx, false, None, &Actor::System)
         .await
         .unwrap();
     let interner = table.interner().get().await.unwrap();
