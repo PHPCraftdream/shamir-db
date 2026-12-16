@@ -226,43 +226,106 @@ impl TableManager {
         // ids do not change names).
         let name_cache: RefCell<FxHashMap<u64, Option<std::sync::Arc<str>>>> =
             RefCell::new(FxHashMap::default());
-        let mut views = Vec::with_capacity(op.records_idmsgpack.len());
+        let mut views: Vec<Option<RecordView>> = Vec::with_capacity(op.records_idmsgpack.len());
+        // §8: rows re-encoded by the defaults/transforms stamp replace the
+        // literal bytes here; `None` keeps the admitted bytes verbatim.
+        let mut stamped_rows: Vec<Option<Bytes>> = Vec::with_capacity(op.records_idmsgpack.len());
         for (record_index, buf) in op.records_idmsgpack.iter().enumerate() {
-            // 1. Structural validation — reject non-map bytes.
-            let view = RecordView::new(buf.as_ref()).map_err(|e| {
-                DbError::Validation(format!(
-                    "execute_insert_tx (id-keyed): malformed record bytes: {e}"
-                ))
-            })?;
-            // 2. Security spine — reject if any key id is unresolved.
-            validate_keys_resolve_interner(&view, interner).map_err(|e| {
-                DbError::Validation(format!(
-                    "execute_insert_tx (id-keyed): unresolved interner key — {e}"
-                ))
-            })?;
-            // 2a (#2128): reserved-filter-marker key rejection — a
-            // recursive, zero-copy `RecordView` walk over EVERY resolved
-            // key id (top-level fields, nested maps, maps inside arrays),
-            // each resolved through the live reverse interner and compared
-            // against the exact marker names. The full record is never
-            // decoded to `QueryValue` for this check. First hit rejects the
-            // whole op.
-            reject_reserved_marker_keys(&view, interner, &name_cache, record_index)?;
-            views.push(view);
+            match RecordView::new(buf.as_ref()) {
+                Ok(view) => {
+                    // 2. Security spine — reject if any key id is unresolved.
+                    validate_keys_resolve_interner(&view, interner).map_err(|e| {
+                        DbError::Validation(format!(
+                            "execute_insert_tx (id-keyed): unresolved interner key — {e}"
+                        ))
+                    })?;
+                    // 2a (#2128): reserved-filter-marker key rejection — a
+                    // recursive, zero-copy `RecordView` walk over EVERY resolved
+                    // key id (top-level fields, nested maps, maps inside arrays),
+                    // each resolved through the live reverse interner and compared
+                    // against the exact marker names. The full record is never
+                    // decoded to `QueryValue` for this check. First hit rejects the
+                    // whole op.
+                    reject_reserved_marker_keys(&view, interner, &name_cache, record_index)?;
+                    views.push(Some(view));
+                    stamped_rows.push(None);
+                }
+                Err(_) => {
+                    // §8: an already-admitted non-map record (scalar or
+                    // array) stays a scalar/array — staged verbatim, never a
+                    // synthetic named wrapper, and never sent to the
+                    // map-only validator / marker walks.
+                    let value: shamir_query_types::write::DVal =
+                        shamir_query_types::wire::codec::wire_decode(buf.as_ref()).map_err(
+                            |e| {
+                                DbError::Validation(format!(
+                                    "execute_insert_tx (id-keyed): malformed record bytes: {e}"
+                                ))
+                            },
+                        )?;
+                    if matches!(value, shamir_query_types::write::DVal::Map(_)) {
+                        return Err(DbError::Validation(format!(
+                            "execute_insert_tx (id-keyed): record {record_index} is neither a \
+                             map record nor an admitted non-map value"
+                        )));
+                    }
+                    views.push(None);
+                    stamped_rows.push(None);
+                }
+            }
         }
 
-        // Phase ②.4c — DEFAULT/TRANSFORM stamp on the id-keyed branch:
-        // UNRESOLVED, deliberately not silently dropped-and-claimed. The
-        // pre-FK1 id-keyed branch already assumed COMPLETE records (MVP
-        // choice ii) and stamped nothing, so today's behaviour is unchanged,
-        // NOT a regression — but with FK1 §11 the schema rules carry IdPath
-        // keys, and stamping a default here requires decode → stamp →
-        // re-encode of the client bytes through the tx overlay (possible
-        // re-interning / verbatim-byte breakage). OWNER DECISION NEEDED:
-        // either (i) decode-stamp-reencode when the table declares
-        // defaults/transforms, or (ii) a typed wire refusal when
-        // `records_idmsgpack` targets a table with declared rules. Until
-        // then no stamp happens on this branch.
+        // §8: defaults/transforms are applied BEFORE staging. A rule-free
+        // table keeps the validated literal bytes verbatim (hot path). When
+        // rules are declared, map rows are decoded → stamped → re-encoded;
+        // a stamped key that is not registered fails closed instead of
+        // silently interning.
+        let defaults = self.schema_defaults();
+        let transforms = self.schema_transforms();
+        if !defaults.is_empty() || !transforms.is_empty() {
+            let now_ns: u64 = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos() as u64;
+            for (record_index, buf) in op.records_idmsgpack.iter().enumerate() {
+                if views[record_index].is_none() {
+                    continue; // non-map row: verbatim, no field-scoped stamp
+                }
+                let value: shamir_query_types::write::DVal =
+                    shamir_query_types::wire::codec::wire_decode(buf.as_ref()).map_err(|e| {
+                        DbError::Validation(format!(
+                            "execute_insert_tx (id-keyed): malformed record bytes: {e}"
+                        ))
+                    })?;
+                if !matches!(value, shamir_query_types::write::DVal::Map(_)) {
+                    continue;
+                }
+                let mut rec =
+                    crate::write::write_helpers::dval_to_query_value_named(&value, interner)
+                        .map_err(|e| {
+                            DbError::Validation(format!(
+                                "execute_insert_tx (id-keyed): record {record_index}: {e}"
+                            ))
+                        })?;
+                if !defaults.is_empty() {
+                    crate::write::write_helpers::apply_defaults(&mut rec, interner, &defaults);
+                }
+                if !transforms.is_empty() {
+                    crate::write::write_helpers::apply_transforms(
+                        &mut rec,
+                        interner,
+                        &transforms,
+                        shamir_wasm_host::builtin_scalars(),
+                        now_ns,
+                        true,
+                    );
+                }
+                let dval = crate::read::numeric_row::query_value_to_dval(&rec, interner)?;
+                let encoded = shamir_query_types::wire::codec::wire_encode(&dval)
+                    .map_err(|e| DbError::Codec(e.to_string()))?;
+                stamped_rows[record_index] = Some(Bytes::from(encoded));
+            }
+        }
 
         // S3: run validators on each record before staging. tx path: keys
         // resolve through the interner; the caller's `actor` is threaded so
@@ -279,9 +342,10 @@ impl TableManager {
         };
         let fk_cache = BatchFkCache::new();
         if has_validators {
-            for view in &views {
+            for view in views.iter().flatten() {
                 // ID-backed validation: the ViewFields lens reads the raw
-                // id-keyed bytes directly — no QueryValue re-spelling.
+                // id-keyed bytes directly — no QueryValue re-spelling. Non-map
+                // rows (no lens) are not sent to the map-only validator.
                 self.run_validators_views(
                     WriteOp::Insert,
                     Some(view),
@@ -300,18 +364,24 @@ impl TableManager {
         }
 
         // W2d: lens-driven batched tx insert — validated bytes feed
-        // `insert_tx_many_bytes` verbatim (zero-copy RecordView lens).
+        // `insert_tx_many_bytes` (zero-copy RecordView lens); stamped rows
+        // replace the literal bytes, everything else stays verbatim.
         let mut staged: Vec<Bytes> = Vec::with_capacity(op.records_idmsgpack.len());
         for (record_index, view) in views.iter().enumerate() {
             // 2b (#1205): capture referenced ids for A8 off the SAME
             // zero-copy `RecordView` lens the preflight validated with.
-            shamir_types::codecs::interned::collect_referenced_ids_from_view(
-                view,
-                &mut tx.referenced_interner_ids,
-            );
-            staged.push(Bytes::copy_from_slice(
-                op.records_idmsgpack[record_index].as_ref(),
-            ));
+            if let Some(view) = view {
+                shamir_types::codecs::interned::collect_referenced_ids_from_view(
+                    view,
+                    &mut tx.referenced_interner_ids,
+                );
+            }
+            match stamped_rows[record_index].take() {
+                Some(encoded) => staged.push(encoded),
+                None => staged.push(Bytes::copy_from_slice(
+                    op.records_idmsgpack[record_index].as_ref(),
+                )),
+            }
         }
         let all_ids = self.insert_tx_many_bytes(&staged, tx).await?;
         if !staged.is_empty() {
@@ -324,7 +394,27 @@ impl TableManager {
         let records = if return_result {
             let mut records: Vec<InsertedRecord> = Vec::with_capacity(all_ids.len());
             for (i, view) in views.iter().enumerate() {
-                let qv = record_view_to_query_value(view, interner)?;
+                let qv = match view {
+                    Some(view) => record_view_to_query_value(view, interner)?,
+                    // Non-map row: carry the admitted scalar/array value.
+                    None => {
+                        let dval: shamir_query_types::write::DVal =
+                            shamir_query_types::wire::codec::wire_decode(
+                                op.records_idmsgpack[i].as_ref(),
+                            )
+                            .map_err(|e| {
+                                DbError::Validation(format!(
+                                    "execute_insert_tx (id-keyed): malformed record bytes: {e}"
+                                ))
+                            })?;
+                        crate::write::write_helpers::dval_to_query_value_named(&dval, interner)
+                            .map_err(|e| {
+                                DbError::Validation(format!(
+                                    "execute_insert_tx (id-keyed): record {i}: {e}"
+                                ))
+                            })?
+                    }
+                };
                 records.push(InsertedRecord {
                     id: Some(all_ids[i]),
                     fields: qv,
