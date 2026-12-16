@@ -109,12 +109,77 @@ struct WireEntryOwned {
     op: BatchOp,
     #[serde(default = "default_return")]
     return_result: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_strict_after"
+    )]
     after: Vec<OpSlot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     when: Option<Filter>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     abort_on_skip: bool,
+}
+
+/// Strict wire decoding for `WireEntryOwned::after`: only an actual
+/// MessagePack array of unsigned integer markers (positive fixint or
+/// uint8/16/32/64) is accepted. Signed, float, text, bool and BIN elements
+/// are refused, and a BIN payload standing in for the array is refused
+/// outright instead of being visited as byte elements.
+fn deserialize_strict_after<'de, D>(deserializer: D) -> Result<Vec<OpSlot>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct AfterVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for AfterVisitor {
+        type Value = Vec<OpSlot>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an array of unsigned integer operation slots")
+        }
+
+        fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+        where
+            A: serde::de::SeqAccess<'de>,
+        {
+            let mut slots = Vec::new();
+            while let Some(slot) = seq.next_element::<StrictSlot>()? {
+                slots.push(slot.0);
+            }
+            Ok(slots)
+        }
+    }
+
+    deserializer.deserialize_any(AfterVisitor)
+}
+
+/// One array element of `after`, decoded strictly from an unsigned integer
+/// marker into [`OpSlot`]. Signed integer markers (`d0`..`d3`), floats,
+/// text, bools and other shapes are refused.
+struct StrictSlot(OpSlot);
+
+impl<'de> Deserialize<'de> for StrictSlot {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct SlotVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for SlotVisitor {
+            type Value = StrictSlot;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an unsigned integer operation slot")
+            }
+
+            fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(StrictSlot(OpSlot(v)))
+            }
+        }
+
+        deserializer.deserialize_any(SlotVisitor)
+    }
 }
 
 impl Serialize for QueryEntry {
