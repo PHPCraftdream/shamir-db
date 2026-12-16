@@ -17,8 +17,8 @@
 //! [`assert_nested_batch_caps`] is a typed-value helper, not the network
 //! preflight guarantee.
 
-use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::Deserialize;
+use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use std::fmt;
 use std::marker::PhantomData;
 
