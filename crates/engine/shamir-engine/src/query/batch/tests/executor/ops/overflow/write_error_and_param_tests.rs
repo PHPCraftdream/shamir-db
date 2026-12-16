@@ -18,6 +18,7 @@ use super::*;
 
 use shamir_query_types::filter::{FilterExpr, FilterExprOp};
 use shamir_query_types::read::{FieldTarget, IdPath};
+use shamir_query_types::wire::codec::wire_encode;
 
 // ---------------------------------------------------------------------------
 // Typed-operand helpers (FK1): the resolver unit tests below build `DVal`
@@ -51,44 +52,69 @@ fn field_ref(id: u64) -> FilterValue {
     }
 }
 
+/// Canonical shortest-width little-endian nonzero BIN encoding of a field id
+/// (the same rule `template_map_key` enforces on insert-record map keys).
+fn field_id_bin(id: u64) -> Vec<u8> {
+    match id {
+        1..=0xFF => vec![id as u8],
+        0x100..=0xFFFF => (id as u16).to_le_bytes().to_vec(),
+        0x1_0000..=0xFFFF_FFFF => (id as u32).to_le_bytes().to_vec(),
+        _ => id.to_le_bytes().to_vec(),
+    }
+}
+
+/// Craft an id-keyed INSERT record carrying one EXT +1 executable template
+/// operand (`operand`) under `field_id`: the strict numeric form the
+/// planner's INSERT dependency extraction decodes (`insert_record_template_
+/// operands` in `shamir-query-types` `write/types.rs`). The builder only
+/// transports record bytes (`row_idmsgpack`), so the template is built here.
+fn insert_template_record(field_id: u64, operand: &FilterValue) -> Vec<u8> {
+    let payload = wire_encode(operand).expect("numeric FilterValue wire encoding is infallible");
+    let record = rmpv::Value::Map(vec![(
+        rmpv::Value::Binary(field_id_bin(field_id)),
+        // EXT tag +1: `INSERT_OPERAND_EXTENSION_TAG` (write/types.rs).
+        rmpv::Value::Ext(1, payload),
+    )]);
+    let mut bytes = Vec::new();
+    rmpv::encode::write_value(&mut bytes, &record)
+        .expect("rmpv encoding of a valid template record is infallible");
+    bytes
+}
+
+/// Real table interner key for `field` (touched + persisted in `scope`).
+async fn interned_field_id(resolver: &TestResolver, table: &str, field: &str) -> u64 {
+    let t = resolver.db.get_table(&resolver.repo, table).await.unwrap();
+    let interner = t.interner().get().await.unwrap();
+    let key = interner.touch_ind(field).unwrap().into_key();
+    t.interner().persist().await.unwrap();
+    key.id()
+}
+
 // ============================================================================
 // Malformed marker → hard error, not silent literal pass-through
 // ============================================================================
 
-/// A `$query` marker referencing an op slot that no batch declares now fails
-/// at PLAN time (`UnknownAlias`), before the write executes at all — the
-/// observable proof that the planner also scans write-value `set` documents
-/// for `$query` refs (dependency extraction), not just execution-time
-/// resolution. (INSERT records are opaque idmsgpack BINs the planner never
-/// scans, so the write-value carrier here is an UPDATE's `set` document.)
+/// A `$query` marker referencing an op slot that no batch declares fails at
+/// PLAN time, before the write executes at all. The carrier is a REAL INSERT
+/// record: the planner scans id-keyed INSERT records for executable
+/// templates (`insert_record_template_operands`), so a template EXT +1
+/// payload whose `$query` ref names an undeclared op slot must abort
+/// planning (dependency extraction) rather than silently write garbage.
 #[tokio::test]
 async fn insert_value_with_query_ref_to_unknown_alias_fails_at_plan_time() {
     let resolver = setup_resolver().await;
     let orders_scope = table_scope(&resolver, "orders", &["total", "owner", "name"]).await;
+    let owner_id = interned_field_id(&resolver, "orders", "owner").await;
 
     let mut b = Batch::new();
     b.id(1);
-    b.try_update(
+    b.try_insert(
         "make_row",
-        write::update("orders")
-            .where_(filter::eq(&orders_scope, "total", 100_i64).expect("field must resolve"))
-            .set(
-                doc()
-                    .set(
-                        "owner",
-                        val::qref(
-                            UNKNOWN_SLOT,
-                            &orders_scope,
-                            [
-                                NavStepInput::Index(0),
-                                NavStepInput::Key("name".to_string()),
-                            ],
-                        )
-                        .unwrap(),
-                    )
-                    .unwrap(),
-            )
-            .scoped(Rc::clone(&orders_scope)),
+        write::insert("orders").row_idmsgpack(ByteBuf::from(insert_template_record(
+            owner_id,
+            &val::qref(UNKNOWN_SLOT, &orders_scope, [NavStepInput::Output(0)]).unwrap(),
+        ))),
+        &orders_scope,
     )
     .unwrap();
     let req = b.build();
@@ -166,9 +192,8 @@ async fn insert_value_with_param_still_resolves_via_sub_batch_bind() {
 
     let rows = &resp.results[&OpSlot(check.slot())].records;
     assert_eq!(rows.len(), 1);
-    let view = id_row_view(&rows[0]);
     assert_eq!(
-        id_row_str(&view, &*users_scope, "name"),
+        direct_row_str(&rows[0], "name"),
         Some("Frank"),
         "$param resolution inside a write value (pre-existing behavior) \
          must be unchanged after generalizing the resolver"
@@ -279,9 +304,8 @@ async fn insert_value_with_top_level_expr_literal_resolves() {
 
     let rows = &resp.results[&OpSlot(check.slot())].records;
     assert_eq!(rows.len(), 1);
-    let view = id_row_view(&rows[0]);
     assert_eq!(
-        id_row_i64(&view, &*orders_scope, "total"),
+        direct_row_i64(&rows[0], "total"),
         Some(5),
         "the $expr marker inside the INSERT value must resolve to the REAL \
          computed value (2+3=5), not be stored as the literal marker map"
@@ -521,45 +545,32 @@ fn resolve_write_value_marker_inside_list_element() {
 }
 
 /// A `$query` ref NESTED inside a `$fn`'s args (referencing an undeclared op
-/// slot) is caught at PLAN time — the planner recursively walks ALL write
-/// `set` document leaves, so the nested `$query` key is found even inside a
-/// `$fn` payload. This extends the top-level unknown-slot test to the nested
-/// case report 08 flags as untested. (INSERT records are opaque idmsgpack
-/// BINs the planner never scans, so the write-value carrier here is an
-/// UPDATE's `set` document.)
+/// slot) is caught at PLAN time — the INSERT template decoder recursively
+/// walks the template AST, so the nested `$query` operand is found even
+/// inside a `$fn` payload (`valid_template_operand` admits `$ref`-bearing
+/// `$fn` args, and the dependency extractor collects every collected
+/// operand's slots). This extends the top-level unknown-slot test to the
+/// nested case report 08 flags as untested.
 #[tokio::test]
 async fn insert_value_with_nested_query_ref_inside_fn_arg_unknown_alias_fails() {
     let resolver = setup_resolver().await;
     let orders_scope = table_scope(&resolver, "orders", &["owner", "name"]).await;
+    let owner_id = interned_field_id(&resolver, "orders", "owner").await;
 
     let mut b = Batch::new();
     b.id(1);
     // $query ref nested inside a $fn's arg — dependency extraction must find
     // it at plan time and reject the unknown slot, same as a top-level $query.
-    b.try_update(
+    b.try_insert(
         "make_row",
-        write::update("orders")
-            .where_(filter::exists(&orders_scope, "owner").expect("field must resolve"))
-            .set(
-                doc()
-                    .set(
-                        "owner",
-                        func(
-                            "strings/lower",
-                            [val::qref(
-                                UNKNOWN_SLOT,
-                                &orders_scope,
-                                [
-                                    NavStepInput::Index(0),
-                                    NavStepInput::Key("name".to_string()),
-                                ],
-                            )
-                            .unwrap()],
-                        ),
-                    )
-                    .unwrap(),
-            )
-            .scoped(Rc::clone(&orders_scope)),
+        write::insert("orders").row_idmsgpack(ByteBuf::from(insert_template_record(
+            owner_id,
+            &func(
+                "strings/lower",
+                [val::qref(UNKNOWN_SLOT, &orders_scope, [NavStepInput::Output(0)]).unwrap()],
+            ),
+        ))),
+        &orders_scope,
     )
     .unwrap();
     let req = b.build();
@@ -568,7 +579,7 @@ async fn insert_value_with_nested_query_ref_inside_fn_arg_unknown_alias_fails() 
         .await
         .expect_err(
             "a $query ref nested inside a $fn arg must be caught at plan time \
-             — dependency extraction recursively walks all write-value leaves",
+             — the INSERT template decoder recursively collects all operands",
         );
     let msg = err.to_string();
     assert!(
@@ -578,16 +589,23 @@ async fn insert_value_with_nested_query_ref_inside_fn_arg_unknown_alias_fails() 
 }
 
 // ============================================================================
-// #2128 regression: a marker in a named row forces the substitution path,
-// but the op's separate id-keyed channel (`records_idmsgpack`) must SURVIVE
-// it — the substituted op must preserve it, not reset it to empty.
+// #2128 regression: a marker in a row forces the substitution path, but the
+// op's single emitted `records_idmsgpack` sequence (there is no separate
+// "named" channel — the builder serializes textual Doc rows INTO the same
+// `records_idmsgpack` vector it appends pre-encoded pass-through records
+// to; within one op the vector is grouped by input kind: textual rows
+// first, then `row_dval`, then `row_idmsgpack`) must SURVIVE substitution —
+// the substituted op must preserve the sequence, not reset it to empty.
 // ============================================================================
 
-/// One named row carrying a bound `$param` (forcing `needs_subst` in
-/// `arms_write.rs`) plus one valid id-keyed record on the same op. The
-/// substituted op must carry `op.records_idmsgpack` through: the table ends
-/// with BOTH rows. Before the fix the substituted op reset
-/// `records_idmsgpack` to `Vec::new()`, silently dropping the id-keyed row.
+/// One INSERT op whose single emitted `records_idmsgpack` sequence carries
+/// BOTH a template row with a bound `$param` (forcing `needs_subst` in
+/// `arms_write.rs`; the builder serializes the textual Doc row into the same
+/// vector) and one literal pre-encoded record (`row_idmsgpack`, appended
+/// after the textual rows). The substituted op must carry the whole
+/// `records_idmsgpack` sequence through: the table ends with BOTH rows.
+/// Before the fix the substituted op reset `records_idmsgpack` to
+/// `Vec::new()`, silently dropping the pre-encoded row.
 #[tokio::test]
 async fn insert_with_param_preserves_idmsgpack_channel() {
     let resolver = setup_resolver().await;
@@ -643,29 +661,27 @@ async fn insert_with_param_preserves_idmsgpack_channel() {
         .await
         .unwrap();
 
-    // Both channels must land: the named row (marker resolved to 99) and
-    // the id-keyed row (total = 7).
+    // Both entries of the one emitted records_idmsgpack sequence must land:
+    // the template row ($param resolved to 99) and the literal pre-encoded
+    // row (total = 7).
     let rows = &resp.results[&OpSlot(check.slot())].records;
     assert_eq!(
         rows.len(),
         2,
-        "the id-keyed record must survive the substitution path — resetting \
-         records_idmsgpack to empty silently drops the row (#2128)"
+        "both rows must carry total: the records_idmsgpack sequence must survive \
+         the substitution path — resetting \
+         records_idmsgpack to empty silently drops a row (#2128)"
     );
     let totals: Vec<_> = rows
         .iter()
-        .map(|row| {
-            let view = id_row_view(row);
-            id_row_i64(&view, &*orders_scope, "total")
-                .expect("both rows must carry an id-keyed 'total'")
-        })
+        .map(|row| direct_row_i64(row, "total").expect("both rows carry total"))
         .collect();
     assert!(
         totals.contains(&99),
-        "the named row's $param must resolve to the bound value 99: {totals:?}"
+        "the template row's $param must resolve to the bound value 99: {totals:?}"
     );
     assert!(
         totals.contains(&7),
-        "the id-keyed row (total = 7) must be present: {totals:?}"
+        "the pre-encoded row (total = 7) must be present: {totals:?}"
     );
 }

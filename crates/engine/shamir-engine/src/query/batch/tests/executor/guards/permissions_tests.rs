@@ -11,8 +11,6 @@ use shamir_query_builder::write::doc;
 use shamir_query_builder::write::LocalFieldDictionary;
 use shamir_query_types::read::{FieldId, OpSlot, QueryRecord};
 use shamir_types::access::Actor;
-use shamir_types::core::interner::InternerKey;
-use shamir_types::record_view::RecordView;
 
 use crate::query::auth::{Action, Effect, Permission, Resource, Role, SessionPermissions};
 use crate::query::batch::{
@@ -58,30 +56,15 @@ fn q(table: &str, scope: &Rc<dyn FieldResolver>) -> Query {
     Query::from(table).with_scope(Rc::clone(scope))
 }
 
-/// Decode a result row into its id-keyed [`RecordView`]: `Batch::build`
-/// negotiates `ResultEncoding::Id`, so rows arrive as `QueryRecord::IdBytes`
-/// and the named getters would always read `None`.
-fn id_row_view(record: &QueryRecord) -> RecordView<'_> {
+/// Named string read on a LOCAL [`QueryRecord::Direct`] row (design §C,
+/// `field-id-wire.md`: the engine keeps ID-native rows navigable until all
+/// refs finish and only chooses the row BIN at the final wire projection,
+/// so in-process results are never `QueryRecord::IdBytes`).
+fn direct_row_str<'a>(record: &'a QueryRecord, field: &str) -> Option<&'a str> {
     match record {
-        QueryRecord::IdBytes(bytes) => {
-            RecordView::new(bytes).expect("IdBytes row must be valid id-keyed msgpack")
-        }
-        other => panic!("ResultEncoding::Id rows must be QueryRecord::IdBytes, got {other:?}"),
+        QueryRecord::Direct(_) => record.get_value_str(field),
+        other => panic!("in-process results must be local Direct rows (design §C), got {other:?}"),
     }
-}
-
-/// ID-aware string read: resolve `field` to its real [`FieldId`] via the
-/// interner-backed scope, then read that id-keyed slot from the decoded row.
-fn id_row_str<'a>(
-    view: &'a RecordView<'_>,
-    scope: &dyn FieldResolver,
-    field: &str,
-) -> Option<&'a str> {
-    let key = scope
-        .field(field)
-        .expect("field must resolve in the interner-backed scope")
-        .get();
-    view.get_str(InternerKey::new(key))
 }
 
 // ============================================================================
@@ -233,7 +216,7 @@ async fn rls_read_returns_only_matching_rows() {
     );
     let names: Vec<String> = records
         .iter()
-        .filter_map(|r| id_row_str(&id_row_view(r), scope.as_ref(), "name").map(str::to_owned))
+        .filter_map(|r| direct_row_str(r, "name").map(str::to_owned))
         .collect();
     assert!(names.iter().any(|name| name == "Alice"), "Alice is active");
     assert!(names.iter().any(|name| name == "Carol"), "Carol is active");
@@ -329,7 +312,7 @@ async fn rls_delete_only_removes_matching_rows() {
         "only the inactive row should remain after RLS-scoped delete"
     );
     assert_eq!(
-        id_row_str(&id_row_view(&remaining[0]), scope.as_ref(), "name"),
+        direct_row_str(&remaining[0], "name"),
         Some("Bob"),
         "the surviving row must be the inactive one"
     );
@@ -465,9 +448,8 @@ async fn rls_update_only_affects_matching_rows() {
         .unwrap();
     let bob = &verify_resp.results[&OpSlot(0)].records;
     assert_eq!(bob.len(), 1, "Bob should still exist");
-    let bob_view = id_row_view(&bob[0]);
     assert!(
-        id_row_str(&bob_view, scope.as_ref(), "tag").is_none(),
+        direct_row_str(&bob[0], "tag").is_none(),
         "Bob should NOT have the 'tag' field — Update was RLS-restricted to active rows"
     );
 }
