@@ -9,13 +9,13 @@ use shamir_engine::repo::changelog_store::StoreChangelog;
 use shamir_engine::table::TableManager;
 use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::query::Query;
+use shamir_query_types::ops::write::DVal;
 use shamir_query_types::read::{FieldId, FieldTarget, IdPath, OrderBy, Pagination};
 use shamir_storage::error::DbError;
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::Store;
 use shamir_tx::{ChangelogStore, MvccStore, RepoTxGate};
 use shamir_types::types::common::new_map;
-use shamir_types::types::value::QueryValue;
 
 struct CountingAllocator;
 
@@ -95,9 +95,9 @@ async fn empty_pagination_and_journal_preallocations_are_bounded() {
     ])
     .unwrap();
     let scope: Rc<dyn FieldResolver> = Rc::new(dict);
-    let order = OrderBy::asc(
-        FieldTarget::Source(IdPath::new(vec![FieldId::new(score_id).unwrap()])).unwrap(),
-    );
+    let order = OrderBy::asc(FieldTarget::Source(
+        IdPath::new(vec![FieldId::new(score_id).unwrap()]).unwrap(),
+    ));
 
     LARGEST.store(0, Ordering::Relaxed);
     COUNTING.store(true, Ordering::Relaxed);
@@ -152,7 +152,7 @@ async fn empty_pagination_and_journal_preallocations_are_bounded() {
             Query::from("t")
                 .with_scope(Rc::clone(&scope))
                 .order_by_asc("score")
-                .after(vec![QueryValue::Int(0)], Some(u64::MAX))
+                .after(vec![DVal::Int(0)], Some(u64::MAX))
                 .build()
                 .unwrap(),
             Query::from("t")

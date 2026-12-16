@@ -21,13 +21,13 @@ use std::sync::Arc;
 use bytes::Bytes;
 use shamir_collections::TFxSet;
 use shamir_query_builder::write;
+use shamir_query_builder::write::doc;
 use shamir_query_builder::write::field_dictionary::{DictError, FieldResolver};
 use shamir_storage::storage_in_memory::InMemoryRepo;
 use shamir_storage::types::Store;
 use shamir_tx::{IndexWriteOp, IsolationLevel, TxContext};
 use shamir_types::core::interner::{Interner, InternerKey, TouchInd};
 use shamir_types::core::sort_codec;
-use shamir_types::mpack;
 use shamir_types::types::common::new_map_wc;
 use shamir_types::types::value::InnerValue;
 
@@ -793,7 +793,7 @@ async fn implicit_stale_snapshot_on_conflict_returns_committed_owner() {
     let winner = tbl
         .execute_insert_tx(
             &write::insert("t")
-                .row(mpack!({"name": "stale-owner"}))
+                .row(doc().set("name", "stale-owner").unwrap())
                 .build(&scope)
                 .unwrap(),
             &mut winner_tx,
@@ -810,7 +810,7 @@ async fn implicit_stale_snapshot_on_conflict_returns_committed_owner() {
     let result = tbl
         .execute_insert_tx(
             &write::insert("t")
-                .row(mpack!({"name": "stale-owner"}))
+                .row(doc().set("name", "stale-owner").unwrap())
                 .on_conflict_select(&scope, ["name"])
                 .unwrap()
                 .build(&scope)
@@ -940,7 +940,7 @@ async fn on_conflict_commit_races_plain_insert_without_duplicate_rows() {
     let staged = tbl
         .execute_insert_tx(
             &write::insert("t")
-                .row(mpack!({"name": "raced"}))
+                .row(doc().set("name", "raced").unwrap())
                 .on_conflict_select(&scope, ["name"])
                 .unwrap()
                 .build(&scope)
