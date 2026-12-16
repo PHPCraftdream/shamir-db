@@ -115,8 +115,11 @@ impl shamir_query_builder::dict::FieldResolver for LenScope {
 fn rust_migration_set_accepts_built_in_functional_index_without_args() {
     // Lowering scope: "email" resolves to id 6 (deterministic in-test
     // dictionary; the emitted DTO keeps the lowered single-step IdPath).
-    let lowered_email =
-        IdPath::new(vec![FieldId::new(u64::try_from("email".len()).unwrap() + 1).unwrap()]).unwrap();
+    let lowered_email = IdPath::new(vec![FieldId::new(
+        u64::try_from("email".len()).unwrap() + 1,
+    )
+    .unwrap()])
+    .unwrap();
     for functional_op in ["lower", "upper", "trim", "length"] {
         let op = ddl::create_index("ix_email", "users")
             .functional(&LenScope, vec![String::from("email")], functional_op)
@@ -183,7 +186,10 @@ fn rust_migration_set_refuses_unbuildable_functional_forms_at_construction() {
         }
     }
     for functional_op in ["lower", "upper", "trim", "length"] {
-        for args in [Some(vec![DVal::String("arg".to_string())]), Some(Vec::new())] {
+        for args in [
+            Some(vec![DVal::String("arg".to_string())]),
+            Some(Vec::new()),
+        ] {
             let error = ApplicationMigrationSet::new(vec![mutated_body(functional_op, args)])
                 .expect_err("functional_args on an admitted op must be refused");
             let MigrationError::InvalidSet(SchemaMigrationError::UnsafeOperation(reason)) = &error

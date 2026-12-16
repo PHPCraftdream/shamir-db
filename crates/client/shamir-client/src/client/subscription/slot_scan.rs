@@ -43,7 +43,7 @@ pub(crate) enum RootClass {
 
 /// Which member key to look up inside a raw map span.
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum MemberKey<'k> {
+pub(crate) enum MemberKey {
     /// An unsigned field id (numeric codec fields, DB root variant ids).
     Id(u64),
 }
@@ -73,7 +73,7 @@ pub(crate) fn classify_root(buf: &[u8]) -> RootClass {
 /// a malformed sibling value is a scan refusal (strict, order-safe).
 pub(crate) fn map_member<'a>(
     map: &'a [u8],
-    key: MemberKey<'_>,
+    key: MemberKey,
 ) -> Result<Option<&'a [u8]>, SlotScanError> {
     let mut offset = match map.first() {
         Some(0x80..=0x8f) => 1usize,
@@ -116,7 +116,7 @@ fn be_uint(bytes: &[u8], skip: usize, width: usize) -> u64 {
 
 /// Decode a raw map KEY span: `true` when it equals `key`. Non-string /
 /// non-unsigned keys never match and are simply skipped by the caller.
-fn key_matches(key: &[u8], wanted: MemberKey<'_>) -> bool {
+fn key_matches(key: &[u8], wanted: MemberKey) -> bool {
     match wanted {
         MemberKey::Id(wanted) => key_uint(key) == Some(wanted),
     }
