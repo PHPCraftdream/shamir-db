@@ -47,8 +47,8 @@ fn insert_value(text: &str, path: &str, value: &ktav::Value) -> String {
 }
 
 fn default_backup_value(retention: &str) -> ktav::Value {
-    ktav::from_str(&format!(
-        "{{ destination: backups interval: 1m {retention}}}"
+    ktav::parse(&format!(
+        "destination: backups\ninterval: 1m\n{retention}\n"
     ))
     .unwrap_or_else(|error| panic!("failed to build ktav setting \"backup\": {error:?}"))
 }
@@ -78,8 +78,8 @@ fn ktav_accepts_custom_values_and_refuses_invalid_schema() {
         fs::write(&file, format!("{EXAMPLE}\nbackup: {{\n{block}\n}}\n")).unwrap();
         Config::from_file(&file)
     };
-    let custom_backup_value: ktav::Value = ktav::from_str(
-        "{ destination: copies interval: 2h window: 22:00-06:00 run_on_start: true retention: { keep_last: 3 } }",
+    let custom_backup_value = ktav::parse(
+        "destination: copies\ninterval: 2h\nwindow: 22:00-06:00\nrun_on_start: true\nretention: {\nkeep_last: 3\n}\n",
     )
     .unwrap();
     let custom_text = insert_value(EXAMPLE, "backup", &custom_backup_value);
