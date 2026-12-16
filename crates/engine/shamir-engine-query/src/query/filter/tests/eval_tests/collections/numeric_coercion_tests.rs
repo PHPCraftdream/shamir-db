@@ -53,7 +53,7 @@ fn test_inset_int_field_f64_literal_coerces() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::In {
-        field: vec!["n".to_string()],
+        field: id_path(&interner, &["n"]),
         values: vec![FilterValue::Float(1.0)],
     };
     let cb = compile_filter(&filter, &interner);
@@ -72,7 +72,7 @@ fn test_inset_f64_field_int_literal_coerces() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::In {
-        field: vec!["n".to_string()],
+        field: id_path(&interner, &["n"]),
         values: vec![FilterValue::Int(1)],
     };
     let cb = compile_filter(&filter, &interner);
@@ -91,7 +91,7 @@ fn test_inset_no_false_positive_on_non_integer_f64() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::In {
-        field: vec!["n".to_string()],
+        field: id_path(&interner, &["n"]),
         values: vec![FilterValue::Float(1.5)],
     };
     let cb = compile_filter(&filter, &interner);
@@ -116,7 +116,7 @@ fn test_contains_any_set_int_list_f64_literal_coerces() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::ContainsAny {
-        field: vec!["items".to_string()],
+        field: id_path(&interner, &["items"]),
         values: vec![FilterValue::Float(1.0)],
     };
     let cb = compile_filter(&filter, &interner);
@@ -141,7 +141,7 @@ fn test_contains_any_set_int_set_f64_literal_coerces() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::ContainsAny {
-        field: vec!["items".to_string()],
+        field: id_path(&interner, &["items"]),
         values: vec![FilterValue::Float(1.0)],
     };
     let cb = compile_filter(&filter, &interner);
@@ -167,7 +167,7 @@ fn test_contains_all_set_int_list_f64_literals_coerces() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::ContainsAll {
-        field: vec!["items".to_string()],
+        field: id_path(&interner, &["items"]),
         values: vec![FilterValue::Float(1.0), FilterValue::Float(2.0)],
     };
     let cb = compile_filter(&filter, &interner);
@@ -194,7 +194,7 @@ fn test_contains_all_set_int_list_f64_literals_partial_no_false_positive() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::ContainsAll {
-        field: vec!["items".to_string()],
+        field: id_path(&interner, &["items"]),
         values: vec![FilterValue::Float(1.0), FilterValue::Float(3.0)],
     };
     let cb = compile_filter(&filter, &interner);
@@ -218,14 +218,14 @@ fn test_inset_non_numeric_exact_match_unchanged() {
 
     // Exact match
     let f1 = Filter::In {
-        field: vec!["s".to_string()],
+        field: id_path(&interner, &["s"]),
         values: vec![FilterValue::String("hello".to_string())],
     };
     assert!(compile_filter(&f1, &interner).matches(&record, &ctx));
 
     // No false cross-type match
     let f2 = Filter::In {
-        field: vec!["s".to_string()],
+        field: id_path(&interner, &["s"]),
         values: vec![FilterValue::String("world".to_string())],
     };
     assert!(!compile_filter(&f2, &interner).matches(&record, &ctx));
@@ -274,14 +274,14 @@ fn contains_all_literal_dynamic_numeric_parity_both_masks() {
             let refs = empty_refs();
             let ctx = FilterContext::new(&interner, &refs);
             let literal_filter = Filter::ContainsAll {
-                field: vec!["items".to_string()],
+                field: id_path(&interner, &["items"]),
                 values: required.clone(),
             };
             required[0] = FilterValue::FieldRef {
-                path: vec!["one".to_string()],
+                path: id_path(&interner, &["one"]),
             };
             let dynamic_filter = Filter::ContainsAll {
-                field: vec!["items".to_string()],
+                field: id_path(&interner, &["items"]),
                 values: required,
             };
             let dynamic = compile_filter(&dynamic_filter, &interner).matches(&record, &ctx);
@@ -334,13 +334,13 @@ fn contains_all_literal_dynamic_nonnumeric_and_numeric_boundaries() {
         let refs = empty_refs();
         let ctx = FilterContext::new(&interner, &refs);
         let fast = Filter::ContainsAll {
-            field: vec!["items".into()],
+            field: id_path(&interner, &["items"]),
             values: vec![literal],
         };
         let dynamic = Filter::ContainsAll {
-            field: vec!["items".into()],
+            field: id_path(&interner, &["items"]),
             values: vec![FilterValue::FieldRef {
-                path: vec!["other".into()],
+                path: id_path(&interner, &["other"]),
             }],
         };
         assert_eq!(

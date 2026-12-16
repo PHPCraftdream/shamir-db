@@ -7,14 +7,28 @@ use crate::query::filter::eval_context::FilterContext;
 use crate::query::read::exec::*;
 use crate::query::read::tests::aggregation::numeric_and_functions::function_aggregate_tests::make_name_record;
 use crate::query::read::tests::query_results::select_order_page::helpers::{
-    make_records, to_bytes_records,
+    field_path, intern, make_records, sel_agg, sel_field, to_bytes_records,
 };
 use crate::query::read::*;
-use shamir_query_builder::select;
+use shamir_query_types::read::{FieldId, IdPath, OutputSlot};
 use shamir_storage::error::DbError;
 use shamir_types::core::interner::Interner;
 use shamir_types::types::common::new_map;
 use shamir_types::types::record_id::RecordId;
+
+/// Numeric one-segment aggregate-field path for `name`.
+fn agg_field_name(interner: &Interner) -> AggregateField {
+    AggregateField::Field(
+        IdPath::new(vec![FieldId::new(intern(interner, "name")).unwrap()]).unwrap(),
+    )
+}
+
+/// Numeric one-segment aggregate-field path for `age`.
+fn agg_field_age(interner: &Interner) -> AggregateField {
+    AggregateField::Field(
+        IdPath::new(vec![FieldId::new(intern(interner, "age")).unwrap()]).unwrap(),
+    )
+}
 use shamir_types::types::value::InnerValue;
 
 // ============================================================================
@@ -32,10 +46,10 @@ fn aggregate_fn_distinct_string_agg_deduplicates() {
     let select = Select {
         items: vec![SelectItem::AggregateFn {
             name: "string_agg".into(),
-            field: AggregateField::Field(vec!["name".into()]),
+            field: agg_field_name(&interner),
             input: None,
             args: vec![],
-            alias: Some("joined".into()),
+            alias: OutputSlot(0),
             distinct: true,
         }],
         distinct: false,
@@ -48,7 +62,7 @@ fn aggregate_fn_distinct_string_agg_deduplicates() {
     )
     .unwrap();
     assert_eq!(result.len(), 1);
-    assert_eq!(result[0]["joined"], "a,b");
+    assert_eq!(result[0]["string_agg_name"], "a,b");
 }
 
 #[test]
@@ -62,10 +76,10 @@ fn aggregate_fn_non_distinct_keeps_duplicates() {
     let select = Select {
         items: vec![SelectItem::AggregateFn {
             name: "string_agg".into(),
-            field: AggregateField::Field(vec!["name".into()]),
+            field: agg_field_name(&interner),
             input: None,
             args: vec![],
-            alias: Some("joined".into()),
+            alias: OutputSlot(0),
             distinct: false,
         }],
         distinct: false,
@@ -78,7 +92,7 @@ fn aggregate_fn_non_distinct_keeps_duplicates() {
     )
     .unwrap();
     assert_eq!(result.len(), 1);
-    assert_eq!(result[0]["joined"], "a,a,b");
+    assert_eq!(result[0]["string_agg_name"], "a,a,b");
 }
 
 // ============================================================================
@@ -90,9 +104,9 @@ fn validate_rejects_distinct_sum() {
     let select = Select {
         items: vec![SelectItem::Aggregate {
             func: AggFunc::Sum,
-            field: AggregateField::Field(vec!["age".into()]),
+            field: agg_field_age(&interner),
             input: None,
-            alias: Some("total".into()),
+            alias: OutputSlot(0),
             distinct: true,
         }],
         distinct: false,
@@ -114,9 +128,9 @@ fn validate_rejects_distinct_avg() {
     let select = Select {
         items: vec![SelectItem::Aggregate {
             func: AggFunc::Avg,
-            field: AggregateField::Field(vec!["age".into()]),
+            field: agg_field_age(&interner),
             input: None,
-            alias: Some("mean".into()),
+            alias: OutputSlot(0),
             distinct: true,
         }],
         distinct: false,
@@ -129,9 +143,9 @@ fn validate_rejects_distinct_count() {
     let select = Select {
         items: vec![SelectItem::Aggregate {
             func: AggFunc::Count,
-            field: AggregateField::Field(vec!["age".into()]),
+            field: agg_field_age(&interner),
             input: None,
-            alias: Some("cnt".into()),
+            alias: OutputSlot(0),
             distinct: true,
         }],
         distinct: false,
@@ -146,9 +160,9 @@ fn validate_allows_distinct_min_and_max() {
         let select = Select {
             items: vec![SelectItem::Aggregate {
                 func,
-                field: AggregateField::Field(vec!["age".into()]),
+                field: agg_field_age(&interner),
                 input: None,
-                alias: Some("extreme".into()),
+                alias: OutputSlot(0),
                 distinct: true,
             }],
             distinct: false,
@@ -163,15 +177,15 @@ fn distinct_min_succeeds_and_produces_correct_result() {
     // Min with distinct:true over duplicate values → same result as distinct:false.
     let interner = Interner::default();
     let records = make_records(&interner); // ages: 30, 25, 35, 25
-    let group_by = GroupBy::new(["city"]);
+    let group_by = GroupBy::new([field_path(&interner, &["city"])]);
     let select = Select {
         items: vec![
-            select::field("city"),
+            sel_field(intern(&interner, "city"), 0),
             SelectItem::Aggregate {
                 func: AggFunc::Min,
-                field: AggregateField::Field(vec!["age".into()]),
+                field: agg_field_age(&interner),
                 input: None,
-                alias: Some("min_age".into()),
+                alias: OutputSlot(1),
                 distinct: true,
             },
         ],
@@ -200,11 +214,11 @@ fn fast_path_distinct_false_behaves_as_before() {
     let records = make_records(&interner);
     let select = Select {
         items: vec![
-            select::sum("age", "s"),
-            select::avg("age", "a"),
-            select::count("age", "c"),
-            select::min("age", "mn"),
-            select::max("age", "mx"),
+            sel_agg(AggFunc::Sum, intern(&interner, "age"), 0),
+            sel_agg(AggFunc::Avg, intern(&interner, "age"), 1),
+            sel_agg(AggFunc::Count, intern(&interner, "age"), 2),
+            sel_agg(AggFunc::Min, intern(&interner, "age"), 3),
+            sel_agg(AggFunc::Max, intern(&interner, "age"), 4),
         ],
         distinct: false,
     };
@@ -216,8 +230,8 @@ fn fast_path_distinct_false_behaves_as_before() {
     )
     .unwrap();
     assert_eq!(result.len(), 1);
-    assert_eq!(result[0]["s"], 115_i64); // 30+25+35+25
-    assert_eq!(result[0]["c"], 4_i64);
-    assert_eq!(result[0]["mn"], 25_i64);
-    assert_eq!(result[0]["mx"], 35_i64);
+    assert_eq!(result[0]["sum_age"], 115_i64); // 30+25+35+25
+    assert_eq!(result[0]["count_age"], 4_i64);
+    assert_eq!(result[0]["min_age"], 25_i64);
+    assert_eq!(result[0]["max_age"], 35_i64);
 }

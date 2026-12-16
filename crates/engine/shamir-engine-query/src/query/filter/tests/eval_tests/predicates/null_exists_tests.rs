@@ -19,7 +19,7 @@ fn test_is_null_on_null_field() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::IsNull {
-        field: vec!["deleted_at".to_string()],
+        field: id_path(&interner, &["deleted_at"]),
     };
     let cb = compile_filter(&filter, &interner);
     assert!(cb.matches(&record, &ctx));
@@ -33,7 +33,7 @@ fn test_is_null_on_existing_field() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::IsNull {
-        field: vec!["name".to_string()],
+        field: id_path(&interner, &["name"]),
     };
     let cb = compile_filter(&filter, &interner);
     assert!(!cb.matches(&record, &ctx)); // name = "Carol", not null
@@ -47,7 +47,7 @@ fn test_is_null_on_missing_field() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::IsNull {
-        field: vec!["nonexistent".to_string()],
+        field: id_path(&interner, &["nonexistent"]),
     };
     // "nonexistent" not in interner yet, so compile treats as always-null
     let cb = compile_filter(&filter, &interner);
@@ -62,7 +62,7 @@ fn test_is_not_null_on_existing_field() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::IsNotNull {
-        field: vec!["name".to_string()],
+        field: id_path(&interner, &["name"]),
     };
     let cb = compile_filter(&filter, &interner);
     assert!(cb.matches(&record, &ctx));
@@ -76,7 +76,7 @@ fn test_is_not_null_on_null_field() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::IsNotNull {
-        field: vec!["deleted_at".to_string()],
+        field: id_path(&interner, &["deleted_at"]),
     };
     let cb = compile_filter(&filter, &interner);
     assert!(!cb.matches(&record, &ctx));
@@ -94,7 +94,7 @@ fn test_exists_present_field() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::Exists {
-        field: vec!["name".to_string()],
+        field: id_path(&interner, &["name"]),
     };
     let cb = compile_filter(&filter, &interner);
     assert!(cb.matches(&record, &ctx));
@@ -109,7 +109,7 @@ fn test_exists_null_field() {
 
     // deleted_at exists in the record (value is Null but key is present)
     let filter = Filter::Exists {
-        field: vec!["deleted_at".to_string()],
+        field: id_path(&interner, &["deleted_at"]),
     };
     let cb = compile_filter(&filter, &interner);
     assert!(cb.matches(&record, &ctx)); // Exists checks presence, not value
@@ -124,7 +124,7 @@ fn test_exists_missing_field() {
 
     // "email" doesn't exist in alice record, but also not in interner
     let filter = Filter::Exists {
-        field: vec!["email".to_string()],
+        field: id_path(&interner, &["email"]),
     };
     let cb = compile_filter(&filter, &interner);
     assert!(!cb.matches(&record, &ctx));
@@ -140,7 +140,7 @@ fn test_exists_missing_field_in_record_but_in_interner() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::Exists {
-        field: vec!["email".to_string()],
+        field: id_path(&interner, &["email"]),
     };
     let cb = compile_filter(&filter, &interner);
     assert!(!cb.matches(&record, &ctx)); // field not in record
@@ -154,7 +154,7 @@ fn test_not_exists_missing_field() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::NotExists {
-        field: vec!["email".to_string()],
+        field: id_path(&interner, &["email"]),
     };
     let cb = compile_filter(&filter, &interner);
     assert!(cb.matches(&record, &ctx)); // field not interned => TrueCallback
@@ -168,7 +168,7 @@ fn test_not_exists_present_field() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::NotExists {
-        field: vec!["name".to_string()],
+        field: id_path(&interner, &["name"]),
     };
     let cb = compile_filter(&filter, &interner);
     assert!(!cb.matches(&record, &ctx)); // "name" exists
@@ -183,7 +183,7 @@ fn test_not_exists_null_field() {
 
     // deleted_at has Null value but IS present in the record
     let filter = Filter::NotExists {
-        field: vec!["deleted_at".to_string()],
+        field: id_path(&interner, &["deleted_at"]),
     };
     let cb = compile_filter(&filter, &interner);
     assert!(!cb.matches(&record, &ctx)); // key exists (even though value is Null)
@@ -198,7 +198,7 @@ fn test_not_exists_field_in_interner_but_not_record() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::NotExists {
-        field: vec!["email".to_string()],
+        field: id_path(&interner, &["email"]),
     };
     let cb = compile_filter(&filter, &interner);
     assert!(cb.matches(&record, &ctx)); // "email" not in record

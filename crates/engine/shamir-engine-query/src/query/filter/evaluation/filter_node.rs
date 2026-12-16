@@ -421,11 +421,17 @@ impl FilterNode {
                         .iter()
                         .map(|fv| {
                             if is_column_query_ref(fv) {
-                                if let FilterValue::QueryRef { alias, path } = fv {
-                                    let key = alias.strip_prefix('@').unwrap_or(alias.as_str());
-                                    let path_str = path.as_deref().unwrap_or("");
-                                    if let Some(qr) = ctx.resolved_refs.get(key) {
-                                        let column = resolve_query_ref_column(qr, Some(path_str));
+                                if let FilterValue::QueryRef { reference } = fv {
+                                    // Typed column reference: `NavStep::All`
+                                    // fans out over the referenced result's
+                                    // rows; the remaining steps apply per
+                                    // row. No alias string, no path parsing.
+                                    if let Some(qr) = ctx.resolved_refs.get(&reference.op.0) {
+                                        let column = resolve_query_ref_column(
+                                            qr,
+                                            &reference.steps,
+                                            ctx.interner,
+                                        );
                                         return Some(Arc::new(column.into_iter().collect()));
                                     }
                                 }

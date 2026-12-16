@@ -7,6 +7,7 @@
 //!
 //! The two results MUST agree on every test case.
 
+use crate::query::filter::tests::eval_tests::shared::helpers::id_path;
 use shamir_types::core::interner::{Interner, TouchInd};
 use shamir_types::types::common::new_map_wc;
 use shamir_types::types::value::InnerValue;
@@ -33,6 +34,20 @@ fn make_record(interner: &Interner) -> InnerValue {
     InnerValue::Map(m)
 }
 
+/// Numeric source path from names registered in the test interner.
+fn touch_path(interner: &Interner, names: &[&str]) -> shamir_query_types::read::IdPath {
+    shamir_query_types::read::IdPath::new(
+        names
+            .iter()
+            .map(|n| {
+                shamir_query_types::read::FieldId::new(touch(interner, n).id())
+                    .expect("test interner ids are nonzero")
+            })
+            .collect(),
+    )
+    .expect("nonempty test path")
+}
+
 /// Encode a record to bytes the same way `insert_many` does.
 fn encode(record: &InnerValue) -> bytes::Bytes {
     record.to_bytes().expect("encode failed")
@@ -43,7 +58,7 @@ fn assert_agree(interner: &Interner, record: &InnerValue, filter: &Filter) {
     let bytes = encode(record);
     let compiled = compile_filter(filter, interner);
 
-    let empty_refs: shamir_types::types::common::TMap<String, _> = new_map_wc(0);
+    let empty_refs: shamir_types::types::common::TMap<u64, _> = new_map_wc(0);
     let ctx = FilterContext::new(interner, &empty_refs);
 
     let normal_result = compiled.matches(record, &ctx);
@@ -66,7 +81,7 @@ fn test_eq_string_match() {
     let i = Interner::new();
     let rec = make_record(&i);
     let filter = Filter::Eq {
-        field: vec!["name".into()],
+        field: id_path(&interner, &["name"]),
         value: FilterValue::String("Alice".into()),
     };
     let bytes = encode(&rec);
@@ -80,7 +95,7 @@ fn test_eq_string_no_match() {
     let i = Interner::new();
     let rec = make_record(&i);
     let filter = Filter::Eq {
-        field: vec!["name".into()],
+        field: id_path(&interner, &["name"]),
         value: FilterValue::String("Bob".into()),
     };
     let bytes = encode(&rec);
@@ -94,7 +109,7 @@ fn test_eq_int_match() {
     let i = Interner::new();
     let rec = make_record(&i);
     let filter = Filter::Eq {
-        field: vec!["age".into()],
+        field: id_path(&interner, &["age"]),
         value: FilterValue::Int(30),
     };
     assert_agree(&i, &rec, &filter);
@@ -108,7 +123,7 @@ fn test_gt_int_match() {
     let i = Interner::new();
     let rec = make_record(&i);
     let filter = Filter::Gt {
-        field: vec!["age".into()],
+        field: id_path(&interner, &["age"]),
         value: FilterValue::Int(20),
     };
     assert_agree(&i, &rec, &filter);
@@ -122,7 +137,7 @@ fn test_gt_int_no_match() {
     let i = Interner::new();
     let rec = make_record(&i);
     let filter = Filter::Gt {
-        field: vec!["age".into()],
+        field: id_path(&interner, &["age"]),
         value: FilterValue::Int(50),
     };
     assert_agree(&i, &rec, &filter);
@@ -136,7 +151,7 @@ fn test_is_null_on_null_field() {
     let i = Interner::new();
     let rec = make_record(&i);
     let filter = Filter::IsNull {
-        field: vec!["tag".into()],
+        field: id_path(&interner, &["tag"]),
     };
     assert_agree(&i, &rec, &filter);
     let bytes = encode(&rec);
@@ -149,7 +164,7 @@ fn test_is_null_on_non_null_field() {
     let i = Interner::new();
     let rec = make_record(&i);
     let filter = Filter::IsNull {
-        field: vec!["name".into()],
+        field: id_path(&interner, &["name"]),
     };
     assert_agree(&i, &rec, &filter);
     let bytes = encode(&rec);
@@ -162,7 +177,7 @@ fn test_is_not_null_on_str_field() {
     let i = Interner::new();
     let rec = make_record(&i);
     let filter = Filter::IsNotNull {
-        field: vec!["name".into()],
+        field: id_path(&interner, &["name"]),
     };
     assert_agree(&i, &rec, &filter);
     let bytes = encode(&rec);
@@ -175,7 +190,7 @@ fn test_exists_on_present_field() {
     let i = Interner::new();
     let rec = make_record(&i);
     let filter = Filter::Exists {
-        field: vec!["age".into()],
+        field: id_path(&interner, &["age"]),
     };
     assert_agree(&i, &rec, &filter);
     let bytes = encode(&rec);
@@ -188,7 +203,7 @@ fn test_not_exists_on_absent_field() {
     let i = Interner::new();
     let rec = make_record(&i);
     let filter = Filter::NotExists {
-        field: vec!["missing".into()],
+        field: id_path(&interner, &["missing"]),
     };
     assert_agree(&i, &rec, &filter);
     let bytes = encode(&rec);
@@ -203,11 +218,11 @@ fn test_and_both_match() {
     let filter = Filter::And {
         filters: vec![
             Filter::Eq {
-                field: vec!["name".into()],
+                field: id_path(&interner, &["name"]),
                 value: FilterValue::String("Alice".into()),
             },
             Filter::Eq {
-                field: vec!["age".into()],
+                field: id_path(&interner, &["age"]),
                 value: FilterValue::Int(30),
             },
         ],
@@ -225,11 +240,11 @@ fn test_and_one_fails() {
     let filter = Filter::And {
         filters: vec![
             Filter::Eq {
-                field: vec!["name".into()],
+                field: id_path(&interner, &["name"]),
                 value: FilterValue::String("Alice".into()),
             },
             Filter::Eq {
-                field: vec!["age".into()],
+                field: id_path(&interner, &["age"]),
                 value: FilterValue::Int(99),
             },
         ],
@@ -247,11 +262,11 @@ fn test_or_one_matches() {
     let filter = Filter::Or {
         filters: vec![
             Filter::Eq {
-                field: vec!["name".into()],
+                field: id_path(&interner, &["name"]),
                 value: FilterValue::String("Bob".into()),
             },
             Filter::Eq {
-                field: vec!["age".into()],
+                field: id_path(&interner, &["age"]),
                 value: FilterValue::Int(30),
             },
         ],
@@ -269,11 +284,11 @@ fn test_or_none_matches() {
     let filter = Filter::Or {
         filters: vec![
             Filter::Eq {
-                field: vec!["name".into()],
+                field: id_path(&interner, &["name"]),
                 value: FilterValue::String("Bob".into()),
             },
             Filter::Eq {
-                field: vec!["age".into()],
+                field: id_path(&interner, &["age"]),
                 value: FilterValue::Int(99),
             },
         ],
@@ -290,7 +305,7 @@ fn test_not_negates_match() {
     let rec = make_record(&i);
     let filter = Filter::Not {
         filter: Box::new(Filter::Eq {
-            field: vec!["name".into()],
+            field: id_path(&interner, &["name"]),
             value: FilterValue::String("Alice".into()),
         }),
     };
@@ -305,7 +320,7 @@ fn test_regex_returns_none_fallback() {
     let i = Interner::new();
     let rec = make_record(&i);
     let filter = Filter::Regex {
-        field: vec!["name".into()],
+        field: id_path(&interner, &["name"]),
         pattern: "Ali.*".into(),
     };
     let bytes = encode(&rec);
@@ -317,7 +332,7 @@ fn test_regex_returns_none_fallback() {
         "Regex should return None from bytes-eval (fall through to full decode)"
     );
     // But the normal filter agrees it's a match.
-    let empty_refs: shamir_types::types::common::TMap<String, _> = new_map_wc(0);
+    let empty_refs: shamir_types::types::common::TMap<u64, _> = new_map_wc(0);
     let ctx = FilterContext::new(&i, &empty_refs);
     assert!(compiled.matches(&rec, &ctx));
 }
@@ -327,7 +342,7 @@ fn test_eq_bool_match() {
     let i = Interner::new();
     let rec = make_record(&i);
     let filter = Filter::Eq {
-        field: vec!["active".into()],
+        field: id_path(&interner, &["active"]),
         value: FilterValue::Bool(true),
     };
     assert_agree(&i, &rec, &filter);
@@ -341,7 +356,7 @@ fn test_ne_int_match() {
     let i = Interner::new();
     let rec = make_record(&i);
     let filter = Filter::Ne {
-        field: vec!["age".into()],
+        field: id_path(&interner, &["age"]),
         value: FilterValue::Int(99),
     };
     assert_agree(&i, &rec, &filter);
@@ -356,7 +371,7 @@ fn test_missing_field_ne_returns_true() {
     let i = Interner::new();
     let rec = make_record(&i);
     let filter = Filter::Ne {
-        field: vec!["nonexistent".into()],
+        field: id_path(&interner, &["nonexistent"]),
         value: FilterValue::Int(1),
     };
     assert_agree(&i, &rec, &filter);
@@ -368,9 +383,9 @@ fn test_field_ref_returns_none_fallback() {
     let i = Interner::new();
     let rec = make_record(&i);
     let filter = Filter::Eq {
-        field: vec!["age".into()],
+        field: id_path(&interner, &["age"]),
         value: FilterValue::FieldRef {
-            path: vec!["score".into()],
+            path: id_path(&interner, &["score"]),
         },
     };
     let bytes = encode(&rec);
@@ -388,11 +403,11 @@ fn test_lte_int_boundary() {
     let rec = make_record(&i);
     // age == 30, lte 30 → true; lte 29 → false
     let filter_true = Filter::Lte {
-        field: vec!["age".into()],
+        field: id_path(&interner, &["age"]),
         value: FilterValue::Int(30),
     };
     let filter_false = Filter::Lte {
-        field: vec!["age".into()],
+        field: id_path(&interner, &["age"]),
         value: FilterValue::Int(29),
     };
     assert_agree(&i, &rec, &filter_true);
@@ -426,7 +441,7 @@ fn test_eq_bin_match() {
     let i = Interner::new();
     let rec = make_record(&i);
     let filter = Filter::Eq {
-        field: vec!["bin".into()],
+        field: id_path(&interner, &["bin"]),
         value: FilterValue::Binary(vec![1, 2, 3]),
     };
     assert_agree(&i, &rec, &filter);
@@ -440,7 +455,7 @@ fn test_eq_bin_no_match() {
     let i = Interner::new();
     let rec = make_record(&i);
     let filter = Filter::Eq {
-        field: vec!["bin".into()],
+        field: id_path(&interner, &["bin"]),
         value: FilterValue::Binary(vec![1, 2, 4]),
     };
     assert_agree(&i, &rec, &filter);

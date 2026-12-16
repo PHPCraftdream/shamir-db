@@ -1,7 +1,52 @@
+use crate::query::filter::FilterValue;
 use crate::query::read::QueryResult;
+use shamir_query_types::read::{FieldId, FieldTarget, IdPath};
 use shamir_types::core::interner::Interner;
 use shamir_types::types::common::{new_map, new_set, TMap};
 use shamir_types::types::value::InnerValue;
+
+/// The numeric id a name resolves to in this test interner (ids start at 1,
+/// so every test id is a valid nonzero `FieldId`).
+pub(crate) fn fid(interner: &Interner, name: &str) -> FieldId {
+    FieldId::new(interner.touch_ind(name).unwrap().into_key().id())
+        .expect("test interner ids are nonzero")
+}
+
+/// Numeric source path built from name spellings registered in the test
+/// interner (a test-side presentation lookup, never production re-interning).
+pub(crate) fn id_path(interner: &Interner, names: &[&str]) -> IdPath {
+    IdPath::new(names.iter().map(|n| fid(interner, n)).collect()).expect("test paths are nonempty")
+}
+
+/// ORDER BY target for a source path spelled through the test interner.
+pub(crate) fn order_field(
+    interner: &Interner,
+    names: &[&str],
+) -> shamir_query_types::read::FieldTarget {
+    shamir_query_types::read::FieldTarget::Source(id_path(interner, names))
+}
+
+/// ORDER BY one field ascending.
+pub(crate) fn order_asc(interner: &Interner, name: &str) -> shamir_query_types::read::OrderBy {
+    shamir_query_types::read::OrderBy::asc(order_field(interner, &[name]))
+}
+
+/// ORDER BY one field descending.
+pub(crate) fn order_desc(interner: &Interner, name: &str) -> shamir_query_types::read::OrderBy {
+    shamir_query_types::read::OrderBy::desc(order_field(interner, &[name]))
+}
+
+/// Empty derived output-label map (no visible output slots).
+pub(crate) fn empty_slot_keys() -> shamir_types::types::common::TMap<u64, String> {
+    shamir_types::types::common::new_map()
+}
+
+/// `FieldRef` to a source path spelled through the test interner.
+pub(crate) fn fv_field_ref(interner: &Interner, names: &[&str]) -> FilterValue {
+    FilterValue::FieldRef {
+        path: FieldTarget::Source(id_path(interner, names)),
+    }
+}
 
 /// Build a test record: {name: "Alice", age: 30, status: "active"}
 pub(in crate::query::filter::tests::eval_tests) fn make_alice_record(
@@ -123,6 +168,6 @@ pub(in crate::query::filter::tests::eval_tests) fn make_ab_record(
     InnerValue::Map(map)
 }
 
-pub(in crate::query::filter::tests::eval_tests) fn empty_refs() -> TMap<String, QueryResult> {
+pub(in crate::query::filter::tests::eval_tests) fn empty_refs() -> TMap<u64, QueryResult> {
     new_map()
 }

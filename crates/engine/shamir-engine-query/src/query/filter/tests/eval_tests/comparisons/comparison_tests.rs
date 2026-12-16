@@ -13,7 +13,7 @@ fn test_eq_string_match() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::Eq {
-        field: vec!["status".to_string()],
+        field: id_path(&interner, &["status"]),
         value: FilterValue::String("active".to_string()),
     };
     let cb = compile_filter(&filter, &interner);
@@ -28,7 +28,7 @@ fn test_eq_string_no_match() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::Eq {
-        field: vec!["status".to_string()],
+        field: id_path(&interner, &["status"]),
         value: FilterValue::String("deleted".to_string()),
     };
     let cb = compile_filter(&filter, &interner);
@@ -43,7 +43,7 @@ fn test_gt_int() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::Gt {
-        field: vec!["age".to_string()],
+        field: id_path(&interner, &["age"]),
         value: FilterValue::Int(25),
     };
     let cb = compile_filter(&filter, &interner);
@@ -58,7 +58,7 @@ fn test_lt_int_no_match() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::Lt {
-        field: vec!["age".to_string()],
+        field: id_path(&interner, &["age"]),
         value: FilterValue::Int(25),
     };
     let cb = compile_filter(&filter, &interner);
@@ -73,7 +73,7 @@ fn test_gte_int_equal() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::Gte {
-        field: vec!["age".to_string()],
+        field: id_path(&interner, &["age"]),
         value: FilterValue::Int(30),
     };
     let cb = compile_filter(&filter, &interner);
@@ -88,7 +88,7 @@ fn test_lte_int() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::Lte {
-        field: vec!["age".to_string()],
+        field: id_path(&interner, &["age"]),
         value: FilterValue::Int(30),
     };
     let cb = compile_filter(&filter, &interner);
@@ -103,7 +103,7 @@ fn test_ne_string() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::Ne {
-        field: vec!["status".to_string()],
+        field: id_path(&interner, &["status"]),
         value: FilterValue::String("deleted".to_string()),
     };
     let cb = compile_filter(&filter, &interner);

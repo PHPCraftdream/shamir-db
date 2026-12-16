@@ -5,6 +5,7 @@ use crate::query::filter::eval::compile_filter;
 use crate::query::filter::eval_context::FilterContext;
 use crate::query::filter::{Filter, FilterValue};
 use crate::query::read::{QueryRecord, QueryResult};
+use shamir_query_types::read::{NavStep, OpSlot};
 use shamir_types::core::interner::Interner;
 use shamir_types::mpack;
 use shamir_types::types::common::{new_map, TMap};
@@ -26,7 +27,7 @@ fn test_in_literal_match() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::In {
-        field: vec!["status".to_string()],
+        field: id_path(&interner, &["status"]),
         values: vec![
             FilterValue::String("active".to_string()),
             FilterValue::String("pending".to_string()),
@@ -44,7 +45,7 @@ fn test_in_literal_no_match() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::In {
-        field: vec!["status".to_string()],
+        field: id_path(&interner, &["status"]),
         values: vec![
             FilterValue::String("deleted".to_string()),
             FilterValue::String("banned".to_string()),
@@ -62,7 +63,7 @@ fn test_not_in_literal() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::NotIn {
-        field: vec!["status".to_string()],
+        field: id_path(&interner, &["status"]),
         values: vec![
             FilterValue::String("deleted".to_string()),
             FilterValue::String("banned".to_string()),
@@ -87,9 +88,9 @@ fn test_in_query_ref_column() {
     let record = InnerValue::Map(map);
 
     // Query result: "allowed_users" => [{id: 1}, {id: 2}, {id: 5}]
-    let mut refs: TMap<String, QueryResult> = new_map();
+    let mut refs: TMap<u64, QueryResult> = new_map();
     refs.insert(
-        "allowed_users".to_string(),
+        0u64,
         QueryResult::records_only(vec![
             QueryRecord::Direct(mpack!({"id": 1})),
             QueryRecord::Direct(mpack!({"id": 2})),
@@ -101,11 +102,11 @@ fn test_in_query_ref_column() {
 
     // user_id IN @allowed_users[].id
     let filter = Filter::In {
-        field: vec!["user_id".to_string()],
-        values: vec![FilterValue::QueryRef {
-            alias: "allowed_users".to_string(),
-            path: Some("[].id".to_string()),
-        }],
+        field: id_path(&interner, &["user_id"]),
+        values: vec![FilterValue::query_ref_with_path(
+            OpSlot(0),
+            vec![NavStep::All, NavStep::Field(fid(&interner, "id"))],
+        )],
     };
     let cb = compile_filter(&filter, &interner);
     assert!(cb.matches(&record, &ctx)); // 2 is in [1, 2, 5]
@@ -120,9 +121,9 @@ fn test_in_query_ref_column_no_match() {
     map.insert(k, InnerValue::Int(99));
     let record = InnerValue::Map(map);
 
-    let mut refs: TMap<String, QueryResult> = new_map();
+    let mut refs: TMap<u64, QueryResult> = new_map();
     refs.insert(
-        "allowed_users".to_string(),
+        0u64,
         QueryResult::records_only(vec![
             QueryRecord::Direct(mpack!({"id": 1})),
             QueryRecord::Direct(mpack!({"id": 2})),
@@ -132,11 +133,11 @@ fn test_in_query_ref_column_no_match() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::In {
-        field: vec!["user_id".to_string()],
-        values: vec![FilterValue::QueryRef {
-            alias: "allowed_users".to_string(),
-            path: Some("[].id".to_string()),
-        }],
+        field: id_path(&interner, &["user_id"]),
+        values: vec![FilterValue::query_ref_with_path(
+            OpSlot(0),
+            vec![NavStep::All, NavStep::Field(fid(&interner, "id"))],
+        )],
     };
     let cb = compile_filter(&filter, &interner);
     assert!(!cb.matches(&record, &ctx)); // 99 not in [1, 2]
@@ -151,9 +152,9 @@ fn test_not_in_query_ref_column() {
     map.insert(k, InnerValue::Int(99));
     let record = InnerValue::Map(map);
 
-    let mut refs: TMap<String, QueryResult> = new_map();
+    let mut refs: TMap<u64, QueryResult> = new_map();
     refs.insert(
-        "blocked".to_string(),
+        0u64,
         QueryResult::records_only(vec![
             QueryRecord::Direct(mpack!({"id": 1})),
             QueryRecord::Direct(mpack!({"id": 2})),
@@ -163,11 +164,11 @@ fn test_not_in_query_ref_column() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::NotIn {
-        field: vec!["user_id".to_string()],
-        values: vec![FilterValue::QueryRef {
-            alias: "blocked".to_string(),
-            path: Some("[].id".to_string()),
-        }],
+        field: id_path(&interner, &["user_id"]),
+        values: vec![FilterValue::query_ref_with_path(
+            OpSlot(0),
+            vec![NavStep::All, NavStep::Field(fid(&interner, "id"))],
+        )],
     };
     let cb = compile_filter(&filter, &interner);
     assert!(cb.matches(&record, &ctx)); // 99 not in [1, 2]
@@ -184,7 +185,7 @@ fn test_in_all_literals_compiles_to_inset() {
     // Touch the field so the interner knows it; otherwise compile_filter returns False.
     interner.touch_ind("status").unwrap();
     let filter = Filter::In {
-        field: vec!["status".to_string()],
+        field: id_path(&interner, &["status"]),
         values: vec![
             FilterValue::String("a".to_string()),
             FilterValue::String("b".to_string()),
@@ -204,11 +205,11 @@ fn test_in_with_query_ref_compiles_to_in_vec() {
     let interner = Interner::new();
     interner.touch_ind("user_id").unwrap();
     let filter = Filter::In {
-        field: vec!["user_id".to_string()],
-        values: vec![FilterValue::QueryRef {
-            alias: "@users".to_string(),
-            path: Some("[].id".to_string()),
-        }],
+        field: id_path(&interner, &["user_id"]),
+        values: vec![FilterValue::query_ref_with_path(
+            OpSlot(0),
+            vec![NavStep::All, NavStep::Field(fid(&interner, "id"))],
+        )],
     };
     let node = compile_filter(&filter, &interner);
     assert!(
@@ -225,7 +226,7 @@ fn test_inset_match_present() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::In {
-        field: vec!["status".to_string()],
+        field: id_path(&interner, &["status"]),
         values: vec![
             FilterValue::String("active".to_string()),
             FilterValue::String("pending".to_string()),
@@ -245,7 +246,7 @@ fn test_inset_match_absent() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::In {
-        field: vec!["status".to_string()],
+        field: id_path(&interner, &["status"]),
         values: vec![
             FilterValue::String("deleted".to_string()),
             FilterValue::String("banned".to_string()),
@@ -265,7 +266,7 @@ fn test_not_inset_match() {
 
     // $nin with all literals → InSet, negate=true
     let filter = Filter::NotIn {
-        field: vec!["status".to_string()],
+        field: id_path(&interner, &["status"]),
         values: vec![
             FilterValue::String("deleted".to_string()),
             FilterValue::String("banned".to_string()),
@@ -288,7 +289,7 @@ fn test_contains_string_substring() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::Contains {
-        field: vec!["name".to_string()],
+        field: id_path(&interner, &["name"]),
         value: FilterValue::String("lic".to_string()),
     };
     let cb = compile_filter(&filter, &interner);
@@ -303,7 +304,7 @@ fn test_contains_string_no_match() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::Contains {
-        field: vec!["name".to_string()],
+        field: id_path(&interner, &["name"]),
         value: FilterValue::String("xyz".to_string()),
     };
     let cb = compile_filter(&filter, &interner);
@@ -318,7 +319,7 @@ fn test_contains_list() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::Contains {
-        field: vec!["tags".to_string()],
+        field: id_path(&interner, &["tags"]),
         value: FilterValue::String("rust".to_string()),
     };
     let cb = compile_filter(&filter, &interner);
@@ -333,7 +334,7 @@ fn test_contains_list_no_match() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::Contains {
-        field: vec!["tags".to_string()],
+        field: id_path(&interner, &["tags"]),
         value: FilterValue::String("python".to_string()),
     };
     let cb = compile_filter(&filter, &interner);
@@ -348,7 +349,7 @@ fn test_contains_set() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::Contains {
-        field: vec!["roles".to_string()],
+        field: id_path(&interner, &["roles"]),
         value: FilterValue::String("admin".to_string()),
     };
     let cb = compile_filter(&filter, &interner);
@@ -363,7 +364,7 @@ fn test_contains_set_no_match() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::Contains {
-        field: vec!["roles".to_string()],
+        field: id_path(&interner, &["roles"]),
         value: FilterValue::String("superadmin".to_string()),
     };
     let cb = compile_filter(&filter, &interner);
@@ -378,7 +379,7 @@ fn test_contains_any_list_match() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::ContainsAny {
-        field: vec!["tags".to_string()],
+        field: id_path(&interner, &["tags"]),
         values: vec![
             FilterValue::String("python".to_string()),
             FilterValue::String("rust".to_string()),
@@ -396,7 +397,7 @@ fn test_contains_any_list_no_match() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::ContainsAny {
-        field: vec!["tags".to_string()],
+        field: id_path(&interner, &["tags"]),
         values: vec![
             FilterValue::String("python".to_string()),
             FilterValue::String("java".to_string()),
@@ -414,7 +415,7 @@ fn test_contains_all_list_match() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::ContainsAll {
-        field: vec!["tags".to_string()],
+        field: id_path(&interner, &["tags"]),
         values: vec![
             FilterValue::String("rust".to_string()),
             FilterValue::String("db".to_string()),
@@ -432,7 +433,7 @@ fn test_contains_all_list_partial_match() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::ContainsAll {
-        field: vec!["tags".to_string()],
+        field: id_path(&interner, &["tags"]),
         values: vec![
             FilterValue::String("rust".to_string()),
             FilterValue::String("python".to_string()),
@@ -450,7 +451,7 @@ fn test_contains_any_set_match() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::ContainsAny {
-        field: vec!["roles".to_string()],
+        field: id_path(&interner, &["roles"]),
         values: vec![
             FilterValue::String("admin".to_string()),
             FilterValue::String("superadmin".to_string()),
@@ -468,7 +469,7 @@ fn test_contains_all_set_match() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::ContainsAll {
-        field: vec!["roles".to_string()],
+        field: id_path(&interner, &["roles"]),
         values: vec![
             FilterValue::String("admin".to_string()),
             FilterValue::String("user".to_string()),
@@ -505,7 +506,7 @@ fn test_contains_all_list_duplicate_stands_in_for_missing_value() {
     let record = InnerValue::Map(map);
 
     let filter = Filter::ContainsAll {
-        field: vec!["tags".to_string()],
+        field: id_path(&interner, &["tags"]),
         values: vec![
             FilterValue::String("a".to_string()),
             FilterValue::String("b".to_string()),
@@ -539,7 +540,7 @@ fn test_contains_all_list_duplicate_with_all_values_present() {
     let record = InnerValue::Map(map);
 
     let filter = Filter::ContainsAll {
-        field: vec!["tags".to_string()],
+        field: id_path(&interner, &["tags"]),
         values: vec![
             FilterValue::String("a".to_string()),
             FilterValue::String("b".to_string()),
@@ -565,7 +566,7 @@ fn test_contains_all_fast_slow_parity() {
 
     // Fast path: all-literal `["a", "b"]` -> ContainsAllSet.
     let fast_filter = Filter::ContainsAll {
-        field: vec!["tags".to_string()],
+        field: id_path(&interner, &["tags"]),
         values: vec![
             FilterValue::String("a".to_string()),
             FilterValue::String("b".to_string()),
@@ -576,10 +577,10 @@ fn test_contains_all_fast_slow_parity() {
     // Slow path: `["a", {"$ref": "needle"}]` -> ContainsAll. The record carries
     // `needle: "b"`, so the resolved value set is identical to the fast path's.
     let slow_filter = Filter::ContainsAll {
-        field: vec!["tags".to_string()],
+        field: id_path(&interner, &["tags"]),
         values: vec![
             FilterValue::String("a".to_string()),
-            FilterValue::field_ref("needle"),
+            fv_field_ref(&interner, &["needle"]),
         ],
     };
     let slow_cb = compile_filter(&slow_filter, &interner);

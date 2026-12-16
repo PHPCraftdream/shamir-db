@@ -4,8 +4,8 @@ use shamir_types::core::interner::Interner;
 use shamir_types::core::sort_codec;
 
 use crate::index::sorted_index_manager::SortedIndexManager;
-use crate::query::filter::evaluation::semantics::resolve::intern_field_path;
 use crate::query::filter::{Filter, FilterContext, FilterValue};
+use shamir_query_types::read::IdPath;
 
 /// Encode a literal `FilterValue` into sort-codec bytes.
 ///
@@ -90,15 +90,11 @@ pub(in crate::query::filter) fn predicate_bound_full_upper(
 pub(in crate::query::filter) fn predicate_handle_one(
     f: &Filter,
     sorted: &SortedIndexManager,
-    interner: &Interner,
+    _interner: &Interner,
     table_token: u64,
     out: &mut smallvec::SmallVec<[PredicateDep; 2]>,
 ) -> bool {
-    let (field, lo, hi): (
-        &Vec<String>,
-        std::ops::Bound<Vec<u8>>,
-        std::ops::Bound<Vec<u8>>,
-    ) = match f {
+    let (field, lo, hi): (&IdPath, std::ops::Bound<Vec<u8>>, std::ops::Bound<Vec<u8>>) = match f {
         Filter::Gt { field, value } | Filter::Gte { field, value } => {
             let enc = match encode_filter_value(value) {
                 Some(e) => e,
@@ -150,10 +146,8 @@ pub(in crate::query::filter) fn predicate_handle_one(
         _ => return false,
     };
 
-    let path = match intern_field_path(field, interner) {
-        Some(p) => p,
-        None => return false,
-    };
+    // Numeric index path: the published field ids ARE the index path.
+    let path: Vec<u64> = field.segments().iter().map(|id| id.get()).collect();
     let def = match sorted.find_by_field(&path) {
         Some(d) => d,
         None => return false,
@@ -191,7 +185,7 @@ pub(in crate::query::filter) fn predicate_handle_one(
 pub fn predicate_to_index_range(
     f: &Filter,
     sorted: &SortedIndexManager,
-    interner: &Interner,
+    _interner: &Interner,
     table_token: u64,
 ) -> smallvec::SmallVec<[PredicateDep; 2]> {
     let mut out: smallvec::SmallVec<[PredicateDep; 2]> = smallvec::SmallVec::new();
@@ -200,7 +194,7 @@ pub fn predicate_to_index_range(
         Filter::And { filters } => {
             let mut all_mapped = true;
             for child in filters {
-                if !predicate_handle_one(child, sorted, interner, table_token, &mut out) {
+                if !predicate_handle_one(child, sorted, _interner, table_token, &mut out) {
                     all_mapped = false;
                 }
             }
@@ -232,7 +226,7 @@ pub fn predicate_to_index_range(
         }
         // Single leaf filter.
         other => {
-            predicate_handle_one(other, sorted, interner, table_token, &mut out);
+            predicate_handle_one(other, sorted, _interner, table_token, &mut out);
         }
     }
     out

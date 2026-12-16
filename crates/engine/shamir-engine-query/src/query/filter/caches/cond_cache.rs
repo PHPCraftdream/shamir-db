@@ -26,6 +26,8 @@ use shamir_types::core::interner::Interner;
 use shamir_types::types::common::{THasher, TMap};
 
 use crate::query::filter::evaluation::filter_node::FilterNode;
+use shamir_query_types::read::{FieldTarget, IdPath, NavStep};
+
 use crate::query::filter::{try_compile_filter, Filter, FilterValue};
 
 /// Content-keyed cache mapping a `$cond`'s `condition: Box<Filter>` to its
@@ -275,7 +277,12 @@ pub fn prescan_cond_cache(fv: &FilterValue, interner: &Interner, cache: &mut Con
         | FilterValue::Binary(_)
         | FilterValue::FieldRef { .. }
         | FilterValue::QueryRef { .. }
-        | FilterValue::Param { .. } => {}
+        | FilterValue::Param { .. }
+        | FilterValue::LiteralKey { .. }
+        | FilterValue::Navigation { .. } => {}
+        // A literal document argument can carry an executable node in its
+        // type (refused at decode), which may embed a `$cond` — walk it too.
+        FilterValue::LiteralDocument { value } => prescan_dval(value, interner, cache),
         FilterValue::Array(items) => {
             for item in items {
                 prescan_cond_cache(item, interner, cache);
@@ -302,6 +309,29 @@ pub fn prescan_cond_cache(fv: &FilterValue, interner: &Interner, cache: &mut Con
             prescan_cond_cache(&cond.then, interner, cache);
             prescan_cond_cache(&cond.or_else, interner, cache);
         }
+    }
+}
+
+/// Walk a literal document argument's `DVal` tree for executable nodes that
+/// may embed further `$cond`s (mirrors the `FilterValue` dispatch above).
+fn prescan_dval(
+    value: &shamir_query_types::write::DVal,
+    interner: &Interner,
+    cache: &mut CondCache,
+) {
+    match value {
+        shamir_query_types::write::DVal::Executable(fv) => prescan_cond_cache(fv, interner, cache),
+        shamir_query_types::write::DVal::Array(items) => {
+            for item in items {
+                prescan_dval(item, interner, cache);
+            }
+        }
+        shamir_query_types::write::DVal::Map(entries) => {
+            for entry in entries.values() {
+                prescan_dval(entry, interner, cache);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -587,10 +617,55 @@ fn hash_filter<H: Hasher>(hasher: &mut H, filter: &Filter) {
     }
 }
 
-fn hash_field<H: Hasher>(hasher: &mut H, field: &[String]) {
-    field.len().hash(hasher);
-    for seg in field {
-        seg.hash(hasher);
+fn hash_field<H: Hasher>(hasher: &mut H, field: &IdPath) {
+    field.segments().len().hash(hasher);
+    for seg in field.segments() {
+        seg.get().hash(hasher);
+    }
+}
+
+/// Allocation-free hash of a typed `FieldTarget` (source path / output slot /
+/// record identity — distinct discriminants so the namespaces never mix).
+fn hash_field_target<H: Hasher>(hasher: &mut H, target: &FieldTarget) {
+    match target {
+        FieldTarget::Source(path) => {
+            0u8.hash(hasher);
+            hash_field(hasher, path);
+        }
+        FieldTarget::Output(slot) => {
+            1u8.hash(hasher);
+            slot.0.hash(hasher);
+        }
+        FieldTarget::RecordIdentity => 2u8.hash(hasher),
+    }
+}
+
+/// Allocation-free hash of a typed navigation step.
+fn hash_nav_step<H: Hasher>(hasher: &mut H, step: &NavStep) {
+    match step {
+        NavStep::Field(id) => {
+            0u8.hash(hasher);
+            id.get().hash(hasher);
+        }
+        NavStep::Index(i) => {
+            1u8.hash(hasher);
+            i.hash(hasher);
+        }
+        NavStep::IndexFromEnd(i) => {
+            2u8.hash(hasher);
+            i.hash(hasher);
+        }
+        NavStep::All => 3u8.hash(hasher),
+        NavStep::Count => 4u8.hash(hasher),
+        NavStep::ProjectedColumn(slot) => {
+            5u8.hash(hasher);
+            slot.0.hash(hasher);
+        }
+        NavStep::Identity => 6u8.hash(hasher),
+        NavStep::NestedResult(op) => {
+            7u8.hash(hasher);
+            op.0.hash(hasher);
+        }
     }
 }
 
@@ -626,12 +701,15 @@ fn hash_fv<H: Hasher>(hasher: &mut H, value: &FilterValue) {
         }
         FilterValue::FieldRef { path } => {
             7u8.hash(hasher);
-            hash_field(hasher, path);
+            hash_field_target(hasher, path);
         }
-        FilterValue::QueryRef { alias, path } => {
+        FilterValue::QueryRef { reference } => {
             8u8.hash(hasher);
-            alias.hash(hasher);
-            path.hash(hasher);
+            reference.op.0.hash(hasher);
+            reference.steps.len().hash(hasher);
+            for step in &reference.steps {
+                hash_nav_step(hasher, step);
+            }
         }
         FilterValue::FnCall { call } => {
             9u8.hash(hasher);
@@ -656,9 +734,26 @@ fn hash_fv<H: Hasher>(hasher: &mut H, value: &FilterValue) {
             hash_fv(hasher, &cond.then);
             hash_fv(hasher, &cond.or_else);
         }
-        FilterValue::Param { name } => {
+        FilterValue::Param { slot } => {
             12u8.hash(hasher);
-            name.hash(hasher);
+            slot.0.hash(hasher);
+        }
+        FilterValue::LiteralKey { key } => {
+            13u8.hash(hasher);
+            key.get().hash(hasher);
+        }
+        FilterValue::Navigation { steps } => {
+            14u8.hash(hasher);
+            steps.len().hash(hasher);
+            for step in steps {
+                hash_nav_step(hasher, step);
+            }
+        }
+        // Literal documents hash by tag only: the payload is literal data,
+        // not a path, and structural depth hashing is unnecessary for the
+        // slot guard (the content map stays authoritative on miss/insert).
+        FilterValue::LiteralDocument { .. } => {
+            15u8.hash(hasher);
         }
     }
 }

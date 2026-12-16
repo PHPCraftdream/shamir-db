@@ -39,7 +39,7 @@ fn rv_funclib_5fa455f7_filter_eq_nan_never_matches() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let eq_nan = Filter::Eq {
-        field: vec!["score".to_string()],
+        field: id_path(&interner, &["score"]),
         value: FilterValue::Float(f64::NAN),
     };
     let node = compile_filter(&eq_nan, &interner);
@@ -47,7 +47,7 @@ fn rv_funclib_5fa455f7_filter_eq_nan_never_matches() {
     assert!(!node.matches(&make_one_record(&interner), &ctx));
 
     let ne_nan = Filter::Ne {
-        field: vec!["score".to_string()],
+        field: id_path(&interner, &["score"]),
         value: FilterValue::Float(f64::NAN),
     };
     let node = compile_filter(&ne_nan, &interner);
@@ -69,7 +69,7 @@ fn rv_funclib_5fa455f7_filter_dynamic_in_nan_never_matches() {
 
     // All-literal NaN list → InSet fast path: matches nothing.
     let in_nan = Filter::In {
-        field: vec!["score".to_string()],
+        field: id_path(&interner, &["score"]),
         values: vec![FilterValue::Float(f64::NAN)],
     };
     let node = compile_filter(&in_nan, &interner);
@@ -79,11 +79,11 @@ fn rv_funclib_5fa455f7_filter_dynamic_in_nan_never_matches() {
     // Dynamic list: [NaN literal, $ref other] — the NaN literal entry must
     // not match a NaN field, so only the FieldRef resolution can match.
     let in_dynamic = Filter::In {
-        field: vec!["score".to_string()],
+        field: id_path(&interner, &["score"]),
         values: vec![
             FilterValue::Float(f64::NAN),
             FilterValue::FieldRef {
-                path: vec!["other".to_string()],
+                path: id_path(&interner, &["other"]),
             },
         ],
     };
