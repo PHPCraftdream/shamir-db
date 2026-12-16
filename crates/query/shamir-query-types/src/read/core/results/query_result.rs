@@ -46,7 +46,68 @@ pub enum QueryResultValue {
     Grant(SubscriptionResultValue),
 }
 
+/// Field-level deserializer for `QueryResult::value`.
+///
+/// Only invoked when the key is present, so absence still yields `None` via
+/// `#[serde(default)]`. A present nil becomes `Some(Unresolved(Nil))` instead
+/// of conflating with absence.
+fn nil_preserving_query_result_value<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<QueryResultValue>, D::Error> {
+    struct NilPreservingVisitor;
+
+    impl<'de> Visitor<'de> for NilPreservingVisitor {
+        type Value = Option<QueryResultValue>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a query result value or nil")
+        }
+
+        fn visit_unit<E: DeError>(self) -> Result<Self::Value, E> {
+            Ok(Some(QueryResultValue::Unresolved(rmpv::Value::Nil)))
+        }
+
+        fn visit_none<E: DeError>(self) -> Result<Self::Value, E> {
+            Ok(Some(QueryResultValue::Unresolved(rmpv::Value::Nil)))
+        }
+
+        fn visit_some<D: Deserializer<'de>>(
+            self,
+            deserializer: D,
+        ) -> Result<Self::Value, D::Error> {
+            QueryResultValue::deserialize(deserializer).map(Some)
+        }
+    }
+
+    deserializer.deserialize_option(NilPreservingVisitor)
+}
+
 impl QueryResultValue {
+    /// Resolve nested `SubBatch` / `Loop` children with caller-supplied
+    /// context, invoked once per child together with its operation slot.
+    /// Non-nested values resolve trivially.
+    pub fn resolve_nested<F>(&mut self, mut resolver: F) -> Result<(), String>
+    where
+        F: FnMut(OpSlot, &mut QueryResult) -> Result<(), String>,
+    {
+        match self {
+            Self::SubBatch(children) => {
+                for (slot, child) in children.iter_mut() {
+                    resolver(*slot, child)?;
+                }
+            }
+            Self::Loop(batches) => {
+                for batch in batches {
+                    for (slot, child) in batch.iter_mut() {
+                        resolver(*slot, child)?;
+                    }
+                }
+            }
+            Self::Unresolved(_) | Self::Call(_) | Self::Grant(_) => {}
+        }
+        Ok(())
+    }
+
     /// Resolve a generic value with the result role supplied by its request.
     pub fn resolve(self, expected: QueryResultValueKind) -> Result<Self, String> {
         let raw = match self {
@@ -68,6 +129,13 @@ impl QueryResultValue {
                 };
             }
         };
+        // Signed-positive map-key markers are already rejected at
+        // deserialization time by `RawQueryResultValueVisitor` (which observes
+        // each key from serde callbacks before any rmpv conversion). No
+        // secondary buffered-value scan is possible here: `rmpv::Value` loses
+        // marker provenance, so re-checking the buffered value could not
+        // verify that a positive `Integer` originally arrived via an unsigned
+        // marker.
         let mut bytes = Vec::new();
         rmpv::encode::write_value(&mut bytes, &raw).map_err(|error| error.to_string())?;
         Self::decode(&bytes, expected)
@@ -96,6 +164,229 @@ impl QueryResultValue {
                 .map(Self::Grant)
                 .map_err(|error| error.to_string()),
         }
+    }
+}
+
+/// Raw recursive deserializer for `QueryResultValue::Unresolved` payloads.
+///
+/// Unlike buffering into `rmpv::Value` first and validating afterwards, this
+/// visitor observes every map key directly from serde callbacks BEFORE any
+/// `rmpv::Value` is built, so signed-integer key markers (`visit_i8` /
+/// `visit_i16` / `visit_i32` / `visit_i64` / `visit_i128`) are rejected at the
+/// exact point the MessagePack marker is observed. No raw bytes are retained:
+/// values are converted to `rmpv::Value` eagerly as callbacks arrive, and
+/// marker provenance for already-converted positive integers is NOT preserved.
+/// This is why the previous buffer-then-validate helper could not prove key
+/// provenance and was removed.
+///
+/// Key mode (`in_key == true`) propagates through the entire key subtree,
+/// which strictly rejects signed integers anywhere inside a (possibly
+/// nested) map/array key — stricter than rmpv's permissive key handling but
+/// intentionally so for the DVal/sub-batch key contract (unsigned slots and
+/// BIN keys). Non-key positions accept signed integers exactly like
+/// `rmpv::Value`'s own `Deserialize`.
+struct RawQueryResultValueVisitor {
+    /// `true` while deserializing a map-key subtree: signed integer
+    /// callbacks are rejected before conversion.
+    in_key: bool,
+}
+
+impl RawQueryResultValueVisitor {
+    fn value_visitor() -> Self {
+        Self { in_key: false }
+    }
+
+    fn reject_signed_key<E: DeError>(&self) -> Result<(), E> {
+        if self.in_key {
+            return Err(DeError::custom(
+                "map keys must use unsigned integer MessagePack markers",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl<'de> Visitor<'de> for RawQueryResultValueVisitor {
+    type Value = rmpv::Value;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.in_key {
+            formatter.write_str("an unsigned integer, string or BIN map key")
+        } else {
+            formatter.write_str("any valid MessagePack query result value")
+        }
+    }
+
+    fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_any(Self::value_visitor())
+    }
+
+    fn visit_none<E: DeError>(self) -> Result<Self::Value, E> {
+        Ok(rmpv::Value::Nil)
+    }
+
+    fn visit_unit<E: DeError>(self) -> Result<Self::Value, E> {
+        Ok(rmpv::Value::Nil)
+    }
+
+    fn visit_bool<E: DeError>(self, value: bool) -> Result<Self::Value, E> {
+        Ok(rmpv::Value::Boolean(value))
+    }
+
+    fn visit_u8<E: DeError>(self, value: u8) -> Result<Self::Value, E> {
+        Ok(rmpv::Value::from(u64::from(value)))
+    }
+
+    fn visit_u16<E: DeError>(self, value: u16) -> Result<Self::Value, E> {
+        Ok(rmpv::Value::from(u64::from(value)))
+    }
+
+    fn visit_u32<E: DeError>(self, value: u32) -> Result<Self::Value, E> {
+        Ok(rmpv::Value::from(u64::from(value)))
+    }
+
+    fn visit_u64<E: DeError>(self, value: u64) -> Result<Self::Value, E> {
+        Ok(rmpv::Value::from(value))
+    }
+
+    fn visit_i8<E: DeError>(self, value: i8) -> Result<Self::Value, E> {
+        self.reject_signed_key::<E>()?;
+        Ok(rmpv::Value::from(i64::from(value)))
+    }
+
+    fn visit_i16<E: DeError>(self, value: i16) -> Result<Self::Value, E> {
+        self.reject_signed_key::<E>()?;
+        Ok(rmpv::Value::from(i64::from(value)))
+    }
+
+    fn visit_i32<E: DeError>(self, value: i32) -> Result<Self::Value, E> {
+        self.reject_signed_key::<E>()?;
+        Ok(rmpv::Value::from(i64::from(value)))
+    }
+
+    fn visit_i64<E: DeError>(self, value: i64) -> Result<Self::Value, E> {
+        self.reject_signed_key()?;
+        Ok(rmpv::Value::from(value))
+    }
+
+    fn visit_i128<E: DeError>(self, value: i128) -> Result<Self::Value, E> {
+        self.reject_signed_key()?;
+        // Mirror rmpv, which only materialises i64 integers: wider signed
+        // values are unsupported in value position too.
+        let value =
+            i64::try_from(value).map_err(|_| DeError::custom("signed integer out of i64 range"))?;
+        Ok(rmpv::Value::from(value))
+    }
+
+    fn visit_f32<E: DeError>(self, value: f32) -> Result<Self::Value, E> {
+        Ok(rmpv::Value::F32(value))
+    }
+
+    fn visit_f64<E: DeError>(self, value: f64) -> Result<Self::Value, E> {
+        Ok(rmpv::Value::F64(value))
+    }
+
+    fn visit_str<E: DeError>(self, value: &str) -> Result<Self::Value, E> {
+        Ok(rmpv::Value::String(rmpv::Utf8String::from(value)))
+    }
+
+    fn visit_string<E: DeError>(self, value: String) -> Result<Self::Value, E> {
+        Ok(rmpv::Value::String(rmpv::Utf8String::from(value)))
+    }
+
+    fn visit_bytes<E: DeError>(self, value: &[u8]) -> Result<Self::Value, E> {
+        // BIN keys (e.g. DVal maps) and binary values.
+        Ok(rmpv::Value::Binary(value.to_vec()))
+    }
+
+    fn visit_byte_buf<E: DeError>(self, value: Vec<u8>) -> Result<Self::Value, E> {
+        Ok(rmpv::Value::Binary(value))
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(
+        self,
+        mut access: A,
+    ) -> Result<Self::Value, A::Error> {
+        let mut items = Vec::new();
+        while let Some(item) = access.next_element_seed(RawValueSeed {
+            in_key: self.in_key,
+        })? {
+            items.push(item);
+        }
+        Ok(rmpv::Value::Array(items))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut access: A) -> Result<Self::Value, A::Error> {
+        let mut entries = Vec::new();
+        while let Some(key) = access.next_key_seed(RawValueSeed { in_key: true })? {
+            let value = access.next_value_seed(RawValueSeed { in_key: false })?;
+            entries.push((key, value));
+        }
+        Ok(rmpv::Value::Map(entries))
+    }
+
+    fn visit_newtype_struct<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        // MessagePack Ext arrives as a newtype struct wrapping a
+        // (tag, binary) tuple; mirrors `rmpv::Value`'s own Deserialize.
+        struct RawExtVisitor {
+            in_key: bool,
+        }
+
+        impl<'de> Visitor<'de> for RawExtVisitor {
+            type Value = rmpv::Value;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a valid MessagePack Ext")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut access: A,
+            ) -> Result<Self::Value, A::Error> {
+                let tag = access
+                    .next_element_seed(RawValueSeed {
+                        in_key: self.in_key,
+                    })?
+                    .ok_or_else(|| A::Error::invalid_length(0, &self))?;
+                let bytes = access
+                    .next_element::<serde_bytes::ByteBuf>()?
+                    .ok_or_else(|| A::Error::invalid_length(1, &self))?;
+                let tag = match tag {
+                    rmpv::Value::Integer(integer) => integer
+                        .as_i64()
+                        .and_then(|tag| i8::try_from(tag).ok())
+                        .ok_or_else(|| A::Error::custom("MessagePack Ext tag out of range"))?,
+                    _ => return Err(A::Error::custom("MessagePack Ext tag must be an integer")),
+                };
+                Ok(rmpv::Value::Ext(tag, bytes.to_vec()))
+            }
+        }
+
+        deserializer.deserialize_tuple(
+            2,
+            RawExtVisitor {
+                in_key: self.in_key,
+            },
+        )
+    }
+}
+
+/// `DeserializeSeed` wrapper so a single visitor type can be reused for map
+/// keys (strict key mode) and map/array elements/values (permissive mode).
+struct RawValueSeed {
+    in_key: bool,
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for RawValueSeed {
+    type Value = rmpv::Value;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_any(RawQueryResultValueVisitor {
+            in_key: self.in_key,
+        })
     }
 }
 
@@ -204,7 +495,12 @@ impl Serialize for QueryResultValue {
 
 impl<'de> Deserialize<'de> for QueryResultValue {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        rmpv::Value::deserialize(deserializer).map(Self::Unresolved)
+        // Raw visitor: map keys are inspected from serde callbacks BEFORE any
+        // rmpv conversion, so signed-integer key markers are rejected at the
+        // point of observation (see `RawQueryResultValueVisitor`).
+        deserializer
+            .deserialize_any(RawQueryResultValueVisitor::value_visitor())
+            .map(Self::Unresolved)
     }
 }
 
@@ -333,8 +629,14 @@ pub struct QueryResult {
     pub pagination: Option<PaginationInfo>,
     /// Typed result value. Generic deserialization preserves raw MessagePack
     /// until the caller supplies the request-directed value kind.
-    /// `None` and `Some(Unresolved(Nil))` remain distinct.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// `None` and `Some(Unresolved(Nil))` remain distinct: a present nil is
+    /// decoded as `Some(Unresolved(Nil))` (absence stays `None`), while
+    /// serialization keeps its skip-none behaviour.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "nil_preserving_query_result_value"
+    )]
     pub value: Option<QueryResultValue>,
     /// EXPLAIN plan preview (present only when `ReadQuery::explain == true`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
