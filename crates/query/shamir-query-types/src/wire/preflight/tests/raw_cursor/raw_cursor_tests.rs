@@ -5,8 +5,8 @@
 //! stopping at the first failing sample.
 
 use super::super::raw_cursor::{
-    read_frame, read_unsigned_id, skip_value, skip_value_at_depth, walk_raw_body,
-    walk_storage_value, Frame, RawCursor, RawCursorError, MAX_RAW_WIRE_DEPTH,
+    read_frame, read_unsigned_id, skip_value_at_depth, walk_raw_body, walk_storage_value, Frame,
+    RawCursor, RawCursorError, MAX_RAW_WIRE_DEPTH,
 };
 
 /// Positive fixint `0` (a scalar occupying one byte).
@@ -278,13 +278,13 @@ fn truncated_declared_lengths_do_not_panic() {
     let mut cur = RawCursor::new(&[STR8, 255]);
     f.expect_err(
         "skip_value truncated str8",
-        skip_value(&mut cur),
+        skip_value_at_depth(&mut cur, 0),
         RawCursorError::Truncated,
     );
     let mut cur = RawCursor::new(&[BIN16, 0xff, 0xff, 0x00]);
     f.expect_err(
         "skip_value truncated bin16",
-        skip_value(&mut cur),
+        skip_value_at_depth(&mut cur, 0),
         RawCursorError::Truncated,
     );
     let mut cur = RawCursor::new(&[STR16, 0x01]);
@@ -395,7 +395,7 @@ fn ext_values_are_skipped_with_type_byte() {
     // Exact byte accounting via skip_value: ext8 with N=3 consumes exactly
     // 1 marker + 1 length + 1 type + 3 data = 6 bytes.
     let mut cur = RawCursor::new(&[EXT8, 3, 0x2a, 1, 2, 3, ZERO]);
-    match skip_value(&mut cur) {
+    match skip_value_at_depth(&mut cur, 0) {
         Ok(()) if cur.position() == 6 => {}
         other => f.failures.push(format!(
             "ext payload bytes consumed exactly: got {other:?}, pos {}",
@@ -501,12 +501,12 @@ fn unsigned_id_and_helpers() {
         other => f.failures.push(format!("empty truncated: got {other:?}")),
     }
     let mut cur = RawCursor::new(&[0x92, ZERO, ARRAY1, NIL]);
-    match skip_value(&mut cur) {
+    match skip_value_at_depth(&mut cur, 0) {
         Ok(()) if cur.position() == 4 => {}
         other => f.failures.push(format!("skip array value: got {other:?}")),
     }
     let mut cur = RawCursor::new(&[MAP1, ZERO, 0xa1, b'v']);
-    match skip_value(&mut cur) {
+    match skip_value_at_depth(&mut cur, 0) {
         Ok(()) if cur.position() == 4 => {}
         other => f.failures.push(format!("skip map value: got {other:?}")),
     }

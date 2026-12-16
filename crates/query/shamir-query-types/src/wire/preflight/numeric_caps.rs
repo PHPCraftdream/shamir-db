@@ -21,12 +21,14 @@
 //! (`result_encoding`) are tombstoned ambient-name channels (FK1 §B) and
 //! yield [`NumericPreflightError::Malformed`]; member 13 (`scopes`) is the
 //! scope table, walked as an array of `[repo: str, incarnation: exact
-//! BIN16]` tuples. GetRecord's `key` and every scope incarnation are
-//! checked here as an exact raw MessagePack BIN marker (bin 8, 0xc4) of
-//! exactly 16 payload bytes: rmp-serde's `deserialize_any` cannot prove
-//! marker provenance (an invalid-UTF-8 STR falls back to the same
-//! `visit_bytes` callback as a genuine BIN), so the marker type is
-//! enforced on the raw bytes before the typed decoder runs.
+//! BIN16]` tuples. GetRecord's `key`, every scope incarnation, every
+//! `InsertOp.records_idmsgpack` row element, and `SubscriptionPush.data`
+//! are checked here as raw MessagePack BIN markers (scope incarnations: bin8
+//! of exactly 16 payload bytes; rows and push data: bin8/16/32 of any
+//! length): rmp-serde's `deserialize_any` cannot prove marker provenance
+//! (an invalid-UTF-8 STR falls back to the same `visit_bytes` callback as a
+//! genuine BIN), so the marker type is enforced on the raw bytes before the
+//! typed decoder runs.
 //! The count resets for each collection and for each nested batch: the walk
 //! follows `BatchOp` ids 66 (`Batch` -> `SubBatchOp` field 0) and 67
 //! (`ForEach` -> `ForEachOp` field 2) into nested `BatchRequest`s. `ForEachOp` fields `over` and `bind_row` are skipped and
@@ -243,6 +245,22 @@ pub(crate) struct IdTable {
     pub(crate) insert_op_insert_into: u64,
     /// Retired `InsertOp.values` field id (tombstone; never reused).
     pub(crate) insert_op_values_tombstone: u64,
+    /// `InsertOp.records_idmsgpack` field id (raw BIN row array).
+    pub(crate) insert_op_records_idmsgpack: u64,
+    /// `InsertOp.select` field id.
+    pub(crate) insert_op_select: u64,
+    /// `InsertOp.on_conflict` field id.
+    pub(crate) insert_op_on_conflict: u64,
+    /// `SubscriptionPush.kind` field id.
+    pub(crate) subscription_push_kind: u64,
+    /// `SubscriptionPush.sub` field id.
+    pub(crate) subscription_push_sub: u64,
+    /// `SubscriptionPush.seq` field id.
+    pub(crate) subscription_push_seq: u64,
+    /// `SubscriptionPush.data` field id (raw BIN marker, any width).
+    pub(crate) subscription_push_data: u64,
+    /// `SubscriptionPush.gap_at` field id.
+    pub(crate) subscription_push_gap_at: u64,
     /// `FilterValue::Int` external variant declaration index.
     pub(crate) filter_value_int: u64,
     /// `SubBatchOp.batch` field id.
@@ -306,6 +324,14 @@ pub(crate) const IDS: IdTable = IdTable {
     batch_op_cancel_tx: 89,
     insert_op_insert_into: 0,
     insert_op_values_tombstone: 1,
+    insert_op_records_idmsgpack: 2,
+    insert_op_select: 3,
+    insert_op_on_conflict: 4,
+    subscription_push_kind: 0,
+    subscription_push_sub: 1,
+    subscription_push_seq: 2,
+    subscription_push_data: 3,
+    subscription_push_gap_at: 4,
     sub_batch_op_batch: 0,
     sub_batch_op_bind: 1,
     foreach_over: 0,
@@ -333,6 +359,11 @@ enum FieldAction {
     Scopes,
     /// Require an exact raw MessagePack BIN marker of exactly 16 bytes.
     Bin16,
+    /// Require every element of the array to be a raw MessagePack BIN marker
+    /// (bin8/bin16/bin32, any length).
+    BinRows,
+    /// Require a raw MessagePack BIN marker (bin8/bin16/bin32, any length).
+    BinAny,
     /// Descend into the `BatchOp` external-enum map.
     Op,
 }
@@ -396,6 +427,29 @@ const GET_RECORD_FIELDS: [(u64, FieldAction); 5] = [
     (IDS.get_record_scopes_field, FieldAction::Scopes),
 ];
 
+/// `InsertOp` struct fields. Retired member 1 refuses outright; member 2 is
+/// the row array whose elements must each be a raw BIN marker before the
+/// typed decoder runs (an invalid-UTF-8 STR would otherwise reach the same
+/// serde bytes callback as a genuine BIN). Row contents stay opaque here —
+/// the insert template/storage walker validates them before staging.
+const INSERT_OP_FIELDS: [(u64, FieldAction); 5] = [
+    (IDS.insert_op_insert_into, FieldAction::Skip),
+    (IDS.insert_op_values_tombstone, FieldAction::Retired),
+    (IDS.insert_op_records_idmsgpack, FieldAction::BinRows),
+    (IDS.insert_op_select, FieldAction::Skip),
+    (IDS.insert_op_on_conflict, FieldAction::Skip),
+];
+
+/// `SubscriptionPush` struct fields (`data` must be a raw BIN marker when
+/// present; optional members are absent, never present nil).
+const SUBSCRIPTION_PUSH_FIELDS: [(u64, FieldAction); 5] = [
+    (IDS.subscription_push_kind, FieldAction::Skip),
+    (IDS.subscription_push_sub, FieldAction::Skip),
+    (IDS.subscription_push_seq, FieldAction::Skip),
+    (IDS.subscription_push_data, FieldAction::BinAny),
+    (IDS.subscription_push_gap_at, FieldAction::Skip),
+];
+
 /// `QueryEntry` struct fields.
 const QUERY_ENTRY_FIELDS: [(u64, FieldAction); 5] = [
     (IDS.query_entry_op, FieldAction::Op),
@@ -434,6 +488,8 @@ const _: () = {
         FOR_EACH_OP_FIELDS.len(),
         CREATE_CURSOR_FIELDS.len(),
         GET_RECORD_FIELDS.len(),
+        INSERT_OP_FIELDS.len(),
+        SUBSCRIPTION_PUSH_FIELDS.len(),
     ];
     let mut max_len = 0usize;
     let mut i = 0usize;
@@ -595,6 +651,8 @@ fn apply_field(
         }
         FieldAction::Scopes => read_scope_table(cursor, depth),
         FieldAction::Bin16 => read_exact_bin16(cursor).map_err(NumericPreflightError::from),
+        FieldAction::BinRows => read_bin_rows(cursor, depth),
+        FieldAction::BinAny => read_bin_any(cursor).map_err(NumericPreflightError::from),
         FieldAction::Bind => count_bind_map(cursor, depth),
         FieldAction::Op => walk_batch_op(cursor, depth),
     }
@@ -602,7 +660,7 @@ fn apply_field(
 
 /// Walk the one-entry `BatchOp` external-enum map at the cursor.
 ///
-/// Only `Batch` (-> `SubBatchOp`) and `ForEach`
+/// Only `Insert` (-> `InsertOp`), `Batch` (-> `SubBatchOp`) and `ForEach`
 /// (-> `ForEachOp`) payloads are followed; unknown variant payloads are
 /// structurally skipped and a second enum entry is malformed.
 fn walk_batch_op(cursor: &mut RawCursor<'_>, depth: usize) -> Result<(), NumericPreflightError> {
@@ -612,7 +670,9 @@ fn walk_batch_op(cursor: &mut RawCursor<'_>, depth: usize) -> Result<(), Numeric
         _ => return Err(NumericPreflightError::Malformed),
     }
     let variant = read_unsigned_id(cursor)?;
-    if variant == IDS.batch_op_batch {
+    if variant == IDS.batch_op_insert {
+        walk_struct(cursor, depth, &INSERT_OP_FIELDS)
+    } else if variant == IDS.batch_op_batch {
         walk_struct(cursor, depth, &SUB_BATCH_OP_FIELDS)
     } else if variant == IDS.batch_op_for_each {
         walk_struct(cursor, depth, &FOR_EACH_OP_FIELDS)
@@ -733,7 +793,9 @@ fn read_scope_table(cursor: &mut RawCursor<'_>, depth: usize) -> Result<(), Nume
         return Err(NumericPreflightError::Malformed);
     }
     for _ in 0..entries {
-        // Each entry is an exact 2-tuple.
+        // Each entry is an exact 2-tuple; the tuple array itself is a
+        // physical container, so it must also charge the depth bound.
+        depth = enter(depth)?;
         match read_frame(cursor)? {
             Frame::Array(2) => {}
             _ => return Err(NumericPreflightError::Malformed),
@@ -748,6 +810,58 @@ fn read_scope_table(cursor: &mut RawCursor<'_>, depth: usize) -> Result<(), Nume
         read_exact_bin16(cursor).map_err(NumericPreflightError::from)?;
     }
     Ok(())
+}
+
+/// Require and consume a raw MessagePack BIN marker (bin8/bin16/bin32, any
+/// length) at the cursor. STR of any width is refused: marker provenance is
+/// only provable at this raw layer (an invalid-UTF-8 STR routes to the same
+/// serde bytes callback as a genuine BIN in rmp-serde's `deserialize_any`).
+fn read_bin_any(cursor: &mut RawCursor<'_>) -> Result<(), RawCursorError> {
+    let marker = cursor.peek_marker()?;
+    if !matches!(marker, 0xc4..=0xc6) {
+        return Err(RawCursorError::Malformed);
+    }
+    cursor.take(1)?;
+    let width = 1usize << (usize::from(marker - 0xc4));
+    let mut header = [0u8; 4];
+    header[..width].copy_from_slice(cursor.take(width)?);
+    let len = match width {
+        1 => usize::from(header[0]),
+        2 => usize::from(u16::from_be_bytes([header[0], header[1]])),
+        _ => usize::try_from(u32::from_be_bytes([
+            header[0], header[1], header[2], header[3],
+        ]))
+        .map_err(|_| RawCursorError::Malformed)?,
+    };
+    cursor.take(len)?;
+    Ok(())
+}
+
+/// Walk `InsertOp.records_idmsgpack`: an array whose every element must be a
+/// raw MessagePack BIN marker (any width, any length) before the typed
+/// decoder runs. Row contents are never parsed or allocated here; the
+/// existing insert template/storage walker validates them later.
+fn read_bin_rows(cursor: &mut RawCursor<'_>, depth: usize) -> Result<(), NumericPreflightError> {
+    enter(depth)?;
+    let rows = match read_frame(cursor)? {
+        Frame::Array(rows) => rows,
+        _ => return Err(NumericPreflightError::Malformed),
+    };
+    for _ in 0..rows {
+        read_bin_any(cursor).map_err(NumericPreflightError::from)?;
+    }
+    Ok(())
+}
+
+/// Raw preflight for `SubscriptionPush` payloads, run by the push-decode
+/// caller before typed `wire_decode`: when numeric member 3 (`data`) is
+/// present, its value must be a raw MessagePack BIN marker
+/// (bin8/bin16/bin32, any length), never a STR of any width. Duplicate
+/// known ids, non-unsigned keys and unknown-id handling follow the shared
+/// raw struct walk.
+pub fn validate_subscription_push_raw_data(body: &[u8]) -> Result<(), NumericPreflightError> {
+    let mut cursor = RawCursor::new(body);
+    walk_struct(&mut cursor, 0, &SUBSCRIPTION_PUSH_FIELDS)
 }
 
 /// Require and consume an exact raw MessagePack BIN marker (bin 8, `0xc4`)

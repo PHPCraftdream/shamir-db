@@ -2,13 +2,12 @@
 //! `Filter` tree: exact key sets (duplicates/unknown rejected), unsigned-only
 //! integers, required structural members, and recursion into every nested
 //! `Filter`/`FilterValue`. Strings are content-opaque (the typed strict
-//! decoder owns string validity). Bounds are the shared
-//! [`MAX_RAW_WIRE_DEPTH`] ledger plus [`MAX_FILTER_DEPTH`] for `Filter`
-//! nodes.
+//! decoder owns string validity). Bounds are the shared `MAX_RAW_WIRE_DEPTH`
+//! plus [`MAX_FILTER_DEPTH`] for `Filter` nodes.
 use crate::read::filter::MAX_FILTER_DEPTH;
 
 use super::cursor::{
-    enter_level, is_map_marker, read_frame, read_unsigned_id, Frame, RawCursor, RawCursorError,
+    Frame, RawCursor, RawCursorError, enter_level, is_map_marker, read_frame, read_unsigned_id,
 };
 use super::filter_value::walk_filter_value_fd;
 

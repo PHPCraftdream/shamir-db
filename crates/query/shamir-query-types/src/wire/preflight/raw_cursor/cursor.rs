@@ -10,7 +10,7 @@ use std::error::Error;
 /// Physical MessagePack container depth bound for raw wire walking: the root
 /// container counts as level 1; the level-`MAX_RAW_WIRE_DEPTH+1` container is
 /// rejected with [`RawCursorError::DepthExceeded`]. Deliberately **NOT** the
-/// logical [`MAX_FILTER_DEPTH`] = 64, which bounds filter-tree nesting.
+/// logical [`crate::read::filter::MAX_FILTER_DEPTH`] = 64, which bounds filter-tree nesting.
 pub const MAX_RAW_WIRE_DEPTH: usize = 256;
 
 /// Why a raw MessagePack body could not be structurally walked.
@@ -90,7 +90,10 @@ impl<'a> RawCursor<'a> {
     /// Checked take of `n` bytes at the cursor, advancing it: the only
     /// slicing site in the module, bounds-checked before any slice so an
     /// over-long declared length yields [`RawCursorError::Truncated`].
-    pub(in crate::wire::preflight) fn take(&mut self, n: usize) -> Result<&'a [u8], RawCursorError> {
+    pub(in crate::wire::preflight) fn take(
+        &mut self,
+        n: usize,
+    ) -> Result<&'a [u8], RawCursorError> {
         let end = self.pos.checked_add(n).ok_or(RawCursorError::Truncated)?;
         let bytes = self
             .data
