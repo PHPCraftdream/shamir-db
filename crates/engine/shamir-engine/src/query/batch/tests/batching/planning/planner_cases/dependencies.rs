@@ -116,8 +116,6 @@ fn test_plan_too_many_queries() {
 fn test_plan_circular_dependency() {
     let mut b = Batch::new();
     b.id(1);
-    // Circular: a -> c -> b -> a. Must use raw qref since Handle can't
-    // express forward references to not-yet-registered aliases.
     b.try_query(
         "a",
         Query::from("a")
@@ -234,7 +232,6 @@ fn test_plan_or_filter() {
 
     assert_eq!(plan.stages.len(), 2);
     assert_eq!(plan.stages[0], vec![OpSlot(0), OpSlot(1)]);
-    // `results` is registered third, so it aliases slot 2.
     assert_eq!(plan.stages[1], vec![OpSlot(2)]);
     assert!(plan.dependencies[&OpSlot(2)].contains(&OpSlot(0)));
     assert!(plan.dependencies[&OpSlot(2)].contains(&OpSlot(1)));
@@ -304,8 +301,6 @@ fn test_plan_with_query_path() {
 
 #[test]
 fn test_plan_not_filter() {
-    // NOTE: original test used inline "$query": "active_users[0].id" syntax.
-    // Builder produces split form with @-prefix — planner handles both.
     let mut b = Batch::new();
     b.id(1);
     let active = b

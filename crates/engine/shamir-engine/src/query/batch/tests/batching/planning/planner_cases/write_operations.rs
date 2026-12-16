@@ -37,8 +37,6 @@ fn test_plan_insert_operation() {
 
 #[test]
 fn test_plan_update_operation() {
-    // NOTE: original test used inline "$query": "users[0].id". Builder
-    // produces split form — semantically identical for planner dep extraction.
     let mut b = Batch::new();
     b.id(1);
     let users = b
@@ -73,9 +71,6 @@ fn test_plan_update_operation() {
 
 #[test]
 fn test_plan_set_operation() {
-    // NOTE: original used inline "$query": "users[0].id" in the key object.
-    // The builder uses doc().set("id", handle.first().field(&*scope(), [NavStepInput::Key("id".into())]).unwrap()) which
-    // serializes to the same $query ref structure.
     let mut b = Batch::new();
     b.id(1);
     let users = b
@@ -110,8 +105,6 @@ fn test_plan_set_operation() {
 
 #[test]
 fn test_plan_delete_operation() {
-    // NOTE: original used inline "$query": "inactive_users[].id" in In values.
-    // Builder uses handle.column(&*scope(), [NavStepInput::Key("id".into())]).unwrap() which produces "[].id" path.
     let mut b = Batch::new();
     b.id(1);
     let inactive = b
@@ -147,7 +140,6 @@ fn test_plan_delete_operation() {
 
 #[test]
 fn test_plan_set_with_value_reference() {
-    // NOTE: original used inline "$query": "source[0].name" in value object.
     let mut b = Batch::new();
     b.id(1);
     let source = b
@@ -182,12 +174,6 @@ fn test_plan_set_with_value_reference() {
 
 #[test]
 fn test_plan_insert_with_value_reference() {
-    // NOTE: original used inline "$query": "user[0].id" and assumed the
-    // planner would extract a dependency from the insert's row values. The
-    // planner source deliberately does NOT walk InsertOp values (insert rows
-    // are opaque storage-compatible MessagePack BINs — see
-    // `BatchPlanner::extract_dependencies`), so the reference stays in the
-    // payload but yields no dependency edge: both ops land in one stage.
     let mut b = Batch::new();
     b.id(1);
     let user = b
@@ -216,7 +202,6 @@ fn test_plan_insert_with_value_reference() {
     let request = b.build();
     let plan = BatchPlanner::plan(&request.queries, &BatchLimits::default()).unwrap();
 
-    // Single stage: the planner extracts no dependency from insert values.
     assert_eq!(plan.stages.len(), 1);
     assert_eq!(plan.stages[0], vec![OpSlot(0), OpSlot(1)]);
     assert!(plan.dependencies[&OpSlot(0)].is_empty());

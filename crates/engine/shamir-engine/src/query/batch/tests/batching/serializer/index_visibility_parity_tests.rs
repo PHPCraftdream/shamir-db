@@ -75,7 +75,11 @@ async fn users_scope(resolver: &TestResolver) -> shamir_query_builder::dict::Loc
         TouchInd::Exists(k) | TouchInd::New(k) => k,
     };
     let pairs = [("name", FieldId::new(key.id()).unwrap())];
-    shamir_query_builder::dict::LocalFieldDictionary::from_pairs(pairs).unwrap()
+    let scope = shamir_query_builder::dict::LocalFieldDictionary::from_pairs(pairs).unwrap();
+    // `touch_ind` is in-memory only; durability requires an explicit
+    // interner persist (same as iteration/support's `intern_into`).
+    table.interner().persist().await.unwrap();
+    scope
 }
 
 async fn async_visibility_request(resolver: &TestResolver) -> BatchRequest {
@@ -153,7 +157,10 @@ async fn temporal_read_cancels_while_replay_lock_is_held() {
         req.queries.insert(
             OpSlot(0),
             QueryEntry {
-                op: BatchOp::Read(Query::from("users").as_of_version(1).into()),
+                // Built `ReadQuery` (infallible here: the query uses no
+                // textual field paths, so the empty scope never refuses).
+                // Scope-bearing builders have no `From<Query> for BatchOp`.
+                op: BatchOp::Read(Query::from("users").as_of_version(1).build().unwrap()),
                 return_result: true,
                 abort_on_skip: false,
                 after: Vec::new(),

@@ -4,39 +4,40 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_bytes::ByteBuf;
-use shamir_query_builder::Query;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::write::{doc, insert};
-use shamir_query_types::CallOp;
+use shamir_query_builder::Query;
 use shamir_query_types::admin::types::{
     ChangeOpKind, ChangesSinceEvent, ChangesSinceRecordChange, ChangesSinceResponse,
 };
 use shamir_query_types::batch::{BatchLimits, BatchRequest, BatchResponse, ExecPolicy, LimitKind};
 use shamir_query_types::filter::FilterValue;
+use shamir_query_types::read::query_result::QueryResultValueKind;
 use shamir_query_types::read::{
     CorruptRecordRef, DdlOpState, ExplainPlan, FieldId, OpSlot, PaginationInfo, PlanType,
     QueryResultValue, QueryStats, TypedReplyDto,
 };
 use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::write::{DVal, InsertedRecord};
+use shamir_query_types::CallOp;
 use shamir_storage::error::{DbError, DbResult};
 use shamir_types::access::Actor;
-use shamir_types::types::common::{TMap, TSet, new_map};
+use shamir_types::types::common::{new_map, TMap, TSet};
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
 
-use crate::query::TableRef;
 use crate::query::batch::batch_execute::execute_batch_impl;
 use crate::query::batch::exec_scope::ScopeRowMeter;
 use crate::query::batch::query_value_serializer::to_query_value;
 use crate::query::batch::result_size::ResultSize;
 use crate::query::batch::{
-    Authorized, BatchError, BatchResolver, ExecScope, FunctionInvoker, TableResolver, execute_batch,
+    execute_batch, Authorized, BatchError, BatchResolver, ExecScope, FunctionInvoker, TableResolver,
 };
 use crate::query::read::{QueryRecord, QueryResult};
-use crate::repo::RepoInstance;
+use crate::query::TableRef;
 use crate::repo::repo_types::BoxRepoFactory;
+use crate::repo::RepoInstance;
 use crate::table::{TableConfig, TableManager};
 use crate::tx::RepoCore;
 
@@ -98,9 +99,10 @@ fn estimator_exact_scalars_containers_and_binary_records() {
         QueryRecord::Direct(QueryValue::Int(7)),
         QueryRecord::IdBytes(ByteBuf::from(vec![1, 2, 3])),
     ]);
-    // 32 result shell + records list shell 56 (2 entries) + per-record 32
-    // + Int(7)=16 + IdBytes 24+3=27 + empty corrupt-records list shell 24.
-    assert_eq!(ResultSize::result(&result), 187);
+    // 32 result shell + records list shell 56 (2 entries) + two record
+    // shells 32 each (=64) + payload Int(7)=16 + IdBytes 24+3=27 (=43)
+    // + empty corrupt-records list shell 24 = 219.
+    assert_eq!(ResultSize::result(&result), 219);
     // 32 result shell + empty records list shell 24
     // + empty corrupt-records list shell 24.
     assert_eq!(ResultSize::result(&QueryResult::default()), 80);
@@ -144,7 +146,9 @@ fn estimator_metadata_and_serialized_envelope_presence_are_exact() {
             has_next: false,
             has_prev: false,
         }),
-        value: Some(QueryValue::Null),
+        // The value slot carries a resolved typed value (scalar-charged at 16);
+        // an `Unresolved` slot refuses wire serialization outright.
+        value: Some(QueryResultValue::Call(DVal::Null)),
         explain: Some(ExplainPlan {
             plan_type: PlanType::IndexScan,
             index_used: Some("index".into()),
@@ -176,13 +180,20 @@ fn estimator_metadata_and_serialized_envelope_presence_are_exact() {
     // Four unbounded metadata strings replace lengths 3 + 5 + 4 + 6.
     assert_eq!(ResultSize::result(&large), 17_712);
     let mut results = new_map();
-    results.insert("r".into(), result);
-    // Alias/result/records shells=112; nine optional field entries=216.
-    assert_eq!(ResultSize::assembled(&results), 328);
+    // Named-mode `to_query_value` must not carry the typed value: outside
+    // wire mode `QueryResultValue::Serialize` errors, so the named clone
+    // drops the slot while `result` itself keeps it for `ResultSize` and
+    // the wire envelope extraction below.
+    let mut named_result = result.clone();
+    named_result.value = None;
+    results.insert("r".into(), named_result);
+    // Alias/result/records shells=112; nine optional field entries (value
+    // absent from the named map)=218, totaling 330.
+    assert_eq!(ResultSize::assembled(&results), 330);
     // QueryValueSerializer rejects struct variants (Failed); only presence of
     // the key matters for the envelope, so serialize the same shape with a unit one.
     results.get_mut("r").unwrap().ddl_status = Some(DdlOpState::InProgress);
-    assert_eq!(ResultSize::assembled(&results), 328);
+    assert_eq!(ResultSize::assembled(&results), 330);
     let serialized = to_query_value(&results).unwrap();
     let QueryValue::Map(aliases) = serialized else {
         panic!("expected alias map");
@@ -208,17 +219,30 @@ fn estimator_metadata_and_serialized_envelope_presence_are_exact() {
         assert!(fields.contains_key(key));
     }
     assert_eq!(fields.len(), 9);
-    // Strict wire-mode persistence check for the typed value slot: the
-    // result's wire form embeds the value's own wire form verbatim.
-    let stored = results.get("r").unwrap();
-    let value_bytes = wire_encode(stored.value.as_ref().unwrap()).unwrap();
-    let result_bytes = wire_encode(stored).unwrap();
-    assert!(
-        result_bytes
-            .windows(value_bytes.len())
-            .any(|window| window == value_bytes),
-        "typed value slot must persist in the result's wire form"
-    );
+    // Strict wire-mode persistence check for the row-14 `value` slot:
+    // `QueryResult` serializes as a numeric-keyed map in declaration order
+    // (receipt 0, records 1, stats 2, pagination 3, value 4; skipped `None`s
+    // still consume their declaration index), so the slot payload is
+    // extracted by envelope position — not by raw-byte substring matching —
+    // and roundtripped through the supported `QueryResultValue::decode`
+    // contract with the request-directed kind.
+    let result_bytes = wire_encode(&result).unwrap();
+    let envelope = rmpv::decode::read_value(&mut std::io::Cursor::new(&result_bytes)).unwrap();
+    let rmpv::Value::Map(entries) = envelope else {
+        panic!("result wire form is not a map");
+    };
+    let slot_payload = entries
+        .into_iter()
+        .find_map(|(key, value)| match key {
+            rmpv::Value::Integer(index) if index.as_u64() == Some(4) => Some(value),
+            _ => None,
+        })
+        .expect("row-14 envelope carries the value slot");
+    let mut slot_bytes = Vec::new();
+    rmpv::encode::write_value(&mut slot_bytes, &slot_payload).unwrap();
+    let decoded = QueryResultValue::decode(&slot_bytes, QueryResultValueKind::Call)
+        .expect("value slot decodes under the request-directed kind");
+    assert_eq!(decoded, QueryResultValue::Call(DVal::Null));
     results.insert("r".into(), QueryResult::default());
     assert_eq!(ResultSize::assembled(&results), 112);
     let serialized = to_query_value(&results).unwrap();
@@ -526,8 +550,8 @@ async fn nested_containers_charge_shells_once_including_empty() {
     let scope = ExecScope::root_with_result_size(&request.limits, true);
     let response = run(&request, &scope, &invoker).await.unwrap();
     assert_eq!(scope.bytes(), 534); // 108 + 2 * (80 + 133)
-    // Estimator walks the fully materialized tree; execution only adds new
-    // shells at each wrapping layer, never recharges this nested payload.
+                                    // Estimator walks the fully materialized tree; execution only adds new
+                                    // shells at each wrapping layer, never recharges this nested payload.
     let Some(QueryResultValue::SubBatch(nested_map)) = response.results[&OpSlot(0)].value.as_ref()
     else {
         panic!("expected typed sub-batch value");
