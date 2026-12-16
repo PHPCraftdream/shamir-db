@@ -31,6 +31,10 @@
 //!   from `shamir-engine` once it became clear they only consume DTOs.
 //!   `batch::executor` still lives in the engine since it drives a
 //!   `TableManager`.
+#![recursion_limit = "512"]
+// `StrictSeed`/`StrictIds` in `wire::codec::strict_ids` mutually recurse once
+// per nesting level during monomorphisation, exceeding the default limit of
+// 128 in debug builds.
 
 #[cfg(test)]
 #[path = "read/tests/allocation_counter.rs"]
