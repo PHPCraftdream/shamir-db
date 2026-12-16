@@ -329,7 +329,7 @@ fn fold_update_set(fold: &mut Fold, set: &DVal, depth: usize) {
         }
         DVal::Null => fold.tag(4),
         DVal::Bool(_) => fold.tag(5),
-        DVal::Int(_) => fold.tag(6),
+        DVal::Int(_) | DVal::Uint(_) => fold.tag(6),
         DVal::Float(_) => fold.tag(7),
         DVal::Binary(_) => fold.tag(8),
         DVal::String(_) => fold.tag(9),
@@ -594,6 +594,7 @@ fn fold_filter_value(fold: &mut Fold, value: &FilterValue, depth: usize) {
             fold_nav_steps(fold, steps);
         }
         FilterValue::LiteralDocument { .. } => fold.tag(16),
+        FilterValue::Reactive { .. } => fold.tag(17),
     }
 }
 

@@ -11,10 +11,9 @@ use crate::query::batch::query_runner::{
 use crate::query::batch::result_size::ResultSize;
 use crate::query::batch::{BatchError, BatchOp, BatchPlan, BatchRequest, QueryEntry};
 use crate::query::read::QueryResult;
-use shamir_query_types::batch::{
-    IndexVisibility, IsolationLevel as WireIsolationLevel, ResultEncoding,
-};
+use shamir_query_types::batch::{IndexVisibility, IsolationLevel as WireIsolationLevel};
 use shamir_query_types::read::OpSlot;
+use shamir_query_types::wire::WireFaultCode;
 use shamir_tx::CommitVisibility;
 use shamir_types::access::Actor;
 use shamir_types::types::common::{new_map, new_map_wc, TMap};
@@ -54,7 +53,6 @@ pub(in crate::query::batch) async fn execute_plan_tx(
         tx,
         0,
         &new_map(),
-        ResultEncoding::Name,
         scope,
     )
     .await
@@ -72,10 +70,9 @@ pub(in crate::query::batch) async fn execute_plan_tx_impl(
     tx: &mut shamir_tx::TxContext,
     depth: usize,
     params: &TMap<u64, QueryValue>,
-    result_encoding: ResultEncoding,
     scope: &ExecScope,
 ) -> Result<TMap<OpSlot, QueryResult>, BatchError> {
-    let mut all_results: TMap<u64, QueryResult> = new_map_wc(queries.len());
+    let mut all_results: TMap<OpSlot, QueryResult> = new_map_wc(queries.len());
 
     for stage in &plan.stages {
         for alias in stage {
@@ -95,14 +92,7 @@ pub(in crate::query::batch) async fn execute_plan_tx_impl(
             })?;
 
             let deps = plan.edge_provenance.get(alias);
-            let deps_u64 = deps.map(|deps| {
-                let mut view = new_map_wc(deps.len());
-                for (dep, kind) in deps {
-                    view.insert(dep.0, *kind);
-                }
-                view
-            });
-            let resolved_refs = build_resolved_refs(&all_results, deps_u64.as_ref());
+            let resolved_refs = build_resolved_refs(&all_results, deps);
 
             // Epic03/B (#645): own `when` false, or cascaded from a
             // skipped DataFlow/Both dependency — do NOT execute the op.
@@ -112,7 +102,7 @@ pub(in crate::query::batch) async fn execute_plan_tx_impl(
                 resolve_skip(
                     entry,
                     &all_results,
-                    deps_u64.as_ref(),
+                    deps,
                     &resolved_refs,
                     params,
                     resolver.scalar_resolver(),
@@ -122,7 +112,7 @@ pub(in crate::query::batch) async fn execute_plan_tx_impl(
                 if scope.enforce_result_size() {
                     scope.charge_bytes(ResultSize::result(&result))?;
                 }
-                all_results.insert(alias.0, result);
+                all_results.insert(*alias, result);
                 continue;
             }
 
@@ -136,7 +126,6 @@ pub(in crate::query::batch) async fn execute_plan_tx_impl(
                 db_name,
                 depth,
                 params,
-                result_encoding,
                 scope,
                 pending_shape: None,
             };
@@ -155,21 +144,11 @@ pub(in crate::query::batch) async fn execute_plan_tx_impl(
                     scope.charge_bytes(ResultSize::result(&result))?;
                 }
             }
-            all_results.insert(alias.0, result);
+            all_results.insert(*alias, result);
         }
     }
 
-    Ok(slot_results(all_results))
-}
-
-/// Convert runner-lane u64 slot keys back to the wire's `OpSlot` keys once,
-/// at the execution/output boundary.
-fn slot_results(all_results: TMap<u64, QueryResult>) -> TMap<OpSlot, QueryResult> {
-    let mut results = new_map_wc(all_results.len());
-    for (slot, result) in all_results {
-        results.insert(OpSlot(slot), result);
-    }
-    results
+    Ok(all_results)
 }
 
 /// Open a tx, execute the plan inside it, commit (or propagate abort).
@@ -187,7 +166,6 @@ pub(in crate::query::batch) async fn execute_transactional_impl(
     db_name: &str,
     depth: usize,
     params: &TMap<u64, QueryValue>,
-    result_encoding: ResultEncoding,
     scope: &ExecScope,
 ) -> Result<
     (
@@ -266,7 +244,6 @@ pub(in crate::query::batch) async fn execute_transactional_impl(
         &mut tx,
         depth,
         params,
-        result_encoding,
         scope,
     )
     .await;
@@ -316,8 +293,11 @@ pub(in crate::query::batch) async fn execute_transactional_impl(
                 return Err(plan_err);
             }
 
-            let info =
+            let mut info =
                 shamir_query_types::batch::TransactionInfo::aborted(tx_id, abort_reason(&plan_err));
+            if plan_err.code().as_deref() == Some("fk_restrict") {
+                info = info.with_abort_code(WireFaultCode::FkViolation as u64);
+            }
             Ok((new_map(), Some(info)))
         }
         Ok(results) => {

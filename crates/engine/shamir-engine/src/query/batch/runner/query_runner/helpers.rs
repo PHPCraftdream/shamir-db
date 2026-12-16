@@ -1,5 +1,6 @@
 use shamir_funclib::scalar_resolver::ScalarResolver;
 use shamir_query_types::batch::{BatchLimits, TransactionStatus};
+use shamir_query_types::read::OpSlot;
 use shamir_query_types::wire::WireFault;
 use shamir_types::types::common::{new_map_wc, TMap};
 use shamir_types::types::value::{InnerValue, QueryValue};
@@ -122,8 +123,8 @@ pub(crate) fn effective_max_iterations(limits: &BatchLimits) -> usize {
 /// the dependent op's `FilterContext`. Only edges with a real `$query`
 /// reference (`EdgeKind::DataFlow` or `EdgeKind::Both`) resolve to data.
 pub(in crate::query::batch) fn build_resolved_refs(
-    all_results: &TMap<u64, QueryResult>,
-    provenance: Option<&TMap<u64, shamir_query_types::batch::EdgeKind>>,
+    all_results: &TMap<OpSlot, QueryResult>,
+    provenance: Option<&TMap<OpSlot, shamir_query_types::batch::EdgeKind>>,
 ) -> TMap<u64, QueryResult> {
     let cap = provenance.map_or(0, |p| p.len());
     let mut refs = new_map_wc(cap);
@@ -133,7 +134,7 @@ pub(in crate::query::batch) fn build_resolved_refs(
                 continue;
             }
             if let Some(result) = all_results.get(dep_slot) {
-                refs.insert(*dep_slot, result.clone());
+                refs.insert(dep_slot.0, result.clone());
             }
         }
     }
@@ -162,8 +163,8 @@ pub(in crate::query::batch) fn skipped_query_result() -> QueryResult {
 /// (a plain `after` edge), `B` running or not running is independent of
 /// whether `A` ran.
 fn has_skipped_data_flow_dep(
-    all_results: &TMap<u64, QueryResult>,
-    provenance: Option<&TMap<u64, shamir_query_types::batch::EdgeKind>>,
+    all_results: &TMap<OpSlot, QueryResult>,
+    provenance: Option<&TMap<OpSlot, shamir_query_types::batch::EdgeKind>>,
 ) -> bool {
     let Some(provenance) = provenance else {
         return false;
@@ -187,8 +188,8 @@ fn has_skipped_data_flow_dep(
 /// or evaluating `entry.when` at all.
 pub(in crate::query::batch) fn resolve_skip(
     entry: &QueryEntry,
-    all_results: &TMap<u64, QueryResult>,
-    provenance: Option<&TMap<u64, shamir_query_types::batch::EdgeKind>>,
+    all_results: &TMap<OpSlot, QueryResult>,
+    provenance: Option<&TMap<OpSlot, shamir_query_types::batch::EdgeKind>>,
     resolved_refs: &TMap<u64, QueryResult>,
     params: &TMap<u64, QueryValue>,
     scalars: ScalarResolver,

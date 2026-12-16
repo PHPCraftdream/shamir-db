@@ -42,6 +42,7 @@
 //! established and that OQL relies on throughout (WHERE, `when`, `for_each`'s
 //! `over`).
 
+use serde_bytes::ByteBuf;
 use shamir_query_types::write::DVal;
 use shamir_types::types::value::{InnerValue, QueryValue};
 
@@ -205,6 +206,95 @@ pub(in crate::query::batch) fn resolve_write_value(
     resolve_write_value_inner(value, ctx)
 }
 
+fn dval_contains_executable(value: &DVal) -> bool {
+    match value {
+        DVal::Executable(_) => true,
+        DVal::Map(map) => map.values().any(dval_contains_executable),
+        DVal::Array(values) => values.iter().any(dval_contains_executable),
+        _ => false,
+    }
+}
+
+fn resolve_insert_dval(value: &DVal, ctx: &FilterContext) -> Result<DVal, WriteValueError> {
+    match value {
+        DVal::Map(map) => {
+            let mut new_map = shamir_types::types::common::new_map();
+            for (k, v) in map {
+                new_map.insert(*k, resolve_insert_dval(v, ctx)?);
+            }
+            Ok(DVal::Map(new_map))
+        }
+        DVal::Array(values) => values
+            .iter()
+            .map(|v| resolve_insert_dval(v, ctx))
+            .collect::<Result<Vec<_>, _>>()
+            .map(DVal::Array),
+        DVal::Executable(fv) => {
+            validate_marker_guards(fv, value)?;
+            resolve_filter_query(fv, &DUMMY_RECORD, ctx)
+                .ok_or_else(|| {
+                    WriteValueError::MalformedMarker(format!(
+                        "insert record operand {value:?} failed to resolve (unknown \
+                         alias/function, or a nested reference that itself did not resolve)"
+                    ))
+                })
+                .and_then(|qv| query_value_to_dval(&qv, ctx))
+        }
+        other => Ok(other.clone()),
+    }
+}
+
+/// Resolve INSERT record templates (wire §8–§9) BEFORE staging.
+///
+/// Each element of `InsertOp::records_idmsgpack` is one BIN holding one
+/// record. A record that contains any EXT +1 executable operand (a
+/// "template") must be resolved against the current scope's
+/// [`FilterContext`] and re-encoded as a literal id-keyed row: the table
+/// layer's INSERT preflight admits only literal storage rows and refuses
+/// executable operands. Literal records keep their original bytes verbatim
+/// (§8: stage literal bytes only when validation/transforms leave the row
+/// unchanged).
+///
+/// Resolution reuses the exact marker machinery of
+/// [`resolve_write_value`]: a strict numeric `DVal` decode (canonical BIN
+/// field keys, unsigned-integer strictness), per-marker
+/// `resolve_filter_query` evaluation against the dummy record (no per-row
+/// context exists before staging), and a canonical re-encode. Errors are
+/// HARD failures — an unresolvable operand can never be staged.
+///
+/// Returns `None` when NO record is a template (the overwhelming common
+/// case): callers keep the original op untouched. `Some(records)` carries
+/// the row sequence in the original declaration order with only the
+/// template rows replaced — never partitioned or reordered (§8).
+pub(in crate::query::batch) fn resolve_insert_records(
+    records: &[ByteBuf],
+    ctx: &FilterContext,
+) -> Result<Option<Vec<ByteBuf>>, WriteValueError> {
+    let mut resolved: Option<Vec<ByteBuf>> = None;
+    for (index, record) in records.iter().enumerate() {
+        // Literal fast path: a record that is not a strict numeric DVal
+        // (or carries no EXT +1 operand) cannot be a template — keep the
+        // original bytes verbatim; the table layer's own preflight
+        // validates them.
+        let Ok(dval) = shamir_query_types::wire::codec::wire_decode::<DVal>(record.as_slice())
+        else {
+            continue;
+        };
+        if !dval_contains_executable(&dval) {
+            continue;
+        }
+        let resolved_record = resolve_insert_dval(&dval, ctx)?;
+        let bytes =
+            shamir_query_types::wire::codec::wire_encode(&resolved_record).map_err(|error| {
+                WriteValueError::MalformedMarker(format!(
+                    "resolved insert record {index} failed to re-encode: {error}"
+                ))
+            })?;
+        resolved.get_or_insert_with(|| records.to_vec())[index] = ByteBuf::from(bytes);
+    }
+    Ok(resolved)
+}
+
 fn validate_marker_guards(marker: &FilterValue, original: &DVal) -> Result<(), WriteValueError> {
     shamir_query_types::filter::check_filter_value_depth(marker)
         .and_then(|()| crate::query::filter::check_filter_value_patterns(marker))
@@ -215,7 +305,7 @@ fn validate_marker_guards(marker: &FilterValue, original: &DVal) -> Result<(), W
             ))
         })
 }
-fn query_value_to_dval(qv: &QueryValue) -> Result<DVal, WriteValueError> {
+fn query_value_to_dval(qv: &QueryValue, ctx: &FilterContext) -> Result<DVal, WriteValueError> {
     let not_representable = |value: &QueryValue| {
         WriteValueError::MalformedMarker(format!(
             "resolved value {value:?} cannot be embedded in a write operand"
@@ -228,12 +318,83 @@ fn query_value_to_dval(qv: &QueryValue) -> Result<DVal, WriteValueError> {
         QueryValue::F64(v) => Ok(DVal::Float(*v)),
         QueryValue::Str(v) => Ok(DVal::String(v.clone())),
         QueryValue::Bin(v) => Ok(DVal::Binary(v.clone())),
+        QueryValue::Big(v) => {
+            // Big scalars embed only as canonical DVal numerics:
+            // - zero becomes DVal::Int(0);
+            // - any magnitude within the signed range (<= i64::MAX)
+            //   becomes DVal::Int (signed values round-trip as Int);
+            // - the special negative magnitude i64::MAX + 1 becomes
+            //   DVal::Int(i64::MIN) exactly;
+            // - a positive value strictly above i64::MAX with an exact
+            //   u64 conversion becomes DVal::Uint (DVal's Uint invariant
+            //   requires > i64::MAX).
+            // Anything else (positive above u64::MAX, negative below
+            // i64::MIN) has NO exact DVal representation — fail closed
+            // rather than truncate or wrap (`DVal::Float` would silently
+            // lose precision).
+            // `iter_u64_digits` is an inherent `BigInt` API (no
+            // `num_traits::ToPrimitive` needed): at most one limb means
+            // the magnitude fits `u64` exactly.
+            if v.sign() == num_bigint::Sign::NoSign {
+                return Ok(DVal::Int(0));
+            }
+            let mut digits = v.iter_u64_digits();
+            let lo = digits.next().unwrap_or(0);
+            if digits.next().is_none() {
+                if lo <= i64::MAX as u64 {
+                    // Signed range (positive or negative magnitude):
+                    // exact via i64 cast; the sign direction is the only
+                    // remaining choice.
+                    return Ok(DVal::Int(if v.sign() == num_bigint::Sign::Minus {
+                        -(lo as i64)
+                    } else {
+                        lo as i64
+                    }));
+                }
+                if lo == i64::MAX as u64 + 1 && v.sign() == num_bigint::Sign::Minus {
+                    // Exactly i64::MAX + 1 as a negative magnitude is
+                    // i64::MIN — representable in Int despite the
+                    // magnitude exceeding i64::MAX.
+                    return Ok(DVal::Int(i64::MIN));
+                }
+                if v.sign() == num_bigint::Sign::Plus {
+                    // Positive strictly above i64::MAX and within u64.
+                    return Ok(DVal::Uint(lo));
+                }
+            }
+            Err(not_representable(qv))
+        }
         QueryValue::List(items) => items
             .iter()
-            .map(|item| query_value_to_dval(item))
+            .map(|item| query_value_to_dval(item, ctx))
             .collect::<Result<Vec<_>, _>>()
             .map(DVal::Array),
-        QueryValue::Map(_) => Err(not_representable(qv)),
+        QueryValue::Map(map) => {
+            // A resolved marker can legitimately return a document (or an
+            // array of documents): these are valid DVal literals. Every key
+            // is a USER field spelling (`QueryValue::Map` keys are strings),
+            // while a `DVal::Map` is keyed by `FieldId` — so each key must
+            // be looked up through the current table's interner. There is NO
+            // interning here: a key that is not already registered fails
+            // closed (`resolve_interner_id` returns `None`), because a
+            // dynamic, query-returned key must never silently mint a new
+            // field identity. Existing ids pass through unchanged.
+            let mut new_map = shamir_types::types::common::new_map();
+            for (key, value) in map {
+                let field_id = ctx
+                    .resolve_interner_id(key)
+                    .and_then(shamir_query_types::read::FieldId::new)
+                    .ok_or_else(|| {
+                        WriteValueError::MalformedMarker(format!(
+                            "resolved document field {key:?} is not registered in the current \
+                         table's interner (dynamic keys must already exist; refusing to \
+                         intern/guess)"
+                        ))
+                    })?;
+                new_map.insert(field_id, query_value_to_dval(value, ctx)?);
+            }
+            Ok(DVal::Map(new_map))
+        }
         other => Err(not_representable(other)),
     }
 }
@@ -269,7 +430,7 @@ fn resolve_write_value_inner(value: &DVal, ctx: &FilterContext) -> Result<DVal, 
                              reference that itself did not resolve)"
                         ))
                     })
-                    .and_then(|qv| query_value_to_dval(&qv));
+                    .and_then(|qv| query_value_to_dval(&qv, ctx));
             }
             Ok(value.clone())
         }

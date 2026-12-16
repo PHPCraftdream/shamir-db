@@ -62,34 +62,38 @@ pub async fn build_reverse_fk_entries(
 
         for (field_path, fk) in child_table.collect_fk_refs() {
             // `IdPath` carries `FieldId` segments (no `join`): decode each
-            // segment id to its local catalogue name.
+            // segment id to its local catalogue name best-effort. An
+            // unresolved segment (a deliberate never-interned child id) is
+            // NOT an error — see this function's doc: the entry must reach
+            // the downstream RI scan/barrier, so keep it with the empty
+            // marker instead of aborting the repo-wide rebuild.
             let mut child_segments = Vec::with_capacity(field_path.segments().len());
+            let mut child_path_resolved = true;
             for seg in field_path.segments() {
-                let seg_name = interner
-                    .get_str(&InternerKey::new(seg.get()))
-                    .ok_or_else(|| {
-                        shamir_storage::error::DbError::NotFound(format!(
-                            "reverse_fk_scan: child field id {} not interned in table '{name}'",
-                            seg.get()
-                        ))
-                    })?;
-                child_segments.push(seg_name.to_string());
+                match interner.get_str(&InternerKey::new(seg.get())) {
+                    Some(seg_name) => child_segments.push(seg_name.to_string()),
+                    None => {
+                        child_path_resolved = false;
+                        break;
+                    }
+                }
             }
+            let child_field = if child_path_resolved {
+                child_segments.join(".")
+            } else {
+                String::new()
+            };
             let parent_ref_field = interner
                 .get_str(&InternerKey::new(fk.ref_field.get()))
-                .ok_or_else(|| {
-                    shamir_storage::error::DbError::NotFound(format!(
-                        "reverse_fk_scan: parent ref field id {} not interned (table '{name}')",
-                        fk.ref_field.get()
-                    ))
-                })?;
+                .map(|s| s.to_string())
+                .unwrap_or_default();
 
             entries.push(TaggedReverseFkEntry {
                 parent_table: fk.ref_table.clone(),
                 entry: ReverseFkEntry {
                     child_table: name.clone(),
-                    child_field: child_segments.join("."),
-                    parent_ref_field: parent_ref_field.to_string(),
+                    child_field,
+                    parent_ref_field,
                     on_delete: fk.on_delete,
                     on_update: fk.on_update,
                 },

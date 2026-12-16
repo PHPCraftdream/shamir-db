@@ -21,15 +21,11 @@ use crate::query::batch::result_size::ResultSize;
 use crate::query::batch::QueryEntry;
 use crate::query::batch::{BatchError, BatchOp, BatchPlan, BatchRequest, BatchResponse};
 use crate::query::read::QueryResult;
-use shamir_query_types::batch::RequestDurability;
-#[cfg(test)]
-use shamir_query_types::batch::ResultEncoding;
+use shamir_query_types::batch::{RequestDurability, ResultEncoding};
 use shamir_query_types::read::OpSlot;
 use shamir_query_types::wire::{WireFault, WireFaultCode};
 use shamir_types::access::Actor;
-#[cfg(test)]
-use shamir_types::types::common::new_map_wc;
-use shamir_types::types::common::{new_map, TMap};
+use shamir_types::types::common::{new_map, new_map_wc, TMap};
 use shamir_types::types::value::QueryValue;
 
 use super::execute_transactional_impl;
@@ -331,17 +327,7 @@ pub(in crate::query::batch) fn execute_batch_impl<'a>(
         // 3. Execute — branch on transactional.
         let (mut all_results, mut tx_info) = if request.transactional {
             execute_transactional_impl(
-                request,
-                &mut plan,
-                resolver,
-                admin,
-                invoker,
-                &actor,
-                db_name,
-                depth,
-                params,
-                request.result_encoding,
-                scope,
+                request, &mut plan, resolver, admin, invoker, &actor, db_name, depth, params, scope,
             )
             .await?
         } else {
@@ -355,7 +341,6 @@ pub(in crate::query::batch) fn execute_batch_impl<'a>(
                 db_name,
                 depth,
                 params,
-                request.result_encoding,
                 scope,
                 request.visibility_wait,
             )
@@ -461,17 +446,7 @@ pub(in crate::query::batch) fn execute_planned_batch_impl<'a>(
         // 3. Execute — branch on transactional.
         let (mut all_results, mut tx_info) = if request.transactional {
             execute_transactional_impl(
-                request,
-                plan,
-                resolver,
-                admin,
-                invoker,
-                &actor,
-                db_name,
-                depth,
-                params,
-                request.result_encoding,
-                scope,
+                request, plan, resolver, admin, invoker, &actor, db_name, depth, params, scope,
             )
             .await?
         } else {
@@ -485,7 +460,6 @@ pub(in crate::query::batch) fn execute_planned_batch_impl<'a>(
                 db_name,
                 depth,
                 params,
-                request.result_encoding,
                 scope,
                 request.visibility_wait,
             )
@@ -547,8 +521,16 @@ pub async fn execute_batch_with_permissions(
     db_name: &str,
 ) -> Result<BatchResponse, BatchError> {
     // 0. Permission check — fail fast before any work
+    // `check_batch` is keyed by `TMap<String, QueryEntry>` while the batch
+    // accumulator is keyed by `OpSlot`; re-key by slot index (the alias
+    // string is only used in the denied-op error tuple).
+    let keyed: TMap<String, QueryEntry> = request
+        .queries
+        .iter()
+        .map(|(alias, entry)| (alias.0.to_string(), entry.clone()))
+        .collect();
     permissions
-        .check_batch(&request.queries, db_name)
+        .check_batch(&keyed, db_name)
         .map_err(|(alias, action, resource)| BatchError::QueryError {
             alias,
             message: format!("Permission denied: {:?} on {:?}", action, resource),
@@ -635,7 +617,7 @@ pub(in crate::query::batch) async fn execute_plan_impl(
     result_encoding: ResultEncoding,
     scope: &ExecScope,
 ) -> Result<TMap<OpSlot, QueryResult>, BatchError> {
-    let mut all_results: TMap<u64, QueryResult> = new_map_wc(queries.len());
+    let mut all_results: TMap<OpSlot, QueryResult> = new_map_wc(queries.len());
 
     for stage in &plan.stages {
         for alias in stage {
@@ -654,21 +636,14 @@ pub(in crate::query::batch) async fn execute_plan_impl(
 
             // Build resolved_refs with ONLY declared dependencies
             let deps = plan.edge_provenance.get(alias);
-            let deps_u64 = deps.map(|deps| {
-                let mut view = new_map_wc(deps.len());
-                for (dep, kind) in deps {
-                    view.insert(dep.0, *kind);
-                }
-                view
-            });
-            let resolved_refs = build_resolved_refs(&all_results, deps_u64.as_ref());
+            let resolved_refs = build_resolved_refs(&all_results, deps);
 
             // Epic03/B (#645): own `when` false, or cascaded from a
             // skipped DataFlow/Both dependency — do NOT execute the op.
             if resolve_skip(
                 entry,
                 &all_results,
-                deps_u64.as_ref(),
+                deps,
                 &resolved_refs,
                 params,
                 resolver.scalar_resolver(),
@@ -677,7 +652,7 @@ pub(in crate::query::batch) async fn execute_plan_impl(
                 if scope.enforce_result_size() {
                     scope.charge_bytes(ResultSize::result(&result))?;
                 }
-                all_results.insert(alias.0, result);
+                all_results.insert(*alias, result);
                 continue;
             }
 
@@ -711,22 +686,11 @@ pub(in crate::query::batch) async fn execute_plan_impl(
                     scope.charge_bytes(ResultSize::result(&result))?;
                 }
             }
-            all_results.insert(alias.0, result);
+            all_results.insert(*alias, result);
         }
     }
 
-    Ok(slot_results(all_results))
-}
-
-/// Convert runner-lane u64 slot keys back to the wire's `OpSlot` keys once,
-/// at the execution/output boundary.
-#[cfg(test)]
-fn slot_results(all_results: TMap<u64, QueryResult>) -> TMap<OpSlot, QueryResult> {
-    let mut results = new_map_wc(all_results.len());
-    for (slot, result) in all_results {
-        results.insert(OpSlot(slot), result);
-    }
-    results
+    Ok(all_results)
 }
 
 /// Filter results based on return_all / return_only / return_result flags.

@@ -4,7 +4,10 @@ use std::future::Future;
 use crate::query::batch::{BatchError, BatchOp, QueryEntry};
 use crate::query::read::QueryResult;
 use shamir_query_types::batch::{TransactionInfo, VisibilityState};
+use shamir_query_types::ops::write::operand::DVal;
 use shamir_query_types::read::query_result::QueryResultValue;
+
+const PENDING_MARKER: &str = "visibility_dependency_pending";
 
 tokio::task_local! {
     static PENDING: RefCell<Vec<(String, u64, u64)>>;
@@ -61,14 +64,60 @@ pub(in crate::query::batch) fn failure(result: &QueryResult) -> Option<(u64, u64
         // Wire-decoded results arrive as raw MessagePack until the request
         // resolves them; inspect the result-envelope marker there.
         QueryResultValue::Unresolved(value) => unresolved_failure(value),
-        // CALL payloads are user-shaped dynamic documents, never receipts.
+        // The internal pending marker is carried as a skipped Call DVal;
+        // user-shaped non-skipped Call payloads are never receipts.
+        QueryResultValue::Call(value) if result.skipped => marker_failure(value),
         QueryResultValue::Call(_) | QueryResultValue::Grant(_) => None,
     }
 }
 
+/// Exact carrier shape: [String(tag), Binary(16 = commit_version LE +
+/// visible_through LE)]. Full u64 ranges survive via the fixed-width bytes.
+fn marker_failure(value: &DVal) -> Option<(u64, u64)> {
+    let DVal::Array(fields) = value else {
+        return None;
+    };
+    if fields.len() != 2 {
+        return None;
+    }
+    let DVal::String(tag) = &fields[0] else {
+        return None;
+    };
+    if tag.as_str() != PENDING_MARKER {
+        return None;
+    }
+    let DVal::Binary(bytes) = &fields[1] else {
+        return None;
+    };
+    if bytes.len() != 16 {
+        return None;
+    }
+    Some((
+        u64::from_le_bytes(bytes[..8].try_into().ok()?),
+        u64::from_le_bytes(bytes[8..].try_into().ok()?),
+    ))
+}
+
 fn unresolved_failure(value: &rmpv::Value) -> Option<(u64, u64)> {
     match value {
-        rmpv::Value::Array(values) => values.iter().find_map(unresolved_failure),
+        rmpv::Value::Array(values) => {
+            // Wire-decoded skipped marker: the in-process carrier serializes
+            // as a bare [String(tag), Binary(16)] array, so a pending marker
+            // that survives a wire roundtrip arrives in exactly this shape.
+            if let [tag, bytes] = values.as_slice() {
+                if tag.as_str() == Some(PENDING_MARKER) {
+                    if let rmpv::Value::Binary(bytes) = bytes {
+                        if bytes.len() == 16 {
+                            return Some((
+                                u64::from_le_bytes(bytes[..8].try_into().ok()?),
+                                u64::from_le_bytes(bytes[8..].try_into().ok()?),
+                            ));
+                        }
+                    }
+                }
+            }
+            values.iter().find_map(unresolved_failure)
+        }
         rmpv::Value::Map(fields) => {
             let code = named(fields, "code");
             let commit_version = named(fields, "commit_version");
@@ -93,22 +142,20 @@ fn unresolved_failure(value: &rmpv::Value) -> Option<(u64, u64)> {
 pub(in crate::query::batch) fn failure_result(
     position: (u64, u64),
 ) -> Result<QueryResult, BatchError> {
-    // `VisibilityDependencyPending` has no dedicated numeric
-    // `QueryResultValue` variant; keep the established wire shape (the
-    // named map `to_query_value`/`rmp_serde::to_vec_named` produced) as a
-    // raw `Unresolved` value with the struct's serde field names.
-    let value = QueryResultValue::Unresolved(rmpv::Value::Map(vec![
-        (
-            rmpv::Value::from("code"),
-            rmpv::Value::from("visibility_dependency_pending"),
-        ),
-        (
-            rmpv::Value::from("commit_version"),
-            rmpv::Value::from(position.0),
-        ),
-        (
-            rmpv::Value::from("visible_through"),
-            rmpv::Value::from(position.1),
+    // Approximate in-lane carrier: `VisibilityDependencyPending` has no
+    // dedicated `QueryResultValue` variant, so the nearest typed variant
+    // (`Call`) hosts a structured `DVal::Array` marker. Bytes preserve full
+    // u64 versions without overflow; `skipped` distinguishes the marker
+    // from user CALL payloads.
+    let value = QueryResultValue::Call(DVal::Array(vec![
+        DVal::String(PENDING_MARKER.to_owned()),
+        DVal::Binary(
+            position
+                .0
+                .to_le_bytes()
+                .into_iter()
+                .chain(position.1.to_le_bytes())
+                .collect(),
         ),
     ]));
     Ok(QueryResult {

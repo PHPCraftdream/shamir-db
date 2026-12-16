@@ -3,6 +3,7 @@ use crate::table::record_cow::RecordCow;
 use super::plan::PendingMutation;
 
 use bytes::Bytes;
+use num_bigint::BigInt;
 use std::collections::BTreeSet;
 
 use shamir_query_types::admin::FkAction;
@@ -50,16 +51,16 @@ pub(super) fn scalar_ref_matches_qv(actual: &ScalarRef<'_>, value: &QueryValue) 
     scalar_ref_numeric_eq(*actual, value)
 }
 
-/// Keyed by an already-resolved `InternerKey` instead of a field name — the
-/// field id must come from `resolve_field_id_layered` (base + this tx's
-/// overlay), not a plain by-name interner lookup, since the matched row may
-/// be tx-overlay-sourced (`list_stream_tx`) and use an overlay-only field id.
+/// Keyed by a schema-authoritative numeric `InternerKey` (from the child's
+/// own FK declaration via `local_fk_refs_for`) instead of a field name, so
+/// the match works for never-interned child fields and tx-overlay-sourced
+/// rows alike.
 pub(super) fn record_field_matches_by_id(
     record_bytes: &[u8],
-    field_id: &shamir_types::core::interner::InternerKey,
+    field_path: &[shamir_types::core::interner::InternerKey],
     value: &QueryValue,
 ) -> bool {
-    let path = std::slice::from_ref(field_id);
+    let path = field_path;
     if let Ok(view) = RecordView::new(record_bytes) {
         if let Some(actual) = view.scalar_at(path) {
             return scalar_ref_matches_qv(&actual, value);
@@ -79,10 +80,10 @@ pub(super) fn record_field_matches_by_id(
 /// per-probe re-decode `any_child_references`'s old per-value shape caused.
 pub(super) fn record_field_matches_any_by_id(
     record_bytes: &[u8],
-    field_id: &shamir_types::core::interner::InternerKey,
+    field_path: &[shamir_types::core::interner::InternerKey],
     values: &[&QueryValue],
 ) -> bool {
-    let path = std::slice::from_ref(field_id);
+    let path = field_path;
     if let Ok(view) = RecordView::new(record_bytes) {
         if let Some(actual) = view.scalar_at(path) {
             return values.iter().any(|v| scalar_ref_matches_qv(&actual, v));
@@ -139,7 +140,8 @@ fn decode_row(bytes: &[u8]) -> Option<DecodedRow<'_>> {
 pub(super) fn classify_row_update(
     id: RecordId,
     bytes: &[u8],
-    resolved_probes: &[(&QueryValue, &QueryValue, FkAction, &str, u64)],
+    resolved_probes: &[(&QueryValue, &QueryValue, FkAction, Vec<u64>)],
+    field_label: &str,
     child_table: &TableManager,
     mutations: &mut Vec<PendingMutation>,
 ) {
@@ -156,11 +158,14 @@ pub(super) fn classify_row_update(
     // a single action, and a row's field value can equal at most one `old`
     // value, so at most one probe per field matches a given row — there is
     // no per-field Cascade/SetNull conflict to resolve.
-    for (old, new, action, field, field_id) in resolved_probes {
-        let key = shamir_types::core::interner::InternerKey::new(*field_id);
-        let path = std::slice::from_ref(&key);
+    for (old, new, action, child_path) in resolved_probes {
+        let path: Vec<shamir_types::core::interner::InternerKey> = child_path
+            .iter()
+            .map(|&seg| shamir_types::core::interner::InternerKey::new(seg))
+            .collect();
+        // Full-path match — never truncated to the leading segment.
         let matches = row
-            .scalar_at(path)
+            .scalar_at(&path)
             .is_some_and(|actual| scalar_ref_matches_qv(&actual, old));
         if !matches {
             continue;
@@ -170,7 +175,8 @@ pub(super) fn classify_row_update(
                 mutations.push(PendingMutation::UpdateField {
                     table: child_table.clone(),
                     id,
-                    field: field.to_string(),
+                    child_path: child_path.clone(),
+                    field_label: field_label.to_string(),
                     new_value: (*new).clone(),
                 });
             }
@@ -178,7 +184,8 @@ pub(super) fn classify_row_update(
                 mutations.push(PendingMutation::SetNull {
                     table: child_table.clone(),
                     id,
-                    field: field.to_string(),
+                    child_path: child_path.clone(),
+                    field_label: field_label.to_string(),
                 });
             }
             _ => {}
@@ -194,19 +201,15 @@ pub(super) fn classify_row_update(
 /// ordering exactly as `child_has_reference` does.
 pub(super) async fn index_candidate_ids(
     table: &TableManager,
-    interner: &shamir_types::core::interner::Interner,
-    probes: &[(&str, &QueryValue)],
+    probes: &[(u64, &QueryValue)],
 ) -> shamir_storage::error::DbResult<Option<Vec<RecordId>>> {
     let mut all: BTreeSet<RecordId> = BTreeSet::new();
-    for (field, value) in probes {
+    for (field_id, value) in probes {
         let inner = match qv_scalar_to_inner(value) {
             Some(InnerValue::Null) | None => return Ok(None),
             Some(iv) => iv,
         };
-        let base_field_id = match interner.get_ind(field) {
-            Some(id) => id,
-            None => return Ok(None),
-        };
+        let base_field_id = shamir_types::core::interner::InternerKey::new(*field_id);
         let field_path = [base_field_id.id()];
         let idx_name = match table.find_single_field_index(&field_path) {
             Some(n) => n,
@@ -238,9 +241,11 @@ pub(super) fn dval_scalar_to_qv(value: &DVal) -> Option<QueryValue> {
         DVal::Null => Some(QueryValue::Null),
         DVal::Bool(b) => Some(QueryValue::Bool(*b)),
         DVal::Int(i) => Some(QueryValue::Int(*i)),
+        DVal::Uint(u) => Some(QueryValue::Big(BigInt::from(*u))),
         DVal::Float(f) => Some(QueryValue::F64(*f)),
         DVal::String(s) => Some(QueryValue::Str(s.clone())),
         DVal::Binary(b) => Some(QueryValue::Bin(b.clone())),
+        DVal::Uint(u) => Some(QueryValue::Big(BigInt::from(*u))),
         _ => None,
     }
 }

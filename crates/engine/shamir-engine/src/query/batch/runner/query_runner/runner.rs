@@ -50,10 +50,6 @@ pub struct QueryRunner<'a> {
     /// Injected `$param` bindings for this execution scope, keyed by
     /// binding slot.
     pub params: &'a TMap<u64, QueryValue>,
-    /// Result row encoding requested by the client. `Name` (default) =
-    /// server de-interns to name-keyed `QueryValue`; `Id` = server
-    /// returns raw id-keyed storage msgpack (client de-interns).
-    pub result_encoding: ResultEncoding,
     /// Shared execution budget, consulted at the existing cooperative
     /// checkpoints and borrowed by every nested `Batch`/`ForEach` body.
     /// The borrow is bounded by this runner's execution lifetime.
@@ -436,7 +432,7 @@ pub(in crate::query::batch) async fn execute_single_impl(
     db_name: &str,
     depth: usize,
     params: &TMap<u64, QueryValue>,
-    result_encoding: ResultEncoding,
+    _result_encoding: ResultEncoding,
     scope: &ExecScope,
 ) -> Result<QueryResult, BatchError> {
     let mut runner = QueryRunner {
@@ -448,7 +444,6 @@ pub(in crate::query::batch) async fn execute_single_impl(
         db_name,
         depth,
         params,
-        result_encoding,
         scope,
         pending_shape: None,
     };
