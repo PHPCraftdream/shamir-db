@@ -76,8 +76,7 @@ fn numeric_decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, Str
 #[test]
 fn captured_named_batch_fixture_is_refused_at_the_typed_ffi_boundary() {
     let request_refusal = numeric_decode::<core::BatchRequest>(LEGACY_NAMED_BATCH_REQUEST)
-        .err()
-        .expect("string batch id / op aliases must not decode");
+        .expect_err("string batch id / op aliases must not decode");
     assert!(
         !request_refusal.is_empty(),
         "the numeric reader reports a concrete refusal"
