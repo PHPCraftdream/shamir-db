@@ -25,6 +25,7 @@ use crate::query::read::{QueryRecord, ReadQuery, Select};
 use crate::table::record_cow::RecordCow;
 use crate::table::tests::write::record_mutation::execution::shared::write_exec_tests::setup_empty_table;
 use shamir_query_builder::write;
+use shamir_query_builder::write::field_dictionary::LocalFieldDictionary;
 use shamir_query_types::batch::ResultEncoding;
 use shamir_query_types::read::{
     AggFunc, AggregateField, FieldId, FieldTarget, IdPath, OutputSlot, SelectItem,
@@ -40,13 +41,26 @@ use shamir_types::types::common::new_map;
 
 /// Insert one record `{ name: "Alice", age: 30, city: "NYC" }` into the
 /// table and return the stored raw bytes (the one-and-only record).
+async fn field_scope(table: &crate::table::TableManager, names: &[&str]) -> LocalFieldDictionary {
+    let interner = table.interner().get().await.unwrap();
+    let mut pairs = Vec::new();
+    for name in names {
+        let key = interner.touch_ind(name).unwrap().into_key();
+        pairs.push((name, FieldId::new(key.id()).expect("nonzero field id")));
+    }
+    table.interner().persist().await.unwrap();
+    LocalFieldDictionary::from_pairs(pairs).unwrap()
+}
+
 async fn insert_alice_and_get_bytes(
     table: &crate::table::TableManager,
     repo: &crate::repo::RepoInstance,
 ) -> bytes::Bytes {
+    let scope = field_scope(table, &["name", "age", "city"]).await;
     let op = write::insert("users")
         .row(mpack!({ "name": "Alice", "age": 30, "city": "NYC" }))
-        .build();
+        .build(&scope)
+        .unwrap();
 
     let owned_op = op.clone();
     let owned_table = table.clone();
@@ -284,10 +298,12 @@ async fn s_read_aggregate_falls_back_to_name() {
     let (table, repo) = setup_empty_table().await;
 
     // Insert two records so the aggregate is non-trivial.
+    let scope = field_scope(&table, &["name", "age"]).await;
     let op = write::insert("users")
         .row(mpack!({ "name": "Alice", "age": 30 }))
         .row(mpack!({ "name": "Bob", "age": 25 }))
-        .build();
+        .build(&scope)
+        .unwrap();
     let owned_op = op.clone();
     let owned_table = table.clone();
     repo.run_implicit_batch_tx(

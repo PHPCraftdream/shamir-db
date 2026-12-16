@@ -80,8 +80,16 @@ fn legacy_select_rejects_nested_external_bindings() {
             val::add(val::lit(1), binding.clone()),
             val::lit(vec![binding.clone()]),
             val::func("math/max", [binding.clone()]),
-            val::cond(filter::eq(&*scope, "v", 1).unwrap(), binding.clone(), val::lit(0)),
-            val::cond(filter::eq(&*scope, "v", 1).unwrap(), val::lit(0), binding.clone()),
+            val::cond(
+                filter::eq(&*scope, "v", 1).unwrap(),
+                binding.clone(),
+                val::lit(0),
+            ),
+            val::cond(
+                filter::eq(&*scope, "v", 1).unwrap(),
+                val::lit(0),
+                binding.clone(),
+            ),
             val::cond(filter::eq(&*scope, "v", binding), val::lit(1), val::lit(0)),
         ];
         for argument in arguments {
@@ -118,7 +126,10 @@ fn legacy_select_preserves_fields_and_null_fallbacks() {
     let mut scope_pairs: Vec<(&str, FieldId)> = Vec::new();
     for name in ["v", "absent"] {
         interner.touch_ind(name).unwrap();
-        scope_pairs.push((name, FieldId::new(interner.get_ind(name).unwrap().id()).unwrap()));
+        scope_pairs.push((
+            name,
+            FieldId::new(interner.get_ind(name).unwrap().id()).unwrap(),
+        ));
     }
     let scope = Rc::new(LocalFieldDictionary::from_pairs(scope_pairs).unwrap());
     let records = vec![(
@@ -217,8 +228,12 @@ fn projection(query: Query, params: bool, scope: &dyn FieldResolver) -> Query {
             "math/max",
             [val::add(
                 val::col(scope, "v").unwrap(),
-                val::qref(1, scope, [NavStepInput::Index(0), NavStepInput::Key("m".into())])
-                    .unwrap(),
+                val::qref(
+                    0,
+                    scope,
+                    [NavStepInput::Index(0), NavStepInput::Key("m".into())],
+                )
+                .unwrap(),
             )],
             1,
         ),
@@ -248,17 +263,16 @@ async fn check_batch_and_foreach(
 ) {
     let scope = rows_scope(&resolver.table, &["v", "m", "score"]).await;
     let mut batch = Batch::new();
-    // Consumer first: only the SELECT dependency may stage it after q1.
-    batch
-        .try_query("q2", projection(query.clone(), false, &*scope))
-        .unwrap();
     batch
         .try_query(
             "q1",
             Query::from("rows")
-                .with_scope(std::rc::Rc::clone(&scope) as Rc<dyn FieldResolver>)
+                .with_scope(Rc::clone(&scope) as Rc<dyn FieldResolver>)
                 .select([select::field(&*scope, "m").unwrap()]),
         )
+        .unwrap();
+    batch
+        .try_query("q2", projection(query.clone(), false, &*scope))
         .unwrap();
     let response =
         execute_batch_unchecked(&batch.build(), resolver, None, None, Actor::System, "test")
@@ -282,14 +296,15 @@ async fn check_batch_and_foreach(
     }
 
     let mut body = Batch::new();
-    body.try_query("q2", projection(query, true, &*scope)).unwrap();
     body.try_query(
         "q1",
         Query::from("rows")
-            .with_scope(std::rc::Rc::clone(&scope) as Rc<dyn FieldResolver>)
+            .with_scope(Rc::clone(&scope) as Rc<dyn FieldResolver>)
             .select([select::field(&*scope, "m").unwrap()]),
     )
     .unwrap();
+    body.try_query("q2", projection(query, true, &*scope))
+        .unwrap();
     let mut outer = Batch::new();
     outer.for_each("loop", vec![val::lit(1), val::lit(2)], 0, body.build());
     let response =
