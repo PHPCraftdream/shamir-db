@@ -3,6 +3,7 @@
 
 use shamir_collections::TFxMap;
 
+use shamir_query_types::read::{FieldId, FieldTarget, IdPath};
 use shamir_tx::predicate_set::PredicateDep;
 use shamir_tx::repo_tx_gate::{CommitWriteRecord, TableWriteFootprint};
 use shamir_tx::IsolationLevel;
@@ -13,6 +14,11 @@ use crate::table::TableConfig;
 use crate::tx::CommitError;
 
 use super::helpers::{make_repo, test_posting_key};
+
+/// One-segment numeric `FieldTarget::Source` from a fixture interner id.
+fn one_segment_field_target(id: u64) -> FieldTarget {
+    FieldTarget::Source(IdPath::new(vec![FieldId::new(id).unwrap()]).unwrap())
+}
 
 /// A Serializable read_tx with WHERE on a sorted-indexed field records
 /// an IndexRange predicate. Concurrent insert into that range aborts.
@@ -59,7 +65,7 @@ async fn ssi_phantom_indexed_range_aborts_second_commit() {
 
     // Execute a query with WHERE age >= 30 under tx2.
     let filter = crate::query::filter::Filter::Gte {
-        field: vec!["age".into()],
+        field: one_segment_field_target(age_ind.id()),
         value: crate::query::filter::FilterValue::Int(30),
     };
     let query = crate::query::read::ReadQuery::new("users").filter(filter);
@@ -134,7 +140,7 @@ async fn ssi_phantom_between_range_aborts() {
     gate.publish_committed_max(tx1_commit_v);
 
     let filter = crate::query::filter::Filter::Between {
-        field: vec!["age".into()],
+        field: one_segment_field_target(age_ind.id()),
         from: crate::query::filter::FilterValue::Int(10),
         to: crate::query::filter::FilterValue::Int(20),
     };
@@ -196,7 +202,7 @@ async fn ssi_phantom_disjoint_indexed_ranges_both_commit() {
     gate.publish_committed_max(tx1_commit_v);
 
     let filter = crate::query::filter::Filter::Lt {
-        field: vec!["age".into()],
+        field: one_segment_field_target(age_ind.id()),
         value: crate::query::filter::FilterValue::Int(30),
     };
     let query = crate::query::read::ReadQuery::new("users").filter(filter);
@@ -227,6 +233,7 @@ async fn ssi_phantom_no_index_records_table_scan_and_aborts() {
 
     let interner = tbl.interner().get().await.unwrap();
     // No sorted index registered for "age".
+    let age_ind = interner.touch_ind("age").unwrap().into_key();
 
     let (mut tx2, _g2) = repo.begin_tx(IsolationLevel::Serializable).await.unwrap();
 
@@ -248,7 +255,7 @@ async fn ssi_phantom_no_index_records_table_scan_and_aborts() {
     gate.publish_committed_max(tx1_commit_v);
 
     let filter = crate::query::filter::Filter::Gte {
-        field: vec!["age".into()],
+        field: one_segment_field_target(age_ind.id()),
         value: crate::query::filter::FilterValue::Int(18),
     };
     let query = crate::query::read::ReadQuery::new("users").filter(filter);

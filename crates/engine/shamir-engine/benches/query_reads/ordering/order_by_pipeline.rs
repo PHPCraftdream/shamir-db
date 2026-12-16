@@ -56,6 +56,7 @@ use shamir_engine::query::read::{
     OrderBy, OrderByItem, OrderDirection, Pagination, Select, SelectItem,
 };
 use shamir_funclib::scalar_resolver::ScalarResolver;
+use shamir_query_types::read::{FieldId, FieldTarget, IdPath};
 use shamir_types::core::interner::{Interner, InternerKey, TouchInd};
 use shamir_types::types::common::new_map_wc;
 use shamir_types::types::record_id::RecordId;
@@ -65,6 +66,15 @@ fn touch(interner: &Interner, s: &str) -> InternerKey {
     match interner.touch_ind(s).unwrap() {
         TouchInd::Exists(k) | TouchInd::New(k) => k,
     }
+}
+
+fn fid(interner: &Interner, name: &str) -> FieldId {
+    FieldId::new(interner.touch_ind(name).unwrap().into_key().id())
+        .expect("interner ids are nonzero")
+}
+
+fn field(interner: &Interner, name: &str) -> FieldTarget {
+    FieldTarget::Source(IdPath::new(vec![fid(interner, name)]).expect("paths are nonempty"))
 }
 
 /// Build one record: `{ id, name, email, score, active, created_at }`.
@@ -130,7 +140,7 @@ fn main() {
 
     let order_by_score = OrderBy {
         items: vec![OrderByItem {
-            field: vec!["score".to_string()],
+            field: field(&interner, "score"),
             direction: OrderDirection::Asc,
             nulls: None,
         }],
@@ -138,7 +148,7 @@ fn main() {
 
     let order_by_email = OrderBy {
         items: vec![OrderByItem {
-            field: vec!["email".to_string()],
+            field: field(&interner, "email"),
             direction: OrderDirection::Asc,
             nulls: None,
         }],
@@ -208,14 +218,14 @@ fn main() {
 
     let order_by_id = OrderBy {
         items: vec![OrderByItem {
-            field: vec!["id".to_string()],
+            field: field(&interner, "id"),
             direction: OrderDirection::Asc,
             nulls: None,
         }],
     };
     let order_by_active = OrderBy {
         items: vec![OrderByItem {
-            field: vec!["active".to_string()],
+            field: field(&interner, "active"),
             direction: OrderDirection::Asc,
             nulls: None,
         }],
@@ -223,12 +233,12 @@ fn main() {
     let order_by_multi = OrderBy {
         items: vec![
             OrderByItem {
-                field: vec!["active".to_string()],
+                field: field(&interner, "active"),
                 direction: OrderDirection::Asc,
                 nulls: None,
             },
             OrderByItem {
-                field: vec!["email".to_string()],
+                field: field(&interner, "email"),
                 direction: OrderDirection::Asc,
                 nulls: None,
             },

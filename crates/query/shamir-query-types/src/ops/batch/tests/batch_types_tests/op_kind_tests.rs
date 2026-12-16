@@ -2,10 +2,20 @@
 
 use serde::Serialize;
 use serde_json::{json, Value};
+use shamir_collections::TMap;
 
 use super::{op_kind, OpKind, ALL};
 use crate::admin::shape_stats::{ListShapeStatsReq, ResetShapeStatsReq};
-use crate::batch::BatchOp;
+use crate::admin::{
+    AddSchemaRuleOp, ConstraintsDto, CreateIndexOp, FieldRuleDto, RemoveSchemaRuleOp,
+    SetTableSchemaOp,
+};
+use crate::batch::{BatchLimits, BatchOp, BatchRequest, ForEachOp, ResultEncoding};
+use crate::filter::{FieldId, Filter, FilterValue};
+use crate::read::{BindingSlot, FieldTarget, IdPath, ReadQuery};
+use crate::wire::codec::{wire_decode, wire_encode};
+use crate::write::{DVal, DeleteOp, SetOp, UpdateOp};
+use crate::TableRef;
 
 // Wire-format round-trip test: a query builder would bypass the wire shapes under test.
 fn fixture(kind: OpKind, key: &str) -> Value {
@@ -132,18 +142,14 @@ fn fixture(kind: OpKind, key: &str) -> Value {
         OpKind::ListValidators => json!({
             "db": "db"
         }),
-        OpKind::SetTableSchema => json!({
-            "schema": []
-        }),
-        OpKind::AddSchemaRule => json!({
-            "rule": {
-                "path": ["name"],
-                "type": "string"
-            }
-        }),
-        OpKind::RemoveSchemaRule => json!({
-            "path": ["name"]
-        }),
+        // Schema DDL ops retired the named channel: their payloads nest
+        // `FieldRuleDto` / `IdPath`, both of which refuse the named wire
+        // outright, so they must only ever round-trip through
+        // `numeric_typed_fixture`. There is deliberately NO named positive
+        // here; a named decode attempt fails loudly instead.
+        OpKind::SetTableSchema | OpKind::AddSchemaRule | OpKind::RemoveSchemaRule => {
+            unreachable!("schema DDL ops round-trip via numeric_typed_fixture only")
+        }
         OpKind::RenameFunctionFolder => json!({
             "to": ["renamed"]
         }),
@@ -416,24 +422,152 @@ fn variant_kind(op: &BatchOp) -> OpKind {
     }
 }
 
+/// Kinds whose payloads retired the named wire channel: their round trip is
+/// asserted on the numeric wire with typed ops instead of a raw named map.
+fn numeric_typed_fixture(kind: OpKind) -> Option<BatchOp> {
+    let id1 = FieldId::new(1).unwrap();
+    let mut value_map = TMap::default();
+    value_map.insert(id1, DVal::Int(1));
+    Some(match kind {
+        OpKind::Insert => BatchOp::Insert(crate::write::InsertOp {
+            insert_into: TableRef::new("x"),
+            records_idmsgpack: Vec::new(),
+            select: None,
+            on_conflict: None,
+        }),
+        OpKind::CreateIndex => BatchOp::CreateIndex(CreateIndexOp {
+            create_index: "idx".into(),
+            table: "users".into(),
+            fields: vec![IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap()],
+            unique: false,
+            sorted: false,
+            repo: String::new(),
+            index_type: None,
+            fts_tokenizer: None,
+            fts_language: None,
+            functional_op: None,
+            functional_args: None,
+            vector_dim: None,
+            vector_metric: None,
+            vector_quantization: None,
+            include: Vec::new(),
+            if_not_exists: false,
+        }),
+        OpKind::Read => BatchOp::Read(ReadQuery::new("x")),
+        OpKind::Update => BatchOp::Update(UpdateOp {
+            update: TableRef::new("x"),
+            where_clause: Some(Filter::Eq {
+                field: FieldTarget::Source(IdPath::new(vec![id1]).unwrap()),
+                value: FilterValue::Int(1),
+            }),
+            set: DVal::Map(value_map),
+            select: None,
+            expected_version: None,
+        }),
+        OpKind::Delete => BatchOp::Delete(DeleteOp {
+            delete_from: TableRef::new("x"),
+            where_clause: Filter::Eq {
+                field: FieldTarget::Source(IdPath::new(vec![id1]).unwrap()),
+                value: FilterValue::Int(1),
+            },
+            select: None,
+            expected_version: None,
+        }),
+        OpKind::Set => BatchOp::Set(SetOp {
+            set: TableRef::new("x"),
+            key: DVal::String("key".into()),
+            value: DVal::Map(value_map),
+        }),
+        OpKind::ForEach => BatchOp::ForEach(ForEachOp {
+            over: FilterValue::Array(vec![]),
+            bind_row: BindingSlot(0),
+            batch: BatchRequest {
+                id: 1,
+                name: None,
+                transactional: false,
+                isolation: None,
+                visibility_wait: None,
+                durability: None,
+                index_visibility: None,
+                queries: TMap::default(),
+                return_all: true,
+                return_only: None,
+                limits: BatchLimits::default(),
+                interner_epochs: TMap::default(),
+                result_encoding: ResultEncoding::default(),
+            },
+        }),
+        OpKind::SetTableSchema => BatchOp::SetTableSchema(SetTableSchemaOp {
+            set_table_schema: "users".into(),
+            repo: "main".into(),
+            schema: vec![FieldRuleDto {
+                path: IdPath::new(vec![id1]).unwrap(),
+                r#type: "string".into(),
+                constraints: ConstraintsDto::default(),
+                keyset_safe: false,
+            }],
+            expected_version: None,
+        }),
+        OpKind::AddSchemaRule => BatchOp::AddSchemaRule(AddSchemaRuleOp {
+            add_schema_rule: "users".into(),
+            repo: "main".into(),
+            rule: FieldRuleDto {
+                path: IdPath::new(vec![id1]).unwrap(),
+                r#type: "string".into(),
+                constraints: ConstraintsDto::default(),
+                keyset_safe: false,
+            },
+        }),
+        OpKind::RemoveSchemaRule => BatchOp::RemoveSchemaRule(RemoveSchemaRuleOp {
+            remove_schema_rule: "users".into(),
+            repo: "main".into(),
+            path: IdPath::new(vec![id1]).unwrap(),
+        }),
+        _ => return None,
+    })
+}
+
 #[test]
 fn every_discriminator_decodes_and_round_trips_its_variant() {
     for &(key, kind) in ALL {
         assert_eq!(op_kind(key), Some(kind), "lookup for {key}");
-        if kind == OpKind::Insert {
-            continue;
-        }
-        let wire = fixture(kind, key);
-        let bytes = rmp_serde::to_vec_named(&wire).unwrap();
-        let op: BatchOp =
-            rmp_serde::from_slice(&bytes).unwrap_or_else(|error| panic!("{key}: {error}"));
+        let op = if let Some(typed) = numeric_typed_fixture(kind) {
+            let bytes = wire_encode(&typed).unwrap();
+            let decoded: BatchOp = wire_decode(&bytes)
+                .unwrap_or_else(|error| panic!("numeric round-trip {key}: {error}"));
+            assert_eq!(decoded, typed, "numeric round-trip payload {key}");
+            decoded
+        } else {
+            let wire = fixture(kind, key);
+            let bytes = rmp_serde::to_vec_named(&wire).unwrap();
+            let op: BatchOp =
+                rmp_serde::from_slice(&bytes).unwrap_or_else(|error| panic!("{key}: {error}"));
+            let encoded = rmp_serde::to_vec_named(&op).unwrap();
+            let decoded: BatchOp = rmp_serde::from_slice(&encoded)
+                .unwrap_or_else(|error| panic!("round-trip {key}: {error}"));
+            assert_eq!(decoded, op, "round-trip payload {key}");
+            op
+        };
         assert_eq!(variant_kind(&op), kind, "wire discriminator {key}");
-        let encoded = rmp_serde::to_vec_named(&op).unwrap();
-        let decoded: BatchOp = rmp_serde::from_slice(&encoded)
-            .unwrap_or_else(|error| panic!("round-trip {key}: {error}"));
-        assert_eq!(variant_kind(&decoded), kind, "round-trip variant {key}");
-        assert_eq!(decoded, op, "round-trip payload {key}");
     }
+}
+
+/// The ForEach positive fixture above carries a nested [`BatchRequest`]
+/// whose `name` is local-only (`skip_serializing` + `reject_wire_name` in
+/// `batch_request.rs`): the numeric round-trip must succeed WITHOUT the
+/// forbidden wire `name` key and decode back with `name == None`.
+#[test]
+fn for_each_numeric_batch_request_round_trips_without_local_only_name() {
+    let op = numeric_typed_fixture(OpKind::ForEach).unwrap();
+    let bytes = wire_encode(&op).expect("numeric encoding of ForEach must succeed");
+    let decoded: BatchOp = wire_decode(&bytes).expect("numeric decoding of ForEach must succeed");
+    let BatchOp::ForEach(loop_op) = decoded else {
+        panic!("expected BatchOp::ForEach, got {decoded:?}");
+    };
+    assert_eq!(
+        loop_op.batch.name, None,
+        "local-only debug name must never travel the numeric wire"
+    );
 }
 
 /// Malformed-wire cases: the raw map IS the subject under test, so these
@@ -453,6 +587,86 @@ impl Serialize for RawMap {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_map(self.0.iter().map(|(k, v)| (k, v)))
     }
+}
+
+/// Named-channel refusals for the schema DDL ops moved to the numeric
+/// typed fixture above: their payloads nest `FieldRuleDto` / `IdPath`, and
+/// both types refuse the named channel outright (compile-level guards in
+/// `admin/types/db/schema_ops.rs` and `read/core/field_path.rs`), so the
+/// named serializers/deserializers must fail, not silently succeed.
+#[test]
+fn add_schema_rule_named_channel_is_refused() {
+    let op = numeric_typed_fixture(OpKind::AddSchemaRule).unwrap();
+    let error =
+        rmp_serde::to_vec_named(&op).expect_err("named encoding of AddSchemaRule must be refused");
+    assert!(
+        error
+            .to_string()
+            .contains("FieldRuleDto requires numeric wire encoding"),
+        "unexpected error: {error}"
+    );
+    let error = decode_malformed(&json!({
+        "add_schema_rule": "users",
+        "repo": "main",
+        "rule": { "path": [1], "type": "string" }
+    }))
+    .expect_err("named decoding of AddSchemaRule must be refused");
+    assert!(
+        error
+            .to_string()
+            .contains("FieldRuleDto requires numeric wire decoding"),
+        "unexpected error: {error}"
+    );
+}
+
+#[test]
+fn set_table_schema_named_channel_is_refused() {
+    let op = numeric_typed_fixture(OpKind::SetTableSchema).unwrap();
+    let error =
+        rmp_serde::to_vec_named(&op).expect_err("named encoding of SetTableSchema must be refused");
+    assert!(
+        error
+            .to_string()
+            .contains("FieldRuleDto requires numeric wire encoding"),
+        "unexpected error: {error}"
+    );
+    let error = decode_malformed(&json!({
+        "set_table_schema": "users",
+        "repo": "main",
+        "schema": [{ "path": [1], "type": "string" }]
+    }))
+    .expect_err("named decoding of SetTableSchema must be refused");
+    assert!(
+        error
+            .to_string()
+            .contains("FieldRuleDto requires numeric wire decoding"),
+        "unexpected error: {error}"
+    );
+}
+
+#[test]
+fn remove_schema_rule_named_channel_is_refused() {
+    let op = numeric_typed_fixture(OpKind::RemoveSchemaRule).unwrap();
+    let error = rmp_serde::to_vec_named(&op)
+        .expect_err("named encoding of RemoveSchemaRule must be refused");
+    assert!(
+        error
+            .to_string()
+            .contains("FieldId requires numeric wire encoding"),
+        "unexpected error: {error}"
+    );
+    let error = decode_malformed(&json!({
+        "remove_schema_rule": "users",
+        "repo": "main",
+        "path": [1]
+    }))
+    .expect_err("named decoding of RemoveSchemaRule must be refused");
+    assert!(
+        error
+            .to_string()
+            .contains("FieldId requires numeric wire decoding"),
+        "unexpected error: {error}"
+    );
 }
 
 #[test]

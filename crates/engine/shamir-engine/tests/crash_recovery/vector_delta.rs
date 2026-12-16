@@ -1,6 +1,8 @@
 //! Split out of `tests/crash_recovery.rs` (layout sweep Q2); bodies moved verbatim,
 //! root harness items reached via `super::`.
 
+use shamir_query_types::read::{FieldId, IdPath};
+
 use super::*;
 
 // ---------------------------------------------------------------------------
@@ -34,11 +36,13 @@ const CHILD_SENTINEL_VEC: &str = "SHAMIR_TEST_CRASH_CHILD_VEC";
 /// the FTS index the other scenarios create on `docs`.
 const TABLE_VEC: &str = "vecs";
 
-fn vector_index_op() -> CreateIndexOp {
+fn vector_index_op(emb_id: u64) -> CreateIndexOp {
+    let embedding = FieldId::new(emb_id).expect("nonzero field id");
+    let path = IdPath::new(vec![embedding]).expect("nonempty field path");
     CreateIndexOp {
         create_index: "vec_idx".into(),
         table: TABLE_VEC.into(),
-        fields: vec![vec!["embedding".into()]],
+        fields: vec![path],
         unique: false,
         sorted: false,
         repo: "main".into(),
@@ -88,9 +92,8 @@ async fn open_repo_vec(path: &Path) -> RepoInstance {
 async fn run_child_scenario_vec(path: PathBuf) {
     let repo = open_repo_vec(&path).await;
     let tbl = repo.get_table(TABLE_VEC).await.unwrap();
-    tbl.create_index_v2(&vector_index_op()).await.unwrap();
-
     let emb_id = field_id(&repo, &tbl, "embedding").await;
+    tbl.create_index_v2(&vector_index_op(emb_id)).await.unwrap();
 
     let (mut tx, guard) = repo.begin_tx(IsolationLevel::Snapshot).await.unwrap();
     tbl.insert_tx(&vec_record(emb_id, &[1.0, 0.0, 0.0]), Some(&mut tx))

@@ -1,8 +1,12 @@
+use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use shamir_query_builder::write::field_dictionary::LocalFieldDictionary;
 use shamir_query_types::admin::FkAction;
+use shamir_query_types::read::FieldId;
 use shamir_types::access::Actor;
+use shamir_types::core::interner::TouchInd;
 use shamir_types::types::record_id::RecordId;
 use smallvec::smallvec;
 
@@ -124,6 +128,29 @@ impl BatchResolver for RaceInjectingResolver {
                 shamir_storage::error::DbError::NotFound(format!("repo '{}' not found", self.repo))
             })
     }
+}
+
+/// Touch `fields` into the repo interner (idempotent) and build a
+/// dictionary scope for lowering textual doc/filter keys to FK1 field IDs.
+/// Local to this module (mirrors `actions/support.rs::make_scope`) so the
+/// barrier tests keep a self-contained resolver helper.
+pub(super) async fn make_scope(
+    resolver: &RaceInjectingResolver,
+    table: &str,
+    fields: &[&str],
+) -> Rc<LocalFieldDictionary> {
+    let tbl = resolver.db.get_table(&resolver.repo, table).await.unwrap();
+    let interner = tbl.interner().get().await.unwrap();
+    let mut pairs = Vec::with_capacity(fields.len());
+    for name in fields {
+        let id = match interner.touch_ind(*name).unwrap() {
+            TouchInd::Exists(k) | TouchInd::New(k) => k.id(),
+        };
+        let fid = FieldId::new(id).expect("nonzero field id");
+        pairs.push((*name, fid));
+    }
+    tbl.interner().persist().await.unwrap();
+    Rc::new(LocalFieldDictionary::from_pairs(pairs).unwrap())
 }
 
 /// Build a parent/child test environment with a bound FK (`on_delete` per

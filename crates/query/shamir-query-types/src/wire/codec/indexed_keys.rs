@@ -87,10 +87,36 @@ impl<M: SerializeMap> SerializeMap for IndexedMap<M> {
         self.0.end()
     }
 }
-/// Writes struct fields under consecutive numeric keys, accounting for skipped fields.
-/// `M` is the underlying map serializer state; `next` is the declaration index.
+/// Declared field-name -> wire slot table for `BatchRequest`. Its `name`
+/// member carries unconditional `#[serde(skip_serializing)]`, so Serde never
+/// calls `skip_field` for it and sequential numbering would shift every later
+/// field; the table pins each field to its declaration slot instead.
+const BATCH_REQUEST_SLOTS: &[(&str, u64)] = &[
+    ("id", 0),
+    ("name", 1),
+    ("transactional", 2),
+    ("isolation", 3),
+    ("durability", 4),
+    ("index_visibility", 5),
+    ("visibility_wait", 6),
+    ("queries", 7),
+    ("return_all", 8),
+    ("return_only", 9),
+    ("limits", 10),
+    ("interner_epochs", 11),
+    ("result_encoding", 12),
+];
+
+/// Streams struct fields as numeric-keyed map entries through the wrapped
+/// serializer. The map header uses the serializer-provided `len` contract
+/// (the count of fields actually written, since Serde never invokes
+/// `serialize_field` for skipped fields), and each entry is written as it
+/// arrives. Declaration slots come from `BATCH_REQUEST_SLOTS` for
+/// `BatchRequest` (whose skipped `name` field never reaches `skip_field`);
+/// other structs fall back to sequential numbering advanced by `skip_field`.
 pub struct IndexedStruct<M> {
     map: M,
+    slots: Option<&'static [(&'static str, u64)]>,
     next: u64,
 }
 impl<M: SerializeMap> SerializeStruct for IndexedStruct<M> {
@@ -98,11 +124,28 @@ impl<M: SerializeMap> SerializeStruct for IndexedStruct<M> {
     type Error = M::Error;
     fn serialize_field<T: Serialize + ?Sized>(
         &mut self,
-        _: &'static str,
+        name: &'static str,
         value: &T,
     ) -> Result<(), M::Error> {
-        let index = self.next;
-        self.next += 1;
+        let index = match self.slots.and_then(|slots| {
+            slots
+                .iter()
+                .find(|(field, _)| *field == name)
+                .map(|(_, slot)| *slot)
+        }) {
+            Some(slot) => slot,
+            None if self.slots.is_none() => {
+                let index = self.next;
+                self.next += 1;
+                index
+            }
+            None => {
+                return Err(ser::Error::custom(format_args!(
+                    "unknown field `{}` for `BatchRequest` indexed slot table",
+                    name
+                )));
+            }
+        };
         self.map.serialize_entry(&index, &IndexedValue(value))
     }
     fn skip_field(&mut self, _: &'static str) -> Result<(), M::Error> {
@@ -287,11 +330,17 @@ impl<S: Serializer> Serializer for IndexedKeys<S> {
     }
     fn serialize_struct(
         self,
-        _: &'static str,
+        name: &'static str,
         len: usize,
     ) -> Result<Self::SerializeStruct, S::Error> {
+        let slots = if name == "BatchRequest" {
+            Some(BATCH_REQUEST_SLOTS)
+        } else {
+            None
+        };
         Ok(IndexedStruct {
             map: self.0.serialize_map(Some(len))?,
+            slots,
             next: 0,
         })
     }

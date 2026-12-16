@@ -1,6 +1,7 @@
 use bytes::Bytes;
 
 use shamir_query_types::batch::BatchError;
+use shamir_query_types::read::FieldId;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::{InnerValue, QueryValue};
 
@@ -213,6 +214,17 @@ fn replace_field(
 }
 
 pub(super) async fn field_is_nullable(table: &TableManager, field: &str) -> bool {
+    let view = match table.interner_read_view().await {
+        Ok(v) => v,
+        Err(_) => return false,
+    };
+    let field_id = match view.get_ind(field) {
+        Some(key) => FieldId::new(key.id()),
+        None => None,
+    };
+    let Some(field_id) = field_id else {
+        return false;
+    };
     let bindings = table.validator_bindings();
     let registry = match table.validator_registry_ref() {
         Some(r) => r,
@@ -224,7 +236,7 @@ pub(super) async fn field_is_nullable(table: &TableManager, field: &str) -> bool
             Some(v) => v,
             None => continue,
         };
-        if let Some(nullable) = validator.nullable_for_field(field) {
+        if let Some(nullable) = validator.nullable_for_field(field_id) {
             return nullable;
         }
     }

@@ -1,12 +1,17 @@
 //! Per-call interactive deadlines and caller-owned rollback compatibility.
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use shamir_query_builder::batch::Batch;
-use shamir_query_builder::write::{doc, insert};
-use shamir_query_builder::Query;
+use shamir_query_builder::dict::FieldResolver;
+use shamir_query_builder::query::Query;
+use shamir_query_builder::write::{doc, insert, LocalFieldDictionary};
 use shamir_query_types::batch::BatchLimits;
+use shamir_query_types::read::{FieldId, OpSlot, QueryRecord};
 use shamir_types::access::Actor;
+use shamir_types::core::interner::{InternerKey, TouchInd};
+use shamir_types::record_view::RecordView;
 
 use crate::query::batch::interactive_tx::execute_in_open_tx_with_scope;
 use crate::query::batch::{
@@ -39,6 +44,44 @@ impl BatchResolver for TxTestResolver {
     }
 }
 
+// ── field-id dictionary scope ───────────────────────────────────────
+
+/// Interner-backed dictionary for the REAL `users` table: touch/persist the
+/// `name` spelling and publish its interner key id as the [`FieldId`] scope,
+/// so the built records carry IDs that match the table's published
+/// dictionary (the write boundary refuses unregistered IDs).
+async fn users_interner_scope(repo: &RepoInstance) -> Rc<LocalFieldDictionary> {
+    let tbl = repo.get_table("users").await.unwrap();
+    let interner = tbl.interner().get().await.unwrap();
+    let mut dict = LocalFieldDictionary::new();
+    let id = match interner.touch_ind("name").unwrap() {
+        TouchInd::Exists(k) | TouchInd::New(k) => k.id(),
+    };
+    dict.touch("name", FieldId::new(id).expect("interner ids are nonzero"))
+        .unwrap();
+    tbl.interner().persist().await.unwrap();
+    Rc::new(dict)
+}
+
+// `Batch::build` negotiates `ResultEncoding::Id`, so read rows arrive as
+// `QueryRecord::IdBytes` — opaque id-keyed msgpack; the named getters read
+// name-keyed rows and would return `None` on every ID row. Decode through
+// the real [`RecordView`] and look `name` up by its actual [`FieldId`] from
+// the same interner-backed scope that built the request.
+fn id_row_name(record: &QueryRecord, scope: &LocalFieldDictionary) -> Option<String> {
+    let name_id = scope
+        .field("name")
+        .expect("name must resolve in the interner-backed scope")
+        .get();
+    match record {
+        QueryRecord::IdBytes(bytes) => {
+            let view = RecordView::new(bytes).expect("IdBytes row must be valid id-keyed msgpack");
+            view.get_str(InternerKey::new(name_id)).map(str::to_owned)
+        }
+        other => panic!("ResultEncoding::Id rows must be QueryRecord::IdBytes, got {other:?}"),
+    }
+}
+
 #[tokio::test]
 async fn fast_interactive_batch_keeps_tx_usable_and_rollback_discards_writes() {
     let repo = RepoInstance::from_factory(
@@ -49,16 +92,20 @@ async fn fast_interactive_batch_keeps_tx_usable_and_rollback_discards_writes() {
     .await
     .unwrap();
     let resolver = TxTestResolver { repo: repo.clone() };
+    let scope = users_interner_scope(&repo).await;
     let (mut tx, guard) = open_interactive_tx(&repo.core, shamir_tx::IsolationLevel::Snapshot)
         .await
         .unwrap();
 
     let mut batch = Batch::new();
     batch.limits(BatchLimits::default());
-    batch.insert(
-        "ins",
-        insert("users").row(doc().set("name", "alice").unwrap()),
-    );
+    let ins = batch
+        .try_insert(
+            "ins",
+            insert("users").row(doc().set("name", "alice").unwrap()),
+            scope.as_ref(),
+        )
+        .unwrap();
     let request = batch.build();
     let response = execute_in_open_tx(
         &request,
@@ -72,10 +119,15 @@ async fn fast_interactive_batch_keeps_tx_usable_and_rollback_discards_writes() {
     .await
     .unwrap();
     assert!(response.transaction.is_none(), "EXECUTE must not commit");
-    assert_eq!(response.results["ins"].records.len(), 1);
+    assert_eq!(response.results[&OpSlot(ins.slot())].records.len(), 1);
 
     let mut batch = Batch::new();
-    batch.query("rows", Query::from("users"));
+    let rows = batch
+        .try_query(
+            "rows",
+            Query::from("users").with_scope(Rc::clone(&scope) as Rc<dyn FieldResolver>),
+        )
+        .unwrap();
     let request = batch.build();
     let response = execute_in_open_tx(
         &request,
@@ -89,10 +141,10 @@ async fn fast_interactive_batch_keeps_tx_usable_and_rollback_discards_writes() {
     .await
     .unwrap();
     assert!(response.transaction.is_none(), "the same tx stays open");
-    assert_eq!(response.results["rows"].records.len(), 1);
+    assert_eq!(response.results[&OpSlot(rows.slot())].records.len(), 1);
     assert_eq!(
-        response.results["rows"].records[0].get_value_str("name"),
-        Some("alice")
+        id_row_name(&response.results[&OpSlot(rows.slot())].records[0], &scope),
+        Some("alice".to_owned())
     );
 
     let (mut observer, observer_guard) =
@@ -110,7 +162,7 @@ async fn fast_interactive_batch_keeps_tx_usable_and_rollback_discards_writes() {
     )
     .await
     .unwrap();
-    assert!(response.results["rows"].records.is_empty());
+    assert!(response.results[&OpSlot(rows.slot())].records.is_empty());
     drop(observer);
     drop(observer_guard);
 
@@ -133,7 +185,7 @@ async fn fast_interactive_batch_keeps_tx_usable_and_rollback_discards_writes() {
     .await
     .unwrap();
     assert!(
-        response.results["rows"].records.is_empty(),
+        response.results[&OpSlot(rows.slot())].records.is_empty(),
         "caller rollback must leave no visible writes",
     );
     drop(observer);
@@ -154,16 +206,20 @@ async fn expired_interactive_deadline_returns_timeout_and_allows_caller_rollback
     .await
     .unwrap();
     let resolver = TxTestResolver { repo: repo.clone() };
+    let scope = users_interner_scope(&repo).await;
     let (mut tx, guard) = open_interactive_tx(&repo.core, shamir_tx::IsolationLevel::Snapshot)
         .await
         .unwrap();
 
     // An earlier successful call has staged a write in the same open tx.
     let mut batch = Batch::new();
-    batch.insert(
-        "prior",
-        insert("users").row(doc().set("name", "alice").unwrap()),
-    );
+    let prior = batch
+        .try_insert(
+            "prior",
+            insert("users").row(doc().set("name", "alice").unwrap()),
+            scope.as_ref(),
+        )
+        .unwrap();
     let request = batch.build();
     let response = execute_in_open_tx(
         &request,
@@ -177,13 +233,16 @@ async fn expired_interactive_deadline_returns_timeout_and_allows_caller_rollback
     .await
     .unwrap();
     assert!(response.transaction.is_none());
-    assert_eq!(response.results["prior"].records.len(), 1);
+    assert_eq!(response.results[&OpSlot(prior.slot())].records.len(), 1);
 
     let mut batch = Batch::new();
-    batch.insert(
-        "expired",
-        insert("users").row(doc().set("name", "bob").unwrap()),
-    );
+    let _expired = batch
+        .try_insert(
+            "expired",
+            insert("users").row(doc().set("name", "bob").unwrap()),
+            scope.as_ref(),
+        )
+        .unwrap();
     let request = batch.build();
     // std::Instant is not Tokio's paused clock. Zero Duration guarantees
     // expiration without sleeping, preemption or process-global clock state.
@@ -206,7 +265,12 @@ async fn expired_interactive_deadline_returns_timeout_and_allows_caller_rollback
     // fresh per-call budget can still read the earlier staged write, and the
     // rejected insert has not run. The caller must now roll back the whole tx.
     let mut batch = Batch::new();
-    batch.query("rows", Query::from("users"));
+    let rows = batch
+        .try_query(
+            "rows",
+            Query::from("users").with_scope(Rc::clone(&scope) as Rc<dyn FieldResolver>),
+        )
+        .unwrap();
     let request = batch.build();
     let response = execute_in_open_tx(
         &request,
@@ -220,10 +284,10 @@ async fn expired_interactive_deadline_returns_timeout_and_allows_caller_rollback
     .await
     .unwrap();
     assert!(response.transaction.is_none());
-    assert_eq!(response.results["rows"].records.len(), 1);
+    assert_eq!(response.results[&OpSlot(rows.slot())].records.len(), 1);
     assert_eq!(
-        response.results["rows"].records[0].get_value_str("name"),
-        Some("alice")
+        id_row_name(&response.results[&OpSlot(rows.slot())].records[0], &scope),
+        Some("alice".to_owned())
     );
     drop(tx);
     drop(guard);
@@ -245,7 +309,7 @@ async fn expired_interactive_deadline_returns_timeout_and_allows_caller_rollback
     .unwrap();
     assert!(response.transaction.is_none());
     assert!(
-        response.results["rows"].records.is_empty(),
+        response.results[&OpSlot(rows.slot())].records.is_empty(),
         "caller rollback after timeout must discard earlier staged writes too",
     );
     drop(observer);
