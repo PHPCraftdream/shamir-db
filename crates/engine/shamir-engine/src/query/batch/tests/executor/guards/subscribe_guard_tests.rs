@@ -8,7 +8,7 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::filter;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::write::LocalFieldDictionary;
-use shamir_query_types::filter::{Filter, FilterValue};
+use shamir_query_types::filter::FilterValue;
 use shamir_query_types::read::FieldId;
 use shamir_query_types::TableRef;
 

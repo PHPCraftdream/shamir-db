@@ -6,9 +6,8 @@
 
 use super::*;
 use futures::StreamExt;
-use shamir_query_types::batch::{BatchOp, BatchRequest};
-use shamir_query_types::ops::batch::TransactionStatus;
-use shamir_query_types::ops::write::InsertOp;
+use shamir_query_types::batch::{BatchOp, BatchRequest, TransactionStatus};
+use shamir_query_types::write::InsertOp;
 
 // ============================================================================
 // `when` execution / skip basics

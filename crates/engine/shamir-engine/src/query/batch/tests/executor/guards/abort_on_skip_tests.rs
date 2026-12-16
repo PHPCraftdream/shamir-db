@@ -6,6 +6,7 @@ use shamir_query_builder::batch::{Batch, Isolation};
 use shamir_query_builder::dict::FieldResolver;
 use shamir_query_builder::filter;
 use shamir_query_builder::query::Query;
+use shamir_query_builder::val::NavStepInput;
 use shamir_query_builder::write::{self, doc, LocalFieldDictionary};
 use shamir_query_types::batch::{BatchResponse, TransactionStatus};
 use shamir_query_types::filter::{Filter, FilterValue};
@@ -123,6 +124,19 @@ fn id_row_view(record: &QueryRecord) -> RecordView<'_> {
     }
 }
 
+/// Insert (write) results are `QueryRecord::Inserted`: the `fields` payload
+/// is a name-keyed `QueryValue::Map`, not an id-keyed `RecordView` row, so
+/// read the field straight from the map instead of forcing the id path.
+fn inserted_name(record: &QueryRecord) -> Option<&str> {
+    match record {
+        QueryRecord::Inserted(inserted) => match &inserted.fields {
+            QueryValue::Map(fields) => fields.get("name").and_then(|v| v.as_str()),
+            other => panic!("Inserted fields must be a name-keyed map, got {other:?}"),
+        },
+        other => panic!("insert result must be QueryRecord::Inserted, got {other:?}"),
+    }
+}
+
 /// ID-aware string read: resolve `field` to its real [`FieldId`] via the
 /// interner-backed scope, then read that id-keyed slot from the decoded row.
 fn id_row_str<'a>(
@@ -217,9 +231,13 @@ async fn cascaded_read_dependency_skip_aborts_transaction() {
     let dependent = batch
         .try_query(
             "dependent",
-            Query::from("users")
-                .with_scope(Rc::clone(&scope))
-                .where_eq("name", source.first().field("name")),
+            Query::from("users").with_scope(Rc::clone(&scope)).where_eq(
+                "name",
+                source
+                    .first()
+                    .field(scope.as_ref(), [NavStepInput::Key("name".to_string())])
+                    .expect("field must resolve"),
+            ),
         )
         .unwrap();
     batch.when(&source, false_when(scope.as_ref()));
@@ -279,7 +297,7 @@ async fn nested_batch_and_foreach_abort_preserve_the_exact_token() {
     let loop_entry = outer.for_each(
         "loop",
         FilterValue::Array(vec![FilterValue::Int(1)]),
-        "item",
+        0,
         body.build(),
     );
     outer.after(&loop_entry, &seed);
@@ -432,7 +450,7 @@ async fn run_true_when_case(flag_abort: bool) -> (BatchResponse, Rc<dyn FieldRes
 
     // Compare the complete deterministic response, excluding per-run timings,
     // generated record/request/transaction IDs, MVCC versions, and receipts.
-    response.id = QueryValue::Null;
+    response.id = 0;
     response.execution_time_us = 0;
     if let Some(info) = &mut response.transaction {
         info.tx_id = 0;
@@ -458,6 +476,19 @@ async fn run_true_when_case(flag_abort: bool) -> (BatchResponse, Rc<dyn FieldRes
                         fields.shift_remove("_id");
                     }
                 }
+                // Numeric-row variants carry no `_id` field in their map
+                // payloads (`DVal` maps are `FieldId`-keyed); only the
+                // per-run `RecordId` needs clearing to keep flagged and
+                // unflagged responses comparable.
+                QueryRecord::Full(_, id) => {
+                    *id = None;
+                }
+                QueryRecord::Projection(_, id) => {
+                    *id = None;
+                }
+                QueryRecord::Result(_, id) => {
+                    *id = None;
+                }
                 QueryRecord::Direct(_) | QueryRecord::IdBytes(_) | QueryRecord::TypedReply(_) => {}
             }
         }
@@ -471,15 +502,14 @@ async fn true_condition_commits_with_unflagged_result_parity() {
     let (unflagged, _) = run_true_when_case(false).await;
     assert_eq!(flagged, unflagged);
     assert_eq!(flagged.results[&OpSlot(0)].records.len(), 1);
-    let flagged_view = id_row_view(&flagged.results[&OpSlot(0)].records[0]);
     assert_eq!(
-        id_row_str(&flagged_view, scope.as_ref(), "name"),
+        inserted_name(&flagged.results[&OpSlot(0)].records[0]),
         Some("committed_row")
     );
     assert_eq!(flagged.results[&OpSlot(1)].records.len(), 1);
-    let inserted_view = id_row_view(&flagged.results[&OpSlot(1)].records[0]);
+    let flagged_view = id_row_view(&flagged.results[&OpSlot(1)].records[0]);
     assert_eq!(
-        id_row_str(&inserted_view, scope.as_ref(), "name"),
+        id_row_str(&flagged_view, scope.as_ref(), "name"),
         Some("committed_row")
     );
 }

@@ -2,8 +2,54 @@
 //! paths (`MalformedMarker` refusals), `$param` resolution/error behavior,
 //! nested-marker recursion, and plan-time unknown-alias refusals. Imports
 //! and shared helpers come from the parent module via `use super::*;`.
+//!
+//! FK1 typing: `resolve_write_value` takes TYPED `DVal` operands
+//! (`DVal::Map` keyed by `FieldId`, `DVal::Executable(FilterValue)`), so the
+//! direct resolver unit tests below build `DVal` operands directly — they
+//! never construct name-keyed `QueryValue` marker maps. Malformed *named*
+//! marker refusals (malformed `$fn` payloads, named `Filter` conditions,
+//! named `$ref` markers) are asserted at the CODEC BOUNDARY of
+//! `shamir-query-types` (`read/filter_value_decoder.rs`,
+//! `read/filter/filter_enum/filter_{de,serialize}.rs`): the `DVal` resolver
+//! never performs a named decode, so those payloads can never reach it as
+//! operands.
 
 use super::*;
+
+use shamir_query_types::filter::{FilterExpr, FilterExprOp};
+use shamir_query_types::read::{FieldTarget, IdPath};
+
+// ---------------------------------------------------------------------------
+// Typed-operand helpers (FK1): the resolver unit tests below build `DVal`
+// operands directly — `DVal::Map` keyed by published `FieldId`s and
+// `DVal::Executable` marker payloads. Named decode refusal contracts belong
+// to the codec and are pinned by the `named_decode_refuses_*` tests.
+// ---------------------------------------------------------------------------
+
+/// A nonzero [`FieldId`] interned under `name` in `interner`.
+fn interner_field_id(interner: &Interner, name: &str) -> FieldId {
+    FieldId::new(interner.touch_ind(name).unwrap().into_key().id()).expect("nonzero field id")
+}
+
+/// An ID-keyed `DVal::Map` operand.
+fn dval_map(entries: impl IntoIterator<Item = (FieldId, DVal)>) -> DVal {
+    let mut map = new_map();
+    for (key, value) in entries {
+        map.insert(key, value);
+    }
+    DVal::Map(map)
+}
+
+/// A single-segment `$ref` operand pointing at the field with numeric `id`
+/// (typed: no named decode involved).
+fn field_ref(id: u64) -> FilterValue {
+    FilterValue::FieldRef {
+        path: FieldTarget::Source(
+            IdPath::new(vec![FieldId::new(id).expect("nonzero field id")])
+                .expect("non-empty id path"),
+        ),
+    }
+}
 
 // ============================================================================
 // Malformed marker → hard error, not silent literal pass-through
@@ -18,7 +64,7 @@ use super::*;
 #[tokio::test]
 async fn insert_value_with_query_ref_to_unknown_alias_fails_at_plan_time() {
     let resolver = setup_resolver().await;
-    let orders_scope = table_scope(&resolver, "orders", &["total", "owner"]).await;
+    let orders_scope = table_scope(&resolver, "orders", &["total", "owner", "name"]).await;
 
     let mut b = Batch::new();
     b.id(1);
@@ -57,47 +103,26 @@ async fn insert_value_with_query_ref_to_unknown_alias_fails_at_plan_time() {
     );
 }
 
-/// A malformed marker payload (a `$fn` value that is not a valid `FnCall`
-/// shape — e.g. a bare integer instead of a string/complex-object) must
-/// produce a clear, coded execution-time error rather than being written to
-/// the table as the literal marker map.
-#[tokio::test]
-async fn insert_value_with_malformed_fn_marker_errors_clearly() {
-    let resolver = setup_resolver().await;
-    let orders_scope = table_scope(&resolver, "orders", &["weird"]).await;
-
-    // Craft the malformed `{"$fn": 123}` marker directly as a pre-lowered
-    // `DVal` map keyed by the table interner's ID for the "$fn" spelling, so
-    // the decoded row carries the name-keyed marker map the resolver sees.
-    let orders = resolver
-        .db
-        .get_table(&resolver.repo, "orders")
-        .await
-        .unwrap();
-    let interner = orders.interner().get().await.unwrap();
-    let fn_key = interner.touch_ind("$fn").unwrap().into_key();
-    let fn_id = FieldId::new(fn_key.id()).expect("nonzero field id");
-    let mut malformed_inner = new_map();
-    malformed_inner.insert(fn_id, DVal::Int(123));
-    orders.interner().persist().await.unwrap();
-
-    let mut b = Batch::new();
-    b.id(1);
-    b.try_insert(
-        "make_row",
-        write::insert("orders").row(doc().set_dval("weird", DVal::Map(malformed_inner))),
-        &orders_scope,
-    )
-    .unwrap();
-    let req = b.build();
-
-    let err = execute_batch(&req, &resolver, None, None, Actor::System, "test")
-        .await
-        .expect_err("a malformed $fn marker must error, not silently write the literal map");
+/// CODEC BOUNDARY: a malformed marker payload (a `$fn` value that is not a
+/// valid `FnCall` shape — e.g. a bare integer instead of a string/complex
+/// object) is refused by the NAMED DECODE of `FilterValue` in
+/// `shamir-query-types` (`read/filter_value_decoder.rs`: `invalid $fn: ...`),
+/// NOT by `resolve_write_value` — the resolver receives already-typed
+/// `DVal::Executable` operands, so an undecodable `$fn` payload can never
+/// reach it, let alone be written as the literal marker map.
+#[test]
+fn named_decode_refuses_malformed_fn_marker_payload_at_codec_boundary() {
+    // {"$fn": 123} — a bare integer is not a valid FnCall shape.
+    let bytes = rmp_serde::to_vec_named(&mpack!({"$fn": 123}))
+        .expect("QueryValue named serialization is infallible");
+    let err = rmp_serde::from_slice::<FilterValue>(&bytes).expect_err(
+        "a malformed $fn payload must be refused at the named decode \
+         boundary, not silently accepted as a literal marker map",
+    );
     let msg = err.to_string();
     assert!(
-        msg.contains("malformed_marker") || msg.contains("marker"),
-        "expected a clear malformed-marker error, got: {msg}"
+        msg.contains("$fn"),
+        "expected a clear malformed-$fn decode refusal, got: {msg}"
     );
 }
 
@@ -264,38 +289,43 @@ async fn insert_value_with_top_level_expr_literal_resolves() {
 }
 
 // ============================================================================
-// §2 gap 2a: `$expr`+`$ref` is asymmetric — the named decode path refuses
-// `$ref` markers outright, so an Expr containing $ref fails closed with
-// `MalformedMarker`. Pin this exact error.
+// §2 gap 2a: `$expr`+`$ref` is asymmetric — a typed `DVal::Executable` Expr
+// whose args contain `$ref` FAILS CLOSED in `resolve_write_value` with
+// `MalformedMarker` (the resolver has no per-row record, so the `$ref`
+// operands cannot resolve against the dummy Null record). Pin this exact
+// error on a typed operand.
 // ============================================================================
 
-/// Unit-level: a top-level `$expr` whose args contain `$ref` (a record-field
-/// reference) hard-errors with `WriteValueError::MalformedMarker`. This is the
-/// KNOWN, DOCUMENTED asymmetry: the named msgpack decode refuses `$ref`
-/// markers (`"named field references are not supported"`), so an `Expr`
-/// containing `$ref` cannot even be decoded as a `FilterValue` — the resolver
-/// maps the decode refusal to `MalformedMarker`.
+/// Unit-level (typed operand): a top-level `$expr` whose args contain `$ref`
+/// (a record-field reference) hard-errors with
+/// `WriteValueError::MalformedMarker`. This is the KNOWN, DOCUMENTED
+/// asymmetry: the resolver deliberately has no per-row record at this stage
+/// (the row itself is what's being constructed), so a `$ref` in a write
+/// value cannot resolve and fails closed.
 ///
-/// This is fail-closed (arguably fine — a `$ref` in a write value IS invalid
-/// at this resolution stage since there's no real record yet), but no test
-/// asserted it before. Pinning it makes a future change deliberate and visible.
+/// NOTE on the named path: a NAME-KEYED `$ref` marker can never even become
+/// a `FilterValue` operand — the named decode refuses it outright
+/// ("named field references are not supported"). That refusal is a codec
+/// boundary contract pinned by the sibling overflow module's
+/// `named_decode_refuses_field_ref_marker_at_codec_boundary` test.
 #[test]
 fn resolve_write_value_top_level_expr_with_field_ref_errors() {
     let interner = Interner::new();
     let resolved_refs = new_map();
     let ctx = FilterContext::new(&interner, &resolved_refs);
 
-    // {"$expr": {"op": "add", "args": [{"$ref": ["a"]}, {"$ref": ["b"]}]}}
-    // — both args are $ref, which the named decode refuses outright.
-    let ref_a = mpack!({"$ref": ["a"]});
-    let ref_b = mpack!({"$ref": ["b"]});
-    let value = mpack!({"$expr": {"op": "add", "args": [
-        @ref_a, @ref_b
-    ]}});
+    // $expr(op=add, args=[$ref(a), $ref(b)]) as a TYPED `DVal::Executable`
+    // operand — both args are $ref, which cannot resolve without a record.
+    let value = DVal::Executable(FilterValue::Expr {
+        expr: FilterExpr {
+            op: FilterExprOp::Add,
+            args: vec![field_ref(1), field_ref(2)],
+        },
+    });
     let err = resolve_write_value(&value, &ctx).expect_err(
-        "a top-level $expr containing $ref must error: the named decode path \
-         refuses $ref markers, so the marker cannot be decoded as a FilterValue \
-         and the resolver fails closed",
+        "a top-level $expr containing $ref must error: the resolver has no \
+         per-row record at this stage, so the $ref operands cannot resolve \
+         and the marker fails closed",
     );
     assert!(
         matches!(err, WriteValueError::MalformedMarker(_)),
@@ -305,58 +335,46 @@ fn resolve_write_value_top_level_expr_with_field_ref_errors() {
 
 // ============================================================================
 // §2 gap 2b: `$cond` whose CONDITION is a named Filter — the named decode
-// path refuses `Filter` payloads outright ("Filter requires numeric wire
-// encoding"), so a field-based `$cond` marker fails closed with
-// `MalformedMarker` instead of silently picking a branch. Pin this current
-// behavior.
+// refuses `Filter` payloads outright ("Filter requires numeric wire
+// encoding", `read/filter/filter_enum/filter_serialize.rs` /
+// `filter_deserialize.rs`). That refusal is a CODEC BOUNDARY contract: the
+// `DVal` resolver never performs a named decode, so it is pinned here
+// against the codec, not against the resolver.
 // ============================================================================
 
-/// Unit-level: a top-level `$cond` whose `condition` is a field-based
-/// comparison (`filter::eq`-shaped named Filter, NOT a value-vs-value
-/// compare) is REFUSED by `resolve_write_value`'s named decode with
-/// `WriteValueError::MalformedMarker` — the `Filter` condition has no named
-/// serialization, so the marker cannot be decoded and the resolver fails
-/// closed.
-///
-/// This supersedes the pre-FK1 behavior this test used to pin (the condition
-/// silently compiling against a dummy Null record and always picking the
-/// ELSE branch): fail-closed decode is now the pinned contract, and the
-/// existing `$cond` integration tests above sidestep the refusal by using
-/// `filter::value_gte` — a value-vs-value comparison carried in the same
-/// `$cond` shape the execution path admits.
-///
-/// NOT a bug: the resolver deliberately has no per-row record at this stage
-/// (the row itself is what's being constructed), mirroring `when`'s
-/// `resolve_skip` exclusion.
+/// CODEC BOUNDARY: a `$cond` marker whose `condition` is a field-based
+/// comparison (a named `Filter`, NOT a value-vs-value compare) cannot be
+/// decoded as a `FilterValue` at all — `Filter`'s named serde is a typed
+/// refusal, so the marker fails closed before any branch could be picked.
+/// The comparison operator is irrelevant: the decode refuses the `Filter`
+/// payload regardless.
 #[test]
-fn resolve_write_value_cond_with_field_condition_always_picks_else_branch() {
-    let interner = Interner::new();
-    let resolved_refs = new_map();
-    let ctx = FilterContext::new(&interner, &resolved_refs);
+fn named_decode_refuses_named_filter_cond_condition_at_codec_boundary() {
+    let cond_bytes = |op: &str| {
+        let condition = mpack!({
+            "op": @QueryValue::Str(op.to_string()),
+            "field": ["total"],
+            "value": 100
+        });
+        rmp_serde::to_vec_named(&mpack!({
+            "$cond": {"if": @condition, "then": "high", "else": "low"}
+        }))
+        .expect("QueryValue named serialization is infallible")
+    };
 
-    // {"$cond": {"if": <field-based Filter>, "then": "high", "else": "low"}}
-    // — the named decode of the `Filter` condition is a typed refusal.
-    let value = mpack!({"$cond": {"if": {"op": "eq", "field": ["total"], "value": 100}, "then": "high", "else": "low"}});
-    let err = resolve_write_value(&value, &ctx).expect_err(
-        "a $cond with a field-based (named Filter) condition must fail closed \
-         — the named decode path refuses Filter payloads, so the marker \
-         cannot resolve silently in either direction",
-    );
-    assert!(
-        matches!(err, WriteValueError::MalformedMarker(_)),
-        "expected MalformedMarker for a $cond with a named Filter condition, \
-         got: {err:?}"
-    );
-
-    // Pin the refusal for the negated variant too — the condition's operator
-    // is irrelevant when the decode itself is refused.
-    let value_inverted = mpack!({"$cond": {"if": {"op": "ne", "field": ["total"], "value": 100}, "then": "high", "else": "low"}});
-    let err_inverted = resolve_write_value(&value_inverted, &ctx).unwrap_err();
-    assert!(
-        matches!(err_inverted, WriteValueError::MalformedMarker(_)),
-        "even a negated field condition must be refused — the named decode \
-         path rejects the Filter payload regardless of operator"
-    );
+    for op in ["eq", "ne"] {
+        let bytes = cond_bytes(op);
+        let err = rmp_serde::from_slice::<FilterValue>(&bytes).expect_err(
+            "a $cond with a field-based (named Filter) condition must fail \
+             closed at the named decode boundary — the Filter payload cannot \
+             resolve silently in either direction",
+        );
+        let msg = err.to_string();
+        assert!(
+            msg.contains("Filter requires numeric wire encoding"),
+            "op {op}: expected the typed named-Filter decode refusal, got: {msg}"
+        );
+    }
 }
 
 // ============================================================================
@@ -420,63 +438,84 @@ async fn upsert_key_with_unbound_param_errors_proving_key_is_resolved() {
 // element, or a nested `$fn` arg.
 // ============================================================================
 
-/// Unit-level: an executable marker nested two levels deep inside a Map
-/// (`{"outer": {"inner": {"$fn": …}}}`) resolves correctly. Exercises the
-/// resolver's Map-recursion path — the outer and inner maps are NOT markers
-/// themselves, so `is_marker_map` returns false at both levels and the
-/// resolver recurses into their values until it reaches the `$fn` leaf.
+/// Unit-level (typed operand): an executable marker nested two levels deep
+/// inside an ID-keyed `DVal::Map`
+/// (`outer: {inner: $fn(strings/lower("EVE"))}`) resolves correctly.
+/// Exercises the resolver's Map-recursion path — the outer and inner maps
+/// are NOT markers themselves, so the resolver recurses into their values
+/// until it reaches the `DVal::Executable` leaf.
 #[test]
 fn resolve_write_value_marker_nested_two_levels_deep_in_map() {
     let interner = Interner::new();
     let resolved_refs = new_map();
     let ctx = FilterContext::new(&interner, &resolved_refs);
 
-    // {"outer": {"inner": {"$fn": strings/lower("EVE")}}}
-    let fn_marker = fv_to_qv(&func("strings/lower", [FilterValue::from("EVE")]));
-    let value = mpack!({"outer": {"inner": @fn_marker}});
+    let outer_id = interner_field_id(&interner, "outer");
+    let inner_id = interner_field_id(&interner, "inner");
+    let value = dval_map([(
+        outer_id,
+        dval_map([(
+            inner_id,
+            DVal::Executable(func("strings/lower", [FilterValue::from("EVE")])),
+        )]),
+    )]);
 
     let resolved = resolve_write_value(&value, &ctx).unwrap();
-    let outer = resolved.get("outer").expect("outer map present");
-    let inner = outer.get("inner").expect("inner map present");
+    let DVal::Map(outer) = &resolved else {
+        panic!("expected DVal::Map, got {resolved:?}")
+    };
+    let DVal::Map(inner) = outer.get(&outer_id).expect("outer map present") else {
+        panic!(
+            "expected DVal::Map under outer, got {:?}",
+            outer.get(&outer_id)
+        )
+    };
     assert_eq!(
-        inner,
-        &QueryValue::Str("eve".to_string()),
+        inner.get(&inner_id),
+        Some(&DVal::String("eve".to_string())),
         "the executable marker nested two levels deep must resolve to its \
          computed value, proving the resolver recurses through non-marker maps"
     );
 }
 
-/// Unit-level: a `$fn` marker inside a List element
-/// (`{"items": [{"$fn": ...}, "literal"]}`) resolves correctly, and the
+/// Unit-level (typed operand): an executable marker inside a `DVal::Array`
+/// element (`items: [$fn(...), "literal"]`) resolves correctly, and the
 /// non-marker literal sibling is left unchanged. Exercises the resolver's
-/// List-recursion path — each element is resolved independently; the `$fn`
-/// element resolves to its computed value while the plain string passes
-/// through via the fast-path `other => Ok(other.clone())`.
+/// Array-recursion path — each element is resolved independently; the
+/// executable element resolves to its computed value while the plain string
+/// passes through via the fast-path `other => Ok(other.clone())`.
 #[test]
 fn resolve_write_value_marker_inside_list_element() {
     let interner = Interner::new();
     let resolved_refs = new_map();
     let ctx = FilterContext::new(&interner, &resolved_refs);
 
-    // {"items": [{"$fn": strings/lower("EVE")}, "literal"]}
-    let fn_marker = fv_to_qv(&func("strings/lower", [FilterValue::from("EVE")]));
-    let value = mpack!({"items": [@fn_marker, "literal"]});
+    let items_id = interner_field_id(&interner, "items");
+    let value = dval_map([(
+        items_id,
+        DVal::Array(vec![
+            DVal::Executable(func("strings/lower", [FilterValue::from("EVE")])),
+            DVal::String("literal".to_string()),
+        ]),
+    )]);
 
     let resolved = resolve_write_value(&value, &ctx).unwrap();
-    let items = match resolved.get("items") {
-        Some(QueryValue::List(arr)) => arr,
-        other => panic!("expected List, got {other:?}"),
+    let DVal::Map(map) = &resolved else {
+        panic!("expected DVal::Map, got {resolved:?}")
+    };
+    let DVal::Array(items) = map.get(&items_id).expect("items present") else {
+        panic!("expected DVal::Array, got {:?}", map.get(&items_id))
     };
     assert_eq!(items.len(), 2);
     assert_eq!(
-        items[0],
-        QueryValue::Str("eve".to_string()),
-        "the $fn marker inside the list element must resolve to the computed \
-         value"
+        &items[0],
+        &DVal::String("eve".to_string()),
+        "the executable marker inside the list element must resolve to the \
+         computed value"
     );
     assert_eq!(
-        items[1],
-        QueryValue::Str("literal".to_string()),
+        &items[1],
+        &DVal::String("literal".to_string()),
         "the non-marker literal sibling must be left unchanged"
     );
 }
@@ -491,7 +530,7 @@ fn resolve_write_value_marker_inside_list_element() {
 #[tokio::test]
 async fn insert_value_with_nested_query_ref_inside_fn_arg_unknown_alias_fails() {
     let resolver = setup_resolver().await;
-    let orders_scope = table_scope(&resolver, "orders", &["owner"]).await;
+    let orders_scope = table_scope(&resolver, "orders", &["owner", "name"]).await;
 
     let mut b = Batch::new();
     b.id(1);

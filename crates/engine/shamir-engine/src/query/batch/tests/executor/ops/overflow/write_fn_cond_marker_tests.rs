@@ -1,80 +1,113 @@
 //! Extracted from `write_value_resolution_tests.rs`: `$fn` marker
-//! resolution (including `$ref` refusal and sibling coexistence) and
+//! resolution (including `$ref` pass-through and sibling coexistence) and
 //! `$cond` branch resolution inside write values. Imports and shared
-//! helpers (`fv_to_qv`, `table_scope`) come from the parent module via
-//! `use super::*;`.
+//! helpers (`table_scope`) come from the parent module via `use super::*;`.
+//!
+//! FK1 typing: `resolve_write_value` takes TYPED `DVal` operands
+//! (`DVal::Map` keyed by `FieldId`, `DVal::Executable(FilterValue)`), so the
+//! direct resolver unit tests below build `DVal` operands directly — they
+//! never construct name-keyed `QueryValue` marker maps. The refusal of
+//! `$ref` on the *named* decode path is a codec-boundary contract of
+//! `shamir-query-types` (`read/filter_value_decoder.rs`) and is asserted
+//! there (`named_decode_refuses_*` test), not against the resolver.
 
 use super::*;
 
-/// Unit-level: a `$fn`+$ref marker is REFUSED by `resolve_write_value` with
-/// `WriteValueError::MalformedMarker` — the named decode path rejects `$ref`
-/// markers outright, so the old byte-for-byte pass-through is unreachable
-/// and the failure is fail-closed rather than silent.
+use shamir_query_types::filter::{FilterExpr, FilterExprOp};
+use shamir_query_types::read::{FieldTarget, IdPath};
+
+/// A single-segment `$ref` operand pointing at the field with numeric `id`
+/// (typed: no named decode involved).
+fn field_ref(id: u64) -> FilterValue {
+    FilterValue::FieldRef {
+        path: FieldTarget::Source(
+            IdPath::new(vec![FieldId::new(id).expect("nonzero field id")])
+                .expect("non-empty id path"),
+        ),
+    }
+}
+
+/// Unit-level (typed operand): a `$fn`+$ref marker carried as
+/// `DVal::Executable` PASSES THROUGH `resolve_write_value` unchanged — the
+/// resolver deliberately leaves `$fn` calls whose args contain `$ref` for
+/// the table layer's `resolve_computed_record` (see param_subst.rs's
+/// "$ref is out of scope" doc), so the pass-through the function name pins
+/// is the real contract.
 #[test]
 fn resolve_write_value_passes_through_fn_call_with_field_ref_unchanged() {
     let interner = Interner::new();
     let resolved_refs = new_map();
     let ctx = FilterContext::new(&interner, &resolved_refs);
 
-    // {"$fn": {"name": "strings/lower", "args": [{"$ref": ["email"]}]}}
-    let field_ref = mpack!({"$ref": ["email"]});
-    let value = mpack!({"$fn": {"name": "strings/lower", "args": [
-        @field_ref
-    ]}});
-    let err = resolve_write_value(&value, &ctx).expect_err(
-        "a $fn+$ref marker must fail closed on the named decode path — \
-         resolving $ref is the table layer's job, not this resolver's, and \
-         named $ref markers are a typed decode refusal",
-    );
-    assert!(
-        matches!(err, WriteValueError::MalformedMarker(_)),
-        "expected MalformedMarker for a $fn+$ref write value, got: {err:?}"
+    // $fn(strings/lower($ref(email))) as a typed executable operand.
+    let value = DVal::Executable(func("strings/lower", [field_ref(1)]));
+    let resolved = resolve_write_value(&value, &ctx).unwrap();
+    assert_eq!(
+        resolved, value,
+        "a $fn+$ref executable operand must pass through unchanged — \
+         resolving $ref is the table layer's job, not this resolver's"
     );
 }
 
-/// Unit-level: a `$fn` call with a `$ref` nested two levels down (inside an
-/// `$expr` that is itself an argument of the `$fn`) is also detected and
-/// refused — the "anywhere, recursively" requirement, now via the typed
-/// decode refusal instead of a pass-through.
+/// CODEC BOUNDARY: on the named (non-wire) decode path a `$ref` marker is a
+/// TYPED REFUSAL ("named field references are not supported" in
+/// `read/filter_value_decoder.rs`), so a name-keyed `{"$ref": [...]}` map
+/// can never become a `FilterValue`/`DVal::Executable` operand in the first
+/// place. This refusal lives in the codec, not in the `DVal` resolver.
+#[test]
+fn named_decode_refuses_field_ref_marker_at_codec_boundary() {
+    let bytes = rmp_serde::to_vec_named(&mpack!({"$ref": ["email"]}))
+        .expect("QueryValue named serialization is infallible");
+    let err = rmp_serde::from_slice::<FilterValue>(&bytes)
+        .expect_err("named $ref markers must be a typed decode refusal");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("named field references are not supported"),
+        "expected the typed named-decode refusal, got: {msg}"
+    );
+}
+
+/// Unit-level (typed operand): a `$fn` call with a `$ref` nested two levels
+/// down (inside an `$expr` that is itself an argument of the `$fn`) is also
+/// detected and passed through unchanged — the "anywhere, recursively"
+/// requirement, pinned as the pass-through contract it actually is.
 #[test]
 fn resolve_write_value_passes_through_fn_call_with_nested_field_ref_unchanged() {
     let interner = Interner::new();
     let resolved_refs = new_map();
     let ctx = FilterContext::new(&interner, &resolved_refs);
 
-    // {"$fn": {"name": "math/abs", "args": [
-    //     {"$expr": {"op": "add", "args": [{"$ref": ["a"]}, 1]}}]}}
-    let ref_a = mpack!({"$ref": ["a"]});
-    let nested = mpack!({"$expr": {"op": "add", "args": [
-        @ref_a, 1
-    ]}});
-    let value = mpack!({"$fn": {"name": "math/abs", "args": [
-        @nested
-    ]}});
-    let err = resolve_write_value(&value, &ctx).expect_err(
+    // $fn(math/abs($expr(op=add, args=[$ref(a), 1]))) as a typed operand.
+    let nested = FilterValue::Expr {
+        expr: FilterExpr {
+            op: FilterExprOp::Add,
+            args: vec![field_ref(1), FilterValue::Int(1)],
+        },
+    };
+    let value = DVal::Executable(func("math/abs", [nested]));
+    let resolved = resolve_write_value(&value, &ctx).unwrap();
+    assert_eq!(
+        resolved, value,
         "a $fn call with a $ref nested inside an $expr argument must still \
-         fail closed (the nested $ref is hit during the named decode walk)",
-    );
-    assert!(
-        matches!(err, WriteValueError::MalformedMarker(_)),
-        "expected MalformedMarker for a $fn with a nested $ref, got: {err:?}"
+         pass through unchanged (the nested $ref is detected by the \
+         resolver's recursive scan and left for the table layer)"
     );
 }
 
-/// Non-regression: a `$fn` call with NO `$ref` anywhere in its args (the
-/// #641 case this resolver already supports) still resolves fully, exactly
-/// as before this fix.
+/// Non-regression (typed operand): a `$fn` call with NO `$ref` anywhere in
+/// its args (the #641 case this resolver already supports) still resolves
+/// fully, exactly as before this fix — to a `DVal` scalar.
 #[test]
 fn resolve_write_value_still_resolves_fn_call_without_field_ref() {
     let interner = Interner::new();
     let resolved_refs = new_map();
     let ctx = FilterContext::new(&interner, &resolved_refs);
 
-    let value = fv_to_qv(&func("strings/lower", [FilterValue::from("EVE")]));
+    let value = DVal::Executable(func("strings/lower", [FilterValue::from("EVE")]));
     let resolved = resolve_write_value(&value, &ctx).unwrap();
     assert_eq!(
         resolved,
-        QueryValue::Str("eve".to_string()),
+        DVal::String("eve".to_string()),
         "a $fn call with no $ref in its args must still resolve to its real \
          computed value (unaffected by the $ref pass-through fix)"
     );

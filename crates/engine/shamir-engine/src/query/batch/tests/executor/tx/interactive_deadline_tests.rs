@@ -3,16 +3,6 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use shamir_query_builder::batch::Batch;
-use shamir_query_builder::dict::FieldResolver;
-use shamir_query_builder::query::Query;
-use shamir_query_builder::write::{doc, insert, LocalFieldDictionary};
-use shamir_query_types::batch::BatchLimits;
-use shamir_query_types::read::{FieldId, OpSlot, QueryRecord};
-use shamir_types::access::Actor;
-use shamir_types::core::interner::{InternerKey, TouchInd};
-use shamir_types::record_view::RecordView;
-
 use crate::query::batch::interactive_tx::execute_in_open_tx_with_scope;
 use crate::query::batch::{
     execute_in_open_tx_unchecked as execute_in_open_tx, open_interactive_tx, Authorized,
@@ -22,6 +12,15 @@ use crate::query::TableRef;
 use crate::repo::repo_types::BoxRepoFactory;
 use crate::repo::RepoInstance;
 use crate::table::{TableConfig, TableManager};
+use shamir_query_builder::batch::Batch;
+use shamir_query_builder::dict::FieldResolver;
+use shamir_query_builder::query::Query;
+use shamir_query_builder::write::{doc, insert, LocalFieldDictionary};
+use shamir_query_types::batch::BatchLimits;
+use shamir_query_types::read::{FieldId, OpSlot, QueryRecord};
+use shamir_types::access::Actor;
+use shamir_types::core::interner::TouchInd;
+use shamir_types::types::value::QueryValue;
 
 struct TxTestResolver {
     repo: RepoInstance,
@@ -63,22 +62,22 @@ async fn users_interner_scope(repo: &RepoInstance) -> Rc<LocalFieldDictionary> {
     Rc::new(dict)
 }
 
-// `Batch::build` negotiates `ResultEncoding::Id`, so read rows arrive as
-// `QueryRecord::IdBytes` — opaque id-keyed msgpack; the named getters read
-// name-keyed rows and would return `None` on every ID row. Decode through
-// the real [`RecordView`] and look `name` up by its actual [`FieldId`] from
-// the same interner-backed scope that built the request.
-fn id_row_name(record: &QueryRecord, scope: &LocalFieldDictionary) -> Option<String> {
-    let name_id = scope
-        .field("name")
-        .expect("name must resolve in the interner-backed scope")
-        .get();
+// The merged collecting read path emits `QueryRecord::Direct` rows: the
+// projected fields arrive name-keyed inside the row's [`QueryValue`] map, so
+// `name` is read straight from that map by spelling — no [`FieldId`] or
+// interner lookup is involved on the read side. The interner-backed scope
+// stays load-bearing on the WRITE side (the builder maps its textual
+// spellings to the real field ids the rows are stored under).
+fn direct_row_name(record: &QueryRecord) -> Option<String> {
     match record {
-        QueryRecord::IdBytes(bytes) => {
-            let view = RecordView::new(bytes).expect("IdBytes row must be valid id-keyed msgpack");
-            view.get_str(InternerKey::new(name_id)).map(str::to_owned)
-        }
-        other => panic!("ResultEncoding::Id rows must be QueryRecord::IdBytes, got {other:?}"),
+        QueryRecord::Direct(QueryValue::Map(fields)) => match fields.get("name") {
+            Some(value) => match value.as_str() {
+                Some(name) => Some(name.to_owned()),
+                None => panic!("`name` must be a string field, got {value:?}"),
+            },
+            None => None,
+        },
+        other => panic!("collecting read path must emit QueryRecord::Direct, got {other:?}"),
     }
 }
 
@@ -143,7 +142,7 @@ async fn fast_interactive_batch_keeps_tx_usable_and_rollback_discards_writes() {
     assert!(response.transaction.is_none(), "the same tx stays open");
     assert_eq!(response.results[&OpSlot(rows.slot())].records.len(), 1);
     assert_eq!(
-        id_row_name(&response.results[&OpSlot(rows.slot())].records[0], &scope),
+        direct_row_name(&response.results[&OpSlot(rows.slot())].records[0]),
         Some("alice".to_owned())
     );
 
@@ -286,7 +285,7 @@ async fn expired_interactive_deadline_returns_timeout_and_allows_caller_rollback
     assert!(response.transaction.is_none());
     assert_eq!(response.results[&OpSlot(rows.slot())].records.len(), 1);
     assert_eq!(
-        id_row_name(&response.results[&OpSlot(rows.slot())].records[0], &scope),
+        direct_row_name(&response.results[&OpSlot(rows.slot())].records[0]),
         Some("alice".to_owned())
     );
     drop(tx);

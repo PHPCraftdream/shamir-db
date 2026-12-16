@@ -20,8 +20,6 @@
 
 use std::rc::Rc;
 
-use serde_bytes::ByteBuf;
-use shamir_collections::new_map;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::dict::FieldResolver;
 use shamir_query_builder::filter;
@@ -30,13 +28,9 @@ use shamir_query_builder::val::{self, add, col, cond, func, param, NavStepInput}
 use shamir_query_builder::write::{self, doc, LocalFieldDictionary};
 use shamir_query_types::filter::FilterValue;
 use shamir_query_types::read::{BindingSlot, FieldId, OpSlot, QueryRecord};
-use shamir_query_types::write::DVal;
 use shamir_types::access::Actor;
 use shamir_types::core::interner::{Interner, InternerKey};
-use shamir_types::mpack;
 use shamir_types::record_view::RecordView;
-use shamir_types::types::value::InnerValue;
-use shamir_types::types::value::QueryValue;
 
 use crate::query::batch::execute_batch_unchecked as execute_batch;
 use crate::query::batch::param_subst::{resolve_write_value, WriteValueError};
@@ -430,18 +424,6 @@ async fn insert_value_with_fn_call_literal_arg_resolves() {
 // `MalformedMarker` instead of passing through byte-for-byte. These tests
 // pin that fail-closed decode refusal.
 // ============================================================================
-
-/// `FilterValue` and `QueryValue` share the same named msgpack encoding for
-/// the marker shapes this resolver admits (`$fn`/`$expr`/`$cond` — the same
-/// convention `Doc::set` relies on) — round-trip a marker-shaped
-/// `FilterValue` into the `QueryValue` a write op actually carries on the
-/// wire. (`$ref`/`$query`/`$param` shapes have no named `FilterValue`
-/// serialization and are built directly as `QueryValue` maps via `mpack!`.)
-fn fv_to_qv(fv: &FilterValue) -> QueryValue {
-    let bytes =
-        rmp_serde::to_vec_named(fv).expect("FilterValue msgpack serialization is infallible");
-    rmp_serde::from_slice(&bytes).expect("FilterValue→QueryValue round-trip is infallible")
-}
 
 #[path = "overflow/write_error_and_param_tests.rs"]
 mod write_error_and_param_tests;

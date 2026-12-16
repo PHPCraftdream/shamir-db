@@ -16,17 +16,18 @@
 
 use std::rc::Rc;
 
+use futures::StreamExt;
 use serde_bytes::ByteBuf;
+use shamir_query_builder::write::LocalFieldDictionary;
 use shamir_query_types::batch::{
     BatchLimits, BatchOp, BatchRequest, QueryEntry, ResultEncoding, TransactionStatus,
 };
 use shamir_query_types::call::CallOp;
-use shamir_query_types::read::{FieldId, OpSlot};
+use shamir_query_types::read::{FieldId, OpSlot, ScopeTable};
 use shamir_query_types::wire::{WireFault, WireFaultCode};
-use shamir_query_types::write::DVal;
+use shamir_query_types::write::{DVal, InsertOp};
 use shamir_types::access::Actor;
-use shamir_types::types::common::new_map;
-use shamir_types::types::common::TMap;
+use shamir_types::types::common::{new_map, TMap};
 
 use crate::query::batch::{
     execute_in_open_tx_unchecked as execute_in_open_tx, open_interactive_tx, ExecScope, QueryRunner,
@@ -35,7 +36,6 @@ use crate::query::TableRef;
 use crate::repo::repo_types::BoxRepoFactory;
 use crate::repo::RepoInstance;
 use crate::table::TableConfig;
-use shamir_query_types::write::InsertOp;
 
 /// Encode one literal id-keyed record through the repo's REAL interner: the
 /// write boundary refuses unregistered field ids, so `field`'s spelling is
@@ -119,6 +119,25 @@ fn call_batch() -> BatchRequest {
         limits: BatchLimits::default(),
         interner_epochs: Default::default(),
         scopes: Vec::new(),
+    }
+}
+
+/// The live dictionary scope for the batch's operations: every request here
+/// routes via the default wire repo `main` (`TableRef::new("users")` defaults
+/// to repo `"main"` per `shamir-query-types/src/ops/table_ref.rs`, and
+/// `CallOp.repo` is `"main"`), so the scope's logical wire route must be
+/// `"main"` even though the resolver maps that route onto the in-memory
+/// `RepoInstance` named `test`. The incarnation is still sourced from THAT
+/// test repo: the server-issued 16-byte `Inc` fence minted from the durable
+/// repo identity under write admission
+/// ([`crate::repo::meta::repo_identity::DictionaryFence`]) — the write domain
+/// is the single source of the dictionary incarnation.
+async fn test_repo_scope(repo: &RepoInstance) -> ScopeTable {
+    let permit = repo.write_domain().admit().await.unwrap();
+    let fence = repo.dictionary_incarnation_admitted(&permit).await.unwrap();
+    ScopeTable {
+        repo: "main".to_string(),
+        incarnation: fence.incarnation.to_vec(),
     }
 }
 
@@ -221,7 +240,7 @@ async fn call_in_transactional_batch_rejected() {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: Default::default(),
-        scopes: Vec::new(),
+        scopes: vec![test_repo_scope(&repo).await],
     };
 
     // Execute through the batch entry point (execute_batch).
@@ -297,7 +316,7 @@ async fn transactional_abort_carries_the_failing_op_stable_code() {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: Default::default(),
-        scopes: Vec::new(),
+        scopes: vec![test_repo_scope(&repo).await],
     };
 
     let resp = crate::query::batch::execute_batch_unchecked(
@@ -447,7 +466,6 @@ async fn foreach_committed_prefix_survives_a_later_iteration_abort() {
 
     // Fresh read of `users`: exactly ONE record — the committed prefix
     // (iteration element=1) survived the later abort.
-    use futures::StreamExt;
     let tbl = repo.get_table("users").await.unwrap();
     let stream = tbl.list_stream(64);
     futures::pin_mut!(stream);
@@ -511,6 +529,7 @@ async fn query_runner_call_with_tx_none_passes_guard() {
 
     let entry = call_entry();
     let empty_params = new_map();
+    let empty_refs = new_map();
     let mut runner = QueryRunner {
         resolver: &resolver,
         admin: None,
@@ -520,13 +539,11 @@ async fn query_runner_call_with_tx_none_passes_guard() {
         db_name: "test",
         depth: 0,
         params: &empty_params,
-        scopes: Vec::new(),
+        result_encoding: ResultEncoding::Id,
         scope: &ExecScope::from_duration(&BatchLimits::default(), std::time::Duration::MAX),
         pending_shape: None,
     };
-    let result = runner
-        .run("c", &entry, &shamir_types::types::common::new_map())
-        .await;
+    let result = runner.run_with_wait("c", &entry, &empty_refs, None).await;
 
     let err = result.expect_err("Call with no invoker should error (pre-existing behavior)");
     assert_ne!(

@@ -68,7 +68,7 @@ async fn rows_viewed_and_returned_follow_actual_read_work() {
     reads
         .try_query(
             "count",
-            q("users", scope.clone()).select([select::count_all("n")]),
+            q("users", scope.clone()).select([select::count_all(0)]),
         )
         .unwrap();
     let response = execute_batch(&reads.build(), &resolver, None, None, Actor::System, "test")
