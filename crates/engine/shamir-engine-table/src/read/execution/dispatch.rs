@@ -19,8 +19,9 @@ use shamir_engine_query::query::read::{
 use shamir_query_types::batch::ResultEncoding;
 use shamir_storage::error::{DbError, DbResult};
 use shamir_types::types::record_id::RecordId;
+use shamir_types::types::value::QueryValue;
 
-use crate::read::numeric_row::{aggregate_slot_row_qv, typed_row, RowContract};
+use crate::read::numeric_row::{aggregate_slot_row_qv, RowContract};
 
 /// Boxed, `Send`-able stream of decoded record batches used by the three scan
 /// execution paths (`read_collecting`, `read_counting`, `read_streaming`).
