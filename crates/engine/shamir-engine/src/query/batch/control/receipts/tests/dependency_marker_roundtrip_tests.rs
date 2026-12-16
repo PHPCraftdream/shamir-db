@@ -12,10 +12,10 @@
 //! QueryResultValueKind::Call)` or left as raw `Unresolved` MessagePack —
 //! both shapes are what `dependency::failure` accepts.
 
-use shamir_query_types::ops::write::operand::DVal;
 use shamir_query_types::read::query_result::{QueryResultValue, QueryResultValueKind};
 use shamir_query_types::read::QueryResult;
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
+use shamir_query_types::write::DVal;
 
 const MARKER_TAG: &str = "visibility_dependency_pending";
 

@@ -4,8 +4,8 @@ use std::future::Future;
 use crate::query::batch::{BatchError, BatchOp, QueryEntry};
 use crate::query::read::QueryResult;
 use shamir_query_types::batch::{TransactionInfo, VisibilityState};
-use shamir_query_types::ops::write::operand::DVal;
 use shamir_query_types::read::query_result::QueryResultValue;
+use shamir_query_types::write::DVal;
 
 const PENDING_MARKER: &str = "visibility_dependency_pending";
 
@@ -62,8 +62,13 @@ pub(in crate::query::batch) fn failure(result: &QueryResult) -> Option<(u64, u64
             .iter()
             .find_map(|iteration| iteration.values().find_map(|child| failure(child))),
         // Wire-decoded results arrive as raw MessagePack until the request
-        // resolves them; inspect the result-envelope marker there.
-        QueryResultValue::Unresolved(value) => unresolved_failure(value),
+        // resolves them; only a skipped result carries the pending marker,
+        // and recognition applies to the result envelope itself — never to
+        // marker-shaped data buried in a non-skipped payload. Nested child
+        // results are scanned only by contextualizing each `QueryResult`
+        // (SubBatch/Loop arms above), so each supplies its own `skipped`.
+        QueryResultValue::Unresolved(value) if result.skipped => unresolved_failure(value),
+        QueryResultValue::Unresolved(_) => None,
         // The internal pending marker is carried as a skipped Call DVal;
         // user-shaped non-skipped Call payloads are never receipts.
         QueryResultValue::Call(value) if result.skipped => marker_failure(value),
@@ -104,6 +109,8 @@ fn unresolved_failure(value: &rmpv::Value) -> Option<(u64, u64)> {
             // Wire-decoded skipped marker: the in-process carrier serializes
             // as a bare [String(tag), Binary(16)] array, so a pending marker
             // that survives a wire roundtrip arrives in exactly this shape.
+            // Strict single-array contract: recognized only here, never
+            // buried inside recursively traversed arrays.
             if let [tag, bytes] = values.as_slice() {
                 if tag.as_str() == Some(PENDING_MARKER) {
                     if let rmpv::Value::Binary(bytes) = bytes {
@@ -116,25 +123,14 @@ fn unresolved_failure(value: &rmpv::Value) -> Option<(u64, u64)> {
                     }
                 }
             }
-            values.iter().find_map(unresolved_failure)
+            None
         }
-        rmpv::Value::Map(fields) => {
-            let code = named(fields, "code");
-            let commit_version = named(fields, "commit_version");
-            let visible_through = named(fields, "visible_through");
-            if code.and_then(rmpv::Value::as_str) == Some("visibility_dependency_pending") {
-                return Some((
-                    commit_version.and_then(unsigned)?,
-                    visible_through.and_then(unsigned)?,
-                ));
-            }
-            fields.iter().map(|(_, value)| value).find_map(|envelope| {
-                let rmpv::Value::Map(envelope) = envelope else {
-                    return None;
-                };
-                named(envelope, "value").and_then(unresolved_failure)
-            })
-        }
+        // Named-map shapes are never a marker source: the pending marker
+        // survives the wire only as the exact bare
+        // [String(tag), Binary(16)] array above, recognized solely on a
+        // `skipped` result envelope (`failure`'s guard). Map-shaped payload
+        // data is not traversed because a child envelope's `skipped` flag
+        // cannot be verified through a raw value here.
         _ => None,
     }
 }

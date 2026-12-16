@@ -78,7 +78,6 @@ pub(super) struct LocalActionRef {
     pub(super) label: String,
 }
 
-
 /// Derive the CASCADE/SET-NULL refs `child_table` declares against
 /// `parent_table`, mirroring `discover_action_refs`'s filter (including the
 /// self-referential-CASCADE skip kept as defense-in-depth; see that

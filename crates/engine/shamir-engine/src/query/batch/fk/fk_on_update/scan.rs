@@ -16,8 +16,8 @@ use crate::query::TableRef;
 use crate::table::TableManager;
 
 use super::helpers::{
-    cow_to_bytes, filter_matches, qv_scalar_to_inner, record_field_matches_any_by_id,
-    record_field_matches_by_id, scalar_ref_to_qv,
+    cow_to_bytes, filter_matches, inner_value_scalar_to_qv, qv_scalar_to_inner,
+    record_field_matches_any_by_id, record_field_matches_by_id,
 };
 
 // ── Discovery ────────────────────────────────────────────────────────────────
@@ -211,13 +211,24 @@ fn extract_ref_field_value(
     bytes: &Bytes,
     path: &[shamir_types::core::interner::InternerKey],
 ) -> shamir_storage::error::DbResult<Option<QueryValue>> {
+    // Numeric-path parity: `scalar_at` deliberately yields `None` for
+    // `Big`/`Dec` leaves, which silently dropped stored Big parent keys from
+    // the candidate set. `materialize_at` yields an owned `InnerValue` for
+    // exactly those leaves, so extract through it (FULL path, never
+    // truncated) and convert every supported scalar variant — including
+    // `Big` and `Dec` — to an exact `QueryValue`. Corrupt rows still fail
+    // closed below.
     if let Ok(view) = RecordView::new(bytes) {
         view.get_with_err(path[0].clone())
             .map_err(|error| shamir_storage::error::DbError::Codec(error.to_string()))?;
-        return Ok(view.scalar_at(path).map(scalar_ref_to_qv));
+        return Ok(view
+            .materialize_at(path)
+            .and_then(|leaf| inner_value_scalar_to_qv(&leaf)));
     }
     match InnerValue::from_bytes(bytes.clone()) {
-        Ok(tree) => Ok(tree.scalar_at(path).map(scalar_ref_to_qv)),
+        Ok(tree) => Ok(tree
+            .materialize_at(path)
+            .and_then(|leaf| inner_value_scalar_to_qv(&leaf))),
         Err(e) => Err(shamir_storage::error::DbError::Codec(format!(
             "fk_on_update: parent row decode failed (RecordView and InnerValue \
              both failed): {e}"
@@ -373,4 +384,3 @@ fn staged_field_matches(
         .iter()
         .any(|(_, bytes)| record_field_matches_by_id(bytes.as_ref(), field_path, value))
 }
-

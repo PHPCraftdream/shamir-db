@@ -606,6 +606,27 @@ impl<'a> QueryRunner<'a> {
         // S-read: thread result_encoding into the read path so that
         // Id-encoding requests return id-keyed IdBytes rows instead of
         // de-interning on the server.
+        //
+        // Wire-correctness blocker (do not convert here): under
+        // `ResultEncoding::Id` the table read path
+        // (`TableManager::read_tx_with_encoding` / `read_with_encoding` →
+        // `read_impl` → `crates/engine/shamir-engine-table/src/read/dispatch/
+        // paged.rs`) builds `QueryRecord::IdBytes(ByteBuf)` from verbatim
+        // storage bytes (`RecordView` / `record_view_to_id_msgpack` — a bare
+        // FieldId→value msgpack map with no `_id` entry) and DISCARDS the
+        // per-row `RecordId` available in its `for (id, cow)` loop.
+        // `QueryResult` carries no parallel id vector (`versions` is
+        // index-aligned only when `with_version == true`, and holds u64
+        // versions, not ids). Numeric `QueryRecord` serialization rejects
+        // bare `IdBytes` in wire mode, but the bridge cannot fabricate a
+        // `Full`/`Projection` row without the original `RecordId`. Required
+        // table read DTO: id-encoding reads must return typed ID-backed rows
+        // carrying the source `RecordId` per row (e.g. an index-aligned
+        // `row_ids: Vec<RecordId>` on `QueryResult`, or an
+        // `IdBytes(ByteBuf, RecordId)` row shape with an explicit
+        // full-row-vs-projection discriminator) so this bridge can build
+        // `Full`/`Projection`/`Result` rows without fabrication. Aggregates
+        // and GROUP BY already keep the `ResultEncoding::Name` typed path.
         let metrics = self.resolver.query_metrics(&table_ref.repo);
         let meter =
             crate::query::batch::exec_scope::ScopeRowMeter::new(self.scope, metrics.as_deref());

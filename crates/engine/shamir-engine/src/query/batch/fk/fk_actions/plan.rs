@@ -354,11 +354,14 @@ async fn plan_cascade_recursive(
         tx.record_ri_barrier(child_table.table_token());
 
         // F-53c: index fast-path (mirrors `child_has_reference`'s index
-        // lookup for RESTRICT). When every probe's FK field resolves to a
-        // BASE interner id with a single-field index AND the current tx has
-        // no staged writes against this child table, fetch candidate
-        // RecordIds directly via `lookup_by_index` instead of streaming +
-        // matching every row. The "no staged writes" gate is the
+        // lookup for RESTRICT). When every probe's FK path is SINGLE-SEGMENT
+        // (a nested path's leading segment is not what the full
+        // `scalar_at(path)` match tests — an index hit on the leading
+        // segment would not imply a match at the nested path, so nested
+        // probes always fall back to the tx-aware scan below) AND the
+        // current tx has no staged writes against this child table, fetch
+        // candidate RecordIds directly via `lookup_by_index` instead of
+        // streaming + matching every row. The "no staged writes" gate is the
         // correctness boundary for CASCADE/SET NULL: the index reflects
         // committed state only, so staged inserts/updates/deletes
         // (invisible to the index) must be handled by the tx-aware scan
@@ -366,15 +369,17 @@ async fn plan_cascade_recursive(
         // (it only needs a bool); CASCADE/SET NULL need the full ID set, so
         // the clean correctness line is "use the index only when there is
         // nothing staged to reconcile".
+        let all_paths_single_segment = probes.iter().all(|p| p.0.len() == 1);
         let index_probes: Vec<(u64, &QueryValue)> = probes
             .iter()
-            .map(|(field_id, value, _)| (*field_id, *value))
+            .filter(|p| p.0.len() == 1)
+            .map(|(path, value, _)| (path[0], *value))
             .collect();
         let no_staged_child_writes = tx
             .write_set
             .get(&child_table.table_token())
             .is_none_or(|s| s.is_empty());
-        let fast_path = if no_staged_child_writes {
+        let fast_path = if no_staged_child_writes && all_paths_single_segment {
             index_candidate_ids(&child_table, &index_probes)
                 .await
                 .map_err(|e| BatchError::QueryError {
@@ -404,7 +409,7 @@ async fn plan_cascade_recursive(
                                 "fk_actions: child index fast-path re-read failed: {e}"
                             ),
                             code: Some("fk_actions".to_string()),
-                        })
+                        });
                     }
                 };
                 classify_row(
@@ -615,7 +620,7 @@ async fn plan_cascade_for_ids(
                         "fk_actions: grandchild ref_field collection re-read failed: {e}"
                     ),
                     code: Some("fk_actions".to_string()),
-                })
+                });
             }
         };
         for &field_id in &parent_ref_field_ids {
@@ -689,15 +694,17 @@ async fn plan_cascade_for_ids(
         // `plan_cascade_recursive` above (see that site's comment for the
         // rationale). See `index_candidate_ids`'s doc for the ordering
         // contract (RI barrier must already be recorded).
+        let all_paths_single_segment = probes.iter().all(|p| p.0.len() == 1);
         let index_probes: Vec<(u64, &QueryValue)> = probes
             .iter()
-            .map(|(field_id, value, _)| (*field_id, *value))
+            .filter(|p| p.0.len() == 1)
+            .map(|(path, value, _)| (path[0], *value))
             .collect();
         let no_staged_child_writes = tx
             .write_set
             .get(&child_table.table_token())
             .is_none_or(|s| s.is_empty());
-        let fast_path = if no_staged_child_writes {
+        let fast_path = if no_staged_child_writes && all_paths_single_segment {
             index_candidate_ids(&child_table, &index_probes)
                 .await
                 .map_err(|e| BatchError::QueryError {
@@ -721,7 +728,7 @@ async fn plan_cascade_for_ids(
                                 "fk_actions: grandchild index fast-path re-read failed: {e}"
                             ),
                             code: Some("fk_actions".to_string()),
-                        })
+                        });
                     }
                 };
                 classify_row(

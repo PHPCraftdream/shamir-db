@@ -2,7 +2,9 @@ use std::time::Duration;
 
 use shamir_collections::TFxSet;
 use shamir_engine_query::query::filter::read_budget::{QueryMetrics, QueryOp};
-use shamir_query_types::batch::{ResultEncoding, VisibilityWait};
+#[cfg(test)]
+use shamir_query_types::batch::ResultEncoding;
+use shamir_query_types::batch::VisibilityWait;
 use shamir_query_types::filter::Filter;
 use shamir_query_types::read::query_result::QueryResultValue;
 use shamir_query_types::subscription_wire::{SubscriptionResultValue, UnsubscribeGrant};
