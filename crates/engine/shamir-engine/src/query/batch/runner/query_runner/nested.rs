@@ -88,17 +88,11 @@ pub(super) fn run_nested_body_in_outer_tx<'a>(
 }
 
 /// Map a [`WriteValueError`] (from `resolve_write_value`) to the
-/// [`BatchError`] shape every Insert/Update/Set dispatch arm already returns
-/// for its `$param`-only substitution failures — `unbound_param` keeps its
-/// pre-existing code, `malformed_marker` is new (a `$query`/`$fn`/`$cond`/
-/// `$expr` marker that failed to resolve).
+/// [`BatchError`] shape every Insert/Update/Set dispatch arm already returns:
+/// `malformed_marker` (a `$query`/`$fn`/`$cond`/`$expr` marker that failed to
+/// resolve).
 pub(super) fn write_value_error_to_batch_error(alias: &str, err: WriteValueError) -> BatchError {
     match err {
-        WriteValueError::UnboundParam(name) => BatchError::query_coded(
-            alias,
-            "unbound_param",
-            format!("$param '{}' is not bound in this sub-batch", name),
-        ),
         WriteValueError::MalformedMarker(message) => {
             BatchError::query_coded(alias, "malformed_marker", message)
         }

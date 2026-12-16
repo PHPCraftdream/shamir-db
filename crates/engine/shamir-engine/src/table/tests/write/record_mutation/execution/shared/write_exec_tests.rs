@@ -10,6 +10,7 @@ use crate::repo::{RepoConfig, RepoInstance};
 use crate::table::TableConfig;
 use shamir_engine_repo::repo_types::BoxRepoFactory;
 use shamir_engine_table::test_support::schema_test_helpers::query_value_to_inner_tracked;
+use shamir_query_types::read::OpSlot;
 use shamir_types::access::Actor;
 use shamir_types::types::common::new_map;
 use shamir_types::types::value::QueryValue;
@@ -59,7 +60,7 @@ pub(crate) async fn update_via_tx(
     repo: &RepoInstance,
     table: &crate::table::TableManager,
     op: &shamir_query_types::write::UpdateOp,
-    refs: &shamir_types::types::common::TMap<u64, crate::query::read::QueryResult>,
+    refs: &shamir_types::types::common::TMap<OpSlot, crate::query::read::QueryResult>,
 ) -> Result<WriteResult, BatchError> {
     let owned_op = op.clone();
     let owned_table = table.clone();
@@ -88,7 +89,7 @@ pub(crate) async fn delete_via_tx(
     repo: &RepoInstance,
     table: &crate::table::TableManager,
     op: &shamir_query_types::write::DeleteOp,
-    refs: &shamir_types::types::common::TMap<u64, crate::query::read::QueryResult>,
+    refs: &shamir_types::types::common::TMap<OpSlot, crate::query::read::QueryResult>,
 ) -> Result<WriteResult, BatchError> {
     let owned_op = op.clone();
     let owned_table = table.clone();

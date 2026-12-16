@@ -311,10 +311,10 @@ async fn denied_commit_releases_exactly_once() {
         )
         .await
         .expect("narrow ACL");
-        let DbResponse::Error { fault } = wire(&handler, &owner, commit_request(id)).await
-        else {
+        let DbResponse::Error { fault } = wire(&handler, &owner, commit_request(id)).await else {
             panic!("expected denial")
-        }; let (code, message) = crate::db_handler::db_fault_parts(&fault);
+        };
+        let (code, message) = crate::db_handler::db_fault_parts(&fault);
         assert_eq!(code, "access_denied");
         assert!(message.contains("[access_denied]"));
         assert_eq!(count.load(Ordering::SeqCst), 1);
@@ -636,10 +636,10 @@ async fn refused_after_rename(recreate: bool, expected: &str, label: &str) {
             .await
             .unwrap();
         }
-        let DbResponse::Error { fault } = wire(&handler, &owner, commit_request(id)).await
-        else {
+        let DbResponse::Error { fault } = wire(&handler, &owner, commit_request(id)).await else {
             panic!("a commit after the rename must be refused");
-        }; let (_, message) = crate::db_handler::db_fault_parts(&fault);
+        };
+        let (_, message) = crate::db_handler::db_fault_parts(&fault);
         assert!(message.contains(expected), "unexpected refusal: {message}");
         expect_waiter_proceeds(pending).await;
         let mut read = Batch::new();

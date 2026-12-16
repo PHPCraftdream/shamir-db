@@ -27,7 +27,9 @@ use shamir_query_types::batch::ResultEncoding;
 use shamir_query_types::read::OpSlot;
 use shamir_query_types::wire::{WireFault, WireFaultCode};
 use shamir_types::access::Actor;
-use shamir_types::types::common::{new_map, new_map_wc, TMap};
+#[cfg(test)]
+use shamir_types::types::common::new_map_wc;
+use shamir_types::types::common::{new_map, TMap};
 use shamir_types::types::value::QueryValue;
 
 use super::execute_transactional_impl;
@@ -378,7 +380,7 @@ pub(in crate::query::batch) fn execute_batch_impl<'a>(
         let elapsed = start.elapsed();
 
         Ok(BatchResponse {
-            id: request.id.clone(),
+            id: request.id,
             results,
             execution_plan: std::mem::take(&mut plan.stages),
             edge_provenance: std::mem::take(&mut plan.edge_provenance),
@@ -523,18 +525,11 @@ pub async fn execute_batch_with_permissions(
     db_name: &str,
 ) -> Result<BatchResponse, BatchError> {
     // 0. Permission check — fail fast before any work
-    // `check_batch` is keyed by `TMap<String, QueryEntry>` while the batch
-    // accumulator is keyed by `OpSlot`; re-key by slot index (the alias
-    // string is only used in the denied-op error tuple).
-    let keyed: TMap<String, QueryEntry> = request
-        .queries
-        .iter()
-        .map(|(alias, entry)| (alias.0.to_string(), entry.clone()))
-        .collect();
+    // `check_batch` takes the OpSlot-keyed query map directly.
     permissions
-        .check_batch(&keyed, db_name)
+        .check_batch(&request.queries, db_name)
         .map_err(|(alias, action, resource)| BatchError::QueryError {
-            alias,
+            alias: alias.0.to_string(),
             message: format!("Permission denied: {:?} on {:?}", action, resource),
             code: None,
         })?;

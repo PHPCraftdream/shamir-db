@@ -44,16 +44,18 @@ pub(crate) fn decode_db_response_checked(
 }
 
 /// Producer-directed row validation (numeric replies): re-decode every
-/// returned record envelope through
-/// [`QueryRecord::decode_for_producer`] against the producer role the
-/// EXECUTED request declares for that op slot. The generic numeric decode
+/// returned record envelope through `QueryRecord::decode_for_producer`
+/// against the producer role the EXECUTED request declares for that op slot. The generic numeric decode
 /// stays context-free (tag 22/23/24 all decode); this pass refuses a reply
 /// whose row tag does not match the request's op — a typed protocol error,
 /// never a silent mis-read and never a retry. Ops whose producer role is
 /// not derivable (admin/DDL/subscription/…) are skipped: the shared
 /// generic decode stays authoritative for them. Non-numeric replies and
 /// non-batch requests are no-ops.
-pub(crate) fn validate_records_for_ops(body: &[u8], batch: &BatchRequest) -> Result<(), ClientError> {
+pub(crate) fn validate_records_for_ops(
+    body: &[u8],
+    batch: &BatchRequest,
+) -> Result<(), ClientError> {
     if classify_root(body) != RootClass::NumericMap {
         return Ok(());
     }
@@ -63,9 +65,10 @@ pub(crate) fn validate_records_for_ops(body: &[u8], batch: &BatchRequest) -> Res
         return Ok(());
     };
     for (slot, entry) in batch.queries.iter() {
-        let Some(role) = producer_role(&entry.op) else {
+        let roles = producer_roles(&entry.op);
+        if roles.is_empty() {
             continue;
-        };
+        }
         let Some(query_result) =
             map_member(results, MemberKey::Id(slot.0)).map_err(records_refusal)?
         else {
@@ -78,7 +81,14 @@ pub(crate) fn validate_records_for_ops(body: &[u8], batch: &BatchRequest) -> Res
             continue;
         };
         for element in raw_array_elements(records) {
-            QueryRecord::decode_for_producer(element, role).map_err(|reason| {
+            let mut decoded = Err(String::from("no declared producer role matched"));
+            for role in &roles {
+                if let Ok(record) = QueryRecord::decode_for_producer(element, *role) {
+                    decoded = Ok(record);
+                    break;
+                }
+            }
+            decoded.map_err(|reason| {
                 ClientError::Protocol(format!(
                     "op slot {} reply record does not match its producer role: {reason}",
                     slot.0
@@ -92,23 +102,57 @@ pub(crate) fn validate_records_for_ops(body: &[u8], batch: &BatchRequest) -> Res
 /// Numeric field id of `QueryResult::records`.
 const QUERY_RECORDS_ID: u64 = 1;
 
-/// The producer role a batch op declares for its returned row tags, where
-/// it is derivable client-side. A projection read returns tag-23 rows; a
-/// full (`SELECT *`) read and every DML write return tag-22 map rows.
-fn producer_role(op: &BatchOp) -> Option<ProducerRole> {
+/// The producer roles a batch op declares for its returned row tags, where
+/// they are derivable client-side. A full (`SELECT *`) read — an empty
+/// items list or ANY `All` item, mirroring the engine's `is_select_all` —
+/// returns tag-22 rows; a pure field projection returns tag-23 rows;
+/// aggregates/computed/function/expression items may fall back to a tag-24
+/// scalar; every DML write may answer with its tag-22 map row (with the
+/// original record id) or a tag-24 scalar output. A reply matching ANY of
+/// the op's declared roles is accepted; ops whose roles are not derivable
+/// (admin/DDL/subscription/…) are skipped by the caller.
+fn producer_roles(op: &BatchOp) -> Vec<ProducerRole> {
     match op {
         BatchOp::Read(query) => {
-            let projection = !matches!(&query.select.items[..], [SelectItem::All]);
-            Some(if projection {
-                ProducerRole::Projection
-            } else {
-                ProducerRole::Full
-            })
+            let mut roles = Vec::with_capacity(3);
+            // SELECT *: empty items or any All item (engine is_select_all).
+            if query.select.items.is_empty()
+                || query
+                    .select
+                    .items
+                    .iter()
+                    .any(|item| matches!(item, SelectItem::All))
+            {
+                roles.push(ProducerRole::Full);
+            }
+            if query.select.items.iter().any(|item| {
+                matches!(
+                    item,
+                    SelectItem::Aggregate { .. }
+                        | SelectItem::AggregateFn { .. }
+                        | SelectItem::CountAll { .. }
+                        | SelectItem::Function { .. }
+                        | SelectItem::Expression { .. }
+                )
+            }) {
+                // Aggregate/computed reads may fall back to a scalar output.
+                roles.push(ProducerRole::Scalar);
+            }
+            // Non-empty items without All are a projection.
+            if !query.select.items.is_empty() {
+                roles.push(ProducerRole::Projection);
+            }
+            if roles.is_empty() {
+                // No items and no All marker is still SELECT *; keep the
+                // engine's empty-items rule total.
+                roles.push(ProducerRole::Full);
+            }
+            roles
         }
         BatchOp::Insert(_) | BatchOp::Update(_) | BatchOp::Set(_) | BatchOp::Delete(_) => {
-            Some(ProducerRole::Dml)
+            vec![ProducerRole::Dml, ProducerRole::Scalar]
         }
-        _ => None,
+        _ => Vec::new(),
     }
 }
 
@@ -124,9 +168,7 @@ fn records_refusal(_: SlotScanError) -> ClientError {
 fn raw_array_elements(span: &[u8]) -> Vec<&[u8]> {
     let count: usize = match span.first() {
         Some(&marker @ 0x90..=0x9f) => usize::from(marker & 0x0f),
-        Some(0xdc) if span.len() >= 3 => {
-            usize::from(span[1]) << 8 | usize::from(span[2])
-        }
+        Some(0xdc) if span.len() >= 3 => usize::from(span[1]) << 8 | usize::from(span[2]),
         Some(0xdd) if span.len() >= 5 => {
             (usize::from(span[1]) << 24)
                 | (usize::from(span[2]) << 16)
@@ -150,7 +192,7 @@ fn raw_array_elements(span: &[u8]) -> Vec<&[u8]> {
 /// Bytes between the array marker and its element count (0 for fixarray,
 /// 1 for array16, 3 for array32).
 fn header_extra(marker: &u8) -> usize {
-    match marker {
+    match *marker {
         0xdc => 1,
         0xdd => 3,
         _ => 0,

@@ -122,7 +122,7 @@ impl FunctionInvoker for SlowFunctionInvoker {
         &self,
         op: &CallOp,
         _actor: &Actor,
-        _resolved_refs: &TMap<u64, QueryResult>,
+        _resolved_refs: &TMap<OpSlot, QueryResult>,
     ) -> Result<QueryResult, BatchError> {
         // Simulate a slow function by sleeping before returning.
         tokio::time::sleep(self.delay).await;

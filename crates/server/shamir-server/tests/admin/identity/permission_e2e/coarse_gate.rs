@@ -213,7 +213,7 @@ async fn coarse_gate_describe_and_get_schema_follow_own_table_authz() {
     .await;
     match resp {
         DbResponse::Error { fault } => {
-        let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
+            let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
             assert_eq!(
                 code, "unknown_table",
                 "DescribeTable(secret) should be unknown_table"
@@ -235,7 +235,7 @@ async fn coarse_gate_describe_and_get_schema_follow_own_table_authz() {
     .await;
     match resp {
         DbResponse::Error { fault } => {
-        let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
+            let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
             assert_eq!(
                 code, "unknown_table",
                 "GetTableSchema(secret) should be unknown_table"
@@ -367,7 +367,7 @@ async fn coarse_gate_access_tree_and_list_semantics() {
     .await;
     match resp {
         DbResponse::Error { fault } => {
-        let (code, _) = shamir_server::db_handler::db_fault_parts(&fault);
+            let (code, _) = shamir_server::db_handler::db_fault_parts(&fault);
             assert_eq!(
                 code, "access_denied",
                 "AccessTree should be access_denied, not permission_denied"
@@ -387,7 +387,7 @@ async fn coarse_gate_access_tree_and_list_semantics() {
     .await;
     match resp {
         DbResponse::Error { fault } => {
-        let (code, _) = shamir_server::db_handler::db_fault_parts(&fault);
+            let (code, _) = shamir_server::db_handler::db_fault_parts(&fault);
             assert_eq!(code, "access_denied", "List(Users) should be access_denied");
         }
         other => panic!("expected access_denied for List(Users), got {:?}", other),
@@ -406,7 +406,7 @@ async fn coarse_gate_access_tree_and_list_semantics() {
     .await;
     match resp {
         DbResponse::Error { fault } => {
-        let (code, _) = shamir_server::db_handler::db_fault_parts(&fault);
+            let (code, _) = shamir_server::db_handler::db_fault_parts(&fault);
             assert_eq!(
                 code, "access_denied",
                 "List(Databases) should be access_denied by default (task #615/#620)"
@@ -569,7 +569,7 @@ async fn coarse_gate_non_exempted_ops_stay_superuser_only() {
         let resp = roundtrip(&req, eve_sid, &mut eve_rid, &mut eve_w, &mut eve_r).await;
         match resp {
             DbResponse::Error { fault } => {
-        let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
+                let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
                 assert_eq!(
                     code, "permission_denied",
                     "{} should be permission_denied for a non-superuser, got code={}, msg={}",

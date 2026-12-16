@@ -90,7 +90,7 @@ async fn batch_insert(repo: &RepoInstance, value: &str) -> BatchResponse {
     let interner = tbl.interner().get().await.unwrap();
     interner.touch_ind("name").unwrap();
     let scope = TblScope {
-        interner: &interner,
+        interner,
     };
     let op = write::insert("t")
         .row(doc().set("name", value).unwrap())

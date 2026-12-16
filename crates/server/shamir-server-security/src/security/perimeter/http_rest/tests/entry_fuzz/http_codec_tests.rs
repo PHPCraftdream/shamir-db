@@ -9,6 +9,7 @@ use shamir_query_types::wire::preflight::{
     encode_reply, parse_body_codec_header, sniff_root, BodyCodec,
 };
 use shamir_query_types::wire::{DbRequest, DbResponse};
+use shamir_query_types::wire::{WireFault, WireFaultCode};
 use shamir_transport_http::{
     serve, serve_with_ws, BodyBudget, ConnAdmission, Endpoint, EndpointSet, ExecOutcome,
     ExecStatus, GateDecision, HeadOk, HttpLimits, HttpServerConfig, PeerInfo, RequestMetadata,
@@ -88,15 +89,9 @@ impl Executor {
         let decoded = match wire_decode::<DbRequest>(&body) {
             Ok(decoded) => decoded,
             Err(_) => {
-                let body = encode_reply(
-                    &DbResponse::Error {
-                        code: "invalid_request".into(),
-                        message: "invalid_request".into(),
-                    },
-                    BodyCodec::Numeric,
-                )
-                .map(Bytes::from)
-                .unwrap_or_else(|_| Bytes::new());
+                let body = encode_reply(&wire_error("invalid_request".into()), BodyCodec::Numeric)
+                    .map(Bytes::from)
+                    .unwrap_or_else(|_| Bytes::new());
                 let status = if body.is_empty() {
                     ExecStatus::InternalServerError
                 } else {
@@ -211,10 +206,7 @@ async fn exchange_ws(request: &[u8]) -> HttpResponse {
             } else {
                 BodyCodec::Numeric
             };
-            let response = DbResponse::Error {
-                code: code.to_owned(),
-                message: code.to_owned(),
-            };
+            let response = wire_error(code.to_owned());
             encode_reply(&response, codec)
                 .map(|body| shamir_transport_http::GateDenialResponse {
                     status: StatusCode::FORBIDDEN,
@@ -303,10 +295,7 @@ async fn exchange(gate_mode: GateMode, request: &[u8], force_internal_error: boo
             } else {
                 BodyCodec::Numeric
             };
-            let response = DbResponse::Error {
-                code: code.to_owned(),
-                message: code.to_owned(),
-            };
+            let response = wire_error(code.to_owned());
             match encode_reply(&response, codec) {
                 Ok(body) => shamir_transport_http::GateDenialResponse {
                     status: StatusCode::FORBIDDEN,
@@ -436,11 +425,7 @@ async fn early_and_revalidation_denials_use_header_then_complete_post_bytes() {
     assert!(early.head.starts_with("HTTP/1.1 403"), "{}", early.head);
     assert_eq!(
         early.body,
-        wire_encode(&DbResponse::Error {
-            code: "early_denial".into(),
-            message: "early_denial".into(),
-        })
-        .expect("numeric early denial")
+        wire_encode(&wire_error("early_denial".into())).expect("numeric early denial")
     );
 
     let numeric_ping = wire_encode(&DbRequest::Ping).expect("numeric Ping");
@@ -462,11 +447,7 @@ async fn early_and_revalidation_denials_use_header_then_complete_post_bytes() {
     assert!(late.head.starts_with("HTTP/1.1 403"), "{}", late.head);
     assert_eq!(
         late.body,
-        wire_encode(&DbResponse::Error {
-            code: "late_denial".into(),
-            message: "late_denial".into(),
-        })
-        .expect("numeric late denial")
+        wire_encode(&wire_error("late_denial".into())).expect("numeric late denial")
     );
 }
 
@@ -490,10 +471,7 @@ async fn early_denial_on_unknown_ping_like_path_stays_named_despite_numeric_sele
         "{}",
         response.head
     );
-    let expected = DbResponse::Error {
-        code: "early_denial".into(),
-        message: "early_denial".into(),
-    };
+    let expected = wire_error("early_denial".into());
     let legacy_body = rmp_serde::to_vec_named(&expected).expect("legacy named denial specimen");
     assert!(wire_decode::<DbResponse>(&legacy_body).is_err());
     assert!(wire_decode::<DbResponse>(&legacy_body).is_err());
@@ -557,10 +535,7 @@ async fn malformed_numeric_request_refuses_with_numeric_bytes_and_no_named_fallb
         "{}",
         response.head
     );
-    let expected = DbResponse::Error {
-        code: "invalid_request".into(),
-        message: "invalid_request".into(),
-    };
+    let expected = wire_error("invalid_request".into());
     // The classified error mirrors the NUMERIC request codec; it is never
     // re-encoded (no fallback) under the named encoding.
     assert_eq!(
@@ -604,10 +579,7 @@ async fn ws_upgrade_refusal_with_numeric_selector_is_numeric_403() {
         "{}",
         response.head
     );
-    let expected = DbResponse::Error {
-        code: "early_denial".into(),
-        message: "early_denial".into(),
-    };
+    let expected = wire_error("early_denial".into());
     let legacy_body = rmp_serde::to_vec_named(&expected).expect("legacy named WS refusal specimen");
     assert!(wire_decode::<DbResponse>(&legacy_body).is_err());
     assert_eq!(
@@ -640,4 +612,50 @@ fn failed_reply_encoding_is_not_retried_under_another_codec() {
              attempt under the other codec would increment the counter again"
         );
     }
+}
+
+/// Legacy string classification -> numeric fault code (FK1 §15). Unknown
+/// classifications use the fixed safe code `InvalidRequest`.
+fn wire_fault_code(code: &str) -> WireFaultCode {
+    match code {
+        "access_denied"
+        | "permission_denied"
+        | "token_read_only"
+        | "token_database_denied"
+        | "token_request_denied" => WireFaultCode::AccessDenied,
+        "validation" => WireFaultCode::Validation,
+        "internal_error" => WireFaultCode::Internal,
+        "early_denial" | "late_denial" => WireFaultCode::InvalidRequest,
+        _ => WireFaultCode::InvalidRequest,
+    }
+}
+
+/// Build the flat `WireFault` error response from the legacy string
+/// classification (the fault carries no free-text message on the wire).
+fn wire_error(code: impl Into<String>) -> DbResponse {
+    DbResponse::Error {
+        fault: Box::new(WireFault::code(wire_fault_code(&code.into()))),
+    }
+}
+
+/// Local `(code, message)` reconstruction for assertions; `message`
+/// mirrors the label (prose is not carried on the wire).
+fn fault_parts(fault: &WireFault) -> (String, String) {
+    let label = match fault.code {
+        WireFaultCode::InvalidRequest => "invalid_request",
+        WireFaultCode::UnknownFieldId => "unknown_field_id",
+        WireFaultCode::DictionaryMismatch => "dictionary_mismatch",
+        WireFaultCode::AccessDenied => "access_denied",
+        WireFaultCode::InternerQuotaExceeded => "interner_quota_exceeded",
+        WireFaultCode::BadSlot => "bad_slot",
+        WireFaultCode::Validation => "validation",
+        WireFaultCode::UniqueViolation => "unique_violation",
+        WireFaultCode::FkViolation => "fk_violation",
+        WireFaultCode::UnsupportedOperation => "not_supported",
+        WireFaultCode::Internal => "internal_error",
+        WireFaultCode::ConflictingBinding => "conflicting_binding",
+        WireFaultCode::MissingBinding => "missing_binding",
+        WireFaultCode::AmbiguousOutput => "ambiguous_output",
+    };
+    (label.to_string(), label.to_string())
 }

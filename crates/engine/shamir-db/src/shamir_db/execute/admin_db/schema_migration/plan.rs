@@ -19,9 +19,9 @@
 
 use shamir_collections::TFxSet;
 use shamir_query_types::admin::types::schema_migration::{
-    canonical_body_checksum, SchemaMigrationBody, SchemaMigrationOp, SchemaMigrationPlanRequest,
-    SchemaMigrationPlanResult, SchemaMigrationPlannedOperation, SchemaMigrationPredecessor,
-    SchemaMigrationSubmission, SchemaMigrationWarning,
+    canonical_body_checksum, SchemaMigrationBody, SchemaMigrationOp, SchemaMigrationOperationKind,
+    SchemaMigrationPlanRequest, SchemaMigrationPlanResult, SchemaMigrationPlannedOperation,
+    SchemaMigrationPredecessor, SchemaMigrationSubmission, SchemaMigrationWarning,
 };
 
 use crate::access::{Action, ResourcePath};
@@ -369,25 +369,73 @@ pub(in crate::shamir_db::execute) fn operation_kind_and_target(
     operation: &SchemaMigrationOp,
 ) -> (SchemaMigrationOperationKind, &str) {
     match operation {
-        SchemaMigrationOp::CreateTable(op) => (SchemaMigrationOperationKind::CreateTable, &op.create_table),
-        SchemaMigrationOp::DropTable(op) => (SchemaMigrationOperationKind::DropTable, &op.drop_table),
-        SchemaMigrationOp::RenameTable(op) => (SchemaMigrationOperationKind::RenameTable, &op.rename_table),
-        SchemaMigrationOp::CreateIndex(op) => (SchemaMigrationOperationKind::CreateIndex, &op.create_index),
-        SchemaMigrationOp::DropIndex(op) => (SchemaMigrationOperationKind::DropIndex, &op.drop_index),
-        SchemaMigrationOp::RenameIndex(op) => (SchemaMigrationOperationKind::RenameIndex, &op.rename_index),
-        SchemaMigrationOp::SetTableSchema(op) => (SchemaMigrationOperationKind::SetTableSchema, &op.set_table_schema),
-        SchemaMigrationOp::AddSchemaRule(op) => (SchemaMigrationOperationKind::AddSchemaRule, &op.add_schema_rule),
-        SchemaMigrationOp::RemoveSchemaRule(op) => (SchemaMigrationOperationKind::RemoveSchemaRule, &op.remove_schema_rule),
-        SchemaMigrationOp::CreateFunction(op) => (SchemaMigrationOperationKind::CreateFunction, &op.create_function),
-        SchemaMigrationOp::DropFunction(op) => (SchemaMigrationOperationKind::DropFunction, &op.drop_function),
-        SchemaMigrationOp::RenameFunction(op) => (SchemaMigrationOperationKind::RenameFunction, &op.rename_function),
+        SchemaMigrationOp::CreateTable(op) => {
+            (SchemaMigrationOperationKind::CreateTable, &op.create_table)
+        }
+        SchemaMigrationOp::DropTable(op) => {
+            (SchemaMigrationOperationKind::DropTable, &op.drop_table)
+        }
+        SchemaMigrationOp::RenameTable(op) => {
+            (SchemaMigrationOperationKind::RenameTable, &op.rename_table)
+        }
+        SchemaMigrationOp::CreateIndex(op) => {
+            (SchemaMigrationOperationKind::CreateIndex, &op.create_index)
+        }
+        SchemaMigrationOp::DropIndex(op) => {
+            (SchemaMigrationOperationKind::DropIndex, &op.drop_index)
+        }
+        SchemaMigrationOp::RenameIndex(op) => {
+            (SchemaMigrationOperationKind::RenameIndex, &op.rename_index)
+        }
+        SchemaMigrationOp::SetTableSchema(op) => (
+            SchemaMigrationOperationKind::SetTableSchema,
+            &op.set_table_schema,
+        ),
+        SchemaMigrationOp::AddSchemaRule(op) => (
+            SchemaMigrationOperationKind::AddSchemaRule,
+            &op.add_schema_rule,
+        ),
+        SchemaMigrationOp::RemoveSchemaRule(op) => (
+            SchemaMigrationOperationKind::RemoveSchemaRule,
+            &op.remove_schema_rule,
+        ),
+        SchemaMigrationOp::CreateFunction(op) => (
+            SchemaMigrationOperationKind::CreateFunction,
+            &op.create_function,
+        ),
+        SchemaMigrationOp::DropFunction(op) => (
+            SchemaMigrationOperationKind::DropFunction,
+            &op.drop_function,
+        ),
+        SchemaMigrationOp::RenameFunction(op) => (
+            SchemaMigrationOperationKind::RenameFunction,
+            &op.rename_function,
+        ),
         SchemaMigrationOp::CheckFunction(_) => (SchemaMigrationOperationKind::CheckFunction, ""),
-        SchemaMigrationOp::AlterFunction(op) => (SchemaMigrationOperationKind::AlterFunction, &op.alter_function),
-        SchemaMigrationOp::CreateValidator(op) => (SchemaMigrationOperationKind::CreateValidator, &op.create_validator),
-        SchemaMigrationOp::DropValidator(op) => (SchemaMigrationOperationKind::DropValidator, &op.drop_validator),
-        SchemaMigrationOp::RenameValidator(op) => (SchemaMigrationOperationKind::RenameValidator, &op.rename_validator),
-        SchemaMigrationOp::BindValidator(op) => (SchemaMigrationOperationKind::BindValidator, &op.bind_validator),
-        SchemaMigrationOp::UnbindValidator(op) => (SchemaMigrationOperationKind::UnbindValidator, &op.unbind_validator),
+        SchemaMigrationOp::AlterFunction(op) => (
+            SchemaMigrationOperationKind::AlterFunction,
+            &op.alter_function,
+        ),
+        SchemaMigrationOp::CreateValidator(op) => (
+            SchemaMigrationOperationKind::CreateValidator,
+            &op.create_validator,
+        ),
+        SchemaMigrationOp::DropValidator(op) => (
+            SchemaMigrationOperationKind::DropValidator,
+            &op.drop_validator,
+        ),
+        SchemaMigrationOp::RenameValidator(op) => (
+            SchemaMigrationOperationKind::RenameValidator,
+            &op.rename_validator,
+        ),
+        SchemaMigrationOp::BindValidator(op) => (
+            SchemaMigrationOperationKind::BindValidator,
+            &op.bind_validator,
+        ),
+        SchemaMigrationOp::UnbindValidator(op) => (
+            SchemaMigrationOperationKind::UnbindValidator,
+            &op.unbind_validator,
+        ),
     }
 }
 

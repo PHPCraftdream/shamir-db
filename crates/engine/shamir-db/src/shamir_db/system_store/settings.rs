@@ -20,12 +20,13 @@ impl SystemStore {
         let table = self.table(TABLE_SETTINGS).await?;
         let refs = crate::types::common::new_map();
         let ctx = table.info_store_read_view().filter_context(&refs).await?;
+        let key_target = SystemStore::field_target(&table, "key").await?;
         let query = crate::query::read::ReadQuery::new(TABLE_SETTINGS).filter(
             crate::query::filter::Filter::Or {
                 filters: ["root_meta", "fn_namespace_meta"]
                     .iter()
                     .map(|key| crate::query::filter::Filter::Eq {
-                        field: vec!["key".to_string()],
+                        field: key_target.clone(),
                         value: crate::query::filter::FilterValue::String((*key).to_string()),
                     })
                     .collect(),
@@ -77,7 +78,7 @@ impl SystemStore {
         let ctx = table.info_store_read_view().filter_context(&refs).await?;
         let query = crate::query::read::ReadQuery::new(TABLE_SETTINGS).filter(
             crate::query::filter::Filter::Eq {
-                field: vec!["key".to_string()],
+                field: SystemStore::field_target(&table, "key").await?,
                 value: crate::query::filter::FilterValue::String(key.to_string()),
             },
         );

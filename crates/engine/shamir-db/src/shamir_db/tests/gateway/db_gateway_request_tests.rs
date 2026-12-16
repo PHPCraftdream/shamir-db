@@ -7,7 +7,9 @@
 use super::{classify_batch_error, FacadeDbGateway};
 use crate::access::{Actor, ResourceMeta, ResourcePath};
 use crate::engine::function::{DbGateway, DbGatewayError};
-use crate::engine::query::batch::{BatchError, BatchLimits, BatchOp, BatchRequest, BatchResponse, QueryEntry};
+use crate::engine::query::batch::{
+    BatchError, BatchLimits, BatchOp, BatchRequest, BatchResponse, QueryEntry,
+};
 use crate::engine::query::read::{Pagination, ReadQuery, Select, Temporal};
 use crate::engine::query::write::{InsertOp, InsertSelect};
 use crate::engine::query::{Filter, FilterValue};
@@ -317,8 +319,8 @@ async fn facade_executes_numeric_guest_batch_and_decodes_response() {
     batch.query("rows", read);
     batch.return_only(["rows"]);
     let request = batch.build();
-    let request_bytes = shamir_query_types::wire::codec::wire_encode(&request)
-        .expect("numeric request encodes");
+    let request_bytes =
+        shamir_query_types::wire::codec::wire_encode(&request).expect("numeric request encodes");
 
     let response_bytes = gateway
         .execute(&request_bytes)

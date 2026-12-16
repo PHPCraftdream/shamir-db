@@ -8,16 +8,13 @@
 
 use crate::query::batch::BatchResolver;
 use shamir_query_types::TableRef;
-use shamir_types::core::interner::InternerKey;
 
 use crate::table::fk_reverse_cache::{ReverseFkEntry, TaggedReverseFkEntry};
 
-/// Resolve one interner id to its local-catalog field name via the child
-/// table's (repo-shared) interner. The FK cache is a LOCAL catalogue adapter:
-/// `ReverseFkEntry` carries name strings that downstream FK code re-resolves
-/// through the local interners — the ids themselves are never re-derived from
-/// these strings on the wire. Fail closed on an unresolvable id: publishing a
-/// half-decoded FK graph would silently drop dependents.
+/// Numeric rebuild scan: `ReverseFkEntry` carries schema-authoritative
+/// `IdPath`/`FieldId` values verbatim (design §C) — no name decoding, and no
+/// never-interned failure mode: an unpublished id reaches the downstream RI
+/// scan keyed by its numeric id.
 ///
 /// Shared O(tables) rebuild scan: for every table in `repo_name`, resolve it
 /// and collect every FK it declares (ANY `on_delete` action, including
@@ -54,46 +51,19 @@ pub async fn build_reverse_fk_entries(
         // unfenced accessor and stays correct while a rename is in doubt (a
         // frozen source's declarations and data are stable).
         let child_table = resolver.resolve_unfenced(&child_ref).await?;
-        let interner = child_table.interner().get().await.map_err(|e| {
-            shamir_storage::error::DbError::Storage(format!(
-                "reverse_fk_scan: interner for table '{name}': {e}"
-            ))
-        })?;
 
         for (field_path, fk) in child_table.collect_fk_refs() {
-            // `IdPath` carries `FieldId` segments (no `join`): decode each
-            // segment id to its local catalogue name best-effort. An
-            // unresolved segment (a deliberate never-interned child id) is
-            // NOT an error — see this function's doc: the entry must reach
-            // the downstream RI scan/barrier, so keep it with the empty
-            // marker instead of aborting the repo-wide rebuild.
-            let mut child_segments = Vec::with_capacity(field_path.segments().len());
-            let mut child_path_resolved = true;
-            for seg in field_path.segments() {
-                match interner.get_str(&InternerKey::new(seg.get())) {
-                    Some(seg_name) => child_segments.push(seg_name.to_string()),
-                    None => {
-                        child_path_resolved = false;
-                        break;
-                    }
-                }
-            }
-            let child_field = if child_path_resolved {
-                child_segments.join(".")
-            } else {
-                String::new()
-            };
-            let parent_ref_field = interner
-                .get_str(&InternerKey::new(fk.ref_field.get()))
-                .map(|s| s.to_string())
-                .unwrap_or_default();
-
+            // `IdPath`/`FieldId` are the numeric wire types: the entry
+            // carries schema-authoritative ids verbatim — no decoding and
+            // no never-interned failure mode. A never-interned child id is
+            // NOT an error (see this function's doc): it still reaches the
+            // downstream RI scan/barrier, keyed by its numeric id.
             entries.push(TaggedReverseFkEntry {
                 parent_table: fk.ref_table.clone(),
                 entry: ReverseFkEntry {
                     child_table: name.clone(),
-                    child_field,
-                    parent_ref_field,
+                    child_field: field_path.clone(),
+                    parent_ref_field: fk.ref_field,
                     on_delete: fk.on_delete,
                     on_update: fk.on_update,
                 },

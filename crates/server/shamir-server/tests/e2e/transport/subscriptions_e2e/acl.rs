@@ -125,7 +125,7 @@ fn system_session() -> Session {
 fn assert_table_unavailable_refusal(resp: DbResponse, forbidden: &[&str]) {
     match resp {
         DbResponse::Error { fault } => {
-        let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
+            let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
             assert_eq!(
                 code, "unknown_table",
                 "a refused Subscribe source must answer the layer's one table refusal, got {:?}",
@@ -273,7 +273,7 @@ async fn crit5_preflight_refusal_precedes_batch_writes_and_is_indistinguishable(
         let decoded = decode(&request, &response);
         match &decoded {
             DbResponse::Error { fault } => {
-        let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
+                let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
                 assert_eq!(code, "unknown_table");
                 assert_eq!(message, "table is unavailable");
             }

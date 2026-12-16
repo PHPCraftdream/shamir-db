@@ -178,7 +178,7 @@ fn tx_execute_explicit_wrong_existing_repo_consumes_handle() {
         };
         match execute(&handler, &session, handle, read_from_repo("other")).await {
             DbResponse::Error { fault } => {
-        let (code, message) = crate::db_handler::db_fault_parts(&fault);
+                let (code, message) = crate::db_handler::db_fault_parts(&fault);
                 assert_eq!(code, "tx_wrong_repo");
                 assert!(message.contains("targets repo 'other'"));
             }
@@ -211,7 +211,7 @@ fn tx_execute_explicit_wrong_missing_repo_consumes_handle() {
         };
         match execute(&handler, &session, handle, read_from_repo("missing_repo")).await {
             DbResponse::Error { fault } => {
-        let (code, message) = crate::db_handler::db_fault_parts(&fault);
+                let (code, message) = crate::db_handler::db_fault_parts(&fault);
                 assert_eq!(code, "tx_wrong_repo");
                 assert!(message.contains("targets repo 'missing_repo'"));
             }
@@ -284,7 +284,10 @@ fn tx_execute_wrong_repo_refusal_preserves_unrelated_transaction() {
             other => panic!("separate begin failed: {other:?}"),
         };
         match execute(&handler, &session, refused, read_from_repo("other")).await {
-            DbResponse::Error { fault } => { let (code, message) = crate::db_handler::db_fault_parts(&fault); assert_eq!(code, "tx_wrong_repo") },
+            DbResponse::Error { fault } => {
+                let (code, message) = crate::db_handler::db_fault_parts(&fault);
+                assert_eq!(code, "tx_wrong_repo")
+            }
             other => panic!("expected wrong-repo refusal, got {other:?}"),
         }
         assert!(matches!(
@@ -330,14 +333,17 @@ fn tx_execute_refuses_when_bound_repository_name_no_longer_resolves() {
 
         match execute(&handler, &session, handle, read("items")).await {
             DbResponse::Error { fault } => {
-        let (code, message) = crate::db_handler::db_fault_parts(&fault);
+                let (code, message) = crate::db_handler::db_fault_parts(&fault);
                 assert_eq!(code, "tx_wrong_repo");
                 assert!(message.contains("changed since the transaction began"));
             }
             other => panic!("expected repository binding refusal, got {other:?}"),
         }
         match execute(&handler, &session, handle, read("items")).await {
-            DbResponse::Error { fault } => { let (code, message) = crate::db_handler::db_fault_parts(&fault); assert_eq!(code, "tx_not_found") },
+            DbResponse::Error { fault } => {
+                let (code, message) = crate::db_handler::db_fault_parts(&fault);
+                assert_eq!(code, "tx_not_found")
+            }
             other => panic!("binding refusal did not remove transaction: {other:?}"),
         }
     });
@@ -392,7 +398,7 @@ fn tx_execute_refuses_replacement_repo_and_unchanged_repo_control_works() {
         ));
         match execute(&handler, &session, handle, read("items")).await {
             DbResponse::Error { fault } => {
-        let (code, message) = crate::db_handler::db_fault_parts(&fault);
+                let (code, message) = crate::db_handler::db_fault_parts(&fault);
                 assert_eq!(code, "tx_wrong_repo");
                 assert!(message.contains("changed since the transaction began"));
             }
@@ -457,7 +463,10 @@ fn zero_lifetime_rejects_execute_removes_handle_and_frees_session() {
     on_big_stack(|| async {
         let (handler, session, handle) = fixture(Duration::ZERO).await;
         match execute(&handler, &session, handle, read("items")).await {
-            DbResponse::Error { fault } => { let (code, _) = crate::db_handler::db_fault_parts(&fault); assert_eq!(code, "tx_expired") },
+            DbResponse::Error { fault } => {
+                let (code, _) = crate::db_handler::db_fault_parts(&fault);
+                assert_eq!(code, "tx_expired")
+            }
             other => panic!("expected expired transaction, got {other:?}"),
         }
         assert!(matches!(
@@ -465,7 +474,10 @@ fn zero_lifetime_rejects_execute_removes_handle_and_frees_session() {
             Err(TxRegistryError::TxNotFound),
         ));
         match execute(&handler, &session, handle, read("items")).await {
-            DbResponse::Error { fault } => { let (code, _) = crate::db_handler::db_fault_parts(&fault); assert_eq!(code, "tx_not_found") },
+            DbResponse::Error { fault } => {
+                let (code, _) = crate::db_handler::db_fault_parts(&fault);
+                assert_eq!(code, "tx_not_found")
+            }
             other => panic!("removed handle remained executable: {other:?}"),
         }
         let next = match handler
@@ -518,11 +530,17 @@ fn tx_execute_quarantine_masks_absent_and_closed_table_equally() {
         let existing = execute(&handler, &session, handle, read("items")).await;
         let absent = execute(&handler, &session, handle, read("missing")).await;
         let existing_error = match existing {
-            DbResponse::Error { fault } => { let (code, message) = crate::db_handler::db_fault_parts(&fault); (code, message) },
+            DbResponse::Error { fault } => {
+                let (code, message) = crate::db_handler::db_fault_parts(&fault);
+                (code, message)
+            }
             other => panic!("expected closed-table quarantine refusal, got {other:?}"),
         };
         let absent_error = match absent {
-            DbResponse::Error { fault } => { let (code, message) = crate::db_handler::db_fault_parts(&fault); (code, message) },
+            DbResponse::Error { fault } => {
+                let (code, message) = crate::db_handler::db_fault_parts(&fault);
+                (code, message)
+            }
             other => panic!("expected absent-table quarantine refusal, got {other:?}"),
         };
         assert_eq!(
@@ -572,11 +590,17 @@ fn tx_execute_invalid_pagination_masks_absent_and_closed_and_preserves_handle() 
             .expect("close existing table");
         let closed = execute(&handler, &session, handle, invalid_read("items")).await;
         let absent_error = match absent {
-            DbResponse::Error { fault } => { let (code, message) = crate::db_handler::db_fault_parts(&fault); (code, message) },
+            DbResponse::Error { fault } => {
+                let (code, message) = crate::db_handler::db_fault_parts(&fault);
+                (code, message)
+            }
             other => panic!("expected absent-table pagination refusal, got {other:?}"),
         };
         let closed_error = match closed {
-            DbResponse::Error { fault } => { let (code, message) = crate::db_handler::db_fault_parts(&fault); (code, message) },
+            DbResponse::Error { fault } => {
+                let (code, message) = crate::db_handler::db_fault_parts(&fault);
+                (code, message)
+            }
             other => panic!("expected closed-table pagination refusal, got {other:?}"),
         };
         assert_eq!(
@@ -626,7 +650,7 @@ fn ordinary_query_error_preserves_handle_for_successful_execute() {
         let (handler, session, handle) = fixture(Duration::from_secs(300)).await;
         match execute(&handler, &session, handle, read("missing")).await {
             DbResponse::Error { fault } => {
-        let (code, message) = crate::db_handler::db_fault_parts(&fault);
+                let (code, message) = crate::db_handler::db_fault_parts(&fault);
                 // A missing table on a READ is the same typed, name-hiding
                 // refusal as a closed table (no existence oracle).
                 assert_eq!(code, "unknown_table");
@@ -772,7 +796,10 @@ fn vis1_tx_execute_rejects_commit_only_override_without_staging() {
         ] {
             write.visibility_wait(wait);
             match execute(&handler, &session, handle, write.build()).await {
-                DbResponse::Error { fault } => { let (code, _) = crate::db_handler::db_fault_parts(&fault); assert_eq!(code, "validation") },
+                DbResponse::Error { fault } => {
+                    let (code, _) = crate::db_handler::db_fault_parts(&fault);
+                    assert_eq!(code, "validation")
+                }
                 other => panic!("commit-only override executed: {other:?}"),
             }
         }
@@ -785,7 +812,10 @@ fn vis1_tx_execute_rejects_commit_only_override_without_staging() {
         let mut outer = Batch::new();
         outer.sub_batch_no_bind("nested", inner.build());
         match execute(&handler, &session, handle, outer.build()).await {
-            DbResponse::Error { fault } => { let (code, _) = crate::db_handler::db_fault_parts(&fault); assert_eq!(code, "validation") },
+            DbResponse::Error { fault } => {
+                let (code, _) = crate::db_handler::db_fault_parts(&fault);
+                assert_eq!(code, "validation")
+            }
             other => panic!("nested commit-only override executed: {other:?}"),
         }
         match execute(&handler, &session, handle, read("items")).await {
@@ -816,7 +846,10 @@ fn validation_query_error_passes_through_to_wire_code() {
     };
     assert_eq!(error_code(&e), "validation");
     match error_response(&e) {
-        DbResponse::Error { fault } => { let (code, _) = crate::db_handler::db_fault_parts(&fault); assert_eq!(code, "validation") },
+        DbResponse::Error { fault } => {
+            let (code, _) = crate::db_handler::db_fault_parts(&fault);
+            assert_eq!(code, "validation")
+        }
         other => panic!("expected wire Error, got {other:?}"),
     }
 }
@@ -839,7 +872,10 @@ fn wal_retention_exceeded_query_error_passes_through_to_wire_code() {
     };
     assert_eq!(error_code(&e), "wal_retention_exceeded");
     match error_response(&e) {
-        DbResponse::Error { fault } => { let (code, _) = crate::db_handler::db_fault_parts(&fault); assert_eq!(code, "wal_retention_exceeded") },
+        DbResponse::Error { fault } => {
+            let (code, _) = crate::db_handler::db_fault_parts(&fault);
+            assert_eq!(code, "wal_retention_exceeded")
+        }
         other => panic!("expected wire Error, got {other:?}"),
     }
 }

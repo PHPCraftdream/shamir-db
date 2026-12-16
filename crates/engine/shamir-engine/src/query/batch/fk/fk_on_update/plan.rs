@@ -1,9 +1,11 @@
 use bytes::Bytes;
 use futures::StreamExt;
+use std::collections::hash_map::Entry;
 
 use shamir_query_types::admin::FkAction;
 use shamir_query_types::batch::BatchError;
 
+use shamir_query_types::read::IdPath;
 use shamir_query_types::write::{DVal, UpdateOp};
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
@@ -19,15 +21,16 @@ use super::helpers::{
     action_name, classify_row_update, index_candidate_ids, qv_is_supported_scalar,
 };
 use super::scan::{any_child_references, collect_parent_values, discover_on_update_refs};
+use crate::query::batch::fk::local_fk_refs::id_path_label;
 
 /// A single reverse-FK reference whose `on_update != NoAction`.
 pub(crate) struct OnUpdateRef {
     /// Child table name (same repo as the parent).
     pub(super) child_table: String,
-    /// Child field path holding the FK value — best-effort display label
-    /// from the reverse cache (may be empty for a never-interned child
-    /// field; never used as data).
-    pub(super) child_field: String,
+    /// Numeric child field path holding the FK value (`IdPath`, resolved
+    /// through the interner only where genuinely printed — never used as
+    /// data).
+    pub(super) child_field: IdPath,
     /// The child FK field's schema-authoritative numeric path (full path
     /// from the child's own FK declaration — NEVER truncated to its leading
     /// segment). Index fast-paths may only use the leading segment when
@@ -156,7 +159,7 @@ pub(crate) async fn plan_fk_on_update(
     let mut new_values: shamir_collections::TFxMap<u64, QueryValue> =
         shamir_collections::TFxMap::default();
     for rref in &relevant_refs {
-        if !new_values.contains_key(&rref.parent_ref_field_id) {
+        if let Entry::Vacant(slot) = new_values.entry(rref.parent_ref_field_id) {
             let new = {
                 #[expect(
                     clippy::expect_used,
@@ -188,7 +191,7 @@ pub(crate) async fn plan_fk_on_update(
                     ),
                 ));
             }
-            new_values.insert(rref.parent_ref_field_id, new);
+            slot.insert(new);
         }
     }
 
@@ -322,14 +325,13 @@ pub(crate) async fn plan_fk_on_update(
                         }
                     })?;
                 if exists {
-                    // Display label: the cache's best-effort child-field name
-                    // (may be the empty marker for a never-interned child
-                    // field — the numeric id above drives the actual check).
-                    let label = refs
-                        .iter()
-                        .map(|r| r.child_field.as_str())
-                        .find(|s| !s.is_empty())
-                        .unwrap_or("<unpublished field>");
+                    // Display label: resolved through the child table's
+                    // interner (numeric fallback for a never-interned child
+                    // field) — the numeric id above drives the actual check.
+                    let label = match refs.first() {
+                        Some(r) => id_path_label(&child_table, &r.child_field).await,
+                        None => "<unpublished field>".to_string(),
+                    };
                     return Err(BatchError::query_coded(
                         alias,
                         "fk_restrict",
@@ -355,12 +357,10 @@ pub(crate) async fn plan_fk_on_update(
 
         // For SetNull, validate the child field is nullable up front
         // (fail closed before staging any mutation).
-        let child_field_label = refs
-            .iter()
-            .map(|r| r.child_field.as_str())
-            .find(|s| !s.is_empty())
-            .unwrap_or("<unpublished field>")
-            .to_string();
+        let child_field_label = match refs.first() {
+            Some(r) => id_path_label(&child_table, &r.child_field).await,
+            None => String::from("<unpublished field>"),
+        };
         for (_, _, _, child_path) in probes.iter().filter(|p| p.2 == FkAction::SetNull) {
             if !field_is_nullable(&child_table, child_path.last().copied().unwrap_or(0)).await {
                 return Err(BatchError::query_coded(

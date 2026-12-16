@@ -20,7 +20,7 @@ use futures::StreamExt;
 use serde_bytes::ByteBuf;
 use shamir_query_builder::write::LocalFieldDictionary;
 use shamir_query_types::batch::{
-    BatchLimits, BatchOp, BatchRequest, QueryEntry, ResultEncoding, TransactionStatus,
+    BatchLimits, BatchOp, BatchRequest, QueryEntry, TransactionStatus,
 };
 use shamir_query_types::call::CallOp;
 use shamir_query_types::read::{FieldId, OpSlot, ScopeTable};
@@ -424,7 +424,7 @@ async fn foreach_committed_prefix_survives_a_later_iteration_abort() {
                 )
                 .unwrap(),
         ),
-        &users,
+        users.as_ref(),
     )
     .expect("typed insert template lowers through the dictionary scope");
     let body = body.build();
@@ -539,7 +539,6 @@ async fn query_runner_call_with_tx_none_passes_guard() {
         db_name: "test",
         depth: 0,
         params: &empty_params,
-        result_encoding: ResultEncoding::Id,
         scope: &ExecScope::from_duration(&BatchLimits::default(), std::time::Duration::MAX),
         pending_shape: None,
     };

@@ -194,7 +194,9 @@ fn get_record_req(key: RecordId) -> DbRequest {
 
 fn expect_error(resp: DbResponse, code: &str, context: &str) {
     match resp {
-        DbResponse::Error { ref fault } => assert_eq!(crate::db_handler::db_fault_label(&fault), code, "{context}"),
+        DbResponse::Error { ref fault } => {
+            assert_eq!(crate::db_handler::db_fault_label(&fault), code, "{context}")
+        }
         other => panic!("{context}: expected error code '{code}', got {other:?}"),
     }
 }
@@ -204,7 +206,7 @@ fn expect_error(resp: DbResponse, code: &str, context: &str) {
 fn expect_unknown_table(resp: DbResponse, context: &str) {
     match resp {
         DbResponse::Error { fault } => {
-        let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            let (code, message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(code, "unknown_table", "{context}");
             assert_eq!(message, UNKNOWN_TABLE_MESSAGE, "{context}");
         }
@@ -688,7 +690,7 @@ async fn get_record_refuses_when_the_authorized_table_is_replaced_while_parked()
         .expect("the released read must complete within the 120s bound");
     match resp {
         DbResponse::Error { fault } => {
-        let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            let (code, message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(
                 code, "access_denied",
                 "authorized table registration replaced while parked"
@@ -779,7 +781,7 @@ async fn get_record_refuses_when_a_legacy_table_is_replaced_by_a_legacy_registra
         .expect("the released read must complete within the 120s bound");
     match resp {
         DbResponse::Error { fault } => {
-        let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            let (code, message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(
                 code, "access_denied",
                 "legacy registration replaced while parked"
@@ -925,7 +927,7 @@ async fn get_record_reports_unknown_table_when_the_table_is_dropped_while_parked
 fn expect_invalid_name(resp: DbResponse, context: &str) {
     match resp {
         DbResponse::Error { fault } => {
-        let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            let (code, message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(code, "invalid_request", "{context}");
             assert_eq!(
                 message, "db, repo and table names must be 1..=255 UTF-8 bytes",

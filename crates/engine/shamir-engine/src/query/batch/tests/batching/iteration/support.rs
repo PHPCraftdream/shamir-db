@@ -3,6 +3,7 @@ use shamir_funclib::registry::{FnEntry, ScalarResult};
 use shamir_funclib::scalar_resolver::{ScalarResolver, UserScalarLayer};
 use shamir_query_builder::dict::LocalFieldDictionary;
 use shamir_query_builder::write;
+use shamir_query_builder::write::FieldResolver;
 use shamir_query_types::batch::{
     BatchLimits, BatchOp, BatchRequest, BatchResponse, ForEachOp, QueryEntry, SubBatchOp,
 };
@@ -265,7 +266,7 @@ pub(super) fn batch_req(
 }
 
 /// Response lookup by op slot.
-pub(super) fn result<'a>(resp: &'a BatchResponse, slot: u64) -> &'a QueryResult {
+pub(super) fn result(resp: &BatchResponse, slot: u64) -> &QueryResult {
     resp.results
         .get(&OpSlot(slot))
         .unwrap_or_else(|| panic!("response must carry result for op slot {slot}"))
@@ -476,7 +477,7 @@ enum Cell {
 
 /// Look up one `K(F)`-keyed cell inside an id-keyed row (a raw `Value::Map`
 /// whose keys are [`field_key_bin`] BIN field keys).
-pub(super) fn map_field<'a>(row: &'a rmpv::Value, id: FieldId) -> Option<&'a rmpv::Value> {
+pub(super) fn map_field(row: &rmpv::Value, id: FieldId) -> Option<&rmpv::Value> {
     let rmpv::Value::Map(entries) = row else {
         return None;
     };

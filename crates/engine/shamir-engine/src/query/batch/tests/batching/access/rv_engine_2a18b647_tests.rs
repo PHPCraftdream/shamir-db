@@ -39,7 +39,7 @@ impl FunctionInvoker for NullInvoker {
         &self,
         _op: &CallOp,
         _actor: &Actor,
-        _resolved_refs: &TMap<u64, QueryResult>,
+        _resolved_refs: &TMap<OpSlot, QueryResult>,
     ) -> Result<QueryResult, BatchError> {
         Ok(QueryResult::default())
     }

@@ -608,7 +608,10 @@ impl ShamirDbHandler {
             Ok(bytes) => Some(bytes),
             Err(canon::CanonicalOpError::UnsupportedOperation) => None,
             Err(canon::CanonicalOpError::Encoding(_)) => {
-                let response = crate::db_handler::db_error_response("hmac_required".into(), "request canonical encoding failed".into());
+                let response = crate::db_handler::db_error_response(
+                    "hmac_required".into(),
+                    "request canonical encoding failed".into(),
+                );
                 return encode_reply(&response, codec)
                     .map_err(|encode_err| format!("response encode: {}", encode_err));
             }
@@ -715,7 +718,10 @@ impl ShamirDbHandler {
                 tx_handle,
             } => {
                 if let Err(e) = crate::version::check_query_lang(query_version) {
-                    crate::db_handler::db_error_response("unsupported_query_version".into(), e.to_string())
+                    crate::db_handler::db_error_response(
+                        "unsupported_query_version".into(),
+                        e.to_string(),
+                    )
                 } else {
                     match visibility_wait {
                         None => self.tx_commit(session, &db, tx_handle).await,
@@ -981,7 +987,10 @@ impl ShamirDbHandler {
                         shamir_db::DbError::Validation(_) => "validation",
                         _ => "query",
                     };
-                    crate::db_handler::db_error_response(code.to_string(), format!("Failed to read DDL op status: {}")
+                    crate::db_handler::db_error_response(
+                        code.to_string(),
+                        format!("Failed to read DDL op status: {}", other),
+                    );
                 }
             },
         }

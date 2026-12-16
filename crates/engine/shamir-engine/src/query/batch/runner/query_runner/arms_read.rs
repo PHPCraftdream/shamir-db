@@ -30,7 +30,7 @@ impl<'a> QueryRunner<'a> {
         &mut self,
         alias: &str,
         entry: &QueryEntry,
-        resolved_refs: &TMap<u64, QueryResult>,
+        resolved_refs: &TMap<OpSlot, QueryResult>,
         _wait: Option<shamir_query_types::batch::VisibilityWait>,
     ) -> Result<QueryResult, BatchError> {
         let BatchOp::Batch(sub) = &entry.op else {
@@ -206,7 +206,7 @@ impl<'a> QueryRunner<'a> {
         //   $query @sub.alias_name[0].id  — walks value.alias_name[0].id
         //
         // Direct conversion (F5): drive the existing `Serialize` impls of
-        // `TMap<u64, QueryResult>` / `QueryRecord` / `InsertedRecord`
+        // `TMap<OpSlot, QueryResult>` / `QueryRecord` / `InsertedRecord`
         // into a `QueryValue` tree via `QueryValueSerializer` — same wire
         // shape the old msgpack round-trip produced, without the encode +
         // re-parse + re-allocate cost. See `query_value_serializer`.
@@ -230,7 +230,7 @@ impl<'a> QueryRunner<'a> {
         &mut self,
         alias: &str,
         entry: &QueryEntry,
-        resolved_refs: &TMap<u64, QueryResult>,
+        resolved_refs: &TMap<OpSlot, QueryResult>,
         _wait: Option<shamir_query_types::batch::VisibilityWait>,
     ) -> Result<QueryResult, BatchError> {
         let BatchOp::ForEach(_fe) = &entry.op else {
@@ -277,7 +277,7 @@ impl<'a> QueryRunner<'a> {
             } = &fe.over
             {
                 if is_column_query_ref(&fe.over) {
-                    match resolved_refs.get(&op.0) {
+                    match resolved_refs.get(op) {
                         Some(qr) => resolve_query_ref_column(qr, steps, &scratch),
                         None => Vec::new(),
                     }
@@ -604,29 +604,13 @@ impl<'a> QueryRunner<'a> {
         // keep the original zero-overhead `read` path.
         //
         // S-read: thread result_encoding into the read path so that
-        // Id-encoding requests return id-keyed IdBytes rows instead of
-        // de-interning on the server.
-        //
-        // Wire-correctness blocker (do not convert here): under
-        // `ResultEncoding::Id` the table read path
-        // (`TableManager::read_tx_with_encoding` / `read_with_encoding` →
-        // `read_impl` → `crates/engine/shamir-engine-table/src/read/dispatch/
-        // paged.rs`) builds `QueryRecord::IdBytes(ByteBuf)` from verbatim
-        // storage bytes (`RecordView` / `record_view_to_id_msgpack` — a bare
-        // FieldId→value msgpack map with no `_id` entry) and DISCARDS the
-        // per-row `RecordId` available in its `for (id, cow)` loop.
-        // `QueryResult` carries no parallel id vector (`versions` is
-        // index-aligned only when `with_version == true`, and holds u64
-        // versions, not ids). Numeric `QueryRecord` serialization rejects
-        // bare `IdBytes` in wire mode, but the bridge cannot fabricate a
-        // `Full`/`Projection` row without the original `RecordId`. Required
-        // table read DTO: id-encoding reads must return typed ID-backed rows
-        // carrying the source `RecordId` per row (e.g. an index-aligned
-        // `row_ids: Vec<RecordId>` on `QueryResult`, or an
-        // `IdBytes(ByteBuf, RecordId)` row shape with an explicit
-        // full-row-vs-projection discriminator) so this bridge can build
-        // `Full`/`Projection`/`Result` rows without fabrication. Aggregates
-        // and GROUP BY already keep the `ResultEncoding::Name` typed path.
+        // Id-encoding requests return typed numeric rows (Full /
+        // Projection / Result, each carrying the source `RecordId`)
+        // instead of de-interning on the server. The table read path
+        // (`RowContract::Numeric`) emits those typed rows directly —
+        // never legacy `IdBytes` — so this bridge forwards them
+        // verbatim; aggregates and GROUP BY keep the
+        // `ResultEncoding::Name` typed path.
         let metrics = self.resolver.query_metrics(&table_ref.repo);
         let meter =
             crate::query::batch::exec_scope::ScopeRowMeter::new(self.scope, metrics.as_deref());

@@ -148,7 +148,7 @@ fn unknown_ids_collapse_and_never_intern() {
             value: FilterValue::Int(1),
         });
         keys.push(key(&query, &interner));
-        assert!(interner.get_ind(&format!("missing_{index}")).is_none());
+        assert!(interner.get_ind(format!("missing_{index}")).is_none());
     }
     assert_eq!(keys[0], keys[9]);
     assert!(

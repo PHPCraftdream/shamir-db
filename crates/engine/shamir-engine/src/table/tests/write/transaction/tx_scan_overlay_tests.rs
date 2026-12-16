@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use shamir_query_builder::filter;
 use shamir_query_builder::write::{self, doc};
-use shamir_query_types::read::{FieldId, IdPath, QueryResult};
+use shamir_query_types::read::{FieldId, IdPath, OpSlot, QueryResult};
 use shamir_storage::storage_in_memory::InMemoryRepo;
 use shamir_tx::IsolationLevel;
 use shamir_types::types::common::{new_map, TMap};
@@ -98,7 +98,7 @@ async fn update_matches_staged_insert_fallback_arm() {
     // UPDATE ... WHERE name == "Alice" — no index on "name", so this is the
     // list_stream-fallback arm. Must match the staged-only row in the SAME tx.
     let interner = table.interner().get().await.unwrap();
-    let refs: TMap<u64, QueryResult> = new_map();
+    let refs: TMap<OpSlot, QueryResult> = new_map();
     let ctx = FilterContext::new(interner, &refs);
     let update_op = write::update("t")
         .scoped(Rc::clone(&scope))
@@ -190,7 +190,7 @@ async fn update_matches_staged_insert_index_arm() {
     // arm). The index itself has no entry for the staged row (never
     // committed), so the index lookup alone would return empty — the
     // staged-only fold-in must still find and match it.
-    let refs: TMap<u64, QueryResult> = new_map();
+    let refs: TMap<OpSlot, QueryResult> = new_map();
     let ctx = FilterContext::new(interner, &refs);
     let update_op = write::update("t")
         .scoped(Rc::clone(&scope))
@@ -256,7 +256,7 @@ async fn delete_matches_staged_insert_fallback_arm() {
         .unwrap();
 
     let interner = table.interner().get().await.unwrap();
-    let refs: TMap<u64, QueryResult> = new_map();
+    let refs: TMap<OpSlot, QueryResult> = new_map();
     let ctx = FilterContext::new(interner, &refs);
     let delete_op = write::delete("t")
         .where_(filter::eq(scope.as_ref(), "name", "Alice").unwrap())
@@ -332,7 +332,7 @@ async fn delete_matches_staged_insert_index_arm() {
         .await
         .unwrap();
 
-    let refs: TMap<u64, QueryResult> = new_map();
+    let refs: TMap<OpSlot, QueryResult> = new_map();
     let ctx = FilterContext::new(interner, &refs);
     let delete_op = write::delete("t")
         .where_(filter::eq(scope.as_ref(), "status", "pending").unwrap())

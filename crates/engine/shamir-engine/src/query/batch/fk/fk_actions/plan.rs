@@ -7,7 +7,7 @@ use shamir_query_types::filter::Filter;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
 
-use crate::query::batch::fk::local_fk_refs::{local_action_refs, LocalActionRef};
+use crate::query::batch::fk::local_fk_refs::{id_path_label, local_action_refs, LocalActionRef};
 use crate::query::batch::BatchResolver;
 use crate::query::filter::FilterContext;
 use crate::query::TableRef;
@@ -255,18 +255,15 @@ async fn plan_cascade_recursive(
                     ),
                     code: Some("fk_actions".to_string()),
                 })?;
-        let entry = by_table.entry(rref.child_table.clone()).or_insert_with(|| {
+        // Display labels now always resolve (numeric fallback), so there is
+        // no richer-label upgrade pass: the first discovery per child group
+        // seeds the refs.
+        by_table.entry(rref.child_table.clone()).or_insert_with(|| {
             (
                 child_table.clone(),
                 local_action_refs(&child_table, &parent_table_ref.table, &rref.child_field),
             )
         });
-        // Keep the richest display label available for this child group.
-        if entry.1.first().is_some_and(|l| l.label.is_empty()) && !rref.child_field.is_empty() {
-            for l in &mut entry.1 {
-                l.label = rref.child_field.clone();
-            }
-        }
     }
 
     // 3. Collect distinct parent ref_field values (numeric schema ids) from
@@ -318,11 +315,10 @@ async fn plan_cascade_recursive(
         if probes.is_empty() {
             continue;
         }
-        let field_label = refs
-            .iter()
-            .map(|l| l.label.as_str())
-            .find(|s| !s.is_empty())
-            .unwrap_or("<unpublished field>");
+        let field_label = match refs.first() {
+            Some(l) => id_path_label(&child_table, &l.label).await,
+            None => continue,
+        };
 
         // F-28 Step 5 (memo §2.4): do NOT `continue` here when
         // `probes` is empty for a *table with refs* (e.g. every probed
@@ -578,17 +574,15 @@ async fn plan_cascade_for_ids(
                     ),
                     code: Some("fk_actions".to_string()),
                 })?;
-        let entry = by_table.entry(rref.child_table.clone()).or_insert_with(|| {
+        // Display labels now always resolve (numeric fallback), so there is
+        // no richer-label upgrade pass: the first discovery per child group
+        // seeds the refs.
+        by_table.entry(rref.child_table.clone()).or_insert_with(|| {
             (
                 child_table.clone(),
                 local_action_refs(&child_table, &parent_table_ref.table, &rref.child_field),
             )
         });
-        if entry.1.first().is_some_and(|l| l.label.is_empty()) && !rref.child_field.is_empty() {
-            for l in &mut entry.1 {
-                l.label = rref.child_field.clone();
-            }
-        }
     }
 
     // Collect parent ref_field values (numeric schema ids) from the specific
@@ -672,11 +666,10 @@ async fn plan_cascade_for_ids(
         if probes.is_empty() {
             continue;
         }
-        let field_label = refs
-            .iter()
-            .map(|l| l.label.as_str())
-            .find(|s| !s.is_empty())
-            .unwrap_or("<unpublished field>");
+        let field_label = match refs.first() {
+            Some(l) => id_path_label(&child_table, &l.label).await,
+            None => continue,
+        };
 
         let mut gc_cascade_ids: Vec<RecordId> = Vec::new();
         let mut gc_setnull_ids: Vec<(RecordId, Vec<u64>)> = Vec::new();

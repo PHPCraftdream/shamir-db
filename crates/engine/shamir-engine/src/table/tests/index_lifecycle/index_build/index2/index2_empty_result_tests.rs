@@ -17,7 +17,7 @@ use std::sync::Arc;
 use shamir_query_builder::filter as qf;
 use shamir_query_builder::write::field_dictionary::{FieldResolver, LocalFieldDictionary};
 use shamir_query_types::admin::CreateIndexOp;
-use shamir_query_types::read::{FieldId, IdPath, ReadQuery};
+use shamir_query_types::read::{FieldId, IdPath, OpSlot, ReadQuery};
 use shamir_storage::storage_in_memory::InMemoryRepo;
 use shamir_types::core::interner::{InternerKey, TouchInd};
 use shamir_types::types::common::{new_map, new_map_wc};
@@ -133,7 +133,7 @@ async fn empty_vector_similarity_returns_zero_rows() {
         .unwrap();
 
     let interner = tbl.interner().get().await.unwrap();
-    let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
+    let refs: shamir_types::types::common::TMap<OpSlot, shamir_query_types::read::QueryResult> =
         new_map();
     let ctx = FilterContext::new(interner, &refs);
 
@@ -226,7 +226,7 @@ async fn empty_fts_match_returns_zero_rows() {
     tbl.insert(&InnerValue::Map(m)).await.unwrap();
 
     let interner = tbl.interner().get().await.unwrap();
-    let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
+    let refs: shamir_types::types::common::TMap<OpSlot, shamir_query_types::read::QueryResult> =
         new_map();
     let ctx = FilterContext::new(interner, &refs);
 

@@ -145,7 +145,10 @@ impl ShamirDbHandler {
         let codec = ctx.codec;
         // Query-language version dispatch — fast reject before any DB work.
         if let Err(e) = crate::version::check_query_lang(query_version) {
-            return crate::db_handler::db_error_response("unsupported_query_version".into(), e.to_string());
+            return crate::db_handler::db_error_response(
+                "unsupported_query_version".into(),
+                e.to_string(),
+            );
         }
 
         // R3-2b — online-export dispatch (replaces the fail-closed
@@ -306,10 +309,16 @@ impl ShamirDbHandler {
         match policy {
             Ok(wait) => batch.visibility_wait = Some(wait),
             Err(PreFlightError::Db(e)) => {
-                return crate::db_handler::db_error_response("visibility_wait_invalid".into(), e.to_string());
+                return crate::db_handler::db_error_response(
+                    "visibility_wait_invalid".into(),
+                    e.to_string(),
+                );
             }
             Err(PreFlightError::ActivityForm(name, reason)) => {
-                return crate::db_handler::db_error_response("invalid_request".into(), format!("{name} {reason}"));
+                return crate::db_handler::db_error_response(
+                    "invalid_request".into(),
+                    format!("{name} {reason}"),
+                );
             }
         }
 
@@ -324,7 +333,10 @@ impl ShamirDbHandler {
             {
                 let (alias, entry) = (visit.alias, visit.entry);
                 if entry.op.is_admin() && !is_coarse_admin_gate_exempt(&entry.op) {
-                    return crate::db_handler::db_error_response("permission_denied".into(), format!("query '{}' requires superuser (admin/auth op)");
+                    return crate::db_handler::db_error_response(
+                        "permission_denied".into(),
+                        format!("query '{}' requires superuser (admin/auth op)", alias),
+                    );
                 }
             }
         }
@@ -344,9 +356,14 @@ impl ShamirDbHandler {
             {
                 let (alias, entry) = (visit.alias, visit.entry);
                 if matches!(entry.op, BatchOp::ApplicationSchema(_)) {
-                    return crate::db_handler::db_error_response("schema_migration_follower_read_only".into(), format!(
+                    return crate::db_handler::db_error_response(
+                        "schema_migration_follower_read_only".into(),
+                        format!(
                             "query '{}': application-schema operations are refused on a \
-                             follower/read replica (no consistent journal+schema view)");
+                             follower/read replica (no consistent journal+schema view)",
+                            alias
+                        ),
+                    );
                 }
                 if entry.op.is_write() {
                     return backup_handlers::follower_write_refusal(&entry.op, alias);
@@ -363,7 +380,10 @@ impl ShamirDbHandler {
         // before execution; signatures cover unresolved template operations,
         // not per-iteration values injected through bind_row.
         if let Err((alias, code, message)) = check_destructive_hmacs(session, db_name, &batch) {
-            return crate::db_handler::db_error_response(code.into(), format!("query '{}': {}");
+            return crate::db_handler::db_error_response(
+                code.into(),
+                format!("query '{}': {}", alias, message),
+            );
         }
 
         let reserve_bytes = batch
@@ -668,7 +688,7 @@ impl ShamirDbHandler {
                                 // bounded server-owned text fits fixed headroom and claims only the attempted version.
                                 typed_canonical_refusal = true;
                                 crate::db_handler::db_error_response("wal_requires_reopen".to_string(), format!(
-                                        "WAL outcome indeterminate (commit_version {commit_version}); repository must be reopened")
+                                        "WAL outcome indeterminate (commit_version {commit_version}); repository must be reopened"));
                             } else {
                                 error_response(&e)
                             }

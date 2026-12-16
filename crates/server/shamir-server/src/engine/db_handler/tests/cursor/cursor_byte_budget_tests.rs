@@ -174,6 +174,10 @@ async fn build_handler_with_cursor_limits(
 
 fn create_cursor_req(page_size: u32) -> DbRequest {
     DbRequest::CreateCursor {
+        // TODO(FK1 scopes): success-path tests must present the live
+        // dictionary incarnation fence; the empty scope here only keeps the
+        // literal compiling and will be refused by the server fence check.
+        scopes: Vec::new(),
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "app".to_string(),
         query: ReadQuery::new("items").order_by(OrderBy::asc("v")),
@@ -534,7 +538,7 @@ async fn cursor_page_too_large_is_rejected_and_reserves_no_budget() {
     let (resp, guard) = send_with_guard(&handler, &session, create_cursor_req(50)).await;
     match resp {
         DbResponse::Error { fault } => {
-        let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            let (code, message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(code, "cursor_page_too_large");
             assert!(
                 message.contains(&max_result_size_bytes.to_string()),
@@ -603,7 +607,10 @@ async fn fetch_next_page_too_large_leaves_cursor_bookmark_untouched() {
     // rejected.
     let (resp2, guard2) = send_with_guard(&handler, &session, fetch_next_req(cursor_id, 50)).await;
     match resp2 {
-        DbResponse::Error { fault } => { let (code, message) = crate::db_handler::db_fault_parts(&fault); assert_eq!(code, "cursor_page_too_large") },
+        DbResponse::Error { fault } => {
+            let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            assert_eq!(code, "cursor_page_too_large")
+        }
         other => panic!("expected cursor_page_too_large, got {other:?}"),
     }
     assert!(guard2.is_none());
@@ -817,7 +824,7 @@ async fn register_failure_does_not_leak_stale_cursor_page_bytes() {
 
     match &resp2 {
         DbResponse::Error { fault } => {
-        let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            let (code, message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(
                 code, "cursor_limit_exceeded",
                 "expected cursor_limit_exceeded, got error code {code:?}"
@@ -839,7 +846,10 @@ async fn register_failure_does_not_leak_stale_cursor_page_bytes() {
     let decoded_from_wire: DbResponse =
         wire_decode(&wire2).expect("decode wire bytes for the rejected attempt");
     match decoded_from_wire {
-        DbResponse::Error { fault } => { let (code, _) = crate::db_handler::db_fault_parts(&fault); assert_eq!(code, "cursor_limit_exceeded") },
+        DbResponse::Error { fault } => {
+            let (code, _) = crate::db_handler::db_fault_parts(&fault);
+            assert_eq!(code, "cursor_limit_exceeded")
+        }
         other => panic!(
             "wire bytes for the register()-failure response must decode to \
              cursor_limit_exceeded, got {other:?}"

@@ -23,7 +23,7 @@ use shamir_engine_repo::repo_types::BoxRepo;
 use shamir_index::base_index::backfill_pause_hook::BackfillPauseHook;
 use shamir_query_builder::write::field_dictionary::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::Query;
-use shamir_query_types::read::FieldId;
+use shamir_query_types::read::{FieldId, OpSlot};
 use shamir_storage::storage_in_memory::InMemoryRepo;
 
 fn make_repo() -> RepoInstance {
@@ -53,7 +53,7 @@ fn record_with_status(status_key: u64, status: &str, id_key: u64, id: i64) -> In
 
 async fn read_eq_status(tbl: &TableManager, value: &str) -> crate::query::read::QueryResult {
     let interner = tbl.interner().get().await.unwrap();
-    let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
+    let refs: shamir_types::types::common::TMap<OpSlot, shamir_query_types::read::QueryResult> =
         new_map();
     let ctx = FilterContext::new(interner, &refs);
     // Builder scope over the fixture dictionary (`status`, `id`), resolved

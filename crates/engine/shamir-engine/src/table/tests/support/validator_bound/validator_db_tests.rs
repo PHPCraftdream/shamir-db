@@ -201,7 +201,7 @@ pub(crate) async fn setup_with_fk_probe_log(
 ) -> (TestResolver, TableManager, Arc<Mutex<Vec<Option<bool>>>>) {
     let probe_log = Arc::new(Mutex::new(Vec::new()));
     let log_for_validator = Arc::clone(&probe_log);
-    let (resolver, child) = setup_with_validator(move |uid, ref_id| {
+    let (resolver, child) = setup_with_validator(move |_uid, ref_id| {
         Arc::new(DbReadingValidator {
             fk_table: "parent".to_string(),
             fk_field: ref_id,

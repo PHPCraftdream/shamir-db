@@ -19,7 +19,7 @@ impl QueryRunner<'_> {
         &mut self,
         alias: &str,
         entry: &QueryEntry,
-        refs: &TMap<u64, QueryResult>,
+        refs: &TMap<OpSlot, QueryResult>,
     ) -> Result<QueryResult, BatchError> {
         let started = std::time::Instant::now();
         // Boxed: the per-op future is large and must not be copied by value

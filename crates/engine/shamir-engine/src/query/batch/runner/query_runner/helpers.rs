@@ -125,7 +125,7 @@ pub(crate) fn effective_max_iterations(limits: &BatchLimits) -> usize {
 pub(in crate::query::batch) fn build_resolved_refs(
     all_results: &TMap<OpSlot, QueryResult>,
     provenance: Option<&TMap<OpSlot, shamir_query_types::batch::EdgeKind>>,
-) -> TMap<u64, QueryResult> {
+) -> TMap<OpSlot, QueryResult> {
     let cap = provenance.map_or(0, |p| p.len());
     let mut refs = new_map_wc(cap);
     if let Some(provenance) = provenance {
@@ -134,7 +134,7 @@ pub(in crate::query::batch) fn build_resolved_refs(
                 continue;
             }
             if let Some(result) = all_results.get(dep_slot) {
-                refs.insert(dep_slot.0, result.clone());
+                refs.insert(*dep_slot, result.clone());
             }
         }
     }
@@ -190,7 +190,7 @@ pub(in crate::query::batch) fn resolve_skip(
     entry: &QueryEntry,
     all_results: &TMap<OpSlot, QueryResult>,
     provenance: Option<&TMap<OpSlot, shamir_query_types::batch::EdgeKind>>,
-    resolved_refs: &TMap<u64, QueryResult>,
+    resolved_refs: &TMap<OpSlot, QueryResult>,
     params: &TMap<u64, QueryValue>,
     scalars: ScalarResolver,
 ) -> bool {

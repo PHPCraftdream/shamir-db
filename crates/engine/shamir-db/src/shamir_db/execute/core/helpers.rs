@@ -8,7 +8,7 @@ use crate::types::common::TMap;
 use crate::types::value::QueryValue;
 use shamir_engine::index2::kind::IndexKind;
 use shamir_query_types::ops::write::DVal;
-use shamir_query_types::read::{NavStep, QueryResultValue};
+use shamir_query_types::read::{NavStep, OpSlot, QueryResultValue};
 use shamir_types::types::record_id::RecordId;
 
 /// Kind label and uniqueness of an index2-registry index (DESCRIBE / LIST).
@@ -334,7 +334,7 @@ pub(super) async fn resolve_table_mvcc(
 /// need `$cond`/`$expr`/`$fn`/`$ref` support.
 pub(super) fn filter_value_to_query_value(
     fv: &FilterValue,
-    resolved_refs: &TMap<u64, QueryResult>,
+    resolved_refs: &TMap<OpSlot, QueryResult>,
 ) -> QueryValue {
     match fv {
         FilterValue::Null => QueryValue::Null,
@@ -349,7 +349,7 @@ pub(super) fn filter_value_to_query_value(
                 .collect(),
         ),
         FilterValue::QueryRef { reference } => {
-            let Some(qr) = resolved_refs.get(&reference.op.0) else {
+            let Some(qr) = resolved_refs.get(&reference.op) else {
                 return QueryValue::Null;
             };
             // Same value-first / records-second rule as the filter
@@ -413,38 +413,6 @@ pub(super) fn filter_value_to_query_value(
     }
 }
 
-/// Walk a path like `.field`, `[0]`, `[0].name` through a `QueryValue`.
-/// Returns `None` on any miss / unsupported syntax.
-/// `None` path returns the root value itself.
-fn navigate_query_value<'a>(mut cur: &'a QueryValue, path: Option<&str>) -> Option<&'a QueryValue> {
-    let Some(path) = path else {
-        return Some(cur);
-    };
-    let mut rest = path;
-    while !rest.is_empty() {
-        if let Some(after_dot) = rest.strip_prefix('.') {
-            let end = after_dot.find(['.', '[']).unwrap_or(after_dot.len());
-            let field = &after_dot[..end];
-            cur = match cur {
-                QueryValue::Map(m) => m.get(field)?,
-                _ => return None,
-            };
-            rest = &after_dot[end..];
-        } else if rest.starts_with('[') {
-            let bracket_end = rest.find(']')?;
-            let idx: usize = rest[1..bracket_end].parse().ok()?;
-            cur = match cur {
-                QueryValue::List(l) => l.get(idx)?,
-                _ => return None,
-            };
-            rest = &rest[bracket_end + 1..];
-        } else {
-            return None;
-        }
-    }
-    Some(cur)
-}
-
 /// Navigate a numeric `DVal` through `$query` reference steps.
 ///
 /// Returns `None` when a step cannot apply (wrong shape, missing key); an
@@ -484,13 +452,49 @@ pub(super) fn dval_to_query_value(dval: &DVal) -> QueryValue {
         DVal::Null => QueryValue::Null,
         DVal::Bool(v) => QueryValue::Bool(*v),
         DVal::Int(v) => QueryValue::Int(*v),
-        DVal::Uint(v) => QueryValue::Big(*v),
+        DVal::Uint(v) => QueryValue::from(*v),
         DVal::Float(v) => QueryValue::F64(*v),
         DVal::Binary(v) => QueryValue::Bin(v.clone()),
         DVal::String(v) => QueryValue::Str(v.clone()),
-        DVal::Array(items) => {
-            QueryValue::List(items.iter().map(dval_to_query_value).collect())
-        }
+        DVal::Array(items) => QueryValue::List(items.iter().map(dval_to_query_value).collect()),
         DVal::Map(_) | DVal::Executable(_) | DVal::ReflectiveKey { .. } => QueryValue::Null,
+    }
+}
+
+/// Total `QueryValue` → `DVal` conversion for a `Call` result value.
+///
+/// Scalars map one-to-one. A `Big` integer takes the canonical `DVal` form:
+/// within the signed range it is `DVal::Int`, above `i64::MAX` it is
+/// `DVal::Uint` (the canonical unsigned encoding) when it fits `u64`, and
+/// otherwise a typed refusal — no silent truncation. `Map` keys are field
+/// ids on the `DVal` side, so a string-keyed `QueryValue::Map`, a `Set` and
+/// a `Decimal` have no total target and are refused with their shape named.
+pub(super) fn query_value_to_dval(value: &QueryValue) -> Result<DVal, String> {
+    match value {
+        QueryValue::Null => Ok(DVal::Null),
+        QueryValue::Bool(v) => Ok(DVal::Bool(*v)),
+        QueryValue::Int(v) => Ok(DVal::Int(*v)),
+        QueryValue::F64(v) => Ok(DVal::Float(*v)),
+        QueryValue::Str(v) => Ok(DVal::String(v.clone())),
+        QueryValue::Bin(v) => Ok(DVal::Binary(v.clone())),
+        QueryValue::List(items) => items
+            .iter()
+            .map(query_value_to_dval)
+            .collect::<Result<Vec<_>, String>>()
+            .map(DVal::Array),
+        QueryValue::Big(big) => {
+            if let Ok(v) = i64::try_from(big.clone()) {
+                Ok(DVal::Int(v))
+            } else if let Ok(v) = u64::try_from(big.clone()) {
+                Ok(DVal::Uint(v))
+            } else {
+                Err(format!(
+                    "call result integer {big} exceeds the canonical u64 range"
+                ))
+            }
+        }
+        QueryValue::Map(_) => Err("call result map has no field-id-keyed DVal form".to_string()),
+        QueryValue::Set(_) => Err("call result set has no DVal form".to_string()),
+        QueryValue::Dec(_) => Err("call result decimal has no DVal form".to_string()),
     }
 }

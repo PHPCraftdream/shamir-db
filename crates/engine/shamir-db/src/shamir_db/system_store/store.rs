@@ -620,6 +620,26 @@ impl SystemStore {
         self.db.get_table(SYSTEM_REPO, name).await
     }
 
+    /// Interned `FieldTarget` for one system-table field spelling (FK1 §A:
+    /// the numeric wire carries field ids only, never spellings). Lookup-only
+    /// against the table's published dictionary — the system tables' field
+    /// names are fixed, so an un-interned name is surfaced as an internal
+    /// error; like the gateway, this never mints an id.
+    pub(super) async fn field_target(
+        table: &TableManager,
+        field: &str,
+    ) -> DbResult<shamir_query_types::read::FieldTarget> {
+        let id = table
+            .interned_field_id(field)
+            .await?
+            .ok_or_else(|| DbError::Internal(format!("system field {field:?} is not interned")))?;
+        let id = shamir_query_types::read::FieldId::new(id)
+            .ok_or_else(|| DbError::Internal(format!("interned id for {field:?} is zero")))?;
+        shamir_query_types::read::IdPath::new(vec![id])
+            .map(shamir_query_types::read::FieldTarget::Source)
+            .ok_or_else(|| DbError::Internal(format!("empty field path for {field:?}")))
+    }
+
     /// Reference durable DDL tail for one system-catalogue table: fsync the
     /// SYSTEM repo's file WAL first, THEN flush the table's data store. Every
     /// DDL acknowledgement routes through this so the "Durable DDL" intent

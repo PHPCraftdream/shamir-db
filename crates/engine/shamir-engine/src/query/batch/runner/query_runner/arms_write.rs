@@ -219,7 +219,7 @@ impl<'a> QueryRunner<'a> {
                 .await;
             }
         };
-        Ok(write_result_to_query_result_with_encoding(wr, interner)?)
+        write_result_to_query_result_with_encoding(wr, interner)
     }
 
     pub(super) async fn run_update_arm(
@@ -440,14 +440,14 @@ impl<'a> QueryRunner<'a> {
                         self.scope.cancel_handle().cloned(),
                     )
                     .await?;
-                    Ok(crate::query::batch::receipts::attach(
+                    crate::query::batch::receipts::attach(
                         wr, interner, receipt,
-                    )?)
+                    )
                 })
                 .await;
             }
         };
-        Ok(write_result_to_query_result_with_encoding(wr, interner)?)
+        write_result_to_query_result_with_encoding(wr, interner)
     }
 
     pub(super) async fn run_delete_arm(
@@ -651,14 +651,14 @@ impl<'a> QueryRunner<'a> {
                         self.scope.cancel_handle().cloned(),
                     )
                     .await?;
-                    Ok(crate::query::batch::receipts::attach(
+                    crate::query::batch::receipts::attach(
                         wr, interner, receipt,
-                    )?)
+                    )
                 })
                 .await;
             }
         };
-        Ok(write_result_to_query_result_with_encoding(wr, interner)?)
+        write_result_to_query_result_with_encoding(wr, interner)
     }
 
     pub(super) async fn run_set_arm(
@@ -913,6 +913,6 @@ impl<'a> QueryRunner<'a> {
                 .await;
             }
         };
-        Ok(write_result_to_query_result_with_encoding(wr, interner)?)
+        write_result_to_query_result_with_encoding(wr, interner)
     }
 }

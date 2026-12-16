@@ -418,7 +418,7 @@ async fn repl_convergence_s3_readonly_gate_rejects_client_writes_but_allows_repl
     //     rejected even on an empty follower.
     match dispatch(&handler, &client_write_batch()).await {
         DbResponse::Error { fault } => {
-        let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
+            let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
             assert_eq!(code, "read_only_replica", "wrong code; message: {message}");
         }
         other => panic!("read-only follower should reject client write, got: {other:?}"),
@@ -438,7 +438,7 @@ async fn repl_convergence_s3_readonly_gate_rejects_client_writes_but_allows_repl
     //     weaken it.
     match dispatch(&handler, &client_write_batch()).await {
         DbResponse::Error { fault } => {
-        let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
+            let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
             assert_eq!(code, "read_only_replica", "wrong code; message: {message}");
         }
         other => panic!(

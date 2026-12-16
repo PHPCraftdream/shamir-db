@@ -19,7 +19,7 @@ use shamir_index::base_index::backfill_pause_hook::BackfillPauseHook;
 use std::sync::Arc;
 
 use shamir_query_types::admin::types::CreateIndexOp;
-use shamir_query_types::read::{FieldId, FieldTarget, IdPath};
+use shamir_query_types::read::{FieldId, FieldTarget, IdPath, OpSlot};
 
 /// One-segment `IdPath` over an interned field id (FK1).
 fn single_path(id: u64) -> IdPath {
@@ -84,7 +84,7 @@ async fn scope(tbl: &TableManager) -> std::rc::Rc<dyn FieldResolver> {
 
 async fn read_eq_status(tbl: &TableManager, value: &str) -> crate::query::read::QueryResult {
     let interner = tbl.interner().get().await.unwrap();
-    let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
+    let refs: shamir_types::types::common::TMap<OpSlot, shamir_query_types::read::QueryResult> =
         new_map();
     let ctx = FilterContext::new(interner, &refs);
     let scope = scope(tbl).await;

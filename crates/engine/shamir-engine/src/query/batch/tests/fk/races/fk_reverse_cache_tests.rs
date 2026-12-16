@@ -63,14 +63,16 @@ use crate::validator::{ValidatorBinding, ValidatorRegistry, WriteOp};
 // B06: seed the graph directly so fixture writes cannot consume the role hook.
 async fn seed_role_graph(resolver: &FkTestResolver) -> crate::repo::RepoInstance {
     let repo = resolver.db.get_repo(&resolver.repo).unwrap();
+    // [0] = parent's referenced `id`, [1] = child's `parent_id`.
+    let fk_ids = super::support::intern_field_ids(&repo, "child", &["id", "parent_id"]).await;
     repo.fk_reverse_cache()
         .get_or_build_by_parent("parent", || async {
             Ok::<_, std::convert::Infallible>(vec![TaggedReverseFkEntry {
                 parent_table: "parent".to_string(),
                 entry: ReverseFkEntry {
                     child_table: "child".to_string(),
-                    child_field: "parent_id".to_string(),
-                    parent_ref_field: "id".to_string(),
+                    child_field: IdPath::new(vec![fk_ids[1]]).unwrap(),
+                    parent_ref_field: fk_ids[0],
                     on_delete: FkAction::Restrict,
                     on_update: FkAction::Restrict,
                 },

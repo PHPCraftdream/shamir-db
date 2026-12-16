@@ -16,6 +16,7 @@ use shamir_query_types::batch::BatchResponse;
 use shamir_query_types::read::{OpSlot, QueryRecord, QueryResult, TypedReplyDto};
 use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::preflight::BodyCodec;
+use shamir_query_types::write::DVal;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
 
@@ -159,12 +160,17 @@ async fn numeric_status_refuses_a_generic_direct_record() {
             .await
             .expect("read numeric status request");
         let (slot, _) = single_admin_op(&request);
-        let mut map = shamir_collections::new_map();
-        map.insert(String::from("protocol_version"), QueryValue::Int(1));
         respond_numeric(
             &mut writer,
             rid,
-            &typed_status_batch(slot, QueryRecord::Direct(QueryValue::Map(map))),
+            &typed_status_batch(
+                slot,
+                // A wire-legal NUMERIC row (tag 22) — structurally valid,
+                // but not a typed reply record, so the consumer must
+                // refuse it.
+                QueryRecord::dml_output(DVal::Map(Default::default()), None)
+                    .expect("empty dml row"),
+            ),
         )
         .await;
     });

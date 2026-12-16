@@ -55,9 +55,9 @@ fn changes_since(repo_bytes: usize, payload_bytes: usize) -> ChangesSinceRespons
 }
 
 fn typed_result(response: ChangesSinceResponse) -> QueryResult {
-    QueryResult::records_only(vec![QueryRecord::TypedReply(
+    QueryResult::records_only(vec![QueryRecord::TypedReply(Box::new(
         TypedReplyDto::ChangesSinceResponse(response),
-    )])
+    ))])
 }
 
 fn charge_in_numeric_mode(result: &QueryResult) -> u64 {
@@ -93,7 +93,7 @@ fn typed_reply_charge_is_codec_independent() {
 #[test]
 fn typed_reply_charge_grows_with_the_payload_and_covers_the_bytes() {
     let reply = TypedReplyDto::ChangesSinceResponse(changes_since(2048, 16_384));
-    let record = QueryRecord::TypedReply(reply.clone());
+    let record = QueryRecord::TypedReply(Box::new(reply.clone()));
     let result = QueryResult::records_only(vec![record.clone()]);
     let small_charge = ResultSize::result(&typed_result(changes_since(8, 0)));
     let charge = ResultSize::result(&result);

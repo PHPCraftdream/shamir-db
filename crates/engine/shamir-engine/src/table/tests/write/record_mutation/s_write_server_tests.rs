@@ -416,7 +416,7 @@ async fn idmsgpack_validator_rejects_violating_record() {
     )
     .unwrap();
 
-    let bindings = vec![ValidatorBinding {
+    let bindings = [ValidatorBinding {
         validator_id: val_id,
         ops: smallvec![WriteOp::Insert],
         priority: 1000,

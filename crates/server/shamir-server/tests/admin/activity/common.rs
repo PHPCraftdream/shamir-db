@@ -232,6 +232,10 @@ pub(crate) fn tx_rollback_req(tx_handle: u64) -> DbRequest {
 /// Open a one-row-page result cursor over the fixture table.
 pub(crate) fn create_cursor_req() -> DbRequest {
     DbRequest::CreateCursor {
+        // TODO(FK1 scopes): success-path tests must present the live
+        // dictionary incarnation fence; the empty scope here only keeps the
+        // literal compiling and will be refused by the server fence check.
+        scopes: Vec::new(),
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: DB.into(),
         query: shamir_query_builder::Query::from(TABLE).build(),

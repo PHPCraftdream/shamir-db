@@ -104,7 +104,7 @@ pub async fn ensure_database_identity(
     let update = UpdateOp {
         update: TableRef::new(TABLE_DATABASES),
         where_clause: Some(Filter::Eq {
-            field: vec!["name".to_string()],
+            field: SystemStore::field_target(&table, "name").await?,
             value: FilterValue::String(name.to_string()),
         }),
         set: changes.clone(),

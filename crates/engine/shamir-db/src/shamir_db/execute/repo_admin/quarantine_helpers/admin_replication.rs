@@ -6,6 +6,7 @@
 //! NOT a `ShamirAdminExecutor` — so these seams are exposed directly on
 //! `ShamirDb` as internal system actions, without the authorization gate.
 
+use crate::engine::table::TableManager;
 use crate::repl_binding::{quarantined_row_keys, SubscriptionBinding};
 use crate::types::value::QueryValue;
 use crate::{DbError, DbResult, ShamirDb};
@@ -124,7 +125,7 @@ impl ShamirDb {
         let ctx = table.info_store_read_view().filter_context(&refs).await?;
         let lookup = crate::query::read::ReadQuery::new("subscriptions").filter(
             crate::query::filter::Filter::Eq {
-                field: vec!["name".to_string()],
+                field: subscription_field_target(&table, "name").await?,
                 value: crate::query::filter::FilterValue::String(name.to_string()),
             },
         );
@@ -251,7 +252,7 @@ impl ShamirDb {
         let ctx = table.info_store_read_view().filter_context(&refs).await?;
         let lookup = crate::query::read::ReadQuery::new("subscriptions").filter(
             crate::query::filter::Filter::Eq {
-                field: vec!["name".to_string()],
+                field: subscription_field_target(&table, "name").await?,
                 value: crate::query::filter::FilterValue::String(name.to_string()),
             },
         );
@@ -377,4 +378,22 @@ impl ShamirDb {
     ) -> DbResult<()> {
         self.replace_subscription_row(table, name, record).await
     }
+}
+
+/// Interned `FieldTarget` for one subscription-catalogue field spelling
+/// (FK1 §A: the numeric wire carries field ids only, never spellings).
+/// Lookup-only against the table's published dictionary — the catalogue
+/// field names are fixed — and never mints an id.
+async fn subscription_field_target(
+    table: &TableManager,
+    field: &str,
+) -> DbResult<shamir_query_types::read::FieldTarget> {
+    let id = table.interned_field_id(field).await?.ok_or_else(|| {
+        DbError::Internal(format!("subscription field {field:?} is not interned"))
+    })?;
+    let id = shamir_query_types::read::FieldId::new(id)
+        .ok_or_else(|| DbError::Internal(format!("interned id for {field:?} is zero")))?;
+    shamir_query_types::read::IdPath::new(vec![id])
+        .map(shamir_query_types::read::FieldTarget::Source)
+        .ok_or_else(|| DbError::Internal(format!("empty field path for {field:?}")))
 }

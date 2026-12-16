@@ -33,7 +33,7 @@ use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
 use shamir_query_builder::write::field_dictionary::{FieldResolver, LocalFieldDictionary};
 use shamir_query_types::admin::types::CreateIndexOp;
-use shamir_query_types::read::{FieldId, IdPath};
+use shamir_query_types::read::{FieldId, IdPath, OpSlot};
 
 /// One-segment `IdPath` over an interned field id (FK1).
 fn single_path(id: u64) -> IdPath {
@@ -372,7 +372,7 @@ async fn execute_update_tx_hoisted_token_resolves_ryow_row_among_committed_rows(
         .scoped(scope)
         .build()
         .expect("update lowers through scope");
-    let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
+    let refs: shamir_types::types::common::TMap<OpSlot, shamir_query_types::read::QueryResult> =
         new_map();
     let ctx = FilterContext::new(interner, &refs);
 

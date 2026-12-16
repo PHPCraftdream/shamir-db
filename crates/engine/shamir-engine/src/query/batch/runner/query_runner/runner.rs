@@ -7,6 +7,7 @@ use shamir_query_types::batch::ResultEncoding;
 use shamir_query_types::batch::VisibilityWait;
 use shamir_query_types::filter::Filter;
 use shamir_query_types::read::query_result::QueryResultValue;
+use shamir_query_types::read::OpSlot;
 use shamir_query_types::subscription_wire::{SubscriptionResultValue, UnsubscribeGrant};
 use shamir_storage::error::DbError;
 use shamir_tx::CancelState;
@@ -185,7 +186,7 @@ impl<'a> QueryRunner<'a> {
         &mut self,
         alias: &str,
         entry: &QueryEntry,
-        resolved_refs: &TMap<u64, QueryResult>,
+        resolved_refs: &TMap<OpSlot, QueryResult>,
         wait: Option<shamir_query_types::batch::VisibilityWait>,
     ) -> Result<QueryResult, BatchError> {
         if let Some(position) = crate::query::batch::receipts::required(entry) {
@@ -429,7 +430,7 @@ pub(in crate::query::batch) async fn execute_single_impl(
     resolver: &dyn BatchResolver,
     admin: Option<&dyn AdminExecutor>,
     invoker: Option<&dyn FunctionInvoker>,
-    resolved_refs: &TMap<u64, QueryResult>,
+    resolved_refs: &TMap<OpSlot, QueryResult>,
     actor: &Actor,
     db_name: &str,
     depth: usize,

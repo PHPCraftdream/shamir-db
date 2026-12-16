@@ -106,10 +106,16 @@ pub(crate) fn export_dispatch<'a>(
 /// of job state is privileged even though the operation is read-only.
 pub(crate) fn scram_superuser_refusal(session: &Session) -> Option<DbResponse> {
     if !matches!(session.origin, SessionOrigin::Scram) {
-        return Some(crate::db_handler::db_error_response("permission_denied".into(), "online export operations require a SCRAM session".into()));
+        return Some(crate::db_handler::db_error_response(
+            "permission_denied".into(),
+            "online export operations require a SCRAM session".into(),
+        ));
     }
     if !session.permissions.is_superuser {
-        return Some(crate::db_handler::db_error_response("permission_denied".into(), "online export operations require superuser".into()));
+        return Some(crate::db_handler::db_error_response(
+            "permission_denied".into(),
+            "online export operations require superuser".into(),
+        ));
     }
     None
 }
@@ -172,15 +178,21 @@ fn export_dispatch_form<'a>(
 /// The single atomic form refusal. Fixed code and message; no alias, no
 /// database name, no path, no peer text.
 fn form_refusal() -> Box<DbResponse> {
-    Box::new(crate::db_handler::db_error_response("online_export_invalid_form".into(), "online export operations require a standalone, \
+    Box::new(crate::db_handler::db_error_response(
+        "online_export_invalid_form".into(),
+        "online export operations require a standalone, \
                   nontransactional, top-level single-operation batch"
-            .into()))
+            .into(),
+    ))
 }
 
 /// Typed "export root not configured" refusal — the stable
 /// `online_export_not_configured` code, shared by start / status / cancel.
 pub(crate) fn not_configured_refusal() -> DbResponse {
-    crate::db_handler::db_error_response("online_export_not_configured".into(), "online export is not configured on this server".into())
+    crate::db_handler::db_error_response(
+        "online_export_not_configured".into(),
+        "online export is not configured on this server".into(),
+    )
 }
 
 /// Encode typed export results once as a typed record value; the carrier's
