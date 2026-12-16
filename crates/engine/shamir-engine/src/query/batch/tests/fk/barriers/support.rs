@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use shamir_query_builder::write::field_dictionary::LocalFieldDictionary;
 use shamir_query_types::admin::FkAction;
-use shamir_query_types::read::core::field_path::IdPath;
 use shamir_query_types::read::FieldId;
+use shamir_query_types::read::IdPath;
 use shamir_types::access::Actor;
 use shamir_types::core::interner::TouchInd;
 use shamir_types::types::record_id::RecordId;

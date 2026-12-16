@@ -63,8 +63,7 @@ use shamir_query_types::admin::FkAction;
 use shamir_query_types::read::FieldId;
 use shamir_query_types::write::DVal;
 use shamir_tx::predicate_set::PredicateDep;
-use shamir_tx::tx_context::TxContext;
-use shamir_tx::{IsolationLevel, TxId};
+use shamir_tx::IsolationLevel;
 use shamir_types::access::Actor;
 
 use super::support::{
@@ -515,7 +514,8 @@ async fn never_interned_child_field_still_records_predicate_and_catches_race() {
     assert_never_interned_and_first_unused_id(&repo, "child", &["parent_id"]).await;
     let parent_table = repo.get_table("parent").await.unwrap();
     let child_token = child_table_pre.table_token();
-    let mut probe_tx = TxContext::new(TxId::new(4200), 0, 0, IsolationLevel::Serializable);
+    let (mut probe_tx, _probe_snapshot) =
+        repo.begin_tx(IsolationLevel::Serializable).await.unwrap();
     // Control: the predicate set must be empty BEFORE the probe call, so a
     // hit afterwards is attributable to the call itself.
     assert!(

@@ -2,6 +2,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use num_bigint::BigInt;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::dict::FieldResolver;
 use shamir_query_builder::filter;
@@ -279,6 +280,7 @@ fn dval_to_qv(field: FieldId, value: &DVal) -> QueryValue {
         DVal::Int(i) => QueryValue::Int(*i),
         DVal::Float(f) => QueryValue::F64(*f),
         DVal::String(s) => QueryValue::Str(s.clone()),
+        DVal::Uint(u) => QueryValue::Big(BigInt::from(*u)),
         other => panic!(
             "unexpected row scalar for field id {}: {other:?}",
             field.get()
@@ -466,14 +468,8 @@ pub(super) async fn setup_race_test_never_interned(
     // ref field), [1] = "name". Child's "parent_id"/"label" stay unpublished.
     let parent_ids = intern_field_ids(&repo, "parent", &["id", "name"]).await;
     // Lookup-only: first id guaranteed still unused — the FK candidate id.
-    let interner = repo
-        .get_table("child")
-        .await
-        .unwrap()
-        .interner()
-        .get()
-        .await
-        .unwrap();
+    let child_table = repo.get_table("child").await.unwrap();
+    let interner = child_table.interner().get().await.unwrap();
     let base = interner.max_published_id() + 1;
     let fk_field_id = FieldId::new(base).expect("nonzero field id");
     let child_schema = SchemaValidator::new(vec![FieldRule {

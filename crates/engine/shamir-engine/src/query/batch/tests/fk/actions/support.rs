@@ -1,6 +1,7 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
+use num_bigint::BigInt;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::dict::FieldResolver;
 use shamir_query_builder::write;
@@ -197,6 +198,7 @@ fn dval_to_qv(field: FieldId, value: &DVal) -> QueryValue {
         DVal::Int(i) => QueryValue::Int(*i),
         DVal::Float(f) => QueryValue::F64(*f),
         DVal::String(s) => QueryValue::Str(s.clone()),
+        DVal::Uint(u) => QueryValue::Big(BigInt::from(*u)),
         other => panic!(
             "unexpected row scalar for field id {}: {other:?}",
             field.get()

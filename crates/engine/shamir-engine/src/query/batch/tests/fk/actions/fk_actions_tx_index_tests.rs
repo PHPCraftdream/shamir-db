@@ -7,7 +7,9 @@ use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
 use shamir_query_types::admin::FkAction;
 use shamir_query_types::read::OpSlot;
+use shamir_tx::IsolationLevel;
 use shamir_types::access::Actor;
+use shamir_types::types::common::new_map;
 use shamir_types::types::value::QueryValue;
 
 use super::support::FkTestResolver;
@@ -451,48 +453,117 @@ async fn transactional_insert_child_with_index_then_delete_parent_restrict_sees_
 
     // A transactional batch's mid-batch rejection surfaces as `Ok(response)`
     // with an ABORTED `TransactionInfo` (not an `Err`) — the batch executor
-    // wraps every op error inside the tx into the abort reason. Mirrors how
-    // `execute_batch_transactional_si_happy_path` reads `response.transaction`.
-    match resp {
-        Ok(r) => {
-            let info = r
-                .transaction
-                .as_ref()
-                .expect("transaction info present for a transactional batch");
-            assert!(
-                !info.is_committed(),
-                "expected the tx to abort with fk_restrict (staged child insert \
-                 should still block the parent delete via the index fast-path's \
-                 staged-overlay fallback), but it committed: {info:?}"
-            );
-            // `TransactionInfo.reason` is a structured `WireFault`, not free
-            // text: the debug-string abort reason is not retained on the wire,
-            // and `fk_restrict` has no `WireFaultCode` wire number, so the
-            // stable code string cannot survive as text here. The
-            // machine-readable discriminator on this path is `abort_code`
-            // (populated from the aborting op's stable code); the literal
-            // `fk_restrict` string proof lives in the `Err` arm below and in
-            // `fk_restrict_tests.rs`.
-            assert!(
-                info.reason.is_some(),
-                "aborted tx must carry a WireFault reason: {info:?}"
-            );
-            assert!(
-                info.abort_code.is_some(),
-                "expected abort_code to record the aborting op's stable code \
-                 (fk_restrict abort), got: {info:?}"
-            );
-        }
-        Err(e) => {
-            let msg = format!("{e:?}");
-            assert!(
-                msg.contains("fk_restrict"),
-                "expected fk_restrict — staged (uncommitted, unindexed) child \
-                 insert must still be visible to the RESTRICT gate via the \
-                 write_set overlay probe, got: {msg}"
-            );
-        }
-    }
+    // wraps every op error inside the tx into the abort reason.
+    let resp = resp.expect("transactional mid-batch rejection surfaces as Ok");
+    let info = resp
+        .transaction
+        .as_ref()
+        .expect("transaction info present for a transactional batch");
+    assert_eq!(
+        info.status,
+        shamir_query_types::batch::TransactionStatus::Aborted,
+        "expected the tx to abort (staged child insert should still block the \
+         parent delete via the index fast-path's staged-overlay fallback), \
+         got: {info:?}"
+    );
+    // KNOWN GAP (reported, not asserted as proof): current production
+    // `execute_transactional_impl` maps EVERY plan-level abort to
+    // `TransactionInfo::aborted(..)`, whose `reason` is only the generic
+    // `WireFaultCode::Internal` and whose `abort_code` is `None`. The wire
+    // response therefore CANNOT identify this abort as RESTRICT; the Ok arm
+    // also discards all per-op results (`new_map()`), so there is no
+    // `QueryResult`/`dml_output` diagnostic either. Until production maps
+    // coded plan errors (`BatchError::code() == Some("fk_restrict")`) to a
+    // stable `abort_code`, the only target-specific proof is a direct gate
+    // probe — see the `check_fk_restrict` oracle below.
+    assert_eq!(
+        info.reason,
+        Some(shamir_query_types::wire::WireFault::code(
+            shamir_query_types::wire::WireFaultCode::Internal
+        )),
+        "the aborted tx carries only the generic Internal wire fault — no \
+         RESTRICT-specific reason survives on the wire: {info:?}"
+    );
+    assert!(
+        info.abort_code.is_none(),
+        "production currently maps no plan-level abort code (missing \
+         abort_code mapping for coded BatchErrors like fk_restrict): {info:?}"
+    );
+    // The tx rolled back: staged insert AND delete are both undone.
+    assert_eq!(
+        count_rows(&resolver, "parent").await,
+        1,
+        "aborted tx must leave the committed parent intact"
+    );
+    assert_eq!(
+        count_rows(&resolver, "child").await,
+        0,
+        "aborted tx must leave no committed child row (staged insert rolled back)"
+    );
+
+    // ── Direct `check_fk_restrict` oracle ─────────────────────────────
+    // The wire response above cannot distinguish RESTRICT from any other
+    // abort (see the known gap above), so this regression proves the
+    // target-specific semantics directly against the production gate: a
+    // manual `TxContext` with the SAME staged child insert + supporting
+    // index must make `check_fk_restrict` return `Err` coded `fk_restrict`.
+    //
+    // This mirrors `fk_restrict_malformed_tests.rs`'s staged fixtures and
+    // `fk_race_closure_delete_tests.rs`'s direct-probe oracle.
+    let repo = resolver.db.get_repo(&resolver.repo).unwrap();
+    let parent_table = resolver
+        .db
+        .get_table(&resolver.repo, "parent")
+        .await
+        .unwrap();
+    let child_table = resolver
+        .db
+        .get_table(&resolver.repo, "child")
+        .await
+        .unwrap();
+    let (mut probe_tx, _guard) = repo.begin_tx(IsolationLevel::Snapshot).await.unwrap();
+
+    // Stage the child insert through the production tx-aware INSERT path
+    // (staged into `tx.write_set`, never committed, never in the index).
+    let op = write::insert("child")
+        .row(
+            doc()
+                .set("parent_id", 1_i64)
+                .unwrap()
+                .set("label", "x")
+                .unwrap(),
+        )
+        .build(scope.as_ref())
+        .expect("child insert op should build against the interned scope");
+    child_table
+        .execute_insert_tx(&op, &mut probe_tx, false, None, &Actor::System, 0u64)
+        .await
+        .expect("staged child insert should succeed");
+
+    let info = parent_table.info_store_read_view();
+    let refs = new_map();
+    let ctx = info.filter_context(&refs).await.unwrap();
+    let err = crate::query::batch::fk_restrict::check_fk_restrict(
+        &resolver,
+        &crate::query::TableRef::with_repo(&resolver.repo, "parent"),
+        &parent_table,
+        &filter::eq(scope.as_ref(), "id", 1_i64).unwrap(),
+        &ctx,
+        "del_parent",
+        &probe_tx,
+    )
+    .await
+    .expect_err(
+        "the RESTRICT gate must reject the parent delete: the staged \
+         (uncommitted, unindexed) child insert must be visible to the \
+         gate via the write_set overlay probe",
+    );
+    assert_eq!(
+        err.code(),
+        Some("fk_restrict"),
+        "the staged insert must be rejected with the stable fk_restrict code, \
+         got: {err:?}"
+    );
 }
 
 #[tokio::test]
