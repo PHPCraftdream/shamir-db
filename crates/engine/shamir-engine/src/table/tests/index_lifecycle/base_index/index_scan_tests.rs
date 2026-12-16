@@ -804,12 +804,21 @@ async fn test_distinct_with_limit_falls_back_and_sees_all_rows() {
         .expect("query lowers through scope");
     let r = table.read(&q, &ctx).await.unwrap();
 
-    // Two unique cities for status=active: LA, NYC.
+    // Two unique cities for status=active: LA, NYC. Explicit projections
+    // come back as slot-keyed rows, so the assertion reads slot 0, not a
+    // named getter.
     assert_eq!(r.records.len(), 2);
     let mut cities: Vec<String> = r
         .records
         .iter()
-        .filter_map(|v| v.get_value_str("city").map(String::from))
+        .filter_map(|v| match v {
+            QueryRecord::Projection(values, _) => values.get(&OutputSlot(0)),
+            other => panic!("expected Projection row, got {other:?}"),
+        })
+        .map(|v| match v {
+            DVal::String(city) => city.clone(),
+            other => panic!("expected DVal::String in slot 0, got {other:?}"),
+        })
         .collect();
     cities.sort();
     assert_eq!(cities, vec!["LA".to_string(), "NYC".to_string()]);

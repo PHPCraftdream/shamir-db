@@ -463,22 +463,24 @@ async fn concurrent_cas_exactly_one_wins() {
 
     let retry_op = write::update("t")
         .where_(filter::eq(scope.as_ref(), "name", "counter").unwrap())
-        .set(doc().set("name", "retry_succeeded").unwrap())
+        .set(doc().set("last_writer", "retry_succeeded").unwrap())
         .expected_version(fresh_v)
         .scoped(scope)
         .build()
         .expect("update lowers through scope");
     let (mut tx3, _g3) = repo.begin_tx(IsolationLevel::Serializable).await.unwrap();
-    tbl.execute_update_tx(
-        &retry_op,
-        &ctx,
-        &mut tx3,
-        None,
-        &shamir_types::access::Actor::System,
-        0,
-    )
-    .await
-    .unwrap();
+    let retry_result = tbl
+        .execute_update_tx(
+            &retry_op,
+            &ctx,
+            &mut tx3,
+            None,
+            &shamir_types::access::Actor::System,
+            0,
+        )
+        .await
+        .unwrap();
+    assert_eq!(retry_result.affected, 1, "retry must match the one row");
     let retry = repo.commit_tx(tx3).await;
     assert!(
         retry.is_ok(),
