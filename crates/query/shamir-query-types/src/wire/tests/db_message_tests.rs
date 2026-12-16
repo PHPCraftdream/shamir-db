@@ -4,7 +4,7 @@ use shamir_types::types::value::QueryValue;
 use crate::batch::{
     IsolationLevel, TransactionInfo, VisibilityPendingReason, VisibilityState, VisibilityWait,
 };
-use crate::read::ReadQuery;
+use crate::read::{ReadQuery, ScopeTable};
 use crate::wire::codec::{wire_decode, wire_encode};
 use crate::wire::cursor_id::CursorId;
 use crate::wire::db_message::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
@@ -534,11 +534,17 @@ fn create_cursor_request_roundtrip_and_tag() {
         db: "app".into(),
         query: ReadQuery::new("users"),
         page_size: 50,
+        scopes: vec![ScopeTable {
+            repo: "main".into(),
+            incarnation: vec![0u8; 16],
+        }],
     };
     // Numeric wire shape, hand-derived from
     // docs/dev-artifacts/design/field-id-wire.md §A: root {17: payload}
     // (CreateCursor = request variant 17), indexed members 0 query_version,
-    // 1 db, 2 query, 3 page_size. The ReadQuery::new("users") subframe is
+    // 1 db, 2 query, 3 page_size, 4 scopes (§14 fence: one [repo, bin16]
+    // entry; mandatory and nonempty, since empty scopes are never emitted).
+    // The ReadQuery::new("users") subframe is
     // the smallest numeric read frame: {0: "users", 1: {0: [All], 1: false}}
     // (the readquery-smallest shared-vector shape; Select refuses the named
     // form on the wire).
@@ -547,14 +553,16 @@ fn create_cursor_request_roundtrip_and_tag() {
         bytes,
         hex(concat!(
             "8111",
-            "84",
+            "85",
             "0004",
             "01a3617070",
             "02",
             "8200a5757365727301",
             "8200910001c2",
-            "0332"
-        )), // 3: page_size 50
+            "0332",
+            "049192a46d61696ec410",
+            "00000000000000000000000000000000"
+        )), // 3: page_size 50; 4: scopes [["main", bin16(0..16)]]
         "CreateCursor numeric frame must match the derived bytes",
     );
     assert_eq!(bytes[1], 0x11, "create_cursor root tag must be 17");
@@ -581,7 +589,8 @@ fn create_cursor_query_version_defaults_when_absent() {
         "op": "create_cursor",
         "db": "app",
         "query": { "from": "users" },
-        "page_size": 20_i64
+        "page_size": 20_i64,
+        "scopes": []
     });
     let req: DbRequest = from_qv(v);
     match req {
