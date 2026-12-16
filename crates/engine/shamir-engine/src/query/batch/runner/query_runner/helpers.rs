@@ -1,5 +1,6 @@
 use shamir_funclib::scalar_resolver::ScalarResolver;
-use shamir_query_types::batch::BatchLimits;
+use shamir_query_types::batch::{BatchLimits, TransactionStatus};
+use shamir_query_types::wire::WireFault;
 use shamir_types::types::common::{new_map_wc, TMap};
 use shamir_types::types::value::{InnerValue, QueryValue};
 
@@ -36,13 +37,18 @@ pub(in crate::query::batch) fn transactional_body_outcome_error(
     info: &shamir_query_types::batch::TransactionInfo,
     committed_iterations: Option<usize>,
 ) -> Option<BatchError> {
-    match info.status.as_str() {
-        "aborted" => {
+    let fault_text = |fault: &WireFault| format!("fault code {}", fault.code as u64);
+    match info.status {
+        TransactionStatus::Aborted => {
             let reason = info
                 .reason
-                .as_deref()
-                .unwrap_or("transactional body aborted");
-            let code = info.abort_code.as_deref().unwrap_or("transaction_aborted");
+                .as_ref()
+                .map(fault_text)
+                .unwrap_or_else(|| "transactional body aborted".to_owned());
+            let code = info
+                .abort_code
+                .map(|abort_code| abort_code.to_string())
+                .unwrap_or_else(|| "transaction_aborted".to_owned());
             match committed_iterations {
                 Some(n) if n > 0 => Some(BatchError::query_coded(
                     alias,
@@ -56,10 +62,10 @@ pub(in crate::query::batch) fn transactional_body_outcome_error(
                     "transaction_aborted",
                     format!("{reason} (abort code {code})"),
                 )),
-                _ => Some(BatchError::query_coded(alias, code, reason)),
+                _ => Some(BatchError::query_coded(alias, code.as_str(), reason.as_str())),
             }
         }
-        "indeterminate" => Some(match info.commit_version {
+        TransactionStatus::Indeterminate => Some(match info.commit_version {
             Some(commit_version) => BatchError::WalOutcomeUnknown {
                 alias: alias.to_string(),
                 commit_version,
@@ -68,27 +74,21 @@ pub(in crate::query::batch) fn transactional_body_outcome_error(
                 alias,
                 "wal_requires_reopen",
                 info.reason
-                    .as_deref()
-                    .or(info.error.as_deref())
-                    .unwrap_or("transactional body commit outcome is unknown"),
+                    .as_ref()
+                    .or(info.error.as_ref())
+                    .map(fault_text)
+                    .unwrap_or_else(|| "transactional body commit outcome is unknown".to_owned()),
             ),
         }),
-        "committed" if info.error.is_some() => Some(BatchError::query_coded(
+        TransactionStatus::Committed if info.error.is_some() => Some(BatchError::query_coded(
             alias,
             "wal_durability",
             info.error
-                .as_deref()
-                .unwrap_or("synced flush failed after commit"),
+                .as_ref()
+                .map(fault_text)
+                .unwrap_or_else(|| "synced flush failed after commit".to_owned()),
         )),
-        "committed" => None,
-        _ => Some(BatchError::query_coded(
-            alias,
-            "internal",
-            format!(
-                "transactional body returned unrecognised transaction status '{}'",
-                info.status
-            ),
-        )),
+        TransactionStatus::Committed => None,
     }
 }
 

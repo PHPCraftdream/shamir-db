@@ -25,6 +25,7 @@ use shamir_collections::TFxSet;
 use shamir_query_types::batch::RequestDurability;
 #[cfg(test)]
 use shamir_query_types::batch::ResultEncoding;
+use shamir_query_types::wire::{WireFault, WireFaultCode};
 use shamir_types::access::Actor;
 #[cfg(test)]
 use shamir_types::types::common::new_map_wc;
@@ -371,7 +372,7 @@ pub(in crate::query::batch) fn execute_batch_impl<'a>(
             if request.transactional {
                 if let Some(info) = tx_info.as_mut() {
                     if info.error.is_none() {
-                        info.error = Some(flush_error.to_string());
+                        info.error = Some(WireFault::code(WireFaultCode::Internal));
                     }
                 } else {
                     return Err(flush_error);
@@ -505,7 +506,7 @@ pub(in crate::query::batch) fn execute_planned_batch_impl<'a>(
             if request.transactional {
                 if let Some(info) = tx_info.as_mut() {
                     if info.error.is_none() {
-                        info.error = Some(flush_error.to_string());
+                        info.error = Some(WireFault::code(WireFaultCode::Internal));
                     }
                 } else {
                     return Err(flush_error);
