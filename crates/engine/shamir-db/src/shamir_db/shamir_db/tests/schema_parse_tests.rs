@@ -27,7 +27,12 @@ use shamir_types::core::interner::Interner;
 use shamir_types::types::common::new_map;
 use shamir_types::types::value::QueryValue;
 
-use super::super::schema_management::parse_schema;
+// The name is glob-ambiguous in `schema_management` (both children export
+// it), so the tests bind the defining file directly.
+#[path = "../db/schema_management/schema_rules.rs"]
+mod schema_rules;
+
+use schema_rules::parse_schema;
 
 // ── helpers ──────────────────────────────────────────────────────────────
 
@@ -241,7 +246,13 @@ fn valid_foreign_key_parses() {
         .as_ref()
         .expect("fk present");
     assert_eq!(fk.ref_table, "parent");
-    assert_eq!(fk.ref_field, "id");
+    // `ref_field` is a numeric FieldId on the field-ID wire: compare against
+    // the id the test interner issued for the "id" spelling.
+    let id_key = interner.get_ind("id").expect("id spelling interned").id();
+    assert_eq!(
+        fk.ref_field,
+        shamir_query_types::read::FieldId::new(id_key).expect("nonzero field id")
+    );
 }
 
 // ── on_delete / on_update (inside foreign_key) ───────────────────────────

@@ -14,7 +14,7 @@ use shamir_query_builder::{ddl, Query};
 use shamir_query_types::admin::SeedSubscriptionLiveStatus;
 use shamir_query_types::batch::ExecPolicy;
 use shamir_query_types::filter::FilterValue;
-use shamir_query_types::read::{OpSlot, QueryRecord, QueryResult, TypedReplyDto};
+use shamir_query_types::read::{OpSlot, QueryRecord, QueryResult, QueryResultValue, TypedReplyDto};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_types::types::value::QueryValue;
 
@@ -59,11 +59,7 @@ fn request(batch: &Batch) -> crate::query::batch::BatchRequest {
         .expect("batch request encoding")
 }
 
-async fn result_of(
-    response: crate::query::batch::BatchResponse,
-    slot: u64,
-    alias: &str,
-) -> QueryResult {
+fn result_of(response: crate::query::batch::BatchResponse, slot: u64, alias: &str) -> QueryResult {
     response
         .results
         .get(&OpSlot(slot))
@@ -140,10 +136,10 @@ fn read_status_slot(
         ));
     };
     match record {
-        QueryRecord::TypedReply(Box::new(TypedReplyDto::SeedRepositoryStatusLive(envelope))) => {
-            Ok(envelope.clone())
-        }
-        QueryRecord::TypedReply(other) => Err(format!("{alias}: unexpected typed reply {other:?}")),
+        QueryRecord::TypedReply(dto) => match &**dto {
+            TypedReplyDto::SeedRepositoryStatusLive(envelope) => Ok(envelope.clone()),
+            other => Err(format!("{alias}: unexpected typed reply {other:?}")),
+        },
         QueryRecord::Direct(payload) => {
             if codec == AdminReplyCodec::Numeric {
                 return Err(format!(
@@ -358,10 +354,25 @@ async fn nested_status_lowers_to_the_payload_map_not_the_outer_slot() {
         result.records.len()
     );
     let value = result.value.as_ref().expect("sub-batch value");
-    let inner_records = value
-        .get("status")
-        .and_then(|inner_result| inner_result.get("records"))
-        .and_then(QueryValue::as_array)
+    let QueryResultValue::Unresolved(unresolved) = value else {
+        panic!("numeric sub-batch value is an unresolved map, got {value:?}");
+    };
+    let inner_records = unresolved
+        .as_map()
+        .and_then(|entries| {
+            entries
+                .iter()
+                .find(|(key, _)| key.as_str() == Some("status"))
+                .map(|(_, value)| value)
+        })
+        .and_then(|status| status.as_map())
+        .and_then(|entries| {
+            entries
+                .iter()
+                .find(|(key, _)| key.as_str() == Some("records"))
+                .map(|(_, value)| value)
+        })
+        .and_then(|records| records.as_array())
         .expect("the inner alias keeps its records in the outer value");
     let [inner_record] = inner_records.as_slice() else {
         panic!("one inner record, got {}", inner_records.len());

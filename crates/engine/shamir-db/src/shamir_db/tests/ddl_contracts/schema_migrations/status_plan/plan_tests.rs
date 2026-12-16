@@ -18,7 +18,7 @@ use shamir_query_builder::application_schema_status;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::batch::IntoBatchOp;
 use shamir_query_builder::ddl;
-use shamir_query_builder::dict::{FieldResolver as _, LocalFieldDictionary};
+use shamir_query_builder::dict::LocalFieldDictionary;
 use shamir_query_builder::SchemaMigration;
 use shamir_query_builder::{filter, write};
 use shamir_query_types::read::FieldId;
@@ -654,7 +654,10 @@ fn non_admitted_operations_cannot_enter_a_plan_request() {
     let not_admitted = shamir_query_types::admin::types::CreateIndexOp {
         create_index: "ix_custom".to_string(),
         table: "items_1".to_string(),
-        fields: vec![vec!["name".to_string()]],
+        fields: vec![shamir_query_types::read::IdPath::new(vec![
+            shamir_query_types::read::FieldId::new(1).expect("nonzero field id"),
+        ])
+        .expect("one segment")],
         unique: false,
         sorted: false,
         repo: "default".to_string(),

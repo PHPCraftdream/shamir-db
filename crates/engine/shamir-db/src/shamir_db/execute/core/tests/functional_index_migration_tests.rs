@@ -376,8 +376,8 @@ fn mutated_with(
     body
 }
 
-fn int_arg() -> shamir_types::types::value::QueryValue {
-    shamir_types::types::value::QueryValue::Int(1)
+fn int_arg() -> shamir_query_types::write::DVal {
+    shamir_query_types::write::DVal::Int(1)
 }
 
 // ── tests ─────────────────────────────────────────────────────────────────

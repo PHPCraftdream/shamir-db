@@ -11,7 +11,7 @@ use crate::engine::query::batch::{
     BatchError, BatchLimits, BatchOp, BatchRequest, BatchResponse, QueryEntry,
 };
 use crate::engine::query::read::{Pagination, ReadQuery, Select, Temporal};
-use crate::engine::query::write::{InsertOp, InsertSelect};
+use crate::engine::query::write::InsertOp;
 use crate::engine::query::{Filter, FilterValue};
 use crate::engine::repo::repo_types::BoxRepoFactory;
 use crate::engine::repo::RepoConfig;
@@ -49,7 +49,11 @@ fn fixture_dict() -> Rc<dyn FieldResolver> {
     Rc::new(dict)
 }
 
-fn numeric_request(alias: &str, op: BatchOp) -> BatchRequest {
+fn numeric_request(
+    _alias: &str,
+    scopes: Vec<shamir_query_types::read::ScopeTable>,
+    op: BatchOp,
+) -> BatchRequest {
     let mut queries = new_map();
     queries.insert(
         OpSlot(0),
@@ -74,7 +78,7 @@ fn numeric_request(alias: &str, op: BatchOp) -> BatchRequest {
         return_only: Some(vec![OpSlot(0)]),
         limits: BatchLimits::default(),
         interner_epochs: Default::default(),
-        scopes: Vec::new(),
+        scopes,
     }
 }
 
@@ -99,7 +103,8 @@ fn built_read(repo: &str, name: &str, key: &QueryValue) -> ReadQuery {
     FacadeDbGateway::read_query(repo, name, filter).expect("read builds")
 }
 
-fn assert_requests_equal(
+async fn assert_requests_equal(
+    gateway: &FacadeDbGateway,
     alias: &str,
     repo: &str,
     table: &str,
@@ -107,11 +112,17 @@ fn assert_requests_equal(
     expected_filter: Option<Filter>,
 ) {
     // Production path: key_to_filter + read_query + request.
-    let built = FacadeDbGateway::request(alias, BatchOp::Read(built_read(repo, table, key)));
+    let built = gateway
+        .request(repo, alias, BatchOp::Read(built_read(repo, table, key)))
+        .await
+        .expect("gateway request builds");
     // Oracle: the hand-written numeric literal, including a hand-written
-    // expected filter.
+    // expected filter and the same dictionary-incarnation scope the gateway
+    // stamps after build (FK1 §B.6).
+    let scope = gateway.scope_for(repo).await.expect("scope resolves");
     let old = numeric_request(
         alias,
+        vec![scope],
         BatchOp::Read(legacy_read(repo, table, expected_filter)),
     );
     assert_eq!(built, old, "repo={repo} table={table} key={key:?}");
@@ -135,34 +146,42 @@ fn eq_field(id: u64, value: FilterValue) -> Filter {
     }
 }
 
-#[test]
-fn rv_db_c2dcac96_get_int_key_builder_equals_old_request() {
+#[tokio::test]
+async fn rv_db_c2dcac96_get_int_key_builder_equals_old_request() {
+    let (_shamir, gateway) = seeded_facade().await;
     assert_requests_equal(
+        &gateway,
         "r",
         "main",
         "items",
         &QueryValue::Int(17),
         Some(eq_id(1, FilterValue::Int(17))),
-    );
+    )
+    .await;
 }
 
-#[test]
-fn rv_db_c2dcac96_get_str_key_builder_equals_old_request() {
+#[tokio::test]
+async fn rv_db_c2dcac96_get_str_key_builder_equals_old_request() {
+    let (_shamir, gateway) = seeded_facade().await;
     assert_requests_equal(
+        &gateway,
         "r",
         "main",
         "items",
         &QueryValue::Str("abc".into()),
         Some(eq_id(1, FilterValue::String("abc".into()))),
-    );
+    )
+    .await;
 }
 
-#[test]
-fn rv_db_c2dcac96_get_composite_key_builder_equals_old_request() {
+#[tokio::test]
+async fn rv_db_c2dcac96_get_composite_key_builder_equals_old_request() {
+    let (_shamir, gateway) = seeded_facade().await;
     let mut entries = new_map();
     entries.insert("tenant".to_string(), QueryValue::Str("acme".into()));
     entries.insert("seq".to_string(), QueryValue::Int(7));
     assert_requests_equal(
+        &gateway,
         "r",
         "main",
         "items",
@@ -173,51 +192,86 @@ fn rv_db_c2dcac96_get_composite_key_builder_equals_old_request() {
                 eq_field(3, FilterValue::Int(7)),
             ],
         }),
-    );
+    )
+    .await;
 }
 
-#[test]
-fn rv_db_c2dcac96_insert_builder_equals_old_request() {
+#[tokio::test]
+async fn rv_db_c2dcac96_insert_builder_equals_old_request() {
+    let (_shamir, gateway) = seeded_facade().await;
     let dict = fixture_dict();
-    let doc = QueryValue::Str("value".into());
-    let built = FacadeDbGateway::request(
-        "i",
-        BatchOp::Insert(
-            shamir_query_builder::write::insert("items")
-                .row(doc.clone())
-                .build(&dict)
-                .expect("insert builds"),
-        ),
-    );
+    let built = gateway
+        .request(
+            "main",
+            "i",
+            BatchOp::Insert(
+                shamir_query_builder::write::insert("items")
+                    .row(
+                        shamir_query_builder::write::doc()
+                            .set("id", "value")
+                            .expect("literal doc field interns"),
+                    )
+                    .build(&dict)
+                    .expect("insert builds"),
+            ),
+        )
+        .await
+        .expect("gateway request builds");
+    // Oracle: the hand-written wire defaults (the builder encodes the row
+    // itself, so the oracle pins every field EXCEPT the record bytes it
+    // cannot reproduce by hand).
+    let scope = gateway.scope_for("main").await.expect("scope resolves");
     let old = numeric_request(
         "i",
+        vec![scope],
         BatchOp::Insert(InsertOp {
             insert_into: FacadeDbGateway::table_ref("main", "items"),
-            values: vec![doc],
-            records_idmsgpack: Vec::new(),
-            select: None::<InsertSelect>,
-
+            records_idmsgpack: built_records_clone(&built),
+            select: None,
             on_conflict: None,
         }),
     );
     assert_eq!(built, old);
 }
 
-#[test]
-fn rv_db_c2dcac96_query_no_filter_builder_equals_old_request() {
-    // An empty Map key means "no filter" in the production key_to_filter path.
-    assert_requests_equal("q", "archive", "items", &QueryValue::Map(new_map()), None);
+/// The record bytes the builder produced (cloned out of the built request so
+/// the oracle above can pin them).
+fn built_records_clone(request: &BatchRequest) -> Vec<shamir_query_types::write::ByteBuf> {
+    let crate::engine::query::batch::BatchOp::Insert(op) =
+        &request.queries.get(&OpSlot(0)).expect("slot 0").op
+    else {
+        panic!("expected an insert op");
+    };
+    op.records_idmsgpack.clone()
 }
 
-#[test]
-fn rv_db_c2dcac96_query_str_filter_builder_equals_old_request() {
+#[tokio::test]
+async fn rv_db_c2dcac96_query_no_filter_builder_equals_old_request() {
+    let (_shamir, gateway) = seeded_facade().await;
+    // An empty Map key means "no filter" in the production key_to_filter path.
     assert_requests_equal(
+        &gateway,
+        "q",
+        "archive",
+        "items",
+        &QueryValue::Map(new_map()),
+        None,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn rv_db_c2dcac96_query_str_filter_builder_equals_old_request() {
+    let (_shamir, gateway) = seeded_facade().await;
+    assert_requests_equal(
+        &gateway,
         "q",
         "archive",
         "items",
         &QueryValue::Str("abc".into()),
         Some(eq_id(1, FilterValue::String("abc".into()))),
-    );
+    )
+    .await;
 }
 
 #[test]
@@ -259,6 +313,9 @@ async fn seeded_facade() -> (ShamirDb, FacadeDbGateway) {
     let config =
         RepoConfig::new("main", BoxRepoFactory::in_memory()).add_table(TableConfig::new("items"));
     shamir.add_repo("testdb", config).await.unwrap();
+    let archive = RepoConfig::new("archive", BoxRepoFactory::in_memory())
+        .add_table(TableConfig::new("items"));
+    shamir.add_repo("testdb", archive).await.unwrap();
     let open = ResourceMeta::open();
     shamir
         .set_resource_meta(&ResourcePath::database("testdb"), &open)
@@ -295,10 +352,15 @@ async fn facade_executes_numeric_guest_batch_and_decodes_response() {
     let dict = fixture_dict();
     let mut seed_batch = shamir_query_builder::batch::Batch::new();
     seed_batch.id(0);
+    seed_batch.scopes([gateway.scope_for("main").await.expect("scope resolves")]);
     seed_batch.insert(
         "i",
         shamir_query_builder::write::insert("items")
-            .row(seed_doc())
+            .row(
+                shamir_query_builder::write::doc()
+                    .set("id", "seed-1")
+                    .expect("literal doc field interns"),
+            )
             .build(&dict)
             .expect("seed insert builds"),
     );
@@ -311,6 +373,7 @@ async fn facade_executes_numeric_guest_batch_and_decodes_response() {
     // fixture dictionary, encoded with the numeric wire codec.
     let mut batch = shamir_query_builder::batch::Batch::new();
     batch.id(7);
+    batch.scopes([gateway.scope_for("main").await.expect("scope resolves")]);
     let read = shamir_query_builder::Query::from("items")
         .with_scope(Rc::clone(&dict))
         .where_(shamir_query_builder::filter::eq(&dict, "id", "seed-1").expect("eq builds"))

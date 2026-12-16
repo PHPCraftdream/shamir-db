@@ -13,12 +13,11 @@ use shamir_query_builder::Query;
 use shamir_query_types::admin::{ReplDirection, ReplMode};
 use shamir_query_types::batch::{BatchError, BatchResponse};
 use shamir_query_types::read::OpSlot;
-use shamir_types::mpack;
 
 #[path = "../../core/tests/dict_scope.rs"]
 mod dict_scope;
 
-use dict_scope::{eq_filter, field_scope};
+use dict_scope::field_scope;
 
 use crate::access::Actor;
 use crate::engine::repo::repo_types::BoxRepoFactory;
@@ -654,8 +653,16 @@ async fn binding_corrupted_profile_stream_refuses_creation_and_never_unblocks() 
     );
     let set_op = crate::query::write::SetOp {
         set: crate::query::TableRef::new("replication_profiles"),
-        key: mpack!({"name": @(QueryValue::Str("corrupt".to_string()))}),
-        value: QueryValue::Map(m),
+        key: crate::shamir_db::system_store::dval_map1(
+            &table,
+            "name",
+            QueryValue::Str("corrupt".to_string()),
+        )
+        .await
+        .unwrap(),
+        value: crate::shamir_db::system_store::dval_from_qv(&table, &QueryValue::Map(m))
+            .await
+            .unwrap(),
     };
     shamir
         .system_store()
@@ -700,16 +707,24 @@ async fn binding_corrupted_profile_stream_refuses_creation_and_never_unblocks() 
         "streams".to_string(),
         QueryValue::Str("not-a-stream-list".to_string()),
     );
-    let set_op = crate::query::write::SetOp {
-        set: crate::query::TableRef::new("replication_profiles"),
-        key: mpack!({"name": @(QueryValue::Str("prof".to_string()))}),
-        value: QueryValue::Map(m),
-    };
     let table = shamir
         .system_store()
         .replication_profiles_table()
         .await
         .unwrap();
+    let set_op = crate::query::write::SetOp {
+        set: crate::query::TableRef::new("replication_profiles"),
+        key: crate::shamir_db::system_store::dval_map1(
+            &table,
+            "name",
+            QueryValue::Str("prof".to_string()),
+        )
+        .await
+        .unwrap(),
+        value: crate::shamir_db::system_store::dval_from_qv(&table, &QueryValue::Map(m))
+            .await
+            .unwrap(),
+    };
     shamir
         .system_store()
         .set_via_implicit_tx(&table, &set_op)

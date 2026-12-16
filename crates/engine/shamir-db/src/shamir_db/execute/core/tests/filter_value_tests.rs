@@ -105,11 +105,15 @@ fn query_ref_missing_alias_collapses_to_null() {
 // UNCHANGED by this fix).  The fix adds a `warn!` log naming the marker; the
 // log is confirmed by code inspection (see module doc-comment above).
 
-#[test]
 fn test_field_target() -> FieldTarget {
     FieldTarget::Source(
         IdPath::new(vec![FieldId::new(11).expect("nonzero field id")]).expect("nonempty path"),
     )
+}
+
+#[test]
+fn test_field_target_constructs() {
+    assert!(matches!(test_field_target(), FieldTarget::Source(_)));
 }
 
 #[test]

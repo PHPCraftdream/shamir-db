@@ -14,6 +14,11 @@ use shamir_types::types::value::QueryValue;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
+#[path = "../../../execute/core/tests/dict_scope.rs"]
+mod dict_scope;
+
+use dict_scope::field_scope;
+
 #[tokio::test]
 async fn malformed_later_metadata_prevents_recovery_registration() {
     let mut good = new_map();
@@ -622,9 +627,15 @@ async fn rv_db_b26124d9_rename_preserves_schema_catalogue_fields() {
 
         // Real schema DDL through the query builder — this stamps
         // schema / schema_validator_id / schema_version in the table catalogue.
-        let rules: Vec<_> = vec![ddl::field(["email"]).string().required().build()];
+        let scope = field_scope(&db, "before", "old", &["email"]).await;
+        let rules: Vec<_> = vec![ddl::field(["email"])
+            .string()
+            .required()
+            .build(scope.resolver.as_ref())
+            .unwrap()];
         let mut b = Batch::new();
         b.id(1);
+        b.scopes([scope.scope.clone()]);
         b.set_table_schema(
             "ss",
             ddl::set_table_schema("items").repo("old").rules(rules),

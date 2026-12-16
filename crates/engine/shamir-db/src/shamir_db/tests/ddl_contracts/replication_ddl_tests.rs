@@ -16,7 +16,7 @@ use shamir_query_types::read::OpSlot;
 #[path = "../../execute/core/tests/dict_scope.rs"]
 mod dict_scope;
 
-use dict_scope::{eq_filter, field_scope};
+use dict_scope::field_scope;
 
 use crate::engine::repo::repo_types::BoxRepoFactory;
 use crate::engine::repo::RepoConfig;
@@ -34,7 +34,7 @@ async fn setup() -> ShamirDb {
 }
 
 /// Extract the single admin-result record value for `alias`.
-fn result_value(resp: &crate::query::batch::BatchResponse, alias: &str, slot: u64) -> QueryValue {
+fn result_value(resp: &crate::query::batch::BatchResponse, _alias: &str, slot: u64) -> QueryValue {
     resp.results[&shamir_query_types::read::OpSlot(slot)].records[0]
         .as_value()
         .into_owned()
@@ -558,7 +558,7 @@ async fn resync_marking_keeps_bound_destinations_blocked_without_profile() {
     let mut b = Batch::new();
     b.id(3);
     let rs = field_scope(&shamir, "testdb", "side", &["name", "age"]).await;
-    b.scopes([rs.scope]);
+    b.scopes([rs.scope.clone()]);
     b.try_insert(
         "ins",
         shamir_query_builder::write::Insert::with_repo("side", "users")
@@ -572,7 +572,7 @@ async fn resync_marking_keeps_bound_destinations_blocked_without_profile() {
         .unwrap();
     let mut b = Batch::new();
     b.id(4);
-    b.scopes([rs.scope]);
+    b.scopes([rs.scope.clone()]);
     b.try_query(
         "r",
         Query::with_repo("side", "users").with_scope(rs.resolver),
@@ -901,7 +901,7 @@ async fn recreating_profile_with_different_scopes_keeps_original_binding() {
     let mut b = Batch::new();
     b.id(4);
     let rs = field_scope(&shamir, "testdb", "side", &["name", "age"]).await;
-    b.scopes([rs.scope]);
+    b.scopes([rs.scope.clone()]);
     b.try_insert(
         "ins",
         shamir_query_builder::write::Insert::with_repo("side", "users")
@@ -915,7 +915,7 @@ async fn recreating_profile_with_different_scopes_keeps_original_binding() {
         .unwrap();
     let mut b = Batch::new();
     b.id(5);
-    b.scopes([rs.scope]);
+    b.scopes([rs.scope.clone()]);
     b.try_query(
         "r",
         Query::with_repo("side", "users").with_scope(rs.resolver),

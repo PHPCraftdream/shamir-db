@@ -24,7 +24,10 @@ use crate::engine::table::TableConfig;
 use crate::ShamirDb;
 use shamir_types::access::{Actor, ResourceMeta, ResourcePath};
 
-use crate::shamir_db::execute::core::tests::dict_scope::field_scope;
+#[path = "../../execute/core/tests/dict_scope.rs"]
+mod dict_scope;
+
+use dict_scope::field_scope;
 
 /// Helper: create an in-memory ShamirDb with `testdb` / `main` / `items`.
 async fn setup() -> ShamirDb {

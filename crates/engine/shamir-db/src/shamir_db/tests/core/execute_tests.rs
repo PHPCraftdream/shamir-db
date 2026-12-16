@@ -242,7 +242,8 @@ async fn test_execute_insert_returning_fields_projects() {
                     .set("city", "NYC")
                     .unwrap(),
             )
-            .returning_fields(["name", "city"])
+            .returning_fields(scope.resolver.as_ref(), ["name", "city"])
+            .unwrap()
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
