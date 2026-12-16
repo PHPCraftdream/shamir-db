@@ -13,6 +13,11 @@ use shamir_query_types::admin::{ReplDirection, ReplMode};
 use shamir_query_types::batch::{BatchError, BatchResponse};
 use shamir_query_types::read::OpSlot;
 
+#[path = "../../shamir_db/execute/core/tests/dict_scope.rs"]
+mod dict_scope;
+
+use dict_scope::field_scope;
+
 use crate::engine::repo::repo_types::BoxRepoFactory;
 use crate::engine::repo::RepoConfig;
 use crate::ShamirDb;
@@ -44,11 +49,15 @@ async fn setup() -> ShamirDb {
 async fn insert_row(shamir: &ShamirDb, db: &str, repo: &str, name: &str, age: i64) {
     let mut b = Batch::new();
     b.id(1);
-    b.insert(
+    let rs = field_scope(shamir, db, repo, &["name", "age"]).await;
+    b.scopes([rs.scope]);
+    b.try_insert(
         "ins",
         shamir_query_builder::write::Insert::with_repo(repo, "users")
             .row(doc! { "name" => name, "age" => age }),
-    );
+        &*rs.resolver,
+    )
+    .expect("fixture insert build");
     shamir
         .execute(
             db,
@@ -62,7 +71,10 @@ async fn insert_row(shamir: &ShamirDb, db: &str, repo: &str, name: &str, age: i6
 async fn read_users(shamir: &ShamirDb, db: &str, repo: &str) -> Result<BatchResponse, BatchError> {
     let mut b = Batch::new();
     b.id(9);
-    b.query("r", Query::with_repo(repo, "users"));
+    let rs = field_scope(shamir, db, repo, &["name", "age"]).await;
+    b.scopes([rs.scope]);
+    b.try_query("r", Query::with_repo(repo, "users").with_scope(rs.resolver))
+        .expect("fixture query build");
     shamir
         .execute(
             db,

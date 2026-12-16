@@ -12,6 +12,11 @@ use crate::shamir_db::shamir_db::TerminalRowSetFaultForTest;
 use crate::types::value::QueryValue;
 use crate::ShamirDb;
 use shamir_query_builder::batch::Batch;
+
+#[path = "../../shamir_db/execute/core/tests/dict_scope.rs"]
+mod dict_scope;
+
+use dict_scope::field_scope;
 use shamir_query_builder::ddl::{
     alter_subscription, drop_subscription, repl_scope, replication_profile, subscription,
 };
@@ -38,7 +43,10 @@ async fn setup() -> ShamirDb {
 async fn read_users(shamir: &ShamirDb, repo: &str) -> Result<(), BatchError> {
     let mut b = Batch::new();
     b.id(9);
-    b.query("r", Query::with_repo(repo, "users"));
+    let rs = field_scope(shamir, "testdb", repo, &["name", "age"]).await;
+    b.scopes([rs.scope]);
+    b.try_query("r", Query::with_repo(repo, "users").with_scope(rs.resolver))
+        .expect("fixture query build");
     shamir
         .execute(
             "testdb",

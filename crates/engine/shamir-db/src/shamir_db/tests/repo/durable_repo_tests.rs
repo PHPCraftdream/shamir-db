@@ -17,6 +17,9 @@ use shamir_query_builder::Query;
 use shamir_query_types::read::OpSlot;
 
 #[cfg(feature = "fjall")]
+use crate::shamir_db::execute::core::tests::dict_scope::field_scope;
+
+#[cfg(feature = "fjall")]
 use crate::shamir_db::SystemStoreConfig;
 #[cfg(feature = "fjall")]
 use crate::ShamirDb;
@@ -100,13 +103,17 @@ async fn wire_created_repo_is_durable_across_reopen() {
 
         let mut b = Batch::new();
         b.id(2);
-        b.insert(
+        let rs = field_scope(&shamir, "appdb", "data", &["name", "qty"]).await;
+        b.scopes([rs.scope]);
+        b.try_insert(
             "ins",
             write::Insert::with_repo("data", "items").row(doc! {
                 "name" => "widget",
                 "qty" => 42,
             }),
-        );
+            &*rs.resolver,
+        )
+        .expect("fixture insert build");
         let insert = b.to_request_via_msgpack().expect("batch request encoding");
         let resp = shamir.execute("appdb", &insert).await.unwrap();
         assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
@@ -122,7 +129,13 @@ async fn wire_created_repo_is_durable_across_reopen() {
 
     let mut b = Batch::new();
     b.id(3);
-    b.query("r", Query::with_repo("data", "items"));
+    let rs = field_scope(&shamir, "appdb", "data", &["name", "qty"]).await;
+    b.scopes([rs.scope]);
+    b.try_query(
+        "r",
+        Query::with_repo("data", "items").with_scope(rs.resolver),
+    )
+    .expect("fixture query build");
     let read = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = shamir.execute("appdb", &read).await.unwrap();
     let records = &resp.results[&OpSlot(1)].records;
@@ -165,12 +178,16 @@ async fn explicit_in_memory_repo_is_ephemeral() {
 
         let mut b = Batch::new();
         b.id(2);
-        b.insert(
+        let rs = field_scope(&shamir, "appdb", "scratch", &["val"]).await;
+        b.scopes([rs.scope]);
+        b.try_insert(
             "ins",
             write::Insert::with_repo("scratch", "tmp").row(doc! {
                 "val" => "gone",
             }),
-        );
+            &*rs.resolver,
+        )
+        .expect("fixture insert build");
         let insert = b.to_request_via_msgpack().expect("batch request encoding");
         let resp = shamir.execute("appdb", &insert).await.unwrap();
         assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
@@ -186,7 +203,13 @@ async fn explicit_in_memory_repo_is_ephemeral() {
 
     let mut b = Batch::new();
     b.id(3);
-    b.query("r", Query::with_repo("scratch", "tmp"));
+    let rs = field_scope(&shamir, "appdb", "scratch", &["val"]).await;
+    b.scopes([rs.scope]);
+    b.try_query(
+        "r",
+        Query::with_repo("scratch", "tmp").with_scope(rs.resolver),
+    )
+    .expect("fixture query build");
     let read = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = shamir.execute("appdb", &read).await.unwrap();
     assert_eq!(

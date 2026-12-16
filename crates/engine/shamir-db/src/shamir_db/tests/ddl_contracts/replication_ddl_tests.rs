@@ -16,7 +16,7 @@ use shamir_query_types::read::OpSlot;
 #[path = "../../execute/core/tests/dict_scope.rs"]
 mod dict_scope;
 
-use dict_scope::eq_filter;
+use dict_scope::{eq_filter, field_scope};
 
 use crate::engine::repo::repo_types::BoxRepoFactory;
 use crate::engine::repo::RepoConfig;
@@ -557,18 +557,27 @@ async fn resync_marking_keeps_bound_destinations_blocked_without_profile() {
     // An unrelated populated repo still returns its actual data.
     let mut b = Batch::new();
     b.id(3);
-    b.insert(
+    let rs = field_scope(&shamir, "testdb", "side", &["name", "age"]).await;
+    b.scopes([rs.scope]);
+    b.try_insert(
         "ins",
         shamir_query_builder::write::Insert::with_repo("side", "users")
             .row(doc! { "name" => "Bob", "age" => 7 }),
-    );
+        &*rs.resolver,
+    )
+    .expect("fixture insert build");
     shamir
         .execute("testdb", &b.to_request_via_msgpack().unwrap())
         .await
         .unwrap();
     let mut b = Batch::new();
     b.id(4);
-    b.query("r", Query::with_repo("side", "users"));
+    b.scopes([rs.scope]);
+    b.try_query(
+        "r",
+        Query::with_repo("side", "users").with_scope(rs.resolver),
+    )
+    .expect("fixture query build");
     let resp = shamir
         .execute("testdb", &b.to_request_via_msgpack().unwrap())
         .await
@@ -891,18 +900,27 @@ async fn recreating_profile_with_different_scopes_keeps_original_binding() {
     // `side` was never bound: writes AND reads work with actual data.
     let mut b = Batch::new();
     b.id(4);
-    b.insert(
+    let rs = field_scope(&shamir, "testdb", "side", &["name", "age"]).await;
+    b.scopes([rs.scope]);
+    b.try_insert(
         "ins",
         shamir_query_builder::write::Insert::with_repo("side", "users")
             .row(doc! { "name" => "Side", "age" => 2 }),
-    );
+        &*rs.resolver,
+    )
+    .expect("fixture insert build");
     shamir
         .execute("testdb", &b.to_request_via_msgpack().unwrap())
         .await
         .unwrap();
     let mut b = Batch::new();
     b.id(5);
-    b.query("r", Query::with_repo("side", "users"));
+    b.scopes([rs.scope]);
+    b.try_query(
+        "r",
+        Query::with_repo("side", "users").with_scope(rs.resolver),
+    )
+    .expect("fixture query build");
     let resp = shamir
         .execute("testdb", &b.to_request_via_msgpack().unwrap())
         .await
