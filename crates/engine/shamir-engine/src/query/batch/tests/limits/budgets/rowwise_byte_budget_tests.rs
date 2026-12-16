@@ -3,11 +3,11 @@
 use std::rc::Rc;
 
 use futures::StreamExt;
-use shamir_query_builder::Query;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::val::NavStepInput;
 use shamir_query_builder::write::{doc, insert};
+use shamir_query_builder::Query;
 use shamir_query_types::batch::{BatchLimits, BatchRequest, BatchResponse, LimitKind};
 use shamir_query_types::read::{FieldId, OpSlot, QueryResultValue};
 use shamir_storage::error::DbResult;
@@ -15,13 +15,13 @@ use shamir_types::access::Actor;
 use shamir_types::types::common::new_map;
 use shamir_types::types::value::QueryValue;
 
-use crate::query::TableRef;
 use crate::query::batch::batch_execute::execute_batch_impl;
 use crate::query::batch::exec_scope::ScopeRowMeter;
 use crate::query::batch::{BatchError, BatchResolver, ExecScope, TableResolver};
 use crate::query::read::{QueryRecord, QueryResult};
-use crate::repo::RepoInstance;
+use crate::query::TableRef;
 use crate::repo::repo_types::BoxRepoFactory;
+use crate::repo::RepoInstance;
 use crate::table::record_cow::RecordCow;
 use crate::table::{TableConfig, TableManager};
 use crate::tx::RepoCore;
