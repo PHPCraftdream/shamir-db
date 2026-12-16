@@ -207,11 +207,10 @@ fn visible_output_slots(
         let mut next = select.items.len() as u64;
         for (field, &slot) in group.fields.iter().zip(group.output_slots.iter()) {
             let reuse_alias = select.items.iter().find_map(|item| match item {
-                SelectItem::Field { path, alias }
-                    if matches!(path, FieldTarget::Source(p) if p == field) =>
-                {
-                    Some(*alias)
-                }
+                SelectItem::Field {
+                    path: FieldTarget::Source(p),
+                    alias,
+                } if p == field => Some(*alias),
                 _ => None,
             });
             let accepted = match reuse_alias {

@@ -34,7 +34,8 @@ fn err<T>(message: &str) -> Result<T, ScanError> {
     Err(ScanError(message.to_owned()))
 }
 
-fn read_len(bytes: &[u8], start: usize, width: usize) -> Result<usize, ScanError> {    if bytes.len() < start + width {
+fn read_len(bytes: &[u8], start: usize, width: usize) -> Result<usize, ScanError> {
+    if bytes.len() < start + width {
         return err("truncated MessagePack length header");
     }
     let mut value: usize = 0;
@@ -49,11 +50,11 @@ fn read_len(bytes: &[u8], start: usize, width: usize) -> Result<usize, ScanError
 /// (including signed integers and floats) is refused. Returns
 /// `(key_kind, end)`.
 ///
-/// Returns `Key::Unsigned(u64)` for unsigned markers so operation-slot keys
-/// can be decoded without re-encoding; strings/BIN report only their span
-/// (callers decode them through the strict typed decoders if needed).
+/// Reports whether an unsigned-marker key was seen; strings/BIN report
+/// only their span (callers decode them through the strict typed decoders
+/// if needed).
 pub(super) enum RawKey {
-    Unsigned(u64),
+    Unsigned,
     Opaque,
 }
 
@@ -63,39 +64,39 @@ fn read_key(bytes: &[u8], start: usize) -> Result<(RawKey, usize), ScanError> {
     };
     // Unsigned integer markers.
     if marker <= 0x7f {
-        return Ok((RawKey::Unsigned(u64::from(marker)), start + 1));
+        return Ok((RawKey::Unsigned, start + 1));
     }
     match marker {
         0xcc => {
             let value = *bytes
                 .get(start + 1)
                 .ok_or_else(|| ScanError("truncated MessagePack key".to_owned()))?;
-            Ok((RawKey::Unsigned(u64::from(value)), start + 2))
+            Ok((RawKey::Unsigned, start + 2))
         }
         0xcd => {
             let raw: [u8; 2] = bytes[start + 1..start + 3]
                 .try_into()
                 .map_err(|_| ScanError("truncated MessagePack key".to_owned()))?;
-            Ok((RawKey::Unsigned(u64::from(u16::from_be_bytes(raw))), start + 3))
+            Ok((RawKey::Unsigned, start + 3))
         }
         0xce => {
             let value: [u8; 4] = bytes[start + 1..start + 5]
                 .try_into()
                 .map_err(|_| ScanError("truncated MessagePack key".to_owned()))?;
-            Ok((RawKey::Unsigned(u64::from(u32::from_be_bytes(value))), start + 5))
+            Ok((RawKey::Unsigned, start + 5))
         }
         0xcf => {
             let value: [u8; 8] = bytes[start + 1..start + 9]
                 .try_into()
                 .map_err(|_| ScanError("truncated MessagePack key".to_owned()))?;
-            Ok((RawKey::Unsigned(u64::from_be_bytes(value)), start + 9))
+            Ok((RawKey::Unsigned, start + 9))
         }
         // Signed markers are refused in key positions even for nonnegative
         // payloads (§A identifier rule).
         0xe0..=0xff | 0xd0..=0xd3 => err("map key must use an unsigned integer marker"),
         // Strings and BIN are accepted (DVal reflective keys / binary keys).
-        0xa0..=0xbf | 0xd9 | 0xda | 0xdb | 0xc4 | 0xc5 | 0xc6 => {
-            let end = scan_item(bytes, start, 0)?;
+        0xa0..=0xbf | 0xd9 | 0xda | 0xdb | 0xc4..=0xc6 => {
+            let end = scan_item(bytes, start, MAX_DEPTH)?;
             Ok((RawKey::Opaque, end))
         }
         _ => err("map key must be an unsigned integer, string, or BIN"),
@@ -157,7 +158,7 @@ pub(super) fn scan_item(bytes: &[u8], start: usize, depth: usize) -> Result<usiz
             Ok(end)
         }
         // BIN
-        0xc4 | 0xc5 | 0xc6 => {
+        0xc4..=0xc6 => {
             let width = match marker {
                 0xc4 => 1,
                 0xc5 => 2,
@@ -202,7 +203,7 @@ pub(super) fn scan_item(bytes: &[u8], start: usize, depth: usize) -> Result<usiz
         0xd6 => Ok(start + 6),
         0xd7 => Ok(start + 10),
         0xd8 => Ok(start + 18),
-        0xc7 | 0xc8 | 0xc9 => {
+        0xc7..=0xc9 => {
             let width = match marker {
                 0xc7 => 1,
                 0xc8 => 2,
@@ -257,8 +258,6 @@ pub(super) struct RawMapEntry {
     /// Decoded unsigned key value (typed `UnsignedSlot` semantics: any
     /// unsigned marker width is accepted, mirroring `deserialize_u64`).
     pub(super) key_value: u64,
-    /// Offset of the key marker (the entry's first byte).
-    pub(super) entry_start: usize,
     /// Offset of the value payload.
     pub(super) value_start: usize,
     /// Offset just past the value payload.
@@ -285,12 +284,11 @@ pub(super) fn map_entries(bytes: &[u8], start: usize) -> Result<Vec<RawMapEntry>
     };
     let mut entries = Vec::with_capacity(count.min(64));
     for _ in 0..count {
-        let entry_start = pos;
         let (key, key_end) = read_key(bytes, pos)?;
-        let RawKey::Unsigned(_) = key else {
+        let RawKey::Unsigned = key else {
             return err("expected an unsigned integer map key");
         };
-        let key_value = read_uint_key(bytes, entry_start)?;
+        let key_value = read_uint_key(bytes, pos)?;
         let value_start = key_end;
         let value_end = scan_item(bytes, key_end, MAX_DEPTH - 1)?;
         if entries
@@ -301,7 +299,6 @@ pub(super) fn map_entries(bytes: &[u8], start: usize) -> Result<Vec<RawMapEntry>
         }
         entries.push(RawMapEntry {
             key_value,
-            entry_start,
             value_start,
             value_end,
         });
@@ -317,47 +314,40 @@ pub(super) fn read_uint_key(bytes: &[u8], start: usize) -> Result<u64, ScanError
     let Some(&marker) = bytes.get(start) else {
         return err("truncated MessagePack key");
     };
-    let (value, width): (u64, usize) = match marker {
-        0x00..=0x7f => (u64::from(marker), 1),
-        0xcc => (
-            u64::from(
-                *bytes
-                    .get(start + 1)
-                    .ok_or_else(|| ScanError("truncated MessagePack key".to_owned()))?,
-            ),
-            2,
+    let value: u64 = match marker {
+        0x00..=0x7f => u64::from(marker),
+        0xcc => u64::from(
+            *bytes
+                .get(start + 1)
+                .ok_or_else(|| ScanError("truncated MessagePack key".to_owned()))?,
         ),
         0xcd => {
             let raw: [u8; 2] = bytes[start + 1..start + 3]
                 .try_into()
                 .map_err(|_| ScanError("truncated MessagePack key".to_owned()))?;
-            (u64::from(u16::from_be_bytes(raw)), 3)
+            u64::from(u16::from_be_bytes(raw))
         }
         0xce => {
             let raw: [u8; 4] = bytes[start + 1..start + 5]
                 .try_into()
                 .map_err(|_| ScanError("truncated MessagePack key".to_owned()))?;
-            (u64::from(u32::from_be_bytes(raw)), 5)
+            u64::from(u32::from_be_bytes(raw))
         }
         0xcf => {
             let raw: [u8; 8] = bytes[start + 1..start + 9]
                 .try_into()
                 .map_err(|_| ScanError("truncated MessagePack key".to_owned()))?;
-            (u64::from_be_bytes(raw), 9)
+            u64::from_be_bytes(raw)
         }
         _ => return err("map key must use an unsigned integer marker"),
     };
-    let _ = width;
     Ok(value)
 }
 
 /// Splits a well-formed raw array (which must start exactly at `start`) into
 /// `(element_start, element_end)` spans. Callers must have validated the
 /// buffer with [`scan_toplevel`] first.
-pub(super) fn array_elements(
-    bytes: &[u8],
-    start: usize,
-) -> Result<Vec<(usize, usize)>, ScanError> {
+pub(super) fn array_elements(bytes: &[u8], start: usize) -> Result<Vec<(usize, usize)>, ScanError> {
     let Some(&marker) = bytes.get(start) else {
         return err("truncated MessagePack array");
     };

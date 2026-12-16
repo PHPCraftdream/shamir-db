@@ -37,7 +37,7 @@ pub enum QueryRecord {
     /// Opaque id-keyed MessagePack bytes for `result_encoding = Id`.
     IdBytes(ByteBuf),
     /// Typed protocol reply DTO, only recognized from the strict numeric envelope.
-    TypedReply(TypedReplyDto),
+    TypedReply(Box<TypedReplyDto>),
     /// Numeric full, star, or DML row (tag 22: BIN `DVal` map + id).
     Full(DVal, Option<RecordId>),
     /// Numeric projection or grouped row.
@@ -668,7 +668,7 @@ fn typed_reply_record<'de, A: de::MapAccess<'de>>(
 ) -> Result<QueryRecord, A::Error> {
     let prefixed = ReplyTypeMapAccess { id: Some(id), map };
     TypedReplyDto::deserialize(de::value::MapAccessDeserializer::new(prefixed))
-        .map(QueryRecord::TypedReply)
+        .map(|reply| QueryRecord::TypedReply(Box::new(reply)))
 }
 
 struct ReplyTypeMapAccess<A> {

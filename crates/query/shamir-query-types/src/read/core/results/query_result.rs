@@ -159,8 +159,10 @@ impl QueryResultValue {
         // Wire deserialization checks marker provenance BEFORE buffering (see
         // `RawQueryResultValueVisitor`). Manually constructed or buffered
         // `Unresolved` values no longer retain that provenance; resolution
-        // re-encodes them canonically here. Callers decoding wire bytes should
-        // use `QueryResultValue::decode` on the original bytes instead.
+        // re-encodes them canonically here. Callers decoding wire bytes
+        // should use `QueryResult::decode_preserving_value` on the original
+        // bytes instead — its `UnresolvedRaw` carrier dispatches the exact
+        // bytes here with no re-encoding.
         let mut bytes = Vec::new();
         rmpv::encode::write_value(&mut bytes, &raw).map_err(|error| error.to_string())?;
         Self::decode(&bytes, expected)
@@ -175,10 +177,14 @@ impl QueryResultValue {
     /// `resolve` re-encodes them canonically. Callers decoding wire bytes
     /// should use this `decode(original_bytes, expected)` raw-byte path, which
     /// dispatches the original bytes directly to the strict decoder for the
-    /// request kind: slot-map, loop, and grant payloads go through
-    /// `SlotMap`/`UnsignedSlot` and wire codecs that preserve identifier
-    /// callbacks, while `Call` payloads decode a `DVal` whose wire form uses
-    /// BIN map keys, validated by the `DVal` decoder itself.
+    /// request kind: slot-map and loop payloads are split by the bounded raw
+    /// scanner (`raw_scan`) and each child `QueryResult` is decoded from its
+    /// own original bytes via `QueryResult::decode_preserving_value` (so
+    /// nested children preserve their value payload bytes and duplicate
+    /// slots are refused exactly as the previous typed `SlotMap` visitor
+    /// did), while `Call` and `Grant` payloads decode through wire codecs
+    /// that preserve identifier callbacks, validated by their own strict
+    /// decoders.
     pub fn decode(bytes: &[u8], expected: QueryResultValueKind) -> Result<Self, String> {
         match expected {
             QueryResultValueKind::Call => {
@@ -224,7 +230,8 @@ fn decode_slot_map(bytes: &[u8]) -> Result<BTreeMap<OpSlot, QueryResult>, String
     let entries = raw_scan::map_entries(bytes, 0).map_err(|error| error.to_string())?;
     let mut values = BTreeMap::new();
     for entry in entries {
-        let child = QueryResult::decode_preserving_value(&bytes[entry.value_start..entry.value_end])?;
+        let child =
+            QueryResult::decode_preserving_value(&bytes[entry.value_start..entry.value_end])?;
         if values.insert(OpSlot(entry.key_value), child).is_some() {
             return Err("duplicate operation slot".to_owned());
         }
@@ -533,8 +540,10 @@ impl QueryResult {
     /// Wire deserialization checks MessagePack marker provenance before
     /// buffering; manually constructed or buffered `Unresolved` values no
     /// longer retain that provenance and `resolve` re-encodes them
-    /// canonically. Callers holding the original payload bytes must use
-    /// [`QueryResultValue::decode`] instead.
+    /// canonically. Callers holding the original wire bytes must decode via
+    /// [`QueryResult::decode_preserving_value`] instead; its
+    /// [`QueryResultValue::UnresolvedRaw`] carrier resolves here by
+    /// dispatching the exact bytes with no re-encoding.
     pub fn resolve_value(&mut self, expected: QueryResultValueKind) -> Result<(), String> {
         if let Some(value) = &self.value {
             let resolved = value.clone().resolve(expected)?;
