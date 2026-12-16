@@ -1,9 +1,12 @@
 //! Interactive transaction overlay-name regression for HAVING and reads.
 
 use shamir_query_builder::batch::Batch;
+use shamir_query_builder::dict::{DictError, FieldResolver};
 use shamir_query_builder::query::Query;
+use shamir_query_builder::select;
 use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
+use shamir_query_types::read::{FieldId, OpSlot};
 use shamir_types::access::Actor;
 
 use crate::query::batch::{
@@ -11,6 +14,46 @@ use crate::query::batch::{
 };
 
 use super::super::common::TxTestResolver;
+
+/// Field dictionary bound to the REAL interner IDs the inserted table rows
+/// carry: every spelling is resolved through the `users` table's interner
+/// after the seed inserts have interned the field names, so the scoped
+/// builder lowers to exactly the `InternerKey` ids the stored rows use.
+struct RowInternerDict {
+    name: FieldId,
+    qty: FieldId,
+    overlay_group: FieldId,
+}
+
+impl RowInternerDict {
+    /// Read the registered interner id for each seeded field spelling.
+    async fn from_table(table: &crate::table::TableManager) -> Self {
+        let interner = table.interner().get().await.unwrap();
+        let interned = |spelling: &str| -> FieldId {
+            let id = interner
+                .get_ind(spelling)
+                .unwrap_or_else(|| panic!("field '{spelling}' must be interned by the seed inserts"))
+                .id();
+            FieldId::new(id).expect("interner ids are nonzero")
+        };
+        Self {
+            name: interned("name"),
+            qty: interned("qty"),
+            overlay_group: interned("overlay_group"),
+        }
+    }
+}
+
+impl FieldResolver for RowInternerDict {
+    fn field(&self, name: &str) -> Result<FieldId, DictError> {
+        match name {
+            "name" => Ok(self.name),
+            "qty" => Ok(self.qty),
+            "overlay_group" => Ok(self.overlay_group),
+            other => Err(DictError::UnknownField(other.to_owned())),
+        }
+    }
+}
 
 #[tokio::test]
 async fn interactive_overlay_having_then_projection_filter_and_totals() {
@@ -26,43 +69,56 @@ async fn interactive_overlay_having_then_projection_filter_and_totals() {
         .await
         .unwrap();
 
+    let users = repo.get_table("users").await.unwrap();
+    let dict = RowInternerDict::from_table(&users).await;
+    let scope = std::rc::Rc::new(dict);
+
     let mut insert_batch = Batch::new();
-    insert_batch.insert(
-        "insert-1",
-        write::insert("users").row(
-            doc()
-                .set("name", "overlay-name-12")
-                .unwrap()
-                .set("qty", 12)
-                .unwrap()
-                .set("overlay_group", "shared")
-                .unwrap(),
-        ),
-    );
-    insert_batch.insert(
-        "insert-2",
-        write::insert("users").row(
-            doc()
-                .set("name", "overlay-name-37")
-                .unwrap()
-                .set("qty", 37)
-                .unwrap()
-                .set("overlay_group", "other")
-                .unwrap(),
-        ),
-    );
-    insert_batch.insert(
-        "insert-3",
-        write::insert("users").row(
-            doc()
-                .set("name", "overlay-name-25")
-                .unwrap()
-                .set("qty", 7)
-                .unwrap()
-                .set("overlay_group", "shared")
-                .unwrap(),
-        ),
-    );
+    insert_batch
+        .try_insert(
+            "insert-1",
+            write::insert("users").row(
+                doc()
+                    .set("name", "overlay-name-12")
+                    .unwrap()
+                    .set("qty", 12)
+                    .unwrap()
+                    .set("overlay_group", "shared")
+                    .unwrap(),
+            ),
+            scope.as_ref(),
+        )
+        .unwrap();
+    insert_batch
+        .try_insert(
+            "insert-2",
+            write::insert("users").row(
+                doc()
+                    .set("name", "overlay-name-37")
+                    .unwrap()
+                    .set("qty", 37)
+                    .unwrap()
+                    .set("overlay_group", "other")
+                    .unwrap(),
+            ),
+            scope.as_ref(),
+        )
+        .unwrap();
+    insert_batch
+        .try_insert(
+            "insert-3",
+            write::insert("users").row(
+                doc()
+                    .set("name", "overlay-name-25")
+                    .unwrap()
+                    .set("qty", 7)
+                    .unwrap()
+                    .set("overlay_group", "shared")
+                    .unwrap(),
+            ),
+            scope.as_ref(),
+        )
+        .unwrap();
     execute_in_open_tx(
         &insert_batch.build(),
         &resolver,
@@ -76,17 +132,18 @@ async fn interactive_overlay_having_then_projection_filter_and_totals() {
     .unwrap();
 
     let mut having = Batch::new();
-    having.query(
+    having.try_query(
         "having_kept",
         Query::from("users")
+            .with_scope(scope.clone())
             .select([
-                shamir_query_builder::select::field("overlay_group"),
-                shamir_query_builder::select::sum("qty", "sum_value"),
+                select::field(&*scope, "overlay_group").unwrap(),
+                select::sum(&*scope, "qty", 1).unwrap(),
             ])
             .group_by("overlay_group")
-            .having(shamir_query_builder::filter::eq("overlay_group", "shared"))
-            .build(),
-    );
+            .having(shamir_query_builder::filter::eq(&*scope, "overlay_group", "shared").unwrap()),
+    )
+    .unwrap();
     let response = execute_in_open_tx(
         &having.build(),
         &resolver,
@@ -98,36 +155,40 @@ async fn interactive_overlay_having_then_projection_filter_and_totals() {
     )
     .await
     .unwrap();
-    let kept = &response.results["having_kept"].records;
+    let kept = &response.results[&OpSlot(0)].records;
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0].get_value_str("overlay_group"), Some("shared"));
-    assert_eq!(kept[0].get_value_i64("sum_value"), Some(19));
+    // Aggregate labels are slot-derived now: `SUM(qty)` projects as `sum_qty`.
+    assert_eq!(kept[0].get_value_i64("sum_qty"), Some(19));
 
     let mut reads = Batch::new();
-    reads.query(
+    reads.try_query(
         "projected",
         Query::from("users")
-            .select(["name", "qty", "overlay_group"])
-            .build(),
-    );
-    reads.query(
+            .with_scope(scope.clone())
+            .select(["name", "qty", "overlay_group"]),
+    )
+    .unwrap();
+    reads.try_query(
         "filtered",
         Query::from("users")
+            .with_scope(scope.clone())
             .select(["name", "qty"])
-            .where_(shamir_query_builder::filter::eq("overlay_group", "shared"))
-            .build(),
-    );
-    reads.query(
+            .where_eq("overlay_group", "shared"),
+    )
+    .unwrap();
+    reads.try_query(
         "totals",
         Query::from("users")
+            .with_scope(scope.clone())
             .select([
-                shamir_query_builder::select::field("overlay_group"),
-                shamir_query_builder::select::count_all("count_value"),
-                shamir_query_builder::select::sum("qty", "sum_value"),
+                select::field(&*scope, "overlay_group").unwrap(),
+                select::count_all(1),
+                select::sum(&*scope, "qty", 2).unwrap(),
             ])
-            .group_by("overlay_group")
-            .build(),
-    );
+            .group_by("overlay_group"),
+    )
+    .unwrap();
     let response = execute_in_open_tx(
         &reads.build(),
         &resolver,
@@ -139,7 +200,7 @@ async fn interactive_overlay_having_then_projection_filter_and_totals() {
     )
     .await
     .unwrap();
-    let projected = &response.results["projected"].records;
+    let projected = &response.results[&OpSlot(0)].records;
     assert_eq!(projected.len(), 3);
     let mut projected_rows = projected
         .iter()
@@ -160,7 +221,7 @@ async fn interactive_overlay_having_then_projection_filter_and_totals() {
             ("overlay-name-37".to_owned(), 37, "other".to_owned()),
         ]
     );
-    let filtered = &response.results["filtered"].records;
+    let filtered = &response.results[&OpSlot(1)].records;
     assert_eq!(filtered.len(), 2);
     let mut filtered_rows = filtered
         .iter()
@@ -179,14 +240,15 @@ async fn interactive_overlay_having_then_projection_filter_and_totals() {
             ("overlay-name-25".to_owned(), 7),
         ]
     );
-    let mut total_rows = response.results["totals"]
+    let mut total_rows = response.results[&OpSlot(2)]
         .records
         .iter()
         .map(|r| {
             (
                 r.get_value_str("overlay_group").unwrap().to_owned(),
-                r.get_value_i64("count_value").unwrap(),
-                r.get_value_i64("sum_value").unwrap(),
+                // Slot-derived labels: `COUNT(*)` → `count`, `SUM(qty)` → `sum_qty`.
+                r.get_value_i64("count").unwrap(),
+                r.get_value_i64("sum_qty").unwrap(),
             )
         })
         .collect::<Vec<_>>();

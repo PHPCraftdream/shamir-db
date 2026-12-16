@@ -1,14 +1,17 @@
 //! Error handling and validation tests for the batch executor.
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use shamir_query_builder::batch::Batch;
+use shamir_query_builder::dict::{DictError, FieldResolver};
 use shamir_query_builder::query::Query;
+use shamir_query_builder::val;
 use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
 use shamir_query_types::batch::BatchRequest;
+use shamir_query_types::read::FieldId;
 use shamir_types::access::{AccessError, Action, Actor, ResourcePath};
-use shamir_types::types::value::QueryValue;
 
 use crate::db_instance::db_instance::DbInstance;
 use crate::query::batch::{
@@ -27,6 +30,32 @@ use super::super::common::setup_resolver;
 /// a call can never hang the suite.
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 
+// ── dictionary scope ─────────────────────────────────────────────────
+
+/// Deterministic test dictionary: every spelling maps to a stable nonzero
+/// `FieldId` (FNV-1a), mirroring a repo-published dump without network I/O.
+#[derive(Debug, Clone, Copy, Default)]
+struct TestDict;
+
+fn fid(name: &str) -> FieldId {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in name.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    FieldId::new(hash).expect("FNV-1a hash must be nonzero")
+}
+
+impl FieldResolver for TestDict {
+    fn field(&self, name: &str) -> Result<FieldId, DictError> {
+        Ok(fid(name))
+    }
+}
+
+fn scope() -> Rc<dyn FieldResolver> {
+    Rc::new(TestDict)
+}
+
 // ============================================================================
 // Circular dependency error
 // ============================================================================
@@ -38,17 +67,34 @@ async fn test_circular_dependency_error() {
     // a depends on b, b depends on a
     let mut b = Batch::new();
     b.id(1);
-    // We need to build $query refs manually because Handle is returned per-insert
-    // and we'd need both aliases before either is registered.
-    // Use raw qref since it's a circular dep that can't be expressed via Handle.
-    b.query(
-        "a",
-        Query::from("users").where_eq("id", shamir_query_builder::val::qref("b", "[0].id")),
-    );
-    b.query(
-        "b",
-        Query::from("users").where_eq("id", shamir_query_builder::val::qref("a", "[0].id")),
-    );
+    // We need to build numeric op-slot refs manually because Handle is
+    // returned per registration and we'd need both slots before either is
+    // registered. Use raw qref since it's a circular dep that can't be
+    // expressed via `after`/`Handle`. Declared order fixes the slots:
+    // "a" → slot 0, "b" → slot 1; `[0].id` navigation mirrors the old
+    // `qref(alias, "[0].id")` shape.
+    let ref_to_b = val::qref(
+        1,
+        scope().as_ref(),
+        [
+            val::NavStepInput::Index(0),
+            val::NavStepInput::Key("id".to_string()),
+        ],
+    )
+    .expect("field must resolve");
+    b.try_query("a", Query::from("users").with_scope(scope()).where_eq("id", ref_to_b))
+        .unwrap();
+    let ref_to_a = val::qref(
+        0,
+        scope().as_ref(),
+        [
+            val::NavStepInput::Index(0),
+            val::NavStepInput::Key("id".to_string()),
+        ],
+    )
+    .expect("field must resolve");
+    b.try_query("b", Query::from("users").with_scope(scope()).where_eq("id", ref_to_a))
+        .unwrap();
     let req = b.build();
 
     let err = execute_batch(&req, &resolver, None, None, Actor::System, "test")
@@ -70,11 +116,13 @@ async fn test_unknown_table_fails_early() {
 
     let mut b = Batch::new();
     b.id(1);
-    b.insert(
+    b.try_insert(
         "good",
         write::insert("users").row(doc().set("name", "Alice").unwrap()),
-    );
-    b.query("bad", Query::from("nonexistent_table"));
+        &TestDict,
+    )
+    .unwrap();
+    b.try_query("bad", Query::from("nonexistent_table")).unwrap();
     let req = b.build();
 
     let err = execute_batch(&req, &resolver, None, None, Actor::System, "test")
@@ -153,7 +201,7 @@ impl AccessGate for ClosedTableGate {
 fn single_read_batch(alias: &str, table: &str) -> BatchRequest {
     let mut b = Batch::new();
     b.id(1);
-    b.query(alias, Query::with_repo("default", table));
+    b.try_query(alias, Query::with_repo("default", table)).unwrap();
     b.build()
 }
 
@@ -239,7 +287,8 @@ async fn absent_repository_is_not_reported_as_unknown_table() {
 
     let mut b = Batch::new();
     b.id(1);
-    b.query("items_alias", Query::with_repo("other_repo", "items"));
+    b.try_query("items_alias", Query::with_repo("other_repo", "items"))
+        .unwrap();
     let req = b.build();
 
     let err = tokio::time::timeout(
@@ -266,27 +315,26 @@ async fn absent_repository_is_not_reported_as_unknown_table() {
 // Request ID echoed in response
 // ============================================================================
 
+/// The numeric client-provided request id is echoed verbatim by the
+/// response (`BatchRequest.id: u64` → `BatchResponse.id: u64`).
+///
+/// NOTE: the pre-field-id wire API also admitted string request ids
+/// (`Batch::id("req-42")` echoed as `QueryValue::Str`). String ids have no
+/// representation in the field-id wire API (`BatchRequest.id` is `u64` and
+/// `BatchResponse.id` is `u64`; a batch `name` is presentation-only and is
+/// never serialized or echoed), so that half of the old test has no
+/// migrated equivalent.
 #[tokio::test]
 async fn test_request_id_echoed() {
     let resolver = setup_resolver().await;
 
-    // String ID
-    let mut b = Batch::new();
-    b.id("req-42");
-    b.query("q", Query::from("users"));
-    let req = b.build();
-    let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
-        .await
-        .unwrap();
-    assert_eq!(resp.id, QueryValue::Str("req-42".into()));
-
     // Numeric ID
     let mut b = Batch::new();
     b.id(123);
-    b.query("q", Query::from("users"));
+    b.try_query("q", Query::from("users")).unwrap();
     let req = b.build();
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
-    assert_eq!(resp.id, QueryValue::Int(123));
+    assert_eq!(resp.id, 123);
 }

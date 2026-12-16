@@ -2,10 +2,12 @@
 
 use futures::StreamExt;
 use shamir_query_builder::batch::Batch;
+use shamir_query_builder::dict::{DictError, FieldResolver};
 use shamir_query_builder::query::Query;
 use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
 use shamir_query_types::filter::Filter;
+use shamir_query_types::read::{FieldId, OpSlot};
 use shamir_storage::storage_in_memory::InMemoryRepo;
 use shamir_types::access::Actor;
 use shamir_types::core::interner::TouchInd;
@@ -17,6 +19,45 @@ use crate::query::batch::{
 };
 
 use super::super::common::TxTestResolver;
+
+/// Field dictionary bound to the REAL interner ids of the underlying table:
+/// every requested spelling is interned via `touch_ind` before the fixture
+/// is built, so the scoped builder lowers to exactly the `InternerKey` ids
+/// the stored rows carry.
+struct InternerScope {
+    fields: Vec<(String, FieldId)>,
+}
+
+impl InternerScope {
+    async fn from_table(
+        table: &crate::table::TableManager,
+        spellings: &[&str],
+    ) -> Self {
+        let interner = table.interner().get().await.unwrap();
+        let mut fields = Vec::new();
+        for spelling in spellings {
+            let id = match interner.touch_ind(spelling).unwrap() {
+                TouchInd::Exists(key) | TouchInd::New(key) => key.id(),
+            };
+            fields.push((
+                spelling.to_string(),
+                FieldId::new(id).expect("interner ids are nonzero"),
+            ));
+        }
+        table.interner().persist().await.unwrap();
+        Self { fields }
+    }
+}
+
+impl FieldResolver for InternerScope {
+    fn field(&self, name: &str) -> Result<FieldId, DictError> {
+        self.fields
+            .iter()
+            .find(|(spelling, _)| spelling == name)
+            .map(|(_, id)| *id)
+            .ok_or_else(|| DictError::UnknownField(name.to_owned()))
+    }
+}
 
 // ============================================================================
 // Phase B — interactive (multi-call) transaction glue
@@ -32,47 +73,60 @@ async fn interactive_tx_read_resolves_overlay_interned_field_names() {
     .await
     .unwrap();
     let resolver = TxTestResolver { repo: repo.clone() };
+    let users = repo.get_table("users").await.unwrap();
+    let scope = std::rc::Rc::new(
+        InternerScope::from_table(&users, &["name", "qty", "overlay_group"]).await,
+    );
     let (mut tx, guard) = open_interactive_tx(&repo.core, shamir_tx::IsolationLevel::Snapshot)
         .await
         .unwrap();
 
     let mut insert_batch = Batch::new();
-    insert_batch.insert(
-        "insert-1",
-        write::insert("users").row(
-            doc()
-                .set("name", "overlay-name-12")
-                .unwrap()
-                .set("qty", 12)
-                .unwrap()
-                .set("overlay_group", "shared")
-                .unwrap(),
-        ),
-    );
-    insert_batch.insert(
-        "insert-2",
-        write::insert("users").row(
-            doc()
-                .set("name", "overlay-name-37")
-                .unwrap()
-                .set("qty", 37)
-                .unwrap()
-                .set("overlay_group", "other")
-                .unwrap(),
-        ),
-    );
-    insert_batch.insert(
-        "insert-3",
-        write::insert("users").row(
-            doc()
-                .set("name", "overlay-name-25")
-                .unwrap()
-                .set("qty", 7)
-                .unwrap()
-                .set("overlay_group", "shared")
-                .unwrap(),
-        ),
-    );
+    insert_batch
+        .try_insert(
+            "insert-1",
+            write::insert("users").row(
+                doc()
+                    .set("name", "overlay-name-12")
+                    .unwrap()
+                    .set("qty", 12)
+                    .unwrap()
+                    .set("overlay_group", "shared")
+                    .unwrap(),
+            ),
+            scope.as_ref(),
+        )
+        .unwrap();
+    insert_batch
+        .try_insert(
+            "insert-2",
+            write::insert("users").row(
+                doc()
+                    .set("name", "overlay-name-37")
+                    .unwrap()
+                    .set("qty", 37)
+                    .unwrap()
+                    .set("overlay_group", "other")
+                    .unwrap(),
+            ),
+            scope.as_ref(),
+        )
+        .unwrap();
+    insert_batch
+        .try_insert(
+            "insert-3",
+            write::insert("users").row(
+                doc()
+                    .set("name", "overlay-name-25")
+                    .unwrap()
+                    .set("qty", 7)
+                    .unwrap()
+                    .set("overlay_group", "shared")
+                    .unwrap(),
+            ),
+            scope.as_ref(),
+        )
+        .unwrap();
     execute_in_open_tx(
         &insert_batch.build(),
         &resolver,
@@ -86,10 +140,14 @@ async fn interactive_tx_read_resolves_overlay_interned_field_names() {
     .unwrap();
 
     let mut read_batch = Batch::new();
-    read_batch.query(
-        "plain",
-        Query::from("users").select(["name", "qty"]).build(),
-    );
+    let plain = read_batch
+        .try_query(
+            "plain",
+            Query::from("users")
+                .with_scope(scope.clone())
+                .select(["name", "qty"]),
+        )
+        .unwrap();
     let response = execute_in_open_tx(
         &read_batch.build(),
         &resolver,
@@ -101,7 +159,7 @@ async fn interactive_tx_read_resolves_overlay_interned_field_names() {
     )
     .await
     .unwrap();
-    let plain = &response.results["plain"].records;
+    let plain = &response.results[&OpSlot(plain.slot())].records;
     assert_eq!(plain.len(), 3);
     let mut plain_rows = plain
         .iter()
@@ -123,46 +181,54 @@ async fn interactive_tx_read_resolves_overlay_interned_field_names() {
     );
 
     let mut ordered = Batch::new();
-    ordered.query(
-        "ordered",
-        Query::from("users")
-            .select(["name", "qty"])
-            .order_by(shamir_query_types::read::OrderByItem::asc("qty"))
-            .build(),
-    );
-    ordered.query(
-        "descending",
-        Query::from("users")
-            .select(["name", "qty"])
-            .order_by(shamir_query_types::read::OrderByItem::desc("qty"))
-            .build(),
-    );
+    let ordered_h = ordered
+        .try_query(
+            "ordered",
+            Query::from("users")
+                .with_scope(scope.clone())
+                .select(["name", "qty"])
+                .order_by_asc("qty"),
+        )
+        .unwrap();
+    let descending_h = ordered
+        .try_query(
+            "descending",
+            Query::from("users")
+                .with_scope(scope.clone())
+                .select(["name", "qty"])
+                .order_by_desc("qty"),
+        )
+        .unwrap();
     let conditional_false = shamir_query_builder::val::cond(
-        shamir_query_builder::filter::eq("qty", 7),
+        shamir_query_builder::filter::eq(scope.as_ref(), "qty", 7).unwrap(),
         shamir_query_builder::val::lit(1),
         shamir_query_builder::val::lit(0),
     );
-    ordered.query(
-        "condition_false",
-        Query::from("users")
-            .select(["name", "qty"])
-            .where_(shamir_query_builder::filter::value_eq(conditional_false, 0))
-            .order_by(shamir_query_types::read::OrderByItem::asc("qty"))
-            .build(),
-    );
+    let condition_false_h = ordered
+        .try_query(
+            "condition_false",
+            Query::from("users")
+                .with_scope(scope.clone())
+                .select(["name", "qty"])
+                .where_(shamir_query_builder::filter::value_eq(conditional_false, 0))
+                .order_by_asc("qty"),
+        )
+        .unwrap();
     let conditional_true = shamir_query_builder::val::cond(
-        shamir_query_builder::filter::eq("qty", 7),
+        shamir_query_builder::filter::eq(scope.as_ref(), "qty", 7).unwrap(),
         shamir_query_builder::val::lit(1),
         shamir_query_builder::val::lit(0),
     );
-    ordered.query(
-        "condition_true",
-        Query::from("users")
-            .select(["name", "qty"])
-            .where_(shamir_query_builder::filter::value_eq(conditional_true, 1))
-            .order_by(shamir_query_types::read::OrderByItem::asc("qty"))
-            .build(),
-    );
+    let condition_true_h = ordered
+        .try_query(
+            "condition_true",
+            Query::from("users")
+                .with_scope(scope.clone())
+                .select(["name", "qty"])
+                .where_(shamir_query_builder::filter::value_eq(conditional_true, 1))
+                .order_by_asc("qty"),
+        )
+        .unwrap();
     let response = execute_in_open_tx(
         &ordered.build(),
         &resolver,
@@ -174,7 +240,7 @@ async fn interactive_tx_read_resolves_overlay_interned_field_names() {
     )
     .await
     .unwrap();
-    let rows = &response.results["ordered"].records;
+    let rows = &response.results[&OpSlot(ordered_h.slot())].records;
     assert_eq!(rows.len(), 3);
     assert_eq!(rows[0].get_value_str("name"), Some("overlay-name-25"));
     assert_eq!(rows[0].get_value_i64("qty"), Some(7));
@@ -182,14 +248,14 @@ async fn interactive_tx_read_resolves_overlay_interned_field_names() {
     assert_eq!(rows[1].get_value_i64("qty"), Some(12));
     assert_eq!(rows[2].get_value_str("name"), Some("overlay-name-37"));
     assert_eq!(rows[2].get_value_i64("qty"), Some(37));
-    let rows = &response.results["condition_false"].records;
+    let rows = &response.results[&OpSlot(condition_false_h.slot())].records;
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].get_value_i64("qty"), Some(12));
     assert_eq!(rows[1].get_value_i64("qty"), Some(37));
-    let rows = &response.results["condition_true"].records;
+    let rows = &response.results[&OpSlot(condition_true_h.slot())].records;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].get_value_i64("qty"), Some(7));
-    let descending = &response.results["descending"].records;
+    let descending = &response.results[&OpSlot(descending_h.slot())].records;
     assert_eq!(descending.len(), 3);
     assert_eq!(descending[0].get_value_str("name"), Some("overlay-name-37"));
     assert_eq!(descending[0].get_value_i64("qty"), Some(37));
@@ -199,33 +265,37 @@ async fn interactive_tx_read_resolves_overlay_interned_field_names() {
     assert_eq!(descending[2].get_value_i64("qty"), Some(7));
 
     let mut aggregates = Batch::new();
-    aggregates.query(
-        "grouped",
-        Query::from("users")
-            .select([
-                shamir_query_builder::select::field("overlay_group"),
-                shamir_query_builder::select::count_all("count_value"),
-                shamir_query_builder::select::sum("qty", "sum_value"),
-                shamir_query_builder::select::min("qty", "min_value"),
-                shamir_query_builder::select::max("qty", "max_value"),
-            ])
-            .group_by("overlay_group")
-            .build(),
-    );
+    let grouped = aggregates
+        .try_query(
+            "grouped",
+            Query::from("users")
+                .with_scope(scope.clone())
+                .select([
+                    shamir_query_builder::select::field(scope.as_ref(), "overlay_group").unwrap(),
+                    shamir_query_builder::select::count_all(1),
+                    shamir_query_builder::select::sum(scope.as_ref(), "qty", 2).unwrap(),
+                    shamir_query_builder::select::min(scope.as_ref(), "qty", 3).unwrap(),
+                    shamir_query_builder::select::max(scope.as_ref(), "qty", 4).unwrap(),
+                ])
+                .group_by("overlay_group"),
+        )
+        .unwrap();
     let conditional = shamir_query_builder::val::cond(
-        shamir_query_builder::filter::eq("qty", 12),
+        shamir_query_builder::filter::eq(scope.as_ref(), "qty", 12).unwrap(),
         shamir_query_builder::val::lit(1),
         shamir_query_builder::val::lit(0),
     );
-    aggregates.query(
-        "conditional_sum",
-        Query::from("users")
-            .select([shamir_query_builder::select::sum_of(
-                conditional,
-                "sum_value",
-            )])
-            .build(),
-    );
+    let conditional_sum = aggregates
+        .try_query(
+            "conditional_sum",
+            Query::from("users")
+                .with_scope(scope.clone())
+                .select([shamir_query_builder::select::sum_of(
+                    conditional,
+                    0,
+                )]),
+        )
+        .unwrap();
     let response = execute_in_open_tx(
         &aggregates.build(),
         &resolver,
@@ -237,17 +307,19 @@ async fn interactive_tx_read_resolves_overlay_interned_field_names() {
     )
     .await
     .unwrap();
-    let rows = &response.results["grouped"].records;
+    let rows = &response.results[&OpSlot(grouped.slot())].records;
     assert_eq!(rows.len(), 2);
     let mut aggregate_rows = rows
         .iter()
         .map(|row| {
             (
                 row.get_value_str("overlay_group").unwrap().to_owned(),
-                row.get_value_i64("count_value").unwrap(),
-                row.get_value_i64("sum_value").unwrap(),
-                row.get_value_i64("min_value").unwrap(),
-                row.get_value_i64("max_value").unwrap(),
+                // Slot-derived labels: `COUNT(*)` -> `count`, `SUM(qty)` ->
+                // `sum_qty`, `MIN(qty)`/`MAX(qty)` likewise.
+                row.get_value_i64("count").unwrap(),
+                row.get_value_i64("sum_qty").unwrap(),
+                row.get_value_i64("min_qty").unwrap(),
+                row.get_value_i64("max_qty").unwrap(),
             )
         })
         .collect::<Vec<_>>();
@@ -260,7 +332,8 @@ async fn interactive_tx_read_resolves_overlay_interned_field_names() {
         ]
     );
     assert_eq!(
-        response.results["conditional_sum"].records[0].get_value_i64("sum_value"),
+        response.results[&OpSlot(conditional_sum.slot())].records[0]
+            .get_value_i64("sum"),
         Some(1)
     );
 
@@ -443,6 +516,7 @@ async fn interactive_ssi_write_skew_across_calls_one_aborts() {
         TouchInd::Exists(k) | TouchInd::New(k) => k.id(),
     };
     tbl.interner().persist().await.unwrap();
+    let scope = std::rc::Rc::new(InternerScope::from_table(&tbl, &["name", "val"]).await);
     let mk_row = |name: &str| {
         let mut m = shamir_types::types::common::new_map_wc(2);
         m.insert(
@@ -472,7 +546,9 @@ async fn interactive_ssi_write_skew_across_calls_one_aborts() {
     // read_set via the tx-aware read path.
     let mut b = Batch::new();
     b.id(1);
-    b.query("r", Query::from("users"));
+    let r = b
+        .try_query("r", Query::from("users").with_scope(scope.clone()))
+        .unwrap();
     let select_req = b.build();
 
     let ra1 = execute_in_open_tx(
@@ -488,7 +564,7 @@ async fn interactive_ssi_write_skew_across_calls_one_aborts() {
     .unwrap();
     assert!(ra1.transaction.is_none(), "tx_a still open after call #1");
     assert_eq!(
-        ra1.results["r"].records.len(),
+        ra1.results[&OpSlot(r.slot())].records.len(),
         2,
         "tx_a SELECT sees both seeded rows"
     );
@@ -506,7 +582,7 @@ async fn interactive_ssi_write_skew_across_calls_one_aborts() {
     .unwrap();
     assert!(rb1.transaction.is_none(), "tx_b still open after call #1");
     assert_eq!(
-        rb1.results["r"].records.len(),
+        rb1.results[&OpSlot(r.slot())].records.len(),
         2,
         "tx_b SELECT sees both seeded rows"
     );
@@ -517,7 +593,9 @@ async fn interactive_ssi_write_skew_across_calls_one_aborts() {
     b.try_update(
         "w",
         write::update("users")
-            .where_(shamir_query_builder::filter::eq("name", "alice"))
+            .where_(
+                shamir_query_builder::filter::eq(scope.as_ref(), "name", "alice").unwrap(),
+            )
             .set(doc().set("val", "a2").unwrap()),
     )
     .unwrap();
@@ -528,7 +606,9 @@ async fn interactive_ssi_write_skew_across_calls_one_aborts() {
     b.try_update(
         "w",
         write::update("users")
-            .where_(shamir_query_builder::filter::eq("name", "bob"))
+            .where_(
+                shamir_query_builder::filter::eq(scope.as_ref(), "name", "bob").unwrap(),
+            )
             .set(doc().set("val", "b2").unwrap()),
     )
     .unwrap();
@@ -840,15 +920,22 @@ async fn execute_in_open_tx_rejects_deeply_nested_filter() {
     .unwrap();
     let resolver = TxTestResolver { repo: repo.clone() };
 
+    let users = repo.get_table("users").await.unwrap();
+    let scope = std::rc::Rc::new(InternerScope::from_table(&users, &["x"]).await);
+
     let (mut tx, guard) = open_interactive_tx(&repo.core, shamir_tx::IsolationLevel::Snapshot)
         .await
         .unwrap();
 
     let mut b = Batch::new();
     b.id(1);
-    let mut read_q = Query::from("users").build();
-    read_q.r#where = Some(deeply_nested_not_filter(100));
-    b.query("r", read_q);
+    b.try_query(
+        "r",
+        Query::from("users")
+            .with_scope(scope.clone())
+            .where_(deeply_nested_not_filter(100)),
+    )
+    .unwrap();
     let req = b.build();
 
     let err = execute_in_open_tx(&req, &resolver, None, None, &Actor::System, "test", &mut tx)
@@ -883,11 +970,18 @@ async fn execute_batch_rejects_deeply_nested_filter_parity_check() {
     .unwrap();
     let resolver = TxTestResolver { repo };
 
+    let users = repo.get_table("users").await.unwrap();
+    let scope = std::rc::Rc::new(InternerScope::from_table(&users, &["x"]).await);
+
     let mut b = Batch::new();
     b.id(1);
-    let mut read_q = Query::from("users").build();
-    read_q.r#where = Some(deeply_nested_not_filter(100));
-    b.query("r", read_q);
+    b.try_query(
+        "r",
+        Query::from("users")
+            .with_scope(scope.clone())
+            .where_(deeply_nested_not_filter(100)),
+    )
+    .unwrap();
     let req = b.build();
 
     let err = execute_batch(&req, &resolver, None, None, Actor::System, "test")

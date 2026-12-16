@@ -1,11 +1,16 @@
 //! Tests for subscription feature-gate rejections (Etap 2, Live Subscriptions v1.1).
 
+use std::rc::Rc;
+
 use std::time::Duration;
 
 use shamir_query_builder::batch::subscribe::{SourceBuilder, Subscribe};
 use shamir_query_builder::batch::Batch;
+use shamir_query_builder::dict::{DictError, FieldResolver};
+use shamir_query_builder::filter;
 use shamir_query_builder::query::Query;
 use shamir_query_types::filter::{Filter, FilterValue};
+use shamir_query_types::read::FieldId;
 use shamir_query_types::TableRef;
 
 use crate::db_instance::db_instance::DbInstance;
@@ -22,6 +27,30 @@ use shamir_types::access::{AccessError, Action, Actor, ResourcePath};
 /// Every awaited call in this module is bounded, so a regression that parks
 /// a call can never hang the suite.
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Deterministic test dictionary (mirrors the sibling executor-guard
+/// fixtures): every spelling maps to a stable nonzero `FieldId` (FNV-1a).
+#[derive(Debug, Clone, Copy, Default)]
+struct TestDict;
+
+fn fid(name: &str) -> FieldId {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in name.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    FieldId::new(hash).expect("FNV-1a hash must be nonzero")
+}
+
+impl FieldResolver for TestDict {
+    fn field(&self, name: &str) -> Result<FieldId, DictError> {
+        Ok(fid(name))
+    }
+}
+
+fn scope() -> Rc<dyn FieldResolver> {
+    Rc::new(TestDict)
+}
 
 struct TestResolver {
     db: DbInstance,
@@ -129,12 +158,13 @@ impl AccessGate for ClosedSourceGate {
 
 fn skipped_nested_source_request(table: &str) -> shamir_query_types::batch::BatchRequest {
     let mut child = Batch::new();
-    let source = child.query("inner_read", Query::from(table));
+    let source = child
+        .try_query("inner_read", Query::from(table).with_scope(scope()))
+        .expect("inner read lowered against the test dictionary");
     child.when(
         &source,
-        Filter::IsNotNull {
-            field: vec!["never_present".to_string()],
-        },
+        filter::is_not_null(scope().as_ref(), "never_present")
+            .expect("field resolved"),
     );
 
     let mut outer = Batch::new();
@@ -336,10 +366,14 @@ async fn subscribe_with_filter_accepted() {
     let resolver = setup_resolver().await;
 
     let src = SourceBuilder::table(TableRef::with_repo("default", "users"))
-        .filter(Filter::Eq {
-            field: vec!["name".to_string()],
-            value: FilterValue::String("alice".to_string()),
-        })
+        .filter(
+            filter::eq(
+                scope().as_ref(),
+                "name",
+                FilterValue::String("alice".to_string()),
+            )
+            .expect("field resolved"),
+        )
         .build();
     let sub_op = Subscribe::source(src).build();
 

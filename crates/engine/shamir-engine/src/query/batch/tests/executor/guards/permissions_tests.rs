@@ -1,9 +1,12 @@
 //! Actor flow and row-level security (RLS) enforcement tests.
 
 use shamir_query_builder::batch::Batch;
+use shamir_query_builder::dict::{DictError, FieldResolver};
+use shamir_query_builder::filter;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
+use shamir_query_types::read::{FieldId, OpSlot};
 use shamir_types::access::Actor;
 
 use crate::query::auth::{Action, Effect, Permission, Resource, Role, SessionPermissions};
@@ -12,6 +15,35 @@ use crate::query::batch::{
 };
 
 use super::super::common::setup_resolver;
+
+/// Deterministic test dictionary: every spelling maps to a stable nonzero
+/// `FieldId` (FNV-1a), mirroring a repo-published dump without network I/O.
+#[derive(Debug, Clone, Copy, Default)]
+struct TestDict;
+
+fn fid(name: &str) -> FieldId {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in name.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    FieldId::new(hash).expect("FNV-1a hash must be nonzero")
+}
+
+impl FieldResolver for TestDict {
+    fn field(&self, name: &str) -> Result<FieldId, DictError> {
+        Ok(fid(name))
+    }
+}
+
+fn scope() -> std::rc::Rc<dyn FieldResolver> {
+    std::rc::Rc::new(TestDict)
+}
+
+/// A fresh query bound to the test dictionary scope.
+fn q(table: &str) -> Query {
+    Query::from(table).with_scope(scope())
+}
 
 // ============================================================================
 // R2 structural test — actor flows through FilterContext
@@ -27,10 +59,13 @@ async fn r2_actor_flows_through_filter_context() {
     // Insert a row so the read has something to scan.
     let mut b = Batch::new();
     b.id(1);
-    b.op_silent(
+    b.try_insert(
         "ins",
-        write::insert("users").row(doc().set("name", "Alice").unwrap().set("age", 30).unwrap()),
-    );
+        write::insert("users")
+            .row(doc().set("name", "Alice").unwrap().set("age", 30).unwrap()),
+        &TestDict,
+    )
+    .unwrap();
     let seed_req = b.build();
     execute_batch(&seed_req, &resolver, None, None, Actor::System, "test_db")
         .await
@@ -41,7 +76,7 @@ async fn r2_actor_flows_through_filter_context() {
     let user_actor = Actor::User(42);
     let mut b = Batch::new();
     b.id(2);
-    b.query("q", Query::from("users"));
+    b.try_query("q", q("users")).unwrap();
     let read_req = b.build();
     let resp = execute_batch(
         &read_req,
@@ -53,7 +88,7 @@ async fn r2_actor_flows_through_filter_context() {
     )
     .await
     .unwrap();
-    assert_eq!(resp.results["q"].records.len(), 1);
+    assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
 }
 
 // ============================================================================
@@ -63,10 +98,7 @@ async fn r2_actor_flows_through_filter_context() {
 /// Build a `SessionPermissions` that grants Read/Update/Delete on
 /// `default/users` with a row_filter restricting to `status == "active"`.
 fn rls_permissions() -> SessionPermissions {
-    let row_filter = crate::query::filter::Filter::Eq {
-        field: vec!["status".to_string()],
-        value: crate::query::filter::FilterValue::String("active".to_string()),
-    };
+    let row_filter = filter::eq(&TestDict, "status", "active").expect("field must resolve");
     SessionPermissions::build(&[Role {
         name: "rls_role".to_string(),
         permissions: vec![Permission {
@@ -103,7 +135,7 @@ async fn rls_read_returns_only_matching_rows() {
     // Seed mixed rows: some status="active", some not.
     let mut b = Batch::new();
     b.id(1);
-    b.op_silent(
+    b.try_insert(
         "seed",
         write::insert("users")
             .row(
@@ -134,7 +166,9 @@ async fn rls_read_returns_only_matching_rows() {
                     .set("status", "pending")
                     .unwrap(),
             ),
-    );
+        &TestDict,
+    )
+    .unwrap();
     let seed_req = b.build();
     execute_batch(&seed_req, &resolver, None, None, Actor::System, "test")
         .await
@@ -143,14 +177,14 @@ async fn rls_read_returns_only_matching_rows() {
     // Read via execute_batch_with_permissions — should return ONLY active rows.
     let mut b = Batch::new();
     b.id(2);
-    b.query("q", Query::from("users"));
+    b.try_query("q", q("users")).unwrap();
     let read_req = b.build();
 
     let resp = execute_batch_with_permissions(&read_req, &resolver, None, &permissions, "test")
         .await
         .unwrap();
 
-    let records = &resp.results["q"].records;
+    let records = &resp.results[&OpSlot(0)].records;
     assert_eq!(
         records.len(),
         2,
@@ -182,7 +216,7 @@ async fn rls_delete_only_removes_matching_rows() {
     // Seed mixed rows.
     let mut b = Batch::new();
     b.id(1);
-    b.op_silent(
+    b.try_insert(
         "seed",
         write::insert("users")
             .row(
@@ -206,7 +240,9 @@ async fn rls_delete_only_removes_matching_rows() {
                     .set("status", "active")
                     .unwrap(),
             ),
-    );
+        &TestDict,
+    )
+    .unwrap();
     let seed_req = b.build();
     execute_batch(&seed_req, &resolver, None, None, Actor::System, "test")
         .await
@@ -217,7 +253,9 @@ async fn rls_delete_only_removes_matching_rows() {
     b.id(2);
     b.try_delete(
         "del",
-        write::delete("users").where_(shamir_query_builder::filter::eq("status", "active")),
+        write::delete("users").where_(
+            filter::eq(&TestDict, "status", "active").expect("field must resolve"),
+        ),
     )
     .unwrap();
     let delete_req = b.build();
@@ -228,7 +266,11 @@ async fn rls_delete_only_removes_matching_rows() {
 
     // The delete should have matched 2 records (Alice + Carol).
     assert_eq!(
-        resp.results["del"].stats.as_ref().unwrap().records_scanned,
+        resp.results[&OpSlot(0)]
+            .stats
+            .as_ref()
+            .unwrap()
+            .records_scanned,
         2,
         "RLS restricts Delete to active rows"
     );
@@ -236,12 +278,12 @@ async fn rls_delete_only_removes_matching_rows() {
     // Verify the inactive row (Bob) still exists.
     let mut b = Batch::new();
     b.id(3);
-    b.query("remaining", Query::from("users"));
+    b.try_query("remaining", q("users")).unwrap();
     let verify_req = b.build();
     let verify_resp = execute_batch(&verify_req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
-    let remaining = &verify_resp.results["remaining"].records;
+    let remaining = &verify_resp.results[&OpSlot(0)].records;
     assert_eq!(
         remaining.len(),
         1,
@@ -262,7 +304,7 @@ async fn rls_superadmin_sees_all_rows() {
     // Seed mixed rows.
     let mut b = Batch::new();
     b.id(1);
-    b.op_silent(
+    b.try_insert(
         "seed",
         write::insert("users")
             .row(
@@ -286,7 +328,9 @@ async fn rls_superadmin_sees_all_rows() {
                     .set("status", "pending")
                     .unwrap(),
             ),
-    );
+        &TestDict,
+    )
+    .unwrap();
     let seed_req = b.build();
     execute_batch(&seed_req, &resolver, None, None, Actor::System, "test")
         .await
@@ -295,7 +339,7 @@ async fn rls_superadmin_sees_all_rows() {
     // Superadmin read — no row_filter restriction.
     let mut b = Batch::new();
     b.id(2);
-    b.query("q", Query::from("users"));
+    b.try_query("q", q("users")).unwrap();
     let read_req = b.build();
 
     let resp = execute_batch_with_permissions(&read_req, &resolver, None, &permissions, "test")
@@ -303,7 +347,7 @@ async fn rls_superadmin_sees_all_rows() {
         .unwrap();
 
     assert_eq!(
-        resp.results["q"].records.len(),
+        resp.results[&OpSlot(0)].records.len(),
         3,
         "superadmin must see ALL rows (no RLS restriction)"
     );
@@ -317,7 +361,7 @@ async fn rls_update_only_affects_matching_rows() {
     // Seed mixed rows.
     let mut b = Batch::new();
     b.id(1);
-    b.op_silent(
+    b.try_insert(
         "seed",
         write::insert("users")
             .row(
@@ -334,7 +378,9 @@ async fn rls_update_only_affects_matching_rows() {
                     .set("status", "inactive")
                     .unwrap(),
             ),
-    );
+        &TestDict,
+    )
+    .unwrap();
     let seed_req = b.build();
     execute_batch(&seed_req, &resolver, None, None, Actor::System, "test")
         .await
@@ -345,7 +391,11 @@ async fn rls_update_only_affects_matching_rows() {
     b.id(2);
     b.try_update(
         "upd",
-        write::update("users").set(doc().set("tag", "updated").unwrap()),
+        write::update("users")
+            .set(doc().set("tag", "updated").unwrap())
+            .scoped(scope())
+            .build()
+            .unwrap(),
     )
     .unwrap();
     let update_req = b.build();
@@ -356,7 +406,11 @@ async fn rls_update_only_affects_matching_rows() {
 
     // Only 1 record should have been updated (Alice — active).
     assert_eq!(
-        resp.results["upd"].stats.as_ref().unwrap().records_scanned,
+        resp.results[&OpSlot(0)]
+            .stats
+            .as_ref()
+            .unwrap()
+            .records_scanned,
         1,
         "RLS restricts Update to active rows only"
     );
@@ -364,12 +418,12 @@ async fn rls_update_only_affects_matching_rows() {
     // Verify Bob was NOT updated.
     let mut b = Batch::new();
     b.id(3);
-    b.query("check", Query::from("users").where_eq("name", "Bob"));
+    b.try_query("check", q("users").where_eq("name", "Bob")).unwrap();
     let verify_req = b.build();
     let verify_resp = execute_batch(&verify_req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
-    let bob = &verify_resp.results["check"].records;
+    let bob = &verify_resp.results[&OpSlot(0)].records;
     assert_eq!(bob.len(), 1, "Bob should still exist");
     assert!(
         bob[0].get_value("tag").is_none(),

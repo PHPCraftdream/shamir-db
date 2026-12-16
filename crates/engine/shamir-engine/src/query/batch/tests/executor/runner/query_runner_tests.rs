@@ -1,10 +1,12 @@
 //! Tests for the `QueryRunner` struct (tx: None path).
 
 use shamir_query_builder::batch::Batch;
+use shamir_query_builder::dict::{DictError, FieldResolver};
 use shamir_query_builder::query::Query;
 use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
 use shamir_query_types::batch::{BatchLimits, EdgeKind, ResultEncoding};
+use shamir_query_types::read::{FieldId, OpSlot};
 use shamir_types::access::Actor;
 use shamir_types::codecs::interned::record_view_to_query_value;
 use shamir_types::record_view::RecordView;
@@ -15,6 +17,35 @@ use crate::query::batch::{ExecScope, QueryRunner};
 use crate::query::read::{QueryRecord, QueryResult};
 
 use super::super::common::setup_resolver;
+
+/// Deterministic test dictionary: every spelling maps to a stable nonzero
+/// `FieldId` (FNV-1a), mirroring a repo-published dump without network I/O.
+#[derive(Debug, Clone, Copy, Default)]
+struct TestDict;
+
+fn fid(name: &str) -> FieldId {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in name.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    FieldId::new(hash).expect("FNV-1a hash must be nonzero")
+}
+
+impl FieldResolver for TestDict {
+    fn field(&self, name: &str) -> Result<FieldId, DictError> {
+        Ok(fid(name))
+    }
+}
+
+fn scope() -> std::rc::Rc<dyn FieldResolver> {
+    std::rc::Rc::new(TestDict)
+}
+
+/// A fresh query bound to the test dictionary scope.
+fn q(table: &str) -> Query {
+    Query::from(table).with_scope(scope())
+}
 
 // ============================================================================
 // QueryRunner struct — tx: None path
@@ -27,12 +58,14 @@ async fn test_query_runner_none_tx_insert_and_read() {
     // Insert via QueryRunner with tx: None
     let mut b = Batch::new();
     b.id(1);
-    b.insert(
+    b.try_insert(
         "ins",
         write::insert("users").row(doc().set("name", "Eve").unwrap().set("age", 28).unwrap()),
-    );
+        &TestDict,
+    )
+    .unwrap();
     let insert_req = b.build();
-    let insert_entry = insert_req.queries.get("ins").unwrap().clone();
+    let insert_entry = insert_req.queries.get(&OpSlot(0)).unwrap().clone();
     let empty_params = shamir_types::types::common::new_map();
     let mut runner = QueryRunner {
         resolver: &resolver,
@@ -60,9 +93,9 @@ async fn test_query_runner_none_tx_insert_and_read() {
     // Read via QueryRunner with tx: None
     let mut b = Batch::new();
     b.id(2);
-    b.query("q", Query::from("users"));
+    b.try_query("q", q("users")).unwrap();
     let read_req = b.build();
-    let read_entry = read_req.queries.get("q").unwrap().clone();
+    let read_entry = read_req.queries.get(&OpSlot(0)).unwrap().clone();
     let empty_params2 = shamir_types::types::common::new_map();
     let mut runner = QueryRunner {
         resolver: &resolver,
@@ -101,7 +134,7 @@ async fn insert_returning_id_encoding_yields_id_bytes() {
     // --- Id path: INSERT with ResultEncoding::Id ---
     let mut b = Batch::new();
     b.id(1);
-    b.insert(
+    b.try_insert(
         "ins_id",
         write::insert("users").row(
             doc()
@@ -112,9 +145,11 @@ async fn insert_returning_id_encoding_yields_id_bytes() {
                 .set("city", "NYC")
                 .unwrap(),
         ),
-    );
+        &TestDict,
+    )
+    .unwrap();
     let insert_req = b.build();
-    let insert_entry = insert_req.queries.get("ins_id").unwrap().clone();
+    let insert_entry = insert_req.queries.get(&OpSlot(0)).unwrap().clone();
     let empty_params = shamir_types::types::common::new_map();
     let mut runner = QueryRunner {
         resolver: &resolver,
@@ -185,7 +220,7 @@ async fn insert_returning_id_vs_name_encoding_parity() {
     let resolver_name = setup_resolver().await;
     let mut b = Batch::new();
     b.id(10);
-    b.insert(
+    b.try_insert(
         "ins",
         write::insert("users").row(
             doc()
@@ -194,9 +229,11 @@ async fn insert_returning_id_vs_name_encoding_parity() {
                 .set("score", 99_i64)
                 .unwrap(),
         ),
-    );
+        &TestDict,
+    )
+    .unwrap();
     let req = b.build();
-    let entry = req.queries.get("ins").unwrap().clone();
+    let entry = req.queries.get(&OpSlot(0)).unwrap().clone();
     let params = shamir_types::types::common::new_map();
     let mut runner_name = QueryRunner {
         resolver: &resolver_name,
@@ -229,7 +266,7 @@ async fn insert_returning_id_vs_name_encoding_parity() {
     let resolver_id = setup_resolver().await;
     let mut b2 = Batch::new();
     b2.id(11);
-    b2.insert(
+    b2.try_insert(
         "ins",
         write::insert("users").row(
             doc()
@@ -238,9 +275,11 @@ async fn insert_returning_id_vs_name_encoding_parity() {
                 .set("score", 99_i64)
                 .unwrap(),
         ),
-    );
+        &TestDict,
+    )
+    .unwrap();
     let req2 = b2.build();
-    let entry2 = req2.queries.get("ins").unwrap().clone();
+    let entry2 = req2.queries.get(&OpSlot(0)).unwrap().clone();
     let params2 = shamir_types::types::common::new_map();
     let mut runner_id = QueryRunner {
         resolver: &resolver_id,

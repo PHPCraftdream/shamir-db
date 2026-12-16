@@ -1,9 +1,13 @@
+use std::rc::Rc;
+
 use shamir_query_builder::batch::Batch;
+use shamir_query_builder::dict::{DictError, FieldResolver};
 use shamir_query_builder::query::Query;
 use shamir_query_builder::select;
 use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
 use shamir_query_types::filter::FilterValue;
+use shamir_query_types::read::{FieldId, FieldTarget, IdPath};
 use shamir_types::access::Actor;
 
 use crate::query::auth::SessionPermissions;
@@ -13,9 +17,39 @@ use crate::query::batch::{
 
 use super::common::setup_metrics_resolver;
 
+/// Deterministic test dictionary: every spelling maps to a stable nonzero
+/// `FieldId` (FNV-1a), mirroring a repo-published dump without network I/O.
+#[derive(Debug, Clone, Copy, Default)]
+struct TestDict;
+
+fn fid(name: &str) -> FieldId {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in name.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    FieldId::new(hash).expect("FNV-1a hash must be nonzero")
+}
+
+impl FieldResolver for TestDict {
+    fn field(&self, name: &str) -> Result<FieldId, DictError> {
+        Ok(fid(name))
+    }
+}
+
+fn scope() -> Rc<dyn FieldResolver> {
+    Rc::new(TestDict)
+}
+
+/// A fresh query bound to the test dictionary scope.
+fn q(table: &str) -> Query {
+    Query::from(table).with_scope(scope())
+}
+
 fn aggregate_read(active: bool) -> Query {
-    Query::from("users")
-        .select([select::sum_of(FilterValue::field_ref("age"), "total")])
+    let age = IdPath::new(vec![fid("age")]).expect("single segment is nonempty");
+    q("users")
+        .select([select::sum_of(FilterValue::field_ref(FieldTarget::Source(age)), 0)])
         .where_eq("active", active)
 }
 
@@ -42,8 +76,12 @@ async fn executions_errors_and_time_are_accounted_by_shape() {
 
     let mut reads = Batch::new();
     reads.id(2);
-    reads.query("on", aggregate_read(true));
-    reads.query("off", aggregate_read(false));
+    reads
+        .try_query("on", aggregate_read(true))
+        .unwrap();
+    reads
+        .try_query("off", aggregate_read(false))
+        .unwrap();
     execute_batch(&reads.build(), &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -84,7 +122,7 @@ async fn executions_errors_and_time_are_accounted_by_shape() {
 
     let mut failing = Batch::new();
     failing.id(4);
-    failing.query("on", aggregate_read(true));
+    failing.try_query("on", aggregate_read(true)).unwrap();
     assert!(execute_batch(
         &failing.build(),
         &resolver,
@@ -119,7 +157,9 @@ async fn unknown_table_and_denied_read_never_create_shapes() {
 
     let mut unknown = Batch::new();
     unknown.id(1);
-    unknown.query("missing", Query::from("no_such_table"));
+    unknown
+        .try_query("missing", Query::from("no_such_table"))
+        .unwrap();
     let error = execute_batch(
         &unknown.build(),
         &resolver,
@@ -137,7 +177,7 @@ async fn unknown_table_and_denied_read_never_create_shapes() {
     let permissions = SessionPermissions::build(&[]);
     let mut denied = Batch::new();
     denied.id(2);
-    denied.query("users", Query::from("users"));
+    denied.try_query("users", Query::from("users")).unwrap();
     let error =
         execute_batch_with_permissions(&denied.build(), &resolver, None, &permissions, "test")
             .await
