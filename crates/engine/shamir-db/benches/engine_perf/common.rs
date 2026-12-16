@@ -15,6 +15,17 @@ use shamir_types::mpack;
 use shamir_types::types::value::QueryValue;
 use tokio::runtime::Runtime;
 
+#[path = "bench_scope.rs"]
+pub(crate) mod bench_scope;
+
+use bench_scope::BenchScope;
+
+/// Every field spelling the `users` bench records carry — touched in the
+/// repo interner and lowered through the same dictionary at build time.
+pub(crate) const USER_FIELDS: &[&str] = &[
+    "id", "name", "email", "age", "city", "score", "active", "created_at_ns", "tags",
+];
+
 // --------------------------------------------------------------------------
 // Test-data generator — realistic-ish user records
 // --------------------------------------------------------------------------
@@ -34,37 +45,36 @@ const CITIES: &[&str] = &[
 ];
 const DOMAINS: &[&str] = &["example.com", "test.org", "demo.io"];
 
-pub(super) fn gen_user(i: usize) -> QueryValue {
-    let mut m = new_map();
-    m.insert("id".into(), QueryValue::from(format!("u{:08}", i)));
-    m.insert(
-        "name".into(),
-        QueryValue::from(format!(
-            "{} {}",
-            FIRST_NAMES[i % FIRST_NAMES.len()],
-            LAST_NAMES[(i / FIRST_NAMES.len()) % LAST_NAMES.len()]
-        )),
-    );
-    m.insert(
-        "email".into(),
-        QueryValue::from(format!("user{}@{}", i, DOMAINS[i % DOMAINS.len()])),
-    );
-    m.insert("age".into(), QueryValue::from(18 + ((i * 37) % 60) as i64));
-    m.insert("city".into(), QueryValue::from(CITIES[i % CITIES.len()]));
-    m.insert("score".into(), QueryValue::from(((i * 7919) % 1000) as i64));
-    m.insert("active".into(), QueryValue::Bool(!i.is_multiple_of(3)));
-    m.insert(
-        "created_at_ns".into(),
-        QueryValue::from(1_700_000_000_000_000_000_i64 + (i as i64 * 60_000_000_000)),
-    );
-    m.insert(
-        "tags".into(),
-        QueryValue::List(vec![
-            QueryValue::from(format!("tag_{}", i % 10)),
-            QueryValue::from(format!("tag_{}", (i / 10) % 7)),
-        ]),
-    );
-    QueryValue::Map(m)
+pub(super) fn gen_user(i: usize) -> write::Doc {
+    let doc = write::doc()
+        .set("id", format!("u{:08}", i))
+        .expect("id field")
+        .set(
+            "name",
+            format!(
+                "{} {}",
+                FIRST_NAMES[i % FIRST_NAMES.len()],
+                LAST_NAMES[(i / FIRST_NAMES.len()) % LAST_NAMES.len()]
+            ),
+        )
+        .expect("name field")
+        .set("email", format!("user{}@{}", i, DOMAINS[i % DOMAINS.len()]))
+        .expect("email field")
+        .set("age", 18 + ((i * 37) % 60) as i64)
+        .expect("age field")
+        .set("city", CITIES[i % CITIES.len()])
+        .expect("city field")
+        .set("score", ((i * 7919) % 1000) as i64)
+        .expect("score field")
+        .set("active", !i.is_multiple_of(3))
+        .expect("active field")
+        .set(
+            "created_at_ns",
+            1_700_000_000_000_000_000_i64 + (i as i64 * 60_000_000_000),
+        )
+        .expect("created_at_ns field");
+    doc.set("tags", vec![format!("tag_{}", i % 10), format!("tag_{}", (i / 10) % 7)])
+        .expect("tags field")
 }
 
 // --------------------------------------------------------------------------
@@ -136,11 +146,15 @@ pub(super) async fn fresh_db_membuffer_fjall(path: &std::path::Path) -> Arc<Sham
 
 /// Seed `n` records via a single `insert_into` op (does NOT scan).
 async fn seed_users(shamir: &ShamirDb, n: usize) {
-    let values: Vec<QueryValue> = (0..n).map(gen_user).collect();
+    let values: Vec<write::Doc> = (0..n).map(gen_user).collect();
+    let scope = bench_scope::acquire(shamir, "bench", "main", USER_FIELDS).await;
+    let resolver = bench_scope::resolver(&scope);
     let mut b = Batch::new();
-    b.id("seed")
+    b.id(1)
         .return_flagged()
-        .insert("ins", write::insert("users").rows(values));
+        .try_insert("ins", write::insert("users").rows(values), &*resolver)
+        .expect("seed insert build");
+    b.scopes([scope.stable]);
     let req = b.build();
     shamir.execute("bench", &req).await.expect("seed");
 }
@@ -173,6 +187,8 @@ async fn create_index_inner(
     unique: bool,
     sorted: bool,
 ) {
+    let scope = bench_scope::acquire(shamir, "bench", "main", &[field]).await;
+    let resolver = bench_scope::resolver(&scope);
     let mut idx = ddl::create_index(index_name, table).field(field);
     if unique {
         idx = idx.unique();
@@ -180,8 +196,12 @@ async fn create_index_inner(
     if sorted {
         idx = idx.sorted();
     }
+    let op = idx
+        .build(&*resolver)
+        .expect("create index build");
     let mut b = Batch::new();
-    b.id("idx").create_index("i", idx.build());
+    b.id(2).create_index("i", op);
+    b.scopes([scope.stable]);
     let req = b.build();
     shamir.execute("bench", &req).await.expect("create index");
 }
@@ -201,12 +221,16 @@ pub(super) async fn seeded(n: usize, with_id_index: bool) -> Arc<ShamirDb> {
 }
 
 pub(super) async fn seed_users_inner(shamir: &ShamirDb, n: usize, table: &str) {
+    let scope = bench_scope::acquire(shamir, "bench", "main", USER_FIELDS).await;
+    let resolver = bench_scope::resolver(&scope);
     for chunk_start in (0..n).step_by(50) {
         let chunk_end = (chunk_start + 50).min(n);
-        let values: Vec<QueryValue> = (chunk_start..chunk_end).map(gen_user).collect();
+        let values: Vec<write::Doc> = (chunk_start..chunk_end).map(gen_user).collect();
         let mut b = Batch::new();
-        b.id(chunk_start)
-            .insert("s", write::insert(table).rows(values));
+        b.id(chunk_start as u64)
+            .try_insert("s", write::insert(table).rows(values), &*resolver)
+            .expect("chunk insert build");
+        b.scopes([scope.stable.clone()]);
         let req = b.build();
         shamir.execute("bench", &req).await.unwrap();
     }
@@ -216,142 +240,206 @@ pub(super) async fn seed_users_inner(shamir: &ShamirDb, n: usize, table: &str) {
 // Op factories — keeps the bench loops short
 // --------------------------------------------------------------------------
 
-pub(super) fn req_set_one(target_id: &str, score: i64) -> BatchRequest {
+pub(super) fn req_set_one(scope: &BenchScope, target_id: &str, score: i64) -> BatchRequest {
+    let resolver = bench_scope::resolver(scope);
     let mut b = Batch::new();
-    b.id("s").return_flagged().try_upsert(
+    b.id(1).return_flagged().try_upsert(
         "s",
         write::upsert("users")
-            .key(mpack!({ "id": @(QueryValue::from(target_id)) }))
-            .value(mpack!({ "id": @(QueryValue::from(target_id)), "score": @(QueryValue::from(score)), "name": "Updated", "active": true })),
-    ).unwrap();
+            .key(write::doc().set("id", target_id).expect("key field"))
+            .value(
+                write::doc()
+                    .set("id", target_id)
+                    .expect("id field")
+                    .set("score", score)
+                    .expect("score field")
+                    .set("name", "Updated")
+                    .expect("name field")
+                    .set("active", true)
+                    .expect("active field"),
+            )
+            .scoped(Rc::clone(&resolver)),
+    )
+    .unwrap();
+    b.scopes([scope.stable.clone()]);
     b.build()
 }
 
-pub(super) fn req_read_by_id(target_id: &str) -> BatchRequest {
+pub(super) fn req_read_by_id(scope: &BenchScope, target_id: &str) -> BatchRequest {
     let mut b = Batch::new();
-    b.id("r")
-        .query("r", Query::from("users").where_eq("id", target_id));
+    b.id(2)
+        .try_query(
+            "r",
+            Query::from("users")
+                .where_eq("id", target_id)
+                .with_scope(bench_scope::resolver(scope)),
+        )
+        .expect("read by id build");
     b.build()
 }
 
-pub(super) fn req_read_by_city(city: &str) -> BatchRequest {
+pub(super) fn req_read_by_city(scope: &BenchScope, city: &str) -> BatchRequest {
     let mut b = Batch::new();
-    b.id("r")
-        .query("r", Query::from("users").where_eq("city", city));
+    b.id(3)
+        .try_query(
+            "r",
+            Query::from("users")
+                .where_eq("city", city)
+                .with_scope(bench_scope::resolver(scope)),
+        )
+        .expect("read by city build");
     b.build()
 }
 
-pub(super) fn req_update_by_id(target_id: &str) -> BatchRequest {
+pub(super) fn req_update_by_id(scope: &BenchScope, target_id: &str) -> BatchRequest {
+    let resolver = bench_scope::resolver(scope);
     let mut b = Batch::new();
-    b.id("u")
+    b.id(4)
         .return_flagged()
         .try_update(
             "u",
             write::update("users")
-                .where_(f::eq("id", target_id))
-                .set(mpack!({ "score": 1234 })),
+                .where_(f::eq(&*resolver, "id", target_id).expect("id filter"))
+                .set(write::doc().set("score", 1234).expect("score field"))
+                .scoped(Rc::clone(&resolver)),
         )
         .unwrap();
+    b.scopes([scope.stable.clone()]);
     b.build()
 }
 
-pub(super) fn req_delete_by_id(target_id: &str) -> BatchRequest {
+pub(super) fn req_delete_by_id(scope: &BenchScope, target_id: &str) -> BatchRequest {
+    let resolver = bench_scope::resolver(scope);
     let mut b = Batch::new();
-    b.id("d")
+    b.id(5)
         .return_flagged()
-        .try_delete("d", write::delete("users").where_(f::eq("id", target_id)))
+        .try_delete(
+            "d",
+            write::delete("users").where_(f::eq(&*resolver, "id", target_id).expect("id filter")),
+        )
         .unwrap();
+    b.scopes([scope.stable.clone()]);
     b.build()
 }
 
-pub(super) fn req_read_complex_filter() -> BatchRequest {
+pub(super) fn req_read_complex_filter(scope: &BenchScope) -> BatchRequest {
     let mut b = Batch::new();
-    b.id("r").query(
+    b.id(6).try_query(
         "r",
         Query::from("users")
             .where_gte("age", 30)
             .where_lte("age", 50)
-            .where_group_or(|conds| conds.where_eq("city", "NYC").where_eq("city", "LA")),
+            .where_group_or(|conds| conds.where_eq("city", "NYC").where_eq("city", "LA"))
+            .with_scope(bench_scope::resolver(scope)),
     );
     b.build()
 }
 
-pub(super) fn req_read_with_order_limit() -> BatchRequest {
+pub(super) fn req_read_with_order_limit(scope: &BenchScope) -> BatchRequest {
     let mut b = Batch::new();
-    b.id("r")
-        .query("r", Query::from("users").order_by_desc("score").limit(10));
+    b.id(7).try_query(
+        "r",
+        Query::from("users")
+            .order_by_desc("score")
+            .limit(10)
+            .with_scope(bench_scope::resolver(scope)),
+    );
     b.build()
 }
 
-pub(super) fn req_read_with_order_limit_asc() -> BatchRequest {
+pub(super) fn req_read_with_order_limit_asc(scope: &BenchScope) -> BatchRequest {
     let mut b = Batch::new();
-    b.id("r")
-        .query("r", Query::from("users").order_by_asc("score").limit(10));
+    b.id(8).try_query(
+        "r",
+        Query::from("users")
+            .order_by_asc("score")
+            .limit(10)
+            .with_scope(bench_scope::resolver(scope)),
+    );
     b.build()
 }
 
-pub(super) fn req_count_all() -> BatchRequest {
+pub(super) fn req_count_all(scope: &BenchScope) -> BatchRequest {
     let mut b = Batch::new();
-    b.id("c")
-        .query("c", Query::from("users").select([select::count_all("n")]));
+    b.id(9).try_query(
+        "c",
+        Query::from("users")
+            .select([select::count_all("n")])
+            .with_scope(bench_scope::resolver(scope)),
+    );
     b.build()
 }
 
-pub(super) fn req_count_with_filter(city: &str) -> BatchRequest {
+pub(super) fn req_count_with_filter(scope: &BenchScope, city: &str) -> BatchRequest {
     let mut b = Batch::new();
-    b.id("c").query(
+    b.id(10).try_query(
         "c",
         Query::from("users")
             .where_eq("city", city)
-            .select([select::count_all("n")]),
+            .select([select::count_all("n")])
+            .with_scope(bench_scope::resolver(scope)),
     );
     b.build()
 }
 
-pub(super) fn req_min_max_score() -> BatchRequest {
+pub(super) fn req_min_max_score(scope: &BenchScope) -> BatchRequest {
     let mut b = Batch::new();
-    b.id("mm").query(
+    b.id(11).try_query(
         "mm",
-        Query::from("users").select([select::min("score", "lo"), select::max("score", "hi")]),
+        Query::from("users")
+            .select([select::min("score", "lo"), select::max("score", "hi")])
+            .with_scope(bench_scope::resolver(scope)),
     );
     b.build()
 }
 
 /// MIN(score) ONLY — eligible for Q1 sorted-index fast-path
 /// (single aggregate, no other select items, no filter/order/etc).
-pub(super) fn req_min_score() -> BatchRequest {
+pub(super) fn req_min_score(scope: &BenchScope) -> BatchRequest {
     let mut b = Batch::new();
-    b.id("m").query(
+    b.id(12).try_query(
         "m",
-        Query::from("users").select([select::min("score", "lo")]),
+        Query::from("users")
+            .select([select::min("score", "lo")])
+            .with_scope(bench_scope::resolver(scope)),
     );
     b.build()
 }
 
-pub(super) fn req_range_age() -> BatchRequest {
+pub(super) fn req_range_age(scope: &BenchScope) -> BatchRequest {
     let mut b = Batch::new();
-    b.id("r")
-        .query("r", Query::from("users").where_between("age", 30, 35));
+    b.id(13).try_query(
+        "r",
+        Query::from("users")
+            .where_between("age", 30, 35)
+            .with_scope(bench_scope::resolver(scope)),
+    );
     b.build()
 }
 
-pub(super) fn req_bulk_insert(start: usize, count: usize) -> BatchRequest {
-    let values: Vec<QueryValue> = (start..start + count).map(gen_user).collect();
+pub(super) fn req_bulk_insert(scope: &BenchScope, start: usize, count: usize) -> BatchRequest {
+    let values: Vec<write::Doc> = (start..start + count).map(gen_user).collect();
+    let resolver = bench_scope::resolver(scope);
     let mut b = Batch::new();
-    b.id("b")
+    b.id(14)
         .return_flagged()
-        .insert("ins", write::insert("users").rows(values));
+        .try_insert("ins", write::insert("users").rows(values), &*resolver)
+        .expect("bulk insert build");
+    b.scopes([scope.stable.clone()]);
     b.build()
 }
 
-pub(super) fn req_batch_independent_reads() -> BatchRequest {
+pub(super) fn req_batch_independent_reads(scope: &BenchScope) -> BatchRequest {
     let mut b = Batch::new();
-    b.id("multi");
+    b.id(15);
     for (i, city) in CITIES.iter().enumerate() {
-        b.query(
+        b.try_query(
             format!("q{}", i),
-            Query::from("users").where_eq("city", *city),
-        );
+            Query::from("users")
+                .where_eq("city", *city)
+                .with_scope(bench_scope::resolver(scope)),
+        )
+        .expect("multi read build");
     }
     b.build()
 }
