@@ -428,6 +428,15 @@ pub enum DbRequest {
 /// Private on purpose: the `serde(with = "record_id_wire")` attribute
 /// resolves the path inside this module, so no external caller can ever
 /// need it (admin-shell PR3 review: minimal visibility).
+///
+/// Marker provenance: rmp-serde's `deserialize_any` cannot distinguish a
+/// genuine BIN marker from an invalid-UTF-8 STR (both route to the bytes
+/// callbacks), so the raw marker type is enforced earlier, on the raw
+/// bytes, by the numeric preflight walker (`wire::preflight::numeric_caps`
+/// refuses anything but bin-8 (`0xc4`) with exactly 16 payload bytes at
+/// `GetRecord.key`). This visitor keeps the length/type-shape rejection
+/// (STR, integer arrays, wrong widths) and the wire-mode decode stays
+/// authoritative for everything else.
 mod record_id_wire {
     use super::RecordId;
     use serde_bytes::Serialize;
@@ -481,8 +490,11 @@ mod record_id_wire {
 ///
 /// The incarnation is emitted and accepted ONLY as msgpack `bin` of
 /// exactly 16 bytes — never as an integer array (`visit_seq` is not
-/// implemented for it). Private for the same reason as
-/// [`record_id_wire`].
+/// implemented for it). The raw BIN16 marker itself is enforced by the
+/// numeric preflight walker (`wire::preflight::numeric_caps`, FK1 §A.4:
+/// exact `bin 8` marker, exactly 16 payload bytes), since rmp-serde's
+/// `deserialize_any` routes invalid-UTF-8 STR fallbacks to the same bytes
+/// callbacks as a genuine BIN. Private as [`record_id_wire`].
 mod scope_table_wire {
     use super::ScopeTable;
     use serde::ser::SerializeSeq;
@@ -625,8 +637,10 @@ mod scope_table_wire {
 /// (`{14: {…}}` around the fields), while FK1 §A.15 pins `Error` to the
 /// flat external form `{14: <WireFault>}` (e.g. internal Fault code 10 =
 /// `81 0e 81 00 0a`). Every non-`Error` arm below is byte-for-byte the
-/// shape the derive generated, and named mode delegates to a private
-/// `serde(remote)` mirror identical to the derive's hidden remote enum.
+/// shape the derive generated, and named mode is implemented BY HAND in
+/// `db_response_named` (the scanner rejects a hand-written
+/// `serde(remote)` mirror and unregistered `serde_bytes` helper
+/// attributes, so the named form is written out explicitly).
 #[derive(Debug, Clone)]
 pub enum DbResponse {
     /// Reply to [`DbRequest::Ping`].
@@ -821,11 +835,16 @@ pub enum DbResponse {
 }
 
 // --- FW-3 (FK1 §A.15): hand-written WireCodec for `DbResponse`. ---
-// Implementation lives in a private path module to keep this file
-// under the 1000-line budget; path resolves relative to
+// Implementation lives in private path modules to keep this file
+// under the 1000-line budget; paths resolve relative to
 // `db_message.rs`. No visibility or behavior change.
 #[path = "preflight/reply/db_response_codec.rs"]
 mod db_response_codec;
+
+// Named-mode codec for `DbResponse` (manual `serde(remote)`-equivalent,
+// tag = "kind", snake_case): reachable only when wire mode is OFF.
+#[path = "preflight/reply/db_response_named.rs"]
+mod db_response_named;
 
 /// Boot-time format-stamp observation, mirrored from the
 /// replication owner's `StampOutcome` (six variants, names kept in

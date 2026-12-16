@@ -91,9 +91,16 @@ impl<M: SerializeMap> SerializeMap for IndexedMap<M> {
 /// member carries unconditional `#[serde(skip_serializing)]`, so Serde never
 /// calls `skip_field` for it and sequential numbering would shift every later
 /// field; the table pins each field to its declaration slot instead.
+///
+/// Retired members are deliberately ABSENT so any accidental serialization of
+/// them fails with "unknown field" instead of emitting a tombstone slot:
+/// member 1 (`name`) is forbidden on the wire (FK1 §7), and members 11
+/// (`interner_epochs`) / 12 (`result_encoding`) are tombstoned ambient-name
+/// channels (FK1 §B). Member 13 (`scopes`) is serialized by `BatchRequest`'s
+/// hand-written `Serialize` through a dynamic map, never through this struct
+/// path.
 const BATCH_REQUEST_SLOTS: &[(&str, u64)] = &[
     ("id", 0),
-    ("name", 1),
     ("transactional", 2),
     ("isolation", 3),
     ("durability", 4),
@@ -103,8 +110,6 @@ const BATCH_REQUEST_SLOTS: &[(&str, u64)] = &[
     ("return_all", 8),
     ("return_only", 9),
     ("limits", 10),
-    ("interner_epochs", 11),
-    ("result_encoding", 12),
 ];
 
 /// Streams struct fields as numeric-keyed map entries through the wrapped

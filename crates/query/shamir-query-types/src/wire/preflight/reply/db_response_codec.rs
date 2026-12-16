@@ -3,6 +3,10 @@
 //! Extracted verbatim from `db_message.rs` — a private path module
 //! (`#[path = "preflight/reply/db_response_codec.rs"]` in
 //! `db_message.rs`) with no visibility, dependency, or logic changes.
+//! The named form is implemented in the sibling
+//! `db_response_named` module (no `serde(remote)` mirror, no
+//! `serde_bytes` helper attributes); its payload reads go through
+//! [`decode_payload`] below.
 
 use super::{
     ActivityPage, ApiTokenView, BatchResponse, CancelOutcome, CursorId, DbResponse, OperatorStatus,
@@ -11,108 +15,12 @@ use super::{
 
 use serde::ser::SerializeMap as _;
 
-// Named mode uses a private `serde(remote)` mirror identical to the one
-// `shamir-wire-derive` generated (tag = "kind", snake_case), so the
-// named form is unchanged. Numeric mode replicates the derived external
-// enum form for every non-`Error` variant and encodes `Error` flat:
-// `{14: <WireFault>}` (no inner payload map). All helper types below are
-// private; no visibility, dependency, or `#[allow]` changes.
-
-#[derive(serde::Serialize, serde::Deserialize)]
-#[serde(remote = "DbResponse", tag = "kind", rename_all = "snake_case")]
-enum __WireCodecRemoteDbResponse {
-    Pong,
-    VisibilityObserved {
-        version: u64,
-        visibility: VisibilityState,
-    },
-    AsOfVisibilityTimeout {
-        fault: Box<crate::wire::WireFault>,
-        requested: u64,
-        visible_through: u64,
-        blocking_version: u64,
-    },
-    Batch {
-        response: BatchResponse,
-    },
-    UserCreated {
-        name: String,
-        #[serde(with = "serde_bytes")]
-        user_id: Vec<u8>,
-    },
-    SuperuserSet {
-        user: String,
-        on: bool,
-    },
-    ReplicatorSet {
-        user: String,
-        on: bool,
-    },
-    ApiTokenCreated(crate::auth::token_admin::CreatedApiToken),
-    ApiTokensListed {
-        tokens: Vec<ApiTokenView>,
-    },
-    ApiTokenRevoked,
-    ApiUserTokensRevoked {
-        count: u64,
-    },
-    ActivityPage {
-        page: ActivityPage,
-    },
-    ShapeStatsPage {
-        page: ShapeStatsPage,
-    },
-    ShapeStatsReset,
-    Error {
-        fault: Box<crate::wire::WireFault>,
-    },
-    TxOpened {
-        tx_handle: u64,
-        snapshot_version: u64,
-        isolation: String,
-    },
-    TxBatch {
-        response: BatchResponse,
-    },
-    TxCommitted {
-        transaction: TransactionInfo,
-    },
-    TxRolledBack {
-        tx_handle: u64,
-    },
-    Repl(ReplResponse),
-    ChangePasswordChallenge {
-        #[serde(with = "serde_bytes")]
-        server_nonce_cp: Vec<u8>,
-        #[serde(with = "serde_bytes")]
-        salt: Vec<u8>,
-        kdf_memory_kb: u32,
-        kdf_time: u32,
-        kdf_parallelism: u32,
-        kdf_argon2_version: u8,
-    },
-    ChangePasswordOk,
-    CursorPage {
-        cursor_id: CursorId,
-        page: Box<QueryResult>,
-        has_more: bool,
-    },
-    CursorClosed {
-        cursor_id: CursorId,
-    },
-    DdlOpStatus {
-        status: Option<crate::read::DdlOpStatus>,
-    },
-    CancelOutcome {
-        outcome: CancelOutcome,
-    },
-    Status {
-        status: OperatorStatus,
-    },
-    Record {
-        record: QueryRecord,
-    },
-}
+// Numeric mode replicates the derived external enum form for every
+// non-`Error` variant and encodes `Error` flat: `{14: <WireFault>}` (no
+// inner payload map). Byte fields serialize through `serde_bytes::Bytes`
+// (a plain type, not a helper attribute) so they are emitted as msgpack
+// `bin`. All helper types below are private; no visibility, dependency,
+// or `#[allow]` changes.
 
 #[derive(serde::Serialize)]
 struct __WireCodecDbResponseVisibilityObservedRef<'__wire_codec> {
@@ -149,14 +57,12 @@ struct __WireCodecDbResponseBatchPayload {
 #[derive(serde::Serialize)]
 struct __WireCodecDbResponseUserCreatedRef<'__wire_codec> {
     name: &'__wire_codec String,
-    #[serde(with = "serde_bytes")]
-    user_id: &'__wire_codec Vec<u8>,
+    user_id: &'__wire_codec serde_bytes::Bytes,
 }
 #[derive(serde::Deserialize)]
 struct __WireCodecDbResponseUserCreatedPayload {
     name: String,
-    #[serde(with = "serde_bytes")]
-    user_id: Vec<u8>,
+    user_id: serde_bytes::ByteBuf,
 }
 #[derive(serde::Serialize)]
 struct __WireCodecDbResponseSuperuserSetRef<'__wire_codec> {
@@ -248,10 +154,8 @@ struct __WireCodecDbResponseTxRolledBackPayload {
 }
 #[derive(serde::Serialize)]
 struct __WireCodecDbResponseChangePasswordChallengeRef<'__wire_codec> {
-    #[serde(with = "serde_bytes")]
-    server_nonce_cp: &'__wire_codec Vec<u8>,
-    #[serde(with = "serde_bytes")]
-    salt: &'__wire_codec Vec<u8>,
+    server_nonce_cp: &'__wire_codec serde_bytes::Bytes,
+    salt: &'__wire_codec serde_bytes::Bytes,
     kdf_memory_kb: &'__wire_codec u32,
     kdf_time: &'__wire_codec u32,
     kdf_parallelism: &'__wire_codec u32,
@@ -259,10 +163,8 @@ struct __WireCodecDbResponseChangePasswordChallengeRef<'__wire_codec> {
 }
 #[derive(serde::Deserialize)]
 struct __WireCodecDbResponseChangePasswordChallengePayload {
-    #[serde(with = "serde_bytes")]
-    server_nonce_cp: Vec<u8>,
-    #[serde(with = "serde_bytes")]
-    salt: Vec<u8>,
+    server_nonce_cp: serde_bytes::ByteBuf,
+    salt: serde_bytes::ByteBuf,
     kdf_memory_kb: u32,
     kdf_time: u32,
     kdf_parallelism: u32,
@@ -324,7 +226,7 @@ struct __WireCodecDbResponseRecordPayload {
 impl serde::Serialize for DbResponse {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         if !crate::wire::codec::is_wire_mode() {
-            return __WireCodecRemoteDbResponse::serialize(self, serializer);
+            return super::db_response_named::serialize_named(self, serializer);
         }
         match self {
             Self::Pong => serializer.serialize_u64(0),
@@ -363,7 +265,10 @@ impl serde::Serialize for DbResponse {
                 map.end()
             }
             Self::UserCreated { name, user_id } => {
-                let payload = __WireCodecDbResponseUserCreatedRef { name, user_id };
+                let payload = __WireCodecDbResponseUserCreatedRef {
+                    name,
+                    user_id: serde_bytes::Bytes::new(user_id),
+                };
                 let mut map = serializer.serialize_map(Some(1))?;
                 map.serialize_entry(&4u64, &payload)?;
                 map.end()
@@ -464,8 +369,8 @@ impl serde::Serialize for DbResponse {
                 kdf_argon2_version,
             } => {
                 let payload = __WireCodecDbResponseChangePasswordChallengeRef {
-                    server_nonce_cp,
-                    salt,
+                    server_nonce_cp: serde_bytes::Bytes::new(server_nonce_cp),
+                    salt: serde_bytes::Bytes::new(salt),
                     kdf_memory_kb,
                     kdf_time,
                     kdf_parallelism,
@@ -527,7 +432,7 @@ impl serde::Serialize for DbResponse {
 impl<'de> serde::Deserialize<'de> for DbResponse {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         if !crate::wire::codec::is_wire_mode() {
-            return __WireCodecRemoteDbResponse::deserialize(deserializer);
+            return super::db_response_named::deserialize_named(deserializer);
         }
         struct Id(u64);
         impl<'de> serde::Deserialize<'de> for Id {
@@ -646,7 +551,7 @@ impl<'de> serde::Deserialize<'de> for DbResponse {
                         .next_value::<__WireCodecDbResponseUserCreatedPayload>()
                         .map(|payload| DbResponse::UserCreated {
                             name: payload.name,
-                            user_id: payload.user_id,
+                            user_id: payload.user_id.into_vec(),
                         }),
                     5 => map
                         .next_value::<__WireCodecDbResponseSuperuserSetPayload>()
@@ -713,8 +618,8 @@ impl<'de> serde::Deserialize<'de> for DbResponse {
                     20 => map
                         .next_value::<__WireCodecDbResponseChangePasswordChallengePayload>()
                         .map(|payload| DbResponse::ChangePasswordChallenge {
-                            server_nonce_cp: payload.server_nonce_cp,
-                            salt: payload.salt,
+                            server_nonce_cp: payload.server_nonce_cp.into_vec(),
+                            salt: payload.salt.into_vec(),
                             kdf_memory_kb: payload.kdf_memory_kb,
                             kdf_time: payload.kdf_time,
                             kdf_parallelism: payload.kdf_parallelism,
@@ -842,5 +747,147 @@ impl<'de> serde::Deserialize<'de> for DbResponse {
             }
         }
         serde::Deserializer::deserialize_any(deserializer, V)
+    }
+}
+
+/// Decode one named-form variant payload (the entries that follow the
+/// `kind` tag, re-encoded to MessagePack by the named codec) back into a
+/// [`DbResponse`], using the same derived payload structs as the numeric
+/// path. Used only by the sibling named-mode module; unit and newtype
+/// variants are handled there.
+pub(super) fn decode_payload(kind: &str, bytes: &[u8]) -> Result<DbResponse, String> {
+    fn payload<P: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<P, String> {
+        rmp_serde::from_slice(bytes).map_err(|_| "named payload decode failed".to_owned())
+    }
+    match kind {
+        "visibility_observed" => {
+            let p: __WireCodecDbResponseVisibilityObservedPayload = payload(bytes)?;
+            Ok(DbResponse::VisibilityObserved {
+                version: p.version,
+                visibility: p.visibility,
+            })
+        }
+        "as_of_visibility_timeout" => {
+            let p: __WireCodecDbResponseAsOfVisibilityTimeoutPayload = payload(bytes)?;
+            Ok(DbResponse::AsOfVisibilityTimeout {
+                fault: p.fault,
+                requested: p.requested,
+                visible_through: p.visible_through,
+                blocking_version: p.blocking_version,
+            })
+        }
+        "batch" => {
+            let p: __WireCodecDbResponseBatchPayload = payload(bytes)?;
+            Ok(DbResponse::Batch {
+                response: p.response,
+            })
+        }
+        "user_created" => {
+            let p: __WireCodecDbResponseUserCreatedPayload = payload(bytes)?;
+            Ok(DbResponse::UserCreated {
+                name: p.name,
+                user_id: p.user_id.into_vec(),
+            })
+        }
+        "superuser_set" => {
+            let p: __WireCodecDbResponseSuperuserSetPayload = payload(bytes)?;
+            Ok(DbResponse::SuperuserSet {
+                user: p.user,
+                on: p.on,
+            })
+        }
+        "replicator_set" => {
+            let p: __WireCodecDbResponseReplicatorSetPayload = payload(bytes)?;
+            Ok(DbResponse::ReplicatorSet {
+                user: p.user,
+                on: p.on,
+            })
+        }
+        "api_tokens_listed" => {
+            let p: __WireCodecDbResponseApiTokensListedPayload = payload(bytes)?;
+            Ok(DbResponse::ApiTokensListed { tokens: p.tokens })
+        }
+        "api_user_tokens_revoked" => {
+            let p: __WireCodecDbResponseApiUserTokensRevokedPayload = payload(bytes)?;
+            Ok(DbResponse::ApiUserTokensRevoked { count: p.count })
+        }
+        "activity_page" => {
+            let p: __WireCodecDbResponseActivityPagePayload = payload(bytes)?;
+            Ok(DbResponse::ActivityPage { page: p.page })
+        }
+        "shape_stats_page" => {
+            let p: __WireCodecDbResponseShapeStatsPagePayload = payload(bytes)?;
+            Ok(DbResponse::ShapeStatsPage { page: p.page })
+        }
+        "tx_opened" => {
+            let p: __WireCodecDbResponseTxOpenedPayload = payload(bytes)?;
+            Ok(DbResponse::TxOpened {
+                tx_handle: p.tx_handle,
+                snapshot_version: p.snapshot_version,
+                isolation: p.isolation,
+            })
+        }
+        "tx_batch" => {
+            let p: __WireCodecDbResponseTxBatchPayload = payload(bytes)?;
+            Ok(DbResponse::TxBatch {
+                response: p.response,
+            })
+        }
+        "tx_committed" => {
+            let p: __WireCodecDbResponseTxCommittedPayload = payload(bytes)?;
+            Ok(DbResponse::TxCommitted {
+                transaction: p.transaction,
+            })
+        }
+        "tx_rolled_back" => {
+            let p: __WireCodecDbResponseTxRolledBackPayload = payload(bytes)?;
+            Ok(DbResponse::TxRolledBack {
+                tx_handle: p.tx_handle,
+            })
+        }
+        "change_password_challenge" => {
+            let p: __WireCodecDbResponseChangePasswordChallengePayload = payload(bytes)?;
+            Ok(DbResponse::ChangePasswordChallenge {
+                server_nonce_cp: p.server_nonce_cp.into_vec(),
+                salt: p.salt.into_vec(),
+                kdf_memory_kb: p.kdf_memory_kb,
+                kdf_time: p.kdf_time,
+                kdf_parallelism: p.kdf_parallelism,
+                kdf_argon2_version: p.kdf_argon2_version,
+            })
+        }
+        "cursor_page" => {
+            let p: __WireCodecDbResponseCursorPagePayload = payload(bytes)?;
+            Ok(DbResponse::CursorPage {
+                cursor_id: p.cursor_id,
+                page: p.page,
+                has_more: p.has_more,
+            })
+        }
+        "cursor_closed" => {
+            let p: __WireCodecDbResponseCursorClosedPayload = payload(bytes)?;
+            Ok(DbResponse::CursorClosed {
+                cursor_id: p.cursor_id,
+            })
+        }
+        "ddl_op_status" => {
+            let p: __WireCodecDbResponseDdlOpStatusPayload = payload(bytes)?;
+            Ok(DbResponse::DdlOpStatus { status: p.status })
+        }
+        "cancel_outcome" => {
+            let p: __WireCodecDbResponseCancelOutcomePayload = payload(bytes)?;
+            Ok(DbResponse::CancelOutcome { outcome: p.outcome })
+        }
+        "status" => {
+            let p: __WireCodecDbResponseStatusPayload = payload(bytes)?;
+            Ok(DbResponse::Status { status: p.status })
+        }
+        "record" => {
+            let p: __WireCodecDbResponseRecordPayload = payload(bytes)?;
+            Ok(DbResponse::Record { record: p.record })
+        }
+        // Fixed diagnostic: the kind tag is untrusted input and is never
+        // echoed back.
+        _ => Err("unknown named kind".to_owned()),
     }
 }
