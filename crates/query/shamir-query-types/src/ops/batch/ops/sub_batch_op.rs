@@ -51,13 +51,8 @@ const DUPLICATE_BIND_SLOT: &str = "duplicate binding slot in sub-batch bind map"
 const NESTED_SCOPES: &str = "nested sub-batch must not re-declare scopes (§B.6: nested batches inherit the outer scope table)";
 
 /// The `bind` member as a strict map: every entry must carry a fresh slot.
+#[derive(Default)]
 struct StrictBind(TMap<BindingSlot, FilterValue>);
-
-impl Default for StrictBind {
-    fn default() -> Self {
-        StrictBind(TMap::default())
-    }
-}
 
 impl<'de> Deserialize<'de> for StrictBind {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {

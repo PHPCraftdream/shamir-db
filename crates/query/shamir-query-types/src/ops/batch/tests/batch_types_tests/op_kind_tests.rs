@@ -588,7 +588,9 @@ fn numeric_op_frame(tag: u8, payload: &[u8]) -> Vec<u8> {
     bytes
 }
 
-fn decode_numeric_frame(bytes: &[u8]) -> Result<BatchOp, crate::wire::codec::StrictIdsError<rmp_serde::decode::Error>> {
+fn decode_numeric_frame(
+    bytes: &[u8],
+) -> Result<BatchOp, crate::wire::codec::StrictIdsError<rmp_serde::decode::Error>> {
     wire_decode(bytes)
 }
 
@@ -607,18 +609,21 @@ fn add_schema_rule_named_channel_is_refused() {
     let error =
         rmp_serde::to_vec_named(&op).expect_err("named encoding of AddSchemaRule must be refused");
     assert!(
-        error.to_string().contains("BatchOp requires the numeric wire codec"),
+        error
+            .to_string()
+            .contains("BatchOp requires the numeric wire codec"),
         "unexpected error: {error}"
     );
-    let error = rmp_serde::from_slice::<BatchOp>(
-        &rmp_serde::to_vec_named(&json!({
+    let error = rmp_serde::from_slice::<BatchOp>(&rmp_serde::to_vec_named(&json!({
         "add_schema_rule": "users",
         "repo": "main",
         "rule": { "path": [1], "type": "string" }
     })))
     .expect_err("named decoding of AddSchemaRule must be refused");
     assert!(
-        error.to_string().contains("BatchOp requires the numeric wire codec"),
+        error
+            .to_string()
+            .contains("BatchOp requires the numeric wire codec"),
         "unexpected error: {error}"
     );
 }
@@ -629,18 +634,21 @@ fn set_table_schema_named_channel_is_refused() {
     let error =
         rmp_serde::to_vec_named(&op).expect_err("named encoding of SetTableSchema must be refused");
     assert!(
-        error.to_string().contains("BatchOp requires the numeric wire codec"),
+        error
+            .to_string()
+            .contains("BatchOp requires the numeric wire codec"),
         "unexpected error: {error}"
     );
-    let error = rmp_serde::from_slice::<BatchOp>(
-        &rmp_serde::to_vec_named(&json!({
+    let error = rmp_serde::from_slice::<BatchOp>(&rmp_serde::to_vec_named(&json!({
         "set_table_schema": "users",
         "repo": "main",
         "schema": [{ "path": [1], "type": "string" }]
     })))
     .expect_err("named decoding of SetTableSchema must be refused");
     assert!(
-        error.to_string().contains("BatchOp requires the numeric wire codec"),
+        error
+            .to_string()
+            .contains("BatchOp requires the numeric wire codec"),
         "unexpected error: {error}"
     );
 }
@@ -651,18 +659,21 @@ fn remove_schema_rule_named_channel_is_refused() {
     let error = rmp_serde::to_vec_named(&op)
         .expect_err("named encoding of RemoveSchemaRule must be refused");
     assert!(
-        error.to_string().contains("BatchOp requires the numeric wire codec"),
+        error
+            .to_string()
+            .contains("BatchOp requires the numeric wire codec"),
         "unexpected error: {error}"
     );
-    let error = rmp_serde::from_slice::<BatchOp>(
-        &rmp_serde::to_vec_named(&json!({
+    let error = rmp_serde::from_slice::<BatchOp>(&rmp_serde::to_vec_named(&json!({
         "remove_schema_rule": "users",
         "repo": "main",
         "path": [1]
     })))
     .expect_err("named decoding of RemoveSchemaRule must be refused");
     assert!(
-        error.to_string().contains("BatchOp requires the numeric wire codec"),
+        error
+            .to_string()
+            .contains("BatchOp requires the numeric wire codec"),
         "unexpected error: {error}"
     );
 }

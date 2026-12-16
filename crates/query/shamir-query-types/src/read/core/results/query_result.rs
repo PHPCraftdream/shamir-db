@@ -224,7 +224,8 @@ fn decode_slot_map(bytes: &[u8]) -> Result<BTreeMap<OpSlot, QueryResult>, String
     let entries = raw_scan::map_entries(bytes, 0).map_err(|error| error.to_string())?;
     let mut values = BTreeMap::new();
     for entry in entries {
-        let child = QueryResult::decode_preserving_value(&bytes[entry.value_start..entry.value_end])?;
+        let child =
+            QueryResult::decode_preserving_value(&bytes[entry.value_start..entry.value_end])?;
         if values.insert(OpSlot(entry.key_value), child).is_some() {
             return Err("duplicate operation slot".to_owned());
         }

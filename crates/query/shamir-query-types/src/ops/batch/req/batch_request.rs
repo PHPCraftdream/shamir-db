@@ -235,7 +235,7 @@ struct BatchRequestWire {
 
     /// Member 12 is the retired `result_encoding` tombstone: refused.
     #[serde(default, deserialize_with = "reject_retired_wire_member")]
-    retired_result_encoding_tombstone: Option<()>,
+    pub retired_result_encoding_tombstone: Option<()>,
 
     /// Member 13 is present vs absent on the wire: a nested batch must not
     /// re-declare scopes even as an empty array (§B.6). Top-level requests

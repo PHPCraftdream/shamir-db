@@ -429,9 +429,7 @@ async fn crashed_index2_id_is_not_reallocated_after_restart() {
         let outcome = create
             .await
             .expect("create_index_v2 task must not panic before parking");
-        panic!(
-            "create_index_v2 exited before reaching the backfill window: {outcome:?}"
-        );
+        panic!("create_index_v2 exited before reaching the backfill window: {outcome:?}");
     }
 
     // Interrupt: abort the parked create — the final `Ready` persist and the
@@ -491,14 +489,13 @@ async fn crashed_index2_id_is_not_reallocated_after_restart() {
     // allocate an id strictly greater than the interrupted one.
     let tbl2 = repo2.get_table("people").await.unwrap();
     let create2_name_id = key_id(&tbl2, "name").await;
-    tbl2
-        .create_index_v2(&functional_lower_op(
-            "lower_name_after_restart",
-            "people",
-            create2_name_id,
-        ))
-        .await
-        .expect("post-restart create_index_v2 must succeed on the reopened table");
+    tbl2.create_index_v2(&functional_lower_op(
+        "lower_name_after_restart",
+        "people",
+        create2_name_id,
+    ))
+    .await
+    .expect("post-restart create_index_v2 must succeed on the reopened table");
 
     let descriptors = tbl2.index2_registry().all_descriptors().await;
     let created = descriptors

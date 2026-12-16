@@ -34,7 +34,8 @@ fn err<T>(message: &str) -> Result<T, ScanError> {
     Err(ScanError(message.to_owned()))
 }
 
-fn read_len(bytes: &[u8], start: usize, width: usize) -> Result<usize, ScanError> {    if bytes.len() < start + width {
+fn read_len(bytes: &[u8], start: usize, width: usize) -> Result<usize, ScanError> {
+    if bytes.len() < start + width {
         return err("truncated MessagePack length header");
     }
     let mut value: usize = 0;
@@ -76,13 +77,19 @@ fn read_key(bytes: &[u8], start: usize) -> Result<(RawKey, usize), ScanError> {
             let raw: [u8; 2] = bytes[start + 1..start + 3]
                 .try_into()
                 .map_err(|_| ScanError("truncated MessagePack key".to_owned()))?;
-            Ok((RawKey::Unsigned(u64::from(u16::from_be_bytes(raw))), start + 3))
+            Ok((
+                RawKey::Unsigned(u64::from(u16::from_be_bytes(raw))),
+                start + 3,
+            ))
         }
         0xce => {
             let value: [u8; 4] = bytes[start + 1..start + 5]
                 .try_into()
                 .map_err(|_| ScanError("truncated MessagePack key".to_owned()))?;
-            Ok((RawKey::Unsigned(u64::from(u32::from_be_bytes(value))), start + 5))
+            Ok((
+                RawKey::Unsigned(u64::from(u32::from_be_bytes(value))),
+                start + 5,
+            ))
         }
         0xcf => {
             let value: [u8; 8] = bytes[start + 1..start + 9]
@@ -354,10 +361,7 @@ pub(super) fn read_uint_key(bytes: &[u8], start: usize) -> Result<u64, ScanError
 /// Splits a well-formed raw array (which must start exactly at `start`) into
 /// `(element_start, element_end)` spans. Callers must have validated the
 /// buffer with [`scan_toplevel`] first.
-pub(super) fn array_elements(
-    bytes: &[u8],
-    start: usize,
-) -> Result<Vec<(usize, usize)>, ScanError> {
+pub(super) fn array_elements(bytes: &[u8], start: usize) -> Result<Vec<(usize, usize)>, ScanError> {
     let Some(&marker) = bytes.get(start) else {
         return err("truncated MessagePack array");
     };

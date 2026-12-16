@@ -38,12 +38,7 @@ async fn ssi_phantom_indexed_range_aborts_second_commit() {
     let interner = tbl.interner().get().await.unwrap();
     let age_ind = interner.touch_ind("age").unwrap().into_key();
     tbl.sorted_indexes()
-        .register(
-            SortedIndexDefinition::new(
-                age_ind.id(),
-                vec![age_ind.id()],
-            ),
-        )
+        .register(SortedIndexDefinition::new(age_ind.id(), vec![age_ind.id()]))
         .await
         .unwrap();
 
@@ -114,12 +109,7 @@ async fn ssi_phantom_between_range_aborts() {
     let interner = tbl.interner().get().await.unwrap();
     let age_ind = interner.touch_ind("age").unwrap().into_key();
     tbl.sorted_indexes()
-        .register(
-            SortedIndexDefinition::new(
-                age_ind.id(),
-                vec![age_ind.id()],
-            ),
-        )
+        .register(SortedIndexDefinition::new(age_ind.id(), vec![age_ind.id()]))
         .await
         .unwrap();
 
@@ -176,12 +166,7 @@ async fn ssi_phantom_disjoint_indexed_ranges_both_commit() {
     let interner = tbl.interner().get().await.unwrap();
     let age_ind = interner.touch_ind("age").unwrap().into_key();
     tbl.sorted_indexes()
-        .register(
-            SortedIndexDefinition::new(
-                age_ind.id(),
-                vec![age_ind.id()],
-            ),
-        )
+        .register(SortedIndexDefinition::new(age_ind.id(), vec![age_ind.id()]))
         .await
         .unwrap();
 

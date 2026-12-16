@@ -584,7 +584,10 @@ fn q302_at_cap_selected_collections_accepted_with_stable_typed_decode() {
     })
     .expect_err("the retired interner_epochs tombstone member must be refused");
     assert!(
-        matches!(error, RequestDecodeError::NumericCaps(NumericPreflightError::Malformed)),
+        matches!(
+            error,
+            RequestDecodeError::NumericCaps(NumericPreflightError::Malformed)
+        ),
         "the member-11 tombstone must be refused by the raw preflight as \
          Malformed, got: {error:?}"
     );
