@@ -1,3 +1,4 @@
+use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -9,7 +10,9 @@ use shamir_query_types::admin::FkAction;
 use shamir_query_types::batch::BatchError;
 use shamir_types::access::Actor;
 
-use super::support::{row_count, setup_race_test, setup_race_test_on_update, TxTestResolver};
+use super::support::{
+    make_scope, row_count, setup_race_test, setup_race_test_on_update, TxTestResolver,
+};
 use crate::query::batch::{
     commit_interactive_tx, execute_batch_unchecked as execute_batch,
     execute_in_open_tx_unchecked as execute_in_open_tx, open_interactive_tx,
@@ -62,15 +65,18 @@ async fn run_concurrent_publish_during_commit_window_delete(
     action: FkAction,
 ) -> ConcurrentPublishTrial {
     let (resolver, repo) = setup_race_test(action).await;
+    let scope = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
 
     // Seed the parent row. No concurrent writer is armed on `resolver` here —
     // this harness drives the concurrent writer itself, via the new seam.
     let mut b = Batch::new();
     b.id(1);
-    b.insert(
+    b.try_insert(
         "ins_parent",
         write::insert("parent").row(doc().set("id", 1).unwrap().set("name", "Alice").unwrap()),
-    );
+        scope.as_ref(),
+    )
+    .unwrap();
     execute_batch(&b.build(), &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -96,7 +102,7 @@ async fn run_concurrent_publish_during_commit_window_delete(
     del.id(2);
     del.try_delete(
         "del_parent",
-        write::delete("parent").where_(filter::eq("id", 1)),
+        write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
     let exec_resp = execute_in_open_tx(
@@ -143,7 +149,7 @@ async fn run_concurrent_publish_during_commit_window_delete(
     // blocks on `commit_lock` until the parent releases it.
     let mut wb = Batch::new();
     wb.id("writer");
-    wb.insert(
+    wb.try_insert(
         "ins_child_race",
         write::insert("child").row(
             doc()
@@ -152,7 +158,9 @@ async fn run_concurrent_publish_during_commit_window_delete(
                 .set("label", "race")
                 .unwrap(),
         ),
-    );
+        scope.as_ref(),
+    )
+    .unwrap();
     let writer_resolver = TxTestResolver { repo: repo.clone() };
     let writer_task = tokio::spawn(async move {
         execute_batch(
@@ -293,13 +301,16 @@ async fn concurrent_child_publish_during_parent_commit_window_is_serialized_on_d
 
 async fn run_concurrent_publish_during_commit_window_on_update() -> ConcurrentPublishTrial {
     let (resolver, repo) = setup_race_test_on_update(FkAction::Cascade).await;
+    let scope = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
 
     let mut b = Batch::new();
     b.id(1);
-    b.insert(
+    b.try_insert(
         "ins_parent",
         write::insert("parent").row(doc().set("id", 1).unwrap().set("name", "Alice").unwrap()),
-    );
+        scope.as_ref(),
+    )
+    .unwrap();
     execute_batch(&b.build(), &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -325,8 +336,9 @@ async fn run_concurrent_publish_during_commit_window_on_update() -> ConcurrentPu
     upd.try_update(
         "upd_parent",
         write::update("parent")
-            .where_(filter::eq("id", 1))
-            .set(doc().set("id", 2).unwrap()),
+            .where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap())
+            .set(doc().set("id", 2).unwrap())
+            .scoped(Rc::clone(&scope)),
     )
     .unwrap();
     let exec_resp = execute_in_open_tx(
@@ -367,7 +379,7 @@ async fn run_concurrent_publish_during_commit_window_on_update() -> ConcurrentPu
     // what's under test here, not row-level FK matching).
     let mut wb = Batch::new();
     wb.id("writer");
-    wb.insert(
+    wb.try_insert(
         "ins_child_race",
         write::insert("child").row(
             doc()
@@ -376,7 +388,9 @@ async fn run_concurrent_publish_during_commit_window_on_update() -> ConcurrentPu
                 .set("label", "race")
                 .unwrap(),
         ),
-    );
+        scope.as_ref(),
+    )
+    .unwrap();
     let writer_resolver = TxTestResolver { repo: repo.clone() };
     let writer_task = tokio::spawn(async move {
         execute_batch(

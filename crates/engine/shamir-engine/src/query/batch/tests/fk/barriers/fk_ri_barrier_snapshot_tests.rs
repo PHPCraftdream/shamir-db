@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::filter;
 use shamir_query_builder::write;
@@ -6,7 +8,8 @@ use shamir_query_types::admin::FkAction;
 use shamir_types::access::Actor;
 
 use super::support::{
-    row_count, setup_race_test, setup_race_test_on_update, InjectedWriter, TxTestResolver,
+    make_scope, row_count, setup_race_test, setup_race_test_on_update, InjectedWriter,
+    TxTestResolver,
 };
 use crate::query::batch::{
     commit_interactive_tx, execute_batch_unchecked as execute_batch,
@@ -17,14 +20,17 @@ use crate::tx::CommitError;
 #[tokio::test]
 async fn explicit_snapshot_restrict_race_closed_via_ri_barrier() {
     let (resolver, repo) = setup_race_test(FkAction::Restrict).await;
+    let scope = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
 
     // Seed the parent row.
     let mut b = Batch::new();
     b.id(1);
-    b.insert(
+    b.try_insert(
         "ins_parent",
         write::insert("parent").row(doc().set("id", 1).unwrap().set("name", "Alice").unwrap()),
-    );
+        scope.as_ref(),
+    )
+    .unwrap();
     execute_batch(&b.build(), &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -34,7 +40,7 @@ async fn explicit_snapshot_restrict_race_closed_via_ri_barrier() {
     // before-commit seam (resolve_repo ordinal 2).
     let mut wb = Batch::new();
     wb.id("writer");
-    wb.insert(
+    wb.try_insert(
         "ins_child_race",
         write::insert("child").row(
             doc()
@@ -43,7 +49,9 @@ async fn explicit_snapshot_restrict_race_closed_via_ri_barrier() {
                 .set("label", "race")
                 .unwrap(),
         ),
-    );
+        scope.as_ref(),
+    )
+    .unwrap();
     *resolver.writer.lock().await = Some(InjectedWriter {
         req: wb.build(),
         resolver: TxTestResolver { repo: repo.clone() },
@@ -65,7 +73,7 @@ async fn explicit_snapshot_restrict_race_closed_via_ri_barrier() {
     del.id(2);
     del.try_delete(
         "del_parent",
-        write::delete("parent").where_(filter::eq("id", 1)),
+        write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
     let exec_resp = execute_in_open_tx(
@@ -134,13 +142,16 @@ async fn quiescent_explicit_snapshot_restrict_delete_does_not_spuriously_abort()
     let mut spurious_aborts = 0u32;
     for trial in 0..50u32 {
         let (resolver, repo) = setup_race_test(FkAction::Restrict).await;
+        let scope = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
 
         let mut b = Batch::new();
         b.id(1);
-        b.insert(
+        b.try_insert(
             "ins_parent",
             write::insert("parent").row(doc().set("id", 1).unwrap().set("name", "Alice").unwrap()),
-        );
+            scope.as_ref(),
+        )
+        .unwrap();
         execute_batch(&b.build(), &resolver, None, None, Actor::System, "test")
             .await
             .unwrap();
@@ -155,7 +166,7 @@ async fn quiescent_explicit_snapshot_restrict_delete_does_not_spuriously_abort()
         del.id(2);
         del.try_delete(
             "del_parent",
-            write::delete("parent").where_(filter::eq("id", 1)),
+            write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
         )
         .unwrap();
         let exec_resp = execute_in_open_tx(
@@ -228,13 +239,16 @@ async fn quiescent_explicit_snapshot_restrict_delete_does_not_spuriously_abort()
 /// commit — the two actions exercise the same recording site and guard.
 async fn run_explicit_snapshot_delete_race(action: FkAction, writer_parent_id: i64) {
     let (resolver, repo) = setup_race_test(action).await;
+    let scope = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
 
     let mut b = Batch::new();
     b.id(1);
-    b.insert(
+    b.try_insert(
         "ins_parent",
         write::insert("parent").row(doc().set("id", 1).unwrap().set("name", "Alice").unwrap()),
-    );
+        scope.as_ref(),
+    )
+    .unwrap();
     execute_batch(&b.build(), &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -243,7 +257,7 @@ async fn run_explicit_snapshot_delete_race(action: FkAction, writer_parent_id: i
     // row, fired at resolve_repo ordinal 2.
     let mut wb = Batch::new();
     wb.id("writer");
-    wb.insert(
+    wb.try_insert(
         "ins_child_race",
         write::insert("child").row(
             doc()
@@ -252,7 +266,9 @@ async fn run_explicit_snapshot_delete_race(action: FkAction, writer_parent_id: i
                 .set("label", "race")
                 .unwrap(),
         ),
-    );
+        scope.as_ref(),
+    )
+    .unwrap();
     *resolver.writer.lock().await = Some(InjectedWriter {
         req: wb.build(),
         resolver: TxTestResolver { repo: repo.clone() },
@@ -267,7 +283,7 @@ async fn run_explicit_snapshot_delete_race(action: FkAction, writer_parent_id: i
     del.id(2);
     del.try_delete(
         "del_parent",
-        write::delete("parent").where_(filter::eq("id", 1)),
+        write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
     let exec_resp = execute_in_open_tx(
@@ -361,14 +377,17 @@ async fn explicit_snapshot_set_null_race_closed_via_ri_barrier() {
 #[tokio::test]
 async fn explicit_snapshot_on_update_race_closed_via_ri_barrier() {
     let (resolver, repo) = setup_race_test_on_update(FkAction::Cascade).await;
+    let scope = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
 
     // Seed the parent row with id=1.
     let mut b = Batch::new();
     b.id(1);
-    b.insert(
+    b.try_insert(
         "ins_parent",
         write::insert("parent").row(doc().set("id", 1).unwrap().set("name", "Alice").unwrap()),
-    );
+        scope.as_ref(),
+    )
+    .unwrap();
     execute_batch(&b.build(), &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -385,7 +404,7 @@ async fn explicit_snapshot_on_update_race_closed_via_ri_barrier() {
     // barrier's `TableScan { table_token }` dep catches it at Phase 2-bis.
     let mut wb = Batch::new();
     wb.id("writer");
-    wb.insert(
+    wb.try_insert(
         "ins_child_race",
         write::insert("child").row(
             doc()
@@ -394,7 +413,9 @@ async fn explicit_snapshot_on_update_race_closed_via_ri_barrier() {
                 .set("label", "race")
                 .unwrap(),
         ),
-    );
+        scope.as_ref(),
+    )
+    .unwrap();
     *resolver.writer.lock().await = Some(InjectedWriter {
         req: wb.build(),
         resolver: TxTestResolver { repo: repo.clone() },
@@ -414,8 +435,9 @@ async fn explicit_snapshot_on_update_race_closed_via_ri_barrier() {
     upd.try_update(
         "upd_parent",
         write::update("parent")
-            .where_(filter::eq("id", 1))
-            .set(doc().set("id", 2).unwrap()),
+            .where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap())
+            .set(doc().set("id", 2).unwrap())
+            .scoped(Rc::clone(&scope)),
     )
     .unwrap();
     let exec_resp = execute_in_open_tx(
@@ -480,13 +502,16 @@ async fn quiescent_explicit_snapshot_cascade_delete_does_not_spuriously_abort() 
     let mut spurious_aborts = 0u32;
     for trial in 0..30u32 {
         let (resolver, repo) = setup_race_test(FkAction::Cascade).await;
+        let scope = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
 
         let mut b = Batch::new();
         b.id(1);
-        b.insert(
+        b.try_insert(
             "ins_parent",
             write::insert("parent").row(doc().set("id", 1).unwrap().set("name", "Alice").unwrap()),
-        );
+            scope.as_ref(),
+        )
+        .unwrap();
         execute_batch(&b.build(), &resolver, None, None, Actor::System, "test")
             .await
             .unwrap();
@@ -500,7 +525,7 @@ async fn quiescent_explicit_snapshot_cascade_delete_does_not_spuriously_abort() 
         del.id(2);
         del.try_delete(
             "del_parent",
-            write::delete("parent").where_(filter::eq("id", 1)),
+            write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
         )
         .unwrap();
         let exec_resp = execute_in_open_tx(
@@ -536,13 +561,16 @@ async fn quiescent_explicit_snapshot_set_null_delete_does_not_spuriously_abort()
     let mut spurious_aborts = 0u32;
     for trial in 0..30u32 {
         let (resolver, repo) = setup_race_test(FkAction::SetNull).await;
+        let scope = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
 
         let mut b = Batch::new();
         b.id(1);
-        b.insert(
+        b.try_insert(
             "ins_parent",
             write::insert("parent").row(doc().set("id", 1).unwrap().set("name", "Alice").unwrap()),
-        );
+            scope.as_ref(),
+        )
+        .unwrap();
         execute_batch(&b.build(), &resolver, None, None, Actor::System, "test")
             .await
             .unwrap();
@@ -556,7 +584,7 @@ async fn quiescent_explicit_snapshot_set_null_delete_does_not_spuriously_abort()
         del.id(2);
         del.try_delete(
             "del_parent",
-            write::delete("parent").where_(filter::eq("id", 1)),
+            write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
         )
         .unwrap();
         let exec_resp = execute_in_open_tx(
@@ -592,13 +620,16 @@ async fn quiescent_explicit_snapshot_on_update_does_not_spuriously_abort() {
     let mut spurious_aborts = 0u32;
     for trial in 0..30u32 {
         let (resolver, repo) = setup_race_test_on_update(FkAction::Cascade).await;
+        let scope = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
 
         let mut b = Batch::new();
         b.id(1);
-        b.insert(
+        b.try_insert(
             "ins_parent",
             write::insert("parent").row(doc().set("id", 1).unwrap().set("name", "Alice").unwrap()),
-        );
+            scope.as_ref(),
+        )
+        .unwrap();
         execute_batch(&b.build(), &resolver, None, None, Actor::System, "test")
             .await
             .unwrap();
@@ -615,8 +646,9 @@ async fn quiescent_explicit_snapshot_on_update_does_not_spuriously_abort() {
         upd.try_update(
             "upd_parent",
             write::update("parent")
-                .where_(filter::eq("id", 1))
-                .set(doc().set("id", 2).unwrap()),
+                .where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap())
+                .set(doc().set("id", 2).unwrap())
+                .scoped(Rc::clone(&scope)),
         )
         .unwrap();
         let exec_resp = execute_in_open_tx(
