@@ -809,14 +809,14 @@ fn minimal_empty_key_flood_cap_dominates_truncation() {
     let mut failures = Vec::new();
 
     // Byte recount: root prefix 11 + map16 header 3 + key bytes (128 single
-    // fixint slots 0..=127 + 872 uint8 slots 128..=999 = 1872) + 1000 * 5 =
-    // 6886 at the boundary; the truncated flood adds only the 1001st key
-    // (slot 1001 as the uint16be triple cd 03 e9, 3 bytes) for 6889 bytes
+    // fixint slots 0..=127 + 128 uint8 slots 128..=255 + 744 uint16 slots 256..=999 = 2616) + 1000 * 5 =
+    // 7630 at the boundary; the truncated flood adds only the 1001st key
+    // (slot 1001 as the uint16be triple cd 03 e9, 3 bytes) for 7633 bytes
     // total.
     let mut at_cap = root_execute_queries();
     at_cap.extend_from_slice(&MAP16_1000);
     at_cap.extend(distinct_minimal_slot_entries(1000));
-    assert_eq!(at_cap.len(), 6886);
+    assert_eq!(at_cap.len(), 7630);
 
     // Cap boundary: 1000 minimal entries (distinct slot key + the 5-byte
     // QueryEntry) accepted.
@@ -838,7 +838,7 @@ fn minimal_empty_key_flood_cap_dominates_truncation() {
     flood.extend_from_slice(&MAP16_1001);
     flood.extend(distinct_minimal_slot_entries(1000));
     flood.extend_from_slice(&slot_bytes(1001)); // 1001st key: slot 1001
-    assert_eq!(flood.len(), 6889);
+    assert_eq!(flood.len(), 7633);
     expect_cap(
         &mut failures,
         "minimal empty-key flood",

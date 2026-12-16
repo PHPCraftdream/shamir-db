@@ -101,9 +101,9 @@ fn alias_cap_stops_cursor_before_1001st_value() {
     let mut stream = root_execute_queries();
     stream.extend_from_slice(&MAP16_1001);
     stream.extend(distinct_minimal_slot_entries(1000));
-    assert_eq!(stream.len(), 6886);
+    assert_eq!(stream.len(), 7630);
     stream.extend_from_slice(&slot_bytes(1001)); // 1001st key: cd 03 e9
-    let key_end = stream.len(); // 6889
+    let key_end = stream.len(); // 7633
     stream.push(0xc1); // malformed value marker after the key
     stream.extend(repeated(&[0xcb; 8], 64)); // huge suffix never read
 
@@ -126,7 +126,7 @@ fn alias_cap_stops_cursor_before_1001st_value() {
 
     // The public composed validator must agree: the same malformed suffix
     // must yield the aggregated AliasCapExceeded(Queries) at exactly the
-    // position where the 1001st alias key ends (6889).
+    // position where the 1001st alias key ends (7633).
     let composed = validate_numeric_request_caps(&stream);
     if composed != expected {
         failures.push(format!(
@@ -135,14 +135,14 @@ fn alias_cap_stops_cursor_before_1001st_value() {
             outcome(&composed)
         ));
     }
-    if key_end != 6889 {
-        failures.push(format!("1001st key end: got {key_end}, expected 6889"));
+    if key_end != 7633 {
+        failures.push(format!("1001st key end: got {key_end}, expected 7633"));
     }
-    if stream.len() != 6886 + 3 + 1 + 64 * 8 {
+    if stream.len() != 7630 + 3 + 1 + 64 * 8 {
         failures.push(format!(
             "stream length: got {}, expected {}",
             stream.len(),
-            6886 + 3 + 1 + 64 * 8
+            7630 + 3 + 1 + 64 * 8
         ));
     }
 
