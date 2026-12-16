@@ -4,6 +4,7 @@
 // ForEach entry.
 // ============================================================================
 
+use shamir_query_builder::dict::FieldResolver;
 use shamir_query_types::batch::{BatchOp, BatchRequest, QueryEntry};
 use shamir_query_types::filter::{FilterValue, FnCall};
 use shamir_types::access::Actor;

@@ -10,9 +10,9 @@ use shamir_query_types::batch::{
     SubBatchOp,
 };
 use shamir_query_types::filter::{Filter, FilterValue, FnCall};
+use shamir_query_types::read::query_result::QueryResultValue;
 use shamir_query_types::read::{
-    BindingSlot, FieldId, FieldTarget, IdPath, NavStep, OpSlot, QueryResult, QueryResultValue,
-    ReadQuery,
+    BindingSlot, FieldId, FieldTarget, IdPath, NavStep, OpSlot, QueryResult, ReadQuery,
 };
 use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::write::InsertOp;

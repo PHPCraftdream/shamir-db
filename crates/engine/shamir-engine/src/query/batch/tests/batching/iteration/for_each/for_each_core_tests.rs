@@ -1,4 +1,4 @@
-use shamir_query_types::batch::{BatchLimits, BatchOp};
+use shamir_query_types::batch::{BatchLimits, BatchOp, TransactionStatus};
 use shamir_types::access::Actor;
 
 use super::super::support::{
@@ -252,7 +252,8 @@ async fn for_each_iteration_error_aborts_whole_tx_batch() {
         .as_ref()
         .expect("transactional batch must carry TransactionInfo");
     assert_eq!(
-        tx_info.status, "aborted",
+        tx_info.status,
+        TransactionStatus::Aborted,
         "a for_each iteration failure must abort the whole tx batch, not commit a partial prefix"
     );
 
@@ -357,7 +358,8 @@ async fn for_each_partial_iterations_roll_back_on_later_failure() {
         .as_ref()
         .expect("transactional batch must carry TransactionInfo");
     assert_eq!(
-        tx_info.status, "aborted",
+        tx_info.status,
+        TransactionStatus::Aborted,
         "iteration 1's math/mod div_by_zero failure must abort the whole tx batch"
     );
 
@@ -420,7 +422,8 @@ async fn for_each_all_iterations_succeed_commits_and_all_rows_visible() {
         .as_ref()
         .expect("transactional batch must carry TransactionInfo");
     assert_eq!(
-        tx_info.status, "committed",
+        tx_info.status,
+        TransactionStatus::Committed,
         "when every iteration succeeds, the outer tx must commit normally"
     );
 

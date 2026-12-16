@@ -3,7 +3,8 @@
 //! Covers: bind resolution, param injection, tx-in-tx guard,
 //! unbound_param error, and sub-batch atomicity.
 
-use shamir_query_types::batch::{BatchOp, RequestDurability};
+use shamir_query_builder::dict::FieldResolver;
+use shamir_query_types::batch::{BatchOp, RequestDurability, TransactionStatus};
 use shamir_types::access::Actor;
 
 use super::support::{
@@ -12,6 +13,7 @@ use super::support::{
     TxTestResolver,
 };
 use crate::query::batch::batch_execute::TEST_FAIL_SYNCED_FLUSH_DB;
+use crate::query::batch::execute_batch_unchecked as execute_batch;
 use crate::query::batch::execute_in_open_tx_unchecked as execute_in_open_tx;
 use crate::query::batch::open_interactive_tx;
 use crate::query::TableRef;
@@ -74,7 +76,8 @@ async fn transactional_child_sync_warning_is_in_nested_receipt() {
         .as_ref()
         .expect("committed child must carry a nested receipt");
     assert_eq!(
-        receipt.status, "committed",
+        receipt.status,
+        TransactionStatus::Committed,
         "the flushed commit stays committed even when the synced flush fails"
     );
     assert!(

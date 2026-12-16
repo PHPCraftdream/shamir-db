@@ -1,4 +1,4 @@
-use shamir_query_types::batch::{BatchOp, ForEachOp};
+use shamir_query_types::batch::{BatchOp, TransactionStatus};
 use shamir_types::access::Actor;
 
 use super::support::{
@@ -257,7 +257,8 @@ async fn for_each_plan_validate_runs_once_not_per_iteration_tx() {
         .as_ref()
         .expect("transactional batch must carry TransactionInfo");
     assert_eq!(
-        tx_info.status, "committed",
+        tx_info.status,
+        TransactionStatus::Committed,
         "all n iterations must succeed and the outer tx must commit"
     );
 

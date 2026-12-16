@@ -6,6 +6,7 @@
 // `SubBatchOp.bind: {B: FilterValue}`).
 // ============================================================================
 
+use shamir_query_builder::dict::FieldResolver;
 use shamir_query_types::batch::BatchOp;
 use shamir_types::access::Actor;
 
@@ -16,7 +17,7 @@ use shamir_query_types::read::{BindingSlot, OpSlot};
 
 use super::support::{
     batch_req, entry, entry_after, entry_silent, f_eq, insert_row_op, nav_field, nav_index, param,
-    qref, read_where, result, setup, setup_with_scalars, sub_batch_map, RowVal,
+    qref, read_where, result, setup, setup_with_scalars, sub_batch_entry, sub_batch_map, RowVal,
 };
 
 #[tokio::test]

@@ -17,6 +17,7 @@ use shamir_query_types::batch::{
     BatchResponse, VisibilityPendingReason, VisibilityState, VisibilityWait,
 };
 use shamir_query_types::read::{FieldId, OpSlot, QueryResult, QueryResultValue};
+use shamir_query_types::wire::{WireFault, WireFaultCode};
 use shamir_storage::error::{DbError, DbResult};
 use shamir_types::access::Actor;
 use shamir_types::types::common::new_map;
@@ -341,8 +342,9 @@ async fn implicit_durability_warning_keeps_pending_receipt() {
     let receipt = result(&response, 0).receipt.as_ref().unwrap();
     assert!(receipt.is_committed());
     // Known durability warning stays a typed receipt fault (never free text).
-    assert!(
-        receipt.error.is_some(),
+    assert_eq!(
+        receipt.error.as_ref().unwrap(),
+        &WireFault::code(WireFaultCode::Internal),
         "wal_durability must surface as a typed WireFault"
     );
     assert!(!receipt.is_visible());
