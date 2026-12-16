@@ -161,7 +161,7 @@ async fn write_pong(writer: &mut (impl AsyncWrite + Unpin), rid: u32) {
 
 fn empty_batch_response() -> BatchResponse {
     BatchResponse {
-        id: QueryValue::Null,
+        id: 0,
         results: TMap::default(),
         execution_plan: Vec::new(),
         edge_provenance: TMap::default(),

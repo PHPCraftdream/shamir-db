@@ -136,7 +136,7 @@ async fn end_to_end_receipts_feed_reconcile() {
     // BOTH repositories' results are present, so two observations are
     // really produced: w1 (main, pending 43) and w2 (hot, pending 44).
     results.insert(
-        "w1".to_string(),
+        shamir_query_types::read::OpSlot(0),
         shamir_query_types::read::QueryResult {
             receipt: Some(TransactionInfo::committed(7, 40, 43, true).with_visibility(
                 VisibilityState::Pending {
@@ -149,7 +149,7 @@ async fn end_to_end_receipts_feed_reconcile() {
         },
     );
     results.insert(
-        "w2".to_string(),
+        shamir_query_types::read::OpSlot(1),
         shamir_query_types::read::QueryResult {
             receipt: Some(TransactionInfo::committed(8, 40, 44, true).with_visibility(
                 VisibilityState::Pending {
@@ -162,7 +162,7 @@ async fn end_to_end_receipts_feed_reconcile() {
         },
     );
     let response = shamir_query_types::batch::BatchResponse {
-        id: QueryValue::Null,
+        id: 0,
         results,
         execution_plan: Vec::new(),
         edge_provenance: shamir_collections::TMap::default(),

@@ -40,7 +40,7 @@ pub(crate) fn splice_named_grant_values(
     }
     let mut patched = body.to_vec();
     for slot in slots {
-        let Some((start, len)) = value_span(&patched, &slot.alias) else {
+        let Some((start, len)) = value_span(&patched, slot.slot.0) else {
             continue;
         };
         let named = named_bytes(&slot.grant)?;
@@ -59,9 +59,9 @@ fn named_bytes(grant: &CheckedGrant) -> Result<Vec<u8>, ClientError> {
     rmp_serde::to_vec_named(&value).map_err(ClientError::Encode)
 }
 
-/// Offset and length of `results[alias].value` inside `body`; `None`
-/// when the batch root, the alias or the value slot is absent.
-fn value_span(body: &[u8], alias: &str) -> Option<(usize, usize)> {
+/// Offset and length of `results[slot].value` inside `body`; `None`
+/// when the batch root, the op slot or the value slot is absent.
+fn value_span(body: &[u8], slot: u64) -> Option<(usize, usize)> {
     let payload = root_payload(body)?;
     let batch_response = match map_member(payload, MemberKey::Id(0)).ok().flatten() {
         Some(inner) => inner,
@@ -70,7 +70,7 @@ fn value_span(body: &[u8], alias: &str) -> Option<(usize, usize)> {
     let results = map_member(batch_response, MemberKey::Id(BATCH_RESULTS_ID))
         .ok()
         .flatten()?;
-    let query_result = map_member(results, MemberKey::Str(alias)).ok().flatten()?;
+    let query_result = map_member(results, MemberKey::Id(slot)).ok().flatten()?;
     let value = map_member(query_result, MemberKey::Id(QUERY_VALUE_ID))
         .ok()
         .flatten()?;

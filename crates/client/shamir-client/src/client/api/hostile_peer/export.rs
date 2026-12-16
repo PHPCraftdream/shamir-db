@@ -24,6 +24,9 @@ use crate::error::ClientError;
 use crate::tests::schema_migration::harness::{bound, client_on, read_request, respond};
 
 const ALIAS: &str = "export_status";
+use shamir_query_types::read::OpSlot;
+const SLOT: OpSlot = OpSlot(0);
+const SLOT_OTHER: OpSlot = OpSlot(1);
 
 /// Server-faithful receipt fixture: every required field of the typed
 /// `ExportStatusReceipt` with serde field names (the server's encoder).
@@ -47,10 +50,10 @@ fn receipt_value() -> QueryValue {
 
 /// One-result direct-record batch response under `alias` (harness
 /// producer convention).
-fn batch_with(alias: &str, record: QueryRecord) -> DbResponse {
+fn batch_with(slot: shamir_query_types::read::OpSlot, record: QueryRecord) -> DbResponse {
     let mut results = shamir_collections::new_map();
     results.insert(
-        alias.to_string(),
+        slot,
         QueryResult {
             records: vec![record],
             ..QueryResult::default()
@@ -58,7 +61,7 @@ fn batch_with(alias: &str, record: QueryRecord) -> DbResponse {
     );
     DbResponse::Batch {
         response: BatchResponse {
-            id: QueryValue::Null,
+            id: 0,
             results,
             execution_plan: Vec::new(),
             edge_provenance: shamir_collections::new_map(),
@@ -69,10 +72,10 @@ fn batch_with(alias: &str, record: QueryRecord) -> DbResponse {
     }
 }
 
-fn typed_batch_with(alias: &str, reply: TypedReplyDto) -> DbResponse {
+fn typed_batch_with(slot: shamir_query_types::read::OpSlot, reply: TypedReplyDto) -> DbResponse {
     let mut results = shamir_collections::new_map();
     results.insert(
-        alias.to_string(),
+        slot,
         QueryResult {
             records: vec![QueryRecord::TypedReply(reply)],
             ..QueryResult::default()
@@ -80,7 +83,7 @@ fn typed_batch_with(alias: &str, reply: TypedReplyDto) -> DbResponse {
     );
     DbResponse::Batch {
         response: BatchResponse {
-            id: QueryValue::Null,
+            id: 0,
             results,
             execution_plan: Vec::new(),
             edge_provenance: shamir_collections::new_map(),
@@ -122,9 +125,13 @@ async fn scripted_status_with_codec(
             panic!("expected DbRequest::Execute, got {request:?}")
         };
         assert_eq!(batch.queries.len(), 1, "single-op export batch");
-        let (alias, entry): (&String, &QueryEntry) =
+        let (slot, entry): (&shamir_query_types::read::OpSlot, &QueryEntry) =
             batch.queries.iter().next().expect("one query entry");
-        assert_eq!(alias, ALIAS, "client must send the documented alias");
+        assert_eq!(
+            *slot,
+            shamir_query_types::read::OpSlot(0),
+            "the single op is assigned slot 0"
+        );
         assert!(
             matches!(&entry.op, BatchOp::ExportStatus(_)),
             "expected a typed ExportStatus op, got {:?}",
@@ -149,7 +156,7 @@ async fn scripted_status_with_codec(
 #[tokio::test]
 async fn valid_receipt_is_accepted() {
     let receipt = scripted_status(typed_batch_with(
-        ALIAS,
+        SLOT,
         TypedReplyDto::ExportStatusReceipt(ExportStatusReceipt {
             export_id: "job-1".into(),
             phase: ExportPhase::Exporting,
@@ -183,12 +190,15 @@ async fn missing_alias_is_exact_static_refusal() {
             artifact_name: None,
             failure: None,
         }));
-    let err = scripted_status(batch_with("other_alias", valid_reply))
+    let err = scripted_status(batch_with(SLOT_OTHER, valid_reply))
         .await
-        .expect_err("missing alias must refuse");
+        .expect_err("missing slot must refuse");
     match err {
         ClientError::Protocol(message) => {
-            assert_eq!(message, "export_status result missing from batch response");
+            assert_eq!(
+                message,
+                "op slot 0 (export_status) result missing from batch response"
+            );
         }
         other => panic!("expected Protocol, got {other}"),
     }
@@ -197,7 +207,7 @@ async fn missing_alias_is_exact_static_refusal() {
 #[tokio::test]
 async fn extra_result_alias_is_exact_static_refusal() {
     let mut reply = batch_with(
-        ALIAS,
+        SLOT,
         QueryRecord::TypedReply(TypedReplyDto::ExportStatusReceipt(ExportStatusReceipt {
             export_id: "job-1".into(),
             phase: ExportPhase::Exporting,
@@ -213,10 +223,10 @@ async fn extra_result_alias_is_exact_static_refusal() {
     };
     response
         .results
-        .insert(String::from("sneaky"), QueryResult::default());
+        .insert(shamir_query_types::read::OpSlot(1), QueryResult::default());
     let err = scripted_status(reply)
         .await
-        .expect_err("extra alias must refuse");
+        .expect_err("extra slot must refuse");
     match err {
         ClientError::Protocol(message) => {
             assert_eq!(
@@ -231,7 +241,7 @@ async fn extra_result_alias_is_exact_static_refusal() {
 #[tokio::test]
 async fn two_records_are_exact_static_refusal() {
     let mut reply = batch_with(
-        ALIAS,
+        SLOT,
         QueryRecord::TypedReply(TypedReplyDto::ExportStatusReceipt(ExportStatusReceipt {
             export_id: "job-1".into(),
             phase: ExportPhase::Exporting,
@@ -245,7 +255,10 @@ async fn two_records_are_exact_static_refusal() {
     let DbResponse::Batch { response } = &mut reply else {
         panic!("fixture is a batch")
     };
-    let result = response.results.get_mut(ALIAS).expect("seeded result");
+    let result = response
+        .results
+        .get_mut(&shamir_query_types::read::OpSlot(0))
+        .expect("seeded result");
     result
         .records
         .push(QueryRecord::TypedReply(TypedReplyDto::ExportStatusReceipt(
@@ -273,7 +286,7 @@ async fn two_records_are_exact_static_refusal() {
 #[tokio::test]
 async fn non_direct_record_is_exact_static_refusal() {
     let err = scripted_status(batch_with(
-        ALIAS,
+        SLOT,
         QueryRecord::IdBytes(serde_bytes::ByteBuf::from(Vec::new())),
     ))
     .await
@@ -292,7 +305,7 @@ async fn non_direct_record_is_exact_static_refusal() {
 #[tokio::test]
 async fn non_map_direct_record_is_exact_static_refusal() {
     let err = scripted_status_with_codec(
-        batch_with(ALIAS, QueryRecord::Direct(QueryValue::Int(1))),
+        batch_with(SLOT, QueryRecord::Direct(QueryValue::Int(1))),
         BodyCodec::Named,
     )
     .await
@@ -314,7 +327,7 @@ async fn wrong_shaped_map_is_exact_static_decode_refusal() {
     };
     map.insert(String::from("smuggled"), QueryValue::Str(String::from("x")));
     let err = scripted_status_with_codec(
-        batch_with(ALIAS, QueryRecord::Direct(hostile)),
+        batch_with(SLOT, QueryRecord::Direct(hostile)),
         BodyCodec::Named,
     )
     .await
@@ -335,7 +348,7 @@ async fn missing_required_field_is_exact_static_decode_refusal() {
     };
     payload.shift_remove("phase");
     let err = scripted_status_with_codec(
-        batch_with(ALIAS, QueryRecord::Direct(malformed_payload)),
+        batch_with(SLOT, QueryRecord::Direct(malformed_payload)),
         BodyCodec::Named,
     )
     .await

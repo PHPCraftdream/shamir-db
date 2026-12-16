@@ -14,7 +14,7 @@ use shamir_collections::new_map;
 use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope};
 use shamir_query_builder::batch::Batch;
 use shamir_query_types::batch::{BatchOp, BatchResponse};
-use shamir_query_types::read::{QueryRecord, QueryResult};
+use shamir_query_types::read::{OpSlot, QueryRecord, QueryResult};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use shamir_transport_tcp::framing::{read_frame, write_frame, MAX_FRAME_SIZE_DEFAULT};
@@ -54,7 +54,7 @@ async fn rv_client_4beb304c_real_dump_retry_after_protocol_error() {
             let mut results = new_map();
             results.insert(alias, result);
             let response = BatchResponse {
-                id: Value::Null,
+                id: 0,
                 results,
                 execution_plan: Vec::new(),
                 edge_provenance: new_map(),
@@ -108,9 +108,9 @@ async fn rv_client_2b10814d_real_touch_rejects_omitted_name() {
         let mut result = QueryResult::default();
         result.records.push(QueryRecord::Direct(Value::Map(fields)));
         let mut results = new_map();
-        results.insert("_ic_touch".to_string(), result);
+        results.insert(OpSlot(0), result);
         let response = BatchResponse {
-            id: Value::Null,
+            id: 0,
             results,
             execution_plan: Vec::new(),
             edge_provenance: new_map(),
@@ -185,7 +185,7 @@ async fn rv_client_3594376f_real_sparse_touch_does_not_advance_refresh_cursor() 
             let mut results = new_map();
             results.insert(alias, result);
             let response = BatchResponse {
-                id: Value::Null,
+                id: 0,
                 results,
                 execution_plan: Vec::new(),
                 edge_provenance: new_map(),
@@ -246,7 +246,7 @@ async fn rv_client_f2bd01c0_real_execute_with_touch_deinterns_by_repo() {
             shamir_query_types::batch::ResultEncoding::Id
         );
         let mut results = new_map();
-        for (alias, id_value) in [("a", 1), ("b", 2)] {
+        for (slot, id_value) in [(0u64, 1), (1, 2)] {
             let bytes = shamir_types::codecs::interned::query_value_to_storage_bytes(
                 &mpack!({ "7": @(Value::Int(id_value)) }),
                 &|name| {
@@ -266,10 +266,10 @@ async fn rv_client_f2bd01c0_real_execute_with_touch_deinterns_by_repo() {
                 .push(shamir_query_types::read::QueryRecord::IdBytes(
                     serde_bytes::ByteBuf::from(bytes.to_vec()),
                 ));
-            results.insert(alias.to_string(), result);
+            results.insert(OpSlot(slot), result);
         }
         let response = BatchResponse {
-            id: Value::Null,
+            id: 0,
             results,
             execution_plan: Vec::new(),
             edge_provenance: new_map(),
@@ -296,8 +296,8 @@ async fn rv_client_f2bd01c0_real_execute_with_touch_deinterns_by_repo() {
         .execute_with_touch("ic", batch.build())
         .await
         .unwrap();
-    let row_a = response.results.get("a").unwrap().records[0].as_value();
-    let row_b = response.results.get("b").unwrap().records[0].as_value();
+    let row_a = response.results.get(&OpSlot(0)).unwrap().records[0].as_value();
+    let row_b = response.results.get(&OpSlot(1)).unwrap().records[0].as_value();
     assert_eq!(row_a.get("alpha"), Some(&Value::Int(1)));
     assert_eq!(row_b.get("beta"), Some(&Value::Int(2)));
     drop(client);
@@ -346,11 +346,11 @@ async fn rv_client_2f6c51ab_real_execute_with_touch_onconflict_no_touch_no_id_en
                     op.on_conflict.is_some(),
                     "expected the on_conflict insert op"
                 );
-                assert!(
-                    op.records_idmsgpack.is_empty(),
-                    "on_conflict record must stay on values"
+                assert_eq!(
+                    op.records_idmsgpack.len(),
+                    1,
+                    "the conflict candidate row is lowered by the builder"
                 );
-                assert_eq!(op.values.len(), 1);
                 // Name-keyed response row, as the legacy default path returns.
                 let mut row = new_map();
                 row.insert("sku".to_string(), Value::Str("x".into()));
@@ -358,9 +358,9 @@ async fn rv_client_2f6c51ab_real_execute_with_touch_onconflict_no_touch_no_id_en
                 let mut result = QueryResult::default();
                 result.records.push(QueryRecord::Direct(Value::Map(row)));
                 let mut results = new_map();
-                results.insert("a".to_string(), result);
+                results.insert(OpSlot(0), result);
                 let response = BatchResponse {
-                    id: Value::Null,
+                    id: 0,
                     results,
                     execution_plan: Vec::new(),
                     edge_provenance: new_map(),
@@ -389,7 +389,7 @@ async fn rv_client_2f6c51ab_real_execute_with_touch_onconflict_no_touch_no_id_en
         .execute_with_touch("ic", batch.build())
         .await
         .unwrap();
-    let row = response.results.get("a").unwrap().records[0].as_value();
+    let row = response.results.get(&OpSlot(0)).unwrap().records[0].as_value();
     assert_eq!(row.get("sku"), Some(&Value::Str("x".into())));
     assert_eq!(row.get("_id"), Some(&Value::Str("row-1".into())));
     drop(client);
@@ -434,11 +434,10 @@ async fn rv_client_caller_id_onconflict_preserves_encoding_without_touch() {
             })
             .expect("expected on_conflict insert");
         assert!(op.on_conflict.is_some());
-        assert!(op.records_idmsgpack.is_empty());
-        assert_eq!(op.values.len(), 1);
+        assert_eq!(op.records_idmsgpack.len(), 1);
 
         let response = BatchResponse {
-            id: Value::Null,
+            id: 0,
             results: new_map(),
             execution_plan: Vec::new(),
             edge_provenance: new_map(),
@@ -538,7 +537,7 @@ async fn rv_client_47644b74_concurrent_cold_dump_single_fetch() {
             let mut results = new_map();
             results.insert(alias, result);
             let response = BatchResponse {
-                id: Value::Null,
+                id: 0,
                 results,
                 execution_plan: Vec::new(),
                 edge_provenance: new_map(),

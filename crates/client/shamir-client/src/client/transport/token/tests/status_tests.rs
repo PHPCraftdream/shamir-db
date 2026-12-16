@@ -30,8 +30,9 @@ struct LoginErrorBodySer {
 
 fn error_body() -> Vec<u8> {
     encode(&DbResponse::Error {
-        code: "token_read_only".into(),
-        message: "token is read-only".into(),
+        fault: Box::new(shamir_query_types::wire::WireFault::code(
+            shamir_query_types::wire::WireFaultCode::AccessDenied,
+        )),
     })
 }
 
@@ -93,8 +94,8 @@ fn bad_request_and_forbidden_with_error_body_map_to_db() {
     for status in [400, 403] {
         match map_reply(reply(status, error_body())).unwrap_err() {
             ClientError::Db { code, message } => {
-                assert_eq!(code, "token_read_only");
-                assert_eq!(message, "token is read-only");
+                assert_eq!(code, "access_denied");
+                assert_eq!(message, "");
             }
             other => panic!("unexpected error: {other}"),
         }
@@ -181,7 +182,7 @@ fn ping_failures_follow_the_table() {
         Some(Duration::from_secs(3)),
     );
     match map_ping_reply(reply(403, error_body())).unwrap_err() {
-        ClientError::Db { code, .. } => assert_eq!(code, "token_read_only"),
+        ClientError::Db { code, .. } => assert_eq!(code, "access_denied"),
         other => panic!("unexpected error: {other}"),
     }
 }

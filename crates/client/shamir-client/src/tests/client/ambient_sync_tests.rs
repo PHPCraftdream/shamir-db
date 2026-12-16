@@ -28,7 +28,10 @@ async fn rv_client_1c219006_v1_execution_does_not_create_cache_keys() {
     let (client_to_server, mut server_reader) = tokio::io::duplex(64 * 1024);
     let (_server_to_client, client_reader) = tokio::io::duplex(64 * 1024);
     let mut batch = Batch::new();
-    batch.query("read", shamir_query_builder::Query::from("items"));
+    batch.query(
+        "read",
+        shamir_query_builder::Query::from("items").unwrap_build(),
+    );
     let client = Client::for_test(
         client_reader,
         client_to_server,
@@ -66,10 +69,13 @@ async fn rv_client_1c219006_v2_execution_advertises_cold_epoch() {
     let (client_to_server, mut server_reader) = tokio::io::duplex(64 * 1024);
     let (_server_to_client, client_reader) = tokio::io::duplex(64 * 1024);
     let mut batch = Batch::new();
-    batch.query("read", shamir_query_builder::Query::from("items"));
+    batch.query(
+        "read",
+        shamir_query_builder::Query::from("items").unwrap_build(),
+    );
     batch.query(
         "other",
-        shamir_query_builder::Query::with_repo("explicit-other", "items"),
+        shamir_query_builder::Query::with_repo("explicit-other", "items").unwrap_build(),
     );
     let client = Client::for_test(
         client_reader,

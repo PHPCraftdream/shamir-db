@@ -20,11 +20,12 @@ use shamir_collections::{new_map, TMap};
 use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope};
 use shamir_query_types::batch::{BatchOp, BatchRequest, BatchResponse, QueryEntry, ResultEncoding};
 use shamir_query_types::filter::{Filter, FilterValue};
-use shamir_query_types::read::{QueryResult, ReadQuery, Select, Temporal};
+use shamir_query_types::read::{
+    FieldId, FieldTarget, IdPath, OpSlot, QueryResult, ReadQuery, RefStep, Select, Temporal,
+};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use shamir_transport_tcp::framing::{read_frame, write_frame, MAX_FRAME_SIZE_DEFAULT};
-use shamir_types::types::value::QueryValue;
 use std::time::Duration;
 use tokio::io::{duplex, split, AsyncReadExt};
 
@@ -36,12 +37,12 @@ const SEND_BUDGET: Duration = Duration::from_secs(30);
 use crate::client::LifecycleHooks;
 use crate::Client;
 
-fn read_op(field: &str, value: FilterValue) -> BatchOp {
+fn read_op(field: u64, value: FilterValue) -> BatchOp {
     BatchOp::Read(ReadQuery {
         from: shamir_query_types::TableRef::new("t"),
         select: Select::all(),
         r#where: Some(Filter::Eq {
-            field: vec![field.to_string()],
+            field: FieldTarget::Source(IdPath::new(vec![FieldId::new(field).unwrap()]).unwrap()),
             value,
         }),
         group_by: None,
@@ -56,11 +57,11 @@ fn read_op(field: &str, value: FilterValue) -> BatchOp {
 
 /// Read-only batch with a single aliased query under `result_encoding`.
 fn read_batch(encoding: ResultEncoding, where_value: FilterValue) -> BatchRequest {
-    let mut queries: TMap<String, QueryEntry> = TMap::default();
+    let mut queries: TMap<OpSlot, QueryEntry> = TMap::default();
     queries.insert(
-        "q".to_string(),
+        OpSlot(0),
         QueryEntry {
-            op: read_op("name", where_value),
+            op: read_op(1, where_value),
             return_result: true,
             after: Vec::new(),
             when: None,
@@ -68,7 +69,7 @@ fn read_batch(encoding: ResultEncoding, where_value: FilterValue) -> BatchReques
         },
     );
     BatchRequest {
-        id: QueryValue::Null,
+        id: 0,
         name: None,
         transactional: false,
         isolation: None,
@@ -101,11 +102,11 @@ fn client_over_duplex() -> (
 }
 
 /// Craft a minimal valid empty `BatchResponse` the client parser accepts.
-fn empty_batch_response(alias: &str) -> BatchResponse {
+fn empty_batch_response(slot: OpSlot) -> BatchResponse {
     let mut results = new_map();
-    results.insert(alias.to_string(), QueryResult::default());
+    results.insert(slot, QueryResult::default());
     BatchResponse {
-        id: QueryValue::Null,
+        id: 0,
         results,
         execution_plan: Vec::new(),
         edge_provenance: new_map(),
@@ -142,8 +143,10 @@ async fn rv_client_5212ed16_id_encoding_with_refs_is_rejected_before_send() {
     let batch = read_batch(
         ResultEncoding::Id,
         FilterValue::QueryRef {
-            alias: "dep".into(),
-            path: None,
+            reference: RefStep {
+                op: OpSlot(0),
+                steps: Vec::new(),
+            },
         },
     );
     // No-hang revert oracle: without the guard the client awaits a reply forever.
@@ -153,7 +156,7 @@ async fn rv_client_5212ed16_id_encoding_with_refs_is_rejected_before_send() {
         .expect_err("ref-bearing Id encoding must be rejected");
     match err {
         crate::error::ClientError::IdEncodingWithRefs { alias } => {
-            assert_eq!(alias, "q", "error must name the ref-bearing alias");
+            assert_eq!(alias, "op slot 0", "error must name the ref-bearing slot");
         }
         other => panic!("expected IdEncodingWithRefs, got {other:?}"),
     }
@@ -187,7 +190,7 @@ async fn rv_client_5212ed16_id_encoding_without_refs_is_sent_unchanged() {
             ResultEncoding::Id,
             "caller-supplied Id encoding without refs must be sent unchanged"
         );
-        let response = empty_batch_response("q");
+        let response = empty_batch_response(OpSlot(0));
         let payload = wire_encode(&DbResponse::Batch { response }).expect("encode response");
         let bytes = ResponseEnvelope::ok(env.request_id, payload)
             .to_msgpack()
@@ -231,7 +234,7 @@ async fn rv_client_5212ed16_refs_with_name_encoding_stay_name() {
             ResultEncoding::Name,
             "a Name-encoded ref-bearing batch must keep Name on the wire"
         );
-        let response = empty_batch_response("q");
+        let response = empty_batch_response(OpSlot(0));
         let payload = wire_encode(&DbResponse::Batch { response }).expect("encode response");
         let bytes = ResponseEnvelope::ok(env.request_id, payload)
             .to_msgpack()
@@ -242,8 +245,10 @@ async fn rv_client_5212ed16_refs_with_name_encoding_stay_name() {
     let batch = read_batch(
         ResultEncoding::Name,
         FilterValue::QueryRef {
-            alias: "dep".into(),
-            path: None,
+            reference: RefStep {
+                op: OpSlot(0),
+                steps: Vec::new(),
+            },
         },
     );
     client
@@ -283,15 +288,17 @@ async fn rv_client_5212ed16_id_refs_write_batch_with_uncached_fields_never_touch
 
     // TMap = IndexMap: insertion order is deterministic, so the ref-bearing
     // read inserted FIRST is the alias the guard names.
-    let mut queries: TMap<String, QueryEntry> = TMap::default();
+    let mut queries: TMap<OpSlot, QueryEntry> = TMap::default();
     queries.insert(
-        "refq".to_string(),
+        OpSlot(0),
         QueryEntry {
             op: read_op(
-                "name",
+                1,
                 FilterValue::QueryRef {
-                    alias: "dep".into(),
-                    path: None,
+                    reference: RefStep {
+                        op: OpSlot(1),
+                        steps: Vec::new(),
+                    },
                 },
             ),
             return_result: true,
@@ -300,24 +307,13 @@ async fn rv_client_5212ed16_id_refs_write_batch_with_uncached_fields_never_touch
             abort_on_skip: false,
         },
     );
-    let mut record: TMap<String, QueryValue> = TMap::default();
-    record.insert(
-        "brand_new_field_a".to_string(),
-        QueryValue::Str("x".to_string()),
-    );
-    record.insert(
-        "brand_new_field_b".to_string(),
-        QueryValue::Str("y".to_string()),
-    );
     queries.insert(
-        "ins".to_string(),
+        OpSlot(1),
         QueryEntry {
             op: BatchOp::Insert(shamir_query_types::write::InsertOp {
                 insert_into: shamir_query_types::TableRef::new("t"),
-                values: vec![QueryValue::Map(record)],
                 records_idmsgpack: Vec::new(),
                 select: None,
-
                 on_conflict: None,
             }),
             return_result: true,
@@ -327,7 +323,7 @@ async fn rv_client_5212ed16_id_refs_write_batch_with_uncached_fields_never_touch
         },
     );
     let batch = BatchRequest {
-        id: QueryValue::Null,
+        id: 0,
         name: None,
         transactional: false,
         isolation: None,
@@ -351,8 +347,8 @@ async fn rv_client_5212ed16_id_refs_write_batch_with_uncached_fields_never_touch
     match err {
         crate::error::ClientError::IdEncodingWithRefs { alias } => {
             assert_eq!(
-                alias, "refq",
-                "error must name the FIRST ref-bearing alias (TMap insertion order)"
+                alias, "op slot 0",
+                "error must name the FIRST ref-bearing slot (TMap insertion order)"
             );
         }
         other => panic!("expected IdEncodingWithRefs, got {other:?}"),

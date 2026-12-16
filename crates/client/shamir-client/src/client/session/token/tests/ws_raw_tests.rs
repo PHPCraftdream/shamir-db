@@ -314,7 +314,7 @@ async fn numeric_ping_ws_message_bytes_are_exact() {
 async fn named_batch_frame_bytes_pin() {
     let (client, mut server) = ws_client(BodyCodec::Named).await;
     let mut batch = Batch::new();
-    batch.query("u", Query::from("users"));
+    batch.query("u", Query::from("users").unwrap_build());
     let request = DbRequest::Execute {
         query_version: 0,
         db: "db".to_string(),

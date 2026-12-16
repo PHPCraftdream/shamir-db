@@ -13,22 +13,20 @@
 //! Full dumps and ambient deltas establish completeness; touches add sparse mappings.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use serde::Deserialize;
-use serde_bytes::ByteBuf;
 use shamir_collections::TFxMap;
-use shamir_query_builder::batch::Batch;
+use shamir_query_builder::batch::{Batch, Handle};
 use shamir_query_builder::ddl;
 use shamir_query_types::batch::{BatchOp, BatchRequest, BatchResponse, QueryEntry, ResultEncoding};
 use shamir_query_types::filter::{Filter, FilterValue};
-use shamir_query_types::read::{QueryRecord, QueryResult};
-use shamir_query_types::write::{DeleteOp, InsertOp, SetOp, UpdateOp};
-use shamir_types::codecs::interned::{query_value_to_storage_bytes, record_view_deintern_with};
-use shamir_types::core::interner::InternerKey;
+use shamir_query_types::read::{OpSlot, QueryRecord, QueryResult};
+use shamir_query_types::write::{DeleteOp, UpdateOp};
+use shamir_types::codecs::interned::record_view_deintern_with;
 use shamir_types::record_view::{RecordValue, RecordView};
-use shamir_types::types::value::{InnerValue, QueryValue, Value};
+use shamir_types::types::value::{InnerValue, QueryValue};
 
 use crate::error::{client_batch_error, ClientError};
 use crate::Client;
@@ -70,17 +68,14 @@ struct TouchPayload {
 /// path for admin ops); `Cow::Owned` for the `Encoded` / `Inserted` variants.
 fn first_record_value<'a>(
     resp: &'a BatchResponse,
-    alias: &str,
+    slot: OpSlot,
 ) -> Result<Cow<'a, QueryValue>, ClientError> {
-    let result = resp.results.get(alias).ok_or_else(|| {
-        ClientError::Protocol(format!(
-            "interner admin op: missing result for alias '{alias}'"
-        ))
+    let label = format!("op slot {}", slot.0);
+    let result = resp.results.get(&slot).ok_or_else(|| {
+        ClientError::Protocol(format!("interner admin op: missing result for {label}"))
     })?;
     result.records.first().map(|r| r.as_value()).ok_or_else(|| {
-        ClientError::Protocol(format!(
-            "interner admin op: empty records for alias '{alias}'"
-        ))
+        ClientError::Protocol(format!("interner admin op: empty records for {label}"))
     })
 }
 
@@ -189,13 +184,14 @@ impl Client {
             let db = db.to_string();
             let repo = repo.to_string();
             async move {
-                let alias = "_ic_dump";
+                let fm = fm.clone();
                 let mut batch = Batch::new();
-                batch.op(alias, ddl::interner_dump().repo(&repo));
+                let handle: Handle = batch.op("_ic_dump", ddl::interner_dump().repo(&repo));
+                let slot = OpSlot(handle.slot());
                 let req = batch.try_build().map_err(client_batch_error)?;
                 match self.execute(&db, req).await {
-                    Ok(resp) => match first_record_value(&resp, alias)
-                        .and_then(|v| parse_dump_payload(&v, alias))
+                    Ok(resp) => match first_record_value(&resp, slot)
+                        .and_then(|v| parse_dump_payload(&v, "_ic_dump"))
                     {
                         Ok(payload) => {
                             for (id, name) in &payload.entries {
@@ -219,14 +215,14 @@ impl Client {
     pub async fn refresh_repo(&self, db: &str, repo: &str) -> Result<(), ClientError> {
         let fm = self.interner_cache().get_or_create(db, repo);
         let epoch = fm.epoch();
-        let alias = "_ic_refresh";
         let mut batch = Batch::new();
-        batch.op(alias, ddl::interner_dump().repo(repo).since(epoch));
+        let handle: Handle = batch.op("_ic_refresh", ddl::interner_dump().repo(repo).since(epoch));
+        let slot = OpSlot(handle.slot());
         let resp = self
             .execute(db, batch.try_build().map_err(client_batch_error)?)
             .await?;
-        let payload_value = first_record_value(&resp, alias)?;
-        let payload = parse_dump_payload(&payload_value, alias)?;
+        let payload_value = first_record_value(&resp, slot)?;
+        let payload = parse_dump_payload(&payload_value, "_ic_refresh")?;
         for (id, name) in &payload.entries {
             fm.insert_entry(name, *id);
         }
@@ -257,17 +253,17 @@ impl Client {
                 .filter_map(|n| fm.id_of(n).map(|id| (n.to_string(), id)))
                 .collect());
         }
-        let alias = "_ic_touch";
         let mut batch = Batch::new();
-        batch.op(
-            alias,
+        let handle: Handle = batch.op(
+            "_ic_touch",
             ddl::interner_touch(unknown.iter().cloned()).repo(repo),
         );
+        let slot = OpSlot(handle.slot());
         let resp = self
             .execute(db, batch.try_build().map_err(client_batch_error)?)
             .await?;
-        let payload_value = first_record_value(&resp, alias)?;
-        let payload = parse_touch_payload(&payload_value, alias)?;
+        let payload_value = first_record_value(&resp, slot)?;
+        let payload = parse_touch_payload(&payload_value, "_ic_touch")?;
         // Cache all received pairs without moving the completeness watermark.
         for (name, id) in &payload.mappings {
             fm.insert_sparse_entry(name, *id);
@@ -371,211 +367,47 @@ impl Client {
         // insertion order is deterministic). We never rewrite the
         // caller's explicit encoding.
         if batch.result_encoding == ResultEncoding::Id {
-            if let Some((alias, _)) = batch
+            if let Some((slot, _)) = batch
                 .queries
                 .iter()
                 .find(|(_, entry)| query_entry_has_refs(entry))
             {
                 return Err(ClientError::IdEncodingWithRefs {
-                    alias: alias.clone(),
+                    alias: format!("op slot {}", slot.0),
                 });
             }
         }
 
-        let mut result_repos: TFxMap<String, String> = TFxMap::default();
-        for (alias, entry) in &batch.queries {
+        // Track source repos per assigned op slot; row decoding must not
+        // probe peers. Field plans are lowered by the builder against its
+        // pinned dictionary (records travel as id-keyed storage bytes in
+        // `InsertOp.records_idmsgpack`), so there are no spellings left to
+        // pre-touch here — explicit pre-registration stays available via
+        // [`Client::touch_fields`].
+        let mut result_repos: TFxMap<u64, String> = TFxMap::default();
+        for (slot, entry) in &batch.queries {
             if let Some(table) = entry.op.table_ref() {
-                result_repos.insert(alias.clone(), table.repo.clone());
+                result_repos.insert(slot.0, table.repo.clone());
             }
         }
 
-        // Field names are pre-touched per repo; preserve result alias provenance.
-        let mut per_repo: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-        for entry in batch.queries.values() {
-            collect_field_names(&entry.op, &mut per_repo);
+        // Request id-keyed result rows ONLY when the batch has no
+        // cross-query references (see `batch_has_refs` / `batch_has_conflict_insert`):
+        // ref-bearing and on-conflict batches keep the Name encoding so
+        // their rows stay resolvable, and any stray IdBytes row is still
+        // de-interned transparently by `deintern_response`.
+        if self.server_query_version() >= 2
+            && !batch_has_refs(&batch)
+            && !batch_has_conflict_insert(&batch)
+        {
+            batch.result_encoding = ResultEncoding::Id;
         }
 
-        // Touch each repo's unknown fields; warm cache adds no roundtrip.
-        for (repo, names) in per_repo {
-            let refs: Vec<&str> = names.into_iter().collect();
-            if !refs.is_empty() {
-                self.touch_fields(db, repo, &refs).await?;
-            }
-        }
-
-        // v2 id-keyed write path: encode fully-literal INSERT records into
-        // records_idmsgpack and request Id result encoding for transparent
-        // server-side pass-through. v1 path: send batch unchanged.
-        if self.server_query_version() >= 2 {
-            // (The P1 Id-encoding guard above runs unconditionally at the top
-            // of this function, before any network activity.)
-            for entry in batch.queries.values_mut() {
-                if let BatchOp::Insert(ref mut op) = entry.op {
-                    // An insert with `on_conflict` must stay on `values`: the
-                    // server has to read the target fields of every record to
-                    // resolve the conflict, which it cannot do from
-                    // pass-through storage bytes.
-                    if op.on_conflict.is_some() {
-                        continue;
-                    }
-                    let fm = self
-                        .interner_cache()
-                        .get_or_create(db, &op.insert_into.repo);
-                    // Drain values, separating literal records from records that
-                    // carry an executable operand marker.
-                    // Literal records → records_idmsgpack (id-keyed storage bytes).
-                    // Marker records → remain on values (server-side resolution required).
-                    let mut remaining: Vec<QueryValue> = Vec::with_capacity(op.values.len());
-                    for qv in op.values.drain(..) {
-                        if qv_has_operand_marker(&qv) {
-                            remaining.push(qv);
-                        } else {
-                            // §9.4: fm.id_of(name) — name is an opaque STRING,
-                            // never parsed as a number.
-                            let bytes = encode_record_idmsgpack(&qv, &fm)?;
-                            op.records_idmsgpack.push(ByteBuf::from(bytes));
-                        }
-                    }
-                    op.values = remaining;
-                }
-            }
-            // Request id-keyed result rows ONLY when the batch has no
-            // cross-query references. Finding 1.4: a batch carrying a `$query`
-            // / `$param` ref or a sub-batch relies on the server's INTERMEDIATE
-            // results staying name-keyed — under `ResultEncoding::Id` those
-            // intermediates become opaque `QueryRecord::IdBytes` rows whose
-            // `as_value()` is `Null`, so ref path-resolution (`@dep[i].field`)
-            // silently breaks (proven by
-            // `shamir-engine … query_ref_does_not_resolve_under_id_encoding`).
-            // This mirrors the TS client's `batchHasRefs` guard — keeping the
-            // two clients aligned on the smart-write path.
-            //
-            // #2196: a batch containing ANY `on_conflict` insert also keeps
-            // name-keyed (`Name`) result encoding. On-conflict rows stay on
-            // `values`, so such batches mix server-resolved rows with
-            // pass-through rows; under `ResultEncoding::Id` the serializer
-            // rebuilds returned `InsertedRecord`s from `fields` only (dropping
-            // the separate `rec.id`), which would lose `_id` on the
-            // get-or-create response. Disabling smart Id encoding for the
-            // WHOLE batch keeps mixed results coherent; any stray IdBytes row
-            // is still de-interned transparently by `deintern_response`.
-            if !batch_has_refs(&batch) && !batch_has_conflict_insert(&batch) {
-                batch.result_encoding = ResultEncoding::Id;
-            }
-        }
-
-        // Track source repos per alias; row decoding must not probe peers.
+        // Track source repos per slot; row decoding must not probe peers.
         let response = self.execute(db, batch).await?;
 
         // De-intern using the dictionary associated with each result alias.
         deintern_response(self, db, response, &result_repos).await
-    }
-}
-
-/// Walk a single `BatchOp`, collecting field names that appear as top-level
-/// map keys of insert/upsert/update record values, grouped by repo.
-///
-/// Recurses into nested `Value::Map`s so that a record like
-/// `{ "profile": { "age": 30 } }` registers both "profile" and "age". The
-/// repo is read from the op's table-ref.
-fn collect_field_names<'a>(op: &'a BatchOp, out: &mut BTreeMap<&'a str, BTreeSet<&'a str>>) {
-    let (repo, values): (&str, Vec<&QueryValue>) = match op {
-        BatchOp::Insert(InsertOp {
-            insert_into,
-            values,
-            on_conflict,
-            ..
-        }) => {
-            // #2196: an `on_conflict` (get-or-create) insert must stay on
-            // `values` (the server has to read the target fields to resolve
-            // the conflict) and is NEVER pre-touched: its conflict candidate
-            // may carry brand-new field names that would otherwise receive a
-            // persisted interner touch before any server write confirmed the
-            // row. Skip the whole op from the touch-name walk.
-            if on_conflict.is_some() {
-                return;
-            }
-            (insert_into.repo.as_str(), values.iter().collect())
-        }
-        BatchOp::Set(SetOp { set, key, value }) => {
-            // Upsert: both the key map and the value map contribute field names.
-            (set.repo.as_str(), vec![key, value])
-        }
-        BatchOp::Update(UpdateOp { update, set, .. }) => (update.repo.as_str(), vec![set]),
-        _ => return,
-    };
-    if values.is_empty() {
-        return;
-    }
-    let bucket = out.entry(repo).or_default();
-    for v in values {
-        collect_map_keys(v, bucket);
-    }
-}
-
-/// Recursively collect map keys from a `Value::Map` (and its nested maps).
-fn collect_map_keys<'a>(v: &'a QueryValue, out: &mut BTreeSet<&'a str>) {
-    match v {
-        Value::Map(m) => {
-            if has_executable_operand_key(m) {
-                return;
-            }
-            for (k, child) in m {
-                out.insert(k.as_str());
-                collect_map_keys(child, out);
-            }
-        }
-        Value::List(items) => {
-            for item in items {
-                collect_map_keys(item, out);
-            }
-        }
-        Value::Set(items) => {
-            for item in items {
-                collect_map_keys(item, out);
-            }
-        }
-        _ => {}
-    }
-}
-
-// ─── v2 id-keyed helpers ──────────────────────────────────────────────────────
-
-fn has_executable_operand_key(map: &shamir_types::types::common::TMap<String, QueryValue>) -> bool {
-    map.keys().any(|key| {
-        matches!(
-            key.as_str(),
-            "$fn" | "$param" | "$query" | "$cond" | "$expr"
-        )
-    })
-}
-
-/// `$ref` is retained for table-layer resolution only within `$fn.args`;
-/// elsewhere it remains a literal map key and must not force name-keyed rows.
-fn qv_has_operand_marker(v: &QueryValue) -> bool {
-    match v {
-        Value::Map(map) => {
-            let function_args = map.contains_key("$fn");
-            if has_executable_operand_key(map) {
-                return true;
-            }
-            map.iter().any(|(key, child)| {
-                (function_args && key == "args" && contains_ref_marker(child))
-                    || qv_has_operand_marker(child)
-            })
-        }
-        Value::List(items) => items.iter().any(qv_has_operand_marker),
-        Value::Set(items) => items.iter().any(qv_has_operand_marker),
-        _ => false,
-    }
-}
-
-fn contains_ref_marker(value: &QueryValue) -> bool {
-    match value {
-        Value::Map(map) => map.contains_key("$ref") || map.values().any(contains_ref_marker),
-        Value::List(items) => items.iter().any(contains_ref_marker),
-        Value::Set(items) => items.iter().any(contains_ref_marker),
-        _ => false,
     }
 }
 
@@ -706,46 +538,23 @@ fn fv_has_refs(fv: &FilterValue) -> bool {
     }
 }
 
-/// Encode a single fully-literal `QueryValue` map record to id-keyed storage
-/// bytes via [`query_value_to_storage_bytes`].
-///
-/// The intern closure resolves each field NAME from the FieldMap.
-/// §9.4: `FieldMap::id_of(name)` looks up the name as an opaque STRING;
-/// a field literally named "42" maps to its server-assigned id, never 42.
-fn encode_record_idmsgpack(
-    qv: &QueryValue,
-    fm: &crate::interner_cache::FieldMap,
-) -> Result<Vec<u8>, ClientError> {
-    let intern = |name: &str| {
-        fm.id_of(name).map(InternerKey::new).ok_or_else(|| {
-            shamir_types::codecs::CodecError::Encode(format!(
-                "field '{}' not in FieldMap — touch_fields must be called first",
-                name
-            ))
-        })
-    };
-    query_value_to_storage_bytes(qv, &intern)
-        .map(Vec::from)
-        .map_err(|e| ClientError::Protocol(format!("id-keyed record encode: {e}")))
-}
-
-/// `result_repos` is indexed by batch alias, so shared numeric ID spaces cannot cross repositories.
+/// `result_repos` is indexed by assigned op slot, so shared numeric ID spaces cannot cross repositories.
 async fn deintern_response(
     client: &Client,
     db: &str,
     mut response: BatchResponse,
-    result_repos: &TFxMap<String, String>,
+    result_repos: &TFxMap<u64, String>,
 ) -> Result<BatchResponse, ClientError> {
     // Track which repos have been refreshed in this call to avoid double-refresh.
     let mut refreshed: TFxMap<String, ()> = TFxMap::default();
 
-    // Pre-resolve maps once per alias. This avoids constructing owned cache
+    // Pre-resolve maps once per op slot. This avoids constructing owned cache
     // keys for every encoded row while preserving repository provenance.
-    let field_maps: TFxMap<String, (String, Arc<crate::interner_cache::FieldMap>)> = result_repos
+    let field_maps: TFxMap<u64, (String, Arc<crate::interner_cache::FieldMap>)> = result_repos
         .iter()
-        .map(|(alias, repo)| {
+        .map(|(slot, repo)| {
             (
-                alias.clone(),
+                *slot,
                 (
                     repo.clone(),
                     client.interner_cache().get_or_create(db, repo),
@@ -753,8 +562,8 @@ async fn deintern_response(
             )
         })
         .collect();
-    for (alias, result) in &mut response.results {
-        if let Some((repo, field_map)) = field_maps.get(alias) {
+    for (slot, result) in &mut response.results {
+        if let Some((repo, field_map)) = field_maps.get(&slot.0) {
             deintern_query_result(client, db, repo, result, field_map, &mut refreshed).await?;
         }
     }

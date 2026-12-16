@@ -13,7 +13,7 @@ use shamir_query_types::admin::types::schema_migration::{
     SchemaMigrationErrorCode, SchemaMigrationInFlight, SchemaMigrationStatusResult,
 };
 use shamir_query_types::batch::BatchResponse;
-use shamir_query_types::read::{QueryRecord, QueryResult, TypedReplyDto};
+use shamir_query_types::read::{OpSlot, QueryRecord, QueryResult, TypedReplyDto};
 use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_types::types::record_id::RecordId;
@@ -58,10 +58,10 @@ async fn respond_numeric<W: tokio::io::AsyncWriteExt + Unpin>(
         .expect("write response frame");
 }
 
-fn typed_status_batch(alias: &str, record: QueryRecord) -> shamir_query_types::wire::DbResponse {
+fn typed_status_batch(slot: OpSlot, record: QueryRecord) -> shamir_query_types::wire::DbResponse {
     let mut results = shamir_collections::new_map();
     results.insert(
-        alias.to_string(),
+        slot,
         QueryResult {
             records: vec![record],
             ..QueryResult::default()
@@ -69,7 +69,7 @@ fn typed_status_batch(alias: &str, record: QueryRecord) -> shamir_query_types::w
     );
     shamir_query_types::wire::DbResponse::Batch {
         response: BatchResponse {
-            id: QueryValue::Null,
+            id: 0,
             results,
             execution_plan: Vec::new(),
             edge_provenance: shamir_collections::new_map(),
@@ -110,7 +110,7 @@ async fn numeric_status_reads_the_typed_record_with_in_doubt_evidence() {
         let (rid, request) = drain(read_request(&mut reader))
             .await
             .expect("read numeric status request");
-        let (_, op) = single_admin_op(&request);
+        let (slot, op) = single_admin_op(&request);
         assert!(matches!(
             op,
             shamir_query_types::admin::types::SchemaMigrationAdminOp::ApplicationSchemaStatus(_)
@@ -127,7 +127,7 @@ async fn numeric_status_reads_the_typed_record_with_in_doubt_evidence() {
             &mut writer,
             rid,
             &typed_status_batch(
-                "application_schema_status",
+                slot,
                 QueryRecord::TypedReply(TypedReplyDto::SchemaMigrationStatusResult(status_result(
                     Some(flight),
                 ))),
@@ -158,13 +158,13 @@ async fn numeric_status_refuses_a_generic_direct_record() {
         let (rid, request) = drain(read_request(&mut reader))
             .await
             .expect("read numeric status request");
-        let (alias, _) = single_admin_op(&request);
+        let (slot, _) = single_admin_op(&request);
         let mut map = shamir_collections::new_map();
         map.insert(String::from("protocol_version"), QueryValue::Int(1));
         respond_numeric(
             &mut writer,
             rid,
-            &typed_status_batch(&alias, QueryRecord::Direct(QueryValue::Map(map))),
+            &typed_status_batch(slot, QueryRecord::Direct(QueryValue::Map(map))),
         )
         .await;
     });
@@ -192,7 +192,7 @@ async fn numeric_status_refuses_a_wrong_typed_reply_id() {
         let (rid, request) = drain(read_request(&mut reader))
             .await
             .expect("read numeric status request");
-        let (alias, _) = single_admin_op(&request);
+        let (slot, _) = single_admin_op(&request);
         // Reply id 5 (the apply result) at the STATUS slot: structurally
         // valid typed envelope, wrong family for this alias.
         let apply = TypedReplyDto::SchemaMigrationApplyResult(
@@ -210,7 +210,7 @@ async fn numeric_status_refuses_a_wrong_typed_reply_id() {
         respond_numeric(
             &mut writer,
             rid,
-            &typed_status_batch(&alias, QueryRecord::TypedReply(apply)),
+            &typed_status_batch(slot, QueryRecord::TypedReply(apply)),
         )
         .await;
     });
@@ -223,6 +223,49 @@ async fn numeric_status_refuses_a_wrong_typed_reply_id() {
             .to_string()
             .contains("numeric payload is not the expected typed reply record"),
         "{error}"
+    );
+    drain(peer).await.expect("peer task");
+}
+
+/// ADVERSARIAL (FK1 row 7): the server answers with a PERFECT typed status
+/// record — but at the WRONG op slot (one past the slot the client's builder
+/// assigned to the single-op batch), leaving the assigned slot empty. The
+/// client must look the result up by the exact assigned slot and refuse the
+/// misplaced record — never accept it by position or by empty-response
+/// leniency.
+#[tokio::test]
+async fn numeric_status_refuses_a_result_at_a_wrong_op_slot() {
+    let (client_to_server, server_reader) = tokio::io::duplex(64 * 1024);
+    let (server_writer, client_reader) = tokio::io::duplex(64 * 1024);
+    let client = numeric_client(client_reader, client_to_server);
+    let peer = tokio::spawn(async move {
+        let mut writer = server_writer;
+        let mut reader = server_reader;
+        let (rid, request) = drain(read_request(&mut reader))
+            .await
+            .expect("read numeric status request");
+        let (slot, _) = single_admin_op(&request);
+        let wrong_slot = OpSlot(slot.0 + 1);
+        respond_numeric(
+            &mut writer,
+            rid,
+            &typed_status_batch(
+                wrong_slot,
+                QueryRecord::TypedReply(TypedReplyDto::SchemaMigrationStatusResult(status_result(
+                    None,
+                ))),
+            ),
+        )
+        .await;
+    });
+    let set = migration_set(&[]);
+    let error = drain(client.status(DB, status_result(None).target, &set))
+        .await
+        .expect_err("a result at the wrong op slot must be refused");
+    let expected = "result for op slot 0 (application_schema_status)";
+    assert!(
+        error.to_string().contains(expected),
+        "refusal must name the assigned op slot exactly, got {error}"
     );
     drain(peer).await.expect("peer task");
 }

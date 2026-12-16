@@ -293,20 +293,20 @@ async fn named_error_refusal_is_typed_and_ping_recovers() {
             &mut to_server,
             rid,
             &DbResponse::Error {
-                code: String::from("maintenance"),
-                message: String::from("draining"),
+                fault: Box::new(shamir_query_types::wire::WireFault::code(
+                    shamir_query_types::wire::WireFaultCode::Internal,
+                )),
             },
         )
         .await;
     });
-    let err = first.expect_err("a named Error must refuse the ping");
-    // `maintenance` carries none of the mapped special codes, so
-    // `visibility/error_mapping.rs` routes it through the generic
-    // `ClientError::Db` arm — never `Protocol`.
+    let err = first.expect_err("a typed Error must refuse the ping");
+    // The generic fault routes through the `ClientError::Db` arm with the
+    // locally rendered stable code — never `Protocol`.
     match err {
         ClientError::Db { code, message } => {
-            assert_eq!(code, "maintenance");
-            assert_eq!(message, "draining");
+            assert_eq!(code, "internal");
+            assert_eq!(message, "");
         }
         other => panic!("expected Db, got {other}"),
     }
