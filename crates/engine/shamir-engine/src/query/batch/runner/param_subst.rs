@@ -238,7 +238,7 @@ fn resolve_insert_dval(value: &DVal, ctx: &FilterContext) -> Result<DVal, WriteV
                          alias/function, or a nested reference that itself did not resolve)"
                     ))
                 })
-                .and_then(|qv| query_value_to_dval(&qv))
+                .and_then(|qv| query_value_to_dval(&qv, ctx))
         }
         other => Ok(other.clone()),
     }
@@ -305,7 +305,7 @@ fn validate_marker_guards(marker: &FilterValue, original: &DVal) -> Result<(), W
             ))
         })
 }
-fn query_value_to_dval(qv: &QueryValue) -> Result<DVal, WriteValueError> {
+fn query_value_to_dval(qv: &QueryValue, ctx: &FilterContext) -> Result<DVal, WriteValueError> {
     let not_representable = |value: &QueryValue| {
         WriteValueError::MalformedMarker(format!(
             "resolved value {value:?} cannot be embedded in a write operand"
@@ -318,12 +318,56 @@ fn query_value_to_dval(qv: &QueryValue) -> Result<DVal, WriteValueError> {
         QueryValue::F64(v) => Ok(DVal::Float(*v)),
         QueryValue::Str(v) => Ok(DVal::String(v.clone())),
         QueryValue::Bin(v) => Ok(DVal::Binary(v.clone())),
+        QueryValue::Big(v) => {
+            // Big scalars embed only as canonical DVal numerics: a positive
+            // integer strictly above i64::MAX with an exact u64 conversion
+            // becomes DVal::Uint (DVal's Uint invariant requires > i64::MAX;
+            // anything within the signed range round-trips as DVal::Int).
+            // Negative Bigs and values outside the u64 range have NO exact
+            // DVal representation — fail closed rather than truncate or
+            // wrap (`DVal::Float` would silently lose precision).
+            // `iter_u64_digits` is an inherent `BigInt` API (no
+            // `num_traits::ToPrimitive` needed): at most one limb means the
+            // value fits `u64` exactly.
+            let mut digits = v.iter_u64_digits();
+            let lo = digits.next().unwrap_or(0);
+            if v.sign() == num_bigint::Sign::Plus && digits.next().is_none() && lo > i64::MAX as u64
+            {
+                return Ok(DVal::Uint(lo));
+            }
+            Err(not_representable(qv))
+        }
         QueryValue::List(items) => items
             .iter()
-            .map(|item| query_value_to_dval(item))
+            .map(|item| query_value_to_dval(item, ctx))
             .collect::<Result<Vec<_>, _>>()
             .map(DVal::Array),
-        QueryValue::Map(_) => Err(not_representable(qv)),
+        QueryValue::Map(map) => {
+            // A resolved marker can legitimately return a document (or an
+            // array of documents): these are valid DVal literals. Every key
+            // is a USER field spelling (`QueryValue::Map` keys are strings),
+            // while a `DVal::Map` is keyed by `FieldId` — so each key must
+            // be looked up through the current table's interner. There is NO
+            // interning here: a key that is not already registered fails
+            // closed (`resolve_interner_id` returns `None`), because a
+            // dynamic, query-returned key must never silently mint a new
+            // field identity. Existing ids pass through unchanged.
+            let mut new_map = shamir_types::types::common::new_map();
+            for (key, value) in map {
+                let field_id = ctx
+                    .resolve_interner_id(key)
+                    .and_then(shamir_query_types::read::FieldId::new)
+                    .ok_or_else(|| {
+                        WriteValueError::MalformedMarker(format!(
+                            "resolved document field {key:?} is not registered in the current \
+                         table's interner (dynamic keys must already exist; refusing to \
+                         intern/guess)"
+                        ))
+                    })?;
+                new_map.insert(field_id, query_value_to_dval(value, ctx)?);
+            }
+            Ok(DVal::Map(new_map))
+        }
         other => Err(not_representable(other)),
     }
 }
@@ -359,7 +403,7 @@ fn resolve_write_value_inner(value: &DVal, ctx: &FilterContext) -> Result<DVal, 
                              reference that itself did not resolve)"
                         ))
                     })
-                    .and_then(|qv| query_value_to_dval(&qv));
+                    .and_then(|qv| query_value_to_dval(&qv, ctx));
             }
             Ok(value.clone())
         }

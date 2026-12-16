@@ -14,9 +14,12 @@ use shamir_types::types::value::QueryValue;
 
 fn dval_bytes(value: &DVal) -> u64 {
     match value {
-        DVal::Null | DVal::Bool(_) | DVal::Int(_) | DVal::Float(_) | DVal::ReflectiveKey { .. } => {
-            9
-        }
+        DVal::Null
+        | DVal::Bool(_)
+        | DVal::Int(_)
+        | DVal::Uint(_)
+        | DVal::Float(_)
+        | DVal::ReflectiveKey { .. } => 9,
         DVal::Binary(bytes) => 9u64.saturating_add(bytes.len() as u64),
         DVal::String(text) => 9u64.saturating_add(text.len() as u64),
         DVal::Array(items) => items.iter().fold(ValueBytes::SHELL, |size, item| {

@@ -1,5 +1,4 @@
 use super::accounting::write_result_to_query_result_with_encoding;
-use crate::query::batch::exec::batch_execute::executor::scoped_results_u64;
 use crate::query::batch::exec_scope::ExecScope;
 use crate::query::batch::executor_traits::{AdminExecutor, BatchResolver, FunctionInvoker};
 use crate::query::batch::query_runner::{build_resolved_refs, resolve_skip, skipped_query_result};
@@ -7,11 +6,11 @@ use crate::query::batch::result_size::ResultSize;
 use crate::query::batch::{BatchError, BatchOp, BatchPlan, BatchRequest, QueryEntry, QueryRunner};
 use crate::query::read::QueryResult;
 use crate::query::write::WriteResult;
-use shamir_query_types::batch::{ResultEncoding, TransactionInfo, VisibilityWait};
+use shamir_query_types::batch::{TransactionInfo, VisibilityWait};
 use shamir_query_types::read::OpSlot;
 use shamir_types::access::Actor;
 use shamir_types::core::interner::Interner;
-use shamir_types::types::common::{TMap, new_map_wc};
+use shamir_types::types::common::{new_map_wc, TMap};
 use shamir_types::types::value::QueryValue;
 
 impl QueryRunner<'_> {
@@ -73,13 +72,12 @@ pub(in crate::query::batch) fn stamp(
 
 pub(in crate::query::batch) fn attach(
     value: WriteResult,
-    encoding: ResultEncoding,
     interner: &Interner,
     receipt: TransactionInfo,
 ) -> Result<QueryResult, BatchError> {
     Ok(QueryResult {
         receipt: Some(receipt),
-        ..write_result_to_query_result_with_encoding(value, encoding, interner)?
+        ..write_result_to_query_result_with_encoding(value, interner)?
     })
 }
 
@@ -96,7 +94,6 @@ pub(in crate::query::batch) async fn execute_plan(
     db_name: &str,
     depth: usize,
     params: &TMap<u64, QueryValue>,
-    encoding: ResultEncoding,
     scope: &ExecScope,
     wait: Option<VisibilityWait>,
 ) -> Result<TMap<OpSlot, QueryResult>, BatchError> {
@@ -112,17 +109,9 @@ pub(in crate::query::batch) async fn execute_plan(
             let failed_dependency = deps.and_then(|deps| {
                 deps.iter()
                     .filter(|(_, kind)| kind.is_data_flow())
-                    .find_map(|dep| results.get(dep).and_then(super::dependency::failure))
+                    .find_map(|(dep, _)| results.get(dep).and_then(super::dependency::failure))
             });
-            let deps_u64 = deps.map(|deps| {
-                let mut view = new_map_wc(deps.len());
-                for (dep, kind) in deps {
-                    view.insert(dep.0, *kind);
-                }
-                view
-            });
-            let results_u64 = scoped_results_u64(&results, deps_u64.as_ref());
-            let refs = build_resolved_refs(&results_u64, deps_u64.as_ref());
+            let refs = build_resolved_refs(&results, deps);
             if let Some(position) = failed_dependency {
                 let result = super::dependency::failure_result(position)?;
                 if scope.enforce_result_size() {
@@ -133,8 +122,8 @@ pub(in crate::query::batch) async fn execute_plan(
             }
             if resolve_skip(
                 entry,
-                &results_u64,
-                deps_u64.as_ref(),
+                &results,
+                deps,
                 &refs,
                 params,
                 resolver.scalar_resolver(),
@@ -175,7 +164,6 @@ pub(in crate::query::batch) async fn execute_plan(
                 db_name,
                 depth,
                 params,
-                result_encoding: encoding,
                 scope,
                 pending_shape: None,
             };

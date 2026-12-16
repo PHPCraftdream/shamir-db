@@ -1,4 +1,3 @@
-use shamir_query_types::batch::ResultEncoding;
 use shamir_query_types::read::OpSlot;
 
 use shamir_types::access::Actor;
@@ -64,7 +63,6 @@ pub(super) fn run_nested_body_in_outer_tx<'a>(
     tx: &'a mut shamir_tx::TxContext,
     depth: usize,
     params: &'a TMap<u64, QueryValue>,
-    result_encoding: ResultEncoding,
     scope: &'a ExecScope,
 ) -> NestedTxBodyFuture<'a> {
     Box::pin(async move {
@@ -83,7 +81,6 @@ pub(super) fn run_nested_body_in_outer_tx<'a>(
             tx,
             depth,
             params,
-            result_encoding,
             scope,
         )
         .await

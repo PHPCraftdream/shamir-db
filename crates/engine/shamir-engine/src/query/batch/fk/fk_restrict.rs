@@ -428,7 +428,19 @@ async fn any_child_references(
     // moment ANY value can't be resolved via the index — matching the old
     // per-value function's per-call behavior exactly (each value either
     // fully resolves via the index, or the scan below re-checks it).
-    if let Some(idx_name) = table.find_single_field_index(&[lead_key.id()]) {
+    // Parity guard: the fast path below probes the index for the LEADING
+    // segment only, while the scan fallback checks `scalar_at(field_path)` —
+    // the full path. For a nested child FK path, a leading-segment index hit
+    // would not imply a match at the full nested path, so only attempt the
+    // index fast-path when `field_path` is a single segment; nested paths
+    // fall through to the full numeric scan (barrier and staged behavior
+    // above are unaffected).
+    let idx_name = if field_path.len() == 1 {
+        table.find_single_field_index(&[lead_key.id()])
+    } else {
+        None
+    };
+    if let Some(idx_name) = idx_name {
         let mut index_conclusive = true;
         for &value in values {
             let Some(inner_value) = qv_scalar_to_inner(value) else {

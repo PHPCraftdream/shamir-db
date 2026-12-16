@@ -3,6 +3,7 @@ use crate::table::record_cow::RecordCow;
 use super::plan::PendingMutation;
 
 use bytes::Bytes;
+use num_bigint::BigInt;
 use std::collections::BTreeSet;
 
 use shamir_query_types::admin::FkAction;
@@ -200,12 +201,12 @@ pub(super) async fn index_candidate_ids(
     probes: &[(u64, &QueryValue)],
 ) -> shamir_storage::error::DbResult<Option<Vec<RecordId>>> {
     let mut all: BTreeSet<RecordId> = BTreeSet::new();
-    for (&field_id, value) in probes {
+    for (field_id, value) in probes {
         let inner = match qv_scalar_to_inner(value) {
             Some(InnerValue::Null) | None => return Ok(None),
             Some(iv) => iv,
         };
-        let base_field_id = shamir_types::core::interner::InternerKey::new(field_id);
+        let base_field_id = shamir_types::core::interner::InternerKey::new(*field_id);
         let field_path = [base_field_id.id()];
         let idx_name = match table.find_single_field_index(&field_path) {
             Some(n) => n,
@@ -240,6 +241,7 @@ pub(super) fn dval_scalar_to_qv(value: &DVal) -> Option<QueryValue> {
         DVal::Float(f) => Some(QueryValue::F64(*f)),
         DVal::String(s) => Some(QueryValue::Str(s.clone())),
         DVal::Binary(b) => Some(QueryValue::Bin(b.clone())),
+        DVal::Uint(u) => Some(QueryValue::Big(BigInt::from(*u))),
         _ => None,
     }
 }

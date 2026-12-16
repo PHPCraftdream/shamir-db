@@ -375,12 +375,12 @@ pub(super) async fn index_candidate_ids(
     probes: &[(u64, &QueryValue)],
 ) -> shamir_storage::error::DbResult<Option<Vec<RecordId>>> {
     let mut all: BTreeSet<RecordId> = BTreeSet::new();
-    for (&field_id, value) in probes {
+    for (field_id, value) in probes {
         let inner = match qv_scalar_to_inner(value) {
             Some(InnerValue::Null) | None => return Ok(None),
             Some(iv) => iv,
         };
-        let base_field_id = shamir_types::core::interner::InternerKey::new(field_id);
+        let base_field_id = shamir_types::core::interner::InternerKey::new(*field_id);
         let field_path = [base_field_id.id()];
         let idx_name = match table.find_single_field_index(&field_path) {
             Some(n) => n,

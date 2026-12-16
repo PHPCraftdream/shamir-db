@@ -327,17 +327,7 @@ pub(in crate::query::batch) fn execute_batch_impl<'a>(
         // 3. Execute — branch on transactional.
         let (mut all_results, mut tx_info) = if request.transactional {
             execute_transactional_impl(
-                request,
-                &mut plan,
-                resolver,
-                admin,
-                invoker,
-                &actor,
-                db_name,
-                depth,
-                params,
-                ResultEncoding::Id,
-                scope,
+                request, &mut plan, resolver, admin, invoker, &actor, db_name, depth, params, scope,
             )
             .await?
         } else {
@@ -351,7 +341,6 @@ pub(in crate::query::batch) fn execute_batch_impl<'a>(
                 db_name,
                 depth,
                 params,
-                ResultEncoding::Id,
                 scope,
                 request.visibility_wait,
             )
@@ -457,17 +446,7 @@ pub(in crate::query::batch) fn execute_planned_batch_impl<'a>(
         // 3. Execute — branch on transactional.
         let (mut all_results, mut tx_info) = if request.transactional {
             execute_transactional_impl(
-                request,
-                plan,
-                resolver,
-                admin,
-                invoker,
-                &actor,
-                db_name,
-                depth,
-                params,
-                ResultEncoding::Id,
-                scope,
+                request, plan, resolver, admin, invoker, &actor, db_name, depth, params, scope,
             )
             .await?
         } else {
@@ -481,7 +460,6 @@ pub(in crate::query::batch) fn execute_planned_batch_impl<'a>(
                 db_name,
                 depth,
                 params,
-                ResultEncoding::Id,
                 scope,
                 request.visibility_wait,
             )
@@ -604,25 +582,6 @@ fn and_combine(
     }
 }
 
-/// Scoped runner-lane view: the `u64` keyed results for the declared
-/// dependencies only — the narrow view consumed by `build_resolved_refs` /
-/// `resolve_skip` while the accumulator itself stays keyed by `OpSlot`.
-pub(in crate::query::batch) fn scoped_results_u64(
-    all_results: &TMap<OpSlot, QueryResult>,
-    deps_u64: Option<&TMap<u64, shamir_query_types::batch::EdgeKind>>,
-) -> TMap<u64, QueryResult> {
-    let Some(deps) = deps_u64 else {
-        return new_map_wc(0);
-    };
-    let mut view = new_map_wc(deps.len());
-    for slot in deps.keys() {
-        if let Some(result) = all_results.get(&OpSlot(*slot)) {
-            view.insert(*slot, result.clone());
-        }
-    }
-    view
-}
-
 /// Execute a planned batch stage by stage.
 ///
 /// For each stage, executes all queries sequentially within a stage.
@@ -677,22 +636,14 @@ pub(in crate::query::batch) async fn execute_plan_impl(
 
             // Build resolved_refs with ONLY declared dependencies
             let deps = plan.edge_provenance.get(alias);
-            let deps_u64 = deps.map(|deps| {
-                let mut view = new_map_wc(deps.len());
-                for (dep, kind) in deps {
-                    view.insert(dep.0, *kind);
-                }
-                view
-            });
-            let results_u64 = scoped_results_u64(&all_results, deps_u64.as_ref());
-            let resolved_refs = build_resolved_refs(&results_u64, deps_u64.as_ref());
+            let resolved_refs = build_resolved_refs(&all_results, deps);
 
             // Epic03/B (#645): own `when` false, or cascaded from a
             // skipped DataFlow/Both dependency — do NOT execute the op.
             if resolve_skip(
                 entry,
-                &results_u64,
-                deps_u64.as_ref(),
+                &all_results,
+                deps,
                 &resolved_refs,
                 params,
                 resolver.scalar_resolver(),

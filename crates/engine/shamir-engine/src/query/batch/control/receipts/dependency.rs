@@ -100,7 +100,24 @@ fn marker_failure(value: &DVal) -> Option<(u64, u64)> {
 
 fn unresolved_failure(value: &rmpv::Value) -> Option<(u64, u64)> {
     match value {
-        rmpv::Value::Array(values) => values.iter().find_map(unresolved_failure),
+        rmpv::Value::Array(values) => {
+            // Wire-decoded skipped marker: the in-process carrier serializes
+            // as a bare [String(tag), Binary(16)] array, so a pending marker
+            // that survives a wire roundtrip arrives in exactly this shape.
+            if let [tag, bytes] = values.as_slice() {
+                if tag.as_str() == Some(PENDING_MARKER) {
+                    if let rmpv::Value::Binary(bytes) = bytes {
+                        if bytes.len() == 16 {
+                            return Some((
+                                u64::from_le_bytes(bytes[..8].try_into().ok()?),
+                                u64::from_le_bytes(bytes[8..].try_into().ok()?),
+                            ));
+                        }
+                    }
+                }
+            }
+            values.iter().find_map(unresolved_failure)
+        }
         rmpv::Value::Map(fields) => {
             let code = named(fields, "code");
             let commit_version = named(fields, "commit_version");

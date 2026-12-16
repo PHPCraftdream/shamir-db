@@ -1,6 +1,5 @@
 use std::time::Instant;
 
-use super::executor::scoped_results_u64;
 use crate::query::batch::exec_scope::ExecScope;
 use crate::query::batch::execution_deadline::warn_if_op_slow;
 use crate::query::batch::executor_traits::{AdminExecutor, BatchResolver, FunctionInvoker};
@@ -12,9 +11,7 @@ use crate::query::batch::query_runner::{
 use crate::query::batch::result_size::ResultSize;
 use crate::query::batch::{BatchError, BatchOp, BatchPlan, BatchRequest, QueryEntry};
 use crate::query::read::QueryResult;
-use shamir_query_types::batch::{
-    IndexVisibility, IsolationLevel as WireIsolationLevel, ResultEncoding,
-};
+use shamir_query_types::batch::{IndexVisibility, IsolationLevel as WireIsolationLevel};
 use shamir_query_types::read::OpSlot;
 use shamir_query_types::wire::WireFaultCode;
 use shamir_tx::CommitVisibility;
@@ -56,7 +53,6 @@ pub(in crate::query::batch) async fn execute_plan_tx(
         tx,
         0,
         &new_map(),
-        ResultEncoding::Id,
         scope,
     )
     .await
@@ -74,7 +70,6 @@ pub(in crate::query::batch) async fn execute_plan_tx_impl(
     tx: &mut shamir_tx::TxContext,
     depth: usize,
     params: &TMap<u64, QueryValue>,
-    result_encoding: ResultEncoding,
     scope: &ExecScope,
 ) -> Result<TMap<OpSlot, QueryResult>, BatchError> {
     let mut all_results: TMap<OpSlot, QueryResult> = new_map_wc(queries.len());
@@ -97,15 +92,7 @@ pub(in crate::query::batch) async fn execute_plan_tx_impl(
             })?;
 
             let deps = plan.edge_provenance.get(alias);
-            let deps_u64 = deps.map(|deps| {
-                let mut view = new_map_wc(deps.len());
-                for (dep, kind) in deps {
-                    view.insert(dep.0, *kind);
-                }
-                view
-            });
-            let results_u64 = scoped_results_u64(&all_results, deps_u64.as_ref());
-            let resolved_refs = build_resolved_refs(&results_u64, deps_u64.as_ref());
+            let resolved_refs = build_resolved_refs(&all_results, deps);
 
             // Epic03/B (#645): own `when` false, or cascaded from a
             // skipped DataFlow/Both dependency — do NOT execute the op.
@@ -114,8 +101,8 @@ pub(in crate::query::batch) async fn execute_plan_tx_impl(
                 &alias_str,
                 resolve_skip(
                     entry,
-                    &results_u64,
-                    deps_u64.as_ref(),
+                    &all_results,
+                    deps,
                     &resolved_refs,
                     params,
                     resolver.scalar_resolver(),
@@ -139,7 +126,6 @@ pub(in crate::query::batch) async fn execute_plan_tx_impl(
                 db_name,
                 depth,
                 params,
-                result_encoding,
                 scope,
                 pending_shape: None,
             };
@@ -180,7 +166,6 @@ pub(in crate::query::batch) async fn execute_transactional_impl(
     db_name: &str,
     depth: usize,
     params: &TMap<u64, QueryValue>,
-    result_encoding: ResultEncoding,
     scope: &ExecScope,
 ) -> Result<
     (
@@ -259,7 +244,6 @@ pub(in crate::query::batch) async fn execute_transactional_impl(
         &mut tx,
         depth,
         params,
-        result_encoding,
         scope,
     )
     .await;

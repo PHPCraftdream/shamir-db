@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use shamir_query_types::batch::TransactionStatus;
+use shamir_query_types::batch::{ResultEncoding, TransactionStatus};
 use shamir_query_types::read::query_result::QueryResultValue;
 use shamir_query_types::read::{OpSlot, RefStep};
 use shamir_types::access::{trace_access, Action};
@@ -146,7 +146,6 @@ impl<'a> QueryRunner<'a> {
                     tx,
                     self.depth + 1,
                     &resolved_params,
-                    self.result_encoding,
                     self.scope,
                 )
                 .await
@@ -459,7 +458,6 @@ impl<'a> QueryRunner<'a> {
                         tx,
                         self.depth + 1,
                         &resolved_params,
-                        self.result_encoding,
                         self.scope,
                     )
                     .await
@@ -617,12 +615,12 @@ impl<'a> QueryRunner<'a> {
         let result = match self.tx.as_deref() {
             Some(tx) => {
                 table
-                    .read_tx_with_encoding(query, &ctx, Some(tx), self.result_encoding)
+                    .read_tx_with_encoding(query, &ctx, Some(tx), ResultEncoding::Id)
                     .await
             }
             None => {
                 table
-                    .read_with_encoding(query, &ctx, self.result_encoding)
+                    .read_with_encoding(query, &ctx, ResultEncoding::Id)
                     .await
             }
         }

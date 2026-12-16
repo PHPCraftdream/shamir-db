@@ -1,12 +1,47 @@
 use crate::query::batch::{BatchError, ExecScope, QueryEntry};
 use crate::query::read::{QueryRecord, QueryResult, QueryStats};
 use crate::query::write::WriteResult;
-use shamir_query_types::batch::{ResultEncoding, TransactionInfo};
+use num_bigint::Sign;
+use shamir_query_types::batch::TransactionInfo;
 use shamir_query_types::read::{FieldId, OpSlot};
 use shamir_query_types::write::DVal;
 use shamir_types::core::interner::Interner;
 use shamir_types::types::common::TMap;
 use shamir_types::types::value::QueryValue;
+
+const CREATED_META_KEY: &str = "_created";
+
+/// Exact `BigInt` -> `DVal` integer conversion: `Int` when it fits `i64`,
+/// `Uint` when positive and above `i64::MAX` but within `u64::MAX`.
+fn dval_from_bigint(big: num_bigint::BigInt) -> Result<DVal, String> {
+    let sign = big.sign();
+    if sign == Sign::NoSign {
+        return Ok(DVal::Int(0));
+    }
+    let mut digits = big.iter_u64_digits();
+    let lo = digits.next().unwrap_or(0);
+    match (sign, digits.next()) {
+        (Sign::Plus, None) => {
+            if lo <= i64::MAX as u64 {
+                Ok(DVal::Int(lo as i64))
+            } else {
+                Ok(DVal::Uint(lo))
+            }
+        }
+        (Sign::Minus, None) => {
+            if lo <= (i64::MAX as u64) + 1 {
+                Ok(DVal::Int((lo as i64).wrapping_neg()))
+            } else {
+                Err(format!(
+                    "big integer {big} does not fit an exact integer DVal"
+                ))
+            }
+        }
+        _ => Err(format!(
+            "big integer {big} does not fit an exact integer DVal"
+        )),
+    }
+}
 
 fn dval_from_query_value(value: QueryValue, interner: &Interner) -> Result<DVal, String> {
     let out = match value {
@@ -25,9 +60,15 @@ fn dval_from_query_value(value: QueryValue, interner: &Interner) -> Result<DVal,
         QueryValue::Map(map) => {
             let mut out = TMap::default();
             for (key, item) in map {
-                let ind = interner
-                    .get_ind(&key)
-                    .ok_or_else(|| format!("unknown field '{key}'"))?;
+                let ind = match interner.get_ind(&key) {
+                    Some(ind) => ind,
+                    // SET writes always attach `_created` bool metadata to the
+                    // result fields; it may be unregistered, so a missing
+                    // lookup for exactly this key is skipped after commit
+                    // instead of failing the receipt conversion.
+                    None if key == CREATED_META_KEY => continue,
+                    None => return Err(format!("unknown field '{key}'")),
+                };
                 let id = FieldId::new(ind.id())
                     .ok_or_else(|| format!("invalid field id for '{key}'"))?;
                 let dv = dval_from_query_value(item, interner)?;
@@ -35,7 +76,8 @@ fn dval_from_query_value(value: QueryValue, interner: &Interner) -> Result<DVal,
             }
             DVal::Map(out)
         }
-        QueryValue::Dec(_) | QueryValue::Big(_) | QueryValue::Set(_) => {
+        QueryValue::Big(big) => dval_from_bigint(big)?,
+        QueryValue::Dec(_) | QueryValue::Set(_) => {
             return Err(format!(
                 "unsupported query value variant for numeric row carrier: {:?}",
                 value
@@ -48,7 +90,6 @@ fn dval_from_query_value(value: QueryValue, interner: &Interner) -> Result<DVal,
 /// Preserve row encoding while attaching receipts without a second row map.
 pub(in crate::query::batch) fn write_result_to_query_result_with_encoding(
     wr: WriteResult,
-    _encoding: ResultEncoding,
     interner: &Interner,
 ) -> Result<QueryResult, BatchError> {
     let records = wr

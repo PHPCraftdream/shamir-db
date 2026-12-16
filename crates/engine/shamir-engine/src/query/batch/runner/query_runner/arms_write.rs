@@ -1,7 +1,7 @@
 use shamir_types::access::{trace_access, Action};
 
+use super::super::param_subst::resolve_insert_records;
 use super::nested::write_value_error_to_batch_error;
-use super::param_subst::resolve_insert_records;
 use super::runner::{DataArm, QueryRunner};
 use crate::query::batch::param_subst::resolve_write_value;
 
@@ -206,13 +206,10 @@ impl<'a> QueryRunner<'a> {
                     )
                     .await;
                     match out.result {
-                        Ok(receipt) => Ok(crate::query::batch::receipts::attach(
-                            wr,
-                            self.result_encoding,
-                            interner,
-                            receipt,
-                        )
-                        .map_err(|e| (e, None))?),
+                        Ok(receipt) => {
+                            Ok(crate::query::batch::receipts::attach(wr, interner, receipt)
+                                .map_err(|e| (e, None))?)
+                        }
                         Err(e) => Err((
                             e,
                             commit_unique_retry_cause(out.unique_key.as_deref(), &target_index_ids),
@@ -222,11 +219,7 @@ impl<'a> QueryRunner<'a> {
                 .await;
             }
         };
-        Ok(write_result_to_query_result_with_encoding(
-            wr,
-            self.result_encoding,
-            interner,
-        )?)
+        Ok(write_result_to_query_result_with_encoding(wr, interner)?)
     }
 
     pub(super) async fn run_update_arm(
@@ -448,20 +441,13 @@ impl<'a> QueryRunner<'a> {
                     )
                     .await?;
                     Ok(crate::query::batch::receipts::attach(
-                        wr,
-                        self.result_encoding,
-                        interner,
-                        receipt,
+                        wr, interner, receipt,
                     )?)
                 })
                 .await;
             }
         };
-        Ok(write_result_to_query_result_with_encoding(
-            wr,
-            self.result_encoding,
-            interner,
-        )?)
+        Ok(write_result_to_query_result_with_encoding(wr, interner)?)
     }
 
     pub(super) async fn run_delete_arm(
@@ -666,20 +652,13 @@ impl<'a> QueryRunner<'a> {
                     )
                     .await?;
                     Ok(crate::query::batch::receipts::attach(
-                        wr,
-                        self.result_encoding,
-                        interner,
-                        receipt,
+                        wr, interner, receipt,
                     )?)
                 })
                 .await;
             }
         };
-        Ok(write_result_to_query_result_with_encoding(
-            wr,
-            self.result_encoding,
-            interner,
-        )?)
+        Ok(write_result_to_query_result_with_encoding(wr, interner)?)
     }
 
     pub(super) async fn run_set_arm(
@@ -904,13 +883,10 @@ impl<'a> QueryRunner<'a> {
                             )
                             .await;
                         match out.result {
-                            Ok(receipt) => Ok(crate::query::batch::receipts::attach(
-                                wr,
-                                self.result_encoding,
-                                interner,
-                                receipt,
-                            )
-                            .map_err(|e| (e, None))?),
+                            Ok(receipt) => {
+                                Ok(crate::query::batch::receipts::attach(wr, interner, receipt)
+                                    .map_err(|e| (e, None))?)
+                            }
                             Err(error) => Err((
                                 error,
                                 // #2196 item B2: COMMIT-time classification is
@@ -937,10 +913,6 @@ impl<'a> QueryRunner<'a> {
                 .await;
             }
         };
-        Ok(write_result_to_query_result_with_encoding(
-            wr,
-            self.result_encoding,
-            interner,
-        )?)
+        Ok(write_result_to_query_result_with_encoding(wr, interner)?)
     }
 }
