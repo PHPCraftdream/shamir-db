@@ -3,6 +3,7 @@ use std::rc::Rc;
 use std::task::Poll;
 
 use crate::db_instance::db_instance::DbInstance;
+use crate::query::batch::result_size::ResultSize;
 use crate::query::batch::{execute_batch_unchecked, BatchResolver, TableResolver};
 use crate::query::TableRef;
 use crate::repo::{BoxRepoFactory, RepoConfig};
@@ -553,16 +554,16 @@ fn receipt_accounting_includes_metadata_and_nested_envelope_key() {
         receipt: Some(receipt.clone()),
         ..plain.clone()
     };
-    let size = crate::query::batch::result_size::ResultSize::result(&result);
+    let size = ResultSize::result(&result);
     assert_eq!(
-        size - crate::query::batch::result_size::ResultSize::result(&plain),
+        size - ResultSize::result(&plain),
         super::super::accounting::receipt_size(&receipt),
     );
     let mut aliases = new_map();
     aliases.insert(OpSlot(0), result);
-    let with = crate::query::batch::result_size::ResultSize::assembled(&aliases);
+    let with = ResultSize::assembled(&aliases);
     aliases.insert(OpSlot(0), plain);
-    let without = crate::query::batch::result_size::ResultSize::assembled(&aliases);
+    let without = ResultSize::assembled(&aliases);
     assert_eq!(with - without, 16 + 7);
 }
 

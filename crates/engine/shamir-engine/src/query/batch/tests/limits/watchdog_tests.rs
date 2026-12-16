@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
-use shamir_query_types::batch::{BatchLimits, BatchOp, BatchRequest, QueryEntry, ResultEncoding};
+use shamir_query_types::batch::{BatchLimits, BatchOp, BatchRequest, QueryEntry};
 use shamir_query_types::call::CallOp;
 use shamir_query_types::read::query_result::QueryResultValue;
 use shamir_query_types::read::{FieldId, OpSlot};
@@ -45,7 +45,6 @@ async fn scope(db: &DbInstance) -> Rc<dyn FieldResolver> {
         let key = interner.touch_ind(name).unwrap().into_key();
         dict.touch(name, FieldId::new(key.id()).unwrap()).unwrap();
     }
-    drop(interner);
     table.interner().persist().await.unwrap();
     Rc::new(dict)
 }
@@ -333,7 +332,7 @@ async fn watchdog_warns_while_slow_op_still_running() {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: Default::default(),
-        result_encoding: ResultEncoding::default(),
+        scopes: Vec::new(),
     };
 
     // Spawn a task that will signal when the op completes.
@@ -434,7 +433,7 @@ async fn watchdog_no_false_positive_for_fast_ops() {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: Default::default(),
-        result_encoding: ResultEncoding::default(),
+        scopes: Vec::new(),
     };
 
     // Execute the batch.
@@ -507,7 +506,7 @@ async fn watchdog_warns_exactly_once_per_stuck_op() {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: Default::default(),
-        result_encoding: ResultEncoding::default(),
+        scopes: Vec::new(),
     };
 
     // Execute the batch.

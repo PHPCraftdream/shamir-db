@@ -38,7 +38,6 @@ async fn interned_scope(repo: &RepoInstance) -> Rc<dyn FieldResolver> {
     let interner = table.interner().get().await.unwrap();
     let key = interner.touch_ind("id").unwrap().into_key();
     let id = FieldId::new(key.id()).unwrap();
-    drop(interner);
     table.interner().persist().await.unwrap();
     Rc::new(LocalFieldDictionary::from_pairs([("id", id)]).unwrap())
 }
@@ -113,7 +112,7 @@ fn nested(cap: u64, transactional: bool, scope: &Rc<dyn FieldResolver>) -> Batch
     .unwrap();
     let mut body = Batch::new();
     let src = body
-        .try_query("src", Query::from("source").with_scope(scope))
+        .try_query("src", Query::from("source").with_scope(Rc::clone(scope)))
         .unwrap();
     body.for_each(
         "inner",
@@ -131,7 +130,7 @@ fn nested(cap: u64, transactional: bool, scope: &Rc<dyn FieldResolver>) -> Batch
         batch.transactional();
     }
     let src = batch
-        .try_query("src", Query::from("source").with_scope(scope))
+        .try_query("src", Query::from("source").with_scope(Rc::clone(scope)))
         .unwrap();
     batch.for_each(
         "outer",
@@ -328,7 +327,7 @@ async fn exhausted_scope_is_rejected_before_closed_transaction_commit() {
             "test",
             0,
             &new_map(),
-            ResultEncoding::Name,
+            ResultEncoding::default(),
             &scope,
         )
         .await
@@ -412,7 +411,7 @@ async fn skipped_entries_are_not_charged_in_either_stage_loop() {
                 "test",
                 0,
                 &new_map(),
-                ResultEncoding::Name,
+                ResultEncoding::default(),
                 &scope,
             )
             .await

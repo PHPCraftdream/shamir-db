@@ -50,7 +50,6 @@ async fn interned_scope(repo: &RepoInstance) -> Rc<dyn FieldResolver> {
     let interner = table.interner().get().await.unwrap();
     let key = interner.touch_ind("id").unwrap().into_key();
     let id = FieldId::new(key.id()).unwrap();
-    drop(interner);
     table.interner().persist().await.unwrap();
     Rc::new(LocalFieldDictionary::from_pairs([("id", id)]).unwrap())
 }
@@ -173,10 +172,10 @@ fn estimator_metadata_and_serialized_envelope_presence_are_exact() {
         ..QueryResult::default()
     };
     // 56 base (32 shell + empty records list 24) + 259 stats + 320 pagination
-    // + 16 value + 261 explain + 88 versions
-    // + (40 corrupt list shell + 128 + 4 table) + 40 id + 128 typed DDL fault
-    // = 1340.
-    assert_eq!(ResultSize::result(&result), 1340);
+    // + 9 value (Call(DVal::Null)) + 261 explain + 88 versions
+    // + (40 corrupt list shell + 128 + 4 table) + 40 id
+    // + (128 typed DDL fault + 16 Failed tag) = 1349.
+    assert_eq!(ResultSize::result(&result), 1349);
     let mut large = result.clone();
     large.stats.as_mut().unwrap().index_used = Some("s".repeat(4096));
     large.explain.as_mut().unwrap().index_used = Some("e".repeat(4096));
@@ -185,8 +184,8 @@ fn estimator_metadata_and_serialized_envelope_presence_are_exact() {
         fault: WireFault::code(WireFaultCode::Internal),
     });
     // Three unbounded metadata strings replace lengths 3 + 5 + 4; the typed
-    // DDL fault keeps its fixed 128-byte charge.
-    assert_eq!(ResultSize::result(&large), 13_616);
+    // DDL fault keeps its fixed 128-byte + 16 tag charge.
+    assert_eq!(ResultSize::result(&large), 13_625);
     let mut results: TMap<OpSlot, QueryResult> = new_map();
     // Named-mode `to_query_value` must not carry the typed value: outside
     // wire mode `QueryResultValue::Serialize` errors, so the named clone
@@ -195,13 +194,13 @@ fn estimator_metadata_and_serialized_envelope_presence_are_exact() {
     let mut named_result = result.clone();
     named_result.value = None;
     results.insert(OpSlot(0), named_result);
-    // Alias/result/records shells=112; nine optional field entries (value
-    // absent from the named map)=218, totaling 330.
-    assert_eq!(ResultSize::assembled(&results), 330);
+    // Alias/result/records shells=119; eight present optional-field entries
+    // (value absent from the named map)=195, totaling 314.
+    assert_eq!(ResultSize::assembled(&results), 314);
     // QueryValueSerializer rejects struct variants (Failed); only presence of
     // the key matters for the envelope, so serialize the same shape with a unit one.
     results.get_mut(&OpSlot(0)).unwrap().ddl_status = Some(DdlOpState::InProgress);
-    assert_eq!(ResultSize::assembled(&results), 330);
+    assert_eq!(ResultSize::assembled(&results), 314);
     let mut named: TMap<String, QueryResult> = new_map();
     named.insert("r".into(), results[&OpSlot(0)].clone());
     let serialized = to_query_value(&named).unwrap();
@@ -254,7 +253,7 @@ fn estimator_metadata_and_serialized_envelope_presence_are_exact() {
         .expect("value slot decodes under the request-directed kind");
     assert_eq!(decoded, QueryResultValue::Call(DVal::Null));
     results.insert(OpSlot(0), QueryResult::default());
-    assert_eq!(ResultSize::assembled(&results), 112);
+    assert_eq!(ResultSize::assembled(&results), 119);
     let mut named: TMap<String, QueryResult> = new_map();
     named.insert("r".into(), results[&OpSlot(0)].clone());
     let serialized = to_query_value(&named).unwrap();
@@ -268,7 +267,7 @@ fn estimator_metadata_and_serialized_envelope_presence_are_exact() {
     assert!(fields.contains_key("records"));
     // Empty versions are present even though empty corrupt_records are omitted.
     results.get_mut(&OpSlot(0)).unwrap().versions = Some(Vec::new());
-    assert_eq!(ResultSize::assembled(&results), 136);
+    assert_eq!(ResultSize::assembled(&results), 143);
     named.insert("r".into(), results[&OpSlot(0)].clone());
     let serialized = to_query_value(&named).unwrap();
     let QueryValue::Map(aliases) = serialized else {
@@ -286,12 +285,13 @@ fn estimator_inserted_records_include_payload_and_synthetic_id() {
     for (fields, id, expected) in [
         (QueryValue::Null, None, 144),
         (QueryValue::Null, Some(RecordId([0; 16])), 255),
-        (QueryValue::Map(new_map()), Some(RecordId([0; 16])), 217),
+        (QueryValue::Map(new_map()), Some(RecordId([0; 16])), 193),
     ] {
         // 32 result shell + records list shell 40 + record 32 + fields value
         // + empty corrupt-records list shell 24; id adds 43 + base58 length
         // (22 for all-zero bytes) and, for a non-Map fields value, the
-        // 24+16+6 injected `_id` shell.
+        // 24+16+6 injected `_id` shell (a Map payload already pays its own
+        // container shell, so no shell is injected).
         let result =
             QueryResult::records_only(vec![QueryRecord::Inserted(InsertedRecord { id, fields })]);
         assert_eq!(ResultSize::result(&result), expected);
@@ -490,19 +490,23 @@ async fn run(
 
 #[tokio::test]
 async fn intermediate_and_loop_stop_on_third_dispatch_with_exact_total() {
-    let request = loop_request(886);
+    // Budget exactly covers the third body dispatch (194 source + 104 loop
+    // shell + 2 complete iterations + the third payload 93 = 889); the third
+    // iteration's envelope charge (16 + assembled 140 = 156) crosses it.
+    let request = loop_request(889);
     let invoker = Invoker {
         iterations: AtomicU64::new(0),
     };
     let scope = ExecScope::root_with_result_size(&request.limits, true);
-    // Source=264 (default-result shell 80 + list of ten Ints 184),
-    // loop shell=104 (default-result 80 + SHELL 24),
-    // each iteration=108 payload (80 + "data" 28) + 149 envelope.
+    // Source=194 (default-result shell 80 + Call array of ten Ints 114),
+    // loop shell=104 (default-result 80 + SHELL 24), each iteration=249
+    // (payload 93 = 80 + Call("data") 13, envelope 156 = ENTRY 16 +
+    // assembled 140).
     assert_eq!(
         run(&request, &scope, &invoker).await.unwrap_err(),
-        bytes_error(1139, 886)
+        bytes_error(1045, 889)
     );
-    assert_eq!(scope.bytes(), 1139);
+    assert_eq!(scope.bytes(), 1045);
     assert_eq!(invoker.iterations.load(Ordering::Relaxed), 3);
 }
 
@@ -511,10 +515,10 @@ async fn exact_loop_boundary_and_embedded_policy_opt_out() {
     let invoker = Invoker {
         iterations: AtomicU64::new(0),
     };
-    let request = loop_request(2938); // 264 + 104 + 10 * 257
+    let request = loop_request(2788); // 194 + 104 + 10 * 249
     let scope = ExecScope::root_with_result_size(&request.limits, true);
     let response = run(&request, &scope, &invoker).await.unwrap();
-    assert_eq!(scope.bytes(), 2938);
+    assert_eq!(scope.bytes(), 2788);
     assert_eq!(response.results.len(), 1);
     let Some(QueryResultValue::Loop(iterations)) = response.results[&OpSlot(1)].value.as_ref()
     else {
@@ -545,7 +549,7 @@ async fn exact_loop_boundary_and_embedded_policy_opt_out() {
         execute_batch(auth, &Resolver, None, Some(&invoker))
             .await
             .unwrap_err(),
-        bytes_error(264, 1)
+        bytes_error(194, 1)
     );
 }
 
@@ -563,7 +567,7 @@ async fn nested_containers_charge_shells_once_including_empty() {
     let request = root.build();
     let scope = ExecScope::root_with_result_size(&request.limits, true);
     let response = run(&request, &scope, &invoker).await.unwrap();
-    assert_eq!(scope.bytes(), 534); // 108 + 2 * (80 + 133)
+    assert_eq!(scope.bytes(), 533); // 93 + 2 * (80 + 140)
                                     // Estimator walks the fully materialized tree; execution only adds new
                                     // shells at each wrapping layer, never recharges this nested payload.
     let Some(QueryResultValue::SubBatch(nested_map)) = response.results[&OpSlot(0)].value.as_ref()

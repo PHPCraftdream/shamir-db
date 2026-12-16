@@ -36,7 +36,6 @@ async fn interned_scope(resolver: &Resolver) -> Rc<dyn FieldResolver> {
     let interner = table.interner().get().await.unwrap();
     let key = interner.touch_ind("pad").unwrap().into_key();
     let id = FieldId::new(key.id()).unwrap();
-    drop(interner);
     table.interner().persist().await.unwrap();
     Rc::new(LocalFieldDictionary::from_pairs([("pad", id)]).unwrap())
 }

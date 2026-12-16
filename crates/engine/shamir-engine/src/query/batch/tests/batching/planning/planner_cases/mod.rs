@@ -7,6 +7,6 @@
 mod after_ordering;
 mod basic_planning;
 mod dependencies;
-pub(super) use scope::scope;
+use scope::scope;
 mod scope;
 mod write_operations;

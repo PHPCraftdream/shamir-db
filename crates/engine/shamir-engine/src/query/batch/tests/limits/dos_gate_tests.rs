@@ -61,7 +61,6 @@ async fn interned_scope(
             .into_key();
         dict.touch(field, FieldId::new(key.id()).unwrap()).unwrap();
     }
-    drop(interner);
     tbl.interner().persist().await.unwrap();
     Rc::new(dict)
 }
@@ -353,12 +352,6 @@ async fn execute_batch_exceeding_time_budget_returns_execution_timed_out() {
     // the deadline is deterministically (not racily) expired by the time
     // the next cooperative checkpoint runs — 1.3s gives comfortable margin
     // without making the test unreasonably slow.
-    let slow = SlowResolver {
-        inner: resolver,
-        delay: Duration::from_millis(1300),
-        calls: AtomicUsize::new(0),
-    };
-
     let mut req = insert_body_of(
         &resolver.db.get_repo("default").unwrap(),
         "orders",
@@ -366,6 +359,13 @@ async fn execute_batch_exceeding_time_budget_returns_execution_timed_out() {
         1,
     )
     .await;
+
+    let slow = SlowResolver {
+        inner: resolver,
+        delay: Duration::from_millis(1300),
+        calls: AtomicUsize::new(0),
+    };
+
     req.limits = BatchLimits {
         max_execution_time_secs: 1,
         ..BatchLimits::default()

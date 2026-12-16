@@ -5,7 +5,7 @@ use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::query::Query;
 use shamir_query_builder::write::{doc, insert};
 use shamir_query_types::batch::{
-    BatchLimits, BatchOp, BatchRequest, ForEachOp, QueryEntry, ResultEncoding, SubBatchOp,
+    BatchLimits, BatchOp, BatchRequest, ForEachOp, QueryEntry, SubBatchOp,
 };
 use shamir_query_types::filter::{
     check_select_expr_depth, Cond, Filter, FilterValue, ValueCompareOp,
@@ -132,7 +132,7 @@ fn batch_with(queries: TMap<OpSlot, QueryEntry>) -> BatchRequest {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: Default::default(),
-        result_encoding: ResultEncoding::default(),
+        scopes: Vec::new(),
     }
 }
 

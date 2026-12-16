@@ -6,8 +6,7 @@ use shamir_funclib::scalar_resolver::{ScalarResolver, UserScalarLayer};
 use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::write;
 use shamir_query_types::batch::{
-    BatchLimits, BatchOp, BatchRequest, BatchResponse, ForEachOp, QueryEntry, ResultEncoding,
-    SubBatchOp,
+    BatchLimits, BatchOp, BatchRequest, BatchResponse, ForEachOp, QueryEntry, SubBatchOp,
 };
 use shamir_query_types::filter::{Filter, FilterValue, FnCall};
 use shamir_query_types::read::query_result::QueryResultValue;
@@ -244,8 +243,7 @@ pub(super) fn entry_silent(op: BatchOp) -> QueryEntry {
 }
 
 /// Assemble a `BatchRequest` with op slots assigned in declaration order
-/// (`queries: {O: QueryEntry}`, FK1 row 7). Local engine tests read rows
-/// back de-interned (name-keyed), so the request pins `ResultEncoding::Name`.
+/// (`queries: {O: QueryEntry}`, FK1 row 7).
 pub(super) fn batch_req(
     id: u64,
     transactional: bool,
@@ -268,7 +266,7 @@ pub(super) fn batch_req(
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: Default::default(),
-        result_encoding: ResultEncoding::Name,
+        scopes: Vec::new(),
     }
 }
 

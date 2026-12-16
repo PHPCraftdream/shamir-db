@@ -1,7 +1,7 @@
 use shamir_query_types::admin::types::schema_ops::{
     AddSchemaRuleOp, ConstraintsDto, FieldRuleDto, SetTableSchemaOp,
 };
-use shamir_query_types::batch::{BatchLimits, BatchOp, BatchRequest, QueryEntry, ResultEncoding};
+use shamir_query_types::batch::{BatchLimits, BatchOp, BatchRequest, QueryEntry};
 use shamir_query_types::call::CallOp;
 use shamir_query_types::filter::{Cond, Filter, FilterValue};
 use shamir_query_types::read::{FieldId, FieldTarget, IdPath, OpSlot, QueryResult};
@@ -71,7 +71,7 @@ fn request(op: BatchOp) -> BatchRequest {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: Default::default(),
-        result_encoding: ResultEncoding::default(),
+        scopes: Vec::new(),
     }
 }
 
