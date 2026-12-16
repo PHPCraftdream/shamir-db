@@ -417,6 +417,7 @@ fn contains_executable(value: &DVal) -> bool {
         DVal::Null
         | DVal::Bool(_)
         | DVal::Int(_)
+        | DVal::Uint(_)
         | DVal::Float(_)
         | DVal::Binary(_)
         | DVal::String(_)
