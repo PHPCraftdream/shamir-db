@@ -30,10 +30,12 @@ use shamir_query_types::batch::ResultEncoding;
 use shamir_query_types::read::{
     AggFunc, AggregateField, FieldId, FieldTarget, IdPath, OutputSlot, SelectItem,
 };
+use shamir_types::access::Actor;
 use shamir_types::codecs::interned::record_view_to_query_value;
 use shamir_types::mpack;
 use shamir_types::record_view::RecordView;
 use shamir_types::types::common::new_map;
+use shamir_types::types::value::QueryValue;
 
 // ============================================================================
 // Helpers
@@ -64,23 +66,13 @@ async fn insert_alice_and_get_bytes(
 
     let owned_op = op.clone();
     let owned_table = table.clone();
-    repo.run_implicit_batch_tx(
-        shamir_types::access::Actor::System,
-        "test_insert_alice",
-        move |tx| {
-            Box::pin(async move {
-                owned_table
-                    .execute_insert_tx(
-                        &owned_op,
-                        tx,
-                        false,
-                        None,
-                        &shamir_types::access::Actor::System,
-                    )
-                    .await
-            })
-        },
-    )
+    repo.run_implicit_batch_tx(Actor::System, "test_insert_alice", move |tx| {
+        Box::pin(async move {
+            owned_table
+                .execute_insert_tx(&owned_op, tx, false, None, &Actor::System)
+                .await
+        })
+    })
     .await
     .unwrap();
 
@@ -241,7 +233,7 @@ async fn s_read_projection_convergence() {
 
     // Projected IdBytes must contain exactly 2 fields (name and city).
     let id_map = match &id_qv {
-        shamir_types::types::value::QueryValue::Map(m) => m,
+        QueryValue::Map(m) => m,
         other => panic!("expected QueryValue::Map from de-interned IdBytes, got {other:?}"),
     };
     assert_eq!(
@@ -306,23 +298,13 @@ async fn s_read_aggregate_falls_back_to_name() {
         .unwrap();
     let owned_op = op.clone();
     let owned_table = table.clone();
-    repo.run_implicit_batch_tx(
-        shamir_types::access::Actor::System,
-        "test_insert_two",
-        move |tx| {
-            Box::pin(async move {
-                owned_table
-                    .execute_insert_tx(
-                        &owned_op,
-                        tx,
-                        false,
-                        None,
-                        &shamir_types::access::Actor::System,
-                    )
-                    .await
-            })
-        },
-    )
+    repo.run_implicit_batch_tx(Actor::System, "test_insert_two", move |tx| {
+        Box::pin(async move {
+            owned_table
+                .execute_insert_tx(&owned_op, tx, false, None, &Actor::System)
+                .await
+        })
+    })
     .await
     .unwrap();
 
