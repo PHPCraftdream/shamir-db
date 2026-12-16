@@ -201,6 +201,7 @@ fn main() {
                 let scope = dict_scope(&table).await;
                 (repo, scope)
             });
+        let (repo, scope) = repo;
 
         h.bench_batched_async(
             &format!("batch_stage/reads_{n}"),

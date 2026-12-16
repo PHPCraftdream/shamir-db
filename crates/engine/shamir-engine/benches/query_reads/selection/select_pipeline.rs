@@ -346,7 +346,7 @@ fn main() {
         let tbl_interner = setup_rt
             .block_on(async { table.interner_for_test().get().await })
             .unwrap();
-        let tfield = |name: &str| field(&tbl_interner, name);
+        let tfield = |name: &str| field(tbl_interner, name);
 
         // (A) push-down active: WHERE + LIMIT 10, no ORDER BY.
         let q_pushdown: ReadQuery = ReadQuery {

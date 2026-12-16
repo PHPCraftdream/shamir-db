@@ -111,7 +111,7 @@ fn main() {
     let records: &'static Vec<InnerValue> = Box::leak(Box::new(
         (0..1000).map(|i| make_record(interner, i)).collect(),
     ));
-    let empty_refs: &'static TMap<u64, QueryResult> = Box::leak(Box::new(new_map_wc(0)));
+    let empty_refs: &'static TMap<OpSlot, QueryResult> = Box::leak(Box::new(new_map_wc(0)));
     let ctx: &'static FilterContext<'static> =
         Box::leak(Box::new(FilterContext::new(interner, empty_refs)));
 
@@ -353,9 +353,9 @@ fn main() {
     let ref_records: Vec<QueryRecord> = (0..REF_ROWS)
         .map(|i| QueryRecord::Direct(mpack!({"val": @ Value::Int(i as i64)})))
         .collect();
-    let mut refs: TMap<u64, QueryResult> = new_map_wc(1);
-    refs.insert(0, QueryResult::records_only(ref_records));
-    let refs: &'static TMap<u64, QueryResult> = Box::leak(Box::new(refs));
+    let mut refs: TMap<OpSlot, QueryResult> = new_map_wc(1);
+    refs.insert(OpSlot(0), QueryResult::records_only(ref_records));
+    let refs: &'static TMap<OpSlot, QueryResult> = Box::leak(Box::new(refs));
     let ctx2: &'static FilterContext<'static> =
         Box::leak(Box::new(FilterContext::new(interner2, refs)));
 

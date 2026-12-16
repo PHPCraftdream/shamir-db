@@ -205,7 +205,7 @@ pub(in super::super) fn run(h: &mut Harness) {
                     let base = (iter_i as usize * n + w) * FK_BENCH_ROWS_PER_WRITER;
                     handles.push(tokio::spawn(async move {
                         let mut b = Batch::new();
-                        b.id(iter_i as u64 * n as u64 + w as u64 + 1);
+                        b.id(iter_i * n as u64 + w as u64 + 1);
                         for i in 0..FK_BENCH_ROWS_PER_WRITER {
                             b.try_insert(
                                 format!("ins_{i}"),

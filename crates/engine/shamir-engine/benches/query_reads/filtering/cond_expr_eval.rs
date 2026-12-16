@@ -144,7 +144,7 @@ use bench_scale_tool::Harness;
 use shamir_engine::query::filter::{
     resolve_filter_query, Cond, Filter, FilterContext, FilterExpr, FilterExprOp, FilterValue,
 };
-use shamir_query_types::read::{FieldId, FieldTarget, IdPath, QueryResult};
+use shamir_query_types::read::{FieldId, FieldTarget, IdPath, OpSlot, QueryResult};
 use shamir_types::core::interner::{Interner, TouchInd};
 use shamir_types::types::common::{new_map_wc, TMap};
 use shamir_types::types::value::InnerValue;
@@ -204,7 +204,7 @@ fn main() {
     let records: &'static Vec<InnerValue> = Box::leak(Box::new(
         (0..1000).map(|i| make_record(interner, i)).collect(),
     ));
-    let empty_refs: &'static TMap<u64, QueryResult> = Box::leak(Box::new(new_map_wc(0)));
+    let empty_refs: &'static TMap<OpSlot, QueryResult> = Box::leak(Box::new(new_map_wc(0)));
     let ctx: &'static FilterContext<'static> =
         Box::leak(Box::new(FilterContext::new(interner, empty_refs)));
 

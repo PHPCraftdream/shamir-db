@@ -845,7 +845,7 @@ fn main() {
                     .await
                     .unwrap();
                 (scope, r)
-            });
+            })
         };
         let resolver = Resolver { repo: repo.clone() };
 

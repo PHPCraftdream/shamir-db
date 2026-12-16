@@ -22,7 +22,7 @@ use shamir_engine::query::filter::FilterContext;
 use shamir_engine::query::read::exec::apply_group_by;
 use shamir_engine::query::read::{Select, SelectItem};
 use shamir_query_types::read::{
-    AggFunc, AggregateField, FieldId, GroupBy, IdPath, OutputSlot, QueryResult,
+    AggFunc, AggregateField, FieldId, GroupBy, IdPath, OpSlot, OutputSlot, QueryResult,
 };
 use shamir_types::core::interner::{Interner, TouchInd};
 use shamir_types::types::common::{new_map_wc, TMap};
@@ -68,7 +68,7 @@ fn main() {
     let records: Vec<(RecordId, InnerValue)> = (0..1000)
         .map(|i| (RecordId::new(), make_record(interner, i)))
         .collect();
-    let empty_refs: &'static TMap<u64, QueryResult> = Box::leak(Box::new(new_map_wc(0)));
+    let empty_refs: &'static TMap<OpSlot, QueryResult> = Box::leak(Box::new(new_map_wc(0)));
     let ctx: &'static FilterContext<'static> =
         Box::leak(Box::new(FilterContext::new(interner, empty_refs)));
 
