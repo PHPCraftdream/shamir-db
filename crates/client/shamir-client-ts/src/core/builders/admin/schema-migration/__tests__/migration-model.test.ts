@@ -452,7 +452,7 @@ describe('follow-up — own __proto__ map anywhere in the body is refused', () =
     );
   });
 
-  it('a marker-free plain map in one_of passes both boundaries (positive control)', () => {
+  it('a marker-free plain map in one_of passes the model boundary but the canonical boundary refuses (Rust oracle: ddl.rs refuses one_of)', () => {
     const rule: MigrationFieldRuleDto = {
       path: ['col'],
       type: 'int',
@@ -466,7 +466,7 @@ describe('follow-up — own __proto__ map anywhere in the body is refused', () =
         [schemaMigration('pos', 1n, 'clean map', [migrationDdl.setTableSchema('t', [rule])])],
         pinnedDicts('col'),
       ),
-    ).not.toThrow();
+    ).toThrow(/one_of is not admitted in the canonical encoding/);
   });
 });
 

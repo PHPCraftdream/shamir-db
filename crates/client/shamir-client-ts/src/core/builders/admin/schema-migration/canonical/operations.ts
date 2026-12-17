@@ -61,11 +61,6 @@ function failCanonical(message: string): never {
   throw new MigrationError('canonical', message);
 }
 
-/** The op's repo name for dictionary lookup (serde default `"main"`). */
-function repoName(repo: string | undefined): string {
-  return repo ?? 'main';
-}
-
 /**
  * Canonical bytes of ONE migration operation (the payload of the
  * `u32`-length-prefixed body entry — the length prefix is added by the body
@@ -79,7 +74,6 @@ export function encodeMigrationOperation(
     switch (op.operation) {
       case 'create_table': {
         const { create_table, repo, if_not_exists, retention, schema } = op.payload;
-        const pinned = dictionaries.forRepo(repoName(repo));
         const e = start(1);
         e.str(create_table);
         e.str(repo);
@@ -89,7 +83,7 @@ export function encodeMigrationOperation(
           e.opt(r.max_count, (v) => e.u64(v));
           e.opt(r.min_count, (v) => e.u64(v));
         });
-        e.opt(schema, (s) => encodeRules(e, s, pinned));
+        e.opt(schema, (s) => encodeRules(e, s, repo, dictionaries));
         return e.finish();
       }
       case 'drop_table':
@@ -125,11 +119,10 @@ export function encodeMigrationOperation(
         if (functional_args !== undefined) {
           failCanonical('functional_args are not admitted in the canonical encoding');
         }
-        const pinned = dictionaries.forRepo(repoName(repo));
         const e = start(4);
         e.str(create_index);
         e.str(table);
-        encodePinnedPaths(e, fields, pinned);
+        encodePinnedPaths(e, fields, repo, dictionaries);
         e.bool(unique);
         e.bool(sorted);
         e.str(repo);
@@ -141,7 +134,7 @@ export function encodeMigrationOperation(
         e.opt(vector_dim, (v) => e.u32(v));
         e.opt(vector_metric, (v) => e.str(v));
         e.opt(vector_quantization, (v) => e.str(v));
-        encodePinnedPaths(e, include ?? [], pinned);
+        encodePinnedPaths(e, include ?? [], repo, dictionaries);
         e.bool(if_not_exists === true);
         return e.finish();
       }
@@ -159,30 +152,27 @@ export function encodeMigrationOperation(
       }
       case 'set_table_schema': {
         const { set_table_schema, repo, schema, expected_version } = op.payload;
-        const pinned = dictionaries.forRepo(repoName(repo));
         const e = start(7);
         e.str(set_table_schema);
         e.str(repo);
-        encodeRules(e, schema, pinned);
+        encodeRules(e, schema, repo, dictionaries);
         e.opt(expected_version, (v) => e.u64(v));
         return e.finish();
       }
       case 'add_schema_rule': {
         const { add_schema_rule, repo, rule } = op.payload;
-        const pinned = dictionaries.forRepo(repoName(repo));
         const e = start(8);
         e.str(add_schema_rule);
         e.str(repo);
-        encodeRule(e, rule, pinned);
+        encodeRule(e, rule, repo, dictionaries);
         return e.finish();
       }
       case 'remove_schema_rule': {
         const { remove_schema_rule, repo, path } = op.payload;
-        const pinned = dictionaries.forRepo(repoName(repo));
         const e = start(9);
         e.str(remove_schema_rule);
         e.str(repo);
-        encodePinnedPath(e, path, pinned);
+        encodePinnedPath(e, path, repo, dictionaries);
         return e.finish();
       }
       case 'create_function': {

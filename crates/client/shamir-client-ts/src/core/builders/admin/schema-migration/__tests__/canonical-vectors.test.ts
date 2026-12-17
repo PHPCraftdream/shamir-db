@@ -409,11 +409,13 @@ describe('canonicalFieldPathsFailClosed', () => {
     expect(() => canonicalBodyWith(rules({ one_of: [1] }), dictionaries)).toThrow(
       /one_of is not admitted in the canonical encoding/,
     );
+    // Rust model admission (validate_schema_rules) refuses scalar/compare
+    // BEFORE canonical encoding, with its own messages (admission.rs:16,21).
     expect(() => canonicalBodyWith(rules({ scalar: 'x' }), dictionaries)).toThrow(
-      /scalar and compare constraints are not admitted/,
+      /registered scalar constraints are not admitted/,
     );
     expect(() => canonicalBodyWith(rules({ compare: { other: ['a'], op: '<' } }), dictionaries)).toThrow(
-      /scalar and compare constraints are not admitted/,
+      /cross-field schema comparisons are dynamic and not admitted/,
     );
     expect(() =>
       canonicalBodyWith(rules({ foreign_key: { ref_table: 'p', ref_field: 'a' } }), dictionaries),
