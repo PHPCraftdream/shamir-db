@@ -8,7 +8,8 @@
  * user value preserved via member presence; Put without value is
  * legal), 1 Keys `{0,1,2` same, `3 commit_version:u64}`, NO value
  * field, 2 ReactiveSuccess (the BARE numeric `BatchResponse`, not a
- * DB root), 3 ReactiveError `{0 error:str}`. Snapshot rows reuse 0/1
+ * DB root), 3 ReactiveError `{0 error:{0 code:u64}}` — the flat numeric
+ * WireFault frame, code 0..=13. Snapshot rows reuse 0/1
  * with commit_version 0. Trailing bytes, empty payloads, bad op
  * tags, wrong Records/Keys field sets and DB-root-wrapped reactive
  * bodies are refused. User data (key/value) stays literal through
@@ -31,6 +32,8 @@ export const RECORDS_TAG = 0;
 export const KEYS_TAG = 1;
 export const REACTIVE_SUCCESS_TAG = 2;
 export const REACTIVE_ERROR_TAG = 3;
+
+const MAX_WIRE_FAULT_CODE = 13;
 
 const FIELD_TABLE = 0;
 const FIELD_OP = 1;
@@ -67,10 +70,10 @@ export interface SubscriptionReactiveSuccess {
   readonly response: unknown;
 }
 
-/** Decoded ReactiveError variant. */
+/** Decoded ReactiveError variant (flat numeric WireFault code). */
 export interface SubscriptionReactiveError {
   readonly variant: 'reactive-error';
-  readonly error: string;
+  readonly error: number;
 }
 
 export type SubscriptionData =
@@ -162,7 +165,20 @@ export function decodeSubscriptionDataReader(reader: StrictReader): Subscription
   if (errorCount !== 1) throw decodeError('ReactiveError must carry exactly one field');
   const errorId = reader.readIdentifier('ReactiveError field id');
   if (errorId !== FIELD_ERROR) throw decodeError(`ReactiveError has no field id ${errorId}`);
-  return { variant: 'reactive-error', error: reader.readStr() };
+  return { variant: 'reactive-error', error: readWireFaultCode(reader) };
+}
+
+/** The numeric-only WireFault frame `{0: code}`; the code must be 0..=13. */
+function readWireFaultCode(reader: StrictReader): number {
+  const count = reader.readMapHeader();
+  if (count !== 1) throw decodeError('WireFault must carry exactly the code field');
+  const id = reader.readIdentifier('WireFault field id');
+  if (id !== FIELD_ERROR) throw decodeError(`WireFault has no field id ${id}`);
+  const code = normalizeU64(reader.readU64());
+  if (typeof code !== 'number' || code > MAX_WIRE_FAULT_CODE) {
+    throw decodeError(`${code} is not a fault code 0..=13`);
+  }
+  return code;
 }
 
 /**
@@ -211,7 +227,9 @@ export function encodeSubscriptionData(data: SubscriptionData): Uint8Array {
     writer.writeUnsigned(REACTIVE_ERROR_TAG);
     writer.writeMapHeader(1);
     writer.writeUnsigned(FIELD_ERROR);
-    writer.writeStr(data.error);
+    writer.writeMapHeader(1);
+    writer.writeUnsigned(FIELD_ERROR);
+    writer.writeUnsigned(data.error);
   }
   return writer.finish();
 }

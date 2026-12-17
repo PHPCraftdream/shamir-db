@@ -287,17 +287,19 @@ async fn two_records_are_exact_static_refusal() {
 
 #[tokio::test]
 async fn non_direct_record_is_exact_static_refusal() {
+    // A tag-24 scalar row is encodable on the numeric wire yet is never a
+    // typed receipt carrier — the exact static refusal must name it.
     let err = scripted_status(batch_with(
         SLOT,
-        QueryRecord::IdBytes(serde_bytes::ByteBuf::from(Vec::new())),
+        QueryRecord::Result(shamir_query_types::write::DVal::Int(1), None),
     ))
     .await
-    .expect_err("an id-keyed record must refuse");
+    .expect_err("a non-typed record must refuse");
     match err {
         ClientError::Protocol(message) => {
             assert_eq!(
                 message,
-                "export_status payload is not a typed receipt record"
+                "export_status numeric row record is not a typed receipt record"
             );
         }
         other => panic!("expected Protocol, got {other}"),
