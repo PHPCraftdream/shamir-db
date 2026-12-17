@@ -4,6 +4,7 @@
 use std::num::NonZeroU32;
 use std::rc::Rc;
 
+use crate::ddl;
 use crate::write::BuilderError;
 use shamir_query_types::admin::{
     BufferConfigDto, BufferConfigPatch, CreateIndexOp, FkAction, ForeignKeyDto,
@@ -13,11 +14,10 @@ use shamir_query_types::durability::{
     DurabilityOverride, ReplicationServe, RetentionOverflow, WalCommitTier,
 };
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
+
 use shamir_types::mpack;
 
-use crate::ddl;
-
-use crate::ddl::tests::helpers::roundtrip;
+use crate::ddl::tests::helpers::{expect_variant, roundtrip};
 
 /// Hash-based deterministic field dictionary for schema-rule lowering.
 fn ddl_fid(name: &str) -> shamir_query_types::read::FieldId {
@@ -56,40 +56,28 @@ fn id_path(segments: &[&str]) -> shamir_query_types::read::IdPath {
 #[test]
 fn create_db_wire() {
     let op = ddl::create_db("mydb").build();
-    let j = roundtrip(&op);
-    assert_eq!(
-        j,
-        mpack!({
-            "create_db": "mydb"
-        })
-    );
+    let d = expect_variant!(roundtrip(&op), CreateDb);
+    assert_eq!(d.create_db, "mydb");
+    assert!(!d.if_not_exists);
     assert!(op.is_admin());
 }
 
 #[test]
 fn drop_db_no_hmac() {
     let op = ddl::drop_db("mydb").hmac("abc123").build().unwrap();
-    let j = roundtrip(&op);
-    assert_eq!(
-        j,
-        mpack!({
-            "drop_db": "mydb",
-            "hmac": "abc123"
-        })
-    );
+    let d = expect_variant!(roundtrip(&op), DropDb);
+    assert_eq!(d.drop_db, "mydb");
+    assert!(!d.cascade);
+    assert!(!d.if_exists);
+    assert_eq!(d.hmac.as_deref(), Some("abc123"));
 }
 
 #[test]
 fn drop_db_with_hmac() {
     let op = ddl::drop_db("mydb").hmac("abc123").build().unwrap();
-    let j = roundtrip(&op);
-    assert_eq!(
-        j,
-        mpack!({
-            "drop_db": "mydb",
-            "hmac": "abc123"
-        })
-    );
+    let d = expect_variant!(roundtrip(&op), DropDb);
+    assert_eq!(d.drop_db, "mydb");
+    assert_eq!(d.hmac.as_deref(), Some("abc123"));
 }
 
 // ============================================================================
@@ -99,13 +87,10 @@ fn drop_db_with_hmac() {
 #[test]
 fn create_repo_minimal() {
     let op = ddl::create_repo("hot_cache").build();
-    let j = roundtrip(&op);
-    assert_eq!(
-        j,
-        mpack!({
-            "create_repo": "hot_cache"
-        })
-    );
+    let r = expect_variant!(roundtrip(&op), CreateRepo);
+    assert_eq!(r.create_repo, "hot_cache");
+    assert_eq!(r.engine, None);
+    assert!(r.tables.is_empty());
     assert!(op.is_admin());
 }
 
@@ -115,15 +100,10 @@ fn create_repo_full() {
         .engine("in_memory")
         .tables(["sessions", "tokens"])
         .build();
-    let j = roundtrip(&op);
-    assert_eq!(
-        j,
-        mpack!({
-            "create_repo": "hot_cache",
-            "engine": "in_memory",
-            "tables": ["sessions", "tokens"]
-        })
-    );
+    let r = expect_variant!(roundtrip(&op), CreateRepo);
+    assert_eq!(r.create_repo, "hot_cache");
+    assert_eq!(r.engine.as_deref(), Some("in_memory"));
+    assert_eq!(r.tables, vec!["sessions".to_string(), "tokens".to_string()]);
 }
 
 /// F-43 (#851) — `RepoEngine` typed variants must produce the same wire
@@ -147,23 +127,26 @@ fn create_repo_typed_repo_engine_matches_raw_string() {
             "RepoEngine::{typed:?} should serialize identically to the raw string {raw:?}"
         );
         let j = roundtrip(&typed_op);
-        assert_eq!(j["engine"], raw, "wire engine mismatch for {typed:?}");
+        let r = expect_variant!(&j, CreateRepo);
+        assert_eq!(
+            r.engine.as_deref(),
+            Some(raw),
+            "wire engine mismatch for {typed:?}"
+        );
     }
 
-    // The Other(...) escape hatch forwards its string verbatim.
     let other_op = ddl::create_repo("r")
         .engine(ddl::RepoEngine::Other("future_engine".to_string()))
         .build();
     let raw_future = ddl::create_repo("r").engine("future_engine").build();
     assert_eq!(other_op, raw_future);
-    assert_eq!(roundtrip(&other_op)["engine"], "future_engine");
+    let r = expect_variant!(roundtrip(&other_op), CreateRepo);
+    assert_eq!(r.engine.as_deref(), Some("future_engine"));
 
     // And the default (no engine set) is still absent on the wire.
     let none_op = ddl::create_repo("r").build();
-    assert!(
-        roundtrip(&none_op).get("engine").is_none(),
-        "engine must be absent when not set"
-    );
+    let r = expect_variant!(roundtrip(&none_op), CreateRepo);
+    assert_eq!(r.engine, None, "engine must be absent when not set");
 }
 
 /// S5c-X PR1b — `create_repo(..).durability(..)` carries the sparse override
@@ -187,15 +170,24 @@ fn create_repo_with_durability() {
     assert_eq!(cr.durability, Some(override_dto));
 
     let j = roundtrip(&op);
-    assert_eq!(j["durability"]["wal_commit"], "synced");
-    assert_eq!(j["durability"]["wal_retention_max_bytes"], "4096");
-    assert_eq!(j["durability"]["on_wal_retention_exceeded"], "declare_gap");
-    assert_eq!(j["durability"]["replication_serve"], "durable");
+    let r = expect_variant!(&j, CreateRepo);
+    let d = r.durability.as_ref().expect("durability must survive");
+    assert_eq!(d.wal_commit, Some(WalCommitTier::Synced));
+    assert_eq!(
+        d.wal_retention_max_bytes,
+        Some(std::num::NonZeroU64::new(4096).unwrap())
+    );
+    assert_eq!(
+        d.on_wal_retention_exceeded,
+        Some(RetentionOverflow::DeclareGap)
+    );
+    assert_eq!(d.replication_serve, Some(ReplicationServe::Durable));
 
     // Without `.durability(..)` the key must be absent on the wire.
     let plain_op = ddl::create_repo("hot_cache").build();
-    assert!(
-        roundtrip(&plain_op).get("durability").is_none(),
+    let plain = expect_variant!(roundtrip(&plain_op), CreateRepo);
+    assert_eq!(
+        plain.durability, None,
         "durability must be absent when not set"
     );
 }
@@ -224,28 +216,28 @@ fn alter_repo_builder_round_trip() {
     assert!(op.is_admin(), "AlterRepo must classify as admin DDL");
     assert!(op.is_write(), "AlterRepo must classify as a write");
 
-    // msgpack round trip exercises the `has("alter_repo")` decode arm.
-    let j = roundtrip(&op);
-    assert_eq!(j["alter_repo"], "main");
-    assert_eq!(j["durability"]["wal_commit"], "buffered");
+    // msgpack round trip exercises the AlterRepo decode arm.
+    let back = roundtrip(&op);
+    let alter2 = expect_variant!(&back, AlterRepo);
+    assert_eq!(alter2.alter_repo, "main");
+    assert_eq!(alter2.durability, Some(override_dto));
 
-    // JSON round trip through the same custom Deserialize.
-    let json = serde_json::to_string(&op).unwrap();
-    let back: BatchOp = serde_json::from_str(&json).unwrap();
-    assert_eq!(back, op);
+    // The named JSON serde surface is removed (FK1): BatchOp travels only
+    // under the numeric wire codec, so a named serialize is refused.
+    assert!(
+        serde_json::to_string(&op).is_err(),
+        "named serde surface must be refused"
+    );
 }
 
 #[test]
 fn drop_repo_wire() {
     let op = ddl::drop_repo("temp").hmac("ff00").build().unwrap();
-    let j = roundtrip(&op);
-    assert_eq!(
-        j,
-        mpack!({
-            "drop_repo": "temp",
-            "hmac": "ff00"
-        })
-    );
+    let r = expect_variant!(roundtrip(&op), DropRepo);
+    assert_eq!(r.drop_repo, "temp");
+    assert!(!r.cascade);
+    assert!(!r.if_exists);
+    assert_eq!(r.hmac.as_deref(), Some("ff00"));
 }
 
 // ============================================================================
@@ -255,42 +247,30 @@ fn drop_repo_wire() {
 #[test]
 fn create_table_default_repo() {
     let op = ddl::create_table("products").build();
-    let j = roundtrip(&op);
-    assert_eq!(
-        j,
-        mpack!({
-            "create_table": "products",
-            "repo": "main"
-        })
-    );
+    let t = expect_variant!(roundtrip(&op), CreateTable);
+    assert_eq!(t.create_table, "products");
+    assert_eq!(t.repo, "main");
+    assert!(!t.if_not_exists);
     assert!(op.is_admin());
 }
 
 #[test]
 fn create_table_custom_repo() {
     let op = ddl::create_table("products").repo("hot").build();
-    let j = roundtrip(&op);
-    assert_eq!(
-        j,
-        mpack!({
-            "create_table": "products",
-            "repo": "hot"
-        })
-    );
+    let t = expect_variant!(roundtrip(&op), CreateTable);
+    assert_eq!(t.create_table, "products");
+    assert_eq!(t.repo, "hot");
 }
 
 #[test]
 fn drop_table_default() {
     let op = ddl::drop_table("users").hmac("ff00").build().unwrap();
-    let j = roundtrip(&op);
-    assert_eq!(
-        j,
-        mpack!({
-            "drop_table": "users",
-            "repo": "main",
-            "hmac": "ff00"
-        })
-    );
+    let t = expect_variant!(roundtrip(&op), DropTable);
+    assert_eq!(t.drop_table, "users");
+    assert_eq!(t.repo, "main");
+    assert!(!t.if_exists);
+    assert!(!t.cascade);
+    assert_eq!(t.hmac.as_deref(), Some("ff00"));
 }
 
 #[test]
@@ -300,15 +280,10 @@ fn drop_table_with_hmac() {
         .repo("cold")
         .build()
         .unwrap();
-    let j = roundtrip(&op);
-    assert_eq!(
-        j,
-        mpack!({
-            "drop_table": "users",
-            "repo": "cold",
-            "hmac": "ff00"
-        })
-    );
+    let t = expect_variant!(roundtrip(&op), DropTable);
+    assert_eq!(t.drop_table, "users");
+    assert_eq!(t.repo, "cold");
+    assert_eq!(t.hmac.as_deref(), Some("ff00"));
 }
 
 /// Wire-mode msgpack round trip for ops carrying numeric `IdPath` fields
@@ -514,16 +489,12 @@ fn drop_index_wire() {
         .hmac("dead")
         .build()
         .unwrap();
-    let j = roundtrip(&op);
-    assert_eq!(
-        j,
-        mpack!({
-            "drop_index": "name_idx",
-            "table": "users",
-            "repo": "main",
-            "hmac": "dead"
-        })
-    );
+    let i = expect_variant!(roundtrip(&op), DropIndex);
+    assert_eq!(i.drop_index, "name_idx");
+    assert_eq!(i.table, "users");
+    assert_eq!(i.repo, "main");
+    assert!(!i.if_exists);
+    assert_eq!(i.hmac.as_deref(), Some("dead"));
 }
 
 #[test]
@@ -532,8 +503,8 @@ fn drop_index_with_hmac() {
         .hmac("dead")
         .build()
         .unwrap();
-    let j = roundtrip(&op);
-    assert_eq!(j["hmac"], "dead");
+    let i = expect_variant!(roundtrip(&op), DropIndex);
+    assert_eq!(i.hmac.as_deref(), Some("dead"));
 }
 
 // ============================================================================
@@ -550,24 +521,19 @@ fn set_buffer_config_wire() {
         flush_batch_size: 50,
     };
     let op = ddl::set_buffer_config("users", cfg).build();
-    let j = roundtrip(&op);
-    assert_eq!(j["set_buffer_config"], "users");
-    assert_eq!(j["repo"], "main");
-    assert_eq!(j["config"]["max_bytes"], 1024);
-    assert_eq!(j["config"]["ttl_ms"], 5000);
+    let b = expect_variant!(roundtrip(&op), SetBufferConfig);
+    assert_eq!(b.set_buffer_config, "users");
+    assert_eq!(b.repo, "main");
+    assert_eq!(b.config.max_bytes, 1024);
+    assert_eq!(b.config.ttl_ms, Some(5000));
 }
 
 #[test]
 fn get_buffer_config_wire() {
     let op = ddl::get_buffer_config("users").build();
-    let j = roundtrip(&op);
-    assert_eq!(
-        j,
-        mpack!({
-            "get_buffer_config": "users",
-            "repo": "main"
-        })
-    );
+    let b = expect_variant!(roundtrip(&op), GetBufferConfig);
+    assert_eq!(b.get_buffer_config, "users");
+    assert_eq!(b.repo, "main");
 }
 
 #[test]
@@ -579,10 +545,10 @@ fn alter_buffer_config_wire() {
     let op = ddl::alter_buffer_config("users", patch)
         .repo("cold")
         .build();
-    let j = roundtrip(&op);
-    assert_eq!(j["alter_buffer_config"], "users");
-    assert_eq!(j["repo"], "cold");
-    assert_eq!(j["patch"]["max_bytes"], 2048);
+    let b = expect_variant!(roundtrip(&op), AlterBufferConfig);
+    assert_eq!(b.alter_buffer_config, "users");
+    assert_eq!(b.repo, "cold");
+    assert_eq!(b.patch.max_bytes, Some(2048));
 }
 
 // ============================================================================
@@ -592,14 +558,9 @@ fn alter_buffer_config_wire() {
 #[test]
 fn create_db_if_not_exists_wire() {
     let op = ddl::create_db("newdb").if_not_exists().build();
-    let j = roundtrip(&op);
-    assert_eq!(
-        j,
-        mpack!({
-            "create_db": "newdb",
-            "if_not_exists": true
-        })
-    );
+    let d = expect_variant!(roundtrip(&op), CreateDb);
+    assert_eq!(d.create_db, "newdb");
+    assert!(d.if_not_exists);
     assert!(op.is_admin());
 }
 
@@ -696,8 +657,8 @@ fn field_set_type_tag_wire() {
         .rule(ddl::field(["tags"]).set())
         .build(scope().as_ref())
         .unwrap();
-    let j = roundtrip(&op);
-    assert_eq!(j["rule"]["type"], "set");
+    let r = expect_variant!(roundtrip(&op), AddSchemaRule);
+    assert_eq!(r.rule.r#type, "set");
 }
 
 /// `.null_type()` produces the `"null"` type tag in the wire encoding.
@@ -707,8 +668,8 @@ fn field_null_type_tag_wire() {
         .rule(ddl::field(["erased"]).null_type())
         .build(scope().as_ref())
         .unwrap();
-    let j = roundtrip(&op);
-    assert_eq!(j["rule"]["type"], "null");
+    let r = expect_variant!(roundtrip(&op), AddSchemaRule);
+    assert_eq!(r.rule.r#type, "null");
 }
 
 /// `add_schema_rule(...).build()` with no `.rule(...)` returns Err (formerly a
