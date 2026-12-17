@@ -26,7 +26,11 @@ import { WireStrictError } from '../../../primitives/errors.js';
 import type { StrictReader } from '../../../primitives/reader.js';
 import type { WireWriter } from '../../../primitives/writer.js';
 import { normalizeInt } from '../../../root/common.js';
-import { getAdapter } from '../../registry.js';
+// Direct sibling import: the registry imports this module (query-record →
+// typed-reply-shared), so a registry import here is a load-time cycle that
+// leaves QUERY_RECORD_ADAPTER undefined; the FieldRuleDto chain reaches no
+// registry import.
+import { FIELD_RULE_DTO_ADAPTER } from './field-rule-dto.js';
 
 /** The wire index → member spec of one typed reply payload struct. */
 export interface ReplyField {
@@ -292,7 +296,7 @@ export function readMember(reader: StrictReader, field: ReplyField, depth: numbe
       throw decodeError(`member "${field.wire}" has no TypeScript payload reader (migration consumer lane)`);
     case 'fieldRuleVec': {
       const count = reader.readArrayHeader();
-      const adapter = getAdapter('FieldRuleDto');
+      const adapter = FIELD_RULE_DTO_ADAPTER;
       const items: unknown[] = [];
       for (let i = 0; i < count; i += 1) items.push(adapter.read(reader, depth - 1));
       return items;
@@ -449,7 +453,7 @@ export function writeMember(writer: WireWriter, field: ReplyField, raw: unknown,
       throw new TypeError(`QueryRecord member "${field.wire}" has no TypeScript payload writer (migration consumer lane)`);
     case 'fieldRuleVec': {
       if (!Array.isArray(raw)) throw new TypeError(`QueryRecord member "${field.wire}" requires an array`);
-      const adapter = getAdapter('FieldRuleDto');
+      const adapter = FIELD_RULE_DTO_ADAPTER;
       writer.writeArrayHeader(raw.length);
       for (const item of raw) adapter.write(writer, item, depth - 1);
       return;
