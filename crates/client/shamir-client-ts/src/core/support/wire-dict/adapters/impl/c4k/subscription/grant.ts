@@ -78,7 +78,7 @@ const MAX_FAULT_DEPTH = 1;
  * `4 op_trace`, `5 row_index`, `6 column`, `7 iteration_index`,
  * `8 grammar_member`, `9 numeric_limit`, `10 faults`; id 1 is skipped
  * by the Rust serializer and refused here). */
-function readWireFault(reader: StrictReader, depth: number): GrantWireFault {
+export function readWireFault(reader: StrictReader, depth: number): GrantWireFault {
   const count = reader.readMapHeader();
   const seen = new Map<number, unknown>();
   for (let i = 0; i < count; i += 1) {
@@ -125,7 +125,7 @@ function readWireFault(reader: StrictReader, depth: number): GrantWireFault {
 }
 
 /** Encode one numeric `WireFault` map (canonical order, absent members skipped). */
-function writeWireFault(writer: WireWriter, fault: GrantWireFault, depth: number): void {
+export function writeWireFault(writer: WireWriter, fault: GrantWireFault, depth: number): void {
   if (typeof fault !== 'object' || fault === null || typeof fault.code !== 'number'
     || !Number.isInteger(fault.code) || fault.code < 0 || fault.code > MAX_WIRE_FAULT_CODE) {
     throw new TypeError('GrantWireFault requires a numeric code 0..=26');
