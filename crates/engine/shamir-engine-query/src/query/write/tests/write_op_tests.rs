@@ -10,6 +10,7 @@ use shamir_query_types::filter::{Filter, FilterValue};
 use shamir_query_types::read::{FieldId, FieldTarget, IdPath};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::write::{ByteBuf, DVal};
+use shamir_types::mpack;
 use shamir_types::types::common::{new_map, new_map_wc};
 
 use crate::query::write::{
@@ -185,6 +186,183 @@ fn test_insert_wire_roundtrip_preserves_id_keys() {
 }
 
 // ============================================================================
+// Restored coverage: update round-trips, returning modes, wire refusals,
+// value types (numeric successors of the retired builder tests)
+// ============================================================================
+
+#[test]
+fn test_update_roundtrip() {
+    let op = UpdateOp {
+        update: TableRef::new("users"),
+        where_clause: Some(Filter::Eq {
+            field: FieldTarget::Source(path(1)),
+            value: FilterValue::Int(42),
+        }),
+        set: record(&[(2, DVal::String("Updated".into()))]),
+        select: None,
+        expected_version: None,
+    };
+    let bytes = wire_encode(&op).expect("encode UpdateOp");
+    let decoded: UpdateOp = wire_decode(&bytes).expect("decode UpdateOp");
+    assert_eq!(decoded, op);
+}
+
+#[test]
+fn test_update_select_all_mode() {
+    let op = UpdateOp {
+        update: TableRef::new("users"),
+        where_clause: Some(Filter::Eq {
+            field: FieldTarget::Source(path(1)),
+            value: FilterValue::Int(1),
+        }),
+        set: record(&[(2, DVal::String("Updated".into()))]),
+        select: Some(UpdateSelect {
+            return_mode: UpdateReturnMode::All,
+            fields: None,
+        }),
+        expected_version: None,
+    };
+    let select = op.select.expect("returning present");
+    assert_eq!(select.return_mode, UpdateReturnMode::All);
+}
+
+#[test]
+fn test_update_select_unchanged_mode() {
+    let op = UpdateOp {
+        update: TableRef::new("users"),
+        where_clause: Some(Filter::Eq {
+            field: FieldTarget::Source(path(1)),
+            value: FilterValue::Int(1),
+        }),
+        set: record(&[(2, DVal::String("active".into()))]),
+        select: Some(UpdateSelect {
+            return_mode: UpdateReturnMode::Unchanged,
+            fields: None,
+        }),
+        expected_version: None,
+    };
+    let select = op.select.expect("returning present");
+    assert_eq!(select.return_mode, UpdateReturnMode::Unchanged);
+}
+
+#[test]
+fn test_update_select_with_fields() {
+    let op = UpdateOp {
+        update: TableRef::new("users"),
+        where_clause: Some(Filter::Eq {
+            field: FieldTarget::Source(path(1)),
+            value: FilterValue::Int(1),
+        }),
+        set: record(&[
+            (2, DVal::String("Updated".into())),
+            (3, DVal::String("active".into())),
+        ]),
+        select: Some(UpdateSelect {
+            return_mode: UpdateReturnMode::Changed,
+            fields: Some(vec![
+                FieldTarget::Source(path(1)),
+                FieldTarget::Source(path(2)),
+                FieldTarget::Source(path(3)),
+            ]),
+        }),
+        expected_version: None,
+    };
+    let select = op.select.expect("returning present");
+    assert_eq!(select.return_mode, UpdateReturnMode::Changed);
+    let fields = select.fields.expect("fields present");
+    assert_eq!(
+        fields,
+        vec![
+            FieldTarget::Source(path(1)),
+            FieldTarget::Source(path(2)),
+            FieldTarget::Source(path(3)),
+        ]
+    );
+}
+
+#[test]
+fn test_update_select_roundtrip() {
+    let op = UpdateOp {
+        update: TableRef::new("users"),
+        where_clause: Some(Filter::Eq {
+            field: FieldTarget::Source(path(1)),
+            value: FilterValue::Int(1),
+        }),
+        set: record(&[(2, DVal::String("Updated".into()))]),
+        select: Some(UpdateSelect {
+            return_mode: UpdateReturnMode::Changed,
+            fields: Some(vec![
+                FieldTarget::Source(path(1)),
+                FieldTarget::Source(path(2)),
+            ]),
+        }),
+        expected_version: None,
+    };
+    let bytes = wire_encode(&op).expect("encode UpdateOp");
+    let decoded: UpdateOp = wire_decode(&bytes).expect("decode UpdateOp");
+    assert_eq!(decoded, op);
+}
+
+#[test]
+fn test_update_without_select() {
+    let op = UpdateOp {
+        update: TableRef::new("users"),
+        where_clause: Some(Filter::Eq {
+            field: FieldTarget::Source(path(1)),
+            value: FilterValue::Int(1),
+        }),
+        set: record(&[(2, DVal::String("Updated".into()))]),
+        select: None,
+        expected_version: None,
+    };
+    assert!(op.select.is_none());
+}
+
+#[test]
+fn test_update_select_serializes_without_optional_fields() {
+    let op = UpdateOp {
+        update: TableRef::new("users"),
+        where_clause: None,
+        set: record(&[(2, DVal::String("active".into()))]),
+        select: Some(UpdateSelect {
+            return_mode: UpdateReturnMode::Changed,
+            fields: None,
+        }),
+        expected_version: None,
+    };
+    // No `fields` key is set when returning_fields was not called.
+    let sel = op.select.expect("returning present");
+    assert!(sel.fields.is_none());
+    assert_eq!(sel.return_mode, UpdateReturnMode::Changed);
+    // The optional fields member is absent on the wire.
+    let bytes = wire_encode(&op).expect("encode UpdateOp");
+    let decoded: UpdateOp = wire_decode(&bytes).expect("decode UpdateOp");
+    assert!(decoded.select.expect("returning present").fields.is_none());
+}
+
+#[test]
+fn test_update_select_default_mode() {
+    // The serde default for UpdateReturnMode is Changed.
+    assert_eq!(UpdateReturnMode::default(), UpdateReturnMode::Changed);
+    let op = UpdateOp {
+        update: TableRef::new("users"),
+        where_clause: None,
+        set: record(&[(2, DVal::String("active".into()))]),
+        select: Some(UpdateSelect {
+            return_mode: UpdateReturnMode::Changed,
+            fields: None,
+        }),
+        expected_version: None,
+    };
+    let bytes = wire_encode(&op).expect("encode UpdateOp");
+    let decoded: UpdateOp = wire_decode(&bytes).expect("decode UpdateOp");
+    assert_eq!(
+        decoded.select.expect("returning present").return_mode,
+        UpdateReturnMode::Changed
+    );
+}
+
+// ============================================================================
 // UPDATE
 // ============================================================================
 
@@ -270,6 +448,24 @@ fn test_set_key_and_value_are_numeric_dvals() {
     assert_eq!(back, op);
 }
 
+#[test]
+fn test_set_composite_key() {
+    // A composite key is a numeric map DVal of field-id pairs.
+    let key = record(&[(1, DVal::Int(1)), (5, DVal::Int(5))]);
+    let value = record(&[(6, DVal::Int(3)), (7, DVal::Float(19.99))]);
+    let op = SetOp {
+        set: TableRef::new("order_items"),
+        key: key.clone(),
+        value: value.clone(),
+    };
+    assert_eq!(op.set, TableRef::new("order_items"));
+    let bytes = wire_encode(&op).expect("encode SetOp");
+    let back: SetOp = wire_decode(&bytes).expect("decode SetOp");
+    assert_eq!(back, op);
+    assert_eq!(back.key, key);
+    assert_eq!(back.value, value);
+}
+
 // ============================================================================
 // Retired named grammar refusal
 // ============================================================================
@@ -311,4 +507,124 @@ fn test_hostile_string_key_document_is_refused_on_wire() {
 fn test_zero_field_id_is_refused() {
     assert!(FieldId::new(0).is_none());
     let _ = new_map::<u64, u64>();
+}
+
+// ============================================================================
+// Restored coverage: value types and required-member wire refusals
+// ============================================================================
+
+#[test]
+fn test_insert_with_null() {
+    let op = InsertOp {
+        insert_into: TableRef::new("users"),
+        records_idmsgpack: vec![record_bin(&[
+            (1, DVal::String("Alice".into())),
+            (2, DVal::Null),
+        ])],
+        select: None,
+        on_conflict: None,
+    };
+    let decoded: DVal = wire_decode(&op.records_idmsgpack[0]).expect("decode record");
+    let DVal::Map(map) = decoded else {
+        panic!("expected map record")
+    };
+    assert_eq!(map.get(&fid(2)), Some(&DVal::Null));
+}
+
+#[test]
+fn test_insert_with_boolean() {
+    let op = InsertOp {
+        insert_into: TableRef::new("flags"),
+        records_idmsgpack: vec![record_bin(&[(1, DVal::Bool(true)), (2, DVal::Bool(false))])],
+        select: None,
+        on_conflict: None,
+    };
+    let decoded: DVal = wire_decode(&op.records_idmsgpack[0]).expect("decode record");
+    let DVal::Map(map) = decoded else {
+        panic!("expected map record")
+    };
+    assert_eq!(map.get(&fid(1)), Some(&DVal::Bool(true)));
+    assert_eq!(map.get(&fid(2)), Some(&DVal::Bool(false)));
+}
+
+#[test]
+fn test_insert_with_numbers() {
+    let op = InsertOp {
+        insert_into: TableRef::new("products"),
+        records_idmsgpack: vec![record_bin(&[
+            (1, DVal::Int(1)),
+            (2, DVal::Float(99.99)),
+            (3, DVal::Int(100)),
+            (4, DVal::Float(1.5e-3)),
+        ])],
+        select: None,
+        on_conflict: None,
+    };
+    let decoded: DVal = wire_decode(&op.records_idmsgpack[0]).expect("decode record");
+    let DVal::Map(map) = decoded else {
+        panic!("expected map record")
+    };
+    assert_eq!(map.get(&fid(1)), Some(&DVal::Int(1)));
+    assert_eq!(map.get(&fid(2)), Some(&DVal::Float(99.99)));
+    assert_eq!(map.get(&fid(3)), Some(&DVal::Int(100)));
+    assert_eq!(map.get(&fid(4)), Some(&DVal::Float(1.5e-3)));
+}
+
+#[test]
+fn test_insert_with_special_characters() {
+    let op = InsertOp {
+        insert_into: TableRef::new("users"),
+        records_idmsgpack: vec![record_bin(&[
+            (1, DVal::String("O'Brien".into())),
+            (2, DVal::String("Line1\nLine2\tTabbed".into())),
+            (3, DVal::String("\u{1f600}\u{1f389}".into())),
+        ])],
+        select: None,
+        on_conflict: None,
+    };
+    let decoded: DVal = wire_decode(&op.records_idmsgpack[0]).expect("decode record");
+    let DVal::Map(map) = decoded else {
+        panic!("expected map record")
+    };
+    assert_eq!(map.get(&fid(1)), Some(&DVal::String("O'Brien".into())));
+    assert_eq!(
+        map.get(&fid(2)),
+        Some(&DVal::String("Line1\nLine2\tTabbed".into()))
+    );
+    assert_eq!(
+        map.get(&fid(3)),
+        Some(&DVal::String("\u{1f600}\u{1f389}".into()))
+    );
+}
+
+// Required members are enforced by the wire decoder: an operation map
+// missing a mandatory member must be refused, not defaulted.
+
+#[test]
+fn test_insert_requires_values() {
+    let bytes = rmp_serde::to_vec_named(&mpack!({"insert_into": "users"})).unwrap();
+    let result: Result<InsertOp, _> = wire_decode(&bytes);
+    assert!(result.is_err());
+}
+
+#[test]
+fn test_delete_requires_where() {
+    let bytes = rmp_serde::to_vec_named(&mpack!({"delete_from": "users"})).unwrap();
+    let result: Result<DeleteOp, _> = wire_decode(&bytes);
+    assert!(result.is_err());
+}
+
+#[test]
+fn test_set_requires_key() {
+    let bytes =
+        rmp_serde::to_vec_named(&mpack!({"set": "users", "value": {"name": "Alice"}})).unwrap();
+    let result: Result<SetOp, _> = wire_decode(&bytes);
+    assert!(result.is_err());
+}
+
+#[test]
+fn test_set_requires_value() {
+    let bytes = rmp_serde::to_vec_named(&mpack!({"set": "users", "key": {"id": 1}})).unwrap();
+    let result: Result<SetOp, _> = wire_decode(&bytes);
+    assert!(result.is_err());
 }

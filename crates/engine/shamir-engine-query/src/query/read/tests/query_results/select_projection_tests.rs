@@ -649,6 +649,41 @@ fn duplicate_output_slot_is_rejected() {
     }
 }
 
+/// A field and a function colliding on the SAME explicit output slot must
+/// also be rejected — the duplicate-slot check covers all item kinds, not
+/// just two expressions (numeric successor of the shared-explicit-alias
+/// rejection: the slot, not a string alias, is the output identity).
+#[test]
+fn field_and_function_colliding_on_explicit_alias_is_rejected() {
+    let interner = Arc::new(Interner::new());
+    let select = Select {
+        items: vec![
+            SelectItem::Field {
+                path: FieldTarget::Source(id_path(&interner, &["name"])),
+                alias: OutputSlot(5),
+            },
+            SelectItem::Function {
+                name: "strings/upper".to_string(),
+                args: vec![fv_field_ref(&interner, &["name"])],
+                alias: OutputSlot(5),
+            },
+        ],
+        distinct: false,
+    };
+    let result = SelectProjection::new(&select, &interner, ScalarResolver::builtins_only());
+    match result {
+        Err(shamir_storage::error::DbError::Validation(_)) => {}
+        other => panic!(
+            "a field and a function sharing one output slot must be rejected with a \
+             Validation error; got {}",
+            match other {
+                Ok(_) => "Ok(..)".to_string(),
+                Err(e) => format!("Err({e})"),
+            }
+        ),
+    }
+}
+
 /// A field and a function may share a derived label while occupying
 /// distinct slots — both project, each under its own slot. The shared label
 /// here is genuinely identical: the field's last path segment and the
