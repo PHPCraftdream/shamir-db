@@ -137,8 +137,7 @@ fn reply_depth_100000_is_refused_in_child_process() {
     let (status, output) = spawn_depth_child(codec);
     assert!(
         status.success(),
-        "child failed for {codec:?}: {status:?}
-{output}"
+        "child failed for {codec:?}: {status:?}\n{output}"
     );
     let marker = format!("reply-depth-child-complete:{codec:?}");
     assert!(
