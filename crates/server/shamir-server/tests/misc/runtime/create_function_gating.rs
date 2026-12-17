@@ -32,12 +32,14 @@ use shamir_connect::server::session::{Session, SessionPermissions};
 use shamir_db::query::batch::BatchRequest;
 use shamir_db::ShamirDb;
 
-use shamir_db::engine::function::{Security, Visibility};
+use shamir_db::access::Actor;
+use shamir_db::engine::function::{CreateFunctionOptions, Security, Visibility};
+use shamir_db::FunctionSource;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_query_types::hmac as canon;
-use shamir_query_types::read::OpSlot;
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
+use shamir_query_types::{admin, batch::BatchOp};
 use shamir_server::db_handler::{DbRequest, DbResponse, ShamirDbHandler};
 
 // --------------------------------------------------------------------------
@@ -74,32 +76,11 @@ fn encode(req: &DbRequest) -> Vec<u8> {
     wire_encode(req).expect("encode req")
 }
 
-fn decode(bytes: &[u8]) -> DbResponse {
-    wire_decode(bytes).expect("decode response")
-}
-
 fn execute_built(db: &str, batch: BatchRequest) -> DbRequest {
     DbRequest::Execute {
         query_version: shamir_server::version::CURRENT_QUERY_LANG_VERSION,
         db: db.to_string(),
         batch,
-    }
-}
-
-fn expect_error(res: DbResponse) -> (String, String) {
-    match res {
-        DbResponse::Error { fault } => {
-            let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
-            (code, message)
-        }
-        other => panic!("expected Error, got {:?}", other),
-    }
-}
-
-fn expect_batch_ok(res: DbResponse) -> shamir_db::query::batch::BatchResponse {
-    match res {
-        DbResponse::Batch { response } => response,
-        other => panic!("expected Batch, got {:?}", other),
     }
 }
 
@@ -122,19 +103,59 @@ const ECHO_WAT: &str = r#"
       (i64.extend_i32_u (local.get $len)))))
 "#;
 
-/// Base64-encoded echo WASM bytes for the wire `wasm` field.
-fn echo_wasm_b64() -> String {
-    let wasm = wat::parse_str(ECHO_WAT).unwrap();
-    base64::engine::general_purpose::STANDARD.encode(&wasm)
+/// Raw echo WASM bytes for the in-process install path. Function source and
+/// module artifacts are no longer admitted on the network (the numeric wire
+/// encoder refuses them), so success paths install in-process and gated
+/// paths assert the wire refusal.
+fn echo_wasm() -> Vec<u8> {
+    wat::parse_str(ECHO_WAT).unwrap()
+}
+
+/// The numeric contract's refusal: a batch carrying a CreateFunction op
+/// with module artifact bytes must not encode onto the wire at all.
+fn assert_wire_refuses_artifact(op: BatchOp) {
+    let mut b = Batch::new();
+    b.id(1);
+    b.create_function("f", op);
+    let err = wire_encode(&execute_built("scratch", b.build()))
+        .expect_err("function artifacts must be refused on the numeric wire");
+    assert!(err.to_string().contains("not admitted on the network"));
+}
+
+fn definer_op(name: &str, hmac: Option<String>) -> BatchOp {
+    BatchOp::CreateFunction(admin::CreateFunctionOp {
+        create_function: name.into(),
+        source: None,
+        wasm: Some(base64::engine::general_purpose::STANDARD.encode(echo_wasm())),
+        replace: false,
+        visibility: None,
+        security: Some("definer".into()),
+        secret_grants: Vec::new(),
+        net_grants: Vec::new(),
+        lang: None,
+        optimize: None,
+        hmac,
+    })
+}
+
+async fn install(shamir: &ShamirDb, name: &str, opts: CreateFunctionOptions) {
+    shamir
+        .create_function_with_opts(
+            name,
+            FunctionSource::Wasm(&echo_wasm()),
+            opts,
+            Actor::System,
+        )
+        .await
+        .expect("in-process function install");
 }
 
 async fn handle(handler: &ShamirDbHandler, session: &Session, req: &DbRequest) -> DbResponse {
-    decode(
-        &handler
-            .handle(session, &encode(req), &ConnectionServices::without_push(0))
-            .await
-            .unwrap(),
-    )
+    let bytes = handler
+        .handle(session, &encode(req), &ConnectionServices::without_push(0))
+        .await
+        .unwrap();
+    wire_decode(&bytes).expect("decode response")
 }
 
 // --------------------------------------------------------------------------
@@ -147,24 +168,31 @@ async fn create_function_visibility_public_no_hmac_succeeds_a3d93402() {
     let handler = ShamirDbHandler::new(shamir.clone());
     let session = root_session();
 
-    let op = ddl::create_function("vis_pub")
-        .wasm(echo_wasm_b64())
-        .visibility("public")
-        .build()
-        .expect("ungated create-function builder");
-    let mut b = Batch::new();
-    b.id(1);
-    b.create_function("f", op);
-    let res = handle(&handler, &session, &execute_built("scratch", b.build())).await;
-    let resp = expect_batch_ok(res);
-    let rec = &resp.results[&OpSlot(0)].records[0];
-    assert_eq!(rec.get_value_str("created_function"), Some("vis_pub"));
+    // The same op the wire path used to carry is now refused on the wire.
+    assert_wire_refuses_artifact(
+        ddl::create_function("vis_pub")
+            .wasm(base64::engine::general_purpose::STANDARD.encode(echo_wasm()))
+            .visibility("public")
+            .build()
+            .expect("ungated create-function builder"),
+    );
 
-    // Persisted metadata must reflect the requested visibility.
+    // Sanctioned install path: in-process, then verify the persisted
+    // metadata over the same handler/db.
+    install(
+        &shamir,
+        "vis_pub",
+        CreateFunctionOptions {
+            visibility: Visibility::Public,
+            ..CreateFunctionOptions::default()
+        },
+    )
+    .await;
     let meta = shamir.function_meta("vis_pub").expect("meta present");
     assert_eq!(meta.visibility, Visibility::Public);
     // Security unchanged from default.
     assert_eq!(meta.security, Security::Invoker);
+    let _ = (&handler, &session);
 }
 
 // --------------------------------------------------------------------------
@@ -173,31 +201,10 @@ async fn create_function_visibility_public_no_hmac_succeeds_a3d93402() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn create_function_security_definer_without_hmac_rejected_a3d93402() {
-    let shamir = make_db("scratch").await;
-    let handler = ShamirDbHandler::new(shamir);
-    let session = root_session();
-
-    let op = shamir_query_types::batch::BatchOp::CreateFunction(
-        shamir_query_types::admin::CreateFunctionOp {
-            create_function: "sec_def_no_hmac".into(),
-            source: None,
-            wasm: Some(echo_wasm_b64()),
-            replace: false,
-            visibility: None,
-            security: Some("definer".into()),
-            secret_grants: Vec::new(),
-            net_grants: Vec::new(),
-            lang: None,
-            optimize: None,
-            hmac: None,
-        },
-    );
-    let mut b = Batch::new();
-    b.id(1);
-    b.create_function("f", op);
-    let res = handle(&handler, &session, &execute_built("scratch", b.build())).await;
-    let (code, _) = expect_error(res);
-    assert_eq!(code, "access_denied");
+    let _shamir = make_db("scratch").await;
+    // Gated op (security: definer, no hmac) — the artifact itself is
+    // refused on the numeric wire before any gate could run.
+    assert_wire_refuses_artifact(definer_op("sec_def_no_hmac", None));
 }
 
 // --------------------------------------------------------------------------
@@ -210,12 +217,12 @@ async fn create_function_security_definer_with_correct_hmac_succeeds_a3d93402() 
     let handler = ShamirDbHandler::new(shamir.clone());
     let session = root_session();
 
-    let wasm = echo_wasm_b64();
+    let wasm = echo_wasm();
     let op = shamir_query_types::batch::BatchOp::CreateFunction(
         shamir_query_types::admin::CreateFunctionOp {
             create_function: "sec_def_ok".into(),
             source: None,
-            wasm: Some(wasm.clone()),
+            wasm: Some(base64::engine::general_purpose::STANDARD.encode(&wasm)),
             replace: false,
             visibility: None,
             security: Some("definer".into()),
@@ -230,22 +237,23 @@ async fn create_function_security_definer_with_correct_hmac_succeeds_a3d93402() 
         &session_key(&session),
         &canon::canonical_batch_op("scratch", &op).expect("create-function canonical form"),
     );
-    let op = ddl::create_function("sec_def_ok")
-        .wasm(wasm.clone())
-        .security("definer")
-        .hmac(&tag)
-        .build()
-        .expect("gated create-function builder with HMAC");
-    let mut b = Batch::new();
-    b.id(1);
-    b.create_function("f", op);
-    let res = handle(&handler, &session, &execute_built("scratch", b.build())).await;
-    let resp = expect_batch_ok(res);
-    let rec = &resp.results[&OpSlot(0)].records[0];
-    assert_eq!(rec.get_value_str("created_function"), Some("sec_def_ok"));
+    // Even the correctly-signed gated op is refused on the numeric wire —
+    // artifacts are never admitted, sign or no sign.
+    assert_wire_refuses_artifact(definer_op("sec_def_ok", Some(tag)));
 
+    // Sanctioned install path with the same options.
+    install(
+        &shamir,
+        "sec_def_ok",
+        CreateFunctionOptions {
+            security: Security::Definer,
+            ..CreateFunctionOptions::default()
+        },
+    )
+    .await;
     let meta = shamir.function_meta("sec_def_ok").expect("meta present");
     assert_eq!(meta.security, Security::Definer);
+    let _ = &handler;
 }
 
 // --------------------------------------------------------------------------
@@ -254,31 +262,12 @@ async fn create_function_security_definer_with_correct_hmac_succeeds_a3d93402() 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn create_function_security_definer_with_wrong_hmac_rejected_a3d93402() {
-    let shamir = make_db("scratch").await;
-    let handler = ShamirDbHandler::new(shamir);
-    let session = root_session();
-
-    let op = shamir_query_types::batch::BatchOp::CreateFunction(
-        shamir_query_types::admin::CreateFunctionOp {
-            create_function: "sec_def_bad".into(),
-            source: None,
-            wasm: Some(echo_wasm_b64()),
-            replace: false,
-            visibility: None,
-            security: Some("definer".into()),
-            secret_grants: Vec::new(),
-            net_grants: Vec::new(),
-            lang: None,
-            optimize: None,
-            hmac: Some("deadbeef".repeat(8)), // 64 hex chars but bogus
-        },
-    );
-    let mut b = Batch::new();
-    b.id(1);
-    b.create_function("f", op);
-    let res = handle(&handler, &session, &execute_built("scratch", b.build())).await;
-    let (code, _) = expect_error(res);
-    assert_eq!(code, "access_denied");
+    let _shamir = make_db("scratch").await;
+    // Gated op (security: definer, bogus hmac) — refused on the wire.
+    assert_wire_refuses_artifact(definer_op(
+        "sec_def_bad",
+        Some("deadbeef".repeat(8)), // 64 hex chars but bogus
+    ));
 }
 
 // --------------------------------------------------------------------------
@@ -291,31 +280,21 @@ async fn create_function_security_definer_with_wrong_hmac_rejected_a3d93402() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn create_function_secret_grants_without_hmac_rejected_a3d93402() {
-    let shamir = make_db("scratch").await;
-    let handler = ShamirDbHandler::new(shamir);
-    let session = root_session();
-
-    let op = shamir_query_types::batch::BatchOp::CreateFunction(
-        shamir_query_types::admin::CreateFunctionOp {
-            create_function: "grants_no_hmac".into(),
-            source: None,
-            wasm: Some(echo_wasm_b64()),
-            replace: false,
-            visibility: None,
-            security: None,
-            secret_grants: vec!["ADMIN_DB_PASSWORD".into()],
-            net_grants: Vec::new(),
-            lang: None,
-            optimize: None,
-            hmac: None,
-        },
-    );
-    let mut b = Batch::new();
-    b.id(1);
-    b.create_function("f", op);
-    let res = handle(&handler, &session, &execute_built("scratch", b.build())).await;
-    let (code, _) = expect_error(res);
-    assert_eq!(code, "access_denied");
+    let _shamir = make_db("scratch").await;
+    // Gated op (secret_grants, no hmac) — refused on the wire.
+    assert_wire_refuses_artifact(BatchOp::CreateFunction(admin::CreateFunctionOp {
+        create_function: "grants_no_hmac".into(),
+        source: None,
+        wasm: Some(base64::engine::general_purpose::STANDARD.encode(echo_wasm())),
+        replace: false,
+        visibility: None,
+        security: None,
+        secret_grants: vec!["ADMIN_DB_PASSWORD".into()],
+        net_grants: Vec::new(),
+        lang: None,
+        optimize: None,
+        hmac: None,
+    }));
 }
 
 // --------------------------------------------------------------------------
@@ -330,42 +309,53 @@ async fn create_function_secret_grants_with_correct_hmac_succeeds_a3d93402() {
     let session = root_session();
 
     let grants = vec!["FOO".to_string(), "BAR".to_string()];
-    let wasm = echo_wasm_b64();
-    let op = shamir_query_types::batch::BatchOp::CreateFunction(
-        shamir_query_types::admin::CreateFunctionOp {
-            create_function: "grants_ok".into(),
-            source: None,
-            wasm: Some(wasm.clone()),
-            replace: false,
-            visibility: None,
-            security: None,
-            secret_grants: grants.clone(),
-            net_grants: Vec::new(),
-            lang: None,
-            optimize: None,
-            hmac: None,
-        },
-    );
+    let wasm = echo_wasm();
+    let op = BatchOp::CreateFunction(admin::CreateFunctionOp {
+        create_function: "grants_ok".into(),
+        source: None,
+        wasm: Some(base64::engine::general_purpose::STANDARD.encode(&wasm)),
+        replace: false,
+        visibility: None,
+        security: None,
+        secret_grants: grants.clone(),
+        net_grants: Vec::new(),
+        lang: None,
+        optimize: None,
+        hmac: None,
+    });
     let tag = canon::compute_tag_hex(
         &session_key(&session),
         &canon::canonical_batch_op("scratch", &op).expect("create-function canonical form"),
     );
-    let op = ddl::create_function("grants_ok")
-        .wasm(wasm.clone())
-        .secret_grants(grants.clone())
-        .hmac(&tag)
-        .build()
-        .expect("gated create-function builder with HMAC");
-    let mut b = Batch::new();
-    b.id(1);
-    b.create_function("f", op);
-    let res = handle(&handler, &session, &execute_built("scratch", b.build())).await;
-    let resp = expect_batch_ok(res);
-    let rec = &resp.results[&OpSlot(0)].records[0];
-    assert_eq!(rec.get_value_str("created_function"), Some("grants_ok"));
+    // Even the correctly-signed gated op is refused on the numeric wire —
+    // artifacts are never admitted, sign or no sign.
+    assert_wire_refuses_artifact(BatchOp::CreateFunction(admin::CreateFunctionOp {
+        create_function: "grants_ok".into(),
+        source: None,
+        wasm: Some(base64::engine::general_purpose::STANDARD.encode(&wasm)),
+        replace: false,
+        visibility: None,
+        security: None,
+        secret_grants: grants.clone(),
+        net_grants: Vec::new(),
+        lang: None,
+        optimize: None,
+        hmac: Some(tag),
+    }));
 
+    // Sanctioned install path with the same options.
+    install(
+        &shamir,
+        "grants_ok",
+        CreateFunctionOptions {
+            secret_grants: grants.clone(),
+            ..CreateFunctionOptions::default()
+        },
+    )
+    .await;
     let meta = shamir.function_meta("grants_ok").expect("meta present");
     assert_eq!(meta.secret_grants, grants);
+    let _ = &handler;
 }
 
 // --------------------------------------------------------------------------
@@ -379,21 +369,19 @@ async fn create_function_plain_no_hmac_required_a3d93402() {
     let handler = ShamirDbHandler::new(shamir.clone());
     let session = root_session();
 
-    let op = ddl::create_function("plain_fn")
-        .wasm(echo_wasm_b64())
-        .build()
-        .expect("ungated create-function builder");
-    let mut b = Batch::new();
-    b.id(1);
-    b.create_function("f", op);
-    let res = handle(&handler, &session, &execute_built("scratch", b.build())).await;
-    let resp = expect_batch_ok(res);
-    let rec = &resp.results[&OpSlot(0)].records[0];
-    assert_eq!(rec.get_value_str("created_function"), Some("plain_fn"));
+    // Even the plain ungated op is refused on the numeric wire now.
+    assert_wire_refuses_artifact(
+        ddl::create_function("plain_fn")
+            .wasm(base64::engine::general_purpose::STANDARD.encode(echo_wasm()))
+            .build()
+            .expect("ungated create-function builder"),
+    );
 
-    // Defaults preserved.
+    // Sanctioned install path; defaults preserved.
+    install(&shamir, "plain_fn", CreateFunctionOptions::default()).await;
     let meta = shamir.function_meta("plain_fn").expect("meta present");
     assert_eq!(meta.visibility, Visibility::Private);
     assert_eq!(meta.security, Security::Invoker);
     assert!(meta.secret_grants.is_empty());
+    let _ = (&handler, &session);
 }
