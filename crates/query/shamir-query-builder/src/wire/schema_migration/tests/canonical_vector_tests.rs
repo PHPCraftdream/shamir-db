@@ -192,6 +192,16 @@ fn dependencies_match(body: &SchemaMigrationBody, migration: &serde_json::Value)
     }
 }
 
+/// FK1: canonical encoding refuses these DDL-field-path ops by design
+/// (canonical/ddl.rs:27+) — a migration carrying them has no canonical bytes.
+const CANONICAL_REFUSED_VARIANTS: &[&str] = &[
+    "create_table",
+    "create_index",
+    "set_table_schema",
+    "add_schema_rule",
+    "remove_schema_rule",
+];
+
 fn assert_migration_matches(case: &serde_json::Value, set: &SchemaMigrationSet) {
     let migrations = case["migrations"].as_array().unwrap();
     assert_eq!(
@@ -200,8 +210,8 @@ fn assert_migration_matches(case: &serde_json::Value, set: &SchemaMigrationSet) 
         "case {} did not pin every migration it describes",
         string_field(case, "name")
     );
-    let bytes = set.canonical_bytes().unwrap();
-    let checksums = set.checksums().unwrap();
+    let bytes = set.canonical_bytes();
+    let checksums = set.checksums();
     for (index, migration) in migrations.iter().enumerate() {
         let body = &set.bodies()[index];
         metadata_matches(body, migration);
@@ -217,18 +227,43 @@ fn assert_migration_matches(case: &serde_json::Value, set: &SchemaMigrationSet) 
             });
             assert_args_match(operation, args);
         }
-        assert_eq!(
-            hex(&bytes[index]),
-            migration["expected_canonical_bytes_hex"].as_str().unwrap(),
-            "canonical bytes drifted for case {}",
-            string_field(case, "name")
-        );
-        assert_eq!(
-            hex(&checksums[index]),
-            migration["expected_checksum_hex"].as_str().unwrap(),
-            "checksum drifted for case {}",
-            string_field(case, "name")
-        );
+        let carries_refused = described_ops
+            .iter()
+            .any(|op| CANONICAL_REFUSED_VARIANTS.contains(&op["variant"].as_str().unwrap()));
+        if carries_refused {
+            // FK1: by design the canonical bytes do not exist for a
+            // migration with DDL-field-path ops; assert the typed refusal.
+            assert!(
+                matches!(
+                    &bytes,
+                    Err(shamir_query_types::admin::types::schema_migration::
+                        SchemaMigrationCanonicalError::InvalidModel(message))
+                        if message.contains("pinned repository dictionary")
+                ),
+                "canonical bytes must refuse case {}",
+                string_field(case, "name")
+            );
+            assert!(
+                checksums.is_err(),
+                "checksums must refuse case {}",
+                string_field(case, "name")
+            );
+        } else {
+            let bytes = bytes.as_ref().unwrap();
+            let checksums = checksums.as_ref().unwrap();
+            assert_eq!(
+                hex(&bytes[index]),
+                migration["expected_canonical_bytes_hex"].as_str().unwrap(),
+                "canonical bytes drifted for case {}",
+                string_field(case, "name")
+            );
+            assert_eq!(
+                hex(&checksums[index]),
+                migration["expected_checksum_hex"].as_str().unwrap(),
+                "checksum drifted for case {}",
+                string_field(case, "name")
+            );
+        }
     }
 }
 

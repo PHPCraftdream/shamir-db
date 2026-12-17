@@ -211,10 +211,12 @@ fn build_having_with_group_by_ok() {
 
 #[test]
 fn unknown_spelling_refuses_build() {
+    // The scope must precede the resolving methods (group_by resolves
+    // through it during the chain); the empty dictionary refuses "status".
     let err = Query::from("orders")
+        .with_scope(Rc::new(crate::dict::LocalFieldDictionary::new()))
         .group_by("status")
         .having(fgt("n", 5))
-        .with_scope(Rc::new(crate::dict::LocalFieldDictionary::new()))
         .build()
         .unwrap_err();
     assert!(matches!(err, QueryBuildError::Dictionary(_)));
