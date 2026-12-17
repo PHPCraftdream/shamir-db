@@ -123,6 +123,7 @@ const REPLY_RECORD_VARIANTS: &[ReplyTypeId] = &[
     ReplyTypeId::ListIndexes,
     ReplyTypeId::SchemaReceipt,
     ReplyTypeId::DescribeTable,
+    ReplyTypeId::DictionaryReceipt,
 ];
 
 /// Wire id, role name and disposition of one reply-record id.
@@ -153,6 +154,7 @@ fn describe_reply_record(id: ReplyTypeId) -> (u32, &'static str, SlotState) {
         ReplyTypeId::ListIndexes => (wire, "ListIndexes", SlotState::Live),
         ReplyTypeId::SchemaReceipt => (wire, "SchemaReceipt", SlotState::Live),
         ReplyTypeId::DescribeTable => (wire, "DescribeTable", SlotState::Live),
+        ReplyTypeId::DictionaryReceipt => (wire, "DictionaryReceipt", SlotState::Live),
     }
 }
 

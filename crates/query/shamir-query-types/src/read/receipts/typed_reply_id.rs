@@ -1,6 +1,6 @@
-/// Pinned numeric reply-record identifiers. IDs 0–2 and 4–8 are currently
-/// supported; ID 3 is reserved for the legacy seed status shape and is
-/// refused on every path.
+/// Pinned numeric reply-record identifiers. IDs 0–2 and 4–8 and 13/18/21/25
+/// are currently supported; ID 3 is reserved for the legacy seed status
+/// shape and is refused on every path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum ReplyTypeId {
@@ -26,6 +26,8 @@ pub enum ReplyTypeId {
     ListIndexes = 13,
     /// Schema receipt.
     SchemaReceipt = 18,
+    /// Dictionary dump/refresh/touch receipt (control ops 60/61).
+    DictionaryReceipt = 21,
     /// DESCRIBE TABLE record.
     DescribeTable = 25,
 }

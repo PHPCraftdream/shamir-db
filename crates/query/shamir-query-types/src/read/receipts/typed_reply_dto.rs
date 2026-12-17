@@ -27,6 +27,7 @@ pub enum TypedReplyDto {
     SchemaReceipt(crate::read::receipts::SchemaReceiptDto),
     SeedRepositoryStatusLive(SeedSubscriptionLiveStatus),
     DescribeTable(crate::read::receipts::DescribeTableReceipt),
+    DictionaryReceipt(crate::admin::types::DictionaryReceipt),
 }
 
 impl Serialize for TypedReplyDto {
@@ -65,6 +66,7 @@ impl TypedReplyDto {
             Self::SchemaReceipt(_) => ReplyTypeId::SchemaReceipt,
             Self::SeedRepositoryStatusLive(_) => ReplyTypeId::SeedRepositoryStatusLive,
             Self::DescribeTable(_) => ReplyTypeId::DescribeTable,
+            Self::DictionaryReceipt(_) => ReplyTypeId::DictionaryReceipt,
         }
     }
 
@@ -84,6 +86,7 @@ impl TypedReplyDto {
             Self::SchemaReceipt(value) => value.serialize(serializer),
             Self::SeedRepositoryStatusLive(value) => value.serialize(serializer),
             Self::DescribeTable(value) => value.serialize(serializer),
+            Self::DictionaryReceipt(value) => value.serialize(serializer),
         }
     }
 }

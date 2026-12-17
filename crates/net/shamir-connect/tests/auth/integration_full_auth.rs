@@ -154,6 +154,7 @@ fn happy_path_full_round_trip() {
         resumption_expires_at_ns: None,
         rotation_in_progress: None,
         kdf_upgrade_required: None,
+        dictionaries: Vec::new(),
     };
     let success = client
         .process_auth_ok(&auth_ok_client, &derived, &am_client, |_pin| {
@@ -595,6 +596,7 @@ fn tofu_first_connect_invokes_pin_callback() {
         resumption_expires_at_ns: None,
         rotation_in_progress: None,
         kdf_upgrade_required: None,
+        dictionaries: Vec::new(),
     };
 
     let mut tofu_fired = false;
@@ -680,6 +682,7 @@ fn tampered_identity_sig_aborts_client() {
         resumption_expires_at_ns: None,
         rotation_in_progress: None,
         kdf_upgrade_required: None,
+        dictionaries: Vec::new(),
     };
 
     let result = client.process_auth_ok(&server_auth_ok, &derived, &am_client, |_| {});
@@ -713,6 +716,7 @@ fn complete_auth_ok_attaches_all_three_optional_fields() {
         resumption_expires_at_ns: None,
         rotation_in_progress: None,
         kdf_upgrade_required: None,
+        dictionaries: Vec::new(),
     };
 
     // Build a real rotation_in_progress payload via the canonical builder.
@@ -767,6 +771,7 @@ fn complete_auth_ok_no_extensions_when_none_supplied() {
         resumption_expires_at_ns: None,
         rotation_in_progress: None,
         kdf_upgrade_required: None,
+        dictionaries: Vec::new(),
     };
     let view = complete_auth_ok(base, None, None, false);
     assert!(view.resumption_ticket.is_none());
@@ -826,6 +831,7 @@ fn auth_ok_view_with_methods_chain() {
         resumption_expires_at_ns: None,
         rotation_in_progress: None,
         kdf_upgrade_required: None,
+        dictionaries: Vec::new(),
     }
     .with_resumption_ticket(vec![1, 2, 3], 200)
     .with_kdf_upgrade_required();

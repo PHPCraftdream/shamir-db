@@ -4,8 +4,12 @@ use crate::admin::types::schema_migration::{
     SchemaMigrationAdminOp, SchemaMigrationStatusRequest, SchemaMigrationTarget,
 };
 use crate::admin::{
-    AddSchemaRuleOp, ConstraintsDto, CreateIndexOp, FieldRuleDto, RemoveSchemaRuleOp, RequestExecId,
+    AddSchemaRuleOp, ConstraintsDto, CreateIndexOp, FieldRuleDto, InternerDumpOp, InternerTouchOp,
+    RemoveSchemaRuleOp, RequestExecId,
 };
+
+/// Opaque 16-byte dictionary incarnation used by the numeric samples.
+const SAMPLE_INC: [u8; 16] = [0u8; 16];
 use crate::batch::BatchOp as B;
 use crate::batch::{BatchOp, BatchRequest, ForEachOp, SubBatchOp};
 use crate::filter::{Filter, FilterValue};
@@ -183,8 +187,8 @@ const SAMPLE_JSON: &[(&str, &str)] = &[
         "RenameFunctionFolder",
         r#"{"rename_function_folder":[],"to":[]}"#,
     ),
-    ("InternerDump", r#"{"interner_dump":"main"}"#),
-    ("InternerTouch", r#"{"interner_touch":"main","names":[]}"#),
+    ("InternerDump", ""),
+    ("InternerTouch", ""),
     (
         "PurgeHistory",
         r#"{"purge_history":"x","repo":"main","scope":{"older_than":{"timestamp":1}}}"#,
@@ -395,6 +399,16 @@ fn typed_sample(variant: &str) -> Option<BatchOp> {
             bind_row: BindingSlot(0),
             batch: sample_request(),
         }),
+        "InternerDump" => BatchOp::InternerDump(InternerDumpOp {
+            interner_dump: "main".into(),
+            since: None,
+            incarnation: Some(SAMPLE_INC),
+        }),
+        "InternerTouch" => BatchOp::InternerTouch(InternerTouchOp {
+            interner_touch: "main".into(),
+            names: vec!["age".into(), "name".into()],
+            incarnation: SAMPLE_INC,
+        }),
         _ => return None,
     })
 }
@@ -463,8 +477,6 @@ fn payload_sample(variant: &str, json: &str) -> Result<BatchOp, String> {
         "DescribeRepo" => BatchOp::DescribeRepo(parse(json)?),
         "CreateFunctionFolder" => BatchOp::CreateFunctionFolder(parse(json)?),
         "RenameFunctionFolder" => BatchOp::RenameFunctionFolder(parse(json)?),
-        "InternerDump" => BatchOp::InternerDump(parse(json)?),
-        "InternerTouch" => BatchOp::InternerTouch(parse(json)?),
         "PurgeHistory" => BatchOp::PurgeHistory(parse(json)?),
         "SetRetention" => BatchOp::SetRetention(parse(json)?),
         "ChangesSince" => BatchOp::ChangesSince(parse(json)?),
@@ -817,6 +829,23 @@ fn batch_op_hand_derived_numeric_bytes_pin_the_simple_payloads() {
         wire_encode(by_name("CancelCursorAdmin")).unwrap(),
         &[0x81, 0x5a, 0x07]
     );
+    // InternerDump {repo:"main", since:5, Inc:BIN16 zeros}: id 60.
+    {
+        let mut expected = vec![
+            0x81, 0x3c, 0x83, 0x00, 0xa4, b'm', b'a', b'i', b'n', 0x01, 0x05, 0x02, 0xc4, 0x10,
+        ];
+        expected.extend_from_slice(&SAMPLE_INC);
+        assert_eq!(wire_encode(by_name("InternerDump")).unwrap(), expected);
+    }
+    // InternerTouch {repo:"main", names:["age","name"], Inc}: id 61.
+    {
+        let mut expected = vec![
+            0x81, 0x3d, 0x83, 0x00, 0xa4, b'm', b'a', b'i', b'n', 0x01, 0x92, 0xa3, b'a', b'g',
+            b'e', 0xa4, b'n', b'a', b'm', b'e', 0x02, 0xc4, 0x10,
+        ];
+        expected.extend_from_slice(&SAMPLE_INC);
+        assert_eq!(wire_encode(by_name("InternerTouch")).unwrap(), expected);
+    }
 }
 
 #[test]

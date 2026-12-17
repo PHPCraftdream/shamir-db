@@ -56,6 +56,7 @@ impl<'de> Visitor<'de> for TypedReplyDtoVisitor {
             ReplyTypeId::ListIndexes => TypedReplyDto::ListIndexes(map.next_value()?),
             ReplyTypeId::SchemaReceipt => TypedReplyDto::SchemaReceipt(map.next_value()?),
             ReplyTypeId::DescribeTable => TypedReplyDto::DescribeTable(map.next_value()?),
+            ReplyTypeId::DictionaryReceipt => TypedReplyDto::DictionaryReceipt(map.next_value()?),
             ReplyTypeId::SeedRepositoryStatusLive => {
                 TypedReplyDto::SeedRepositoryStatusLive(map.next_value()?)
             }
