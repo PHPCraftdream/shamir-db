@@ -16,6 +16,7 @@ use std::rc::Rc;
 
 use shamir_query_types::read::{FieldId, FieldTarget, IdPath};
 
+use super::dict::{snapshot::DictionarySnapshot, FieldNames};
 use crate::val::IntoFieldPath;
 
 /// Failure to lower a textual field spelling to a published [`FieldId`].
@@ -27,6 +28,21 @@ pub enum DictError {
     UnknownField(String),
     /// A supplied ID is zero or the resolved path would be empty.
     InvalidFieldId(u64),
+    /// The same ID is already bound to a different spelling (FK1 §A: `F`
+    /// is one side of a bijection).
+    DuplicateId(u64),
+    /// The same spelling appears twice in one snapshot with different IDs.
+    ConflictingMapping(String),
+    /// A returned row key has no spelling in the dictionary.
+    UnknownFieldId(u64),
+    /// A projection output slot has no caller-supplied label.
+    UnknownOutputSlot(u64),
+    /// The value is an executable/reactive node, not a literal named value.
+    NotNamedValue(&'static str),
+    /// A snapshot Inc differs from the incarnation already held.
+    IncMismatch,
+    /// A refresh snapshot would move the watermark backwards (FK1 §B.3).
+    WatermarkRegression,
 }
 
 impl core::fmt::Display for DictError {
@@ -36,6 +52,26 @@ impl core::fmt::Display for DictError {
                 write!(f, "unknown field spelling {name:?}: refresh the dictionary (batch ops 60/61) and retry; builders never allocate implicitly")
             }
             DictError::InvalidFieldId(id) => write!(f, "field id must be nonzero, got {id}"),
+            DictError::DuplicateId(id) => {
+                write!(f, "field id {id} is already bound to a different spelling")
+            }
+            DictError::ConflictingMapping(name) => {
+                write!(f, "spelling {name:?} appears twice with conflicting IDs")
+            }
+            DictError::UnknownFieldId(id) => write!(
+                f,
+                "unknown row field id {id}: refresh the producing repo dictionary and retry"
+            ),
+            DictError::UnknownOutputSlot(slot) => {
+                write!(f, "output slot {slot} has no supplied label")
+            }
+            DictError::NotNamedValue(kind) => write!(f, "value of kind {kind} has no named form"),
+            DictError::IncMismatch => {
+                write!(f, "snapshot incarnation differs from the held dictionary")
+            }
+            DictError::WatermarkRegression => {
+                write!(f, "snapshot watermark would move backwards")
+            }
         }
     }
 }
@@ -53,6 +89,9 @@ impl std::error::Error for DictError {}
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LocalFieldDictionary {
     name_to_id: BTreeMap<String, FieldId>,
+    id_to_name: BTreeMap<FieldId, String>,
+    inc: Option<[u8; 16]>,
+    watermark: u64,
 }
 
 impl LocalFieldDictionary {
@@ -71,7 +110,8 @@ impl LocalFieldDictionary {
     }
 
     /// Apply a full or delta dump: replace/insert every pair. Explicit
-    /// refresh step — never called by a builder internally.
+    /// refresh step — never called by a builder internally. Bijection is
+    /// enforced: an ID bound to two spellings is refused.
     pub fn refresh<'a>(
         &mut self,
         pairs: impl IntoIterator<Item = (&'a str, FieldId)>,
@@ -80,7 +120,7 @@ impl LocalFieldDictionary {
             if id.get() == 0 {
                 return Err(DictError::InvalidFieldId(0));
             }
-            self.name_to_id.insert(name.to_owned(), id);
+            self.bind(name, id)?;
         }
         Ok(())
     }
@@ -91,8 +131,91 @@ impl LocalFieldDictionary {
         if id.get() == 0 {
             return Err(DictError::InvalidFieldId(0));
         }
+        self.bind(name, id)
+    }
+
+    /// Insert one checked pair, keeping both directions in bijection.
+    fn bind(&mut self, name: &str, id: FieldId) -> Result<(), DictError> {
+        if let Some(existing) = self.id_to_name.get(&id) {
+            if existing != name {
+                return Err(DictError::DuplicateId(id.get()));
+            }
+        }
+        if let Some(old) = self.name_to_id.get(name) {
+            if *old != id {
+                self.id_to_name.remove(old);
+            }
+        }
         self.name_to_id.insert(name.to_owned(), id);
+        self.id_to_name.insert(id, name.to_owned());
         Ok(())
+    }
+
+    /// Reverse lookup: the spelling of a published ID (FK1 §A). The missing
+    /// spelling of a returned row key is [`DictError::UnknownFieldId`] at
+    /// the typed helpers, not a silent number.
+    pub fn name(&self, id: FieldId) -> Option<&str> {
+        self.id_to_name.get(&id).map(String::as_str)
+    }
+
+    /// The reverse (ID → spelling) view of this dictionary.
+    pub fn reverse(&self) -> FieldNames {
+        FieldNames {
+            id_to_name: self.id_to_name.clone(),
+        }
+    }
+
+    /// The dictionary incarnation this snapshot was taken from, once known.
+    pub fn incarnation(&self) -> Option<[u8; 16]> {
+        self.inc
+    }
+
+    /// The largest contiguous watermark this dictionary was refreshed to.
+    pub fn watermark(&self) -> u64 {
+        self.watermark
+    }
+
+    /// Apply a decoded dump/refresh snapshot ([`DictionarySnapshot`]). The
+    /// whole snapshot is validated as a bijection before any mutation; a
+    /// refresh under a held Inc may not move the watermark backwards.
+    pub fn apply_snapshot(&mut self, snapshot: &DictionarySnapshot) -> Result<(), DictError> {
+        if let Some(current) = self.inc {
+            if current != snapshot.inc {
+                return Err(DictError::IncMismatch);
+            }
+            if snapshot.watermark < self.watermark {
+                return Err(DictError::WatermarkRegression);
+            }
+        }
+        let mut seen_ids = BTreeMap::<FieldId, &str>::new();
+        for (id, name) in &snapshot.pairs {
+            let id = FieldId::new(*id).ok_or(DictError::InvalidFieldId(0))?;
+            if let Some(existing) = seen_ids.get(&id) {
+                if *existing != name.as_str() {
+                    return Err(DictError::DuplicateId(id.get()));
+                }
+            }
+            if let Some(existing) = self.name_to_id.get(name.as_str()) {
+                if *existing != id {
+                    return Err(DictError::ConflictingMapping(name.clone()));
+                }
+            }
+            seen_ids.insert(id, name.as_str());
+        }
+        for (id, name) in &snapshot.pairs {
+            let id = FieldId::new(*id).ok_or(DictError::InvalidFieldId(0))?;
+            self.bind(name, id)?;
+        }
+        self.inc = Some(snapshot.inc);
+        self.watermark = self.watermark.max(snapshot.watermark);
+        Ok(())
+    }
+
+    /// Build a dictionary from a decoded dump snapshot.
+    pub fn from_snapshot(snapshot: DictionarySnapshot) -> Result<Self, DictError> {
+        let mut dict = Self::new();
+        dict.apply_snapshot(&snapshot)?;
+        Ok(dict)
     }
 
     /// Number of known spellings.
