@@ -1,5 +1,4 @@
 use std::rc::Rc;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use shamir_query_builder::batch::Batch;
@@ -8,12 +7,12 @@ use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
 use shamir_query_types::admin::FkAction;
 use shamir_query_types::read::OpSlot;
-use shamir_query_types::read::OpSlot;
 use shamir_types::access::Actor;
 use shamir_types::types::value::QueryValue;
 
 use super::support::{
-    , FkTestResolver, bind_fk_validator, count_rows, insert_row, make_scope, read_field_all, read_first_field,
+    bind_fk_validator, count_rows, insert_row, make_scope, read_field_all, read_first_field,
+    FkTestResolver,
 };
 use crate::db_instance::db_instance::DbInstance;
 use crate::query::batch::execute_batch_unchecked as execute_batch;
@@ -51,8 +50,6 @@ async fn on_update_restrict_rejects_when_child_references_old() {
         registry,
     };
 
-
-    let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "cid", "parent_id", "label"]).await;
     let (scope, _) = make_scope(
         &resolver,
         "parent",
@@ -65,7 +62,6 @@ async fn on_update_restrict_rejects_when_child_references_old() {
         &resolver,
         "ip",
         "parent",
-            scope.as_ref(),
         scope.as_ref(),
         doc().set("id", 5).unwrap().set("name", "P5").unwrap(),
     )
@@ -74,7 +70,6 @@ async fn on_update_restrict_rejects_when_child_references_old() {
         &resolver,
         "ic",
         "child",
-            scope.as_ref(),
         scope.as_ref(),
         doc()
             .set("cid", 50)
@@ -92,7 +87,7 @@ async fn on_update_restrict_rejects_when_child_references_old() {
     b.try_update(
         "upd_parent",
         write::update("parent")
-            .where_(filter::eq(scope.as_ref(), "id", 5_i64)).unwrap())
+            .where_(filter::eq(scope.as_ref(), "id", 5_i64).unwrap())
             .set(doc().set("id", 7).unwrap())
             .scoped(Rc::clone(&scope)),
     )
@@ -148,8 +143,6 @@ async fn on_update_restrict_passes_when_no_child_references_old() {
         registry,
     };
 
-
-    let (scope, _) = make_scope(&resolver, "parent", &["id", "name"]).await;
     let (scope, _) = make_scope(&resolver, "parent", &["id", "name"]).await;
 
     // parent(id=5) with NO child referencing it.
@@ -157,7 +150,6 @@ async fn on_update_restrict_passes_when_no_child_references_old() {
         &resolver,
         "ip",
         "parent",
-            scope.as_ref(),
         scope.as_ref(),
         doc().set("id", 5).unwrap().set("name", "P5").unwrap(),
     )
@@ -169,7 +161,7 @@ async fn on_update_restrict_passes_when_no_child_references_old() {
     b.try_update(
         "upd_parent",
         write::update("parent")
-            .where_(filter::eq(scope.as_ref(), "id", 5_i64)).unwrap())
+            .where_(filter::eq(scope.as_ref(), "id", 5_i64).unwrap())
             .set(doc().set("id", 7).unwrap())
             .scoped(Rc::clone(&scope)),
     )
@@ -219,8 +211,6 @@ async fn on_update_cascade_rekeys_child_fk() {
         registry,
     };
 
-
-    let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "cid", "parent_id", "label"]).await;
     let (scope, _) = make_scope(
         &resolver,
         "parent",
@@ -232,7 +222,6 @@ async fn on_update_cascade_rekeys_child_fk() {
         &resolver,
         "ip",
         "parent",
-            scope.as_ref(),
         scope.as_ref(),
         doc().set("id", 5).unwrap().set("name", "P5").unwrap(),
     )
@@ -241,7 +230,6 @@ async fn on_update_cascade_rekeys_child_fk() {
         &resolver,
         "ic",
         "child",
-            scope.as_ref(),
         scope.as_ref(),
         doc()
             .set("cid", 50)
@@ -264,7 +252,7 @@ async fn on_update_cascade_rekeys_child_fk() {
     b.try_update(
         "upd_parent",
         write::update("parent")
-            .where_(filter::eq(scope.as_ref(), "id", 5_i64)).unwrap())
+            .where_(filter::eq(scope.as_ref(), "id", 5_i64).unwrap())
             .set(doc().set("id", 7).unwrap())
             .scoped(Rc::clone(&scope)),
     )
@@ -315,8 +303,6 @@ async fn on_update_cascade_rekeys_multiple_children_and_rows() {
         registry,
     };
 
-
-    let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "cid", "parent_id", "label"]).await;
     let (scope, _) = make_scope(
         &resolver,
         "parent",
@@ -329,7 +315,6 @@ async fn on_update_cascade_rekeys_multiple_children_and_rows() {
         &resolver,
         "ip1",
         "parent",
-            scope.as_ref(),
         scope.as_ref(),
         doc().set("id", 5).unwrap().set("name", "P5").unwrap(),
     )
@@ -338,7 +323,6 @@ async fn on_update_cascade_rekeys_multiple_children_and_rows() {
         &resolver,
         "ip2",
         "parent",
-            scope.as_ref(),
         scope.as_ref(),
         doc().set("id", 6).unwrap().set("name", "P6").unwrap(),
     )
@@ -347,7 +331,6 @@ async fn on_update_cascade_rekeys_multiple_children_and_rows() {
         &resolver,
         "ic1",
         "child",
-            scope.as_ref(),
         scope.as_ref(),
         doc()
             .set("cid", 1)
@@ -362,7 +345,6 @@ async fn on_update_cascade_rekeys_multiple_children_and_rows() {
         &resolver,
         "ic2",
         "child",
-            scope.as_ref(),
         scope.as_ref(),
         doc()
             .set("cid", 2)
@@ -377,7 +359,6 @@ async fn on_update_cascade_rekeys_multiple_children_and_rows() {
         &resolver,
         "ic3",
         "child",
-            scope.as_ref(),
         scope.as_ref(),
         doc()
             .set("cid", 3)
@@ -395,7 +376,7 @@ async fn on_update_cascade_rekeys_multiple_children_and_rows() {
     b.try_update(
         "upd_parents",
         write::update("parent")
-            .where_(filter::in_(scope.as_ref(), "id", [5_i64, 6_i64])).unwrap())
+            .where_(filter::in_(scope.as_ref(), "id", [5_i64, 6_i64]).unwrap())
             .set(doc().set("id", 99).unwrap())
             .scoped(Rc::clone(&scope)),
     )
@@ -447,8 +428,6 @@ async fn on_update_set_null_nulls_child_fk() {
         registry,
     };
 
-
-    let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "cid", "parent_id", "label"]).await;
     let (scope, _) = make_scope(
         &resolver,
         "parent",
@@ -460,7 +439,6 @@ async fn on_update_set_null_nulls_child_fk() {
         &resolver,
         "ip",
         "parent",
-            scope.as_ref(),
         scope.as_ref(),
         doc().set("id", 5).unwrap().set("name", "P5").unwrap(),
     )
@@ -469,7 +447,6 @@ async fn on_update_set_null_nulls_child_fk() {
         &resolver,
         "ic",
         "child",
-            scope.as_ref(),
         scope.as_ref(),
         doc()
             .set("cid", 50)
@@ -487,7 +464,7 @@ async fn on_update_set_null_nulls_child_fk() {
     b.try_update(
         "upd_parent",
         write::update("parent")
-            .where_(filter::eq(scope.as_ref(), "id", 5_i64)).unwrap())
+            .where_(filter::eq(scope.as_ref(), "id", 5_i64).unwrap())
             .set(doc().set("id", 7).unwrap())
             .scoped(Rc::clone(&scope)),
     )
@@ -535,8 +512,6 @@ async fn on_update_set_null_on_non_nullable_errors() {
         registry,
     };
 
-
-    let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "cid", "parent_id", "label"]).await;
     let (scope, _) = make_scope(
         &resolver,
         "parent",
@@ -548,7 +523,6 @@ async fn on_update_set_null_on_non_nullable_errors() {
         &resolver,
         "ip",
         "parent",
-            scope.as_ref(),
         scope.as_ref(),
         doc().set("id", 5).unwrap().set("name", "P5").unwrap(),
     )
@@ -557,7 +531,6 @@ async fn on_update_set_null_on_non_nullable_errors() {
         &resolver,
         "ic",
         "child",
-            scope.as_ref(),
         scope.as_ref(),
         doc()
             .set("cid", 50)
@@ -575,7 +548,7 @@ async fn on_update_set_null_on_non_nullable_errors() {
     b.try_update(
         "upd_parent",
         write::update("parent")
-            .where_(filter::eq(scope.as_ref(), "id", 5_i64)).unwrap())
+            .where_(filter::eq(scope.as_ref(), "id", 5_i64).unwrap())
             .set(doc().set("id", 7).unwrap())
             .scoped(Rc::clone(&scope)),
     )
@@ -628,8 +601,6 @@ async fn on_update_noop_when_set_does_not_touch_ref_field() {
         registry,
     };
 
-
-    let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "cid", "parent_id", "label"]).await;
     let (scope, _) = make_scope(
         &resolver,
         "parent",
@@ -641,7 +612,6 @@ async fn on_update_noop_when_set_does_not_touch_ref_field() {
         &resolver,
         "ip",
         "parent",
-            scope.as_ref(),
         scope.as_ref(),
         doc().set("id", 5).unwrap().set("name", "P5").unwrap(),
     )
@@ -650,7 +620,6 @@ async fn on_update_noop_when_set_does_not_touch_ref_field() {
         &resolver,
         "ic",
         "child",
-            scope.as_ref(),
         scope.as_ref(),
         doc()
             .set("cid", 50)
@@ -668,7 +637,7 @@ async fn on_update_noop_when_set_does_not_touch_ref_field() {
     b.try_update(
         "upd_parent",
         write::update("parent")
-            .where_(filter::eq(scope.as_ref(), "id", 5_i64)).unwrap())
+            .where_(filter::eq(scope.as_ref(), "id", 5_i64).unwrap())
             .set(doc().set("name", "renamed").unwrap())
             .scoped(Rc::clone(&scope)),
     )
@@ -723,8 +692,6 @@ async fn on_update_no_action_no_fanout() {
         registry,
     };
 
-
-    let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "cid", "parent_id", "label"]).await;
     let (scope, _) = make_scope(
         &resolver,
         "parent",
@@ -736,7 +703,6 @@ async fn on_update_no_action_no_fanout() {
         &resolver,
         "ip",
         "parent",
-            scope.as_ref(),
         scope.as_ref(),
         doc().set("id", 5).unwrap().set("name", "P5").unwrap(),
     )
@@ -745,7 +711,6 @@ async fn on_update_no_action_no_fanout() {
         &resolver,
         "ic",
         "child",
-            scope.as_ref(),
         scope.as_ref(),
         doc()
             .set("cid", 50)
@@ -763,7 +728,7 @@ async fn on_update_no_action_no_fanout() {
     b.try_update(
         "upd_parent",
         write::update("parent")
-            .where_(filter::eq(scope.as_ref(), "id", 5_i64)).unwrap())
+            .where_(filter::eq(scope.as_ref(), "id", 5_i64).unwrap())
             .set(doc().set("id", 7).unwrap())
             .scoped(Rc::clone(&scope)),
     )
@@ -818,8 +783,6 @@ async fn on_update_cascade_skips_when_old_equals_new() {
         registry,
     };
 
-
-    let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "cid", "parent_id", "label"]).await;
     let (scope, _) = make_scope(
         &resolver,
         "parent",
@@ -831,7 +794,6 @@ async fn on_update_cascade_skips_when_old_equals_new() {
         &resolver,
         "ip",
         "parent",
-            scope.as_ref(),
         scope.as_ref(),
         doc().set("id", 5).unwrap().set("name", "P5").unwrap(),
     )
@@ -840,7 +802,6 @@ async fn on_update_cascade_skips_when_old_equals_new() {
         &resolver,
         "ic",
         "child",
-            scope.as_ref(),
         scope.as_ref(),
         doc()
             .set("cid", 50)
@@ -858,7 +819,7 @@ async fn on_update_cascade_skips_when_old_equals_new() {
     b.try_update(
         "upd_parent",
         write::update("parent")
-            .where_(filter::eq(scope.as_ref(), "id", 5_i64)).unwrap())
+            .where_(filter::eq(scope.as_ref(), "id", 5_i64).unwrap())
             .set(doc().set("id", 5).unwrap())
             .scoped(Rc::clone(&scope)),
     )
