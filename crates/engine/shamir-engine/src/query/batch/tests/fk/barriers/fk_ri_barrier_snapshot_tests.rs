@@ -12,7 +12,7 @@ use super::support::{
     make_scope, row_count, setup_race_test, setup_race_test_on_update, InjectedWriter,
     TxTestResolver,
 };
-use crate::query::batch::tests::executor::common::{default_repo_scope, test_repo_scope};
+use crate::query::batch::tests::executor::common::test_repo_scope;
 use crate::query::batch::{
     commit_interactive_tx, execute_batch_unchecked as execute_batch,
     execute_in_open_tx_unchecked as execute_in_open_tx, open_interactive_tx,

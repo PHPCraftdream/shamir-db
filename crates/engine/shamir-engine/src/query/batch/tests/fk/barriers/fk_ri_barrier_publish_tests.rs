@@ -20,7 +20,7 @@ use crate::query::batch::{
 };
 use crate::tx::CommitError;
 
-use crate::query::batch::tests::executor::common::{default_repo_scope, test_repo_scope};
+use crate::query::batch::tests::executor::common::test_repo_scope;
 use crate::tx::commit::{PostValidatePrePublishHook, TEST_POST_VALIDATE_PRE_PUBLISH_HOOK};
 
 /// Bounded yield budget for "prove the writer is genuinely parked on

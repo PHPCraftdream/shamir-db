@@ -71,7 +71,7 @@ use super::support::{
     setup_race_test_never_interned, InjectedWriter, TxTestResolver,
 };
 use crate::query::batch::execute_batch_unchecked as execute_batch;
-use crate::query::batch::tests::executor::common::{default_repo_scope, test_repo_scope};
+use crate::query::batch::tests::executor::common::test_repo_scope;
 
 #[tokio::test]
 async fn restrict_race_closed_end_to_end_via_execute_batch() {

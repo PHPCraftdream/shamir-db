@@ -20,7 +20,7 @@ use shamir_types::types::common::new_map;
 use crate::query::batch::batch_execute::{
     execute_batch_impl, execute_plan_impl, execute_plan_tx, execute_transactional_impl,
 };
-use crate::query::batch::tests::executor::common::{default_repo_scope, test_repo_scope};
+use crate::query::batch::tests::executor::common::test_repo_scope;
 use crate::query::batch::{
     commit_interactive_tx, execute_batch_unchecked, open_interactive_tx, BatchError, BatchResolver,
     ExecScope, TableResolver,
