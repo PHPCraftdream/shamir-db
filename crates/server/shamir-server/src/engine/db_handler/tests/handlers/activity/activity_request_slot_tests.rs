@@ -41,12 +41,15 @@ use shamir_db::engine::table::TableConfig;
 use shamir_db::ShamirDb;
 
 use shamir_query_builder::batch::Batch;
+use shamir_query_builder::dict::LocalFieldDictionary;
 use shamir_query_builder::doc;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::write::insert;
 
 use crate::db_handler::config::QueryLimitsCap;
 use crate::db_handler::handler::{DbResponse, ShamirDbHandler};
+use shamir_query_types::read::{FieldId, OpSlot};
+
 use crate::version::CURRENT_QUERY_LANG_VERSION;
 
 /// Small nonzero cap so the saturation is reachable with a handful of

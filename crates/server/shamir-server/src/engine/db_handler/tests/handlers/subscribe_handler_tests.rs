@@ -224,9 +224,9 @@ async fn activate_subscriptions_enforces_per_connection_cap() {
 
     // Three Subscribe ops in one batch; cap is 2 → the third is rejected.
     let mut queries: TMap<OpSlot, QueryEntry> = Default::default();
-    for alias in ["s1", "s2", "s3"] {
+    for index in 0..3u64 {
         queries.insert(
-            OpSlot(index as u64),
+            OpSlot(index),
             QueryEntry {
                 op: make_op(),
                 return_result: true,
@@ -300,7 +300,7 @@ async fn activate_subscriptions_enforces_per_connection_cap() {
             if grant.sub.is_some() {
                 granted += 1;
             }
-            if m.get("error").is_some() {
+            if grant.error.is_some() {
                 rejected += 1;
             }
         }

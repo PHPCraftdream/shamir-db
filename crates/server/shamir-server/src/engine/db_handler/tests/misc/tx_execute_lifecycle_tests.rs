@@ -7,7 +7,7 @@ use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::dispatch::RequestHandler;
 use shamir_query_builder::write::{doc, insert};
 use shamir_query_types::batch::{BatchLimits, BatchRequest, VisibilityWait};
-use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::{FieldId, OpSlot};
 use shamir_query_types::wire::DbRequest;
 
 use shamir_connect::common::types::{BindingMode, TransportKind};
@@ -19,6 +19,7 @@ use shamir_db::query::batch::BatchError;
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl::{repl_scope, replication_profile, subscription};
+use shamir_query_builder::dict::LocalFieldDictionary;
 use shamir_query_builder::query::Query;
 use shamir_query_types::admin::{ReplDirection, ReplMode};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
@@ -183,7 +184,7 @@ fn tx_execute_explicit_wrong_existing_repo_consumes_handle() {
         };
         match execute(&handler, &session, handle, read_from_repo("other")).await {
             DbResponse::Error { fault } => {
-                let (code, _message) = crate::db_handler::db_fault_parts(&fault);
+                let (code, message) = crate::db_handler::db_fault_parts(&fault);
                 assert_eq!(code, "invalid_request");
             }
             other => panic!("expected explicit repository refusal, got {other:?}"),
@@ -215,7 +216,7 @@ fn tx_execute_explicit_wrong_missing_repo_consumes_handle() {
         };
         match execute(&handler, &session, handle, read_from_repo("missing_repo")).await {
             DbResponse::Error { fault } => {
-                let (code, _message) = crate::db_handler::db_fault_parts(&fault);
+                let (code, message) = crate::db_handler::db_fault_parts(&fault);
                 assert_eq!(code, "invalid_request");
             }
             other => panic!("expected explicit repository refusal, got {other:?}"),
@@ -288,7 +289,7 @@ fn tx_execute_wrong_repo_refusal_preserves_unrelated_transaction() {
         };
         match execute(&handler, &session, refused, read_from_repo("other")).await {
             DbResponse::Error { fault } => {
-                let (code, _message) = crate::db_handler::db_fault_parts(&fault);
+                let (code, message) = crate::db_handler::db_fault_parts(&fault);
                 assert_eq!(code, "invalid_request")
             }
             other => panic!("expected wrong-repo refusal, got {other:?}"),
@@ -336,7 +337,7 @@ fn tx_execute_refuses_when_bound_repository_name_no_longer_resolves() {
 
         match execute(&handler, &session, handle, read("items")).await {
             DbResponse::Error { fault } => {
-                let (code, _message) = crate::db_handler::db_fault_parts(&fault);
+                let (code, message) = crate::db_handler::db_fault_parts(&fault);
                 assert_eq!(code, "invalid_request");
             }
             other => panic!("expected repository binding refusal, got {other:?}"),
@@ -402,7 +403,7 @@ fn tx_execute_refuses_replacement_repo_and_unchanged_repo_control_works() {
         ));
         match execute(&handler, &session, handle, read("items")).await {
             DbResponse::Error { fault } => {
-                let (code, _message) = crate::db_handler::db_fault_parts(&fault);
+                let (code, message) = crate::db_handler::db_fault_parts(&fault);
                 assert_eq!(code, "invalid_request");
             }
             other => panic!("expected replacement binding refusal, got {other:?}"),
@@ -534,14 +535,14 @@ fn tx_execute_quarantine_masks_absent_and_closed_table_equally() {
         let absent = execute(&handler, &session, handle, read("missing")).await;
         let existing_error = match existing {
             DbResponse::Error { fault } => {
-                let (code, _message) = crate::db_handler::db_fault_parts(&fault);
+                let (code, message) = crate::db_handler::db_fault_parts(&fault);
                 (code, message)
             }
             other => panic!("expected closed-table quarantine refusal, got {other:?}"),
         };
         let absent_error = match absent {
             DbResponse::Error { fault } => {
-                let (code, _message) = crate::db_handler::db_fault_parts(&fault);
+                let (code, message) = crate::db_handler::db_fault_parts(&fault);
                 (code, message)
             }
             other => panic!("expected absent-table quarantine refusal, got {other:?}"),
@@ -596,14 +597,14 @@ fn tx_execute_invalid_pagination_masks_absent_and_closed_and_preserves_handle() 
         let closed = execute(&handler, &session, handle, invalid_read("items")).await;
         let absent_error = match absent {
             DbResponse::Error { fault } => {
-                let (code, _message) = crate::db_handler::db_fault_parts(&fault);
+                let (code, message) = crate::db_handler::db_fault_parts(&fault);
                 (code, message)
             }
             other => panic!("expected absent-table pagination refusal, got {other:?}"),
         };
         let closed_error = match closed {
             DbResponse::Error { fault } => {
-                let (code, _message) = crate::db_handler::db_fault_parts(&fault);
+                let (code, message) = crate::db_handler::db_fault_parts(&fault);
                 (code, message)
             }
             other => panic!("expected closed-table pagination refusal, got {other:?}"),
@@ -655,7 +656,7 @@ fn ordinary_query_error_preserves_handle_for_successful_execute() {
         let (handler, session, handle) = fixture(Duration::from_secs(300)).await;
         match execute(&handler, &session, handle, read("missing")).await {
             DbResponse::Error { fault } => {
-                let (code, _message) = crate::db_handler::db_fault_parts(&fault);
+                let (code, message) = crate::db_handler::db_fault_parts(&fault);
                 // A missing table on a READ is the same typed, name-hiding
                 // refusal as a closed table (no existence oracle).
                 assert_eq!(code, "invalid_request");

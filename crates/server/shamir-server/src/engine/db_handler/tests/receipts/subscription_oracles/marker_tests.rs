@@ -15,8 +15,8 @@ use shamir_query_builder::batch::subscribe::Subscribe;
 use shamir_query_builder::batch::Batch;
 use shamir_query_types::batch::BatchResponse;
 use shamir_query_types::read::query_result::QueryResultValue;
-use shamir_query_types::read::OpSlot;
 use shamir_query_types::read::QueryResult;
+use shamir_query_types::read::{FieldId, OpSlot};
 use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::{DbResponse, CURRENT_QUERY_LANG_VERSION};
 use shamir_query_types::write::DVal;
@@ -88,13 +88,9 @@ async fn marker_without_sub(db: &ShamirDb) -> QueryResultValue {
 /// The interner read view of the fixture's `main` repo (the same public
 /// fixture path `repo_scope` in `super::super` uses).
 async fn repo_interview(db: &ShamirDb) -> std::sync::Arc<InternerReadView> {
-    let repo = db
-        .get_db("test_db")
-        .expect("db exists")
-        .get_repo("main")
-        .expect("repo exists");
-    let mgr = repo.repo_interner().await.expect("repo interner");
-    mgr.get().await.expect("interner")
+    db.get_table_interner_read_view("test_db", "main", "users")
+        .await
+        .expect("interner")
 }
 
 #[tokio::test]

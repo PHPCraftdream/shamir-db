@@ -9,9 +9,11 @@ use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::session::{Session, SessionPermissions};
 use shamir_db::ShamirDb;
 
+use shamir_query_builder::dict::LocalFieldDictionary;
 use shamir_query_types::batch::{BatchOp, BatchRequest, BatchResponse};
-use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::query_result::QueryResultValue;
 use shamir_query_types::read::QueryResult;
+use shamir_query_types::read::{FieldId, OpSlot};
 use shamir_query_types::subscribe::{DeliverMode, SubscribeOp, SubscriptionSource};
 use shamir_query_types::subscription_wire::{CheckedGrant, ExpectedGrant};
 use shamir_query_types::wire::preflight::BodyCodec;
@@ -32,7 +34,7 @@ use crate::db_handler::tests::handlers::subscribe_handler_tests::{
 };
 use crate::subscriptions::SubscriptionRegistry;
 
-use super::subscription_oracles::projected_reply_walk as walk;
+use super::subscription_oracles::projected_reply_walk::{remap_slots, walk};
 
 fn admin_session(seed: u8) -> Session {
     Session::new(
@@ -110,7 +112,7 @@ fn legacy_granted_value(sub_id: i64) -> QueryValue {
     QueryValue::Map(map)
 }
 
-fn response_with_results(entries: Vec<(&str, Option<QueryResultValue>)>) -> BatchResponse {
+fn response_with_results(entries: Vec<(&str, Option<QueryValue>)>) -> BatchResponse {
     let mut results: TMap<String, QueryResult> = Default::default();
     for (alias, value) in entries {
         results.insert(

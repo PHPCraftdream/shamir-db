@@ -10,7 +10,7 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_query_types::batch::BatchOp;
 use shamir_query_types::filter::{Filter, FilterValue};
-use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::{FieldId, FieldTarget, OpSlot};
 use shamir_query_types::wire::DbResponse;
 
 use crate::db_handler::export_gate::{export_dispatch, ExportDispatch};

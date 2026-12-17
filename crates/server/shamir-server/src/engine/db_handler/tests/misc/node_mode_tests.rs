@@ -26,6 +26,7 @@ use shamir_query_builder::dict::LocalFieldDictionary;
 use shamir_query_builder::doc;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::write::{insert, upsert};
+use shamir_query_types::read::FieldId;
 
 use crate::db_handler::config::NodeMode;
 use crate::db_handler::handler::{DbResponse, ShamirDbHandler};

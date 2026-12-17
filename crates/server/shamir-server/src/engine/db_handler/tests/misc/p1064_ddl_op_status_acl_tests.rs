@@ -302,14 +302,14 @@ async fn invalid_op_id_refusal_is_identical_for_closed_and_absent_tables() {
 
     let (closed_code, closed_message) = match closed {
         DbResponse::Error { fault } => {
-            let (code, _message) = crate::db_handler::db_fault_parts(&fault);
+            let (code, message) = crate::db_handler::db_fault_parts(&fault);
             (code, message)
         }
         other => panic!("expected the fixed refusal for the closed table, got {other:?}"),
     };
     let (absent_code, absent_message) = match absent {
         DbResponse::Error { fault } => {
-            let (code, _message) = crate::db_handler::db_fault_parts(&fault);
+            let (code, message) = crate::db_handler::db_fault_parts(&fault);
             (code, message)
         }
         other => panic!("expected the fixed refusal for the absent table, got {other:?}"),

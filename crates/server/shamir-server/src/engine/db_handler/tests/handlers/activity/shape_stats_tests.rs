@@ -38,6 +38,7 @@ use shamir_db::engine::table::TableConfig;
 use shamir_db::ShamirDb;
 
 use shamir_query_builder::batch::Batch;
+use shamir_query_builder::dict::LocalFieldDictionary;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::wire::admin::{list_shape_stats, reset_shape_stats};
 use shamir_query_builder::write::{doc, insert};
@@ -403,7 +404,7 @@ fn permission_denial_shapes() {
         ] {
             match send(&handler, &alice, &req).await {
                 DbResponse::Error { fault } => {
-                    let (code, _message) = crate::db_handler::db_fault_parts(&fault);
+                    let (code, message) = crate::db_handler::db_fault_parts(&fault);
                     assert_eq!(code, "access_denied");
                     assert_eq!(message, MANAGE_REQUIRED);
                     assert_refusal_not_path_like(&message);
@@ -586,11 +587,11 @@ fn shape_stats_limits_order_and_typed_refusals() {
         ));
 
         assert!(matches!(
-            send(&handler, &alice, &traffic_first(handler).await).await,
+            send(&handler, &alice, &traffic_first(&handler).await).await,
             DbResponse::Batch { .. }
         ));
         assert!(matches!(
-            send(&handler, &alice, &traffic_second(handler).await).await,
+            send(&handler, &alice, &traffic_second()).await,
             DbResponse::Batch { .. }
         ));
 
@@ -635,7 +636,7 @@ fn shape_stats_limits_order_and_typed_refusals() {
         ] {
             match send(&handler, &manager, &req).await {
                 DbResponse::Error { fault } => {
-                    let (code, _message) = crate::db_handler::db_fault_parts(&fault);
+                    let (code, message) = crate::db_handler::db_fault_parts(&fault);
                     assert_eq!(code, expected);
                     assert_refusal_not_path_like(&message);
                 }

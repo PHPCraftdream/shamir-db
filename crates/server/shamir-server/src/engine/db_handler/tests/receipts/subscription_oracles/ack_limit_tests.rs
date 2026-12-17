@@ -32,6 +32,8 @@ use crate::db_handler::subscribe_handler::{
     ActivationRequest, CohortSelector,
 };
 use crate::db_handler::tests::handlers::subscribe_handler_tests::sub_db_with_cap;
+
+use super::projected_reply_walk::remap_slots;
 use crate::subscriptions::SubscriptionRegistry;
 
 struct RecordingPush {
@@ -87,7 +89,7 @@ fn granted_marker(sub_id: i64) -> QueryValue {
     QueryValue::Map(map)
 }
 
-fn response_with_results(entries: Vec<(&str, Option<QueryResultValue>)>) -> BatchResponse {
+fn response_with_results(entries: Vec<(&str, Option<QueryValue>)>) -> BatchResponse {
     let mut results: TMap<String, QueryResult> = Default::default();
     for (alias, value) in entries {
         results.insert(
@@ -237,14 +239,4 @@ async fn ack_one_byte_over_the_measured_limit_refuses_and_cleans_every_reservati
         0,
         "the refusal removes ALL of this request's reservations"
     );
-}
-
-fn remap_slots<V>(
-    map: impl IntoIterator<Item = (String, V)>,
-) -> shamir_collections::TMap<OpSlot, V> {
-    let mut out = shamir_collections::new_map();
-    for (index, (_alias, value)) in map.into_iter().enumerate() {
-        out.insert(OpSlot(index as u64), value);
-    }
-    out
 }
