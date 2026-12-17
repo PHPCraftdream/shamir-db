@@ -16,6 +16,8 @@ use crate::query::TableRef;
 use crate::repo::durability_policy::{
     DurabilityPolicy, WalCommitTier, DEFAULT_WAL_RETENTION_MAX_BYTES,
 };
+use shamir_query_types::read::ScopeTable;
+
 use crate::repo::RepoInstance;
 use crate::table::TableManager;
 use shamir_query_types::{ReplicationServe, RetentionOverflow};
@@ -25,6 +27,18 @@ use super::super::helpers;
 const STATUS: VisibilityWait = VisibilityWait::Bounded { timeout_ms: 0 };
 
 struct Resolver(RepoInstance);
+
+/// Wire scope for a batch request: the repo's live dictionary-incarnation
+/// fence via the public admission path (ops use the TableRef default repo
+/// "main").
+async fn wire_scope(repo: &RepoInstance) -> ScopeTable {
+    let permit = repo.write_domain().admit().await.unwrap();
+    let fence = repo.dictionary_incarnation_admitted(&permit).await.unwrap();
+    ScopeTable {
+        repo: "main".to_string(),
+        incarnation: fence.incarnation.to_vec(),
+    }
+}
 
 #[async_trait::async_trait]
 impl TableResolver for Resolver {
@@ -104,6 +118,7 @@ async fn buffered_request_does_not_weaken_synced_server_policy() {
         .transactional()
         .visibility_wait(STATUS)
         .durability(Durability::Buffered);
+    batch.scopes([wire_scope(repo).await]);
     let table = repo.get_table("items").await.unwrap();
     let interner = table.interner().get().await.unwrap();
     interner.touch_ind("name").unwrap();

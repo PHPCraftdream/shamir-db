@@ -2,21 +2,22 @@
 //!
 //! Exercises the `ResultEncoding::Id` branch of `read_with_encoding`:
 //!
-//! 1. **SELECT * convergence**: reading with `ResultEncoding::Id` yields
-//!    `QueryRecord::IdBytes` whose bytes are the verbatim stored bytes, and
-//!    de-interning those bytes produces the expected local document
-//!    `{ name: "Alice", age: 30, city: "NYC" }`.
+//! 1. **SELECT * convergence**: reading with `ResultEncoding::Id` yields a
+//!    numeric `Full` row (FieldId-keyed `DVal` map + record id) whose
+//!    content is the stored document `{ name: "Alice", age: 30, city:
+//!    "NYC" }`.
 //!
 //! 2. **Field projection convergence**: `SELECT a, c` with
-//!    `ResultEncoding::Id` yields `IdBytes`; de-interning those bytes == the
-//!    locally expected `{ a, c }` document.
+//!    `ResultEncoding::Id` yields a slot-keyed `Projection` row carrying
+//!    the record id and exactly the projected slots.
 //!
 //! 3. **Aggregate local path**: a query with `ResultEncoding::Id` that has an
 //!    aggregate (`sum(age)`) is computed on the local aggregate path and
 //!    returns a `Projection`/`Direct` row with the correct result.
 //!
-//! 4. **Default encoding**: `table.read` (or explicit `ResultEncoding::Id`)
-//!    → `IdBytes` rows whose de-interned content is the stored document.
+//! 4. **Default encoding**: plain `table.read` keeps the local Direct
+//!    row; explicit `ResultEncoding::Id` emits the numeric Full row; both
+//!    carry the stored document.
 //!
 //! Only the compact numeric (`Id`) exchange exists: `ResultEncoding::Name`
 //! has been removed.
@@ -35,9 +36,8 @@ use shamir_query_types::read::{
 };
 use shamir_query_types::write::DVal;
 use shamir_types::access::Actor;
-use shamir_types::codecs::interned::record_view_to_query_value;
+use shamir_types::core::interner::{Interner, InternerKey};
 use shamir_types::mpack;
-use shamir_types::record_view::RecordView;
 use shamir_types::types::common::new_map;
 use shamir_types::types::value::QueryValue;
 
@@ -61,7 +61,7 @@ async fn field_scope(table: &crate::table::TableManager, names: &[&str]) -> Loca
 async fn insert_alice_and_get_bytes(
     table: &crate::table::TableManager,
     repo: &crate::repo::RepoInstance,
-) -> bytes::Bytes {
+) -> (shamir_types::types::record_id::RecordId, bytes::Bytes) {
     let scope = field_scope(table, &["name", "age", "city"]).await;
     let op = write::insert("users")
         .row(
@@ -88,21 +88,52 @@ async fn insert_alice_and_get_bytes(
     .await
     .unwrap();
 
-    // Collect the raw stored bytes for the one record.
+    // Collect the raw stored bytes and record id for the one record.
     let stream = table.list_stream(100);
     futures::pin_mut!(stream);
     let mut out = Vec::new();
     while let Some(batch) = stream.next().await {
-        for (_rid, cow) in batch.unwrap() {
+        for (rid, cow) in batch.unwrap() {
             let raw = match cow {
                 RecordCow::Borrowed(b) => b,
                 RecordCow::Owned(iv) => iv.to_bytes().unwrap(),
             };
-            out.push(raw);
+            out.push((rid, raw));
         }
     }
     assert_eq!(out.len(), 1, "expected exactly 1 stored record");
     out.remove(0)
+}
+
+/// Resolve a numeric row's `DVal` back to the name-keyed local document
+/// (field ids through the interner, fail-closed like the production
+/// conversion).
+fn named_value(dval: &DVal, interner: &Interner) -> QueryValue {
+    match dval {
+        DVal::Null => QueryValue::Null,
+        DVal::Bool(v) => QueryValue::Bool(*v),
+        DVal::Int(v) => QueryValue::Int(*v),
+        DVal::Float(v) => QueryValue::F64(*v),
+        DVal::String(v) => QueryValue::Str(v.clone()),
+        DVal::Binary(v) => QueryValue::Bin(v.clone()),
+        DVal::Array(items) => QueryValue::List(
+            items
+                .iter()
+                .map(|item| named_value(item, interner))
+                .collect(),
+        ),
+        DVal::Map(map) => {
+            let mut out = new_map();
+            for (key, value) in map {
+                let spelling = interner
+                    .get_str(&InternerKey::new(key.get()))
+                    .expect("row field id must be interned");
+                out.insert(spelling.to_string(), named_value(value, interner));
+            }
+            QueryValue::Map(out)
+        }
+        other => panic!("unexpected numeric row value {other:?}"),
+    }
 }
 
 // ============================================================================
@@ -121,7 +152,7 @@ async fn insert_alice_and_get_bytes(
 async fn s_read_select_star_convergence() {
     let (table, repo) = setup_empty_table().await;
 
-    let stored_bytes = insert_alice_and_get_bytes(&table, &repo).await;
+    let (stored_rid, _stored_bytes) = insert_alice_and_get_bytes(&table, &repo).await;
 
     let interner = table.interner().get().await.unwrap();
     let refs = new_map();
@@ -137,29 +168,25 @@ async fn s_read_select_star_convergence() {
     assert_eq!(result_id.records.len(), 1, "expected 1 record (Id path)");
     let id_row = &result_id.records[0];
 
-    // Must be IdBytes, not Direct.
-    let id_bytes = match id_row {
-        QueryRecord::IdBytes(b) => b.clone(),
-        other => panic!("expected QueryRecord::IdBytes, got {other:?}"),
+    // Numeric row contract: SELECT * with an explicit encoding emits a
+    // Full (tag 22) row: the FieldId-keyed document plus the record id.
+    let (doc_dval, row_id) = match id_row {
+        QueryRecord::Full(dval, id) => (dval.clone(), *id),
+        other => panic!("expected QueryRecord::Full for SELECT *, got {other:?}"),
     };
-
-    // Byte-identity: IdBytes == stored bytes (SELECT * verbatim pass-through).
     assert_eq!(
-        id_bytes.as_ref(),
-        stored_bytes.as_ref(),
-        "SELECT* IdBytes must equal verbatim stored bytes"
+        row_id,
+        Some(stored_rid),
+        "SELECT* numeric row must carry the stored record id"
     );
 
-    // De-intern the IdBytes via RecordView.
-    let view = RecordView::new(&id_bytes).expect("IdBytes must be valid msgpack");
-    let id_qv =
-        record_view_to_query_value(&view, interner).expect("de-interning IdBytes must succeed");
-
-    // Convergence: de-intern(IdBytes) == the locally expected document.
+    // Convergence: the FieldId-keyed row resolved back to spellings equals
+    // the locally expected document.
+    let doc = named_value(&doc_dval, interner);
     let expected = mpack!({"name": "Alice", "age": 30, "city": "NYC"});
     assert_eq!(
-        id_qv, expected,
-        "de-intern(IdBytes) must equal the expected document:\n  id:       {id_qv:?}\n  expected: {expected:?}"
+        doc, expected,
+        "numeric SELECT* row must equal the expected document:\n  doc:      {doc:?}\n  expected: {expected:?}"
     );
 }
 
@@ -171,13 +198,13 @@ async fn s_read_select_star_convergence() {
 ///
 /// 1. Insert one record `{ name, age, city }`.
 /// 2. Read `SELECT name, city` with `ResultEncoding::Id`.
-/// 3. Assert the row is `QueryRecord::IdBytes` with two fields.
-/// 4. De-intern the IdBytes → QueryValue.
-/// 5. Assert de-intern(IdBytes) == the locally expected two-field document.
+/// 3. Assert the row is a slot-keyed `Projection` carrying the record id.
+/// 4. Assert the projected slots contain exactly name and city (no age)
+///    with the stored values.
 #[tokio::test]
 async fn s_read_projection_convergence() {
     let (table, repo) = setup_empty_table().await;
-    insert_alice_and_get_bytes(&table, &repo).await;
+    let (stored_rid, _) = insert_alice_and_get_bytes(&table, &repo).await;
 
     let interner = table.interner().get().await.unwrap();
 
@@ -212,45 +239,23 @@ async fn s_read_projection_convergence() {
     );
     let id_row = &result_id.records[0];
 
-    let id_bytes = match id_row {
-        QueryRecord::IdBytes(b) => b.clone(),
-        other => panic!("expected QueryRecord::IdBytes for projection, got {other:?}"),
+    // Numeric projection contract: slot-keyed Projection row with the
+    // record id, one slot per select item (declaration order).
+    let (values, row_id) = match id_row {
+        QueryRecord::Projection(values, id) => (values, *id),
+        other => panic!("expected slot-keyed Projection for projection, got {other:?}"),
     };
-
-    // De-intern the projected IdBytes.
-    let view = RecordView::new(&id_bytes).expect("projected IdBytes must be valid msgpack");
-    let id_qv = record_view_to_query_value(&view, interner)
-        .expect("de-interning projected IdBytes must succeed");
-
-    // Projected IdBytes must contain exactly 2 fields (name and city).
-    let id_map = match &id_qv {
-        QueryValue::Map(m) => m,
-        other => panic!("expected QueryValue::Map from de-interned IdBytes, got {other:?}"),
-    };
+    assert_eq!(row_id, Some(stored_rid), "projection row carries the id");
+    assert_eq!(values.len(), 2, "projection must have exactly 2 slots");
     assert_eq!(
-        id_map.len(),
-        2,
-        "projected IdBytes must have exactly 2 fields"
+        values.get(&OutputSlot(0)),
+        Some(&DVal::String("Alice".into())),
+        "slot 0 (name) must carry the stored value"
     );
-    assert!(
-        id_map.contains_key("name"),
-        "projected result must contain 'name'"
-    );
-    assert!(
-        id_map.contains_key("city"),
-        "projected result must contain 'city'"
-    );
-    assert!(
-        !id_map.contains_key("age"),
-        "projected result must NOT contain 'age'"
-    );
-
-    // Convergence: de-intern(projected IdBytes) == the locally expected
-    // projected document.
-    let expected = mpack!({"name": "Alice", "city": "NYC"});
     assert_eq!(
-        id_qv, expected,
-        "de-intern(projected IdBytes) must equal the expected projection:\n  id:       {id_qv:?}\n  expected: {expected:?}"
+        values.get(&OutputSlot(1)),
+        Some(&DVal::String("NYC".into())),
+        "slot 1 (city) must carry the stored value"
     );
 }
 
@@ -357,9 +362,11 @@ async fn s_read_aggregate_local_path() {
 // Test 4 — Default encoding: table.read → IdBytes with the stored document
 // ============================================================================
 
-/// The plain `read()` path (and explicit `ResultEncoding::Id`) must produce
-/// `QueryRecord::IdBytes` rows whose de-interned content is the stored
-/// document `{ name: "Alice", age: 30, city: "NYC" }`.
+/// The plain `read()` path keeps the local Direct row contract: a
+/// name-keyed document row whose content is the stored document
+/// `{ name: "Alice", age: 30, city: "NYC" }`. The explicit
+/// `ResultEncoding::Id` path emits the numeric Full row with the same
+/// content keyed by field ids.
 #[tokio::test]
 async fn s_read_default_encoding_is_id_bytes() {
     let (table, repo) = setup_empty_table().await;
@@ -378,12 +385,12 @@ async fn s_read_default_encoding_is_id_bytes() {
         1,
         "expected 1 record (plain read)"
     );
-    let plain_bytes = match &result_plain.records[0] {
-        QueryRecord::IdBytes(b) => b.clone(),
-        other => panic!("plain read() must return IdBytes, got {other:?}"),
+    let plain_doc = match &result_plain.records[0] {
+        QueryRecord::Direct(qv) => qv.clone(),
+        other => panic!("plain read() must return the local Direct document, got {other:?}"),
     };
 
-    // Explicit ResultEncoding::Id must also return IdBytes.
+    // Explicit ResultEncoding::Id must return the numeric Full row.
     let result_id = table
         .read_with_encoding(&q, &ctx, ResultEncoding::Id)
         .await
@@ -394,19 +401,19 @@ async fn s_read_default_encoding_is_id_bytes() {
         1,
         "expected 1 record (explicit Id encoding)"
     );
-    let _id_bytes = match &result_id.records[0] {
-        QueryRecord::IdBytes(b) => b.clone(),
-        other => panic!("explicit Id encoding must return IdBytes, got {other:?}"),
+    let id_doc = match &result_id.records[0] {
+        QueryRecord::Full(dval, _) => named_value(dval, interner),
+        other => panic!("explicit Id encoding must return a numeric Full row, got {other:?}"),
     };
 
-    // De-intern and assert the local document, keyed by the de-interned
-    // field spellings.
-    let view = RecordView::new(&plain_bytes).expect("IdBytes must be valid msgpack");
-    let doc =
-        record_view_to_query_value(&view, interner).expect("de-interning IdBytes must succeed");
+    // Both contracts must carry the stored document content.
     let expected = mpack!({"name": "Alice", "age": 30, "city": "NYC"});
     assert_eq!(
-        doc, expected,
-        "de-intern(plain read IdBytes) must equal the expected document:\n  doc:      {doc:?}\n  expected: {expected:?}"
+        plain_doc, expected,
+        "plain read Direct row must equal the expected document:\n  doc:      {plain_doc:?}\n  expected: {expected:?}"
+    );
+    assert_eq!(
+        id_doc, expected,
+        "numeric Id row must equal the expected document:\n  doc:      {id_doc:?}\n  expected: {expected:?}"
     );
 }

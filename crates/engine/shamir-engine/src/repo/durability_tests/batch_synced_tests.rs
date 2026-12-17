@@ -12,6 +12,8 @@ use shamir_types::access::Actor;
 
 use crate::query::batch::{execute_batch_unchecked, BatchResolver, TableResolver};
 use crate::query::TableRef;
+use shamir_query_types::read::ScopeTable;
+
 use crate::repo::RepoInstance;
 use crate::table::TableManager;
 
@@ -20,6 +22,18 @@ use super::helpers;
 const STATUS: VisibilityWait = VisibilityWait::Bounded { timeout_ms: 0 };
 
 struct Resolver(RepoInstance);
+
+/// Wire scope for a batch request: the repo's live dictionary-incarnation
+/// fence via the public admission path (ops use the TableRef default repo
+/// "main").
+async fn wire_scope(repo: &RepoInstance) -> ScopeTable {
+    let permit = repo.write_domain().admit().await.unwrap();
+    let fence = repo.dictionary_incarnation_admitted(&permit).await.unwrap();
+    ScopeTable {
+        repo: "main".to_string(),
+        incarnation: fence.incarnation.to_vec(),
+    }
+}
 
 #[async_trait::async_trait]
 impl TableResolver for Resolver {
@@ -64,6 +78,7 @@ async fn request_synced_makes_its_write_immediately_servable() {
         .transactional()
         .visibility_wait(STATUS)
         .durability(Durability::Synced);
+    batch.scopes([wire_scope(&fx.repo).await]);
     batch
         .try_insert(
             "written",

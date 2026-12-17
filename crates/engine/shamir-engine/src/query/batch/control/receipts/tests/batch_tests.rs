@@ -18,7 +18,7 @@ use shamir_query_types::batch::{
     BatchResponse, VisibilityPendingReason, VisibilityState, VisibilityWait,
 };
 use shamir_query_types::read::query_result::QueryResultValue;
-use shamir_query_types::read::{FieldId, OpSlot, QueryResult};
+use shamir_query_types::read::{FieldId, OpSlot, QueryResult, ScopeTable};
 use shamir_query_types::wire::WireFaultCode;
 use shamir_storage::error::{DbError, DbResult};
 use shamir_types::access::Actor;
@@ -88,9 +88,22 @@ fn result(response: &BatchResponse, slot: u64) -> &QueryResult {
         .unwrap_or_else(|| panic!("response must carry a result for op slot {slot}"))
 }
 
+/// Wire scope entry for `name`: the repo's live dictionary-incarnation
+/// fence via the public admission path. Without it every batch is refused
+/// with `unknown_repo_scope`.
+async fn wire_scope(repo: &crate::repo::RepoInstance, name: &str) -> ScopeTable {
+    let permit = repo.write_domain().admit().await.unwrap();
+    let fence = repo.dictionary_incarnation_admitted(&permit).await.unwrap();
+    ScopeTable {
+        repo: name.to_string(),
+        incarnation: fence.incarnation.to_vec(),
+    }
+}
+
 async fn write(resolver: &Resolver, repo: &str) -> shamir_query_types::batch::BatchRequest {
     let scope = scope(&resolver.0.get_repo(repo).unwrap(), &["n"]).await;
     let mut batch = Batch::new();
+    batch.scopes([wire_scope(&resolver.0.get_repo(repo).unwrap(), repo).await]);
     batch
         .try_insert(
             "written",
@@ -112,6 +125,10 @@ async fn implicit_pending_suppressed_multi_repo_and_dependent_read() {
     let lower = gate.assign_next_version_guarded();
     let mut batch = Batch::new();
     batch.visibility_wait(STATUS).return_flagged();
+    batch.scopes([
+        wire_scope(&repo, "default").await,
+        wire_scope(&resolver.0.get_repo("other").unwrap(), "other").await,
+    ]);
     let written = batch.op_silent(
         "written",
         // Silent entry: `Insert` has no fallible silent registration, so the
@@ -216,6 +233,7 @@ async fn nested_and_planned_transactional_bodies_retain_receipts() {
         body.transactional = transactional;
         let mut outer = Batch::new();
         outer.visibility_wait(STATUS);
+        outer.scopes([wire_scope(&resolver.0.get_repo("default").unwrap(), "default").await]);
         let nested = outer.sub_batch_no_bind("nested", body.clone());
         let looped = outer.for_each("loop", vec![lit(1)], 0, body);
         let request = outer.build();
@@ -294,6 +312,10 @@ async fn foreach_pending_reads_fail_without_dropping_independent_inner_ops() {
     .expect("field 'n' must lower through the repo scope");
     let mut outer = Batch::new();
     outer.visibility_wait(STATUS);
+    outer.scopes([
+        wire_scope(&repo, "default").await,
+        wire_scope(&resolver.0.get_repo("other").unwrap(), "other").await,
+    ]);
     // The loop element is bound under binding slot 0 in the child scope.
     let looped = outer.for_each("loop", vec![lit(1), lit(2)], 0, body.build());
     let request = outer.build();
