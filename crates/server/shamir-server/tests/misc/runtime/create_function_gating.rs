@@ -25,8 +25,6 @@ use std::sync::Arc;
 
 use base64::Engine;
 use shamir_connect::common::types::{BindingMode, TransportKind};
-use shamir_connect::server::conn_services::ConnectionServices;
-use shamir_connect::server::dispatch::RequestHandler;
 use shamir_connect::server::session::{Session, SessionPermissions};
 
 use shamir_db::query::batch::BatchRequest;
@@ -38,9 +36,9 @@ use shamir_db::shamir_db::FunctionSource;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_query_types::hmac as canon;
-use shamir_query_types::wire::codec::{wire_decode, wire_encode};
+use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::{admin, batch::BatchOp};
-use shamir_server::db_handler::{DbRequest, DbResponse, ShamirDbHandler};
+use shamir_server::db_handler::{DbRequest, ShamirDbHandler};
 
 // --------------------------------------------------------------------------
 // Fixtures
