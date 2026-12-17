@@ -308,7 +308,7 @@ fn list_indexes_parent_bytes(target_bytes: &[u8]) -> Vec<u8> {
     bytes.extend_from_slice(&[0x81, 0x0d]); // record 13 {13: body}
     bytes.extend_from_slice(&[0x82, 0x00]); // body {0: target, 1: indexes}
     bytes.extend_from_slice(target_bytes);
-    bytes.push(0x90); // indexes: []
+    bytes.extend_from_slice(&[0x01, 0x90]); // key 1, indexes: []
     bytes
 }
 
