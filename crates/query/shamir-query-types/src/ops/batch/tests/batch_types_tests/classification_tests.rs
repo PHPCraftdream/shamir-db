@@ -3,22 +3,21 @@ use shamir_types::access::{Action, ResourcePath};
 use shamir_types::types::value::QueryValue;
 
 use crate::admin::{
-    ActivityKind, ActivityScope, AlterSubscriptionOp, BackupStatusOp, CallOp, CancelBackupOp,
+    ActivityKind, ActivityScope, AlterSubscriptionOp, BackupStatusOp, CancelBackupOp,
     CancelExportOp, CreateDbOp, CreatePublicationOp, CreateReplicationProfileOp,
-    CreateSubscriptionOp, CreateUserOp, DescribeTableOp, DropPublicationOp,
-    DropReplicationProfileOp, DropSubscriptionOp, ExportStatusOp, GetBufferConfigOp,
-    ListActivityReq, ListOp, ListPublicationsOp, ListSubscriptionsOp, MigrationStatusOp,
-    ReplDirection, ReplMode, ReplScope, ReplStream, ReplicationStatusOp, StartBackupOp,
-    StartExportOp, SubAction,
+    CreateSubscriptionOp, DescribeTableOp, DropPublicationOp, DropReplicationProfileOp,
+    DropSubscriptionOp, ExportStatusOp, GetBufferConfigOp, ListActivityReq, ListOp,
+    ListPublicationsOp, ListSubscriptionsOp, MigrationStatusOp, ReplDirection, ReplMode, ReplScope,
+    ReplStream, ReplicationStatusOp, StartBackupOp, StartExportOp, SubAction,
 };
-use crate::auth::SecretString;
+use crate::auth::{CreateUserOp, SecretString};
 use crate::batch::{BatchLimits, BatchOp, BatchRequest, ForEachOp, QueryEntry, SubBatchOp};
 use crate::filter::{Filter, FilterValue};
 use crate::read::{BindingSlot, FieldId, FieldTarget, IdPath, OpSlot, Pagination, ReadQuery};
 use crate::read::{Select, Temporal};
 use crate::wire::codec::{wire_decode, wire_encode};
 use crate::write::InsertOp;
-use crate::TableRef;
+use crate::{CallOp, TableRef};
 
 fn typed_roundtrip(op: BatchOp) -> BatchOp {
     let bytes = wire_encode(&op).unwrap();

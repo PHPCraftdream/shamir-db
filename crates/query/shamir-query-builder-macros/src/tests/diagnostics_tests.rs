@@ -59,7 +59,7 @@ fn rv_query_builder_macros_13a0d25a_field_and_alias_literal_spans() {
         .to_tokens(&quote::quote! { ::qb }, &scope_ts())
         .unwrap();
     assert_eq!(
-        literal_source(tokens, "label"),
+        literal_source(tokens.clone(), "label"),
         None,
         "the `as` alias must stay client-side"
     );

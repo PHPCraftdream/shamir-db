@@ -18,6 +18,7 @@ use shamir_types::types::record_id::RecordId;
 use crate::dict::{DictError, FieldResolver};
 use crate::filter::FilterExt;
 use crate::query::Query;
+use crate::read::query::QueryBuildError;
 use crate::select;
 
 // ── dictionary scope ────────────────────────────────────────────────

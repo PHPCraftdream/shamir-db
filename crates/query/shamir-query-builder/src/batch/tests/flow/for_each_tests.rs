@@ -135,7 +135,7 @@ fn for_each_wire_roundtrip_is_for_each_not_batch() {
     let inner_req = inner.build();
 
     let mut outer = Batch::new();
-    outer.for_each("loop", vec![lit(1)], 0, inner_req);
+    outer.for_each("loop", vec![lit(1)], 0, inner_req.clone());
     let req = outer.build();
 
     // FK1: FieldId only serializes under the numeric wire codec.

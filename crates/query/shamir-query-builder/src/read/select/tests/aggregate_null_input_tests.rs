@@ -55,12 +55,12 @@ fn builders_preserve_absent_null_and_expression_inputs_on_both_wires() {
         }
         assert_ne!(
             shamir_query_types::wire::codec::wire_encode(&absent).unwrap(),
-            shamir_query_types::wire::codec::wire_encode(&null),
+            shamir_query_types::wire::codec::wire_encode(&null).unwrap(),
             "absent input must not encode like explicit null"
         );
         assert_ne!(
             shamir_query_types::wire::codec::wire_encode(&null).unwrap(),
-            shamir_query_types::wire::codec::wire_encode(&expression),
+            shamir_query_types::wire::codec::wire_encode(&expression).unwrap(),
             "explicit null must not encode like an expression input"
         );
     }

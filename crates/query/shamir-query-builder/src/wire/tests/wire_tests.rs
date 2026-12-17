@@ -107,12 +107,12 @@ fn batch_wire_shape_is_slot_keyed_and_id_lowered() {
     // Queries travel slot-keyed: alias "u" is OpSlot(0) on the wire.
     assert!(
         back.queries
-            .contains_key(&shamir_query_types::batch::OpSlot(0)),
+            .contains_key(&shamir_query_types::read::OpSlot(0)),
         "slot 0 entry must be present"
     );
     assert_eq!(
-        back.queries[&shamir_query_types::batch::OpSlot(0)],
-        built.queries[&shamir_query_types::batch::OpSlot(0)]
+        back.queries[&shamir_query_types::read::OpSlot(0)],
+        built.queries[&shamir_query_types::read::OpSlot(0)]
     );
     // The WHERE field is lowered to the numeric dictionary id, not the
     // textual spelling.
