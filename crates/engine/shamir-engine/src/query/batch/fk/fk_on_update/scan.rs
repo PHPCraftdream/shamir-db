@@ -8,7 +8,6 @@ use shamir_query_types::filter::Filter;
 use shamir_types::record_view::{RecordRef, RecordView};
 use shamir_types::types::value::{InnerValue, QueryValue};
 
-use crate::query::batch::fk::local_fk_refs::local_fk_refs_for;
 use crate::query::batch::fk::reverse_fk_scan::build_reverse_fk_entries;
 use crate::query::batch::BatchResolver;
 use crate::query::filter::{compile_filter, FilterContext, FilterNode};
@@ -38,17 +37,17 @@ use super::helpers::{
 ///
 /// The set-fields membership check (`set_field_ids.contains`) is applied as
 /// the FIRST predicate in the filter chain, before the `on_update` check and
-/// before allocating an owned [`OnUpdateRef`] — for
+/// before any child-table work — for
 /// the common no-op update (touching no FK-referenced field), every cached
 /// entry is rejected by this cheap local-set lookup alone.
 ///
-/// NUMERIC IDS (Finding 2): the cached entry supplies ONLY membership
-/// (child table + `on_update` action); the numeric parent `ref_field` id and
-/// child field id are re-derived from the resolved child table's own schema
-/// via [`local_fk_refs_for`]. The cache's name strings are never resolved
-/// through the interner here, so a never-interned child/ref `FieldId` (cached
-/// as the `""` marker) is neither rejected nor dropped — it flows into the
-/// RI scan/barrier downstream by its schema-authoritative numeric id.
+/// NUMERIC IDS (design §C): the cached entry is schema-authoritative — child
+/// table, `IdPath` child path, numeric parent `ref_field` id and the
+/// `on_update` action all come verbatim from the child's own FK declaration,
+/// so no child table resolution (and no name decoding) happens here. A
+/// never-interned child/ref `FieldId` (cached as the `""` marker) is neither
+/// rejected nor dropped — it flows into the RI scan/barrier downstream by its
+/// schema-authoritative numeric id.
 pub(crate) async fn discover_on_update_refs(
     resolver: &dyn BatchResolver,
     parent_table_ref: &TableRef,
@@ -87,37 +86,24 @@ pub(crate) async fn discover_on_update_refs(
     for e in all_for_parent
         .iter()
         .filter(|e| e.on_update != FkAction::NoAction)
+        .filter(|e| set_field_ids.contains(&e.parent_ref_field.get()))
     {
-        // Resolve the cached child table and re-derive its numeric FK
-        // declarations against this parent (see this function's doc).
-        let child_name = e.child_table.clone();
-        let child_table_ref = TableRef::with_repo(&parent_table_ref.repo, &child_name);
-        let child_table = resolver.resolve(&child_table_ref).await.map_err(|err| {
-            BatchError::query_coded(
-                String::new(),
-                "fk_on_update",
-                format!("fk_on_update: cannot resolve child table '{child_name}': {err}"),
-            )
-        })?;
-        for l in local_fk_refs_for(&child_table, &parent_table_ref.table) {
-            if l.on_update == FkAction::NoAction {
-                continue;
-            }
-            if !set_field_ids.contains(&l.parent_ref_field) {
-                continue;
-            }
-            refs.push(OnUpdateRef {
-                child_table: e.child_table.clone(),
-                child_field: e.child_field.clone(),
-                // Full numeric child path from the child's own FK
-                // declaration — never truncated. Only a single-segment
-                // path may use an index fast-path downstream; nested
-                // paths fall back to the full `scalar_at(path)` scan.
-                child_path: l.child_path.clone(),
-                parent_ref_field_id: l.parent_ref_field,
-                action: l.on_update,
-            });
-        }
+        // The cached entry is schema-authoritative (design §C): child table,
+        // numeric child path, parent ref_field id and the on_update action
+        // all come verbatim from the child's own FK declaration, so no child
+        // table resolution is needed here — a no-op update (its set fields
+        // matching no cached ref_field, filtered above) resolves nothing.
+        refs.push(OnUpdateRef {
+            child_table: e.child_table.clone(),
+            child_field: e.child_field.clone(),
+            // Full numeric child path from the child's own FK declaration —
+            // never truncated. Only a single-segment path may use an index
+            // fast-path downstream; nested paths fall back to the full
+            // `scalar_at(path)` scan.
+            child_path: e.child_field.segments().iter().map(|id| id.get()).collect(),
+            parent_ref_field_id: e.parent_ref_field.get(),
+            action: e.on_update,
+        });
     }
     Ok(refs)
 }

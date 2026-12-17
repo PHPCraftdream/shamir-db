@@ -262,6 +262,7 @@ impl TableManager {
             Some(crate::read::dispatch::explain::select_slot_keys(
                 &query.select,
                 interner,
+                ctx.interner_overlay_reverse(),
             )?)
         } else {
             None
@@ -485,7 +486,11 @@ impl TableManager {
                 &mut result_qv,
                 order_by,
                 interner,
-                &crate::read::dispatch::explain::select_slot_keys(&query.select, interner)?,
+                &crate::read::dispatch::explain::select_slot_keys(
+                    &query.select,
+                    interner,
+                    ctx.interner_overlay_reverse(),
+                )?,
             );
         }
 

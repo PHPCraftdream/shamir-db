@@ -24,7 +24,7 @@ use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::InnerValue;
 
 use crate::read::dispatch::explain::{
-    apply_select_value_bytes, try_project_page_only, try_project_page_only_bytes,
+    apply_select_value_bytes, select_slot_keys, try_project_page_only, try_project_page_only_bytes,
 };
 use crate::read::execution::dispatch::{collect_versions, versions_from_matched};
 use crate::read::numeric_row::RowContract;
@@ -322,7 +322,7 @@ impl TableManager {
                     &mut result_qv,
                     order_by,
                     interner,
-                    &crate::read::dispatch::explain::select_slot_keys(&query.select, interner)?,
+                    &select_slot_keys(&query.select, interner, ctx.interner_overlay_reverse())?,
                 );
             }
 
@@ -422,7 +422,7 @@ impl TableManager {
                     &mut result_qv,
                     order_by,
                     interner,
-                    &crate::read::dispatch::explain::select_slot_keys(&query.select, interner)?,
+                    &select_slot_keys(&query.select, interner, ctx.interner_overlay_reverse())?,
                 );
             }
 
@@ -833,7 +833,7 @@ impl TableManager {
                     &mut result_qv,
                     order_by,
                     interner,
-                    &crate::read::dispatch::explain::select_slot_keys(&query.select, interner)?,
+                    &select_slot_keys(&query.select, interner, ctx.interner_overlay_reverse())?,
                 );
             }
 
@@ -944,7 +944,7 @@ impl TableManager {
                     &mut result_qv,
                     order_by,
                     interner,
-                    &crate::read::dispatch::explain::select_slot_keys(&query.select, interner)?,
+                    &select_slot_keys(&query.select, interner, ctx.interner_overlay_reverse())?,
                 );
             }
 

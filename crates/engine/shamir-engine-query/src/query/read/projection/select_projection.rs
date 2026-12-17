@@ -7,7 +7,8 @@ use crate::query::filter::{
     prescan_cond_cache, prescan_field_path_cache, prescan_query_ref_cache, CondCache,
     FieldPathCache, FilterContext, FilterValue, FnCall, QueryRefCache,
 };
-use crate::query::read::{QueryResult, Select, SelectItem};
+use crate::query::read::aggregation::group_projection::path_spellings;
+use crate::query::read::{AggregateField, QueryResult, Select, SelectItem};
 use shamir_funclib::scalar_resolver::ScalarResolver;
 use shamir_query_types::read::{FieldTarget, OpSlot, OutputSlot};
 use shamir_storage::error::{DbError, DbResult};
@@ -201,6 +202,47 @@ impl SelectProjection {
                         let key = "expr".to_string();
                         output_keys.insert(alias_slot.0, key.clone());
                         funcs.push((*alias_slot, key, expr.to_filter_value()));
+                    }
+                    // Aggregate / count items never project per record (the
+                    // aggregate fold builds their values), but their derived
+                    // output labels belong in the slot→label map so the
+                    // numeric row contract (§6/§14) and ORDER BY / HAVING
+                    // slot resolution see them like any other select item.
+                    SelectItem::CountAll { alias: alias_slot } => {
+                        output_keys.insert(alias_slot.0, "count".to_string());
+                    }
+                    SelectItem::Aggregate {
+                        func,
+                        field,
+                        alias: alias_slot,
+                        ..
+                    } => {
+                        let key = match field {
+                            AggregateField::Field(f) => format!(
+                                "{:?}_{}",
+                                func,
+                                path_spellings(interner, interner_overlay.as_deref(), f)?
+                            )
+                            .to_lowercase(),
+                            AggregateField::All => format!("{:?}", func).to_lowercase(),
+                        };
+                        output_keys.insert(alias_slot.0, key);
+                    }
+                    SelectItem::AggregateFn {
+                        name,
+                        field,
+                        alias: alias_slot,
+                        ..
+                    } => {
+                        let key = match field {
+                            AggregateField::Field(f) => format!(
+                                "{}_{}",
+                                name,
+                                path_spellings(interner, interner_overlay.as_deref(), f)?
+                            ),
+                            AggregateField::All => name.clone(),
+                        };
+                        output_keys.insert(alias_slot.0, key);
                     }
                     _ => {}
                 }
