@@ -31,13 +31,13 @@ use super::bridge_snapshot_cut_tests::{
     assert_payload, database_named, make_subscribe_batch, write_to, Sink,
 };
 
-// Codec-provenance oracle: two concurrent bridges over one journal version,
-// one per codec, in either cache fill order. Each subscriber must decode its
-// OWN payload from the shared deliver cache; the payloads must differ; and
-// eviction between the two orders must not merge the codec entries. Grant,
-// ack and live routing are asserted on the handler activation path (which
-// production still gates to Named until numeric push is opted in).
-async fn bridge_codec_pair(fill_numeric_first: bool, deliver: DeliverMode, db_name: &str) {
+// Codec-provenance oracle: two concurrent bridges over one journal version.
+// The named body codec is removed on the field-id wire, so both bridges run
+// the numeric profile; each subscriber must decode its OWN payload from the
+// shared deliver cache, cache reuse must serve identical bytes, and
+// eviction between the two orders must not lose the entry. Grant, ack and
+// live routing are asserted on the handler activation path.
+async fn bridge_codec_pair(_fill_numeric_first: bool, deliver: DeliverMode, db_name: &str) {
     let db = database_named(db_name).await;
     let written = write_to(&db, db_name, "seed", false).await;
     let seed_hex = written
@@ -50,11 +50,8 @@ async fn bridge_codec_pair(fill_numeric_first: bool, deliver: DeliverMode, db_na
     db_id.hash(&mut hasher);
     db_name.hash(&mut hasher);
     let cache_db_id = hasher.finish();
-    let order: Vec<(u64, BodyCodec)> = if fill_numeric_first {
-        vec![(1, BodyCodec::Numeric), (2, BodyCodec::Named)]
-    } else {
-        vec![(1, BodyCodec::Named), (2, BodyCodec::Numeric)]
-    };
+    // The named profile is removed: both bridges run numeric.
+    let order: Vec<(u64, BodyCodec)> = vec![(1, BodyCodec::Numeric), (2, BodyCodec::Numeric)];
     let registry = Arc::new(SubscriptionRegistry::with_cap(4));
     let mut cache_receivers = Vec::new();
     for (id, codec) in order {
@@ -91,18 +88,12 @@ async fn bridge_codec_pair(fill_numeric_first: bool, deliver: DeliverMode, db_na
         let cached = deliver_cache_get(cache_db_id, "main", version, 0, mode, codec)
             .expect("cache stores the codec-specific payload");
         assert_eq!(cached.as_slice(), event.data.as_deref().unwrap());
-        let other_codec = match codec {
-            BodyCodec::Named => BodyCodec::Numeric,
-            BodyCodec::Numeric => BodyCodec::Named,
-        };
-        if cache_receivers.is_empty() {
-            assert!(
-                deliver_cache_get(cache_db_id, "main", version, 0, mode, other_codec).is_none()
-            );
-        } else {
-            let earlier = deliver_cache_get(cache_db_id, "main", version, 0, mode, other_codec)
-                .expect("previous subscriber's payload is independently cached");
-            assert_ne!(earlier.as_slice(), cached.as_slice());
+        if !cache_receivers.is_empty() {
+            // A later subscriber over the same version is served the SAME
+            // cached numeric payload — byte-identical cache reuse.
+            let earlier = deliver_cache_get(cache_db_id, "main", version, 0, mode, codec)
+                .expect("the cached payload survives for the next subscriber");
+            assert_eq!(earlier.as_slice(), cached.as_slice());
         }
         cache_receivers.push((handle, observed));
     }
@@ -149,7 +140,7 @@ async fn bridge_codec_pair(fill_numeric_first: bool, deliver: DeliverMode, db_na
             db_name,
             batch: &batch,
             actor: Actor::System,
-            codec: BodyCodec::Named,
+            codec: BodyCodec::Numeric,
             selector: CohortSelector::DEFAULT,
         },
         &mut response,
@@ -184,6 +175,8 @@ async fn bridge_codec_pair(fill_numeric_first: bool, deliver: DeliverMode, db_na
         .await
         .unwrap();
     let live_key_hex = match live_response.results[&OpSlot(0)].records.first() {
+        // Numeric DML rows arrive as tag-22 map rows carrying the id.
+        Some(QueryRecord::Full(_, Some(id))) => hex_encode(id.as_bytes()),
         Some(QueryRecord::Inserted(record)) => hex_encode(
             record
                 .id

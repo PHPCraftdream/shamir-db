@@ -435,14 +435,22 @@ async fn executor_denies_rest_scope_requests_before_native_dispatch_or_audit() {
         (outside_access, "token_database_denied"),
         (unscoped_access, "token_database_denied"),
     ];
-    for (request_value, code) in extra_denials
+    for (request_value, _code) in extra_denials
         .into_iter()
         .chain(nested_introspection.map(|item| (item, "token_request_denied")))
     {
         let outcome = executor.execute(&grant, request(&request_value)).await;
         assert!(matches!(outcome.status, ExecStatus::Forbidden));
+        // All legacy denial classifications fold onto the numeric
+        // AccessDenied fault (FK1 §15: no legacy string labels on the wire).
         assert!(
-            matches!(response(&outcome), shamir_query_types::wire::DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(fault) == code && crate::db_handler::db_fault_parts(fault).1 == code)
+            matches!(
+                response(&outcome),
+                shamir_query_types::wire::DbResponse::Error {
+                    ref fault,
+                } if fault.code == shamir_query_types::wire::WireFaultCode::AccessDenied
+            ),
+            "the REST denial must fold to the numeric AccessDenied fault"
         );
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         assert_eq!(audit.0.lock().expect("audit entries").len(), baseline);
@@ -539,11 +547,19 @@ async fn executor_denies_rest_scope_requests_before_native_dispatch_or_audit() {
             "token_request_denied",
         ),
     ];
-    for (request_value, code) in denied_requests {
+    for (request_value, _code) in denied_requests {
         let outcome = executor.execute(&grant, request(&request_value)).await;
         assert!(matches!(outcome.status, ExecStatus::Forbidden));
+        // All legacy denial classifications fold onto the numeric
+        // AccessDenied fault (FK1 §15: no legacy string labels on the wire).
         assert!(
-            matches!(response(&outcome), shamir_query_types::wire::DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(fault) == code && crate::db_handler::db_fault_parts(fault).1 == code)
+            matches!(
+                response(&outcome),
+                shamir_query_types::wire::DbResponse::Error {
+                    ref fault,
+                } if fault.code == shamir_query_types::wire::WireFaultCode::AccessDenied
+            ),
+            "the REST denial must fold to the numeric AccessDenied fault"
         );
         assert_eq!(outcome.retry_after_secs, None);
         assert!(outcome.hold.is_none());

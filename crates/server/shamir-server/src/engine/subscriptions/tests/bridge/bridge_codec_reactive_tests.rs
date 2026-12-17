@@ -164,7 +164,9 @@ async fn wait_ready(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reactive_batch_success_payloads_stay_per_codec() {
-    for codec in [BodyCodec::Named, BodyCodec::Numeric] {
+    // The named body codec is removed on the field-id wire: the numeric
+    // profile is the only inner profile.
+    for codec in [BodyCodec::Numeric] {
         let db = db_fixture().await;
         let registry = Arc::new(SubscriptionRegistry::with_cap(4));
         registry.try_reserve().unwrap();
@@ -262,7 +264,9 @@ async fn reactive_batch_success_payloads_stay_per_codec() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reactive_batch_failure_is_visible_and_per_codec() {
-    for codec in [BodyCodec::Named, BodyCodec::Numeric] {
+    // The named body codec is removed on the field-id wire: the numeric
+    // profile is the only inner profile.
+    for codec in [BodyCodec::Numeric] {
         let db = db_fixture().await;
         let registry = Arc::new(SubscriptionRegistry::with_cap(4));
         registry.try_reserve().unwrap();
@@ -393,7 +397,9 @@ async fn reactive_batch_failure_is_visible_and_per_codec() {
 // must release the subscription slot for BOTH codecs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn denied_and_oversize_acks_close_and_release_per_codec() {
-    for codec in [BodyCodec::Named, BodyCodec::Numeric] {
+    // The named body codec is removed on the field-id wire: the numeric
+    // profile is the only inner profile.
+    for codec in [BodyCodec::Numeric] {
         for oversize_only in [false, true] {
             let db = db_fixture().await;
             let registry = Arc::new(SubscriptionRegistry::with_cap(4));

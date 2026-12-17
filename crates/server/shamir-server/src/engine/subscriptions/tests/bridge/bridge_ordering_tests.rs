@@ -409,24 +409,21 @@ struct RecordsEvent {
     commit_version: u64,
 }
 
-fn decode_records(bytes: &[u8], codec: BodyCodec) -> RecordsEvent {
-    let mut row: RecordsEvent = match codec {
-        BodyCodec::Named => rmp_serde::from_slice(bytes).unwrap(),
-        BodyCodec::Numeric => match decode_subscription_data(bytes).unwrap() {
-            SubscriptionData::Records(record) => RecordsEvent {
-                table: record.table,
-                op: op_str(record.op),
-                key: super::bridge_snapshot_cut_tests::dval_to_qv(&record.key),
-                value: record
-                    .value
-                    .as_ref()
-                    .map(super::bridge_snapshot_cut_tests::dval_to_qv),
-                commit_version: record.commit_version,
-            },
-            other => {
-                panic!("numeric records payload must be the tagged Records variant: {other:?}")
-            }
+fn decode_records(bytes: &[u8], _codec: BodyCodec) -> RecordsEvent {
+    // The named body codec is removed on the field-id wire: payloads are the
+    // tagged numeric `SubscriptionData` root only.
+    let mut row = match decode_subscription_data(bytes).unwrap() {
+        SubscriptionData::Records(record) => RecordsEvent {
+            table: record.table,
+            op: op_str(record.op),
+            key: super::bridge_snapshot_cut_tests::dval_to_qv(&record.key),
+            value: record
+                .value
+                .as_ref()
+                .map(super::bridge_snapshot_cut_tests::dval_to_qv),
+            commit_version: record.commit_version,
         },
+        other => panic!("records payload must be the tagged Records variant: {other:?}"),
     };
     row.key = decode_storage_key(bytes, &row.key);
     row
@@ -450,19 +447,18 @@ struct KeysEvent {
     commit_version: u64,
 }
 
-fn decode_keys(frame: &SubscriptionPush, codec: BodyCodec) -> KeysEvent {
+fn decode_keys(frame: &SubscriptionPush, _codec: BodyCodec) -> KeysEvent {
     let bytes = frame.data.as_deref().unwrap();
-    let mut row: KeysEvent = match codec {
-        BodyCodec::Named => rmp_serde::from_slice(bytes).unwrap(),
-        BodyCodec::Numeric => match decode_subscription_data(bytes).unwrap() {
-            SubscriptionData::Keys(record) => KeysEvent {
-                table: record.table,
-                op: op_str(record.op),
-                key: super::bridge_snapshot_cut_tests::dval_to_qv(&record.key),
-                commit_version: record.commit_version,
-            },
-            other => panic!("numeric keys payload must be the tagged Keys variant: {other:?}"),
+    // The named body codec is removed on the field-id wire: payloads are the
+    // tagged numeric `SubscriptionData` root only.
+    let mut row = match decode_subscription_data(bytes).unwrap() {
+        SubscriptionData::Keys(record) => KeysEvent {
+            table: record.table,
+            op: op_str(record.op),
+            key: super::bridge_snapshot_cut_tests::dval_to_qv(&record.key),
+            commit_version: record.commit_version,
         },
+        other => panic!("keys payload must be the tagged Keys variant: {other:?}"),
     };
     row.key = decode_storage_key(bytes, &row.key);
     row
@@ -534,7 +530,7 @@ async fn snapshot_handoff_uses_pre_query_cut_and_preserves_ready_order() {
         true,
         BatchLimits::default(),
         registry.clone(),
-        BridgeProfile::with_inner(BodyCodec::Named),
+        BridgeProfile::with_inner(BodyCodec::Numeric),
     ));
     let numeric_snapshot_sink = Arc::new(SnapshotSink {
         entered: Notify::new(),
@@ -604,6 +600,8 @@ async fn snapshot_handoff_uses_pre_query_cut_and_preserves_ready_order() {
         .records
         .first()
     {
+        // Numeric DML rows arrive as tag-22 map rows carrying the id.
+        Some(QueryRecord::Full(_, Some(id))) => hex_encode(id.as_bytes()),
         Some(QueryRecord::Inserted(record)) => {
             let id = record.id.as_ref().expect("inserted row carries its id");
             hex_encode(id.as_bytes())
@@ -645,8 +643,8 @@ async fn snapshot_handoff_uses_pre_query_cut_and_preserves_ready_order() {
     assert_eq!(numeric_live_keys.key, QueryValue::Str(later_hex.clone()));
     assert!(numeric_live_keys.commit_version > cut);
 
-    let named_record = decode_records(snapshot.data.as_deref().unwrap(), BodyCodec::Named);
-    let named_live_record = decode_records(live.data.as_deref().unwrap(), BodyCodec::Named);
+    let named_record = decode_records(snapshot.data.as_deref().unwrap(), BodyCodec::Numeric);
+    let named_live_record = decode_records(live.data.as_deref().unwrap(), BodyCodec::Numeric);
     assert_eq!(named_record.table, "users");
     assert_eq!(named_record.op, "put");
     assert_eq!(named_record.commit_version, 0);
@@ -860,7 +858,7 @@ async fn many_real_bridges_reuse_filters_and_resume_inclusively() {
             true,
             BatchLimits::default(),
             registry.clone(),
-            BridgeProfile::with_inner(BodyCodec::Named),
+            BridgeProfile::with_inner(BodyCodec::Numeric),
         )));
         assert_eq!(observed.recv().await.unwrap().kind, PushKind::Ready);
         receivers.push(observed);
@@ -928,7 +926,7 @@ async fn many_real_bridges_reuse_filters_and_resume_inclusively() {
             false,
             BatchLimits::default(),
             registry.clone(),
-            BridgeProfile::with_inner(BodyCodec::Named),
+            BridgeProfile::with_inner(BodyCodec::Numeric),
         )));
         for version in expected {
             let frame = observed.recv().await.unwrap();

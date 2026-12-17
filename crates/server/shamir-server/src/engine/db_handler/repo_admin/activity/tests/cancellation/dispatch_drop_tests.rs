@@ -131,6 +131,7 @@ async fn update_where(
     write::Update::with_repo(REPO, TABLE)
         .where_(filter::eq(resolver.as_ref(), "n", where_n).expect("filter"))
         .set(doc! { "n" => set_n })
+        .scoped(resolver.clone())
         .build()
         .expect("build fixture update")
 }

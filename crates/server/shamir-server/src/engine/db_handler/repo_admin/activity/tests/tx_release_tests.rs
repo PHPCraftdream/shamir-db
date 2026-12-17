@@ -27,6 +27,7 @@ use shamir_query_builder::wire::admin::cancel_tx;
 use shamir_query_builder::{doc, filter, write};
 use shamir_query_types::admin::activity::CancelOutcome;
 use shamir_query_types::batch::IsolationLevel;
+use shamir_query_types::read::QueryRecord;
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use shamir_sync::durability::tx_cancel::TxParkedState;
 use shamir_test_diag::FlakeGuard;
@@ -198,11 +199,15 @@ async fn seed_row(handler: &ShamirDbHandler, admin: &Session, n: i64) -> RecordK
     let DbResponse::Batch { response } = response else {
         panic!("seed row: {response:?}");
     };
-    let id: RecordId = response.results[&shamir_query_types::read::OpSlot(0)].records[0]
-        .get_value_str("_id")
-        .expect("inserted id")
-        .parse()
-        .expect("RecordId");
+    let id: RecordId = match response.results[&shamir_query_types::read::OpSlot(0)]
+        .records
+        .first()
+    {
+        // Numeric DML rows arrive as tag-22 map rows carrying the id.
+        Some(QueryRecord::Full(_, Some(id))) => *id,
+        Some(QueryRecord::Inserted(record)) => record.id.expect("inserted id"),
+        other => panic!("seed insert row: {other:?}"),
+    };
     RecordKey::from_slice(id.as_bytes())
 }
 

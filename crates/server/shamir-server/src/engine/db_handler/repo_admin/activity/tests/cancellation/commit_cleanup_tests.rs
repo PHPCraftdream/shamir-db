@@ -17,7 +17,7 @@ use shamir_db::ShamirDb;
 use shamir_query_builder::batch::{Batch, Isolation};
 use shamir_query_builder::{doc, filter, write};
 use shamir_query_types::batch::IsolationLevel;
-use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::{OpSlot, QueryRecord};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use shamir_sync::durability::tx_cancel::TxParkedState;
@@ -132,13 +132,14 @@ fn begin_request() -> DbRequest {
     }
 }
 fn update_where(
-    scope: &dyn shamir_query_builder::dict::FieldResolver,
+    scope: &std::rc::Rc<dyn shamir_query_builder::dict::FieldResolver>,
     where_n: i64,
     set_n: i64,
 ) -> shamir_query_types::write::UpdateOp {
     write::Update::with_repo(REPO, TABLE)
-        .where_(filter::eq(scope, "n", where_n).expect("filter"))
+        .where_(filter::eq(scope.as_ref(), "n", where_n).expect("filter"))
         .set(doc! { "n" => set_n })
+        .scoped(scope.clone())
         .build()
         .unwrap()
 }
@@ -153,7 +154,7 @@ fn stage_update(
 ) -> DbRequest {
     let mut batch = Batch::new();
     batch.scopes([scope.1.clone()]);
-    batch.update("staged", update_where(scope.0.as_ref(), where_n, set_n));
+    batch.update("staged", update_where(&scope.0, where_n, set_n));
     DbRequest::TxExecute {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: DB.into(),
@@ -171,7 +172,7 @@ fn blocked_update(
     let mut batch = Batch::new();
     batch.transactional().isolation(Isolation::Pessimistic);
     batch.scopes([scope.1.clone()]);
-    batch.update("blocked", update_where(scope.0.as_ref(), n, -n));
+    batch.update("blocked", update_where(&scope.0, n, -n));
     execute(batch.build())
 }
 async fn storage(handler: &ShamirDbHandler) -> (Arc<RepoTxGate>, Arc<MvccStore>) {
@@ -194,12 +195,16 @@ async fn seed_row(handler: &ShamirDbHandler, admin: &Session, n: i64) -> RecordK
     let DbResponse::Batch { response } = wire(handler, admin, execute(batch.build())).await else {
         panic!("seed insert failed")
     };
-    let id: shamir_types::types::record_id::RecordId =
-        response.results[&shamir_query_types::read::OpSlot(handle.slot())].records[0]
-            .get_value_str("_id")
-            .unwrap()
-            .parse()
-            .unwrap();
+    let id: shamir_types::types::record_id::RecordId = match response.results
+        [&shamir_query_types::read::OpSlot(handle.slot())]
+        .records
+        .first()
+    {
+        // Numeric DML rows arrive as tag-22 map rows carrying the id.
+        Some(QueryRecord::Full(_, Some(id))) => *id,
+        Some(QueryRecord::Inserted(record)) => record.id.expect("inserted id"),
+        other => panic!("seed insert row: {other:?}"),
+    };
     RecordKey::from_slice(id.as_bytes())
 }
 async fn begin_locked_wire(
