@@ -12,7 +12,7 @@ use shamir_types::access::Actor;
 
 use crate::query::batch::execute_batch_unchecked as execute_batch;
 
-use super::super::common::{setup_resolver, TestResolver};
+use super::super::common::{default_repo_scope, setup_resolver, TestResolver};
 
 // ── interner-backed field dictionary scope ──────────────────────────
 
@@ -48,6 +48,7 @@ fn q(table: &str, scope: &Rc<dyn FieldResolver>) -> Query {
 #[tokio::test]
 async fn test_single_read_query() {
     let resolver = setup_resolver().await;
+    let scope = default_repo_scope(&resolver.db).await;
     let users_scope = table_scope(&resolver, "users", &["name", "age"]).await;
 
     // Insert some data first
@@ -62,7 +63,10 @@ async fn test_single_read_query() {
             &*users_scope,
         )
         .unwrap();
-    let insert_req = b.build();
+    let insert_req = {
+        b.scopes([scope.clone()]);
+        b.build()
+    };
     let resp = execute_batch(&insert_req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -72,7 +76,10 @@ async fn test_single_read_query() {
     let mut b = Batch::new();
     b.id(1);
     let users = b.try_query("users", q("users", &users_scope)).unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([scope.clone()]);
+        b.build()
+    };
 
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -98,6 +105,7 @@ async fn test_single_read_query() {
 #[tokio::test]
 async fn test_read_query_limit_bounds_results() {
     let resolver = setup_resolver().await;
+    let scope = default_repo_scope(&resolver.db).await;
     let users_scope = table_scope(&resolver, "users", &["name"]).await;
 
     let mut b = Batch::new();
@@ -107,7 +115,10 @@ async fn test_read_query_limit_bounds_results() {
         insert = insert.row(doc().set("name", format!("user{i}")).unwrap());
     }
     let insert = b.try_insert("insert", insert, &*users_scope).unwrap();
-    let insert_req = b.build();
+    let insert_req = {
+        b.scopes([scope.clone()]);
+        b.build()
+    };
     let resp = execute_batch(&insert_req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -118,7 +129,10 @@ async fn test_read_query_limit_bounds_results() {
     let read = b
         .try_query("read", q("users", &users_scope).limit(2))
         .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([scope.clone()]);
+        b.build()
+    };
 
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -136,6 +150,7 @@ async fn test_read_query_limit_bounds_results() {
 #[tokio::test]
 async fn test_independent_queries_same_stage() {
     let resolver = setup_resolver().await;
+    let scope = default_repo_scope(&resolver.db).await;
     let users_scope = table_scope(&resolver, "users", &["name"]).await;
     let orders_scope = table_scope(&resolver, "orders", &["item"]).await;
 
@@ -156,7 +171,10 @@ async fn test_independent_queries_same_stage() {
             .build(&*orders_scope)
             .unwrap(),
     );
-    let seed_req = b.build();
+    let seed_req = {
+        b.scopes([scope.clone()]);
+        b.build()
+    };
     execute_batch(&seed_req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -166,7 +184,10 @@ async fn test_independent_queries_same_stage() {
     b.id(1);
     b.try_query("users", q("users", &users_scope)).unwrap();
     b.try_query("orders", q("orders", &orders_scope)).unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([scope.clone()]);
+        b.build()
+    };
 
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -185,6 +206,7 @@ async fn test_independent_queries_same_stage() {
 #[tokio::test]
 async fn test_insert_then_read() {
     let resolver = setup_resolver().await;
+    let scope = default_repo_scope(&resolver.db).await;
     let users_scope = table_scope(&resolver, "users", &["name", "score"]).await;
 
     let mut b = Batch::new();
@@ -205,7 +227,10 @@ async fn test_insert_then_read() {
         )
         .unwrap();
     let read = b.try_query("read", q("users", &users_scope)).unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([scope.clone()]);
+        b.build()
+    };
 
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -225,6 +250,7 @@ async fn test_insert_then_read() {
 #[tokio::test]
 async fn test_return_only() {
     let resolver = setup_resolver().await;
+    let scope = default_repo_scope(&resolver.db).await;
     let users_scope = table_scope(&resolver, "users", &["name"]).await;
 
     let mut b = Batch::new();
@@ -238,7 +264,10 @@ async fn test_return_only() {
         .unwrap();
     let read = b.try_query("read", q("users", &users_scope)).unwrap();
     b.return_only(["read"]);
-    let req = b.build();
+    let req = {
+        b.scopes([scope.clone()]);
+        b.build()
+    };
 
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -258,6 +287,7 @@ async fn test_return_only() {
 #[tokio::test]
 async fn test_return_result_false() {
     let resolver = setup_resolver().await;
+    let scope = default_repo_scope(&resolver.db).await;
     let users_scope = table_scope(&resolver, "users", &["name"]).await;
 
     let mut b = Batch::new();
@@ -273,7 +303,10 @@ async fn test_return_result_false() {
             .unwrap(),
     );
     let read = b.try_query("read", q("users", &users_scope)).unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([scope.clone()]);
+        b.build()
+    };
 
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -293,6 +326,7 @@ async fn test_return_result_false() {
 #[tokio::test]
 async fn test_batch_with_delete() {
     let resolver = setup_resolver().await;
+    let scope = default_repo_scope(&resolver.db).await;
     let users_scope = table_scope(&resolver, "users", &["name", "status"]).await;
 
     // Seed
@@ -318,7 +352,10 @@ async fn test_batch_with_delete() {
             .build(&*users_scope)
             .unwrap(),
     );
-    let seed_req = b.build();
+    let seed_req = {
+        b.scopes([scope.clone()]);
+        b.build()
+    };
     execute_batch(&seed_req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -335,7 +372,10 @@ async fn test_batch_with_delete() {
             ),
         )
         .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([scope.clone()]);
+        b.build()
+    };
 
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await

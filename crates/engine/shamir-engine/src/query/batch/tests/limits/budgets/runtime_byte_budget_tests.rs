@@ -371,6 +371,7 @@ async fn intermediate_write_is_charged_before_transaction_commit() {
         .await
         .unwrap(),
     );
+    let wire_scope = test_repo_scope(&resolver.0, "main").await;
     let dict = interned_scope(&resolver.0).await;
     for transactional in [false, true] {
         let mut batch = Batch::new();
@@ -388,7 +389,10 @@ async fn intermediate_write_is_charged_before_transaction_commit() {
                 dict.as_ref(),
             )
             .unwrap();
-        let request = batch.build();
+        let request = {
+            batch.scopes([wire_scope.clone()]);
+            batch.build()
+        };
         let scope = ExecScope::root_with_result_size(&request.limits, true);
         let version = resolver.0.current_commit_version().await.unwrap();
         let error = execute_batch_impl(
@@ -414,7 +418,14 @@ async fn intermediate_write_is_charged_before_transaction_commit() {
     read.try_query("rows", Query::from("sink").with_scope(dict))
         .unwrap();
     let response = execute_batch(
-        Authorized::unchecked(&read.build(), Actor::System, "test"),
+        Authorized::unchecked(
+            &{
+                read.scopes([wire_scope.clone()]);
+                read.build()
+            },
+            Actor::System,
+            "test",
+        ),
         &resolver,
         None,
         None,

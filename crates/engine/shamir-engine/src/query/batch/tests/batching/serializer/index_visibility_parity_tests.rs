@@ -85,6 +85,7 @@ async fn users_scope(resolver: &TestResolver) -> shamir_query_builder::dict::Loc
 }
 
 async fn async_visibility_request(resolver: &TestResolver) -> BatchRequest {
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let scope = users_scope(resolver).await;
     let mut b = Batch::new();
     b.id(1)
@@ -97,7 +98,10 @@ async fn async_visibility_request(resolver: &TestResolver) -> BatchRequest {
         &scope,
     )
     .unwrap();
-    b.build()
+    {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    }
 }
 
 /// Async is accepted and the transaction commits. `TransactionInfo` contains

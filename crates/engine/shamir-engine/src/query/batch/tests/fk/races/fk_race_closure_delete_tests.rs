@@ -71,10 +71,12 @@ use super::support::{
     setup_race_test_never_interned, InjectedWriter, TxTestResolver,
 };
 use crate::query::batch::execute_batch_unchecked as execute_batch;
+use crate::query::batch::tests::executor::common::{default_repo_scope, test_repo_scope};
 
 #[tokio::test]
 async fn restrict_race_closed_end_to_end_via_execute_batch() {
     let (resolver, repo) = setup_race_test(FkAction::Restrict).await;
+    let wire_scope = test_repo_scope(&repo, "main").await;
     let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
 
     // Seed the parent row (plain autocommit insert).
@@ -86,9 +88,19 @@ async fn restrict_race_closed_end_to_end_via_execute_batch() {
         scope.as_ref(),
     )
     .unwrap();
-    execute_batch(&b.build(), &resolver, None, None, Actor::System, "test")
-        .await
-        .unwrap();
+    execute_batch(
+        &{
+            b.scopes([wire_scope.clone()]);
+            b.build()
+        },
+        &resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await
+    .unwrap();
 
     // Arm the injected writer: a concurrent autocommit insert of a NEW
     // child row referencing the SAME parent, fired at the exact
@@ -108,7 +120,10 @@ async fn restrict_race_closed_end_to_end_via_execute_batch() {
     )
     .unwrap();
     *resolver.writer.lock().await = Some(InjectedWriter {
-        req: wb.build(),
+        req: {
+            wb.scopes([wire_scope.clone()]);
+            wb.build()
+        },
         fields_to_intern: Vec::new(),
         resolver: TxTestResolver { repo: repo.clone() },
     });
@@ -145,7 +160,18 @@ async fn restrict_race_closed_end_to_end_via_execute_batch() {
         write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
-    let resp = execute_batch(&b.build(), &resolver, None, None, Actor::System, "test").await;
+    let resp = execute_batch(
+        &{
+            b.scopes([wire_scope.clone()]);
+            b.build()
+        },
+        &resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await;
 
     // Verify the injected writer actually ran (the race genuinely fired).
     assert!(
@@ -207,6 +233,7 @@ async fn restrict_race_closed_end_to_end_via_execute_batch() {
 #[tokio::test]
 async fn cascade_race_closed_end_to_end_via_execute_batch() {
     let (resolver, repo) = setup_race_test(FkAction::Cascade).await;
+    let wire_scope = test_repo_scope(&repo, "main").await;
     let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
 
     let mut b = Batch::new();
@@ -217,9 +244,19 @@ async fn cascade_race_closed_end_to_end_via_execute_batch() {
         scope.as_ref(),
     )
     .unwrap();
-    execute_batch(&b.build(), &resolver, None, None, Actor::System, "test")
-        .await
-        .unwrap();
+    execute_batch(
+        &{
+            b.scopes([wire_scope.clone()]);
+            b.build()
+        },
+        &resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await
+    .unwrap();
 
     let mut wb = Batch::new();
     wb.id(0_u64);
@@ -236,7 +273,10 @@ async fn cascade_race_closed_end_to_end_via_execute_batch() {
     )
     .unwrap();
     *resolver.writer.lock().await = Some(InjectedWriter {
-        req: wb.build(),
+        req: {
+            wb.scopes([wire_scope.clone()]);
+            wb.build()
+        },
         fields_to_intern: Vec::new(),
         resolver: TxTestResolver { repo: repo.clone() },
     });
@@ -252,7 +292,18 @@ async fn cascade_race_closed_end_to_end_via_execute_batch() {
         write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
-    let resp = execute_batch(&b.build(), &resolver, None, None, Actor::System, "test").await;
+    let resp = execute_batch(
+        &{
+            b.scopes([wire_scope.clone()]);
+            b.build()
+        },
+        &resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await;
 
     assert!(
         resolver.writer.lock().await.is_none(),
@@ -308,6 +359,7 @@ async fn cascade_race_closed_end_to_end_via_execute_batch() {
 async fn quiescent_restrict_delete_does_not_spuriously_abort() {
     for trial in 0..50 {
         let (resolver, _repo) = setup_race_test(FkAction::Restrict).await;
+        let wire_scope = test_repo_scope(&repo, "main").await;
         let (scope, _) =
             make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
 
@@ -319,9 +371,19 @@ async fn quiescent_restrict_delete_does_not_spuriously_abort() {
             scope.as_ref(),
         )
         .unwrap();
-        execute_batch(&b.build(), &resolver, None, None, Actor::System, "test")
-            .await
-            .unwrap();
+        execute_batch(
+            &{
+                b.scopes([wire_scope.clone()]);
+                b.build()
+            },
+            &resolver,
+            None,
+            None,
+            Actor::System,
+            "test",
+        )
+        .await
+        .unwrap();
 
         // No writer armed — `resolver.writer` stays `None`, so the
         // `resolve_repo` hook is a pure no-op observer.
@@ -332,7 +394,18 @@ async fn quiescent_restrict_delete_does_not_spuriously_abort() {
             write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
         )
         .unwrap();
-        let resp = execute_batch(&b.build(), &resolver, None, None, Actor::System, "test").await;
+        let resp = execute_batch(
+            &{
+                b.scopes([wire_scope.clone()]);
+                b.build()
+            },
+            &resolver,
+            None,
+            None,
+            Actor::System,
+            "test",
+        )
+        .await;
         assert!(
             resp.is_ok(),
             "trial {trial}: quiescent FK-parent delete (no concurrent writer, \
@@ -357,6 +430,7 @@ async fn quiescent_restrict_delete_does_not_spuriously_abort() {
 #[tokio::test]
 async fn resolved_race_retried_transparently_no_client_visible_error() {
     let (resolver, repo) = setup_race_test(FkAction::Restrict).await;
+    let wire_scope = test_repo_scope(&repo, "main").await;
     let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
 
     let mut b = Batch::new();
@@ -367,9 +441,19 @@ async fn resolved_race_retried_transparently_no_client_visible_error() {
         scope.as_ref(),
     )
     .unwrap();
-    execute_batch(&b.build(), &resolver, None, None, Actor::System, "test")
-        .await
-        .unwrap();
+    execute_batch(
+        &{
+            b.scopes([wire_scope.clone()]);
+            b.build()
+        },
+        &resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await
+    .unwrap();
 
     // Writer: insert a racing child reference, then immediately remove it
     // again — same batch (autocommit ops run sequentially), so by the time
@@ -399,7 +483,10 @@ async fn resolved_race_retried_transparently_no_client_visible_error() {
     )
     .unwrap();
     *resolver.writer.lock().await = Some(InjectedWriter {
-        req: wb.build(),
+        req: {
+            wb.scopes([wire_scope.clone()]);
+            wb.build()
+        },
         fields_to_intern: Vec::new(),
         resolver: TxTestResolver { repo: repo.clone() },
     });
@@ -415,7 +502,18 @@ async fn resolved_race_retried_transparently_no_client_visible_error() {
         write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
-    let resp = execute_batch(&b.build(), &resolver, None, None, Actor::System, "test").await;
+    let resp = execute_batch(
+        &{
+            b.scopes([wire_scope.clone()]);
+            b.build()
+        },
+        &resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await;
 
     assert!(
         resp.is_ok(),
@@ -454,6 +552,7 @@ async fn never_interned_child_field_still_records_predicate_and_catches_race() {
     // `fields_to_intern` (review-conflict resolution: schema path and
     // writer-exposed id must be exactly one id).
     let (resolver, repo, fk_field_id) = setup_race_test_never_interned(FkAction::Restrict).await;
+    let wire_scope = test_repo_scope(&repo, "main").await;
     let (scope, _) = make_scope(&resolver, "parent", &["id", "name"]).await;
 
     // Seed the parent WITHOUT ever writing a row to `child` — so `child`'s
@@ -485,9 +584,19 @@ async fn never_interned_child_field_still_records_predicate_and_catches_race() {
         scope.as_ref(),
     )
     .unwrap();
-    execute_batch(&b.build(), &resolver, None, None, Actor::System, "test")
-        .await
-        .unwrap();
+    execute_batch(
+        &{
+            b.scopes([wire_scope.clone()]);
+            b.build()
+        },
+        &resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await
+    .unwrap();
 
     assert_eq!(
         assert_never_interned_and_first_unused_id(&repo, "child", &["parent_id", "label"]).await,
@@ -619,7 +728,10 @@ async fn never_interned_child_field_still_records_predicate_and_catches_race() {
     )
     .unwrap();
     *resolver.writer.lock().await = Some(InjectedWriter {
-        req: wb.build(),
+        req: {
+            wb.scopes([wire_scope.clone()]);
+            wb.build()
+        },
         fields_to_intern: vec![
             ("parent_id".to_string(), parent_id_fid.get()),
             ("label".to_string(), label_fid.get()),
@@ -638,7 +750,18 @@ async fn never_interned_child_field_still_records_predicate_and_catches_race() {
         write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
-    let resp = execute_batch(&b.build(), &resolver, None, None, Actor::System, "test").await;
+    let resp = execute_batch(
+        &{
+            b.scopes([wire_scope.clone()]);
+            b.build()
+        },
+        &resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await;
 
     assert!(
         resolver.writer.lock().await.is_none(),

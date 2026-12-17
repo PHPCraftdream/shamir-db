@@ -21,6 +21,7 @@ use shamir_types::access::Actor;
 use shamir_types::core::interner::TouchInd;
 
 use crate::query::batch::execute_batch_unchecked as execute_batch;
+use crate::query::batch::tests::executor::common::default_repo_scope;
 use crate::query::read::QueryRecord;
 
 use super::super::common::setup_resolver;
@@ -99,6 +100,7 @@ fn direct_row_name(record: &QueryRecord) -> Option<String> {
 #[tokio::test]
 async fn test_dependent_query_ref() {
     let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let scope = users_scope(&resolver).await;
 
     // Seed users (lowered through the interner-backed scope).
@@ -131,7 +133,10 @@ async fn test_dependent_query_ref() {
         scope.as_ref(),
     )
     .expect("seed insert lowers in test scope");
-    let seed_req = b.build();
+    let seed_req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
     execute_batch(&seed_req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -155,7 +160,10 @@ async fn test_dependent_query_ref() {
             .where_eq("name", first_row_field(0, &*scope, "name")),
     )
     .expect("first_active query lowers in test scope");
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
 
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -200,6 +208,7 @@ async fn test_dependent_query_ref() {
 #[tokio::test]
 async fn after_only_dep_does_not_resolve_query_ref() {
     let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let scope = users_scope(&resolver).await;
 
     // Seed users (lowered through the interner-backed scope).
@@ -225,7 +234,10 @@ async fn after_only_dep_does_not_resolve_query_ref() {
         scope.as_ref(),
     )
     .expect("seed insert lowers in test scope");
-    let seed_req = b.build();
+    let seed_req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
     execute_batch(&seed_req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -274,7 +286,10 @@ async fn after_only_dep_does_not_resolve_query_ref() {
     )
     .expect("leak_probe query lowers in test scope");
 
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();

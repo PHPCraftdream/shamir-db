@@ -21,6 +21,7 @@ use shamir_types::types::common::new_map;
 use shamir_types::types::value::QueryValue;
 
 use crate::db_instance::db_instance::DbInstance;
+use crate::query::batch::tests::executor::common::default_repo_scope;
 use crate::query::batch::{execute_batch_unchecked, BatchResolver, TableResolver};
 use crate::query::filter::eval_context::FilterContext;
 use crate::query::TableRef;
@@ -124,6 +125,7 @@ async fn setup() -> (Resolver, Rc<dyn FieldResolver>) {
     .await
     .unwrap();
     let resolver = Resolver { db };
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let scope = rows_scope(&resolver, &["v", "m", "g"]).await;
     let mut seed = Batch::new();
     seed.insert(
@@ -133,9 +135,19 @@ async fn setup() -> (Resolver, Rc<dyn FieldResolver>) {
             .build(&*scope)
             .unwrap(),
     );
-    execute_batch_unchecked(&seed.build(), &resolver, None, None, Actor::System, "test")
-        .await
-        .unwrap();
+    execute_batch_unchecked(
+        &{
+            seed.scopes([wire_scope.clone()]);
+            seed.build()
+        },
+        &resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await
+    .unwrap();
     (resolver, scope)
 }
 
@@ -144,6 +156,7 @@ async fn setup() -> (Resolver, Rc<dyn FieldResolver>) {
 #[tokio::test]
 async fn sum_input_query_ref_is_ordered_and_resolved_grouped_and_ungrouped() {
     let (resolver, scope) = setup().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     for grouped in [false, true] {
         let mut batch = Batch::new();
         // q2 is declared first (slot 0) and references q1, which lands in
@@ -164,7 +177,10 @@ async fn sum_input_query_ref_is_ordered_and_resolved_grouped_and_ungrouped() {
             )
             .unwrap();
         assert_eq!(q1.slot(), 1, "q1 must occupy the slot the q2 ref targets");
-        let request = batch.build();
+        let request = {
+            batch.scopes([wire_scope.clone()]);
+            batch.build()
+        };
         let plan = BatchPlanner::plan(&request.queries, &BatchLimits::default()).unwrap();
         let stage = |slot: OpSlot| {
             plan.stages
@@ -190,6 +206,7 @@ async fn sum_input_query_ref_is_ordered_and_resolved_grouped_and_ungrouped() {
 #[tokio::test]
 async fn grouped_expression_sums_accumulate_multiple_rows_without_group_leakage() {
     let (resolver, scope) = setup().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let mut batch = Batch::new();
     batch.insert(
         "seed_groups",
@@ -227,9 +244,19 @@ async fn grouped_expression_sums_accumulate_multiple_rows_without_group_leakage(
             .build(&*scope)
             .unwrap(),
     );
-    execute_batch_unchecked(&batch.build(), &resolver, None, None, Actor::System, "test")
-        .await
-        .unwrap();
+    execute_batch_unchecked(
+        &{
+            batch.scopes([wire_scope.clone()]);
+            batch.build()
+        },
+        &resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await
+    .unwrap();
 
     let mut read = Batch::new();
     let totals = read
@@ -244,10 +271,19 @@ async fn grouped_expression_sums_accumulate_multiple_rows_without_group_leakage(
                 .group_by("g"),
         )
         .unwrap();
-    let response =
-        execute_batch_unchecked(&read.build(), &resolver, None, None, Actor::System, "test")
-            .await
-            .unwrap();
+    let response = execute_batch_unchecked(
+        &{
+            read.scopes([wire_scope.clone()]);
+            read.build()
+        },
+        &resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await
+    .unwrap();
     let records = &response.results[&OpSlot(totals.slot())].records;
     // setup's original row is the NULL-key group; neither named group may absorb it.
     assert_eq!(records.len(), 3);
@@ -272,6 +308,7 @@ async fn grouped_expression_sums_accumulate_multiple_rows_without_group_leakage(
 #[tokio::test]
 async fn foreach_avg_input_uses_current_multiplier() {
     let (resolver, scope) = setup().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let mut body = Batch::new();
     let mean = body
         .try_query(
@@ -284,10 +321,19 @@ async fn foreach_avg_input_uses_current_multiplier() {
         .unwrap();
     let mut outer = Batch::new();
     let loop_op = outer.for_each("loop", vec![val::lit(1), val::lit(2)], 0, body.build());
-    let response =
-        execute_batch_unchecked(&outer.build(), &resolver, None, None, Actor::System, "test")
-            .await
-            .unwrap();
+    let response = execute_batch_unchecked(
+        &{
+            outer.scopes([wire_scope.clone()]);
+            outer.build()
+        },
+        &resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await
+    .unwrap();
     let value = response.results[&OpSlot(loop_op.slot())]
         .value
         .clone()
@@ -319,6 +365,7 @@ async fn foreach_avg_input_uses_current_multiplier() {
 #[tokio::test]
 async fn funclib_input_is_separate_from_factory_args() {
     let (resolver, scope) = setup().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let mut batch = Batch::new();
     let q2 = batch
         .try_query(
@@ -338,10 +385,19 @@ async fn funclib_input_is_separate_from_factory_args() {
         )
         .unwrap();
     assert_eq!(q1.slot(), 1, "q1 must occupy the slot the q2 ref targets");
-    let response =
-        execute_batch_unchecked(&batch.build(), &resolver, None, None, Actor::System, "test")
-            .await
-            .unwrap();
+    let response = execute_batch_unchecked(
+        &{
+            batch.scopes([wire_scope.clone()]);
+            batch.build()
+        },
+        &resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await
+    .unwrap();
     assert_eq!(response.results[&OpSlot(q2.slot())].records.len(), 1);
     assert_eq!(
         name_row(&response.results[&OpSlot(q2.slot())].records[0]).get_value_owned("percentile"),
@@ -357,6 +413,7 @@ async fn funclib_input_is_separate_from_factory_args() {
 #[tokio::test]
 async fn min_max_expression_overrides_indexed_field_and_explain_shortcut() {
     let (resolver, scope) = setup().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let mut seed = Batch::new();
     seed.insert(
         "more_rows",
@@ -368,9 +425,19 @@ async fn min_max_expression_overrides_indexed_field_and_explain_shortcut() {
             .build(&*scope)
             .unwrap(),
     );
-    execute_batch_unchecked(&seed.build(), &resolver, None, None, Actor::System, "test")
-        .await
-        .unwrap();
+    execute_batch_unchecked(
+        &{
+            seed.scopes([wire_scope.clone()]);
+            seed.build()
+        },
+        &resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await
+    .unwrap();
     let table = resolver.db.get_table("default", "rows").await.unwrap();
     table.create_sorted_index("by_v", &["v"]).await.unwrap();
     let interner = table.interner().get().await.unwrap();

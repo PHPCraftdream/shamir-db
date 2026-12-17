@@ -15,6 +15,7 @@ use smallvec::smallvec;
 use super::support::{insert_row, intern_field_ids, make_scope, read_field_all, FkTestResolver};
 use crate::db_instance::db_instance::DbInstance;
 use crate::query::batch::execute_batch_unchecked as execute_batch;
+use crate::query::batch::tests::executor::common::default_repo_scope;
 use crate::repo::repo_types::BoxRepoFactory;
 use crate::repo::RepoConfig;
 use crate::table::TableConfig;
@@ -96,6 +97,7 @@ async fn self_ref_on_update_cascade_rekeys_subordinates() {
         repo: "default".to_string(),
         registry,
     };
+    let wire_scope = default_repo_scope(&resolver.db).await;
 
     let (scope, _) = make_scope(&resolver, "employees", &["id", "name", "manager_id"]).await;
 
@@ -154,7 +156,10 @@ async fn self_ref_on_update_cascade_rekeys_subordinates() {
             .scoped(Rc::clone(&scope)),
     )
     .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -194,6 +199,7 @@ async fn self_ref_on_update_restrict_blocks_rekey() {
         repo: "default".to_string(),
         registry,
     };
+    let wire_scope = default_repo_scope(&resolver.db).await;
 
     let (scope, _) = make_scope(&resolver, "employees", &["id", "name", "manager_id"]).await;
 
@@ -237,7 +243,10 @@ async fn self_ref_on_update_restrict_blocks_rekey() {
             .scoped(Rc::clone(&scope)),
     )
     .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test").await;
 
     match resp {
@@ -284,6 +293,7 @@ async fn self_ref_on_update_set_null_nulls_subordinates() {
         repo: "default".to_string(),
         registry,
     };
+    let wire_scope = default_repo_scope(&resolver.db).await;
 
     let (scope, _) = make_scope(&resolver, "employees", &["id", "name", "manager_id"]).await;
 
@@ -327,7 +337,10 @@ async fn self_ref_on_update_set_null_nulls_subordinates() {
             .scoped(Rc::clone(&scope)),
     )
     .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -369,6 +382,7 @@ async fn self_ref_on_update_self_loop_overlapping_parent_and_child() {
         repo: "default".to_string(),
         registry,
     };
+    let wire_scope = default_repo_scope(&resolver.db).await;
 
     let (scope, _) = make_scope(&resolver, "employees", &["id", "name", "manager_id"]).await;
 
@@ -426,7 +440,10 @@ async fn self_ref_on_update_self_loop_overlapping_parent_and_child() {
             .scoped(Rc::clone(&scope)),
     )
     .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();

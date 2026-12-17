@@ -26,6 +26,7 @@ use shamir_types::types::value::QueryValue;
 use crate::db_instance::db_instance::DbInstance;
 use crate::query::batch::execute_batch_unchecked as execute_batch;
 use crate::query::batch::fk::fk_restrict::scalar_ref_matches_qv;
+use crate::query::batch::tests::executor::common::default_repo_scope;
 use crate::query::batch::tests::fk::actions::support::{bind_fk_validator, make_scope_for};
 use crate::query::batch::tests::fk::support::FkTestResolver;
 use crate::repo::repo_types::BoxRepoFactory;
@@ -151,6 +152,7 @@ async fn rv_funclib_5fa455f7_fk_restrict_parent_delete_with_exact_child() {
         repo: "default".to_string(),
         registry,
     };
+    let wire_scope = default_repo_scope(&resolver.db).await;
 
     let parent_key = 9007199254740993i64; // 2^53 + 1
 
@@ -177,7 +179,10 @@ async fn rv_funclib_5fa455f7_fk_restrict_parent_delete_with_exact_child() {
         parent_scope.as_ref(),
     )
     .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -195,7 +200,10 @@ async fn rv_funclib_5fa455f7_fk_restrict_parent_delete_with_exact_child() {
         child_scope.as_ref(),
     )
     .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -206,7 +214,10 @@ async fn rv_funclib_5fa455f7_fk_restrict_parent_delete_with_exact_child() {
         write::delete("parent").where_(filter::eq(parent_scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test").await;
     match resp {
         Err(e) => {
@@ -243,7 +254,10 @@ async fn rv_funclib_5fa455f7_fk_restrict_parent_delete_with_exact_child() {
         parent_scope.as_ref(),
     )
     .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -263,7 +277,10 @@ async fn rv_funclib_5fa455f7_fk_restrict_parent_delete_with_exact_child() {
         child_scope.as_ref(),
     )
     .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -278,7 +295,10 @@ async fn rv_funclib_5fa455f7_fk_restrict_parent_delete_with_exact_child() {
             .where_(filter::eq(parent_scope.as_ref(), "id", parent_key).unwrap()),
     )
     .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test").await;
     match resp {
         Err(e) => {

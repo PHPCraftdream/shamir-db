@@ -33,6 +33,16 @@ use crate::validator::{ValidatorBinding, ValidatorRegistry, WriteOp};
 
 use super::super::support::make_scope_for;
 use super::super::support::{intern_field_ids, FkTestResolver};
+use crate::query::batch::tests::executor::common::default_repo_scope;
+
+/// Stamp the batch with the fixture's wire scope and build it.
+fn scoped(
+    mut b: shamir_query_builder::batch::Batch,
+    wire_scope: &shamir_query_types::read::ScopeTable,
+) -> shamir_query_types::batch::BatchRequest {
+    b.scopes([wire_scope.clone()]);
+    b.build()
+}
 
 /// Build a test environment with parent + child tables.
 ///
@@ -98,6 +108,7 @@ async fn setup_fk_test(on_delete: FkAction) -> FkTestResolver {
 #[tokio::test]
 async fn restrict_rejects_parent_delete_when_child_exists() {
     let resolver = setup_fk_test(FkAction::Restrict).await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let (scope, _) = make_scope_for(
         &resolver.db,
         &resolver.repo,
@@ -115,7 +126,7 @@ async fn restrict_rejects_parent_delete_when_child_exists() {
         scope.as_ref(),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -136,7 +147,7 @@ async fn restrict_rejects_parent_delete_when_child_exists() {
         scope.as_ref(),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -150,7 +161,7 @@ async fn restrict_rejects_parent_delete_when_child_exists() {
         write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test").await;
 
     match resp {
@@ -183,6 +194,7 @@ async fn restrict_rejects_parent_delete_when_child_exists() {
 #[tokio::test]
 async fn restrict_allows_parent_delete_after_child_removed() {
     let resolver = setup_fk_test(FkAction::Restrict).await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let (scope, _) = make_scope_for(
         &resolver.db,
         &resolver.repo,
@@ -200,7 +212,7 @@ async fn restrict_allows_parent_delete_after_child_removed() {
         scope.as_ref(),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -220,7 +232,7 @@ async fn restrict_allows_parent_delete_after_child_removed() {
         scope.as_ref(),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -233,7 +245,7 @@ async fn restrict_allows_parent_delete_after_child_removed() {
         write::delete("child").where_(filter::eq(scope.as_ref(), "parent_id", 1_i64).unwrap()),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -250,7 +262,7 @@ async fn restrict_allows_parent_delete_after_child_removed() {
         write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -267,6 +279,7 @@ async fn restrict_allows_parent_delete_after_child_removed() {
 #[tokio::test]
 async fn no_action_fk_allows_parent_delete() {
     let resolver = setup_fk_test(FkAction::NoAction).await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let (scope, _) = make_scope_for(
         &resolver.db,
         &resolver.repo,
@@ -284,7 +297,7 @@ async fn no_action_fk_allows_parent_delete() {
         scope.as_ref(),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -304,7 +317,7 @@ async fn no_action_fk_allows_parent_delete() {
         scope.as_ref(),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -317,7 +330,7 @@ async fn no_action_fk_allows_parent_delete() {
         write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -334,6 +347,7 @@ async fn no_action_fk_allows_parent_delete() {
 #[tokio::test]
 async fn unreferenced_parent_deletes_fine() {
     let resolver = setup_fk_test(FkAction::Restrict).await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let (scope, _) = make_scope_for(
         &resolver.db,
         &resolver.repo,
@@ -351,7 +365,7 @@ async fn unreferenced_parent_deletes_fine() {
         scope.as_ref(),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -364,7 +378,7 @@ async fn unreferenced_parent_deletes_fine() {
         write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -385,6 +399,7 @@ async fn unreferenced_parent_deletes_fine() {
 #[tokio::test]
 async fn restrict_blocks_delete_with_int_parent_f64_child_coercion() {
     let resolver = setup_fk_test(FkAction::Restrict).await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let (scope, _) = make_scope_for(
         &resolver.db,
         &resolver.repo,
@@ -408,7 +423,7 @@ async fn restrict_blocks_delete_with_int_parent_f64_child_coercion() {
         scope.as_ref(),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -428,7 +443,7 @@ async fn restrict_blocks_delete_with_int_parent_f64_child_coercion() {
         scope.as_ref(),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -442,7 +457,7 @@ async fn restrict_blocks_delete_with_int_parent_f64_child_coercion() {
         write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test").await;
 
     match resp {
@@ -526,6 +541,7 @@ async fn setup_self_ref_fk_test(on_delete: FkAction) -> FkTestResolver {
 #[tokio::test]
 async fn self_referential_restrict_blocks_delete_when_subordinate_exists() {
     let resolver = setup_self_ref_fk_test(FkAction::Restrict).await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let (scope, _) = make_scope_for(
         &resolver.db,
         &resolver.repo,
@@ -551,7 +567,7 @@ async fn self_referential_restrict_blocks_delete_when_subordinate_exists() {
         scope.as_ref(),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -573,7 +589,7 @@ async fn self_referential_restrict_blocks_delete_when_subordinate_exists() {
         scope.as_ref(),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -586,7 +602,7 @@ async fn self_referential_restrict_blocks_delete_when_subordinate_exists() {
         write::delete("employees").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test").await;
 
     match resp {
@@ -622,6 +638,7 @@ async fn self_referential_restrict_blocks_delete_when_subordinate_exists() {
 #[tokio::test]
 async fn transactional_delete_child_then_parent_succeeds_under_restrict() {
     let resolver = setup_fk_test(FkAction::Restrict).await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let (scope, _) = make_scope_for(
         &resolver.db,
         &resolver.repo,
@@ -639,7 +656,7 @@ async fn transactional_delete_child_then_parent_succeeds_under_restrict() {
         scope.as_ref(),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -658,7 +675,7 @@ async fn transactional_delete_child_then_parent_succeeds_under_restrict() {
         scope.as_ref(),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -679,7 +696,7 @@ async fn transactional_delete_child_then_parent_succeeds_under_restrict() {
         write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -696,6 +713,7 @@ async fn transactional_delete_child_then_parent_succeeds_under_restrict() {
 #[tokio::test]
 async fn self_referential_restrict_allows_delete_when_no_subordinates() {
     let resolver = setup_self_ref_fk_test(FkAction::Restrict).await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let (scope, _) = make_scope_for(
         &resolver.db,
         &resolver.repo,
@@ -721,7 +739,7 @@ async fn self_referential_restrict_allows_delete_when_no_subordinates() {
         scope.as_ref(),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -734,7 +752,7 @@ async fn self_referential_restrict_allows_delete_when_no_subordinates() {
         write::delete("employees").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -760,6 +778,7 @@ async fn self_referential_restrict_allows_delete_when_no_subordinates() {
 #[tokio::test]
 async fn restrict_blocks_on_middle_value_among_several_deduped_parents() {
     let resolver = setup_fk_test(FkAction::Restrict).await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let (scope, _) = make_scope_for(
         &resolver.db,
         &resolver.repo,
@@ -779,9 +798,16 @@ async fn restrict_blocks_on_middle_value_among_several_deduped_parents() {
             scope.as_ref(),
         )
         .unwrap();
-        execute_batch(&b.build(), &resolver, None, None, Actor::System, "test")
-            .await
-            .unwrap();
+        execute_batch(
+            &scoped(b, &wire_scope),
+            &resolver,
+            None,
+            None,
+            Actor::System,
+            "test",
+        )
+        .await
+        .unwrap();
     }
 
     // TWO children both reference the MIDDLE parent value (20) — proves
@@ -803,9 +829,16 @@ async fn restrict_blocks_on_middle_value_among_several_deduped_parents() {
             scope.as_ref(),
         )
         .unwrap();
-        execute_batch(&b.build(), &resolver, None, None, Actor::System, "test")
-            .await
-            .unwrap();
+        execute_batch(
+            &scoped(b, &wire_scope),
+            &resolver,
+            None,
+            None,
+            Actor::System,
+            "test",
+        )
+        .await
+        .unwrap();
     }
 
     // Delete all three parents in ONE batch op (matches all 3 distinct
@@ -819,7 +852,15 @@ async fn restrict_blocks_on_middle_value_among_several_deduped_parents() {
             .where_(filter::in_(scope.as_ref(), "id", [10_i64, 20, 30]).unwrap()),
     )
     .unwrap();
-    let resp = execute_batch(&b.build(), &resolver, None, None, Actor::System, "test").await;
+    let resp = execute_batch(
+        &scoped(b, &wire_scope),
+        &resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await;
 
     match resp {
         Err(e) => {
@@ -853,9 +894,16 @@ async fn restrict_blocks_on_middle_value_among_several_deduped_parents() {
         write::delete("child").where_(filter::eq(scope.as_ref(), "parent_id", 20_i64).unwrap()),
     )
     .unwrap();
-    execute_batch(&b.build(), &resolver, None, None, Actor::System, "test")
-        .await
-        .unwrap();
+    execute_batch(
+        &scoped(b, &wire_scope),
+        &resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await
+    .unwrap();
 
     let mut b = Batch::new();
     b.id(1001);
@@ -865,9 +913,16 @@ async fn restrict_blocks_on_middle_value_among_several_deduped_parents() {
             .where_(filter::in_(scope.as_ref(), "id", [10_i64, 20, 30]).unwrap()),
     )
     .unwrap();
-    let resp = execute_batch(&b.build(), &resolver, None, None, Actor::System, "test")
-        .await
-        .unwrap();
+    let resp = execute_batch(
+        &scoped(b, &wire_scope),
+        &resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await
+    .unwrap();
     assert!(
         resp.results.contains_key(&OpSlot(0)),
         "all three parents should delete cleanly once no children reference \

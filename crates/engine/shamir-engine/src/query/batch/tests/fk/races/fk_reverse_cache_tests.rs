@@ -88,6 +88,7 @@ async fn seed_role_graph(resolver: &FkTestResolver) -> crate::repo::RepoInstance
 #[tokio::test]
 async fn parent_role_decision_survives_invalidation() {
     let resolver = setup_no_fk().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let hook = Arc::new(FkRoleDecisionHook::new());
     TEST_PARENT_PRE_ROLE_DECISION_HOOK
         .set(Arc::clone(&hook))
@@ -115,6 +116,7 @@ async fn parent_role_decision_survives_invalidation() {
 #[tokio::test]
 async fn child_role_decision_survives_invalidation() {
     let resolver = setup_no_fk().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let repo = seed_role_graph(&resolver).await;
     let hook = Arc::new(FkRoleDecisionHook::new());
     TEST_CHILD_PRE_ROLE_DECISION_HOOK
@@ -258,6 +260,7 @@ async fn make_scope(
 }
 
 async fn insert_parent(resolver: &FkTestResolver, id: i64) {
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let scope = make_scope(resolver, "parent", &["id", "name"]).await;
     let mut b = Batch::new();
     b.id(1);
@@ -267,13 +270,17 @@ async fn insert_parent(resolver: &FkTestResolver, id: i64) {
         scope.as_ref(),
     )
     .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
     execute_batch(&req, resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
 }
 
 async fn insert_child(resolver: &FkTestResolver, parent_id: i64) {
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let scope = make_scope(resolver, "child", &["parent_id", "label"]).await;
     let mut b = Batch::new();
     b.id(2);
@@ -289,13 +296,17 @@ async fn insert_child(resolver: &FkTestResolver, parent_id: i64) {
         scope.as_ref(),
     )
     .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
     execute_batch(&req, resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
 }
 
 async fn try_delete_parent(resolver: &FkTestResolver, id: i64) -> Result<(), BatchError> {
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let scope = make_scope(resolver, "parent", &["id"]).await;
     let mut b = Batch::new();
     b.id(3);
@@ -304,7 +315,10 @@ async fn try_delete_parent(resolver: &FkTestResolver, id: i64) -> Result<(), Bat
         write::delete("parent").where_(filter::eq(scope.as_ref(), "id", id).unwrap()),
     )
     .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
     match execute_batch(&req, resolver, None, None, Actor::System, "test").await {
         Ok(resp) => {
             assert!(
@@ -326,6 +340,7 @@ async fn try_delete_parent(resolver: &FkTestResolver, id: i64) -> Result<(), Bat
 #[tokio::test]
 async fn cache_reflects_newly_added_fk_reference() {
     let resolver = setup_no_fk().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
 
     insert_parent(&resolver, 1).await;
 
@@ -383,6 +398,7 @@ async fn cache_reflects_newly_added_fk_reference() {
 #[tokio::test]
 async fn cache_reflects_removed_fk_reference() {
     let resolver = setup_no_fk().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let validator_id = RecordId::from_ts(9102);
     bind_restrict_fk(&resolver, validator_id).await;
 
@@ -439,6 +455,7 @@ async fn cache_reflects_removed_fk_reference() {
 #[tokio::test]
 async fn repeated_deletes_do_not_rerun_discovery_scan() {
     let resolver = setup_no_fk().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     bind_restrict_fk(&resolver, RecordId::from_ts(9103)).await;
 
     // Seed 3 parent rows, each with a referencing child, so 3 independent

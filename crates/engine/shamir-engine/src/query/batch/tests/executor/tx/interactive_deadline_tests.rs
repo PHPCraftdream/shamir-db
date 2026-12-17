@@ -4,6 +4,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use crate::query::batch::interactive_tx::execute_in_open_tx_with_scope;
+use crate::query::batch::tests::executor::common::{default_repo_scope, test_repo_scope};
 use crate::query::batch::{
     execute_in_open_tx_unchecked as execute_in_open_tx, open_interactive_tx, Authorized,
     BatchError, BatchResolver, ExecScope, ExecutionDeadline, TableResolver,
@@ -91,6 +92,7 @@ async fn fast_interactive_batch_keeps_tx_usable_and_rollback_discards_writes() {
     .await
     .unwrap();
     let resolver = TxTestResolver { repo: repo.clone() };
+    let wire_scope = test_repo_scope(&repo, "main").await;
     let scope = users_interner_scope(&repo).await;
     let (mut tx, guard) = open_interactive_tx(&repo.core, shamir_tx::IsolationLevel::Snapshot)
         .await
@@ -105,7 +107,10 @@ async fn fast_interactive_batch_keeps_tx_usable_and_rollback_discards_writes() {
             scope.as_ref(),
         )
         .unwrap();
-    let request = batch.build();
+    let request = {
+        batch.scopes([wire_scope.clone()]);
+        batch.build()
+    };
     let response = execute_in_open_tx(
         &request,
         &resolver,
@@ -127,7 +132,10 @@ async fn fast_interactive_batch_keeps_tx_usable_and_rollback_discards_writes() {
             Query::from("users").with_scope(Rc::clone(&scope) as Rc<dyn FieldResolver>),
         )
         .unwrap();
-    let request = batch.build();
+    let request = {
+        batch.scopes([wire_scope.clone()]);
+        batch.build()
+    };
     let response = execute_in_open_tx(
         &request,
         &resolver,
@@ -205,6 +213,7 @@ async fn expired_interactive_deadline_returns_timeout_and_allows_caller_rollback
     .await
     .unwrap();
     let resolver = TxTestResolver { repo: repo.clone() };
+    let wire_scope = test_repo_scope(&repo, "main").await;
     let scope = users_interner_scope(&repo).await;
     let (mut tx, guard) = open_interactive_tx(&repo.core, shamir_tx::IsolationLevel::Snapshot)
         .await
@@ -219,7 +228,10 @@ async fn expired_interactive_deadline_returns_timeout_and_allows_caller_rollback
             scope.as_ref(),
         )
         .unwrap();
-    let request = batch.build();
+    let request = {
+        batch.scopes([wire_scope.clone()]);
+        batch.build()
+    };
     let response = execute_in_open_tx(
         &request,
         &resolver,
@@ -242,7 +254,10 @@ async fn expired_interactive_deadline_returns_timeout_and_allows_caller_rollback
             scope.as_ref(),
         )
         .unwrap();
-    let request = batch.build();
+    let request = {
+        batch.scopes([wire_scope.clone()]);
+        batch.build()
+    };
     // std::Instant is not Tokio's paused clock. Zero Duration guarantees
     // expiration without sleeping, preemption or process-global clock state.
     let err = execute_in_open_tx_with_scope(
@@ -270,7 +285,10 @@ async fn expired_interactive_deadline_returns_timeout_and_allows_caller_rollback
             Query::from("users").with_scope(Rc::clone(&scope) as Rc<dyn FieldResolver>),
         )
         .unwrap();
-    let request = batch.build();
+    let request = {
+        batch.scopes([wire_scope.clone()]);
+        batch.build()
+    };
     let response = execute_in_open_tx(
         &request,
         &resolver,

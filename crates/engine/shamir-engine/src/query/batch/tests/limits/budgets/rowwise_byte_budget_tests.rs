@@ -18,6 +18,7 @@ use shamir_types::types::value::QueryValue;
 
 use crate::query::batch::batch_execute::execute_batch_impl;
 use crate::query::batch::exec::exec_scope::ScopeRowMeter;
+use crate::query::batch::tests::executor::common::default_repo_scope;
 use crate::query::batch::{BatchError, BatchResolver, ExecScope, TableResolver};
 use crate::query::read::{QueryRecord, QueryResult};
 use crate::query::TableRef;
@@ -130,6 +131,7 @@ async fn setup() -> Resolver {
         .await
         .unwrap(),
     );
+    let wire_scope = test_repo_scope(&resolver.0, "main").await;
     let scope = interned_scope(&resolver).await;
     let mut seed = Batch::new();
     seed.try_insert(
@@ -138,7 +140,10 @@ async fn setup() -> Resolver {
         scope.as_ref(),
     )
     .unwrap();
-    let request = seed.build();
+    let request = {
+        seed.scopes([wire_scope.clone()]);
+        seed.build()
+    };
     run(&request, &resolver, &ExecScope::root(&request.limits))
         .await
         .unwrap();
@@ -146,6 +151,7 @@ async fn setup() -> Resolver {
 }
 
 async fn add_second_row(resolver: &Resolver) {
+    let wire_scope = test_repo_scope(&resolver.0, "main").await;
     let scope = interned_scope(resolver).await;
     let mut seed = Batch::new();
     seed.try_insert(
@@ -154,7 +160,10 @@ async fn add_second_row(resolver: &Resolver) {
         scope.as_ref(),
     )
     .unwrap();
-    let request = seed.build();
+    let request = {
+        seed.scopes([wire_scope.clone()]);
+        seed.build()
+    };
     run(&request, resolver, &ExecScope::root(&request.limits))
         .await
         .unwrap();
@@ -180,6 +189,7 @@ fn request(query: Query, cap: usize, scope: &Rc<dyn FieldResolver>) -> BatchRequ
 #[tokio::test]
 async fn three_sinks_stop_at_first_row_and_opt_out_is_unchanged() {
     let resolver = setup().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     add_second_row(&resolver).await;
     let dict = interned_scope(&resolver).await;
     let pad = pad_field_id(&resolver).await;
@@ -236,6 +246,7 @@ async fn three_sinks_stop_at_first_row_and_opt_out_is_unchanged() {
 #[tokio::test]
 async fn select_nested_batch_and_foreach_have_exact_composed_totals() {
     let resolver = setup().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let dict = interned_scope(&resolver).await;
     let pad = pad_field_id(&resolver).await;
     let plain = request(Query::from("rows"), 100_000, &dict);
@@ -315,6 +326,7 @@ async fn select_nested_batch_and_foreach_have_exact_composed_totals() {
 #[tokio::test]
 async fn grouped_raw_input_stops_before_aggregate_materialization() {
     let resolver = setup().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     add_second_row(&resolver).await;
     let dict = interned_scope(&resolver).await;
     let table = resolver.0.get_table("rows").await.unwrap();

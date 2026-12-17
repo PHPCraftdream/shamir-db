@@ -20,6 +20,7 @@ use crate::query::batch::{
 };
 use crate::tx::CommitError;
 
+use crate::query::batch::tests::executor::common::{default_repo_scope, test_repo_scope};
 use crate::tx::commit::{PostValidatePrePublishHook, TEST_POST_VALIDATE_PRE_PUBLISH_HOOK};
 
 /// Bounded yield budget for "prove the writer is genuinely parked on
@@ -66,6 +67,7 @@ async fn run_concurrent_publish_during_commit_window_delete(
     action: FkAction,
 ) -> ConcurrentPublishTrial {
     let (resolver, repo) = setup_race_test(action).await;
+    let wire_scope = test_repo_scope(&repo, "main").await;
     let scope = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
 
     // Seed the parent row. No concurrent writer is armed on `resolver` here —
@@ -78,9 +80,19 @@ async fn run_concurrent_publish_during_commit_window_delete(
         scope.as_ref(),
     )
     .unwrap();
-    execute_batch(&b.build(), &resolver, None, None, Actor::System, "test")
-        .await
-        .unwrap();
+    execute_batch(
+        &{
+            b.scopes([wire_scope.clone()]);
+            b.build()
+        },
+        &resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await
+    .unwrap();
 
     // Install the post-validate/pre-publish pause hook.
     let hook = Arc::new(PostValidatePrePublishHook {
@@ -107,7 +119,10 @@ async fn run_concurrent_publish_during_commit_window_delete(
     )
     .unwrap();
     let exec_resp = execute_in_open_tx(
-        &del.build(),
+        &{
+            del.scopes([wire_scope.clone()]);
+            del.build()
+        },
         &resolver,
         None,
         None,
@@ -165,7 +180,10 @@ async fn run_concurrent_publish_during_commit_window_delete(
     let writer_resolver = TxTestResolver { repo: repo.clone() };
     let writer_task = tokio::spawn(async move {
         execute_batch(
-            &wb.build(),
+            &{
+                wb.scopes([wire_scope.clone()]);
+                wb.build()
+            },
             &writer_resolver,
             None,
             None,
@@ -302,6 +320,7 @@ async fn concurrent_child_publish_during_parent_commit_window_is_serialized_on_d
 
 async fn run_concurrent_publish_during_commit_window_on_update() -> ConcurrentPublishTrial {
     let (resolver, repo) = setup_race_test_on_update(FkAction::Cascade).await;
+    let wire_scope = test_repo_scope(&repo, "main").await;
     let scope = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
     let field_scope: Rc<dyn FieldResolver> = Rc::new((*scope).clone());
 
@@ -313,9 +332,19 @@ async fn run_concurrent_publish_during_commit_window_on_update() -> ConcurrentPu
         scope.as_ref(),
     )
     .unwrap();
-    execute_batch(&b.build(), &resolver, None, None, Actor::System, "test")
-        .await
-        .unwrap();
+    execute_batch(
+        &{
+            b.scopes([wire_scope.clone()]);
+            b.build()
+        },
+        &resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await
+    .unwrap();
 
     let hook = Arc::new(PostValidatePrePublishHook {
         reached: AtomicUsize::new(0),
@@ -344,7 +373,10 @@ async fn run_concurrent_publish_during_commit_window_on_update() -> ConcurrentPu
     )
     .unwrap();
     let exec_resp = execute_in_open_tx(
-        &upd.build(),
+        &{
+            upd.scopes([wire_scope.clone()]);
+            upd.build()
+        },
         &resolver,
         None,
         None,
@@ -396,7 +428,10 @@ async fn run_concurrent_publish_during_commit_window_on_update() -> ConcurrentPu
     let writer_resolver = TxTestResolver { repo: repo.clone() };
     let writer_task = tokio::spawn(async move {
         execute_batch(
-            &wb.build(),
+            &{
+                wb.scopes([wire_scope.clone()]);
+                wb.build()
+            },
             &writer_resolver,
             None,
             None,

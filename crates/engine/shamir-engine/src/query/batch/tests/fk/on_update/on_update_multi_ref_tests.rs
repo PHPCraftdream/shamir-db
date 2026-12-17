@@ -15,6 +15,7 @@ use super::support::{
 };
 use crate::db_instance::db_instance::DbInstance;
 use crate::query::batch::execute_batch_unchecked as execute_batch;
+use crate::query::batch::tests::executor::common::default_repo_scope;
 use crate::repo::repo_types::BoxRepoFactory;
 use crate::repo::RepoConfig;
 use crate::table::TableConfig;
@@ -71,6 +72,7 @@ async fn on_update_cascade_two_child_tables_same_ref_field() {
         repo: "default".to_string(),
         registry,
     };
+    let wire_scope = default_repo_scope(&resolver.db).await;
 
     let (scope, _) = make_scope(
         &resolver,
@@ -127,7 +129,10 @@ async fn on_update_cascade_two_child_tables_same_ref_field() {
             .scoped(Rc::clone(&scope)),
     )
     .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -195,6 +200,7 @@ async fn on_update_cascade_two_fk_fields_same_ref_field() {
         repo: "default".to_string(),
         registry,
     };
+    let wire_scope = default_repo_scope(&resolver.db).await;
 
     let (scope, _) = make_scope(
         &resolver,
@@ -240,7 +246,10 @@ async fn on_update_cascade_two_fk_fields_same_ref_field() {
             .scoped(Rc::clone(&scope)),
     )
     .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -308,6 +317,7 @@ async fn on_update_restrict_fires_even_when_sharing_ref_field_with_cascade() {
         repo: "default".to_string(),
         registry,
     };
+    let wire_scope = default_repo_scope(&resolver.db).await;
 
     let (scope, _) = make_scope(
         &resolver,
@@ -351,7 +361,10 @@ async fn on_update_restrict_fires_even_when_sharing_ref_field_with_cascade() {
             .scoped(Rc::clone(&scope)),
     )
     .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test").await;
 
     match resp {
@@ -408,6 +421,7 @@ async fn on_update_cascade_single_fk_non_regression() {
         repo: "default".to_string(),
         registry,
     };
+    let wire_scope = default_repo_scope(&resolver.db).await;
 
     let (scope, _) = make_scope(&resolver, "users", &["id", "name", "oid", "user_id", "v"]).await;
 
@@ -468,7 +482,10 @@ async fn on_update_cascade_single_fk_non_regression() {
             .scoped(Rc::clone(&scope)),
     )
     .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -525,6 +542,7 @@ async fn on_update_cascade_int_parent_f64_child_coercion() {
         repo: "default".to_string(),
         registry,
     };
+    let wire_scope = default_repo_scope(&resolver.db).await;
 
     let (scope, _) = make_scope(
         &resolver,
@@ -569,7 +587,10 @@ async fn on_update_cascade_int_parent_f64_child_coercion() {
             .scoped(Rc::clone(&scope)),
     )
     .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();

@@ -427,7 +427,10 @@ async fn foreach_committed_prefix_survives_a_later_iteration_abort() {
         users.as_ref(),
     )
     .expect("typed insert template lowers through the dictionary scope");
-    let body = body.build();
+    let body = {
+        body.scopes([test_repo_scope(&repo).await]);
+        body.build()
+    };
 
     // Outer (NON-transactional) batch: ForEach over the literal list [1, 0]
     // with the iteration element bound to slot 0. When the outer runner has
@@ -445,7 +448,10 @@ async fn foreach_committed_prefix_survives_a_later_iteration_abort() {
         BIND_ROW,
         body,
     );
-    let req = outer.build();
+    let req = {
+        outer.scopes([test_repo_scope(&repo).await]);
+        outer.build()
+    };
 
     // The outer ForEach op fails (the element=0 iteration aborts); the
     // element=1 iteration's commit is NOT rolled back.

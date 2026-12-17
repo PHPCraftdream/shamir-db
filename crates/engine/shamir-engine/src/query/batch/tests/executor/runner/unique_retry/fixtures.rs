@@ -125,6 +125,7 @@ pub(crate) async fn insert_on_conflict(
     key: &str,
 ) -> BatchRequest {
     let scope = table_scope(repo, table, &[key_field]).await;
+    let wire_scope = test_repo_scope(repo, "main").await;
     let mut b = Batch::new();
     b.id(1);
     b.try_insert(
@@ -150,6 +151,7 @@ pub(crate) async fn insert_on_conflict_with_extra(
     other_value: &str,
 ) -> BatchRequest {
     let scope = table_scope(repo, table, &[key_field, other_field]).await;
+    let wire_scope = test_repo_scope(repo, "main").await;
     let mut b = Batch::new();
     b.id(1);
     b.try_insert(
@@ -182,6 +184,7 @@ pub(crate) async fn upsert(
     score: i64,
 ) -> BatchRequest {
     let scope = table_scope(repo, table, &[key_field, "score"]).await;
+    let wire_scope = test_repo_scope(repo, "main").await;
     let mut b = Batch::new();
     b.id(1);
     b.upsert(
@@ -214,6 +217,7 @@ pub(crate) async fn upsert_with_extra(
     other_value: &str,
 ) -> BatchRequest {
     let scope = table_scope(repo, table, &[key_field, "score", other_field]).await;
+    let wire_scope = test_repo_scope(repo, "main").await;
     let mut b = Batch::new();
     b.id(1);
     b.upsert(

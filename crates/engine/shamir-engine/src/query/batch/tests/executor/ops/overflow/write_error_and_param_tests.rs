@@ -16,6 +16,7 @@
 
 use super::*;
 
+use crate::query::batch::tests::executor::common::default_repo_scope;
 use shamir_query_types::filter::{FilterExpr, FilterExprOp};
 use shamir_query_types::read::{FieldTarget, IdPath};
 use shamir_query_types::wire::codec::wire_encode;
@@ -103,6 +104,7 @@ async fn interned_field_id(resolver: &TestResolver, table: &str, field: &str) ->
 #[tokio::test]
 async fn insert_value_with_query_ref_to_unknown_alias_fails_at_plan_time() {
     let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let orders_scope = table_scope(&resolver, "orders", &["total", "owner", "name"]).await;
     let owner_id = interned_field_id(&resolver, "orders", "owner").await;
 
@@ -117,7 +119,10 @@ async fn insert_value_with_query_ref_to_unknown_alias_fails_at_plan_time() {
         &orders_scope,
     )
     .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
 
     let err = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -159,6 +164,7 @@ fn named_decode_refuses_malformed_fn_marker_payload_at_codec_boundary() {
 #[tokio::test]
 async fn insert_value_with_param_still_resolves_via_sub_batch_bind() {
     let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let users_scope = table_scope(&resolver, "users", &["name"]).await;
 
     let mut inner = Batch::new();
@@ -206,6 +212,7 @@ async fn insert_value_with_param_still_resolves_via_sub_batch_bind() {
 #[tokio::test]
 async fn insert_value_with_unbound_param_still_errors() {
     let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let users_scope = table_scope(&resolver, "users", &["name"]).await;
 
     let mut inner = Batch::new();
@@ -240,6 +247,7 @@ async fn insert_value_with_unbound_param_still_errors() {
 #[tokio::test]
 async fn insert_plain_literal_values_unaffected() {
     let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let users_scope = table_scope(&resolver, "users", &["name", "age"]).await;
 
     let mut b = Batch::new();
@@ -258,7 +266,10 @@ async fn insert_plain_literal_values_unaffected() {
             Query::from("users").with_scope(Rc::clone(&users_scope)),
         )
         .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
 
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -280,6 +291,7 @@ async fn insert_plain_literal_values_unaffected() {
 #[tokio::test]
 async fn insert_value_with_top_level_expr_literal_resolves() {
     let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let orders_scope = table_scope(&resolver, "orders", &["total"]).await;
 
     let mut b = Batch::new();
@@ -296,7 +308,10 @@ async fn insert_value_with_top_level_expr_literal_resolves() {
             Query::from("orders").with_scope(Rc::clone(&orders_scope)),
         )
         .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
 
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -419,6 +434,7 @@ fn named_decode_refuses_named_filter_cond_condition_at_codec_boundary() {
 #[tokio::test]
 async fn upsert_key_with_unbound_param_errors_proving_key_is_resolved() {
     let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let orders_scope = table_scope(&resolver, "orders", &["name", "total"]).await;
 
     let mut inner = Batch::new();
@@ -554,6 +570,7 @@ fn resolve_write_value_marker_inside_list_element() {
 #[tokio::test]
 async fn insert_value_with_nested_query_ref_inside_fn_arg_unknown_alias_fails() {
     let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let orders_scope = table_scope(&resolver, "orders", &["owner", "name"]).await;
     let owner_id = interned_field_id(&resolver, "orders", "owner").await;
 
@@ -573,7 +590,10 @@ async fn insert_value_with_nested_query_ref_inside_fn_arg_unknown_alias_fails() 
         &orders_scope,
     )
     .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
 
     let err = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -609,6 +629,7 @@ async fn insert_value_with_nested_query_ref_inside_fn_arg_unknown_alias_fails() 
 #[tokio::test]
 async fn insert_with_param_preserves_idmsgpack_channel() {
     let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let orders_scope = table_scope(&resolver, "orders", &["total"]).await;
 
     // Craft a valid id-keyed record for `orders` using the table's own

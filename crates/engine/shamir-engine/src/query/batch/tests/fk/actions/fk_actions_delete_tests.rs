@@ -12,10 +12,20 @@ use super::support::FkTestResolver;
 use super::support::{bind_fk_validator, count_rows, insert_helper, make_scope, read_first_field};
 use crate::db_instance::db_instance::DbInstance;
 use crate::query::batch::execute_batch_unchecked as execute_batch;
+use crate::query::batch::tests::executor::common::default_repo_scope;
 use crate::repo::repo_types::BoxRepoFactory;
 use crate::repo::RepoConfig;
 use crate::table::TableConfig;
 use crate::validator::ValidatorRegistry;
+
+/// Stamp the batch with the fixture's wire scope and build it.
+fn scoped(
+    mut b: shamir_query_builder::batch::Batch,
+    wire_scope: &shamir_query_types::read::ScopeTable,
+) -> shamir_query_types::batch::BatchRequest {
+    b.scopes([wire_scope.clone()]);
+    b.build()
+}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // CASCADE: delete parent → child also deleted
@@ -48,6 +58,7 @@ async fn cascade_deletes_child_when_parent_deleted() {
         repo: "default".to_string(),
         registry,
     };
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let (scope, _) = make_scope(
         &resolver,
         "parent",
@@ -64,7 +75,7 @@ async fn cascade_deletes_child_when_parent_deleted() {
         scope.as_ref(),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -85,7 +96,7 @@ async fn cascade_deletes_child_when_parent_deleted() {
         scope.as_ref(),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -100,7 +111,7 @@ async fn cascade_deletes_child_when_parent_deleted() {
         write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -159,6 +170,7 @@ async fn cascade_chain_a_to_b_to_c() {
         repo: "default".to_string(),
         registry,
     };
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let (scope, _) = make_scope(&resolver, "a", &["id", "a_id", "b_id"]).await;
 
     // Insert A, B, C.
@@ -170,7 +182,7 @@ async fn cascade_chain_a_to_b_to_c() {
         scope.as_ref(),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -183,7 +195,7 @@ async fn cascade_chain_a_to_b_to_c() {
         scope.as_ref(),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -196,7 +208,7 @@ async fn cascade_chain_a_to_b_to_c() {
         scope.as_ref(),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -213,7 +225,7 @@ async fn cascade_chain_a_to_b_to_c() {
         write::delete("a").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -267,6 +279,7 @@ async fn cascade_cycle_triggers_depth_guard() {
         repo: "default".to_string(),
         registry,
     };
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let (scope, _) = make_scope(&resolver, "x", &["id", "x_id", "y_id"]).await;
 
     // Insert X(id=1, y_id=2), Y(id=2, x_id=1).
@@ -278,7 +291,7 @@ async fn cascade_cycle_triggers_depth_guard() {
         scope.as_ref(),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -291,7 +304,7 @@ async fn cascade_cycle_triggers_depth_guard() {
         scope.as_ref(),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -304,7 +317,7 @@ async fn cascade_cycle_triggers_depth_guard() {
         write::delete("x").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test").await;
 
     // The batch should fail with fk_cascade_depth.
@@ -400,6 +413,7 @@ async fn cascade_diamond_topology_succeeds() {
         repo: "default".to_string(),
         registry,
     };
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let (scope, _) = make_scope(&resolver, "a", &["id", "a_id", "b_id", "c_id"]).await;
 
     // Insert A(id=1), B(id=2, a_id=1), C(id=3, a_id=1), D(id=4, b_id=2, c_id=3).
@@ -411,7 +425,7 @@ async fn cascade_diamond_topology_succeeds() {
         scope.as_ref(),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -424,7 +438,7 @@ async fn cascade_diamond_topology_succeeds() {
         scope.as_ref(),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -437,7 +451,7 @@ async fn cascade_diamond_topology_succeeds() {
         scope.as_ref(),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -458,7 +472,7 @@ async fn cascade_diamond_topology_succeeds() {
         scope.as_ref(),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -478,7 +492,7 @@ async fn cascade_diamond_topology_succeeds() {
         write::delete("a").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -522,6 +536,7 @@ async fn set_null_nulls_child_field_when_parent_deleted() {
         repo: "default".to_string(),
         registry,
     };
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let (scope, _) = make_scope(
         &resolver,
         "parent",
@@ -538,7 +553,7 @@ async fn set_null_nulls_child_field_when_parent_deleted() {
         scope.as_ref(),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -559,7 +574,7 @@ async fn set_null_nulls_child_field_when_parent_deleted() {
         scope.as_ref(),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -574,7 +589,7 @@ async fn set_null_nulls_child_field_when_parent_deleted() {
         write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -620,6 +635,7 @@ async fn set_null_on_non_nullable_field_errors() {
         repo: "default".to_string(),
         registry,
     };
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let (scope, _) = make_scope(
         &resolver,
         "parent",
@@ -636,7 +652,7 @@ async fn set_null_on_non_nullable_field_errors() {
         scope.as_ref(),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -657,7 +673,7 @@ async fn set_null_on_non_nullable_field_errors() {
         scope.as_ref(),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -670,7 +686,7 @@ async fn set_null_on_non_nullable_field_errors() {
         write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test").await;
 
     match resp {
@@ -724,6 +740,7 @@ async fn cascade_int_parent_f64_child_coercion() {
         repo: "default".to_string(),
         registry,
     };
+    let wire_scope = default_repo_scope(&resolver.db).await;
 
     let (scope, _) = make_scope(
         &resolver,
@@ -765,7 +782,7 @@ async fn cascade_int_parent_f64_child_coercion() {
         write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -807,6 +824,7 @@ async fn cascade_f64_parent_int_child_coercion() {
         repo: "default".to_string(),
         registry,
     };
+    let wire_scope = default_repo_scope(&resolver.db).await;
 
     let (scope, _) = make_scope(
         &resolver,
@@ -848,7 +866,7 @@ async fn cascade_f64_parent_int_child_coercion() {
         write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1.0_f64).unwrap()),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -891,6 +909,7 @@ async fn set_null_int_parent_f64_child_coercion() {
         repo: "default".to_string(),
         registry,
     };
+    let wire_scope = default_repo_scope(&resolver.db).await;
 
     let (scope, _) = make_scope(
         &resolver,
@@ -928,7 +947,7 @@ async fn set_null_int_parent_f64_child_coercion() {
         write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
-    let req = b.build();
+    let req = scoped(b, &wire_scope);
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();

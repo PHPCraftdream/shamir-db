@@ -12,6 +12,7 @@ use shamir_types::core::interner::TouchInd;
 
 use super::super::common::setup_metrics_resolver;
 use crate::query::batch::execute_batch_unchecked as execute_batch;
+use crate::query::batch::tests::executor::common::default_repo_scope;
 
 /// Field scope built from the REAL `users` table interner: every spelling the
 /// test writes or queries is touched there first, so builder-issued `FieldId`s
@@ -42,6 +43,7 @@ fn q(table: &str, scope: Rc<LocalFieldDictionary>) -> Query {
 #[tokio::test]
 async fn rows_viewed_and_returned_follow_actual_read_work() {
     let resolver = setup_metrics_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let repo = resolver.db.get_repo(&resolver.repo).unwrap();
     let scope = users_interner_scope(&repo, &["active", "age"]).await;
 
@@ -56,9 +58,19 @@ async fn rows_viewed_and_returned_follow_actual_read_work() {
         scope.as_ref(),
     )
     .unwrap();
-    execute_batch(&seed.build(), &resolver, None, None, Actor::System, "test")
-        .await
-        .unwrap();
+    execute_batch(
+        &{
+            seed.scopes([wire_scope.clone()]);
+            seed.build()
+        },
+        &resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await
+    .unwrap();
 
     let mut reads = Batch::new();
     reads.id(2);
@@ -71,9 +83,19 @@ async fn rows_viewed_and_returned_follow_actual_read_work() {
             q("users", scope.clone()).select([select::count_all(0)]),
         )
         .unwrap();
-    let response = execute_batch(&reads.build(), &resolver, None, None, Actor::System, "test")
-        .await
-        .unwrap();
+    let response = execute_batch(
+        &{
+            reads.scopes([wire_scope.clone()]);
+            reads.build()
+        },
+        &resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await
+    .unwrap();
 
     assert_eq!(response.results[&OpSlot(0)].records.len(), 1);
     assert_eq!(response.results[&OpSlot(1)].records.len(), 1);

@@ -196,6 +196,7 @@ fn dval_to_qv(field: FieldId, value: &DVal) -> QueryValue {
 
 /// Count rows in a table via a read query.
 pub(super) async fn count_rows(resolver: &FkTestResolver, table_name: &str) -> usize {
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let (scope, _) = make_scope(resolver, table_name, &[]).await;
     let mut b = Batch::new();
     b.id(9999);
@@ -217,6 +218,7 @@ pub(super) async fn read_first_field(
     table_name: &str,
     field: &str,
 ) -> Option<QueryValue> {
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let (scope, ids) = make_scope(resolver, table_name, &[field]).await;
     let mut b = Batch::new();
     b.id(9998);
@@ -239,6 +241,7 @@ pub(super) async fn read_field_all(
     table_name: &str,
     field: &str,
 ) -> Vec<QueryValue> {
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let (scope, ids) = make_scope(resolver, table_name, &[field]).await;
     let mut b = Batch::new();
     b.id(9997);
@@ -263,6 +266,7 @@ pub(super) async fn insert_row(
     scope: &dyn FieldResolver,
     doc: Doc,
 ) {
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let mut b = Batch::new();
     b.id(0);
     b.try_insert(alias, write::insert(table).row(doc), scope)

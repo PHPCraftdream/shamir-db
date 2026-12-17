@@ -522,6 +522,11 @@ pub(super) async fn read_first_i64(
     field: &str,
 ) -> Option<i64> {
     let (scope, ids) = make_scope(resolver, table, &[field]).await;
+    let wire_scope = test_repo_scope(
+        &resolver.db.get_repo(&resolver.repo).expect("fixture repo"),
+        "main",
+    )
+    .await;
     let mut b = Batch::new();
     b.id(9998);
     b.try_query("q", Query::from(table).with_scope(Rc::clone(&scope)))
@@ -546,6 +551,11 @@ pub(super) async fn seed_parent(
     scope: &dyn FieldResolver,
     id: i64,
 ) {
+    let wire_scope = test_repo_scope(
+        &resolver.db.get_repo(&resolver.repo).expect("fixture repo"),
+        "main",
+    )
+    .await;
     let mut b = Batch::new();
     b.id(1);
     b.try_insert(
@@ -568,6 +578,7 @@ pub(super) async fn arm_child_writer(
     scope: &dyn FieldResolver,
     parent_id: i64,
 ) {
+    let wire_scope = test_repo_scope(repo, "main").await;
     let mut wb = Batch::new();
     wb.id(0_u64);
     wb.try_insert(
@@ -583,7 +594,10 @@ pub(super) async fn arm_child_writer(
     )
     .unwrap();
     *resolver.writer.lock().await = Some(InjectedWriter {
-        req: wb.build(),
+        req: {
+            wb.scopes([wire_scope.clone()]);
+            wb.build()
+        },
         fields_to_intern: Vec::new(),
         resolver: TxTestResolver { repo: repo.clone() },
     });
@@ -600,6 +614,11 @@ pub(super) async fn rekey_parent(
     from: i64,
     to: i64,
 ) -> Result<crate::query::batch::BatchResponse, crate::query::batch::BatchError> {
+    let wire_scope = test_repo_scope(
+        &resolver.db.get_repo(&resolver.repo).expect("fixture repo"),
+        "main",
+    )
+    .await;
     let mut b = Batch::new();
     b.id(2);
     b.try_update(

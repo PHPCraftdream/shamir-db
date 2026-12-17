@@ -23,6 +23,7 @@ use crate::table::TableManager;
 use shamir_storage::error::DbResult;
 
 use super::super::common::TxTestResolver;
+use crate::query::batch::tests::executor::common::test_repo_scope;
 use shamir_types::core::interner::TouchInd;
 
 /// Local dictionary adapter for one table: touches every spelling the test
@@ -152,6 +153,7 @@ async fn ssi_write_skew_detected_through_execute_batch() {
 
     // Dictionary scopes bound to the real interners: `users` needs the
     // record fields; `gate` needs the probe filter field.
+    let wire_scope = test_repo_scope(&repo, "main").await;
     let users = interner_scope(&repo, "users", &["name", "val"]).await;
     let gate = interner_scope(&repo, "gate", &["probe"]).await;
 
@@ -172,7 +174,10 @@ async fn ssi_write_skew_detected_through_execute_batch() {
             .set(doc().set("val", "rewritten").unwrap()),
     )
     .unwrap();
-    let writer_req = wb.build();
+    let writer_req = {
+        wb.scopes([wire_scope.clone()]);
+        wb.build()
+    };
 
     let resolver = GateBarrierResolver {
         repo: repo.clone(),
@@ -200,7 +205,10 @@ async fn ssi_write_skew_detected_through_execute_batch() {
         ),
     )
     .expect("g query lowers in interner-backed test scope");
-    let reader_req = rb.build();
+    let reader_req = {
+        rb.scopes([wire_scope.clone()]);
+        rb.build()
+    };
 
     let response = execute_batch(&reader_req, &resolver, None, None, Actor::System, "test")
         .await
@@ -262,6 +270,7 @@ async fn ssi_write_skew_no_record_no_conflict_through_execute_batch() {
     .await
     .unwrap();
 
+    let wire_scope = test_repo_scope(&repo, "main").await;
     let users = interner_scope(&repo, "users", &["name"]).await;
     let gate = interner_scope(&repo, "gate", &["probe"]).await;
 
@@ -274,7 +283,10 @@ async fn ssi_write_skew_no_record_no_conflict_through_execute_batch() {
         &users,
     )
     .unwrap();
-    let writer_req = wb.build();
+    let writer_req = {
+        wb.scopes([wire_scope.clone()]);
+        wb.build()
+    };
 
     // Gate fires the writer on its first execution-phase resolve. With a
     // single-stage reader (no `r`), `gate` is resolved once by validate_tables
@@ -292,7 +304,10 @@ async fn ssi_write_skew_no_record_no_conflict_through_execute_batch() {
     rb.isolation(Isolation::Serializable);
     rb.try_query("g", Query::from("gate").with_scope(Rc::clone(&gate)))
         .expect("g query lowers in interner-backed test scope");
-    let reader_req = rb.build();
+    let reader_req = {
+        rb.scopes([wire_scope.clone()]);
+        rb.build()
+    };
 
     let response = execute_batch(&reader_req, &resolver, None, None, Actor::System, "test")
         .await

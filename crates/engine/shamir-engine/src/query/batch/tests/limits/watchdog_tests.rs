@@ -290,6 +290,7 @@ fn test_multiple_registrations() {
 #[tokio::test]
 async fn watchdog_warns_while_slow_op_still_running() {
     let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let log_sink = TestLogSink::new();
 
     // Set up a custom logger that captures to our in-memory sink.
@@ -332,7 +333,7 @@ async fn watchdog_warns_while_slow_op_still_running() {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: Default::default(),
-        scopes: Vec::new(),
+        scopes: vec![wire_scope.clone()],
     };
 
     // Spawn a task that will signal when the op completes.
@@ -393,6 +394,7 @@ async fn watchdog_warns_while_slow_op_still_running() {
 #[tokio::test]
 async fn watchdog_no_false_positive_for_fast_ops() {
     let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let log_sink = TestLogSink::new();
 
     // Set up log capture.
@@ -433,7 +435,7 @@ async fn watchdog_no_false_positive_for_fast_ops() {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: Default::default(),
-        scopes: Vec::new(),
+        scopes: vec![wire_scope.clone()],
     };
 
     // Execute the batch.
@@ -465,6 +467,7 @@ async fn watchdog_no_false_positive_for_fast_ops() {
 #[tokio::test]
 async fn watchdog_warns_exactly_once_per_stuck_op() {
     let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let log_sink = TestLogSink::new();
 
     // Set up log capture.
@@ -506,7 +509,7 @@ async fn watchdog_warns_exactly_once_per_stuck_op() {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: Default::default(),
-        scopes: Vec::new(),
+        scopes: vec![wire_scope.clone()],
     };
 
     // Execute the batch.
@@ -611,6 +614,7 @@ fn watchdog_log_emitted_outside_iter_sync_lock_scope() {
 #[tokio::test]
 async fn watchdog_no_warnings_for_normal_ops() {
     let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let log_sink = TestLogSink::new();
 
     // Set up log capture.
@@ -631,7 +635,10 @@ async fn watchdog_no_warnings_for_normal_ops() {
         scope.as_ref(),
     )
     .unwrap();
-    let seed_req = b.build();
+    let seed_req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
     execute_batch(&seed_req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -641,7 +648,10 @@ async fn watchdog_no_warnings_for_normal_ops() {
     b.id(2);
     b.try_query("users", Query::from("users").with_scope(scope))
         .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
 
     let result = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await

@@ -24,6 +24,7 @@ use crate::query::TableRef;
 use crate::repo::repo_types::BoxRepoFactory;
 use crate::repo::{RepoConfig, RepoInstance};
 use crate::table::{TableConfig, TableManager};
+use shamir_query_types::read::ScopeTable;
 
 // ============================================================================
 // Shared infrastructure
@@ -261,7 +262,13 @@ pub(super) fn batch_req(
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: Default::default(),
-        scopes: Vec::new(),
+        // Engine-side scope lookup matches the request scope table by repo
+        // name only (FK1 §A slot); the incarnation fence is validated at the
+        // shamir-db admission boundary, not here.
+        scopes: vec![ScopeTable {
+            repo: "main".to_string(),
+            incarnation: Vec::new(),
+        }],
     }
 }
 
