@@ -1,9 +1,11 @@
 use super::body::{Encoder, SchemaMigrationCanonicalError};
+use super::dictionary::PinnedFieldDictionary;
 use crate::admin::types::{
     AddSchemaRuleOp, AlterFunctionOp, BindValidatorOp, CheckFunctionOp, CreateIndexOp,
-    CreateTableOp, RemoveSchemaRuleOp, RenameFunctionOp, RenameIndexOp, RenameTableOp,
-    RenameValidatorOp, SetTableSchemaOp, UnbindValidatorOp,
+    CreateTableOp, FieldRuleDto, NumDto, RemoveSchemaRuleOp, RenameFunctionOp, RenameIndexOp,
+    RenameTableOp, RenameValidatorOp, SetTableSchemaOp, UnbindValidatorOp,
 };
+use crate::read::{FilterValue, IdPath};
 #[cfg(test)]
 use shamir_types::types::value::QueryValue;
 
@@ -21,11 +23,33 @@ fn finish(encoder: Encoder) -> Result<Vec<u8>, SchemaMigrationCanonicalError> {
 }
 
 pub(super) fn encode_create_table(
-    _value: &CreateTableOp,
+    value: &CreateTableOp,
+    dictionary: &PinnedFieldDictionary,
 ) -> Result<Vec<u8>, SchemaMigrationCanonicalError> {
-    Err(SchemaMigrationCanonicalError::InvalidModel(
-        "canonical DDL field paths require a pinned repository dictionary; numeric FieldIds cannot substitute for historical semantic names".to_owned(),
-    ))
+    let mut encoder = start(1);
+    encoder.str(&value.create_table)?;
+    encoder.str(&value.repo)?;
+    encoder.bool(value.if_not_exists);
+    match &value.retention {
+        None => encoder.u8(0),
+        Some(retention) => {
+            encoder.u8(1);
+            encoder.optional_u64(retention.max_age_secs.as_ref())?;
+            encoder.optional_u64(retention.max_count.as_ref())?;
+            encoder.optional_u64(retention.min_count.as_ref())?;
+        }
+    }
+    match &value.schema {
+        None => encoder.u8(0),
+        Some(rules) => {
+            encoder.u8(1);
+            encoder.count(rules.len())?;
+            for rule in rules {
+                encode_rule(&mut encoder, rule, dictionary)?;
+            }
+        }
+    }
+    finish(encoder)
 }
 
 pub(super) fn encode_rename_table(
@@ -44,11 +68,32 @@ pub(super) fn encode_rename_table(
 }
 
 pub(super) fn encode_create_index(
-    _value: &CreateIndexOp,
+    value: &CreateIndexOp,
+    dictionary: &PinnedFieldDictionary,
 ) -> Result<Vec<u8>, SchemaMigrationCanonicalError> {
-    Err(SchemaMigrationCanonicalError::InvalidModel(
-        "canonical DDL paths require a pinned repository dictionary; numeric FieldIds cannot substitute for historical semantic names".to_owned(),
-    ))
+    if value.functional_args.is_some() {
+        return Err(SchemaMigrationCanonicalError::InvalidModel(
+            "functional_args are not admitted in the canonical encoding".to_owned(),
+        ));
+    }
+    let mut encoder = start(4);
+    encoder.str(&value.create_index)?;
+    encoder.str(&value.table)?;
+    encode_paths(&mut encoder, &value.fields, dictionary)?;
+    encoder.bool(value.unique);
+    encoder.bool(value.sorted);
+    encoder.str(&value.repo)?;
+    encode_optional_str(&mut encoder, value.index_type.as_ref())?;
+    encode_optional_str(&mut encoder, value.fts_tokenizer.as_ref())?;
+    encode_optional_str(&mut encoder, value.fts_language.as_ref())?;
+    encode_optional_str(&mut encoder, value.functional_op.as_ref())?;
+    encoder.u8(0);
+    encoder.optional_u32(value.vector_dim.as_ref())?;
+    encode_optional_str(&mut encoder, value.vector_metric.as_ref())?;
+    encode_optional_str(&mut encoder, value.vector_quantization.as_ref())?;
+    encode_paths(&mut encoder, &value.include, dictionary)?;
+    encoder.bool(value.if_not_exists);
+    finish(encoder)
 }
 
 pub(super) fn encode_rename_index(
@@ -72,27 +117,199 @@ pub(super) fn encode_rename_index(
 }
 
 pub(super) fn encode_set_schema(
-    _value: &SetTableSchemaOp,
+    value: &SetTableSchemaOp,
+    dictionary: &PinnedFieldDictionary,
 ) -> Result<Vec<u8>, SchemaMigrationCanonicalError> {
-    Err(SchemaMigrationCanonicalError::InvalidModel(
-        "canonical DDL field paths require a pinned repository dictionary; numeric FieldIds cannot substitute for historical semantic names".to_owned(),
-    ))
+    let mut encoder = start(7);
+    encoder.str(&value.set_table_schema)?;
+    encoder.str(&value.repo)?;
+    encoder.count(value.schema.len())?;
+    for rule in &value.schema {
+        encode_rule(&mut encoder, rule, dictionary)?;
+    }
+    encoder.optional_u64(value.expected_version.as_ref())?;
+    finish(encoder)
 }
 
 pub(super) fn encode_add_schema_rule(
-    _value: &AddSchemaRuleOp,
+    value: &AddSchemaRuleOp,
+    dictionary: &PinnedFieldDictionary,
 ) -> Result<Vec<u8>, SchemaMigrationCanonicalError> {
-    Err(SchemaMigrationCanonicalError::InvalidModel(
-        "canonical DDL field paths require a pinned repository dictionary; numeric FieldIds cannot substitute for historical semantic names".to_owned(),
-    ))
+    let mut encoder = start(8);
+    encoder.str(&value.add_schema_rule)?;
+    encoder.str(&value.repo)?;
+    encode_rule(&mut encoder, &value.rule, dictionary)?;
+    finish(encoder)
 }
 
 pub(super) fn encode_remove_schema_rule(
-    _value: &RemoveSchemaRuleOp,
+    value: &RemoveSchemaRuleOp,
+    dictionary: &PinnedFieldDictionary,
 ) -> Result<Vec<u8>, SchemaMigrationCanonicalError> {
-    Err(SchemaMigrationCanonicalError::InvalidModel(
-        "canonical DDL paths require a pinned repository dictionary; numeric FieldIds cannot substitute for historical semantic names".to_owned(),
-    ))
+    let mut encoder = start(9);
+    encoder.str(&value.remove_schema_rule)?;
+    encoder.str(&value.repo)?;
+    let path = dictionary.resolve_path(&value.path)?;
+    encoder.count(path.len())?;
+    for segment in path {
+        encoder.str(segment)?;
+    }
+    finish(encoder)
+}
+
+/// One canonical schema rule: paths resolve through the pinned dictionary
+/// back to their semantic spellings, so the checksum is spelling-stable.
+fn encode_rule(
+    encoder: &mut Encoder,
+    rule: &FieldRuleDto,
+    dictionary: &PinnedFieldDictionary,
+) -> Result<(), SchemaMigrationCanonicalError> {
+    let path = dictionary.resolve_path(&rule.path)?;
+    encoder.count(path.len())?;
+    for segment in path {
+        encoder.str(segment)?;
+    }
+    encoder.str(&rule.r#type)?;
+    let constraints = &rule.constraints;
+    encoder.optional_bool(constraints.required.as_ref())?;
+    encoder.optional_bool(constraints.nullable.as_ref())?;
+    encoder.optional_bool(constraints.unsigned.as_ref())?;
+    encode_num_bound(encoder, constraints.min.as_ref())?;
+    encode_num_bound(encoder, constraints.max.as_ref())?;
+    encoder.optional_u64(constraints.len.as_ref())?;
+    encoder.optional_u64(constraints.max_len.as_ref())?;
+    encoder.optional_u64(constraints.min_len.as_ref())?;
+    if constraints.one_of.is_some() {
+        return Err(SchemaMigrationCanonicalError::InvalidModel(
+            "one_of is not admitted in the canonical encoding".to_owned(),
+        ));
+    }
+    encoder.u8(0);
+    match &constraints.default {
+        None => encoder.u8(0),
+        Some(value) => {
+            encoder.u8(1);
+            encode_default_value(encoder, value, 0)?;
+        }
+    }
+    encode_optional_str(encoder, constraints.array_of.as_ref())?;
+    encode_optional_str(encoder, constraints.format.as_ref())?;
+    if constraints.scalar.is_some() || constraints.compare.is_some() {
+        return Err(SchemaMigrationCanonicalError::InvalidModel(
+            "scalar and compare constraints are not admitted in the canonical encoding".to_owned(),
+        ));
+    }
+    if constraints.foreign_key.is_some() || constraints.unique.is_some() {
+        return Err(SchemaMigrationCanonicalError::InvalidModel(
+            "foreign_key and unique constraints are not admitted in the canonical encoding"
+                .to_owned(),
+        ));
+    }
+    encoder.u8(0);
+    encoder.u8(0);
+    encoder.bool(constraints.auto_now);
+    encoder.bool(constraints.auto_now_add);
+    Ok(())
+}
+
+fn encode_num_bound(
+    encoder: &mut Encoder,
+    bound: Option<&NumDto>,
+) -> Result<(), SchemaMigrationCanonicalError> {
+    match bound {
+        None => encoder.u8(0),
+        Some(NumDto::Int(value)) => {
+            encoder.u8(1);
+            encoder.u8(0);
+            encoder.i64(*value);
+        }
+        Some(NumDto::F64(value)) => {
+            if !value.is_finite() {
+                return Err(SchemaMigrationCanonicalError::InvalidModel(
+                    "non-finite schema bound".to_owned(),
+                ));
+            }
+            encoder.u8(1);
+            encoder.u8(1);
+            encoder
+                .bytes
+                .extend_from_slice(&value.to_bits().to_be_bytes());
+        }
+    }
+    Ok(())
+}
+
+/// Literal-only canonical default: null/bool/int/float/string/binary/list.
+/// Expression, reference and navigation defaults are refused.
+fn encode_default_value(
+    encoder: &mut Encoder,
+    value: &FilterValue,
+    depth: usize,
+) -> Result<(), SchemaMigrationCanonicalError> {
+    if depth > 64 {
+        return Err(SchemaMigrationCanonicalError::InvalidModel(
+            "schema default nesting exceeds 64".to_owned(),
+        ));
+    }
+    match value {
+        FilterValue::Null => encoder.u8(0),
+        FilterValue::Bool(value) => {
+            encoder.u8(1);
+            encoder.bool(*value);
+        }
+        FilterValue::Int(value) => {
+            encoder.u8(2);
+            encoder.i64(*value);
+        }
+        FilterValue::Float(value) => {
+            if !value.is_finite() {
+                return Err(SchemaMigrationCanonicalError::InvalidModel(
+                    "non-finite schema default".to_owned(),
+                ));
+            }
+            encoder.u8(3);
+            encoder
+                .bytes
+                .extend_from_slice(&value.to_bits().to_be_bytes());
+        }
+        FilterValue::String(value) => {
+            encoder.u8(6);
+            encoder.str(value)?;
+        }
+        FilterValue::Binary(value) => {
+            encoder.u8(7);
+            encoder.bytes(value)?;
+        }
+        FilterValue::Array(values) => {
+            encoder.u8(8);
+            encoder.count(values.len())?;
+            for value in values {
+                encode_default_value(encoder, value, depth + 1)?;
+            }
+        }
+        _ => {
+            return Err(SchemaMigrationCanonicalError::InvalidModel(
+                "non-literal schema default is not admitted in the canonical encoding".to_owned(),
+            ))
+        }
+    }
+    Ok(())
+}
+
+fn encode_paths(
+    encoder: &mut Encoder,
+    paths: &[IdPath],
+    dictionary: &PinnedFieldDictionary,
+) -> Result<(), SchemaMigrationCanonicalError> {
+    encoder.count(paths.len())?;
+    for path in paths {
+        let segments = dictionary.resolve_path(path)?;
+        encoder.count(segments.len())?;
+        for segment in segments {
+            encoder.str(segment)?;
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn encode_rename_function(

@@ -1,5 +1,8 @@
 use crate::wire::schema_migration::{SchemaMigration, SchemaMigrationSet};
-use shamir_query_types::admin::types::schema_migration::SchemaMigrationFunctionDependencies;
+use shamir_query_types::admin::types::schema_migration::{
+    canonical_body_checksum_with, MigrationDictionaries, PinnedFieldDictionary,
+    SchemaMigrationFunctionDependencies,
+};
 
 const FIXTURE: &str =
     include_str!("../../../../../shamir-query-types/test-vectors/schema_migration_v1.json");
@@ -29,9 +32,20 @@ fn scope() -> std::rc::Rc<dyn crate::dict::FieldResolver> {
     std::rc::Rc::new(DdlDict)
 }
 
-/// The ops whose canonical encoders are supported: FK1 refuses DDL ops with
-/// field paths (create table/index, set/add/remove schema rule) — they need
-/// a pinned repository dictionary and cannot carry numeric FieldIds.
+/// Pinned per-repo reverse dictionary: the FNV ids the builders lowered
+/// resolve back to their semantic spellings.
+fn pinned_dictionaries() -> MigrationDictionaries {
+    let mut dictionaries = MigrationDictionaries::new();
+    dictionaries.pin(
+        "main",
+        PinnedFieldDictionary::from_pairs([(ddl_fid("a"), "a")]).unwrap(),
+    );
+    dictionaries
+}
+
+/// The full admitted op set now canonicalizes end to end: every DDL field
+/// path resolves through the pinned repository dictionary (FK1 §11), so the
+/// checksum is the historical semantic one, spelling-independent.
 fn canonical_operations() -> Vec<shamir_query_types::batch::BatchOp> {
     use crate::ddl;
     vec![
@@ -127,35 +141,32 @@ fn fixture_body_from(
 
 #[test]
 fn golden_body_and_checksum_match_independent_reference() {
-    // FK1: canonical bytes refuse the five DDL-field-path ops by design
-    // (canonical/ddl.rs:27+), so the shared fixture's full-19-op golden is
-    // unreachable. The refusal is asserted explicitly; the encodable
-    // subset stays pinned as a deterministic canonical body.
+    // FK1 §11: the full 19-op body canonicalizes through the pinned
+    // repository dictionary — DDL field paths resolve back to their
+    // semantic spellings, so the checksum stays the historical one.
+    let dictionaries = pinned_dictionaries();
     let full = SchemaMigrationSet::new(vec![fixture_body()]).unwrap();
-    match full.canonical_bytes() {
-        Err(shamir_query_types::admin::types::schema_migration::SchemaMigrationCanonicalError::
-            InvalidModel(message)) => {
-            assert!(
-                message.contains("pinned repository dictionary"),
-                "unexpected canonical refusal: {message}"
-            );
-        }
-        other => panic!("DDL-field-path ops must be refused canonically, got {other:?}"),
-    }
+    let bytes = full.canonical_bytes(&dictionaries).unwrap();
+    let rebuilt = SchemaMigrationSet::new(vec![fixture_body()]).unwrap();
+    assert_eq!(
+        bytes,
+        rebuilt.canonical_bytes(&dictionaries).unwrap(),
+        "deterministic"
+    );
+    assert_eq!(
+        hex(&full.checksums(&dictionaries).unwrap()[0]),
+        hex(&canonical_body_checksum_with(&fixture_body(), &dictionaries).unwrap()),
+        "set checksums agree with the independent canonical_body_checksum_with"
+    );
 
     let set = SchemaMigrationSet::new(vec![canonical_body_fixture()]).unwrap();
-    let bytes = set.canonical_bytes().unwrap();
-    let rebuilt = SchemaMigrationSet::new(vec![canonical_body_fixture()]).unwrap();
-    assert_eq!(bytes, rebuilt.canonical_bytes().unwrap(), "deterministic");
     assert_eq!(
-        hex(&set.checksums().unwrap()[0]),
-        hex(
-            &shamir_query_types::admin::types::schema_migration::canonical_body_checksum(
-                &canonical_body_fixture()
-            )
+        set.checksums(&dictionaries).unwrap(),
+        SchemaMigrationSet::new(vec![canonical_body_fixture()])
             .unwrap()
-        ),
-        "set checksums agree with the independent canonical_body_checksum"
+            .checksums(&dictionaries)
+            .unwrap(),
+        "encodable subset stays deterministic"
     );
     // The shared fixture stays pinned as the SEMANTIC reference: its
     // described operation variants must match the full op set we build.
