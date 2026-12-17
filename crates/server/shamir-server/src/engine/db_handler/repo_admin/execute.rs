@@ -331,7 +331,7 @@ impl ShamirDbHandler {
             for visit in
                 BatchTreeVisitor::new(&batch.queries).filter(|visit| visit.body_depth().is_none())
             {
-                let (alias, entry) = (visit.alias, visit.entry);
+                let (alias, entry) = (visit.op.0.to_string(), visit.entry);
                 if entry.op.is_admin() && !is_coarse_admin_gate_exempt(&entry.op) {
                     return crate::db_handler::db_error_response(
                         "permission_denied",
@@ -354,7 +354,7 @@ impl ShamirDbHandler {
             for visit in
                 BatchTreeVisitor::new(&batch.queries).filter(|visit| visit.body_depth().is_none())
             {
-                let (alias, entry) = (visit.alias, visit.entry);
+                let (alias, entry) = (visit.op.0.to_string(), visit.entry);
                 if matches!(entry.op, BatchOp::ApplicationSchema(_)) {
                     return crate::db_handler::db_error_response(
                         "schema_migration_follower_read_only",
@@ -688,7 +688,7 @@ impl ShamirDbHandler {
                                 // bounded server-owned text fits fixed headroom and claims only the attempted version.
                                 typed_canonical_refusal = true;
                                 crate::db_handler::db_error_response("wal_requires_reopen".to_string(), format!(
-                                        "WAL outcome indeterminate (commit_version {commit_version}); repository must be reopened"));
+                                        "WAL outcome indeterminate (commit_version {commit_version}); repository must be reopened"))
                             } else {
                                 error_response(&e)
                             }

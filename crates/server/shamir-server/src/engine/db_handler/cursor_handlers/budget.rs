@@ -1,6 +1,7 @@
 //! Byte-budget + error-shaping helpers for the cursor wire handlers.
 
 use shamir_db::query::batch::BatchError;
+use shamir_query_types::wire::{WireFault, WireFaultCode};
 
 use crate::byte_budget::{stash_guard, ByteBudgetGuard};
 use crate::db_handler::cursor_support::resolve_repo;
@@ -64,8 +65,7 @@ pub(in crate::engine::db_handler) fn error_response(e: &BatchError) -> DbRespons
         // bypass the CALLER's `max_result_size`, stay fenced by the
         // operator's cap, and are charged to the response-byte budget.
         return DbResponse::AsOfVisibilityTimeout {
-            code: "as_of_visibility_timeout".into(),
-            message: e.to_string(),
+            fault: Box::new(WireFault::code(WireFaultCode::Internal)),
             requested: *requested,
             visible_through: *visible_through,
             blocking_version: *blocking_version,

@@ -94,7 +94,7 @@ use shamir_db::engine::repo::durability_policy::DurabilityMetricsSnapshot;
 use shamir_db::engine::repo::DurabilityPolicy;
 use shamir_db::query::batch::BatchError;
 use shamir_query_types::durability::DurabilityOverride;
-use shamir_query_types::ops::write::DVal;
+use shamir_query_types::write::DVal;
 use shamir_query_types::read::{QueryRecord, ScopeTable};
 use shamir_query_types::wire::preflight::{encode_reply, BodyCodec};
 use shamir_query_types::wire::{

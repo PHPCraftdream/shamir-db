@@ -108,13 +108,13 @@ pub(crate) fn scram_superuser_refusal(session: &Session) -> Option<DbResponse> {
     if !matches!(session.origin, SessionOrigin::Scram) {
         return Some(crate::db_handler::db_error_response(
             "permission_denied",
-            "online export operations require a SCRAM session".into(),
+            "online export operations require a SCRAM session",
         ));
     }
     if !session.permissions.is_superuser {
         return Some(crate::db_handler::db_error_response(
             "permission_denied",
-            "online export operations require superuser".into(),
+            "online export operations require superuser",
         ));
     }
     None
@@ -191,7 +191,7 @@ fn form_refusal() -> Box<DbResponse> {
 pub(crate) fn not_configured_refusal() -> DbResponse {
     crate::db_handler::db_error_response(
         "online_export_not_configured",
-        "online export is not configured on this server".into(),
+        "online export is not configured on this server",
     )
 }
 

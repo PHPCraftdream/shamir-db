@@ -175,17 +175,17 @@ impl ShamirDbHandler {
             // On reject the just-opened tx (`it`) drops = RAII rollback.
             Err(TxRegistryError::TxAlreadyOpen) => crate::db_handler::db_error_response(
                 "tx_already_open",
-                "session already has an open transaction".into(),
+                "session already has an open transaction",
             ),
             // R4b-1: tx ids are minted per repo; a collision with a tx from
             // another repo fails closed (the just-opened tx drops = rollback).
             Err(TxRegistryError::TxHandleCollision) => crate::db_handler::db_error_response(
                 "tx_handle_conflict",
-                "transaction handle already in use; retry (per-repo tx id collision)".into(),
+                "transaction handle already in use; retry (per-repo tx id collision)",
             ),
             Err(_) => crate::db_handler::db_error_response(
                 "tx_error",
-                "could not register transaction".into(),
+                "could not register transaction",
             ),
             Ok(_) => DbResponse::TxOpened {
                 tx_handle: handle,
@@ -357,7 +357,7 @@ impl ShamirDbHandler {
         if batch.visibility_wait.is_some() || nested_visibility_wait {
             return crate::db_handler::db_error_response(
                 "validation",
-                "visibility_wait is commit-only; use TxCommit".into(),
+                "visibility_wait is commit-only; use TxCommit",
             );
         }
 
@@ -438,7 +438,7 @@ impl ShamirDbHandler {
             Err(_) => {
                 return crate::db_handler::db_error_response(
                     "tx_forbidden",
-                    "transaction handle does not belong to this session".into(),
+                    "transaction handle does not belong to this session",
                 )
             }
         };
@@ -448,7 +448,7 @@ impl ShamirDbHandler {
             drop(it);
             return crate::db_handler::db_error_response(
                 "tx_expired",
-                "interactive transaction exceeded its absolute lifetime".into(),
+                "interactive transaction exceeded its absolute lifetime",
             );
         }
         // Preserve wire limits: the exact remaining lifetime is passed below,
@@ -567,7 +567,7 @@ impl ShamirDbHandler {
                 Some(worker) => worker.await.unwrap_or_else(|_| {
                     crate::db_handler::db_error_response(
                         "internal_error",
-                        "cannot complete database request".into(),
+                        "cannot complete database request",
                     )
                 }),
                 // Shutdown closed worker admission; refuse instead of starting
@@ -623,7 +623,7 @@ impl ShamirDbHandler {
             Err(_) => {
                 return crate::db_handler::db_error_response(
                     "tx_forbidden",
-                    "transaction handle does not belong to this session".into(),
+                    "transaction handle does not belong to this session",
                 )
             }
         };
@@ -755,7 +755,7 @@ impl ShamirDbHandler {
             Err(_) => {
                 return crate::db_handler::db_error_response(
                     "tx_forbidden",
-                    "transaction handle does not belong to this session".into(),
+                    "transaction handle does not belong to this session",
                 )
             }
         };

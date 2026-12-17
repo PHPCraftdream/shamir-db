@@ -581,7 +581,7 @@ impl ShamirDbHandler {
             }
             Err(_) => crate::db_handler::db_error_response(
                 "cursor_error",
-                "could not register cursor".into(),
+                "could not register cursor",
             ),
         }
     }

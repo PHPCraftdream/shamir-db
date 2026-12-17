@@ -867,7 +867,7 @@ pub(super) fn cursor_registry_error_response(
         // (no filter values, credentials or token material).
         CursorRegistryError::CursorIdAlreadyOpen => crate::db_handler::db_error_response(
             "cursor_id_conflict",
-            "cursor id already open".into(),
+            "cursor id already open",
         ),
     }
 }

@@ -610,7 +610,7 @@ impl ShamirDbHandler {
             Err(canon::CanonicalOpError::Encoding(_)) => {
                 let response = crate::db_handler::db_error_response(
                     "hmac_required",
-                    "request canonical encoding failed".into(),
+                    "request canonical encoding failed",
                 );
                 return encode_reply(&response, codec)
                     .map_err(|encode_err| format!("response encode: {}", encode_err));
