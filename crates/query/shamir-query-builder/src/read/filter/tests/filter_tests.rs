@@ -810,5 +810,7 @@ fn unknown_spelling_is_a_typed_refusal_not_a_filter() {
     let mut dict = LocalFieldDictionary::new();
     dict.touch("ghost", FieldId::new(7).unwrap()).unwrap();
     assert!(crate::filter::eq(&dict, "ghost", 1_i64).is_ok());
-    assert!(dict.touch("zero", FieldId::new(0).unwrap()).is_err());
+    // FieldId 0 is not constructible at all — the typed refusal lives in
+    // the id constructor, so the dictionary never sees a zero id.
+    assert!(FieldId::new(0).is_none());
 }

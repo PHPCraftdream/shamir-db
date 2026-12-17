@@ -43,6 +43,11 @@ impl QueryMacro {
             }
         };
 
+        // FK1: the scope must be attached BEFORE any resolving method
+        // (group_by / order_by resolve through the scope during the chain);
+        // `__q_scope` is bound at the head of the generated closure.
+        chain = quote! { #chain.with_scope(::std::rc::Rc::clone(&__q_scope)) };
+
         // -- where -- (FK1: leaf filters resolve through `scope`; the whole
         // expansion runs in a fallible closure so an unresolved spelling is
         // a typed refusal, never a minted ID)
@@ -126,8 +131,7 @@ impl QueryMacro {
                 #root::query::QueryBuildError,
             > {
                 let __q_scope = ::std::rc::Rc::clone(&(#scope));
-                let __q = #chain
-                    .with_scope(::std::rc::Rc::clone(&__q_scope));
+                let __q = #chain;
                 #where_apply
                 #having_apply
                 __q.build()

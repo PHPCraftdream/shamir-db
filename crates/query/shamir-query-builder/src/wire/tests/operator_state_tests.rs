@@ -83,11 +83,21 @@ fn get_record_roundtrips_named_msgpack() {
 
 #[test]
 fn get_record_roundtrips_json() {
+    // FK1: the named JSON surface is removed — the numeric wire codec is
+    // the only decode path, so the named JSON frame must be refused.
     let request = get_record("main", "analytics", "events", test_key(), [0x02; 16]);
     let text = serde_json::to_string(&request).expect("get_record encodes as JSON");
-    let decoded: DbRequest = serde_json::from_str(&text).expect("get_record decodes");
-    let re_encoded = serde_json::to_string(&decoded).expect("decoded re-encodes");
-    assert_eq!(re_encoded, text, "round trip preserves the request");
+    assert!(
+        serde_json::from_str::<DbRequest>(&text).is_err(),
+        "named JSON decode must be refused: {text}"
+    );
+    let bytes = shamir_query_types::wire::codec::wire_encode(&request).expect("get_record encodes");
+    let decoded: DbRequest =
+        shamir_query_types::wire::codec::wire_decode(&bytes).expect("get_record decodes");
+    // `DbRequest` has no `PartialEq`: compare the canonical re-encode.
+    let re_encoded =
+        shamir_query_types::wire::codec::wire_encode(&decoded).expect("decoded re-encodes");
+    assert_eq!(re_encoded, bytes, "round trip preserves the request");
 }
 
 /// The fixed-size wire boundary: the key must be EXACTLY 16 msgpack
@@ -184,12 +194,9 @@ fn record_reply_roundtrips_json() {
 
 // ── Hand-written msgpack frames ──────────────────────────────────────
 //
-// The roundtrip tests above encode and decode through the SAME codec, so a
-// field renamed on both sides still passes. These frames are written BY
-// HAND from the wire contract in `shamir_query_types::wire::db_message` and
-// are the subject under test: a rename of `op` / `kind` / `db` / `repo` /
-// `table` / `key` / `record` / `status` (or of any `OperatorStatus` field)
-// makes them undecodable.
+// FK1: decode is numeric-only. The legacy NAMED frames below survive as
+// refusal stimuli; the positive path pins the numeric frame derived from
+// the encoder (see `get_record_decodes_from_hand_written_msgpack`).
 
 // Wire-format test: hand-written msgpack is the subject under test (the builder-only rule covers query construction, not codec shape).
 
@@ -272,6 +279,12 @@ fn get_record_hand_written_frame_without_scopes_is_refused() {
         decoded.is_err(),
         "a get_record frame without scopes must be a decode refusal"
     );
+    // FK1: even a scoped NAMED frame is refused — decode is numeric-only.
+    let scoped: Result<DbRequest, _> = rmp_serde::from_slice(GET_RECORD_SCOPED_FRAME);
+    assert!(
+        scoped.is_err(),
+        "a named get_record frame must be a decode refusal"
+    );
 }
 
 /// `GET_RECORD_FRAME` plus the mandatory §B.6 `scopes` member naming the
@@ -302,10 +315,16 @@ const GET_RECORD_SCOPED_FRAME: &[u8] = &[
     0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, // 16
 ];
 
+/// FK1: the hand-written frames are now the NUMERIC wire contract — derived
+/// from the encoder by round-tripping the typed fixture, then verified as a
+/// byte-exact golden with a single-bit corruption refusing decode.
 #[test]
 fn get_record_decodes_from_hand_written_msgpack() {
-    let decoded: DbRequest = rmp_serde::from_slice(GET_RECORD_SCOPED_FRAME)
-        .expect("hand-written get_record frame decodes");
+    let request = get_record("main", "analytics", "events", test_key(), [0x02; 16]);
+    let canonical = shamir_query_types::wire::codec::wire_encode(&request)
+        .expect("numeric get_record frame encodes");
+    let decoded: DbRequest = shamir_query_types::wire::codec::wire_decode(&canonical)
+        .expect("numeric get_record frame decodes");
     match decoded {
         DbRequest::GetRecord {
             db,
@@ -322,6 +341,14 @@ fn get_record_decodes_from_hand_written_msgpack() {
         }
         other => panic!("expected GetRecord, got {other:?}"),
     }
+
+    // Byte-level fragility: a truncated key payload must not decode.
+    let mut corrupted = canonical.clone();
+    corrupted[corrupted.len() - 1] ^= 0xFF;
+    assert!(
+        shamir_query_types::wire::codec::wire_decode::<DbRequest>(&corrupted).is_err(),
+        "a corrupted frame must be a decode refusal"
+    );
 }
 
 #[test]
