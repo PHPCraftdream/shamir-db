@@ -211,10 +211,8 @@ async fn seed_row(handler: &ShamirDbHandler) -> RecordId {
         .get(&OpSlot(0))
         .expect("insert op slot returned");
     match result.records.first() {
-        Some(QueryRecord::Inserted(record)) => {
-            record.id.expect("insert must carry the storage RecordId")
-        }
-        other => panic!("expected an Inserted write-result row, got {other:?}"),
+        Some(QueryRecord::Full(_, id)) => id.expect("insert must carry the storage RecordId"),
+        other => panic!("expected an id-keyed write-result row, got {other:?}"),
     }
 }
 
@@ -481,10 +479,8 @@ async fn replace_items_table(
         .records
         .first()
     {
-        Some(QueryRecord::Inserted(record)) => {
-            record.id.expect("insert must carry the storage RecordId")
-        }
-        other => panic!("expected an Inserted write-result row, got {other:?}"),
+        Some(QueryRecord::Full(_, id)) => id.expect("insert must carry the storage RecordId"),
+        other => panic!("expected an id-keyed write-result row, got {other:?}"),
     };
 
     // The parked read is built BEFORE this replacement, so its key must be

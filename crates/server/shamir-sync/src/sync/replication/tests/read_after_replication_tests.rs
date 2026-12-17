@@ -113,8 +113,8 @@ async fn insert_rows(
         .records
         .iter()
         .map(|record| match record {
-            QueryRecord::Inserted(record) => record.id.expect("inserted record id"),
-            other => panic!("expected inserted record, got {other:?}"),
+            QueryRecord::Full(_, id) => id.expect("inserted record id"),
+            other => panic!("expected an id-keyed write-result row, got {other:?}"),
         })
         .collect()
 }
@@ -407,8 +407,8 @@ async fn matrix(write: Write, read: Read) {
                 .records
                 .iter()
                 .map(|record| match record {
-                    QueryRecord::Inserted(record) => record.id.expect("id"),
-                    other => panic!("expected inserted record, got {other:?}"),
+                    QueryRecord::Full(_, id) => id.expect("id"),
+                    other => panic!("expected an id-keyed write-result row, got {other:?}"),
                 })
                 .collect();
             let _ = other_handle;
