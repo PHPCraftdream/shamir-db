@@ -173,7 +173,7 @@ fn encode_refuses_incomplete_snapshot_with_entries_and_cap_overflow() {
     // The caps are pinned so a later widening is a deliberate act.
     assert_eq!(dictionary_caps::INC_BYTES, 16);
     assert_eq!(dictionary_caps::MAX_NAME_BYTES, 256);
-    assert!(dictionary_caps::MAX_ENTRIES >= 1);
+    const { assert!(dictionary_caps::MAX_ENTRIES >= 1) };
 }
 
 #[test]

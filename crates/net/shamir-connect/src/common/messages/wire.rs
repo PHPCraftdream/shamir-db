@@ -532,7 +532,7 @@ impl<'de> serde::de::Visitor<'de> for SnapshotVisitor {
             ));
         }
         let mut previous = 0u64;
-        let mut names = std::collections::HashSet::new();
+        let mut names = std::collections::BTreeSet::new();
         for (id, name) in &entries {
             let id = *id;
             if id == 0 {

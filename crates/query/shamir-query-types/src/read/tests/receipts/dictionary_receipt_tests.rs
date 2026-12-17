@@ -150,7 +150,7 @@ fn receipt_refuses_short_malformed_and_kind_mismatched_payloads() {
 fn dump_entry_cap_bounds_the_decoded_vector() {
     // The cap is declared and sane; a dump table one past it would exceed
     // any real frame, so only the constant itself is pinned here.
-    assert!(MAX_REPLY_DICTIONARY_ENTRIES >= 1);
+    const { assert!(MAX_REPLY_DICTIONARY_ENTRIES >= 1) };
     let entries: Vec<(u64, String)> = (1..=4u64).map(|id| (id, format!("f{id}"))).collect();
     let receipt = DictionaryReceipt::Dump(DictionaryDumpReceipt {
         incarnation: INC,
