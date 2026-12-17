@@ -17,12 +17,12 @@ use shamir_query_builder::cursor::create_cursor;
 use shamir_query_builder::doc;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::write::insert;
-use shamir_query_types::ops::write::DVal;
 use shamir_query_types::read::FieldId;
 use shamir_query_types::read::QueryRecord;
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::DbResponse;
 use shamir_query_types::wire::WireFaultCode;
+use shamir_query_types::write::DVal;
 
 use crate::byte_budget::ByteBudget;
 use crate::db_handler::config::CursorLimitsCap;
@@ -169,8 +169,9 @@ async fn create_cursor_refuses_when_the_table_is_replaced_during_creation() {
         handler.with_create_cursor_identity_pause(Arc::clone(&reached), Arc::clone(&resume));
     let session = alice_session();
     // Rows are ID-keyed Full bodies now; resolve v through the repo
-    // dictionary (public fixture path).
-    let v = repo_scope(handler.db(), &["v"])
+    // dictionary (public fixture path). The refusal path never returns
+    // records, so the resolved id itself is unused here.
+    let _v = repo_scope(handler.db(), &["v"])
         .await
         .0
         .field("v")

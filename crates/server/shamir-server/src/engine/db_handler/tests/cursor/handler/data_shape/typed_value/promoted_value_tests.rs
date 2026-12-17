@@ -447,6 +447,7 @@ async fn list_order_by_value_now_forces_offset_mode_no_silent_drop() {
 
     let handler =
         ShamirDbHandler::new(Arc::new(shamir)).with_cursor_limits(CursorLimitsCap::UNLIMITED);
+    let seq = field_ids(&handler, &["seq"]).await.remove(0);
     let session = alice_session();
 
     let query = ordered_query(&handler, "score").await;

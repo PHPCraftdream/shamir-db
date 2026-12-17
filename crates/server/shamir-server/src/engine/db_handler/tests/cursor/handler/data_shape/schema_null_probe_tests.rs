@@ -138,6 +138,7 @@ async fn schema_typed_nullable_int_composes_with_existing_null_probe() {
 
     let handler =
         ShamirDbHandler::new(Arc::new(shamir)).with_cursor_limits(CursorLimitsCap::UNLIMITED);
+    let seq = field_ids(&handler, &["seq"]).await.remove(0);
     let session = alice_session();
 
     let query = ordered_query(&handler, "score").await;
@@ -247,6 +248,7 @@ async fn mixed_type_order_by_column_no_longer_silently_drops_rows() {
 
     let handler =
         ShamirDbHandler::new(Arc::new(shamir)).with_cursor_limits(CursorLimitsCap::UNLIMITED);
+    let seq = field_ids(&handler, &["seq"]).await.remove(0);
     let session = alice_session();
 
     let query = ordered_query(&handler, "score").await;
@@ -394,6 +396,7 @@ async fn schema_bound_after_mixed_type_data_still_falls_back_to_offset() {
 
     let handler =
         ShamirDbHandler::new(Arc::new(shamir)).with_cursor_limits(CursorLimitsCap::UNLIMITED);
+    let seq = field_ids(&handler, &["seq"]).await.remove(0);
     let session = alice_session();
 
     // Step 4: open a keyset-requesting cursor ordering by `score`.
@@ -518,6 +521,7 @@ async fn ddl_schema_on_empty_table_reaches_keyset_mode() {
 
     let handler =
         ShamirDbHandler::new(Arc::new(shamir)).with_cursor_limits(CursorLimitsCap::UNLIMITED);
+    let seq = field_ids(&handler, &["seq"]).await.remove(0);
     let session = alice_session();
 
     let query = ordered_query(&handler, "score").await;
@@ -635,6 +639,7 @@ async fn upsert_identical_rule_preserves_keyset_safe_proof() {
 
     let handler =
         ShamirDbHandler::new(Arc::new(shamir)).with_cursor_limits(CursorLimitsCap::UNLIMITED);
+    let seq = field_ids(&handler, &["seq"]).await.remove(0);
     let session = alice_session();
 
     let query = ordered_query(&handler, "score").await;

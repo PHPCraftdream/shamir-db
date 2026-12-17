@@ -20,7 +20,12 @@ async fn create_cursor_refused_while_repo_quarantined() {
     quarantine(&handler, "sub", "prof", "main").await;
 
     let query = ReadQuery::with_repo("main", "items");
-    let resp = send(&handler, &session, create_cursor_req(query, 2)).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 2).await,
+    )
+    .await;
     expect_resync_required(resp, "CreateCursor over quarantined repo");
 }
 
@@ -32,7 +37,12 @@ async fn fetch_next_fails_closed_for_cursor_created_before_quarantine() {
     let session = alice_session();
 
     let query = ReadQuery::with_repo("main", "items");
-    let resp = send(&handler, &session, create_cursor_req(query, 1)).await;
+    let resp = send(
+        &handler,
+        &session,
+        create_cursor_req(&handler, query, 1).await,
+    )
+    .await;
     let cursor_id = expect_first_page(resp);
 
     quarantine(&handler, "sub", "prof", "main").await;

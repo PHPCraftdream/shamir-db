@@ -18,10 +18,10 @@ use shamir_query_builder::cursor::{create_cursor, fetch_next};
 use shamir_query_builder::doc;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::write::insert;
-use shamir_query_types::ops::write::DVal;
 use shamir_query_types::read::QueryRecord;
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{CursorId, DbResponse, WireFaultCode};
+use shamir_query_types::write::DVal;
 
 use crate::byte_budget::ByteBudget;
 use crate::db_handler::config::CursorLimitsCap;
