@@ -48,7 +48,6 @@ tokio::task_local! {
 use shamir_connect::server::session::Session;
 use shamir_db::access::{Action, ResourcePath};
 use shamir_query_types::wire::codec::wire_encode;
-use shamir_query_types::wire::WireFaultCode;
 use shamir_query_types::wire::repl::{
     ReplRepoInfo, ReplRequest, ReplResponse, CURRENT_REPL_PROTO_VER, REPL_CAP_IDENTITY_FENCE,
 };
@@ -56,6 +55,7 @@ use shamir_query_types::wire::replicated::{
     ReplicatedChangeOp as WireChangeOp, ReplicatedEvent as WireReplicatedEvent,
     ReplicatedRecordChange as WireRecordChange,
 };
+use shamir_query_types::wire::WireFaultCode;
 use shamir_query_types::ReplicationServe;
 use shamir_sync::replication::LeaderStreamMetrics;
 
@@ -111,9 +111,9 @@ impl ShamirDbHandler {
                 // version is actually introduced.
                 if proto_ver > CURRENT_REPL_PROTO_VER {
                     return ReplResponse::Error {
-                leader_epoch: self.leader_epoch,
-                fault_code: WireFaultCode::UnsupportedOperation,
-            };
+                        leader_epoch: self.leader_epoch,
+                        fault_code: WireFaultCode::UnsupportedOperation,
+                    };
                 }
                 self.handle_hello(session, capabilities.as_deref()).await
             }
@@ -151,9 +151,9 @@ impl ShamirDbHandler {
             Ok(publications) => publications,
             Err(_) => {
                 return ReplResponse::Error {
-                leader_epoch: self.leader_epoch,
-                fault_code: WireFaultCode::Internal,
-            }
+                    leader_epoch: self.leader_epoch,
+                    fault_code: WireFaultCode::Internal,
+                }
             }
         };
         // First pass — collect the authorized (db, repo, instance) candidates
@@ -211,9 +211,9 @@ impl ShamirDbHandler {
                 Ok(false) => {}
                 Err(_) => {
                     return ReplResponse::Error {
-                leader_epoch: self.leader_epoch,
-                fault_code: WireFaultCode::Internal,
-            };
+                        leader_epoch: self.leader_epoch,
+                        fault_code: WireFaultCode::Internal,
+                    };
                 }
             }
             let current_version = self
@@ -231,27 +231,27 @@ impl ShamirDbHandler {
                 Ok(metadata) => metadata,
                 Err(_) => {
                     return ReplResponse::Error {
-                leader_epoch: self.leader_epoch,
-                fault_code: WireFaultCode::Internal,
-            };
+                        leader_epoch: self.leader_epoch,
+                        fault_code: WireFaultCode::Internal,
+                    };
                 }
             };
             let schema_digest = match live_schema(&self.db, db_name, repo_name).await {
                 Ok(digest) => digest,
                 Err(_) => {
                     return ReplResponse::Error {
-                leader_epoch: self.leader_epoch,
-                fault_code: WireFaultCode::Internal,
-            }
+                        leader_epoch: self.leader_epoch,
+                        fault_code: WireFaultCode::Internal,
+                    }
                 }
             };
             let settled_version = match instance.consistent_version().await {
                 Ok(version) => version,
                 Err(_) => {
                     return ReplResponse::Error {
-                leader_epoch: self.leader_epoch,
-                fault_code: WireFaultCode::Internal,
-            }
+                        leader_epoch: self.leader_epoch,
+                        fault_code: WireFaultCode::Internal,
+                    }
                 }
             };
             repos.push(ReplRepoInfo {
@@ -293,7 +293,12 @@ impl ShamirDbHandler {
 
         // Per-repo authorisation.
         let path = ResourcePath::store(db, repo);
-        if self.db.authorize_access(&actor, &path, Action::Read).await.is_err() {
+        if self
+            .db
+            .authorize_access(&actor, &path, Action::Read)
+            .await
+            .is_err()
+        {
             return ReplResponse::Error {
                 leader_epoch: self.leader_epoch,
                 fault_code: WireFaultCode::AccessDenied,
@@ -322,16 +327,16 @@ impl ShamirDbHandler {
         {
             Ok(true) => {
                 return ReplResponse::Error {
-                leader_epoch: self.leader_epoch,
-                fault_code: WireFaultCode::Validation,
-            };
+                    leader_epoch: self.leader_epoch,
+                    fault_code: WireFaultCode::Validation,
+                };
             }
             Ok(false) => {}
             Err(_) => {
                 return ReplResponse::Error {
-                leader_epoch: self.leader_epoch,
-                fault_code: WireFaultCode::Internal,
-            };
+                    leader_epoch: self.leader_epoch,
+                    fault_code: WireFaultCode::Internal,
+                };
             }
         }
         // S5c-X 2c: the target repo runs `completed_reseed` → the follower
@@ -363,19 +368,19 @@ impl ShamirDbHandler {
             Ok(Some(jr)) => jr,
             Ok(None) => {
                 return ReplResponse::Error {
-                leader_epoch: self.leader_epoch,
-                fault_code: WireFaultCode::AccessDenied,
-            };
+                    leader_epoch: self.leader_epoch,
+                    fault_code: WireFaultCode::AccessDenied,
+                };
             }
             Err(error) => {
                 return ReplResponse::Error {
-                leader_epoch: self.leader_epoch,
-                fault_code: if matches!(error, shamir_db::DbError::ResyncRequired { .. }) {
+                    leader_epoch: self.leader_epoch,
+                    fault_code: if matches!(error, shamir_db::DbError::ResyncRequired { .. }) {
                         WireFaultCode::Validation
                     } else {
                         WireFaultCode::Internal
                     },
-            };
+                };
             }
         };
 
@@ -388,9 +393,9 @@ impl ShamirDbHandler {
                     let deadline = Instant::now() + Duration::from_millis(u64::from(ms));
                     let Some(notify) = self.db.changelog_tail_notify(db, repo) else {
                         return ReplResponse::Error {
-                leader_epoch: self.leader_epoch,
-                fault_code: WireFaultCode::AccessDenied,
-            };
+                            leader_epoch: self.leader_epoch,
+                            fault_code: WireFaultCode::AccessDenied,
+                        };
                     };
                     #[cfg(test)]
                     let guard = shamir_test_diag::FlakeGuard::with_watchdog(
@@ -442,19 +447,22 @@ impl ShamirDbHandler {
                             Ok(shamir_db::replication_wait::PullWaitStep::Page(None))
                             | Ok(shamir_db::replication_wait::PullWaitStep::Deadline(None)) => {
                                 return ReplResponse::Error {
-                leader_epoch: self.leader_epoch,
-                fault_code: WireFaultCode::AccessDenied,
-            };
+                                    leader_epoch: self.leader_epoch,
+                                    fault_code: WireFaultCode::AccessDenied,
+                                };
                             }
                             Err(error) => {
                                 return ReplResponse::Error {
-                leader_epoch: self.leader_epoch,
-                fault_code: if matches!(error, shamir_db::DbError::ResyncRequired { .. }) {
-                        WireFaultCode::Validation
-                    } else {
-                        WireFaultCode::Internal
-                    },
-            };
+                                    leader_epoch: self.leader_epoch,
+                                    fault_code: if matches!(
+                                        error,
+                                        shamir_db::DbError::ResyncRequired { .. }
+                                    ) {
+                                        WireFaultCode::Validation
+                                    } else {
+                                        WireFaultCode::Internal
+                                    },
+                                };
                             }
                         }
                     }
@@ -493,9 +501,9 @@ impl ShamirDbHandler {
             Ok(bytes) => bytes,
             Err(_) => {
                 return ReplResponse::Error {
-                leader_epoch: self.leader_epoch,
-                fault_code: WireFaultCode::Internal,
-            };
+                    leader_epoch: self.leader_epoch,
+                    fault_code: WireFaultCode::Internal,
+                };
             }
         };
 
@@ -520,9 +528,9 @@ impl ShamirDbHandler {
             Ok(metadata) => metadata,
             Err(_) => {
                 return ReplResponse::Error {
-                leader_epoch: self.leader_epoch,
-                fault_code: WireFaultCode::Internal,
-            };
+                    leader_epoch: self.leader_epoch,
+                    fault_code: WireFaultCode::Internal,
+                };
             }
         };
 
@@ -530,9 +538,9 @@ impl ShamirDbHandler {
             Ok(digest) => digest,
             Err(_) => {
                 return ReplResponse::Error {
-                leader_epoch: self.leader_epoch,
-                fault_code: WireFaultCode::Internal,
-            }
+                    leader_epoch: self.leader_epoch,
+                    fault_code: WireFaultCode::Internal,
+                }
             }
         };
         if self.db.read_quarantine_reason(db, repo).is_some() {

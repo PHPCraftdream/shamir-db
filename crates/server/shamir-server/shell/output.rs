@@ -9,7 +9,7 @@ use std::io::{self, IsTerminal, Write};
 use serde::Serialize;
 use serde_json::{json, Value as Json};
 
-use shamir_query_types::ops::write::operand::DVal;
+use shamir_query_types::write::DVal;
 use shamir_types::types::value::QueryValue;
 
 /// Projection recursion bound; exceeding it is a typed error, not a stack

@@ -183,10 +183,9 @@ impl ShamirDbHandler {
                 "tx_handle_conflict",
                 "transaction handle already in use; retry (per-repo tx id collision)",
             ),
-            Err(_) => crate::db_handler::db_error_response(
-                "tx_error",
-                "could not register transaction",
-            ),
+            Err(_) => {
+                crate::db_handler::db_error_response("tx_error", "could not register transaction")
+            }
             Ok(_) => DbResponse::TxOpened {
                 tx_handle: handle,
                 snapshot_version,

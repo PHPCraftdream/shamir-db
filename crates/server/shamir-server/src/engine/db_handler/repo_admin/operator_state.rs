@@ -546,10 +546,7 @@ impl ShamirDbHandler {
             Ok(view) => Some(view),
             Err(e) => return db_error_response(e),
         };
-        let dval = dval_from_query_value(
-            &value,
-            interner.as_deref(),
-        );
+        let dval = dval_from_query_value(&value, interner.as_deref());
         let record = match dval {
             dv @ DVal::Map(_) => QueryRecord::Full(dv, Some(key)),
             dv => QueryRecord::Result(dv, Some(key)),
