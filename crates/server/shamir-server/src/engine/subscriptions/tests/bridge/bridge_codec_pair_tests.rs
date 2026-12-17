@@ -209,7 +209,7 @@ async fn bridge_codec_pair(fill_numeric_first: bool, deliver: DeliverMode, db_na
             assert_eq!(live.table, "users");
             assert_eq!(
                 live.value
-                    .as_deref()
+                    .as_ref()
                     .map(super::bridge_snapshot_cut_tests::dval_to_qv)
                     .and_then(|v| v.get("_id").cloned()),
                 Some(QueryValue::Str("live".into()))

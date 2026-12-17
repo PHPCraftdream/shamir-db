@@ -33,7 +33,7 @@ tls: {
 
 fn rejected(config: &Config, field: &str) {
     match config.validate() {
-        Err(ConfigError::Validation(message)) => {}
+        Err(ConfigError::Validation(_message)) => {}
         other => panic!("expected field-specific validation error for {field}: {other:?}"),
     }
 }

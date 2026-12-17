@@ -359,11 +359,10 @@ pub(super) async fn build_uniformity_handler() -> ShamirDbHandler {
         .expect("add repo must complete within the 120s bound")
         .expect("add repo");
 
+    let (resolver, scope) = repo_scope_named(&shamir, "main", &["id", "v"]).await;
     let handler = ShamirDbHandler::new(Arc::new(shamir))
         .with_cursor_limits(CursorLimitsCap::UNLIMITED)
         .with_query_limits(QueryLimitsCap::UNLIMITED);
-
-    let (resolver, scope) = repo_scope_named(&shamir, "main", &["id", "v"]).await;
     let mut b = Batch::new();
     b.id(1);
     b.scopes([scope]);

@@ -184,13 +184,21 @@ async fn storage(handler: &ShamirDbHandler) -> (Arc<RepoTxGate>, Arc<MvccStore>)
 
 async fn seed_row(handler: &ShamirDbHandler, admin: &Session, n: i64) -> RecordKey {
     let mut batch = Batch::new();
-    batch.id("ins");
-    batch.insert("i", write::insert(TABLE).rows([doc! { "n" => n }]));
+    batch.id(1);
+    let (resolver, scope) = repo_scope(handler.db()).await;
+    batch.scopes([scope]);
+    batch
+        .try_insert(
+            "i",
+            write::insert(TABLE).rows([doc! { "n" => n }]),
+            resolver.as_ref(),
+        )
+        .expect("insert builder");
     let response = wire_request(handler, admin, execute(batch.build())).await;
     let DbResponse::Batch { response } = response else {
         panic!("seed row: {response:?}");
     };
-    let id: RecordId = response.results["i"].records[0]
+    let id: RecordId = response.results[&shamir_query_types::read::OpSlot(0)].records[0]
         .get_value_str("_id")
         .expect("inserted id")
         .parse()
@@ -238,8 +246,9 @@ fn spawn_waiter(
     n: i64,
 ) -> AbortOnDropHandle<DbResponse> {
     let handler = Arc::clone(handler);
+    let request = blocked_update(&handler, n).await;
     AbortOnDropHandle::new(tokio::spawn(async move {
-        wire_request(&handler, &waiter, blocked_update(&handler, n)).await
+        wire_request(&handler, &waiter, request).await
     }))
 }
 
@@ -252,7 +261,9 @@ async fn expect_waiter_proceeds(pending: AbortOnDropHandle<DbResponse>) {
         panic!("the unblocked update must complete normally: {response:?}");
     };
     assert!(
-        response.results.contains_key("blocked"),
+        response
+            .results
+            .contains_key(&shamir_query_types::read::OpSlot(0)),
         "the unblocked update must return its results: {response:?}"
     );
 }
@@ -446,7 +457,12 @@ async fn request_in_flight_when_the_session_closes_still_releases() {
                 DbResponse::TxOpened { tx_handle, .. } => tx_handle,
                 other => panic!("pessimistic begin: {other:?}"),
             };
-            let staged = wire_request(&handler, &writer, stage_update(handle, 2, 20)).await;
+            let staged = wire_request(
+                &handler,
+                &writer,
+                stage_update(&handler, handle, 2, 20).await,
+            )
+            .await;
             assert!(
                 matches!(&staged, DbResponse::TxBatch { .. }),
                 "staged: {staged:?}"
@@ -468,7 +484,12 @@ async fn request_in_flight_when_the_session_closes_still_releases() {
                 let handler = Arc::clone(&handler);
                 let writer_owned = session(1, 1, true);
                 AbortOnDropHandle::new(tokio::spawn(async move {
-                    wire_request(&handler, &writer_owned, stage_update(handle, 1, 10)).await
+                    wire_request(
+                        &handler,
+                        &writer_owned,
+                        stage_update(&handler, handle, 1, 10).await,
+                    )
+                    .await
                 }))
             };
             tokio::time::timeout(TIMEOUT, async {

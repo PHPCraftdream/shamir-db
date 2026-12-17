@@ -147,7 +147,7 @@ pub(super) async fn build_handler(
 /// Insert the control row through the ENGINE's real `execute_as` path and
 /// return its STORAGE `RecordId` (never a payload field). The insert stays
 /// below the fixture's budget/caps: it does not go through the handler.
-
+///
 /// Resolver + wire scope fence for `app.main`, built the public way (see
 /// `handler/common.rs::repo_scope`).
 async fn repo_scope(shamir: &ShamirDb, fields: &[&str]) -> (Rc<dyn FieldResolver>, ScopeTable) {

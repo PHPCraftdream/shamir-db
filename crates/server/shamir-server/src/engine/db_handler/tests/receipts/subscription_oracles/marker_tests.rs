@@ -8,26 +8,19 @@ use std::time::Duration;
 use shamir_collections::TMap;
 use shamir_connect::common::types::{BindingMode, TransportKind};
 use shamir_connect::server::session::{Session, SessionPermissions};
-use shamir_db::types::common::new_map;
+use shamir_db::engine::table::InternerReadView;
 use shamir_db::types::value::QueryValue;
+use shamir_db::ShamirDb;
 use shamir_query_builder::batch::subscribe::Subscribe;
 use shamir_query_builder::batch::Batch;
 use shamir_query_types::batch::BatchResponse;
-use shamir_query_types::ops::write::operand::DVal;
-use shamir_query_types::ops::write::operand::DVal;
-use shamir_query_types::ops::write::operand::DVal;
-use shamir_query_types::ops::write::operand::DVal;
 use shamir_query_types::read::query_result::QueryResultValue;
-use shamir_query_types::read::query_result::QueryResultValue;
-use shamir_query_types::read::query_result::QueryResultValue;
-use shamir_query_types::read::query_result::QueryResultValue;
-use shamir_query_types::read::OpSlot;
-use shamir_query_types::read::OpSlot;
-use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::FieldId;
 use shamir_query_types::read::OpSlot;
 use shamir_query_types::read::QueryResult;
 use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::{DbResponse, CURRENT_QUERY_LANG_VERSION};
+use shamir_query_types::write::DVal;
 
 use crate::db_handler::handler::ShamirDbHandler;
 use crate::db_handler::subscribe_handler::{
@@ -48,7 +41,7 @@ fn admin_session(seed: u8) -> Session {
     )
 }
 
-fn response_with_results(entries: Vec<(&str, Option<QueryValue>)>) -> BatchResponse {
+fn response_with_results(entries: Vec<(&str, Option<QueryResultValue>)>) -> BatchResponse {
     let mut results: TMap<String, QueryResult> = Default::default();
     for (alias, value) in entries {
         results.insert(
@@ -70,12 +63,39 @@ fn response_with_results(entries: Vec<(&str, Option<QueryValue>)>) -> BatchRespo
     }
 }
 
-/// The engine's subscribe grant marker WITHOUT a subscription id.
-fn marker_without_sub() -> QueryValue {
-    let mut map = new_map();
-    map.insert("subscription_grant".to_string(), QueryValue::Bool(true));
-    map.insert("sources_count".to_string(), QueryValue::Int(1));
-    QueryValue::Map(map)
+/// The engine's subscribe grant marker WITHOUT a subscription id: a literal
+/// `Call(DVal::Map)` whose keys are repo-intered field ids (the production
+/// marker shape).
+async fn marker_without_sub(db: &ShamirDb) -> QueryResultValue {
+    let interner = repo_interview(&db).await;
+    let mut map = shamir_collections::new_map();
+    for (name, value) in [
+        ("subscription_grant", QueryValue::Bool(true)),
+        ("sources_count", QueryValue::Int(1)),
+    ] {
+        let key = interner.get_ind(name).expect("marker field interned");
+        let field = FieldId::new(key.id()).expect("nonzero field id");
+        map.insert(
+            field,
+            crate::engine::subscriptions::core::payload::dval_from_query_value(
+                &value,
+                Some(&interner),
+            ),
+        );
+    }
+    QueryResultValue::Call(DVal::Map(map))
+}
+
+/// The interner read view of the fixture's `main` repo (the same public
+/// fixture path `repo_scope` in `super::super` uses).
+async fn repo_interview(db: &ShamirDb) -> std::sync::Arc<InternerReadView> {
+    let repo = db
+        .get_db("test_db")
+        .expect("db exists")
+        .get_repo("main")
+        .expect("repo exists");
+    let mgr = repo.repo_interner().await.expect("repo interner");
+    mgr.get().await.expect("interner")
 }
 
 #[tokio::test]
@@ -86,7 +106,8 @@ async fn nested_sub_batch_subscribe_is_a_marker_never_a_live_handle() {
     inner.subscribe("inner_s", Subscribe::table("users").build());
     batch.sub_batch_no_bind("nested", inner.build());
     let request = batch.build();
-    let mut response = response_with_results(vec![("nested", Some(marker_without_sub()))]);
+    let marker = marker_without_sub(&db).await;
+    let mut response = response_with_results(vec![("nested", Some(marker))]);
     let activation = activate_subscriptions(
         ActivationRequest {
             conn: &conn,
@@ -120,9 +141,21 @@ async fn nested_sub_batch_subscribe_is_a_marker_never_a_live_handle() {
     let QueryResultValue::Call(DVal::Map(map)) = value else {
         panic!("the alias value stays the marker map");
     };
+    let sub_id = repo_interview(&db)
+        .await
+        .get_ind("sub")
+        .and_then(|key| FieldId::new(key.id()));
+    let marker_id = repo_interview(&db)
+        .await
+        .get_ind("subscription_grant")
+        .and_then(|key| FieldId::new(key.id()));
     assert!(
-        map.get("sub").is_none(),
+        sub_id.is_none() || map.get(&sub_id.unwrap()).is_none(),
         "no live subscription id is injected into a nested alias"
+    );
+    assert!(
+        map.contains_key(&marker_id.unwrap()),
+        "the nested alias keeps the subscribe marker map"
     );
 }
 
@@ -190,14 +223,19 @@ async fn tx_batch_subscribe_body() {
     let QueryResultValue::Call(DVal::Map(map)) = value else {
         panic!("the engine produced the subscribe grant marker");
     };
+    let interner = repo_interview(&db).await;
+    let fid = |name: &str| {
+        FieldId::new(interner.get_ind(name).expect("marker field interned").id())
+            .expect("nonzero field id")
+    };
     assert_eq!(
-        map.get("subscription_grant"),
-        Some(&QueryValue::Bool(true)),
+        map.get(&fid("subscription_grant")),
+        Some(&DVal::Bool(true)),
         "the marker is present"
     );
-    assert_eq!(map.get("sources_count"), Some(&QueryValue::Int(1)));
+    assert_eq!(map.get(&fid("sources_count")), Some(&DVal::Int(1)));
     assert!(
-        map.get("sub").is_none(),
+        map.get(&fid("sub")).is_none(),
         "a TxBatch marker never carries a live handle"
     );
     assert_eq!(

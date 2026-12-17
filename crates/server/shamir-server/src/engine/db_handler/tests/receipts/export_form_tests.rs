@@ -9,7 +9,7 @@ use shamir_connect::server::session::{Session, SessionPermissions};
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_query_types::batch::BatchOp;
-use shamir_query_types::filter::{FieldPath, Filter, FilterValue};
+use shamir_query_types::filter::{Filter, FilterValue};
 use shamir_query_types::read::OpSlot;
 use shamir_query_types::wire::DbResponse;
 

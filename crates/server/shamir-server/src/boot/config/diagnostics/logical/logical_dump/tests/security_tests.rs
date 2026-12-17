@@ -15,7 +15,6 @@ use zeroize::Zeroizing;
 use super::super::progress::CheckedIo;
 use super::super::projection::{resource, Projection};
 
-#[test]
 /// Plain string-keyed system-setting map (projection input is not
 /// field-intered).
 fn setting_map(owner: i64, mode: i64) -> QueryValue {

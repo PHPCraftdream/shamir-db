@@ -110,13 +110,19 @@ fn legacy_granted_value(sub_id: i64) -> QueryValue {
     QueryValue::Map(map)
 }
 
-fn response_with_results(entries: Vec<(&str, Option<QueryValue>)>) -> BatchResponse {
+fn response_with_results(entries: Vec<(&str, Option<QueryResultValue>)>) -> BatchResponse {
     let mut results: TMap<String, QueryResult> = Default::default();
     for (alias, value) in entries {
         results.insert(
             alias.to_string(),
             QueryResult {
-                value,
+                value: value.map(|v| {
+                    QueryResultValue::Call(
+                        crate::engine::subscriptions::core::payload::dval_from_query_value(
+                            &v, None,
+                        ),
+                    )
+                }),
                 ..Default::default()
             },
         );

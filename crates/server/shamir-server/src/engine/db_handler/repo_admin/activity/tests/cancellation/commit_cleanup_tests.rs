@@ -17,6 +17,7 @@ use shamir_db::ShamirDb;
 use shamir_query_builder::batch::{Batch, Isolation};
 use shamir_query_builder::{doc, filter, write};
 use shamir_query_types::batch::IsolationLevel;
+use shamir_query_types::read::OpSlot;
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use shamir_sync::durability::tx_cancel::TxParkedState;
@@ -230,8 +231,9 @@ fn spawn_waiter(
     n: i64,
 ) -> AbortOnDropHandle<DbResponse> {
     let handler = Arc::clone(handler);
+    let request = blocked_update(&scope, n);
     AbortOnDropHandle::new(tokio::spawn(async move {
-        wire(&handler, &waiter, blocked_update(&scope, n)).await
+        wire(&handler, &waiter, request).await
     }))
 }
 async fn expect_waiter_proceeds(pending: AbortOnDropHandle<DbResponse>) {
@@ -242,7 +244,7 @@ async fn expect_waiter_proceeds(pending: AbortOnDropHandle<DbResponse>) {
     let DbResponse::Batch { response } = response else {
         panic!("waiter response: {response:?}")
     };
-    assert!(response.results.contains_key("blocked"));
+    assert!(response.results.contains_key(&OpSlot(0)));
 }
 async fn wait_for_lock_release(mvcc: &MvccStore, baseline: usize) {
     tokio::time::timeout(TIMEOUT, async {
@@ -703,7 +705,7 @@ async fn begin_binds_the_repository_it_opened_on() {
 /// released through the releaser bound to the parked repository (the waiter blocked on the old
 /// store proceeds). Mutant: committing by name without the identity check lands the write in the
 /// replacement; leaking the locks on the refusal leaves the waiter blocked.
-async fn refused_after_rename(recreate: bool, expected: &str, label: &str) {
+async fn refused_after_rename(recreate: bool, _expected: &str, label: &str) {
     let guard = FlakeGuard::with_watchdog(label, TIMEOUT);
     tokio::time::timeout(TIMEOUT, async {
         let (db, handler, actor) = fixture().await;
@@ -736,7 +738,7 @@ async fn refused_after_rename(recreate: bool, expected: &str, label: &str) {
         let DbResponse::Error { fault } = wire(&handler, &owner, commit_request(id)).await else {
             panic!("a commit after the rename must be refused");
         };
-        let (_, message) = crate::db_handler::db_fault_parts(&fault);
+        let (_, _message) = crate::db_handler::db_fault_parts(&fault);
         expect_waiter_proceeds(pending).await;
         let mut read = Batch::new();
         read.query(

@@ -154,7 +154,7 @@ async fn dropped_dispatch_still_completes_the_release() {
         let writer = session(1, 1, true);
         let mut seed = Batch::new();
         let (resolver, scope) = repo_scope(db.as_ref()).await;
-        seed.scopes([scope.1.clone()]);
+        seed.scopes([scope.clone()]);
         seed.id(1);
         seed.try_insert(
             "i",
@@ -190,7 +190,7 @@ async fn dropped_dispatch_still_completes_the_release() {
             other => panic!("pessimistic begin: {other:?}"),
         };
         let mut staged = Batch::new();
-        staged.scopes([scope.1.clone()]);
+        staged.scopes([scope.clone()]);
         staged.update("staged", update_where(db.as_ref(), 1, 5).await);
         // The interactive stage is `TxExecute` carrying the tx handle; a plain
         // `Execute` would run outside the transaction and hold no record lock.
@@ -220,7 +220,7 @@ async fn dropped_dispatch_still_completes_the_release() {
         let waiter_session = session(2, 2, true);
         let mut blocked = Batch::new();
         blocked.transactional().isolation(Isolation::Pessimistic);
-        blocked.scopes([scope.1.clone()]);
+        blocked.scopes([scope.clone()]);
         blocked.update("blocked", update_where(db.as_ref(), 1, -1).await);
         let waiter = AbortOnDropHandle::new(tokio::spawn(async move {
             wire_request(&waiter_handler, &waiter_session, execute(blocked.build())).await

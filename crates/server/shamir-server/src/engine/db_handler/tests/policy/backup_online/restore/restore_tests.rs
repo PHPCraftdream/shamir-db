@@ -89,7 +89,7 @@ fn boot_probe_rows(fixture: &Fixture) -> Vec<String> {
     let mut batch = Batch::new();
     batch
         .try_query("probe", Query::with_repo("main", "rows"))
-        .map_err(|error| DbError::Internal(error.to_string()))?;
+        .expect("probe query registers");
     let response = fixture
         .runtime
         .block_on(super::fixture::bounded("restored probe read", async {

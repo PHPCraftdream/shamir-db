@@ -179,11 +179,15 @@ async fn cursor_does_not_observe_a_write_committed_after_creation() {
     // mid-scroll. This exercises the actual concurrent-write path, not a
     // pre-seeded fixture.
     let owner = Actor::User(principal64([0xAB; 16]));
+    let (resolver, scope) = repo_scope(handler.db(), &["id", "v"]).await;
     let mut b = Batch::new();
-    b.insert(
+    b.scopes([scope]);
+    b.try_insert(
         "new_row",
         insert("items").row(doc! { "id" => "k999", "v" => 999_i64 }),
-    );
+        resolver.as_ref(),
+    )
+    .expect("concurrent write insert builder");
     let write_batch = b.build();
     handler
         .db()
@@ -450,7 +454,7 @@ async fn create_cursor_rejects_asof_temporal_not_silently_downgraded() {
     .await;
     match resp {
         DbResponse::Error { fault } => {
-            let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            let (code, _message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(code, "invalid_request");
         }
         other => panic!(
@@ -526,7 +530,7 @@ async fn create_cursor_rejects_with_version_true() {
     .await;
     match resp {
         DbResponse::Error { fault } => {
-            let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            let (code, _message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(code, "invalid_request");
         }
         other => panic!(
@@ -693,7 +697,7 @@ async fn create_cursor_denies_non_owner_without_grant() {
 
     match resp {
         DbResponse::Error { fault } => {
-            let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            let (code, _message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(
                 code, "invalid_request",
                 "enforced default (0o700) must deny bob"

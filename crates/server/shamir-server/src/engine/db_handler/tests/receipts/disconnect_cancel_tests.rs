@@ -30,7 +30,7 @@ use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::dict::LocalFieldDictionary;
 use shamir_query_builder::write::{doc, Insert};
-use shamir_query_types::read::{FieldId, OpSlot};
+use shamir_query_types::read::FieldId;
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use shamir_tx::{CancelHandle, CancelState};

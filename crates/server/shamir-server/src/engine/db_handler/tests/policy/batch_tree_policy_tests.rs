@@ -280,7 +280,7 @@ async fn superuser_nested_drop_requires_correct_hmac_and_executes_body() {
     accepted(
         execute(&handler, &session, nested(destructive(Some(&tag)), 3)).await,
         "loop",
-        &["destroy"],
+        &[0],
     );
     assert!(
         db.get_table("app", "main", "items").await.is_err(),
@@ -426,7 +426,7 @@ async fn superuser_foreach_drop_requires_unresolved_template_hmac_body() {
     accepted(
         execute(&handler, &session, foreach_drop(Some(&valid))).await,
         "loop",
-        &["destroy"],
+        &[0],
     );
     assert!(db.get_table("app", "main", "items").await.is_err());
 }
