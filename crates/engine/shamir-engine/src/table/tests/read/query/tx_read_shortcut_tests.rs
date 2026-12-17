@@ -21,6 +21,7 @@ use shamir_types::record_view::RecordView;
 use shamir_types::types::common::new_map;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::InnerValue;
+use shamir_types::types::value::QueryValue;
 
 use crate::repo::RepoInstance;
 use crate::table::{TableConfig, TableManager};
@@ -174,6 +175,23 @@ async fn read(table: &TableManager, query: &ReadQuery, tx: Option<&TxContext>) -
     table.read_tx(query, &ctx, tx).await.unwrap()
 }
 
+/// Projected scalar from a local read row: slot-keyed `Projection` (wire
+/// shape) or the canonical local `Direct` document keyed by the projected
+/// field spelling.
+fn projected_int(row: &QueryRecord, field: &str) -> i64 {
+    match row {
+        QueryRecord::Projection(values, _) => match values.get(&OutputSlot(0)) {
+            Some(DVal::Int(value)) => *value,
+            other => panic!("expected strict Int at OutputSlot(0), got {other:?}"),
+        },
+        QueryRecord::Direct(qv) => match &qv[field] {
+            QueryValue::Int(value) => *value,
+            other => panic!("expected strict Int at {field:?}, got {other:?}"),
+        },
+        other => panic!("Projection or Direct row expected, got {other:?}"),
+    }
+}
+
 fn scores(result: &QueryResult) -> Vec<i64> {
     result
         .records
@@ -183,7 +201,11 @@ fn scores(result: &QueryResult) -> Vec<i64> {
                 Some(DVal::Int(score)) => *score,
                 other => panic!("expected strict Int at OutputSlot(0), got {other:?}"),
             },
-            other => panic!("slot-keyed Projection expected, got {other:?}"),
+            QueryRecord::Direct(qv) => match &qv["score"] {
+                QueryValue::Int(score) => *score,
+                other => panic!("expected strict Int at \"score\", got {other:?}"),
+            },
+            other => panic!("Projection or Direct row expected, got {other:?}"),
         })
         .collect()
 }
@@ -301,7 +323,12 @@ fn assert_oracle(result: &QueryResult, class: &str, rows: &[(RecordId, i64, bool
                 Some(&DVal::Int(answer)),
                 "{label} aggregate at OutputSlot(0)",
             ),
-            other => panic!("slot-keyed Projection expected, got {other:?}"),
+            QueryRecord::Direct(qv) => assert_eq!(
+                &qv[label],
+                &QueryValue::Int(answer),
+                "{label} aggregate keyed by the aggregate label, got {qv:?}",
+            ),
+            other => panic!("Projection or Direct row expected, got {other:?}"),
         }
     } else if matches!(class, "order" | "keyset") {
         expected.truncate(2);
@@ -718,13 +745,7 @@ async fn read_tx_resolves_interactive_overlay_projection_and_order_path() {
     let overlay_rows: Vec<_> = result
         .records
         .iter()
-        .map(|record| match record {
-            QueryRecord::Projection(values, _) => match values.get(&OutputSlot(0)) {
-                Some(DVal::Int(value)) => *value,
-                other => panic!("expected strict Int at OutputSlot(0), got {other:?}"),
-            },
-            other => panic!("slot-keyed Projection expected, got {other:?}"),
-        })
+        .map(|record| projected_int(record, "overlay_field"))
         .collect();
     assert_eq!(overlay_rows, vec![7]);
 }
@@ -752,13 +773,7 @@ async fn read_tx_interactive_overlay_filter_and_order_paths_cover_plain_and_dire
     let plain_values = plain_result
         .records
         .iter()
-        .map(|r| match r {
-            QueryRecord::Projection(values, _) => match values.get(&OutputSlot(0)) {
-                Some(DVal::Int(value)) => *value,
-                other => panic!("expected strict Int at OutputSlot(0), got {other:?}"),
-            },
-            other => panic!("slot-keyed Projection expected, got {other:?}"),
-        })
+        .map(|r| projected_int(r, "overlay_field"))
         .collect::<Vec<_>>();
     let mut plain_values = plain_values;
     plain_values.sort_unstable();
@@ -790,13 +805,7 @@ async fn read_tx_interactive_overlay_filter_and_order_paths_cover_plain_and_dire
         let values = result
             .records
             .iter()
-            .map(|r| match r {
-                QueryRecord::Projection(values, _) => match values.get(&OutputSlot(0)) {
-                    Some(DVal::Int(value)) => *value,
-                    other => panic!("expected strict Int at OutputSlot(0), got {other:?}"),
-                },
-                other => panic!("slot-keyed Projection expected, got {other:?}"),
-            })
+            .map(|r| projected_int(r, "overlay_field"))
             .collect::<Vec<_>>();
         assert_eq!(values, expected);
     }
@@ -830,13 +839,7 @@ async fn read_tx_snapshot_keyset_filter_resolves_overlay_field() {
         result
             .records
             .iter()
-            .map(|record| match record {
-                QueryRecord::Projection(values, _) => match values.get(&OutputSlot(0)) {
-                    Some(DVal::Int(value)) => *value,
-                    other => panic!("expected strict Int at OutputSlot(0), got {other:?}"),
-                },
-                other => panic!("slot-keyed Projection expected, got {other:?}"),
-            })
+            .map(|record| projected_int(record, "overlay_rank"))
             .collect::<Vec<_>>(),
         vec![17]
     );

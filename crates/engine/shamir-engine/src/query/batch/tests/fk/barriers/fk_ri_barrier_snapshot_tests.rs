@@ -66,7 +66,10 @@ async fn explicit_snapshot_restrict_race_closed_via_ri_barrier() {
     )
     .unwrap();
     *resolver.writer.lock().await = Some(InjectedWriter {
-        req: wb.build(),
+        req: {
+            wb.scopes([wire_scope.clone()]);
+            wb.build()
+        },
         resolver: TxTestResolver { repo: repo.clone() },
     });
 
@@ -311,7 +314,10 @@ async fn run_explicit_snapshot_delete_race(action: FkAction, writer_parent_id: i
     )
     .unwrap();
     *resolver.writer.lock().await = Some(InjectedWriter {
-        req: wb.build(),
+        req: {
+            wb.scopes([wire_scope.clone()]);
+            wb.build()
+        },
         resolver: TxTestResolver { repo: repo.clone() },
     });
 
@@ -473,7 +479,10 @@ async fn explicit_snapshot_on_update_race_closed_via_ri_barrier() {
     )
     .unwrap();
     *resolver.writer.lock().await = Some(InjectedWriter {
-        req: wb.build(),
+        req: {
+            wb.scopes([wire_scope.clone()]);
+            wb.build()
+        },
         resolver: TxTestResolver { repo: repo.clone() },
     });
 

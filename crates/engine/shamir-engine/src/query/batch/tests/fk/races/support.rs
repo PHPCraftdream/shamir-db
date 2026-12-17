@@ -523,7 +523,7 @@ pub(super) async fn read_first_i64(
     field: &str,
 ) -> Option<i64> {
     let (scope, ids) = make_scope(resolver, table, &[field]).await;
-    let _wire_scope = test_repo_scope(
+    let wire_scope = test_repo_scope(
         &resolver.db.get_repo(&resolver.repo).expect("fixture repo"),
         "main",
     )
@@ -532,7 +532,10 @@ pub(super) async fn read_first_i64(
     b.id(9998);
     b.try_query("q", Query::from(table).with_scope(Rc::clone(&scope)))
         .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope]);
+        b.build()
+    };
     let resp = execute_batch(&req, resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -552,7 +555,7 @@ pub(super) async fn seed_parent(
     scope: &dyn FieldResolver,
     id: i64,
 ) {
-    let _wire_scope = test_repo_scope(
+    let wire_scope = test_repo_scope(
         &resolver.db.get_repo(&resolver.repo).expect("fixture repo"),
         "main",
     )
@@ -565,9 +568,19 @@ pub(super) async fn seed_parent(
         scope,
     )
     .unwrap();
-    execute_batch(&b.build(), resolver, None, None, Actor::System, "test")
-        .await
-        .unwrap();
+    execute_batch(
+        &{
+            b.scopes([wire_scope]);
+            b.build()
+        },
+        resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await
+    .unwrap();
 }
 
 /// Arm the injected concurrent writer: an autocommit insert of a NEW child
@@ -615,7 +628,7 @@ pub(super) async fn rekey_parent(
     from: i64,
     to: i64,
 ) -> Result<crate::query::batch::BatchResponse, crate::query::batch::BatchError> {
-    let _wire_scope = test_repo_scope(
+    let wire_scope = test_repo_scope(
         &resolver.db.get_repo(&resolver.repo).expect("fixture repo"),
         "main",
     )
@@ -630,7 +643,18 @@ pub(super) async fn rekey_parent(
             .scoped(Rc::clone(scope)),
     )
     .unwrap();
-    execute_batch(&b.build(), resolver, None, None, Actor::System, "test").await
+    execute_batch(
+        &{
+            b.scopes([wire_scope]);
+            b.build()
+        },
+        resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await
 }
 
 /// Assert the cache role-flags for an `on_delete = NoAction, on_update != NoAction`
