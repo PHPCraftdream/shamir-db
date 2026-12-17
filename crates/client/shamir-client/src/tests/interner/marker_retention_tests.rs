@@ -55,7 +55,7 @@ use shamir_query_builder::dict::{DictError, FieldResolver};
 use shamir_query_builder::val::{col, func, param, qref, NavStepInput};
 use shamir_query_builder::write::{Doc, Insert};
 use shamir_query_types::batch::{BatchOp, BatchRequest, BatchResponse};
-use shamir_query_types::filter::{Filter, FilterValue};
+use shamir_query_types::filter::{Cond, Filter, FilterExpr, FilterValue};
 use shamir_query_types::read::{
     FieldId, FieldTarget, IdPath, OpSlot, QueryRecord, QueryResult, ReadQuery, Select, Temporal,
 };

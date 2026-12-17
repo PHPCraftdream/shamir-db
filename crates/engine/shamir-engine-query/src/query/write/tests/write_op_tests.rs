@@ -331,7 +331,7 @@ fn test_update_select_serializes_without_optional_fields() {
         expected_version: None,
     };
     // No `fields` key is set when returning_fields was not called.
-    let sel = op.select.expect("returning present");
+    let sel = op.select.clone().expect("returning present");
     assert!(sel.fields.is_none());
     assert_eq!(sel.return_mode, UpdateReturnMode::Changed);
     // The optional fields member is absent on the wire.
