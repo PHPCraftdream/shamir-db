@@ -65,7 +65,8 @@ fn validate_dump_entries<E: de::Error>(
     }
     let mut previous = 0u64;
     let mut names = TSet::default();
-    for (id, name) in entries {
+    for (id, name) in &entries {
+        let id = *id;
         if id == 0 {
             return Err(invalid("dictionary entry id must be nonzero (member 3)"));
         }
@@ -143,7 +144,7 @@ struct InternerDumpVisitor;
 impl<'de> Visitor<'de> for InternerDumpVisitor {
     type Value = InternerDumpOp;
 
-    fn expecting(&self, f: &mut serde::de::Formatter<'_>) -> core::fmt::Result {
+    fn expecting(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str("op-60 dump payload {0:repo, 1:since?, 2:Inc?}")
     }
 
@@ -222,7 +223,7 @@ struct InternerTouchVisitor;
 impl<'de> Visitor<'de> for InternerTouchVisitor {
     type Value = InternerTouchOp;
 
-    fn expecting(&self, f: &mut serde::de::Formatter<'_>) -> core::fmt::Result {
+    fn expecting(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str("op-61 touch payload {0:repo, 1:[name…], 2:Inc}")
     }
 
@@ -399,7 +400,7 @@ enum PayloadOwned {
 impl<'de> Visitor<'de> for DictionaryReceiptVisitor {
     type Value = DictionaryReceipt;
 
-    fn expecting(&self, f: &mut serde::de::Formatter<'_>) -> core::fmt::Result {
+    fn expecting(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str("reply record 21 {0:60|61, 1:Inc, 2:W|high, 3:entries|ids}")
     }
 
@@ -491,7 +492,7 @@ impl<'de> DeserializeSeed<'de> for DumpEntriesSeed {
         impl<'de> Visitor<'de> for EntriesVisitor {
             type Value = Vec<(u64, String)>;
 
-            fn expecting(&self, f: &mut serde::de::Formatter<'_>) -> core::fmt::Result {
+            fn expecting(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
                 f.write_str("an array of [F, name] pairs")
             }
 
@@ -518,7 +519,7 @@ impl<'de> DeserializeSeed<'de> for TouchIdsSeed {
         impl<'de> Visitor<'de> for IdsVisitor {
             type Value = Vec<u64>;
 
-            fn expecting(&self, f: &mut serde::de::Formatter<'_>) -> core::fmt::Result {
+            fn expecting(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
                 f.write_str("an array of field ids")
             }
 
@@ -549,7 +550,7 @@ struct UnsignedMemberVisitor;
 impl<'de> Visitor<'de> for UnsignedMemberVisitor {
     type Value = UnsignedMember;
 
-    fn expecting(&self, f: &mut serde::de::Formatter<'_>) -> core::fmt::Result {
+    fn expecting(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str("an unsigned numeric member key")
     }
 

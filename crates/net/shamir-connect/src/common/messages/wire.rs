@@ -469,7 +469,7 @@ impl<'de> serde::de::Visitor<'de> for SnapshotVisitor {
         let mut entries = None;
         while let Some(key) = map.next_key::<SnapshotMember>()? {
             macro_rules! once {
-                ($slot:ident, $member:literal, $ty:ty) => {
+                ($slot:ident, $member:literal, $ty:ty) => {{
                     if $slot.is_some() {
                         return Err(DeError::custom(concat!(
                             "duplicate dictionary snapshot member ",
@@ -477,7 +477,7 @@ impl<'de> serde::de::Visitor<'de> for SnapshotVisitor {
                         )));
                     }
                     $slot = Some(map.next_value::<$ty>()?);
-                };
+                }};
             }
             match key.0 {
                 0 => once!(database, "0 (database)", String),

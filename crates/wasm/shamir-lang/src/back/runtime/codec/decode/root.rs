@@ -119,6 +119,14 @@ pub(super) fn mem32(offset: u32) -> MemArg {
     }
 }
 
+pub(super) fn mem64(offset: u32) -> MemArg {
+    MemArg {
+        offset: u64::from(offset),
+        align: 3,
+        memory_index: 0,
+    }
+}
+
 pub(super) fn byte_mem() -> MemArg {
     MemArg {
         offset: 0,
