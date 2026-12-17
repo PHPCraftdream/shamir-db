@@ -66,10 +66,10 @@ fn named_body_codec_is_refused_for_every_reply_sample() {
     let optional = OptionalDto { note: None };
 
     let failures: Vec<String> = [
-        parity_mismatch("DbResponse::Error", &error),
-        parity_mismatch("DbResponse::Pong", &pong),
-        parity_mismatch("DbResponse::Batch", &batch),
-        parity_mismatch("OptionalDto", &optional),
+        named_refusal_mismatch("DbResponse::Error", &error),
+        named_refusal_mismatch("DbResponse::Pong", &pong),
+        named_refusal_mismatch("DbResponse::Batch", &batch),
+        named_refusal_mismatch("OptionalDto", &optional),
     ]
     .into_iter()
     .flatten()

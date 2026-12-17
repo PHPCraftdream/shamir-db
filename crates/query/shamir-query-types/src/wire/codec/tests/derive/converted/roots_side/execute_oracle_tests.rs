@@ -641,7 +641,7 @@ fn execute_complex_read_insert_frame_matches_numeric_bytes() {
     let mut failures = Vec::new();
     for (name, bytes) in [
         ("production", wire_encode(&value).unwrap()),
-        ("fixture", numeric),
+        ("fixture", numeric.clone()),
     ] {
         match wire_decode::<DbRequest>(&bytes) {
             Ok(DbRequest::Execute {
@@ -750,7 +750,7 @@ fn execute_where_filter_frame_matches_full_numeric_and_named_bytes() {
     let numeric = frame_b_numeric();
     for (name, bytes) in [
         ("production", wire_encode(&value).unwrap()),
-        ("fixture", numeric),
+        ("fixture", numeric.clone()),
     ] {
         match wire_decode::<DbRequest>(&bytes) {
             Ok(DbRequest::Execute { batch, .. }) => {
@@ -811,7 +811,7 @@ fn execute_when_filter_frame_matches_full_numeric_and_named_bytes() {
     let numeric = frame_c_numeric();
     for (name, bytes) in [
         ("production", wire_encode(&value).unwrap()),
-        ("fixture", numeric),
+        ("fixture", numeric.clone()),
     ] {
         match wire_decode::<DbRequest>(&bytes) {
             Ok(DbRequest::Execute { batch, .. }) => {

@@ -46,7 +46,7 @@ fn builders_preserve_absent_null_and_expression_inputs_on_both_wires() {
             select::agg_fn_of("median", val::col(s(), "v").expect("field resolved"), 0),
         ),
     ] {
-        for item in [absent, null, expression.clone()] {
+        for item in [absent.clone(), null.clone(), expression.clone()] {
             let bytes = shamir_query_types::wire::codec::wire_encode(&item).unwrap();
             let decoded: SelectItem = shamir_query_types::wire::codec::wire_decode(&bytes).unwrap();
             assert_eq!(decoded, item);

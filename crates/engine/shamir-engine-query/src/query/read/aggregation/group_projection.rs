@@ -491,6 +491,7 @@ pub(in crate::query::read) fn path_spellings(
             interner
                 .get_str(&InternerKey::new(id.get()))
                 .ok_or_else(|| DbError::Validation("field_not_registered".into()))?
+                .to_string()
         };
         out.push_str(&spelling);
     }
