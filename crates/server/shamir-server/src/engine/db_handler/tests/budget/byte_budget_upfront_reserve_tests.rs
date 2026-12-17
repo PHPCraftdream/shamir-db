@@ -93,7 +93,7 @@ async fn build_handler(
             b.try_insert(
                 format!("i{i}"),
                 insert("items").row(doc! { "id" => format!("k{i}"), "pad" => padding.clone() }),
-                &dict,
+                &dict(),
             )
             .expect("seed insert registers");
         }

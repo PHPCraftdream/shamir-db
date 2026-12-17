@@ -285,7 +285,7 @@ async fn insert_row_and_get_storage_id(handler: &ShamirDbHandler, payload_id: &s
 fn expect_error(resp: DbResponse, code: &str, context: &str) {
     match resp {
         DbResponse::Error { ref fault } => {
-            assert_eq!(crate::db_handler::db_fault_label(&fault), code, "{context}")
+            assert_eq!(crate::db_handler::db_fault_label(fault), code, "{context}")
         }
         other => panic!("{context}: expected error code '{code}', got {other:?}"),
     }
@@ -578,7 +578,7 @@ async fn get_record_denied_when_database_read_denied() {
 #[tokio::test]
 async fn get_record_denied_when_table_read_denied() {
     let handler = build_handler(QueryLimitsCap::UNLIMITED).await;
-    let inc = repo_inc(&handler, "main").await;
+    let _inc = repo_inc(&handler, "main").await;
     open_db_and_store_only(&handler, 0o777).await;
     let bob = bob_session();
 

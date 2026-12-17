@@ -28,6 +28,8 @@ use crate::db_handler::subscribe_handler::{
 use crate::db_handler::tests::handlers::subscribe_handler_tests::sub_db_with_cap;
 use crate::subscriptions::SubscriptionRegistry;
 
+use super::projected_reply_walk::remap_slots;
+
 fn admin_session(seed: u8) -> Session {
     Session::new(
         [seed; 16],

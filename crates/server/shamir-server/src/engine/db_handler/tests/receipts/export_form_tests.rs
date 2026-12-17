@@ -10,7 +10,7 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_query_types::batch::BatchOp;
 use shamir_query_types::filter::{Filter, FilterValue};
-use shamir_query_types::read::{FieldId, FieldTarget, OpSlot};
+use shamir_query_types::read::{FieldId, FieldTarget, IdPath, OpSlot};
 use shamir_query_types::wire::DbResponse;
 
 use crate::db_handler::export_gate::{export_dispatch, ExportDispatch};
@@ -81,7 +81,10 @@ fn a_when_guard_on_the_export_entry_is_refused() {
     batch.when(
         &export,
         Filter::Eq {
-            field: FieldTarget::Field(FieldId::new(1).expect("nonzero field id")),
+            field: FieldTarget::Source(
+                IdPath::new(vec![FieldId::new(1).expect("nonzero field id")])
+                    .expect("nonempty path"),
+            ),
             value: FilterValue::Bool(true),
         },
     );

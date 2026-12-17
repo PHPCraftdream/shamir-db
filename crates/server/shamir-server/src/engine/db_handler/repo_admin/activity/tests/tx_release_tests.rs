@@ -850,7 +850,7 @@ async fn denied_commit_releases_record_locks() {
             )
             .await;
             assert!(
-                matches!(&denied, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "access_denied"),
+                matches!(&denied, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(fault) == "access_denied"),
                 "the commit must be refused before the pipeline: {denied:?}"
             );
             guard.mark("commit refused before the pipeline took the context");

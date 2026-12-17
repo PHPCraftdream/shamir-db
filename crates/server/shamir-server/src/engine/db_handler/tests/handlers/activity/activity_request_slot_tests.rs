@@ -421,7 +421,7 @@ fn real_write_is_refused_before_side_effect_when_session_is_saturated() {
             .await;
         match refused {
             DbResponse::Error { fault } => {
-                let (code, message) = crate::db_handler::db_fault_parts(&fault);
+                let (code, _message) = crate::db_handler::db_fault_parts(&fault);
                 assert_eq!(code, "invalid_request", "expected the fixed busy code");
             }
             _ => panic!("a saturated session's write must be refused"),

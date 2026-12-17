@@ -338,7 +338,7 @@ async fn cancel_as_owner(
     let (gate, mvcc) = storage(fixture).await;
     let keys = [seed(fixture, 1).await];
     let older = hold(&mvcc, &gate, &keys).await;
-    let request = blocked_update(&fixture, 1, false).await;
+    let request = blocked_update(fixture, 1, false).await;
     let mut pending = fixture.start(Arc::clone(target), request);
     let id = fixture
         .waiting(

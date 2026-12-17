@@ -354,7 +354,8 @@ fn activity_privacy_no_literals_or_credentials() {
                     max_result_size: 4096,
                     ..BatchLimits::default()
                 },
-            ),
+            )
+            .await,
         };
         let write_bytes = wire_encode(&write_req).expect("encode write");
         // Contrast control, taken BEFORE the bytes move into the future:

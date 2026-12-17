@@ -156,7 +156,7 @@ async fn executor_ping_returns_pong_and_malformed_bytes_are_400() {
     assert!(matches!(malformed.status, ExecStatus::BadRequest));
     assert!(matches!(
         response(&malformed),
-        shamir_query_types::wire::DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "invalid_request"
+        shamir_query_types::wire::DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(fault) == "invalid_request"
     ));
     // Raw text is not a named body: its first byte (`s`, 0x73) is a bare
     // unsigned id, so the root sniff classifies it NUMERIC, the strict numeric
@@ -171,7 +171,7 @@ async fn executor_ping_returns_pong_and_malformed_bytes_are_400() {
     assert!(matches!(
         wire_decode::<shamir_query_types::wire::DbResponse>(&raw_text.body)
             .expect("numeric error reply"),
-        shamir_query_types::wire::DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "invalid_request"
+        shamir_query_types::wire::DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(fault) == "invalid_request"
     ));
 }
 
@@ -442,7 +442,7 @@ async fn executor_denies_rest_scope_requests_before_native_dispatch_or_audit() {
         let outcome = executor.execute(&grant, request(&request_value)).await;
         assert!(matches!(outcome.status, ExecStatus::Forbidden));
         assert!(
-            matches!(response(&outcome), shamir_query_types::wire::DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == code && crate::db_handler::db_fault_parts(&fault).1 == code)
+            matches!(response(&outcome), shamir_query_types::wire::DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(fault) == code && crate::db_handler::db_fault_parts(fault).1 == code)
         );
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         assert_eq!(audit.0.lock().expect("audit entries").len(), baseline);
@@ -543,7 +543,7 @@ async fn executor_denies_rest_scope_requests_before_native_dispatch_or_audit() {
         let outcome = executor.execute(&grant, request(&request_value)).await;
         assert!(matches!(outcome.status, ExecStatus::Forbidden));
         assert!(
-            matches!(response(&outcome), shamir_query_types::wire::DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == code && crate::db_handler::db_fault_parts(&fault).1 == code)
+            matches!(response(&outcome), shamir_query_types::wire::DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(fault) == code && crate::db_handler::db_fault_parts(fault).1 == code)
         );
         assert_eq!(outcome.retry_after_secs, None);
         assert!(outcome.hold.is_none());

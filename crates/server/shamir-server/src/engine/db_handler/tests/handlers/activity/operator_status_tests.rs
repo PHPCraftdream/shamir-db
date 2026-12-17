@@ -130,7 +130,7 @@ async fn send(handler: &ShamirDbHandler, session: &Session, req: DbRequest) -> D
 fn expect_error(resp: DbResponse, code: &str, context: &str) {
     match resp {
         DbResponse::Error { ref fault } => {
-            assert_eq!(crate::db_handler::db_fault_label(&fault), code, "{context}")
+            assert_eq!(crate::db_handler::db_fault_label(fault), code, "{context}")
         }
         other => panic!("{context}: expected error code '{code}', got {other:?}"),
     }

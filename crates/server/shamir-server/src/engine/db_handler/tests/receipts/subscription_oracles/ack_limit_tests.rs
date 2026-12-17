@@ -17,11 +17,12 @@ use shamir_db::types::value::QueryValue;
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::subscribe::Subscribe;
 use shamir_query_builder::batch::Batch;
+use shamir_query_builder::dict::LocalFieldDictionary;
 use shamir_query_builder::doc;
 use shamir_query_builder::write::insert;
 use shamir_query_types::batch::{BatchRequest, BatchResponse};
 use shamir_query_types::read::query_result::QueryResultValue;
-use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::FieldId;
 use shamir_query_types::read::QueryResult;
 use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::DbResponse;
@@ -73,6 +74,14 @@ async fn sub_db_with_push(
         extensions: Some(registry.clone() as Arc<dyn std::any::Any + Send + Sync>),
     };
     (db, registry, conn)
+}
+
+/// Dictionary for the `users` fixture write (`_id`).
+fn write_dict() -> LocalFieldDictionary {
+    let mut dict = LocalFieldDictionary::new();
+    dict.touch("_id", FieldId::new(1).expect("nonzero field id"))
+        .expect("dictionary touch");
+    dict
 }
 
 fn subscribe_batch() -> BatchRequest {
@@ -186,7 +195,13 @@ async fn ack_at_the_exact_measured_limit_is_accepted_gate_released_slot_stays() 
     let mut pushed = Box::pin(sink.pushed.notified());
     pushed.as_mut().enable();
     let mut write = Batch::new();
-    write.insert("i", insert("users").row(doc! { "_id" => "k1" }));
+    write
+        .try_insert(
+            "i",
+            insert("users").row(doc! { "_id" => "k1" }),
+            &write_dict(),
+        )
+        .expect("matching write registers");
     db.execute_as(Actor::System, "test_db", &write.build())
         .await
         .expect("matching write");

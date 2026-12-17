@@ -64,7 +64,7 @@ async fn visibility_wire_authorization_overrides_and_legacy_gate() {
     )
     .await;
     assert!(
-        matches!(denied, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "access_denied")
+        matches!(denied, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(fault) == "access_denied")
     );
     assert!(matches!(
         send(

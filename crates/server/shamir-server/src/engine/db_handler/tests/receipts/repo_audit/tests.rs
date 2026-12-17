@@ -190,7 +190,7 @@ async fn successful_alter_is_audited_before_a_later_batch_failure() {
     batch.after(&later, &alter);
     let response = send(&handler, &session, batch.build()).await;
     assert!(
-        matches!(response, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "invalid_request")
+        matches!(response, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(fault) == "invalid_request")
     );
     assert_eq!(appender.0.lock().len(), 1);
 }

@@ -212,7 +212,7 @@ fn variant_filter(kind: FilterKind, resolver: &dyn FieldResolver) -> Filter {
 async fn live_scope(
     shamir: &ShamirDb,
     fields: &[&str],
-) -> (std::sync::Arc<dyn FieldResolver>, ScopeTable) {
+) -> (std::sync::Arc<dyn FieldResolver + Send + Sync>, ScopeTable) {
     let db = shamir.get_db("app").expect("db exists");
     let repo = db.get_repo("main").expect("repo exists");
     let permit = repo.write_domain().admit().await.expect("write admission");
@@ -332,7 +332,7 @@ struct FanoutFixture {
     writer_conn: ConnectionServices,
     n: usize,
     /// Live dictionary resolver for the repo (builds the writer's inserts).
-    resolver: std::sync::Arc<dyn FieldResolver>,
+    resolver: std::sync::Arc<dyn FieldResolver + Send + Sync>,
     /// Live scope fence carried by every writer batch.
     scope: ScopeTable,
     /// `true` for the `$in`-filter variant, whose inserted `body` values

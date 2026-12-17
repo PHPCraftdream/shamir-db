@@ -231,13 +231,14 @@ async fn concurrent_cas_via_real_server_exactly_one_wins() {
     let client_a = setup_client.clone();
     let client_b = setup_client.clone();
 
+    let filter_a = counter_filter.clone();
     let task_a = tokio::spawn(async move {
         let mut b = Batch::new();
         b.id(3);
         b.try_update(
             "ua",
             update("kv")
-                .where_(counter_filter.clone())
+                .where_(filter_a)
                 .set(doc! { "val" => 100 })
                 .expected_version(v0),
         )
@@ -358,13 +359,14 @@ async fn concurrent_cas_via_real_server_exactly_one_wins() {
     let client_c = setup_client.clone();
     let client_d = setup_client.clone();
 
+    let filter_c = plain_filter.clone();
     let task_c = tokio::spawn(async move {
         let mut b = Batch::new();
         b.id(6);
         b.try_update(
             "uc",
             update("kv")
-                .where_(plain_filter.clone())
+                .where_(filter_c)
                 .set(doc! { "val" => 300 })
                 .expected_version(v2),
         )

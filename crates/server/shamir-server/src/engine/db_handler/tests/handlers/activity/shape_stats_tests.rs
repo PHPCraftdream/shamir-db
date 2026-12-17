@@ -624,7 +624,7 @@ fn shape_stats_limits_order_and_typed_refusals() {
         // `limit: 0` is a typed form refusal.
         assert!(matches!(
             send(&handler, &manager, &list_req(DB, REPO, Some(0))).await,
-            DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "invalid_request"
+            DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(fault) == "invalid_request"
         ));
 
         // Unknown repository / database keep the existing stable codes.

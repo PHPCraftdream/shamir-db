@@ -170,7 +170,7 @@ impl Fixture {
 
     pub(crate) fn assert_error(response: DbResponse, expected: &str) {
         assert!(
-            matches!(&response, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == expected),
+            matches!(&response, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(fault) == expected),
             "expected {expected}: {response:?}"
         );
     }

@@ -393,7 +393,7 @@ async fn tx_execute_still_rejects_commit_only_options_without_consuming_handle()
         )
         .await;
         assert!(
-            matches!(response, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "validation")
+            matches!(response, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(fault) == "validation")
         );
         assert!(!handler.tx_registry().is_empty());
         assert_eq!(gate.version_allocation_high_water_mark(), 0);

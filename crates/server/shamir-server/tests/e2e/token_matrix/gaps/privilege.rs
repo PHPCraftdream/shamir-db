@@ -362,13 +362,13 @@ async fn metadata_scope_rules_are_observed_over_sockets() {
         if let Some(code) = denial_code {
             assert_eq!(status, 403, "{label}");
             assert!(
-                matches!(response, shamir_query_types::wire::DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(&fault) == code),
+                matches!(response, shamir_query_types::wire::DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(fault) == code),
                 "{label}"
             );
         } else {
             assert_eq!(status, 200, "{label}");
             assert!(
-                !matches!(response, shamir_query_types::wire::DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(&fault).starts_with("token_")),
+                !matches!(response, shamir_query_types::wire::DbResponse::Error { ref fault } if shamir_server::db_handler::db_fault_label(fault).starts_with("token_")),
                 "{label}"
             );
         }

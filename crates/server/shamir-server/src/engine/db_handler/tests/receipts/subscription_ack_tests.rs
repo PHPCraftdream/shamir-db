@@ -34,7 +34,8 @@ use crate::db_handler::tests::handlers::subscribe_handler_tests::{
 };
 use crate::subscriptions::SubscriptionRegistry;
 
-use super::subscription_oracles::projected_reply_walk::{remap_slots, walk};
+use super::subscription_oracles::projected_reply_walk as walk;
+use super::subscription_oracles::projected_reply_walk::remap_slots;
 
 fn admin_session(seed: u8) -> Session {
     Session::new(

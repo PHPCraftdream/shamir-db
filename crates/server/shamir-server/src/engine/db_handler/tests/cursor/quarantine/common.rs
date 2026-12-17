@@ -630,7 +630,7 @@ pub(super) async fn insert_row_and_get_storage_id(
 pub(super) fn expect_error(resp: DbResponse, code: &str, context: &str) {
     match resp {
         DbResponse::Error { ref fault } => {
-            assert_eq!(crate::db_handler::db_fault_label(&fault), code, "{context}")
+            assert_eq!(crate::db_handler::db_fault_label(fault), code, "{context}")
         }
         other => panic!("{context}: expected error code '{code}', got {other:?}"),
     }

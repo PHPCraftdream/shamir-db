@@ -246,7 +246,7 @@ async fn handler_rejects_unknown_batch_key_as_invalid_request() {
         .expect("malformed request returns DbResponse::Error");
     let response: DbResponse = wire_decode(&response).expect("decode error response");
     assert!(
-        matches!(&response, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "invalid_request" && crate::db_handler::db_fault_parts(&fault).1.contains("13"))
+        matches!(&response, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(fault) == "invalid_request" && crate::db_handler::db_fault_parts(fault).1.contains("13"))
     );
     assert_eq!(handler.decoded_request_count(), 0);
 }
@@ -292,7 +292,7 @@ async fn named_ping_is_refused_by_numeric_entrance() {
         .expect("named ping refusal returns numeric error");
     let decoded: DbResponse = wire_decode(&response).expect("refusal uses numeric wire");
     assert!(
-        matches!(&decoded, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "invalid_request" && crate::db_handler::db_fault_parts(&fault).1.contains("numeric request required"))
+        matches!(&decoded, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(fault) == "invalid_request" && crate::db_handler::db_fault_parts(fault).1.contains("numeric request required"))
     );
     assert_eq!(handler.decoded_request_count(), 0);
 }
@@ -342,7 +342,7 @@ async fn numeric_unknown_identifier_replies_numeric_invalid_request() {
         .expect("decode failure still returns an error body");
     let decoded: DbResponse = wire_decode(&response).expect("the failure reply is numeric-encoded");
     assert!(
-        matches!(&decoded, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "invalid_request"),
+        matches!(&decoded, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(fault) == "invalid_request"),
         "unknown numeric id must be invalid_request, got {decoded:?}"
     );
     assert_eq!(handler.decoded_request_count(), 0);
@@ -363,7 +363,7 @@ async fn unclassifiable_body_replies_numeric_invalid_request() {
         .expect("sniff failure still returns an error body");
     let decoded: DbResponse = wire_decode(&response).expect("the failure reply is numeric-encoded");
     assert!(
-        matches!(&decoded, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "invalid_request"),
+        matches!(&decoded, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(fault) == "invalid_request"),
         "unclassifiable body must be numeric invalid_request, got {decoded:?}"
     );
     assert_eq!(handler.decoded_request_count(), 0);
@@ -392,7 +392,7 @@ async fn named_body_is_refused_by_numeric_entrance() {
         .expect("named request refusal returns an error body");
     let decoded: DbResponse = wire_decode(&response).expect("numeric refusal response");
     assert!(
-        matches!(&decoded, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "invalid_request" && crate::db_handler::db_fault_parts(&fault).1.contains("numeric request required"))
+        matches!(&decoded, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(fault) == "invalid_request" && crate::db_handler::db_fault_parts(fault).1.contains("numeric request required"))
     );
     assert_eq!(handler.decoded_request_count(), 0);
 }
