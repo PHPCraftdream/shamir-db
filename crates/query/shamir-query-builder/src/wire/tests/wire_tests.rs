@@ -99,16 +99,20 @@ fn batch_wire_shape_is_slot_keyed_and_id_lowered() {
         )
         .unwrap();
 
-    let bytes = shamir_query_types::wire::codec::wire_encode(&batch.build()).unwrap();
-    let qv: shamir_types::types::value::QueryValue =
+    let built = batch.build();
+    let bytes = shamir_query_types::wire::codec::wire_encode(&built).unwrap();
+    let back: shamir_query_types::batch::BatchRequest =
         shamir_query_types::wire::codec::wire_decode(&bytes).unwrap();
 
-    // Queries travel as a slot-keyed map: alias "u" is slot "0" on the wire.
-    let queries = qv.get("queries").expect("queries key");
-    assert!(queries.get("0").is_some(), "slot '0' entry must be present");
+    // Queries travel slot-keyed: alias "u" is OpSlot(0) on the wire.
     assert!(
-        queries.get("u").is_none(),
-        "aliases are presentation-only and must not travel"
+        back.queries
+            .contains_key(&shamir_query_types::batch::OpSlot(0)),
+        "slot 0 entry must be present"
+    );
+    assert_eq!(
+        back.queries[&shamir_query_types::batch::OpSlot(0)],
+        built.queries[&shamir_query_types::batch::OpSlot(0)]
     );
     // The WHERE field is lowered to the numeric dictionary id, not the
     // textual spelling.
@@ -189,16 +193,13 @@ fn read_query_to_query_value() {
         .where_eq("done", false)
         .build()
         .unwrap();
-    let qv = rq.to_query_value().unwrap();
-
-    let from = qv.get("from").expect("from key");
-    let targets_tasks = from.as_str() == Some("tasks")
-        || from
-            .get("table")
-            .and_then(|t| t.as_str())
-            .map(|s| s == "tasks")
-            .unwrap_or(false);
-    assert!(targets_tasks, "unexpected `from`: {from:?}");
+    // FK1: the named QueryValue projection is removed; the numeric wire
+    // codec is the only surface. Assert the same `from` through it.
+    let bytes = rq.to_msgpack().unwrap();
+    let back: shamir_query_types::read::ReadQuery =
+        shamir_query_types::wire::codec::wire_decode(&bytes).unwrap();
+    assert_eq!(back.from.table, "tasks", "unexpected `from`: {back:?}");
+    assert_eq!(back, rq);
 }
 
 #[test]

@@ -748,19 +748,10 @@ fn test_group_by_having() {
 
 #[test]
 fn test_having_without_group_by() {
-    // Edge case: having without group_by fields still creates GroupBy.
-    let rq = q("t").having(fgt("cnt", 5)).build().unwrap();
-    assert_wire(
-        rq,
-        ReadQuery::new("t").group_by(GroupBy {
-            fields: Vec::new(),
-            having: Some(Filter::Gt {
-                field: src(&["cnt"]),
-                value: feqv(5_i64),
-            }),
-            output_slots: Vec::new(),
-        }),
-    );
+    // Edge case: having without group_by is a typed refusal (the engine
+    // contract requires GROUP BY for HAVING; nothing is silently created).
+    let err = q("t").having(fgt("cnt", 5)).build().unwrap_err();
+    assert_eq!(err, QueryBuildError::HavingWithoutGroupBy);
 }
 
 // ── order_by ───────────────────────────────────────────────────────

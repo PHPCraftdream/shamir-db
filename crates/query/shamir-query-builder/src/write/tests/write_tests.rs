@@ -329,12 +329,13 @@ fn insert_row_idmsgpack_wire() {
     assert_eq!(op.records_idmsgpack[1].as_ref(), raw.as_slice());
 
     // Serializes as msgpack bin (0xc4), not seq-of-u8; round-trips equal.
-    let bytes = rmp_serde::to_vec_named(&op).unwrap();
+    // FK1: InsertOp travels only under the numeric wire codec.
+    let bytes = shamir_query_types::wire::codec::wire_encode(&op).unwrap();
     assert!(
         bytes.contains(&0xc4),
         "idmsgpack must serialize as bin8: {bytes:x?}"
     );
-    let back: InsertOp = rmp_serde::from_slice(&bytes).unwrap();
+    let back: InsertOp = shamir_query_types::wire::codec::wire_decode(&bytes).unwrap();
     assert_eq!(op, back);
 }
 
@@ -350,11 +351,19 @@ fn insert_no_idmsgpack_absent_in_wire() {
         on_conflict: None,
     };
     assert!(op.records_idmsgpack.is_empty());
-    let bytes = rmp_serde::to_vec_named(&op).unwrap();
-    let j: serde_json::Value = rmp_serde::from_slice(&bytes).unwrap();
-    assert!(
-        j.get("records_idmsgpack").is_none(),
-        "must be absent when empty"
+    // FK1: absence travels as a skipped key under the numeric wire codec;
+    // a nil placeholder would decode to Some(..) or fail strict decode.
+    let bytes = shamir_query_types::wire::codec::wire_encode(&op).unwrap();
+    let back: InsertOp = shamir_query_types::wire::codec::wire_decode(&bytes).unwrap();
+    assert!(back.records_idmsgpack.is_empty(), "must decode as absent");
+    let mut with_row = op.clone();
+    with_row.records_idmsgpack = vec![shamir_query_types::write::ByteBuf::from(vec![
+        0x81, 0x01, 0x02,
+    ])];
+    let with_row_bytes = shamir_query_types::wire::codec::wire_encode(&with_row).unwrap();
+    assert_ne!(
+        bytes, with_row_bytes,
+        "an empty record list must not encode identically to a populated one"
     );
 }
 
