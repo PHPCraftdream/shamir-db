@@ -2,9 +2,10 @@
 //! exact bytes, and hostile/short/oversize payloads with typed
 //! member-id errors (field-id-wire §B, dictionary delivery §2).
 
+use crate::admin::types::interner_ops::MAX_REPLY_DICTIONARY_ENTRIES;
 use crate::admin::{
     DictionaryDumpReceipt, DictionaryReceipt, DictionaryTouchReceipt, InternerDumpOp,
-    InternerTouchOp, MAX_REPLY_DICTIONARY_ENTRIES,
+    InternerTouchOp,
 };
 use crate::wire::codec::{wire_decode, wire_encode};
 

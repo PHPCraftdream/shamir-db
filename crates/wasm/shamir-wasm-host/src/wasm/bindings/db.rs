@@ -315,17 +315,19 @@ pub(in crate::wasm) fn host_db_dictionary(
         let repo = caller.data().repo.clone();
         let gateway = db.ok_or_else(|| no_gateway("db_dictionary"))?;
 
-        if let Some(snapshot) = caller.data().dictionary_snapshot.get() {
-            return write_out_buf(&mut caller, out_ptr, out_cap, snapshot);
+        if let Some(snapshot) = caller.data().dictionary_snapshot.get().cloned() {
+            return write_out_buf(&mut caller, out_ptr, out_cap, &snapshot);
         }
         match gateway.dictionary(&repo).await {
             Ok(payload) => {
                 let snapshot = Arc::new(payload);
-                let cached = caller
-                    .data()
-                    .dictionary_snapshot
-                    .get_or_init(|| Arc::clone(&snapshot));
-                write_out_buf(&mut caller, out_ptr, out_cap, cached)
+                let cached = Arc::clone(
+                    caller
+                        .data()
+                        .dictionary_snapshot
+                        .get_or_init(|| Arc::clone(&snapshot)),
+                );
+                write_out_buf(&mut caller, out_ptr, out_cap, &cached)
             }
             Err(e) => write_out_buf(
                 &mut caller,

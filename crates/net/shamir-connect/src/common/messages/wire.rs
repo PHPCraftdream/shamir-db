@@ -533,7 +533,8 @@ impl<'de> serde::de::Visitor<'de> for SnapshotVisitor {
         }
         let mut previous = 0u64;
         let mut names = std::collections::HashSet::new();
-        for (id, name) in entries {
+        for (id, name) in &entries {
+            let id = *id;
             if id == 0 {
                 return Err(DeError::custom(
                     "dictionary snapshot member 5: entry id must be nonzero",

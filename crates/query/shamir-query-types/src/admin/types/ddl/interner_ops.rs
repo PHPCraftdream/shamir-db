@@ -462,7 +462,7 @@ impl<'de> Visitor<'de> for DictionaryReceiptVisitor {
                         "dictionary touch reply exceeds the per-request id cap (member 3)",
                     ));
                 }
-                if ids.iter().any(|&id| id == 0) {
+                if ids.contains(&0) {
                     return Err(invalid(
                         "dictionary touch reply ids must be nonzero (member 3)",
                     ));
