@@ -721,7 +721,7 @@ pub(super) async fn exercise_native_group(harness: &Harness, guard: &FlakeGuard)
     assert_eq!(headers.split_whitespace().nth(1), Some("403"), "{headers}");
     assert!(matches!(
         shamir_query_types::wire::codec::wire_decode::<DbResponse>(&body).expect("REST-only denial body"),
-        DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
+        DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::AccessDenied
     ));
     guard.mark("rest-only token ws denied 403 token_channel_denied");
     native_error_matrix(harness, &token).await;

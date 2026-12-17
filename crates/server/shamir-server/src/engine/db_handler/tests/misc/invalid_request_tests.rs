@@ -12,10 +12,11 @@ use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::query::Query;
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
-use shamir_query_types::wire::{DbRequest, DbResponse};
+use shamir_query_types::wire::{DbRequest, DbResponse, WireFault, WireFaultCode};
 use std::sync::Arc;
 
 use crate::db_handler::handler::ShamirDbHandler;
+use crate::db_handler::{db_fault_label, fault_code};
 use crate::version::CURRENT_QUERY_LANG_VERSION;
 
 fn session() -> Session {
@@ -393,4 +394,95 @@ async fn named_body_is_refused_by_numeric_entrance() {
         "named encode refusal must name the numeric codec, got {err}"
     );
     assert_eq!(handler.decoded_request_count(), 0);
+}
+
+/// Every code's primary label folds back to the same code (FK1 §15): the
+/// `fault_code` table and the inverse `db_fault_label` table are consistent.
+#[test]
+fn fault_code_round_trips_every_primary_label() {
+    let codes = [
+        WireFaultCode::InvalidRequest,
+        WireFaultCode::UnknownFieldId,
+        WireFaultCode::DictionaryMismatch,
+        WireFaultCode::AccessDenied,
+        WireFaultCode::InternerQuotaExceeded,
+        WireFaultCode::BadSlot,
+        WireFaultCode::Validation,
+        WireFaultCode::UniqueViolation,
+        WireFaultCode::FkViolation,
+        WireFaultCode::UnsupportedOperation,
+        WireFaultCode::Internal,
+        WireFaultCode::ConflictingBinding,
+        WireFaultCode::MissingBinding,
+        WireFaultCode::AmbiguousOutput,
+    ];
+    for code in codes {
+        let label = db_fault_label(&WireFault::code(code));
+        assert_eq!(fault_code(&label), code, "label {label:?} lost its code");
+    }
+}
+
+/// Evidenced legacy classifications land on their intended codes.
+#[test]
+fn fault_code_maps_evidenced_labels_to_intended_codes() {
+    let denials = [
+        "access_denied",
+        "permission_denied",
+        "auth_failed",
+        "denied_repo",
+        "hmac_required",
+        "hmac_mismatch",
+        "tx_forbidden",
+        "read_only_replica",
+        "token_database_denied",
+        "token_read_only",
+        "token_plaintext_write_denied",
+        "token_request_denied",
+        "token_channel_denied",
+        "token_browser_session",
+        "token_self_service_disabled",
+    ];
+    for label in denials {
+        assert_eq!(
+            fault_code(label),
+            WireFaultCode::AccessDenied,
+            "authz denial {label:?} misclassified"
+        );
+    }
+    assert_eq!(
+        fault_code("not_supported"),
+        WireFaultCode::UnsupportedOperation
+    );
+    assert_eq!(
+        fault_code("online_export_not_configured"),
+        WireFaultCode::UnsupportedOperation
+    );
+    // The namespace has no not-found, conflict or capacity variant: these
+    // keep the fixed safe-code fold.
+    let safe = [
+        "token_not_found",
+        "token_ttl_invalid",
+        "token_label_exists",
+        "token_limit_reached",
+        "tx_not_found",
+        "tx_expired",
+        "server_busy",
+        "result_too_large",
+        "unknown_table",
+        "unsupported_query_version",
+    ];
+    for label in safe {
+        assert_eq!(
+            fault_code(label),
+            WireFaultCode::InvalidRequest,
+            "safe fold {label:?} drifted"
+        );
+    }
+    assert_eq!(fault_code("validation"), WireFaultCode::Validation);
+    assert_eq!(
+        fault_code("unique_violation"),
+        WireFaultCode::UniqueViolation
+    );
+    assert_eq!(fault_code("fk_violation"), WireFaultCode::FkViolation);
+    assert_eq!(fault_code("internal_error"), WireFaultCode::Internal);
 }
