@@ -71,7 +71,6 @@ async fn rename_populated_survives_cold_restart() {
         let mut b = Batch::new();
         b.id(1);
         b.create_repo("cr", ddl::create_repo("main").tables(["users"]));
-        let scope = crate::scope_util::field_scope(&shamir, "appdb", "main", &["name"]).await;
         shamir
             .execute(
                 "appdb",
@@ -79,6 +78,9 @@ async fn rename_populated_survives_cold_restart() {
             )
             .await
             .unwrap();
+        // The repo handle must exist before interning fields and stamping
+        // the wire scope, so this runs after the create_repo batch lands.
+        let scope = crate::scope_util::field_scope(&shamir, "appdb", "main", &["name"]).await;
 
         // Insert 3 rows.
         for name in ["Alice", "Bob", "Carol"] {

@@ -227,9 +227,11 @@ async fn mixed_native_and_wasm_validators_both_fire_and_accumulate() {
         .await;
     assert!(resp.is_err(), "write should be rejected");
     let err = resp.unwrap_err().to_string();
+    // FK1 numeric fault display: guest code strings no longer surface; the
+    // wasm validator's rejection renders as the numeric validation code.
     assert!(
-        err.contains("wasm_err"),
-        "wasm validator error must be present, got: {err}"
+        err.contains("Validator rejected") && err.contains(": 6"),
+        "wasm validator rejection must render the numeric code, got: {err}"
     );
 
     // Row must NOT be persisted.
@@ -538,9 +540,12 @@ async fn parity_native_and_wasm_validator_same_rule() {
             )
             .await;
         assert!(wasm_resp.is_err(), "wasm reject must block");
+        // FK1 numeric fault display: both validators fold to the same
+        // numeric validation code (guest code strings no longer surface).
+        let wasm_err = wasm_resp.unwrap_err().to_string();
         assert!(
-            wasm_resp.unwrap_err().to_string().contains("same_rule"),
-            "wasm validator must produce the same error code as the native equivalent"
+            wasm_err.contains("Validator rejected") && wasm_err.contains(": 6"),
+            "wasm validator must produce the same numeric fault code as the native equivalent, got: {wasm_err}"
         );
     }
 }
