@@ -344,7 +344,8 @@ fn get_record_decodes_from_hand_written_msgpack() {
 
     // Byte-level fragility: a truncated key payload must not decode.
     let mut corrupted = canonical.clone();
-    corrupted[corrupted.len() - 1] ^= 0xFF;
+    let last = corrupted.len() - 1;
+    corrupted[last] ^= 0xFF;
     assert!(
         shamir_query_types::wire::codec::wire_decode::<DbRequest>(&corrupted).is_err(),
         "a corrupted frame must be a decode refusal"

@@ -9,6 +9,9 @@ fn alter_repo_batch_op_roundtrips_and_classifies_as_write() {
         alter_repo: "main".to_string(),
         durability: Some(DurabilityOverride {
             wal_commit: Some(WalCommitTier::Synced),
+            wal_retention_max_bytes: None,
+            on_wal_retention_exceeded: None,
+            replication_serve: None,
         }),
     });
     let bytes = wire_encode(&op).expect("encode alter_repo batch op");

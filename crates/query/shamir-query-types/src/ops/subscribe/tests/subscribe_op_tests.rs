@@ -1,4 +1,3 @@
-use shamir_types::mpack;
 use shamir_types::types::value::QueryValue;
 
 use crate::batch::BatchOp;
