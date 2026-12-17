@@ -782,10 +782,11 @@ pub fn depth_wire(n: u32) -> Vec<u8> {
 }
 
 /// Compact VALID request (a real DTO encoding) with a tiny body: empty
-/// `queries`, no `return_only`, empty `interner_epochs`. Because those
-/// later fields are empty, the wire ENDS with the `result_encoding` string
-/// ("name"), so that string has ZERO bytes after it — a rewritten declared
-/// length of 1 exceeds the remaining bytes and fits even str8's u8 width.
+/// `queries`, no `return_only`; the retired tombstone members 11/12
+/// (`interner_epochs`/`result_encoding`, design FK1 §B) are never emitted
+/// by the numeric encoder, so the wire ends on the `limits` map — the
+/// rewritten declared length of 1 exceeds the remaining bytes and fits
+/// even str8's u8 width.
 pub fn compact_seed() -> Vec<u8> {
     let mut batch = seed_batch();
     batch.queries = shamir_collections::new_map();
