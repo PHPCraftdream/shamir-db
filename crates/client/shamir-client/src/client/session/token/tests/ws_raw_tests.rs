@@ -246,15 +246,6 @@ fn named_pong_body() -> Vec<u8> {
 fn numeric_pong_body() -> Vec<u8> {
     vec![0x00]
 }
-
-fn named_ping_envelope() -> Vec<u8> {
-    let body = rmp_serde::to_vec_named(&DbRequest::Ping).expect("named ping body");
-    let mut out = vec![0x94, 0x00, 0xc4, 32];
-    out.extend_from_slice(&[0u8; 32]);
-    out.extend_from_slice(&[0x01, 0xc4, body.len() as u8]);
-    out.extend_from_slice(&body);
-    out
-}
 fn numeric_ping_envelope() -> Vec<u8> {
     let mut out = vec![0x94, 0x00, 0xc4, 32];
     out.extend_from_slice(&[0u8; 32]);
@@ -274,15 +265,15 @@ async fn reply(server: &mut WebSocketStream<DuplexStream>, rid: u32, body: &[u8]
 
 #[tokio::test]
 async fn named_ping_ws_message_bytes_are_exact() {
-    let (client, mut server) = ws_client(BodyCodec::Named).await;
+    let (client, mut server) = ws_client(BodyCodec::Numeric).await;
     let pinger = Arc::clone(&client);
     let ping = tokio::spawn(async move { pinger.ping().await });
 
     let message = next_binary(&mut server).await;
-    assert_eq!(message.len(), 48);
-    assert_eq!(message, named_ping_envelope());
+    assert_eq!(message.len(), 40);
+    assert_eq!(message, numeric_ping_envelope());
 
-    reply(&mut server, 1, &named_pong_body()).await;
+    reply(&mut server, 1, &numeric_pong_body()).await;
     let pong = tokio::time::timeout(STEP, ping)
         .await
         .expect("ping resolves")
@@ -395,11 +386,14 @@ async fn numeric_batch_frame_bytes_pin() {
     assert!(matches!(response, DbResponse::Batch { .. }));
 }
 
-/// A Named reply decodes to `Pong` under BOTH session codecs, and a Numeric
-/// reply does too: the reply decoder is the shared sniffing one
-/// (`decode_db_response`), independent of the request codec selection.
+/// A Numeric reply decodes to `Pong` under BOTH session codecs; a named
+/// `Pong` frame — a retired stimulus — is refused by the strict reader,
+/// which is independent of the request codec selection (§14).
 #[tokio::test]
 async fn reply_bodies_decode_under_both_session_codecs() {
+    // The strict reader accepts only the numeric body; a named `Pong`
+    // frame is refused under both session codecs (§14 removed the named
+    // surface, so the retired stimulus must fail closed).
     for codec in [BodyCodec::Named, BodyCodec::Numeric] {
         let (client, mut server) = ws_client(codec).await;
         let pinger = Arc::clone(&client);
@@ -409,9 +403,11 @@ async fn reply_bodies_decode_under_both_session_codecs() {
         let pong = tokio::time::timeout(STEP, ping)
             .await
             .expect("named reply resolves")
-            .expect("task joins")
-            .expect("decodes");
-        assert!(matches!(pong, DbResponse::Pong), "codec {codec:?}");
+            .expect("task joins");
+        assert!(
+            matches!(pong, Err(crate::error::ClientError::Decode(_))),
+            "codec {codec:?}: named body refused"
+        );
 
         let (client, mut server) = ws_client(codec).await;
         let pinger = Arc::clone(&client);
@@ -494,10 +490,7 @@ async fn admin_requests_refused_before_encoding_under_both_codecs() {
         assert_eq!(decoded.request_id, Some(1), "codec {codec:?}: request id");
         assert_eq!(decoded.req, expected_body, "codec {codec:?}: Ping body");
 
-        let body = match codec {
-            BodyCodec::Named => named_pong_body(),
-            BodyCodec::Numeric => numeric_pong_body(),
-        };
+        let body = numeric_pong_body();
         let mut response = vec![0x93, 0x01, 0x01, 0xc4, body.len() as u8];
         response.extend_from_slice(&body);
         tokio::time::timeout(STEP, to_client.write_all(&frame(&response)))

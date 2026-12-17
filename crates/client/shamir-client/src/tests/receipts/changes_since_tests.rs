@@ -5,6 +5,7 @@
 use shamir_query_types::admin::{ChangesSinceOp, ChangesSinceResponse};
 use shamir_query_types::batch::{BatchOp, BatchRequest, ResultEncoding};
 use shamir_query_types::read::{OpSlot, TypedReplyDto};
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_types::types::common::TMap;
 use shamir_types::types::value::QueryValue;
@@ -55,8 +56,8 @@ fn changes_since_cursor_survives_the_wire_losslessly() {
         db: "db".into(),
         batch: request,
     };
-    let bytes = rmp_serde::to_vec_named(&wire).unwrap();
-    let decoded: DbRequest = rmp_serde::from_slice(&bytes).unwrap();
+    let bytes = wire_encode(&wire).unwrap();
+    let decoded: DbRequest = wire_decode(&bytes).unwrap();
     let DbRequest::Execute { batch, .. } = decoded else {
         panic!("wrong request: {decoded:?}");
     };
@@ -70,8 +71,8 @@ fn changes_since_cursor_survives_the_wire_losslessly() {
 }
 
 fn payload(response: &ChangesSinceResponse) -> QueryValue {
-    let bytes = rmp_serde::to_vec_named(response).unwrap();
-    rmp_serde::from_slice(&bytes).unwrap()
+    let bytes = wire_encode(response).unwrap();
+    wire_decode(&bytes).unwrap()
 }
 
 fn typed_batch_response(typed: &ChangesSinceResponse) -> shamir_query_types::batch::BatchResponse {

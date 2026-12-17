@@ -186,10 +186,11 @@ async fn execute_with_receipts_sends_one_implicit_execute_and_extracts() {
         Some(VisibilityWait::Bounded { timeout_ms: 0 })
     );
     assert!(!batch.transactional, "never flipped transactional");
-    // Interner section 1: the core advertised epochs on the sent request.
+    // Interner section 1: the ambient epoch channel is tombstoned (§B3) —
+    // the sent request carries NO epochs.
     assert!(
-        !batch.interner_epochs.is_empty(),
-        "interner-epoch advertisement must run in the core"
+        batch.interner_epochs.is_empty(),
+        "the retired interner_epochs member must never reappear on the wire"
     );
     drop(sent);
     // Interner section 2: the delta was merged into the registry.
