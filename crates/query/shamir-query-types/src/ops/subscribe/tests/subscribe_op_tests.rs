@@ -80,9 +80,12 @@ fn batch_op_subscribe_discriminator() {
 
 #[test]
 fn batch_op_unsubscribe_discriminator() {
-    let v = mpack!({"unsubscribe": 99_i64});
-    let op: BatchOp = from_qv(v);
-    assert!(matches!(op, BatchOp::Unsubscribe(_)));
+    // Typed request DTO; numeric round-trip (the named surface is removed).
+    let op = BatchOp::Unsubscribe(UnsubscribeOp { unsubscribe: 99 });
+    let bytes = wire_encode(&op).unwrap();
+    let back: BatchOp = wire_decode(&bytes).unwrap();
+    assert!(matches!(back, BatchOp::Unsubscribe(_)));
+    assert_eq!(back, op);
 }
 
 #[test]

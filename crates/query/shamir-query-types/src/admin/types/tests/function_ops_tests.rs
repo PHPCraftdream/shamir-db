@@ -202,61 +202,69 @@ fn create_function_without_lang_and_optimize_omits_them() {
 
 #[test]
 fn batch_op_picks_the_variant_for_each_new_key() {
+    // Typed request DTOs (the named JSON surface is removed); the wire
+    // parity claim is now a numeric round-trip equality.
     let cases = [
-        json!({
-            "describe_function": "my_fn"
+        BatchOp::DescribeFunction(DescribeFunctionOp {
+            describe_function: "my_fn".to_string(),
         }),
-        json!({
-            "export_function": "my_fn"
+        BatchOp::ExportFunction(ExportFunctionOp {
+            export_function: "my_fn".to_string(),
         }),
-        json!({
-            "check_function": {
-                "wasm": "AGFzbQ=="
-            }
+        BatchOp::CheckFunction(CheckFunctionOp {
+            check_function: crate::admin::CheckFunctionSpec {
+                lang: None,
+                wasm: Some("AGFzbQ==".to_string()),
+                source: None,
+                optimize: None,
+            },
         }),
-        json!({
-            "alter_function": "my_fn",
-            "optimize": "now"
+        BatchOp::AlterFunction(AlterFunctionOp {
+            alter_function: "my_fn".to_string(),
+            optimize: "now".to_string(),
         }),
     ];
-    for wire in cases {
-        let op: BatchOp = serde_json::from_value(wire.clone()).expect("decode batch op");
-        let key = wire.as_object().unwrap().keys().next().unwrap().as_str();
+    for op in cases {
+        let bytes = wire_encode(&op).expect("encode batch op");
+        let back: BatchOp = wire_decode(&bytes).expect("decode batch op");
+        assert_eq!(back, op);
         let matched = matches!(
-            (&op, key),
-            (BatchOp::DescribeFunction(_), "describe_function")
-                | (BatchOp::ExportFunction(_), "export_function")
-                | (BatchOp::CheckFunction(_), "check_function")
-                | (BatchOp::AlterFunction(_), "alter_function")
+            (&op,),
+            (BatchOp::DescribeFunction(_),)
+                | (BatchOp::ExportFunction(_),)
+                | (BatchOp::CheckFunction(_),)
+                | (BatchOp::AlterFunction(_),)
         );
-        assert!(matched, "wrong variant for {wire}");
-        assert_eq!(serde_json::to_value(&op).expect("encode batch op"), wire);
+        assert!(matched, "wrong variant for {op:?}");
     }
 }
 
 #[test]
 fn new_function_ops_classify_write_and_admin() {
-    let read_like = [
-        json!({
-            "describe_function": "my_fn"
+    // Typed request DTOs (the named JSON surface is removed).
+    for op in [
+        BatchOp::DescribeFunction(DescribeFunctionOp {
+            describe_function: "my_fn".to_string(),
         }),
-        json!({
-            "export_function": "my_fn"
+        BatchOp::ExportFunction(ExportFunctionOp {
+            export_function: "my_fn".to_string(),
         }),
-        json!({
-            "check_function": {}
+        BatchOp::CheckFunction(CheckFunctionOp {
+            check_function: crate::admin::CheckFunctionSpec {
+                lang: None,
+                wasm: None,
+                source: None,
+                optimize: None,
+            },
         }),
-    ];
-    for wire in read_like {
-        let op: BatchOp = serde_json::from_value(wire).expect("decode batch op");
+    ] {
         assert!(op.is_admin());
         assert!(!op.is_write());
     }
-    let alter: BatchOp = serde_json::from_value(json!({
-        "alter_function": "my_fn",
-        "optimize": "now"
-    }))
-    .expect("decode alter_function");
+    let alter: BatchOp = BatchOp::AlterFunction(AlterFunctionOp {
+        alter_function: "my_fn".to_string(),
+        optimize: "now".to_string(),
+    });
     assert!(alter.is_admin());
     assert!(alter.is_write());
 }

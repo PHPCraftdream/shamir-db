@@ -5388,6 +5388,14 @@
       {
        "name": "rename",
        "value": "for_each"
+      },
+      {
+       "name": "serialize_with",
+       "value": "reject_nested_scopes_ser"
+      },
+      {
+       "name": "deserialize_with",
+       "value": "reject_nested_scopes_de"
       }
      ]
     }

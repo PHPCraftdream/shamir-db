@@ -320,6 +320,16 @@ const REGISTERED_HELPER_TARGETS: &[(&str, &str, &str)] = &[
         "deserialize_artifact_refusal",
         "CreateValidatorOp",
     ),
+    (
+        "ops::batch::ops::for_each_op",
+        "reject_nested_scopes_de",
+        "ForEachOp",
+    ),
+    (
+        "ops::batch::ops::for_each_op",
+        "reject_nested_scopes_ser",
+        "ForEachOp",
+    ),
 ];
 
 pub(in crate::wire::tests::wire_dictionary) fn snapshot_file() -> Result<PathBuf, String> {
