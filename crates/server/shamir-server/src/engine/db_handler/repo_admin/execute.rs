@@ -381,7 +381,7 @@ impl ShamirDbHandler {
         // not per-iteration values injected through bind_row.
         if let Err((alias, code, message)) = check_destructive_hmacs(session, db_name, &batch) {
             return crate::db_handler::db_error_response(
-                code.into(),
+                code,
                 format!("query '{}': {}", alias, message),
             );
         }

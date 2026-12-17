@@ -181,8 +181,7 @@ fn form_refusal() -> Box<DbResponse> {
     Box::new(crate::db_handler::db_error_response(
         "online_export_invalid_form",
         "online export operations require a standalone, \
-                  nontransactional, top-level single-operation batch"
-            .into(),
+                  nontransactional, top-level single-operation batch",
     ))
 }
 

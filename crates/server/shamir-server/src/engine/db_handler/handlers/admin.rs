@@ -137,8 +137,7 @@ pub(crate) async fn create_scram_user(
         return crate::db_handler::db_error_response(
             "query",
             "\"superuser\" is a reserved role name — use SetSuperuser to grant/revoke \
-                      superuser status"
-                .into(),
+                      superuser status",
         );
     }
 
@@ -175,7 +174,7 @@ pub(crate) async fn create_scram_user(
             } else {
                 "query"
             };
-            return crate::db_handler::db_error_response(code.into(), msg);
+            return crate::db_handler::db_error_response(code, msg);
         }
     };
     if !roles.is_empty() {
@@ -308,7 +307,7 @@ pub(crate) async fn set_superuser(
             } else {
                 "query"
             };
-            crate::db_handler::db_error_response(code.into(), msg)
+            crate::db_handler::db_error_response(code, msg)
         }
     }
 }
@@ -394,7 +393,7 @@ pub(crate) async fn set_replicator(
             } else {
                 "query"
             };
-            crate::db_handler::db_error_response(code.into(), msg)
+            crate::db_handler::db_error_response(code, msg)
         }
     }
 }
@@ -505,8 +504,7 @@ pub(crate) async fn change_password_verify(
         return crate::db_handler::db_error_response(
             "validation",
             "changePasswordVerify: wrong field length \
-                      (client_proof_old/new_stored_key/new_server_key=32 bytes, new_salt=16 bytes)"
-                .into(),
+                      (client_proof_old/new_stored_key/new_server_key=32 bytes, new_salt=16 bytes)",
         );
     };
 

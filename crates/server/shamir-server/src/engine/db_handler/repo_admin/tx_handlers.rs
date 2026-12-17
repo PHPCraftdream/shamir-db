@@ -290,8 +290,7 @@ impl ShamirDbHandler {
             return crate::db_handler::db_error_response(
                 "online_export_invalid_form",
                 "online export operations require a standalone, \
-                          nontransactional, top-level single-operation batch"
-                    .into(),
+                          nontransactional, top-level single-operation batch",
             );
         }
 
@@ -383,7 +382,7 @@ impl ShamirDbHandler {
         // Destructive-op HMAC gate (same "did you mean it" guard as `execute`).
         if let Err((alias, code, message)) = check_destructive_hmacs(session, db_name, &batch) {
             return crate::db_handler::db_error_response(
-                code.into(),
+                code,
                 format!("query '{}': {}", alias, message),
             );
         }
