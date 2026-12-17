@@ -18,7 +18,7 @@ use crate::db_handler::handler::DbResponse;
 pub(crate) fn follower_write_refusal(op: &BatchOp, alias: &str) -> DbResponse {
     if matches!(op, BatchOp::StartBackup(_) | BatchOp::CancelBackup(_)) {
         return crate::db_handler::db_error_response(
-            "online_backup_follower_read_only".into(),
+            "online_backup_follower_read_only",
             format!(
                 "query '{}': online-backup start/cancel are refused on a \
                  follower/read replica (node-local write)",
@@ -27,7 +27,7 @@ pub(crate) fn follower_write_refusal(op: &BatchOp, alias: &str) -> DbResponse {
         );
     }
     crate::db_handler::db_error_response(
-        "read_only_replica".into(),
+        "read_only_replica",
         format!(
             "query '{}' is a write; this node is a read-only replica",
             alias

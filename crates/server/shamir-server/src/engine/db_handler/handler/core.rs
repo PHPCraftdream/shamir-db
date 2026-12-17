@@ -609,7 +609,7 @@ impl ShamirDbHandler {
             Err(canon::CanonicalOpError::UnsupportedOperation) => None,
             Err(canon::CanonicalOpError::Encoding(_)) => {
                 let response = crate::db_handler::db_error_response(
-                    "hmac_required".into(),
+                    "hmac_required",
                     "request canonical encoding failed".into(),
                 );
                 return encode_reply(&response, codec)
@@ -719,7 +719,7 @@ impl ShamirDbHandler {
             } => {
                 if let Err(e) = crate::version::check_query_lang(query_version) {
                     crate::db_handler::db_error_response(
-                        "unsupported_query_version".into(),
+                        "unsupported_query_version",
                         e.to_string(),
                     )
                 } else {

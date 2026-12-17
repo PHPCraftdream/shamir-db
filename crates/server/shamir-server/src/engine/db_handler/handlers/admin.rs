@@ -72,7 +72,7 @@ pub(crate) async fn create_scram_user(
     //    hmac field's presence/validity).
     if !session.permissions.is_superuser {
         return crate::db_handler::db_error_response(
-            "permission_denied".into(),
+            "permission_denied",
             "create_scram_user requires superuser".into(),
         );
     }
@@ -81,19 +81,19 @@ pub(crate) async fn create_scram_user(
     //    `check_destructive_hmacs`).
     let Some(canonical) = request_canonical else {
         return crate::db_handler::db_error_response(
-            "hmac_required".into(),
+            "hmac_required",
             "missing canonical encoding for required request".into(),
         );
     };
     let Some(tag) = hmac.as_ref() else {
         return crate::db_handler::db_error_response(
-            "hmac_required".into(),
+            "hmac_required",
             "create_scram_user missing `hmac` field".into(),
         );
     };
     if !canon::verify_tag_hex(&session.hmac_key(), &canonical, tag) {
         return crate::db_handler::db_error_response(
-            "hmac_mismatch".into(),
+            "hmac_mismatch",
             "create_scram_user `hmac` does not match canonical input".into(),
         );
     }
@@ -108,7 +108,7 @@ pub(crate) async fn create_scram_user(
             Ok(n) => n,
             Err(_) => {
                 return crate::db_handler::db_error_response(
-                    "invalid_username".into(),
+                    "invalid_username",
                     format!(
                         "username '{name}' is not a valid PRECIS UsernameCaseMapped identifier"
                     ),
@@ -122,7 +122,7 @@ pub(crate) async fn create_scram_user(
         Some(a) => a,
         None => {
             return crate::db_handler::db_error_response(
-                "not_supported".into(),
+                "not_supported",
                 "handler built without AdminGlue (no user_dir)".into(),
             )
         }
@@ -135,7 +135,7 @@ pub(crate) async fn create_scram_user(
     // once committed).
     if roles.iter().any(|r| r == "superuser") {
         return crate::db_handler::db_error_response(
-            "query".into(),
+            "query",
             "\"superuser\" is a reserved role name — use SetSuperuser to grant/revoke \
                       superuser status"
                 .into(),
@@ -157,12 +157,12 @@ pub(crate) async fn create_scram_user(
         Ok(r) => r,
         Err(ScramDerivationError::Busy) => {
             return crate::db_handler::db_error_response(
-                "server_busy".into(),
+                "server_busy",
                 ScramDerivationError::Busy.to_string(),
             );
         }
         Err(ScramDerivationError::Failed(msg)) => {
-            return crate::db_handler::db_error_response("query".into(), msg);
+            return crate::db_handler::db_error_response("query", msg);
         }
     };
 
@@ -187,7 +187,7 @@ pub(crate) async fn create_scram_user(
         // and the caller needs to know its roles didn't actually attach.
         if let Err(e) = admin.user_dir.update_roles(&name, roles, 0) {
             return crate::db_handler::db_error_response(
-                "query".into(),
+                "query",
                 format!("user '{name}' was created but role attachment failed: {e}"),
             );
         }
@@ -248,7 +248,7 @@ pub(crate) async fn set_superuser(
     //    hmac field's presence/validity).
     if !session.permissions.is_superuser {
         return crate::db_handler::db_error_response(
-            "permission_denied".into(),
+            "permission_denied",
             "set_superuser requires superuser".into(),
         );
     }
@@ -257,7 +257,7 @@ pub(crate) async fn set_superuser(
         Some(a) => a,
         None => {
             return crate::db_handler::db_error_response(
-                "not_supported".into(),
+                "not_supported",
                 "handler built without AdminGlue (no user_dir)".into(),
             )
         }
@@ -267,19 +267,19 @@ pub(crate) async fn set_superuser(
     //    `check_destructive_hmacs`).
     let Some(canonical) = request_canonical else {
         return crate::db_handler::db_error_response(
-            "hmac_required".into(),
+            "hmac_required",
             "missing canonical encoding for required request".into(),
         );
     };
     let Some(tag) = hmac.as_ref() else {
         return crate::db_handler::db_error_response(
-            "hmac_required".into(),
+            "hmac_required",
             "set_superuser missing `hmac` field".into(),
         );
     };
     if !canon::verify_tag_hex(&session.hmac_key(), &canonical, tag) {
         return crate::db_handler::db_error_response(
-            "hmac_mismatch".into(),
+            "hmac_mismatch",
             "set_superuser `hmac` does not match canonical input".into(),
         );
     }
@@ -289,7 +289,7 @@ pub(crate) async fn set_superuser(
         Ok(now) => now.as_u64(),
         Err(_) => {
             return crate::db_handler::db_error_response(
-                "auth_failed".into(),
+                "auth_failed",
                 "authentication failed".into(),
             )
         }
@@ -339,7 +339,7 @@ pub(crate) async fn set_replicator(
     // 1. Permission gate FIRST (mirrors `set_superuser`'s ordering).
     if !session.permissions.is_superuser {
         return crate::db_handler::db_error_response(
-            "permission_denied".into(),
+            "permission_denied",
             "set_replicator requires superuser".into(),
         );
     }
@@ -348,7 +348,7 @@ pub(crate) async fn set_replicator(
         Some(a) => a,
         None => {
             return crate::db_handler::db_error_response(
-                "not_supported".into(),
+                "not_supported",
                 "handler built without AdminGlue (no user_dir)".into(),
             )
         }
@@ -358,19 +358,19 @@ pub(crate) async fn set_replicator(
     //    `check_destructive_hmacs`).
     let Some(canonical) = request_canonical else {
         return crate::db_handler::db_error_response(
-            "hmac_required".into(),
+            "hmac_required",
             "missing canonical encoding for required request".into(),
         );
     };
     let Some(tag) = hmac.as_ref() else {
         return crate::db_handler::db_error_response(
-            "hmac_required".into(),
+            "hmac_required",
             "set_replicator missing `hmac` field".into(),
         );
     };
     if !canon::verify_tag_hex(&session.hmac_key(), &canonical, tag) {
         return crate::db_handler::db_error_response(
-            "hmac_mismatch".into(),
+            "hmac_mismatch",
             "set_replicator `hmac` does not match canonical input".into(),
         );
     }
@@ -380,7 +380,7 @@ pub(crate) async fn set_replicator(
         Ok(now) => now.as_u64(),
         Err(_) => {
             return crate::db_handler::db_error_response(
-                "auth_failed".into(),
+                "auth_failed",
                 "authentication failed".into(),
             )
         }
@@ -416,14 +416,14 @@ pub(crate) async fn change_password_challenge(
         Some(a) => a,
         None => {
             return crate::db_handler::db_error_response(
-                "not_supported".into(),
+                "not_supported",
                 "handler built without AdminGlue (no user_dir)".into(),
             )
         }
     };
     let Some(nonce) = as_array_32(&client_nonce_cp) else {
         return crate::db_handler::db_error_response(
-            "validation".into(),
+            "validation",
             "client_nonce_cp must be 32 bytes".into(),
         );
     };
@@ -431,14 +431,14 @@ pub(crate) async fn change_password_challenge(
     let Some(record) = admin.user_dir.lookup_by_name(&session.username) else {
         // The session's own user vanished (e.g. concurrently deleted).
         // Treat as auth failure rather than leaking existence info.
-        return crate::db_handler::db_error_response("auth_failed".into(), "user not found".into());
+        return crate::db_handler::db_error_response("auth_failed", "user not found".into());
     };
 
     let now_ns = match UnixNanos::try_now() {
         Ok(now) => now.as_u64(),
         Err(_) => {
             return crate::db_handler::db_error_response(
-                "auth_failed".into(),
+                "auth_failed",
                 "authentication failed".into(),
             )
         }
@@ -453,7 +453,7 @@ pub(crate) async fn change_password_challenge(
         Ok(view) => view,
         Err(_) => {
             return crate::db_handler::db_error_response(
-                "auth_failed".into(),
+                "auth_failed",
                 "authentication failed".into(),
             )
         }
@@ -491,7 +491,7 @@ pub(crate) async fn change_password_verify(
         Some(a) => a,
         None => {
             return crate::db_handler::db_error_response(
-                "not_supported".into(),
+                "not_supported",
                 "handler built without AdminGlue (no user_dir)".into(),
             )
         }
@@ -503,7 +503,7 @@ pub(crate) async fn change_password_verify(
         as_array_32(&new_server_key),
     ) else {
         return crate::db_handler::db_error_response(
-            "validation".into(),
+            "validation",
             "changePasswordVerify: wrong field length \
                       (client_proof_old/new_stored_key/new_server_key=32 bytes, new_salt=16 bytes)"
                 .into(),
@@ -511,7 +511,7 @@ pub(crate) async fn change_password_verify(
     };
 
     let Some(record) = admin.user_dir.lookup_by_name(&session.username) else {
-        return crate::db_handler::db_error_response("auth_failed".into(), "user not found".into());
+        return crate::db_handler::db_error_response("auth_failed", "user not found".into());
     };
 
     let request = ChangePwRequest {
@@ -525,7 +525,7 @@ pub(crate) async fn change_password_verify(
         Ok(now) => now.as_u64(),
         Err(_) => {
             return crate::db_handler::db_error_response(
-                "auth_failed".into(),
+                "auth_failed",
                 "authentication failed".into(),
             )
         }
@@ -554,7 +554,7 @@ pub(crate) async fn change_password_verify(
         Ok(apply) => apply,
         Err(_) => {
             return crate::db_handler::db_error_response(
-                "auth_failed".into(),
+                "auth_failed",
                 "changePasswordVerify: proof_old verification failed".into(),
             );
         }
@@ -574,7 +574,7 @@ pub(crate) async fn change_password_verify(
         now_ns,
     ) {
         return crate::db_handler::db_error_response(
-            "query".into(),
+            "query",
             format!("changePasswordVerify: persist failed: {e}"),
         );
     }

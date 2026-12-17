@@ -78,7 +78,7 @@ impl ShamirDbHandler {
     ) -> DbResponse {
         if let Err(e) = crate::version::check_query_lang(query_version) {
             return crate::db_handler::db_error_response(
-                "unsupported_query_version".into(),
+                "unsupported_query_version",
                 e.to_string(),
             );
         }
@@ -580,7 +580,7 @@ impl ShamirDbHandler {
                 error_response(&BatchError::CursorLimitExceeded { limit })
             }
             Err(_) => crate::db_handler::db_error_response(
-                "cursor_error".into(),
+                "cursor_error",
                 "could not register cursor".into(),
             ),
         }

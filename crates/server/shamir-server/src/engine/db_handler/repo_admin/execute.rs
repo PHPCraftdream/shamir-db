@@ -146,7 +146,7 @@ impl ShamirDbHandler {
         // Query-language version dispatch — fast reject before any DB work.
         if let Err(e) = crate::version::check_query_lang(query_version) {
             return crate::db_handler::db_error_response(
-                "unsupported_query_version".into(),
+                "unsupported_query_version",
                 e.to_string(),
             );
         }
@@ -310,13 +310,13 @@ impl ShamirDbHandler {
             Ok(wait) => batch.visibility_wait = Some(wait),
             Err(PreFlightError::Db(e)) => {
                 return crate::db_handler::db_error_response(
-                    "visibility_wait_invalid".into(),
+                    "visibility_wait_invalid",
                     e.to_string(),
                 );
             }
             Err(PreFlightError::ActivityForm(name, reason)) => {
                 return crate::db_handler::db_error_response(
-                    "invalid_request".into(),
+                    "invalid_request",
                     format!("{name} {reason}"),
                 );
             }
@@ -334,7 +334,7 @@ impl ShamirDbHandler {
                 let (alias, entry) = (visit.alias, visit.entry);
                 if entry.op.is_admin() && !is_coarse_admin_gate_exempt(&entry.op) {
                     return crate::db_handler::db_error_response(
-                        "permission_denied".into(),
+                        "permission_denied",
                         format!("query '{}' requires superuser (admin/auth op)", alias),
                     );
                 }
@@ -357,7 +357,7 @@ impl ShamirDbHandler {
                 let (alias, entry) = (visit.alias, visit.entry);
                 if matches!(entry.op, BatchOp::ApplicationSchema(_)) {
                     return crate::db_handler::db_error_response(
-                        "schema_migration_follower_read_only".into(),
+                        "schema_migration_follower_read_only",
                         format!(
                             "query '{}': application-schema operations are refused on a \
                              follower/read replica (no consistent journal+schema view)",

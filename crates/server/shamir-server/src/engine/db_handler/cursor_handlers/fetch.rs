@@ -304,7 +304,7 @@ impl ShamirDbHandler {
         if cursor.is_terminal() || state.exhausted {
             drop(state);
             return crate::db_handler::db_error_response(
-                "cursor_not_found".into(),
+                "cursor_not_found",
                 format!(
                     "cursor {} is already exhausted (no more pages) and has been closed",
                     cursor_id
@@ -866,7 +866,7 @@ pub(super) fn cursor_registry_error_response(
         // machine-readable code; the message carries no private data
         // (no filter values, credentials or token material).
         CursorRegistryError::CursorIdAlreadyOpen => crate::db_handler::db_error_response(
-            "cursor_id_conflict".into(),
+            "cursor_id_conflict",
             "cursor id already open".into(),
         ),
     }

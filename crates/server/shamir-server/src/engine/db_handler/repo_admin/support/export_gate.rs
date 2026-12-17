@@ -107,13 +107,13 @@ pub(crate) fn export_dispatch<'a>(
 pub(crate) fn scram_superuser_refusal(session: &Session) -> Option<DbResponse> {
     if !matches!(session.origin, SessionOrigin::Scram) {
         return Some(crate::db_handler::db_error_response(
-            "permission_denied".into(),
+            "permission_denied",
             "online export operations require a SCRAM session".into(),
         ));
     }
     if !session.permissions.is_superuser {
         return Some(crate::db_handler::db_error_response(
-            "permission_denied".into(),
+            "permission_denied",
             "online export operations require superuser".into(),
         ));
     }
@@ -179,7 +179,7 @@ fn export_dispatch_form<'a>(
 /// database name, no path, no peer text.
 fn form_refusal() -> Box<DbResponse> {
     Box::new(crate::db_handler::db_error_response(
-        "online_export_invalid_form".into(),
+        "online_export_invalid_form",
         "online export operations require a standalone, \
                   nontransactional, top-level single-operation batch"
             .into(),
@@ -190,7 +190,7 @@ fn form_refusal() -> Box<DbResponse> {
 /// `online_export_not_configured` code, shared by start / status / cancel.
 pub(crate) fn not_configured_refusal() -> DbResponse {
     crate::db_handler::db_error_response(
-        "online_export_not_configured".into(),
+        "online_export_not_configured",
         "online export is not configured on this server".into(),
     )
 }
