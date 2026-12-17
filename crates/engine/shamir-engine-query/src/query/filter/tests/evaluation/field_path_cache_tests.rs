@@ -440,8 +440,7 @@ fn cached_field_path_accepts_borrowed_segments_after_source_drop() {
         let source = fv_field_ref(&interner, &["name"]);
         prescan_field_path_cache(&source, &interner, &mut cache);
     }
-    let path =
-        id_path(&interner, &["name"]);
+    let path = id_path(&interner, &["name"]);
     assert!(cache.get(&path).is_some());
     let refs = empty_refs();
     let ctx = FilterContext::new(&interner, &refs).with_field_path_cache(&cache);
