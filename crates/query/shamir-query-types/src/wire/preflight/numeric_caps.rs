@@ -891,7 +891,7 @@ fn read_bin_rows(cursor: &mut RawCursor<'_>, depth: usize) -> Result<(), AliasWa
 pub fn validate_subscription_push_raw_data(body: &[u8]) -> Result<(), NumericPreflightError> {
     walk_raw_body(body).map_err(NumericPreflightError::from)?;
     let mut cursor = RawCursor::new(body);
-    walk_struct(&mut cursor, 0, &SUBSCRIPTION_PUSH_FIELDS)
+    walk_struct(&mut cursor, 0, &SUBSCRIPTION_PUSH_FIELDS).map_err(AliasWalkError::flat)
 }
 
 /// Minimal raw proof for `decode_push`: true when numeric member 3
