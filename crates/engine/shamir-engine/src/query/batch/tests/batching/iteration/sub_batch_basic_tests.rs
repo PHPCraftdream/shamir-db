@@ -84,17 +84,13 @@ async fn transactional_child_sync_warning_is_in_nested_receipt() {
         receipt.commit_version.unwrap_or(0) > 0,
         "the committed nested receipt must carry its commit version"
     );
-    // Design-conformant durability oracle: the failed synced flush must
-    // surface a TYPED fault with a DISTINCT durability code — never the
-    // generic `Internal` (same class as the receipts batch_tests oracle;
-    // see its handoff note on `committed_with_error`). Deliberately fails
-    // until the wire owner registers and preserves the `wal_durability`
-    // cause in `TransactionInfo::committed_with_error`.
-    assert_ne!(
+    // Design-conformant durability oracle: the failed synced flush carries
+    // the registered `WalDurability` fault (same class as the receipts
+    // batch_tests oracle).
+    assert_eq!(
         receipt.error.as_ref().unwrap().code,
-        WireFaultCode::Internal,
-        "the synced-flush failure must carry a DISTINCT non-Internal durability fault, \
-         not the generic Internal code"
+        WireFaultCode::WalDurability,
+        "the synced-flush failure must carry the registered durability fault"
     );
 }
 

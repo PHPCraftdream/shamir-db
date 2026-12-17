@@ -1,7 +1,7 @@
 use shamir_funclib::scalar_resolver::ScalarResolver;
 use shamir_query_types::batch::{BatchLimits, TransactionStatus};
 use shamir_query_types::read::OpSlot;
-use shamir_query_types::wire::WireFault;
+use shamir_query_types::wire::{WireFault, WireFaultCode};
 use shamir_types::types::common::{new_map_wc, TMap};
 use shamir_types::types::value::{InnerValue, QueryValue};
 
@@ -38,7 +38,8 @@ pub(in crate::query::batch) fn transactional_body_outcome_error(
     info: &shamir_query_types::batch::TransactionInfo,
     committed_iterations: Option<usize>,
 ) -> Option<BatchError> {
-    let fault_text = |fault: &WireFault| format!("fault code {}", fault.code as u64);
+    let fault_text =
+        |fault: &WireFault| format!("fault {} ({})", fault.code.label(), fault.code as u64);
     match info.status {
         TransactionStatus::Aborted => {
             let reason = info
@@ -48,8 +49,10 @@ pub(in crate::query::batch) fn transactional_body_outcome_error(
                 .unwrap_or_else(|| "transactional body aborted".to_owned());
             let code = info
                 .abort_code
-                .map(|abort_code| abort_code.to_string())
-                .unwrap_or_else(|| "transaction_aborted".to_owned());
+                .and_then(WireFaultCode::from_number)
+                .map(|c| c.label())
+                .unwrap_or("transaction_aborted")
+                .to_owned();
             match committed_iterations {
                 Some(n) if n > 0 => Some(BatchError::query_coded(
                     alias,
@@ -242,10 +245,30 @@ pub(in crate::query::batch) fn skip_or_abort(
     Ok(skipped)
 }
 
-pub(in crate::query::batch) fn abort_reason(error: &BatchError) -> String {
-    if error.code() == Some("skip_aborted") {
-        "skip_aborted".to_owned()
-    } else {
-        format!("{:?}", error)
-    }
+/// Typed fault for a plan-stage abort: each stable batch-error code keeps a
+/// one-to-one numeric `WireFaultCode`; unregistered failures use the fixed
+/// safe `Internal` code (FK1 §15).
+pub(in crate::query::batch) fn plan_abort_fault(error: &BatchError) -> WireFault {
+    let code = match error.code() {
+        Some("skip_aborted") => WireFaultCode::SkipAborted,
+        Some("fk_restrict") => WireFaultCode::FkViolation,
+        Some("call_in_tx_not_supported") | Some("nested_tx_not_supported") => {
+            WireFaultCode::CallInTxNotSupported
+        }
+        Some("unique_violation") => WireFaultCode::UniqueViolation,
+        Some("unbound_param") => WireFaultCode::UnboundParam,
+        Some("access_denied") => WireFaultCode::AccessDenied,
+        Some("wal_durability") => WireFaultCode::WalDurability,
+        Some("wal_requires_reopen") => WireFaultCode::WalRequiresReopen,
+        Some("wal_outcome_unknown") => WireFaultCode::WalOutcomeUnknown,
+        Some("version_conflict") => WireFaultCode::VersionConflict,
+        Some("tx_conflict") => WireFaultCode::TxConflict,
+        // Stable request-shape refusals with no dedicated numeric code.
+        Some("unknown_table") | Some("malformed_marker") | Some("validation") => {
+            WireFaultCode::Validation
+        }
+        // Unregistered private failure: the fixed safe code.
+        _ => WireFaultCode::Internal,
+    };
+    WireFault::code(code)
 }

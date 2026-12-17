@@ -37,8 +37,14 @@ fn receipts_roundtrip_absence_visible_pending_and_durability_warning() {
     ] {
         let result = QueryResult {
             receipt: Some(
-                TransactionInfo::committed_with_error(7, 40, 43, true, "wal_durability")
-                    .with_visibility(visibility),
+                TransactionInfo::committed_with_error(
+                    7,
+                    40,
+                    43,
+                    true,
+                    crate::wire::WireFault::code(crate::wire::WireFaultCode::WalDurability),
+                )
+                .with_visibility(visibility),
             ),
             ..QueryResult::default()
         };

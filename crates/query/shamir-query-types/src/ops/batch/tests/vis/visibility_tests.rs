@@ -39,7 +39,7 @@ fn visibility_contract_roundtrips_every_variant_and_u64_boundary() {
                     40,
                     u64::MAX,
                     materialized,
-                    "wal_durability",
+                    crate::wire::WireFault::code(crate::wire::WireFaultCode::WalDurability),
                 )
                 .with_visibility(visibility);
                 assert!(info.is_committed());
@@ -47,7 +47,7 @@ fn visibility_contract_roundtrips_every_variant_and_u64_boundary() {
                 assert_eq!(info.reason, None);
                 assert_eq!(
                     info.error.as_ref().map(|f| f.code),
-                    Some(crate::wire::WireFaultCode::Internal)
+                    Some(crate::wire::WireFaultCode::WalDurability)
                 );
                 assert_eq!(info.validate(), Ok(()));
                 roundtrip(info);
@@ -57,7 +57,10 @@ fn visibility_contract_roundtrips_every_variant_and_u64_boundary() {
     let visible = TransactionInfo::committed(7, 40, 43, false);
     assert!(visible.is_visible());
     roundtrip(visible);
-    let aborted = TransactionInfo::aborted(7, "tx_conflict");
+    let aborted = TransactionInfo::aborted(
+        7,
+        crate::wire::WireFault::code(crate::wire::WireFaultCode::TxConflict),
+    );
     assert!(!aborted.is_visible());
     assert_eq!(aborted.visibility, None);
     roundtrip(aborted);
@@ -76,8 +79,14 @@ fn abort_code_is_optional_and_roundtrips_when_present() {
     assert_eq!(info.validate(), Ok(()));
 
     // Present: it survives a full numeric round trip alongside the reason.
-    let coded = TransactionInfo::aborted(7, "call_in_tx_not_supported").with_abort_code(6);
-    assert_eq!(coded.abort_code, Some(6));
+    let coded = TransactionInfo::aborted(
+        7,
+        crate::wire::WireFault::code(crate::wire::WireFaultCode::FkViolation),
+    );
+    assert_eq!(
+        coded.abort_code,
+        Some(crate::wire::WireFaultCode::FkViolation as u64)
+    );
     assert_eq!(coded.validate(), Ok(()));
     roundtrip(coded);
 

@@ -90,11 +90,16 @@ pub(super) fn run_nested_body_in_outer_tx<'a>(
 /// Map a [`WriteValueError`] (from `resolve_write_value`) to the
 /// [`BatchError`] shape every Insert/Update/Set dispatch arm already returns:
 /// `malformed_marker` (a `$query`/`$fn`/`$cond`/`$expr` marker that failed to
-/// resolve).
+/// resolve) or `unbound_param` (an unbound `$param` slot).
 pub(super) fn write_value_error_to_batch_error(alias: &str, err: WriteValueError) -> BatchError {
     match err {
         WriteValueError::MalformedMarker(message) => {
             BatchError::query_coded(alias, "malformed_marker", message)
         }
+        WriteValueError::UnboundParam(slot) => BatchError::query_coded(
+            alias,
+            "unbound_param",
+            format!("$param slot {slot} is not bound in the current scope"),
+        ),
     }
 }

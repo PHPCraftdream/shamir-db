@@ -131,21 +131,23 @@ impl TransactionInfo {
         snapshot_version: u64,
         commit_version: u64,
         materialized: bool,
-        _error: impl Into<String>,
+        error: WireFault,
     ) -> Self {
         let mut info = Self::committed(tx_id, snapshot_version, commit_version, materialized);
-        info.error = Some(WireFault::code(WireFaultCode::Internal));
+        info.error = Some(error);
         info
     }
 
-    pub fn aborted(tx_id: u64, _reason: impl Into<String>) -> Self {
+    /// Abort carrying the typed fault of the operation that aborted the
+    /// transaction. The fault is the authoritative classification: `reason`
+    /// carries the full fault (repo/path/op slots included when known) and
+    /// `abort_code` mirrors its numeric code.
+    pub fn aborted(tx_id: u64, fault: WireFault) -> Self {
         Self {
             tx_id,
             status: TransactionStatus::Aborted,
-            reason: Some(crate::wire::WireFault::code(
-                crate::wire::WireFaultCode::Internal,
-            )),
-            abort_code: None,
+            abort_code: Some(fault.code as u64),
+            reason: Some(fault),
             error: None,
             snapshot_version: None,
             commit_version: None,
@@ -167,7 +169,7 @@ impl TransactionInfo {
             status: TransactionStatus::Indeterminate,
             reason: None,
             abort_code: None,
-            error: Some(WireFault::code(WireFaultCode::Internal)),
+            error: Some(WireFault::code(WireFaultCode::WalOutcomeUnknown)),
             snapshot_version: Some(snapshot_version),
             commit_version: Some(commit_version),
             materialized: false,

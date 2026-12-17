@@ -87,6 +87,19 @@ pub fn db_fault_label(fault: &WireFault) -> String {
         WireFaultCode::MissingBinding => "missing_binding".to_string(),
         WireFaultCode::AmbiguousOutput => "ambiguous_output".to_string(),
         WireFaultCode::InvalidRequest => "invalid_request".to_string(),
+        WireFaultCode::WalDurability => "wal_durability".to_string(),
+        WireFaultCode::TxConflict => "tx_conflict".to_string(),
+        WireFaultCode::VersionConflict => "version_conflict".to_string(),
+        WireFaultCode::WalRequiresReopen => "wal_requires_reopen".to_string(),
+        WireFaultCode::WalOutcomeUnknown => "wal_outcome_unknown".to_string(),
+        WireFaultCode::WalRetentionExceeded => "wal_retention_exceeded".to_string(),
+        WireFaultCode::CommitAdmissionRefused => "commit_admission_refused".to_string(),
+        WireFaultCode::Cancelled => "cancelled".to_string(),
+        WireFaultCode::MigrationFrozen => "table_migrating".to_string(),
+        WireFaultCode::CallInTxNotSupported => "call_in_tx_not_supported".to_string(),
+        WireFaultCode::UnboundParam => "unbound_param".to_string(),
+        WireFaultCode::TxExpired => "tx_expired".to_string(),
+        WireFaultCode::SkipAborted => "skip_aborted".to_string(),
     }
 }
 
