@@ -445,7 +445,7 @@ pub async fn build_streaming_fixture_scaled(
     let mut rng = Rng::new(STREAM_SEED);
     let mut pending = 0usize;
     let mut batch = Batch::new();
-    batch.scopes([many_scope.clone(), large_scope]);
+    batch.scopes([many_scope.clone(), large_scope.clone()]);
     for i in 0..small_records {
         let mut row = new_map();
         row.insert("id".to_string(), QueryValue::Int(i as i64));

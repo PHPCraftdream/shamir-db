@@ -154,7 +154,7 @@ async fn execute_select_with_guard(
                 &session,
                 CURRENT_QUERY_LANG_VERSION,
                 "app",
-                select_all_batch(&handler).await,
+                select_all_batch(handler).await,
                 &conn,
             )
             .await;

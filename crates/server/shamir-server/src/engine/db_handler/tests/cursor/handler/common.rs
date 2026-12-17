@@ -502,28 +502,6 @@ pub(super) fn record_i64(record: &QueryRecord, field: FieldId) -> Option<i64> {
     }
 }
 
-/// Read a string field from a handler-produced row by FieldId.
-pub(super) fn record_str<'a>(record: &'a QueryRecord, field: FieldId) -> Option<&'a str> {
-    match record_body(record)? {
-        DVal::Map(map) => match map.get(&field) {
-            Some(DVal::String(v)) => Some(v.as_str()),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-/// Read a boolean field from a handler-produced row by FieldId.
-pub(super) fn record_bool(record: &QueryRecord, field: FieldId) -> Option<bool> {
-    match record_body(record)? {
-        DVal::Map(map) => match map.get(&field) {
-            Some(DVal::Bool(v)) => Some(*v),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
 /// Read a projected output-slot value from a `Projection` row (slots are
 /// item ordinals, field-id wire §6).
 pub(super) fn record_slot(record: &QueryRecord, slot: OutputSlot) -> Option<&DVal> {

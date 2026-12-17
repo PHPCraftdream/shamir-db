@@ -72,10 +72,6 @@ async fn make_db(db: &str) -> Arc<ShamirDb> {
     Arc::new(shamir)
 }
 
-fn encode(req: &DbRequest) -> Vec<u8> {
-    wire_encode(req).expect("encode req")
-}
-
 fn execute_built(db: &str, batch: BatchRequest) -> DbRequest {
     DbRequest::Execute {
         query_version: shamir_server::version::CURRENT_QUERY_LANG_VERSION,
@@ -148,14 +144,6 @@ async fn install(shamir: &ShamirDb, name: &str, opts: CreateFunctionOptions) {
         )
         .await
         .expect("in-process function install");
-}
-
-async fn handle(handler: &ShamirDbHandler, session: &Session, req: &DbRequest) -> DbResponse {
-    let bytes = handler
-        .handle(session, &encode(req), &ConnectionServices::without_push(0))
-        .await
-        .unwrap();
-    wire_decode(&bytes).expect("decode response")
 }
 
 // --------------------------------------------------------------------------
