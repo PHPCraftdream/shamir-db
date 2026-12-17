@@ -71,7 +71,9 @@ async fn fixture(lifetime: Duration) -> (ShamirDbHandler, Session, u64) {
 fn read(limits: BatchLimits) -> BatchRequest {
     let mut batch = Batch::new();
     batch.limits(limits);
-    batch.query("read", Query::from("items"));
+    batch
+        .try_query("read", Query::from("items"))
+        .expect("query registers");
     batch.build()
 }
 

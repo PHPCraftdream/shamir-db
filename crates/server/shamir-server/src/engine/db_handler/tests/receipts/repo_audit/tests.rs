@@ -224,7 +224,7 @@ async fn foreach_execution_audits_each_alter_iteration() {
         })),
     );
     let mut outer = Batch::new();
-    outer.for_each("loop", vec![lit(1), lit(2)], "item", body.build());
+    outer.for_each("loop", vec![lit(1), lit(2)], 0, body.build());
     let _ = send(&handler, &session, outer.build()).await;
     assert_eq!(appender.0.lock().len(), 2);
 }

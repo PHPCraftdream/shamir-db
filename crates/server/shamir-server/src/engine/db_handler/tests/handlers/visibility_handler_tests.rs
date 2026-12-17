@@ -151,7 +151,9 @@ async fn configured_zero_as_of_budget_reaches_real_server_execution() {
         ..TransactionsConfig::default()
     });
     let mut batch = Batch::new();
-    batch.query("read", Query::with_repo("main", "items").as_of_version(1));
+    batch
+        .try_query("read", Query::with_repo("main", "items").as_of_version(1))
+        .expect("query registers");
     // Execute's envelope is transport framing; the query itself is builder-produced.
     let response = send(
         &handler,
@@ -216,7 +218,9 @@ async fn interactive_as_of_timeout_preserves_handle_and_structured_fields() {
         other => panic!("begin failed: {other:?}"),
     };
     let mut batch = Batch::new();
-    batch.query("read", Query::with_repo("main", "items").as_of_version(1));
+    batch
+        .try_query("read", Query::with_repo("main", "items").as_of_version(1))
+        .expect("query registers");
     let result = handler
         .tx_execute(&owner, 4, "app", handle, batch.build())
         .await;
@@ -275,7 +279,9 @@ async fn configured_nonzero_budget_times_out_at_server_read_seam() {
         ..TransactionsConfig::default()
     });
     let mut batch = Batch::new();
-    batch.query("read", Query::with_repo("main", "items").as_of_version(1));
+    batch
+        .try_query("read", Query::with_repo("main", "items").as_of_version(1))
+        .expect("query registers");
     let conn = ConnectionServices::without_push(0);
     let mut execution = Box::pin(handler.execute(&owner, 4, "app", batch.build(), &conn));
     poll_fn(|cx| {

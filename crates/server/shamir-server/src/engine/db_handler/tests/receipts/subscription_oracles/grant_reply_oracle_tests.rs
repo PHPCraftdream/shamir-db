@@ -10,6 +10,7 @@ use shamir_db::access::Actor;
 use shamir_query_types::batch::{
     BatchOp, BatchRequest, BatchResponse, EdgeKind, InternerDelta, TransactionInfo,
 };
+use shamir_query_types::read::OpSlot;
 use shamir_query_types::read::QueryResult;
 use shamir_query_types::subscribe::{DeliverMode, SubscribeOp, SubscriptionSource, UnsubscribeOp};
 use shamir_query_types::subscription_wire::ExpectedGrant;
@@ -64,7 +65,7 @@ fn batch_with_ops(ops: Vec<(&str, BatchOp)>) -> BatchRequest {
         );
     }
     BatchRequest {
-        id: QueryValue::Int(1),
+        id: 1,
         name: None,
         transactional: false,
         isolation: None,
@@ -105,8 +106,8 @@ fn response_with_results(entries: Vec<(&str, Option<QueryValue>)>) -> BatchRespo
         );
     }
     BatchResponse {
-        id: QueryValue::Int(1),
-        results,
+        id: 1,
+        results: remap_slots(results),
         execution_plan: vec![],
         edge_provenance: Default::default(),
         execution_time_us: 5,
@@ -153,7 +154,7 @@ fn projected_reply_without_grants_equals_the_db_response_batch_encode() {
         "rich".to_string(),
         QueryResult {
             receipt: Some(committed),
-            value: Some(QueryValue::Str("kept".into())),
+            value: Some(QueryResultValue::Call(DVal::String("kept".into()))),
             ..Default::default()
         },
     );

@@ -26,6 +26,7 @@ use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_query_types::admin::ResourceRef;
+use shamir_query_types::read::OpSlot;
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use shamir_types::types::record_id::RecordId;
@@ -119,7 +120,7 @@ async fn build_handler_with_dropped_index() -> (ShamirDbHandler, String) {
         .await
         .expect("drop index must complete within the 120s bound")
         .expect("drop index");
-    let op_id = resp.results["d"]
+    let op_id = resp.results[&OpSlot(0)]
         .op_id
         .as_ref()
         .expect("DROP INDEX must mint an op_id")
@@ -182,7 +183,7 @@ async fn get_ddl_op_status_denies_unauthorized_actor_with_correct_op_id() {
 
     match resp {
         DbResponse::Error { fault } => {
-            let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            let (code, _message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(
                 code, "access_denied",
                 "bob has no grant on app.main.items -- must be denied, not served a status"
@@ -214,7 +215,7 @@ async fn get_ddl_op_status_unauthorized_response_indistinguishable_from_unknown_
 
     let real_code = match &real_resp {
         DbResponse::Error { fault } => {
-            let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            let (code, _message) = crate::db_handler::db_fault_parts(&fault);
             code.clone()
         }
         other => panic!("expected access_denied for the real op_id, got {other:?}"),
@@ -301,14 +302,14 @@ async fn invalid_op_id_refusal_is_identical_for_closed_and_absent_tables() {
 
     let (closed_code, closed_message) = match closed {
         DbResponse::Error { fault } => {
-            let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            let (code, _message) = crate::db_handler::db_fault_parts(&fault);
             (code, message)
         }
         other => panic!("expected the fixed refusal for the closed table, got {other:?}"),
     };
     let (absent_code, absent_message) = match absent {
         DbResponse::Error { fault } => {
-            let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            let (code, _message) = crate::db_handler::db_fault_parts(&fault);
             (code, message)
         }
         other => panic!("expected the fixed refusal for the absent table, got {other:?}"),

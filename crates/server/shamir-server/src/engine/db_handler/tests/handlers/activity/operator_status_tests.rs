@@ -244,7 +244,7 @@ async fn status_refuses_when_the_result_cap_is_exceeded() {
     let resp = send(&handler, &session, DbRequest::Status).await;
     match resp {
         DbResponse::Error { fault } => {
-            let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            let (code, _message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(code, "invalid_request")
         }
         other => panic!("expected result_too_large, got {other:?}"),
@@ -470,6 +470,6 @@ async fn status_logs_slow_query_past_the_threshold_and_not_when_disabled() {
 
     let records = captured.lock().expect("slow-query capture mutex");
     assert_eq!(records.len(), 1, "exactly one slow-query WARN");
-    let (level, message) = &records[0];
+    let (level, _message) = &records[0];
     assert_eq!(level, "WARN");
 }

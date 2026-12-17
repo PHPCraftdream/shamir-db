@@ -14,12 +14,14 @@ use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
 use shamir_db::engine::table::TableConfig;
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
+use shamir_query_builder::dict::LocalFieldDictionary;
 use shamir_query_builder::doc;
 use shamir_query_builder::write::insert;
 use shamir_query_builder::Query;
 use shamir_query_types::batch::{BatchLimits, BatchRequest};
 use shamir_query_types::filter::FilterValue;
 use shamir_query_types::hmac as canon;
+use shamir_query_types::read::FieldId;
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use tempfile::TempDir;
@@ -72,7 +74,13 @@ async fn encoded_oversize_refuses_and_releases_with_or_without_global_budget() {
         let mut batch = Batch::new();
         // An INSERT miss is deliberately uncoded: unlike a READ miss, the
         // engine keeps its table-derived diagnostic (see query_runner.rs).
-        batch.insert("r", insert("t".repeat(10_240)).row(doc! { "id" => "k1" }));
+        batch
+            .try_insert(
+                "r",
+                insert("t".repeat(10_240)).row(doc! { "id" => "k1" }),
+                &dict(),
+            )
+            .expect("insert registers");
         run_with_guard_slot(async {
             let response = handler
                 .execute(
@@ -144,10 +152,12 @@ async fn seeded_handler(result_cap: usize) -> ShamirDbHandler {
     let db = Arc::new(db);
 
     let mut seed = Batch::new();
-    seed.insert(
+    seed.try_insert(
         "seed",
         insert("items").row(doc! { "id" => "k0", "pad" => "x".repeat(256) }),
-    );
+        &dict(),
+    )
+    .expect("seed insert registers");
     let seeder = ShamirDbHandler::new(Arc::clone(&db))
         .with_query_limits(QueryLimitsCap::UNLIMITED)
         .with_byte_budget(ByteBudget::unbounded());
@@ -236,7 +246,9 @@ async fn concurrent_fixed_refusals_block_on_writer_reservations() {
             max_result_size: 1,
             ..BatchLimits::default()
         });
-        batch.query("ignored", Query::from("absent_table"));
+        batch
+            .try_query("ignored", Query::from("absent_table"))
+            .expect("query registers");
         batch.build()
     };
     // Measure the real writer charge of one numeric refusal on a roomy bounded
@@ -360,10 +372,12 @@ async fn tiny_caller_result_cap_keeps_the_fixed_error_envelope_and_its_code() {
         max_result_size: 1,
         ..BatchLimits::default()
     });
-    batch.query(
-        "secret-alias-".to_owned() + &"x".repeat(32),
-        Query::from("absent_table"),
-    );
+    batch
+        .try_query(
+            "secret-alias-".to_owned() + &"x".repeat(32),
+            Query::from("absent_table"),
+        )
+        .expect("query registers");
 
     match dispatch(&handler, batch.build()).await {
         DbResponse::Error { fault } => {
@@ -393,7 +407,9 @@ async fn tiny_caller_result_cap_still_refuses_a_larger_data_reply() {
         max_result_size: 1,
         ..BatchLimits::default()
     });
-    batch.query("row", Query::from("items"));
+    batch
+        .try_query("row", Query::from("items"))
+        .expect("query registers");
 
     match dispatch(&handler, batch.build()).await {
         DbResponse::Error { fault } => {
@@ -432,7 +448,13 @@ async fn tiny_caller_result_cap_refuses_a_long_non_canonical_diagnostic() {
         max_result_size: 1,
         ..BatchLimits::default()
     });
-    batch.insert("w", insert("t".repeat(6_144)).row(doc! { "id" => "k1" }));
+    batch
+        .try_insert(
+            "w",
+            insert("t".repeat(6_144)).row(doc! { "id" => "k1" }),
+            &dict(),
+        )
+        .expect("insert registers");
 
     match dispatch(&handler, batch.build()).await {
         DbResponse::Error { fault } => {
@@ -459,7 +481,9 @@ async fn bounded_budget_charges_the_canonical_envelope_it_transmits() {
         max_result_size: 1,
         ..BatchLimits::default()
     });
-    batch.query("missing", Query::from("absent_table"));
+    batch
+        .try_query("missing", Query::from("absent_table"))
+        .expect("query registers");
     let batch = batch.build();
     let session = alice_session();
     let conn = ConnectionServices::without_push(0);
@@ -800,7 +824,7 @@ async fn create_user_busy_inside_for_each_body_stays_server_busy_under_one_byte_
     outer.for_each(
         "loop",
         FilterValue::Array(vec![FilterValue::Int(1)]),
-        "row",
+        0,
         body.build(),
     );
 
@@ -810,4 +834,13 @@ async fn create_user_busy_inside_for_each_body_stays_server_busy_under_one_byte_
     drop(fixture.held);
     drop(guard);
     assert_eq!(fixture.budget.used(), 0);
+}
+
+fn dict() -> LocalFieldDictionary {
+    let mut dict = LocalFieldDictionary::new();
+    for (i, field) in ["id", "pad"].iter().enumerate() {
+        dict.touch(field, FieldId::new(i as u64 + 1).expect("nonzero field id"))
+            .expect("dictionary touch");
+    }
+    dict
 }

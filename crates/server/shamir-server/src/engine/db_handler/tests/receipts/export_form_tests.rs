@@ -10,6 +10,7 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_query_types::batch::BatchOp;
 use shamir_query_types::filter::{FieldPath, Filter, FilterValue};
+use shamir_query_types::read::OpSlot;
 use shamir_query_types::wire::DbResponse;
 
 use crate::db_handler::export_gate::{export_dispatch, ExportDispatch};
@@ -80,7 +81,7 @@ fn a_when_guard_on_the_export_entry_is_refused() {
     batch.when(
         &export,
         Filter::Eq {
-            field: FieldPath::from(vec!["flag".to_string()]),
+            field: FieldTarget::Field(FieldId::new(1).expect("nonzero field id")),
             value: FilterValue::Bool(true),
         },
     );
@@ -110,9 +111,9 @@ fn an_after_edge_onto_the_export_entry_is_refused() {
     let mut request = batch.try_build().expect("the plain batch must build");
     request
         .queries
-        .get_mut("export")
+        .get_mut(&OpSlot(0))
         .expect("the single export entry is present")
-        .after = vec!["export".to_string()];
+        .after = vec![OpSlot(0)];
     let session = superuser_session();
     let refusal = export_dispatch(&session, &request, "appdb")
         .expect_err("an `after` edge must be refused on the export form");

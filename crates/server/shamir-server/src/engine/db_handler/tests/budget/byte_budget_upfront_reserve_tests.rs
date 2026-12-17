@@ -23,9 +23,11 @@ use shamir_db::engine::table::TableConfig;
 use shamir_db::ShamirDb;
 
 use shamir_query_builder::batch::Batch;
+use shamir_query_builder::dict::LocalFieldDictionary;
 use shamir_query_builder::doc;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::write::insert;
+use shamir_query_types::read::FieldId;
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::{DbRequest, DbResponse};
@@ -78,10 +80,12 @@ async fn build_handler(
         let padding = "x".repeat(256);
         let mut b = Batch::new();
         for i in 0..n_rows {
-            b.insert(
+            b.try_insert(
                 format!("i{i}"),
                 insert("items").row(doc! { "id" => format!("k{i}"), "pad" => padding.clone() }),
-            );
+                &dict,
+            )
+            .expect("seed insert registers");
         }
         let session = alice_session();
         let conn = ConnectionServices::without_push(0);
@@ -107,7 +111,8 @@ async fn build_handler(
 
 fn select_all_batch() -> shamir_query_builder::BatchRequest {
     let mut b = Batch::new();
-    b.query("r1", Query::from("items"));
+    b.try_query("r1", Query::from("items"))
+        .expect("query registers");
     b.build()
 }
 
@@ -533,4 +538,13 @@ async fn upfront_reserve_blocks_second_execution_before_it_completes_alt_size() 
     assert!(matches!(resp2, DbResponse::Batch { .. }));
     drop(guard2);
     assert_eq!(budget.used(), 0);
+}
+
+fn test_dict(fields: &[&str]) -> LocalFieldDictionary {
+    let mut dict = LocalFieldDictionary::new();
+    for (i, field) in fields.iter().enumerate() {
+        dict.touch(field, FieldId::new(i as u64 + 1).expect("nonzero field id"))
+            .expect("dictionary touch");
+    }
+    dict
 }

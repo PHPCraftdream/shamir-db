@@ -35,12 +35,14 @@ use shamir_db::engine::table::TableConfig;
 use shamir_db::{ShamirDb, SystemStoreConfig};
 
 use shamir_query_builder::batch::Batch;
+use shamir_query_builder::dict::LocalFieldDictionary;
 use shamir_query_builder::query::Query;
 use shamir_query_types::admin::activity::{
     ActivityKind, ActivityRequestState, ActivityRow, ActivityScope, CancelOutcome, ListActivityReq,
 };
 use shamir_query_types::admin::shape_stats::ListShapeStatsReq;
 use shamir_query_types::batch::BatchLimits;
+use shamir_query_types::read::{FieldId, OpSlot};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 
 use crate::byte_budget::ByteBudget;
@@ -156,6 +158,7 @@ fn canary_insert(limits: BatchLimits) -> shamir_query_types::batch::BatchRequest
             "n" => 1,
             "note" => CANARY,
         }]),
+        &seed_dict(),
     );
     b.build()
 }
@@ -218,6 +221,7 @@ fn shape_traffic() -> (DbRequest, DbRequest, DbRequest) {
                 .set(SHAPE_FIELD_ALT, "seed")
                 .expect("shape field alt"),
         ),
+        &seed_dict(),
     );
     let mut literal = Batch::new();
     literal.query(
@@ -227,10 +231,7 @@ fn shape_traffic() -> (DbRequest, DbRequest, DbRequest) {
     let mut param = Batch::new();
     param.query(
         "shape_param",
-        Query::from(SHAPE_TABLE).where_eq(
-            SHAPE_FIELD_ALT,
-            shamir_query_builder::val::param(SHAPE_PARAM),
-        ),
+        Query::from(SHAPE_TABLE).where_eq(SHAPE_FIELD_ALT, shamir_query_builder::val::param(0)),
     );
     (
         DbRequest::Execute {
@@ -634,4 +635,16 @@ fn budget_parked_target_keeps_cancelled_error_at_tiny_result_cap() {
         assert_eq!(handler.activity_requests.in_flight(), 0);
         drop(hog);
     });
+}
+
+fn seed_dict() -> LocalFieldDictionary {
+    let mut dict = LocalFieldDictionary::new();
+    for (i, field) in ["id", "v", "name", "_id", "n", "payload", "note", "tag"]
+        .iter()
+        .enumerate()
+    {
+        dict.touch(field, FieldId::new(i as u64 + 1).expect("nonzero field id"))
+            .expect("dictionary touch");
+    }
+    dict
 }

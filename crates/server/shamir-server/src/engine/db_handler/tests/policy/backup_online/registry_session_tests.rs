@@ -19,10 +19,10 @@ use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
 use shamir_db::engine::table::TableConfig;
 use shamir_db::{ShamirDb, SystemStoreConfig};
 use shamir_query_builder::batch::Batch;
+use shamir_query_builder::dict::LocalFieldDictionary;
 use shamir_query_builder::write;
+use shamir_query_builder::write::doc;
 use shamir_test_diag::{try_install_global_tracing_ring, FlakeGuard};
-use shamir_types::types::common::new_map;
-use shamir_types::types::value::QueryValue;
 
 use crate::backup_online::metrics::backup_metrics_snapshot;
 use crate::backup_online::{
@@ -66,19 +66,22 @@ async fn fixture(root: &Path) -> (Arc<ShamirDb>, OnlineBackupRegistry) {
     )
     .await
     .expect("add_repo");
+    let dict = seed_dict();
     let mut batch = Batch::new();
-    let mut row_a = new_map();
-    row_a.insert("n".to_string(), QueryValue::Int(1));
-    batch.op(
-        "ins_a",
-        write::Insert::with_repo("main", "rows").row(QueryValue::Map(row_a)),
-    );
-    let mut row_b = new_map();
-    row_b.insert("n".to_string(), QueryValue::Int(2));
-    batch.op(
-        "ins_b",
-        write::Insert::with_repo("main", "rows").row(QueryValue::Map(row_b)),
-    );
+    batch
+        .try_insert(
+            "ins_a",
+            write::Insert::with_repo("main", "rows").row(doc().set("n", 1).expect("field n")),
+            &dict,
+        )
+        .expect("ins_a registers");
+    batch
+        .try_insert(
+            "ins_b",
+            write::Insert::with_repo("main", "rows").row(doc().set("n", 2).expect("field n")),
+            &dict,
+        )
+        .expect("ins_b registers");
     db.execute("app", &batch.build())
         .await
         .expect("insert rows");
@@ -336,12 +339,13 @@ async fn async_failure_then_second_start_succeeds_and_engine_stays_usable() {
     // and reaches `Done` with a manifest that `verify_manifest` accepts.
     std::fs::remove_dir_all(root.join("manifest.json.tmp")).expect("remove blocker");
     let mut batch = Batch::new();
-    let mut row_c = new_map();
-    row_c.insert("n".to_string(), QueryValue::Int(3));
-    batch.op(
-        "ins_c",
-        write::Insert::with_repo("main", "rows").row(QueryValue::Map(row_c)),
-    );
+    batch
+        .try_insert(
+            "ins_c",
+            write::Insert::with_repo("main", "rows").row(doc().set("n", 3).expect("field n")),
+            &seed_dict(),
+        )
+        .expect("ins_c registers");
     tokio::time::timeout(remaining(deadline), db.execute("app", &batch.build()))
         .await
         .expect("insert after failure within deadline")
@@ -760,12 +764,13 @@ async fn runner_panic_publishes_failed_idle_and_second_start_succeeds() {
     // The source is usable: a bounded write through the SAME engine (the
     // seal barrier's pause/gate RAII was released on the unwind).
     let mut batch = Batch::new();
-    let mut row = new_map();
-    row.insert("n".to_string(), QueryValue::Int(7));
-    batch.op(
-        "ins_after_panic",
-        write::Insert::with_repo("main", "rows").row(QueryValue::Map(row)),
-    );
+    batch
+        .try_insert(
+            "ins_after_panic",
+            write::Insert::with_repo("main", "rows").row(doc().set("n", 7).expect("field n")),
+            &seed_dict(),
+        )
+        .expect("ins_after_panic registers");
     tokio::time::timeout(remaining(deadline), db.execute("app", &batch.build()))
         .await
         .expect("write after panic within deadline")
@@ -802,4 +807,11 @@ async fn runner_panic_publishes_failed_idle_and_second_start_succeeds() {
     );
     verify_manifest(&dest_dir).expect("second snapshot must verify");
     guard.note("second-run", "Done + verified after panic recovery");
+}
+
+fn seed_dict() -> LocalFieldDictionary {
+    let mut dict = LocalFieldDictionary::new();
+    dict.touch("n", FieldId::new(1).expect("nonzero field id"))
+        .expect("dictionary touch");
+    dict
 }
