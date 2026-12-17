@@ -425,6 +425,6 @@ describe('canonicalFieldPathsFailClosed', () => {
     );
     expect(() =>
       canonicalBodyWith(rules({ default: { $fn: 'x' } as unknown as string }), dictionaries),
-    ).toThrow(/non-literal schema default is not admitted/);
+    ).toThrow(/schema defaults must be literal values; dynamic expressions are not admitted/);
   });
 });
