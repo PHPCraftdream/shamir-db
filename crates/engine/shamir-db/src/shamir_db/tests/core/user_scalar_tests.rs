@@ -13,11 +13,13 @@
 use shamir_funclib::registry::{arg_str, v_str, FnEntry};
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl::create_index;
+use shamir_query_builder::dict::FieldResolver;
 use shamir_query_builder::filter::eq;
 use shamir_query_builder::val::{func, lit};
 use shamir_query_builder::write::{doc, insert};
 use shamir_query_builder::Query;
-use shamir_query_types::read::{FieldTarget, IdPath, OpSlot};
+use shamir_query_types::read::{FieldTarget, IdPath, OpSlot, QueryRecord};
+use shamir_query_types::write::DVal;
 
 use crate::engine::repo::repo_types::BoxRepoFactory;
 use crate::engine::repo::RepoConfig;
@@ -57,6 +59,21 @@ async fn setup() -> ShamirDb {
 async fn run(shamir: &ShamirDb, b: Batch) -> shamir_query_types::batch::BatchResponse {
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     shamir.execute("testdb", &req).await.unwrap()
+}
+
+/// Read the `name` field off a numeric row carrier: read rows are ID-keyed
+/// `Full` DVal maps; Direct/Inserted rows keep the named accessors.
+fn row_name(rec: &QueryRecord, scope: &RepoScope) -> Option<String> {
+    match rec {
+        QueryRecord::Full(DVal::Map(fields), _) => {
+            let id = scope.resolver.field("name").ok()?;
+            fields.get(&id).and_then(|v| match v {
+                DVal::String(s) => Some(s.clone()),
+                _ => None,
+            })
+        }
+        _ => rec.get_value_str("name").map(str::to_owned),
+    }
 }
 
 // ============================================================================
@@ -117,7 +134,7 @@ async fn user_scalar_in_where_filter() {
     let resp = run(&shamir, b).await;
 
     assert_eq!(
-        resp.results[&OpSlot(1)].records.len(),
+        resp.results[&OpSlot(0)].records.len(),
         1,
         "expected 1 record: my_reverse('ecila')='alice' matches name='alice'"
     );
@@ -176,7 +193,7 @@ async fn trusted_pure_scalar_backs_functional_index() {
     let resp = run(&shamir, b).await;
     // Admin ops return a result — check it didn't error.
     assert!(
-        !resp.results[&OpSlot(1)].records.is_empty() || resp.results.contains_key(&OpSlot(1)),
+        !resp.results[&OpSlot(0)].records.is_empty() || resp.results.contains_key(&OpSlot(0)),
         "functional index creation with trusted_pure scalar should succeed"
     );
 
@@ -211,14 +228,14 @@ async fn trusted_pure_scalar_backs_functional_index() {
     let resp = run(&shamir, b).await;
 
     assert_eq!(
-        resp.results[&OpSlot(2)].records.len(),
+        resp.results[&OpSlot(0)].records.len(),
         1,
         "expected 1 record where my_upper(name) == 'ALICE'"
     );
     // Verify it's the right record.
     assert_eq!(
-        resp.results[&OpSlot(2)].records[0].get_value_str("name"),
-        Some("alice"),
+        row_name(&resp.results[&OpSlot(0)].records[0], &scope),
+        Some("alice".to_string()),
         "the matching record should have name='alice'"
     );
 }
@@ -347,13 +364,13 @@ async fn builtin_functional_index_survives_reopen() {
     let resp = run(&shamir, b).await;
 
     assert_eq!(
-        resp.results[&OpSlot(2)].records.len(),
+        resp.results[&OpSlot(0)].records.len(),
         1,
         "builtin functional index should find 'Alice' after reopen"
     );
     assert_eq!(
-        resp.results[&OpSlot(2)].records[0].get_value_str("name"),
-        Some("Alice"),
+        row_name(&resp.results[&OpSlot(0)].records[0], &scope),
+        Some("Alice".to_string()),
     );
 }
 
@@ -555,13 +572,13 @@ async fn user_scalar_index_works_after_re_register() {
     let resp = run(&shamir, b).await;
 
     assert_eq!(
-        resp.results[&OpSlot(2)].records.len(),
+        resp.results[&OpSlot(0)].records.len(),
         1,
         "user-scalar functional index should find 'alice' after re-register"
     );
     assert_eq!(
-        resp.results[&OpSlot(2)].records[0].get_value_str("name"),
-        Some("alice"),
+        row_name(&resp.results[&OpSlot(0)].records[0], &scope),
+        Some("alice".to_string()),
     );
 } // ============================================================================
   // TDD 3: Non-vouched scalar rejected from functional index
@@ -656,13 +673,13 @@ async fn builtin_scalar_resolves_with_empty_user_layer() {
     let resp = run(&shamir, b).await;
 
     assert_eq!(
-        resp.results[&OpSlot(1)].records.len(),
+        resp.results[&OpSlot(0)].records.len(),
         1,
         "built-in strings/lower should resolve: lower('ALICE')='alice' matches only name='alice'"
     );
     assert_eq!(
-        resp.results[&OpSlot(1)].records[0].get_value_str("name"),
-        Some("alice"),
+        row_name(&resp.results[&OpSlot(0)].records[0], &scope),
+        Some("alice".to_string()),
         "the matching record should have name='alice'"
     );
 }

@@ -3,11 +3,13 @@
 use std::rc::Rc;
 
 use shamir_query_builder::batch::Batch;
+use shamir_query_builder::dict::FieldResolver;
 use shamir_query_builder::filter::eq;
 use shamir_query_builder::val::NavStepInput;
 use shamir_query_builder::write::{delete, doc, insert, update, Doc, UpdateReturnMode};
 use shamir_query_builder::Query;
-use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::{OpSlot, OutputSlot, QueryRecord};
+use shamir_query_types::write::DVal;
 
 #[path = "../ddl_contracts/schema_migrations/function_family/migration_execute_tests.rs"]
 mod migration_execute_tests;
@@ -37,6 +39,32 @@ where
     B: Into<shamir_query_types::filter::FilterValue>,
 {
     doc().set(k1, v1).unwrap().set(k2, v2).unwrap()
+}
+
+fn dval_str(value: &DVal) -> Option<&str> {
+    match value {
+        DVal::String(s) => Some(s),
+        _ => None,
+    }
+}
+
+/// Read a string field off a numeric row carrier: DML output rows are
+/// ID-keyed `Full` DVal maps, projections are output-column-slot maps keyed
+/// by the projected column order.
+fn row_str<'a>(
+    rec: &'a QueryRecord,
+    resolver: &dyn FieldResolver,
+    name: &str,
+    slot: u64,
+) -> Option<&'a str> {
+    match rec {
+        QueryRecord::Full(DVal::Map(fields), _) => {
+            let id = resolver.field(name).ok()?;
+            fields.get(&id).and_then(dval_str)
+        }
+        QueryRecord::Projection(values, _) => values.get(&OutputSlot(slot)).and_then(dval_str),
+        _ => None,
+    }
 }
 
 async fn setup_shamir() -> ShamirDb {
@@ -72,6 +100,7 @@ async fn test_execute_single_insert() {
     let req = b.to_request_via_msgpack().unwrap();
 
     let resp = shamir.execute("testdb", &req).await.unwrap();
+
     assert_eq!(resp.results[&OpSlot(0)].records.len(), 2);
 }
 #[tokio::test]
@@ -103,7 +132,7 @@ async fn test_execute_single_read() {
     let req = b.to_request_via_msgpack().unwrap();
     let resp = shamir.execute("testdb", &req).await.unwrap();
 
-    assert_eq!(resp.results[&OpSlot(1)].records.len(), 2);
+    assert_eq!(resp.results[&OpSlot(0)].records.len(), 2);
 }
 // ============================================================================
 // Full CRUD pipeline in one batch
@@ -144,9 +173,14 @@ async fn test_execute_crud_pipeline() {
     .unwrap();
     let q2 = b.to_request_via_msgpack().unwrap();
     let resp = shamir.execute("testdb", &q2).await.unwrap();
-    assert_eq!(resp.results[&OpSlot(1)].records.len(), 1);
+    assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
     assert_eq!(
-        resp.results[&OpSlot(1)].records[0].get_value_str("status"),
+        row_str(
+            &resp.results[&OpSlot(0)].records[0],
+            scope.resolver.as_ref(),
+            "status",
+            0,
+        ),
         Some("active")
     );
 
@@ -164,7 +198,7 @@ async fn test_execute_crud_pipeline() {
     let q3 = b.to_request_via_msgpack().unwrap();
     let resp = shamir.execute("testdb", &q3).await.unwrap();
 
-    assert_eq!(resp.results[&OpSlot(3)].records.len(), 2);
+    assert_eq!(resp.results[&OpSlot(1)].records.len(), 2);
 }
 // ============================================================================
 // RETURNING-симметрия (Phase E.5 #245): DELETE с returning возвращает
@@ -208,16 +242,16 @@ async fn test_execute_delete_returning_returns_deleted_rows() {
 
     // `QueryResult` does not surface `affected` (that's a WriteResult-only
     // field); the wire-roundtrip result is observable through records.
-    assert_eq!(resp.results[&OpSlot(1)].records.len(), 2);
+    assert_eq!(resp.results[&OpSlot(0)].records.len(), 2);
 
     // Each returned row carries the deleted record's fields.
-    let names: Vec<&str> = resp.results[&OpSlot(1)]
+    let names: Vec<Option<&str>> = resp.results[&OpSlot(0)]
         .records
         .iter()
-        .filter_map(|r| r.get_value_str("name"))
+        .map(|r| row_str(r, scope.resolver.as_ref(), "name", 0))
         .collect();
-    assert!(names.contains(&"Alice"), "names={:?}", names);
-    assert!(names.contains(&"Bob"), "names={:?}", names);
+    assert!(names.contains(&Some("Alice")), "names={:?}", names);
+    assert!(names.contains(&Some("Bob")), "names={:?}", names);
 }
 #[tokio::test]
 async fn test_execute_insert_returning_fields_projects() {
@@ -249,11 +283,20 @@ async fn test_execute_insert_returning_fields_projects() {
 
     assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
     let rec = &resp.results[&OpSlot(0)].records[0];
-    // Projection kept name + city.
-    assert_eq!(rec.get_value_str("name"), Some("Alice"));
-    assert_eq!(rec.get_value_str("city"), Some("NYC"));
-    // Projection dropped age.
-    assert!(rec.get_value_str("age").is_none());
+    // Projection kept name + city in output-column order (slot 0, slot 1);
+    // the age column is dropped.
+    assert_eq!(
+        row_str(rec, scope.resolver.as_ref(), "name", 0),
+        Some("Alice")
+    );
+    assert_eq!(
+        row_str(rec, scope.resolver.as_ref(), "city", 1),
+        Some("NYC")
+    );
+    assert!(
+        row_str(rec, scope.resolver.as_ref(), "age", 2).is_none(),
+        "projection dropped age"
+    );
 }
 // ============================================================================
 // Multi-table batch with $query dependency
@@ -319,9 +362,9 @@ async fn test_execute_multi_table_with_dependency() {
     let resp = shamir.execute("testdb", &req).await.unwrap();
 
     // Stage 1: vips -> Alice
-    assert_eq!(resp.results[&OpSlot(2)].records.len(), 1);
+    assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
     // Stage 2: vip_orders -> Alice's orders (2)
-    assert_eq!(resp.results[&OpSlot(3)].records.len(), 2);
+    assert_eq!(resp.results[&OpSlot(1)].records.len(), 2);
     assert_eq!(resp.execution_plan.len(), 2);
 }
 // ============================================================================

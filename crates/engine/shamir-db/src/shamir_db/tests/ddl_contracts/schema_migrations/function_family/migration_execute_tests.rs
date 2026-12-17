@@ -134,7 +134,7 @@ async fn test_migration_lifecycle_in_memory() {
     .unwrap();
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = shamir.execute("testdb", &req).await.unwrap();
-    let mig_result = &resp.results[&OpSlot(1)].records[0];
+    let mig_result = &resp.results[&OpSlot(0)].records[0];
     assert_eq!(mig_result.get_value_str("phase"), Some("cutover_ready"));
     let migration_id = mig_result
         .get_value_str("migration_id")
@@ -160,7 +160,7 @@ async fn test_migration_lifecycle_in_memory() {
         .expect("build op");
     let commit_req = b.to_request_via_msgpack().expect("batch request encoding");
     let commit_resp = shamir.execute("testdb", &commit_req).await.unwrap();
-    let commit = &commit_resp.results[&OpSlot(2)].records[0];
+    let commit = &commit_resp.results[&OpSlot(0)].records[0];
     assert_eq!(commit.get_value_str("phase"), Some("committed"));
     assert_eq!(commit.get_value_i64("src_records"), Some(3));
     assert_eq!(commit.get_value_i64("dst_records"), Some(3));
@@ -176,7 +176,7 @@ async fn test_migration_lifecycle_in_memory() {
     .expect("query build");
     let read_req = b.to_request_via_msgpack().unwrap();
     let read_resp = shamir.execute("testdb", &read_req).await.unwrap();
-    assert_eq!(read_resp.results[&OpSlot(3)].records.len(), 3);
+    assert_eq!(read_resp.results[&OpSlot(0)].records.len(), 3);
 }
 #[tokio::test]
 async fn test_migration_rollback() {
@@ -213,7 +213,7 @@ async fn test_migration_rollback() {
     .unwrap();
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = shamir.execute("testdb", &req).await.unwrap();
-    let migration_id = resp.results[&OpSlot(1)].records[0]
+    let migration_id = resp.results[&OpSlot(0)].records[0]
         .get_value_str("migration_id")
         .unwrap()
         .to_string();
@@ -227,7 +227,7 @@ async fn test_migration_rollback() {
     let rb_req = b.to_request_via_msgpack().expect("batch request encoding");
     let rb_resp = shamir.execute("testdb", &rb_req).await.unwrap();
     assert_eq!(
-        rb_resp.results[&OpSlot(2)].records[0].get_value_str("phase"),
+        rb_resp.results[&OpSlot(0)].records[0].get_value_str("phase"),
         Some("rolled_back")
     );
 
@@ -358,7 +358,7 @@ async fn test_start_migration_succeeds_after_experimental_opt_in() {
         .execute("testdb", &b.to_request_via_msgpack().unwrap())
         .await
         .expect("StartMigration must succeed after enable_experimental_migration_api()");
-    let mig = &resp.results[&OpSlot(1)].records[0];
+    let mig = &resp.results[&OpSlot(0)].records[0];
     assert_eq!(mig.get_value_str("phase"), Some("cutover_ready"));
     assert!(
         shamir
