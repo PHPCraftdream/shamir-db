@@ -260,7 +260,7 @@ async fn numeric_malformed_bytes_are_bad_request_with_numeric_invalid_request() 
     assert!(matches!(outcome.status, ExecStatus::BadRequest));
     let response: DbResponse = wire_decode(&outcome.body).expect("numeric error body decodes");
     assert!(matches!(&response, DbResponse::Error { fault }
-        if fault_parts(fault) == ("invalid_request".to_owned(), "invalid_request".to_owned())));
+        if fault.code == WireFaultCode::InvalidRequest));
     let expected = invalid_request_error();
     let legacy_body = rmp_serde::to_vec_named(&expected).expect("legacy named refusal specimen");
     assert!(wire_decode::<DbResponse>(&legacy_body).is_err());
@@ -282,8 +282,7 @@ async fn numeric_unclassifiable_root_answers_numeric_invalid_request_bytes() {
     assert!(matches!(
         wire_decode::<DbResponse>(&outcome.body),
         Ok(DbResponse::Error { fault })
-            if fault_parts(&fault)
-                == ("invalid_request".to_owned(), "invalid_request".to_owned())
+            if fault.code == WireFaultCode::InvalidRequest
     ));
     assert!(spy.codecs().is_empty());
 }
@@ -310,26 +309,4 @@ fn wire_error(code: &str) -> DbResponse {
     DbResponse::Error {
         fault: Box::new(WireFault::code(wire_fault_code(code))),
     }
-}
-
-/// Local `(code, message)` reconstruction for assertions; `message`
-/// mirrors the label (prose is not carried on the wire).
-fn fault_parts(fault: &WireFault) -> (String, String) {
-    let label = match fault.code {
-        WireFaultCode::InvalidRequest => "invalid_request",
-        WireFaultCode::UnknownFieldId => "unknown_field_id",
-        WireFaultCode::DictionaryMismatch => "dictionary_mismatch",
-        WireFaultCode::AccessDenied => "access_denied",
-        WireFaultCode::InternerQuotaExceeded => "interner_quota_exceeded",
-        WireFaultCode::BadSlot => "bad_slot",
-        WireFaultCode::Validation => "validation",
-        WireFaultCode::UniqueViolation => "unique_violation",
-        WireFaultCode::FkViolation => "fk_violation",
-        WireFaultCode::UnsupportedOperation => "not_supported",
-        WireFaultCode::Internal => "internal_error",
-        WireFaultCode::ConflictingBinding => "conflicting_binding",
-        WireFaultCode::MissingBinding => "missing_binding",
-        WireFaultCode::AmbiguousOutput => "ambiguous_output",
-    };
-    (label.to_string(), label.to_string())
 }
