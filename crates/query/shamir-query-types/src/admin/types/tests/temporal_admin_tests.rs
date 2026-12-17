@@ -290,12 +290,12 @@ fn changes_since_op_defaults_repo_and_omits_limit() {
 /// A payload with a `changes_since` key deserializes to `BatchOp::ChangesSince`.
 #[test]
 fn batch_op_dispatch_changes_since() {
-    let j = mpack!({
-        "changes_since": 10_i64,
-        "repo": "main",
-        "limit": 100_i64
+    // Typed request DTO; numeric round-trip (the named surface is removed).
+    let op = BatchOp::ChangesSince(ChangesSinceOp {
+        changes_since: 10,
+        repo: "main".to_string(),
+        limit: Some(100),
     });
-    let op: BatchOp = from_qv(j);
     match &op {
         BatchOp::ChangesSince(cs) => {
             assert_eq!(cs.changes_since, 10);
@@ -307,9 +307,9 @@ fn batch_op_dispatch_changes_since() {
     assert!(op.is_admin(), "ChangesSince is an admin op");
     assert!(op.table_ref().is_none(), "ChangesSince has no table_ref");
 
-    // Round-trip back through serialize.
-    let back_qv = to_qv(&op);
-    let op2: BatchOp = from_qv(back_qv);
+    // Round-trip through the numeric codec.
+    let bytes = crate::wire::codec::wire_encode(&op).unwrap();
+    let op2: BatchOp = crate::wire::codec::wire_decode(&bytes).unwrap();
     assert_eq!(op, op2);
 }
 
@@ -325,10 +325,11 @@ fn changes_since_does_not_break_existing_batch_op_parsing() {
     });
     assert_eq!(ins_op.table_ref(), Some(&TableRef::new("users")));
 
-    let ph = mpack!({
-        "purge_history": "events",
-        "scope": { "older_than_age": { "age_secs": 60_i64 } }
+    let ph_op = BatchOp::PurgeHistory(PurgeHistoryOp {
+        purge_history: "events".to_string(),
+        repo: "main".to_string(),
+        scope: PurgeScope::OlderThanAge { age_secs: 60 },
+        hmac: None,
     });
-    let ph_op: BatchOp = from_qv(ph);
     assert!(matches!(ph_op, BatchOp::PurgeHistory(_)));
 }

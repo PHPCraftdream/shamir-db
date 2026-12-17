@@ -33,7 +33,7 @@
 # [counters] class<TAB>live rows; must equal the live rows of [identities].
 [counters]
 acceptor	17
-emitter	20
+emitter	18
 fixture	4
 selector	9
 # [identities] the legacy named-network identities, OBSERVED at this baseline.
@@ -73,7 +73,7 @@ acceptor	token-ws	DbRequest	c2s	-	token_loop_named_decode	-	token-ws-server	crat
 acceptor	ts-client	QueryResult.value	s2c	-	namedGrantFromValue	-	ts-sdk	crates/client/shamir-client-ts/src/core/support/wire-dict/adapters/impl/c4k/subscription/grant.ts	namedGrantFromValue	live
 emitter	builder-public	BatchRequest	c2s	Batch::to_msgpack	-	-	builder-callers	crates/query/shamir-query-builder/src/batch/batch_refs.rs	to_vec_named	retired
 emitter	client-dial	DbRequest	c2s	encode_named_into	-	-	server-db-handler	crates/client/shamir-client/src/client/api/codec.rs	encode_named_into	live
-emitter	db-body	DbResponse	s2c	encode_reply_named	-	-	rust-client	crates/query/shamir-query-types/src/wire/preflight/reply/encode.rs	to_vec_named	live
+emitter	db-body	DbResponse	s2c	encode_reply_named	-	-	rust-client	crates/query/shamir-query-types/src/wire/preflight/reply/encode.rs	to_vec_named	retired
 emitter	db-rest	DbResponse	s2c	http_rest_encode_reply	-	-	rest-client	crates/server/shamir-server-security/src/security/perimeter/http_rest/executor.rs	BodyCodec::Named	retired
 emitter	db-rest-ping	DbResponse.Pong	s2c	launcher_named_ping	-	-	python-reference-datadir	crates/server/shamir-server/src/engine/server/server_launcher/http/launcher.rs	to_vec_named	retired
 emitter	ddl-check-function-source	CheckFunctionSpec.source	c2s	Serialize	-	-	query-types	crates/query/shamir-query-types/src/admin/types/ddl/function_ops.rs	serialize_artifact_refusal	live
@@ -107,7 +107,7 @@ emitter	replication-transport	ReplRequest	both	prod_factory_named	-	-	follower-d
 emitter	subscription-ack	DbResponse	s2c	subscribe_handler_encode_reply	-	-	grant-readers	crates/server/shamir-server/src/engine/db_handler/handlers/subscribe_handler.rs	encode_reply	live
 emitter	subscription-bridge	SubscriptionPush.data.bin	s2c	named_encode	-	-	push-readers	crates/server/shamir-server/src/engine/subscriptions/core/payload.rs	named_encode	live
 emitter	subscription-cache	SubscriptionData	s2c	deliver_cache_named	-	-	push-readers	crates/server/shamir-server/src/engine/subscriptions/cache/deliver_cache.rs	BodyCodec	live
-emitter	subscription-reactive	QueryResult.value	s2c	reactive_nested_named	-	-	ts-named-grant-scan	crates/server/shamir-server/src/engine/subscriptions/flow/reactive.rs	to_vec_named	live
+emitter	subscription-reactive	QueryResult.value	s2c	reactive_nested_named	-	-	ts-named-grant-scan	crates/server/shamir-server/src/engine/subscriptions/flow/reactive.rs	to_vec_named	retired
 emitter	sync-request-loop	SessionEnvelope	s2c	request_loop_write_numeric	-	-	native-client	crates/server/shamir-sync/src/sync/connection/request_loop.rs	write_named	retired
 emitter	token-ws	SessionEnvelope	s2c	token_loop_write_numeric	-	-	token-ws-client	crates/server/shamir-sync/src/sync/connection/token_ws/token_loop.rs	write_named	retired
 fixture	builder-wire-ops-matrix	BatchRequest	c2s	builder-fixture-writer	-	wire_ops_matrix	query-builder-tests	crates/query/shamir-query-builder/tests/wire_ops_matrix.rs	to_vec_named	live

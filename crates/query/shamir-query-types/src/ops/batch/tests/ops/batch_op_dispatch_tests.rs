@@ -9,7 +9,7 @@ use shamir_types::types::value::QueryValue;
 
 use crate::batch::batch_op::BatchOp;
 use crate::subscribe::DeliverMode;
-use crate::wire::codec::wire_decode;
+use crate::wire::codec::{wire_decode, wire_encode};
 
 // Wire-format regression tests use raw input because a builder would bypass the decoding boundary.
 #[test]
@@ -72,27 +72,34 @@ fn nested_batch_preserves_large_work_limit() {
     }
 }
 
+/// The named surface is removed: the old last-value-wins named behaviour
+/// is retired; the same named stimulus must now be refused by the numeric
+/// entrance.
 #[test]
 fn duplicate_discriminator_last_value_wins() {
     let input = r#"{
         "from": "first",
         "from": "last"
     }"#;
-    match serde_json::from_str::<BatchOp>(input).unwrap() {
-        BatchOp::Read(op) => assert_eq!(op.from.table, "last"),
-        other => panic!("unexpected operation: {other:?}"),
-    }
+    let value: QueryValue = serde_json::from_str(input).unwrap();
+    let bytes = rmp_serde::to_vec_named(&value).unwrap();
+    assert!(
+        wire_decode::<BatchOp>(&bytes).is_err(),
+        "named duplicate-discriminator frame must be refused"
+    );
 }
 
 #[test]
 fn missing_op_kind_is_rejected() {
-    let error = serde_json::from_str::<BatchOp>("{}").unwrap_err();
-    assert!(error.to_string().contains("Unknown operation type"));
+    let bytes = rmp_serde::to_vec_named(&mpack!({})).unwrap();
+    assert!(
+        wire_decode::<BatchOp>(&bytes).is_err(),
+        "empty map must be refused"
+    );
 }
 
-/// Nested operations are buffered into `QueryValue::Map`; a repeated key is
-/// ambiguous (first versus last value), so it is a typed decode refusal, not
-/// a silent last-value-wins.
+/// Nested duplicate discriminators were a named-decode refusal; the named
+/// surface is removed, so the same named stimulus is refused outright.
 #[test]
 fn nested_duplicate_discriminator_is_refused() {
     let input = r#"{
@@ -106,15 +113,22 @@ fn nested_duplicate_discriminator_is_refused() {
             }
         }
     }"#;
-    let error = serde_json::from_str::<BatchOp>(input).unwrap_err();
+    let error = wire_decode::<BatchOp>(&named_bytes(input)).unwrap_err();
     assert!(
-        error.to_string().contains("duplicate map key"),
+        error.to_string().contains("numeric"),
         "unexpected error: {error}"
     );
 }
 
-/// Nested repeated cancel discriminators are refused the same way before the
-/// typed wire struct.
+/// Named bytes helper: JSON stimulus → QueryValue → named MessagePack.
+/// Wire-format regression tests use raw input because a builder would
+/// bypass the decoding boundary.
+fn named_bytes(json: &str) -> Vec<u8> {
+    let value: QueryValue = serde_json::from_str(json).unwrap();
+    rmp_serde::to_vec_named(&value).unwrap()
+}
+
+/// Nested repeated cancel discriminators: same retired named refusal.
 #[test]
 fn nested_duplicate_cancel_discriminator_is_refused() {
     let input = r#"{
@@ -128,28 +142,26 @@ fn nested_duplicate_cancel_discriminator_is_refused() {
             }
         }
     }"#;
-    let error = serde_json::from_str::<BatchOp>(input).unwrap_err();
+    let error = wire_decode::<BatchOp>(&named_bytes(input)).unwrap_err();
     assert!(
-        error.to_string().contains("duplicate map key"),
+        error.to_string().contains("numeric"),
         "unexpected error: {error}"
     );
 }
 
+/// Ambiguous discriminators: the named shape is refused outright by the
+/// numeric entrance (the specific "ambiguous discriminators" fold belonged
+/// to the removed named decoder).
 #[test]
 fn ambiguous_discriminator_error_is_preserved() {
-    let op = mpack!({
-        "from": "users",
-        "insert_into": "orders"
-    });
-    assert!(decode(&op)
-        .unwrap_err()
-        .to_string()
-        .contains("ambiguous BatchOp discriminators"));
-}
-
-fn decode(qv: &QueryValue) -> Result<BatchOp, Box<dyn std::error::Error>> {
-    let bytes = rmp_serde::to_vec_named(qv)?;
-    rmp_serde::from_slice(&bytes).map_err(Into::into)
+    let named = named_bytes(
+        r#"{
+            "from": "users",
+            "insert_into": "orders"
+        }"#,
+    );
+    let refused = wire_decode::<BatchOp>(&named);
+    assert!(refused.is_err(), "from + insert_into must be refused");
 }
 
 #[test]
@@ -243,7 +255,11 @@ fn table_ref_map_is_validated() {
         }"#,
     )
     .unwrap();
-    assert!(decode(&value).unwrap_err().to_string().contains("tabble"));
+    let bytes = rmp_serde::to_vec_named(&value).unwrap();
+    assert!(
+        wire_decode::<BatchOp>(&bytes).is_err(),
+        "named TableRef frame with an unknown key must refuse"
+    );
 }
 
 #[test]
@@ -295,12 +311,16 @@ fn user_data_and_entry_metadata_remain_open() {
     assert!(entry.when.is_some());
 }
 
-/// `{"from": ..., "insert_into": ...}` used to decode as `Read` (first arm
-/// wins) and silently drop the `insert_into` payload — now an error.
+/// `{"from": ..., "insert_into": ...}` — the ambiguous named frame now
+/// refuses outright at the numeric entrance.
 #[test]
 fn rv_query_types_77bfc767_ambiguous_discriminators_rejected() {
     let qv = mpack!({ "from": "users", "insert_into": "orders" });
-    assert!(decode(&qv).is_err(), "from + insert_into must be rejected");
+    let bytes = rmp_serde::to_vec_named(&qv).unwrap();
+    assert!(
+        wire_decode::<BatchOp>(&bytes).is_err(),
+        "from + insert_into must be rejected"
+    );
 }
 
 #[test]
@@ -377,8 +397,8 @@ fn rv_query_types_77bfc767_read_with_payload_keys_decodes() {
 }
 
 /// A `DropIndexOp` carrying its own payload keys (`table`, `repo`,
-/// `request_id`) must decode as `BatchOp::DropIndex`; same
-/// unknown-key-rejection regression class as
+/// `request_id`) round-trips through the numeric codec as
+/// `BatchOp::DropIndex`; same unknown-key-rejection regression class as
 /// `rv_query_types_77bfc767_read_with_payload_keys_decodes`.
 #[test]
 fn rv_query_types_77bfc767_drop_index_with_payload_decodes() {
@@ -386,32 +406,42 @@ fn rv_query_types_77bfc767_drop_index_with_payload_decodes() {
         &(0x01u8..=0x10).collect::<Vec<u8>>(),
     )
     .expect("16 raw bytes");
-    let qv = mpack!({
-        "drop_index": "idx",
-        "table": "t",
-        "repo": "main",
-        "request_id": @ QueryValue::Str(request_id.to_string())
+    let op = BatchOp::DropIndex(crate::admin::DropIndexOp {
+        drop_index: "idx".to_string(),
+        table: "t".to_string(),
+        repo: "main".to_string(),
+        hmac: None,
+        if_exists: false,
+        request_id: Some(request_id.clone()),
     });
-    match decode(&qv).expect("payload keys belong to the typed op") {
-        BatchOp::DropIndex(op) => assert_eq!(op.request_id, Some(request_id)),
+    let bytes = wire_encode(&op).unwrap();
+    match wire_decode::<BatchOp>(&bytes).expect("payload keys belong to the typed op") {
+        BatchOp::DropIndex(decoded) => assert_eq!(decoded.request_id, Some(request_id)),
         other => panic!("expected DropIndex, got {other:?}"),
     }
 }
 
 #[test]
 fn trailing_sequence_elements_are_rejected_like_the_wire_decoder() {
-    // TableRef reads exactly two elements; the buffered path must not drop a third.
+    // The named frame (TableRef spelled as a two-element list) is retired;
+    // the numeric entrance refuses it. The three-element variant must also
+    // refuse: the buffered path must not silently drop a trailing element.
     let valid = mpack!({
         "from": ["main", "users"]
     });
-    assert!(decode(&valid).is_ok());
+    let bytes = rmp_serde::to_vec_named(&valid).unwrap();
+    assert!(wire_decode::<BatchOp>(&bytes).is_err());
     let trailing = mpack!({
         "from": ["main", "users", "unexpected"]
     });
-    assert!(decode(&trailing).is_err());
+    let bytes = rmp_serde::to_vec_named(&trailing).unwrap();
+    assert!(wire_decode::<BatchOp>(&bytes).is_err());
 }
 
 // Raw MessagePack: these forms are only reachable below the QueryValue builders.
+/// The named enum-identifier forms (string/binary variant names) are
+/// retired: the numeric entrance refuses each. Numeric control: the typed
+/// Subscribe op round-trips and keeps `DeliverMode::Records`.
 #[test]
 fn enum_identifier_forms_accepted_by_the_wire_decoder_stay_accepted() {
     let forms: [(&str, &[u8]); 3] = [
@@ -439,21 +469,34 @@ fn enum_identifier_forms_accepted_by_the_wire_decoder_stay_accepted() {
         ),
     ];
     for (label, bytes) in forms {
-        match rmp_serde::from_slice::<BatchOp>(bytes) {
-            Ok(BatchOp::Subscribe(op)) => assert_eq!(op.deliver, DeliverMode::Records, "{label}"),
-            other => panic!("{label}: unexpected result {other:?}"),
-        }
+        assert!(
+            wire_decode::<BatchOp>(bytes).is_err(),
+            "{label}: named identifier form must refuse"
+        );
+    }
+    let typed = BatchOp::Subscribe(crate::subscribe::SubscribeOp {
+        subscribe: Vec::new(),
+        deliver: DeliverMode::Records,
+        initial: false,
+        from_version: None,
+    });
+    let bytes = wire_encode(&typed).unwrap();
+    match wire_decode::<BatchOp>(&bytes) {
+        Ok(BatchOp::Subscribe(op)) => assert_eq!(op.deliver, DeliverMode::Records),
+        other => panic!("numeric control: unexpected result {other:?}"),
     }
 }
 
+/// Binary where a sequence is expected: the named frame is retired and the
+/// numeric entrance refuses it.
 #[test]
 fn binary_where_a_sequence_is_expected_decodes_as_bytes() {
-    // {"subscribe": bin8(empty)} decoded as an empty Vec before the direct path.
+    // {"subscribe": bin8(empty)} — named stimulus, refused outright.
     let bytes = [
         0x81, 0xa9, b's', b'u', b'b', b's', b'c', b'r', b'i', b'b', b'e', 0xc4, 0x00,
     ];
-    match rmp_serde::from_slice::<BatchOp>(&bytes) {
-        Ok(BatchOp::Subscribe(op)) => assert!(op.subscribe.is_empty()),
-        other => panic!("unexpected result {other:?}"),
-    }
+    assert!(
+        wire_decode::<BatchOp>(&bytes).is_err(),
+        "named subscribe frame with a bin payload must refuse"
+    );
 }
