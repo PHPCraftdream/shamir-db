@@ -7,6 +7,7 @@
 //! in-memory `app/{main,side}.items` handler; every await stays bounded by
 //! the same 120 s timeout.
 
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -31,13 +32,13 @@ use shamir_db::ShamirDb;
 
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::cursor::{create_cursor, fetch_next};
-use shamir_query_builder::dict::LocalFieldDictionary;
+use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::doc;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::wire::admin::get_record;
 use shamir_query_builder::write::insert;
 use shamir_query_types::read::QueryRecord;
-use shamir_query_types::read::{FieldId, OpSlot};
+use shamir_query_types::read::{FieldId, OpSlot, ScopeTable};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 
@@ -49,6 +50,69 @@ use crate::db_handler::handler::ShamirDbHandler;
 const ALICE_SID: [u8; 32] = [0xAA; 32];
 /// Generous per-call bound (hang detector; slow Windows runner).
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Resolver + wire scope fence for one `app` repo, built the public way
+/// (see `cursor/get_record_tests.rs::repo_scope_named`): touch the fields
+/// in the repo interner and mint the write-admission dictionary
+/// incarnation.
+async fn repo_scope_named(
+    shamir: &ShamirDb,
+    repo: &str,
+    fields: &[&str],
+) -> (Rc<dyn FieldResolver>, ScopeTable) {
+    let db = shamir.get_db("app").expect("db exists");
+    let instance = db
+        .get_repo(repo)
+        .unwrap_or_else(|| panic!("repo {repo} exists"));
+    let permit = instance
+        .write_domain()
+        .admit()
+        .await
+        .expect("write admission");
+    let fence = instance
+        .dictionary_incarnation_admitted(&permit)
+        .await
+        .expect("dictionary fence");
+    let mgr = instance.repo_interner().await.expect("repo interner");
+    let interner = mgr.get().await.expect("interner");
+    let mut dict = LocalFieldDictionary::new();
+    for field in fields {
+        let key = interner
+            .touch_ind(field)
+            .unwrap_or_else(|e| panic!("interner touch {field:?}: {e}"))
+            .into_key();
+        let id = FieldId::new(key.id()).expect("interner issued a zero id");
+        dict.touch(field, id).expect("dictionary touch failed");
+    }
+    (
+        Rc::new(dict),
+        ScopeTable {
+            repo: repo.to_string(),
+            incarnation: fence.incarnation.to_vec(),
+        },
+    )
+}
+
+/// The 16-byte dictionary-incarnation fence for `app`/`repo`; zero bytes
+/// when the db or repo is absent (a typed refusal fires before scope
+/// validation there, so the value is immaterial).
+async fn repo_inc(handler: &ShamirDbHandler, repo: &str) -> [u8; 16] {
+    let Some(db) = handler.db().get_db("app") else {
+        return [0u8; 16];
+    };
+    let Some(instance) = db.get_repo(repo) else {
+        return [0u8; 16];
+    };
+    let Ok(permit) = instance.write_domain().admit().await else {
+        return [0u8; 16];
+    };
+    let Ok(fence) = instance.dictionary_incarnation_admitted(&permit).await else {
+        return [0u8; 16];
+    };
+    let mut out = [0u8; 16];
+    out.copy_from_slice(&fence.incarnation[..16]);
+    out
+}
 
 fn alice_session() -> Session {
     let mut s = Session::new(
@@ -121,14 +185,17 @@ async fn build_handler(query_limits: QueryLimitsCap) -> ShamirDbHandler {
         .with_cursor_limits(CursorLimitsCap::UNLIMITED)
         .with_query_limits(query_limits);
     let owner = Actor::User(principal64([0xAB; 16]));
+    let (resolver, scope) = repo_scope_named(&shamir, "main", &["id", "v"]).await;
     let mut b = Batch::new();
     b.id(1);
-    b.try_insert(
+    b.scopes([scope]);
+    b.insert(
         "seed_k000",
-        insert("items").row(doc! { "id" => "k000", "v" => 0_i64 }),
-        &test_dict(),
-    )
-    .expect("seed insert registers");
+        insert("items")
+            .row(doc! { "id" => "k000", "v" => 0_i64 })
+            .build(resolver.as_ref())
+            .expect("seed insert builds"),
+    );
     let response = tokio::time::timeout(
         CALL_TIMEOUT,
         handler.db().execute_as(owner, "app", &b.build()),
@@ -164,7 +231,7 @@ async fn send(handler: &ShamirDbHandler, session: &Session, req: DbRequest) -> D
     wire_decode(&resp_bytes).expect("decode response")
 }
 
-fn cursor_create_req() -> DbRequest {
+fn cursor_create_req(incarnation: [u8; 16]) -> DbRequest {
     create_cursor(
         "app",
         Query::with_repo("main", "items")
@@ -172,7 +239,7 @@ fn cursor_create_req() -> DbRequest {
             .expect("query builds"),
         10,
         "main",
-        [0u8; 16],
+        incarnation,
     )
 }
 
@@ -185,13 +252,16 @@ fn cursor_create_req() -> DbRequest {
 /// point read could ever be sent. Seeding happens below the fixture's
 /// budget so only the measured request is under the cap.
 async fn insert_row_and_get_storage_id(handler: &ShamirDbHandler, payload_id: &str) -> RecordId {
+    let (resolver, scope) = repo_scope_named(handler.db(), "main", &["id", "v"]).await;
     let mut b = Batch::new();
-    b.try_insert(
+    b.scopes([scope]);
+    b.insert(
         "row",
-        insert("items").row(doc! { "id" => payload_id, "v" => 1_i64 }),
-        &test_dict(),
-    )
-    .expect("insert registers");
+        insert("items")
+            .row(doc! { "id" => payload_id, "v" => 1_i64 })
+            .build(resolver.as_ref())
+            .expect("insert builds"),
+    );
     let response = tokio::time::timeout(
         CALL_TIMEOUT,
         handler.db().execute_as(Actor::System, "app", &b.build()),
@@ -209,8 +279,8 @@ async fn insert_row_and_get_storage_id(handler: &ShamirDbHandler, payload_id: &s
     }
 }
 
-fn get_record_req(key: RecordId) -> DbRequest {
-    get_record("app", "main", "items", key, [0u8; 16])
+async fn get_record_req(handler: &ShamirDbHandler, key: RecordId) -> DbRequest {
+    get_record("app", "main", "items", key, repo_inc(handler, "main").await)
 }
 
 /// Append sink copied from the shape-reset audit fixture: records every
@@ -336,7 +406,12 @@ async fn get_record_emits_one_names_only_audit_record() {
     let (captured, writer) = audit_writer();
     let handler = handler.with_audit_writer(writer);
 
-    let resp = send(&handler, &session, get_record_req(storage_id)).await;
+    let resp = send(
+        &handler,
+        &session,
+        get_record_req(&handler, storage_id).await,
+    )
+    .await;
     assert!(
         matches!(resp, DbResponse::Record { .. }),
         "the point read must succeed: {resp:?}"
@@ -414,9 +489,15 @@ async fn get_record_refusal_emits_one_security_audit_record() {
             .expect("close table");
         }
         let request = if table == "absent" {
-            get_record("app", "main", "absent", storage_id, [0u8; 16])
+            get_record(
+                "app",
+                "main",
+                "absent",
+                storage_id,
+                repo_inc(&handler, "main").await,
+            )
         } else {
-            get_record_req(storage_id)
+            get_record_req(&handler, storage_id).await
         };
         let resp = send(&handler, &session, request).await;
         match resp {
@@ -484,7 +565,12 @@ async fn successful_cursor_creation_emits_no_security_refusal_event() {
     let (captured, writer) = audit_writer();
     let handler = handler.with_audit_writer(writer);
     assert!(matches!(
-        send(&handler, &alice_session(), cursor_create_req()).await,
+        send(
+            &handler,
+            &alice_session(),
+            cursor_create_req(repo_inc(&handler, "main").await),
+        )
+        .await,
         DbResponse::CursorPage { .. }
     ));
     assert_eq!(
@@ -513,7 +599,7 @@ async fn create_cursor_refusal_emits_security_event() {
     let handler = build_handler(QueryLimitsCap::UNLIMITED).await;
     let (captured, writer) = audit_writer();
     let handler = handler.with_audit_writer(writer);
-    let mut request = cursor_create_req();
+    let mut request = cursor_create_req(repo_inc(&handler, "main").await);
     if let DbRequest::CreateCursor { query_version, .. } = &mut request {
         *query_version = u32::MAX;
     }
@@ -602,7 +688,7 @@ async fn refused_fetch_after_table_acl_revocation_audits_original_scope() {
                 .expect("query builds"),
             1,
             "main",
-            [0u8; 16],
+            repo_inc(&handler, "main").await,
         ),
     )
     .await
@@ -654,14 +740,16 @@ async fn non_read_refusal_emits_no_refused_read_event() {
     let handler = build_handler(QueryLimitsCap::UNLIMITED).await;
     let (captured, writer) = audit_writer();
     let handler = handler.with_audit_writer(writer);
+    let (resolver, scope) = repo_scope_named(handler.db(), "main", &["id", "v"]).await;
     let mut batch = Batch::new();
-    batch
-        .try_insert(
-            "denied_insert",
-            insert("items").row(doc! { "id" => "denied-audit", "v" => 2_i64 }),
-            &test_dict(),
-        )
-        .expect("insert registers");
+    batch.scopes([scope]);
+    batch.insert(
+        "denied_insert",
+        insert("items")
+            .row(doc! { "id" => "denied-audit", "v" => 2_i64 })
+            .build(resolver.as_ref())
+            .expect("insert builds"),
+    );
     let response = send(
         &handler,
         &bob_session(),
@@ -706,7 +794,13 @@ async fn get_record_logs_slow_query_past_the_threshold_and_not_when_disabled() {
         .with_slow_query(SlowQueryConfig::from_ms(0));
     let id = insert_row_and_get_storage_id(&disabled, "k101").await;
     assert!(matches!(
-        send_captured(&disabled, &session, get_record_req(id), &dispatch).await,
+        send_captured(
+            &disabled,
+            &session,
+            get_record_req(&disabled, id).await,
+            &dispatch
+        )
+        .await,
         DbResponse::Record { .. }
     ));
     assert!(
@@ -727,7 +821,13 @@ async fn get_record_logs_slow_query_past_the_threshold_and_not_when_disabled() {
         .with_slow_query_elapsed(1_001);
     let id = insert_row_and_get_storage_id(&enabled, "k102").await;
     assert!(matches!(
-        send_captured(&enabled, &session, get_record_req(id), &dispatch).await,
+        send_captured(
+            &enabled,
+            &session,
+            get_record_req(&enabled, id).await,
+            &dispatch
+        )
+        .await,
         DbResponse::Record { .. }
     ));
 
@@ -735,13 +835,4 @@ async fn get_record_logs_slow_query_past_the_threshold_and_not_when_disabled() {
     assert_eq!(records.len(), 1, "exactly one slow-query WARN");
     let (level, _message) = &records[0];
     assert_eq!(level, "WARN");
-}
-
-fn test_dict() -> LocalFieldDictionary {
-    let mut dict = LocalFieldDictionary::new();
-    for (i, field) in ["id", "v"].iter().enumerate() {
-        dict.touch(field, FieldId::new(i as u64 + 1).expect("nonzero field id"))
-            .expect("dictionary touch");
-    }
-    dict
 }

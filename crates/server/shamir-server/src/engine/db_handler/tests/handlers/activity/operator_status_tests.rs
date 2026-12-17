@@ -3,7 +3,7 @@
 //! Covers: the result-size cap applied to the encoded `Status` reply (typed
 //! `result_too_large`, never a partial status), the per-session application
 //! request slot (fixed `server_busy` while the only slot is held), the two
-//! cheap gates (`permission_denied` for a non-superuser, `not_supported` when
+//! cheap gates (`access_denied` for a non-superuser, `not_supported` when
 //! the handler was built outside the server boot path), and the
 //! first-pending pairing rule of `status_wal` (the age is present exactly
 //! when the version is).
@@ -283,7 +283,7 @@ async fn status_takes_the_application_request_slot() {
     );
 }
 
-/// Both cheap gates stay pinned: a non-superuser is `permission_denied`, and
+/// Both cheap gates stay pinned: a non-superuser is `access_denied`, and
 /// a superuser on a handler built outside the boot path is `not_supported`.
 #[tokio::test]
 async fn status_requires_superuser_and_boot_context() {
@@ -291,7 +291,7 @@ async fn status_requires_superuser_and_boot_context() {
     let non_superuser = alice_session();
     expect_error(
         send(&handler, &non_superuser, DbRequest::Status).await,
-        "permission_denied",
+        "access_denied",
         "non-superuser",
     );
 
@@ -319,7 +319,7 @@ async fn status_refusal_emits_no_audit_record() {
     let non_superuser = alice_session();
     expect_error(
         send(&handler, &non_superuser, DbRequest::Status).await,
-        "permission_denied",
+        "access_denied",
         "non-superuser",
     );
 

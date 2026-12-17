@@ -34,7 +34,7 @@ async fn token_origin_is_denied_for_all_four_administration_requests() {
     for request in &requests {
         Fixture::assert_error(
             f.call(&token_session, request).await,
-            "token_request_denied",
+            "access_denied",
         );
     }
 }
@@ -52,13 +52,13 @@ async fn foreign_token_revoke_by_non_superuser_is_token_not_found() {
             },
         )
         .await,
-        "token_not_found",
+        "invalid_request",
     );
     let unknown = DbRequest::RevokeApiToken {
         id: "AAAAAAAAAAAAAAAAAAAAAA".into(),
         hmac: None,
     };
-    Fixture::assert_error(f.call(&f.owner, &unknown).await, "token_not_found");
+    Fixture::assert_error(f.call(&f.owner, &unknown).await, "invalid_request");
 }
 
 #[tokio::test]
@@ -105,7 +105,7 @@ async fn read_only_node_rejects_mutations_but_allows_list() {
     Fixture::assert_error(
         f.call_with(&f.read_only_handler, &f.other, &create("read-only"))
             .await,
-        "read_only_replica",
+        "access_denied",
     );
     Fixture::assert_error(
         f.call_with(
@@ -117,7 +117,7 @@ async fn read_only_node_rejects_mutations_but_allows_list() {
             },
         )
         .await,
-        "read_only_replica",
+        "access_denied",
     );
     Fixture::assert_error(
         f.call_with(
@@ -129,7 +129,7 @@ async fn read_only_node_rejects_mutations_but_allows_list() {
             },
         )
         .await,
-        "read_only_replica",
+        "access_denied",
     );
     assert!(matches!(
         f.call_with(

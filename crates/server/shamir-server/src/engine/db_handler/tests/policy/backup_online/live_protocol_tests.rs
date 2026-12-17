@@ -15,6 +15,7 @@
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -23,10 +24,10 @@ use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
 use shamir_db::engine::table::TableConfig;
 use shamir_db::{ShamirDb, SystemStoreConfig};
 use shamir_query_builder::batch::Batch;
-use shamir_query_builder::dict::LocalFieldDictionary;
+use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
-use shamir_query_types::read::FieldId;
+use shamir_query_types::read::{FieldId, ScopeTable};
 use shamir_test_diag::FlakeGuard;
 use shamir_tx::IsolationLevel;
 use shamir_types::types::value::InnerValue;
@@ -66,22 +67,23 @@ async fn durable_engine_with_wal(root: &Path) -> Arc<ShamirDb> {
     )
     .await
     .expect("add_repo");
-    let dict = seed_dict();
+    let (resolver, scope) = seed_scope(&db).await;
     let mut batch = Batch::new();
-    batch
-        .try_insert(
-            "ins_a",
-            write::Insert::with_repo("main", "rows").row(doc().set("n", 1).expect("field n")),
-            &dict,
-        )
-        .expect("ins_a registers");
-    batch
-        .try_insert(
-            "ins_b",
-            write::Insert::with_repo("main", "rows").row(doc().set("n", 2).expect("field n")),
-            &dict,
-        )
-        .expect("ins_b registers");
+    batch.scopes([scope]);
+    batch.insert(
+        "ins_a",
+        write::Insert::with_repo("main", "rows")
+            .row(doc().set("n", 1).expect("field n"))
+            .build(resolver.as_ref())
+            .expect("ins_a builds"),
+    );
+    batch.insert(
+        "ins_b",
+        write::Insert::with_repo("main", "rows")
+            .row(doc().set("n", 2).expect("field n"))
+            .build(resolver.as_ref())
+            .expect("ins_b builds"),
+    );
     db.execute("app", &batch.build())
         .await
         .expect("insert rows");
@@ -738,9 +740,36 @@ fn seal_recopy_byte_cap_semantics_on_synthetic_file_port() {
     assert_eq!(port.pins.get(), 0, "pins must be released on success");
 }
 
-fn seed_dict() -> LocalFieldDictionary {
+/// Resolver + wire scope fence for `app/main` (field `n`), built the
+/// public way (see `cursor/get_record_tests.rs::repo_scope_named`): touch
+/// the field in the repo interner and mint the write-admission dictionary
+/// incarnation. Seed inserts must run in a batch carrying the scope.
+async fn seed_scope(db: &ShamirDb) -> (Rc<dyn FieldResolver>, ScopeTable) {
+    let instance = db
+        .get_db("app")
+        .expect("db exists")
+        .get_repo("main")
+        .expect("repo exists");
+    let permit = instance
+        .write_domain()
+        .admit()
+        .await
+        .expect("write admission");
+    let fence = instance
+        .dictionary_incarnation_admitted(&permit)
+        .await
+        .expect("dictionary fence");
+    let mgr = instance.repo_interner().await.expect("repo interner");
+    let interner = mgr.get().await.expect("interner");
+    let key = interner.touch_ind("n").expect("interner touch").into_key();
+    let id = FieldId::new(key.id()).expect("interner issued a zero id");
     let mut dict = LocalFieldDictionary::new();
-    dict.touch("n", FieldId::new(1).expect("nonzero field id"))
-        .expect("dictionary touch");
-    dict
+    dict.touch("n", id).expect("dictionary touch");
+    (
+        Rc::new(dict),
+        ScopeTable {
+            repo: "main".to_string(),
+            incarnation: fence.incarnation.to_vec(),
+        },
+    )
 }
