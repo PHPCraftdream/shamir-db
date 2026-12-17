@@ -242,6 +242,13 @@ async fn scram_login(harness: &Harness) -> shamir_client::Client {
 }
 
 async fn execute_rw_and_session_features(harness: &Harness) {
+    // FK1: the builders lower textual field names through a dictionary
+    // scope; the raw-socket tests mint it through the owner client's
+    // interner-dump path (the wire scope fence itself is still pending the
+    // client-side incarnation plumbing — see the CreateCursor TODO below).
+    let dict =
+        crate::common::repo_field_dict(&scram_login(harness).await, "default", "main", &["n"])
+            .await;
     let read_only = harness
         .token_with_options(
             "ws-ro-denials",
@@ -258,11 +265,14 @@ async fn execute_rw_and_session_features(harness: &Harness) {
         db: "default".into(),
         batch: {
             let mut batch = Batch::new();
-            batch.insert(
-                "i",
-                shamir_query_builder::write::insert("items")
-                    .rows([shamir_query_builder::doc! {"n" => -1}]),
-            );
+            batch
+                .try_insert(
+                    "i",
+                    shamir_query_builder::write::insert("items")
+                        .rows([shamir_query_builder::doc! {"n" => -1}]),
+                    dict.as_ref(),
+                )
+                .expect("insert builder");
             batch.build()
         },
     };
@@ -305,10 +315,14 @@ async fn execute_rw_and_session_features(harness: &Harness) {
         matches!(shamir_query_types::wire::codec::wire_decode::<DbResponse>(&denied.res).expect("commit denied"), DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::AccessDenied)
     );
     let mut scope_batch = Batch::new();
-    scope_batch.insert(
-        "i",
-        shamir_query_builder::write::insert("items").rows([shamir_query_builder::doc! {"n" => -2}]),
-    );
+    scope_batch
+        .try_insert(
+            "i",
+            shamir_query_builder::write::insert("items")
+                .rows([shamir_query_builder::doc! {"n" => -2}]),
+            dict.as_ref(),
+        )
+        .expect("insert builder");
     let tx_execute = DbRequest::TxExecute {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "default".into(),
@@ -376,10 +390,14 @@ async fn execute_rw_and_session_features(harness: &Harness) {
         .await;
     let (mut ws, sid, _) = open_native(harness.addr(), created.token.as_str()).await;
     let mut insert = Batch::new();
-    insert.insert(
-        "i",
-        shamir_query_builder::write::insert("items").rows([shamir_query_builder::doc! {"n" => 88}]),
-    );
+    insert
+        .try_insert(
+            "i",
+            shamir_query_builder::write::insert("items")
+                .rows([shamir_query_builder::doc! {"n" => 88}]),
+            dict.as_ref(),
+        )
+        .expect("insert builder");
     let execute = DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "default".into(),
@@ -409,10 +427,14 @@ async fn execute_rw_and_session_features(harness: &Harness) {
         other => panic!("expected TxOpened: {other:?}"),
     };
     let mut tx_batch = Batch::new();
-    tx_batch.insert(
-        "i",
-        shamir_query_builder::write::insert("items").rows([shamir_query_builder::doc! {"n" => 89}]),
-    );
+    tx_batch
+        .try_insert(
+            "i",
+            shamir_query_builder::write::insert("items")
+                .rows([shamir_query_builder::doc! {"n" => 89}]),
+            dict.as_ref(),
+        )
+        .expect("insert builder");
     let tx_execute = DbRequest::TxExecute {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "default".into(),
@@ -451,7 +473,7 @@ async fn execute_rw_and_session_features(harness: &Harness) {
         scopes: Vec::new(),
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "default".into(),
-        query: Query::from("items").build(),
+        query: Query::from("items").build().expect("query build"),
         page_size: 1,
     };
     let cursor_reply =
@@ -540,7 +562,7 @@ async fn execute_rw_and_session_features(harness: &Harness) {
         db: "default".into(),
         batch: {
             let mut batch = Batch::new();
-            batch.query("items", Query::from("items"));
+            batch.query("items", Query::from("items").build().expect("query build"));
             batch.build()
         },
     };

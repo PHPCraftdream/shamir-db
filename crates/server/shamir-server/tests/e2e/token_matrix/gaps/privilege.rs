@@ -437,7 +437,7 @@ async fn online_export_ops_fail_closed_without_gate_or_root() {
     let mut inner = Batch::new();
     inner.op("nested_export", ddl::start_export("default").build());
     let mut nested = Batch::new();
-    nested.for_each("loop", vec!["row"], "row", inner.build());
+    nested.for_each("loop", vec!["row"], 0, inner.build());
     let nested = nested.build();
     assert!(
         matches!(
