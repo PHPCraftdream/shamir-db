@@ -8,7 +8,8 @@ use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_db::access::{Action, Actor, ResourcePath};
 use shamir_db::ShamirDb;
 use shamir_query_types::batch::{BatchOp, BatchRequest, BatchResponse, BatchTreeVisitor};
-use shamir_query_types::read::{OpSlot, QueryResult, QueryResultValue};
+use shamir_query_types::read::query_result::QueryResultValue;
+use shamir_query_types::read::{OpSlot, QueryResult};
 use shamir_query_types::subscription_wire::{
     SubscribeGrant, SubscriptionResultValue, UnsubscribeGrant,
 };
@@ -786,7 +787,7 @@ impl Serialize for ProjectedBatchReply<'_> {
 
 struct GrantProjectedBatch<'a> {
     response: &'a BatchResponse,
-    grants: &'a [(String, SubscriptionResultValue)],
+    grants: &'a [(OpSlot, SubscriptionResultValue)],
 }
 
 impl Serialize for GrantProjectedBatch<'_> {

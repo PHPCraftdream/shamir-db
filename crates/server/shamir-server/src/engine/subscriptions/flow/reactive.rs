@@ -5,13 +5,14 @@ use shamir_query_types::batch::{
     BatchLimits, BatchOp, BatchRequest, BatchResponse, QueryEntry, SubBatchOp,
 };
 use shamir_query_types::filter::FilterValue;
-use shamir_query_types::read::{QueryResult, ScopeTable};
+use shamir_query_types::read::query_result::QueryResultValue;
+use shamir_query_types::read::{BindingSlot, OpSlot, ScopeTable};
 use shamir_query_types::subscription_wire::{
     encode_subscription_data, SubscriptionData, SubscriptionWireError,
 };
 use shamir_query_types::wire::preflight::{encode_reply, BodyCodec};
 
-use crate::subscriptions::payload::{hex_encode, make_reactive_error_data};
+use crate::subscriptions::payload::make_reactive_error_data;
 
 /// The repo's live dictionary-incarnation scope fence, built the public way
 /// (`shamir-db/tests/rename_repo_e2e/scope_util.rs`): write admission, then

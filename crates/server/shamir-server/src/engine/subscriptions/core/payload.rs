@@ -1,4 +1,3 @@
-use num_bigint::Sign;
 use serde::{Deserialize, Serialize};
 use shamir_db::engine::table::InternerReadView;
 use shamir_db::types::value::QueryValue;
@@ -64,21 +63,15 @@ pub(crate) fn dval_from_query_value(
         QueryValue::F64(v) => DVal::Float(*v),
         QueryValue::Dec(v) => DVal::String(v.to_string()),
         QueryValue::Big(v) => {
-            // `num_traits::ToPrimitive` is not a direct dependency; classify
-            // through the bigint's sign and digit count instead. A single-
-            // digit magnitude maps to the exact i64/u64 range; `wrapping_neg`
-            // carries `i64::MIN` correctly.
-            let sign = v.sign();
-            let mut digits = v.iter_u64_digits();
-            let (first, second) = (digits.next(), digits.next());
-            match (sign, first, second) {
-                (Sign::NoSign, _, _) => DVal::Int(0),
-                (Sign::Plus, Some(d), None) if d <= i64::MAX as u64 => DVal::Int(d as i64),
-                (Sign::Plus, Some(d), None) => DVal::Uint(d),
-                (Sign::Minus, Some(d), None) if d <= i64::MAX as u64 => {
-                    DVal::Int((d as i64).wrapping_neg())
-                }
-                _ => DVal::String(v.to_string()),
+            // A `Big` inside the signed range is `DVal::Int`; above `i64::MAX`
+            // (and within `u64`) it is the canonical `DVal::Uint`; anything
+            // wider rides as its decimal string.
+            if let Ok(int) = i64::try_from(v) {
+                DVal::Int(int)
+            } else if let Ok(uint) = u64::try_from(v) {
+                DVal::Uint(uint)
+            } else {
+                DVal::String(v.to_string())
             }
         }
         QueryValue::Str(v) => DVal::String(v.clone()),
