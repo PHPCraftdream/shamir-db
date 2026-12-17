@@ -2,7 +2,7 @@
 //! spelling on the typed call path.
 //!
 //! [`RecordFields`] is the universal entry point for both native and WASM
-//! validators. Rule paths are [`IdPath`]s of [`FieldId`]s; the validator
+//! validators. Rule paths are [`IdPath`](shamir_query_types::read::IdPath)s of [`FieldId`]s; the validator
 //! writes `fields.scalar(&[age_id])` and the backing reaches the stored bytes
 //! either through the interned record lens directly ([`ViewFields`]) or by
 //! resolving each id through the repo interner at the string-keyed
@@ -11,7 +11,7 @@
 //! Two backings ship with Phase 0:
 //!
 //! - [`ViewFields`] — wraps a zero-copy [`RecordView`] + [`Interner`] reference.
-//!   Ids are used as-is ([`InternerKey::new(FieldId::get())`]); no spelling.
+//!   Ids are used as-is (`InternerKey::new(FieldId::get())`); no spelling.
 //!   Used for the DELETE path (and will be used for INSERT/UPDATE once the
 //!   write path exposes a `RecordView`).
 //!
@@ -103,7 +103,7 @@ struct PathCache {
 
 /// [`RecordFields`] backed by a zero-copy [`RecordView`] lens.
 ///
-/// Field ids map to interner keys 1:1 ([`InternerKey::new(FieldId::get())`]) —
+/// Field ids map to interner keys 1:1 (`InternerKey::new(FieldId::get())`) —
 /// no name resolution, no full de-intern of the record. Used on the DELETE
 /// path where the record is stored as raw msgpack bytes.
 pub struct ViewFields<'a> {

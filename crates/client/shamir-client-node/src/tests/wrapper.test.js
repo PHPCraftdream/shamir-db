@@ -294,7 +294,7 @@ test('createApiToken maps the success map and throws typed errors', async () => 
   assert.equal(created.createdAtNs, 5n);
   assert.equal(created.expiresAtNs, 9007199254740993n);
   assert.equal(created.id, 'abcdefghijklmnopqrstuv');
-  response = errorBuf();
+  response = errorBuf(3);
   await assert.rejects(() => client.createApiToken({ label: 'l' }), error =>
     error instanceof wrapper.ShamirDbError && error.code === 'access_denied');
   nativeCalls = [];
@@ -315,7 +315,7 @@ test('login maps the success map and validates input', async () => {
   assert.equal(result.databases, null);
   assert.equal(result.createdAtNs, 5n);
   assert.equal(result.expiresAtNs, 9007199254740993n);
-  response = errorBuf();
+  response = errorBuf(3);
   await assert.rejects(() => wrapper.login(o), error =>
     error instanceof wrapper.ShamirDbError && error.code === 'access_denied');
   nativeCalls = [];
