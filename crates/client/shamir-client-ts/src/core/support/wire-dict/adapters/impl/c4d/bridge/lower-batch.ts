@@ -68,9 +68,9 @@ const BATCH_METADATA_KEYS: ReadonlySet<string> = new Set([
 
 /** The declared `BatchRequest` members (the adapter's own list). */
 const BATCH_REQUEST_FIELDS: ReadonlySet<string> = new Set([
-  'id', 'name', 'transactional', 'isolation', 'durability', 'index_visibility',
+  'id', 'transactional', 'isolation', 'durability', 'index_visibility',
   'visibility_wait', 'queries', 'return_all', 'return_only', 'limits',
-  'interner_epochs', 'result_encoding',
+  'scopes',
 ]);
 
 /** The `BatchRequest` members that carry a generated unit enum. */
@@ -78,7 +78,6 @@ const BATCH_UNIT_ENUM_FIELDS: Readonly<Record<string, string>> = Object.freeze({
   isolation: 'IsolationLevel',
   durability: 'RequestDurability',
   index_visibility: 'IndexVisibility',
-  result_encoding: 'ResultEncoding',
 });
 
 function shapeError(message: string): never {
@@ -373,23 +372,29 @@ function lowerBatchRequest(value: unknown, ctx: BridgeContext, lower: LowerFn): 
       out[key] = raw === null ? null : lower(unitEnum, raw, ctx);
       continue;
     }
-    if (key === 'interner_epochs') {
-      if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
-        shapeError('BatchRequest interner_epochs must be an object of u64 epochs');
+    if (key === 'scopes') {
+      // Member 13: the repo scope table, `[repo, Inc]` pairs with a strict
+      // 16-byte BIN incarnation (`batch_request.rs` ScopeWire). An empty or
+      // absent table is the placeholder until the dictionary-at-authorization
+      // lane lands.
+      if (raw === undefined || raw === null) continue;
+      if (!Array.isArray(raw)) shapeError('BatchRequest scopes must be an array of [repo, Inc] pairs');
+      const lowered: [string, Uint8Array][] = [];
+      const seen: Set<string> = new Set();
+      for (const entry of raw) {
+        if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== 'string'
+          || !(entry[1] instanceof Uint8Array) || entry[1].length !== 16) {
+          shapeError('BatchRequest scope entry must be [repo: string, Inc: 16-byte Uint8Array]');
+        }
+        if (seen.has(entry[0])) shapeError(`BatchRequest scopes has duplicate repo "${entry[0]}"`);
+        seen.add(entry[0]);
+        lowered.push([entry[0], entry[1]]);
       }
-      const epochs: Record<string, unknown> = {};
-      for (const [repo, epoch] of Object.entries(raw as Record<string, unknown>)) {
-        epochs[repo] = checkTerminal('u64', epoch, `BatchRequest.interner_epochs.${repo}`);
-      }
-      out['interner_epochs'] = epochs;
+      out['scopes'] = lowered;
       continue;
     }
     if (key === 'return_only') {
       out['return_only'] = raw === null ? null : checkTerminal('string-array', raw, 'BatchRequest.return_only');
-      continue;
-    }
-    if (key === 'name') {
-      out['name'] = raw === null ? null : checkTerminal('string', raw, 'BatchRequest.name');
       continue;
     }
     if (key === 'transactional' || key === 'return_all') {
