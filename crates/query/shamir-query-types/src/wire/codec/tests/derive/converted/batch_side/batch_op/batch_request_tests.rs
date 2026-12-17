@@ -172,10 +172,13 @@ fn nested_batch_numeric_alias_cap_counts_raw_duplicate_entries() {
     let cap = 1000usize;
     fn entry(slot: usize) -> Vec<u8> {
         let mut bytes = Vec::new();
+        // Canonical shortest unsigned slot encoding (fixint / uint8 / uint16).
         if slot < 0x80 {
             bytes.push(slot as u8);
-        } else {
+        } else if slot <= u8::MAX as usize {
             bytes.extend_from_slice(&[0xcc, slot as u8]);
+        } else {
+            bytes.extend_from_slice(&[0xcd, (slot >> 8) as u8, slot as u8]);
         }
         // QueryEntry {0: BatchOp::CancelTx(7) = {89: 7}, 1: true} (7 bytes).
         bytes.extend_from_slice(&[0x82, 0x00, 0x81, 0x59, 0x07, 0x01, 0xc3]);
