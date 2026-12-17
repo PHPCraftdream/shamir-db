@@ -28,6 +28,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -37,11 +38,13 @@ use shamir_db::shamir_db::system_store::SystemStore;
 use shamir_db::{DbError, DbResult, ShamirDb, SystemStoreConfig};
 use shamir_query_builder::batch::durability::Durability;
 use shamir_query_builder::batch::Batch;
-use shamir_query_builder::dict::LocalFieldDictionary;
+use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
 use shamir_query_builder::Query;
-use shamir_query_types::read::{FieldId, OpSlot};
+use shamir_query_types::read::QueryRecord;
+use shamir_query_types::read::{FieldId, OpSlot, ScopeTable};
+use shamir_query_types::write::DVal;
 use tempfile::TempDir;
 use tokio::runtime::Builder;
 use tokio::sync::oneshot;
@@ -353,22 +356,36 @@ impl Fixture {
     }
 }
 
-/// Sorted probe rows of one repo table through the facade; returns the
-/// read response rows with `name` string fields.
+/// Sorted probe rows of one repo table through the facade; rows come back
+/// as id-keyed numeric `Full` records, lowered through the repo dictionary.
 async fn read_rows(db: &ShamirDb, repo: &str, table: &str) -> DbResult<Vec<String>> {
+    let (resolver, scope) = field_scope(db, repo).await?;
+    let query = Query::with_repo(repo, table).with_scope(Rc::clone(&resolver));
     let mut batch = Batch::new();
+    batch.scopes([scope]);
     batch
-        .try_query("probe", Query::with_repo(repo, table))
+        .try_query("probe", query)
         .map_err(|error| DbError::Internal(error.to_string()))?;
     let response = db
         .execute(DB_NAME, &batch.build())
         .await
         .map_err(|error| DbError::Internal(error.to_string()))?;
-    let mut names: Vec<String> = response.results[&OpSlot(0)]
-        .records
-        .iter()
-        .map(|row| row.get_value_str("name").unwrap().to_owned())
-        .collect();
+    let rows = &response.results[&OpSlot(0)].records;
+    let name_id = resolver
+        .field("name")
+        .map_err(|error| DbError::Internal(error.to_string()))?;
+    let mut names = Vec::with_capacity(rows.len());
+    for row in rows {
+        let QueryRecord::Full(DVal::Map(fields), _) = row else {
+            return Err(DbError::Internal(
+                "expected an id-keyed numeric row record".to_string(),
+            ));
+        };
+        let Some(DVal::String(name)) = fields.get(&name_id) else {
+            return Err(DbError::Internal("row lacks the name field".to_string()));
+        };
+        names.push(name.clone());
+    }
     names.sort_unstable();
     Ok(names)
 }
@@ -376,20 +393,20 @@ async fn read_rows(db: &ShamirDb, repo: &str, table: &str) -> DbResult<Vec<Strin
 /// One committed, flushed insert through the explicit transactional batch
 /// builder; returns the committed version from the transaction metadata.
 async fn insert_row(db: &ShamirDb, repo: &str, table: &str, name: &str) -> DbResult<u64> {
+    let (resolver, scope) = field_scope(db, repo).await?;
     let mut batch = Batch::new();
     batch.transactional();
     batch.durability(Durability::Synced);
-    batch
-        .try_insert(
-            format!("ins_{name}"),
-            write::Insert::with_repo(repo, table).row(
-                doc()
-                    .set("name", name)
-                    .map_err(|e| DbError::Internal(e.to_string()))?,
-            ),
-            &row_dict(),
+    batch.scopes([scope]);
+    let insert = write::Insert::with_repo(repo, table)
+        .row(
+            doc()
+                .set("name", name)
+                .map_err(|e| DbError::Internal(e.to_string()))?,
         )
+        .build(resolver.as_ref())
         .map_err(|error| DbError::Internal(error.to_string()))?;
+    batch.insert(format!("ins_{name}"), insert);
     let response = db
         .execute(DB_NAME, &batch.build())
         .await
@@ -723,10 +740,50 @@ fn copy_tree_inner(source: &Path, target: &Path, exclude_root_lock: bool) {
     }
 }
 
-/// Local dictionary for the single `name` row field used by `insert_row`.
-pub fn row_dict() -> LocalFieldDictionary {
+/// Resolver + wire scope fence for the single `name` field of one repo,
+/// through the public write-domain path (`write_domain().admit()` then
+/// `dictionary_incarnation_admitted`); the batch carrying ops built with
+/// the resolver must also carry the returned scope, or admission refuses
+/// with `unknown_repo_scope`.
+async fn field_scope(db: &ShamirDb, repo: &str) -> DbResult<(Rc<dyn FieldResolver>, ScopeTable)> {
+    let internal = |error: String| DbError::Internal(error);
+    let handle = db
+        .get_db(DB_NAME)
+        .ok_or_else(|| internal(format!("database {DB_NAME} is not registered")))?;
+    let instance = handle
+        .get_repo(repo)
+        .ok_or_else(|| internal(format!("repo {repo} is not registered")))?;
+    let permit = instance
+        .write_domain()
+        .admit()
+        .await
+        .map_err(|error| internal(error.to_string()))?;
+    let fence = instance
+        .dictionary_incarnation_admitted(&permit)
+        .await
+        .map_err(|error| internal(error.to_string()))?;
+    let manager = instance
+        .repo_interner()
+        .await
+        .map_err(|error| internal(error.to_string()))?;
+    let interner = manager
+        .get()
+        .await
+        .map_err(|error| internal(error.to_string()))?;
+    let key = interner
+        .touch_ind("name")
+        .map_err(|error| internal(error.to_string()))?
+        .into_key();
+    let id = FieldId::new(key.id())
+        .ok_or_else(|| internal("the interner issued a zero field id".to_string()))?;
     let mut dict = LocalFieldDictionary::new();
-    dict.touch("name", FieldId::new(1).expect("nonzero field id"))
-        .expect("dictionary touch");
-    dict
+    dict.touch("name", id)
+        .map_err(|error| internal(error.to_string()))?;
+    Ok((
+        Rc::new(dict),
+        ScopeTable {
+            repo: repo.to_string(),
+            incarnation: fence.incarnation.to_vec(),
+        },
+    ))
 }

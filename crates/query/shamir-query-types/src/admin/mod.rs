@@ -2,6 +2,7 @@
 
 pub mod access;
 pub mod activity;
+pub mod backup;
 pub mod shape_stats;
 pub mod types;
 pub use types::schema_migration;
@@ -17,6 +18,7 @@ pub use activity::{
     ActivityKind, ActivityPage, ActivityRequestState, ActivityRow, ActivityScope, ActivityTxState,
     CancelOutcome, ListActivityReq, RequestExecId,
 };
+pub use backup::{BackupCancelReceipt, BackupStartReceipt, BackupStatusReceipt};
 pub use shape_stats::{
     ListShapeStatsReq, ResetShapeStatsReq, ShapeStatsPage, ShapeStatsRow, ShapeStatsTotals,
 };
