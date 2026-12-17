@@ -408,7 +408,7 @@ impl SelectProjection {
         self.project_slots_with_producer(record, interner, None)
     }
 
-    /// [`Self::project_slots`] with a producer dictionary (see
+    /// `project_slots` with a producer dictionary (see
     /// [`Self::project_value_with_producer`]).
     pub(in crate::query::read) fn project_slots_with_producer(
         &self,

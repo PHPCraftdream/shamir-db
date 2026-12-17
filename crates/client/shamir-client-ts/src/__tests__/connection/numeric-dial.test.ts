@@ -522,7 +522,7 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
     // BatchOp source — the named `op_kind.rs` list was deleted with the
     // named surface).
     const snapshot = JSON.parse(readFileSync(new URL(
-      '../../../../../docs/guide-docs/client-server-protocol-spec/wire-dictionary.json',
+      '../../../../../../docs/guide-docs/client-server-protocol-spec/wire-dictionary.json',
       import.meta.url,
     ), 'utf8')) as { types: { BatchOp: { variants: readonly { wire: string }[] } } };
     const rustKeys = [...new Set(snapshot.types.BatchOp.variants.map((variant) => variant.wire))].sort();
