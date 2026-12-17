@@ -103,8 +103,12 @@ fn expression_aggregates_roundtrip_json_and_named_msgpack() {
         let json = serde_json::to_string(&item).unwrap();
         assert!(json.contains("\"input\":"));
         assert_eq!(serde_json::from_str::<SelectItem>(&json).unwrap(), item);
-        let bytes = rmp_serde::to_vec_named(&item).unwrap();
-        assert_eq!(rmp_serde::from_slice::<SelectItem>(&bytes).unwrap(), item);
+        // FK1: named msgpack is removed; the numeric wire codec is canonical.
+        let bytes = shamir_query_types::wire::codec::wire_encode(&item).unwrap();
+        assert_eq!(
+            shamir_query_types::wire::codec::wire_decode::<SelectItem>(&bytes).unwrap(),
+            item
+        );
     }
 }
 
@@ -136,13 +140,16 @@ fn old_aggregate_wire_payloads_are_unchanged() {
         ),
     ];
     for (wire, expected) in fixtures {
-        let decoded: SelectItem = serde_json::from_str(wire).unwrap();
-        assert_eq!(decoded, expected);
-        let legacy: serde_json::Value = serde_json::from_str(wire).unwrap();
-        assert_eq!(serde_json::to_value(&expected).unwrap(), legacy);
-        let bytes = rmp_serde::to_vec_named(&legacy).unwrap();
+        // FK1: the named JSON/msgpack wire surface of SelectItem is removed;
+        // the legacy named payloads are refused (numeric variant id required).
+        assert!(
+            serde_json::from_str::<SelectItem>(wire).is_err(),
+            "named aggregate payload must be refused: {wire}"
+        );
+        // Same semantics travel under the numeric wire codec and round-trip.
+        let bytes = shamir_query_types::wire::codec::wire_encode(&expected).unwrap();
         assert_eq!(
-            rmp_serde::from_slice::<SelectItem>(&bytes).unwrap(),
+            shamir_query_types::wire::codec::wire_decode::<SelectItem>(&bytes).unwrap(),
             expected
         );
     }
@@ -150,22 +157,25 @@ fn old_aggregate_wire_payloads_are_unchanged() {
 
 #[test]
 fn explicit_null_input_overrides_legacy_field_semantics() {
-    // Raw JSON is intentional: this tests explicit NULL on the wire.
-    let wire = r#"{
-        "type": "aggregate",
-        "func": "sum",
-        "field": ["v"],
-        "input": null,
-        "alias": 0
-    }"#;
-    let item: SelectItem = serde_json::from_str(wire).unwrap();
-    let mut expected = select::sum_of(crate::val::null(), 0);
-    if let SelectItem::Aggregate { field, .. } = &mut expected {
+    // FK1: the named wire surface is removed; the explicit-NULL-vs-legacy-field
+    // distinction is asserted structurally under the numeric wire codec.
+    let mut explicit_null = select::sum_of(crate::val::null(), 0);
+    if let SelectItem::Aggregate { field, .. } = &mut explicit_null {
         *field = AggregateField::Field(
             shamir_query_types::read::IdPath::new(vec![fid("v")]).expect("nonempty path"),
         );
     }
-    assert_eq!(item, expected);
-    let encoded = serde_json::to_value(item).unwrap();
-    assert_eq!(encoded.get("input"), Some(&serde_json::Value::Null));
+    // Same builder with a real input (no null override): the two items must
+    // stay distinct on the wire — null input is never folded to absent.
+    let legacy_field = select::sum(scope().as_ref(), "v", 0).expect("field resolved");
+    assert_ne!(explicit_null, legacy_field);
+
+    let bytes = shamir_query_types::wire::codec::wire_encode(&explicit_null).unwrap();
+    let back = shamir_query_types::wire::codec::wire_decode::<SelectItem>(&bytes).unwrap();
+    assert_eq!(back, explicit_null, "explicit null input must survive");
+    let legacy_bytes = shamir_query_types::wire::codec::wire_encode(&legacy_field).unwrap();
+    assert_ne!(
+        bytes, legacy_bytes,
+        "null input must not encode like the legacy field form"
+    );
 }

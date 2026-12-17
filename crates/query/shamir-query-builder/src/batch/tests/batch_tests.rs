@@ -164,9 +164,11 @@ fn handle_column_nested_field() {
     match fv {
         shamir_query_types::filter::FilterValue::QueryRef { reference } => {
             assert_eq!(reference.op, OpSlot(3));
+            // The handle resolves over all rows of its slot result first.
             assert_eq!(
                 reference.steps,
                 vec![
+                    shamir_query_types::read::NavStep::All,
                     shamir_query_types::read::NavStep::Field(fid("a")),
                     shamir_query_types::read::NavStep::Field(fid("b"))
                 ],
@@ -743,7 +745,10 @@ fn batch_request_round_trip() {
     let bytes = shamir_query_types::wire::codec::wire_encode(&req).unwrap();
     let req2: shamir_query_types::batch::BatchRequest =
         shamir_query_types::wire::codec::wire_decode(&bytes).unwrap();
-    assert_eq!(req.name, req2.name);
+    // FK1: `name` is client-side debug metadata and is not part of the
+    // wire format; the decoded request carries no name.
+    assert_eq!(req.name, Some("rt".to_owned()));
+    assert_eq!(req2.name, None);
     assert_eq!(req.id, req2.id);
     assert_eq!(req.transactional, req2.transactional);
     assert_eq!(req.isolation, req2.isolation);

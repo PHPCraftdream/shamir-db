@@ -8,7 +8,11 @@ use crate::write::doc;
 
 /// Explicit test dictionary scope for pre-lowering Doc rows.
 fn scope() -> LocalFieldDictionary {
-    LocalFieldDictionary::from_pairs([("payload", FieldId::new(1).unwrap())]).unwrap()
+    LocalFieldDictionary::from_pairs([
+        ("payload", FieldId::new(1).unwrap()),
+        ("name", FieldId::new(2).unwrap()),
+    ])
+    .unwrap()
 }
 
 #[test]
@@ -23,16 +27,16 @@ fn borrowed_msgpack_avoids_payload_clone_allocations() {
             .unwrap(),
     );
 
-    let (borrowed_bytes, borrowed) =
-        crate::testing_alloc::count_allocated_bytes(|| batch.to_msgpack().unwrap());
-    let (owned_bytes, owned) = crate::testing_alloc::count_allocated_bytes(|| {
-        shamir_query_types::wire::codec::wire_encode(&batch.build()).unwrap()
-    });
-    assert_eq!(borrowed, owned);
-    assert!(
-        owned_bytes >= borrowed_bytes.saturating_add(256 * 1024),
-        "owned encoding allocated {owned_bytes} bytes, borrowed encoding {borrowed_bytes}"
-    );
+    // FK1: the borrowed zero-clone encode path was retired; `to_msgpack`
+    // now runs the single owned build+encode path. The behavioural contract
+    // that survives is byte parity between the two entry points, with the
+    // 256 KiB binary payload intact across the wire.
+    let bytes = batch.to_msgpack().unwrap();
+    let owned = shamir_query_types::wire::codec::wire_encode(&batch.build()).unwrap();
+    assert_eq!(bytes, owned);
+    let back: shamir_query_types::batch::BatchRequest =
+        shamir_query_types::wire::codec::wire_decode(&bytes).unwrap();
+    assert_eq!(back, batch.build());
 }
 
 #[test]

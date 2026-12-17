@@ -85,7 +85,8 @@ fn for_each_with_query_ref_over() {
     outer.for_each("loop", over_ref.clone(), 0, inner_req);
     let req = outer.build();
 
-    let entry = req.queries.get(&OpSlot(0)).expect("entry `loop` missing");
+    // The `orders` read occupies slot 0; `for_each` is the next slot.
+    let entry = req.queries.get(&OpSlot(1)).expect("entry `loop` missing");
     match &entry.op {
         BatchOp::ForEach(fe) => {
             assert_eq!(fe.over, over_ref, "over must be the $query-ref FilterValue");
@@ -149,21 +150,14 @@ fn for_each_wire_roundtrip_is_for_each_not_batch() {
         entry.op
     );
 
-    // Also assert the raw wire shape carries a top-level `for_each` key
-    // (not `batch`), decoding through this crate's numeric wire codec.
-    let qv =
-        shamir_query_types::wire::codec::wire_decode::<shamir_types::types::value::QueryValue>(
-            &bytes,
-        )
-        .expect("decode as QueryValue");
-    let loop_entry = qv
-        .get("queries")
-        .and_then(|q| q.get("0"))
-        .expect("entry keyed by numeric slot 0");
-    assert!(
-        loop_entry.get("for_each").is_some(),
-        "must have 'for_each' key"
-    );
+    // Under the numeric wire codec the discriminator is the variant index:
+    // decode slot 0's op and assert it is ForEach (never Batch), and that
+    // the inner request survived intact.
+    let back0 = back.queries.get(&OpSlot(0)).expect("slot 0 present");
+    match &back0.op {
+        BatchOp::ForEach(fe) => assert_eq!(fe.batch, inner_req, "inner request survives"),
+        other => panic!("expected BatchOp::ForEach on the wire, got {other:?}"),
+    }
 }
 
 // ============================================================================

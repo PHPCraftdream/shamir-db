@@ -80,9 +80,13 @@ fn create_cursor_matches_hand_constructed_request() {
         scopes: scopes(),
     };
 
-    let built_bytes = rmp_serde::to_vec_named(&built).unwrap();
-    let expected_bytes = rmp_serde::to_vec_named(&expected).unwrap();
+    // FK1: FieldId travels only under the numeric wire codec.
+    let built_bytes = shamir_query_types::wire::codec::wire_encode(&built).unwrap();
+    let expected_bytes = shamir_query_types::wire::codec::wire_encode(&expected).unwrap();
     assert_eq!(built_bytes, expected_bytes);
+    let decoded: DbRequest = shamir_query_types::wire::codec::wire_decode(&built_bytes).unwrap();
+    let re_bytes = shamir_query_types::wire::codec::wire_encode(&decoded).unwrap();
+    assert_eq!(re_bytes, built_bytes);
 }
 
 #[test]

@@ -97,9 +97,11 @@ fn doc_macro_trailing_comma() {
 /// never leaks the textual field spellings.
 #[test]
 fn doc_macro_numeric_wire_round_trip() {
+    // A write-slot record may only carry literal DVal leaves; scalar docs
+    // round-trip through the numeric wire codec without leaking spellings.
     let d = doc! {
         "a" => 1,
-        "b" => colv("x"),
+        "b" => "v",
     };
     let built = d.build(sc()).unwrap();
     let bytes = shamir_query_types::wire::codec::wire_encode(&built).expect("wire encode");
@@ -109,6 +111,19 @@ fn doc_macro_numeric_wire_round_trip() {
     let text = String::from_utf8_lossy(&bytes).to_string();
     assert!(!text.contains(r#""a""#), "textual keys must not travel");
     assert!(!text.contains(r#""b""#), "textual keys must not travel");
+
+    // An operand node (reactive column reference) is refused in the
+    // write-slot encoding — the wire never accepts executable leaves.
+    let operand = doc! {
+        "a" => 1,
+        "b" => colv("x"),
+    }
+    .build(sc())
+    .unwrap();
+    assert!(
+        shamir_query_types::wire::codec::wire_encode(&operand).is_err(),
+        "operand node must be refused in a write slot"
+    );
 }
 
 /// An unknown spelling is a typed refusal from `Doc::build` — the `doc!`

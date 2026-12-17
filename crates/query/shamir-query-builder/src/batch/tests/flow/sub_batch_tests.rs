@@ -138,10 +138,11 @@ fn param_builds_param_value() {
         "param() must produce FilterValue::Param with the binding slot"
     );
 
-    // Round-trip through msgpack.
-    let bytes = rmp_serde::to_vec_named(&fv).expect("serialize");
-    let back: FilterValue = rmp_serde::from_slice(&bytes).expect("round-trip");
-    assert_eq!(back, fv, "Param must round-trip through msgpack");
+    // Round-trip through the numeric wire codec (FK1: binding slots are numeric).
+    let bytes = shamir_query_types::wire::codec::wire_encode(&fv).expect("serialize");
+    let back: FilterValue =
+        shamir_query_types::wire::codec::wire_decode(&bytes).expect("round-trip");
+    assert_eq!(back, fv, "Param must round-trip through the wire codec");
 }
 
 // ============================================================================

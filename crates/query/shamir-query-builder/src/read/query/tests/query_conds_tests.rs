@@ -169,9 +169,9 @@ fn test_kitchen_sink() {
             field: src(&["cnt"]),
             value: fv(3_i64),
         }),
-        // The star select item is the only projection; the group key takes
-        // the next slot after it.
-        output_slots: vec![OutputSlot(1)],
+        // FK1 row 6: `city` is not among the three projected fields, so it
+        // takes the next slot after them (items.len() == 3).
+        output_slots: vec![OutputSlot(3)],
     });
     expected.order_by = Some(OrderBy {
         items: vec![
@@ -212,6 +212,7 @@ fn build_having_with_group_by_ok() {
 #[test]
 fn unknown_spelling_refuses_build() {
     let err = Query::from("orders")
+        .group_by("status")
         .having(fgt("n", 5))
         .with_scope(Rc::new(crate::dict::LocalFieldDictionary::new()))
         .build()

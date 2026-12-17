@@ -862,8 +862,11 @@ fn q_call_builder_and_batch_constructor_wire_parity() {
     let request = batch.build();
     let entry_call = &request.queries[&OpSlot(0)].op;
     let expected_op = shamir_query_types::batch::BatchOp::Call(constructor_many.clone());
-    let bytes_batch = rmp_serde::to_vec_named(entry_call).expect("serialize Batch call");
-    let bytes_ctor = rmp_serde::to_vec_named(&expected_op).expect("serialize constructor BatchOp");
+    // FK1: BatchOp travels only under the numeric wire codec.
+    let bytes_batch =
+        shamir_query_types::wire::codec::wire_encode(entry_call).expect("serialize Batch call");
+    let bytes_ctor = shamir_query_types::wire::codec::wire_encode(&expected_op)
+        .expect("serialize constructor BatchOp");
     assert_eq!(bytes_batch, bytes_ctor);
 
     let mut empty_batch = Batch::new();
@@ -871,8 +874,9 @@ fn q_call_builder_and_batch_constructor_wire_parity() {
     let empty_request = empty_batch.build();
     let expected_empty = shamir_query_types::batch::BatchOp::Call(constructor_zero.clone());
     assert_eq!(
-        rmp_serde::to_vec_named(&empty_request.queries[&OpSlot(0)].op).unwrap(),
-        rmp_serde::to_vec_named(&expected_empty).unwrap()
+        shamir_query_types::wire::codec::wire_encode(&empty_request.queries[&OpSlot(0)].op)
+            .unwrap(),
+        shamir_query_types::wire::codec::wire_encode(&expected_empty).unwrap()
     );
 
     let mut repo_batch = Batch::new();
@@ -885,8 +889,8 @@ fn q_call_builder_and_batch_constructor_wire_parity() {
     let repo_request = repo_batch.build();
     let expected_repo = shamir_query_types::batch::BatchOp::Call(constructor_repo.clone());
     assert_eq!(
-        rmp_serde::to_vec_named(&repo_request.queries[&OpSlot(0)].op).unwrap(),
-        rmp_serde::to_vec_named(&expected_repo).unwrap()
+        shamir_query_types::wire::codec::wire_encode(&repo_request.queries[&OpSlot(0)].op).unwrap(),
+        shamir_query_types::wire::codec::wire_encode(&expected_repo).unwrap()
     );
 }
 
