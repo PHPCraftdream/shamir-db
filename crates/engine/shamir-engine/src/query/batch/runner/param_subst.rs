@@ -151,6 +151,10 @@ pub(in crate::query::batch) enum WriteValueError {
     /// description of the offending marker for the error message.
     #[error("{0}")]
     MalformedMarker(String),
+    /// An unbound `$param` slot in a write value. Distinct from a
+    /// malformed `$query`/`$fn` marker: it classifies as `unbound_param`.
+    #[error("$param slot {0} is not bound in the current scope")]
+    UnboundParam(u64),
 }
 
 /// Recursively resolve ALL reserved markers (`$param`/`$query`/`$fn`/`$cond`/
@@ -226,6 +230,12 @@ fn resolve_insert_dval(value: &DVal, ctx: &FilterContext) -> Result<DVal, WriteV
             .collect::<Result<Vec<_>, _>>()
             .map(DVal::Array),
         DVal::Executable(fv) => {
+            if let FilterValue::Param { slot } = fv {
+                return match ctx.params.get(&slot.0) {
+                    Some(v) => query_value_to_dval(v, ctx),
+                    None => Err(WriteValueError::UnboundParam(slot.0)),
+                };
+            }
             validate_marker_guards(fv, value)?;
             resolve_filter_query(fv, &DUMMY_RECORD, ctx)
                 .ok_or_else(|| {
@@ -416,6 +426,12 @@ fn resolve_write_value_inner(value: &DVal, ctx: &FilterContext) -> Result<DVal, 
                 if call.args().iter().any(filter_value_contains_field_ref) {
                     return Ok(value.clone());
                 }
+            }
+            if let FilterValue::Param { slot } = fv {
+                return match ctx.params.get(&slot.0) {
+                    Some(v) => query_value_to_dval(v, ctx),
+                    None => Err(WriteValueError::UnboundParam(slot.0)),
+                };
             }
             if filter_value_is_marker(fv) {
                 validate_marker_guards(fv, value)?;

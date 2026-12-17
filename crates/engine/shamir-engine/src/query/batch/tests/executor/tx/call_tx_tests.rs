@@ -335,18 +335,17 @@ async fn transactional_abort_carries_the_failing_op_stable_code() {
         .as_ref()
         .expect("transactional batch should carry TransactionInfo");
     assert_eq!(tx_info.status, TransactionStatus::Aborted);
-    // No numeric mapping constant is declared for `call_in_tx_not_supported`,
-    // so we only require that a stable abort code survived.
-    assert!(
-        tx_info.abort_code.is_some(),
+    // The stable numeric code of the op that aborted the tx survives in
+    // `abort_code`, and `reason` carries the same typed fault.
+    assert_eq!(
+        tx_info.abort_code,
+        Some(WireFaultCode::CallInTxNotSupported as u64),
         "the stable code of the op that aborted the tx must survive in abort_code"
     );
-    // Production aborts via `TransactionInfo::aborted`, which sets the reason
-    // to a typed WireFault with the Internal code.
     assert_eq!(
         tx_info.reason,
-        Some(WireFault::code(WireFaultCode::Internal)),
-        "reason must be the typed Internal WireFault"
+        Some(WireFault::code(WireFaultCode::CallInTxNotSupported)),
+        "reason must carry the typed CallInTxNotSupported fault"
     );
 }
 

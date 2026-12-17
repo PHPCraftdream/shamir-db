@@ -14,9 +14,16 @@ fn pending_decode_is_committed_and_retains_durability_warning() {
         blocking_version: 9_007_199_254_740_993,
         reason: VisibilityPendingReason::Timeout,
     };
-    let transaction =
-        TransactionInfo::committed_with_error(7, 40, u64::MAX, false, "wal_durability")
-            .with_visibility(visibility);
+    let transaction = TransactionInfo::committed_with_error(
+        7,
+        40,
+        u64::MAX,
+        false,
+        shamir_query_types::wire::WireFault::code(
+            shamir_query_types::wire::WireFaultCode::WalDurability,
+        ),
+    )
+    .with_visibility(visibility);
     let bytes = rmp_serde::to_vec_named(&DbResponse::TxCommitted {
         transaction: transaction.clone(),
     })
@@ -36,20 +43,27 @@ fn pending_decode_is_committed_and_retains_durability_warning() {
 
 #[test]
 fn abort_keeps_its_typed_outcome_classification() {
-    // KNOWN LOSS: `TransactionInfo::aborted(tx_id, _reason)` (query-types)
-    // ignores the legacy reason string and collapses every abort's
-    // `reason` to `WireFault::code(WireFaultCode::Internal)`; there is no
-    // remaining constructor input that distinguishes "tx_conflict",
-    // "wal_requires_reopen" and "wal_retention_exceeded" on the wire. The
-    // typed assertion below is therefore the strongest representable
-    // claim: aborted status with an Internal-coded fault, no commit
-    // version, and no visibility observation.
-    for reason in [
-        "tx_conflict",
-        "wal_requires_reopen",
-        "wal_retention_exceeded",
+    // Each abort classification keeps its own numeric fault: `reason`
+    // carries it and `abort_code` mirrors the code; no commit version and
+    // no visibility observation.
+    for (code, expected) in [
+        (
+            shamir_query_types::wire::WireFaultCode::TxConflict,
+            shamir_query_types::wire::WireFaultCode::TxConflict,
+        ),
+        (
+            shamir_query_types::wire::WireFaultCode::WalRequiresReopen,
+            shamir_query_types::wire::WireFaultCode::WalRequiresReopen,
+        ),
+        (
+            shamir_query_types::wire::WireFaultCode::WalRetentionExceeded,
+            shamir_query_types::wire::WireFaultCode::WalRetentionExceeded,
+        ),
     ] {
-        let result = CommitResult::from_transaction(TransactionInfo::aborted(9, reason));
+        let result = CommitResult::from_transaction(TransactionInfo::aborted(
+            9,
+            shamir_query_types::wire::WireFault::code(code),
+        ));
         let Err(ClientError::TransactionOutcome(info)) = result else {
             panic!("expected noncommitted outcome: {result:?}");
         };
@@ -58,9 +72,9 @@ fn abort_keeps_its_typed_outcome_classification() {
             .reason
             .as_ref()
             .expect("aborted carries a reason fault");
-        assert_eq!(fault.code, WireFaultCode::Internal);
+        assert_eq!(fault.code, expected);
         assert_eq!(fault.repo, None);
-        assert_eq!(info.abort_code, None);
+        assert_eq!(info.abort_code, Some(expected as u64));
         assert_eq!(info.commit_version, None);
         assert_eq!(info.visibility, None);
     }

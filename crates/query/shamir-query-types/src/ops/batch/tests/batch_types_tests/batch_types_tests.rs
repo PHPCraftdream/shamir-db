@@ -235,19 +235,20 @@ fn transaction_info_committed_roundtrip() {
 
 #[test]
 fn transaction_info_aborted_roundtrip() {
-    let info = TransactionInfo::aborted(7, "tx_conflict").with_abort_code(23);
+    let info = TransactionInfo::aborted(
+        7,
+        crate::wire::WireFault::code(crate::wire::WireFaultCode::TxConflict),
+    );
     let bytes = wire_encode(&info).unwrap();
     let back: TransactionInfo = wire_decode(&bytes).unwrap();
     assert_eq!(back, info);
     assert_eq!(back.status, info.status);
     assert!(!back.is_committed());
-    assert_eq!(back.abort_code, Some(23));
     assert_eq!(
-        back.reason,
-        Some(crate::wire::WireFault::code(
-            crate::wire::WireFaultCode::Internal
-        ))
+        back.abort_code,
+        Some(crate::wire::WireFaultCode::TxConflict as u64)
     );
+    assert_eq!(back.reason, info.reason);
     assert!(back.error.is_none());
     assert_eq!(back.snapshot_version, None);
     assert_eq!(back.commit_version, None);
@@ -265,7 +266,7 @@ fn transaction_info_indeterminate_roundtrip() {
     assert_eq!(back.abort_code, None);
     assert_eq!(
         back.error.as_ref().map(|fault| fault.code),
-        Some(crate::wire::WireFaultCode::Internal)
+        Some(crate::wire::WireFaultCode::WalOutcomeUnknown)
     );
     assert_eq!(back.snapshot_version, Some(100));
     assert_eq!(back.commit_version, Some(107));
@@ -291,8 +292,13 @@ fn transaction_info_indeterminate_roundtrip() {
 #[test]
 fn transaction_info_committed_with_error_roundtrip() {
     for materialized in [true, false] {
-        let info =
-            TransactionInfo::committed_with_error(9, 200, 207, materialized, "wal_durability");
+        let info = TransactionInfo::committed_with_error(
+            9,
+            200,
+            207,
+            materialized,
+            crate::wire::WireFault::code(crate::wire::WireFaultCode::WalDurability),
+        );
         let bytes = wire_encode(&info).unwrap();
         let back: TransactionInfo = wire_decode(&bytes).unwrap();
         assert_eq!(back, info);
@@ -300,7 +306,7 @@ fn transaction_info_committed_with_error_roundtrip() {
         assert_eq!(back.abort_code, None);
         assert_eq!(
             back.error.as_ref().map(|fault| fault.code),
-            Some(crate::wire::WireFaultCode::Internal)
+            Some(crate::wire::WireFaultCode::WalDurability)
         );
         assert!(back.reason.is_none());
         assert!(back.is_committed());

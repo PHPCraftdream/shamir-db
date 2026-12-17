@@ -446,7 +446,13 @@ fn tx_committed_response_carries_transaction_info() {
 
 #[test]
 fn tx_committed_with_error_response_roundtrip() {
-    let info = TransactionInfo::committed_with_error(5, 100, 107, false, "wal_durability");
+    let info = TransactionInfo::committed_with_error(
+        5,
+        100,
+        107,
+        false,
+        crate::wire::WireFault::code(crate::wire::WireFaultCode::WalDurability),
+    );
     let resp = DbResponse::TxCommitted {
         transaction: info.clone(),
     };
@@ -454,14 +460,14 @@ fn tx_committed_with_error_response_roundtrip() {
     // docs/dev-artifacts/design/field-id-wire.md §A rows 14-15:
     // root {17: {0: info}} (TxCommitted = reply variant 17), and the
     // indexed TransactionInfo members 0 tx_id, 1 status, 4 error
-    // (WireFault {0: 10}), 5 snapshot_version, 6 commit_version,
+    // (WireFault {0: 14}), 5 snapshot_version, 6 commit_version,
     // 7 materialized, 8 visibility (Visible = unit 0); the skipped
     // Option members 2 reason / 3 abort_code are absent.
     let bytes = wire_encode(&resp).expect("numeric encode");
     assert_eq!(
         bytes,
         hex(concat!(
-            "8111", "81", "00", "87", "0005", "0100", "04", "81000a", "0564", "066b", "07c2",
+            "8111", "81", "00", "87", "0005", "0100", "04", "81000e", "0564", "066b", "07c2",
             "0800"
         )), // 8: visibility Visible
         "TxCommitted-with-error numeric frame must match the derived bytes",

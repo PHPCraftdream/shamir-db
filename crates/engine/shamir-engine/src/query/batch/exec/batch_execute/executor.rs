@@ -361,7 +361,7 @@ pub(in crate::query::batch) fn execute_batch_impl<'a>(
             if request.transactional {
                 if let Some(info) = tx_info.as_mut() {
                     if info.error.is_none() {
-                        info.error = Some(WireFault::code(WireFaultCode::Internal));
+                        info.error = Some(WireFault::code(WireFaultCode::WalDurability));
                     }
                 } else {
                     return Err(flush_error);
@@ -484,7 +484,7 @@ pub(in crate::query::batch) fn execute_planned_batch_impl<'a>(
             if request.transactional {
                 if let Some(info) = tx_info.as_mut() {
                     if info.error.is_none() {
-                        info.error = Some(WireFault::code(WireFaultCode::Internal));
+                        info.error = Some(WireFault::code(WireFaultCode::WalDurability));
                     }
                 } else {
                     return Err(flush_error);

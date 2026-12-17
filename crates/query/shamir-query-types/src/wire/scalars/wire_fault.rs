@@ -25,6 +25,88 @@ pub enum WireFaultCode {
     ConflictingBinding = 11,
     MissingBinding = 12,
     AmbiguousOutput = 13,
+    WalDurability = 14,
+    TxConflict = 15,
+    VersionConflict = 16,
+    WalRequiresReopen = 17,
+    WalOutcomeUnknown = 18,
+    WalRetentionExceeded = 19,
+    CommitAdmissionRefused = 20,
+    Cancelled = 21,
+    MigrationFrozen = 22,
+    CallInTxNotSupported = 23,
+    UnboundParam = 24,
+    TxExpired = 25,
+    SkipAborted = 26,
+}
+
+impl WireFaultCode {
+    /// The variant for a numeric code; `None` for an unregistered number.
+    pub fn from_number(n: u64) -> Option<Self> {
+        match n {
+            0 => Some(Self::InvalidRequest),
+            1 => Some(Self::UnknownFieldId),
+            2 => Some(Self::DictionaryMismatch),
+            3 => Some(Self::AccessDenied),
+            4 => Some(Self::InternerQuotaExceeded),
+            5 => Some(Self::BadSlot),
+            6 => Some(Self::Validation),
+            7 => Some(Self::UniqueViolation),
+            8 => Some(Self::FkViolation),
+            9 => Some(Self::UnsupportedOperation),
+            10 => Some(Self::Internal),
+            11 => Some(Self::ConflictingBinding),
+            12 => Some(Self::MissingBinding),
+            13 => Some(Self::AmbiguousOutput),
+            14 => Some(Self::WalDurability),
+            15 => Some(Self::TxConflict),
+            16 => Some(Self::VersionConflict),
+            17 => Some(Self::WalRequiresReopen),
+            18 => Some(Self::WalOutcomeUnknown),
+            19 => Some(Self::WalRetentionExceeded),
+            20 => Some(Self::CommitAdmissionRefused),
+            21 => Some(Self::Cancelled),
+            22 => Some(Self::MigrationFrozen),
+            23 => Some(Self::CallInTxNotSupported),
+            24 => Some(Self::UnboundParam),
+            25 => Some(Self::TxExpired),
+            26 => Some(Self::SkipAborted),
+            _ => None,
+        }
+    }
+
+    /// Stable snake-case label of the code (the batch-error string form).
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::InvalidRequest => "invalid_request",
+            Self::UnknownFieldId => "unknown_field_id",
+            Self::DictionaryMismatch => "dictionary_mismatch",
+            Self::AccessDenied => "access_denied",
+            Self::InternerQuotaExceeded => "interner_quota_exceeded",
+            Self::BadSlot => "bad_slot",
+            Self::Validation => "validation",
+            Self::UniqueViolation => "unique_violation",
+            Self::FkViolation => "fk_violation",
+            Self::UnsupportedOperation => "unsupported_operation",
+            Self::Internal => "internal",
+            Self::ConflictingBinding => "conflicting_binding",
+            Self::MissingBinding => "missing_binding",
+            Self::AmbiguousOutput => "ambiguous_output",
+            Self::WalDurability => "wal_durability",
+            Self::TxConflict => "tx_conflict",
+            Self::VersionConflict => "version_conflict",
+            Self::WalRequiresReopen => "wal_requires_reopen",
+            Self::WalOutcomeUnknown => "wal_outcome_unknown",
+            Self::WalRetentionExceeded => "wal_retention_exceeded",
+            Self::CommitAdmissionRefused => "commit_admission_refused",
+            Self::Cancelled => "cancelled",
+            Self::MigrationFrozen => "table_migrating",
+            Self::CallInTxNotSupported => "call_in_tx_not_supported",
+            Self::UnboundParam => "unbound_param",
+            Self::TxExpired => "tx_expired",
+            Self::SkipAborted => "skip_aborted",
+        }
+    }
 }
 
 impl Serialize for WireFaultCode {
@@ -38,7 +120,7 @@ impl<'de> Deserialize<'de> for WireFaultCode {
         impl<'de> Visitor<'de> for V {
             type Value = WireFaultCode;
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("fault code 0..=13")
+                f.write_str("fault code 0..=26")
             }
             fn visit_u64<E: de::Error>(self, n: u64) -> Result<Self::Value, E> {
                 match n {
@@ -56,6 +138,19 @@ impl<'de> Deserialize<'de> for WireFaultCode {
                     11 => Ok(WireFaultCode::ConflictingBinding),
                     12 => Ok(WireFaultCode::MissingBinding),
                     13 => Ok(WireFaultCode::AmbiguousOutput),
+                    14 => Ok(WireFaultCode::WalDurability),
+                    15 => Ok(WireFaultCode::TxConflict),
+                    16 => Ok(WireFaultCode::VersionConflict),
+                    17 => Ok(WireFaultCode::WalRequiresReopen),
+                    18 => Ok(WireFaultCode::WalOutcomeUnknown),
+                    19 => Ok(WireFaultCode::WalRetentionExceeded),
+                    20 => Ok(WireFaultCode::CommitAdmissionRefused),
+                    21 => Ok(WireFaultCode::Cancelled),
+                    22 => Ok(WireFaultCode::MigrationFrozen),
+                    23 => Ok(WireFaultCode::CallInTxNotSupported),
+                    24 => Ok(WireFaultCode::UnboundParam),
+                    25 => Ok(WireFaultCode::TxExpired),
+                    26 => Ok(WireFaultCode::SkipAborted),
                     _ => Err(E::custom("unknown fault code")),
                 }
             }

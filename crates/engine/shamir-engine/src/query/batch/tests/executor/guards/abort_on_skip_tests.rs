@@ -87,15 +87,15 @@ fn assert_skip_abort(response: BatchResponse) {
         .as_ref()
         .expect("transactional response must include its outcome");
     assert_eq!(info.status, TransactionStatus::Aborted);
-    // The plan-level "skip_aborted" token lives in `abort_code`, which is a
-    // typed numeric code with no discoverable "skip_aborted" mapping; the
-    // abort `reason` is typed as a `WireFault` and carries the constructor
-    // classification set by `TransactionInfo::aborted`.
+    // The plan-level "skip_aborted" classification carries the registered
+    // `SkipAborted` numeric code in `abort_code`, and `reason` carries the
+    // same typed fault set by `TransactionInfo::aborted`.
     assert_eq!(
         info.reason,
-        Some(WireFault::code(WireFaultCode::Internal)),
+        Some(WireFault::code(WireFaultCode::SkipAborted)),
         "skip abort must carry the aborted-outcome wire fault reason"
     );
+    assert_eq!(info.abort_code, Some(WireFaultCode::SkipAborted as u64));
     assert!(
         response.results.is_empty(),
         "aborted transactional execution must not expose partial results"

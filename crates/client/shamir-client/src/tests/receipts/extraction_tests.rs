@@ -173,12 +173,22 @@ fn malformed_receipt_metadata_is_rejected_as_protocol() {
 #[test]
 fn aborted_receipts_stay_typed_outcomes() {
     let request = two_write_batch();
-    let response = response_with([(0, Some(TransactionInfo::aborted(9, "tx_conflict")))]);
+    let response = response_with([(0, Some(aborted_info()))]);
     let result = extract_receipts(&request, &response);
     let Err(ClientError::TransactionOutcome(info)) = result else {
         panic!("expected typed outcome: {result:?}");
     };
     assert_eq!(info.status, TransactionStatus::Aborted);
+}
+
+/// Typed abort with a real classification fault.
+fn aborted_info() -> TransactionInfo {
+    TransactionInfo::aborted(
+        9,
+        shamir_query_types::wire::WireFault::code(
+            shamir_query_types::wire::WireFaultCode::TxConflict,
+        ),
+    )
 }
 
 /// The typed nested result shape: a row-less `QueryResult` shell carrying

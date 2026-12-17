@@ -150,10 +150,10 @@ fn published_durability_error_maps_to_committed_metadata() {
             assert_eq!(info.commit_version, Some(107));
             assert_eq!(info.reason, None);
             // `committed_with_error` publishes the commit error as the typed
-            // constructor-classification wire fault (Internal).
+            // registered durability wire fault.
             assert_eq!(
                 info.error,
-                Some(WireFault::code(WireFaultCode::Internal)),
+                Some(WireFault::code(WireFaultCode::WalDurability)),
                 "wal_durability must be published as the typed commit error"
             );
             assert_eq!(info.visibility, Some(visibility));
@@ -165,16 +165,17 @@ fn published_durability_error_maps_to_committed_metadata() {
     }
     let info = crate::tx::CommitError::WalRequiresReopen.into_transaction_info(12, 100);
     assert_eq!(info.status, TransactionStatus::Aborted);
-    // The abort `reason` is typed as a `WireFault` and carries the
-    // constructor classification set by `TransactionInfo::aborted`; the
-    // stable `wal_requires_reopen` word survives in `abort_code`.
+    // The abort `reason` is typed as a `WireFault` carrying the
+    // classification set by `TransactionInfo::aborted`; the stable
+    // `wal_requires_reopen` code survives in `abort_code`.
     assert_eq!(
         info.reason,
-        Some(WireFault::code(WireFaultCode::Internal)),
+        Some(WireFault::code(WireFaultCode::WalRequiresReopen)),
         "aborted outcome must carry the aborted-outcome wire fault reason"
     );
-    assert!(
-        info.abort_code.is_some(),
+    assert_eq!(
+        info.abort_code,
+        Some(WireFaultCode::WalRequiresReopen as u64),
         "wal_requires_reopen has a stable code and must publish abort_code"
     );
     assert_eq!(info.error, None);
@@ -199,9 +200,10 @@ fn rv_types_2eb39dfd_interner_quota_storage_error_keeps_typed_abort_reason() {
         Some(WireFault::code(WireFaultCode::Internal)),
         "aborted outcome must carry the aborted-outcome wire fault reason"
     );
-    assert!(
-        info.abort_code.is_some(),
-        "interner quota aborts expose DbError::code through abort_code"
+    assert_eq!(
+        info.abort_code,
+        Some(WireFaultCode::Internal as u64),
+        "interner quota aborts expose the fixed safe code through abort_code"
     );
 }
 
@@ -212,14 +214,14 @@ fn uncoded_storage_abort_has_no_abort_code() {
     ))
     .into_transaction_info(14, 100);
     assert_eq!(info.status, TransactionStatus::Aborted);
-    // Uncoded storage aborts keep the legacy debug diagnostic only in the
-    // typed `reason` wire fault; `abort_code` stays absent.
+    // Uncoded (commit-time validation) storage aborts carry the typed
+    // `validation` fault in `reason`; `abort_code` mirrors its code.
     assert_eq!(
         info.reason,
-        Some(WireFault::code(WireFaultCode::Internal)),
+        Some(WireFault::code(WireFaultCode::Validation)),
         "aborted outcome must carry the aborted-outcome wire fault reason"
     );
-    assert_eq!(info.abort_code, None);
+    assert_eq!(info.abort_code, Some(WireFaultCode::Validation as u64));
 }
 
 #[test]

@@ -370,21 +370,16 @@ async fn implicit_durability_warning_keeps_pending_receipt() {
     // design-conformant durability fault — NOT the generic `Internal` —
     // and the durable disposition is exact — committed, not yet visible,
     // published version retained.
-    // PRODUCTION HANDOFF: `TransactionInfo::committed_with_error`
-    // (`shamir-query-types/src/ops/batch/req/transaction_info.rs:129`)
-    // discards its `_error` cause and stamps `WireFaultCode::Internal`,
-    // and `WireFaultCode` has no `wal_durability` variant, so this oracle
-    // (deliberately) fails against current production: adding/assigning a
-    // registered `wal_durability` code is REQUIRED for exact
-    // `wal_durability` surfacing. The mapping-level `wal_durability`
-    // oracle lives in `commit_error_code_tests.rs`; do not weaken this
-    // typed-fault + disposition pair into either `Internal` equality or a
-    // bare "some error" check.
-    assert_ne!(
+    // `TransactionInfo::committed_with_error` carries the registered
+    // `WireFaultCode::WalDurability` fault; the mapping-level
+    // `wal_durability` oracle lives in `commit_error_code_tests.rs`. Do
+    // not weaken this typed-fault + disposition pair into a bare
+    // "some error" check.
+    assert_eq!(
         receipt.error.as_ref().unwrap().code,
-        WireFaultCode::Internal,
-        "a failed synced flush must surface a DISTINCT non-Internal \
-         durability WireFault, not the generic Internal code"
+        WireFaultCode::WalDurability,
+        "a failed synced flush must surface the registered durability \
+         WireFault code"
     );
     assert!(!receipt.is_visible());
     assert_eq!(receipt.commit_version, Some(2));
