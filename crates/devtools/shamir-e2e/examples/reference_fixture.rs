@@ -299,12 +299,12 @@ async fn apply_ddl(client: &Client, dict: &Rc<dyn FieldResolver>) -> Result<(), 
     let rule = |r: Result<shamir_query_types::admin::FieldRuleDto, _>| {
         r.expect("field rule lowers: spellings pre-touched")
     };
-    let basic_rules = vec![
+    let basic_rules = [
         rule(ddl::field(["k"]).string().required().build(scope)),
         rule(ddl::field(["n"]).int().build(scope)),
         rule(ddl::field(["vec"]).list().array_of("f64").build(scope)),
     ];
-    let versioned_rules = vec![
+    let versioned_rules = [
         rule(ddl::field(["k"]).string().required().build(scope)),
         rule(ddl::field(["n"]).int().build(scope)),
         rule(ddl::field(["note"]).string().build(scope)),

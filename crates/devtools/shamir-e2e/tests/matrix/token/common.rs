@@ -26,7 +26,6 @@ use shamir_client::{
     ApiToken, BatchRequest, BodyCodec, Client, ConnectOptions, LoginOptions, TokenEndpoint,
     TokenHttpClient, TokenHttpOptions, TokenTrust,
 };
-use shamir_query_types::read::OpSlot;
 
 use shamir_server::bootstrap::{ensure_superuser, BootstrapPolicy};
 use shamir_server::config::{

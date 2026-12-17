@@ -233,7 +233,7 @@ fn unsubscribe_batch(alias: &str, sub_id: u64) -> BatchRequest {
 }
 
 /// Reads the granted id from the typed client projection of the numeric reply.
-fn grant_sub_from_value(resp: &shamir_client::BatchResponse, alias: &str) -> u64 {
+fn grant_sub_from_value(resp: &shamir_client::BatchResponse, _alias: &str) -> u64 {
     let result = resp
         .results
         .get(&OpSlot(0))

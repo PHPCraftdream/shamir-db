@@ -371,7 +371,7 @@ async fn numeric_public_client_subscription_lifecycle_and_lookalike_alias() {
             "sources_count" => 1,
             "sub" => 7,
         }])
-        .build(&dict)
+        .build(dict.as_ref())
         .expect("insert build");
     batch.insert("ins", look_op);
     batch.query("sub", Query::from("items").build().expect("query build"));

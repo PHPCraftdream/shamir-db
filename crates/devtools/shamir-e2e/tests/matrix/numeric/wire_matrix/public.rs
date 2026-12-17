@@ -41,7 +41,7 @@ async fn wire_matrix_public_client_crud_and_typed_values() {
             // DVal::Uint is reserved for values above i64::MAX (§B).
             .set_dval("wide", DVal::Uint(u64::MAX)),
         )
-        .build(&dict)
+        .build(dict.as_ref())
         .expect("insert build");
     insert_row.insert("put", insert_op);
     client
@@ -112,7 +112,7 @@ async fn wire_matrix_public_client_crud_and_typed_values() {
             "change",
             update("items")
                 .where_(
-                    shamir_client::builder::filter::eq(&dict, "sku", "a5-row")
+                    shamir_client::builder::filter::eq(dict.as_ref(), "sku", "a5-row")
                         .expect("filter build"),
                 )
                 .set(doc! { "marker" => "updated" }),
@@ -147,7 +147,7 @@ async fn wire_matrix_public_client_crud_and_typed_values() {
         .try_delete(
             "remove",
             delete("items").where_(
-                shamir_client::builder::filter::eq(&dict, "sku", "a5-row").expect("filter build"),
+                shamir_client::builder::filter::eq(dict.as_ref(), "sku", "a5-row").expect("filter build"),
             ),
         )
         .expect("delete builder");
@@ -180,7 +180,7 @@ async fn wire_matrix_public_client_crud_and_typed_values() {
     receipt_batch.id(9);
     let receipt_op = insert("items")
         .row(doc! { "sku" => "a5-receipt-row", "marker" => "receipt" })
-        .build(&dict)
+        .build(dict.as_ref())
         .expect("insert build");
     receipt_batch.insert("receipt-put", receipt_op);
     let (_, receipts) = client
@@ -202,7 +202,7 @@ async fn wire_matrix_public_client_crud_and_typed_values() {
     transactional.id(10);
     let tx_op = insert("items")
         .row(doc! { "sku" => "a5-tx-row", "marker" => "transactional" })
-        .build(&dict)
+        .build(dict.as_ref())
         .expect("insert build");
     transactional.insert("tx-put", tx_op);
     let (_, receipt) = client
@@ -235,7 +235,7 @@ async fn wire_matrix_public_client_crud_and_typed_values() {
     batch.transactional();
     let rollback_op = insert("items")
         .row(doc! { "sku" => "a5-rollback-row", "marker" => "rollback" })
-        .build(&dict)
+        .build(dict.as_ref())
         .expect("insert build");
     batch.insert("rolled-back", rollback_op);
     let skipped = batch
@@ -248,7 +248,7 @@ async fn wire_matrix_public_client_crud_and_typed_values() {
         .expect("query build");
     batch.when(
         &skipped,
-        shamir_client::builder::filter::is_not_null(&dict, "marker").expect("filter build"),
+        shamir_client::builder::filter::is_not_null(dict.as_ref(), "marker").expect("filter build"),
     );
     batch.abort_on_skip(&skipped);
     let response = client

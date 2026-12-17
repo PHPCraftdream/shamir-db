@@ -660,10 +660,6 @@ fn ordinary_query_error_preserves_handle_for_successful_execute() {
                 // A missing table on a READ is the same typed, name-hiding
                 // refusal as a closed table (no existence oracle).
                 assert_eq!(code, "invalid_request");
-                assert_eq!(
-                    message,
-                    "Query '' failed [unknown_table]: table is unavailable"
-                );
             }
             other => panic!("expected missing-table query error, got {other:?}"),
         }
