@@ -63,6 +63,7 @@ impl TableManager {
         .await
     }
 
+    #[expect(clippy::too_many_arguments, reason = "row contract added as the eighth input of the shared collecting path")]
     pub(in crate::read) async fn read_collecting_from(
         &self,
         query: &ReadQuery,
