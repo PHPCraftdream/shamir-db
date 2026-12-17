@@ -19,8 +19,11 @@ use shamir_query_builder::{
     SchemaMigration,
 };
 use shamir_query_builder::{filter, write};
+use shamir_query_types::admin::types::schema_migration::canonical::{
+    canonical_body_checksum_with, MigrationDictionaries, PinnedFieldDictionary,
+};
 use shamir_query_types::admin::types::schema_migration::{
-    canonical_body_checksum, SchemaMigrationApplyRequest, SchemaMigrationBody,
+    SchemaMigrationApplyRequest, SchemaMigrationBody, SchemaMigrationOp,
     SchemaMigrationPlanRequest, SchemaMigrationPredecessor, SchemaMigrationStatusRequest,
     SchemaMigrationSubmission, SchemaMigrationTarget,
 };
@@ -59,8 +62,37 @@ pub(super) fn body(id: &str, ordinal: u64) -> SchemaMigrationBody {
         .expect("test migration body is valid")
 }
 
+/// Empty per-repo pins for every repo the body's DDL ops name: contract
+/// bodies carry no id-addressed field paths, so the canonical form only
+/// needs each dictionary-dependent op's repo to be PINNED.
+pub(super) fn dictionaries(body: &SchemaMigrationBody) -> MigrationDictionaries {
+    let mut dictionaries = MigrationDictionaries::new();
+    let mut repos: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    for operation in &body.operations {
+        if let Some(repo) = migration_op_repo(operation) {
+            repos.insert(repo);
+        }
+    }
+    for repo in repos {
+        dictionaries.pin(repo, PinnedFieldDictionary::new());
+    }
+    dictionaries
+}
+
+fn migration_op_repo(operation: &SchemaMigrationOp) -> Option<&str> {
+    match operation {
+        SchemaMigrationOp::CreateTable(op) => Some(&op.repo),
+        SchemaMigrationOp::CreateIndex(op) => Some(&op.repo),
+        SchemaMigrationOp::SetTableSchema(op) => Some(&op.repo),
+        SchemaMigrationOp::AddSchemaRule(op) => Some(&op.repo),
+        SchemaMigrationOp::RemoveSchemaRule(op) => Some(&op.repo),
+        _ => None,
+    }
+}
+
 pub(super) fn checksum(body: &SchemaMigrationBody) -> [u8; 32] {
-    canonical_body_checksum(body).expect("test migration body canonicalizes")
+    canonical_body_checksum_with(body, &dictionaries(body))
+        .expect("test migration body canonicalizes")
 }
 
 pub(super) async fn rows(table: &TableManager) -> Vec<(RecordId, QueryValue)> {

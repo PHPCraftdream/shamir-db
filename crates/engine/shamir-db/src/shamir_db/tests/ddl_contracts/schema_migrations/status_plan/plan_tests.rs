@@ -31,6 +31,26 @@ fn mini_dict() -> LocalFieldDictionary {
         .expect("fixture dictionary touch");
     d
 }
+
+/// Acquire the first migration's fence with its pinned-dictionary checksum.
+async fn acquire_first(
+    store: &SystemStore,
+    identity: DatabaseIdentity,
+    migration: &SchemaMigrationBody,
+) -> u64 {
+    store
+        .acquire_schema_migration_fence(
+            identity,
+            0,
+            migration.metadata.clone(),
+            checksum(migration),
+            migration.clone(),
+            false,
+            &context(),
+        )
+        .await
+        .expect("the first fence is acquired")
+}
 use shamir_query_types::admin::types::schema_migration::{
     protocol::SchemaMigrationOperationKind, SchemaMigrationApplyRequest, SchemaMigrationBody,
     SchemaMigrationOp, SchemaMigrationPlanRequest, SchemaMigrationPredecessor,
@@ -42,7 +62,9 @@ use shamir_types::access::{Actor, ResourceMeta, ResourcePath};
 use super::helpers::{body, checksum, context, persistent_db};
 use crate::engine::repo::repo_types::BoxRepoFactory;
 use crate::engine::repo::RepoConfig;
-use crate::shamir_db::system_store::{DatabaseIdentity, JournalEventKind, SchemaMigrationStep};
+use crate::shamir_db::system_store::{
+    DatabaseIdentity, JournalEventKind, SchemaMigrationStep, SystemStore,
+};
 use crate::types::value::QueryValue;
 use crate::ShamirDb;
 
@@ -54,10 +76,7 @@ async fn stage_applied(db: &ShamirDb, name: &str) -> (DatabaseIdentity, [u8; 32]
     let migration = body("alpha-001", 1);
     let metadata = migration.metadata.clone();
     let digest = checksum(&migration);
-    let generation = store
-        .acquire_schema_migration_fence(identity, 0, metadata.clone(), migration, false, &context())
-        .await
-        .unwrap();
+    let generation = acquire_first(&store, identity, &migration).await;
     for step in [
         SchemaMigrationStep {
             kind: JournalEventKind::OperationIntent,
@@ -473,12 +492,8 @@ async fn plan_refuses_while_a_migration_is_in_flight_or_in_doubt() {
     let store = db.system_store();
     let identity = store.schema_migration_identity("testdb").await.unwrap();
     let migration = body("alpha-001", 1);
-    let metadata = migration.metadata.clone();
     let digest = checksum(&migration);
-    let generation = store
-        .acquire_schema_migration_fence(identity, 0, metadata.clone(), migration, false, &context())
-        .await
-        .unwrap();
+    let generation = acquire_first(&store, identity, &migration).await;
 
     // Owned fence, no effect attempted yet, and the fence was acquired
     // through the journal API so the process-local slot is VACANT: the
@@ -860,10 +875,7 @@ async fn plan_agrees_with_status_on_a_live_runner_past_its_intent() {
     let migration = body("alpha-001", 1);
     let metadata = migration.metadata.clone();
     let digest = checksum(&migration);
-    let generation = store
-        .acquire_schema_migration_fence(identity, 0, metadata.clone(), migration, false, &context())
-        .await
-        .unwrap();
+    let generation = acquire_first(&store, identity, &migration).await;
     store
         .append_schema_migration_event(
             identity,
@@ -938,11 +950,7 @@ async fn plan_agrees_with_status_on_a_failed_started_tail() {
     let store = db.system_store();
     let identity = store.schema_migration_identity("testdb").await.unwrap();
     let migration = body("alpha-001", 1);
-    let metadata = migration.metadata.clone();
-    let generation = store
-        .acquire_schema_migration_fence(identity, 0, metadata, migration, false, &context())
-        .await
-        .unwrap();
+    let generation = acquire_first(&store, identity, &migration).await;
 
     // The failed run: hold the gate, then fail post-commit — the guard's
     // Drop converts the live slot into the retained in-doubt marker at the

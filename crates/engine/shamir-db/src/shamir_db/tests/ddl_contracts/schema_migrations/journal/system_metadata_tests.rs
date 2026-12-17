@@ -60,6 +60,7 @@ async fn started() -> (tempfile::TempDir, ShamirDb, DatabaseIdentity) {
             identity,
             0,
             migration.metadata.clone(),
+            checksum(&migration),
             migration,
             false,
             &context(),

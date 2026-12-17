@@ -9,7 +9,7 @@ use shamir_test_diag::FlakeGuard;
 
 use super::super::helpers::{checksum, on_big_stack};
 use super::helpers::{
-    apply_request, body, bounded, create_function, create_validator, history, identity,
+    apply_request, body, bounded, checksum, create_function, create_validator, history, identity,
     init_waiting_for_locks, persistent_owner_db, run_apply, run_op, DB, OWNER, REPO,
 };
 use crate::shamir_db::execute::admin_db_schema_migration::{test_capture_intent, test_verify};
@@ -65,6 +65,7 @@ async fn journal_prefix(
             target,
             0,
             metadata.clone(),
+            checksum(migration),
             migration.clone(),
             false,
             &context,

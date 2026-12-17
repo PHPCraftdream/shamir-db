@@ -57,7 +57,7 @@
 
 use shamir_collections::TFxSet;
 use shamir_query_types::admin::types::schema_migration::{
-    canonical_body_checksum, SchemaMigrationApplyRequest, SchemaMigrationOp,
+    canonical_body_checksum_with, SchemaMigrationApplyRequest, SchemaMigrationOp,
     SchemaMigrationPredecessor,
 };
 
@@ -71,6 +71,7 @@ use crate::shamir_db::system_store::{
 };
 
 use super::super::super::admin_dispatch::ShamirAdminExecutor;
+use super::super::dictionaries::body_dictionaries;
 use super::super::fence::SchemaMigrationGateGuard;
 use super::super::function_family::admission::{
     authorize_family_operation, defer_bind, family_batch_op, is_function_family, preflight_checks,
@@ -178,10 +179,13 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
     let submission = &request.migration;
     let body = submission_body(submission);
 
-    // (4) Server-recomputed canonical checksum; `validate` mirrors plan's
-    // typed-admission re-check.
+    // (4) Server-recomputed canonical checksum over the operations' pinned
+    // LIVE repository dictionaries (field-id wire §11); `validate` mirrors
+    // plan's typed-admission re-check.
     body.validate().map_err(|error| plain(error.to_string()))?;
-    let recomputed = canonical_body_checksum(&body).map_err(|error| plain(error.to_string()))?;
+    let dictionaries = body_dictionaries(&executor.shamir, &db, &body).await;
+    let recomputed = canonical_body_checksum_with(&body, &dictionaries)
+        .map_err(|error| plain(error.to_string()))?;
     if recomputed != submission.checksum {
         return Err(coded(
             "schema_migration_checksum_mismatch",
@@ -561,6 +565,7 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
         (serving, expected_generation),
         submission.metadata.clone(),
         body.clone(),
+        recomputed,
         resume,
         &context,
         &mut |generation| gate.observe_acquire_commit(generation),
