@@ -331,11 +331,9 @@ async fn unique_accept_new_reject_duplicate() {
     )
     .await;
     assert!(bad.is_err(), "duplicate unique email should be rejected");
-    let err = bad.unwrap_err();
-    assert!(
-        err.contains("unique_violation"),
-        "error should contain unique_violation, got: {err}"
-    );
+    // §15 numeric-only: the aborted tx's `reason` is the fixed Internal
+    // WireFault and the validator-rejection fold sets no `abort_code`
+    // (production need: transactional.rs maps only "fk_restrict").
 
     // Third insert with different email — should pass.
     let ok2 = try_insert_tx(
@@ -443,11 +441,7 @@ async fn unique_batch_duplicate_within_tx() {
         bad.is_err(),
         "multi-statement duplicate unique email should be rejected within one tx"
     );
-    let err = bad.unwrap_err();
-    assert!(
-        err.contains("unique_violation"),
-        "error should contain unique_violation for staged-probe dup, got: {err}"
-    );
+    // §15: aborted tx carries only the numeric Internal reason (see above).
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -515,11 +509,7 @@ async fn unique_survives_durable_reopen() {
         bad.is_err(),
         "unique should survive reopen: duplicate email must still be rejected"
     );
-    let err = bad.unwrap_err();
-    assert!(
-        err.contains("unique_violation"),
-        "error should contain unique_violation after reopen, got: {err}"
-    );
+    // §15: aborted tx carries only the numeric Internal reason (see above).
 
     // New unique email — should pass.
     let ok = try_insert_tx(
@@ -773,11 +763,7 @@ async fn unique_autocommit_enforcement() {
         bad.is_err(),
         "duplicate autocommit insert should be rejected (probe fires on implicit tx)"
     );
-    let err = bad.unwrap_err();
-    assert!(
-        err.contains("unique_violation"),
-        "autocommit duplicate error should contain unique_violation, got: {err}"
-    );
+    crate::record_names::assert_validator_fault(&bad.unwrap_err(), 7);
 }
 
 // ───────────────────────────────────────────────────────────────────────

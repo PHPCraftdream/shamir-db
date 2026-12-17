@@ -23,7 +23,7 @@ use shamir_query_builder::batch::Batch;
 
 use crate::record_names::record_field_names;
 use crate::record_util::record_doc;
-use crate::scope_util::field_scope;
+use crate::scope_util::{field_scope, RepoScope};
 use shamir_query_builder::ddl;
 use shamir_query_builder::filter::eq;
 use shamir_query_builder::write::{insert, update};
@@ -133,7 +133,7 @@ async fn try_update(
     Ok(())
 }
 
-async fn read_all(db: &ShamirDb) -> Vec<QueryValue> {
+async fn read_all(db: &ShamirDb) -> (Vec<shamir_query_types::read::QueryRecord>, RepoScope) {
     let mut b = Batch::new();
     b.id(1);
     let rd_scope = field_scope(db, "testdb", "main", &[]).await;
@@ -147,21 +147,24 @@ async fn read_all(db: &ShamirDb) -> Vec<QueryValue> {
         .await
         .map_err(|e| e.to_string())
         .unwrap();
-    resp.results[&OpSlot(0)]
-        .records
-        .iter()
-        .map(|r| r.as_value().into_owned())
-        .collect()
+    // Resolver for the row fields the assertions read (id-keyed rows).
+    let rs = field_scope(
+        db,
+        "testdb",
+        "main",
+        &["name", "status", "created_at", "updated_at"],
+    )
+    .await;
+    (resp.results[&OpSlot(0)].records.clone(), rs)
 }
 
-fn get_int(rec: &QueryValue, field: &str) -> Option<i64> {
-    match rec {
-        QueryValue::Map(m) => match m.get(field) {
-            Some(QueryValue::Int(i)) => Some(*i),
-            _ => None,
-        },
-        _ => None,
-    }
+fn get_int(
+    rec: &shamir_query_types::read::QueryRecord,
+    field: &str,
+    rs: &RepoScope,
+) -> Option<i64> {
+    let id = rs.resolver.field(field).expect("field interned");
+    crate::record_names::row_field(rec, id).and_then(|v| v.as_i64())
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -216,10 +219,10 @@ async fn auto_now_timestamps_not_restamped_on_durable_reopen() {
         assert!(ok.is_ok(), "insert failed: {:?}", ok.err());
 
         let rows = read_all(&db).await;
-        assert_eq!(rows.len(), 1, "expected 1 row after insert");
+        assert_eq!(rows.0.len(), 1, "expected 1 row after insert");
 
-        let c1 = get_int(&rows[0], "created_at").expect("INSERT must stamp created_at");
-        let t1 = get_int(&rows[0], "updated_at").expect("INSERT must stamp updated_at");
+        let c1 = get_int(&rows.0[0], "created_at", &rows.1).expect("INSERT must stamp created_at");
+        let t1 = get_int(&rows.0[0], "updated_at", &rows.1).expect("INSERT must stamp updated_at");
 
         // Sanity: both are plausible server-clock values (post-2020).
         let after_2020: i64 = 1_577_836_800_000_000_000;
@@ -240,10 +243,12 @@ async fn auto_now_timestamps_not_restamped_on_durable_reopen() {
     let db2 = reopen_durable(sys_path.clone()).await;
 
     let rows2 = read_all(&db2).await;
-    assert_eq!(rows2.len(), 1, "must have exactly 1 row after reopen");
+    assert_eq!(rows2.0.len(), 1, "must have exactly 1 row after reopen");
 
-    let created_at_s2 = get_int(&rows2[0], "created_at").expect("created_at must survive reopen");
-    let updated_at_s2 = get_int(&rows2[0], "updated_at").expect("updated_at must survive reopen");
+    let created_at_s2 =
+        get_int(&rows2.0[0], "created_at", &rows2.1).expect("created_at must survive reopen");
+    let updated_at_s2 =
+        get_int(&rows2.0[0], "updated_at", &rows2.1).expect("updated_at must survive reopen");
 
     // KEYSTONE assertion: transforms did NOT re-fire on WAL-replay.
     assert_eq!(
@@ -271,12 +276,12 @@ async fn auto_now_timestamps_not_restamped_on_durable_reopen() {
     assert!(ok.is_ok(), "UPDATE after reopen failed: {:?}", ok.err());
 
     let rows3 = read_all(&db2).await;
-    assert_eq!(rows3.len(), 1);
+    assert_eq!(rows3.0.len(), 1);
 
-    let created_at_s3 =
-        get_int(&rows3[0], "created_at").expect("created_at must still be present after UPDATE");
-    let updated_at_s3 =
-        get_int(&rows3[0], "updated_at").expect("updated_at must be present after UPDATE");
+    let created_at_s3 = get_int(&rows3.0[0], "created_at", &rows3.1)
+        .expect("created_at must still be present after UPDATE");
+    let updated_at_s3 = get_int(&rows3.0[0], "updated_at", &rows3.1)
+        .expect("updated_at must be present after UPDATE");
 
     // created_at must still be C1 — AutoNowAdd is insert-only.
     assert_eq!(
@@ -346,10 +351,10 @@ async fn default_before_one_of_check_passes_when_default_is_valid() {
     );
 
     let rows = read_all(&db).await;
-    assert_eq!(rows.len(), 1);
+    assert_eq!(rows.0.len(), 1);
     assert_eq!(
-        rows[0].get("status"),
-        Some(&mpack!("active")),
+        crate::record_names::row_field(&rows.0[0], rows.1.resolver.field("status").unwrap()),
+        Some(mpack!("active")),
         "status must be stamped with default 'active'"
     );
 
@@ -432,5 +437,5 @@ async fn default_before_one_of_check_rejects_when_default_is_invalid() {
 
     // Verify nothing was persisted.
     let rows = read_all(&db).await;
-    assert_eq!(rows.len(), 0, "rejected insert must not persist any row");
+    assert_eq!(rows.0.len(), 0, "rejected insert must not persist any row");
 }

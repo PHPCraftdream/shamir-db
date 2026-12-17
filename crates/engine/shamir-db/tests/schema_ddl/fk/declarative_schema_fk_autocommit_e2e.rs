@@ -174,8 +174,5 @@ async fn fk_autocommit_accepts_existing_rejects_missing() {
         "autocommit FK ref to non-existing dept_id=999 should be rejected"
     );
     let err = bad.unwrap_err();
-    assert!(
-        err.contains("fk_violation"),
-        "error should contain fk_violation, got: {err}"
-    );
+    crate::record_names::assert_validator_fault(&err, 8);
 }

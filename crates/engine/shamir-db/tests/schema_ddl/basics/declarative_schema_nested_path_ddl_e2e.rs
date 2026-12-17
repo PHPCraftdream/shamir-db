@@ -71,9 +71,9 @@ async fn exec_add_schema_rule(
     alias: &str,
     table: &str,
     rule: ddl::FieldBuilder,
-    rule_field: &str,
+    rule_fields: &[&str],
 ) -> Result<QueryValue, String> {
-    let scope = field_scope(db, db_name, "main", &[rule_field]).await;
+    let scope = field_scope(db, db_name, "main", rule_fields).await;
     let mut b = Batch::new();
     b.id(1);
     b.scopes([scope.scope.clone()]);
@@ -238,7 +238,7 @@ async fn nested_path_default_rejected_via_add_schema_rule() {
         ddl::field(["address", "zip"])
             .string()
             .default(mpack!("00000")),
-        "address",
+        &["address", "zip"],
     )
     .await;
     assert!(

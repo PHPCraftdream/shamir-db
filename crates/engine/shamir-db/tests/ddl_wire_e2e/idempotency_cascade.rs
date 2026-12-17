@@ -35,6 +35,7 @@ async fn create_table_then_insert_via_after_non_tx() {
     // `after: ["mk"]` on the insert.
     let mut b = Batch::new();
     b.id(1);
+    b.scopes([scope.scope.clone()]);
     let mk = b.create_table("mk", ddl::create_table("items").repo("main"));
     let rows = b.insert(
         "rows",

@@ -116,8 +116,13 @@ async fn try_insert_autocommit(
     Ok(())
 }
 
-/// Read all rows from a table.
-async fn read_all(db: &ShamirDb, db_name: &str, table: &str) -> Vec<QueryValue> {
+/// Read all rows from a table (numeric read rows; compare fields through
+/// `crate::record_names::row_field` with a resolver-issued field id).
+async fn read_all(
+    db: &ShamirDb,
+    db_name: &str,
+    table: &str,
+) -> Vec<shamir_query_types::read::QueryRecord> {
     let mut b = Batch::new();
     b.id(1);
     let rd_scope = field_scope(db, db_name, "main", &[]).await;
@@ -131,11 +136,7 @@ async fn read_all(db: &ShamirDb, db_name: &str, table: &str) -> Vec<QueryValue> 
         .await
         .map_err(|e| e.to_string())
         .unwrap();
-    resp.results[&OpSlot(0)]
-        .records
-        .iter()
-        .map(|r| r.as_value().into_owned())
-        .collect()
+    resp.results[&OpSlot(0)].records.clone()
 }
 
 /// Helper: set up db + repo with a `users` table (no index needed for default).
@@ -196,10 +197,13 @@ async fn default_stamps_absent_field_on_insert() {
 
     let rows = read_all(&db, "testdb", "users").await;
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].get("name"), Some(&mpack!("Alice")));
+    let rs = field_scope(&db, "testdb", "main", &["name", "status"]).await;
+    let id = |n: &str| rs.resolver.field(n).unwrap();
+    use crate::record_names::row_field;
+    assert_eq!(row_field(&rows[0], id("name")), Some(mpack!("Alice")));
     assert_eq!(
-        rows[0].get("status"),
-        Some(&mpack!("active")),
+        row_field(&rows[0], id("status")),
+        Some(mpack!("active")),
         "absent field should be stamped with default 'active'"
     );
 }
@@ -242,9 +246,11 @@ async fn default_does_not_override_explicit_value() {
 
     let rows = read_all(&db, "testdb", "users").await;
     assert_eq!(rows.len(), 1);
+    let rs = field_scope(&db, "testdb", "main", &["status"]).await;
+    use crate::record_names::row_field;
     assert_eq!(
-        rows[0].get("status"),
-        Some(&mpack!("pending")),
+        row_field(&rows[0], rs.resolver.field("status").unwrap()),
+        Some(mpack!("pending")),
         "explicit value must NOT be overridden by default"
     );
 }
@@ -295,9 +301,11 @@ async fn default_does_not_override_explicit_null() {
 
     let rows = read_all(&db, "testdb", "users").await;
     assert_eq!(rows.len(), 1);
+    let rs = field_scope(&db, "testdb", "main", &["status"]).await;
+    use crate::record_names::row_field;
     assert_eq!(
-        rows[0].get("status"),
-        Some(&QueryValue::Null),
+        row_field(&rows[0], rs.resolver.field("status").unwrap()),
+        Some(QueryValue::Null),
         "explicit NULL must NOT be overridden by default (keystone invariant)"
     );
 }
@@ -409,7 +417,12 @@ async fn default_stamp_survives_durable_reopen() {
 
         // Verify stamp fired in session 1.
         let rows = read_all(&db, "testdb", "users").await;
-        assert_eq!(rows[0].get("status"), Some(&mpack!("active")));
+        let rs1 = field_scope(&db, "testdb", "main", &["status"]).await;
+        use crate::record_names::row_field;
+        assert_eq!(
+            row_field(&rows[0], rs1.resolver.field("status").unwrap()),
+            Some(mpack!("active"))
+        );
     }
     // ShamirDb dropped — fjall store flushes to disk.
 
@@ -418,12 +431,15 @@ async fn default_stamp_survives_durable_reopen() {
 
     let rows = read_all(&db, "testdb", "users").await;
     assert_eq!(rows.len(), 1);
+    let rs = field_scope(&db, "testdb", "main", &["name", "status"]).await;
+    let id = |n: &str| rs.resolver.field(n).unwrap();
+    use crate::record_names::row_field;
     assert_eq!(
-        rows[0].get("status"),
-        Some(&mpack!("active")),
+        row_field(&rows[0], id("status")),
+        Some(mpack!("active")),
         "stamped default must survive durable reopen (replay-safe)"
     );
-    assert_eq!(rows[0].get("name"), Some(&mpack!("Eve")));
+    assert_eq!(row_field(&rows[0], id("name")), Some(mpack!("Eve")));
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -465,10 +481,7 @@ async fn no_default_behaves_as_before() {
         "required field without default must still reject absence"
     );
     let err = bad.unwrap_err();
-    assert!(
-        err.contains("missing_required"),
-        "error should contain missing_required, got: {err}"
-    );
+    crate::record_names::assert_validator_fault(&err, 6);
 
     // Verify nothing was persisted.
     let rows = read_all(&db, "testdb", "users").await;
