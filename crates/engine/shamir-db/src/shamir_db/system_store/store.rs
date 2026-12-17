@@ -463,7 +463,6 @@ impl SystemStore {
     pub async fn init(config: SystemStoreConfig) -> DbResult<Self> {
         Self::init_with_durability(config, DurabilityPolicy::default()).await
     }
-
     /// Open the metadata repository with the same policy as user repositories.
     pub(crate) async fn init_with_durability(
         config: SystemStoreConfig,
@@ -539,6 +538,7 @@ impl SystemStore {
             #[cfg(test)]
             folder_path_lookups: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         };
+        store.mint_fixed_system_fields().await?;
         store.rebuild_group_names().await;
         Ok(store)
     }

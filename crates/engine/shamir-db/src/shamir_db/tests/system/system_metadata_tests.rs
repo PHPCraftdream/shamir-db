@@ -364,3 +364,59 @@ async fn table_catalogue_records_are_persisted() {
     assert!(names.contains(&"users"));
     assert!(names.contains(&"orders"));
 }
+
+/// Lane fkp5: every fixed system field spelling must be minted when the
+/// system store opens, so the lookup-only read paths (`field_target` in
+/// `load_database`, the databases-catalogue filters in `create_db`, the
+/// cascade drop's `tables`-catalogue filters) never see an un-interned
+/// fixed spelling. Session 1 only opens and drops the store, so the
+/// reopened store is EMPTY — before the open-time mint, `load_database`'s
+/// lookup-only `name` probe against the never-written databases catalogue
+/// fails with `system field "name" is not interned` (the `internal`
+/// empty-message faults from CI), and the later steps never even run.
+#[cfg(feature = "fjall")]
+#[tokio::test]
+async fn reopened_persistent_system_store_mints_fixed_fields() {
+    let sys_dir = tempfile::tempdir().unwrap();
+    let sys_path = sys_dir.path().join("system.redb");
+
+    // === Session 1: fresh persistent store, opened and dropped with ZERO rows ===
+    {
+        // Bound the handle so the block's end drops the store before reopen.
+        let shamir = ShamirDb::init(SystemStoreConfig::Fjall(sys_path.clone()))
+            .await
+            .unwrap();
+        let _released = shamir;
+    }
+
+    // === Session 2: reopen the SAME persistent store ===
+    let shamir = reinit_with_retry(sys_path).await;
+
+    // `load_database` builds a `FieldTarget` for the `name` spelling of the
+    // EMPTY databases catalogue — pre-fix this is exactly the
+    // `system field "name" is not interned` internal failure from CI;
+    // absence of the row must read as `None`, not as an error.
+    let loaded = shamir
+        .system_store()
+        .load_database("production")
+        .await
+        .expect("load_database on the empty reopened catalogue");
+    assert!(loaded.is_none(), "nothing was persisted in session 1");
+
+    // `create_db` over the reopened store, then the reloaded catalogue.
+    shamir.create_db("production").await.expect("create_db");
+    assert!(shamir.has_db("production"));
+    let dbs = shamir.system_store().load_databases().await.unwrap();
+    assert!(dbs.iter().any(|d| d["name"] == "production"));
+
+    // A repo + table so the `tables` catalogue carries rows for the cascade.
+    let config =
+        RepoConfig::new("data", BoxRepoFactory::in_memory()).add_table(TableConfig::new("users"));
+    shamir.add_repo("production", config).await.unwrap();
+
+    // Cascade drop: `remove_db` tears down the repo and filters the
+    // `tables` catalogue by `db_name`/`repo_name`/`table_name`.
+    let removed = shamir.remove_db("production").await.expect("cascade drop");
+    assert!(removed, "production must be removed by the cascade drop");
+    assert!(!shamir.has_db("production"));
+}

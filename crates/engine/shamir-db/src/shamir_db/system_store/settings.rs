@@ -133,3 +133,65 @@ impl SystemStore {
 
     // Function catalogue (slice 4)
 }
+
+/// Fixed field spellings per system table. Minted once under admission when
+/// the system store opens (fresh OR reopened persistent store) so the
+/// lookup-only read paths (`field_target`, `load_database`, cascade drop)
+/// never see an un-interned fixed spelling, even with zero rows written.
+const SYSTEM_TABLE_FIELDS: &[(&str, &[&str])] = &[
+    (
+        super::store::TABLE_DATABASES,
+        &["name", "db_name", "repo_name", "table_name", "identity"],
+    ),
+    (super::store::TABLE_REPOSITORIES, &["db_name", "repo_name"]),
+    (
+        super::store::TABLE_TABLES,
+        &["db_name", "repo_name", "table_name"],
+    ),
+    (super::store::TABLE_SETTINGS, &["key"]),
+    (super::store::TABLE_USERS, &["name"]),
+    (super::store::TABLE_ROLES, &["name"]),
+    (super::store::TABLE_FUNCTIONS, &["name"]),
+    (super::store::TABLE_GROUPS, &["name", "group_id"]),
+    (super::store::TABLE_VALIDATORS, &["name"]),
+    (super::store::TABLE_FUNCTION_FOLDERS, &["path"]),
+    (super::store::TABLE_REPLICATION_PROFILES, &["name"]),
+    (super::store::TABLE_PUBLICATIONS, &["name"]),
+    (super::store::TABLE_SUBSCRIPTIONS, &["name"]),
+    (
+        super::store::TABLE_SCHEMA_MIGRATION_EVENTS,
+        &["record_key", "database_identity", "generation"],
+    ),
+];
+
+/// One bare field name as an internable document (a map key is interned
+/// recursively by `intern_query_value_admitted`).
+fn field_name_doc(name: &str) -> QueryValue {
+    let mut m = new_map();
+    m.insert(name.to_string(), QueryValue::Null);
+    QueryValue::Map(m)
+}
+
+impl SystemStore {
+    /// Mint every fixed system field spelling under one admission per table
+    /// (FK1 §A lane fkp5). Idempotent: already-interned names re-intern as
+    /// no-ops, so reopen of a persistent store is safe.
+    pub(super) async fn mint_fixed_system_fields(&self) -> DbResult<()> {
+        let permit = self
+            .system_repo()?
+            .write_domain()
+            .admit()
+            .await
+            .map_err(|e| DbError::Internal(e.to_string()))?;
+        for (table_name, fields) in SYSTEM_TABLE_FIELDS {
+            let table = self.table(table_name).await?;
+            for field in *fields {
+                table
+                    .intern_query_value_admitted(&permit, &field_name_doc(field))
+                    .await?;
+            }
+            table.persist_interner_admitted(&permit).await?;
+        }
+        Ok(())
+    }
+}
