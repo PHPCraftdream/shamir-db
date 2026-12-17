@@ -113,34 +113,27 @@ fn filter_matches_bytes_nested_field() {
         value: FilterValue::String("Jerusalem".to_string()),
     };
 
-    // Build inner city map, then outer address map
-    let (yes_bytes, _, cell_yes) = {
-        let interner = Interner::new();
-        let city_key = interner.touch_ind("city").unwrap().into_key();
-        let addr_key = interner.touch_ind("address").unwrap().into_key();
+    // Nested record keyed through the SAME test-local field-id space as the
+    // filter target (`target` runs first, pinning address/city ids).
+    let build = |city: &str| {
+        let interner = record_interner(&["address", "city"]);
         let mut city_map: TMap<_, InnerValue> = TMap::default();
-        city_map.insert(city_key, InnerValue::Str("Jerusalem".to_string()));
+        city_map.insert(
+            shamir_db::core::interner::InternerKey::new(field_id("city")),
+            InnerValue::Str(city.to_string()),
+        );
         let mut root_map: TMap<_, InnerValue> = TMap::default();
-        root_map.insert(addr_key, InnerValue::Map(city_map));
+        root_map.insert(
+            shamir_db::core::interner::InternerKey::new(field_id("address")),
+            InnerValue::Map(city_map),
+        );
         let inner = InnerValue::Map(root_map);
-        let bytes = Vec::from(inner.to_bytes().unwrap().as_ref());
+        let bytes = Vec::from(inner.to_bytes().expect("serialize").as_ref());
         let cell = Arc::new(InternerReadView::from_interner_for_test(interner));
         (bytes, inner, cell)
     };
-
-    let (no_bytes, _, cell_no) = {
-        let interner = Interner::new();
-        let city_key = interner.touch_ind("city").unwrap().into_key();
-        let addr_key = interner.touch_ind("address").unwrap().into_key();
-        let mut city_map: TMap<_, InnerValue> = TMap::default();
-        city_map.insert(city_key, InnerValue::Str("Tel Aviv".to_string()));
-        let mut root_map: TMap<_, InnerValue> = TMap::default();
-        root_map.insert(addr_key, InnerValue::Map(city_map));
-        let inner = InnerValue::Map(root_map);
-        let bytes = Vec::from(inner.to_bytes().unwrap().as_ref());
-        let cell = Arc::new(InternerReadView::from_interner_for_test(interner));
-        (bytes, inner, cell)
-    };
+    let (yes_bytes, _, cell_yes) = build("Jerusalem");
+    let (no_bytes, _, cell_no) = build("Tel Aviv");
 
     assert!(filter_matches_bytes(&filter, &yes_bytes, &cell_yes));
     assert!(!filter_matches_bytes(&filter, &no_bytes, &cell_no));

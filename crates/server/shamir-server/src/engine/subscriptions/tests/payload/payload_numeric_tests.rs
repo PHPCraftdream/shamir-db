@@ -192,7 +192,7 @@ fn snapshot_keys_numeric_bytes_match_frozen_vector() {
 }
 
 #[test]
-fn reactive_failure_numeric_is_tagged_and_named_stays_the_error_map() {
+fn reactive_failure_numeric_is_tagged_and_named_is_refused() {
     let numeric = make_reactive_error_data("x", BodyCodec::Numeric).expect("numeric failure");
     assert_eq!(hex(&numeric), "8103810081000a");
     match decode_subscription_data(&numeric).unwrap() {
@@ -202,6 +202,10 @@ fn reactive_failure_numeric_is_tagged_and_named_stays_the_error_map() {
         ),
         other => panic!("numeric failure must be the ReactiveError variant: {other:?}"),
     }
-    let named = make_reactive_error_data("x", BodyCodec::Named).expect("named failure");
-    assert_eq!(hex(&named), "81a56572726f72a178");
+    // The named body codec is removed on the field-id wire: encoding the
+    // `{error: …}` map must be refused, never silently emitted.
+    assert!(
+        make_reactive_error_data("x", BodyCodec::Named).is_err(),
+        "the named body codec must be refused"
+    );
 }

@@ -524,6 +524,7 @@ async fn tx_update(handler: &ShamirDbHandler, tx_handle: u64, n: i64) -> DbReque
         shamir_query_builder::write::Update::with_repo("main", "items")
             .where_(shamir_query_builder::filter::eq(resolver.as_ref(), "n", 1i64).expect("filter"))
             .set(shamir_query_builder::doc! { "n" => n })
+            .scoped(resolver.clone())
             .build()
             .expect("build tx update"),
     );

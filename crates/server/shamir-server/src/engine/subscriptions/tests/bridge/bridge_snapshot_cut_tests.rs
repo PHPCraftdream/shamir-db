@@ -115,7 +115,9 @@ fn decode_storage_key(bytes: &[u8], parsed: &QueryValue) -> QueryValue {
 pub(super) fn row(frame: &SubscriptionPush) -> Row {
     assert_eq!(frame.kind, PushKind::Event);
     let bytes = frame.data.as_deref().unwrap();
-    let mut row: Row = rmp_serde::from_slice(bytes).unwrap();
+    // The named body codec is removed on the field-id wire: payloads are the
+    // tagged numeric `SubscriptionData` root only.
+    let mut row = numeric_row(bytes);
     row.key = decode_storage_key(bytes, &row.key);
     row
 }
@@ -342,11 +344,15 @@ fn written_keys(response: &BatchResponse, key: &str) -> WrittenKeys {
         let Some(result) = response.results.get(&OpSlot(slot)) else {
             continue;
         };
-        let Some(QueryRecord::Inserted(record)) = result.records.first() else {
-            continue;
-        };
-        let Some(id) = &record.id else {
-            continue;
+        let id = match result.records.first() {
+            // Numeric DML rows arrive as tag-22 map rows carrying the id;
+            // the in-memory producer may still carry `Inserted`.
+            Some(QueryRecord::Full(_, Some(id))) => id,
+            Some(QueryRecord::Inserted(record)) => match &record.id {
+                Some(id) => id,
+                None => continue,
+            },
+            _ => continue,
         };
         out.insert(
             (table.to_owned(), key.to_owned()),
@@ -452,7 +458,7 @@ async fn interleaving(stage: u8, resume: bool) {
             true,
             BatchLimits::default(),
             registry.clone(),
-            BridgeProfile::with_inner(BodyCodec::Named),
+            BridgeProfile::with_inner(BodyCodec::Numeric),
         ),
     ));
     tokio::select! {
@@ -643,7 +649,7 @@ async fn snapshot_failure_closes_without_ready_and_releases_pin() {
             true,
             limits,
             registry.clone(),
-            BridgeProfile::with_inner(BodyCodec::Named),
+            BridgeProfile::with_inner(BodyCodec::Numeric),
         ));
         let terminal = tokio::select! {
             biased;
@@ -715,7 +721,7 @@ async fn snapshot_preserves_actor_filters_and_authorization() {
         true,
         BatchLimits::default(),
         registry.clone(),
-        BridgeProfile::with_inner(BodyCodec::Named),
+        BridgeProfile::with_inner(BodyCodec::Numeric),
     ));
     let snapshot = tokio::select! {
         biased;
@@ -763,7 +769,7 @@ async fn missing_source_activation_emits_no_frame_or_grant() {
         true,
         BatchLimits::default(),
         registry.clone(),
-        BridgeProfile::with_inner(BodyCodec::Named),
+        BridgeProfile::with_inner(BodyCodec::Numeric),
     ));
     bridge.await;
     assert!(
@@ -809,7 +815,7 @@ async fn snapshot_reauthorizes_reads_as_subscriber() {
             true,
             BatchLimits::default(),
             registry.clone(),
-            BridgeProfile::with_inner(BodyCodec::Named),
+            BridgeProfile::with_inner(BodyCodec::Numeric),
         ),
     ));
     tokio::select! {
@@ -874,7 +880,7 @@ async fn cancellation_during_snapshot_releases_pin_and_registry() {
             true,
             BatchLimits::default(),
             registry.clone(),
-            BridgeProfile::with_inner(BodyCodec::Named),
+            BridgeProfile::with_inner(BodyCodec::Numeric),
         ),
     ));
     tokio::select! {
