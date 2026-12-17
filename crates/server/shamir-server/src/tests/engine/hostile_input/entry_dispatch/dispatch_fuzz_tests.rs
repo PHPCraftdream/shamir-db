@@ -38,7 +38,7 @@ use shamir_query_types::wire::{DbRequest, DbResponse};
 fn assert_refused(case: &str, req: &[u8], response: &DbResponse) {
     match response {
         DbResponse::Error { fault } => {
-            let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            let (code, _message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(
                 code,
                 "invalid_request",
@@ -205,7 +205,7 @@ async fn appended_trailing_request_is_refused_as_invalid_request() {
     let baseline = dispatch(&handler, &session(), "trailing_baseline", &seed).await;
     let baseline_code = match &baseline {
         DbResponse::Error { fault } => {
-            let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            let (code, _message) = crate::db_handler::db_fault_parts(&fault);
             code.clone()
         }
         other => panic!(
@@ -394,7 +394,7 @@ fn cap_boundary_fixtures() -> (Vec<u8>, Vec<u8>) {
 fn assert_depth_gate_refusal(case: &str, req: &[u8], response: &DbResponse) {
     match response {
         DbResponse::Error { fault } => {
-            let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            let (code, _message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(
                 code,
                 "invalid_request",
@@ -412,8 +412,8 @@ fn assert_depth_gate_refusal(case: &str, req: &[u8], response: &DbResponse) {
 /// At-cap bytes must NOT be refused by the EARLY depth gate: if the
 /// entrance refuses them at all it must be a LATER typed reason, never
 /// the gate's distinctive `protocol depth limit` message.
-fn assert_not_depth_gate(case: &str, req: &[u8], response: &DbResponse) {
-    if let DbResponse::Error { fault } = response {}
+fn assert_not_depth_gate(_case: &str, _req: &[u8], response: &DbResponse) {
+    if let DbResponse::Error { fault: _ } = response {}
 }
 
 /// At-cap boundary at the real native entrance: the builder-produced request
@@ -512,7 +512,7 @@ fn request_at_encoded_depth_cap_traverses_gate_on_nominal_stack() {
                     .cloned()
                     .or_else(|| inner.downcast_ref::<&str>().map(|s| s.to_string()))
                     .unwrap_or_else(|| String::from("non-string at-cap worker panic"));
-                panic!("at-cap worker panicked: {message}"); let (_, message) = crate::db_handler::db_fault_parts(&fault);
+                panic!("at-cap worker panicked: {message}");
             }
             done.send(())
                 .expect("at-cap worker: completion handoff to the watchdog failed");
@@ -554,7 +554,7 @@ async fn truncated_under_cap_request_reaches_later_decoder_not_the_gate() {
     let response = dispatch(&handler, &session(), "truncated_under_cap", truncated).await;
     match &response {
         DbResponse::Error { fault } => {
-            let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            let (code, _message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(
                 code,
                 "invalid_request",

@@ -270,8 +270,11 @@ async fn executor_enforces_read_only_database_and_rest_transaction_scope() {
         Arc::new(|| Some(NOW)),
     )
     .await;
+    let resolver = shamir_query_builder::dict::LocalFieldDictionary::new();
     let mut batch = Batch::new();
-    batch.op("write", insert("items").row(doc()));
+    batch
+        .try_insert("write", insert("items").row(doc()), &resolver)
+        .expect("insert builder");
     let write = shamir_query_types::wire::DbRequest::Execute {
         query_version: 1,
         db: "inside".into(),
@@ -346,9 +349,12 @@ async fn executor_denies_rest_scope_requests_before_native_dispatch_or_audit() {
         db: "inside".into(),
         batch: batch.build(),
     };
+    let resolver = shamir_query_builder::dict::LocalFieldDictionary::new();
     let write_batch = {
         let mut batch = Batch::new();
-        batch.op("write", insert("items").row(doc()));
+        batch
+            .try_insert("write", insert("items").row(doc()), &resolver)
+            .expect("insert builder");
         batch.build()
     };
     let write = shamir_query_types::wire::DbRequest::Execute {

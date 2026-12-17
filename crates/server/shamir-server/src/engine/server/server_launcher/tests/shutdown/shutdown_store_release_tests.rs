@@ -157,7 +157,7 @@ fn a_store_that_outlives_the_teardown_reaches_the_shutdown_report() {
         })
         .expect("second boot within the bound");
     guard.mark("second launcher refused over the leaked instance lock");
-    let message = match reboot {
+    let _message = match reboot {
         Err(error) => error.to_string(),
         Ok(_) => panic!("a leaked instance lock must refuse a second boot with AlreadyRunning"),
     };
