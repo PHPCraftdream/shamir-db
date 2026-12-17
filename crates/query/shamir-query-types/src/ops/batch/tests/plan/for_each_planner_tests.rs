@@ -327,10 +327,7 @@ fn for_each_nesting_depth_within_limit_ok() {
 
     // Top-level "deep" is a ForEach wrapping the 3-deep chain -> 4th level.
     let mut queries: TMap<OpSlot, QueryEntry> = new_map();
-    queries.insert(
-        OpSlot(7),
-        for_each_entry(FilterValue::Array(vec![]), inner),
-    );
+    queries.insert(OpSlot(7), for_each_entry(FilterValue::Array(vec![]), inner));
 
     let result = BatchPlanner::plan(&queries, &limits);
     assert!(
@@ -370,10 +367,7 @@ fn for_each_nesting_depth_exceeded_errors() {
     }
 
     let mut queries: TMap<OpSlot, QueryEntry> = new_map();
-    queries.insert(
-        OpSlot(7),
-        for_each_entry(FilterValue::Array(vec![]), inner),
-    );
+    queries.insert(OpSlot(7), for_each_entry(FilterValue::Array(vec![]), inner));
 
     let result = BatchPlanner::plan(&queries, &limits);
     assert!(
