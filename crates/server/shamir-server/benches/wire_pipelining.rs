@@ -42,6 +42,8 @@ use std::sync::Arc;
 
 use bench_scale_tool::Harness;
 
+use shamir_query_types::read::FieldId;
+
 use futures_util::future::join_all;
 
 use shamir_connect::common::time::UnixNanos;

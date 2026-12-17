@@ -14,7 +14,6 @@ use std::time::Duration;
 use serde_json::Value;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::doc;
-use shamir_types::types::value::QueryValue;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
@@ -154,6 +153,33 @@ pub(super) fn mentions_lag(run: &ShellRun) -> bool {
         .any(|word| word == "lag")
 }
 
+/// OWNER NEED (FK field-id wire follow-up): the shell drives a REAL server
+/// and no public wire API exposes the repo dictionary or its dictionary
+/// incarnation to a client (the BatchOp-61 touch reply carries no
+/// incarnation token). Textual keys therefore lower through this
+/// deterministic stub and the batch carries an empty incarnation; these
+/// seed probes must be revisited with the wire-side dictionary exposure.
+pub(super) fn stub_dict(fields: &[&str]) -> shamir_query_builder::dict::LocalFieldDictionary {
+    let mut dict = shamir_query_builder::dict::LocalFieldDictionary::new();
+    for field in fields {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in field.bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        let id = shamir_query_types::read::FieldId::new(hash).expect("nonzero stub field id");
+        dict.touch(field, id).expect("stub field touch");
+    }
+    dict
+}
+
+pub(super) fn stub_scope() -> shamir_query_types::read::ScopeTable {
+    shamir_query_types::read::ScopeTable {
+        repo: REPO_NAME.to_string(),
+        incarnation: Vec::new(),
+    }
+}
+
 // ── Seeding helpers ──────────────────────────────────────────────────
 
 /// Insert `rows` real records into the fixture's plain table over the REAL
@@ -172,15 +198,20 @@ pub(super) fn insert_rows(fixture: &ShellFixture, rows: usize) -> Vec<String> {
         .await
         .expect("seed connect hang bound")
         .expect("seed verified TLS connect");
+        let dict = stub_dict(&["n", "tag"]);
         let mut batch = Batch::new();
-        batch.insert(
-            "ins",
-            shamir_query_builder::write::Insert::with_repo(REPO_NAME, PLAIN_TABLE).rows(
-                (0..rows).map(|n| {
-                    doc! { "n" => i64::try_from(n).unwrap_or(0), "tag" => "state_data_probe" }
-                }),
-            ),
-        );
+        batch
+            .try_insert(
+                "ins",
+                shamir_query_builder::write::Insert::with_repo(REPO_NAME, PLAIN_TABLE).rows(
+                    (0..rows).map(|n| {
+                        doc! { "n" => i64::try_from(n).unwrap_or(0), "tag" => "state_data_probe" }
+                    }),
+                ),
+                &dict,
+            )
+            .expect("seed insert registers");
+        batch.scopes([stub_scope()]);
         let response = timeout(BOUND, client.execute(DB_NAME, batch.build()))
             .await
             .expect("seed insert hang bound")
@@ -228,14 +259,19 @@ pub(super) fn insert_distinct_pair(fixture: &ShellFixture) -> (String, String) {
         .await
         .expect("distinct-pair connect hang bound")
         .expect("distinct-pair verified TLS connect");
+        let dict = stub_dict(&["n", "tag"]);
         let mut batch = Batch::new();
-        batch.insert(
-            "ins",
-            shamir_query_builder::write::Insert::with_repo(REPO_NAME, PLAIN_TABLE).rows([
-                doc! { "n" => 101_i64, "tag" => "state_data_first" },
-                doc! { "n" => 202_i64, "tag" => "state_data_second" },
-            ]),
-        );
+        batch
+            .try_insert(
+                "ins",
+                shamir_query_builder::write::Insert::with_repo(REPO_NAME, PLAIN_TABLE).rows([
+                    doc! { "n" => 101_i64, "tag" => "state_data_first" },
+                    doc! { "n" => 202_i64, "tag" => "state_data_second" },
+                ]),
+                &dict,
+            )
+            .expect("seed insert registers");
+        batch.scopes([stub_scope()]);
         let response = timeout(BOUND, client.execute(DB_NAME, batch.build()))
             .await
             .expect("distinct-pair insert hang bound")
@@ -286,15 +322,20 @@ pub(super) fn insert_doc(fixture: &ShellFixture, field: &str, value: &str) -> St
         .await
         .expect("hostile-doc connect hang bound")
         .expect("hostile-doc verified TLS connect");
-        let mut fields = shamir_collections::new_map();
-        fields.insert(String::from("n"), QueryValue::Int(0));
-        fields.insert(field, QueryValue::Str(value.to_string()));
+        let dict = stub_dict(&["n", &field]);
         let mut batch = Batch::new();
-        batch.insert(
-            "ins",
-            shamir_query_builder::write::Insert::with_repo(REPO_NAME, PLAIN_TABLE)
-                .rows([QueryValue::Map(fields)]),
-        );
+        batch
+            .try_insert(
+                "ins",
+                shamir_query_builder::write::Insert::with_repo(REPO_NAME, PLAIN_TABLE).row(
+                    doc! { "n" => 0_i64 }
+                        .set(field, value.as_str())
+                        .expect("hostile doc field"),
+                ),
+                &dict,
+            )
+            .expect("hostile doc insert registers");
+        batch.scopes([stub_scope()]);
         let response = timeout(BOUND, client.execute(DB_NAME, batch.build()))
             .await
             .expect("hostile-doc insert hang bound")

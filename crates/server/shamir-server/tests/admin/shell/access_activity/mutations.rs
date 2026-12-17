@@ -113,7 +113,7 @@ fn create_catalogue_group(fixture: &ShellFixture, name: &str) -> u64 {
             .expect("group create executes");
         let result = response
             .results
-            .get("mkgroup")
+            .get(&shamir_query_types::read::OpSlot(0))
             .expect("create-group alias present");
         assert_eq!(
             result.records.len(),
@@ -372,7 +372,7 @@ fn signed_chmod_over_the_wire_is_accepted_and_a_wrong_tag_is_refused() {
             .expect("the server must accept a correctly signed chmod");
         let result = response
             .results
-            .get("chmod")
+            .get(&shamir_query_types::read::OpSlot(0))
             .expect("signed chmod alias present");
         assert_eq!(
             result.records.len(),

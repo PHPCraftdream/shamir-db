@@ -250,7 +250,12 @@ fn cancel_tx_vs_commit_race() {
         let winner = fixture.user("commit_wins", 0x11);
         let handle = begin_tx(&fixture, &winner).await;
         assert!(matches!(
-            fixture.send(&winner, &tx_insert_req(handle, 11)).await,
+            fixture
+                .send(
+                    &winner,
+                    &tx_insert_req(fixture.handler.db(), handle, 11).await
+                )
+                .await,
             DbResponse::TxBatch { .. }
         ));
         let gap = gate.assign_next_version_guarded();
@@ -316,7 +321,10 @@ fn cancel_tx_vs_commit_race() {
         let handle = begin_tx(&fixture, &cancelled_owner).await;
         assert!(matches!(
             fixture
-                .send(&cancelled_owner, &tx_insert_req(handle, 12))
+                .send(
+                    &cancelled_owner,
+                    &tx_insert_req(fixture.handler.db(), handle, 12).await
+                )
                 .await,
             DbResponse::TxBatch { .. }
         ));
@@ -354,7 +362,12 @@ fn cancel_tx_vs_commit_race() {
             let handle = begin_tx(&fixture, &owner).await;
             assert!(
                 matches!(
-                    fixture.send(&owner, &tx_insert_req(handle, value)).await,
+                    fixture
+                        .send(
+                            &owner,
+                            &tx_insert_req(fixture.handler.db(), handle, value).await
+                        )
+                        .await,
                     DbResponse::TxBatch { .. }
                 ),
                 "iteration {iteration}: stage the write"
@@ -460,7 +473,12 @@ fn cancel_tx_refuses_parked_committing() {
             let owner = fixture.user("parked_committing", 0x31);
             let handle = begin_tx(&fixture, &owner).await;
             assert!(matches!(
-                fixture.send(&owner, &tx_insert_req(handle, 31)).await,
+                fixture
+                    .send(
+                        &owner,
+                        &tx_insert_req(fixture.handler.db(), handle, 31).await
+                    )
+                    .await,
                 DbResponse::TxBatch { .. }
             ));
             let registry = fixture.handler.tx_registry();

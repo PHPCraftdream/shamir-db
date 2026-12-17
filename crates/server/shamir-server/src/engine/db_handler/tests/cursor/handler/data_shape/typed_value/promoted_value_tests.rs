@@ -15,9 +15,9 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::doc;
 use shamir_query_builder::write::insert;
 use shamir_query_builder::Query;
-use shamir_query_types::ops::write::DVal;
 use shamir_query_types::read::ReadQuery;
 use shamir_query_types::wire::DbResponse;
+use shamir_query_types::write::DVal;
 
 use crate::cursor_registry::PaginationMode;
 use crate::db_handler::config::CursorLimitsCap;

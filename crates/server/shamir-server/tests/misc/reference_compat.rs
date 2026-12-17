@@ -653,7 +653,7 @@ async fn open_and_observe(data_dir: &TempDir) -> SemanticView {
             .get(&OpSlot(0))
             .and_then(|qr| qr.value.as_ref())
             .and_then(|v| match v {
-                QueryResultValue::Call(DVal::Int(i)) => Some(i),
+                QueryResultValue::Call(DVal::Int(i)) => Some(*i),
                 _ => None,
             });
         let resp = execute(access_tree_req(), sid, 7, &mut w, &mut r).await;

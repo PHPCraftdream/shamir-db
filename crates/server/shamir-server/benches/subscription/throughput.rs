@@ -41,9 +41,9 @@ use std::rc::Rc;
 use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_types::batch::BatchRequest;
 use shamir_query_types::filter::{Filter, FilterValue};
-use shamir_query_types::ops::subscription_wire::SubscriptionResultValue;
 use shamir_query_types::read::query_result::QueryResultValue;
 use shamir_query_types::read::{FieldId, FieldTarget, IdPath, OpSlot, ScopeTable};
+use shamir_query_types::subscription_wire::SubscriptionResultValue;
 use shamir_query_types::TableRef;
 
 use shamir_server::db_handler::{DbRequest, DbResponse, ShamirDbHandler};

@@ -77,7 +77,7 @@ fn create_database(fixture: &ShellFixture, name: &str) {
             .expect("second-db create executes");
         let result = response
             .results
-            .get("mkdb2")
+            .get(&shamir_query_types::read::OpSlot(0))
             .expect("create-db alias present");
         assert_eq!(
             result.records.len(),
@@ -131,7 +131,7 @@ fn create_catalogue_group(fixture: &ShellFixture, name: &str) -> u64 {
             .expect("group create executes");
         let result = response
             .results
-            .get("mkgroup")
+            .get(&shamir_query_types::read::OpSlot(0))
             .expect("create-group alias present");
         assert_eq!(
             result.records.len(),
@@ -183,7 +183,7 @@ fn add_catalogue_member(fixture: &ShellFixture, group_id: u64, user: u64) {
             .expect("member add executes");
         let result = response
             .results
-            .get("addmember")
+            .get(&shamir_query_types::read::OpSlot(0))
             .expect("add-group-member alias present");
         assert_eq!(
             result.records.len(),

@@ -183,7 +183,8 @@ pub(crate) async fn call(
 /// cursors opened afterwards have pages to hand out.
 pub(crate) async fn seed_committed_rows(handler: &ShamirDbHandler, admin: &Session, count: i64) {
     for i in 0..count {
-        let resp = call(handler, admin, &insert_req(handler.db(), i)).await;
+        let req = insert_req(handler.db(), i).await;
+        let resp = call(handler, admin, &req).await;
         assert!(
             matches!(resp, DbResponse::Batch { .. }),
             "seed insert {i}: {resp:?}"

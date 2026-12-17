@@ -186,7 +186,7 @@ async fn run(guard: FlakeGuard, root: &std::path::Path) {
     let alice1 = register_session(&store, make_session(ALICE, 0xA1, false));
     let alice2 = register_session(&store, make_session(ALICE, 0xA2, false));
     for value in 0..4 {
-        let resp = send(&handler, &admin, &insert_req(value)).await;
+        let resp = send(&handler, &admin, &insert_req(handler.db(), value).await).await;
         assert!(
             matches!(resp, DbResponse::Batch { .. }),
             "seed insert {value}: {resp:?}"
@@ -197,7 +197,12 @@ async fn run(guard: FlakeGuard, root: &std::path::Path) {
         other => panic!("alice tx begin: {other:?}"),
     };
     assert!(matches!(
-        send(&handler, &alice1, &tx_insert_req(tx_handle, 10)).await,
+        send(
+            &handler,
+            &alice1,
+            &tx_insert_req(handler.db(), tx_handle, 10).await
+        )
+        .await,
         DbResponse::TxBatch { .. }
     ));
     let cursor_id = match send(&handler, &alice1, &create_cursor_req()).await {
@@ -302,7 +307,12 @@ async fn run(guard: FlakeGuard, root: &std::path::Path) {
     );
     assert!(
         matches!(
-            send(&handler, &alice1, &tx_insert_req(tx_handle, 11)).await,
+            send(
+                &handler,
+                &alice1,
+                &tx_insert_req(handler.db(), tx_handle, 11).await
+            )
+            .await,
             DbResponse::TxBatch { .. }
         ),
         "a denied foreign cancel must not disturb alice's transaction"
@@ -329,7 +339,12 @@ async fn run(guard: FlakeGuard, root: &std::path::Path) {
         matches!(&cancelled_tx, DbResponse::CancelOutcome { outcome } if *outcome == CancelOutcome::Cancelled),
         "alice-session-2 cancelling alice-session-1's transaction: {cancelled_tx:?}"
     );
-    let gone = send(&handler, &alice1, &tx_insert_req(tx_handle, 12)).await;
+    let gone = send(
+        &handler,
+        &alice1,
+        &tx_insert_req(handler.db(), tx_handle, 12).await,
+    )
+    .await;
     assert!(
         matches!(&gone, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest),
         "the owner's next use of a cancelled handle: {gone:?}"
@@ -366,7 +381,12 @@ async fn run(guard: FlakeGuard, root: &std::path::Path) {
         other => panic!("second alice tx begin: {other:?}"),
     };
     assert!(matches!(
-        send(&handler, &alice1, &tx_insert_req(tx_handle, 13)).await,
+        send(
+            &handler,
+            &alice1,
+            &tx_insert_req(handler.db(), tx_handle, 13).await
+        )
+        .await,
         DbResponse::TxBatch { .. }
     ));
     let granted_tx = send(&handler, &bob, &cancel_tx_req(tx_handle)).await;
@@ -374,7 +394,12 @@ async fn run(guard: FlakeGuard, root: &std::path::Path) {
         matches!(&granted_tx, DbResponse::CancelOutcome { outcome } if *outcome == CancelOutcome::Cancelled),
         "bob with ActivityView:Manage cancelling alice's transaction: {granted_tx:?}"
     );
-    let gone = send(&handler, &alice1, &tx_insert_req(tx_handle, 14)).await;
+    let gone = send(
+        &handler,
+        &alice1,
+        &tx_insert_req(handler.db(), tx_handle, 14).await,
+    )
+    .await;
     assert!(
         matches!(&gone, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest),
         "the owner's use of a grant-cancelled handle: {gone:?}"

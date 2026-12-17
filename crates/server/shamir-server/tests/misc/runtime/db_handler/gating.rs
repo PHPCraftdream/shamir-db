@@ -131,7 +131,7 @@ async fn admin_batch_denied_for_non_superuser() {
     );
     match res {
         DbResponse::Error { fault } => {
-            let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
+            let (code, _message) = shamir_server::db_handler::db_fault_parts(&fault);
             assert_eq!(code, "access_denied");
         }
         other => panic!("expected permission_denied, got {:?}", other),
@@ -176,7 +176,7 @@ async fn server_query_limits_cap_clamps_max_queries() {
     );
     match res {
         DbResponse::Error { fault } => {
-            let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
+            let (code, _message) = shamir_server::db_handler::db_fault_parts(&fault);
             assert_eq!(code, "invalid_request", "TooManyQueries → 'limits' code");
         }
         other => panic!("expected limits error, got {:?}", other),
@@ -212,7 +212,7 @@ async fn unsupported_query_version_rejected_before_db_work() {
     );
     match res {
         DbResponse::Error { fault } => {
-            let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
+            let (code, _message) = shamir_server::db_handler::db_fault_parts(&fault);
             assert_eq!(code, "invalid_request");
         }
         other => panic!("expected unsupported_query_version, got {:?}", other),

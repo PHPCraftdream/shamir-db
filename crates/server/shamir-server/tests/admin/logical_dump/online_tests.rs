@@ -112,7 +112,6 @@ const LAUNCH_BUDGET: Duration = Duration::from_secs(120);
 const SHUTDOWN_BUDGET: Duration = Duration::from_secs(120);
 
 /// Spec-floor Argon2id parameters — same shape as `tests/common`.
-
 /// FK1 stub: empty dictionary scope (compile-time shape only; the real
 /// per-repo resolver must come from the server dictionary dump).
 fn fk_stub_dict() -> shamir_query_builder::dict::LocalFieldDictionary {
@@ -264,6 +263,34 @@ async fn execute(client: &Client, db: &str, batch: Batch, aliases: &[&str]) -> B
 /// Create `app`/`main`/`rows` AS the connected SCRAM superuser (never a
 /// default System-owned database: the superuser issues the DDL itself over
 /// the wire) and insert the marker rows of [`ROW_MARKERS`].
+
+/// OWNER NEED (FK field-id wire follow-up): this test drives a REAL server
+/// over the typed client and no public wire API exposes the repo dictionary
+/// or its dictionary incarnation to a client (the BatchOp-61 touch reply
+/// carries no incarnation token). Textual keys therefore lower through this
+/// deterministic stub and the batch carries an empty incarnation; the seed
+/// steps must be revisited with the wire-side dictionary exposure.
+fn stub_dict(fields: &[&str]) -> shamir_query_builder::dict::LocalFieldDictionary {
+    let mut dict = shamir_query_builder::dict::LocalFieldDictionary::new();
+    for field in fields {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in field.bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        let id = shamir_query_types::read::FieldId::new(hash).expect("nonzero stub field id");
+        dict.touch(field, id).expect("stub field touch");
+    }
+    dict
+}
+
+fn stub_scope() -> shamir_query_types::read::ScopeTable {
+    shamir_query_types::read::ScopeTable {
+        repo: APP_REPO.to_string(),
+        incarnation: Vec::new(),
+    }
+}
+
 async fn create_app_schema(client: &Client) {
     let mut mk_db = Batch::new();
     // CreateDb is not HMAC-gated. The existing `default` is only the envelope.
@@ -279,19 +306,23 @@ async fn create_app_schema(client: &Client) {
     mk_table.create_table("tb", ddl::create_table(APP_TABLE).repo(APP_REPO));
     execute(client, APP_DB, mk_table, &["tb"]).await;
 
+    let dict = stub_dict(&["id", "marker"]);
     let mut row = Batch::new();
     for (i, marker) in ROW_MARKERS.iter().enumerate() {
         let id = format!("live-{i}");
         // INSERT lets the engine mint the storage RecordId; `id` below is
         // only an application field, not a hand-written storage key.
-        row.insert(
+        row.try_insert(
             format!("ins-{i}"),
             shamir_query_builder::write::insert(APP_TABLE).row(shamir_query_builder::doc! {
                 "id" => id,
                 "marker" => *marker,
             }),
-        );
+            &dict,
+        )
+        .expect("marker insert registers");
     }
+    row.scopes([stub_scope()]);
     let aliases: Vec<_> = (0..ROW_MARKERS.len()).map(|i| format!("ins-{i}")).collect();
     let aliases: Vec<_> = aliases.iter().map(String::as_str).collect();
     execute(client, APP_DB, row, &aliases).await;

@@ -269,7 +269,8 @@ async fn read_op_passes_without_hmac() {
 
     let mut b = shamir_query_builder::batch::Batch::new();
     b.id(1);
-    b.query("r", shamir_query_builder::Query::from("items"));
+    b.try_query("r", shamir_query_builder::Query::from("items"))
+        .expect("query registers");
     let req = execute_built("prod", b.build());
     let res = decode(
         &handler
@@ -327,7 +328,8 @@ async fn mixed_batch_one_drop_missing_hmac_fails_whole_batch() {
     // The read op is harmless; the drop op is missing its HMAC.
     let mut b = Batch::new();
     b.id(1);
-    b.query("r", Query::from("items"));
+    b.try_query("r", Query::from("items"))
+        .expect("query registers");
     b.drop_table(
         "d",
         shamir_query_types::batch::BatchOp::DropTable(shamir_query_types::admin::DropTableOp {

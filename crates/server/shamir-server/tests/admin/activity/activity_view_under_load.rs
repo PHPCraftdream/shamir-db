@@ -200,7 +200,12 @@ async fn run(guard: FlakeGuard) {
             // Unique staged value per session — no shared-row contention.
             let staged = 1_000 + (u * SESSIONS_PER_USER + i) as i64;
             assert!(matches!(
-                call(&handler, &session, &tx_insert_req(tx_handle, staged)).await,
+                call(
+                    &handler,
+                    &session,
+                    &tx_insert_req(handler.db(), tx_handle, staged).await
+                )
+                .await,
                 DbResponse::TxBatch { .. }
             ));
             let cursor_id = match call(&handler, &session, &create_cursor_req()).await {

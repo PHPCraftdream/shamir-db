@@ -13,21 +13,12 @@ use shamir_db::types::value::QueryValue;
 use shamir_query_builder::batch::subscribe::Subscribe;
 use shamir_query_builder::batch::Batch;
 use shamir_query_types::batch::BatchResponse;
-use shamir_query_types::ops::write::operand::DVal;
-use shamir_query_types::ops::write::operand::DVal;
-use shamir_query_types::ops::write::operand::DVal;
-use shamir_query_types::ops::write::operand::DVal;
 use shamir_query_types::read::query_result::QueryResultValue;
-use shamir_query_types::read::query_result::QueryResultValue;
-use shamir_query_types::read::query_result::QueryResultValue;
-use shamir_query_types::read::query_result::QueryResultValue;
-use shamir_query_types::read::OpSlot;
-use shamir_query_types::read::OpSlot;
-use shamir_query_types::read::OpSlot;
 use shamir_query_types::read::OpSlot;
 use shamir_query_types::read::QueryResult;
 use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::{DbResponse, CURRENT_QUERY_LANG_VERSION};
+use shamir_query_types::write::DVal;
 
 use crate::db_handler::handler::ShamirDbHandler;
 use crate::db_handler::subscribe_handler::{

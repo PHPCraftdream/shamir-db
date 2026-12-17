@@ -569,7 +569,7 @@ async fn coarse_gate_non_exempted_ops_stay_superuser_only() {
         let resp = roundtrip(&req, eve_sid, &mut eve_rid, &mut eve_w, &mut eve_r).await;
         match resp {
             DbResponse::Error { fault } => {
-                let (code, _message) = shamir_server::db_handler::db_fault_parts(&fault);
+                let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
                 assert_eq!(
                     code, "access_denied",
                     "{} should be permission_denied for a non-superuser, got code={}, msg={}",

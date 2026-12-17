@@ -80,7 +80,7 @@ fn seed_subscription(fixture: &ShellFixture) {
             );
             let result = response
                 .results
-                .get(alias)
+                .get(&shamir_query_types::read::OpSlot(0))
                 .unwrap_or_else(|| panic!("subscription seed lost alias {alias}"));
             assert!(
                 !result.skipped,
@@ -260,7 +260,7 @@ fn seed_fallback_subscription(fixture: &ShellFixture) {
         for alias in ["publication", "profile", "sub"] {
             let result = response
                 .results
-                .get(alias)
+                .get(&shamir_query_types::read::OpSlot(0))
                 .unwrap_or_else(|| panic!("fallback seed lost alias {alias}"));
             assert!(!result.skipped, "fallback seed op `{alias}` was skipped");
         }

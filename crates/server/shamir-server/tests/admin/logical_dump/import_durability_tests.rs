@@ -408,7 +408,7 @@ async fn build_field_fixture(root: &Path, rows: usize) {
             assert_eq!(name.len(), NAME_BYTES);
             let mut row = new_map();
             row.insert(name, QueryValue::Str(body.clone()));
-            batch.try_op(
+            batch.op(
                 format!("put_field_{i:06}"),
                 write::Insert::with_repo("bulk", "fields")
                     .row_dval(qv_stub_row(&fk_stub_dict(), &row))

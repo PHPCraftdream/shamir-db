@@ -101,7 +101,7 @@ fn apply_migration(fixture: &ShellFixture, identity: &str) {
             .expect("the server admits the one-op apply batch");
         let result = response
             .results
-            .get("apply")
+            .get(&shamir_query_types::read::OpSlot(0))
             .expect("the apply alias is present");
         assert!(!result.skipped, "the apply op must run, not be skipped");
         assert_eq!(

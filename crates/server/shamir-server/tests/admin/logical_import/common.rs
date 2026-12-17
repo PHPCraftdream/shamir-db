@@ -24,6 +24,7 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::{doc, write};
 use shamir_query_types::read::{FieldId, ScopeTable};
+use shamir_query_types::write::DVal;
 use shamir_server::logical_dump::{self, LogicalExportArgs};
 use shamir_server::logical_import::{self, ImportReport, LogicalImportArgs, LogicalImportError};
 use shamir_server_security::user_directory::FjallUserDirectory;
@@ -34,6 +35,7 @@ use shamir_sync::replication_seed::{
     SectionInventory, SectionKind, SectionRecord, SeedError, TableItem, Trailer,
 };
 use shamir_types::types::value::QueryValue;
+use shamir_types::types::value::Value;
 use tokio::runtime::{Builder, Runtime};
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
@@ -293,9 +295,7 @@ pub async fn build_fixture(root: &Path) -> Fixture {
     fn qv_row(
         resolver: &dyn FieldResolver,
         row: &shamir_types::types::common::TMap<String, QueryValue>,
-    ) -> shamir_query_types::write::DVal {
-        use shamir_query_types::write::DVal;
-        use shamir_types::types::value::Value;
+    ) -> shamir_types::types::common::TMap<FieldId, shamir_query_types::write::DVal> {
         let mut out = shamir_types::types::common::new_map();
         for (key, value) in row {
             let id = resolver
@@ -312,12 +312,12 @@ pub async fn build_fixture(root: &Path) -> Fixture {
                 Value::List(items) => {
                     DVal::Array(items.iter().map(|v| qv_scalar(resolver, v)).collect())
                 }
-                Value::Map(nested) => DVal::Map(qv_row(resolver, nested)),
+                Value::Map(nested) => qv_row(resolver, nested),
                 other => panic!("unsupported fixture value kind: {other:?}"),
             };
             out.insert(id, dv);
         }
-        DVal::Map(out)
+        out
     }
 
     /// Scalar / non-map projection used inside lists.
@@ -325,10 +325,8 @@ pub async fn build_fixture(root: &Path) -> Fixture {
         resolver: &dyn FieldResolver,
         value: &QueryValue,
     ) -> shamir_query_types::write::DVal {
-        use shamir_query_types::write::DVal;
-        use shamir_types::types::value::Value;
         match value {
-            Value::Map(m) => qv_row(resolver, m),
+            Value::Map(m) => DVal::Map(qv_row(resolver, m)),
             Value::List(items) => {
                 DVal::Array(items.iter().map(|v| qv_scalar(resolver, v)).collect())
             }
@@ -371,46 +369,38 @@ pub async fn build_fixture(root: &Path) -> Fixture {
         .await;
         let (events_resolver, events_scope) = scope_of(&home, "app", "cold", &["kind", "n"]).await;
         batch.scopes([rows_scope, events_scope]);
-        batch
-            .try_op(
-                "put_rows_rich",
-                write::Insert::with_repo("main", "rows")
-                    .row_dval(qv_row(rows_resolver.as_ref(), &l))
-                    .build(rows_resolver.as_ref())
-                    .expect("row lowers"),
-            )
-            .unwrap();
+        batch.op(
+            "put_rows_rich",
+            write::Insert::with_repo("main", "rows")
+                .row_dval(DVal::Map(qv_row(rows_resolver.as_ref(), &l)))
+                .build(rows_resolver.as_ref())
+                .expect("row lowers"),
+        );
     }
     let (rows_resolver, rows_scope) = scope_of(&home, "app", "main", &["s", "name"]).await;
     let (events_resolver, events_scope) = scope_of(&home, "app", "cold", &["kind", "n"]).await;
     batch.scopes([rows_scope, events_scope]);
-    batch
-        .try_op(
-            "put_rows_second",
-            write::Insert::with_repo("main", "rows")
-                .row(doc! { "s" => "second" })
-                .build(rows_resolver.as_ref())
-                .expect("row lowers"),
-        )
-        .unwrap();
-    batch
-        .try_op(
-            "put_users_ada",
-            write::Insert::with_repo("main", "users")
-                .row(doc! { "name" => "ada" })
-                .build(rows_resolver.as_ref())
-                .expect("row lowers"),
-        )
-        .unwrap();
-    batch
-        .try_op(
-            "put_events_tick",
-            write::Insert::with_repo("cold", "events")
-                .row(doc! { "kind" => "tick", "n" => 7_i64 })
-                .build(events_resolver.as_ref())
-                .expect("row lowers"),
-        )
-        .unwrap();
+    batch.op(
+        "put_rows_second",
+        write::Insert::with_repo("main", "rows")
+            .row(doc! { "s" => "second" })
+            .build(rows_resolver.as_ref())
+            .expect("row lowers"),
+    );
+    batch.op(
+        "put_users_ada",
+        write::Insert::with_repo("main", "users")
+            .row(doc! { "name" => "ada" })
+            .build(rows_resolver.as_ref())
+            .expect("row lowers"),
+    );
+    batch.op(
+        "put_events_tick",
+        write::Insert::with_repo("cold", "events")
+            .row(doc! { "kind" => "tick", "n" => 7_i64 })
+            .build(events_resolver.as_ref())
+            .expect("row lowers"),
+    );
     home.execute("app", &batch.build()).await.unwrap();
     home.flush_all_waiting().await.unwrap();
     Fixture {
