@@ -72,7 +72,7 @@ pub fn try_apply_group_by(
         .fields
         .iter()
         .map(|f| {
-            let display_name = last_segment_spelling(interner, f)?;
+            let display_name = last_segment_spelling(interner, ctx.interner_overlay.as_deref(), f)?;
             Ok((display_name, f.clone(), aggregate_field_keys(f)))
         })
         .collect::<DbResult<Vec<_>>>()?;
@@ -166,7 +166,8 @@ pub fn try_apply_group_by(
         // compiled predicate with a per-row context carrying those values.
         // FieldTarget::Output is slot-native; there is no label lookup by
         // re-interning anywhere on this path.
-        let mut item_slot_keys = select_output_keys(select, interner)?;
+        let mut item_slot_keys =
+            select_output_keys(select, interner, ctx.interner_overlay.as_deref())?;
         // Alignment / uniqueness / reuse-by-source of `output_slots` was
         // already validated by `validate_group_output_slots` above (it runs
         // whether or not a HAVING filter exists). Here, only the HAVING
@@ -176,7 +177,8 @@ pub fn try_apply_group_by(
         // never overwriting a declared item's label.
         for (index, slot) in group_by.output_slots.iter().enumerate() {
             if let Some(field) = group_by.fields.get(index) {
-                let label = last_segment_spelling(interner, field)?;
+                let label =
+                    last_segment_spelling(interner, ctx.interner_overlay.as_deref(), field)?;
                 item_slot_keys.entry(slot.0).or_insert(label);
             }
         }

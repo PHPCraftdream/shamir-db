@@ -40,6 +40,7 @@ pub(in crate::query::read) fn build_aggregate_object(
     interner: &Interner,
     ctx: &FilterContext<'_>,
 ) -> DbResult<QueryValue> {
+    let overlay = ctx.interner_overlay.as_deref();
     let mut obj: indexmap::IndexMap<String, QueryValue, shamir_collections::THasher> =
         new_map_wc(select.items.len());
 
@@ -115,7 +116,8 @@ pub(in crate::query::read) fn build_aggregate_object(
             } => {
                 let key = match field {
                     AggregateField::Field(f) => {
-                        format!("{:?}_{}", func, path_spellings(interner, f)?).to_lowercase()
+                        format!("{:?}_{}", func, path_spellings(interner, overlay, f)?)
+                            .to_lowercase()
                     }
                     AggregateField::All => format!("{:?}", func).to_lowercase(),
                 };
@@ -137,7 +139,7 @@ pub(in crate::query::read) fn build_aggregate_object(
                         continue;
                     }
                 }
-                let key = last_segment_spelling(interner, id_path)?;
+                let key = last_segment_spelling(interner, overlay, id_path)?;
                 // No containment pre-filter: a colliding label must FAIL at
                 // insert time (see `checked_insert`), never silently drop
                 // this field projection.
@@ -154,7 +156,7 @@ pub(in crate::query::read) fn build_aggregate_object(
             } => {
                 let key = match field {
                     AggregateField::Field(f) => {
-                        format!("{}_{}", name, path_spellings(interner, f)?)
+                        format!("{}_{}", name, path_spellings(interner, overlay, f)?)
                     }
                     AggregateField::All => name.clone(),
                 };
@@ -453,11 +455,15 @@ pub(super) fn scalar_ref_to_query(s: ScalarRef<'_>) -> QueryValue {
 /// Registered spelling of a path's last segment (the default output label).
 pub(in crate::query::read) fn last_segment_spelling(
     interner: &Interner,
+    overlay: Option<&shamir_collections::TFxMap<u64, String>>,
     path: &IdPath,
 ) -> DbResult<String> {
     path.segments()
         .last()
         .and_then(|&id| {
+            if id.get() >= shamir_tx::OVERLAY_ID_BASE {
+                return overlay.and_then(|o| o.get(&id.get()).cloned());
+            }
             interner
                 .get_str(&InternerKey::new(id.get()))
                 .map(|spelling| spelling.to_string())
@@ -469,6 +475,7 @@ pub(in crate::query::read) fn last_segment_spelling(
 /// labels like `sum_<path>`).
 pub(in crate::query::read) fn path_spellings(
     interner: &Interner,
+    overlay: Option<&shamir_collections::TFxMap<u64, String>>,
     path: &IdPath,
 ) -> DbResult<String> {
     let mut out = String::new();
@@ -476,9 +483,15 @@ pub(in crate::query::read) fn path_spellings(
         if index > 0 {
             out.push('.');
         }
-        let spelling = interner
-            .get_str(&InternerKey::new(id.get()))
-            .ok_or_else(|| DbError::Validation("field_not_registered".into()))?;
+        let spelling = if id.get() >= shamir_tx::OVERLAY_ID_BASE {
+            overlay
+                .and_then(|o| o.get(&id.get()).cloned())
+                .ok_or_else(|| DbError::Validation("field_not_registered".into()))?
+        } else {
+            interner
+                .get_str(&InternerKey::new(id.get()))
+                .ok_or_else(|| DbError::Validation("field_not_registered".into()))?
+        };
         out.push_str(&spelling);
     }
     Ok(out)
@@ -490,6 +503,7 @@ pub(in crate::query::read) fn path_spellings(
 pub(in crate::query::read) fn select_output_keys(
     select: &Select,
     interner: &Interner,
+    overlay: Option<&shamir_collections::TFxMap<u64, String>>,
 ) -> DbResult<shamir_types::types::common::TMap<u64, String>> {
     let mut keys = shamir_types::types::common::new_map_wc(select.items.len());
     for item in &select.items {
@@ -497,7 +511,7 @@ pub(in crate::query::read) fn select_output_keys(
             SelectItem::CountAll { .. } => "count".to_string(),
             SelectItem::Aggregate { func, field, .. } => match field {
                 AggregateField::Field(f) => {
-                    format!("{:?}_{}", func, path_spellings(interner, f)?).to_lowercase()
+                    format!("{:?}_{}", func, path_spellings(interner, overlay, f)?).to_lowercase()
                 }
                 AggregateField::All => format!("{:?}", func).to_lowercase(),
             },
@@ -505,10 +519,12 @@ pub(in crate::query::read) fn select_output_keys(
                 let FieldTarget::Source(id_path) = path else {
                     continue;
                 };
-                last_segment_spelling(interner, id_path)?
+                last_segment_spelling(interner, overlay, id_path)?
             }
             SelectItem::AggregateFn { name, field, .. } => match field {
-                AggregateField::Field(f) => format!("{}_{}", name, path_spellings(interner, f)?),
+                AggregateField::Field(f) => {
+                    format!("{}_{}", name, path_spellings(interner, overlay, f)?)
+                }
                 AggregateField::All => name.clone(),
             },
             SelectItem::Function { name, .. } => name.clone(),

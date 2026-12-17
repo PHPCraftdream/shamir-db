@@ -276,11 +276,13 @@ impl TableManager {
             Temporal::Latest => {}
             Temporal::AsOf { at } => {
                 return self
-                    .read_as_of(query, ctx, interner, at.clone(), start)
+                    .read_as_of(query, ctx, interner, at.clone(), contract, start)
                     .await;
             }
             Temporal::History { .. } => {
-                return self.read_history(query, ctx, interner, start).await;
+                return self
+                    .read_history(query, ctx, interner, contract, start)
+                    .await;
             }
         }
 
@@ -329,8 +331,10 @@ impl TableManager {
                 // The live ANN graph cannot be certified complete at a snapshot (graph
                 // promotion follows publication and direct writes update the graph after
                 // MVCC), so snapshot vector reads rank exactly: O(N*d) over the snapshot.
-                return Box::pin(self.read_snapshot_vector(query, ctx, interner, &fvq, tx, start))
-                    .await;
+                return Box::pin(
+                    self.read_snapshot_vector(query, ctx, interner, &fvq, tx, contract, start),
+                )
+                .await;
             }
             if !query
                 .r#where
@@ -348,7 +352,7 @@ impl TableManager {
                     })
                 {
                     return self
-                        .read_snapshot_keyset(query, ctx, interner, tx, start)
+                        .read_snapshot_keyset(query, ctx, interner, tx, contract, start)
                         .await;
                 }
                 return self
@@ -463,7 +467,7 @@ impl TableManager {
         if let Some(ref filter) = query.r#where {
             if let Some(fvq) = try_extract_filtered_vector_query(filter) {
                 return Box::pin(
-                    self.read_filtered_vector_scan(query, ctx, interner, &fvq, tx, start),
+                    self.read_filtered_vector_scan(query, ctx, interner, &fvq, tx, contract, start),
                 )
                 .await;
             }
@@ -507,6 +511,7 @@ impl TableManager {
                     tag,
                     start,
                     Vec::new(),
+                    contract,
                 ))
                 .await;
             }
@@ -592,6 +597,7 @@ impl TableManager {
                         idx_name,
                         &lookup_sets,
                         residual.as_ref(),
+                        contract,
                         start,
                     )
                     .await?
@@ -704,6 +710,7 @@ impl TableManager {
                     after_id.as_ref(),
                     limit,
                     direction,
+                    contract,
                     start,
                 )
                 .await
@@ -738,7 +745,9 @@ impl TableManager {
             self.try_plan_order_limit_fast_path_with_context(query, interner, Some(ctx))
         {
             match self
-                .read_order_limit_fast(query, ctx, interner, idx_name, take, skip, direction, start)
+                .read_order_limit_fast(
+                    query, ctx, interner, idx_name, take, skip, direction, contract, start,
+                )
                 .await
             {
                 Ok(result) => return Ok(result),
@@ -768,6 +777,7 @@ impl TableManager {
                         lo.as_deref(),
                         hi.as_deref(),
                         residual.as_ref(),
+                        contract,
                         start,
                     )
                     .await
@@ -798,6 +808,7 @@ impl TableManager {
                         lo.as_deref(),
                         hi.as_deref(),
                         residual.as_ref(),
+                        contract,
                         start,
                     )
                     .await

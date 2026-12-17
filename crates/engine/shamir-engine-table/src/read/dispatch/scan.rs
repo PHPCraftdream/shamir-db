@@ -61,6 +61,7 @@ impl TableManager {
                 batch_size,
                 start,
                 tx,
+                contract,
             )
             .await
         } else if query.count_total {
@@ -100,6 +101,7 @@ impl TableManager {
         ctx: &FilterContext<'_>,
         interner: &Interner,
         tx: Option<&shamir_tx::TxContext>,
+        contract: RowContract,
         start: Instant,
     ) -> DbResult<QueryResult> {
         let order = query.order_by.as_ref().ok_or_else(|| {
@@ -281,10 +283,15 @@ impl TableManager {
         // SELECT identity is a read row, not a write-result row: carry the
         // projected fields as an id-keyed `DVal` map with the record id kept
         // in the row carrier (never `Inserted`).
-        let mut records: Vec<QueryRecord> = Vec::with_capacity(ids.len());
-        for (id, fields) in ids.iter().copied().zip(values) {
-            records.push(crate::read::numeric_row::keyed_row(&fields, id, interner)?);
-        }
+        let records: Vec<QueryRecord> = crate::read::numeric_row::records_from_qvs(
+            values,
+            contract,
+            &query.select,
+            None,
+            &ids,
+            interner,
+            ctx,
+        )?;
         let returned = records.len() as u64;
         Ok(QueryResult::with_stats(
             records,
