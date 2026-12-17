@@ -73,7 +73,7 @@ async fn cursor_reads_healthy_and_non_replicated_repos_unaffected() {
     let resp = send(
         &handler,
         &session,
-        create_cursor_req(ReadQuery::with_repo("side", "items"), 1),
+        create_cursor_req(&handler, ReadQuery::with_repo("side", "items"), 1).await,
     )
     .await;
     let cursor_id = expect_first_page(resp);
@@ -86,7 +86,7 @@ async fn cursor_reads_healthy_and_non_replicated_repos_unaffected() {
     let resp = send(
         &handler,
         &session,
-        create_cursor_req(ReadQuery::with_repo("other", "items"), 1),
+        create_cursor_req(&handler, ReadQuery::with_repo("other", "items"), 1).await,
     )
     .await;
     assert!(

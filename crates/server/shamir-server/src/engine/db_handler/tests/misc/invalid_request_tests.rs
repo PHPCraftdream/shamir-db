@@ -374,25 +374,23 @@ async fn unclassifiable_body_replies_numeric_invalid_request() {
 async fn named_body_is_refused_by_numeric_entrance() {
     let db = ShamirDb::init_memory().await.expect("init shamir");
     let handler = ShamirDbHandler::new(Arc::new(db));
-    let session = session();
 
     let mut b = Batch::new();
     b.id(0);
     b.try_query("all", Query::from("items"))
         .expect("query registers");
+    // The named surface is removed outright (FK1 flag day): the codec
+    // itself refuses a BatchOp through the named path, before any handler
+    // decode can run.
     let named = rmp_serde::to_vec_named(&DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "prod".into(),
         batch: b.build(),
-    })
-    .expect("encode named Execute");
-    let response = handler
-        .handle_with_request_id(&session, &named, &ConnectionServices::without_push(0), None)
-        .await
-        .expect("named request refusal returns an error body");
-    let decoded: DbResponse = wire_decode(&response).expect("numeric refusal response");
+    });
+    let err = named.expect_err("named encode must be refused");
     assert!(
-        matches!(&decoded, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(fault) == "invalid_request" && crate::db_handler::db_fault_parts(fault).1.contains("numeric request required"))
+        err.to_string().contains("numeric wire codec"),
+        "named encode refusal must name the numeric codec, got {err}"
     );
     assert_eq!(handler.decoded_request_count(), 0);
 }

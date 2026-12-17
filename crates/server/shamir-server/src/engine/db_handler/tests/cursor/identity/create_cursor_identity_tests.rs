@@ -17,6 +17,9 @@ use shamir_query_builder::cursor::create_cursor;
 use shamir_query_builder::doc;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::write::insert;
+use shamir_query_types::ops::write::DVal;
+use shamir_query_types::read::FieldId;
+use shamir_query_types::read::QueryRecord;
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::DbResponse;
 use shamir_query_types::wire::WireFaultCode;
@@ -27,6 +30,17 @@ use crate::db_handler::handler::ShamirDbHandler;
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 const SEEDED_V: i64 = 42;
+
+/// Read the i64 `field` value from an ID-keyed `Full` row body.
+fn full_i64(record: &QueryRecord, field: FieldId) -> Option<i64> {
+    match record {
+        QueryRecord::Full(DVal::Map(map), _) => match map.get(&field) {
+            Some(DVal::Int(value)) => Some(*value),
+            _ => None,
+        },
+        _ => None,
+    }
+}
 
 /// Resolver + wire scope fence for `app.main`, built the public way (see
 /// `handler/common.rs::repo_scope`): touch the fields in the repo interner
@@ -154,6 +168,13 @@ async fn create_cursor_refuses_when_the_table_is_replaced_during_creation() {
     let handler =
         handler.with_create_cursor_identity_pause(Arc::clone(&reached), Arc::clone(&resume));
     let session = alice_session();
+    // Rows are ID-keyed Full bodies now; resolve v through the repo
+    // dictionary (public fixture path).
+    let v = repo_scope(handler.db(), &["v"])
+        .await
+        .0
+        .field("v")
+        .expect("v interned");
     let (response, ()) = tokio::join!(async { send(&handler, &session).await }, async {
         tokio::time::timeout(CALL_TIMEOUT, reached.wait())
             .await
@@ -187,6 +208,13 @@ async fn create_cursor_positive_control_still_opens_when_unchanged() {
     let handler =
         handler.with_create_cursor_identity_pause(Arc::clone(&reached), Arc::clone(&resume));
     let session = alice_session();
+    // Rows are ID-keyed Full bodies now; resolve v through the repo
+    // dictionary (public fixture path).
+    let v = repo_scope(handler.db(), &["v"])
+        .await
+        .0
+        .field("v")
+        .expect("v interned");
     let (response, ()) = tokio::join!(async { send(&handler, &session).await }, async {
         tokio::time::timeout(CALL_TIMEOUT, reached.wait())
             .await
@@ -198,7 +226,7 @@ async fn create_cursor_positive_control_still_opens_when_unchanged() {
     match response {
         DbResponse::CursorPage { page, .. } => {
             assert_eq!(page.records.len(), 1);
-            assert_eq!(page.records[0].get_value_i64("v"), Some(SEEDED_V));
+            assert_eq!(full_i64(&page.records[0], v), Some(SEEDED_V));
         }
         other => panic!("unchanged table must open cursor: {other:?}"),
     }

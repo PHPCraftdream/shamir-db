@@ -87,6 +87,9 @@ async fn build_handler() -> (ShamirDbHandler, RecordId) {
     .expect("seed insert must succeed");
     let seeded = match response.results[&OpSlot(0)].records.first() {
         Some(QueryRecord::Inserted(record)) => record.id.expect("inserted storage id"),
+        // Numeric DML output rows carry the assigned id on the Full
+        // envelope (field-id wire tag 22).
+        Some(QueryRecord::Full(_, Some(id))) => *id,
         other => panic!("expected inserted row, got {other:?}"),
     };
     (handler, seeded)

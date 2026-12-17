@@ -122,6 +122,7 @@ async fn build_handler_with_nullable_scores(
 async fn null_order_by_value_asc_is_not_silently_dropped() {
     let scores = [Some(0), Some(1), Some(2), None, None];
     let handler = build_handler_with_nullable_scores(&scores, CursorLimitsCap::UNLIMITED).await;
+    let seq = field_ids(&handler, &["seq"]).await.remove(0);
     let session = alice_session();
 
     let query = ordered_query(&handler, "score").await;
@@ -141,7 +142,7 @@ async fn null_order_by_value_asc_is_not_silently_dropped() {
             let seqs: Vec<i64> = page
                 .records
                 .iter()
-                .map(|r| r.get_value_i64("seq").expect("seq present"))
+                .map(|r| record_i64(r, seq).expect("seq present"))
                 .collect();
             (cursor_id, seqs)
         }
@@ -239,7 +240,7 @@ async fn missing_order_by_field_is_not_silently_dropped() {
             let seqs: Vec<i64> = page
                 .records
                 .iter()
-                .map(|r| r.get_value_i64("seq").expect("seq present"))
+                .map(|r| record_i64(r, seq).expect("seq present"))
                 .collect();
             (cursor_id, seqs)
         }
@@ -271,6 +272,7 @@ async fn missing_order_by_field_is_not_silently_dropped() {
 #[tokio::test]
 async fn null_probe_regression_non_null_column_stays_keyset() {
     let handler = build_handler_with_scores(&[10, 10, 10, 10], CursorLimitsCap::UNLIMITED).await;
+    let seq = field_ids(&handler, &["seq"]).await.remove(0);
     let session = alice_session();
 
     let query = ordered_query(&handler, "score").await;
@@ -290,7 +292,7 @@ async fn null_probe_regression_non_null_column_stays_keyset() {
             let seqs: Vec<i64> = page
                 .records
                 .iter()
-                .map(|r| r.get_value_i64("seq").expect("seq present"))
+                .map(|r| record_i64(r, seq).expect("seq present"))
                 .collect();
             (cursor_id, seqs)
         }
@@ -398,7 +400,7 @@ async fn nan_order_by_value_forces_offset_mode_no_loss() {
             let seqs: Vec<i64> = page
                 .records
                 .iter()
-                .map(|r| r.get_value_i64("seq").expect("seq present"))
+                .map(|r| record_i64(r, seq).expect("seq present"))
                 .collect();
             (cursor_id, seqs, has_more)
         }
@@ -430,10 +432,7 @@ async fn nan_order_by_value_forces_offset_mode_no_loss() {
                 page, has_more: hm, ..
             } => {
                 for r in &page.records {
-                    seqs.push(
-                        r.get_value_i64("seq")
-                            .expect("every row must carry a seq field"),
-                    );
+                    seqs.push(record_i64(r, seq).expect("every row must carry a seq field"));
                 }
                 has_more = hm;
             }

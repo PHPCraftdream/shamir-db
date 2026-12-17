@@ -14,9 +14,12 @@ use shamir_db::engine::table::TableConfig;
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::cursor::{create_cursor, fetch_next};
+
 use shamir_query_builder::doc;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::write::insert;
+use shamir_query_types::ops::write::DVal;
+use shamir_query_types::read::QueryRecord;
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{CursorId, DbResponse, WireFaultCode};
 
@@ -245,7 +248,19 @@ async fn fetch_next_identity_pause_positive_control_still_serves_the_page() {
     match response {
         DbResponse::CursorPage { page, .. } => {
             assert_eq!(page.records.len(), 1);
-            assert!(page.records[0].get_value_i64("v").is_some());
+            let v = repo_scope(handler.db(), &["v"])
+                .await
+                .0
+                .field("v")
+                .expect("v interned");
+            let got = match &page.records[0] {
+                QueryRecord::Full(DVal::Map(map), _) => match map.get(&v) {
+                    Some(DVal::Int(value)) => Some(*value),
+                    _ => None,
+                },
+                _ => None,
+            };
+            assert!(got.is_some());
         }
         other => panic!("unchanged table must serve the page: {other:?}"),
     }

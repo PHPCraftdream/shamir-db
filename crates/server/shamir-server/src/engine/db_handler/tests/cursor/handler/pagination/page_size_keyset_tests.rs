@@ -304,6 +304,7 @@ async fn fetch_next_explicit_page_size_still_overrides_default() {
 #[tokio::test]
 async fn keyset_tie_run_exactly_one_page_boundary_no_loss() {
     let handler = build_handler_with_scores(&[10, 10, 10, 10], CursorLimitsCap::UNLIMITED).await;
+    let seq = field_ids(&handler, &["seq"]).await.remove(0);
     let session = alice_session();
 
     let query = ordered_query(&handler, &["score"]).await;
@@ -323,7 +324,7 @@ async fn keyset_tie_run_exactly_one_page_boundary_no_loss() {
             let seqs: Vec<i64> = page
                 .records
                 .iter()
-                .map(|r| r.get_value_i64("seq").expect("seq present"))
+                .map(|r| record_i64(r, seq).expect("seq present"))
                 .collect();
             (cursor_id, seqs)
         }
@@ -373,7 +374,7 @@ async fn keyset_heavy_duplication_no_loss_no_duplication_across_page_sizes() {
                 let seqs: Vec<i64> = page
                     .records
                     .iter()
-                    .map(|r| r.get_value_i64("seq").expect("seq present"))
+                    .map(|r| record_i64(r, seq).expect("seq present"))
                     .collect();
                 (cursor_id, seqs, has_more)
             }
@@ -415,6 +416,7 @@ async fn keyset_tie_run_larger_than_one_page_uses_bounded_retry() {
     scores.push(7);
 
     let handler = build_handler_with_scores(&scores, CursorLimitsCap::UNLIMITED).await;
+    let seq = field_ids(&handler, &["seq"]).await.remove(0);
     let session = alice_session();
 
     let query = ordered_query(&handler, &["score"]).await;
@@ -434,7 +436,7 @@ async fn keyset_tie_run_larger_than_one_page_uses_bounded_retry() {
             let seqs: Vec<i64> = page
                 .records
                 .iter()
-                .map(|r| r.get_value_i64("seq").expect("seq present"))
+                .map(|r| record_i64(r, seq).expect("seq present"))
                 .collect();
             (cursor_id, seqs)
         }
@@ -476,6 +478,7 @@ async fn keyset_tie_run_exceeding_ceiling_does_not_livelock() {
         ..CursorLimitsCap::UNLIMITED
     };
     let handler = build_handler_with_scores(&scores, cursor_limits).await;
+    let seq = field_ids(&handler, &["seq"]).await.remove(0);
     let session = alice_session();
 
     let query = ordered_query(&handler, &["score"]).await;
@@ -495,7 +498,7 @@ async fn keyset_tie_run_exceeding_ceiling_does_not_livelock() {
             let seqs: Vec<i64> = page
                 .records
                 .iter()
-                .map(|r| r.get_value_i64("seq").expect("seq present"))
+                .map(|r| record_i64(r, seq).expect("seq present"))
                 .collect();
             (cursor_id, seqs)
         }
@@ -516,10 +519,7 @@ async fn keyset_tie_run_exceeding_ceiling_does_not_livelock() {
         match resp {
             DbResponse::CursorPage { page, has_more, .. } => {
                 for r in &page.records {
-                    seqs.push(
-                        r.get_value_i64("seq")
-                            .expect("every row must carry a seq field"),
-                    );
+                    seqs.push(record_i64(r, seq).expect("every row must carry a seq field"));
                 }
                 if !has_more {
                     saw_terminal_page = true;
@@ -585,6 +585,7 @@ async fn keyset_ceiling_transition_to_offset_mode_is_exactly_once() {
         ..CursorLimitsCap::UNLIMITED
     };
     let handler = build_handler_with_scores(&scores, cursor_limits).await;
+    let seq = field_ids(&handler, &["seq"]).await.remove(0);
     let session = alice_session();
 
     let query = ordered_query(&handler, &["score"]).await;
@@ -604,7 +605,7 @@ async fn keyset_ceiling_transition_to_offset_mode_is_exactly_once() {
             let seqs: Vec<i64> = page
                 .records
                 .iter()
-                .map(|r| r.get_value_i64("seq").expect("seq present"))
+                .map(|r| record_i64(r, seq).expect("seq present"))
                 .collect();
             (cursor_id, seqs)
         }
@@ -657,6 +658,7 @@ async fn keyset_ceiling_transition_to_offset_mode_is_exactly_once() {
 #[tokio::test]
 async fn keyset_pagination_mode_pinned_at_creation_stays_stable() {
     let handler = build_handler_with_scores(&[1, 1, 2, 2, 3, 3], CursorLimitsCap::UNLIMITED).await;
+    let seq = field_ids(&handler, &["seq"]).await.remove(0);
     let session = alice_session();
 
     let query = ordered_query(&handler, &["score"]).await;
@@ -676,7 +678,7 @@ async fn keyset_pagination_mode_pinned_at_creation_stays_stable() {
             let seqs: Vec<i64> = page
                 .records
                 .iter()
-                .map(|r| r.get_value_i64("seq").expect("seq present"))
+                .map(|r| record_i64(r, seq).expect("seq present"))
                 .collect();
             (cursor_id, seqs)
         }
@@ -707,6 +709,7 @@ async fn keyset_pagination_mode_pinned_at_creation_stays_stable() {
 async fn keyset_no_ties_regression_every_row_returned_once_in_order() {
     let scores: Vec<i64> = (0..7).collect(); // 0,1,2,3,4,5,6 -- all distinct
     let handler = build_handler_with_scores(&scores, CursorLimitsCap::UNLIMITED).await;
+    let seq = field_ids(&handler, &["seq"]).await.remove(0);
     let session = alice_session();
 
     let query = ordered_query(&handler, &["score"]).await;
@@ -726,7 +729,7 @@ async fn keyset_no_ties_regression_every_row_returned_once_in_order() {
             let seqs: Vec<i64> = page
                 .records
                 .iter()
-                .map(|r| r.get_value_i64("seq").expect("seq present"))
+                .map(|r| record_i64(r, seq).expect("seq present"))
                 .collect();
             (cursor_id, seqs)
         }

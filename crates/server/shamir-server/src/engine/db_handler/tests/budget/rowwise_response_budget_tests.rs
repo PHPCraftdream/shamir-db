@@ -152,10 +152,12 @@ async fn seeded_handler(result_cap: usize) -> ShamirDbHandler {
     let db = Arc::new(db);
 
     let mut seed = Batch::new();
+    let (dict, scope) = seed_dict_and_scope(&db, &["id", "pad"]).await;
+    seed.scopes([scope]);
     seed.try_insert(
         "seed",
         insert("items").row(doc! { "id" => "k0", "pad" => "x".repeat(256) }),
-        &dict(),
+        &dict,
     )
     .expect("seed insert registers");
     let seeder = ShamirDbHandler::new(Arc::clone(&db))
@@ -843,4 +845,41 @@ fn dict() -> LocalFieldDictionary {
             .expect("dictionary touch");
     }
     dict
+}
+
+/// Touch the fixture fields in the live repo interner (public fixture path,
+/// mirrors `shamir-db/tests/rename_repo_e2e/scope_util.rs`) and mint the
+/// write-admission scope fence. The returned dictionary carries the LIVE
+/// field ids, so op lowering matches the interner exactly.
+async fn seed_dict_and_scope(
+    shamir: &ShamirDb,
+    fields: &[&str],
+) -> (LocalFieldDictionary, ScopeTable) {
+    let db = shamir.get_db("app").expect("db exists");
+    let instance = db.get_repo("main").expect("repo exists");
+    let permit = instance
+        .write_domain()
+        .admit()
+        .await
+        .expect("write admission");
+    let fence = instance
+        .dictionary_incarnation_admitted(&permit)
+        .await
+        .expect("dictionary fence");
+    let mgr = instance.repo_interner().await.expect("repo interner");
+    let interner = mgr.get().await.expect("interner");
+    let mut dict = LocalFieldDictionary::new();
+    for field in fields {
+        let key = interner
+            .touch_ind(field)
+            .unwrap_or_else(|e| panic!("interner touch {field:?}: {e}"))
+            .into_key();
+        let id = FieldId::new(key.id()).expect("interner issued a zero id");
+        dict.touch(field, id).expect("dictionary touch failed");
+    }
+    let scope = ScopeTable {
+        repo: "main".to_string(),
+        incarnation: fence.incarnation.to_vec(),
+    };
+    (dict, scope)
 }

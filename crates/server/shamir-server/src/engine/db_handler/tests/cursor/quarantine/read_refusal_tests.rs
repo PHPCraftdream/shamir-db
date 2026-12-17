@@ -3,6 +3,7 @@
 //! SAME typed refusal (no existence oracle).
 
 use shamir_query_builder::wire::admin::get_record;
+use shamir_query_types::ops::write::DVal;
 use shamir_query_types::read::{OpSlot, QueryRecord, ReadQuery};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use shamir_types::types::record_id::RecordId;
@@ -43,7 +44,9 @@ async fn quarantined_get_record_refusal_is_identical_for_closed_and_absent_table
         "quarantine must not change READ availability parity"
     );
     // The flat WireFault carries no prose; the label pins the class.
-    assert_eq!(closed.0, "unknown_table");
+    // Legacy labels fold onto WireFaultCode::InvalidRequest (0) on the
+    // flat numeric fault.
+    assert_eq!(closed.0, "invalid_request");
 
     // Positive control: the table exists and the repository quarantine is
     // active; a reader with Table Read reaches the quarantine refusal.
@@ -133,7 +136,7 @@ async fn cursor_create_invalid_page_size_refusal_precedes_validation_for_closed_
         send_with_call_timeout(
             &handler,
             &bob,
-            create_cursor_req(ReadQuery::with_repo("main", "items"), 0),
+            create_cursor_req(&handler, ReadQuery::with_repo("main", "items"), 0).await,
         )
         .await,
         "cursor create on the closed table",
@@ -142,7 +145,7 @@ async fn cursor_create_invalid_page_size_refusal_precedes_validation_for_closed_
         send_with_call_timeout(
             &handler,
             &bob,
-            create_cursor_req(ReadQuery::with_repo("main", ABSENT_TABLE), 0),
+            create_cursor_req(&handler, ReadQuery::with_repo("main", ABSENT_TABLE), 0).await,
         )
         .await,
         "cursor create on the absent table",
@@ -174,7 +177,7 @@ async fn fetch_refusal_is_identical_for_revoked_and_dropped_tables_and_retires_c
         send_with_call_timeout(
             &handler,
             &alice,
-            create_cursor_req(ReadQuery::with_repo("main", "items"), 1),
+            create_cursor_req(&handler, ReadQuery::with_repo("main", "items"), 1).await,
         )
         .await,
     );
@@ -203,7 +206,7 @@ async fn fetch_refusal_is_identical_for_revoked_and_dropped_tables_and_retires_c
         send_with_call_timeout(
             &handler,
             &alice,
-            create_cursor_req(ReadQuery::with_repo("main", "items"), 1),
+            create_cursor_req(&handler, ReadQuery::with_repo("main", "items"), 1).await,
         )
         .await,
     );
@@ -253,7 +256,11 @@ async fn owner_control_reads_the_seeded_row() {
                 .get(&OpSlot(0))
                 .expect("read op slot returned");
             assert_eq!(result.records.len(), 1, "the seeded row must be readable");
-            assert!(matches!(result.records[0], QueryRecord::Direct(_)));
+            // Numeric batch read rows are ID-keyed Full bodies (wire tag 22).
+            assert!(matches!(
+                result.records[0],
+                QueryRecord::Full(DVal::Map(_), _)
+            ));
         }
         other => panic!("expected the owner's Batch response, got {other:?}"),
     }
