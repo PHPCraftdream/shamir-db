@@ -29,6 +29,7 @@ use shamir_connect::common::username::NormalizedUsername;
 
 use shamir_transport_tcp::framing::{read_frame, write_frame, MAX_FRAME_SIZE_DEFAULT};
 
+use shamir_query_types::read::OpSlot;
 use shamir_server::db_handler::{DbRequest, DbResponse};
 
 // Wire-frame mirrors of the auth_init / challenge / client_proof / auth_ok

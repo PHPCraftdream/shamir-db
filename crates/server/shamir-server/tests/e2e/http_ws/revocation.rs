@@ -201,9 +201,9 @@ fn observe_subscription_push(
             assert_eq!(event.table, "items");
             assert_eq!(event.op, SubscriptionDataOp::Put);
             if event.value.as_ref().is_some_and(|value| match value {
-                shamir_query_types::ops::write::DVal::Map(m) => matches!(
+                shamir_query_types::write::DVal::Map(m) => matches!(
                     m.get(&n_field),
-                    Some(shamir_query_types::ops::write::DVal::Int(v)) if *v == 12345
+                    Some(shamir_query_types::write::DVal::Int(v)) if *v == 12345
                 ),
                 _ => false,
             }) {
@@ -286,7 +286,10 @@ async fn http_ws_revocation_expiry_group() {
     prepare(&harness).await;
     let seed_admin = native_admin(&harness).await;
     let dict = crate::common::repo_field_dict(&seed_admin, "default", "main", &["n"]).await;
-    let n_field = dict.field("n").expect("n in dictionary");
+    let n_field = {
+        use shamir_query_builder::write::FieldResolver;
+        dict.field("n").expect("n in dictionary")
+    };
     let mut seed = Batch::new();
     for n in 0..4 {
         seed.try_insert(

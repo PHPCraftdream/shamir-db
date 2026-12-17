@@ -334,7 +334,7 @@ pub(super) fn admin_batch_cases() -> Vec<(BatchOp, &'static str)> {
                         .build(&dict)
                         .expect("typed field rule"),
                 )
-                .build()
+                .build(&dict)
                 .expect("typed AddSchemaRule"),
             "AddSchemaRule",
         ),

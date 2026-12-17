@@ -301,7 +301,7 @@ async fn https_rest_matrix(harness: &Harness) {
         .token
         .to_string();
     let mut batch = Batch::new();
-    batch.query("read", Query::from("items"));
+    batch.query("read", Query::from("items").build().expect("query build"));
     let body = shamir_query_types::wire::codec::wire_encode(&DbRequest::Execute {
         query_version: CURRENT,
         db: "default".into(),

@@ -93,14 +93,22 @@ async fn basic_subscribe_yields_event_on_insert() {
         .value
         .as_ref()
         .expect("Event payload missing `value` field (interner-decode bug?)");
-    let obj = value
-        .as_object()
-        .expect("Event `value` is not a string-keyed object");
+    let thread_id = {
+        use shamir_query_builder::write::FieldResolver;
+        dict.field("thread_id").expect("thread_id in dictionary")
+    };
+    let thread_val = match value {
+        shamir_query_types::write::DVal::Map(m) => m.get(&thread_id),
+        other => panic!("Event `value` is not a map, got {:?}", other),
+    };
     assert_eq!(
-        obj.get("thread_id").and_then(|n| n.as_i64()),
+        thread_val.and_then(|n| match n {
+            shamir_query_types::write::DVal::Int(v) => Some(*v),
+            _ => None,
+        }),
         Some(1),
         "Event `value` must contain de-interned thread_id=1, got {:?}",
-        obj
+        value
     );
 }
 

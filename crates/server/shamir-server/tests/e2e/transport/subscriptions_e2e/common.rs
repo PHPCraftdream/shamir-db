@@ -180,7 +180,7 @@ pub(crate) fn sub_id_of(
     resp: &shamir_query_types::batch::BatchResponse,
     slot: shamir_query_types::read::OpSlot,
 ) -> u64 {
-    use shamir_query_types::read::QueryResultValue;
+    use shamir_query_types::read::query_result::QueryResultValue;
     use shamir_query_types::subscription_wire::SubscriptionResultValue;
     let qr = resp
         .results
@@ -248,6 +248,7 @@ pub(crate) fn field_target(
     dict: &shamir_query_builder::dict::LocalFieldDictionary,
     name: &str,
 ) -> shamir_query_types::read::FieldTarget {
+    use shamir_query_builder::write::FieldResolver;
     shamir_query_types::read::FieldTarget::Source(
         shamir_query_types::read::IdPath::new(vec![dict.field(name).expect("field in dictionary")])
             .expect("nonempty id path"),

@@ -17,8 +17,8 @@ use shamir_query_types::TableRef;
 use shamir_server::db_handler::ShamirDbHandler;
 use shamir_server::subscriptions::SubscriptionRegistry;
 
-use shamir_query_types::ops::write::DVal;
 use shamir_query_types::read::OpSlot;
+use shamir_query_types::write::DVal;
 
 use super::common::{
     capture, conn_with, decode, encode, execute_built, field_target, make_db_one_repo,
@@ -229,7 +229,10 @@ async fn value_filter_on_put_is_respected() {
         .value
         .as_ref()
         .expect("Event payload missing `value` field (interner-decode bug?)");
-    let thread_id = dict.field("thread_id").expect("thread_id in dictionary");
+    let thread_id = {
+        use shamir_query_builder::write::FieldResolver;
+        dict.field("thread_id").expect("thread_id in dictionary")
+    };
     match value {
         DVal::Map(m) => assert_eq!(
             m.get(&thread_id),
