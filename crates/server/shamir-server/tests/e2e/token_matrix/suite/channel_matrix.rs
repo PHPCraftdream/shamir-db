@@ -356,9 +356,10 @@ async fn https_rest_matrix(harness: &Harness) {
         .expect("close WS-only socket");
     let (head, bytes) = post(harness, true, &ws_only, &ping).await;
     assert_eq!(status(&head), 403);
+    // Channel denial is an authz refusal: AccessDenied in both directions.
     assert!(matches!(
         shamir_query_types::wire::codec::wire_decode::<DbResponse>(&bytes).expect("WS-only REST denial"),
-        DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
+        DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::AccessDenied
     ));
     let both = harness
         .token_with_channels("both", TokenMode::ReadOnly, TokenChannels::Both)

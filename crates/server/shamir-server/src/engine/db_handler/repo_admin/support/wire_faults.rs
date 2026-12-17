@@ -25,11 +25,45 @@ pub fn fault_code(code: &str) -> WireFaultCode {
         | "token_database_denied"
         | "token_read_only"
         | "token_plaintext_write_denied"
-        | "token_request_denied" => WireFaultCode::AccessDenied,
+        | "token_request_denied"
+        | "token_channel_denied"
+        | "token_browser_session"
+        | "token_self_service_disabled" => WireFaultCode::AccessDenied,
         "validation" | "visibility_wait_invalid" => WireFaultCode::Validation,
         "unique_violation" => WireFaultCode::UniqueViolation,
         "fk_violation" => WireFaultCode::FkViolation,
-        "internal_error" | "encode_error" => WireFaultCode::Internal,
+        "not_supported" | "online_export_not_configured" => WireFaultCode::UnsupportedOperation,
+        "internal_error" | "internal" | "encode_error" => WireFaultCode::Internal,
+        // Explicit safe-code folds: the namespace has no not-found, conflict
+        // or capacity variant, so state misses and malformed input share the
+        // fixed `InvalidRequest` refusal.
+        "token_not_found"
+        | "token_ttl_invalid"
+        | "token_label_exists"
+        | "token_limit_reached"
+        | "tx_not_found"
+        | "tx_wrong_db"
+        | "tx_wrong_repo"
+        | "tx_expired"
+        | "tx_handle_conflict"
+        | "tx_already_open"
+        | "tx_too_large"
+        | "tx_error"
+        | "server_busy"
+        | "result_too_large"
+        | "resync_required"
+        | "wal_requires_reopen"
+        | "unsupported_query_version"
+        | "unknown_table"
+        | "not_found"
+        | "cursor_not_found"
+        | "cursor_id_conflict"
+        | "cursor_error"
+        | "invalid_username"
+        | "query"
+        | "online_backup_follower_read_only"
+        | "schema_migration_follower_read_only"
+        | "online_export_invalid_form" => WireFaultCode::InvalidRequest,
         _ => WireFaultCode::InvalidRequest,
     }
 }
