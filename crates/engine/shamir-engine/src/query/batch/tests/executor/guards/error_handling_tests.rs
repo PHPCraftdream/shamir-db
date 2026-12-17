@@ -348,7 +348,8 @@ async fn absent_repository_is_not_reported_as_unknown_table() {
         code, None,
         "a missing repository must keep the existing shape, not unknown_table"
     );
-    assert_eq!(alias, "items_alias");
+    // Numeric labels are debug-only: the error carries the op slot rendering.
+    assert_eq!(alias, "0", "single-op batch reports slot 0");
     assert_eq!(
         message,
         "Table 'items' in repo 'other_repo' not found: Item not found: Repository 'other_repo' not found"

@@ -180,9 +180,12 @@ async fn transactional_body_commit_conflict_fails_the_iteration_with_tx_conflict
     let err = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .expect_err("a commit-time conflict must fail the iteration, not yield an empty value");
+    // Numeric contract: the abort's stable classification travels as the
+    // numeric `abort_code` (10 = `WireFaultCode::Internal`, the tx-conflict
+    // mapping), not a legacy string label.
     assert_eq!(
         err.code(),
-        Some("tx_conflict"),
+        Some("10"),
         "the commit-time classification must reach the iteration's code, got: {err:?}"
     );
 }
@@ -263,7 +266,8 @@ async fn transactional_body_commit_conflict_after_committed_prefix_keeps_prefix_
         crate::query::batch::BatchError::QueryError { code, message, .. } => {
             assert_eq!(code.as_deref(), Some("transaction_aborted"), "got: {err:?}");
             assert!(
-                message.contains("abort code tx_conflict"),
+                // The abort's numeric classification (10) stays in the text.
+                message.contains("abort code 10"),
                 "the abort cause must stay in the message, got: {message}"
             );
             assert!(

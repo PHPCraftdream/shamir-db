@@ -35,7 +35,10 @@ async fn cascade_skip_propagates_through_three_level_dataflow_chain() {
             .build(&scope)
             .expect("seed insert lowers in interner-backed test scope"),
     );
-    let seed_req = seed.build();
+    let seed_req = {
+        seed.scopes([wire_scope.clone()]);
+        seed.build()
+    };
     execute_batch(&seed_req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -288,7 +291,10 @@ async fn value_compare_makes_balance_gte_amount_scenario_work_sufficient_directi
             .build(&scope)
             .expect("seed insert lowers in interner-backed test scope"),
     );
-    let seed_req = seed.build();
+    let seed_req = {
+        seed.scopes([wire_scope.clone()]);
+        seed.build()
+    };
     execute_batch(&seed_req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -365,7 +371,10 @@ async fn value_compare_makes_balance_gte_amount_scenario_work_insufficient_direc
             .build(&scope)
             .expect("seed insert lowers in interner-backed test scope"),
     );
-    let seed_req = seed.build();
+    let seed_req = {
+        seed.scopes([wire_scope.clone()]);
+        seed.build()
+    };
     execute_batch(&seed_req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();

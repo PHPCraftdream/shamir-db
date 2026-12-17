@@ -61,16 +61,21 @@ fn first_row_field(
     .expect("reference resolves in interner-backed test scope")
 }
 
-/// Assert the slot record is the engine's LOCAL [`QueryRecord::Direct`] row
-/// and return its `name` value. Design §C (`field-id-wire.md`): the engine
-/// keeps ID-native rows navigable until all references are evaluated and
-/// only chooses the row BIN at the final wire projection, so in-process
-/// execution exposes local name-keyed `Direct` rows — never the wire
-/// `IdBytes` envelope.
-fn direct_row_name(record: &QueryRecord) -> Option<String> {
+/// Return the `name` value of an in-process ID-keyed [`QueryRecord::Full`]
+/// row (design §C: rows stay ID-native in-process; the row BIN/typed shape
+/// is only chosen at the final wire projection). `scope` resolves the
+/// published [`FieldId`] for the `name` spelling.
+fn direct_row_name(record: &QueryRecord, scope: &dyn FieldResolver) -> Option<String> {
+    let id = scope
+        .field("name")
+        .expect("name must resolve in the test scope");
     match record {
-        QueryRecord::Direct(value) => value.get("name").and_then(|v| v.as_str()).map(String::from),
-        other => panic!("in-process results must be local Direct rows (design §C), got {other:?}"),
+        QueryRecord::Full(shamir_query_types::write::DVal::Map(map), _) => match map.get(&id) {
+            Some(shamir_query_types::write::DVal::String(s)) => Some(s.clone()),
+            Some(other) => panic!("field 'name' is not a string, got {other:?}"),
+            None => None,
+        },
+        other => panic!("in-process results must be ID-keyed Full rows (design §C), got {other:?}"),
     }
 }
 
@@ -177,7 +182,7 @@ async fn test_dependent_query_ref() {
                                                            // local Direct row (design §C); check it is Alice's record — proving the
                                                            // numeric $query ref resolved slot 0's first active row, not just any row.
     assert_eq!(
-        direct_row_name(&resp.results[&OpSlot(1)].records[0]).as_deref(),
+        direct_row_name(&resp.results[&OpSlot(1)].records[0], &*scope).as_deref(),
         Some("Alice"),
         "dependent query must return the row its numeric $query ref resolved \
          to (field-id-wire.md:128 navigable ID-native dependency evaluation)"
@@ -318,7 +323,7 @@ async fn after_only_dep_does_not_resolve_query_ref() {
         "leak_probe's own $query ref to op slot 0 must resolve (DataFlow edge)"
     );
     assert_eq!(
-        direct_row_name(&resp.results[&OpSlot(2)].records[0]).as_deref(),
+        direct_row_name(&resp.results[&OpSlot(2)].records[0], &*scope).as_deref(),
         Some("Alice"),
         "leak_probe must resolve slot 0's first row's name (positive DataFlow oracle)"
     );

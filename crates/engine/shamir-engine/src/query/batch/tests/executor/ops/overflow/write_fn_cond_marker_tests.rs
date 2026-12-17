@@ -136,7 +136,10 @@ async fn insert_row_with_fn_ref_and_query_ref_siblings_both_resolve_correctly() 
         &users_scope,
     )
     .unwrap();
-    let seed_req = seed.build();
+    let seed_req = {
+        seed.scopes([wire_scope.clone()]);
+        seed.build()
+    };
     execute_batch(&seed_req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -201,13 +204,13 @@ async fn insert_row_with_fn_ref_and_query_ref_siblings_both_resolve_correctly() 
     let rows = &resp.results[&OpSlot(check.slot())].records;
     assert_eq!(rows.len(), 1);
     assert_eq!(
-        direct_row_str(&rows[0], "email_norm"),
+        direct_row_str(&rows[0], &resolver, "orders", "email_norm").await,
         Some("j@x.com"),
         "the $fn+$ref field must be resolved by the table layer against the \
          row's own literal 'email' field"
     );
     assert_eq!(
-        direct_row_str(&rows[0], "owner"),
+        direct_row_str(&rows[0], &resolver, "orders", "owner").await,
         Some("Judy"),
         "the sibling $query field must still resolve at the batch level, \
          proving the $ref pass-through fix doesn't break #641's own \
@@ -255,7 +258,7 @@ async fn insert_value_with_cond_resolves_true_branch() {
     let rows = &resp.results[&OpSlot(check.slot())].records;
     assert_eq!(rows.len(), 1);
     assert_eq!(
-        direct_row_str(&rows[0], "band"),
+        direct_row_str(&rows[0], &resolver, "orders", "band").await,
         Some("high"),
         "the $cond marker inside the INSERT value must resolve its TRUE \
          branch to the real value, not be stored as the literal marker map"
@@ -294,5 +297,8 @@ async fn insert_value_with_cond_resolves_false_branch() {
 
     let rows = &resp.results[&OpSlot(check.slot())].records;
     assert_eq!(rows.len(), 1);
-    assert_eq!(direct_row_str(&rows[0], "band"), Some("low"));
+    assert_eq!(
+        direct_row_str(&rows[0], &resolver, "orders", "band").await,
+        Some("low")
+    );
 }

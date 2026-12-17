@@ -63,22 +63,23 @@ async fn users_interner_scope(repo: &RepoInstance) -> Rc<LocalFieldDictionary> {
     Rc::new(dict)
 }
 
-// The merged collecting read path emits `QueryRecord::Direct` rows: the
-// projected fields arrive name-keyed inside the row's [`QueryValue`] map, so
-// `name` is read straight from that map by spelling — no [`FieldId`] or
-// interner lookup is involved on the read side. The interner-backed scope
-// stays load-bearing on the WRITE side (the builder maps its textual
-// spellings to the real field ids the rows are stored under).
-fn direct_row_name(record: &QueryRecord) -> Option<String> {
+// The merged collecting read path emits ID-keyed [`QueryRecord::Full`]
+// rows (design §C): `name` is read by the published [`FieldId`] resolved
+// from the repo's real interner — never by spelling.
+async fn direct_row_name(record: &QueryRecord, repo: &crate::repo::RepoInstance) -> Option<String> {
+    let tbl = repo.get_table("users").expect("fixture table 'users'");
+    let interner = tbl.interner().get().await.expect("fixture interner");
+    let ind = interner.get_ind("name").expect("name is interned");
+    let id = FieldId::new(ind.id()).expect("interner ids are nonzero");
     match record {
-        QueryRecord::Direct(QueryValue::Map(fields)) => match fields.get("name") {
-            Some(value) => match value.as_str() {
-                Some(name) => Some(name.to_owned()),
-                None => panic!("`name` must be a string field, got {value:?}"),
-            },
-            None => None,
-        },
-        other => panic!("collecting read path must emit QueryRecord::Direct, got {other:?}"),
+        QueryRecord::Full(shamir_query_types::write::DVal::Map(fields), _) => {
+            match fields.get(&id) {
+                Some(shamir_query_types::write::DVal::String(name)) => Some(name.clone()),
+                Some(other) => panic!("`name` must be a string field, got {other:?}"),
+                None => None,
+            }
+        }
+        other => panic!("collecting read path must emit ID-keyed QueryRecord::Full, got {other:?}"),
     }
 }
 
@@ -150,7 +151,7 @@ async fn fast_interactive_batch_keeps_tx_usable_and_rollback_discards_writes() {
     assert!(response.transaction.is_none(), "the same tx stays open");
     assert_eq!(response.results[&OpSlot(rows.slot())].records.len(), 1);
     assert_eq!(
-        direct_row_name(&response.results[&OpSlot(rows.slot())].records[0]),
+        direct_row_name(&response.results[&OpSlot(rows.slot())].records[0], &repo).await,
         Some("alice".to_owned())
     );
 
@@ -303,7 +304,7 @@ async fn expired_interactive_deadline_returns_timeout_and_allows_caller_rollback
     assert!(response.transaction.is_none());
     assert_eq!(response.results[&OpSlot(rows.slot())].records.len(), 1);
     assert_eq!(
-        direct_row_name(&response.results[&OpSlot(rows.slot())].records[0]),
+        direct_row_name(&response.results[&OpSlot(rows.slot())].records[0], &repo).await,
         Some("alice".to_owned())
     );
     drop(tx);

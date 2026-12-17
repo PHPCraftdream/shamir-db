@@ -17,7 +17,8 @@ use shamir_query_builder::val::NavStepInput;
 use shamir_query_builder::{select, val, write, Query};
 use shamir_query_types::batch::{BatchLimits, BatchPlanner};
 use shamir_query_types::read::query_result::{QueryResultValue, QueryResultValueKind};
-use shamir_query_types::read::{FieldId, OpSlot, QueryRecord};
+use shamir_query_types::read::{FieldId, OpSlot, OutputSlot, QueryRecord};
+use shamir_query_types::write::DVal;
 use shamir_storage::error::{DbError, DbResult};
 use shamir_types::access::Actor;
 use shamir_types::types::value::QueryValue;
@@ -75,13 +76,19 @@ fn qref_row0_output(op: u64, scope: &dyn FieldResolver) -> shamir_query_types::f
         .expect("field must resolve in the interner-backed scope")
 }
 
-/// Assert a result row is the engine's local [`QueryRecord::Direct`] row
-/// (design §C: the row BIN is only chosen at the final wire projection, so
-/// in-process results must never be [`QueryRecord::IdBytes`]).
-fn direct_row(record: &QueryRecord) -> &QueryRecord {
+/// Integer read of output slot `slot` on an in-process projection row
+/// (design §C: projection rows are slot-keyed until the final wire
+/// projection).
+fn projection_i64(record: &QueryRecord, slot: u64) -> Option<i64> {
     match record {
-        record @ QueryRecord::Direct(_) => record,
-        other => panic!("in-process results must be local Direct rows (design §C), got {other:?}"),
+        QueryRecord::Projection(map, _) => match map.get(&OutputSlot(slot)) {
+            Some(DVal::Int(v)) => Some(*v),
+            Some(other) => panic!("output slot {slot} is not an i64, got {other:?}"),
+            None => None,
+        },
+        other => panic!(
+            "in-process projection results must be slot-keyed Projection rows, got {other:?}"
+        ),
     }
 }
 
@@ -191,9 +198,9 @@ async fn select_arithmetic_ref_is_staged_and_resolved() {
         response.results[&OpSlot(q2.slot())].records[0].get_value_i64("math/max"),
         Some(10)
     );
-    // q1's projection row stays a local Direct (name-keyed) row in-process.
+    // q1's projection row stays a slot-keyed Projection row in-process.
     assert_eq!(
-        direct_row(&response.results[&OpSlot(q1.slot())].records[0]).get_value_i64("m"),
+        projection_i64(&response.results[&OpSlot(q1.slot())].records[0], 0),
         Some(7)
     );
 }
@@ -234,9 +241,10 @@ async fn repeated_batch_select_query_ref_uses_current_execution() {
         )
         .await
         .unwrap();
-        // q1's projection row stays a local Direct (name-keyed) row.
+        // q1's projection row stays a slot-keyed Projection row in-process;
+        // the projected field occupies output slot 0 by declaration order.
         assert_eq!(
-            direct_row(&response.results[&OpSlot(q1.slot())].records[0]).get_value_i64(field),
+            projection_i64(&response.results[&OpSlot(q1.slot())].records[0], 0),
             Some(expected)
         );
         assert_eq!(response.results[&OpSlot(q2.slot())].records.len(), 1);
@@ -339,8 +347,8 @@ async fn aggregate_select_function_argument_resolves_query_ref() {
         .unwrap();
         assert_eq!(response.results[&OpSlot(q2.slot())].records.len(), 1);
         let record = &response.results[&OpSlot(q2.slot())].records[0];
-        assert_eq!(record.get_value_i64("count"), Some(1));
-        assert_eq!(record.get_value_i64("math/max"), Some(7));
+        assert_eq!(projection_i64(record, 0), Some(1), "count output slot 0");
+        assert_eq!(projection_i64(record, 1), Some(7), "math/max output slot 1");
     }
 }
 
