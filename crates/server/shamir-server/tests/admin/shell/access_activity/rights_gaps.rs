@@ -70,7 +70,6 @@ fn create_database(fixture: &ShellFixture, name: &str) {
             .expect("second-db connect hang bound")
             .expect("second-db verified TLS connect");
         let mut batch = Batch::new();
-        batch.id("mkdb2");
         batch.create_db("mkdb2", ddl::create_db(name.as_str()));
         let response = timeout(BOUND, client.execute(ROUTING_DB, batch.build()))
             .await
@@ -125,7 +124,6 @@ fn create_catalogue_group(fixture: &ShellFixture, name: &str) -> u64 {
             .build()
             .expect("typed create-group builder");
         let mut batch = Batch::new();
-        batch.id("mk_access_group");
         batch.create_group("mkgroup", op);
         let response = timeout(BOUND, client.execute(ROUTING_DB, batch.build()))
             .await
@@ -178,7 +176,6 @@ fn add_catalogue_member(fixture: &ShellFixture, group_id: u64, user: u64) {
             .build()
             .expect("typed add-group-member builder");
         let mut batch = Batch::new();
-        batch.id("mk_access_group_member");
         batch.add_group_member("addmember", op);
         let response = timeout(BOUND, client.execute(ROUTING_DB, batch.build()))
             .await

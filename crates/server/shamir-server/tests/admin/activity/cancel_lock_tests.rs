@@ -41,10 +41,9 @@ fn tx_begin_pessimistic_req() -> DbRequest {
 }
 
 /// Stage one pessimistically-locked update of the row whose `n` is `n`.
-fn tx_update_req(tx_handle: u64, n: i64) -> DbRequest {
+async fn tx_update_req(fixture: &Fixture, tx_handle: u64, n: i64) -> DbRequest {
     let mut batch = Batch::new();
-    batch.id("txupd");
-    batch.update("staged", update(n));
+    batch.update("staged", update(fixture, n).await);
     DbRequest::TxExecute {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: DB.into(),
@@ -56,12 +55,13 @@ fn tx_update_req(tx_handle: u64, n: i64) -> DbRequest {
 /// Read every `n` from a fresh snapshot in `session`.
 async fn read_values(fixture: &Fixture, session: &Session) -> Vec<i64> {
     let mut read = Batch::new();
-    read.query("all", Query::with_repo(REPO, TABLE));
+    read.try_query("all", Query::with_repo(REPO, TABLE))
+        .expect("read registers");
     let response = fixture.send(session, &execute(read.build())).await;
     let DbResponse::Batch { response } = response else {
         panic!("read rows: {response:?}");
     };
-    let mut values: Vec<_> = response.results["all"]
+    let mut values: Vec<_> = response.results[&shamir_query_types::read::OpSlot(0)]
         .records
         .iter()
         .map(|record| record.get_value_i64("n").expect("seed value"))
@@ -83,7 +83,7 @@ async fn seed(fixture: &Fixture, n: i64) -> RecordKey {
     let DbResponse::Batch { response } = response else {
         panic!("seed existing record: {response:?}");
     };
-    let record = &response.results["i"].records[0];
+    let record = &response.results[&shamir_query_types::read::OpSlot(0)].records[0];
     let id: RecordId = record
         .get_value_str("_id")
         .expect("inserted id")
@@ -108,26 +108,27 @@ async fn hold(mvcc: &MvccStore, gate: &RepoTxGate, keys: &[RecordKey]) -> u64 {
     older
 }
 
-fn update(n: i64) -> shamir_query_types::write::UpdateOp {
+async fn update(fixture: &Fixture, n: i64) -> shamir_query_types::write::UpdateOp {
+    let (resolver, _) = super::common::repo_scope(fixture.handler.db(), &["n"]).await;
     write::Update::with_repo(REPO, TABLE)
-        .where_(filter::eq("n", n))
+        .where_(filter::eq(resolver.as_ref(), "n", n).expect("resolve fixture field n"))
         .set(doc! { "n" => -n })
         .build()
         .expect("build fixture update")
 }
 
-fn blocked_update(n: i64, iterate: bool) -> DbRequest {
+async fn blocked_update(fixture: &Fixture, n: i64, iterate: bool) -> DbRequest {
     let mut batch = Batch::new();
     batch.transactional().isolation(Isolation::Pessimistic);
     if iterate {
         let mut body = Batch::new();
         // Stage a write on a different, unblocked existing key before
         // this iteration attempts to update the held key.
-        let staged = body.update("staged", update(100 + n));
-        body.update_after("blocked", update(n), &[&staged]);
-        batch.for_each("loop", vec![val::lit(1)], "row", body.build());
+        let staged = body.update("staged", update(fixture, 100 + n).await);
+        body.update_after("blocked", update(fixture, n).await, &[&staged]);
+        batch.for_each("loop", vec![val::lit(1)], 0, body.build());
     } else {
-        batch.update("blocked", update(n));
+        batch.update("blocked", update(fixture, n).await);
     }
     execute(batch.build())
 }
@@ -150,7 +151,7 @@ fn cancel_wakes_parked_lock_wait() {
             let before = gate.version_allocation_high_water_mark();
             let older = hold(&mvcc, &gate, &keys).await;
             let target = fixture.user("writer", 1);
-            let request = blocked_update(1, false);
+            let request = blocked_update(&fixture, 1, false).await;
             let mut pending = fixture.start(Arc::clone(&target), request);
             let id = fixture
                 .waiting(
@@ -202,8 +203,8 @@ fn cancel_releases_all_under_concurrency() {
             let older = hold(&mvcc, &gate, &keys).await;
             let first = fixture.user("first", 1);
             let second = fixture.user("second", 2);
-            let request_a = blocked_update(1, true);
-            let request_b = blocked_update(2, true);
+            let request_a = blocked_update(&fixture, 1, true).await;
+            let request_b = blocked_update(&fixture, 2, true).await;
             let mut pending_a = fixture.start(Arc::clone(&first), request_a);
             let mut pending_b = fixture.start(Arc::clone(&second), request_b);
             // The target tasks run independently. The observer reuses its one
@@ -266,12 +267,13 @@ fn cancel_releases_all_under_concurrency() {
             assert_eq!(mvcc.locks_len(), 0);
 
             let mut read = Batch::new();
-            read.query("all", Query::with_repo(REPO, TABLE));
+            read.try_query("all", Query::with_repo(REPO, TABLE))
+                .expect("read registers");
             let response = fixture.send(&first, &execute(read.build())).await;
             let DbResponse::Batch { response } = response else {
                 panic!("read after rollback: {response:?}");
             };
-            let mut values: Vec<_> = response.results["all"]
+            let mut values: Vec<_> = response.results[&shamir_query_types::read::OpSlot(0)]
                 .records
                 .iter()
                 .map(|record| record.get_value_i64("n").expect("seed value"))
@@ -334,7 +336,7 @@ async fn cancel_as_owner(
     let (gate, mvcc) = storage(fixture).await;
     let keys = [seed(fixture, 1).await];
     let older = hold(&mvcc, &gate, &keys).await;
-    let request = blocked_update(1, false);
+    let request = blocked_update(&fixture, 1, false).await;
     let mut pending = fixture.start(Arc::clone(target), request);
     let id = fixture
         .waiting(
@@ -475,7 +477,9 @@ fn cancel_tx_holding_record_locks_unblocks_waiter() {
             };
             assert!(
                 matches!(
-                    fixture.send(&tx_owner, &tx_update_req(handle, 1)).await,
+                    fixture
+                        .send(&tx_owner, &tx_update_req(&fixture, handle, 1).await)
+                        .await,
                     DbResponse::TxBatch { .. }
                 ),
                 "staged update must accumulate inside the open transaction"
@@ -487,7 +491,10 @@ fn cancel_tx_holding_record_locks_unblocks_waiter() {
             guard.mark("interactive tx holds the staged row lock");
 
             let waiter = fixture.user("lock_waiter", 2);
-            let mut pending = fixture.start(Arc::clone(&waiter), blocked_update(1, false));
+            let mut pending = fixture.start(
+                Arc::clone(&waiter),
+                blocked_update(&fixture, 1, false).await,
+            );
             let _id = fixture
                 .waiting(
                     &mut pending,
@@ -512,7 +519,9 @@ fn cancel_tx_holding_record_locks_unblocks_waiter() {
                 panic!("cancelling the holder must let the waiter complete normally: {response:?}");
             };
             assert!(
-                response.results.contains_key("blocked"),
+                response
+                    .results
+                    .contains_key(&shamir_query_types::read::OpSlot(0)),
                 "the unblocked update must return its results: {response:?}"
             );
             assert_eq!(
@@ -683,7 +692,9 @@ fn cancel_tx_refused_while_request_in_flight() {
             };
             assert!(
                 matches!(
-                    fixture.send(&owner, &tx_update_req(handle, 2)).await,
+                    fixture
+                        .send(&owner, &tx_update_req(&fixture, handle, 2).await)
+                        .await,
                     DbResponse::TxBatch { .. }
                 ),
                 "the transaction's own staged write must hold its record lock"
@@ -695,7 +706,8 @@ fn cancel_tx_refused_while_request_in_flight() {
             };
             // Second update targets the HELD row, so the request parks while
             // holding this transaction's context lock.
-            let mut pending = fixture.start(Arc::clone(&owner), tx_update_req(handle, 1));
+            let mut pending =
+                fixture.start(Arc::clone(&owner), tx_update_req(&fixture, handle, 1).await);
             let _id = fixture
                 .waiting(&mut pending, &owner, ActivityRequestState::Running, || {
                     tx_arc.ctx().try_lock().is_err()
@@ -859,7 +871,9 @@ fn cancel_tx_never_removes_replacement_under_stale_authorization() {
 
             assert!(
                 matches!(
-                    fixture.send(&bob, &tx_update_req(handle, 1)).await,
+                    fixture
+                        .send(&bob, &tx_update_req(&fixture, handle, 1).await)
+                        .await,
                     DbResponse::TxBatch { .. }
                 ),
                 "bob's replacement transaction must stay executable for bob"

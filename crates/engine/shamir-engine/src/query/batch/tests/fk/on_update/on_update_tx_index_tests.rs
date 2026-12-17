@@ -1,5 +1,6 @@
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use shamir_query_builder::batch::Batch;
@@ -8,12 +9,12 @@ use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
 use shamir_query_types::admin::FkAction;
 use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::OpSlot;
 use shamir_types::access::Actor;
 use shamir_types::types::value::QueryValue;
 
 use super::support::{
-    bind_fk_validator, count_rows, insert_row, make_scope, read_field_all, read_first_field,
-    FkTestResolver,
+    , FkTestResolver, bind_fk_validator, count_rows, insert_row, make_scope, read_field_all, read_first_field,
 };
 use crate::db_instance::db_instance::DbInstance;
 use crate::query::batch::execute_batch_unchecked as execute_batch;
@@ -55,6 +56,8 @@ async fn cascade_and_direct_update_on_same_child_row_both_survive() {
         registry,
     };
 
+
+    let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "cid", "parent_id", "label"]).await;
     let (scope, _) = make_scope(
         &resolver,
         "parent",
@@ -67,6 +70,7 @@ async fn cascade_and_direct_update_on_same_child_row_both_survive() {
         &resolver,
         "ip",
         "parent",
+            scope.as_ref(),
         scope.as_ref(),
         doc().set("id", 5).unwrap().set("name", "P5").unwrap(),
     )
@@ -75,6 +79,7 @@ async fn cascade_and_direct_update_on_same_child_row_both_survive() {
         &resolver,
         "ic",
         "child",
+            scope.as_ref(),
         scope.as_ref(),
         doc()
             .set("cid", 50)
@@ -96,7 +101,7 @@ async fn cascade_and_direct_update_on_same_child_row_both_survive() {
     b.try_update(
         "upd_parent",
         write::update("parent")
-            .where_(filter::eq(scope.as_ref(), "id", 5_i64).unwrap())
+            .where_(filter::eq(scope.as_ref(), "id", 5_i64)).unwrap())
             .set(doc().set("id", 7).unwrap())
             .scoped(Rc::clone(&scope)),
     )
@@ -107,7 +112,7 @@ async fn cascade_and_direct_update_on_same_child_row_both_survive() {
     b.try_update(
         "upd_child",
         write::update("child")
-            .where_(filter::eq(scope.as_ref(), "cid", 50_i64).unwrap())
+            .where_(filter::eq(scope.as_ref(), "cid", 50_i64)).unwrap())
             .set(doc().set("label", "direct").unwrap())
             .scoped(Rc::clone(&scope)),
     )
@@ -163,6 +168,8 @@ async fn delete_then_update_same_row_in_one_tx_row_stays_deleted() {
         registry,
     };
 
+
+    let (scope, _) = make_scope(&resolver, "items", &["id", "name"]).await;
     let (scope, _) = make_scope(&resolver, "items", &["id", "name"]).await;
 
     // items(id=5, name="original").
@@ -170,6 +177,7 @@ async fn delete_then_update_same_row_in_one_tx_row_stays_deleted() {
         &resolver,
         "ii",
         "items",
+            scope.as_ref(),
         scope.as_ref(),
         doc().set("id", 5).unwrap().set("name", "original").unwrap(),
     )
@@ -182,13 +190,14 @@ async fn delete_then_update_same_row_in_one_tx_row_stays_deleted() {
     b.transactional();
     b.try_delete(
         "del",
-        write::delete("items").where_(filter::eq(scope.as_ref(), "id", 5_i64).unwrap()),
+        write::delete("items").where_(filter::eq(scope.as_ref(), "id", 5_i64))).unwrap()
+            .scoped(Rc::clone(&scope)),
     )
     .unwrap();
     b.try_update(
         "upd",
         write::update("items")
-            .where_(filter::eq(scope.as_ref(), "id", 5_i64).unwrap())
+            .where_(filter::eq(scope.as_ref(), "id", 5_i64)).unwrap())
             .set(doc().set("name", "resurrected").unwrap())
             .scoped(Rc::clone(&scope)),
     )
@@ -250,6 +259,8 @@ async fn on_update_cascade_with_index_fast_path_rekeys_same_children() {
         registry,
     };
 
+
+    let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "cid", "parent_id", "label"]).await;
     let (scope, _) = make_scope(
         &resolver,
         "parent",
@@ -263,6 +274,7 @@ async fn on_update_cascade_with_index_fast_path_rekeys_same_children() {
         &resolver,
         "ip1",
         "parent",
+            scope.as_ref(),
         scope.as_ref(),
         doc().set("id", 5).unwrap().set("name", "P5").unwrap(),
     )
@@ -271,6 +283,7 @@ async fn on_update_cascade_with_index_fast_path_rekeys_same_children() {
         &resolver,
         "ip2",
         "parent",
+            scope.as_ref(),
         scope.as_ref(),
         doc().set("id", 6).unwrap().set("name", "P6").unwrap(),
     )
@@ -279,6 +292,7 @@ async fn on_update_cascade_with_index_fast_path_rekeys_same_children() {
         &resolver,
         "ic1",
         "child",
+            scope.as_ref(),
         scope.as_ref(),
         doc()
             .set("cid", 1)
@@ -293,6 +307,7 @@ async fn on_update_cascade_with_index_fast_path_rekeys_same_children() {
         &resolver,
         "ic2",
         "child",
+            scope.as_ref(),
         scope.as_ref(),
         doc()
             .set("cid", 2)
@@ -307,6 +322,7 @@ async fn on_update_cascade_with_index_fast_path_rekeys_same_children() {
         &resolver,
         "ic3",
         "child",
+            scope.as_ref(),
         scope.as_ref(),
         doc()
             .set("cid", 3)
@@ -331,7 +347,7 @@ async fn on_update_cascade_with_index_fast_path_rekeys_same_children() {
     b.try_update(
         "upd_parents",
         write::update("parent")
-            .where_(filter::in_(scope.as_ref(), "id", [5_i64, 6_i64]).unwrap())
+            .where_(filter::in_(scope.as_ref(), "id", [5_i64, 6_i64])).unwrap())
             .set(doc().set("id", 99).unwrap())
             .scoped(Rc::clone(&scope)),
     )
@@ -379,6 +395,8 @@ async fn on_update_set_null_with_index_fast_path_nulls_same_children() {
         registry,
     };
 
+
+    let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "cid", "parent_id", "label"]).await;
     let (scope, _) = make_scope(
         &resolver,
         "parent",
@@ -390,6 +408,7 @@ async fn on_update_set_null_with_index_fast_path_nulls_same_children() {
         &resolver,
         "ip",
         "parent",
+            scope.as_ref(),
         scope.as_ref(),
         doc().set("id", 5).unwrap().set("name", "P5").unwrap(),
     )
@@ -398,6 +417,7 @@ async fn on_update_set_null_with_index_fast_path_nulls_same_children() {
         &resolver,
         "ic1",
         "child",
+            scope.as_ref(),
         scope.as_ref(),
         doc()
             .set("cid", 1)
@@ -412,6 +432,7 @@ async fn on_update_set_null_with_index_fast_path_nulls_same_children() {
         &resolver,
         "ic2",
         "child",
+            scope.as_ref(),
         scope.as_ref(),
         doc()
             .set("cid", 2)
@@ -436,7 +457,7 @@ async fn on_update_set_null_with_index_fast_path_nulls_same_children() {
     b.try_update(
         "upd_parent",
         write::update("parent")
-            .where_(filter::eq(scope.as_ref(), "id", 5_i64).unwrap())
+            .where_(filter::eq(scope.as_ref(), "id", 5_i64)).unwrap())
             .set(doc().set("id", 7).unwrap())
             .scoped(Rc::clone(&scope)),
     )
@@ -496,6 +517,8 @@ async fn on_update_restrict_blocks_on_middle_value_among_several_deduped_parents
         registry,
     };
 
+
+    let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "cid", "parent_id", "label"]).await;
     let (scope, _) = make_scope(
         &resolver,
         "parent",
@@ -509,6 +532,7 @@ async fn on_update_restrict_blocks_on_middle_value_among_several_deduped_parents
             &resolver,
             "ip",
             "parent",
+            scope.as_ref(),
             scope.as_ref(),
             doc()
                 .set("id", id)
@@ -526,6 +550,7 @@ async fn on_update_restrict_blocks_on_middle_value_among_several_deduped_parents
         &resolver,
         "ic1",
         "child",
+            scope.as_ref(),
         scope.as_ref(),
         doc()
             .set("cid", 200)
@@ -540,6 +565,7 @@ async fn on_update_restrict_blocks_on_middle_value_among_several_deduped_parents
         &resolver,
         "ic2",
         "child",
+            scope.as_ref(),
         scope.as_ref(),
         doc()
             .set("cid", 201)
@@ -559,7 +585,7 @@ async fn on_update_restrict_blocks_on_middle_value_among_several_deduped_parents
     b.try_update(
         "upd_parents",
         write::update("parent")
-            .where_(filter::in_(scope.as_ref(), "id", [10_i64, 20_i64, 30_i64]).unwrap())
+            .where_(filter::in_(scope.as_ref(), "id", [10_i64, 20_i64, 30_i64])).unwrap())
             .set(doc().set("id", 999_i64).unwrap())
             .scoped(Rc::clone(&scope)),
     )
@@ -695,6 +721,8 @@ async fn on_update_noop_after_cache_warm_skips_child_table_resolve() {
         registry,
     };
 
+
+    let (scope, _) = make_scope(&inner, "parent", &["id", "name", "cid", "parent_id", "label"]).await;
     let (scope, _) = make_scope(
         &inner,
         "parent",
@@ -706,6 +734,7 @@ async fn on_update_noop_after_cache_warm_skips_child_table_resolve() {
         &inner,
         "ip",
         "parent",
+            scope.as_ref(),
         scope.as_ref(),
         doc().set("id", 5).unwrap().set("name", "P5").unwrap(),
     )
@@ -714,6 +743,7 @@ async fn on_update_noop_after_cache_warm_skips_child_table_resolve() {
         &inner,
         "ic",
         "child",
+            scope.as_ref(),
         scope.as_ref(),
         doc()
             .set("cid", 50)
@@ -740,7 +770,7 @@ async fn on_update_noop_after_cache_warm_skips_child_table_resolve() {
     warm.try_update(
         "warm",
         write::update("parent")
-            .where_(filter::eq(scope.as_ref(), "id", 5_i64).unwrap())
+            .where_(filter::eq(scope.as_ref(), "id", 5_i64)).unwrap())
             .set(doc().set("id", 6).unwrap())
             .scoped(Rc::clone(&scope)),
     )
@@ -764,7 +794,7 @@ async fn on_update_noop_after_cache_warm_skips_child_table_resolve() {
         b.try_update(
             "noop",
             write::update("parent")
-                .where_(filter::eq(scope.as_ref(), "id", 6_i64).unwrap())
+                .where_(filter::eq(scope.as_ref(), "id", 6_i64)).unwrap())
                 .set(doc().set("name", format!("renamed-{i}")).unwrap())
                 .scoped(Rc::clone(&scope)),
         )
@@ -819,6 +849,8 @@ async fn on_update_cascade_fires_correctly_after_cache_warmed_by_prior_noop() {
         registry,
     };
 
+
+    let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "cid", "parent_id", "label"]).await;
     let (scope, _) = make_scope(
         &resolver,
         "parent",
@@ -830,6 +862,7 @@ async fn on_update_cascade_fires_correctly_after_cache_warmed_by_prior_noop() {
         &resolver,
         "ip",
         "parent",
+            scope.as_ref(),
         scope.as_ref(),
         doc().set("id", 5).unwrap().set("name", "P5").unwrap(),
     )
@@ -838,6 +871,7 @@ async fn on_update_cascade_fires_correctly_after_cache_warmed_by_prior_noop() {
         &resolver,
         "ic",
         "child",
+            scope.as_ref(),
         scope.as_ref(),
         doc()
             .set("cid", 50)
@@ -857,7 +891,7 @@ async fn on_update_cascade_fires_correctly_after_cache_warmed_by_prior_noop() {
     warm.try_update(
         "warm",
         write::update("parent")
-            .where_(filter::eq(scope.as_ref(), "id", 5_i64).unwrap())
+            .where_(filter::eq(scope.as_ref(), "id", 5_i64)).unwrap())
             .set(doc().set("name", "still-P5").unwrap())
             .scoped(Rc::clone(&scope)),
     )
@@ -879,7 +913,7 @@ async fn on_update_cascade_fires_correctly_after_cache_warmed_by_prior_noop() {
     b.try_update(
         "upd_parent",
         write::update("parent")
-            .where_(filter::eq(scope.as_ref(), "id", 5_i64).unwrap())
+            .where_(filter::eq(scope.as_ref(), "id", 5_i64)).unwrap())
             .set(doc().set("id", 7).unwrap())
             .scoped(Rc::clone(&scope)),
     )

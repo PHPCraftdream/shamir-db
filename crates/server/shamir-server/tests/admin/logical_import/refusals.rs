@@ -246,7 +246,7 @@ fn duplicate_key_is_typed_refusal_before_publication_and_key_change_imports() {
         duplicate_error,
         LogicalImportError::DuplicateRecordKey { .. }
     ));
-    let message = duplicate_error.to_string();
+    let _message = duplicate_error.to_string();
     assert_no_leftovers(&root, &target);
 
     // The valid control differs from the duplicate artifact only at key[1].
@@ -335,7 +335,7 @@ fn out_of_order_key_is_typed_refusal_without_publication() {
         error,
         LogicalImportError::OutOfOrderRecordKey { .. }
     ));
-    let message = error.to_string();
+    let _message = error.to_string();
     assert_no_leftovers(&root, &target);
 }
 

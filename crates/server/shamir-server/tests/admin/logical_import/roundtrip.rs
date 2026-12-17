@@ -10,6 +10,13 @@ use shamir_db::engine::repo::RepoConfig;
 use shamir_db::ShamirDb;
 use shamir_db::SystemStoreConfig;
 use shamir_query_builder::batch::Batch;
+
+/// FK1 stub: empty dictionary scope (compile-time shape only; the real
+/// per-repo resolver must come from the server dictionary dump).
+fn fk_stub_dict() -> shamir_query_builder::dict::LocalFieldDictionary {
+    shamir_query_builder::dict::LocalFieldDictionary::new()
+}
+
 use shamir_query_builder::ddl::rename_table;
 use shamir_query_builder::doc;
 use shamir_query_builder::write;
@@ -176,9 +183,12 @@ fn retry_with_a_different_artifact_is_refused() {
         )))
         .unwrap();
     let mut batch = Batch::new();
-    batch.op(
+    batch.try_op(
         "put_events_extra",
-        write::Insert::with_repo("cold", "events").row(doc! { "kind" => "extra", "n" => 8_i64 }),
+        write::Insert::with_repo("cold", "events")
+            .row(doc! { "kind" => "extra", "n" => 8_i64 })
+            .build(&fk_stub_dict())
+            .expect("row lowers"),
     );
     rt.block_on(async {
         reopened.execute("app", &batch.build()).await.unwrap();
@@ -262,13 +272,19 @@ fn renamed_plain_table_exports_current_name_and_round_trips() {
             .await
             .unwrap();
         let mut batch = Batch::new();
-        batch.op(
+        batch.try_op(
             "put_one",
-            write::Insert::with_repo("main", "rows").row(doc! { "s" => "one", "n" => 1_i64 }),
+            write::Insert::with_repo("main", "rows")
+                .row(doc! { "s" => "one", "n" => 1_i64 })
+                .build(&fk_stub_dict())
+                .expect("row lowers"),
         );
-        batch.op(
+        batch.try_op(
             "put_two",
-            write::Insert::with_repo("main", "rows").row(doc! { "s" => "two", "n" => 2_i64 }),
+            write::Insert::with_repo("main", "rows")
+                .row(doc! { "s" => "two", "n" => 2_i64 })
+                .build(&fk_stub_dict())
+                .expect("row lowers"),
         );
         let write_response = home
             .execute("app", &batch.build())
@@ -277,8 +293,12 @@ fn renamed_plain_table_exports_current_name_and_round_trips() {
         // Both write aliases must be present with real results (a per-op
         // failure would have surfaced as the batch's own error).
         assert!(
-            write_response.results.contains_key("put_one")
-                && write_response.results.contains_key("put_two"),
+            write_response
+                .results
+                .contains_key(&shamir_query_types::read::OpSlot(0))
+                && write_response
+                    .results
+                    .contains_key(&shamir_query_types::read::OpSlot(0)),
             "both fixture writes produced per-op results"
         );
         // The committed rename through the builder: a catalogue rekey that

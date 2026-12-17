@@ -176,7 +176,7 @@ impl StateCommand {
                     .map(|_| ())
                     .map_err(|_| ShellError::InvalidRecordId)?;
                 // The §B.6 scope fence: exactly 32 hex digits → 16 bytes.
-                parse_scope_hex(scope)
+                parse_scope_hex(scope).map(|_| ())
             }
             _ => Ok(()),
         }
@@ -500,7 +500,7 @@ pub(in crate::shell) fn project_count(result: &QueryResult) -> Result<Value, She
     let QueryValue::Int(count) = fields.get("count").ok_or(ShellError::Server)? else {
         return Err(ShellError::Server);
     };
-    if count < 0 {
+    if *count < 0 {
         return Err(ShellError::Server);
     }
     let count_path = match &result.stats {

@@ -254,7 +254,8 @@ async fn create_user_routes_through_port_to_real_directory() {
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = exec_batch(&handler, &session, &req).await;
     assert!(
-        resp.results.contains_key("u"),
+        resp.results
+            .contains_key(&shamir_query_types::read::OpSlot(0)),
         "batch should have result 'u'"
     );
 
@@ -299,7 +300,9 @@ async fn drop_user_routes_through_port_and_removes_from_directory() {
     );
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = exec_batch(&handler, &session, &req).await;
-    assert!(resp.results.contains_key("d"));
+    assert!(resp
+        .results
+        .contains_key(&shamir_query_types::read::OpSlot(0)));
 
     // The directory must reflect the removal.
     assert!(
@@ -366,7 +369,9 @@ async fn grant_role_routes_through_port_to_real_directory() {
     );
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = exec_batch(&handler, &session, &req).await;
-    assert!(resp.results.contains_key("g"));
+    assert!(resp
+        .results
+        .contains_key(&shamir_query_types::read::OpSlot(0)));
 
     // The directory must reflect the granted role.
     let state = user_dir.state_by_user_id(&uid).unwrap();
@@ -414,7 +419,9 @@ async fn revoke_role_routes_through_port_to_real_directory() {
     );
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = exec_batch(&handler, &session, &req).await;
-    assert!(resp.results.contains_key("r"));
+    assert!(resp
+        .results
+        .contains_key(&shamir_query_types::read::OpSlot(0)));
 
     // The directory must reflect the revoked role.
     let state = user_dir.state_by_user_id(&uid).unwrap();
@@ -480,7 +487,7 @@ async fn list_users_reflects_resolver_data() {
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = exec_batch(&handler, &session, &req).await;
 
-    let rec = resp.results["list"]
+    let rec = resp.results[&shamir_query_types::read::OpSlot(0)]
         .records
         .first()
         .expect("list result has a record");
@@ -795,7 +802,9 @@ async fn scoped_user_has_database_field_in_directory() {
     );
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = exec_batch(&handler, &session, &req).await;
-    assert!(resp.results.contains_key("u"));
+    assert!(resp
+        .results
+        .contains_key(&shamir_query_types::read::OpSlot(0)));
 
     // The directory record must carry the `database` scope.
     let uid = user_dir.user_id("scoped_erin").expect("user exists");

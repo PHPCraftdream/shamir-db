@@ -1,4 +1,5 @@
 use std::rc::Rc;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use shamir_query_builder::batch::Batch;
@@ -7,11 +8,12 @@ use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
 use shamir_query_types::admin::FkAction;
 use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::OpSlot;
 use shamir_types::access::Actor;
 use shamir_types::types::value::QueryValue;
 
 use super::support::{
-    bind_fk_validator, insert_row, make_scope, read_field_all, read_first_field, FkTestResolver,
+    , FkTestResolver, bind_fk_validator, insert_row, make_scope, read_field_all, read_first_field,
 };
 use crate::db_instance::db_instance::DbInstance;
 use crate::query::batch::execute_batch_unchecked as execute_batch;
@@ -72,6 +74,8 @@ async fn on_update_cascade_two_child_tables_same_ref_field() {
         registry,
     };
 
+
+    let (scope, _) = make_scope(&resolver, "users", &["id", "name", "oid", "user_id", "total", "sid", "token"]).await;
     let (scope, _) = make_scope(
         &resolver,
         "users",
@@ -83,6 +87,7 @@ async fn on_update_cascade_two_child_tables_same_ref_field() {
         &resolver,
         "iu",
         "users",
+            scope.as_ref(),
         scope.as_ref(),
         doc().set("id", 5).unwrap().set("name", "alice").unwrap(),
     )
@@ -91,6 +96,7 @@ async fn on_update_cascade_two_child_tables_same_ref_field() {
         &resolver,
         "io",
         "orders",
+            scope.as_ref(),
         scope.as_ref(),
         doc()
             .set("oid", 1)
@@ -105,6 +111,7 @@ async fn on_update_cascade_two_child_tables_same_ref_field() {
         &resolver,
         "is",
         "sessions",
+            scope.as_ref(),
         scope.as_ref(),
         doc()
             .set("sid", 1)
@@ -122,7 +129,7 @@ async fn on_update_cascade_two_child_tables_same_ref_field() {
     b.try_update(
         "upd_user",
         write::update("users")
-            .where_(filter::eq(scope.as_ref(), "id", 5_i64).unwrap())
+            .where_(filter::eq(scope.as_ref(), "id", 5_i64)).unwrap())
             .set(doc().set("id", 7).unwrap())
             .scoped(Rc::clone(&scope)),
     )
@@ -196,6 +203,8 @@ async fn on_update_cascade_two_fk_fields_same_ref_field() {
         registry,
     };
 
+
+    let (scope, _) = make_scope(&resolver, "users", &["id", "name", "mid", "sender_id", "receiver_id", "body"]).await;
     let (scope, _) = make_scope(
         &resolver,
         "users",
@@ -208,6 +217,7 @@ async fn on_update_cascade_two_fk_fields_same_ref_field() {
         &resolver,
         "iu",
         "users",
+            scope.as_ref(),
         scope.as_ref(),
         doc().set("id", 5).unwrap().set("name", "alice").unwrap(),
     )
@@ -216,6 +226,7 @@ async fn on_update_cascade_two_fk_fields_same_ref_field() {
         &resolver,
         "im",
         "messages",
+            scope.as_ref(),
         scope.as_ref(),
         doc()
             .set("mid", 1)
@@ -235,7 +246,7 @@ async fn on_update_cascade_two_fk_fields_same_ref_field() {
     b.try_update(
         "upd_user",
         write::update("users")
-            .where_(filter::eq(scope.as_ref(), "id", 5_i64).unwrap())
+            .where_(filter::eq(scope.as_ref(), "id", 5_i64)).unwrap())
             .set(doc().set("id", 7).unwrap())
             .scoped(Rc::clone(&scope)),
     )
@@ -309,6 +320,8 @@ async fn on_update_restrict_fires_even_when_sharing_ref_field_with_cascade() {
         registry,
     };
 
+
+    let (scope, _) = make_scope(&resolver, "users", &["id", "name", "rid", "user_id", "note"]).await;
     let (scope, _) = make_scope(
         &resolver,
         "users",
@@ -320,6 +333,7 @@ async fn on_update_restrict_fires_even_when_sharing_ref_field_with_cascade() {
         &resolver,
         "iu",
         "users",
+            scope.as_ref(),
         scope.as_ref(),
         doc().set("id", 5).unwrap().set("name", "alice").unwrap(),
     )
@@ -329,6 +343,7 @@ async fn on_update_restrict_fires_even_when_sharing_ref_field_with_cascade() {
         &resolver,
         "irc",
         "restrict_child",
+            scope.as_ref(),
         scope.as_ref(),
         doc()
             .set("rid", 1)
@@ -346,7 +361,7 @@ async fn on_update_restrict_fires_even_when_sharing_ref_field_with_cascade() {
     b.try_update(
         "upd_user",
         write::update("users")
-            .where_(filter::eq(scope.as_ref(), "id", 5_i64).unwrap())
+            .where_(filter::eq(scope.as_ref(), "id", 5_i64)).unwrap())
             .set(doc().set("id", 7).unwrap())
             .scoped(Rc::clone(&scope)),
     )
@@ -409,12 +424,15 @@ async fn on_update_cascade_single_fk_non_regression() {
         registry,
     };
 
+
+    let (scope, _) = make_scope(&resolver, "users", &["id", "name", "oid", "user_id", "v"]).await;
     let (scope, _) = make_scope(&resolver, "users", &["id", "name", "oid", "user_id", "v"]).await;
 
     insert_row(
         &resolver,
         "iu1",
         "users",
+            scope.as_ref(),
         scope.as_ref(),
         doc().set("id", 5).unwrap().set("name", "alice").unwrap(),
     )
@@ -423,6 +441,7 @@ async fn on_update_cascade_single_fk_non_regression() {
         &resolver,
         "iu2",
         "users",
+            scope.as_ref(),
         scope.as_ref(),
         doc().set("id", 6).unwrap().set("name", "bob").unwrap(),
     )
@@ -432,6 +451,7 @@ async fn on_update_cascade_single_fk_non_regression() {
         &resolver,
         "io1",
         "orders",
+            scope.as_ref(),
         scope.as_ref(),
         doc()
             .set("oid", 1)
@@ -446,6 +466,7 @@ async fn on_update_cascade_single_fk_non_regression() {
         &resolver,
         "io2",
         "orders",
+            scope.as_ref(),
         scope.as_ref(),
         doc()
             .set("oid", 2)
@@ -463,7 +484,7 @@ async fn on_update_cascade_single_fk_non_regression() {
     b.try_update(
         "upd_user",
         write::update("users")
-            .where_(filter::eq(scope.as_ref(), "id", 5_i64).unwrap())
+            .where_(filter::eq(scope.as_ref(), "id", 5_i64)).unwrap())
             .set(doc().set("id", 7).unwrap())
             .scoped(Rc::clone(&scope)),
     )
@@ -526,6 +547,8 @@ async fn on_update_cascade_int_parent_f64_child_coercion() {
         registry,
     };
 
+
+    let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "cid", "parent_id", "label"]).await;
     let (scope, _) = make_scope(
         &resolver,
         "parent",
@@ -538,6 +561,7 @@ async fn on_update_cascade_int_parent_f64_child_coercion() {
         &resolver,
         "ip",
         "parent",
+            scope.as_ref(),
         scope.as_ref(),
         doc().set("id", 5_i64).unwrap().set("name", "P5").unwrap(),
     )
@@ -546,6 +570,7 @@ async fn on_update_cascade_int_parent_f64_child_coercion() {
         &resolver,
         "ic",
         "child",
+            scope.as_ref(),
         scope.as_ref(),
         doc()
             .set("cid", 50_i64)
@@ -564,7 +589,7 @@ async fn on_update_cascade_int_parent_f64_child_coercion() {
     b.try_update(
         "upd_parent",
         write::update("parent")
-            .where_(filter::eq(scope.as_ref(), "id", 5_i64).unwrap())
+            .where_(filter::eq(scope.as_ref(), "id", 5_i64)).unwrap())
             .set(doc().set("id", 7_i64).unwrap())
             .scoped(Rc::clone(&scope)),
     )

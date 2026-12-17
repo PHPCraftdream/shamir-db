@@ -1,4 +1,5 @@
 use std::rc::Rc;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use shamir_query_builder::batch::Batch;
@@ -6,13 +7,16 @@ use shamir_query_builder::filter;
 use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
 use shamir_query_types::admin::FkAction;
+use shamir_query_types::read::OpSlot;
 use shamir_query_types::read::IdPath;
 use shamir_types::access::Actor;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
 use smallvec::smallvec;
 
-use super::support::{insert_row, intern_field_ids, make_scope, read_field_all, FkTestResolver};
+use super::support::{
+    FkTestResolver, insert_row, intern_field_ids, make_scope, read_field_all,
+};
 use crate::db_instance::db_instance::DbInstance;
 use crate::query::batch::execute_batch_unchecked as execute_batch;
 use crate::repo::repo_types::BoxRepoFactory;
@@ -97,6 +101,8 @@ async fn self_ref_on_update_cascade_rekeys_subordinates() {
         registry,
     };
 
+
+    let (scope, _) = make_scope(&resolver, "employees", &["id", "name", "manager_id"]).await;
     let (scope, _) = make_scope(&resolver, "employees", &["id", "name", "manager_id"]).await;
 
     // CEO(id=10), Sub1(manager_id=10), Sub2(manager_id=10).
@@ -104,6 +110,7 @@ async fn self_ref_on_update_cascade_rekeys_subordinates() {
         &resolver,
         "i1",
         "employees",
+            scope.as_ref(),
         scope.as_ref(),
         doc()
             .set("id", 10_i64)
@@ -118,6 +125,7 @@ async fn self_ref_on_update_cascade_rekeys_subordinates() {
         &resolver,
         "i2",
         "employees",
+            scope.as_ref(),
         scope.as_ref(),
         doc()
             .set("id", 20_i64)
@@ -132,6 +140,7 @@ async fn self_ref_on_update_cascade_rekeys_subordinates() {
         &resolver,
         "i3",
         "employees",
+            scope.as_ref(),
         scope.as_ref(),
         doc()
             .set("id", 30_i64)
@@ -149,7 +158,7 @@ async fn self_ref_on_update_cascade_rekeys_subordinates() {
     b.try_update(
         "upd",
         write::update("employees")
-            .where_(filter::eq(scope.as_ref(), "id", 10_i64).unwrap())
+            .where_(filter::eq(scope.as_ref(), "id", 10_i64)).unwrap())
             .set(doc().set("id", 77_i64).unwrap())
             .scoped(Rc::clone(&scope)),
     )
@@ -195,12 +204,15 @@ async fn self_ref_on_update_restrict_blocks_rekey() {
         registry,
     };
 
+
+    let (scope, _) = make_scope(&resolver, "employees", &["id", "name", "manager_id"]).await;
     let (scope, _) = make_scope(&resolver, "employees", &["id", "name", "manager_id"]).await;
 
     insert_row(
         &resolver,
         "i1",
         "employees",
+            scope.as_ref(),
         scope.as_ref(),
         doc()
             .set("id", 10_i64)
@@ -215,6 +227,7 @@ async fn self_ref_on_update_restrict_blocks_rekey() {
         &resolver,
         "i2",
         "employees",
+            scope.as_ref(),
         scope.as_ref(),
         doc()
             .set("id", 20_i64)
@@ -232,7 +245,7 @@ async fn self_ref_on_update_restrict_blocks_rekey() {
     b.try_update(
         "upd",
         write::update("employees")
-            .where_(filter::eq(scope.as_ref(), "id", 10_i64).unwrap())
+            .where_(filter::eq(scope.as_ref(), "id", 10_i64)).unwrap())
             .set(doc().set("id", 77_i64).unwrap())
             .scoped(Rc::clone(&scope)),
     )
@@ -285,12 +298,15 @@ async fn self_ref_on_update_set_null_nulls_subordinates() {
         registry,
     };
 
+
+    let (scope, _) = make_scope(&resolver, "employees", &["id", "name", "manager_id"]).await;
     let (scope, _) = make_scope(&resolver, "employees", &["id", "name", "manager_id"]).await;
 
     insert_row(
         &resolver,
         "i1",
         "employees",
+            scope.as_ref(),
         scope.as_ref(),
         doc()
             .set("id", 10_i64)
@@ -305,6 +321,7 @@ async fn self_ref_on_update_set_null_nulls_subordinates() {
         &resolver,
         "i2",
         "employees",
+            scope.as_ref(),
         scope.as_ref(),
         doc()
             .set("id", 20_i64)
@@ -322,7 +339,7 @@ async fn self_ref_on_update_set_null_nulls_subordinates() {
     b.try_update(
         "upd",
         write::update("employees")
-            .where_(filter::eq(scope.as_ref(), "id", 10_i64).unwrap())
+            .where_(filter::eq(scope.as_ref(), "id", 10_i64)).unwrap())
             .set(doc().set("id", 77_i64).unwrap())
             .scoped(Rc::clone(&scope)),
     )
@@ -370,12 +387,15 @@ async fn self_ref_on_update_self_loop_overlapping_parent_and_child() {
         registry,
     };
 
+
+    let (scope, _) = make_scope(&resolver, "employees", &["id", "name", "manager_id"]).await;
     let (scope, _) = make_scope(&resolver, "employees", &["id", "name", "manager_id"]).await;
 
     insert_row(
         &resolver,
         "i1",
         "employees",
+            scope.as_ref(),
         scope.as_ref(),
         doc()
             .set("id", 10_i64)
@@ -390,6 +410,7 @@ async fn self_ref_on_update_self_loop_overlapping_parent_and_child() {
         &resolver,
         "i2",
         "employees",
+            scope.as_ref(),
         scope.as_ref(),
         doc()
             .set("id", 20_i64)
@@ -404,6 +425,7 @@ async fn self_ref_on_update_self_loop_overlapping_parent_and_child() {
         &resolver,
         "i3",
         "employees",
+            scope.as_ref(),
         scope.as_ref(),
         doc()
             .set("id", 30_i64)
@@ -421,7 +443,7 @@ async fn self_ref_on_update_self_loop_overlapping_parent_and_child() {
     b.try_update(
         "upd",
         write::update("employees")
-            .where_(filter::in_(scope.as_ref(), "id", [10_i64, 20_i64]).unwrap())
+            .where_(filter::in_(scope.as_ref(), "id", [10_i64, 20_i64])).unwrap())
             .set(doc().set("id", 99_i64).unwrap())
             .scoped(Rc::clone(&scope)),
     )

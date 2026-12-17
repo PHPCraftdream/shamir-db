@@ -106,7 +106,6 @@ fn create_catalogue_group(fixture: &ShellFixture, name: &str) -> u64 {
             .build()
             .expect("typed create-group builder");
         let mut batch = Batch::new();
-        batch.id("mk_access_group");
         batch.create_group("mkgroup", op);
         let response = timeout(BOUND, client.execute(ROUTING_DB, batch.build()))
             .await
@@ -366,7 +365,6 @@ fn signed_chmod_over_the_wire_is_accepted_and_a_wrong_tag_is_refused() {
             .sign(&key, ROUTING_DB)
             .expect("signed chmod op");
         let mut batch = Batch::new();
-        batch.id("wire_chmod_signed");
         batch.op("chmod", signed);
         let response = timeout(BOUND, client.execute(ROUTING_DB, batch.build()))
             .await
@@ -393,7 +391,6 @@ fn signed_chmod_over_the_wire_is_accepted_and_a_wrong_tag_is_refused() {
             .build()
             .expect("typed chmod with a placeholder tag");
         let mut batch = Batch::new();
-        batch.id("wire_chmod_wrong_tag");
         batch.op("chmod", wrong);
         let wrong_code = execute_code(&client, batch.build()).await;
 
@@ -403,7 +400,6 @@ fn signed_chmod_over_the_wire_is_accepted_and_a_wrong_tag_is_refused() {
             .sign(&key, ROUTING_DB)
             .expect("signed chmod op for an unknown target");
         let mut batch = Batch::new();
-        batch.id("wire_chmod_unknown_target");
         batch.op("chmod", unknown);
         let unknown_code = execute_code(&client, batch.build()).await;
 
@@ -494,7 +490,6 @@ fn signed_chown_and_chgrp_are_required_and_unknown_targets_are_refused() {
             .sign(&key, ROUTING_DB)
             .expect("signed chown op");
         let mut batch = Batch::new();
-        batch.id("wire_chown_signed");
         batch.op("chown", signed_chown);
         timeout(BOUND, client.execute(ROUTING_DB, batch.build()))
             .await
@@ -505,7 +500,6 @@ fn signed_chown_and_chgrp_are_required_and_unknown_targets_are_refused() {
         // builder refuses to build without a tag, so a placeholder is attached
         // and then cleared (the shape `permission_e2e/common.rs` uses).
         let mut batch = Batch::new();
-        batch.id("wire_chown_no_tag");
         batch.op(
             "chown",
             without_tag(
@@ -519,7 +513,6 @@ fn signed_chown_and_chgrp_are_required_and_unknown_targets_are_refused() {
 
         // 3. chown with a wrong tag: tag verification refuses it.
         let mut batch = Batch::new();
-        batch.id("wire_chown_wrong_tag");
         batch.op(
             "chown",
             ddl::chown(resource.clone(), other_owner_id)
@@ -531,7 +524,6 @@ fn signed_chown_and_chgrp_are_required_and_unknown_targets_are_refused() {
 
         // 4. correctly signed chown for an UNKNOWN target.
         let mut batch = Batch::new();
-        batch.id("wire_chown_unknown_target");
         batch.op(
             "chown",
             ddl::chown(
@@ -548,7 +540,6 @@ fn signed_chown_and_chgrp_are_required_and_unknown_targets_are_refused() {
             .sign(&key, ROUTING_DB)
             .expect("signed chgrp op");
         let mut batch = Batch::new();
-        batch.id("wire_chgrp_signed");
         batch.op("chgrp", signed_chgrp);
         timeout(BOUND, client.execute(ROUTING_DB, batch.build()))
             .await
@@ -557,7 +548,6 @@ fn signed_chown_and_chgrp_are_required_and_unknown_targets_are_refused() {
 
         // 6. chgrp with the tag stripped.
         let mut batch = Batch::new();
-        batch.id("wire_chgrp_no_tag");
         batch.op(
             "chgrp",
             without_tag(
@@ -571,7 +561,6 @@ fn signed_chown_and_chgrp_are_required_and_unknown_targets_are_refused() {
 
         // 7. chgrp with a wrong tag.
         let mut batch = Batch::new();
-        batch.id("wire_chgrp_wrong_tag");
         batch.op(
             "chgrp",
             ddl::chgrp(resource, None)

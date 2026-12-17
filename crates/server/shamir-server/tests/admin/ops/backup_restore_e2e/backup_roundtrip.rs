@@ -117,7 +117,7 @@ async fn backup_then_restore_recovers_data() {
         DbResponse::Batch { response } => {
             let rd = response
                 .results
-                .get("rd")
+                .get(&shamir_query_types::read::OpSlot(0))
                 .expect("rd alias must exist after restore");
             assert_eq!(
                 rd.records.len(),

@@ -173,7 +173,6 @@ pub(super) fn insert_rows(fixture: &ShellFixture, rows: usize) -> Vec<String> {
         .expect("seed connect hang bound")
         .expect("seed verified TLS connect");
         let mut batch = Batch::new();
-        batch.id("state_data_seed");
         batch.insert(
             "ins",
             shamir_query_builder::write::Insert::with_repo(REPO_NAME, PLAIN_TABLE).rows(
@@ -188,7 +187,7 @@ pub(super) fn insert_rows(fixture: &ShellFixture, rows: usize) -> Vec<String> {
             .expect("seed insert executes");
         let result = response
             .results
-            .get("ins")
+            .get(&shamir_query_types::read::OpSlot(0))
             .expect("insert result alias present");
         // ORACLE: the server serialises a write-result row as a msgpack map
         // carrying the storage id under `_id` (Base58 string), and the client
@@ -230,7 +229,6 @@ pub(super) fn insert_distinct_pair(fixture: &ShellFixture) -> (String, String) {
         .expect("distinct-pair connect hang bound")
         .expect("distinct-pair verified TLS connect");
         let mut batch = Batch::new();
-        batch.id("state_data_distinct_pair");
         batch.insert(
             "ins",
             shamir_query_builder::write::Insert::with_repo(REPO_NAME, PLAIN_TABLE).rows([
@@ -244,7 +242,7 @@ pub(super) fn insert_distinct_pair(fixture: &ShellFixture) -> (String, String) {
             .expect("distinct-pair insert executes");
         let result = response
             .results
-            .get("ins")
+            .get(&shamir_query_types::read::OpSlot(0))
             .expect("insert result alias present");
         // ORACLE: same decode path as `insert_rows` — the server serialises
         // a write-result row as a msgpack map carrying the storage id under
@@ -292,7 +290,6 @@ pub(super) fn insert_doc(fixture: &ShellFixture, field: &str, value: &str) -> St
         fields.insert(String::from("n"), QueryValue::Int(0));
         fields.insert(field, QueryValue::Str(value.to_string()));
         let mut batch = Batch::new();
-        batch.id("state_data_hostile_doc");
         batch.insert(
             "ins",
             shamir_query_builder::write::Insert::with_repo(REPO_NAME, PLAIN_TABLE)
@@ -304,7 +301,7 @@ pub(super) fn insert_doc(fixture: &ShellFixture, field: &str, value: &str) -> St
             .expect("hostile-doc insert executes");
         let result = response
             .results
-            .get("ins")
+            .get(&shamir_query_types::read::OpSlot(0))
             .expect("insert result alias present");
         let [record] = result.records.as_slice() else {
             panic!("hostile-doc insert did not echo one inserted row");
