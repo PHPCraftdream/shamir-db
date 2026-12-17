@@ -51,7 +51,7 @@ async fn fixture(root: &Path, clean: bool) -> (u64, Vec<(Vec<u8>, Vec<u8>)>, Cha
     let repo = source.get_db("app").unwrap().get_repo("main").unwrap();
     let table = repo.get_table("rows").await.unwrap();
     let interner = table.interner_for_test().get().await.unwrap();
-    let row_map = shamir_db::types::common::new_map();
+    let mut row_map = shamir_db::types::common::new_map();
     row_map.insert(
         "name".to_string(),
         shamir_db::types::value::QueryValue::from("committed"),
@@ -72,7 +72,7 @@ async fn fixture(root: &Path, clean: bool) -> (u64, Vec<(Vec<u8>, Vec<u8>)>, Cha
     let delete_version = mvcc.delete_versioned_no_wait(deleted).await.unwrap();
     assert_eq!((put_version, delete_put_version, delete_version), (1, 2, 3));
     // Stage a genuine transaction and abort by the documented RAII contract.
-    let aborted_map = shamir_db::types::common::new_map();
+    let mut aborted_map = shamir_db::types::common::new_map();
     aborted_map.insert(
         "name".to_string(),
         shamir_db::types::value::QueryValue::from("aborted"),
