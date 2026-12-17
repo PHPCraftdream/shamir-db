@@ -24,6 +24,7 @@ fn setting_map(owner: i64, mode: i64) -> QueryValue {
     QueryValue::Map(map)
 }
 
+#[test]
 fn identity_projection_contains_names_not_credentials_or_admin_roles() {
     let root = tempfile::tempdir().unwrap();
     let directory = FjallUserDirectory::open(root.path().join("users")).unwrap();

@@ -26,6 +26,7 @@ use crate::db_handler::subscribe_handler::{
     ActivationRequest, CohortSelector,
 };
 use crate::db_handler::tests::handlers::subscribe_handler_tests::sub_db_with_cap;
+use crate::engine::subscriptions::core::payload::dval_from_query_value;
 use crate::subscriptions::SubscriptionRegistry;
 
 use super::projected_reply_walk::{
@@ -199,30 +200,24 @@ async fn projected_reply_decodes_to_its_full_extent_with_checked_slots() {
     let mut response = response_with_results(vec![
         (
             "s",
-            Some(QueryResultValue::Call(
-                crate::engine::subscriptions::core::payload::dval_from_query_value(
-                    &legacy_grant_marker(),
-                    None,
-                ),
-            )),
+            Some(QueryResultValue::Call(dval_from_query_value(
+                &legacy_grant_marker(),
+                None,
+            ))),
         ),
         (
             "u",
-            Some(QueryResultValue::Call(
-                crate::engine::subscriptions::core::payload::dval_from_query_value(
-                    &legacy_unsub_marker(),
-                    None,
-                ),
-            )),
+            Some(QueryResultValue::Call(dval_from_query_value(
+                &legacy_unsub_marker(),
+                None,
+            ))),
         ),
         (
             "o",
-            Some(QueryResultValue::Call(
-                crate::engine::subscriptions::core::payload::dval_from_query_value(
-                    &QueryValue::Str("ordinary content".into()),
-                    None,
-                ),
-            )),
+            Some(QueryResultValue::Call(dval_from_query_value(
+                &QueryValue::Str("ordinary content".into()),
+                None,
+            ))),
         ),
     ]);
     let mut activation = activate_subscriptions(

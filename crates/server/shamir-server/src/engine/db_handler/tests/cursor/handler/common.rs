@@ -69,22 +69,6 @@ pub(super) async fn repo_scope(
     (Rc::new(dict), scope)
 }
 
-/// The 16-byte dictionary-incarnation fence for `app.main`, read the public
-/// way (`repo_scope` above). Used by the wire builders (`create_cursor`,
-/// `get_record`) that take the incarnation bytes directly.
-pub(super) async fn main_incarnation(shamir: &ShamirDb) -> [u8; 16] {
-    let db = shamir.get_db("app").expect("db exists");
-    let repo = db.get_repo("main").expect("repo exists");
-    let permit = repo.write_domain().admit().await.expect("write admission");
-    let fence = repo
-        .dictionary_incarnation_admitted(&permit)
-        .await
-        .expect("dictionary fence");
-    let mut out = [0u8; 16];
-    out.copy_from_slice(&fence.incarnation[..16]);
-    out
-}
-
 /// Build a ReadQuery over `app.main.items` ordered by the given textual
 /// fields, all lowered through the repo's live dictionary (field-ID wire).
 pub(super) async fn ordered_query(handler: &ShamirDbHandler, fields: &[&str]) -> ReadQuery {

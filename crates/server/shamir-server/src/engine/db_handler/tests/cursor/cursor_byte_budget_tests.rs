@@ -877,7 +877,7 @@ async fn register_failure_does_not_leak_stale_cursor_page_bytes() {
 
     match &resp2 {
         DbResponse::Error { fault } => {
-            let (code, _message) = crate::db_handler::db_fault_parts(&fault);
+            let (code, _message) = crate::db_handler::db_fault_parts(fault);
             assert_eq!(
                 code, "invalid_request",
                 "expected cursor_limit_exceeded, got error code {code:?}"

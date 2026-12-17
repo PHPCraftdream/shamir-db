@@ -147,7 +147,8 @@ async fn wire_matrix_public_client_crud_and_typed_values() {
         .try_delete(
             "remove",
             delete("items").where_(
-                shamir_client::builder::filter::eq(dict.as_ref(), "sku", "a5-row").expect("filter build"),
+                shamir_client::builder::filter::eq(dict.as_ref(), "sku", "a5-row")
+                    .expect("filter build"),
             ),
         )
         .expect("delete builder");

@@ -26,6 +26,7 @@ use crate::db_handler::subscribe_handler::{
     activate_subscriptions, ActivationRequest, CohortSelector,
 };
 use crate::db_handler::tests::handlers::subscribe_handler_tests::sub_db_with_cap;
+use crate::engine::subscriptions::core::payload::dval_from_query_value;
 use crate::subscriptions::SubscriptionRegistry;
 
 use super::projected_reply_walk::remap_slots;
@@ -68,7 +69,7 @@ fn response_with_results(entries: Vec<(&str, Option<QueryResultValue>)>) -> Batc
 /// `Call(DVal::Map)` whose keys are repo-intered field ids (the production
 /// marker shape).
 async fn marker_without_sub(db: &ShamirDb) -> QueryResultValue {
-    let interner = repo_interview(&db).await;
+    let interner = repo_interview(db).await;
     let mut map = shamir_collections::new_map();
     for (name, value) in [
         ("subscription_grant", QueryValue::Bool(true)),
@@ -76,13 +77,7 @@ async fn marker_without_sub(db: &ShamirDb) -> QueryResultValue {
     ] {
         let key = interner.get_ind(name).expect("marker field interned");
         let field = FieldId::new(key.id()).expect("nonzero field id");
-        map.insert(
-            field,
-            crate::engine::subscriptions::core::payload::dval_from_query_value(
-                &value,
-                Some(&interner),
-            ),
-        );
+        map.insert(field, dval_from_query_value(&value, Some(&interner)));
     }
     QueryResultValue::Call(DVal::Map(map))
 }

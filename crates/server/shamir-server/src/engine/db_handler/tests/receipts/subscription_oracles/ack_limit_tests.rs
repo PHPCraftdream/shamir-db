@@ -33,6 +33,7 @@ use crate::db_handler::subscribe_handler::{
     ActivationRequest, CohortSelector,
 };
 use crate::db_handler::tests::handlers::subscribe_handler_tests::sub_db_with_cap;
+use crate::engine::subscriptions::core::payload::dval_from_query_value;
 
 use super::projected_reply_walk::remap_slots;
 use crate::subscriptions::SubscriptionRegistry;
@@ -104,13 +105,7 @@ fn response_with_results(entries: Vec<(&str, Option<QueryValue>)>) -> BatchRespo
         results.insert(
             alias.to_string(),
             QueryResult {
-                value: value.map(|v| {
-                    QueryResultValue::Call(
-                        crate::engine::subscriptions::core::payload::dval_from_query_value(
-                            &v, None,
-                        ),
-                    )
-                }),
+                value: value.map(|v| QueryResultValue::Call(dval_from_query_value(&v, None))),
                 ..Default::default()
             },
         );

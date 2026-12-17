@@ -549,12 +549,3 @@ async fn upfront_reserve_blocks_second_execution_before_it_completes_alt_size() 
     drop(guard2);
     assert_eq!(budget.used(), 0);
 }
-
-fn test_dict(fields: &[&str]) -> LocalFieldDictionary {
-    let mut dict = LocalFieldDictionary::new();
-    for (i, field) in fields.iter().enumerate() {
-        dict.touch(field, FieldId::new(i as u64 + 1).expect("nonzero field id"))
-            .expect("dictionary touch");
-    }
-    dict
-}

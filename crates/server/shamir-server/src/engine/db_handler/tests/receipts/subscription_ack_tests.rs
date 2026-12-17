@@ -22,6 +22,7 @@ use shamir_query_types::TableRef;
 
 use crate::byte_budget::run_with_guard_slot;
 use crate::db_handler::config::QueryLimitsCap;
+use crate::engine::subscriptions::core::payload::dval_from_query_value;
 use shamir_collections::TMap;
 use shamir_db::types::common::new_map;
 use shamir_db::types::value::QueryValue;
@@ -119,13 +120,7 @@ fn response_with_results(entries: Vec<(&str, Option<QueryValue>)>) -> BatchRespo
         results.insert(
             alias.to_string(),
             QueryResult {
-                value: value.map(|v| {
-                    QueryResultValue::Call(
-                        crate::engine::subscriptions::core::payload::dval_from_query_value(
-                            &v, None,
-                        ),
-                    )
-                }),
+                value: value.map(|v| QueryResultValue::Call(dval_from_query_value(&v, None))),
                 ..Default::default()
             },
         );

@@ -409,7 +409,7 @@ fn projected_grant_sub(resp: &BatchResponse) -> u64 {
     else {
         panic!("subscribe value projection missing: {:?}", result.value);
     };
-    assert_eq!(grant.subscription_grant, true);
+    assert!(grant.subscription_grant);
     assert_eq!(grant.sources_count, 1);
     grant.sub.expect("projected subscription id")
 }

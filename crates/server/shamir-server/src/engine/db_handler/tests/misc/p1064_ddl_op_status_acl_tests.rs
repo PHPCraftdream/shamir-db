@@ -215,14 +215,14 @@ async fn get_ddl_op_status_unauthorized_response_indistinguishable_from_unknown_
 
     let real_code = match &real_resp {
         DbResponse::Error { fault } => {
-            let (code, _message) = crate::db_handler::db_fault_parts(&fault);
+            let (code, _message) = crate::db_handler::db_fault_parts(fault);
             code.clone()
         }
         other => panic!("expected access_denied for the real op_id, got {other:?}"),
     };
     let fake_code = match &fake_resp {
         DbResponse::Error { fault } => {
-            let (code, _) = crate::db_handler::db_fault_parts(&fault);
+            let (code, _) = crate::db_handler::db_fault_parts(fault);
             code.clone()
         }
         other => panic!("expected access_denied for the fake op_id, got {other:?}"),
