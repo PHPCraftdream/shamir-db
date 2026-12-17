@@ -165,13 +165,20 @@ async fn read_collecting_aggregate_reports_corrupt_record() {
 
     let query = ReadQuery::new("corrupt")
         .select(Select {
-            items: vec![SelectItem::Aggregate {
-                func: AggFunc::Count,
-                field: AggregateField::All,
-                input: None,
-                alias: OutputSlot(0),
-                distinct: false,
-            }],
+            items: vec![
+                // Slot 0 is the group key; the aggregate takes slot 1.
+                SelectItem::Field {
+                    path: field_target(interner, "city"),
+                    alias: OutputSlot(0),
+                },
+                SelectItem::Aggregate {
+                    func: AggFunc::Count,
+                    field: AggregateField::All,
+                    input: None,
+                    alias: OutputSlot(1),
+                    distinct: false,
+                },
+            ],
             distinct: false,
         })
         .group_by(GroupBy {

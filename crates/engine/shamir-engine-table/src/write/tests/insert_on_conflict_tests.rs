@@ -37,6 +37,23 @@ async fn scope_of(tbl: &TableManager) -> TblScope<'_> {
     }
 }
 
+/// Tx scope: resolves spellings through the tx's layered interner —
+/// base dictionary first, then the tx overlay, touching NEW names into
+/// the overlay exactly like the write path does.
+struct TxScope<'a> {
+    layered: shamir_tx::LayeredInterner<'a>,
+}
+
+impl FieldResolver for TxScope<'_> {
+    fn field(&self, name: &str) -> Result<shamir_query_types::read::FieldId, DictError> {
+        self.layered
+            .try_touch_sync(name)
+            .ok()
+            .and_then(shamir_query_types::read::FieldId::new)
+            .ok_or_else(|| DictError::UnknownField(name.to_owned()))
+    }
+}
+
 async fn make_table() -> TableManager {
     let data: std::sync::Arc<dyn Store> = std::sync::Arc::new(InMemoryStore::new());
     let info: std::sync::Arc<dyn Store> = std::sync::Arc::new(InMemoryStore::new());
@@ -209,6 +226,15 @@ async fn on_conflict_rejects_duplicate_target_field() {
 async fn on_conflict_rejects_record_missing_target_field() {
     let tbl = make_table_with_unique_name().await;
     let scope = scope_of(&tbl).await;
+    // Intern the non-target field first: the resolver refuses unregistered
+    // spellings at build time, before the missing-target check can run.
+    tbl.interner()
+        .get()
+        .await
+        .unwrap()
+        .touch_ind("other")
+        .unwrap();
+    tbl.interner().persist().await.unwrap();
     let op = write::insert("t")
         .row(write::doc().set("other", 1).unwrap())
         .on_conflict_select(&scope, ["name"])
@@ -441,20 +467,31 @@ async fn on_conflict_unknown_candidate_field_is_reflected_and_leaves_no_interner
 #[tokio::test]
 async fn on_conflict_select_returns_overlay_field_from_prior_staged_row() {
     let tbl = make_table_with_unique_name().await;
-    let scope = scope_of(&tbl).await;
     let mut tx = TxContext::new(TxId::new(12), 0, u64::MAX, IsolationLevel::Snapshot);
 
-    // Op 1 introduces `notes` through this transaction's interner overlay.
-    let op1 = write::insert("t")
-        .row(
-            write::doc()
-                .set("name", "overlay-prev")
-                .unwrap()
-                .set("notes", "staged value")
-                .unwrap(),
-        )
-        .build(&scope)
-        .unwrap();
+    // Op 1 introduces `notes` through this transaction's interner overlay:
+    // the builder resolves spellings through the tx-layered scope (never
+    // touches the base dictionary implicitly).
+    let op1 = {
+        let interner = tbl.interner().get().await.unwrap();
+        let tx_scope = TxScope {
+            layered: shamir_tx::LayeredInterner::Layered {
+                base: &interner,
+                overlay: &tx.interner_overlay,
+                next_overlay_id: &tx.next_overlay_id,
+            },
+        };
+        write::insert("t")
+            .row(
+                write::doc()
+                    .set("name", "overlay-prev")
+                    .unwrap()
+                    .set("notes", "staged value")
+                    .unwrap(),
+            )
+            .build(&tx_scope)
+            .unwrap()
+    };
     let first = tbl
         .execute_insert_tx(&op1, &mut tx, true, None, &Actor::System, 0)
         .await
@@ -472,14 +509,24 @@ async fn on_conflict_select_returns_overlay_field_from_prior_staged_row() {
 
     // Op 2 resolves the duplicate through the staged row bytes. The returned
     // value proves decoding consults the overlay instead of the base interner.
-    let op2 = write::insert("t")
-        .row(write::doc().set("name", "overlay-prev").unwrap())
-        .on_conflict_select(&scope, ["name"])
-        .unwrap()
-        .returning_fields(&scope, ["notes"])
-        .unwrap()
-        .build(&scope)
-        .unwrap();
+    let op2 = {
+        let interner = tbl.interner().get().await.unwrap();
+        let tx_scope = TxScope {
+            layered: shamir_tx::LayeredInterner::Layered {
+                base: &interner,
+                overlay: &tx.interner_overlay,
+                next_overlay_id: &tx.next_overlay_id,
+            },
+        };
+        write::insert("t")
+            .row(write::doc().set("name", "overlay-prev").unwrap())
+            .on_conflict_select(&tx_scope, ["name"])
+            .unwrap()
+            .returning_fields(&tx_scope, ["notes"])
+            .unwrap()
+            .build(&tx_scope)
+            .unwrap()
+    };
     let second = tbl
         .execute_insert_tx(&op2, &mut tx, true, None, &Actor::System, 0)
         .await
@@ -564,7 +611,7 @@ async fn on_conflict_rejects_target_backed_only_by_regular_index() {
         .unwrap_err();
     assert!(
         matches!(err, DbError::Validation(ref m)
-            if m.contains("REGULAR index 'by_name_regular'")
+            if m.contains("REGULAR index 1")
                 && m.contains("requires a ready UNIQUE index")),
         "expected regular-index typed refusal, got {err:?}"
     );

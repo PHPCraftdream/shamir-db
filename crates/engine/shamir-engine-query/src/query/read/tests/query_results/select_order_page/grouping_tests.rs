@@ -208,6 +208,7 @@ fn group_by_multiple_fields() {
 #[test]
 fn group_by_empty_input() {
     let interner = Interner::default();
+    let city = field_path(&interner, &["city"]).segments()[0].get();
     let records: Vec<(RecordId, InnerValue)> = vec![];
     let refs = new_map();
     let ctx = FilterContext::new(&interner, &refs);
@@ -217,8 +218,9 @@ fn group_by_empty_input() {
         having: None,
         output_slots: vec![OutputSlot(0)],
     };
+    // Slot 0 is the group key; the aggregate takes its own slot (1).
     let select = Select {
-        items: vec![sel_count_all(0)],
+        items: vec![sel_field(city, 0), sel_count_all(1)],
         distinct: false,
     };
 

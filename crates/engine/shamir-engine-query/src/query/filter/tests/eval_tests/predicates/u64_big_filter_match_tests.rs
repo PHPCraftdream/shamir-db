@@ -395,7 +395,7 @@ fn fg6_lit_u64_eq_tree_path_big_mismatch_does_not_match() {
     );
 }
 
-// ── Regression: lit_u64 on an ordinary Int field still matches ──────────────
+// ── Regression: a u64-range value that fits i64 matches an Int field ────────
 
 #[test]
 fn fg1_lit_u64_eq_matches_normal_int_field() {
@@ -408,9 +408,11 @@ fn fg1_lit_u64_eq_matches_normal_int_field() {
     map.insert(k, InnerValue::Int(9_000_000_000)); // fits in i64
     let record = InnerValue::Map(map);
 
+    // Numeric contract: a value inside i64 range is a plain Int literal —
+    // FilterValue::String is a genuine string, never a numeric channel.
     let filter = Filter::Eq {
         field: FieldTarget::Source(id_path(&interner, &["n"])),
-        value: lit_u64(9_000_000_000),
+        value: FilterValue::Int(9_000_000_000),
     };
     let node = compile_filter(&filter, &interner);
     assert!(

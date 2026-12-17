@@ -59,14 +59,32 @@ fn select_with_expression(interner: &shamir_types::core::interner::Interner) -> 
 fn assert_expression_evaluated(records: &[shamir_query_types::read::QueryRecord]) {
     assert!(!records.is_empty(), "expected at least one row");
     for r in records {
-        let qv = r.as_value();
-        let age = match &qv["age"] {
-            QueryValue::Int(i) => *i,
-            other => panic!("expected age: Int, got {other:?}"),
-        };
-        let bumped = match &qv["bumped"] {
-            QueryValue::Int(i) => *i,
-            other => panic!("expected bumped: Int, got {other:?}"),
+        // Numeric rows carry the two select items in their declared slots
+        // (0 = `age`, 1 = the computed expression); the legacy local
+        // contract keeps name-keyed `Direct` rows.
+        let (age, bumped) = match r {
+            shamir_query_types::read::QueryRecord::Projection(slots, _) => {
+                let read_slot =
+                    |slot: u64| match slots.get(&shamir_query_types::read::OutputSlot(slot)) {
+                        Some(shamir_query_types::write::DVal::Int(i)) => *i,
+                        other => panic!("expected slot {slot}: Int, got {other:?}"),
+                    };
+                (read_slot(0), read_slot(1))
+            }
+            other => {
+                let qv = other.as_value();
+                let age = match &qv["age"] {
+                    QueryValue::Int(i) => *i,
+                    v => panic!("expected age: Int, got {v:?}"),
+                };
+                // Textual `as` aliases are gone: an expression item's
+                // derived label is the literal "expr" (see SelectProjection).
+                let bumped = match &qv["expr"] {
+                    QueryValue::Int(i) => *i,
+                    v => panic!("expected expr (the computed bump): Int, got {v:?}"),
+                };
+                (age, bumped)
+            }
         };
         assert_eq!(bumped, age + 1, "bumped must equal age + 1");
     }

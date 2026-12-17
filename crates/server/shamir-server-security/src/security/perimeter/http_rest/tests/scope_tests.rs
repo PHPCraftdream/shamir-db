@@ -164,6 +164,7 @@ fn readonly_denies_each_data_write_class_and_readwrite_admits_it() {
                 .where_(shamir_query_types::filter::Filter::And {
                     filters: Vec::new(),
                 })
+                .scoped(std::rc::Rc::new(write_scope()))
                 .build()
                 .expect("update builder"),
             "db",
@@ -172,6 +173,7 @@ fn readonly_denies_each_data_write_class_and_readwrite_admits_it() {
             upsert("t")
                 .key(value.clone())
                 .value(value.clone())
+                .scoped(std::rc::Rc::new(write_scope()))
                 .build()
                 .expect("set builder"),
             "db",

@@ -343,13 +343,14 @@ async fn parity_select_with_alias() {
     let tree = run_tree(&tbl, &query).await;
     assert_parity("SELECT name, age with output slots", &live, &tree);
 
-    // Verify the alias key appears in the output
+    // Verify the output keys appear in the row: aliases are numeric output
+    // slots now, so the derived labels are the registered field spellings.
     let first_qv = live.records[0].as_value();
     assert!(
         first_qv
             .as_object()
-            .is_some_and(|m| m.contains_key("full_name")),
-        "expected the original full_name alias"
+            .is_some_and(|m| m.contains_key("name") && m.contains_key("age")),
+        "expected the derived source labels `name` and `age`"
     );
 }
 

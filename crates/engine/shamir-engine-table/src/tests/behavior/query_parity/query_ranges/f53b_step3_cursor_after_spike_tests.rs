@@ -63,7 +63,7 @@ use shamir_engine_query::query::filter::eval_context::FilterContext;
 use shamir_engine_query::query::read::QueryRecord;
 use shamir_query_types::read::select::Select;
 use shamir_query_types::read::FieldTarget;
-use shamir_query_types::read::{At, OrderBy, Pagination, ReadQuery, Temporal};
+use shamir_query_types::read::{At, OrderBy, OutputSlot, Pagination, ReadQuery, Temporal};
 use shamir_query_types::write::DVal;
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::Store;
@@ -71,7 +71,7 @@ use shamir_tx::{MvccStore, RepoTxGate, Retention};
 use shamir_types::core::interner::Interner;
 use shamir_types::types::common::new_map;
 use shamir_types::types::record_id::RecordId;
-use shamir_types::types::value::InnerValue;
+use shamir_types::types::value::{InnerValue, QueryValue};
 use std::sync::Arc;
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -126,16 +126,26 @@ fn pinned_at(gate: &RepoTxGate) -> u64 {
 }
 
 fn baseline_scores(result: &shamir_engine_query::query::read::QueryResult) -> Vec<i64> {
-    result
-        .records
-        .iter()
-        .filter_map(|r| r.get_value_i64("score"))
-        .collect()
+    result.records.iter().filter_map(row_score).collect()
+}
+
+/// `score` (i64) from a numeric slot-keyed `Projection` row (single select
+/// item ⇒ slot 0), a numeric `Full` field-id row, or a legacy `Direct` row.
+fn row_score(record: &QueryRecord) -> Option<i64> {
+    match record {
+        QueryRecord::Projection(slots, _) => match slots.get(&OutputSlot(0)) {
+            Some(DVal::Int(v)) => Some(*v),
+            _ => None,
+        },
+        QueryRecord::Direct(value) => value.get("score").and_then(QueryValue::as_i64),
+        _ => None,
+    }
 }
 
 fn row_id(record: &QueryRecord) -> Option<RecordId> {
     match record {
         QueryRecord::Inserted(rec) => rec.id,
+        QueryRecord::Full(_, id) | QueryRecord::Projection(_, id) => *id,
         _ => None,
     }
 }
@@ -441,7 +451,7 @@ async fn negative_gate_failure_mid_lifetime_must_not_page_one_forever() {
         baseline_scores(&p1),
         (0..10).map(|i| i * 10).collect::<Vec<_>>()
     );
-    let last_score_1 = p1.records.last().unwrap().get_value_i64("score").unwrap();
+    let last_score_1 = row_score(p1.records.last().unwrap()).unwrap();
     let last_id_1 = row_id(p1.records.last().unwrap());
 
     // ── Intervening write: UPDATE the indexed field on an UNRELATED row
