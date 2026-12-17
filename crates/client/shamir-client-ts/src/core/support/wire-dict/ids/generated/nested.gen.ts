@@ -593,7 +593,6 @@ export const SLICE_STRUCTS = Object.freeze({
     ]),
   }),
   'CallOp': Object.freeze({ deny: true, fields: Object.freeze([Object.freeze({ index: 0, wire: 'call', type: 'string', option: false, serde: [] }), Object.freeze({ index: 1, wire: 'params', type: 'FilterValue', option: false, vec: true, dv: [], serde: [['default'], ['skip_serializing_if', 'Vec::is_empty']] }), Object.freeze({ index: 2, wire: 'repo', type: 'string', option: false, dv: 'main', serde: [['default', 'default_repo']] })]) }),
-  'SubscriptionSource': Object.freeze({ deny: false, fields: Object.freeze([Object.freeze({ index: 0, wire: 'table', type: 'TableRef', option: false, serde: [] }), Object.freeze({ index: 4, wire: 'filter', type: 'Filter', option: true, serde: [] }), Object.freeze({ index: 2, wire: 'events', type: 'EventMask', option: false, serde: [] })]) }),
   'UnsubscribeOp': Object.freeze({
     deny: true,
     fields: Object.freeze([
@@ -1343,6 +1342,7 @@ export const SLICE_ADAPTERS = Object.freeze({
   'TransactionInfo': Object.freeze({ adapter: 'transaction-info', members: 9 }),
   'InsertedRecord': Object.freeze({ adapter: 'inserted-record', members: 2 }),
   'DeliverMode': Object.freeze({ adapter: 'deliver-mode', members: 0 }),
+  'SubscriptionSource': Object.freeze({ adapter: 'subscription-source', members: 3 }),
   'SubscribeOp': Object.freeze({ adapter: 'subscribe-op', members: 4 }),
   'QueryRecord': Object.freeze({ adapter: 'query-record', members: 0 }),
   'Filter': Object.freeze({ adapter: 'filter', members: 0 }),

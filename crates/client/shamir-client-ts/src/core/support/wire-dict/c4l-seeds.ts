@@ -69,7 +69,7 @@ export const C4M_ADAPTER_IMPL: Readonly<Record<string, string>> = {
   BatchOp: 'hand_written',
   DeliverMode: 'derived',
   SubscribeOp: 'derived',
-  SubscriptionSource: 'hand_written',
+  SubscriptionSource: 'custom numeric codec',
 };
 
 export const C4M_ADAPTER_MODULE_NAMES: Readonly<Record<string, string>> = {
