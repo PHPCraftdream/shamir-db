@@ -15,11 +15,11 @@
  * `Filter` slice value or `null`.
  */
 
-import { WireStrictError } from '../../primitives/errors.js';
-import { type StrictReader } from '../../primitives/reader.js';
-import { type WireWriter } from '../../primitives/writer.js';
-import { sliceCodec } from '../slice-codec.js';
-import type { WireDictAdapter } from '../adapter.js';
+import { WireStrictError } from '../../../primitives/errors.js';
+import { type StrictReader } from '../../../primitives/reader.js';
+import { type WireWriter } from '../../../primitives/writer.js';
+import { sliceCodec } from '../../slice-codec.js';
+import type { WireDictAdapter } from '../../adapter.js';
 
 function decodeError(message: string): WireStrictError {
   return new WireStrictError('decode', `SubscriptionSource: ${message}`);

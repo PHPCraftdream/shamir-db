@@ -20,12 +20,12 @@
  * Named-form TS value: `{ subscribe, deliver, initial, from_version }`.
  */
 
-import { WireStrictError } from '../../primitives/errors.js';
-import { type StrictReader } from '../../primitives/reader.js';
-import { type WireWriter } from '../../primitives/writer.js';
-import { normalizeInt } from '../../root/common.js';
-import { sliceCodec } from '../slice-codec.js';
-import type { WireDictAdapter } from '../adapter.js';
+import { WireStrictError } from '../../../primitives/errors.js';
+import { type StrictReader } from '../../../primitives/reader.js';
+import { type WireWriter } from '../../../primitives/writer.js';
+import { normalizeInt } from '../../../root/common.js';
+import { sliceCodec } from '../../slice-codec.js';
+import type { WireDictAdapter } from '../../adapter.js';
 
 const U64_MAX = 0xffff_ffff_ffff_ffffn;
 

@@ -54,9 +54,9 @@ import { QUERY_ENTRY_ADAPTER } from './c4m/query-entry.js';
 import { SUB_BATCH_OP_ADAPTER } from './c4m/sub-batch-op.js';
 import { FOR_EACH_OP_ADAPTER } from './c4m/for-each-op.js';
 import { BATCH_OP_ADAPTER } from './c4m/batch-op.js';
-import { DELIVER_MODE_ADAPTER } from './c4m/deliver-mode.js';
-import { SUBSCRIBE_OP_ADAPTER } from './c4m/subscribe-op.js';
-import { SUBSCRIPTION_SOURCE_ADAPTER } from './c4m/subscription-source.js';
+import { DELIVER_MODE_ADAPTER } from './c4m/subscribe/deliver-mode.js';
+import { SUBSCRIBE_OP_ADAPTER } from './c4m/subscribe/subscribe-op.js';
+import { SUBSCRIPTION_SOURCE_ADAPTER } from './c4m/subscribe/subscription-source.js';
 
 const REGISTERED: Readonly<Record<string, WireDictAdapter>> = {
   [DURABILITY_OVERRIDE_ADAPTER.typeName]: DURABILITY_OVERRIDE_ADAPTER,

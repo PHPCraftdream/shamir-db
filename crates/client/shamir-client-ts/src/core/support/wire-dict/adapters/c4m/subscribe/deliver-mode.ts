@@ -25,12 +25,12 @@
  * newtype field wire `0`, the same convention as the generated ext enums).
  */
 
-import { type StrictReader } from '../../primitives/reader.js';
-import { readExternalEnum, type ExternalEnumVariant } from '../../primitives/reader.js';
-import { WireStrictError } from '../../primitives/errors.js';
-import { type WireWriter } from '../../primitives/writer.js';
-import { sliceCodec } from '../slice-codec.js';
-import type { WireDictAdapter } from '../adapter.js';
+import { type StrictReader } from '../../../primitives/reader.js';
+import { readExternalEnum, type ExternalEnumVariant } from '../../../primitives/reader.js';
+import { WireStrictError } from '../../../primitives/errors.js';
+import { type WireWriter } from '../../../primitives/writer.js';
+import { sliceCodec } from '../../slice-codec.js';
+import type { WireDictAdapter } from '../../adapter.js';
 
 function decodeError(message: string): WireStrictError {
   return new WireStrictError('decode', `DeliverMode: ${message}`);
