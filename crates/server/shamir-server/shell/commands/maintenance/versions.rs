@@ -34,7 +34,7 @@ pub(in crate::shell) async fn query(
     db: &str,
     id: RecordId,
 ) -> Result<serde_json::Value, ShellError> {
-    let request = {
+    let (handle, request) = {
         let mut batch = Batch::new();
         let handle = batch.insert(
             RESULT_ALIAS,
@@ -48,7 +48,8 @@ pub(in crate::shell) async fn query(
                 },
             ),
         );
-        batch.try_build().map_err(|_| ShellError::Usage)?
+        let request = batch.try_build().map_err(|_| ShellError::Usage)?;
+        (handle, request)
     };
     let mut response = client
         .execute(db, request)
