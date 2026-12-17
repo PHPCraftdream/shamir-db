@@ -224,14 +224,14 @@ async fn begin_locked_wire(
 fn spawn_waiter(
     handler: &Arc<ShamirDbHandler>,
     waiter: Session,
-    scope: std::rc::Rc<(
+    scope: &(
         std::rc::Rc<dyn shamir_query_builder::dict::FieldResolver>,
         shamir_query_types::read::ScopeTable,
-    )>,
+    ),
     n: i64,
 ) -> AbortOnDropHandle<DbResponse> {
     let handler = Arc::clone(handler);
-    let request = blocked_update(&scope, n);
+    let request = blocked_update(scope, n);
     AbortOnDropHandle::new(tokio::spawn(async move {
         wire(&handler, &waiter, request).await
     }))
@@ -508,12 +508,8 @@ async fn pessimistic_writer_proceeds_after_owner_rollback() {
             release_real(&db, Arc::new(AtomicUsize::new(0))),
         )
         .await;
-        let pending = spawn_waiter(
-            &Arc::new(handler.clone()),
-            session(2, 2, true),
-            std::rc::Rc::new(scope.clone()),
-            1,
-        );
+        let scope = repo_scope(db.as_ref()).await;
+        let pending = spawn_waiter(&Arc::new(handler.clone()), session(2, 2, true), &scope, 1);
         tokio::time::timeout(TIMEOUT, async {
             loop {
                 let mut waiting = false;
@@ -714,12 +710,7 @@ async fn refused_after_rename(recreate: bool, _expected: &str, label: &str) {
         let _key = seed_row(&handler, &admin, 1).await;
         let scope = repo_scope(db.as_ref()).await;
         let id = begin_locked_wire(&handler, &owner, &scope, 1).await;
-        let pending = spawn_waiter(
-            &Arc::new(handler.clone()),
-            session(2, 2, true),
-            std::rc::Rc::new(scope.clone()),
-            1,
-        );
+        let pending = spawn_waiter(&Arc::new(handler.clone()), session(2, 2, true), &scope, 1);
         tokio::task::yield_now().await;
         assert!(!pending.is_finished());
         db.rename_repo_as(DB, REPO, "renamed", Actor::System)

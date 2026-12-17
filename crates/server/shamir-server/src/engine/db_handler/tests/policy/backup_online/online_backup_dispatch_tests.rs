@@ -301,7 +301,7 @@ async fn follower_allows_status_but_refuses_start_and_cancel() {
             .await;
         match resp {
             DbResponse::Error { fault } => {
-                let (code, _message) = crate::db_handler::db_fault_parts(&fault);
+                let (code, message) = crate::db_handler::db_fault_parts(&fault);
                 assert_eq!(code, "invalid_request", "message: {message}");
             }
             other => panic!("follower must refuse {alias}, got: {other:?}"),

@@ -172,7 +172,7 @@ const N: usize = 1;
 async fn setup_iter() -> IterState {
     // Fresh DB + registry per iter so subscription IDs don't pile up.
     let shamir = make_db_one_repo("app", "main", "messages").await;
-    let handler = ShamirDbHandler::new(shamir);
+    let handler = ShamirDbHandler::new(shamir.clone());
     let s = fixture_session();
     let (push, rx) = capture();
     let registry = Arc::new(SubscriptionRegistry::new());

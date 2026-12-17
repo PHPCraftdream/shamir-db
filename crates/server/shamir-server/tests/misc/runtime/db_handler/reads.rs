@@ -236,12 +236,12 @@ async fn multi_query_batch_with_query_reference() {
     let user_stage = resp
         .execution_plan
         .iter()
-        .position(|stage| stage.iter().any(|a| *a == OpSlot(0)))
+        .position(|stage| stage.contains(&OpSlot(0)))
         .expect("user in plan");
     let orders_stage = resp
         .execution_plan
         .iter()
-        .position(|stage| stage.iter().any(|a| *a == OpSlot(1)))
+        .position(|stage| stage.contains(&OpSlot(1)))
         .expect("user_orders in plan");
     assert!(
         orders_stage > user_stage,

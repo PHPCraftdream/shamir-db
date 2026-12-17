@@ -22,6 +22,7 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::dict::LocalFieldDictionary;
 use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
+use shamir_query_types::read::FieldId;
 use shamir_test_diag::{try_install_global_tracing_ring, FlakeGuard};
 
 use crate::backup_online::metrics::backup_metrics_snapshot;

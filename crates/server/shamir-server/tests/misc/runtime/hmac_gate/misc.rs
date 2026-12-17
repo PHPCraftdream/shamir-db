@@ -351,7 +351,7 @@ async fn mixed_batch_one_drop_missing_hmac_fails_whole_batch() {
             .await
             .unwrap(),
     );
-    let (code, message) = expect_error(res);
+    let (code, _message) = expect_error(res);
     assert_eq!(code, "access_denied");
     // Error mentions which alias was unsigned.
 }

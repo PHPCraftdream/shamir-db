@@ -246,8 +246,8 @@ fn spawn_waiter(
     n: i64,
 ) -> AbortOnDropHandle<DbResponse> {
     let handler = Arc::clone(handler);
-    let request = blocked_update(&handler, n).await;
     AbortOnDropHandle::new(tokio::spawn(async move {
+        let request = blocked_update(&handler, n).await;
         wire_request(&handler, &waiter, request).await
     }))
 }

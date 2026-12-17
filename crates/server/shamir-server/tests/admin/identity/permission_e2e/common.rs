@@ -706,7 +706,7 @@ pub(crate) fn list_validators_only_req(db_name: &str, table: &str) -> DbRequest 
 /// wire DTOs, so this is still "through the builder", not raw JSON.
 pub(crate) fn single_batch_op_req(
     db_name: &str,
-    alias: &str,
+    _alias: &str,
     op: shamir_query_types::batch::BatchOp,
 ) -> DbRequest {
     let mut queries = shamir_collections::TMap::default();

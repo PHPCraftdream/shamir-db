@@ -24,8 +24,8 @@ use crate::subscriptions::filter_eval::{filter_matches_bytes, filter_matches_inn
 // Build a record from flat `(field_name, value)` pairs.
 // Returns `(bytes, InnerValue, Arc<InternerReadView>)`.
 // Deterministic test-local field-id space: within one test (one thread) the
-/// same name always maps to the same numeric id, shared by the filter
-/// targets and the record keys.
+// same name always maps to the same numeric id, shared by the filter
+// targets and the record keys.
 thread_local! {
     static FIELD_IDS: std::cell::RefCell<shamir_collections::TMap<String, u64>> =
         std::cell::RefCell::new(shamir_collections::TMap::default());

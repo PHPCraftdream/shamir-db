@@ -11,8 +11,8 @@ use crate::db_handler::NodeMode;
 use crate::server::{BootstrapMode, ServerLauncher};
 
 use super::shape_gauge_support::{
-    boot_config, connect_cancel_client, http_get, on_big_stack, setup_cancel_table, CALL_TIMEOUT,
-    CANCEL_ADMIN, CANCEL_DB, CANCEL_PASSWORD,
+    boot_config, connect_cancel_client, http_get, on_big_stack, seam_scope, setup_cancel_table,
+    CALL_TIMEOUT, CANCEL_ADMIN, CANCEL_DB, CANCEL_PASSWORD,
 };
 
 /// Parse the `shamir_shapes_tracked{...}` series carrying both `db` and

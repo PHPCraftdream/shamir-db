@@ -49,8 +49,6 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::doc;
 use shamir_query_builder::write::insert;
 
-use std::rc::Rc;
-
 use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_types::batch::BatchRequest;
 use shamir_query_types::filter::{Filter, FilterValue};
@@ -211,7 +209,10 @@ fn variant_filter(kind: FilterKind, resolver: &dyn FieldResolver) -> Filter {
 
 /// The live dictionary resolver and scope fence for `app/main`, built the
 /// public way (`shamir-db/tests/rename_repo_e2e/scope_util.rs`).
-async fn live_scope(shamir: &ShamirDb, fields: &[&str]) -> (Rc<dyn FieldResolver>, ScopeTable) {
+async fn live_scope(
+    shamir: &ShamirDb,
+    fields: &[&str],
+) -> (std::sync::Arc<dyn FieldResolver>, ScopeTable) {
     let db = shamir.get_db("app").expect("db exists");
     let repo = db.get_repo("main").expect("repo exists");
     let permit = repo.write_domain().admit().await.expect("write admission");
@@ -231,7 +232,7 @@ async fn live_scope(shamir: &ShamirDb, fields: &[&str]) -> (Rc<dyn FieldResolver
         dict.touch(field, id).expect("dictionary touch failed");
     }
     (
-        Rc::new(dict),
+        Arc::new(dict),
         ScopeTable {
             repo: "main".to_string(),
             incarnation: fence.incarnation.to_vec(),
@@ -331,7 +332,7 @@ struct FanoutFixture {
     writer_conn: ConnectionServices,
     n: usize,
     /// Live dictionary resolver for the repo (builds the writer's inserts).
-    resolver: Rc<dyn FieldResolver>,
+    resolver: std::sync::Arc<dyn FieldResolver>,
     /// Live scope fence carried by every writer batch.
     scope: ScopeTable,
     /// `true` for the `$in`-filter variant, whose inserted `body` values
