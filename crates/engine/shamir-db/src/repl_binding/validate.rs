@@ -200,6 +200,17 @@ impl ShamirDb {
     /// Read the single subscription row named `name`, if any.
     pub(crate) async fn read_subscription_row(&self, name: &str) -> DbResult<Option<QueryValue>> {
         let table = self.system_store().subscriptions_table().await?;
+        // Existence check on a possibly never-written catalogue: an
+        // un-interned `name` spelling means no row was ever persisted —
+        // absent, not a boot failure.
+        if table
+            .info_store_read_view()
+            .interned_field_id("name")
+            .await?
+            .is_none()
+        {
+            return Ok(None);
+        }
         let refs = crate::types::common::new_map();
         let ctx = table.info_store_read_view().filter_context(&refs).await?;
         let existing = table

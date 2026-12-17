@@ -49,12 +49,14 @@ async fn write_row(shamir: &ShamirDb, name: &str, record: QueryValue) -> DbResul
     let op = SetOp {
         set: TableRef::new("subscriptions"),
         key: crate::shamir_db::system_store::dval_map1(
+            shamir.system_store(),
             &table,
             "name",
             QueryValue::Str(name.to_string()),
         )
         .await?,
-        value: crate::shamir_db::system_store::dval_from_qv(&table, &record).await?,
+        value: crate::shamir_db::system_store::dval_from_qv(shamir.system_store(), &table, &record)
+            .await?,
     };
     shamir
         .system_store()

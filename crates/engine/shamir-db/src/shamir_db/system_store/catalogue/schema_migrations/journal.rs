@@ -682,9 +682,9 @@ impl SystemStore {
         let event_row = event_row(event)?;
         let mut records = Vec::new();
         if prior.is_none() {
-            records.push(record_idmsgpack(&table, &control_row).await?);
+            records.push(record_idmsgpack(self, &table, &control_row).await?);
         }
-        records.push(record_idmsgpack(&table, &event_row).await?);
+        records.push(record_idmsgpack(self, &table, &event_row).await?);
         let inserts = InsertOp {
             insert_into: TableRef::new(TABLE_SCHEMA_MIGRATION_EVENTS),
             records_idmsgpack: records,
@@ -692,33 +692,39 @@ impl SystemStore {
             on_conflict: None,
         };
         let expected = if prior.is_none() { 2 } else { 1 };
-        let record_key_target = SystemStore::field_target(&table, "record_key").await?;
-        let database_identity_target =
-            SystemStore::field_target(&table, "database_identity").await?;
-        let generation_target = SystemStore::field_target(&table, "generation").await?;
+        // First journal commit (`prior.is_none()`): the journal table has no
+        // rows yet, so the CAS-update filter targets are not even resolved —
+        // resolving them on a never-written table would read an un-interned
+        // spelling as an internal error instead of "nothing to update".
         let update = match prior {
-            Some(prior) => Some(UpdateOp {
-                update: TableRef::new(TABLE_SCHEMA_MIGRATION_EVENTS),
-                where_clause: Some(Filter::And {
-                    filters: vec![
-                        Filter::Eq {
-                            field: record_key_target,
-                            value: FilterValue::String(control_key(event.database_identity)),
-                        },
-                        Filter::Eq {
-                            field: database_identity_target,
-                            value: FilterValue::String(event.database_identity.to_string()),
-                        },
-                        Filter::Eq {
-                            field: generation_target,
-                            value: FilterValue::String(prior.generation.to_string()),
-                        },
-                    ],
-                }),
-                set: dval_from_qv(&table, &control_row).await?,
-                select: None,
-                expected_version: Some(prior.version),
-            }),
+            Some(prior) => {
+                let record_key_target = SystemStore::field_target(&table, "record_key").await?;
+                let database_identity_target =
+                    SystemStore::field_target(&table, "database_identity").await?;
+                let generation_target = SystemStore::field_target(&table, "generation").await?;
+                Some(UpdateOp {
+                    update: TableRef::new(TABLE_SCHEMA_MIGRATION_EVENTS),
+                    where_clause: Some(Filter::And {
+                        filters: vec![
+                            Filter::Eq {
+                                field: record_key_target,
+                                value: FilterValue::String(control_key(event.database_identity)),
+                            },
+                            Filter::Eq {
+                                field: database_identity_target,
+                                value: FilterValue::String(event.database_identity.to_string()),
+                            },
+                            Filter::Eq {
+                                field: generation_target,
+                                value: FilterValue::String(prior.generation.to_string()),
+                            },
+                        ],
+                    }),
+                    set: dval_from_qv(self, &table, &control_row).await?,
+                    select: None,
+                    expected_version: Some(prior.version),
+                })
+            }
             None => None,
         };
         let repo = self.system_repo()?;

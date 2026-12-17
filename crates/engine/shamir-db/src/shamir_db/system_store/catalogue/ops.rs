@@ -48,8 +48,8 @@ impl SystemStore {
         let table = self.table(TABLE_DATABASES).await?;
         let op = crate::query::write::SetOp {
             set: crate::query::TableRef::new(TABLE_DATABASES),
-            key: dval_map1(&table, "name", QueryValue::Str(name.to_string())).await?,
-            value: dval_from_qv(&table, &rec).await?,
+            key: dval_map1(self, &table, "name", QueryValue::Str(name.to_string())).await?,
+            value: dval_from_qv(self, &table, &rec).await?,
         };
         self.set_via_implicit_tx(&table, &op).await?;
         self.persist_table_interner(&table, Some(&rec)).await?;
@@ -183,6 +183,7 @@ impl SystemStore {
         let op = crate::query::write::SetOp {
             set: crate::query::TableRef::new(TABLE_REPOSITORIES),
             key: dval_map2(
+                self,
                 &table,
                 "db_name",
                 QueryValue::Str(db_name.to_string()),
@@ -190,7 +191,7 @@ impl SystemStore {
                 QueryValue::Str(repo_name.to_string()),
             )
             .await?,
-            value: dval_from_qv(&table, &record).await?,
+            value: dval_from_qv(self, &table, &record).await?,
         };
         self.set_via_implicit_tx(&table, &op).await?;
         self.persist_table_interner(&table, None).await?;
@@ -355,8 +356,8 @@ impl SystemStore {
         );
         let op = crate::query::write::SetOp {
             set: crate::query::TableRef::new(TABLE_TABLES),
-            key: dval_from_qv(&table, &QueryValue::Map(key_m)).await?,
-            value: dval_from_qv(&table, &record).await?,
+            key: dval_from_qv(self, &table, &QueryValue::Map(key_m)).await?,
+            value: dval_from_qv(self, &table, &record).await?,
         };
         self.set_via_implicit_tx(&table, &op).await?;
         self.persist_table_interner(&table, None).await?;
@@ -474,8 +475,8 @@ impl SystemStore {
         }
         let destination_doc = QueryValue::Map(fields);
         let (key_dval, value_dval) = match (
-            dval_from_qv(&table, &table_catalogue_key(db_name, repo_name, to)).await,
-            dval_from_qv(&table, &destination_doc).await,
+            dval_from_qv(self, &table, &table_catalogue_key(db_name, repo_name, to)).await,
+            dval_from_qv(self, &table, &destination_doc).await,
         ) {
             (Ok(key), Ok(value)) => (key, value),
             (Err(error), _) | (_, Err(error)) => return RenamePersistOutcome::NotCommitted(error),
@@ -832,8 +833,8 @@ impl SystemStore {
         let table = self.table(TABLE_DATABASES).await?;
         let op = crate::query::write::SetOp {
             set: crate::query::TableRef::new(TABLE_DATABASES),
-            key: dval_map1(&table, "name", QueryValue::Str(name.to_string())).await?,
-            value: dval_from_qv(&table, record).await?,
+            key: dval_map1(self, &table, "name", QueryValue::Str(name.to_string())).await?,
+            value: dval_from_qv(self, &table, record).await?,
         };
         self.set_via_implicit_tx(&table, &op).await?;
         self.persist_table_interner(&table, Some(record)).await?;
@@ -859,6 +860,7 @@ impl SystemStore {
         let op = crate::query::write::SetOp {
             set: crate::query::TableRef::new(TABLE_REPOSITORIES),
             key: dval_map2(
+                self,
                 &table,
                 "db_name",
                 QueryValue::Str(db_name),
@@ -866,7 +868,7 @@ impl SystemStore {
                 QueryValue::Str(repo_name),
             )
             .await?,
-            value: dval_from_qv(&table, record).await?,
+            value: dval_from_qv(self, &table, record).await?,
         };
         self.set_via_implicit_tx(&table, &op).await?;
         self.persist_table_interner(&table, None).await?;
@@ -906,8 +908,8 @@ impl SystemStore {
         key_m.insert("table_name".to_string(), QueryValue::Str(table_name));
         let op = crate::query::write::SetOp {
             set: crate::query::TableRef::new(TABLE_TABLES),
-            key: dval_from_qv(&table, &QueryValue::Map(key_m)).await?,
-            value: dval_from_qv(&table, record).await?,
+            key: dval_from_qv(self, &table, &QueryValue::Map(key_m)).await?,
+            value: dval_from_qv(self, &table, record).await?,
         };
         self.set_via_implicit_tx(&table, &op).await?;
         self.persist_table_interner(&table, None).await?;

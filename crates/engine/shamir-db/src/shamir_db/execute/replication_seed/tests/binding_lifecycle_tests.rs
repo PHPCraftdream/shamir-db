@@ -652,15 +652,20 @@ async fn binding_corrupted_profile_stream_refuses_creation_and_never_unblocks() 
     let set_op = crate::query::write::SetOp {
         set: crate::query::TableRef::new("replication_profiles"),
         key: crate::shamir_db::system_store::dval_map1(
+            shamir.system_store(),
             &table,
             "name",
             QueryValue::Str("corrupt".to_string()),
         )
         .await
         .unwrap(),
-        value: crate::shamir_db::system_store::dval_from_qv(&table, &QueryValue::Map(m))
-            .await
-            .unwrap(),
+        value: crate::shamir_db::system_store::dval_from_qv(
+            shamir.system_store(),
+            &table,
+            &QueryValue::Map(m),
+        )
+        .await
+        .unwrap(),
     };
     shamir
         .system_store()
@@ -713,15 +718,20 @@ async fn binding_corrupted_profile_stream_refuses_creation_and_never_unblocks() 
     let set_op = crate::query::write::SetOp {
         set: crate::query::TableRef::new("replication_profiles"),
         key: crate::shamir_db::system_store::dval_map1(
+            shamir.system_store(),
             &table,
             "name",
             QueryValue::Str("prof".to_string()),
         )
         .await
         .unwrap(),
-        value: crate::shamir_db::system_store::dval_from_qv(&table, &QueryValue::Map(m))
-            .await
-            .unwrap(),
+        value: crate::shamir_db::system_store::dval_from_qv(
+            shamir.system_store(),
+            &table,
+            &QueryValue::Map(m),
+        )
+        .await
+        .unwrap(),
     };
     shamir
         .system_store()

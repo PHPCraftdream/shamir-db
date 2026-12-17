@@ -215,12 +215,21 @@ async fn only_destination_pull_subscription_conflicts() {
         let streams: QueryValue = rmp_serde::from_slice(&bytes).unwrap();
         let profile = SetOp {
             set: TableRef::new("replication_profiles"),
-            key: crate::shamir_db::system_store::dval_map1(&profiles, "name", qv_str("owner"))
-                .await
-                .unwrap(),
-            value: crate::shamir_db::system_store::dval_from_qv(&profiles, &owner_profile(streams))
-                .await
-                .unwrap(),
+            key: crate::shamir_db::system_store::dval_map1(
+                &home.system_store,
+                &profiles,
+                "name",
+                qv_str("owner"),
+            )
+            .await
+            .unwrap(),
+            value: crate::shamir_db::system_store::dval_from_qv(
+                &home.system_store,
+                &profiles,
+                &owner_profile(streams),
+            )
+            .await
+            .unwrap(),
         };
         home.system_store
             .set_via_implicit_tx(&profiles, &profile)
@@ -243,15 +252,20 @@ async fn only_destination_pull_subscription_conflicts() {
         let subscription = SetOp {
             set: TableRef::new("subscriptions"),
             key: crate::shamir_db::system_store::dval_map1(
+                &home.system_store,
                 &subscriptions,
                 "name",
                 qv_str("subscription"),
             )
             .await
             .unwrap(),
-            value: crate::shamir_db::system_store::dval_from_qv(&subscriptions, &subscription_row)
-                .await
-                .unwrap(),
+            value: crate::shamir_db::system_store::dval_from_qv(
+                &home.system_store,
+                &subscriptions,
+                &subscription_row,
+            )
+            .await
+            .unwrap(),
         };
         home.system_store
             .set_via_implicit_tx(&subscriptions, &subscription)

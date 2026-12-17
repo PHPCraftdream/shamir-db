@@ -85,9 +85,15 @@ pub(super) async fn persist(home: &ShamirDb, record: QueryValue) -> DbResult<()>
     let table = home.system_store().subscriptions_table().await?;
     let op = SetOp {
         set: crate::query::TableRef::new("subscriptions"),
-        key: crate::shamir_db::system_store::dval_map1(&table, "name", QueryValue::Str(name))
+        key: crate::shamir_db::system_store::dval_map1(
+            self.system_store(),
+            &table,
+            "name",
+            QueryValue::Str(name),
+        )
+        .await?,
+        value: crate::shamir_db::system_store::dval_from_qv(home.system_store(), &table, &record)
             .await?,
-        value: crate::shamir_db::system_store::dval_from_qv(&table, &record).await?,
     };
     home.system_store().set_via_implicit_tx(&table, &op).await?;
     home.system_store()
@@ -131,13 +137,18 @@ impl ShamirDb {
         let op = SetOp {
             set: crate::query::TableRef::new("replication_profiles"),
             key: crate::shamir_db::system_store::dval_map1(
+                self.system_store(),
                 &table,
                 "name",
                 QueryValue::Str(name.to_owned()),
             )
             .await?,
-            value: crate::shamir_db::system_store::dval_from_qv(&table, &QueryValue::Map(fields))
-                .await?,
+            value: crate::shamir_db::system_store::dval_from_qv(
+                self.system_store(),
+                &table,
+                &QueryValue::Map(fields),
+            )
+            .await?,
         };
         self.system_store().set_via_implicit_tx(&table, &op).await?;
         self.system_store()

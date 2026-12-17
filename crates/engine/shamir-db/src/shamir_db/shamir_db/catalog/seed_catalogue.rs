@@ -174,9 +174,13 @@ impl ShamirDb {
         key_fields.insert("name".to_string(), QueryValue::Str(name));
         let op = crate::query::write::SetOp {
             set: crate::query::TableRef::new("subscriptions"),
-            key: crate::shamir_db::system_store::dval_from_qv(&table, &QueryValue::Map(key_fields))
-                .await?,
-            value: crate::shamir_db::system_store::dval_from_qv(&table, &record).await?,
+            key: crate::shamir_db::system_store::dval_from_qv(
+                store,
+                &table,
+                &QueryValue::Map(key_fields),
+            )
+            .await?,
+            value: crate::shamir_db::system_store::dval_from_qv(store, &table, &record).await?,
         };
         store.set_via_implicit_tx(&table, &op).await?;
         store.persist_table_interner(&table, None).await?;

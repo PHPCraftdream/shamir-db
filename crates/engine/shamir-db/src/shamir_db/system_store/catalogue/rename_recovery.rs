@@ -109,6 +109,7 @@ impl SystemStore {
             let op = crate::query::write::SetOp {
                 set: crate::query::TableRef::new(TABLE_TABLES),
                 key: dval_from_qv(
+                    self,
                     &table,
                     &QueryValue::Map({
                         let mut key = crate::types::common::new_map();
@@ -119,7 +120,7 @@ impl SystemStore {
                     }),
                 )
                 .await?,
-                value: dval_from_qv(&table, expected_destination).await?,
+                value: dval_from_qv(self, &table, expected_destination).await?,
             };
             let source_op = crate::query::write::DeleteOp {
                 delete_from: crate::query::TableRef::new(TABLE_TABLES),

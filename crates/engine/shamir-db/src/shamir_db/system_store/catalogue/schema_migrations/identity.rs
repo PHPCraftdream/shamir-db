@@ -107,7 +107,7 @@ pub async fn ensure_database_identity(
             field: SystemStore::field_target(&table, "name").await?,
             value: FilterValue::String(name.to_string()),
         }),
-        set: dval_from_qv(&table, &changes).await?,
+        set: dval_from_qv(store, &table, &changes).await?,
         select: None,
         expected_version: Some(version),
     };

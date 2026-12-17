@@ -20,7 +20,10 @@ impl SystemStore {
         let table = self.table(TABLE_SETTINGS).await?;
         let refs = crate::types::common::new_map();
         let ctx = table.info_store_read_view().filter_context(&refs).await?;
-        let key_target = SystemStore::field_target(&table, "key").await?;
+        // Un-interned `key` = the settings table never had a row — absent.
+        let Some(key_target) = SystemStore::field_target_opt(&table, "key").await? else {
+            return Ok((None, None));
+        };
         let query = crate::query::read::ReadQuery::new(TABLE_SETTINGS).filter(
             crate::query::filter::Filter::Or {
                 filters: ["root_meta", "fn_namespace_meta"]
@@ -60,8 +63,8 @@ impl SystemStore {
         rec_m.insert("value".to_string(), value.clone());
         let op = crate::query::write::SetOp {
             set: crate::query::TableRef::new(TABLE_SETTINGS),
-            key: dval_map1(&table, "key", QueryValue::Str(key.to_string())).await?,
-            value: dval_from_qv(&table, &QueryValue::Map(rec_m)).await?,
+            key: dval_map1(self, &table, "key", QueryValue::Str(key.to_string())).await?,
+            value: dval_from_qv(self, &table, &QueryValue::Map(rec_m)).await?,
         };
         self.set_via_implicit_tx(&table, &op).await?;
         self.persist_table_interner(&table, None).await?;
@@ -76,9 +79,12 @@ impl SystemStore {
         let table = self.table(TABLE_SETTINGS).await?;
         let refs = crate::types::common::new_map();
         let ctx = table.info_store_read_view().filter_context(&refs).await?;
+        let Some(key_target) = SystemStore::field_target_opt(&table, "key").await? else {
+            return Ok(None);
+        };
         let query = crate::query::read::ReadQuery::new(TABLE_SETTINGS).filter(
             crate::query::filter::Filter::Eq {
-                field: SystemStore::field_target(&table, "key").await?,
+                field: key_target,
                 value: crate::query::filter::FilterValue::String(key.to_string()),
             },
         );

@@ -120,6 +120,15 @@ impl ShamirDb {
     ) -> DbResult<()> {
         let _control = self.lock_replication_control().await;
         let table = self.system_store().subscriptions_table().await?;
+        // Never-written catalogue: nothing to mark — absent, not an error.
+        if table
+            .info_store_read_view()
+            .interned_field_id("name")
+            .await?
+            .is_none()
+        {
+            return Ok(());
+        }
         let refs = crate::types::common::new_map();
         let ctx = table.info_store_read_view().filter_context(&refs).await?;
         let lookup = crate::query::read::ReadQuery::new("subscriptions").filter(
@@ -208,12 +217,18 @@ impl ShamirDb {
         let set_op = crate::query::write::SetOp {
             set: crate::query::TableRef::new("subscriptions"),
             key: crate::shamir_db::system_store::dval_map1(
+                self.system_store(),
                 &table,
                 "name",
                 QueryValue::Str(name.to_string()),
             )
             .await?,
-            value: crate::shamir_db::system_store::dval_from_qv(&table, &record).await?,
+            value: crate::shamir_db::system_store::dval_from_qv(
+                self.system_store(),
+                &table,
+                &record,
+            )
+            .await?,
         };
         self.system_store()
             .set_via_implicit_tx(&table, &set_op)
@@ -252,6 +267,15 @@ impl ShamirDb {
     ) -> DbResult<()> {
         let _control = self.lock_replication_control().await;
         let table = self.system_store().subscriptions_table().await?;
+        // Never-written catalogue: nothing to mark — absent, not an error.
+        if table
+            .info_store_read_view()
+            .interned_field_id("name")
+            .await?
+            .is_none()
+        {
+            return Ok(());
+        }
         let refs = crate::types::common::new_map();
         let ctx = table.info_store_read_view().filter_context(&refs).await?;
         let lookup = crate::query::read::ReadQuery::new("subscriptions").filter(

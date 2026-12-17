@@ -88,12 +88,21 @@ async fn open_after_persisting(
             .to_string();
         let set_op = SetOp {
             set: TableRef::new("subscriptions"),
-            key: crate::shamir_db::system_store::dval_map1(&table, "name", QueryValue::Str(name))
-                .await
-                .unwrap(),
-            value: crate::shamir_db::system_store::dval_from_qv(&table, &row)
-                .await
-                .unwrap(),
+            key: crate::shamir_db::system_store::dval_map1(
+                shamir.system_store(),
+                &table,
+                "name",
+                QueryValue::Str(name),
+            )
+            .await
+            .unwrap(),
+            value: crate::shamir_db::system_store::dval_from_qv(
+                shamir.system_store(),
+                &table,
+                &row,
+            )
+            .await
+            .unwrap(),
         };
         shamir
             .system_store()

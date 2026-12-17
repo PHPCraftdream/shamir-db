@@ -15,6 +15,7 @@ use shamir_types::access::Actor;
 use shamir_types::codecs::interned::query_value_to_storage_bytes;
 use shamir_types::codecs::CodecError;
 use shamir_types::core::interner::Interner;
+use shamir_types::types::common::new_map;
 use shamir_types::types::value::QueryValue;
 
 use crate::engine::db_instance::db_instance::DbInstance;
@@ -143,10 +144,38 @@ impl DurabilityTailRendezvous {
     }
 }
 
-/// Lookup-only `FieldId` for one fixed system-table field spelling (FK1 §A:
-/// the numeric wire carries field ids only, never spellings). System-table
-/// field names are pre-interned at schema creation, so an un-interned name
-/// is an internal error — never minted here.
+/// Mint-and-intern the field names of `docs` into `table`'s dictionary
+/// under ONE write-domain admission (FK1 §A: system-store writers are
+/// trusted server code and mint BEFORE the id-keyed encoding). The
+/// dictionary delta is persisted by the caller's `persist_table_interner`.
+async fn intern_docs_admitted(
+    store: &SystemStore,
+    table: &TableManager,
+    docs: &[&QueryValue],
+) -> DbResult<()> {
+    let permit = store
+        .system_repo()?
+        .write_domain()
+        .admit()
+        .await
+        .map_err(|e| DbError::Internal(e.to_string()))?;
+    for doc in docs {
+        table.intern_query_value_admitted(&permit, doc).await?;
+    }
+    Ok(())
+}
+
+/// One bare field name as an internable document (a map key is interned
+/// recursively by `intern_query_value_admitted`).
+fn name_doc(name: &str) -> QueryValue {
+    let mut m = new_map();
+    m.insert(name.to_string(), QueryValue::Null);
+    QueryValue::Map(m)
+}
+
+/// Lookup-only `FieldId` for one fixed system-table field spelling (FK1 §A).
+/// Callers mint names first via `intern_docs_admitted`, so an un-interned
+/// name is an internal error.
 fn system_field_id(interner: &Interner, name: &str) -> DbResult<FieldId> {
     let key = interner
         .get_ind(name)
@@ -156,7 +185,7 @@ fn system_field_id(interner: &Interner, name: &str) -> DbResult<FieldId> {
 }
 
 /// Id-keyed `DVal` document from a name-keyed `QueryValue` record, against
-/// the table's published dictionary (lookup-only, never mints).
+/// the table's published dictionary (names must be interned already).
 fn dval_in(interner: &Interner, v: &QueryValue) -> DbResult<DVal> {
     Ok(match v {
         QueryValue::Null => DVal::Null,
@@ -199,14 +228,27 @@ fn dval_in(interner: &Interner, v: &QueryValue) -> DbResult<DVal> {
 }
 
 /// Id-keyed `DVal` document for a system-table write, from a name-keyed
-/// `QueryValue` record.
-pub(crate) async fn dval_from_qv(table: &TableManager, v: &QueryValue) -> DbResult<DVal> {
+/// `QueryValue` record. Interns the record's field names (including key
+/// name) under admission BEFORE the id-keyed encoding.
+pub(crate) async fn dval_from_qv(
+    store: &SystemStore,
+    table: &TableManager,
+    v: &QueryValue,
+) -> DbResult<DVal> {
+    intern_docs_admitted(store, table, &[v]).await?;
     let interner = table.interner().get().await?;
     dval_in(interner, v)
 }
 
 /// Id-keyed single-entry `DVal` key document (system-table primary keys).
-pub(crate) async fn dval_map1(table: &TableManager, k1: &str, v1: QueryValue) -> DbResult<DVal> {
+/// Interns the key name and value names under admission first.
+pub(crate) async fn dval_map1(
+    store: &SystemStore,
+    table: &TableManager,
+    k1: &str,
+    v1: QueryValue,
+) -> DbResult<DVal> {
+    intern_docs_admitted(store, table, &[&name_doc(k1), &v1]).await?;
     let interner = table.interner().get().await?;
     let mut m = shamir_collections::TMap::default();
     m.insert(system_field_id(interner, k1)?, dval_in(interner, &v1)?);
@@ -214,13 +256,16 @@ pub(crate) async fn dval_map1(table: &TableManager, k1: &str, v1: QueryValue) ->
 }
 
 /// Id-keyed two-entry `DVal` key document (composite system-table keys).
+/// Interns the key names and value names under admission first.
 pub(crate) async fn dval_map2(
+    store: &SystemStore,
     table: &TableManager,
     k1: &str,
     v1: QueryValue,
     k2: &str,
     v2: QueryValue,
 ) -> DbResult<DVal> {
+    intern_docs_admitted(store, table, &[&name_doc(k1), &v1, &name_doc(k2), &v2]).await?;
     let interner = table.interner().get().await?;
     let mut m = shamir_collections::TMap::default();
     m.insert(system_field_id(interner, k1)?, dval_in(interner, &v1)?);
@@ -229,12 +274,14 @@ pub(crate) async fn dval_map2(
 }
 
 /// One record's id-keyed storage MessagePack BIN (`InsertOp::
-/// records_idmsgpack`, FK1 §8) from a name-keyed `QueryValue` record.
-/// Lookup-only against the table's published dictionary — never mints.
+/// records_idmsgpack`, FK1 §8). Interns the record's field names under
+/// admission first; the encoding stays lookup-only.
 pub(crate) async fn record_idmsgpack(
+    store: &SystemStore,
     table: &TableManager,
     record: &QueryValue,
 ) -> DbResult<ByteBuf> {
+    intern_docs_admitted(store, table, &[record]).await?;
     let interner = table.interner().get().await?;
     let intern_key = |name: &str| {
         interner
@@ -711,11 +758,9 @@ impl SystemStore {
         self.db.get_table(SYSTEM_REPO, name).await
     }
 
-    /// Interned `FieldTarget` for one system-table field spelling (FK1 §A:
-    /// the numeric wire carries field ids only, never spellings). Lookup-only
-    /// against the table's published dictionary — the system tables' field
-    /// names are fixed, so an un-interned name is surfaced as an internal
-    /// error; like the gateway, this never mints an id.
+    /// Interned `FieldTarget` for one system-table field spelling (FK1 §A).
+    /// Lookup-only against the published dictionary; an un-interned name is
+    /// an internal error — like the gateway, this never mints an id.
     pub(super) async fn field_target(
         table: &TableManager,
         field: &str,
@@ -730,6 +775,22 @@ impl SystemStore {
         IdPath::new(vec![id])
             .map(shamir_query_types::read::FieldTarget::Source)
             .ok_or_else(|| DbError::Internal(format!("empty field path for {field:?}")))
+    }
+
+    /// Absent-tolerant `field_target`: an un-interned spelling (no row was
+    /// ever written) reads as ABSENT (`None`), not an internal error.
+    pub(super) async fn field_target_opt(
+        table: &TableManager,
+        field: &str,
+    ) -> DbResult<Option<shamir_query_types::read::FieldTarget>> {
+        match table
+            .info_store_read_view()
+            .interned_field_id(field)
+            .await?
+        {
+            None => Ok(None),
+            Some(_) => Ok(Some(Self::field_target(table, field).await?)),
+        }
     }
 
     /// Reference durable DDL tail for one system-catalogue table: fsync the

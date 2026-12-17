@@ -137,15 +137,20 @@ impl ShamirAdminExecutor {
         let set_op = crate::query::write::SetOp {
             set: crate::query::TableRef::new("replication_profiles"),
             key: crate::shamir_db::system_store::dval_map1(
+                self.shamir.system_store(),
                 &table,
                 "name",
                 QueryValue::Str(name.clone()),
             )
             .await
             .map_err(|e| err(e.to_string()))?,
-            value: crate::shamir_db::system_store::dval_from_qv(&table, &record)
-                .await
-                .map_err(|e| err(e.to_string()))?,
+            value: crate::shamir_db::system_store::dval_from_qv(
+                self.shamir.system_store(),
+                &table,
+                &record,
+            )
+            .await
+            .map_err(|e| err(e.to_string()))?,
         };
         self.shamir
             .system_store()
@@ -268,15 +273,20 @@ impl ShamirAdminExecutor {
         let set_op = crate::query::write::SetOp {
             set: crate::query::TableRef::new("publications"),
             key: crate::shamir_db::system_store::dval_map1(
+                self.shamir.system_store(),
                 &table,
                 "name",
                 QueryValue::Str(name.clone()),
             )
             .await
             .map_err(|e| err(e.to_string()))?,
-            value: crate::shamir_db::system_store::dval_from_qv(&table, &record)
-                .await
-                .map_err(|e| err(e.to_string()))?,
+            value: crate::shamir_db::system_store::dval_from_qv(
+                self.shamir.system_store(),
+                &table,
+                &record,
+            )
+            .await
+            .map_err(|e| err(e.to_string()))?,
         };
         self.shamir
             .system_store()
