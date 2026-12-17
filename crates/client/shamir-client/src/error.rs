@@ -120,23 +120,7 @@ fn scan_repeated(
 /// the stable `(code, message)` pair the public `ClientError::Db` shape
 /// has always carried; the numeric code value is unchanged.
 pub(crate) fn render_fault(fault: &shamir_query_types::wire::WireFault) -> (String, String) {
-    use shamir_query_types::wire::WireFaultCode as Code;
-    let code = match fault.code {
-        Code::InvalidRequest => "invalid_request",
-        Code::UnknownFieldId => "unknown_field_id",
-        Code::DictionaryMismatch => "dictionary_mismatch",
-        Code::AccessDenied => "access_denied",
-        Code::InternerQuotaExceeded => "interner_quota_exceeded",
-        Code::BadSlot => "bad_slot",
-        Code::Validation => "validation",
-        Code::UniqueViolation => "unique_violation",
-        Code::FkViolation => "fk_violation",
-        Code::UnsupportedOperation => "unsupported_operation",
-        Code::Internal => "internal",
-        Code::ConflictingBinding => "conflicting_binding",
-        Code::MissingBinding => "missing_binding",
-        Code::AmbiguousOutput => "ambiguous_output",
-    };
+    let code = fault.code.label();
     let mut detail = String::new();
     if let Some(repo) = fault.repo {
         detail.push_str(&format!(" repo={repo}"));
