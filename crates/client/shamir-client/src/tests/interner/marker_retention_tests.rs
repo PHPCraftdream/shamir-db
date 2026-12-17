@@ -307,6 +307,81 @@ async fn rv_client_58e0dd17_fn_marker_deep_nesting_stays_executable() {
     }
 }
 
+/// A `$cond` marker nested in a list-of-maps value keeps its EXECUTABILITY
+/// in the record BIN (conditional evaluation happens server-side): the node
+/// decodes back as a `DVal::Executable(FilterValue::Cond)` EXT node.
+#[tokio::test]
+async fn rv_client_29a4c8b6_cond_marker_in_list_stays_executable() {
+    let cond = Cond {
+        condition: Box::new(Filter::Eq {
+            field: FieldTarget::Source(
+                IdPath::new(vec![FieldId::new(1).unwrap()]).expect("nonempty path"),
+            ),
+            value: FilterValue::Int(1),
+        }),
+        then: FilterValue::Int(1),
+        or_else: FilterValue::Int(0),
+    };
+    let row = Doc::new().set("sku", 1_i64).expect("literal sku").set_dval(
+        "flags",
+        DVal::Array(vec![DVal::Executable(FilterValue::Cond {
+            cond: Box::new(cond),
+        })]),
+    );
+    let harness = harness(&[("sku", 1), ("flags", 2)]).await;
+    let records = execute_and_capture(harness, row).await;
+    assert_eq!(records.len(), 1, "one record BIN for one row");
+    let decoded = decode_record(records[0].as_ref());
+    let DVal::Map(fields) = &decoded else {
+        panic!("expected a map record, got {decoded:?}")
+    };
+    match fields.get(&FieldId::new(2).unwrap()) {
+        Some(DVal::Array(items)) => match &items[0] {
+            DVal::Executable(FilterValue::Cond { cond }) => {
+                assert!(
+                    matches!(
+                        cond.condition.as_ref(),
+                        Filter::Eq {
+                            field: FieldTarget::Source(_),
+                            ..
+                        }
+                    ),
+                    "cond condition payload survives the wire"
+                );
+            }
+            other => {
+                panic!("$cond marker must stay an executable operand node, got {other:?}")
+            }
+        },
+        other => panic!("expected the list wrapper, got {other:?}"),
+    }
+}
+
+/// An `$expr` marker nested in a set-shaped value keeps its EXECUTABILITY
+/// in the record BIN (expression evaluation happens server-side): the node
+/// decodes back as a `DVal::Executable(FilterValue::Expr)` EXT node.
+#[tokio::test]
+async fn rv_client_6f13e5aa_expr_marker_stays_executable() {
+    let expr = FilterExpr::add(vec![FilterValue::Int(1), FilterValue::Int(1)]);
+    let row = Doc::new().set("sku", 1_i64).expect("literal sku").set_dval(
+        "spec",
+        DVal::Array(vec![DVal::Executable(FilterValue::Expr { expr })]),
+    );
+    let harness = harness(&[("sku", 1), ("spec", 2)]).await;
+    let records = execute_and_capture(harness, row).await;
+    assert_eq!(records.len(), 1, "one record BIN for one row");
+    let decoded = decode_record(records[0].as_ref());
+    let DVal::Map(fields) = &decoded else {
+        panic!("expected a map record, got {decoded:?}")
+    };
+    match fields.get(&FieldId::new(2).unwrap()) {
+        Some(DVal::Executable(FilterValue::Expr { expr })) => {
+            assert_eq!(expr.args.len(), 2, "expr operand list survives the wire");
+        }
+        other => panic!("$expr marker must stay an executable operand node, got {other:?}"),
+    }
+}
+
 /// A standalone `$ref`-shaped LIST value is ordinary literal data (pure
 /// literal storage bytes), while a `$ref` (field reference) inside a `$fn`
 /// ARGUMENT stays executable — the table-layer source-record resolver
