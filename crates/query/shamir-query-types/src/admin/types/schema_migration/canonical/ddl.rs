@@ -5,7 +5,8 @@ use crate::admin::types::{
     CreateTableOp, FieldRuleDto, NumDto, RemoveSchemaRuleOp, RenameFunctionOp, RenameIndexOp,
     RenameTableOp, RenameValidatorOp, SetTableSchemaOp, UnbindValidatorOp,
 };
-use crate::read::{FilterValue, IdPath};
+use crate::read::filter::FilterValue;
+use crate::read::IdPath;
 #[cfg(test)]
 use shamir_types::types::value::QueryValue;
 
