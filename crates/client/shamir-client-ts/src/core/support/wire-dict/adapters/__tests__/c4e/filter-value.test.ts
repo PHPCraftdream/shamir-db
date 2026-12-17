@@ -117,18 +117,17 @@ describe('FilterValue adapter (round C4e)', () => {
       variant: 'QueryRef', op: 0n, steps: [{ index: 0n }],
     });
     // A signed (IndexFromEnd) step is REFUSED in the reference context
-    // (`query_ref.rs` StrictRefSteps): step {1: -1} = `81 01 20`.
-    // Recount: 2 + 1 + 3 = ... the frame `81 08 82 00 00 01 91 81 01 20` is
-    // 10 bytes; 20 hex.
-    expect(() => roundTrip('81088200000191810120'))
+    // (`query_ref.rs` StrictRefSteps): step {1: -1} = `81 01 ff`.
+    // The frame `81 08 82 00 00 01 91 81 01 ff` is 10 bytes; 20 hex.
+    expect(() => roundTrip('810882000001918101ff'))
       .toThrowError(expect.objectContaining({ kind: 'decode' }));
   });
 
   it('the row-10 Navigation admits {1: i64} steps and refuses other variants', () => {
     const budget = sliceDepthBudget();
-    // {1: -1} (IndexFromEnd) = `81 01 20`; steps [{...}] = `91 81 01 20`;
-    // frame `81 0e 81 00 91 81 01 20` = 8 bytes; 16 hex.
-    expect(roundTrip('810e810091810120')).toEqual({
+    // {1: -1} (IndexFromEnd) = `81 01 ff`; steps [{...}] = `91 81 01 ff`;
+    // frame `81 0e 81 00 91 81 01 ff` = 8 bytes; 16 hex.
+    expect(roundTrip('810e8100918101ff')).toEqual({
       variant: 'Navigation', steps: [{ indexFromEnd: -1n }],
     }); // 8 bytes; 16 hex.
     // The bare `all` id 2 at a step site is refused (Row10NavStepDe admits

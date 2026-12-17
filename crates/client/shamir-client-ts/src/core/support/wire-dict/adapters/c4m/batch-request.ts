@@ -91,23 +91,32 @@ function readOptionEnum(reader: StrictReader, type: string, budget: number): unk
   return sliceCodec().read(reader, type, budget);
 }
 
-function readStringMap(reader: StrictReader, readValue: (entry: StrictReader) => unknown): Record<string, unknown> {
+/** `TMap<OpSlot, QueryEntry>`: the wire keys are NUMERIC OpSlot u64s
+ * (`field_path.rs` OpSlot, `visit_u64` only); the TS named side carries the
+ * slot as its decimal string. */
+function readSlotMap(reader: StrictReader, readValue: (entry: StrictReader) => unknown): Record<string, unknown> {
   const count = reader.readMapHeader();
   const out: Record<string, unknown> = {};
   for (let i = 0; i < count; i += 1) {
-    out[reader.readStr()] = readValue(reader);
+    const slot = reader.readU64();
+    const key = String(slot);
+    if (key in out) throw decodeError(`duplicate operation slot ${key}`);
+    out[key] = readValue(reader);
   }
   return out;
 }
 
-function writeStringMap(writer: WireWriter, value: unknown, what: string, writeValue: (valueWriter: WireWriter, item: unknown) => void): void {
+function writeSlotMap(writer: WireWriter, value: unknown, what: string, writeValue: (valueWriter: WireWriter, item: unknown) => void): void {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new TypeError(`BatchRequest ${what} requires an object map`);
+    throw new TypeError(`BatchRequest ${what} requires an object map keyed by decimal operation slots`);
   }
   const record = value as Record<string, unknown>;
   writer.writeMapHeader(Object.keys(record).length);
   for (const key of Object.keys(record)) {
-    writer.writeStr(key);
+    if (!/^\d+$/.test(key)) {
+      throw new TypeError(`BatchRequest ${what} keys must be decimal operation slots, got "${key}"`);
+    }
+    writer.writeUnsigned(BigInt(key));
     writeValue(writer, record[key]);
   }
 }
@@ -182,7 +191,7 @@ export const BATCH_REQUEST_ADAPTER: WireDictAdapter = {
           values.set(id, readOptionEnum(reader, 'VisibilityWait', budget));
           break;
         case 7:
-          values.set(id, readStringMap(reader, (entryReader) => sliceCodec().read(entryReader, 'QueryEntry', budget)));
+          values.set(id, readSlotMap(reader, (entryReader) => sliceCodec().read(entryReader, 'QueryEntry', budget)));
           break;
         case 8:
           values.set(id, reader.readBool());
@@ -248,7 +257,7 @@ export const BATCH_REQUEST_ADAPTER: WireDictAdapter = {
     }
     entries.push({
       index: 7,
-      write: () => writeStringMap(writer, record['queries'], 'queries', (valueWriter, item) =>
+      write: () => writeSlotMap(writer, record['queries'], 'queries', (valueWriter, item) =>
         sliceCodec().write(valueWriter, 'QueryEntry', item, budget)),
     });
     entries.push({ index: 8, write: () => writer.writeBool(record['return_all'] === true) });
