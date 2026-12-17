@@ -330,7 +330,7 @@ impl SelectProjection {
         self.project_value_with_producer(record, interner, None)
     }
 
-    /// [`project_value`] with the PRODUCER repo's dictionary for `$query`
+    /// [`Self::project_value`] with the PRODUCER repo's dictionary for `$query`
     /// document resolution: document refs inside SELECT functions resolve
     /// their `FieldId` keys through the producer interner (§C) instead of the
     /// consumer one. `None` means producer == consumer.
@@ -408,8 +408,8 @@ impl SelectProjection {
         self.project_slots_with_producer(record, interner, None)
     }
 
-    /// [`project_slots`] with a producer dictionary (see
-    /// [`project_value_with_producer`]).
+    /// [`Self::project_slots`] with a producer dictionary (see
+    /// [`Self::project_value_with_producer`]).
     pub(in crate::query::read) fn project_slots_with_producer(
         &self,
         record: &(impl RecordRef + ?Sized),
