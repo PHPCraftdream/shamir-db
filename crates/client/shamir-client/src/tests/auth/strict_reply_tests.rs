@@ -133,18 +133,18 @@ fn wait_child(mut child: Child) -> (std::process::ExitStatus, String) {
 fn reply_depth_100000_is_refused_in_child_process() {
     // Only the numeric codec exists on the wire now (§14 removed the named
     // surface), so the depth ceiling is pinned on the numeric fixture.
-    for codec in [BodyCodec::Numeric] {
-        let (status, output) = spawn_depth_child(codec);
-        assert!(
-            status.success(),
-            "child failed for {codec:?}: {status:?}\n{output}"
-        );
-        let marker = format!("reply-depth-child-complete:{codec:?}");
-        assert!(
-            output.contains(&marker),
-            "child marker missing for {codec:?}: {output}"
-        );
-    }
+    let codec = BodyCodec::Numeric;
+    let (status, output) = spawn_depth_child(codec);
+    assert!(
+        status.success(),
+        "child failed for {codec:?}: {status:?}
+{output}"
+    );
+    let marker = format!("reply-depth-child-complete:{codec:?}");
+    assert!(
+        output.contains(&marker),
+        "child marker missing for {codec:?}: {output}"
+    );
 }
 
 #[test]
