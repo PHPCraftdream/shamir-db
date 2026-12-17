@@ -18,8 +18,23 @@ use serde_json::Value;
 
 /// FK1 stub: empty dictionary scope (compile-time shape only; the real
 /// per-repo resolver must come from the server dictionary dump).
+/// OWNER NEED (FK field-id wire follow-up): this test drives a REAL server
+/// over the shell and no public wire API exposes the repo dictionary or its
+/// incarnation; textual keys lower through this deterministic stub.
 fn fk_stub_dict() -> shamir_query_builder::dict::LocalFieldDictionary {
-    shamir_query_builder::dict::LocalFieldDictionary::new()
+    let mut dict = shamir_query_builder::dict::LocalFieldDictionary::new();
+    dict.touch("n", stub_field_id("n"))
+        .expect("stub field touch");
+    dict
+}
+
+fn stub_field_id(name: &str) -> shamir_query_types::read::FieldId {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in name.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    shamir_query_types::read::FieldId::new(hash).expect("nonzero stub field id")
 }
 use shamir_query_builder::batch::{Batch, Isolation};
 use shamir_query_builder::{ddl, doc, filter, write};
@@ -95,7 +110,7 @@ fn insert_target_row(fixture: &ShellFixture, session: RawSession) -> RawSession 
     let response = batch_reply(reply, "seed target row executes");
     let inserted = response
         .results
-        .get("row")
+        .get(&shamir_query_types::read::OpSlot(0))
         .expect("seed target alias present");
     assert_eq!(
         inserted.records.len(),
@@ -106,7 +121,7 @@ fn insert_target_row(fixture: &ShellFixture, session: RawSession) -> RawSession 
 }
 fn update_n(from: i64, to: i64) -> UpdateOp {
     write::Update::with_repo(REPO_NAME, PLAIN_TABLE)
-        .where_(filter::eq("n", from))
+        .where_(filter::eq(&fk_stub_dict(), "n", from).expect("fixture update filter"))
         .set(doc! { "n" => to })
         .build()
         .expect("fixture update")
@@ -141,7 +156,7 @@ fn stage_write(fixture: &ShellFixture, session: RawSession, tx_handle: u64) -> R
     let response = batch_reply(reply, "staged write executes inside the transaction");
     let staged = response
         .results
-        .get("staged")
+        .get(&shamir_query_types::read::OpSlot(0))
         .expect("staged alias present");
     let stats = staged
         .stats
@@ -237,7 +252,7 @@ fn signed_acl_probe(
         assert_eq!(
             response
                 .results
-                .get("mode")
+                .get(&shamir_query_types::read::OpSlot(0))
                 .expect("signed chmod result")
                 .records
                 .len(),
@@ -272,10 +287,12 @@ fn renew_holder_and_check_victim(
 ) {
     assert!(!victim.is_finished(), "victim finished {context}");
     let mut batch = Batch::new();
-    batch.query(
-        "keeper",
-        shamir_query_builder::Query::with_repo(REPO_NAME, PLAIN_TABLE),
-    );
+    batch
+        .try_query(
+            "keeper",
+            shamir_query_builder::Query::with_repo(REPO_NAME, PLAIN_TABLE),
+        )
+        .expect("query registers");
     let (_, reply) = holder.ask(
         fixture,
         DbRequest::TxExecute {
@@ -316,7 +333,9 @@ fn await_parked_row(
         assert!(!cap.is_zero(), "active deadline expired while polling");
         // Read-only TxExecute renews the transaction lease.
         let mut batch = Batch::new();
-        let batch_query = shamir_query_builder::Query::with_repo(REPO_NAME, PLAIN_TABLE).build();
+        let batch_query = shamir_query_builder::Query::with_repo(REPO_NAME, PLAIN_TABLE)
+            .build()
+            .expect("keeper query builds");
         batch
             .try_query("keeper", batch_query)
             .expect("query registers");
@@ -346,10 +365,12 @@ fn await_parked_row(
                 tx_handle,
                 batch: {
                     let mut batch = Batch::new();
-                    batch.query(
-                        "keeper_after",
-                        shamir_query_builder::Query::with_repo(REPO_NAME, PLAIN_TABLE),
-                    );
+                    batch
+                        .try_query(
+                            "keeper_after",
+                            shamir_query_builder::Query::with_repo(REPO_NAME, PLAIN_TABLE),
+                        )
+                        .expect("query registers");
                     batch.build()
                 },
             },

@@ -54,9 +54,9 @@ use std::rc::Rc;
 use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_types::batch::BatchRequest;
 use shamir_query_types::filter::{Filter, FilterValue};
-use shamir_query_types::ops::subscription_wire::SubscriptionResultValue;
 use shamir_query_types::read::query_result::QueryResultValue;
 use shamir_query_types::read::{FieldId, FieldTarget, IdPath, OpSlot, ScopeTable};
+use shamir_query_types::subscription_wire::SubscriptionResultValue;
 use shamir_query_types::TableRef;
 
 use shamir_server::db_handler::{DbRequest, DbResponse, ShamirDbHandler};
@@ -245,6 +245,7 @@ async fn setup_subscribers_with_filter(
     n: usize,
     keys: bool,
     filter: Filter,
+    scope: &ScopeTable,
 ) -> (Vec<Subscriber>, JoinSet<()>) {
     let mut subs = Vec::with_capacity(n);
     // JoinSet is reserved for future explicit bridge-task ownership; today
@@ -343,14 +344,14 @@ struct FanoutFixture {
 async fn build_fanout_fixture(
     n: usize,
     keys: bool,
-    filter: Filter,
+    filter: FilterKind,
     body_mod_10: bool,
 ) -> Arc<FanoutFixture> {
     let shamir = make_db_one_repo("app", "main", "messages").await;
     let (resolver, scope) = live_scope(&shamir, &["thread_id", "body", "_id"]).await;
     let filter = variant_filter(filter, resolver.as_ref());
     let handler = ShamirDbHandler::new(shamir);
-    let (subs, _joinset) = setup_subscribers_with_filter(&handler, n, keys, filter).await;
+    let (subs, _joinset) = setup_subscribers_with_filter(&handler, n, keys, filter, &scope).await;
 
     // Writer needs ITS own session/conn (any will do).
     let writer_session = fixture_session();

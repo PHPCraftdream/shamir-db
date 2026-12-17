@@ -145,7 +145,8 @@ async fn shomer_dac_denies_non_owner_through_handler_wire() {
 async fn tx_too_large_aborts_and_removes_handle() {
     let shamir = make_db_with_table("prod", "main", "items").await;
     // Tiny cap (32 bytes) — a single insert of a non-trivial row blows past it.
-    let handler = ShamirDbHandler::new(shamir).with_tx_limits(TxLimitsCap { max_tx_bytes: 32 });
+    let handler =
+        ShamirDbHandler::new(shamir.clone()).with_tx_limits(TxLimitsCap { max_tx_bytes: 32 });
     let session = user_session();
 
     // BEGIN
@@ -232,7 +233,7 @@ async fn tx_too_large_aborts_and_removes_handle() {
     );
     match after {
         DbResponse::Error { fault } => {
-            let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
+            let (code, _message) = shamir_server::db_handler::db_fault_parts(&fault);
             assert_eq!(code, "invalid_request")
         }
         other => panic!("expected tx_not_found after abort, got {:?}", other),
@@ -243,7 +244,7 @@ async fn tx_too_large_aborts_and_removes_handle() {
 async fn tx_under_cap_passes_through() {
     let shamir = make_db_with_table("prod", "main", "items").await;
     // Generous cap — same insert as above must succeed.
-    let handler = ShamirDbHandler::new(shamir).with_tx_limits(TxLimitsCap {
+    let handler = ShamirDbHandler::new(shamir.clone()).with_tx_limits(TxLimitsCap {
         max_tx_bytes: 64 * 1024 * 1024,
     });
     let session = user_session();

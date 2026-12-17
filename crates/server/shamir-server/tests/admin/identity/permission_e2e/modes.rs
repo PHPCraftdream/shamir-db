@@ -138,7 +138,7 @@ async fn permission_deny_allow_by_mode() {
     .await;
     match resp {
         DbResponse::Error { fault } => {
-            let (code, _message) = shamir_server::db_handler::db_fault_parts(&fault);
+            let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
             assert_eq!(
                 code, "invalid_request",
                 "alice should be denied, got code={}, msg={}",
@@ -416,7 +416,7 @@ async fn permission_group_grant() {
     .await;
     match resp {
         DbResponse::Error { fault } => {
-            let (code, _message) = shamir_server::db_handler::db_fault_parts(&fault);
+            let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
             assert_eq!(
                 code, "invalid_request",
                 "carol's Table Read is denied; the refusal carries the SAME \

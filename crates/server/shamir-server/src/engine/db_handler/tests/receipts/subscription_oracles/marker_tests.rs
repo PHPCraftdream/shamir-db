@@ -15,7 +15,6 @@ use shamir_query_builder::batch::subscribe::Subscribe;
 use shamir_query_builder::batch::Batch;
 use shamir_query_types::batch::BatchResponse;
 use shamir_query_types::read::query_result::QueryResultValue;
-use shamir_query_types::read::FieldId;
 use shamir_query_types::read::OpSlot;
 use shamir_query_types::read::QueryResult;
 use shamir_query_types::wire::preflight::BodyCodec;

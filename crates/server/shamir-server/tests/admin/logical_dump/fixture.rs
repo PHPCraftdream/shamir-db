@@ -33,12 +33,14 @@ use shamir_query_builder::ddl::{chown, ResourceRef};
 use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::{doc, write};
 use shamir_query_types::read::{FieldId, ScopeTable};
+use shamir_query_types::write::DVal;
 use shamir_server::logical_dump::{self, LogicalExportArgs};
 use shamir_server::logical_import::{self, ImportReport, LogicalImportArgs, LogicalImportError};
 use shamir_server_security::user_directory::FjallUserDirectory;
 use shamir_sync::replication_seed::DumpReport;
 use shamir_types::types::common::new_map;
 use shamir_types::types::value::QueryValue;
+use shamir_types::types::value::Value;
 use tokio::runtime::{Builder, Runtime};
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
@@ -115,6 +117,89 @@ pub struct StreamingFixture {
     pub owner_principal: u64,
     pub tables: Vec<(&'static str, &'static str, bool, Option<u64>)>,
     pub payload_bytes: u64,
+}
+
+/// Lower a string-keyed `QueryValue` map into an id-keyed wire row through
+/// `resolver` (nested maps recurse; every textual key must be published).
+fn qv_row(
+    resolver: &dyn FieldResolver,
+    row: &shamir_types::types::common::TMap<String, QueryValue>,
+) -> shamir_types::types::common::TMap<FieldId, DVal> {
+    let mut out = shamir_types::types::common::new_map();
+    for (key, value) in row {
+        let id = resolver
+            .field(key)
+            .unwrap_or_else(|e| panic!("field {key:?}: {e}"));
+        let id = FieldId::new(id.get()).expect("field id");
+        let dv = match value {
+            Value::Null => DVal::Null,
+            Value::Bool(b) => DVal::Bool(*b),
+            Value::Int(i) => DVal::Int(*i),
+            Value::F64(f) => DVal::Float(*f),
+            Value::Str(t) => DVal::String(t.clone()),
+            Value::Bin(b) => DVal::Binary(b.clone()),
+            Value::List(items) => {
+                DVal::Array(items.iter().map(|v| qv_scalar(resolver, v)).collect())
+            }
+            Value::Map(nested) => DVal::Map(qv_row(resolver, nested)),
+            other => panic!("unsupported fixture value kind: {other:?}"),
+        };
+        out.insert(id, dv);
+    }
+    out
+}
+
+/// Scalar / non-map projection used inside lists.
+fn qv_scalar(resolver: &dyn FieldResolver, value: &QueryValue) -> shamir_query_types::write::DVal {
+    match value {
+        Value::Map(m) => DVal::Map(qv_row(resolver, m)),
+        Value::List(items) => DVal::Array(items.iter().map(|v| qv_scalar(resolver, v)).collect()),
+        Value::Null => DVal::Null,
+        Value::Bool(b) => DVal::Bool(*b),
+        Value::Int(i) => DVal::Int(*i),
+        Value::F64(f) => DVal::Float(*f),
+        Value::Str(t) => DVal::String(t.clone()),
+        Value::Bin(b) => DVal::Binary(b.clone()),
+        other => panic!("unsupported fixture value kind: {other:?}"),
+    }
+}
+
+/// Live dictionary resolver + §B.6 scope fence for one repo (public path).
+async fn scope_of(
+    home: &ShamirDb,
+    db: &str,
+    repo: &str,
+    fields: &[&str],
+) -> (Rc<dyn FieldResolver>, ScopeTable) {
+    let db_handle = home.get_db(db).expect("db exists");
+    let repo_handle = db_handle.get_repo(repo).expect("repo exists");
+    let permit = repo_handle
+        .write_domain()
+        .admit()
+        .await
+        .expect("write admission");
+    let fence = repo_handle
+        .dictionary_incarnation_admitted(&permit)
+        .await
+        .expect("dictionary fence");
+    let mgr = repo_handle.repo_interner().await.expect("repo interner");
+    let interner = mgr.get().await.expect("interner");
+    let mut dict = LocalFieldDictionary::new();
+    for field in fields {
+        let key = interner
+            .touch_ind(field)
+            .unwrap_or_else(|e| panic!("interner touch {field:?}: {e}"))
+            .into_key();
+        let id = FieldId::new(key.id()).expect("interner issued a zero id");
+        dict.touch(field, id).expect("dictionary touch failed");
+    }
+    (
+        Rc::new(dict),
+        ScopeTable {
+            repo: repo.to_string(),
+            incarnation: fence.incarnation.to_vec(),
+        },
+    )
 }
 
 /// (a) Build a small multi-repository, multi-table database covering every
@@ -200,98 +285,6 @@ pub async fn build_small_fixture(root: &Path) -> SmallFixture {
     // fixture owner explicitly on `store("app", "main")` through the builder
     // (HMAC-gated op, hence `try_op`).
 
-    /// Lower a string-keyed `QueryValue` map into an id-keyed wire row through
-    /// `resolver` (nested maps recurse; every textual key must be published).
-    fn qv_row(
-        resolver: &dyn FieldResolver,
-        row: &shamir_types::types::common::TMap<String, QueryValue>,
-    ) -> shamir_query_types::write::DVal {
-        use shamir_query_types::write::DVal;
-        use shamir_types::types::value::Value;
-        let mut out = shamir_types::types::common::new_map();
-        for (key, value) in row {
-            let id = resolver
-                .field(key)
-                .unwrap_or_else(|e| panic!("field {key:?}: {e}"));
-            let id = FieldId::new(id.get()).expect("field id");
-            let dv = match value {
-                Value::Null => DVal::Null,
-                Value::Bool(b) => DVal::Bool(*b),
-                Value::Int(i) => DVal::Int(*i),
-                Value::F64(f) => DVal::Float(*f),
-                Value::Str(t) => DVal::String(t.clone()),
-                Value::Bin(b) => DVal::Binary(b.clone()),
-                Value::List(items) => {
-                    DVal::Array(items.iter().map(|v| qv_scalar(resolver, v)).collect())
-                }
-                Value::Map(nested) => DVal::Map(qv_row(resolver, nested)),
-                other => panic!("unsupported fixture value kind: {other:?}"),
-            };
-            out.insert(id, dv);
-        }
-        DVal::Map(out)
-    }
-
-    /// Scalar / non-map projection used inside lists.
-    fn qv_scalar(
-        resolver: &dyn FieldResolver,
-        value: &QueryValue,
-    ) -> shamir_query_types::write::DVal {
-        use shamir_query_types::write::DVal;
-        use shamir_types::types::value::Value;
-        match value {
-            Value::Map(m) => qv_row(resolver, m),
-            Value::List(items) => {
-                DVal::Array(items.iter().map(|v| qv_scalar(resolver, v)).collect())
-            }
-            Value::Null => DVal::Null,
-            Value::Bool(b) => DVal::Bool(*b),
-            Value::Int(i) => DVal::Int(*i),
-            Value::F64(f) => DVal::Float(*f),
-            Value::Str(t) => DVal::String(t.clone()),
-            Value::Bin(b) => DVal::Binary(b.clone()),
-            other => panic!("unsupported fixture value kind: {other:?}"),
-        }
-    }
-
-    /// Live dictionary resolver + §B.6 scope fence for one repo (public path).
-    async fn scope_of(
-        home: &ShamirDb,
-        db: &str,
-        repo: &str,
-        fields: &[&str],
-    ) -> (Rc<dyn FieldResolver>, ScopeTable) {
-        let db_handle = home.get_db(db).expect("db exists");
-        let repo_handle = db_handle.get_repo(repo).expect("repo exists");
-        let permit = repo_handle
-            .write_domain()
-            .admit()
-            .await
-            .expect("write admission");
-        let fence = repo_handle
-            .dictionary_incarnation_admitted(&permit)
-            .await
-            .expect("dictionary fence");
-        let mgr = repo_handle.repo_interner().await.expect("repo interner");
-        let interner = mgr.get().await.expect("interner");
-        let mut dict = LocalFieldDictionary::new();
-        for field in fields {
-            let key = interner
-                .touch_ind(field)
-                .unwrap_or_else(|e| panic!("interner touch {field:?}: {e}"))
-                .into_key();
-            let id = FieldId::new(key.id()).expect("interner issued a zero id");
-            dict.touch(field, id).expect("dictionary touch failed");
-        }
-        (
-            Rc::new(dict),
-            ScopeTable {
-                repo: repo.to_string(),
-                incarnation: fence.incarnation.to_vec(),
-            },
-        )
-    }
-
     let mut batch = Batch::new();
     batch
         .try_op(
@@ -342,42 +335,34 @@ pub async fn build_small_fixture(root: &Path) -> SmallFixture {
     .await;
     let (events_resolver, events_scope) = scope_of(&home, DB_NAME, "cold", &["kind", "n"]).await;
     batch.scopes([rows_scope, events_scope]);
-    batch
-        .try_op(
-            "put_rows_rich",
-            write::Insert::with_repo("main", "rows")
-                .row_dval(qv_row(rows_resolver.as_ref(), &rich))
-                .build(rows_resolver.as_ref())
-                .expect("row lowers"),
-        )
-        .unwrap();
-    batch
-        .try_op(
-            "put_rows_second",
-            write::Insert::with_repo("main", "rows")
-                .row(doc! { "s" => "second" })
-                .build(rows_resolver.as_ref())
-                .expect("row lowers"),
-        )
-        .unwrap();
-    batch
-        .try_op(
-            "put_users_ada",
-            write::Insert::with_repo("main", "users")
-                .row(doc! { "name" => "ada" })
-                .build(rows_resolver.as_ref())
-                .expect("row lowers"),
-        )
-        .unwrap();
-    batch
-        .try_op(
-            "put_events_tick",
-            write::Insert::with_repo("cold", "events")
-                .row(doc! { "kind" => "tick", "n" => 7_i64 })
-                .build(events_resolver.as_ref())
-                .expect("row lowers"),
-        )
-        .unwrap();
+    batch.op(
+        "put_rows_rich",
+        write::Insert::with_repo("main", "rows")
+            .row_dval(DVal::Map(qv_row(rows_resolver.as_ref(), &rich)))
+            .build(rows_resolver.as_ref())
+            .expect("row lowers"),
+    );
+    batch.op(
+        "put_rows_second",
+        write::Insert::with_repo("main", "rows")
+            .row(doc! { "s" => "second" })
+            .build(rows_resolver.as_ref())
+            .expect("row lowers"),
+    );
+    batch.op(
+        "put_users_ada",
+        write::Insert::with_repo("main", "users")
+            .row(doc! { "name" => "ada" })
+            .build(rows_resolver.as_ref())
+            .expect("row lowers"),
+    );
+    batch.op(
+        "put_events_tick",
+        write::Insert::with_repo("cold", "events")
+            .row(doc! { "kind" => "tick", "n" => 7_i64 })
+            .build(events_resolver.as_ref())
+            .expect("row lowers"),
+    );
     home.execute(DB_NAME, &batch.build()).await.unwrap();
     home.flush_all_waiting().await.unwrap();
 
@@ -466,10 +451,10 @@ pub async fn build_streaming_fixture_scaled(
         row.insert("seed".to_string(), QueryValue::Int(rng.next() as i64));
         row.insert("pad".to_string(), QueryValue::Str(pad_text(&mut rng)));
         row.insert("tag".to_string(), QueryValue::Bin(tag_bytes(&mut rng)));
-        batch.try_op(
+        batch.op(
             format!("put_many_{i:06}"),
             write::Insert::with_repo("bulk", "many")
-                .row_dval(qv_row(many_resolver.as_ref(), &row))
+                .row_dval(DVal::Map(qv_row(many_resolver.as_ref(), &row)))
                 .build(many_resolver.as_ref())
                 .expect("row lowers"),
         );
@@ -486,10 +471,10 @@ pub async fn build_streaming_fixture_scaled(
         let mut row = new_map();
         row.insert("id".to_string(), QueryValue::Int(i as i64));
         row.insert("blob".to_string(), QueryValue::Bin(blob_bytes(&mut rng)));
-        batch.try_op(
+        batch.op(
             format!("put_large_{i:04}"),
             write::Insert::with_repo("bulk", "large")
-                .row_dval(qv_row(large_resolver.as_ref(), &row))
+                .row_dval(DVal::Map(qv_row(large_resolver.as_ref(), &row)))
                 .build(large_resolver.as_ref())
                 .expect("row lowers"),
         );

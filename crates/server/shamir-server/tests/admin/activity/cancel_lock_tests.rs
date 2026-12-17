@@ -79,7 +79,9 @@ async fn storage(fixture: &Fixture) -> (Arc<RepoTxGate>, Arc<MvccStore>) {
 }
 
 async fn seed(fixture: &Fixture, n: i64) -> RecordKey {
-    let response = fixture.send(&fixture.admin, &insert_req(n)).await;
+    let response = fixture
+        .send(&fixture.admin, &insert_req(fixture.handler.db(), n).await)
+        .await;
     let DbResponse::Batch { response } = response else {
         panic!("seed existing record: {response:?}");
     };
@@ -383,7 +385,12 @@ fn cancel_interactive_tx_rolls_back() {
             };
             assert!(
                 matches!(
-                    fixture.send(&owner, &tx_insert_req(handle, 5)).await,
+                    fixture
+                        .send(
+                            &owner,
+                            &tx_insert_req(fixture.handler.db(), handle, 5).await
+                        )
+                        .await,
                     DbResponse::TxBatch { .. }
                 ),
                 "staged insert must accumulate inside the open transaction"
@@ -427,7 +434,10 @@ fn cancel_interactive_tx_rolls_back() {
             );
 
             for (label, request) in [
-                ("tx execute", tx_insert_req(handle, 9)),
+                (
+                    "tx execute",
+                    tx_insert_req(fixture.handler.db(), handle, 9).await,
+                ),
                 ("tx commit", tx_commit_req(handle, None)),
                 ("tx rollback", tx_rollback_req(handle)),
             ] {

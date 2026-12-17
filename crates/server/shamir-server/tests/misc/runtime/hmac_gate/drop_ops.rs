@@ -21,7 +21,7 @@ use shamir_server::db_handler::ShamirDbHandler;
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn drop_table_without_hmac_rejected_a3d93402() {
     let shamir = make_db_with_table("prod", "items").await;
-    let handler = ShamirDbHandler::new(shamir);
+    let handler = ShamirDbHandler::new(shamir.clone());
     let session = root_session();
 
     let mut b = Batch::new();
@@ -54,7 +54,7 @@ async fn drop_table_without_hmac_rejected_a3d93402() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn drop_table_with_wrong_hmac_rejected_a3d93402() {
     let shamir = make_db_with_table("prod", "items").await;
-    let handler = ShamirDbHandler::new(shamir);
+    let handler = ShamirDbHandler::new(shamir.clone());
     let session = root_session();
 
     let mut b = Batch::new();
@@ -85,7 +85,7 @@ async fn drop_table_with_wrong_hmac_rejected_a3d93402() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn drop_table_with_correct_hmac_accepted_a3d93402() {
     let shamir = make_db_with_table("prod", "items").await;
-    let handler = ShamirDbHandler::new(shamir);
+    let handler = ShamirDbHandler::new(shamir.clone());
     let session = root_session();
 
     let key = session_key(&session);
@@ -138,7 +138,7 @@ async fn drop_table_tag_bound_to_target_table_a3d93402() {
         let db = shamir.get_db("prod").unwrap();
         db.create_table("main", "other").await.unwrap();
     }
-    let handler = ShamirDbHandler::new(shamir);
+    let handler = ShamirDbHandler::new(shamir.clone());
     let session = root_session();
 
     let key = session_key(&session);
@@ -373,7 +373,7 @@ async fn drop_db_with_correct_hmac_accepted_a3d93402() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn drop_index_without_hmac_rejected_a3d93402() {
     let shamir = make_db_with_table("prod", "items").await;
-    let handler = ShamirDbHandler::new(shamir);
+    let handler = ShamirDbHandler::new(shamir.clone());
     let session = root_session();
 
     // Pre-create an index (no HMAC needed for create_index).
@@ -426,7 +426,7 @@ async fn drop_index_without_hmac_rejected_a3d93402() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn drop_index_with_correct_hmac_accepted_a3d93402() {
     let shamir = make_db_with_table("prod", "items").await;
-    let handler = ShamirDbHandler::new(shamir);
+    let handler = ShamirDbHandler::new(shamir.clone());
     let session = root_session();
 
     let (resolver, scope) = repo_scope(&shamir, "prod", &["id"]).await;
@@ -493,7 +493,7 @@ async fn drop_index_with_correct_hmac_accepted_a3d93402() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn drop_function_without_hmac_rejected_a3d93402() {
     let shamir = make_db_with_table("prod", "items").await;
-    let handler = ShamirDbHandler::new(shamir);
+    let handler = ShamirDbHandler::new(shamir.clone());
     let session = root_session();
     let mut b = Batch::new();
     b.id(1);
@@ -525,7 +525,7 @@ async fn drop_function_without_hmac_rejected_a3d93402() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn drop_function_with_wrong_hmac_rejected_a3d93402() {
     let shamir = make_db_with_table("prod", "items").await;
-    let handler = ShamirDbHandler::new(shamir);
+    let handler = ShamirDbHandler::new(shamir.clone());
     let session = root_session();
     let mut b = Batch::new();
     b.id(1);
@@ -555,7 +555,7 @@ async fn drop_function_with_wrong_hmac_rejected_a3d93402() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn drop_function_with_valid_hmac_if_exists_is_noop_a3d93402() {
     let shamir = make_db_with_table("prod", "items").await;
-    let handler = ShamirDbHandler::new(shamir);
+    let handler = ShamirDbHandler::new(shamir.clone());
     let session = root_session();
     let unsigned = shamir_query_types::batch::BatchOp::DropFunction(
         shamir_query_types::admin::DropFunctionOp {
@@ -616,7 +616,7 @@ async fn drop_function_with_valid_hmac_if_exists_is_noop_a3d93402() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn drop_validator_without_hmac_rejected_a3d93402() {
     let shamir = make_db_with_table("prod", "items").await;
-    let handler = ShamirDbHandler::new(shamir);
+    let handler = ShamirDbHandler::new(shamir.clone());
     let session = root_session();
     let mut b = Batch::new();
     b.id(1);
@@ -648,7 +648,7 @@ async fn drop_validator_without_hmac_rejected_a3d93402() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn drop_validator_with_wrong_hmac_rejected_a3d93402() {
     let shamir = make_db_with_table("prod", "items").await;
-    let handler = ShamirDbHandler::new(shamir);
+    let handler = ShamirDbHandler::new(shamir.clone());
     let session = root_session();
     let mut b = Batch::new();
     b.id(1);
@@ -678,7 +678,7 @@ async fn drop_validator_with_wrong_hmac_rejected_a3d93402() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn drop_validator_with_valid_hmac_if_exists_is_noop_a3d93402() {
     let shamir = make_db_with_table("prod", "items").await;
-    let handler = ShamirDbHandler::new(shamir);
+    let handler = ShamirDbHandler::new(shamir.clone());
     let session = root_session();
     let unsigned = shamir_query_types::batch::BatchOp::DropValidator(
         shamir_query_types::admin::DropValidatorOp {
@@ -746,7 +746,7 @@ async fn drop_replication_catalogue_ops_hmac_gate_a3d93402() {
         session: &shamir_connect::server::session::Session,
     ) -> shamir_query_types::wire::DbResponse {
         let shamir = make_db_with_table("prod", "items").await;
-        let handler = ShamirDbHandler::new(shamir);
+        let handler = ShamirDbHandler::new(shamir.clone());
         let mut batch = Batch::new();
         batch.id(1);
         batch.op("d", op);
@@ -789,7 +789,7 @@ async fn drop_replication_catalogue_ops_hmac_gate_a3d93402() {
     for (name, op, kind) in cases {
         let missing = match submit(op.clone(), &session).await {
             shamir_query_types::wire::DbResponse::Error { fault } => {
-                let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
+                let (code, _message) = shamir_server::db_handler::db_fault_parts(&fault);
                 code
             }
             other => panic!("expected missing-HMAC rejection, got {other:?}"),
@@ -813,7 +813,7 @@ async fn drop_replication_catalogue_ops_hmac_gate_a3d93402() {
         };
         let wrong = match submit(wrong_op, &session).await {
             shamir_query_types::wire::DbResponse::Error { fault } => {
-                let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
+                let (code, _message) = shamir_server::db_handler::db_fault_parts(&fault);
                 code
             }
             other => panic!("expected wrong-HMAC rejection, got {other:?}"),

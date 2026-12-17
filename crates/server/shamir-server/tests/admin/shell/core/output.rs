@@ -175,8 +175,8 @@ fn assert_typed_error(
     exit_code: i32,
     command: &str,
     op: Option<&str>,
-    _code: &str,
-    _message: &str,
+    code: &str,
+    message: &str,
 ) {
     assert_eq!(
         run.exit_code, exit_code,
@@ -216,8 +216,8 @@ fn assert_pre_refusal(
     label: &str,
     run: &harness::ShellRun,
     exit_code: i32,
-    _code: &str,
-    _message: &str,
+    code: &str,
+    message: &str,
 ) {
     assert_eq!(
         run.exit_code, exit_code,
@@ -228,7 +228,7 @@ fn assert_pre_refusal(
         "{label}: stdout must stay silent (no record was earned; {} bytes)",
         run.stdout.len()
     );
-    let _stderr = String::from_utf8_lossy(&run.stderr);
+    let stderr = String::from_utf8_lossy(&run.stderr);
 }
 
 /// Canary discipline for a run: the secret must appear in NEITHER
@@ -410,7 +410,7 @@ fn interactive_mode_refused_on_piped_streams_stderr_only() {
         "interactive refusal must not write a stdout record ({} bytes)",
         run.stdout.len()
     );
-    let _stderr = String::from_utf8_lossy(&run.stderr);
+    let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(
         stderr.contains(MISSING_TTY_CODE),
         "stderr must carry the stable interactive-refusal code"
@@ -507,7 +507,7 @@ fn real_binary_shell_help_is_local_only_menu_without_prompt_or_dial() {
         "help must not write a stdout record ({} bytes)",
         run.stdout.len()
     );
-    let _stderr = String::from_utf8_lossy(&run.stderr);
+    let stderr = String::from_utf8_lossy(&run.stderr);
     for line in [
         "commands:",
         "  ping",

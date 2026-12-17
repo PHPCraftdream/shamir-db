@@ -183,7 +183,7 @@ fn retry_with_a_different_artifact_is_refused() {
         )))
         .unwrap();
     let mut batch = Batch::new();
-    batch.try_op(
+    batch.op(
         "put_events_extra",
         write::Insert::with_repo("cold", "events")
             .row(doc! { "kind" => "extra", "n" => 8_i64 })
@@ -272,14 +272,14 @@ fn renamed_plain_table_exports_current_name_and_round_trips() {
             .await
             .unwrap();
         let mut batch = Batch::new();
-        batch.try_op(
+        batch.op(
             "put_one",
             write::Insert::with_repo("main", "rows")
                 .row(doc! { "s" => "one", "n" => 1_i64 })
                 .build(&fk_stub_dict())
                 .expect("row lowers"),
         );
-        batch.try_op(
+        batch.op(
             "put_two",
             write::Insert::with_repo("main", "rows")
                 .row(doc! { "s" => "two", "n" => 2_i64 })
@@ -314,7 +314,7 @@ fn renamed_plain_table_exports_current_name_and_round_trips() {
             .unwrap_or_else(|error| panic!("rename_table op refused: {error}"));
         let rename_result = rename_response
             .results
-            .get("rename_rows")
+            .get(&shamir_query_types::read::OpSlot(0))
             .expect("rename_rows per-op result present");
         assert_eq!(rename_result.records.len(), 1);
         assert_eq!(

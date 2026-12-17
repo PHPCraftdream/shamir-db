@@ -733,6 +733,7 @@ pub(crate) fn single_batch_op_req(
         return_all: true,
         return_only: None,
         limits: Default::default(),
+        interner_epochs: shamir_collections::TMap::default(),
         scopes: Vec::new(),
     };
     DbRequest::Execute {

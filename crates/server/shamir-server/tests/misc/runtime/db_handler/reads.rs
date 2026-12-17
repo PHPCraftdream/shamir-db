@@ -1,14 +1,11 @@
 //! Multi-record reads with filter/order/limit and multi-query batches
 //! chained through `$query` references.
 
-use std::rc::Rc;
-
 use shamir_query_builder::batch::Batch;
-use shamir_query_builder::dict::FieldResolver;
 use shamir_query_builder::doc;
 use shamir_query_builder::write::upsert;
 use shamir_query_builder::Query;
-use shamir_query_types::read::{OpSlot, ScopeTable};
+use shamir_query_types::read::OpSlot;
 
 use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::dispatch::RequestHandler;
@@ -24,7 +21,7 @@ use super::common::{decode, encode, execute_built, make_db_with_table, repo_scop
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn read_with_filter_order_limit_returns_full_payload() {
     let shamir = make_db_with_table("prod", "main", "items").await;
-    let handler = ShamirDbHandler::new(shamir);
+    let handler = ShamirDbHandler::new(shamir.clone());
     let session = user_session();
 
     // Seed 5 records via Set ops in a single batch.
@@ -123,7 +120,7 @@ async fn multi_query_batch_with_query_reference() {
         let db = shamir.get_db("prod").expect("prod db");
         db.create_table("main", "orders").await.expect("add orders");
     }
-    let handler = ShamirDbHandler::new(shamir);
+    let handler = ShamirDbHandler::new(shamir.clone());
     let session = user_session();
 
     // Seed users + orders.

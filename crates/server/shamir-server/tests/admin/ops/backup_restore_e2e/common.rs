@@ -6,8 +6,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use shamir_types::mpack;
-use shamir_types::types::value::QueryValue;
 use tokio::io::split;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
