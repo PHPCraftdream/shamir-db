@@ -44,7 +44,6 @@ fn seed_subscription(fixture: &ShellFixture) {
         .expect("subscription seed verified TLS connect");
         let scope = ddl::repl_scope(DB_NAME).repo(REPO_NAME).build();
         let mut batch = Batch::new();
-        batch.id("state_data_subscription_seed");
         batch.op(
             "publication",
             ddl::publication("state_data_pub")
@@ -74,7 +73,9 @@ fn seed_subscription(fixture: &ShellFixture) {
             .expect("subscription seed batch executes");
         for alias in ["publication", "profile", "sub"] {
             assert!(
-                !response.results.contains_key("__error"),
+                !response
+                    .results
+                    .contains_key(&shamir_query_types::read::OpSlot(0)),
                 "subscription seed batch failed: __error present"
             );
             let result = response
@@ -229,7 +230,6 @@ fn seed_fallback_subscription(fixture: &ShellFixture) {
         .expect("fallback seed verified TLS connect");
         let scope = ddl::repl_scope(DB_NAME).repo(REPO_NAME).build();
         let mut batch = Batch::new();
-        batch.id("state_data_fallback_seed");
         batch.op(
             "publication",
             ddl::publication("fallback_pub")
@@ -278,7 +278,6 @@ fn seed_fallback_subscription(fixture: &ShellFixture) {
             .expect("canonical form of the drop-profile op");
         let tag = canon::compute_tag_hex(&key, &canonical);
         let mut drop_batch = Batch::new();
-        drop_batch.id("state_data_fallback_profile_drop");
         drop_batch.op(
             "drop_profile",
             ddl::drop_replication_profile("fallback_prof")
@@ -292,7 +291,7 @@ fn seed_fallback_subscription(fixture: &ShellFixture) {
             .expect("profile drop executes");
         let drop_result = dropped
             .results
-            .get("drop_profile")
+            .get(&shamir_query_types::read::OpSlot(0))
             .unwrap_or_else(|| panic!("profile drop lost alias"));
         assert!(!drop_result.skipped, "profile drop was skipped");
         timeout(BOUND, async move { client.close().await })

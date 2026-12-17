@@ -824,12 +824,10 @@ pub fn seed_catalogue_timeout(fixture: &ShellFixture, timeout: Duration) {
         }
 
         let mut b = Batch::new();
-        b.id("mk_shell_db");
         b.create_db("mkdb", ddl::create_db(DB_NAME));
         seed_expect(&client, ROUTING_DB, "mkdb", b.build(), "db", DB_NAME).await;
 
         let mut b = Batch::new();
-        b.id("mk_shell_repo");
         b.create_repo(
             "mkrepo",
             ddl::create_repo(REPO_NAME)
@@ -843,7 +841,6 @@ pub fn seed_catalogue_timeout(fixture: &ShellFixture, timeout: Duration) {
         // catalogue only through the typed `set_table_schema` op. Assert its
         // FULL actual echo (persist + activate; `admin_schema.rs:583-588`).
         let mut b = Batch::new();
-        b.id("mk_shell_schema_apply");
         b.set_table_schema(
             "mkset",
             ddl::set_table_schema(SCHEMA_TABLE).repo(REPO_NAME).rules([
@@ -871,7 +868,6 @@ pub fn seed_catalogue_timeout(fixture: &ShellFixture, timeout: Duration) {
         assert_eq!(record.get_value_i64("schema_version"), Some(1));
 
         let mut b = Batch::new();
-        b.id("mk_shell_index");
         b.create_index(
             "mkindex",
             ddl::create_index(INDEX_NAME, INDEXED_TABLE)
@@ -882,7 +878,6 @@ pub fn seed_catalogue_timeout(fixture: &ShellFixture, timeout: Duration) {
 
         // Distinct field, so it never collides with `by_score` — escape it.
         let mut b = Batch::new();
-        b.id("mk_shell_odd_index");
         b.create_index(
             "mkoddindex",
             ddl::create_index(INDEX_ODD_NAME, INDEXED_TABLE)
@@ -893,7 +888,6 @@ pub fn seed_catalogue_timeout(fixture: &ShellFixture, timeout: Duration) {
         seed_db(&client, "mkoddindex", b.build(), "created_index", odd).await;
 
         let mut b = Batch::new();
-        b.id("mk_shell_function");
         b.create_function(
             "mkfn",
             ddl::create_function(FN_NAME)
@@ -976,7 +970,6 @@ pub fn seed_shell_user_named_timeout(
             .build()
             .expect("typed create-user builder");
         let mut b = Batch::new();
-        b.id("mk_shell_user");
         b.create_user("mkuser", op);
         seed_expect(
             &client,

@@ -112,6 +112,13 @@ const LAUNCH_BUDGET: Duration = Duration::from_secs(120);
 const SHUTDOWN_BUDGET: Duration = Duration::from_secs(120);
 
 /// Spec-floor Argon2id parameters — same shape as `tests/common`.
+
+/// FK1 stub: empty dictionary scope (compile-time shape only; the real
+/// per-repo resolver must come from the server dictionary dump).
+fn fk_stub_dict() -> shamir_query_builder::dict::LocalFieldDictionary {
+    shamir_query_builder::dict::LocalFieldDictionary::new()
+}
+
 fn fast_kdf() -> shamir_server::config::KdfConfig {
     shamir_server::config::KdfConfig {
         memory_kb: 19_456,
@@ -245,7 +252,10 @@ async fn execute(client: &Client, db: &str, batch: Batch, aliases: &[&str]) -> B
         "unexpected result set"
     );
     for &alias in aliases {
-        let result = response.results.get(alias).expect("expected result alias");
+        let result = response
+            .results
+            .get(&shamir_query_types::read::OpSlot(0))
+            .expect("expected result alias");
         assert!(!result.skipped, "{alias} must execute");
     }
     response
@@ -256,19 +266,16 @@ async fn execute(client: &Client, db: &str, batch: Batch, aliases: &[&str]) -> B
 /// the wire) and insert the marker rows of [`ROW_MARKERS`].
 async fn create_app_schema(client: &Client) {
     let mut mk_db = Batch::new();
-    mk_db.id("mk-db");
     // CreateDb is not HMAC-gated. The existing `default` is only the envelope.
     mk_db.create_db("mk", ddl::create_db(APP_DB));
     execute(client, "default", mk_db, &["mk"]).await;
 
     let mut mk_repo = Batch::new();
-    mk_repo.id("mk-repo");
     mk_repo.create_repo("mr", ddl::create_repo(APP_REPO).engine(RepoEngine::Fjall));
     execute(client, APP_DB, mk_repo, &["mr"]).await;
 
     // Independent DDL aliases can run concurrently in a single batch.
     let mut mk_table = Batch::new();
-    mk_table.id("mk-table");
     mk_table.create_table("tb", ddl::create_table(APP_TABLE).repo(APP_REPO));
     execute(client, APP_DB, mk_table, &["tb"]).await;
 
@@ -294,13 +301,14 @@ async fn create_app_schema(client: &Client) {
 /// of all records.
 async fn read_markers_sorted(home: &ShamirDb) -> Vec<String> {
     let mut batch = Batch::new();
-    batch.id("rd");
-    batch.query("rd", shamir_query_builder::Query::from(APP_TABLE));
+    batch
+        .try_query("rd", shamir_query_builder::Query::from(APP_TABLE))
+        .expect("query registers");
     let response = tokio::time::timeout(DATA_BUDGET, home.execute(APP_DB, &batch.build()))
         .await
         .expect("read rows outer bound")
         .expect("read rows");
-    let mut markers: Vec<String> = response.results["rd"]
+    let mut markers: Vec<String> = response.results[&shamir_query_types::read::OpSlot(0)]
         .records
         .iter()
         .filter_map(|record| record.get_value_str("marker").map(str::to_string))
@@ -624,9 +632,14 @@ async fn unreadable_scope() {
     let mut chmod = Batch::new();
     chmod.chmod("chmod", signed);
     let response = execute(&client, APP_DB, chmod, &["chmod"]).await;
-    assert_eq!(response.results["chmod"].records.len(), 1);
     assert_eq!(
-        response.results["chmod"].records[0].get_value_i64("mode"),
+        response.results[&shamir_query_types::read::OpSlot(0)]
+            .records
+            .len(),
+        1
+    );
+    assert_eq!(
+        response.results[&shamir_query_types::read::OpSlot(0)].records[0].get_value_i64("mode"),
         Some(i64::from(mode)),
         "chmod applied the write-only mode"
     );
@@ -657,16 +670,20 @@ async fn unreadable_scope() {
     // writes are admitted after denial, not that there was no transient freeze.
     const FOLLOW_UP: &str = "after-denied-export";
     let mut write = Batch::new();
-    write.insert(
-        "write",
-        shamir_query_builder::write::insert(APP_TABLE)
-            .row(shamir_query_builder::doc! { "id" => FOLLOW_UP, "marker" => FOLLOW_UP }),
-    );
+    write
+        .try_insert(
+            "write",
+            shamir_query_builder::write::insert(APP_TABLE)
+                .row(shamir_query_builder::doc! { "id" => FOLLOW_UP, "marker" => FOLLOW_UP }),
+            &fk_stub_dict(),
+        )
+        .expect("insert registers");
     execute(&client, APP_DB, write, &["write"]).await;
     let mut read = Batch::new();
-    read.query("read", shamir_query_builder::Query::from(APP_TABLE));
+    read.try_query("read", shamir_query_builder::Query::from(APP_TABLE))
+        .expect("query registers");
     let response = execute(&client, APP_DB, read, &["read"]).await;
-    let mut markers: Vec<_> = response.results["read"]
+    let mut markers: Vec<_> = response.results[&shamir_query_types::read::OpSlot(0)]
         .records
         .iter()
         .map(|record| record.get_value_str("marker").expect("stored marker"))
@@ -734,13 +751,13 @@ async fn restart() {
     // Same data: the pre-restart marker rows still read back exactly.
     let client = connect_admin(handle.first_tls_exporter_addr().unwrap()).await;
     let mut read = Batch::new();
-    read.id("rd");
-    read.query("rd", shamir_query_builder::Query::from(APP_TABLE));
+    read.try_query("rd", shamir_query_builder::Query::from(APP_TABLE))
+        .expect("query registers");
     let response = tokio::time::timeout(REQUEST_BUDGET, client.execute(APP_DB, read.build()))
         .await
         .expect("read after restart outer bound")
         .expect("read after restart");
-    let mut markers: Vec<String> = response.results["rd"]
+    let mut markers: Vec<String> = response.results[&shamir_query_types::read::OpSlot(0)]
         .records
         .iter()
         .filter_map(|record| record.get_value_str("marker").map(str::to_string))

@@ -60,12 +60,13 @@ async fn begin_tx(fixture: &Fixture, owner: &Session) -> u64 {
 
 async fn read_values(fixture: &Fixture, session: &Session) -> Vec<i64> {
     let mut read = Batch::new();
-    read.query("all", Query::with_repo(REPO, TABLE));
+    read.try_query("all", Query::with_repo(REPO, TABLE))
+        .expect("read registers");
     let response = fixture.send(session, &execute(read.build())).await;
     let DbResponse::Batch { response } = response else {
         panic!("read rows: {response:?}");
     };
-    response.results["all"]
+    response.results[&shamir_query_types::read::OpSlot(0)]
         .records
         .iter()
         .map(|record| record.get_value_i64("n").expect("seed value"))
@@ -105,10 +106,12 @@ fn cancel_wakes_as_of_visibility_wait() {
                 max_execution_time_secs: 150,
                 ..BatchLimits::default()
             });
-            batch.query(
-                "read",
-                Query::with_repo(REPO, TABLE).as_of_version(gap.version()),
-            );
+            batch
+                .try_query(
+                    "read",
+                    Query::with_repo(REPO, TABLE).as_of_version(gap.version()),
+                )
+                .expect("read registers");
             let mut pending = fixture.start(Arc::clone(&target), execute(batch.build()));
             let id = fixture
                 .waiting(
@@ -164,10 +167,16 @@ fn durable_phase_commit_refusal() {
                 .transactional()
                 .durability(Durability::Synced)
                 .visibility_wait(VisibilityWait::Strict);
-            batch.insert(
-                "written",
-                write::Insert::with_repo(REPO, TABLE).row(doc! { "n" => 1_i64 }),
-            );
+            let (resolver, scope) =
+                crate::activity::common::repo_scope(fixture.handler.db(), &["n"]).await;
+            batch
+                .try_insert(
+                    "written",
+                    write::Insert::with_repo(REPO, TABLE).row(doc! { "n" => 1_i64 }),
+                    resolver.as_ref(),
+                )
+                .expect("insert registers");
+            batch.scopes([scope]);
             let request = execute(batch.build());
             let mut pending = fixture.start(Arc::clone(&target), request);
             let id = fixture
@@ -215,7 +224,9 @@ fn durable_phase_commit_refusal() {
             let DbResponse::Batch { response } = response else {
                 panic!("commit must finish normally: {response:?}");
             };
-            assert!(response.results.contains_key("written"));
+            assert!(response
+                .results
+                .contains_key(&shamir_query_types::read::OpSlot(0)));
             let outcome = response.transaction.expect("transaction outcome");
             assert_eq!(outcome.commit_version, Some(expected_version));
             assert!(outcome.is_committed());

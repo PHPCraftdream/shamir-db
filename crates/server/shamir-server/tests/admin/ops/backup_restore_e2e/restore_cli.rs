@@ -299,7 +299,7 @@ async fn restore_cli_rolls_back_data_and_invalidates_tickets() {
         DbResponse::Batch { response } => {
             let rd = response
                 .results
-                .get("rd")
+                .get(&shamir_query_types::read::OpSlot(0))
                 .expect("rd alias must exist after restore");
             assert_eq!(
                 rd.records.len(),

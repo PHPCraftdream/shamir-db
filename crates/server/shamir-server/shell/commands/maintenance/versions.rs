@@ -48,8 +48,9 @@ pub(in crate::shell) async fn query(
                 },
             ),
         );
-        let request = batch.try_build().map_err(|_| ShellError::Usage)?;
-        (handle, request)
+        let slot = handle.slot();
+        batch.try_build().map_err(|_| ShellError::Usage)?;
+        slot
     };
     let mut response = client
         .execute(db, request)
@@ -57,7 +58,7 @@ pub(in crate::shell) async fn query(
         .map_err(crate::shell::connect::request_error)?;
     let result = response
         .results
-        .get_mut(&OpSlot(handle.slot()))
+        .get_mut(&OpSlot(slot))
         .ok_or(ShellError::Server)?;
     if result.skipped {
         return Err(ShellError::Server);

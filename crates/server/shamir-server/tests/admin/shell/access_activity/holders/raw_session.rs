@@ -95,7 +95,7 @@ pub(in crate::shell_tests) fn batch_reply(response: DbResponse, context: &str) -
     match response {
         DbResponse::Batch { response } | DbResponse::TxBatch { response } => response,
         DbResponse::Error { fault } => {
-            let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
+            let (code, _message) = shamir_server::db_handler::db_fault_parts(&fault);
             panic!("{context}: server replied `{code}`")
         }
         _ => panic!("{context}: unexpected reply shape"),
@@ -119,7 +119,7 @@ pub(in crate::shell_tests) fn rollback_tx(
             "session A rolls back the handle it opened"
         ),
         DbResponse::Error { fault } => {
-            let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
+            let (code, _message) = shamir_server::db_handler::db_fault_parts(&fault);
             panic!("session A rolls back its transaction: server replied `{code}`")
         }
         _ => panic!("session A rolls back its transaction: unexpected reply shape"),

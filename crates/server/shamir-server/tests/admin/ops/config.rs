@@ -456,7 +456,7 @@ tls: {
 ";
     let cfg: Config = ktav::from_str(src).expect("parse ok");
     let err = cfg.validate().expect_err("must reject plain on 0.0.0.0");
-    let msg = format!("{err}");
+    let _msg = format!("{err}");
     assert!(matches!(err, ConfigError::Validation(_)), "got {err:?}");
 }
 
@@ -489,7 +489,7 @@ tls: {
     let cfg: Config = ktav::from_str(src).expect("parse ok");
     let err = cfg.validate().expect_err("must reject browser w/o origin");
     assert!(matches!(err, ConfigError::Validation(_)), "got {err:?}");
-    let msg = format!("{err}");
+    let _msg = format!("{err}");
 }
 
 #[test]
@@ -520,7 +520,7 @@ tls: {
     let cfg: Config = ktav::from_str(src).expect("parse ok");
     let err = cfg.validate().expect_err("must reject low memory_kb");
     assert!(matches!(err, ConfigError::Validation(_)), "got {err:?}");
-    let msg = format!("{err}");
+    let _msg = format!("{err}");
 }
 
 #[test]
@@ -551,7 +551,7 @@ tls: {
     let cfg: Config = ktav::from_str(src).expect("parse ok");
     let err = cfg.validate().expect_err("must reject bad addr");
     assert!(matches!(err, ConfigError::Validation(_)), "got {err:?}");
-    let msg = format!("{err}");
+    let _msg = format!("{err}");
 }
 
 #[test]
@@ -572,7 +572,7 @@ fn rejects_unix_listener_with_empty_addr() {
     }];
     let err = cfg.validate().expect_err("must reject empty unix addr");
     assert!(matches!(err, ConfigError::Validation(_)), "got {err:?}");
-    let msg = format!("{err}");
+    let _msg = format!("{err}");
 }
 
 #[test]
@@ -606,5 +606,5 @@ tls: {
         .validate()
         .expect_err("must reject kind=unix with a non-plain profile");
     assert!(matches!(err, ConfigError::Validation(_)), "got {err:?}");
-    let msg = format!("{err}");
+    let _msg = format!("{err}");
 }

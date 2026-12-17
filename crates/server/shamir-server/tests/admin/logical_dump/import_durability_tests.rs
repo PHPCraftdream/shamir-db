@@ -30,6 +30,22 @@ use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
 use shamir_db::engine::table::table_token_for;
 use shamir_db::{ShamirDb, SystemStoreConfig};
 use shamir_query_builder::batch::Batch;
+
+/// FK1 stub: empty dictionary scope (compile-time shape only; the real
+/// per-repo resolver must come from the server dictionary dump).
+fn fk_stub_dict() -> shamir_query_builder::dict::LocalFieldDictionary {
+    shamir_query_builder::dict::LocalFieldDictionary::new()
+}
+
+/// FK1 stub lowering: textual keys are refused by an empty dictionary, so
+/// this fixture path must be re-wired to the live server dictionary dump
+/// before these rows can lower at runtime.
+fn qv_stub_row(
+    _resolver: &dyn shamir_query_builder::dict::FieldResolver,
+    _row: &shamir_types::types::common::TMap<String, shamir_types::types::value::QueryValue>,
+) -> shamir_query_types::write::DVal {
+    panic!("qv_stub_row: requires the live per-repo dictionary resolver")
+}
 use shamir_query_builder::write;
 use shamir_server::logical_import;
 use shamir_server::logical_import::CommitBoundary;
@@ -392,9 +408,12 @@ async fn build_field_fixture(root: &Path, rows: usize) {
             assert_eq!(name.len(), NAME_BYTES);
             let mut row = new_map();
             row.insert(name, QueryValue::Str(body.clone()));
-            batch.op(
+            batch.try_op(
                 format!("put_field_{i:06}"),
-                write::Insert::with_repo("bulk", "fields").row(QueryValue::Map(row)),
+                write::Insert::with_repo("bulk", "fields")
+                    .row_dval(qv_stub_row(&fk_stub_dict(), &row))
+                    .build(&fk_stub_dict())
+                    .expect("row lowers"),
             );
         }
         home.execute(fixture::DB_NAME, &batch.build())

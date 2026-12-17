@@ -138,7 +138,7 @@ async fn permission_deny_allow_by_mode() {
     .await;
     match resp {
         DbResponse::Error { fault } => {
-            let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
+            let (code, _message) = shamir_server::db_handler::db_fault_parts(&fault);
             assert_eq!(
                 code, "invalid_request",
                 "alice should be denied, got code={}, msg={}",
@@ -325,7 +325,7 @@ async fn permission_group_grant() {
     let group_id: u64 = match &resp {
         DbResponse::Batch { response } => response
             .results
-            .get("mk")
+            .get(&shamir_query_types::read::OpSlot(0))
             .and_then(|r| r.records.first())
             .and_then(|r| r.get_value_u64("group_id"))
             .expect("group_id in response"),
@@ -416,7 +416,7 @@ async fn permission_group_grant() {
     .await;
     match resp {
         DbResponse::Error { fault } => {
-            let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
+            let (code, _message) = shamir_server::db_handler::db_fault_parts(&fault);
             assert_eq!(
                 code, "invalid_request",
                 "carol's Table Read is denied; the refusal carries the SAME \
@@ -560,7 +560,7 @@ async fn permission_open_default_allows_any_user() {
     .await;
     match resp {
         DbResponse::Error { fault } => {
-            let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
+            let (code, _message) = shamir_server::db_handler::db_fault_parts(&fault);
             assert_eq!(
                 code, "invalid_request",
                 "enforced default (0o700) should deny a non-owner stranger"

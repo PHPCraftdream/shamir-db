@@ -438,14 +438,12 @@ fn seed_export_database(fixture: &ShellFixture, db: &'static str) {
                 .await
                 .expect("export seed connect");
             let mut mk_db = Batch::new();
-            mk_db.id("mk-export-db");
             mk_db.create_db("mk", ddl::create_db(db));
             client
                 .execute(SERVER_ROUTING_DB, mk_db.build())
                 .await
                 .expect("create the export database");
             let mut mk_repo = Batch::new();
-            mk_repo.id("mk-export-repo");
             mk_repo.create_repo(
                 "mr",
                 ddl::create_repo("main").engine(ddl::RepoEngine::Fjall),
@@ -455,7 +453,6 @@ fn seed_export_database(fixture: &ShellFixture, db: &'static str) {
                 .await
                 .expect("create the export repository");
             let mut mk_table = Batch::new();
-            mk_table.id("mk-export-table");
             mk_table.create_table("tb", ddl::create_table("rows").repo("main"));
             client
                 .execute(db, mk_table.build())

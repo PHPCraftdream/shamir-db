@@ -90,7 +90,6 @@ fn apply_migration(fixture: &ShellFixture, identity: &str) {
             .expect("apply connect hang bound")
             .expect("apply verified TLS connect");
         let mut batch = Batch::new();
-        batch.id("shell_maintenance_apply");
         batch.op(
             "apply",
             shamir_query_builder::apply_application_schema_migration(request),
