@@ -47,11 +47,14 @@ async fn build_handler_with_dec_scores(
         .await
         .expect("add repo");
 
+    let (resolver, scope) = repo_scope(&shamir, &["seq", "score"]).await;
     let mut b = Batch::new();
+    b.scopes([scope]);
     for (i, score) in scores.iter().enumerate() {
         let row =
             doc! { "seq" => i as i64 }.set_value("score", QueryValue::Dec(Decimal::from(*score)));
-        b.insert(format!("i{i}"), insert("items").row(row));
+        b.try_insert(format!("i{i}"), insert("items").row(row), resolver.as_ref())
+            .expect("insert builder");
     }
     let batch = b.build();
     shamir
@@ -83,11 +86,14 @@ async fn build_handler_with_big_scores(
         .await
         .expect("add repo");
 
+    let (resolver, scope) = repo_scope(&shamir, &["seq", "score"]).await;
     let mut b = Batch::new();
+    b.scopes([scope]);
     for (i, score) in scores.iter().enumerate() {
         let row =
             doc! { "seq" => i as i64 }.set_value("score", QueryValue::Big(BigInt::from(*score)));
-        b.insert(format!("i{i}"), insert("items").row(row));
+        b.try_insert(format!("i{i}"), insert("items").row(row), resolver.as_ref())
+            .expect("insert builder");
     }
     let batch = b.build();
     shamir
@@ -143,10 +149,13 @@ async fn build_handler_with_bin_scores(
     )
     .await;
 
+    let (resolver, scope) = repo_scope(&shamir, &["seq", "score"]).await;
     let mut b = Batch::new();
+    b.scopes([scope]);
     for (i, score) in scores.iter().enumerate() {
         let row = doc! { "seq" => i as i64 }.set_value("score", QueryValue::Bin(vec![*score]));
-        b.insert(format!("i{i}"), insert("items").row(row));
+        b.try_insert(format!("i{i}"), insert("items").row(row), resolver.as_ref())
+            .expect("insert builder");
     }
     let batch = b.build();
     shamir
@@ -385,13 +394,16 @@ async fn list_order_by_value_now_forces_offset_mode_no_silent_drop() {
         .await
         .expect("add repo");
 
+    let (resolver, scope) = repo_scope(&shamir, &["seq", "score"]).await;
     let mut b = Batch::new();
+    b.scopes([scope]);
     for i in 0..5i64 {
         let row = doc! { "seq" => i }.set_value(
             "score",
             QueryValue::List(vec![QueryValue::Int(i), QueryValue::Int(i)]),
         );
-        b.insert(format!("i{i}"), insert("items").row(row));
+        b.try_insert(format!("i{i}"), insert("items").row(row), resolver.as_ref())
+            .expect("insert builder");
     }
     let batch = b.build();
     shamir
@@ -481,13 +493,17 @@ async fn str_order_by_regression_still_uses_real_keyset_seek() {
     )
     .await;
 
+    let (resolver, scope) = repo_scope(&shamir, &["seq", "score"]).await;
     let mut b = Batch::new();
+    b.scopes([scope]);
     let labels = ["ee", "cc", "aa", "dd", "bb"];
     for (i, label) in labels.iter().enumerate() {
-        b.insert(
+        b.try_insert(
             format!("i{i}"),
             insert("items").row(doc! { "seq" => i as i64, "score" => label.to_string() }),
-        );
+            resolver.as_ref(),
+        )
+        .expect("insert builder");
     }
     let batch = b.build();
     shamir
@@ -573,13 +589,17 @@ async fn bool_order_by_regression_uses_real_keyset_seek() {
     )
     .await;
 
+    let (resolver, scope) = repo_scope(&shamir, &["seq", "score"]).await;
     let mut b = Batch::new();
+    b.scopes([scope]);
     let flags = [true, false, true, false, true];
     for (i, flag) in flags.iter().enumerate() {
-        b.insert(
+        b.try_insert(
             format!("i{i}"),
             insert("items").row(doc! { "seq" => i as i64, "score" => *flag }),
-        );
+            resolver.as_ref(),
+        )
+        .expect("insert builder");
     }
     let batch = b.build();
     shamir
@@ -707,13 +727,17 @@ async fn f64_order_by_regression_paginates_correctly_via_offset() {
         .await
         .expect("add repo");
 
+    let (resolver, scope) = repo_scope(&shamir, &["seq", "score"]).await;
     let mut b = Batch::new();
+    b.scopes([scope]);
     let values = [5.5f64, 3.3, 1.1, 4.4, 2.2];
     for (i, v) in values.iter().enumerate() {
-        b.insert(
+        b.try_insert(
             format!("i{i}"),
             insert("items").row(doc! { "seq" => i as i64, "score" => *v }),
-        );
+            resolver.as_ref(),
+        )
+        .expect("insert builder");
     }
     let batch = b.build();
     shamir
@@ -764,266 +788,5 @@ async fn f64_order_by_regression_paginates_correctly_via_offset() {
         vec![0, 1, 2, 3, 4],
         "regression: a non-NaN F64 ORDER BY column must still page correctly, now via \
          offset-mode pagination"
-    );
-}
-
-// ---------------------------------------------------------------------------
-// F-1 (#792, release blocker) — keyset cursor: gate on schema-typed
-// homogeneous scalar.
-//
-// Two residual gaps left open by CR-D2/W-2/W-3 (mixed `QueryValue` type in
-// one ORDER BY column; `NaN` in an `F64` column) have no cheap runtime probe
-// the way `Null` has `Filter::IsNull`. Instead of a probe, `create_cursor`
-// now gates keyset eligibility on the table's bound SCHEMA (if any): a
-// schema-enforced, fixed, non-container scalar `TypeTag` (`Int`/`Bool`/
-// `String`) on the ORDER BY column proves every row satisfying that
-// schema is provably homogeneous by construction (mixed-type is
-// impossible). `F64`/`Dec`/`Big`/containers/`Any` stay excluded even under
-// schema (schema enforcement does not reject `NaN` on `F64`, and containers
-// can hold heterogeneous nested values). `Bin` was originally accepted here
-// too but was excluded by F-18 (#811): `compare_values` never had a
-// `(Bin, Bin)` arm, so a `Bin` column could never actually benefit from
-// Keyset mode. A column with NO bound schema at all (the common
-// schemaless-document case) keeps using `PaginationMode::Offset`
-// unconditionally, conservative by default.
-// ---------------------------------------------------------------------------
-
-/// A table with a schema declaring the ORDER BY field as `Int` and
-/// `required: true` -> cursor uses `PaginationMode::Keyset`. This is the
-/// core positive case the schema gate exists to enable.
-#[tokio::test]
-async fn schema_typed_int_required_order_by_uses_keyset_mode() {
-    let shamir = ShamirDb::init_memory().await.expect("init shamir");
-    let owner = Actor::User(principal64([0xAB; 16]));
-    shamir
-        .create_db_as("app", owner.clone())
-        .await
-        .expect("create_db");
-    let cfg =
-        RepoConfig::new("main", BoxRepoFactory::in_memory()).add_table(TableConfig::new("items"));
-    shamir
-        .add_repo_as("app", cfg, owner.clone())
-        .await
-        .expect("add repo");
-    bind_schema(
-        &shamir,
-        "app",
-        "main",
-        "items",
-        "score",
-        shamir_db::engine::validator::schema::TypeTag::Int,
-    )
-    .await;
-
-    let mut b = Batch::new();
-    for i in 0..5i64 {
-        b.insert(
-            format!("i{i}"),
-            insert("items").row(doc! { "seq" => i, "score" => 4 - i }),
-        );
-    }
-    let batch = b.build();
-    shamir
-        .execute_as(owner, "app", &batch)
-        .await
-        .expect("seed rows");
-
-    let handler =
-        ShamirDbHandler::new(Arc::new(shamir)).with_cursor_limits(CursorLimitsCap::UNLIMITED);
-    let session = alice_session();
-
-    let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
-    let resp = send(
-        &handler,
-        &session,
-        create_cursor_req(&handler, query, 2).await,
-    )
-    .await;
-    let (cursor_id, mut seqs) = match resp {
-        DbResponse::CursorPage {
-            cursor_id,
-            page,
-            has_more,
-        } => {
-            assert!(has_more, "5 rows / page_size 2 -> more pages remain");
-            let seqs: Vec<i64> = page
-                .records
-                .iter()
-                .map(|r| r.get_value_i64("seq").expect("seq present"))
-                .collect();
-            (cursor_id, seqs)
-        }
-        other => panic!("expected CursorPage, got {other:?}"),
-    };
-
-    assert_eq!(
-        pinned_mode(&handler, cursor_id, &ALICE_SID),
-        PaginationMode::Keyset,
-        "a schema-typed Int (required) ORDER BY column passes the schema gate and reaches Keyset \
-         mode -- bind_schema sets keyset_safe: true (table was empty at bind time)"
-    );
-
-    drain_seqs(&handler, &session, cursor_id, 2, &mut seqs).await;
-
-    seqs.sort_unstable();
-    assert_eq!(
-        seqs,
-        vec![0, 1, 2, 3, 4],
-        "every row must appear exactly once"
-    );
-}
-
-/// A table with a schema declaring the ORDER BY field as `F64` -> cursor
-/// falls back to `Offset` even though the shape check alone would have
-/// picked `Keyset` -- regression test proving the `F64` exclusion holds even
-/// when a schema IS bound (schema enforcement cannot rule out `NaN` on an
-/// `F64` field, per `FieldRule::check_f64`, so `F64` is excluded
-/// unconditionally, not just for schemaless columns).
-#[tokio::test]
-async fn schema_typed_f64_order_by_still_forces_offset_mode() {
-    let shamir = ShamirDb::init_memory().await.expect("init shamir");
-    let owner = Actor::User(principal64([0xAB; 16]));
-    shamir
-        .create_db_as("app", owner.clone())
-        .await
-        .expect("create_db");
-    let cfg =
-        RepoConfig::new("main", BoxRepoFactory::in_memory()).add_table(TableConfig::new("items"));
-    shamir
-        .add_repo_as("app", cfg, owner.clone())
-        .await
-        .expect("add repo");
-    bind_schema(
-        &shamir,
-        "app",
-        "main",
-        "items",
-        "score",
-        shamir_db::engine::validator::schema::TypeTag::F64,
-    )
-    .await;
-
-    let mut b = Batch::new();
-    for i in 0..5i64 {
-        b.insert(
-            format!("i{i}"),
-            insert("items").row(doc! { "seq" => i, "score" => (4 - i) as f64 }),
-        );
-    }
-    let batch = b.build();
-    shamir
-        .execute_as(owner, "app", &batch)
-        .await
-        .expect("seed rows");
-
-    let handler =
-        ShamirDbHandler::new(Arc::new(shamir)).with_cursor_limits(CursorLimitsCap::UNLIMITED);
-    let session = alice_session();
-
-    let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
-    let resp = send(
-        &handler,
-        &session,
-        create_cursor_req(&handler, query, 2).await,
-    )
-    .await;
-    let (cursor_id, mut seqs) = match resp {
-        DbResponse::CursorPage {
-            cursor_id,
-            page,
-            has_more,
-        } => {
-            assert!(has_more, "5 rows / page_size 2 -> more pages remain");
-            let seqs: Vec<i64> = page
-                .records
-                .iter()
-                .map(|r| r.get_value_i64("seq").expect("seq present"))
-                .collect();
-            (cursor_id, seqs)
-        }
-        other => panic!("expected CursorPage, got {other:?}"),
-    };
-
-    assert_eq!(
-        pinned_mode(&handler, cursor_id, &ALICE_SID),
-        PaginationMode::Offset,
-        "F64 must be excluded from the schema-typed-scalar gate even when a schema IS \
-         bound -- schema enforcement cannot rule out NaN on an F64 field"
-    );
-
-    drain_seqs(&handler, &session, cursor_id, 2, &mut seqs).await;
-
-    seqs.sort_unstable();
-    assert_eq!(
-        seqs,
-        vec![0, 1, 2, 3, 4],
-        "every row must appear exactly once"
-    );
-}
-
-/// A table with NO schema bound at all (schemaless) -> cursor falls back to
-/// `Offset` -- regression test for the conservative default, using a plain
-/// `Int` ORDER BY column that WOULD have been keyset-eligible under the OLD
-/// shape-only gate.
-#[tokio::test]
-async fn schemaless_table_order_by_forces_offset_mode() {
-    // build_handler_with_rows seeds a schemaless `app.main.items` table with
-    // no validator bound at all.
-    let handler = build_handler_with_rows(5, CursorLimitsCap::UNLIMITED).await;
-    let session = alice_session();
-
-    let query = ReadQuery::new("items").order_by(OrderBy::asc("v"));
-    let resp = send(
-        &handler,
-        &session,
-        create_cursor_req(&handler, query, 2).await,
-    )
-    .await;
-    let (cursor_id, mut seen_vs) = match resp {
-        DbResponse::CursorPage {
-            cursor_id,
-            page,
-            has_more,
-        } => {
-            assert!(has_more, "5 rows / page_size 2 -> more pages remain");
-            let vs: Vec<i64> = page
-                .records
-                .iter()
-                .map(|r| r.get_value_i64("v").expect("v present"))
-                .collect();
-            (cursor_id, vs)
-        }
-        other => panic!("expected CursorPage, got {other:?}"),
-    };
-
-    assert_eq!(
-        pinned_mode(&handler, cursor_id, &ALICE_SID),
-        PaginationMode::Offset,
-        "F-1 (#792): a table with NO schema validator bound at all must fall back to \
-         PaginationMode::Offset unconditionally, even for an otherwise keyset-shape-eligible \
-         Int ORDER BY column -- the conservative default for the common schemaless-document \
-         case"
-    );
-
-    loop {
-        let resp = send(&handler, &session, fetch_next_req(cursor_id, 2)).await;
-        match resp {
-            DbResponse::CursorPage { page, has_more, .. } => {
-                for r in &page.records {
-                    seen_vs.push(r.get_value_i64("v").expect("v present"));
-                }
-                if !has_more {
-                    break;
-                }
-            }
-            other => panic!("expected CursorPage, got {other:?}"),
-        }
-    }
-
-    seen_vs.sort_unstable();
-    assert_eq!(
-        seen_vs,
-        (0..5).collect::<Vec<i64>>(),
-        "every row must appear exactly once under offset-mode pagination"
     );
 }

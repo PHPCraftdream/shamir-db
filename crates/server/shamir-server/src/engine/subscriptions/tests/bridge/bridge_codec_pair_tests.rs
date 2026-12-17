@@ -5,14 +5,14 @@ use std::time::Duration;
 use shamir_collections::THasher;
 use shamir_connect::server::conn_services::{ConnectionServices, PushSink};
 use shamir_db::access::Actor;
-use shamir_db::types::common::new_map;
 use shamir_db::types::value::QueryValue;
 use shamir_query_builder::batch::subscribe::SourceBuilder;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::doc;
 use shamir_query_builder::write::insert;
 use shamir_query_types::batch::BatchResponse;
-use shamir_query_types::read::QueryRecord;
+use shamir_query_types::read::query_result::QueryResultValue;
+use shamir_query_types::read::{OpSlot, QueryRecord};
 use shamir_query_types::subscribe::DeliverMode;
 use shamir_query_types::subscription_wire::{decode_subscription_data, PushKind, SubscriptionData};
 use shamir_query_types::wire::preflight::BodyCodec;
@@ -121,7 +121,7 @@ async fn bridge_codec_pair(fill_numeric_first: bool, deliver: DeliverMode, db_na
     };
     let batch = make_subscribe_batch(deliver.clone(), false);
     let mut response = BatchResponse {
-        id: QueryValue::Int(1),
+        id: 1,
         results: Default::default(),
         execution_plan: vec![],
         edge_provenance: Default::default(),
@@ -130,8 +130,17 @@ async fn bridge_codec_pair(fill_numeric_first: bool, deliver: DeliverMode, db_na
         interner_delta: Default::default(),
     };
     response.results.insert(
-        "watch".to_owned(),
-        shamir_query_types::read::QueryResult::with_value(QueryValue::Map(new_map())),
+        OpSlot(0),
+        shamir_query_types::read::QueryResult::with_value(QueryResultValue::Grant(
+            shamir_query_types::subscription_wire::SubscriptionResultValue::Subscribe(
+                shamir_query_types::subscription_wire::SubscribeGrant {
+                    subscription_grant: true,
+                    sources_count: 1,
+                    sub: None,
+                    error: None,
+                },
+            ),
+        )),
     );
     let mut activation = activate_subscriptions(
         ActivationRequest {
@@ -151,23 +160,30 @@ async fn bridge_codec_pair(fill_numeric_first: bool, deliver: DeliverMode, db_na
         "activation with a push channel must grant the subscription"
     );
     activation.release_ok();
-    let grant = response.results["watch"]
-        .value
-        .as_ref()
-        .and_then(|value| value.get("sub"))
-        .cloned();
+    let grant = response.results[&OpSlot(0)].value.as_ref();
     let grant_id = match grant {
-        Some(QueryValue::Int(value)) => u64::try_from(value).unwrap(),
+        Some(QueryResultValue::Grant(
+            shamir_query_types::subscription_wire::SubscriptionResultValue::Subscribe(granted),
+        )) => granted.sub.expect("granted subscription id"),
         other => panic!("grant acknowledgement missing subscription id: {other:?}"),
     };
     assert_eq!(registry.count(), 1);
+    let (resolver, scope) =
+        super::bridge_snapshot_cut_tests::sub_scope(db.as_ref(), db_name, &["_id"]).await;
     let mut live_row = Batch::new();
-    live_row.insert("reactive", insert("users").row(doc! { "_id" => "live" }));
+    live_row.scopes([scope]);
+    live_row
+        .try_insert(
+            "reactive",
+            insert("users").row(doc! { "_id" => "live" }),
+            resolver.as_ref(),
+        )
+        .expect("insert builder");
     let live_response = db
         .execute_as(Actor::System, db_name, &live_row.build())
         .await
         .unwrap();
-    let live_key_hex = match live_response.results["reactive"].records.first() {
+    let live_key_hex = match live_response.results[&OpSlot(0)].records.first() {
         Some(QueryRecord::Inserted(record)) => hex_encode(
             record
                 .id
@@ -192,8 +208,11 @@ async fn bridge_codec_pair(fill_numeric_first: bool, deliver: DeliverMode, db_na
             };
             assert_eq!(live.table, "users");
             assert_eq!(
-                live.value.as_ref().and_then(|v| v.get("_id")),
-                Some(&QueryValue::Str("live".into()))
+                live.value
+                    .as_deref()
+                    .map(super::bridge_snapshot_cut_tests::dval_to_qv)
+                    .and_then(|v| v.get("_id").cloned()),
+                Some(QueryValue::Str("live".into()))
             );
             assert!(live.commit_version > version);
         }
@@ -204,7 +223,10 @@ async fn bridge_codec_pair(fill_numeric_first: bool, deliver: DeliverMode, db_na
                 panic!("the live event is the tagged Keys payload");
             };
             assert_eq!(live.table, "users");
-            assert_eq!(live.key, QueryValue::Str(live_key_hex));
+            assert_eq!(
+                super::bridge_snapshot_cut_tests::dval_to_qv(&live.key),
+                QueryValue::Str(live_key_hex)
+            );
             assert!(live.commit_version > version);
         }
         _ => panic!("activation oracle only exercises Records and Keys"),

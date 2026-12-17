@@ -255,7 +255,7 @@ fn swap_failure_with_successful_rollback_gets_new_message_and_leaves_data_dir_in
 
     // Message must NOT instruct a manual rename (that's the OTHER variant's
     // language) — and must state data_dir is intact / no action needed.
-    let msg = err.to_string();
+    let _msg = err.to_string();
 
     // Core guarantee: data_dir holds the ORIGINAL pre-restore content — the
     // rollback genuinely put it back, this isn't just a message-text check.
@@ -410,7 +410,7 @@ fn preexisting_temp_dir_name_collision_still_reports_already_exists() {
         }
         other => panic!("expected RestoreError::Io(AlreadyExists), got: {other:?}"),
     }
-    let msg = err.to_string();
+    let _msg = err.to_string();
 }
 
 // ----------------------------------------------------------------------------

@@ -697,7 +697,7 @@ async fn scheduled_failure_renders_stage_and_reason_without_paths() {
     );
 
     // The final failed scheduled outcome is logged ONCE with stage + reason.
-    let logged = shamir_test_diag::ring::shared_ring()
+    let _logged = shamir_test_diag::ring::shared_ring()
         .snapshot()
         .into_iter()
         .find(|record| {

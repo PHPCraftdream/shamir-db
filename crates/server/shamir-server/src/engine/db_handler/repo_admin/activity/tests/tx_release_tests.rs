@@ -102,17 +102,29 @@ fn pessimistic_begin() -> DbRequest {
     }
 }
 
-fn update_where(where_n: i64, set_n: i64) -> shamir_query_types::write::UpdateOp {
+async fn update_where(
+    handler: &ShamirDbHandler,
+    where_n: i64,
+    set_n: i64,
+) -> shamir_query_types::write::UpdateOp {
+    let (resolver, _) = repo_scope(handler.db()).await;
     write::Update::with_repo(REPO, TABLE)
-        .where_(filter::eq("n", where_n))
+        .where_(filter::eq(resolver.as_ref(), "n", where_n).expect("filter"))
         .set(doc! { "n" => set_n })
         .build()
         .expect("build fixture update")
 }
 
-fn stage_update(tx_handle: u64, where_n: i64, set_n: i64) -> DbRequest {
+async fn stage_update(
+    handler: &ShamirDbHandler,
+    tx_handle: u64,
+    where_n: i64,
+    set_n: i64,
+) -> DbRequest {
+    let (_, scope) = repo_scope(handler.db()).await;
     let mut batch = Batch::new();
-    batch.update("staged", update_where(where_n, set_n));
+    batch.scopes([scope]);
+    batch.update("staged", update_where(handler, where_n, set_n).await);
     DbRequest::TxExecute {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: DB.into(),
@@ -121,11 +133,45 @@ fn stage_update(tx_handle: u64, where_n: i64, set_n: i64) -> DbRequest {
     }
 }
 
-fn blocked_update(n: i64) -> DbRequest {
+async fn blocked_update(handler: &ShamirDbHandler, n: i64) -> DbRequest {
+    let (_, scope) = repo_scope(handler.db()).await;
     let mut batch = Batch::new();
     batch.transactional().isolation(Isolation::Pessimistic);
-    batch.update("blocked", update_where(n, -n));
+    batch.scopes([scope]);
+    batch.update("blocked", update_where(handler, n, -n).await);
     execute(batch.build())
+}
+/// Live dictionary resolver (`items.n`) and scope fence for the fixture
+/// repo, built the public write-admission way.
+async fn repo_scope(
+    db: &ShamirDb,
+) -> (
+    std::rc::Rc<dyn shamir_query_builder::dict::FieldResolver>,
+    shamir_query_types::read::ScopeTable,
+) {
+    use shamir_query_builder::dict::LocalFieldDictionary;
+    use shamir_query_types::read::FieldId;
+    let database = db.get_db(DB).expect("db exists");
+    let repo = database.get_repo(REPO).expect("repo exists");
+    let permit = repo.write_domain().admit().await.expect("write admission");
+    let fence = repo
+        .dictionary_incarnation_admitted(&permit)
+        .await
+        .expect("dictionary fence");
+    let mgr = repo.repo_interner().await.expect("repo interner");
+    let interner = mgr.get().await.expect("interner");
+    let mut dict = LocalFieldDictionary::new();
+    let key = interner
+        .touch_ind("n")
+        .expect("interner touch n")
+        .into_key();
+    let id = FieldId::new(key.id()).expect("nonzero field id");
+    dict.touch("n", id).expect("dictionary touch failed");
+    let scope = shamir_query_types::read::ScopeTable {
+        repo: REPO.to_string(),
+        incarnation: fence.incarnation.to_vec(),
+    };
+    (std::rc::Rc::new(dict), scope)
 }
 
 async fn storage(handler: &ShamirDbHandler) -> (Arc<RepoTxGate>, Arc<MvccStore>) {
@@ -173,7 +219,12 @@ async fn begin_locked(handler: &ShamirDbHandler, owner: &Session, set_n: i64) ->
         DbResponse::TxOpened { tx_handle, .. } => tx_handle,
         other => panic!("pessimistic begin: {other:?}"),
     };
-    let staged = wire_request(handler, owner, stage_update(handle, 1, set_n)).await;
+    let staged = wire_request(
+        handler,
+        owner,
+        stage_update(handler, handle, 1, set_n).await,
+    )
+    .await;
     assert!(
         matches!(&staged, DbResponse::TxBatch { .. }),
         "the staged pessimistic update must accumulate: {staged:?}"
@@ -188,7 +239,7 @@ fn spawn_waiter(
 ) -> AbortOnDropHandle<DbResponse> {
     let handler = Arc::clone(handler);
     AbortOnDropHandle::new(tokio::spawn(async move {
-        wire_request(&handler, &waiter, blocked_update(n)).await
+        wire_request(&handler, &waiter, blocked_update(&handler, n)).await
     }))
 }
 

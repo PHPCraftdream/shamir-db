@@ -416,8 +416,11 @@ fn decode_records(bytes: &[u8], codec: BodyCodec) -> RecordsEvent {
             SubscriptionData::Records(record) => RecordsEvent {
                 table: record.table,
                 op: op_str(record.op),
-                key: record.key,
-                value: record.value,
+                key: super::bridge_snapshot_cut_tests::dval_to_qv(&record.key),
+                value: record
+                    .value
+                    .as_deref()
+                    .map(super::bridge_snapshot_cut_tests::dval_to_qv),
                 commit_version: record.commit_version,
             },
             other => {
@@ -455,7 +458,7 @@ fn decode_keys(frame: &SubscriptionPush, codec: BodyCodec) -> KeysEvent {
             SubscriptionData::Keys(record) => KeysEvent {
                 table: record.table,
                 op: op_str(record.op),
-                key: record.key,
+                key: super::bridge_snapshot_cut_tests::dval_to_qv(&record.key),
                 commit_version: record.commit_version,
             },
             other => panic!("numeric keys payload must be the tagged Keys variant: {other:?}"),
@@ -493,8 +496,16 @@ async fn snapshot_handoff_uses_pre_query_cut_and_preserves_ready_order() {
     let config =
         RepoConfig::new("main", BoxRepoFactory::in_memory()).add_table(TableConfig::new("users"));
     db.add_repo("test_db", config).await.unwrap();
+    let (resolver, scope) =
+        super::bridge_snapshot_cut_tests::sub_scope(db.as_ref(), "test_db", &["_id"]).await;
     let mut seed = Batch::new();
-    seed.insert("seed", insert("users").row(doc! { "_id" => "seed" }));
+    seed.scopes([scope]);
+    seed.try_insert(
+        "seed",
+        insert("users").row(doc! { "_id" => "seed" }),
+        resolver.as_ref(),
+    )
+    .expect("insert builder");
     db.execute_as(Actor::System, "test_db", &seed.build())
         .await
         .unwrap();
@@ -572,15 +583,27 @@ async fn snapshot_handoff_uses_pre_query_cut_and_preserves_ready_order() {
     }
     // The bridge future is not polled during this write, even if paused time
     // advances past its retry deadline. The snapshot has already been read.
+    let (write_resolver, write_scope) =
+        super::bridge_snapshot_cut_tests::sub_scope(db.as_ref(), "test_db", &["_id"]).await;
     let mut write = Batch::new();
-    write.insert("later", insert("users").row(doc! { "_id" => "later" }));
+    write.scopes([write_scope]);
+    write
+        .try_insert(
+            "later",
+            insert("users").row(doc! { "_id" => "later" }),
+            write_resolver.as_ref(),
+        )
+        .expect("insert builder");
     let write_response = db
         .execute_as(Actor::System, "test_db", &write.build())
         .await
         .unwrap();
     // The journal payload key is the hex of the record's 16-byte RecordId,
     // captured from the write response the test itself performed.
-    let later_hex = match write_response.results["later"].records.first() {
+    let later_hex = match write_response.results[&shamir_query_types::read::OpSlot(0)]
+        .records
+        .first()
+    {
         Some(QueryRecord::Inserted(record)) => {
             let id = record.id.as_ref().expect("inserted row carries its id");
             hex_encode(id.as_bytes())
@@ -803,6 +826,9 @@ async fn many_real_bridges_reuse_filters_and_resume_inclusively() {
     let config =
         RepoConfig::new("main", BoxRepoFactory::in_memory()).add_table(TableConfig::new("users"));
     db.add_repo("test_db", config).await.unwrap();
+    let (resolver, scope) =
+        super::bridge_snapshot_cut_tests::sub_scope(db.as_ref(), "test_db", &["_id", "group"])
+            .await;
     let registry = Arc::new(SubscriptionRegistry::with_cap(32));
     let mut handles = Vec::new();
     let mut receivers = Vec::new();
@@ -816,7 +842,9 @@ async fn many_real_bridges_reuse_filters_and_resume_inclusively() {
             frames,
         });
         let source = if id % 2 == 0 {
-            SourceBuilder::table("users").filter(eq("group", 7)).build()
+            SourceBuilder::table("users")
+                .filter(eq(resolver.as_ref(), "group", 7).expect("filter"))
+                .build()
         } else {
             SourceBuilder::table("users").build()
         };
@@ -840,13 +868,17 @@ async fn many_real_bridges_reuse_filters_and_resume_inclusively() {
     let mut versions = Vec::new();
     for (key, group) in [("a", 7), ("b", 8), ("c", 7)] {
         let mut write = Batch::new();
-        write.insert(
-            "row",
-            insert("users").row(doc! {
-                "_id" => key,
-                "group" => group
-            }),
-        );
+        write.scopes([scope.clone()]);
+        write
+            .try_insert(
+                "row",
+                insert("users").row(doc! {
+                    "_id" => key,
+                    "group" => group
+                }),
+                resolver.as_ref(),
+            )
+            .expect("insert builder");
         db.execute_as(Actor::System, "test_db", &write.build())
             .await
             .unwrap();

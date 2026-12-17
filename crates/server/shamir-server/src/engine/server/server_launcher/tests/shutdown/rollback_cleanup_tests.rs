@@ -112,7 +112,7 @@ fn launch_rollback_cleanup_logs_errors_and_repository_failures() {
 
     let records = shared_ring().snapshot();
     let stage_field = "stage=\"test-rollback-stage\"";
-    let events: Vec<_> = records
+    let _events: Vec<_> = records
         .iter()
         .filter(|record| {
             record.message.contains("launch rollback cleanup error")
@@ -249,7 +249,7 @@ fn rollback_meta_snapshot_join_is_bounded_with_a_saturated_blocking_pool() {
             !occupant_done.load(Ordering::SeqCst),
             "the single blocking worker is still occupied at the 5 s expiry"
         );
-        let records = shared_ring().snapshot();
+        let _records = shared_ring().snapshot();
 
         drop(release_on_drop);
         saved_rx
@@ -574,7 +574,7 @@ fn a_real_failed_launch_after_the_stores_open_reports_real_cleanup_and_retry_is_
         "the original listener-bind boot error must be preserved: {original_message}"
     );
 
-    let records = shared_ring().snapshot();
+    let _records = shared_ring().snapshot();
 
     // Injected cleanup failure keeps the lock despite releasing the fjall stores.
     // A same-process relaunch must fail specifically on the data-directory lock.

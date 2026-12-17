@@ -553,7 +553,7 @@ fn listener_bind_rollback_keeps_the_boot_error_and_releases_the_lock() {
         Ok(_) => panic!("the occupied listener port must fail the bind"),
         Err(error) => error,
     });
-    let message = error.to_string();
+    let _message = error.to_string();
     // `BootError::Bind` prefixes EVERY bind failure with `listener bind`, so the
     // endpoint is distinguished by the inner text the HTTP path adds
     // (`HTTP bind <addr>: ...`, `server_launcher/http/launcher.rs`).
@@ -600,7 +600,7 @@ fn observability_bind_rollback_keeps_the_boot_error_and_releases_the_lock() {
         Ok(_) => panic!("the occupied observability port must fail the bind"),
         Err(error) => error,
     });
-    let message = error.to_string();
+    let _message = error.to_string();
     // The observability path wraps its own `ObservabilityError::Bind` display,
     // which does NOT carry the socket address; the endpoint marker in the error
     // text is `observability`, and every bind failure shares the outer
@@ -664,10 +664,14 @@ fn observability_rollback_clears_a_registry_with_an_open_tx() {
                     .tx_begin_as(owner.clone(), "app", "main", "pessimistic")
                     .await
                     .expect("begin interactive tx");
+                let (resolver, scope) = items_scope(db.as_ref()).await;
                 let mut batch = shamir_query_builder::batch::Batch::new();
+                batch.scopes([scope]);
                 let insert = shamir_query_builder::write::Insert::with_repo("main", "items")
                     .row(shamir_query_builder::doc! { "id" => 1_i64 });
-                batch.insert("staged", insert);
+                batch
+                    .try_insert("staged", insert, resolver.as_ref())
+                    .expect("insert builder");
                 db.tx_execute_as(owner.clone(), "app", &batch.build(), &mut ctx)
                     .await
                     .expect("stage a write that takes the record lock");
@@ -877,6 +881,40 @@ fn listener_config(addr: String) -> ListenerConfig {
 
 /// In-memory `app`/`main` fixture for the observability-rollback test's open
 /// transaction (the same shape the activity tests' `parked()` helper uses).
+/// Live dictionary resolver (`items.id`) and scope fence for `app.main`,
+/// built the public write-admission way.
+pub(super) async fn items_scope(
+    db: &shamir_db::ShamirDb,
+) -> (
+    std::rc::Rc<dyn shamir_query_builder::dict::FieldResolver>,
+    shamir_query_types::read::ScopeTable,
+) {
+    use shamir_query_builder::dict::LocalFieldDictionary;
+    use shamir_query_types::read::FieldId;
+    let database = db.get_db("app").expect("db exists");
+    let repo = database.get_repo("main").expect("repo exists");
+    let permit = repo.write_domain().admit().await.expect("write admission");
+    let fence = repo
+        .dictionary_incarnation_admitted(&permit)
+        .await
+        .expect("dictionary fence");
+    let mgr = repo.repo_interner().await.expect("repo interner");
+    let interner = mgr.get().await.expect("interner");
+    let mut dict = LocalFieldDictionary::new();
+    let key = interner
+        .touch_ind("id")
+        .expect("interner touch id")
+        .into_key();
+    let id = FieldId::new(key.id()).expect("nonzero field id");
+    dict.touch("id", id).expect("dictionary touch failed");
+    (
+        std::rc::Rc::new(dict),
+        shamir_query_types::read::ScopeTable {
+            repo: "main".to_string(),
+            incarnation: fence.incarnation.to_vec(),
+        },
+    )
+}
 async fn open_app_db_for_rollback(
     owner: &shamir_db::access::Actor,
 ) -> std::sync::Arc<shamir_db::ShamirDb> {

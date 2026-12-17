@@ -9,12 +9,12 @@ use std::sync::Arc;
 use shamir_db::core::interner::Interner;
 use shamir_db::engine::table::InternerReadView;
 use shamir_db::types::value::QueryValue;
-use shamir_query_types::ops::write::DVal;
 use shamir_query_types::read::FieldId;
 use shamir_query_types::subscription_wire::{
     decode_subscription_data, SubscriptionData, SubscriptionDataOp,
 };
 use shamir_query_types::wire::preflight::BodyCodec;
+use shamir_query_types::write::DVal;
 use shamir_tx::ChangeOp;
 
 use crate::subscriptions::payload::{
@@ -36,7 +36,7 @@ pub(crate) fn op_str(op: SubscriptionDataOp) -> String {
 /// Interner whose first interned name (`_id`) lands on `FieldId` 1, the
 /// canonical `_id` field id of the §2 snapshot vectors.
 fn interner_with_id_field() -> Arc<InternerReadView> {
-    let mut interner = Interner::new();
+    let interner = Interner::new();
     interner.touch_ind("_id").expect("intern _id field");
     Arc::new(InternerReadView::from_interner_for_test(interner))
 }
@@ -196,7 +196,10 @@ fn reactive_failure_numeric_is_tagged_and_named_stays_the_error_map() {
     let numeric = make_reactive_error_data("x", BodyCodec::Numeric).expect("numeric failure");
     assert_eq!(hex(&numeric), "8103810081000a");
     match decode_subscription_data(&numeric).unwrap() {
-        SubscriptionData::ReactiveError(error) => assert_eq!(error.error, "x"),
+        SubscriptionData::ReactiveError(error) => assert_eq!(
+            error.error.code,
+            shamir_query_types::wire::WireFaultCode::Internal
+        ),
         other => panic!("numeric failure must be the ReactiveError variant: {other:?}"),
     }
     let named = make_reactive_error_data("x", BodyCodec::Named).expect("named failure");

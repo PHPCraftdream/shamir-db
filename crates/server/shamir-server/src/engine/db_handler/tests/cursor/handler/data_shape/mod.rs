@@ -5,3 +5,4 @@
 pub mod null_order_mode_tests;
 pub mod schema_null_probe_tests;
 pub mod typed_value_fallback_tests;
+pub mod typed_value_schema_tests;
