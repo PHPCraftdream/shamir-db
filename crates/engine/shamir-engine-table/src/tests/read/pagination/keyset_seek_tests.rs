@@ -87,7 +87,7 @@ fn ids_in_order(result: &shamir_engine_query::query::read::QueryResult) -> Vec<R
         .iter()
         .filter_map(|r| match r {
             // Numeric rows carry the RecordId natively in the envelope.
-            QueryRecord::Full(_, id) => id.clone(),
+            QueryRecord::Full(_, id) => *id,
             _ => None,
         })
         .collect()
@@ -120,7 +120,7 @@ async fn keyset_seek_asc_returns_strictly_after() {
     let result = tbl.read(&query, &ctx).await.unwrap();
 
     assert_eq!(
-        scores_in_order(&result, score_field(&interner)),
+        scores_in_order(&result, score_field(interner)),
         vec![40, 50]
     );
 
@@ -162,7 +162,7 @@ async fn keyset_seek_desc_returns_strictly_before() {
     let result = tbl.read(&query, &ctx).await.unwrap();
 
     assert_eq!(
-        scores_in_order(&result, score_field(&interner)),
+        scores_in_order(&result, score_field(interner)),
         vec![20, 10]
     );
 
@@ -279,7 +279,7 @@ async fn keyset_seek_asc_limit_exceeds_remaining() {
         .pagination(Pagination::after(vec![DVal::Int(10)], Some(100)));
     let result = tbl.read(&query, &ctx).await.unwrap();
     assert_eq!(
-        scores_in_order(&result, score_field(&interner)),
+        scores_in_order(&result, score_field(interner)),
         vec![20, 30, 40]
     );
 }
@@ -304,7 +304,7 @@ async fn keyset_seek_desc_limit_exceeds_remaining() {
         .pagination(Pagination::after(vec![DVal::Int(40)], Some(100)));
     let result = tbl.read(&query, &ctx).await.unwrap();
     assert_eq!(
-        scores_in_order(&result, score_field(&interner)),
+        scores_in_order(&result, score_field(interner)),
         vec![30, 20, 10]
     );
 }
@@ -333,7 +333,7 @@ async fn keyset_seek_asc_excludes_all_rows_with_seek_value() {
         .order_by(OrderBy::asc(field_target(interner, "score")))
         .pagination(Pagination::after(vec![DVal::Int(20)], Some(10)));
     let result = tbl.read(&query, &ctx).await.unwrap();
-    assert_eq!(scores_in_order(&result, score_field(&interner)), vec![30]);
+    assert_eq!(scores_in_order(&result, score_field(interner)), vec![30]);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -371,10 +371,7 @@ async fn keyset_seek_ties_lost_without_tiebreaker_regression() {
         )
         .await
         .unwrap();
-    assert_eq!(
-        scores_in_order(&page1, score_field(&interner)),
-        vec![20, 20]
-    );
+    assert_eq!(scores_in_order(&page1, score_field(interner)), vec![20, 20]);
 
     // Page 2 the OLD way (bare value seek, no tie-breaker): the third 20 is
     // gone — result jumps to [30]. This is the bug #537 fixes; the client
@@ -389,7 +386,7 @@ async fn keyset_seek_ties_lost_without_tiebreaker_regression() {
         .await
         .unwrap();
     assert_eq!(
-        scores_in_order(&page2_buggy, score_field(&interner)),
+        scores_in_order(&page2_buggy, score_field(interner)),
         vec![30],
         "documents the pre-#537 data-loss: the third tied 20 is dropped"
     );
@@ -423,10 +420,7 @@ async fn keyset_seek_tiebreaker_recovers_all_ties_across_pages() {
         )
         .await
         .unwrap();
-    assert_eq!(
-        scores_in_order(&page1, score_field(&interner)),
-        vec![20, 20]
-    );
+    assert_eq!(scores_in_order(&page1, score_field(interner)), vec![20, 20]);
 
     // The client echoes the LAST row's id (the 2nd of the tied 20s).
     let page1_ids = ids_in_order(&page1);
@@ -448,7 +442,7 @@ async fn keyset_seek_tiebreaker_recovers_all_ties_across_pages() {
         .await
         .unwrap();
     assert_eq!(
-        scores_in_order(&page2, score_field(&interner)),
+        scores_in_order(&page2, score_field(interner)),
         vec![20, 30],
         "tie-breaker recovers the third tied 20 (lost without it), then 30"
     );
@@ -494,10 +488,7 @@ async fn keyset_seek_desc_tiebreaker_recovers_all_ties_across_pages() {
         )
         .await
         .unwrap();
-    assert_eq!(
-        scores_in_order(&page1, score_field(&interner)),
-        vec![20, 20]
-    );
+    assert_eq!(scores_in_order(&page1, score_field(interner)), vec![20, 20]);
     let last_id = *ids_in_order(&page1).last().unwrap();
 
     let page2 = tbl
@@ -514,7 +505,7 @@ async fn keyset_seek_desc_tiebreaker_recovers_all_ties_across_pages() {
         .await
         .unwrap();
     assert_eq!(
-        scores_in_order(&page2, score_field(&interner)),
+        scores_in_order(&page2, score_field(interner)),
         vec![20, 10],
         "DESC tie-breaker recovers the third tied 20, then 10"
     );
@@ -549,7 +540,7 @@ async fn keyset_seek_without_tiebreaker_unchanged_skip_all_ties() {
         .await
         .unwrap();
     assert_eq!(
-        scores_in_order(&result, score_field(&interner)),
+        scores_in_order(&result, score_field(interner)),
         vec![30],
         "old-client (no after_id) behavior must be unchanged: skip all ties"
     );
@@ -587,7 +578,7 @@ async fn keyset_seek_scans_only_limit_not_whole_tail() {
 
     let result = tbl.read(&query, &ctx).await.unwrap();
     assert_eq!(
-        scores_in_order(&result, score_field(&interner)),
+        scores_in_order(&result, score_field(interner)),
         vec![11, 12, 13, 14, 15]
     );
 
@@ -665,7 +656,7 @@ async fn keyset_seek_asc_stale_entries_still_fill_full_page() {
     // Full page of 3 LIVE rows, in ascending order — the stale 12/14 are
     // skipped and the walk continued to 15 to fill the page.
     assert_eq!(
-        scores_in_order(&result, score_field(&interner)),
+        scores_in_order(&result, score_field(interner)),
         vec![11, 13, 15],
         "stale index entries must not shorten the page when live rows remain"
     );
@@ -705,7 +696,7 @@ async fn keyset_seek_desc_stale_entries_still_fill_full_page() {
     let result = tbl.read(&query, &ctx).await.unwrap();
 
     assert_eq!(
-        scores_in_order(&result, score_field(&interner)),
+        scores_in_order(&result, score_field(interner)),
         vec![50, 48, 46],
         "DESC: stale entries must not shorten the page when live rows remain"
     );
@@ -739,7 +730,7 @@ async fn keyset_seek_asc_genuine_short_last_page_terminates() {
     let result = tbl.read(&query, &ctx).await.unwrap();
 
     assert_eq!(
-        scores_in_order(&result, score_field(&interner)),
+        scores_in_order(&result, score_field(interner)),
         vec![11, 13],
         "genuine last page must return exactly the live rows and stop"
     );
@@ -787,7 +778,7 @@ async fn keyset_seek_tiebreaker_survives_stale_posting_in_same_request() {
     let result = tbl.read(&query, &ctx).await.unwrap();
 
     assert_eq!(
-        scores_in_order(&result, score_field(&interner)),
+        scores_in_order(&result, score_field(interner)),
         vec![20, 20],
         "both remaining tied rows must be returned in one request, even \
          though a stale posting forced an internal retry page"
