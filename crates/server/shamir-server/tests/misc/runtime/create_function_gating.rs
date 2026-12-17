@@ -34,7 +34,7 @@ use shamir_db::ShamirDb;
 
 use shamir_db::access::Actor;
 use shamir_db::engine::function::{CreateFunctionOptions, Security, Visibility};
-use shamir_db::FunctionSource;
+use shamir_db::shamir_db::FunctionSource;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_query_types::hmac as canon;
@@ -140,7 +140,7 @@ fn definer_op(name: &str, hmac: Option<String>) -> BatchOp {
 
 async fn install(shamir: &ShamirDb, name: &str, opts: CreateFunctionOptions) {
     shamir
-        .create_function_with_opts(
+        .create_function_with_opts_as(
             name,
             FunctionSource::Wasm(&echo_wasm()),
             opts,
