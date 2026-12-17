@@ -1,4 +1,5 @@
 use shamir_query_types::admin::types::schema_migration::{SchemaMigrationError, SchemaMigrationOp};
+use shamir_query_types::admin::types::MigrationDictionaries;
 use shamir_query_types::batch::BatchOp;
 use shamir_query_types::read::{FieldId, IdPath};
 use shamir_query_types::write::DVal;
@@ -184,8 +185,11 @@ fn set_preserves_order_but_dependency_order_is_canonical() {
         .build()
         .unwrap();
     let set = SchemaMigrationSet::new(vec![first, body("b", 2)]).unwrap();
-    let bytes = set.canonical_bytes().unwrap();
+    let bytes = set.canonical_bytes(&MigrationDictionaries::new()).unwrap();
     assert_eq!(bytes.len(), 2);
-    assert_eq!(set.checksums().unwrap().len(), 2);
+    assert_eq!(
+        set.checksums(&MigrationDictionaries::new()).unwrap().len(),
+        2
+    );
     assert_ne!(bytes[0], bytes[1]);
 }

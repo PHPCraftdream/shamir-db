@@ -7,6 +7,7 @@
 //! anything can be sent: a malformed set can never reach the wire.
 
 use shamir_query_types::admin::types::schema_migration::SchemaMigrationBody;
+use shamir_query_types::admin::types::MigrationDictionaries;
 
 use super::error::MigrationError;
 
@@ -25,7 +26,8 @@ impl ApplicationMigrationSet {
     /// the canonical checksum computation happen here — before any send.
     pub fn new(bodies: Vec<SchemaMigrationBody>) -> Result<Self, MigrationError> {
         let inner = shamir_query_builder::SchemaMigrationSet::new(bodies)?;
-        let checksums = inner.checksums()?;
+        // No pinned dictionary on the client yet: DDL bodies fail closed.
+        let checksums = inner.checksums(&MigrationDictionaries::new())?;
         Ok(Self { inner, checksums })
     }
 
