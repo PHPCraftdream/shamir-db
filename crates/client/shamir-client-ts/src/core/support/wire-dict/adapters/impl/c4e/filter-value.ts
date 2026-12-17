@@ -329,7 +329,6 @@ function isMapMarkerByte(marker: number | undefined): boolean {
   return marker !== undefined && (marker >= 0x80 && marker <= 0x8f || marker === 0xde || marker === 0xdf);
 }
 
-
 /** The `FnCall` grammar (fn_call_tests.rs lines 24-27, 40-66): id-dispatched. */
 export function readFnCall(reader: StrictReader, budget: number, what: string): FnCallNamed {
   const variants: ExternalEnumVariant<unknown>[] = [
@@ -503,7 +502,8 @@ function filterValueVariants(budget: number): readonly ExternalEnumVariant<unkno
     {
       id: 8,
       unit: false,
-      readPayload: (r) => ({ ref: readSingleMap(r, 'FilterValue.QueryRef', () => readRefStep(r, 'FilterValue.QueryRef')) }),
+      // The id-8 payload is the BARE RefStep map {0: op, 1: steps}.
+      readPayload: (r) => readRefStep(r, 'FilterValue.QueryRef'),
     },
     {
       id: 9,
