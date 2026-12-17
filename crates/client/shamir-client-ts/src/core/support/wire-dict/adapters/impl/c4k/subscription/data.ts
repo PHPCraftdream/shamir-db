@@ -3,11 +3,11 @@
  * root inside an Event push's bin (task #2030, lane 3).
  *
  * Numeric wire rule: a one-entry map `{variant: payload}` —
- * 0 Records `{0 table:str, 1 op:Put=0/Delete=1, 2 key:QueryValue,
- * 3 value?:QueryValue, 4 commit_version:u64}` (absent vs PRESENT nil
- * user value preserved via member presence; Put without value is
- * legal), 1 Keys `{0,1,2` same, `3 commit_version:u64}`, NO value
- * field, 2 ReactiveSuccess (the BARE numeric `BatchResponse`, not a
+ * 0 Records `{0 table:str, 1 op:Put=0/Delete=1, 2 key:DVal,
+ * 3 value?:DVal, 4 commit_version:u64, 5 source_ordinal:u64}`
+ * (absent vs PRESENT nil user value preserved via member presence;
+ * Put without value is legal), 1 Keys `{0,1,2` same, `3
+ * commit_version:u64, 4 source_ordinal:u64}`, NO value field, 2 ReactiveSuccess (the BARE numeric `BatchResponse`, not a
  * DB root), 3 ReactiveError `{0 error:{0 code:u64}}` — the flat numeric
  * WireFault frame, code 0..=26. Snapshot rows reuse 0/1
  * with commit_version 0. Trailing bytes, empty payloads, bad op
@@ -40,6 +40,8 @@ const FIELD_OP = 1;
 const FIELD_KEY = 2;
 const FIELD_VALUE = 3;
 const FIELD_COMMIT_VERSION = 4;
+const FIELD_SOURCE_ORDINAL_RECORDS = 5;
+const FIELD_SOURCE_ORDINAL_KEYS = 4;
 const FIELD_ERROR = 0;
 
 export type SubscriptionDataOp = 'put' | 'delete';
@@ -53,6 +55,7 @@ export interface SubscriptionRecord {
   readonly value?: unknown;
   readonly valuePresent: boolean;
   readonly commitVersion: SubId;
+  readonly sourceOrdinal: SubId;
 }
 
 /** Decoded Keys variant (no value member, ever). */
@@ -62,6 +65,7 @@ export interface SubscriptionKeyRecord {
   readonly op: SubscriptionDataOp;
   readonly key: unknown;
   readonly commitVersion: SubId;
+  readonly sourceOrdinal: SubId;
 }
 
 /** Decoded ReactiveSuccess variant (the bare BatchResponse named form). */
@@ -98,9 +102,10 @@ function readRowBody(
   reader: StrictReader,
   withValue: boolean,
   what: string,
-): { table: string; op: SubscriptionDataOp; key: unknown; value?: unknown; valuePresent: boolean; commitVersion: SubId } {
+): { table: string; op: SubscriptionDataOp; key: unknown; value?: unknown; valuePresent: boolean; commitVersion: SubId; sourceOrdinal: SubId } {
   const versionField = withValue ? FIELD_COMMIT_VERSION : 3;
-  const maxField = withValue ? FIELD_COMMIT_VERSION : 3;
+  const sourceField = withValue ? FIELD_SOURCE_ORDINAL_RECORDS : FIELD_SOURCE_ORDINAL_KEYS;
+  const maxField = withValue ? FIELD_SOURCE_ORDINAL_RECORDS : FIELD_SOURCE_ORDINAL_KEYS;
   const count = reader.readMapHeader();
   const seen = new Map<number, unknown>();
   for (let i = 0; i < count; i += 1) {
@@ -128,6 +133,7 @@ function readRowBody(
   if (!seen.has(FIELD_OP)) throw decodeError(`${what} requires field 1 (op)`);
   if (!seen.has(FIELD_KEY)) throw decodeError(`${what} requires field 2 (key)`);
   if (!seen.has(versionField)) throw decodeError(`${what} requires the commit_version field`);
+  if (!seen.has(sourceField)) throw decodeError(`${what} requires the source_ordinal field`);
   const value = seen.get(FIELD_VALUE);
   return {
     table: seen.get(FIELD_TABLE) as string,
@@ -136,6 +142,7 @@ function readRowBody(
     ...(withValue && value !== undefined ? { value } : {}),
     valuePresent: withValue && value !== undefined,
     commitVersion: normalizeU64(seen.get(versionField) as bigint),
+    sourceOrdinal: normalizeU64(seen.get(sourceField) as bigint),
   };
 }
 
@@ -218,6 +225,8 @@ export function encodeSubscriptionData(data: SubscriptionData): Uint8Array {
     }
     writer.writeUnsigned(withValue ? FIELD_COMMIT_VERSION : 3);
     writer.writeUnsigned(data.commitVersion);
+    writer.writeUnsigned(withValue ? FIELD_SOURCE_ORDINAL_RECORDS : FIELD_SOURCE_ORDINAL_KEYS);
+    writer.writeUnsigned(data.sourceOrdinal);
   } else if (data.variant === 'reactive-success') {
     writer.writeMapHeader(1);
     writer.writeUnsigned(REACTIVE_SUCCESS_TAG);
