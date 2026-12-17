@@ -60,7 +60,11 @@ impl<'de> Deserialize<'de> for WireFaultCode {
                 }
             }
         }
-        d.deserialize_any(V)
+        // `deserialize_u64` keeps exact MessagePack marker provenance under
+        // rmp-serde (`any_num` dispatches signed markers to `visit_i*`), and
+        // is the varint path postcard (the persisted DDL-op-status codec)
+        // supports; `deserialize_any` is a postcard `WontImplement`.
+        d.deserialize_u64(V)
     }
 }
 
@@ -69,9 +73,10 @@ const MAX_LEAF_FAULTS: usize = 32;
 
 struct LeafFault(WireFault);
 
-/// WireFault map keys must use unsigned integer markers (FK1 §15); the
-/// [`Deserializer`] drives this seed through `deserialize_any` so a signed
-/// marker is observed as such and refused even when its value is nonnegative.
+/// WireFault map keys must use unsigned integer markers (FK1 §15);
+/// `deserialize_u64` drives this seed through rmp-serde's `any_num` so a
+/// signed marker is observed as such and refused even when its value is
+/// nonnegative, while staying postcard-compatible (varint keys).
 struct UnsignedKey;
 
 impl<'de> Visitor<'de> for UnsignedKey {
@@ -142,7 +147,7 @@ impl<'de> Visitor<'de> for UnsignedKey {
 impl<'de> DeserializeSeed<'de> for UnsignedKey {
     type Value = u64;
     fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
-        d.deserialize_any(self)
+        d.deserialize_u64(self)
     }
 }
 
