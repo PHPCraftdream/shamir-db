@@ -13,6 +13,7 @@
 
 use super::*;
 
+use crate::query::batch::tests::executor::common::default_repo_scope;
 use shamir_query_types::filter::{FilterExpr, FilterExprOp};
 use shamir_query_types::read::{FieldTarget, IdPath};
 
@@ -123,6 +124,7 @@ fn resolve_write_value_still_resolves_fn_call_without_field_ref() {
 #[tokio::test]
 async fn insert_row_with_fn_ref_and_query_ref_siblings_both_resolve_correctly() {
     let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let users_scope = table_scope(&resolver, "users", &["name"]).await;
     let orders_scope = table_scope(&resolver, "orders", &["email", "email_norm", "owner"]).await;
 
@@ -187,7 +189,10 @@ async fn insert_row_with_fn_ref_and_query_ref_siblings_both_resolve_correctly() 
         )
         .unwrap();
     b.after(&check, &make_row);
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
 
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -217,6 +222,7 @@ async fn insert_row_with_fn_ref_and_query_ref_siblings_both_resolve_correctly() 
 #[tokio::test]
 async fn insert_value_with_cond_resolves_true_branch() {
     let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let orders_scope = table_scope(&resolver, "orders", &["total", "band"]).await;
 
     let mut b = Batch::new();
@@ -237,7 +243,10 @@ async fn insert_value_with_cond_resolves_true_branch() {
             Query::from("orders").with_scope(Rc::clone(&orders_scope)),
         )
         .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
 
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -256,6 +265,7 @@ async fn insert_value_with_cond_resolves_true_branch() {
 #[tokio::test]
 async fn insert_value_with_cond_resolves_false_branch() {
     let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let orders_scope = table_scope(&resolver, "orders", &["total", "band"]).await;
 
     let mut b = Batch::new();
@@ -273,7 +283,10 @@ async fn insert_value_with_cond_resolves_false_branch() {
             Query::from("orders").with_scope(Rc::clone(&orders_scope)),
         )
         .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
 
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await

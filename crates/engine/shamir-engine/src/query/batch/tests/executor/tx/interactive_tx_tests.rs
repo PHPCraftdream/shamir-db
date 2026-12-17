@@ -19,6 +19,16 @@ use crate::query::batch::{
 };
 
 use super::super::common::TxTestResolver;
+use crate::query::batch::tests::executor::common::{default_repo_scope, test_repo_scope};
+
+/// Stamp the batch with the fixture's wire scope and build it.
+fn scoped(
+    mut b: shamir_query_builder::batch::Batch,
+    wire_scope: &shamir_query_types::read::ScopeTable,
+) -> shamir_query_types::batch::BatchRequest {
+    b.scopes([wire_scope.clone()]);
+    b.build()
+}
 
 /// `FieldTarget::Source(IdPath([id(field)]))` for a spelling registered in
 /// the fixture scope — the numeric replacement for the legacy textual
@@ -124,6 +134,7 @@ async fn interactive_tx_read_resolves_overlay_interned_field_names() {
     .await
     .unwrap();
     let resolver = TxTestResolver { repo: repo.clone() };
+    let wire_scope = test_repo_scope(&repo, "main").await;
     let users = repo.get_table("users").await.unwrap();
     let scope = std::rc::Rc::new(
         InternerScope::from_table(&users, &["name", "qty", "overlay_group"]).await,
@@ -419,6 +430,7 @@ async fn interactive_tx_accumulates_writes_across_calls_then_commits() {
     .await
     .unwrap();
     let resolver = TxTestResolver { repo: repo.clone() };
+    let wire_scope = test_repo_scope(&repo, "main").await;
     let tbl = repo.get_table("users").await.unwrap();
     let scope = std::rc::Rc::new(InternerScope::from_table(&tbl, &["name"]).await);
 
@@ -438,7 +450,7 @@ async fn interactive_tx_accumulates_writes_across_calls_then_commits() {
         scope.as_ref(),
     )
     .unwrap();
-    let call1 = b.build();
+    let call1 = scoped(b, &wire_scope);
     let r1 = execute_in_open_tx(
         &call1,
         &resolver,
@@ -476,7 +488,7 @@ async fn interactive_tx_accumulates_writes_across_calls_then_commits() {
         scope.as_ref(),
     )
     .unwrap();
-    let call2 = b.build();
+    let call2 = scoped(b, &wire_scope);
     let r2 = execute_in_open_tx(
         &call2,
         &resolver,
@@ -520,6 +532,7 @@ async fn interactive_tx_rollback_discards_staged_writes() {
     .await
     .unwrap();
     let resolver = TxTestResolver { repo: repo.clone() };
+    let wire_scope = test_repo_scope(&repo, "main").await;
 
     let tbl = repo.get_table("users").await.unwrap();
     let scope = std::rc::Rc::new(InternerScope::from_table(&tbl, &["name"]).await);
@@ -536,7 +549,7 @@ async fn interactive_tx_rollback_discards_staged_writes() {
         scope.as_ref(),
     )
     .unwrap();
-    let call = b.build();
+    let call = scoped(b, &wire_scope);
     execute_in_open_tx(
         &call,
         &resolver,
@@ -582,6 +595,7 @@ async fn interactive_ssi_write_skew_across_calls_one_aborts() {
     .await
     .unwrap();
     let resolver = TxTestResolver { repo: repo.clone() };
+    let wire_scope = test_repo_scope(&repo, "main").await;
 
     // Seed two named rows so an UPDATE can target one by field.
     let tbl = repo.get_table("users").await.unwrap();
@@ -626,7 +640,7 @@ async fn interactive_ssi_write_skew_across_calls_one_aborts() {
     let r = b
         .try_query("r", Query::from("users").with_scope(scope.clone()))
         .unwrap();
-    let select_req = b.build();
+    let select_req = scoped(b, &wire_scope);
 
     let ra1 = execute_in_open_tx(
         &select_req,
@@ -675,7 +689,7 @@ async fn interactive_ssi_write_skew_across_calls_one_aborts() {
             .set(doc().set("val", "a2").unwrap()),
     )
     .unwrap();
-    let update_alice = b.build();
+    let update_alice = scoped(b, &wire_scope);
 
     let mut b = Batch::new();
     b.id(2);
@@ -687,7 +701,7 @@ async fn interactive_ssi_write_skew_across_calls_one_aborts() {
             .set(doc().set("val", "b2").unwrap()),
     )
     .unwrap();
-    let update_bob = b.build();
+    let update_bob = scoped(b, &wire_scope);
 
     let _ra2 = execute_in_open_tx(
         &update_alice,
@@ -756,6 +770,7 @@ async fn two_interactive_si_txs_race_last_commit_wins() {
     .await
     .unwrap();
     let resolver = TxTestResolver { repo: repo.clone() };
+    let wire_scope = test_repo_scope(&repo, "main").await;
 
     // Seed a baseline row OUTSIDE any tx.
     let tbl = repo.get_table("users").await.unwrap();
@@ -884,6 +899,7 @@ async fn crash_mid_interactive_tx_leaves_no_durable_footprint() {
             vec![crate::table::TableConfig::new("users")],
         );
         let resolver = TxTestResolver { repo: repo.clone() };
+        let wire_scope = test_repo_scope(&repo, "main").await;
         let tbl = repo.get_table("users").await.unwrap();
         let scope = std::rc::Rc::new(InternerScope::from_table(&tbl, &["name"]).await);
 

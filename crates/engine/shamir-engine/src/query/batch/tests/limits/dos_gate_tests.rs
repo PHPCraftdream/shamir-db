@@ -28,6 +28,7 @@ use crate::db_instance::db_instance::DbInstance;
 use crate::query::batch::query_runner::{
     effective_max_iterations, ABSOLUTE_MAX_FOR_EACH_ITERATIONS,
 };
+use crate::query::batch::tests::executor::common::default_repo_scope;
 use crate::query::batch::ExecutionDeadline;
 use crate::query::batch::{
     execute_batch_unchecked as execute_batch, BatchError, BatchResolver, TableResolver,
@@ -293,6 +294,7 @@ fn for_each_max_iterations_below_ceiling_is_respected_unchanged() {
 #[tokio::test]
 async fn for_each_max_iterations_below_ceiling_end_to_end() {
     let resolver = setup().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
 
     let mut body = insert_body_of(
         &resolver.db.get_repo("default").unwrap(),
@@ -318,7 +320,10 @@ async fn for_each_max_iterations_below_ceiling_end_to_end() {
         0,
         body,
     );
-    let req = batch.build();
+    let req = {
+        batch.scopes([wire_scope.clone()]);
+        batch.build()
+    };
 
     let err = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -346,6 +351,7 @@ async fn for_each_max_iterations_below_ceiling_end_to_end() {
 #[tokio::test]
 async fn execute_batch_exceeding_time_budget_returns_execution_timed_out() {
     let resolver = setup().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     // `max_execution_time_secs` is `u64` seconds; `.max(1)` inside
     // `ExecutionDeadline::from_budget_secs` means the smallest real budget
     // is 1 real second. The slow mock's delay must genuinely exceed that so
@@ -389,6 +395,7 @@ async fn execute_batch_exceeding_time_budget_returns_execution_timed_out() {
 #[tokio::test]
 async fn execute_batch_within_time_budget_succeeds_unaffected() {
     let resolver = setup().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
 
     let mut req = insert_body_of(
         &resolver.db.get_repo("default").unwrap(),
@@ -436,6 +443,7 @@ fn execution_deadline_from_absurd_budget_does_not_panic() {
 #[tokio::test]
 async fn execute_batch_with_absurd_budget_succeeds_without_panicking() {
     let resolver = setup().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
 
     let mut req = insert_body_of(
         &resolver.db.get_repo("default").unwrap(),
@@ -506,6 +514,7 @@ async fn execute_batch_timeout_during_transactional_batch_rolls_back_partial_wri
         delay: Duration::from_millis(300),
         calls: AtomicUsize::new(0),
     };
+    let wire_scope = test_repo_scope(&repo, "main").await;
 
     // Loop body: one insert into `users` per iteration. Non-transactional
     // body — the only reachable shape inside a transactional outer batch
@@ -527,7 +536,10 @@ async fn execute_batch_timeout_during_transactional_batch_rolls_back_partial_wri
         0,
         body,
     );
-    let outer_req = batch.build();
+    let outer_req = {
+        batch.scopes([wire_scope.clone()]);
+        batch.build()
+    };
 
     // (a) the call returns Err(ExecutionTimedOut { .. }).
     let err = execute_batch(&outer_req, &slow, None, None, Actor::System, "test")
@@ -606,6 +618,7 @@ async fn deadline_expired_before_commit_aborts_via_err_path_without_committing()
         .await
         .unwrap();
 
+    let wire_scope = test_repo_scope(&repo, "main").await;
     let slow = OpPathSlowResolver {
         inner: RepoResolver { repo: repo.clone() },
         delay: Duration::from_millis(1300),
@@ -630,7 +643,10 @@ async fn deadline_expired_before_commit_aborts_via_err_path_without_committing()
             scope.as_ref(),
         )
         .unwrap();
-    let req = batch.build();
+    let req = {
+        batch.scopes([wire_scope.clone()]);
+        batch.build()
+    };
 
     let err = execute_batch(&req, &slow, None, None, Actor::System, "test")
         .await
@@ -703,6 +719,7 @@ async fn pessimistic_batch_timeout_releases_level3_locks_for_subsequent_tx() {
     .await
     .unwrap();
     let plain = RepoResolver { repo: repo.clone() };
+    let wire_scope = test_repo_scope(&repo, "main").await;
     let scope = interned_scope(&repo, "users", &["k", "v", "note"]).await;
 
     // Seed the contended row (committed outside the batches under test).
@@ -715,7 +732,10 @@ async fn pessimistic_batch_timeout_releases_level3_locks_for_subsequent_tx() {
             scope.as_ref(),
         )
         .unwrap();
-    let seed_req = seed_batch.build();
+    let seed_req = {
+        seed_batch.scopes([wire_scope.clone()]);
+        seed_batch.build()
+    };
     execute_batch(&seed_req, &plain, None, None, Actor::System, "test")
         .await
         .expect("seeding the contended row must succeed");
@@ -762,7 +782,10 @@ async fn pessimistic_batch_timeout_releases_level3_locks_for_subsequent_tx() {
     );
     batch.after(&slow_insert, &lock);
     batch.after(&never, &slow_insert);
-    let req = batch.build();
+    let req = {
+        batch.scopes([wire_scope.clone()]);
+        batch.build()
+    };
 
     // (a) the batch errors with ExecutionTimedOut at the checkpoint before
     // "never".
@@ -803,7 +826,10 @@ async fn pessimistic_batch_timeout_releases_level3_locks_for_subsequent_tx() {
             .build()
             .unwrap(),
     );
-    let probe_req = probe_batch.build();
+    let probe_req = {
+        probe_batch.scopes([wire_scope.clone()]);
+        probe_batch.build()
+    };
     let resp = tokio::time::timeout(
         Duration::from_secs(5),
         execute_batch(&probe_req, &plain, None, None, Actor::System, "test"),

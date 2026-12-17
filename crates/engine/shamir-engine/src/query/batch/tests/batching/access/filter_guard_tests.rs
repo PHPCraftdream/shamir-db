@@ -32,6 +32,7 @@ use shamir_types::access::Actor;
 use std::rc::Rc;
 
 use crate::db_instance::db_instance::DbInstance;
+use crate::query::batch::tests::executor::common::default_repo_scope;
 use crate::query::batch::{
     execute_batch_unchecked as execute_batch, BatchError, BatchResolver, TableResolver,
 };
@@ -172,6 +173,7 @@ fn assert_query_error(err: BatchError, context: &str) {
 #[tokio::test]
 async fn read_where_deep_filter_still_rejected() {
     let resolver = setup().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let mut b = Batch::new();
     b.try_query(
         "r",
@@ -180,7 +182,10 @@ async fn read_where_deep_filter_still_rejected() {
             .where_(deeply_nested_not_filter(100)),
     )
     .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
 
     let err = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -191,13 +196,17 @@ async fn read_where_deep_filter_still_rejected() {
 #[tokio::test]
 async fn delete_where_clause_deep_filter_still_rejected() {
     let resolver = setup().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let mut b = Batch::new();
     b.try_delete(
         "d",
         write::delete("users").where_(deeply_nested_not_filter(100)),
     )
     .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
 
     let err = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -208,6 +217,7 @@ async fn delete_where_clause_deep_filter_still_rejected() {
 #[tokio::test]
 async fn update_where_clause_deep_filter_still_rejected() {
     let resolver = setup().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let mut b = Batch::new();
     b.try_update(
         "u",
@@ -217,7 +227,10 @@ async fn update_where_clause_deep_filter_still_rejected() {
             .where_(deeply_nested_not_filter(100)),
     )
     .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
 
     let err = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -236,6 +249,7 @@ async fn update_where_clause_deep_filter_still_rejected() {
 #[tokio::test]
 async fn when_guard_with_deep_filter_is_rejected_at_validate_time() {
     let resolver = setup().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let mut b = Batch::new();
     let ins = b
         .try_insert(
@@ -245,7 +259,10 @@ async fn when_guard_with_deep_filter_is_rejected_at_validate_time() {
         )
         .unwrap();
     b.when(&ins, deeply_nested_not_filter(100));
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
 
     let err = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -258,6 +275,7 @@ async fn when_guard_with_deep_filter_is_rejected_at_validate_time() {
 #[tokio::test]
 async fn having_with_deep_filter_is_rejected_at_validate_time() {
     let resolver = setup().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let mut b = Batch::new();
     b.try_query(
         "r",
@@ -271,7 +289,10 @@ async fn having_with_deep_filter_is_rejected_at_validate_time() {
             .having(deeply_nested_not_filter(100)),
     )
     .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
 
     let err = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -290,11 +311,15 @@ async fn having_with_deep_filter_is_rejected_at_validate_time() {
 #[tokio::test]
 async fn where_with_shallow_filter_deep_value_is_rejected_at_validate_time() {
     let resolver = setup().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let deep = shallow_filter_with_deep_value(MAX_FILTER_DEPTH + 10);
     let mut b = Batch::new();
     b.try_query("r", Query::from("users").with_scope(scope()).where_(deep))
         .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
 
     let err = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -313,6 +338,7 @@ async fn where_with_shallow_filter_deep_value_is_rejected_at_validate_time() {
 #[tokio::test]
 async fn regex_pattern_exceeding_length_cap_is_rejected() {
     let resolver = setup().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let huge_pattern = "a".repeat(pattern_length_cap() + 1);
     let filter = Filter::Regex {
         field: source(FieldId::new(13).unwrap()),
@@ -321,7 +347,10 @@ async fn regex_pattern_exceeding_length_cap_is_rejected() {
     let mut b = Batch::new();
     b.try_query("r", Query::from("users").with_scope(scope()).where_(filter))
         .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
 
     let err = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -332,6 +361,7 @@ async fn regex_pattern_exceeding_length_cap_is_rejected() {
 #[tokio::test]
 async fn like_pattern_exceeding_length_cap_is_rejected() {
     let resolver = setup().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let huge_pattern = "a".repeat(pattern_length_cap() + 1);
     let filter = Filter::Like {
         field: source(FieldId::new(13).unwrap()),
@@ -340,7 +370,10 @@ async fn like_pattern_exceeding_length_cap_is_rejected() {
     let mut b = Batch::new();
     b.try_query("r", Query::from("users").with_scope(scope()).where_(filter))
         .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
 
     let err = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -368,6 +401,7 @@ fn pattern_length_cap() -> usize {
 #[tokio::test]
 async fn delete_with_invalid_regex_under_not_is_rejected_not_delete_all() {
     let resolver = setup().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
 
     // Seed a few rows so a silent "delete everything" would be observable.
     let mut seed = Batch::new();
@@ -379,9 +413,19 @@ async fn delete_with_invalid_regex_under_not_is_rejected_not_delete_all() {
         )
         .unwrap();
     }
-    execute_batch(&seed.build(), &resolver, None, None, Actor::System, "test")
-        .await
-        .expect("seeding must succeed");
+    execute_batch(
+        &{
+            seed.scopes([wire_scope.clone()]);
+            seed.build()
+        },
+        &resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await
+    .expect("seeding must succeed");
     assert_eq!(count_rows(&resolver, "users").await, 3);
 
     // Unbalanced parenthesis — invalid regex syntax.
@@ -395,7 +439,10 @@ async fn delete_with_invalid_regex_under_not_is_rejected_not_delete_all() {
     let mut b = Batch::new();
     b.try_delete("d", write::delete("users").where_(where_clause))
         .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
 
     let err = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -421,6 +468,7 @@ async fn delete_with_invalid_regex_under_not_is_rejected_not_delete_all() {
 #[tokio::test]
 async fn delete_with_overlong_like_under_not_is_rejected_not_delete_all() {
     let resolver = setup().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
 
     let mut seed = Batch::new();
     seed.try_insert(
@@ -429,9 +477,19 @@ async fn delete_with_overlong_like_under_not_is_rejected_not_delete_all() {
         &interned_scope(&resolver.db).await,
     )
     .unwrap();
-    execute_batch(&seed.build(), &resolver, None, None, Actor::System, "test")
-        .await
-        .expect("seeding must succeed");
+    execute_batch(
+        &{
+            seed.scopes([wire_scope.clone()]);
+            seed.build()
+        },
+        &resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await
+    .expect("seeding must succeed");
     assert_eq!(count_rows(&resolver, "users").await, 1);
 
     let overlong = Filter::Like {
@@ -444,7 +502,10 @@ async fn delete_with_overlong_like_under_not_is_rejected_not_delete_all() {
     let mut b = Batch::new();
     b.try_delete("d", write::delete("users").where_(where_clause))
         .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
 
     let err = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await

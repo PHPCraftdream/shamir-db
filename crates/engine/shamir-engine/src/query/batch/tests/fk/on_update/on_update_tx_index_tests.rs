@@ -17,6 +17,7 @@ use super::support::{
 };
 use crate::db_instance::db_instance::DbInstance;
 use crate::query::batch::execute_batch_unchecked as execute_batch;
+use crate::query::batch::tests::executor::common::default_repo_scope;
 use crate::query::batch::{BatchResolver, TableResolver};
 use crate::query::TableRef;
 use crate::repo::repo_types::BoxRepoFactory;
@@ -54,6 +55,7 @@ async fn cascade_and_direct_update_on_same_child_row_both_survive() {
         repo: "default".to_string(),
         registry,
     };
+    let wire_scope = default_repo_scope(&resolver.db).await;
 
     let (scope, _) = make_scope(
         &resolver,
@@ -112,7 +114,10 @@ async fn cascade_and_direct_update_on_same_child_row_both_survive() {
             .scoped(Rc::clone(&scope)),
     )
     .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -162,6 +167,7 @@ async fn delete_then_update_same_row_in_one_tx_row_stays_deleted() {
         repo: "default".to_string(),
         registry,
     };
+    let wire_scope = default_repo_scope(&resolver.db).await;
 
     let (scope, _) = make_scope(&resolver, "items", &["id", "name"]).await;
 
@@ -193,7 +199,10 @@ async fn delete_then_update_same_row_in_one_tx_row_stays_deleted() {
             .scoped(Rc::clone(&scope)),
     )
     .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -249,6 +258,7 @@ async fn on_update_cascade_with_index_fast_path_rekeys_same_children() {
         repo: "default".to_string(),
         registry,
     };
+    let wire_scope = default_repo_scope(&resolver.db).await;
 
     let (scope, _) = make_scope(
         &resolver,
@@ -336,7 +346,10 @@ async fn on_update_cascade_with_index_fast_path_rekeys_same_children() {
             .scoped(Rc::clone(&scope)),
     )
     .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -378,6 +391,7 @@ async fn on_update_set_null_with_index_fast_path_nulls_same_children() {
         repo: "default".to_string(),
         registry,
     };
+    let wire_scope = default_repo_scope(&resolver.db).await;
 
     let (scope, _) = make_scope(
         &resolver,
@@ -441,7 +455,10 @@ async fn on_update_set_null_with_index_fast_path_nulls_same_children() {
             .scoped(Rc::clone(&scope)),
     )
     .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
     execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -495,6 +512,7 @@ async fn on_update_restrict_blocks_on_middle_value_among_several_deduped_parents
         repo: "default".to_string(),
         registry,
     };
+    let wire_scope = default_repo_scope(&resolver.db).await;
 
     let (scope, _) = make_scope(
         &resolver,
@@ -564,7 +582,18 @@ async fn on_update_restrict_blocks_on_middle_value_among_several_deduped_parents
             .scoped(Rc::clone(&scope)),
     )
     .unwrap();
-    let resp = execute_batch(&b.build(), &resolver, None, None, Actor::System, "test").await;
+    let resp = execute_batch(
+        &{
+            b.scopes([wire_scope.clone()]);
+            b.build()
+        },
+        &resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await;
 
     match resp {
         Err(e) => {
@@ -694,6 +723,7 @@ async fn on_update_noop_after_cache_warm_skips_child_table_resolve() {
         repo: "default".to_string(),
         registry,
     };
+    let wire_scope = default_repo_scope(&resolver.db).await;
 
     let (scope, _) = make_scope(
         &inner,
@@ -745,9 +775,19 @@ async fn on_update_noop_after_cache_warm_skips_child_table_resolve() {
             .scoped(Rc::clone(&scope)),
     )
     .unwrap();
-    execute_batch(&warm.build(), &resolver, None, None, Actor::System, "test")
-        .await
-        .unwrap();
+    execute_batch(
+        &{
+            warm.scopes([wire_scope.clone()]);
+            warm.build()
+        },
+        &resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await
+    .unwrap();
 
     let count_after_warm = resolve_count.load(Ordering::SeqCst);
     assert!(
@@ -769,9 +809,19 @@ async fn on_update_noop_after_cache_warm_skips_child_table_resolve() {
                 .scoped(Rc::clone(&scope)),
         )
         .unwrap();
-        execute_batch(&b.build(), &resolver, None, None, Actor::System, "test")
-            .await
-            .unwrap();
+        execute_batch(
+            &{
+                b.scopes([wire_scope.clone()]);
+                b.build()
+            },
+            &resolver,
+            None,
+            None,
+            Actor::System,
+            "test",
+        )
+        .await
+        .unwrap();
     }
 
     assert_eq!(
@@ -818,6 +868,7 @@ async fn on_update_cascade_fires_correctly_after_cache_warmed_by_prior_noop() {
         repo: "default".to_string(),
         registry,
     };
+    let wire_scope = default_repo_scope(&resolver.db).await;
 
     let (scope, _) = make_scope(
         &resolver,
@@ -862,9 +913,19 @@ async fn on_update_cascade_fires_correctly_after_cache_warmed_by_prior_noop() {
             .scoped(Rc::clone(&scope)),
     )
     .unwrap();
-    execute_batch(&warm.build(), &resolver, None, None, Actor::System, "test")
-        .await
-        .unwrap();
+    execute_batch(
+        &{
+            warm.scopes([wire_scope.clone()]);
+            warm.build()
+        },
+        &resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await
+    .unwrap();
 
     assert_eq!(
         read_first_field(&resolver, "child", "parent_id").await,
@@ -884,9 +945,19 @@ async fn on_update_cascade_fires_correctly_after_cache_warmed_by_prior_noop() {
             .scoped(Rc::clone(&scope)),
     )
     .unwrap();
-    execute_batch(&b.build(), &resolver, None, None, Actor::System, "test")
-        .await
-        .unwrap();
+    execute_batch(
+        &{
+            b.scopes([wire_scope.clone()]);
+            b.build()
+        },
+        &resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await
+    .unwrap();
 
     assert_eq!(
         read_first_field(&resolver, "parent", "id").await,

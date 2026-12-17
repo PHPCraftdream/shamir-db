@@ -13,6 +13,7 @@ use shamir_query_types::read::{FieldId, OpSlot, QueryRecord};
 use shamir_types::access::Actor;
 
 use crate::query::auth::{Action, Effect, Permission, Resource, Role, SessionPermissions};
+use crate::query::batch::tests::executor::common::default_repo_scope;
 use crate::query::batch::{
     execute_batch_unchecked as execute_batch, execute_batch_with_permissions,
 };
@@ -77,6 +78,7 @@ fn direct_row_str<'a>(record: &'a QueryRecord, field: &str) -> Option<&'a str> {
 #[tokio::test]
 async fn r2_actor_flows_through_filter_context() {
     let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let scope = users_scope(&resolver).await;
 
     // Insert a row so the read has something to scan.
@@ -88,7 +90,10 @@ async fn r2_actor_flows_through_filter_context() {
         &scope,
     )
     .unwrap();
-    let seed_req = b.build();
+    let seed_req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
     execute_batch(&seed_req, &resolver, None, None, Actor::System, "test_db")
         .await
         .unwrap();
@@ -99,7 +104,10 @@ async fn r2_actor_flows_through_filter_context() {
     let mut b = Batch::new();
     b.id(2);
     b.try_query("q", q("users", &scope)).unwrap();
-    let read_req = b.build();
+    let read_req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
     let resp = execute_batch(
         &read_req,
         &resolver,
@@ -152,6 +160,7 @@ fn superadmin_permissions() -> SessionPermissions {
 #[tokio::test]
 async fn rls_read_returns_only_matching_rows() {
     let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let scope = users_scope(&resolver).await;
     let permissions = rls_permissions(scope.as_ref());
 
@@ -192,7 +201,10 @@ async fn rls_read_returns_only_matching_rows() {
         &scope,
     )
     .unwrap();
-    let seed_req = b.build();
+    let seed_req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
     execute_batch(&seed_req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -201,7 +213,10 @@ async fn rls_read_returns_only_matching_rows() {
     let mut b = Batch::new();
     b.id(2);
     b.try_query("q", q("users", &scope)).unwrap();
-    let read_req = b.build();
+    let read_req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
 
     let resp = execute_batch_with_permissions(&read_req, &resolver, None, &permissions, "test")
         .await
@@ -233,6 +248,7 @@ async fn rls_read_returns_only_matching_rows() {
 #[tokio::test]
 async fn rls_delete_only_removes_matching_rows() {
     let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let scope = users_scope(&resolver).await;
     let permissions = rls_permissions(scope.as_ref());
 
@@ -266,7 +282,10 @@ async fn rls_delete_only_removes_matching_rows() {
         &scope,
     )
     .unwrap();
-    let seed_req = b.build();
+    let seed_req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
     execute_batch(&seed_req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -280,7 +299,10 @@ async fn rls_delete_only_removes_matching_rows() {
             .where_(filter::eq(scope.as_ref(), "status", "active").expect("field must resolve")),
     )
     .unwrap();
-    let delete_req = b.build();
+    let delete_req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
 
     let resp = execute_batch_with_permissions(&delete_req, &resolver, None, &permissions, "test")
         .await
@@ -301,7 +323,10 @@ async fn rls_delete_only_removes_matching_rows() {
     let mut b = Batch::new();
     b.id(3);
     b.try_query("remaining", q("users", &scope)).unwrap();
-    let verify_req = b.build();
+    let verify_req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
     let verify_resp = execute_batch(&verify_req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -321,6 +346,7 @@ async fn rls_delete_only_removes_matching_rows() {
 #[tokio::test]
 async fn rls_superadmin_sees_all_rows() {
     let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let scope = users_scope(&resolver).await;
     let permissions = superadmin_permissions();
 
@@ -354,7 +380,10 @@ async fn rls_superadmin_sees_all_rows() {
         &scope,
     )
     .unwrap();
-    let seed_req = b.build();
+    let seed_req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
     execute_batch(&seed_req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -363,7 +392,10 @@ async fn rls_superadmin_sees_all_rows() {
     let mut b = Batch::new();
     b.id(2);
     b.try_query("q", q("users", &scope)).unwrap();
-    let read_req = b.build();
+    let read_req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
 
     let resp = execute_batch_with_permissions(&read_req, &resolver, None, &permissions, "test")
         .await
@@ -379,6 +411,7 @@ async fn rls_superadmin_sees_all_rows() {
 #[tokio::test]
 async fn rls_update_only_affects_matching_rows() {
     let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let scope = users_scope(&resolver).await;
     let permissions = rls_permissions(scope.as_ref());
 
@@ -405,7 +438,10 @@ async fn rls_update_only_affects_matching_rows() {
         &scope,
     )
     .unwrap();
-    let seed_req = b.build();
+    let seed_req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
     execute_batch(&seed_req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -420,7 +456,10 @@ async fn rls_update_only_affects_matching_rows() {
             .scoped(Rc::clone(&scope)),
     )
     .unwrap();
-    let update_req = b.build();
+    let update_req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
 
     let resp = execute_batch_with_permissions(&update_req, &resolver, None, &permissions, "test")
         .await
@@ -442,7 +481,10 @@ async fn rls_update_only_affects_matching_rows() {
     b.id(3);
     b.try_query("check", q("users", &scope).where_eq("name", "Bob"))
         .unwrap();
-    let verify_req = b.build();
+    let verify_req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
     let verify_resp = execute_batch(&verify_req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();

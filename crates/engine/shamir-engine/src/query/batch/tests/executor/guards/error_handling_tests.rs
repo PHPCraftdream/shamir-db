@@ -13,6 +13,7 @@ use shamir_query_types::read::FieldId;
 use shamir_types::access::{AccessError, Action, Actor, ResourcePath};
 
 use crate::db_instance::db_instance::DbInstance;
+use crate::query::batch::tests::executor::common::default_repo_scope;
 use crate::query::batch::{
     execute_batch_unchecked as execute_batch, AccessGate, Authorized, BatchError, BatchResolver,
     TableResolver,
@@ -69,6 +70,7 @@ async fn users_scope(resolver: &TestResolver) -> Rc<dyn FieldResolver> {
 #[tokio::test]
 async fn test_circular_dependency_error() {
     let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let scope = users_scope(&resolver).await;
 
     // a depends on b, b depends on a
@@ -112,7 +114,10 @@ async fn test_circular_dependency_error() {
             .where_eq("id", ref_to_a),
     )
     .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
 
     let err = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -130,6 +135,7 @@ async fn test_circular_dependency_error() {
 #[tokio::test]
 async fn test_unknown_table_fails_early() {
     let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let scope = users_scope(&resolver).await;
 
     let mut b = Batch::new();
@@ -142,7 +148,10 @@ async fn test_unknown_table_fails_early() {
     .unwrap();
     b.try_query("bad", Query::from("nonexistent_table"))
         .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
 
     let err = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -222,6 +231,14 @@ fn single_read_batch(alias: &str, table: &str) -> BatchRequest {
     b.id(1);
     b.try_query(alias, Query::with_repo("default", table))
         .unwrap();
+    // Name-only placeholder scope: the engine's FK1 §A slot lookup matches the
+    // request scope table by repo name; the fence is validated at the
+    // shamir-db admission boundary. Required so the refusal under test stays
+    // `unknown_table` instead of `unknown_repo_scope`.
+    b.scopes([shamir_query_types::read::ScopeTable {
+        repo: "default".to_string(),
+        incarnation: Vec::new(),
+    }]);
     b.build()
 }
 
@@ -304,12 +321,19 @@ async fn absent_repository_is_not_reported_as_unknown_table() {
     let resolver = tokio::time::timeout(CALL_TIMEOUT, setup_items_resolver())
         .await
         .expect("setup must be bounded by CALL_TIMEOUT");
+    let wire_scope = shamir_query_types::read::ScopeTable {
+        repo: "other_repo".to_string(),
+        incarnation: default_repo_scope(&resolver.db).await.incarnation,
+    };
 
     let mut b = Batch::new();
     b.id(1);
     b.try_query("items_alias", Query::with_repo("other_repo", "items"))
         .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
 
     let err = tokio::time::timeout(
         CALL_TIMEOUT,
@@ -347,12 +371,16 @@ async fn absent_repository_is_not_reported_as_unknown_table() {
 #[tokio::test]
 async fn test_request_id_echoed() {
     let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
 
     // Numeric ID
     let mut b = Batch::new();
     b.id(123);
     b.try_query("q", Query::from("users")).unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();

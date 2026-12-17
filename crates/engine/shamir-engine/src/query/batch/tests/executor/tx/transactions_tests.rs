@@ -15,6 +15,7 @@ use crate::query::batch::execute_batch_unchecked as execute_batch;
 use crate::tx::tx_outcome::MaterializationState;
 
 use super::super::common::TxTestResolver;
+use crate::query::batch::tests::executor::common::{default_repo_scope, test_repo_scope};
 
 // ── field-id dictionary scope ───────────────────────────────────────
 
@@ -52,6 +53,7 @@ async fn execute_batch_transactional_si_happy_path() {
     let scope = users_interner_scope(&repo).await;
 
     let resolver = TxTestResolver { repo: repo.clone() };
+    let wire_scope = test_repo_scope(&repo, "main").await;
 
     let mut b = Batch::new();
     b.id(1);
@@ -64,7 +66,10 @@ async fn execute_batch_transactional_si_happy_path() {
         scope.as_ref(),
     )
     .unwrap();
-    let request = b.build();
+    let request = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
 
     let response = execute_batch(&request, &resolver, None, None, Actor::System, "test")
         .await

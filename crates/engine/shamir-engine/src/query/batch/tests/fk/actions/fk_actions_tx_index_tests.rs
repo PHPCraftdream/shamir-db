@@ -19,6 +19,7 @@ use super::support::{
 };
 use crate::db_instance::db_instance::DbInstance;
 use crate::query::batch::execute_batch_unchecked as execute_batch;
+use crate::query::batch::tests::executor::common::default_repo_scope;
 use crate::repo::repo_types::BoxRepoFactory;
 use crate::repo::RepoConfig;
 use crate::table::TableConfig;
@@ -52,6 +53,7 @@ async fn self_referential_set_null_nulls_direct_subordinates() {
         repo: "default".to_string(),
         registry,
     };
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let (scope, _) = make_scope(&resolver, "employees", &["id", "name", "manager_id"]).await;
 
     // Build a 3-level hierarchy: CEO(1) ← Mgr(2) ← Worker(3).
@@ -107,7 +109,10 @@ async fn self_referential_set_null_nulls_direct_subordinates() {
         write::delete("employees").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -174,6 +179,7 @@ async fn transactional_insert_child_then_delete_parent_cascades_no_orphan() {
         repo: "default".to_string(),
         registry,
     };
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let (scope, _) = make_scope(
         &resolver,
         "parent",
@@ -218,7 +224,10 @@ async fn transactional_insert_child_then_delete_parent_cascades_no_orphan() {
         write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -280,6 +289,7 @@ async fn transactional_update_then_delete_parent_cascade_uses_updated_reference(
         repo: "default".to_string(),
         registry,
     };
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let (scope, _) = make_scope(
         &resolver,
         "parent",
@@ -336,7 +346,10 @@ async fn transactional_update_then_delete_parent_cascade_uses_updated_reference(
         write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -405,6 +418,7 @@ async fn transactional_insert_child_with_index_then_delete_parent_restrict_sees_
         repo: "default".to_string(),
         registry,
     };
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;
 
     // Parent exists (committed).
@@ -448,7 +462,10 @@ async fn transactional_insert_child_with_index_then_delete_parent_restrict_sees_
         write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test").await;
 
     // A transactional batch's mid-batch rejection surfaces as `Ok(response)`
@@ -561,6 +578,7 @@ async fn transactional_insert_child_with_index_then_delete_parent_restrict_sees_
 async fn cascade_no_index_scan_path_deletes_referencing_children() {
     // Scan-fallback path (no supporting index).
     let resolver = build_cascade_index_scenario(false).await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let (scope, _) = make_scope(&resolver, "parent", &["id"]).await;
     assert_eq!(count_rows(&resolver, "child").await, 6);
 
@@ -571,9 +589,19 @@ async fn cascade_no_index_scan_path_deletes_referencing_children() {
         write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
-    execute_batch(&b.build(), &resolver, None, None, Actor::System, "test")
-        .await
-        .unwrap();
+    execute_batch(
+        &{
+            b.scopes([wire_scope.clone()]);
+            b.build()
+        },
+        &resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await
+    .unwrap();
 
     assert_cascade_scenario_result(&resolver).await;
 }
@@ -584,6 +612,7 @@ async fn cascade_with_index_fast_path_deletes_same_children() {
     // staged child writes → fast-path engages). Must produce the IDENTICAL
     // result to the no-index scan path above.
     let resolver = build_cascade_index_scenario(true).await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let (scope, _) = make_scope(&resolver, "parent", &["id"]).await;
     assert_eq!(count_rows(&resolver, "child").await, 6);
 
@@ -594,9 +623,19 @@ async fn cascade_with_index_fast_path_deletes_same_children() {
         write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
-    execute_batch(&b.build(), &resolver, None, None, Actor::System, "test")
-        .await
-        .unwrap();
+    execute_batch(
+        &{
+            b.scopes([wire_scope.clone()]);
+            b.build()
+        },
+        &resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await
+    .unwrap();
 
     assert_cascade_scenario_result(&resolver).await;
 }
@@ -634,6 +673,7 @@ async fn cascade_with_index_fast_path_falls_back_to_scan_for_staged_child_writes
         repo: "default".to_string(),
         registry,
     };
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "cid", "parent_id"]).await;
 
     insert_helper(
@@ -688,7 +728,10 @@ async fn cascade_with_index_fast_path_falls_back_to_scan_for_staged_child_writes
         write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -743,6 +786,7 @@ async fn set_null_with_index_fast_path_nulls_same_children() {
         repo: "default".to_string(),
         registry,
     };
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let (scope, _) = make_scope(
         &resolver,
         "parent",
@@ -798,9 +842,19 @@ async fn set_null_with_index_fast_path_nulls_same_children() {
         write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
-    execute_batch(&b.build(), &resolver, None, None, Actor::System, "test")
-        .await
-        .unwrap();
+    execute_batch(
+        &{
+            b.scopes([wire_scope.clone()]);
+            b.build()
+        },
+        &resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await
+    .unwrap();
 
     // Parent gone; both children survive with parent_id == Null (same as the
     // scan-path SET NULL test).

@@ -23,6 +23,7 @@ use shamir_types::access::Actor;
 use shamir_types::types::value::QueryValue;
 
 use crate::db_instance::db_instance::DbInstance;
+use crate::query::batch::tests::executor::common::default_repo_scope;
 use crate::query::batch::{execute_batch_unchecked, BatchResolver, TableResolver};
 use crate::query::TableRef;
 use crate::repo::repo_types::BoxRepoFactory;
@@ -114,6 +115,7 @@ async fn setup() -> (Resolver, Rc<dyn FieldResolver>) {
     .await
     .unwrap();
     let resolver = Resolver { db };
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let scope = rows_scope(&resolver, &["v", "m"]).await;
     let mut seed = Batch::new();
     seed.insert(
@@ -123,9 +125,19 @@ async fn setup() -> (Resolver, Rc<dyn FieldResolver>) {
             .build(&*scope)
             .unwrap(),
     );
-    execute_batch_unchecked(&seed.build(), &resolver, None, None, Actor::System, "test")
-        .await
-        .unwrap();
+    execute_batch_unchecked(
+        &{
+            seed.scopes([wire_scope.clone()]);
+            seed.build()
+        },
+        &resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await
+    .unwrap();
     (resolver, scope)
 }
 
@@ -137,6 +149,7 @@ async fn setup() -> (Resolver, Rc<dyn FieldResolver>) {
 #[tokio::test]
 async fn select_arithmetic_ref_is_staged_and_resolved() {
     let (resolver, scope) = setup().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let mut batch = Batch::new();
     // Deliberately insert the consumer first: incidental insertion order
     // cannot hide a missing dependency. q2 is declared first (slot 0) and
@@ -158,7 +171,10 @@ async fn select_arithmetic_ref_is_staged_and_resolved() {
         )
         .unwrap();
     assert_eq!(q1.slot(), 1, "q1 must occupy the slot the q2 ref targets");
-    let request = batch.build();
+    let request = {
+        batch.scopes([wire_scope.clone()]);
+        batch.build()
+    };
     let plan = BatchPlanner::plan(&request.queries, &BatchLimits::default()).unwrap();
     let stage = |slot: OpSlot| {
         plan.stages
@@ -185,6 +201,7 @@ async fn select_arithmetic_ref_is_staged_and_resolved() {
 #[tokio::test]
 async fn repeated_batch_select_query_ref_uses_current_execution() {
     let (resolver, scope) = setup().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     for (field, expected) in [("m", 7), ("v", 3)] {
         let mut batch = Batch::new();
         let q2 = batch
@@ -204,10 +221,19 @@ async fn repeated_batch_select_query_ref_uses_current_execution() {
             )
             .unwrap();
         assert_eq!(q1.slot(), 1, "q1 must occupy the slot the q2 ref targets");
-        let response =
-            execute_batch_unchecked(&batch.build(), &resolver, None, None, Actor::System, "test")
-                .await
-                .unwrap();
+        let response = execute_batch_unchecked(
+            &{
+                batch.scopes([wire_scope.clone()]);
+                batch.build()
+            },
+            &resolver,
+            None,
+            None,
+            Actor::System,
+            "test",
+        )
+        .await
+        .unwrap();
         // q1's projection row stays a local Direct (name-keyed) row.
         assert_eq!(
             direct_row(&response.results[&OpSlot(q1.slot())].records[0]).get_value_i64(field),
@@ -227,6 +253,7 @@ async fn repeated_batch_select_query_ref_uses_current_execution() {
 #[tokio::test]
 async fn foreach_select_params_are_fresh_per_iteration() {
     let (resolver, _scope) = setup().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let mut body = Batch::new();
     let tagged = body
         .try_query(
@@ -236,10 +263,19 @@ async fn foreach_select_params_are_fresh_per_iteration() {
         .unwrap();
     let mut outer = Batch::new();
     let loop_op = outer.for_each("loop", vec![val::lit(1), val::lit(2)], 0, body.build());
-    let response =
-        execute_batch_unchecked(&outer.build(), &resolver, None, None, Actor::System, "test")
-            .await
-            .unwrap();
+    let response = execute_batch_unchecked(
+        &{
+            outer.scopes([wire_scope.clone()]);
+            outer.build()
+        },
+        &resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await
+    .unwrap();
     let value = response.results[&OpSlot(loop_op.slot())]
         .value
         .clone()
@@ -270,6 +306,7 @@ async fn foreach_select_params_are_fresh_per_iteration() {
 #[tokio::test]
 async fn aggregate_select_function_argument_resolves_query_ref() {
     let (resolver, scope) = setup().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     for grouped in [false, true] {
         let mut batch = Batch::new();
         let mut query = q("rows", &scope).select([
@@ -287,10 +324,19 @@ async fn aggregate_select_function_argument_resolves_query_ref() {
             )
             .unwrap();
         assert_eq!(q1.slot(), 1, "q1 must occupy the slot the q2 ref targets");
-        let response =
-            execute_batch_unchecked(&batch.build(), &resolver, None, None, Actor::System, "test")
-                .await
-                .unwrap();
+        let response = execute_batch_unchecked(
+            &{
+                batch.scopes([wire_scope.clone()]);
+                batch.build()
+            },
+            &resolver,
+            None,
+            None,
+            Actor::System,
+            "test",
+        )
+        .await
+        .unwrap();
         assert_eq!(response.results[&OpSlot(q2.slot())].records.len(), 1);
         let record = &response.results[&OpSlot(q2.slot())].records[0];
         assert_eq!(record.get_value_i64("count"), Some(1));
@@ -303,6 +349,7 @@ async fn aggregate_select_function_argument_resolves_query_ref() {
 #[tokio::test]
 async fn aggregate_parameters_contribute_select_dependencies() {
     let (_resolver, scope) = setup().await;
+    let wire_scope = default_repo_scope(&_resolver.db).await;
     let mut batch = Batch::new();
     let q2 = batch
         .try_query(
@@ -324,7 +371,10 @@ async fn aggregate_parameters_contribute_select_dependencies() {
         )
         .unwrap();
     assert_eq!(q1.slot(), 1, "q1 must occupy the slot the q2 ref targets");
-    let request = batch.build();
+    let request = {
+        batch.scopes([wire_scope.clone()]);
+        batch.build()
+    };
     let plan = BatchPlanner::plan(&request.queries, &BatchLimits::default()).unwrap();
     assert!(plan.dependencies[&OpSlot(q2.slot())].contains(&OpSlot(q1.slot())));
 }

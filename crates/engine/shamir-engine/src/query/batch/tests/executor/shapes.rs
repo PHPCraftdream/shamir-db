@@ -16,6 +16,7 @@ use crate::query::batch::{
 };
 
 use super::common::setup_metrics_resolver;
+use crate::query::batch::tests::executor::common::default_repo_scope;
 
 /// Dictionary over the `users` table's REAL interner: touch every spelling
 /// the test seeds, filters or projects so the built records carry field IDs
@@ -67,6 +68,7 @@ fn aggregate_read(scope: &Rc<dyn FieldResolver>, active: bool) -> Query {
 #[tokio::test]
 async fn executions_errors_and_time_are_accounted_by_shape() {
     let resolver = setup_metrics_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let scope = users_scope(&resolver, &["active", "age"]).await;
 
     let mut seed = Batch::new();
@@ -79,9 +81,19 @@ async fn executions_errors_and_time_are_accounted_by_shape() {
             .build(&*scope)
             .unwrap(),
     );
-    execute_batch(&seed.build(), &resolver, None, None, Actor::System, "test")
-        .await
-        .unwrap();
+    execute_batch(
+        &{
+            seed.scopes([wire_scope.clone()]);
+            seed.build()
+        },
+        &resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await
+    .unwrap();
 
     resolver.metrics.shape_stats().reset();
     assert_eq!(resolver.metrics.shape_stats().tracked(), 0);
@@ -92,9 +104,19 @@ async fn executions_errors_and_time_are_accounted_by_shape() {
     reads
         .try_query("off", aggregate_read(&scope, false))
         .unwrap();
-    execute_batch(&reads.build(), &resolver, None, None, Actor::System, "test")
-        .await
-        .unwrap();
+    execute_batch(
+        &{
+            reads.scopes([wire_scope.clone()]);
+            reads.build()
+        },
+        &resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await
+    .unwrap();
 
     let snapshot = resolver.metrics.shape_stats().snapshot();
     assert_eq!(snapshot.rows.len(), 1);
@@ -123,7 +145,10 @@ async fn executions_errors_and_time_are_accounted_by_shape() {
             .unwrap(),
     );
     execute_batch(
-        &malformed.build(),
+        &{
+            malformed.scopes([wire_scope.clone()]);
+            malformed.build()
+        },
         &resolver,
         None,
         None,
@@ -139,7 +164,10 @@ async fn executions_errors_and_time_are_accounted_by_shape() {
         .try_query("on", aggregate_read(&scope, true))
         .unwrap();
     assert!(execute_batch(
-        &failing.build(),
+        &{
+            failing.scopes([wire_scope.clone()]);
+            failing.build()
+        },
         &resolver,
         None,
         None,
@@ -168,6 +196,7 @@ async fn executions_errors_and_time_are_accounted_by_shape() {
 #[tokio::test]
 async fn unknown_table_and_denied_read_never_create_shapes() {
     let resolver = setup_metrics_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     resolver.metrics.shape_stats().reset();
 
     let mut unknown = Batch::new();
@@ -176,7 +205,10 @@ async fn unknown_table_and_denied_read_never_create_shapes() {
         .try_query("missing", Query::from("no_such_table"))
         .unwrap();
     let error = execute_batch(
-        &unknown.build(),
+        &{
+            unknown.scopes([wire_scope.clone()]);
+            unknown.build()
+        },
         &resolver,
         None,
         None,
@@ -193,10 +225,18 @@ async fn unknown_table_and_denied_read_never_create_shapes() {
     let mut denied = Batch::new();
     denied.id(2);
     denied.try_query("users", Query::from("users")).unwrap();
-    let error =
-        execute_batch_with_permissions(&denied.build(), &resolver, None, &permissions, "test")
-            .await
-            .unwrap_err();
+    let error = execute_batch_with_permissions(
+        &{
+            denied.scopes([wire_scope.clone()]);
+            denied.build()
+        },
+        &resolver,
+        None,
+        &permissions,
+        "test",
+    )
+    .await
+    .unwrap_err();
     assert!(matches!(error, BatchError::QueryError { .. }));
     assert_eq!(resolver.metrics.shape_stats().tracked(), 0);
     assert!(resolver.metrics.shape_stats().snapshot().rows.is_empty());

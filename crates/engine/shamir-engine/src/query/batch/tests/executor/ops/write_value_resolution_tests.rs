@@ -38,6 +38,7 @@ use shamir_types::types::value::{InnerValue, QueryValue};
 
 use crate::query::batch::execute_batch_unchecked as execute_batch;
 use crate::query::batch::param_subst::{resolve_write_value, WriteValueError};
+use crate::query::batch::tests::executor::common::default_repo_scope;
 use crate::query::filter::FilterContext;
 
 use super::super::common::{setup_resolver, TestResolver};
@@ -105,6 +106,7 @@ fn direct_row_i64(record: &QueryRecord, field: &str) -> Option<i64> {
 #[tokio::test]
 async fn insert_value_with_query_ref_resolves_to_real_value() {
     let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let users_scope = table_scope(&resolver, "users", &["name"]).await;
     let orders_scope = table_scope(&resolver, "orders", &["total", "owner"]).await;
 
@@ -169,7 +171,10 @@ async fn insert_value_with_query_ref_resolves_to_real_value() {
         .unwrap();
     b.after(&check, &make_order);
 
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -189,6 +194,7 @@ async fn insert_value_with_query_ref_resolves_to_real_value() {
 #[tokio::test]
 async fn update_set_value_with_query_ref_resolves_to_real_value() {
     let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let users_scope = table_scope(&resolver, "users", &["name", "tag"]).await;
 
     let mut seed = Batch::new();
@@ -255,7 +261,10 @@ async fn update_set_value_with_query_ref_resolves_to_real_value() {
         )
         .unwrap();
     b.after(&check, &copy_name);
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
 
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -276,6 +285,7 @@ async fn update_set_value_with_query_ref_resolves_to_real_value() {
 #[tokio::test]
 async fn upsert_value_with_query_ref_resolves_to_real_value() {
     let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let users_scope = table_scope(&resolver, "users", &["name"]).await;
     let orders_scope = table_scope(&resolver, "orders", &["total", "owner"]).await;
 
@@ -330,7 +340,10 @@ async fn upsert_value_with_query_ref_resolves_to_real_value() {
             Query::from("orders").with_scope(Rc::clone(&orders_scope)),
         )
         .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
 
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -356,6 +369,7 @@ async fn upsert_value_with_query_ref_resolves_to_real_value() {
 #[tokio::test]
 async fn insert_value_with_fn_call_literal_arg_resolves() {
     let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let users_scope = table_scope(&resolver, "users", &["name", "name_norm"]).await;
 
     let mut b = Batch::new();
@@ -381,7 +395,10 @@ async fn insert_value_with_fn_call_literal_arg_resolves() {
             Query::from("users").with_scope(Rc::clone(&users_scope)),
         )
         .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
 
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await

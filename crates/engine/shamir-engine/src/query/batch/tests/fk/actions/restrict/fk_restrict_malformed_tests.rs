@@ -22,6 +22,7 @@ use crate::validator::ValidatorRegistry;
 
 use super::super::super::support::FkTestResolver;
 use super::super::support::{bind_fk_validator, make_scope_for};
+use crate::query::batch::tests::executor::common::default_repo_scope;
 
 async fn fixture() -> FkTestResolver {
     let config = RepoConfig {
@@ -50,6 +51,7 @@ async fn fixture() -> FkTestResolver {
 }
 
 async fn insert_parent(resolver: &FkTestResolver) {
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let (scope, _) = make_scope_for(&resolver.db, &resolver.repo, "parent", &["id", "name"]).await;
     let mut batch = Batch::new();
     batch.id(1);
@@ -66,14 +68,25 @@ async fn insert_parent(resolver: &FkTestResolver) {
             scope.as_ref(),
         )
         .unwrap();
-    execute_batch(&batch.build(), resolver, None, None, Actor::System, "test")
-        .await
-        .unwrap();
+    execute_batch(
+        &{
+            batch.scopes([wire_scope.clone()]);
+            batch.build()
+        },
+        resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await
+    .unwrap();
 }
 
 async fn delete_parent(
     resolver: &FkTestResolver,
 ) -> Result<shamir_query_types::batch::BatchResponse, shamir_query_types::batch::BatchError> {
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let (scope, _) = make_scope_for(&resolver.db, &resolver.repo, "parent", &["id", "name"]).await;
     let mut batch = Batch::new();
     batch.id(2);
@@ -83,7 +96,18 @@ async fn delete_parent(
             write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 7_i64).unwrap()),
         )
         .unwrap();
-    execute_batch(&batch.build(), resolver, None, None, Actor::System, "test").await
+    execute_batch(
+        &{
+            batch.scopes([wire_scope.clone()]);
+            batch.build()
+        },
+        resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await
 }
 
 async fn staged_corrupt_parent_fixture(resolver: &FkTestResolver) -> TxContext {
@@ -117,6 +141,7 @@ async fn staged_corrupt_parent_fixture(resolver: &FkTestResolver) -> TxContext {
 #[tokio::test]
 async fn rv_engine_bec5d158_restrict_parent_scan_fails_closed_on_corrupt_body() {
     let resolver = fixture().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     insert_parent(&resolver).await;
     let tx = staged_corrupt_parent_fixture(&resolver).await;
     let parent = resolver.db.get_table("default", "parent").await.unwrap();
@@ -143,6 +168,7 @@ async fn rv_engine_bec5d158_restrict_parent_scan_fails_closed_on_corrupt_body() 
 #[tokio::test]
 async fn rv_engine_bec5d158_restrict_indexed_staged_corrupt_child_propagates_codec() {
     let resolver = fixture().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     insert_parent(&resolver).await;
     let child = resolver.db.get_table("default", "child").await.unwrap();
     child
@@ -164,9 +190,19 @@ async fn rv_engine_bec5d158_restrict_indexed_staged_corrupt_child_propagates_cod
         scope.as_ref(),
     )
     .unwrap();
-    execute_batch(&seed.build(), &resolver, None, None, Actor::System, "test")
-        .await
-        .unwrap();
+    execute_batch(
+        &{
+            seed.scopes([wire_scope.clone()]);
+            seed.build()
+        },
+        &resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await
+    .unwrap();
 
     let rows = child.list_stream(16);
     futures::pin_mut!(rows);
@@ -199,6 +235,7 @@ async fn rv_engine_bec5d158_restrict_indexed_staged_corrupt_child_propagates_cod
 #[tokio::test]
 async fn rv_engine_bec5d158_restrict_parent_scan_allows_well_formed_absent_field() {
     let resolver = fixture().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let (scope, _) = make_scope_for(
         &resolver.db,
         &resolver.repo,
@@ -215,9 +252,19 @@ async fn rv_engine_bec5d158_restrict_parent_scan_allows_well_formed_absent_field
             scope.as_ref(),
         )
         .unwrap();
-    execute_batch(&batch.build(), &resolver, None, None, Actor::System, "test")
-        .await
-        .unwrap();
+    execute_batch(
+        &{
+            batch.scopes([wire_scope.clone()]);
+            batch.build()
+        },
+        &resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await
+    .unwrap();
     delete_parent(&resolver)
         .await
         .expect("well-formed record without the filtered id field remains non-matching");

@@ -5,6 +5,7 @@
 //! parent module via `use super::*;`.
 
 use super::*;
+use crate::query::batch::tests::executor::common::{default_repo_scope, test_repo_scope};
 use futures::StreamExt;
 use shamir_query_types::batch::{BatchOp, BatchRequest, TransactionStatus};
 use shamir_query_types::write::InsertOp;
@@ -28,6 +29,7 @@ fn insert_op(scope: &dyn FieldResolver, name: &str) -> InsertOp {
 #[tokio::test]
 async fn switch_without_cases_executes_default_exactly_once() {
     let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let scope = users_scope(&resolver.db).await;
     let mut batch = Batch::new();
     batch.id(1);
@@ -67,6 +69,7 @@ async fn switch_without_cases_executes_default_exactly_once() {
 #[tokio::test]
 async fn when_true_executes_op_normally() {
     let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let scope = users_scope(&resolver.db).await;
 
     let mut b = Batch::new();
@@ -86,7 +89,10 @@ async fn when_true_executes_op_normally() {
             field: target(&*scope, "anything"),
         },
     );
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
 
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -105,6 +111,7 @@ async fn when_true_executes_op_normally() {
 #[tokio::test]
 async fn when_false_skips_op() {
     let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let scope = users_scope(&resolver.db).await;
 
     // Seed one row so a non-skipped read would return something (to make
@@ -131,7 +138,10 @@ async fn when_false_skips_op() {
             field: target(&*scope, "anything"),
         },
     );
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
 
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -159,6 +169,7 @@ async fn when_false_skips_op() {
 #[tokio::test]
 async fn cascade_skip_propagates_through_dataflow_edge() {
     let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let scope = users_scope(&resolver.db).await;
 
     let mut seed = Batch::new();
@@ -211,7 +222,10 @@ async fn cascade_skip_propagates_through_dataflow_edge() {
             field: target(&*scope, "never"),
         },
     );
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
 
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -236,6 +250,7 @@ async fn cascade_skip_propagates_through_dataflow_edge() {
 #[tokio::test]
 async fn after_only_dependency_on_skipped_alias_does_not_cascade() {
     let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let scope = users_scope(&resolver.db).await;
 
     let mut seed = Batch::new();
@@ -290,7 +305,10 @@ async fn after_only_dependency_on_skipped_alias_does_not_cascade() {
             field: target(&*scope, "never"),
         },
     );
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
 
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -332,6 +350,7 @@ async fn skipped_write_inside_transactional_batch_has_no_side_effect_on_commit()
     .await
     .unwrap();
     let resolver = TxTestResolver { repo: repo.clone() };
+    let wire_scope = test_repo_scope(&repo, "main").await;
 
     // Interner-backed scope for this repo's `users` table: publishes the
     // fields used by the inserts plus the guard-only spelling
@@ -362,7 +381,10 @@ async fn skipped_write_inside_transactional_batch_has_no_side_effect_on_commit()
             field: target(&*scope, "never_present"),
         },
     );
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
 
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -419,6 +441,7 @@ async fn skipped_write_inside_transactional_batch_has_no_side_effect_on_commit()
 #[tokio::test]
 async fn when_false_on_sub_batch_alias_skips_entire_inner_recursion() {
     let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let scope = users_scope(&resolver.db).await;
 
     // Build the inner batch: a plain insert that would be observable if it
@@ -486,6 +509,7 @@ async fn when_false_on_sub_batch_alias_skips_entire_inner_recursion() {
 #[tokio::test]
 async fn after_edge_from_skipped_alias_combined_with_own_independent_when() {
     let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let scope = users_scope(&resolver.db).await;
 
     let mut seed = Batch::new();
@@ -547,7 +571,10 @@ async fn after_edge_from_skipped_alias_combined_with_own_independent_when() {
             field: target(&*scope, "anything"),
         },
     );
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
 
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -579,6 +606,7 @@ async fn after_edge_from_skipped_alias_combined_with_own_independent_when() {
 /// its own guard (not merely "because a was skipped").
 async fn seed_req_for_after_own_when_false(resolver: &TestResolver) -> BatchRequest {
     let scope = users_scope(&resolver.db).await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let mut b = Batch::new();
     b.id(3);
     let a = b
@@ -615,7 +643,10 @@ async fn seed_req_for_after_own_when_false(resolver: &TestResolver) -> BatchRequ
             field: target(&*scope, "never_either"),
         },
     );
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
 
     let resp = execute_batch(&req, resolver, None, None, Actor::System, "test")
         .await

@@ -389,12 +389,13 @@ async fn subscribe_with_filter_accepted() {
     b.subscribe("sub1", sub_op);
     let req = b.build();
 
-    let result = execute_batch(&req, &resolver, None, None, Actor::System, "test").await;
-    assert!(
-        result.is_ok(),
-        "subscribe with filter should succeed: {:?}",
-        result.err()
-    );
+    // The engine no longer emits subscribe grants (the server-side activation
+    // handler owns the decision — `SubscribeGrant` requires exactly one of
+    // `sub`/`error`, neither of which the engine may synthesize).
+    let err = execute_batch(&req, &resolver, None, None, Actor::System, "test")
+        .await
+        .expect_err("subscribe must be refused in-engine");
+    assert_eq!(err.code(), Some("unsupported_operation"));
 }
 
 #[tokio::test]
@@ -410,12 +411,13 @@ async fn subscribe_with_initial_accepted() {
     b.subscribe("sub1", sub_op);
     let req = b.build();
 
-    let result = execute_batch(&req, &resolver, None, None, Actor::System, "test").await;
-    assert!(
-        result.is_ok(),
-        "subscribe with initial should succeed: {:?}",
-        result.err()
-    );
+    // The engine no longer emits subscribe grants (the server-side activation
+    // handler owns the decision — `SubscribeGrant` requires exactly one of
+    // `sub`/`error`, neither of which the engine may synthesize).
+    let err = execute_batch(&req, &resolver, None, None, Actor::System, "test")
+        .await
+        .expect_err("subscribe (with initial) must be refused in-engine");
+    assert_eq!(err.code(), Some("unsupported_operation"));
 }
 
 #[tokio::test]
@@ -429,10 +431,11 @@ async fn subscribe_single_repo_no_filter_no_initial_succeeds() {
     b.subscribe("sub1", sub_op);
     let req = b.build();
 
-    let result = execute_batch(&req, &resolver, None, None, Actor::System, "test").await;
-    assert!(
-        result.is_ok(),
-        "simple subscribe should succeed: {:?}",
-        result.err()
-    );
+    // The engine no longer emits subscribe grants (the server-side activation
+    // handler owns the decision — `SubscribeGrant` requires exactly one of
+    // `sub`/`error`, neither of which the engine may synthesize).
+    let err = execute_batch(&req, &resolver, None, None, Actor::System, "test")
+        .await
+        .expect_err("simple subscribe must be refused in-engine");
+    assert_eq!(err.code(), Some("unsupported_operation"));
 }

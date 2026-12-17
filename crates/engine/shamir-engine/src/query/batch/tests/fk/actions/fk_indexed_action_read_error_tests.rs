@@ -96,6 +96,7 @@ use crate::validator::{ValidatorBinding, ValidatorRegistry, WriteOp};
 // ── Test resolver (same shape as fk_actions_tests / fk_on_update_tests) ─────
 
 use super::support::{intern_field_ids, make_scope, FkTestResolver};
+use crate::query::batch::tests::executor::common::default_repo_scope;
 
 /// Bind a SchemaValidator with a single FK field to a child table. Same
 /// helper shape as `fk_actions_tests::bind_fk_validator` /
@@ -199,11 +200,15 @@ async fn insert_helper(
     scope: &dyn FieldResolver,
     doc: Doc,
 ) {
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let mut b = Batch::new();
     b.id(0);
     b.try_insert("ins", write::insert(table).row(doc), scope)
         .unwrap();
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
     execute_batch(&req, resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -270,6 +275,7 @@ async fn cascade_index_fast_path_propagates_read_error() {
         registry,
     };
 
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "cid", "parent_id"]).await;
 
     insert_helper(
@@ -308,7 +314,18 @@ async fn cascade_index_fast_path_propagates_read_error() {
         write::delete("parent").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
-    let result = execute_batch(&b.build(), &resolver, None, None, Actor::System, "test").await;
+    let result = execute_batch(
+        &{
+            b.scopes([wire_scope.clone()]);
+            b.build()
+        },
+        &resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await;
 
     let err = match result {
         Err(e) => e,
@@ -366,7 +383,7 @@ async fn on_update_index_fast_path_propagates_read_error() {
         repo: "default".to_string(),
         registry,
     };
-
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "cid", "parent_id"]).await;
 
     insert_helper(
@@ -407,7 +424,18 @@ async fn on_update_index_fast_path_propagates_read_error() {
             .scoped(Rc::clone(&scope)),
     )
     .unwrap();
-    let result = execute_batch(&b.build(), &resolver, None, None, Actor::System, "test").await;
+    let result = execute_batch(
+        &{
+            b.scopes([wire_scope.clone()]);
+            b.build()
+        },
+        &resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await;
 
     let err = match result {
         Err(e) => e,
@@ -569,6 +597,7 @@ async fn setup_grandchild_cascade_chain() -> FkTestResolver {
 
 /// Delete `a`'s single row, the trigger for the whole cascade chain.
 async fn delete_a(resolver: &FkTestResolver) -> Result<BatchResponse, BatchError> {
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let (scope, _) = make_scope(resolver, "a", &["id"]).await;
     let mut b = Batch::new();
     b.id(4);
@@ -577,12 +606,24 @@ async fn delete_a(resolver: &FkTestResolver) -> Result<BatchResponse, BatchError
         write::delete("a").where_(filter::eq(scope.as_ref(), "id", 1_i64).unwrap()),
     )
     .unwrap();
-    execute_batch(&b.build(), resolver, None, None, Actor::System, "test").await
+    execute_batch(
+        &{
+            b.scopes([wire_scope.clone()]);
+            b.build()
+        },
+        resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await
 }
 
 #[tokio::test]
 async fn cascade_grandchild_index_fast_path_propagates_read_error() {
     let resolver = setup_grandchild_cascade_chain().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
 
     // Supporting index on c's FK field only -> site 2's fast path engages
     // for the grandchild level. No index on b's FK field (see module doc) ->
@@ -615,6 +656,7 @@ async fn cascade_grandchild_index_fast_path_propagates_read_error() {
 #[tokio::test]
 async fn cascade_grandchild_ref_field_collection_propagates_read_error() {
     let resolver = setup_grandchild_cascade_chain().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
 
     // Arm ONLY b's row. Site 3 (`plan_cascade_for_ids`'s ref-field
     // collection loop) re-reads b's row BEFORE site 2's by-child-table loop
@@ -664,6 +706,7 @@ async fn cascade_grandchild_ref_field_collection_propagates_read_error() {
 #[tokio::test]
 async fn rv_engine_80890c84_cascade_fails_closed_on_malformed_map_body() {
     let resolver = setup_grandchild_cascade_chain().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
 
     let b_table = resolver.db.get_table("default", "b").await.unwrap();
     let b_token = b_table.table_token();
@@ -692,6 +735,7 @@ async fn rv_engine_80890c84_cascade_fails_closed_on_malformed_map_body() {
 #[tokio::test]
 async fn cascade_grandchild_ref_field_collection_fails_closed_on_decode_corrupt_row() {
     let resolver = setup_grandchild_cascade_chain().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
 
     let b_table = resolver.db.get_table("default", "b").await.unwrap();
     let b_token = b_table.table_token();

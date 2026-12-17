@@ -15,6 +15,7 @@ use crate::query::batch::{
 };
 
 use super::super::common::TxTestResolver;
+use crate::query::batch::tests::executor::common::{default_repo_scope, test_repo_scope};
 
 /// Field dictionary bound to the REAL interner IDs the inserted table rows
 /// carry: the fixture needs the scope before the seed inserts run, so each
@@ -70,6 +71,7 @@ async fn interactive_overlay_having_then_projection_filter_and_totals() {
     .await
     .unwrap();
     let resolver = TxTestResolver { repo: repo.clone() };
+    let wire_scope = test_repo_scope(&repo, "main").await;
     let (mut tx, guard) = open_interactive_tx(&repo.core, shamir_tx::IsolationLevel::Snapshot)
         .await
         .unwrap();
@@ -125,7 +127,10 @@ async fn interactive_overlay_having_then_projection_filter_and_totals() {
         )
         .unwrap();
     execute_in_open_tx(
-        &insert_batch.build(),
+        &{
+            insert_batch.scopes([wire_scope.clone()]);
+            insert_batch.build()
+        },
         &resolver,
         None,
         None,
@@ -153,7 +158,10 @@ async fn interactive_overlay_having_then_projection_filter_and_totals() {
         )
         .unwrap();
     let response = execute_in_open_tx(
-        &having.build(),
+        &{
+            having.scopes([wire_scope.clone()]);
+            having.build()
+        },
         &resolver,
         None,
         None,
@@ -201,7 +209,10 @@ async fn interactive_overlay_having_then_projection_filter_and_totals() {
         )
         .unwrap();
     let response = execute_in_open_tx(
-        &reads.build(),
+        &{
+            reads.scopes([wire_scope.clone()]);
+            reads.build()
+        },
         &resolver,
         None,
         None,

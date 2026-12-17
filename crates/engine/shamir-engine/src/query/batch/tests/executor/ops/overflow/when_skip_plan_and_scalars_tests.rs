@@ -5,6 +5,7 @@
 //! parent module via `use super::*;`.
 
 use super::*;
+use crate::query::batch::tests::executor::common::default_repo_scope;
 
 // ============================================================================
 // Multi-level cascades
@@ -16,6 +17,7 @@ use super::*;
 #[tokio::test]
 async fn cascade_skip_propagates_through_three_level_dataflow_chain() {
     let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let scope = users_scope(&resolver.db).await;
 
     let mut seed = Batch::new();
@@ -78,7 +80,10 @@ async fn cascade_skip_propagates_through_three_level_dataflow_chain() {
             field: target(&*scope, "never"),
         },
     );
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
 
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -113,6 +118,7 @@ async fn cascade_skip_propagates_through_three_level_dataflow_chain() {
 #[tokio::test]
 async fn skipped_status_is_distinct_from_return_result_filtering() {
     let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let scope = users_scope(&resolver.db).await;
 
     let mut b = Batch::new();
@@ -153,7 +159,10 @@ async fn skipped_status_is_distinct_from_return_result_filtering() {
         },
     );
     // hidden_executed has no `when` — always executes.
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
 
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -203,6 +212,7 @@ async fn skipped_status_is_distinct_from_return_result_filtering() {
 #[tokio::test]
 async fn when_referencing_a_wholly_undeclared_alias_is_rejected_at_plan_time() {
     let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let scope = users_scope(&resolver.db).await;
 
     let mut b = Batch::new();
@@ -224,7 +234,10 @@ async fn when_referencing_a_wholly_undeclared_alias_is_rejected_at_plan_time() {
             right: qref_steps(999, vec![NavStep::Index(0)]),
         },
     );
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
 
     let err = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -257,6 +270,7 @@ async fn when_referencing_a_wholly_undeclared_alias_is_rejected_at_plan_time() {
 #[tokio::test]
 async fn value_compare_makes_balance_gte_amount_scenario_work_sufficient_direction() {
     let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let scope = users_scope(&resolver.db).await;
 
     let mut seed = Batch::new();
@@ -309,7 +323,10 @@ async fn value_compare_makes_balance_gte_amount_scenario_work_sufficient_directi
             right: FilterValue::Int(40),
         },
     );
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
 
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -330,6 +347,7 @@ async fn value_compare_makes_balance_gte_amount_scenario_work_sufficient_directi
 #[tokio::test]
 async fn value_compare_makes_balance_gte_amount_scenario_work_insufficient_direction() {
     let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let scope = users_scope(&resolver.db).await;
 
     let mut seed = Batch::new();
@@ -381,7 +399,10 @@ async fn value_compare_makes_balance_gte_amount_scenario_work_insufficient_direc
             right: FilterValue::Int(40),
         },
     );
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
 
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -405,6 +426,7 @@ async fn value_compare_makes_balance_gte_amount_scenario_work_insufficient_direc
 #[tokio::test]
 async fn when_field_based_comparison_is_rejected_at_plan_time() {
     let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let scope = users_scope(&resolver.db).await;
 
     let mut b = Batch::new();
@@ -420,7 +442,10 @@ async fn when_field_based_comparison_is_rejected_at_plan_time() {
             value: FilterValue::Int(40),
         },
     );
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
 
     let err = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -447,6 +472,7 @@ async fn when_field_based_comparison_is_rejected_at_plan_time() {
 #[tokio::test]
 async fn is_null_and_is_not_null_remain_accepted_inside_when() {
     let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let scope = users_scope(&resolver.db).await;
 
     let mut b = Batch::new();
@@ -461,7 +487,10 @@ async fn is_null_and_is_not_null_remain_accepted_inside_when() {
             field: target(&*scope, "anything"),
         },
     );
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
 
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -493,6 +522,7 @@ async fn when_user_scalar_resolves_correctly_not_skipped() {
     let resolver = setup_resolver_with_scalars().await;
     let scope = users_scope(&resolver.db).await;
 
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let mut b = Batch::new();
     b.id(1);
     let probe = b
@@ -510,7 +540,10 @@ async fn when_user_scalar_resolves_correctly_not_skipped() {
             right: FilterValue::Int(42),
         },
     );
-    let req = b.build();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
 
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await

@@ -13,6 +13,7 @@ use shamir_types::core::interner::TouchInd;
 use shamir_types::types::common::new_map;
 
 use crate::query::batch::query_runner::build_resolved_refs;
+use crate::query::batch::tests::executor::common::default_repo_scope;
 use crate::query::batch::{ExecScope, QueryRunner};
 use crate::query::read::{QueryRecord, QueryResult};
 
@@ -55,6 +56,7 @@ fn q(table: &str, scope: Rc<dyn FieldResolver>) -> Query {
 #[tokio::test]
 async fn test_query_runner_none_tx_insert_and_read() {
     let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let repo = repo_of(&resolver);
     let scope = users_interner_scope(&repo, &["name", "age"]).await;
 
@@ -67,7 +69,10 @@ async fn test_query_runner_none_tx_insert_and_read() {
         scope.as_ref(),
     )
     .unwrap();
-    let insert_req = b.build();
+    let insert_req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
     let insert_entry = insert_req.queries.get(&OpSlot(0)).unwrap().clone();
     let empty_params = new_map();
     let empty_refs = new_map();
@@ -93,7 +98,10 @@ async fn test_query_runner_none_tx_insert_and_read() {
     let mut b = Batch::new();
     b.id(2);
     b.try_query("q", q("users", scope.clone())).unwrap();
-    let read_req = b.build();
+    let read_req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
     let read_entry = read_req.queries.get(&OpSlot(0)).unwrap().clone();
     let empty_params2 = new_map();
     let empty_refs2 = new_map();
@@ -135,6 +143,7 @@ async fn test_query_runner_none_tx_insert_and_read() {
 #[tokio::test]
 async fn insert_returning_local_rows_are_inserted_records() {
     let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let repo = repo_of(&resolver);
     let scope = users_interner_scope(&repo, &["name", "age", "city"]).await;
 
@@ -155,7 +164,10 @@ async fn insert_returning_local_rows_are_inserted_records() {
         scope.as_ref(),
     )
     .unwrap();
-    let insert_req = b.build();
+    let insert_req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
     let insert_entry = insert_req.queries.get(&OpSlot(0)).unwrap().clone();
     let empty_params = new_map();
     let empty_refs = new_map();
