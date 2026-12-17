@@ -28,8 +28,8 @@ async fn wire_matrix_cutover_named_request_is_refused_before_mutation() {
     .expect("numeric refusal body decodes");
     assert!(matches!(
         decoded,
-        shamir_query_types::wire::DbResponse::Error { ref code, ref message }
-            if code == "invalid_request" && message == "numeric request required"
+        shamir_query_types::wire::DbResponse::Error { ref fault }
+            if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
     ));
     matrix.shutdown().await;
 }

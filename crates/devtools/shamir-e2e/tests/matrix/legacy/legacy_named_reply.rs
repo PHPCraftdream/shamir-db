@@ -43,8 +43,8 @@ async fn captured_named_fixture_is_refused_with_numeric_error_envelope() {
         .expect("numeric refusal body decodes");
         assert!(matches!(
             response,
-            shamir_query_types::wire::DbResponse::Error { ref code, ref message }
-                if code == "invalid_request" && message == "numeric request required"
+            shamir_query_types::wire::DbResponse::Error { ref fault }
+                if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
         ));
         raw.close();
     });
