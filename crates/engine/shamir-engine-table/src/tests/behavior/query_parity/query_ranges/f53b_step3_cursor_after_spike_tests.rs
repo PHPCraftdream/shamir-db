@@ -137,6 +137,7 @@ fn row_score(record: &QueryRecord) -> Option<i64> {
             Some(DVal::Int(v)) => Some(*v),
             _ => None,
         },
+        QueryRecord::Inserted(rec) => rec.fields.get("score").and_then(QueryValue::as_i64),
         QueryRecord::Direct(value) => value.get("score").and_then(QueryValue::as_i64),
         _ => None,
     }
