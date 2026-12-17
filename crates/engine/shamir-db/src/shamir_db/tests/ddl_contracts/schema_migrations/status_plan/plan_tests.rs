@@ -76,7 +76,7 @@ async fn stage_applied(db: &ShamirDb, name: &str) -> (DatabaseIdentity, [u8; 32]
     let migration = body("alpha-001", 1);
     let metadata = migration.metadata.clone();
     let digest = checksum(&migration);
-    let generation = acquire_first(&store, identity, &migration).await;
+    let generation = acquire_first(store, identity, &migration).await;
     for step in [
         SchemaMigrationStep {
             kind: JournalEventKind::OperationIntent,
@@ -493,7 +493,7 @@ async fn plan_refuses_while_a_migration_is_in_flight_or_in_doubt() {
     let identity = store.schema_migration_identity("testdb").await.unwrap();
     let migration = body("alpha-001", 1);
     let digest = checksum(&migration);
-    let generation = acquire_first(&store, identity, &migration).await;
+    let generation = acquire_first(store, identity, &migration).await;
 
     // Owned fence, no effect attempted yet, and the fence was acquired
     // through the journal API so the process-local slot is VACANT: the
@@ -875,7 +875,7 @@ async fn plan_agrees_with_status_on_a_live_runner_past_its_intent() {
     let migration = body("alpha-001", 1);
     let metadata = migration.metadata.clone();
     let digest = checksum(&migration);
-    let generation = acquire_first(&store, identity, &migration).await;
+    let generation = acquire_first(store, identity, &migration).await;
     store
         .append_schema_migration_event(
             identity,
@@ -950,7 +950,7 @@ async fn plan_agrees_with_status_on_a_failed_started_tail() {
     let store = db.system_store();
     let identity = store.schema_migration_identity("testdb").await.unwrap();
     let migration = body("alpha-001", 1);
-    let generation = acquire_first(&store, identity, &migration).await;
+    let generation = acquire_first(store, identity, &migration).await;
 
     // The failed run: hold the gate, then fail post-commit — the guard's
     // Drop converts the live slot into the retained in-doubt marker at the
