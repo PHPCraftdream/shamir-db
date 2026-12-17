@@ -216,22 +216,14 @@ fn operation_bytes(
         SchemaMigrationOp::DropValidator(value) => {
             function::existing_encoding(crate::batch::BatchOp::DropValidator((**value).clone()))
         }
-        SchemaMigrationOp::CreateTable(value) => {
-            ddl::encode_create_table(value, dictionaries.for_repo(&value.repo)?)
-        }
+        SchemaMigrationOp::CreateTable(value) => ddl::encode_create_table(value, dictionaries),
         SchemaMigrationOp::RenameTable(value) => ddl::encode_rename_table(value),
-        SchemaMigrationOp::CreateIndex(value) => {
-            ddl::encode_create_index(value, dictionaries.for_repo(&value.repo)?)
-        }
+        SchemaMigrationOp::CreateIndex(value) => ddl::encode_create_index(value, dictionaries),
         SchemaMigrationOp::RenameIndex(value) => ddl::encode_rename_index(value),
-        SchemaMigrationOp::SetTableSchema(value) => {
-            ddl::encode_set_schema(value, dictionaries.for_repo(&value.repo)?)
-        }
-        SchemaMigrationOp::AddSchemaRule(value) => {
-            ddl::encode_add_schema_rule(value, dictionaries.for_repo(&value.repo)?)
-        }
+        SchemaMigrationOp::SetTableSchema(value) => ddl::encode_set_schema(value, dictionaries),
+        SchemaMigrationOp::AddSchemaRule(value) => ddl::encode_add_schema_rule(value, dictionaries),
         SchemaMigrationOp::RemoveSchemaRule(value) => {
-            ddl::encode_remove_schema_rule(value, dictionaries.for_repo(&value.repo)?)
+            ddl::encode_remove_schema_rule(value, dictionaries)
         }
         SchemaMigrationOp::RenameFunction(value) => ddl::encode_rename_function(value),
         SchemaMigrationOp::CheckFunction(value) => ddl::encode_check_function(value),

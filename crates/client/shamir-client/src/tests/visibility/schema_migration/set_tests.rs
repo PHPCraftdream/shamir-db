@@ -7,9 +7,11 @@
 
 use shamir_query_builder::ddl;
 use shamir_query_builder::wire::schema_migration::SchemaMigration;
+use shamir_query_types::admin::types::schema_migration::canonical::SchemaMigrationCanonicalError;
 use shamir_query_types::admin::types::schema_migration::{
     SchemaMigrationBody, SchemaMigrationError, SchemaMigrationOp,
 };
+use shamir_query_types::admin::types::{MigrationDictionaries, PinnedFieldDictionary};
 use shamir_query_types::read::{FieldId, IdPath};
 use shamir_query_types::write::DVal;
 
@@ -135,7 +137,19 @@ fn rust_migration_set_accepts_built_in_functional_index_without_args() {
         };
         assert_eq!(create_index.functional_op.as_deref(), Some(functional_op));
         assert_eq!(create_index.fields, vec![lowered_email.clone()]);
-        let set = ApplicationMigrationSet::new(vec![body])
+        // The emitted operation carries an id-addressed path, so the set
+        // verifies through the builder-side reverse dictionary (id 6 is the
+        // LenScope lowering of "email") pinned for the op's repo "main".
+        let mut dictionaries = MigrationDictionaries::new();
+        dictionaries.pin(
+            "main",
+            PinnedFieldDictionary::from_pairs([(
+                shamir_query_types::read::FieldId::new(6).unwrap(),
+                "email",
+            )])
+            .unwrap(),
+        );
+        let set = ApplicationMigrationSet::with_dictionaries(vec![body], &dictionaries)
             .unwrap_or_else(|error| panic!("{functional_op} set must construct, got {error:?}"));
         assert_eq!(set.len(), 1);
     }
@@ -199,4 +213,61 @@ fn rust_migration_set_refuses_unbuildable_functional_forms_at_construction() {
             assert_eq!(*reason, ARGS_REASON, "for {functional_op}");
         }
     }
+}
+
+/// A field-free set verifies through the plain `new` (no pins needed) and
+/// produces the SAME checksums as an explicit empty-dictionary build — the
+/// dictionary is consulted lazily, only when a path must resolve.
+#[test]
+fn rust_migration_set_field_free_bodies_need_no_dictionary() {
+    let bodies = vec![body("mig_items", 1)];
+    let plain = ApplicationMigrationSet::new(bodies.clone())
+        .expect("a field-free body needs no pinned dictionary");
+    let pinned = ApplicationMigrationSet::with_dictionaries(bodies, &MigrationDictionaries::new())
+        .expect("an empty dictionary is equivalent for a field-free body");
+    assert_eq!(plain.checksums(), pinned.checksums());
+    assert_ne!(plain.checksums()[0], [0u8; 32]);
+}
+
+/// An operation that carries an id-addressed path against an unpinned repo
+/// refuses closed in `new`; the SAME body verifies once the caller pins the
+/// builder-side reverse dictionary for that repo.
+#[test]
+fn rust_migration_set_path_bearing_body_refuses_without_pins_and_verifies_with_dictionaries() {
+    let op = ddl::create_index("ix_email", "users")
+        .functional(&LenScope, vec![String::from("email")], "lower")
+        .expect("typed functional constructor builds");
+    let body = SchemaMigration::new("mig_func", 1, "functional index")
+        .op(op)
+        .expect("create_index is an admitted migration operation")
+        .build()
+        .expect("the body validates");
+
+    let error = ApplicationMigrationSet::new(vec![body.clone()])
+        .expect_err("a path against an unpinned repo refuses closed");
+    let MigrationError::Canonical(canonical) = &error else {
+        panic!("canonical refusal, got {error:?}")
+    };
+    let SchemaMigrationCanonicalError::InvalidModel(message) = canonical else {
+        panic!("invalid-model refusal, got {canonical:?}")
+    };
+    assert!(
+        message.contains("pinned repository dictionary"),
+        "the refusal names the missing pin: {message}"
+    );
+
+    // LenScope lowers "email" to id 6 ("email".len() + 1); the op's repo
+    // is the builder default "main".
+    let mut dictionaries = MigrationDictionaries::new();
+    dictionaries.pin(
+        "main",
+        PinnedFieldDictionary::from_pairs([(
+            shamir_query_types::read::FieldId::new(6).unwrap(),
+            "email",
+        )])
+        .unwrap(),
+    );
+    let set = ApplicationMigrationSet::with_dictionaries(vec![body], &dictionaries)
+        .expect("the pinned reverse dictionary resolves every path");
+    assert_ne!(set.checksums()[0], [0u8; 32]);
 }

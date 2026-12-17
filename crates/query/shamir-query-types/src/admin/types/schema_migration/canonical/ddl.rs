@@ -1,5 +1,5 @@
 use super::body::{Encoder, SchemaMigrationCanonicalError};
-use super::dictionary::PinnedFieldDictionary;
+use super::dictionary::MigrationDictionaries;
 use crate::admin::types::{
     AddSchemaRuleOp, AlterFunctionOp, BindValidatorOp, CheckFunctionOp, CreateIndexOp,
     CreateTableOp, FieldRuleDto, NumDto, RemoveSchemaRuleOp, RenameFunctionOp, RenameIndexOp,
@@ -11,6 +11,20 @@ use crate::read::IdPath;
 use shamir_types::types::value::QueryValue;
 
 const PREFIX: &[u8] = b"shamir-db schema migration op v1\0";
+
+/// Lazy resolution: a nonempty id-addressed path needs this operation's
+/// pinned repository dictionary; a path-free operation encodes without
+/// any pin. An unpinned repo refuses only at the first real path.
+fn resolve_path<'a>(
+    dictionaries: &'a MigrationDictionaries,
+    repo: &str,
+    path: &IdPath,
+) -> Result<Vec<&'a str>, SchemaMigrationCanonicalError> {
+    if path.segments().is_empty() {
+        return Ok(Vec::new());
+    }
+    dictionaries.for_repo(repo)?.resolve_path(path)
+}
 
 fn start(tag: u16) -> Encoder {
     let mut encoder = Encoder::new();
@@ -25,7 +39,7 @@ fn finish(encoder: Encoder) -> Result<Vec<u8>, SchemaMigrationCanonicalError> {
 
 pub(super) fn encode_create_table(
     value: &CreateTableOp,
-    dictionary: &PinnedFieldDictionary,
+    dictionaries: &MigrationDictionaries,
 ) -> Result<Vec<u8>, SchemaMigrationCanonicalError> {
     let mut encoder = start(1);
     encoder.str(&value.create_table)?;
@@ -46,7 +60,7 @@ pub(super) fn encode_create_table(
             encoder.u8(1);
             encoder.count(rules.len())?;
             for rule in rules {
-                encode_rule(&mut encoder, rule, dictionary)?;
+                encode_rule(&mut encoder, rule, dictionaries, &value.repo)?;
             }
         }
     }
@@ -70,7 +84,7 @@ pub(super) fn encode_rename_table(
 
 pub(super) fn encode_create_index(
     value: &CreateIndexOp,
-    dictionary: &PinnedFieldDictionary,
+    dictionaries: &MigrationDictionaries,
 ) -> Result<Vec<u8>, SchemaMigrationCanonicalError> {
     if value.functional_args.is_some() {
         return Err(SchemaMigrationCanonicalError::InvalidModel(
@@ -80,7 +94,7 @@ pub(super) fn encode_create_index(
     let mut encoder = start(4);
     encoder.str(&value.create_index)?;
     encoder.str(&value.table)?;
-    encode_paths(&mut encoder, &value.fields, dictionary)?;
+    encode_paths(&mut encoder, &value.fields, dictionaries, &value.repo)?;
     encoder.bool(value.unique);
     encoder.bool(value.sorted);
     encoder.str(&value.repo)?;
@@ -92,7 +106,7 @@ pub(super) fn encode_create_index(
     encoder.optional_u32(value.vector_dim.as_ref())?;
     encode_optional_str(&mut encoder, value.vector_metric.as_ref())?;
     encode_optional_str(&mut encoder, value.vector_quantization.as_ref())?;
-    encode_paths(&mut encoder, &value.include, dictionary)?;
+    encode_paths(&mut encoder, &value.include, dictionaries, &value.repo)?;
     encoder.bool(value.if_not_exists);
     finish(encoder)
 }
@@ -119,14 +133,14 @@ pub(super) fn encode_rename_index(
 
 pub(super) fn encode_set_schema(
     value: &SetTableSchemaOp,
-    dictionary: &PinnedFieldDictionary,
+    dictionaries: &MigrationDictionaries,
 ) -> Result<Vec<u8>, SchemaMigrationCanonicalError> {
     let mut encoder = start(7);
     encoder.str(&value.set_table_schema)?;
     encoder.str(&value.repo)?;
     encoder.count(value.schema.len())?;
     for rule in &value.schema {
-        encode_rule(&mut encoder, rule, dictionary)?;
+        encode_rule(&mut encoder, rule, dictionaries, &value.repo)?;
     }
     encoder.optional_u64(value.expected_version.as_ref())?;
     finish(encoder)
@@ -134,23 +148,23 @@ pub(super) fn encode_set_schema(
 
 pub(super) fn encode_add_schema_rule(
     value: &AddSchemaRuleOp,
-    dictionary: &PinnedFieldDictionary,
+    dictionaries: &MigrationDictionaries,
 ) -> Result<Vec<u8>, SchemaMigrationCanonicalError> {
     let mut encoder = start(8);
     encoder.str(&value.add_schema_rule)?;
     encoder.str(&value.repo)?;
-    encode_rule(&mut encoder, &value.rule, dictionary)?;
+    encode_rule(&mut encoder, &value.rule, dictionaries, &value.repo)?;
     finish(encoder)
 }
 
 pub(super) fn encode_remove_schema_rule(
     value: &RemoveSchemaRuleOp,
-    dictionary: &PinnedFieldDictionary,
+    dictionaries: &MigrationDictionaries,
 ) -> Result<Vec<u8>, SchemaMigrationCanonicalError> {
     let mut encoder = start(9);
     encoder.str(&value.remove_schema_rule)?;
     encoder.str(&value.repo)?;
-    let path = dictionary.resolve_path(&value.path)?;
+    let path = resolve_path(dictionaries, &value.repo, &value.path)?;
     encoder.count(path.len())?;
     for segment in path {
         encoder.str(segment)?;
@@ -163,9 +177,10 @@ pub(super) fn encode_remove_schema_rule(
 fn encode_rule(
     encoder: &mut Encoder,
     rule: &FieldRuleDto,
-    dictionary: &PinnedFieldDictionary,
+    dictionaries: &MigrationDictionaries,
+    repo: &str,
 ) -> Result<(), SchemaMigrationCanonicalError> {
-    let path = dictionary.resolve_path(&rule.path)?;
+    let path = resolve_path(dictionaries, repo, &rule.path)?;
     encoder.count(path.len())?;
     for segment in path {
         encoder.str(segment)?;
@@ -300,11 +315,12 @@ fn encode_default_value(
 fn encode_paths(
     encoder: &mut Encoder,
     paths: &[IdPath],
-    dictionary: &PinnedFieldDictionary,
+    dictionaries: &MigrationDictionaries,
+    repo: &str,
 ) -> Result<(), SchemaMigrationCanonicalError> {
     encoder.count(paths.len())?;
     for path in paths {
-        let segments = dictionary.resolve_path(path)?;
+        let segments = resolve_path(dictionaries, repo, path)?;
         encoder.count(segments.len())?;
         for segment in segments {
             encoder.str(segment)?;
