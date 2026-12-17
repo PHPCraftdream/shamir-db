@@ -42,6 +42,7 @@ use shamir_sync::replication_seed::{
 };
 use shamir_types::types::common::new_map;
 use shamir_types::types::record_id::RecordId;
+use shamir_wal::{WalEntryV2, WalEventHeader, WalOpV2};
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
