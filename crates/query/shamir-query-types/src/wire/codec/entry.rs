@@ -137,7 +137,7 @@ fn scan_budget(bytes: &[u8]) -> Option<bool> {
             // fixint, negative fixint, nil, false, true: no payload
             0x00..=0x7f | 0xe0..=0xff | 0xc0 | 0xc2..=0xc3 => None,
             // uint 8/16/32/64, int 8/16/32/64
-            0xcc..=0xcf | 0xd0..=0xd3 => {
+            0xcc..=0xd3 => {
                 let width = 1usize << (marker & 3);
                 pos = consume(bytes, pos, width)?;
                 None

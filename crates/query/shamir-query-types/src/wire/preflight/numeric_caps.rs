@@ -550,7 +550,7 @@ const _: () = {
 /// its own single raw walk instead.
 pub fn validate_numeric_request_caps(body: &[u8]) -> Result<(), NumericPreflightError> {
     match walk_aliases(body) {
-        Err(cap @ AliasWalkError::Cap(_)) => return Err(cap.flat()),
+        Err(cap @ AliasWalkError::Cap(_)) => Err(cap.flat()),
         alias => match walk_raw_body(body) {
             Ok(()) => alias.map_err(AliasWalkError::flat),
             Err(raw_error) => Err(NumericPreflightError::from(raw_error)),
