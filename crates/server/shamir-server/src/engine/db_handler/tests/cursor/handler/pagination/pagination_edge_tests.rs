@@ -2,11 +2,10 @@
 //! error surfacing, and unknown db/repo error-code tests.
 
 use shamir_db::access::{principal64, Actor};
-use shamir_query_types::read::{OrderBy, ReadQuery};
+use shamir_query_types::read::ReadQuery;
 
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl::drop_table;
-use shamir_query_builder::doc;
 use shamir_query_types::batch::BatchError;
 use shamir_query_types::wire::{DbRequest, DbResponse};
 
@@ -34,7 +33,7 @@ async fn create_cursor_exact_multiple_result_has_more_false_on_first_page() {
     let handler = build_handler_with_rows(2, CursorLimitsCap::UNLIMITED).await;
     let session = alice_session();
 
-    let query = ReadQuery::new("items").order_by(OrderBy::asc("v"));
+    let query = ordered_query(&handler, &["v"]).await;
     let resp = send(
         &handler,
         &session,
@@ -330,7 +329,7 @@ async fn keyset_path_exact_multiple_result_still_correct_untouched_by_this_task(
     let handler = build_handler_with_scores(&scores, CursorLimitsCap::UNLIMITED).await;
     let session = alice_session();
 
-    let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
+    let query = ordered_query(&handler, &["score"]).await;
     let resp = send(
         &handler,
         &session,
@@ -405,7 +404,7 @@ async fn mid_scroll_drop_table_produces_clean_error_not_stale_reads() {
 
     // page_size 2 over 5 rows -> multiple pages; cursor stays open after
     // the first page.
-    let query = ReadQuery::new("items").order_by(OrderBy::asc("v"));
+    let query = ordered_query(&handler, &["v"]).await;
     let resp = send(
         &handler,
         &session,
@@ -447,7 +446,7 @@ async fn mid_scroll_drop_table_produces_clean_error_not_stale_reads() {
     let resp = send(&handler, &session, fetch_next_req(cursor_id, 2)).await;
     match resp {
         DbResponse::Error { fault } => {
-            let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            let (code, _message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(
                 code, "invalid_request",
                 "a concurrent drop_table mid-scroll must answer the fixed table refusal"
@@ -495,7 +494,7 @@ async fn create_cursor_against_unknown_db_reports_unknown_db() {
     let resp = send(&handler, &session, req).await;
     match resp {
         DbResponse::Error { fault } => {
-            let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            let (code, _message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(code, "invalid_request");
         }
         other => panic!("expected unknown_db Error, got {other:?}"),

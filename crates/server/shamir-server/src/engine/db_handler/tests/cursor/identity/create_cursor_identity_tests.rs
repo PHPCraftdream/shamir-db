@@ -28,6 +28,54 @@ use crate::db_handler::handler::ShamirDbHandler;
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 const SEEDED_V: i64 = 42;
 
+/// Resolver + wire scope fence for `app.main`, built the public way (see
+/// `handler/common.rs::repo_scope`): touch the fields in the repo interner
+/// and mint the write-admission dictionary incarnation. Ops built with the
+/// resolver must run in a batch carrying the scope.
+async fn repo_scope(
+    shamir: &ShamirDb,
+    fields: &[&str],
+) -> (
+    std::rc::Rc<dyn shamir_query_builder::dict::FieldResolver>,
+    shamir_query_types::read::ScopeTable,
+) {
+    let db = shamir.get_db("app").expect("db exists");
+    let instance = db.get_repo("main").expect("repo exists");
+    let permit = instance
+        .write_domain()
+        .admit()
+        .await
+        .expect("write admission");
+    let fence = instance
+        .dictionary_incarnation_admitted(&permit)
+        .await
+        .expect("dictionary fence");
+    let mgr = instance.repo_interner().await.expect("repo interner");
+    let interner = mgr.get().await.expect("interner");
+    let mut dict = shamir_query_builder::dict::LocalFieldDictionary::new();
+    for field in fields {
+        let key = interner
+            .touch_ind(field)
+            .unwrap_or_else(|e| panic!("interner touch {field:?}: {e}"))
+            .into_key();
+        let id = shamir_query_types::read::FieldId::new(key.id()).expect("zero id");
+        dict.touch(field, id).expect("dictionary touch failed");
+    }
+    let scope = shamir_query_types::read::ScopeTable {
+        repo: "main".to_string(),
+        incarnation: fence.incarnation.to_vec(),
+    };
+    (std::rc::Rc::new(dict), scope)
+}
+
+/// The 16-byte dictionary-incarnation fence for `app.main`.
+async fn main_inc(shamir: &ShamirDb) -> [u8; 16] {
+    let (_, scope) = repo_scope(shamir, &[]).await;
+    let mut out = [0u8; 16];
+    out.copy_from_slice(&scope.incarnation[..16]);
+    out
+}
+
 fn alice_session() -> Session {
     let mut session = Session::new(
         [0xAB; 16],
@@ -61,10 +109,15 @@ async fn build_handler() -> ShamirDbHandler {
     let handler = ShamirDbHandler::new(Arc::new(db))
         .with_cursor_limits(CursorLimitsCap::UNLIMITED)
         .with_byte_budget(ByteBudget::unbounded());
+    let (resolver, scope) = repo_scope(&db, &["id", "v"]).await;
     let mut batch = Batch::new();
+    batch.scopes([scope]);
     batch.insert(
         "seed",
-        insert("items").row(doc! { "id" => "seed", "v" => SEEDED_V }),
+        insert("items")
+            .row(doc! { "id" => "seed", "v" => SEEDED_V })
+            .build(resolver.as_ref())
+            .expect("build insert"),
     );
     tokio::time::timeout(
         CALL_TIMEOUT,
@@ -77,7 +130,13 @@ async fn build_handler() -> ShamirDbHandler {
 }
 
 async fn send(handler: &ShamirDbHandler, session: &Session) -> DbResponse {
-    let request = create_cursor("app", Query::with_repo("main", "items").build(), 10);
+    let request = create_cursor(
+        "app",
+        Query::with_repo("main", "items").unwrap_build(),
+        10,
+        "main",
+        main_inc(handler.db()).await,
+    );
     let bytes = wire_encode(&request).expect("encode request");
     let conn = ConnectionServices::without_push(0);
     let response = tokio::time::timeout(CALL_TIMEOUT, handler.handle(session, &bytes, &conn))

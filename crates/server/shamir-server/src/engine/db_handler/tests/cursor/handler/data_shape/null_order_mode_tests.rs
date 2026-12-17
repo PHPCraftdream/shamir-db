@@ -1,7 +1,7 @@
 //! CR-D2 (#783) Null/missing ORDER BY value tests: null/missing/NaN
 //! ORDER BY columns must fall back to offset mode without losing rows.
 
-use shamir_query_types::read::{OrderBy, ReadQuery};
+use shamir_query_types::read::ReadQuery;
 use std::sync::Arc;
 
 use shamir_db::access::{principal64, Actor};
@@ -12,6 +12,7 @@ use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::doc;
 use shamir_query_builder::write::insert;
+use shamir_query_builder::Query;
 use shamir_query_types::filter::FilterValue;
 use shamir_query_types::wire::DbResponse;
 
@@ -20,6 +21,17 @@ use crate::db_handler::config::CursorLimitsCap;
 use crate::db_handler::handler::ShamirDbHandler;
 
 use super::super::common::*;
+
+/// Build a ReadQuery over `app.main.items` ordered by `field`, with the
+/// textual field lowered through the repo's live dictionary (field-ID wire).
+async fn ordered_query(handler: &ShamirDbHandler, field: &str) -> ReadQuery {
+    let (resolver, _scope) = repo_scope(handler.db(), &["seq", "score"]).await;
+    Query::with_repo("main", "items")
+        .with_scope(resolver)
+        .order_by_asc(field)
+        .build()
+        .expect("build query")
+}
 
 // ---------------------------------------------------------------------------
 // CR-D2 (#783, release blocker) — keyset cursor silently loses Null/missing
@@ -69,7 +81,9 @@ async fn build_handler_with_nullable_scores(
         .expect("add repo");
 
     if !scores.is_empty() {
+        let (resolver, scope) = repo_scope(&shamir, &["seq", "score"]).await;
         let mut b = Batch::new();
+        b.scopes([scope]);
         for (i, score) in scores.iter().enumerate() {
             let row = match score {
                 Some(s) => doc! { "seq" => i as i64, "score" => *s },
@@ -77,7 +91,13 @@ async fn build_handler_with_nullable_scores(
                 // both must trip the same IS NULL existence probe.
                 None => doc! { "seq" => i as i64, "score" => FilterValue::Null },
             };
-            b.insert(format!("i{i}"), insert("items").row(row));
+            b.insert(
+                format!("i{i}"),
+                insert("items")
+                    .row(row)
+                    .build(resolver.as_ref())
+                    .expect("build insert"),
+            );
         }
         let batch = b.build();
         shamir
@@ -104,7 +124,7 @@ async fn null_order_by_value_asc_is_not_silently_dropped() {
     let handler = build_handler_with_nullable_scores(&scores, CursorLimitsCap::UNLIMITED).await;
     let session = alice_session();
 
-    let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
+    let query = ordered_query(&handler, "score").await;
     let resp = send(
         &handler,
         &session,
@@ -171,17 +191,25 @@ async fn missing_order_by_field_is_not_silently_dropped() {
         .expect("add repo");
 
     // 3 rows with a real `score`, 2 rows that never set `score` at all.
+    let (resolver, scope) = repo_scope(&shamir, &["seq", "score"]).await;
     let mut b = Batch::new();
+    b.scopes([scope]);
     for i in 0..3 {
         b.insert(
             format!("i{i}"),
-            insert("items").row(doc! { "seq" => i as i64, "score" => i as i64 }),
+            insert("items")
+                .row(doc! { "seq" => i as i64, "score" => i as i64 })
+                .build(resolver.as_ref())
+                .expect("build insert"),
         );
     }
     for i in 3..5 {
         b.insert(
             format!("i{i}"),
-            insert("items").row(doc! { "seq" => i as i64 }), // no "score" key at all
+            insert("items")
+                .row(doc! { "seq" => i as i64 }) // no "score" key at all
+                .build(resolver.as_ref())
+                .expect("build insert"),
         );
     }
     let batch = b.build();
@@ -194,7 +222,7 @@ async fn missing_order_by_field_is_not_silently_dropped() {
         ShamirDbHandler::new(Arc::new(shamir)).with_cursor_limits(CursorLimitsCap::UNLIMITED);
     let session = alice_session();
 
-    let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
+    let query = ordered_query(&handler, "score").await;
     let resp = send(
         &handler,
         &session,
@@ -245,7 +273,7 @@ async fn null_probe_regression_non_null_column_stays_keyset() {
     let handler = build_handler_with_scores(&[10, 10, 10, 10], CursorLimitsCap::UNLIMITED).await;
     let session = alice_session();
 
-    let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
+    let query = ordered_query(&handler, "score").await;
     let resp = send(
         &handler,
         &session,
@@ -324,16 +352,24 @@ async fn nan_order_by_value_forces_offset_mode_no_loss() {
     // silent loss under Keyset mode. After F-1, this schemaless `F64` column
     // never reaches Keyset mode at all.
     let mut b = Batch::new();
+    let (resolver, scope) = repo_scope(&shamir, &["seq", "score"]).await;
+    b.scopes([scope]);
     for i in 0..3 {
         b.insert(
             format!("i{i}"),
-            insert("items").row(doc! { "seq" => i as i64, "score" => i as f64 }),
+            insert("items")
+                .row(doc! { "seq" => i as i64, "score" => i as f64 })
+                .build(resolver.as_ref())
+                .expect("build insert"),
         );
     }
     for i in 3..5 {
         b.insert(
             format!("i{i}"),
-            insert("items").row(doc! { "seq" => i as i64, "score" => f64::NAN }),
+            insert("items")
+                .row(doc! { "seq" => i as i64, "score" => f64::NAN })
+                .build(resolver.as_ref())
+                .expect("build insert"),
         );
     }
     let batch = b.build();
@@ -346,7 +382,7 @@ async fn nan_order_by_value_forces_offset_mode_no_loss() {
         ShamirDbHandler::new(Arc::new(shamir)).with_cursor_limits(CursorLimitsCap::UNLIMITED);
     let session = alice_session();
 
-    let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
+    let query = ordered_query(&handler, "score").await;
     let resp = send(
         &handler,
         &session,

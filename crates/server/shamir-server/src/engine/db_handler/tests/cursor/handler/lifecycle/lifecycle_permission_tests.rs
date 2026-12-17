@@ -27,7 +27,7 @@ async fn create_fetch_cancel_happy_path_paginates_all_rows() {
     let handler = build_handler_with_rows(5, CursorLimitsCap::UNLIMITED).await;
     let session = alice_session();
 
-    let query = ReadQuery::new("items").order_by(OrderBy::asc("v"));
+    let Nonequery = ordered_query(&handler, &["v"]).await;
     let resp = send(
         &handler,
         &session,
@@ -98,7 +98,7 @@ async fn cancel_cursor_mid_scroll_then_fetch_is_clean_error() {
     let handler = build_handler_with_rows(5, CursorLimitsCap::UNLIMITED).await;
     let session = alice_session();
 
-    let query = ReadQuery::new("items").order_by(OrderBy::asc("v"));
+    let Nonequery = ordered_query(&handler, &["v"]).await;
     let resp = send(
         &handler,
         &session,
@@ -157,7 +157,7 @@ async fn cursor_does_not_observe_a_write_committed_after_creation() {
     // scroll takes multiple FetchNext round-trips (giving the concurrent
     // write plenty of opportunity to be observed if snapshot isolation
     // were broken).
-    let query = ReadQuery::new("items").order_by(OrderBy::asc("v"));
+    let Nonequery = ordered_query(&handler, &["v"]).await;
     let resp = send(
         &handler,
         &session,
@@ -194,14 +194,19 @@ async fn cursor_does_not_observe_a_write_committed_after_creation() {
     // Sanity: the write really did land — a fresh, non-cursor read sees 4
     // rows now.
     let mut fresh = Batch::new();
-    fresh.query("r", shamir_query_builder::query::Query::from("items"));
+    fresh
+        .try_query("r", shamir_query_builder::query::Query::from("items"))
+        .expect("build fresh read");
     let fresh_batch = fresh.build();
     let fresh_resp = handler
         .db()
         .execute_as(Actor::System, "app", &fresh_batch)
         .await
         .expect("fresh read");
-    let fresh_result = fresh_resp.results.get("r").expect("alias r present");
+    let fresh_result = fresh_resp
+        .results
+        .get(&OpSlot(0))
+        .expect("fresh op slot present");
     assert_eq!(
         fresh_result.records.len(),
         4,
@@ -510,7 +515,7 @@ async fn create_cursor_rejects_with_version_true() {
     let handler = build_handler_with_rows(3, CursorLimitsCap::UNLIMITED).await;
     let session = alice_session();
 
-    let mut query = ReadQuery::new("items").order_by(OrderBy::asc("v"));
+    let mut query = ordered_query(&handler, &["v"]).await;
     query.with_version = true;
 
     let resp = send(
@@ -565,28 +570,31 @@ async fn create_cursor_evaluates_select_expression() {
     let handler = build_handler_with_rows(3, CursorLimitsCap::UNLIMITED).await;
     let session = alice_session();
 
+    let (resolver, _qscope) = repo_scope(handler.db(), &["v"]).await;
+    let target =
+        |name| shamir_query_builder::dict::field_target(resolver.as_ref(), name).expect("target");
     let query = ReadQuery::new("items")
         .select(Select {
             items: vec![
                 SelectItem::Field {
-                    path: vec!["v".to_string()],
-                    alias: None,
+                    path: target("v"),
+                    alias: shamir_query_types::read::OutputSlot(0),
                 },
                 SelectItem::Expression {
                     expr: SelectExpr::Add {
-                        left: Box::new(SelectExpr::Field {
-                            path: vec!["v".to_string()],
-                        }),
+                        left: Box::new(SelectExpr::Field { path: target("v") }),
                         right: Box::new(SelectExpr::Literal {
                             value: SelectExprValue::Int(1),
                         }),
                     },
-                    alias: Some("bumped".to_string()),
+                    alias: shamir_query_types::read::OutputSlot(1),
                 },
             ],
             distinct: false,
         })
-        .order_by(OrderBy::asc("v"));
+        .order_by(OrderBy::new([shamir_query_types::read::OrderByItem::asc(
+            target("v"),
+        )]));
 
     let resp = send(
         &handler,
@@ -620,17 +628,19 @@ async fn plain_read_with_version_true_still_returns_versions_regression() {
     let owner = Actor::User(principal64([0xAB; 16]));
 
     let mut batch = Batch::new();
-    batch.query(
-        "r",
-        shamir_query_builder::query::Query::from("items").with_version(),
-    );
+    batch
+        .try_query(
+            "r",
+            shamir_query_builder::query::Query::from("items").with_version(),
+        )
+        .expect("build versioned read");
     let resp = handler
         .db()
         .execute_as(owner, "app", &batch.build())
         .await
         .expect("plain read must succeed");
 
-    let result = resp.results.get("r").expect("alias r present");
+    let result = resp.results.get(&OpSlot(0)).expect("read op slot present");
     assert_eq!(result.records.len(), 3, "all 3 seeded rows returned");
     assert!(
         result.versions.is_some(),
@@ -678,7 +688,7 @@ async fn create_cursor_denies_non_owner_without_grant() {
         )
         .await
         .expect("open parent store for table-only ACL test");
-    let query = ReadQuery::new("items").order_by(OrderBy::asc("v"));
+    let Nonequery = ordered_query(&handler, &["v"]).await;
     let resp = send(&handler, &bob, create_cursor_req(&handler, query, 2).await).await;
 
     match resp {
@@ -828,7 +838,7 @@ async fn multi_page_first_page_is_still_registered() {
     let handler = build_handler_with_rows(5, CursorLimitsCap::UNLIMITED).await;
     let session = alice_session();
 
-    let query = ReadQuery::new("items").order_by(OrderBy::asc("v"));
+    let Nonequery = ordered_query(&handler, &["v"]).await;
     let resp = send(
         &handler,
         &session,
@@ -857,7 +867,7 @@ async fn create_cursor_allows_owner() {
     let handler = build_handler_with_rows(5, CursorLimitsCap::UNLIMITED).await;
     let alice = alice_session();
 
-    let query = ReadQuery::new("items").order_by(OrderBy::asc("v"));
+    let Nonequery = ordered_query(&handler, &["v"]).await;
     let resp = send(
         &handler,
         &alice,
@@ -890,7 +900,7 @@ async fn fetch_next_denies_after_permission_revoked_mid_scroll() {
     // not just the target table.
     open_app_main_items(&handler, 0o777).await;
 
-    let query = ReadQuery::new("items").order_by(OrderBy::asc("v"));
+    let Nonequery = ordered_query(&handler, &["v"]).await;
     let resp = send(&handler, &bob, create_cursor_req(&handler, query, 2).await).await;
     let cursor_id = match resp {
         DbResponse::CursorPage { cursor_id, .. } => cursor_id,
@@ -931,23 +941,23 @@ async fn fetch_next_denies_after_permission_revoked_mid_scroll() {
     }
 }
 
-/// W-6 (#790, Wave D review): regression guard pinning the EXACT (accepted,
-/// documented) behavior change from CR-D5/N-9's `fetch_next` authorize-
-/// before-resolve reorder — a db dropped between `CreateCursor` and a later
-/// `FetchNext` surfaces through the surviving TABLE ACL (not `unknown_db`)
-/// for a non-admin actor, and that table-level refusal is now the SAME typed
-/// `unknown_table` every read path answers for an absent/forbidden table
-/// (read-refusal parity: not `access_denied`, which would disclose that the
-/// table exists).
-///
-/// Mechanism (see the comment at `fetch_next`'s N-9/W-6 authorize call
-/// site): `ShamirDb::remove_db` only deletes the db's OWN catalogue row
-/// (`TABLE_DATABASES`) plus the in-memory `dbs` registry entry — the
-/// table's own persisted ACL (`TABLE_TABLES`, untouched) survives. Under
-/// the NEW order, `authorize_cursor_read` runs first and denies bob (a
-/// non-owner) via that still-real, still-enforced table ACL BEFORE
-/// `resolve_repo` ever gets a chance to run and return `unknown_db` for
-/// the now-missing db. This is NOT a bug fix — it is a regression guard for
-/// the intentionally-accepted new behavior (the review calls it
-/// "defensible" / "arguably more correct"); it must never silently flip
-/// back to `unknown_db` without that being a deliberate, reviewed change.
+// W-6 (#790, Wave D review): regression guard pinning the EXACT (accepted,
+// documented) behavior change from CR-D5/N-9's `fetch_next` authorize-
+// before-resolve reorder — a db dropped between `CreateCursor` and a later
+// `FetchNext` surfaces through the surviving TABLE ACL (not `unknown_db`)
+// for a non-admin actor, and that table-level refusal is now the SAME typed
+// `unknown_table` every read path answers for an absent/forbidden table
+// (read-refusal parity: not `access_denied`, which would disclose that the
+// table exists).
+//
+// Mechanism (see the comment at `fetch_next`'s N-9/W-6 authorize call
+// site): `ShamirDb::remove_db` only deletes the db's OWN catalogue row
+// (`TABLE_DATABASES`) plus the in-memory `dbs` registry entry — the
+// table's own persisted ACL (`TABLE_TABLES`, untouched) survives. Under
+// the NEW order, `authorize_cursor_read` runs first and denies bob (a
+// non-owner) via that still-real, still-enforced table ACL BEFORE
+// `resolve_repo` ever gets a chance to run and return `unknown_db` for
+// the now-missing db. This is NOT a bug fix — it is a regression guard for
+// the intentionally-accepted new behavior (the review calls it
+// "defensible" / "arguably more correct"); it must never silently flip
+// back to `unknown_db` without that being a deliberate, reviewed change.

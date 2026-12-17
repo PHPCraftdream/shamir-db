@@ -8,10 +8,9 @@ use shamir_types::types::record_id::RecordId;
 
 use crate::byte_budget::ByteBudget;
 use crate::db_handler::config::QueryLimitsCap;
-use crate::db_handler::handler::ShamirDbHandler;
 use shamir_query_types::wire::DbResponse;
 
-use super::get_record_authz_tests::{build_handler, send, superuser_alice_session};
+use super::get_record_authz_tests::{build_handler, main_inc, send, superuser_alice_session};
 
 fn expect_invalid_name(resp: DbResponse, context: &str) {
     match resp {
@@ -37,7 +36,13 @@ async fn get_record_refuses_over_long_names_without_echoing_them() {
     let resp = send(
         &handler,
         &session,
-        get_record(over_long.as_str(), "main", "items", key),
+        get_record(
+            over_long.as_str(),
+            "main",
+            "items",
+            key,
+            main_inc(&handler).await,
+        ),
     )
     .await;
     expect_invalid_name(resp, "256-byte db name");
@@ -45,7 +50,13 @@ async fn get_record_refuses_over_long_names_without_echoing_them() {
     let resp = send(
         &handler,
         &session,
-        get_record("app", over_long.as_str(), "items", key),
+        get_record(
+            "app",
+            over_long.as_str(),
+            "items",
+            key,
+            main_inc(&handler).await,
+        ),
     )
     .await;
     expect_invalid_name(resp, "256-byte repo name");
@@ -53,7 +64,13 @@ async fn get_record_refuses_over_long_names_without_echoing_them() {
     let resp = send(
         &handler,
         &session,
-        get_record("app", "main", over_long.as_str(), key),
+        get_record(
+            "app",
+            "main",
+            over_long.as_str(),
+            key,
+            main_inc(&handler).await,
+        ),
     )
     .await;
     expect_invalid_name(resp, "256-byte table name");
@@ -64,7 +81,13 @@ async fn get_record_refuses_over_long_names_without_echoing_them() {
     let resp = send(
         &handler,
         &session,
-        get_record("app", "main", at_limit.as_str(), key),
+        get_record(
+            "app",
+            "main",
+            at_limit.as_str(),
+            key,
+            main_inc(&handler).await,
+        ),
     )
     .await;
     expect_invalid_name(resp, "255-byte table name passes the bound");
