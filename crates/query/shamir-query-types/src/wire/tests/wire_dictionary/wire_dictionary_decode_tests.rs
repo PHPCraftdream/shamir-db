@@ -42,29 +42,6 @@ fn named_bytes<T: serde::Serialize>(value: &T) -> Vec<u8> {
     rmp_serde::to_vec_named(value).expect("named msgpack encoding succeeds")
 }
 
-/// Decode both forms of the same value and require TYPED equality with
-/// `expected`. Used when the DTO derives `PartialEq` (`BatchRequest`,
-/// `QueryEntry`, `CreateTableOp`, `CreateIndexOp`, `UpdateOp` — all derive it). This is the anti-vacuous oracle: a decode that succeeds
-/// on the indexed bytes but produces a different value than the named
-/// decode of the same logical value is a failure.
-fn assert_indexed_matches_named<T>(indexed: &[u8], expected: &T)
-where
-    T: serde::Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug,
-{
-    let from_indexed: T = rmp_serde::from_slice(indexed)
-        .unwrap_or_else(|e| panic!("integer-keyed decode failed: {e}"));
-    let from_named: T =
-        rmp_serde::from_slice(&named_bytes(expected)).expect("named decode succeeds");
-    assert_eq!(
-        from_indexed, from_named,
-        "indexed decode diverges from the named decode of the same value"
-    );
-    assert_eq!(
-        &from_indexed, expected,
-        "decoded value differs from expected; decoded = {from_indexed:?}"
-    );
-}
-
 fn assert_indexed_matches_named_debug<T>(indexed: &[u8], expected: &T)
 where
     T: serde::Serialize + serde::de::DeserializeOwned + std::fmt::Debug,

@@ -12,25 +12,6 @@ use crate::wire::CURRENT_QUERY_LANG_VERSION;
 use rmp::encode::{write_map_len, write_uint};
 use shamir_collections::new_map;
 
-/// A minimal valid `BatchRequest`.
-fn base_request() -> BatchRequest {
-    BatchRequest {
-        id: 1,
-        name: None,
-        transactional: true,
-        isolation: None,
-        durability: None,
-        index_visibility: None,
-        visibility_wait: None,
-        queries: new_map(),
-        return_all: true,
-        return_only: None,
-        limits: BatchLimits::default(),
-        interner_epochs: Default::default(),
-        scopes: Vec::new(),
-    }
-}
-
 fn string_frame(value: &str) -> Vec<u8> {
     let mut out = Vec::new();
     rmp::encode::write_str(&mut out, value).expect("str");

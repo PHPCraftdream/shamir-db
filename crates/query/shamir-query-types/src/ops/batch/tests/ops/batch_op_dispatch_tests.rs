@@ -412,7 +412,7 @@ fn rv_query_types_77bfc767_drop_index_with_payload_decodes() {
         repo: "main".to_string(),
         hmac: None,
         if_exists: false,
-        request_id: Some(request_id.clone()),
+        request_id: Some(request_id),
     });
     let bytes = wire_encode(&op).unwrap();
     match wire_decode::<BatchOp>(&bytes).expect("payload keys belong to the typed op") {

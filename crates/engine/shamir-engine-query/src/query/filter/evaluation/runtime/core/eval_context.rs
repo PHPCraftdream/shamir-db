@@ -162,6 +162,11 @@ fn builtins_only_resolver() -> ScalarResolver {
 }
 
 impl<'a> FilterContext<'a> {
+    /// Reverse overlay (id -> spelling) of the transaction-local interner.
+    pub fn interner_overlay_reverse(&self) -> Option<&shamir_collections::TFxMap<u64, String>> {
+        self.interner_overlay.as_deref()
+    }
+
     pub(crate) fn resolve_query_value(
         &self,
         value: &shamir_types::types::value::InnerValue,

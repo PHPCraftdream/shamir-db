@@ -582,7 +582,7 @@ impl TableManager {
         after_id: Option<&RecordId>,
         limit: usize,
         direction: shamir_query_types::read::OrderDirection,
-        contract: RowContract,
+        _contract: RowContract,
         start: Instant,
     ) -> DbResult<QueryResult> {
         // Audit 1.2: walk the sorted index in value order, dropping the

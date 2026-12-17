@@ -222,7 +222,7 @@ fn numeric_row_keys(
     let mut group_slots = Vec::new();
     if let Some(group_by) = group_by {
         for (slot, path) in group_by.output_slots.iter().zip(&group_by.fields) {
-            let label = overlay_last_spelling(interner, ctx.interner_overlay.as_deref(), path)?;
+            let label = overlay_last_spelling(interner, ctx.interner_overlay_reverse(), path)?;
             group_slots.push((*slot, label));
         }
     }
@@ -244,7 +244,7 @@ fn numeric_qv_row(
     keys: &NumericRowKeys,
     id: Option<RecordId>,
     interner: &Interner,
-    overlay: Option<&shamir_collections::TFxMap<u64, String>>,
+    _overlay: Option<&shamir_collections::TFxMap<u64, String>>,
 ) -> DbResult<QueryRecord> {
     let QueryValue::Map(map) = qv else {
         return typed_row(query_value_to_dval(qv, interner)?, id);
@@ -290,7 +290,7 @@ pub(crate) fn records_from_qvs(
         && !select.distinct
         && !shamir_engine_query::query::read::exec::has_aggregates(select);
     let keys = numeric_row_keys(select, group_by, interner, ctx)?;
-    let overlay = ctx.interner_overlay.as_deref();
+    let overlay = ctx.interner_overlay_reverse();
     qvs.iter()
         .enumerate()
         .map(|(index, qv)| {
@@ -314,5 +314,5 @@ pub(crate) fn numeric_history_row(
         return Ok(QueryRecord::Direct(qv));
     };
     let keys = numeric_row_keys(select, None, interner, ctx)?;
-    numeric_qv_row(&qv, &keys, None, interner, ctx.interner_overlay.as_deref())
+    numeric_qv_row(&qv, &keys, None, interner, ctx.interner_overlay_reverse())
 }

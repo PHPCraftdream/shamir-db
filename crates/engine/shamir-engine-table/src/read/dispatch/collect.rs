@@ -447,7 +447,7 @@ impl TableManager {
                 exec::apply_pagination(qv_result, &query.pagination, query.count_total)
             }
         };
-        let mut final_records: Vec<shamir_engine_query::query::read::QueryRecord> = Vec::new();
+        let final_records: Vec<shamir_engine_query::query::read::QueryRecord>;
         if let RowContract::Numeric(_) = contract {
             let ids: Vec<RecordId> = std::mem::take(&mut paged_ids);
             final_records = crate::read::numeric_row::records_from_qvs(
