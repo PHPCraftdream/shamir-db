@@ -79,17 +79,31 @@ pub(super) fn admin_request_cases() -> Vec<(DbRequest, &'static str)> {
                 "main",
                 "items",
                 shamir_types::types::record_id::RecordId([0xAB; 16]),
-                [shamir_query_types::read::ScopeTable {
-                    repo: "main".into(),
-                    incarnation: vec![0u8; 16],
-                }],
+                // Denial-path fixture: refused on the token path before any
+                // fence check, so the placeholder incarnation never reaches
+                // the server's scope validation.
+                [0u8; 16],
             ),
             "GetRecord",
         ),
     ]
 }
 
+/// Dictionary scope for denial-path fixtures: these requests are refused
+/// before any engine execution, so the placeholder field ids never reach
+/// the live interner; the builders still demand an explicit scope.
+pub(super) fn denial_dict() -> shamir_query_builder::dict::LocalFieldDictionary {
+    let mut dict = shamir_query_builder::dict::LocalFieldDictionary::new();
+    dict.touch(
+        "x",
+        shamir_query_types::read::FieldId::new(1).expect("nonzero field id"),
+    )
+    .expect("dictionary touch");
+    dict
+}
+
 pub(super) fn admin_batch_cases() -> Vec<(BatchOp, &'static str)> {
+    let dict = denial_dict();
     vec![
         (ddl::create_db("deny").build(), "CreateDb"),
         (
@@ -131,7 +145,8 @@ pub(super) fn admin_batch_cases() -> Vec<(BatchOp, &'static str)> {
         (
             ddl::create_index("idx_denied", "missing")
                 .field("x")
-                .build(),
+                .build(&dict)
+                .expect("typed CreateIndex"),
             "CreateIndex",
         ),
         (
@@ -313,13 +328,20 @@ pub(super) fn admin_batch_cases() -> Vec<(BatchOp, &'static str)> {
         (ddl::set_table_schema("missing").build(), "SetTableSchema"),
         (
             ddl::add_schema_rule("missing")
-                .rule(ddl::schema::field(["x"]).string().build())
+                .rule(
+                    ddl::schema::field(["x"])
+                        .string()
+                        .build(&dict)
+                        .expect("typed field rule"),
+                )
                 .build()
                 .expect("typed AddSchemaRule"),
             "AddSchemaRule",
         ),
         (
-            ddl::remove_schema_rule("missing", ["x"]).build(),
+            ddl::remove_schema_rule("missing", ["x"])
+                .build(&dict)
+                .expect("typed RemoveSchemaRule"),
             "RemoveSchemaRule",
         ),
         (

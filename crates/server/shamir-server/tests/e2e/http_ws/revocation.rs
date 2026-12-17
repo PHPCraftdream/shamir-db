@@ -163,6 +163,7 @@ fn assert_push(bytes: &[u8], context: &str) {
 
 async fn expect_ready_and_event(
     ws: &mut WebSocketStream<TcpStream>,
+    n_field: shamir_query_types::read::FieldId,
     mut saw_ready: bool,
     mut saw_event: bool,
 ) {
@@ -176,11 +177,16 @@ async fn expect_ready_and_event(
         let tokio_tungstenite::tungstenite::Message::Binary(bytes) = message else {
             panic!("expected subscription push, got {message:?}");
         };
-        observe_subscription_push(&bytes, &mut saw_ready, &mut saw_event);
+        observe_subscription_push(&bytes, n_field, &mut saw_ready, &mut saw_event);
     }
 }
 
-fn observe_subscription_push(bytes: &[u8], saw_ready: &mut bool, saw_event: &mut bool) {
+fn observe_subscription_push(
+    bytes: &[u8],
+    n_field: shamir_query_types::read::FieldId,
+    saw_ready: &mut bool,
+    saw_event: &mut bool,
+) {
     let push = decode_push_frame(bytes).expect("decode typed subscription push");
     match push.kind {
         PushKind::Ready => *saw_ready = true,
@@ -194,13 +200,13 @@ fn observe_subscription_push(bytes: &[u8], saw_ready: &mut bool, saw_event: &mut
             };
             assert_eq!(event.table, "items");
             assert_eq!(event.op, SubscriptionDataOp::Put);
-            if event
-                .value
-                .as_ref()
-                .and_then(|value| value.get("n"))
-                .and_then(shamir_types::types::value::QueryValue::as_i64)
-                == Some(12345)
-            {
+            if event.value.as_ref().is_some_and(|value| match value {
+                shamir_query_types::ops::write::DVal::Map(m) => matches!(
+                    m.get(&n_field),
+                    Some(shamir_query_types::ops::write::DVal::Int(v)) if *v == 12345
+                ),
+                _ => false,
+            }) {
                 assert!(
                     event.commit_version > 0,
                     "live event carries the committed version"
@@ -278,15 +284,19 @@ async fn prepare(harness: &Harness) {
 async fn http_ws_revocation_expiry_group() {
     let harness = Harness::launch_with_native_seed().await;
     prepare(&harness).await;
+    let seed_admin = native_admin(&harness).await;
+    let dict = crate::common::repo_field_dict(&seed_admin, "default", "main", &["n"]).await;
+    let n_field = dict.field("n").expect("n in dictionary");
     let mut seed = Batch::new();
     for n in 0..4 {
-        seed.insert(
+        seed.try_insert(
             format!("seed{n}"),
             shamir_query_builder::write::insert("items")
                 .rows([shamir_query_builder::doc! { "n" => n }]),
-        );
+            dict.as_ref(),
+        )
+        .expect("insert builder");
     }
-    let seed_admin = native_admin(&harness).await;
     seed_admin
         .execute("default", seed.build())
         .await
@@ -300,7 +310,7 @@ async fn http_ws_revocation_expiry_group() {
         1
     );
     let mut subscribe = Batch::new();
-    subscribe.id("sub");
+    subscribe.id(1);
     subscribe.subscribe(
         "watch",
         shamir_query_builder::batch::Subscribe::table(shamir_query_types::TableRef::with_repo(
@@ -330,7 +340,7 @@ async fn http_ws_revocation_expiry_group() {
     let mut saw_ready = false;
     let mut saw_event = false;
     for bytes in buffered_pushes.drain(..) {
-        observe_subscription_push(&bytes, &mut saw_ready, &mut saw_event);
+        observe_subscription_push(&bytes, n_field, &mut saw_ready, &mut saw_event);
     }
     let readiness_deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     while !saw_ready {
@@ -342,21 +352,26 @@ async fn http_ws_revocation_expiry_group() {
         let tokio_tungstenite::tungstenite::Message::Binary(bytes) = message else {
             panic!("expected subscription push, got {message:?}");
         };
-        observe_subscription_push(&bytes, &mut saw_ready, &mut saw_event);
+        observe_subscription_push(&bytes, n_field, &mut saw_ready, &mut saw_event);
     }
     let trigger_admin = native_admin(&harness).await;
+    let trigger_dict =
+        crate::common::repo_field_dict(&trigger_admin, "default", "main", &["n"]).await;
     let mut trigger = Batch::new();
-    trigger.insert(
-        "trigger",
-        shamir_query_builder::write::insert("items")
-            .rows([shamir_query_builder::doc! { "n" => 12345 }]),
-    );
+    trigger
+        .try_insert(
+            "trigger",
+            shamir_query_builder::write::insert("items")
+                .rows([shamir_query_builder::doc! { "n" => 12345 }]),
+            trigger_dict.as_ref(),
+        )
+        .expect("insert builder");
     trigger_admin
         .execute("default", trigger.build())
         .await
         .expect("native admin trigger write");
     drop(trigger_admin);
-    expect_ready_and_event(&mut ws, saw_ready, saw_event).await;
+    expect_ready_and_event(&mut ws, n_field, saw_ready, saw_event).await;
     let tx_begin = DbRequest::TxBegin {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "default".into(),
@@ -371,12 +386,19 @@ async fn http_ws_revocation_expiry_group() {
         DbResponse::TxOpened { tx_handle, .. } => tx_handle,
         other => panic!("expected opened transaction, got {other:?}"),
     };
+    let staged_admin = native_admin(&harness).await;
+    let staged_dict =
+        crate::common::repo_field_dict(&staged_admin, "default", "main", &["n"]).await;
+    drop(staged_admin);
     let mut staged = Batch::new();
-    staged.insert(
-        "staged",
-        shamir_query_builder::write::insert("items")
-            .rows([shamir_query_builder::doc! { "n" => 987654 }]),
-    );
+    staged
+        .try_insert(
+            "staged",
+            shamir_query_builder::write::insert("items")
+                .rows([shamir_query_builder::doc! { "n" => 987654 }]),
+            staged_dict.as_ref(),
+        )
+        .expect("insert builder");
     let staged_write = DbRequest::TxExecute {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "default".into(),
@@ -399,7 +421,9 @@ async fn http_ws_revocation_expiry_group() {
         scopes: Vec::new(),
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "default".into(),
-        query: shamir_query_builder::Query::from("items").build(),
+        query: shamir_query_builder::Query::from("items")
+            .build()
+            .expect("query build"),
         page_size: 1,
     };
     let cursor_reply =
@@ -434,7 +458,12 @@ async fn http_ws_revocation_expiry_group() {
     let verify_id = token_id(&verify_token);
     let (mut verify_ws, verify_sid) = open_socket(harness.addr(), &verify_token).await;
     let mut visibility_query = Batch::new();
-    visibility_query.query("all", shamir_query_builder::Query::from("items"));
+    visibility_query.query(
+        "all",
+        shamir_query_builder::Query::from("items")
+            .build()
+            .expect("query build"),
+    );
     let visibility_request = DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "default".into(),
@@ -454,7 +483,7 @@ async fn http_ws_revocation_expiry_group() {
     assert!(
         !visible
             .results
-            .get("all")
+            .get(&shamir_query_types::read::OpSlot(0))
             .expect("query result")
             .records
             .iter()
@@ -475,7 +504,12 @@ async fn http_ws_revocation_expiry_group() {
     ), "cursor ownership mismatch is not proof of removal; the cursor is not visible to another session");
     let read = native_admin(&harness).await;
     let mut query = Batch::new();
-    query.query("all", shamir_query_builder::Query::from("items"));
+    query.query(
+        "all",
+        shamir_query_builder::Query::from("items")
+            .build()
+            .expect("query build"),
+    );
     let response = read
         .execute("default", query.build())
         .await
@@ -483,7 +517,7 @@ async fn http_ws_revocation_expiry_group() {
     assert!(
         !response
             .results
-            .get("all")
+            .get(&shamir_query_types::read::OpSlot(0))
             .expect("query result")
             .records
             .iter()

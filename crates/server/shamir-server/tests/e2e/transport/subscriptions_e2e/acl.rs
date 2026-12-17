@@ -23,9 +23,11 @@ use shamir_query_types::TableRef;
 use shamir_server::db_handler::{DbResponse, ShamirDbHandler};
 use shamir_server::subscriptions::SubscriptionRegistry;
 
+use shamir_query_types::read::OpSlot;
+
 use super::common::{
-    capture, conn_with, decode, encode, execute_built, next_event_for, next_push, settle,
-    sub_id_of, unwrap_batch, user_session,
+    capture, conn_with, decode, encode, execute_built, next_event_for, next_push, repo_scope_dict,
+    settle, sub_id_of, unwrap_batch, user_session,
 };
 
 // ============================================================================
@@ -131,7 +133,8 @@ fn assert_table_unavailable_refusal(resp: DbResponse, forbidden: &[&str]) {
                 "a refused Subscribe source must answer the layer's one table refusal, got {:?}",
                 message
             );
-            for name in forbidden {}
+            // The flat numeric fault carries no free text; nothing to scan.
+            let _ = forbidden;
         }
         other => panic!(
             "expected the fixed `unknown_table` refusal (DbResponse::Error), got {:?}",
@@ -146,6 +149,7 @@ fn assert_table_unavailable_refusal(resp: DbResponse, forbidden: &[&str]) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn crit5_acl_denied_table_delivers_nothing() {
     let shamir = make_db_one_repo_split_acl("app", "main").await;
+    let (dict, scope) = repo_scope_dict(&shamir, "app", "main", &["_id", "payload"]).await;
     let handler = ShamirDbHandler::new(shamir.clone());
     let alice = user_session();
 
@@ -159,6 +163,7 @@ async fn crit5_acl_denied_table_delivers_nothing() {
     let sub_op = Subscribe::table(TableRef::with_repo("main", "secrets")).build();
     let mut sb = Batch::new();
     sb.id(1);
+    sb.scopes([scope.clone()]);
     sb.subscribe("m", sub_op);
     let request = execute_built("app", sb.build());
     let resp = decode(
@@ -180,10 +185,13 @@ async fn crit5_acl_denied_table_delivers_nothing() {
     let sys = system_session();
     let mut wb = Batch::new();
     wb.id(2);
-    wb.insert(
+    wb.scopes([scope.clone()]);
+    wb.try_insert(
         "ins",
         insert("secrets").row(doc! { "_id" => "leak", "payload" => "TOP_SECRET" }),
-    );
+        dict.as_ref(),
+    )
+    .unwrap();
     let _ = handler
         .handle(&sys, &encode(&execute_built("app", wb.build())), &conn)
         .await
@@ -229,6 +237,7 @@ async fn crit5_preflight_refusal_precedes_batch_writes_and_is_indistinguishable(
                 .unwrap();
             Arc::new(shamir)
         };
+        let (dict, scope) = repo_scope_dict(&shamir, "app", "main", &["_id", "payload"]).await;
         let handler = ShamirDbHandler::new(shamir.clone());
         let alice = user_session();
         let registry = Arc::new(SubscriptionRegistry::new());
@@ -240,10 +249,14 @@ async fn crit5_preflight_refusal_precedes_batch_writes_and_is_indistinguishable(
         // activation-time failure can undo writes already committed.
         let mut batch = Batch::new();
         batch.id(1);
-        batch.insert(
-            "marker",
-            insert("messages").row(doc! { "_id" => marker, "payload" => "must-not-write" }),
-        );
+        batch.scopes([scope.clone()]);
+        batch
+            .try_insert(
+                "marker",
+                insert("messages").row(doc! { "_id" => marker, "payload" => "must-not-write" }),
+                dict.as_ref(),
+            )
+            .unwrap();
         batch.subscribe(
             "sub",
             Subscribe::table(TableRef::with_repo("main", source)).build(),
@@ -283,6 +296,7 @@ async fn crit5_preflight_refusal_precedes_batch_writes_and_is_indistinguishable(
         // baseline; count alone cannot expose a consumed id counter.
         let mut success = Batch::new();
         success.id(2);
+        success.scopes([scope.clone()]);
         success.subscribe(
             "ok",
             Subscribe::table(TableRef::with_repo("main", "messages")).build(),
@@ -295,7 +309,7 @@ async fn crit5_preflight_refusal_precedes_batch_writes_and_is_indistinguishable(
                 .await
                 .unwrap(),
         );
-        let id = sub_id_of(&unwrap_batch(success_response), "ok");
+        let id = sub_id_of(&unwrap_batch(success_response), OpSlot(0));
         (response, id)
     }
 
@@ -327,6 +341,7 @@ async fn crit5_acl_authorized_table_still_delivers() {
     // Positive control: the ACL fix must NOT break legitimate subscriptions.
     // Alice CAN read `messages` — events must flow as before.
     let shamir = make_db_one_repo_split_acl("app", "main").await;
+    let (dict, scope) = repo_scope_dict(&shamir, "app", "main", &["_id", "thread_id"]).await;
     let handler = ShamirDbHandler::new(shamir.clone());
     let alice = user_session();
 
@@ -337,6 +352,7 @@ async fn crit5_acl_authorized_table_still_delivers() {
     let sub_op = Subscribe::table(TableRef::with_repo("main", "messages")).build();
     let mut sb = Batch::new();
     sb.id(1);
+    sb.scopes([scope.clone()]);
     sb.subscribe("m", sub_op);
     let request = execute_built("app", sb.build());
     let resp = unwrap_batch(decode(
@@ -346,17 +362,20 @@ async fn crit5_acl_authorized_table_still_delivers() {
             .await
             .unwrap(),
     ));
-    let sub_id = sub_id_of(&resp, "m");
+    let sub_id = sub_id_of(&resp, OpSlot(0));
 
     settle().await;
 
     // Alice inserts into `messages` (she has read+write via open mode).
     let mut wb = Batch::new();
     wb.id(2);
-    wb.insert(
+    wb.scopes([scope.clone()]);
+    wb.try_insert(
         "ins",
         insert("messages").row(doc! { "_id" => "ok", "thread_id" => 1 }),
-    );
+        dict.as_ref(),
+    )
+    .unwrap();
     let _ = handler
         .handle(&alice, &encode(&execute_built("app", wb.build())), &conn)
         .await
@@ -388,6 +407,7 @@ async fn crit5_mixed_subscription_with_a_denied_source_is_refused_whole() {
     let sub_op = Subscribe::sources(vec![src_msgs, src_secrets]).build();
     let mut sb = Batch::new();
     sb.id(1);
+    sb.scopes([scope.clone()]);
     sb.subscribe("m", sub_op);
     let request = execute_built("app", sb.build());
     let resp = decode(
@@ -412,14 +432,19 @@ async fn crit5_mixed_subscription_with_a_denied_source_is_refused_whole() {
     let sys = system_session();
     let mut wb = Batch::new();
     wb.id(2);
-    wb.insert(
+    wb.scopes([scope.clone()]);
+    wb.try_insert(
         "ins_msgs",
         insert("messages").row(doc! { "_id" => "pub1", "thread_id" => 1 }),
-    );
-    wb.insert(
+        dict.as_ref(),
+    )
+    .unwrap();
+    wb.try_insert(
         "ins_secrets",
         insert("secrets").row(doc! { "_id" => "priv1", "payload" => "LEAK" }),
-    );
+        dict.as_ref(),
+    )
+    .unwrap();
     let _ = handler
         .handle(&sys, &encode(&execute_built("app", wb.build())), &conn)
         .await
