@@ -1,17 +1,24 @@
 use shamir_collections::TMap;
 use shamir_types::access::{Action, ResourcePath};
-use shamir_types::mpack;
 use shamir_types::types::value::QueryValue;
 
-use crate::admin::{ReplDirection, ReplMode, SubAction};
+use crate::admin::{
+    ActivityKind, ActivityScope, AlterSubscriptionOp, BackupStatusOp, CallOp, CancelBackupOp,
+    CancelExportOp, CreateDbOp, CreatePublicationOp, CreateReplicationProfileOp,
+    CreateSubscriptionOp, CreateUserOp, DescribeTableOp, DropPublicationOp,
+    DropReplicationProfileOp, DropSubscriptionOp, ExportStatusOp, GetBufferConfigOp,
+    ListActivityReq, ListOp, ListPublicationsOp, ListSubscriptionsOp, MigrationStatusOp,
+    ReplDirection, ReplMode, ReplScope, ReplStream, ReplicationStatusOp, StartBackupOp,
+    StartExportOp, SubAction,
+};
+use crate::auth::SecretString;
 use crate::batch::{BatchLimits, BatchOp, BatchRequest, ForEachOp, QueryEntry, SubBatchOp};
 use crate::filter::{Filter, FilterValue};
-use crate::read::{BindingSlot, FieldId, FieldTarget, IdPath, OpSlot};
+use crate::read::{BindingSlot, FieldId, FieldTarget, IdPath, OpSlot, Pagination, ReadQuery};
+use crate::read::{Select, Temporal};
 use crate::wire::codec::{wire_decode, wire_encode};
 use crate::write::InsertOp;
 use crate::TableRef;
-
-use super::batch_types_tests::roundtrip_op;
 
 fn typed_roundtrip(op: BatchOp) -> BatchOp {
     let bytes = wire_encode(&op).unwrap();
@@ -25,6 +32,21 @@ fn filter_on(field: u64, value: i64) -> Filter {
         field: FieldTarget::Source(IdPath::new(vec![FieldId::new(field).unwrap()]).unwrap()),
         value: FilterValue::Int(value),
     }
+}
+
+fn typed_read(from: TableRef) -> BatchOp {
+    BatchOp::Read(ReadQuery {
+        from,
+        select: Select::all(),
+        r#where: None,
+        group_by: None,
+        order_by: None,
+        pagination: Pagination::default(),
+        count_total: false,
+        temporal: Temporal::Latest,
+        with_version: false,
+        explain: false,
+    })
 }
 
 fn typed_insert() -> BatchOp {
@@ -77,7 +99,7 @@ fn single_query_batch(slot: OpSlot, inner: BatchOp) -> BatchRequest {
 
 #[test]
 fn is_write_read_is_false() {
-    let op = roundtrip_op(mpack!({"from": "users"}));
+    let op = typed_roundtrip(typed_read(TableRef::new("users")));
     assert!(matches!(op, BatchOp::Read(_)));
     assert!(!op.is_write());
 }
@@ -119,7 +141,7 @@ fn is_write_delete_is_true() {
 
 #[test]
 fn required_access_read_is_read_action() {
-    let op = roundtrip_op(mpack!({"from": "users"}));
+    let op = typed_roundtrip(typed_read(TableRef::new("users")));
     assert!(matches!(op, BatchOp::Read(_)));
     let (action, path) = op.required_access("mydb").expect("Read has a table_ref");
     assert_eq!(action, Action::Read);
@@ -238,7 +260,7 @@ fn required_access_honors_explicit_repo() {
     // ResourcePath::Table must carry the explicit repo/store, not the
     // "main" default repo used by the bare string shorthand in the
     // other tests above.
-    let op = roundtrip_op(mpack!({"from": ["sales", "orders"]}));
+    let op = typed_roundtrip(typed_read(TableRef::with_repo("sales", "orders")));
     let (action, path) = op.required_access("mydb").expect("Read has a table_ref");
     assert_eq!(action, Action::Read);
     assert_eq!(path, ResourcePath::table("mydb", "sales", "orders"));
@@ -249,7 +271,10 @@ fn required_access_none_for_admin_ops() {
     // Admin/DDL ops carry no table_ref() and are authorized separately in
     // execute_admin — required_access must return None for them, matching
     // table_ref()'s own None.
-    let op = roundtrip_op(mpack!({"create_db": "newdb"}));
+    let op = typed_roundtrip(BatchOp::CreateDb(CreateDbOp {
+        create_db: "newdb".to_string(),
+        if_not_exists: false,
+    }));
     assert!(op.table_ref().is_none());
     assert!(op.required_access("mydb").is_none());
 }
@@ -271,14 +296,23 @@ fn required_access_none_for_batch_and_subscribe() {
 
 #[test]
 fn is_write_create_user_is_true() {
-    let op = roundtrip_op(mpack!({"create_user": "alice", "password": "s3cr3t"}));
+    let op = typed_roundtrip(BatchOp::CreateUser(CreateUserOp {
+        create_user: "alice".to_string(),
+        password: SecretString::from("s3cr3t"),
+        roles: Vec::new(),
+        database: None,
+        hmac: None,
+    }));
     assert!(matches!(op, BatchOp::CreateUser(_)));
     assert!(op.is_write());
 }
 
 #[test]
 fn is_write_describe_table_is_false() {
-    let op = roundtrip_op(mpack!({"describe_table": "users", "repo": "main"}));
+    let op = typed_roundtrip(BatchOp::DescribeTable(DescribeTableOp {
+        describe_table: "users".to_string(),
+        repo: "main".to_string(),
+    }));
     assert!(matches!(op, BatchOp::DescribeTable(_)));
     assert!(!op.is_write());
 }
@@ -287,7 +321,11 @@ fn is_write_describe_table_is_false() {
 fn is_write_call_is_true() {
     // WASM stored-procedure invocation is conservatively a write: a host
     // function may mutate state.
-    let op = roundtrip_op(mpack!({"call": "my_proc", "repo": "main"}));
+    let op = typed_roundtrip(BatchOp::Call(CallOp {
+        call: "my_proc".to_string(),
+        params: Vec::new(),
+        repo: "main".to_string(),
+    }));
     assert!(matches!(op, BatchOp::Call(_)));
     assert!(op.is_write());
 }
@@ -295,22 +333,27 @@ fn is_write_call_is_true() {
 #[test]
 fn is_write_read_only_admin_introspection_is_false() {
     // Spot-check the read-only admin/introspection variants.
-    let list = roundtrip_op(mpack!({"list": "databases"}));
+    let list = typed_roundtrip(BatchOp::List(ListOp::Databases));
     assert!(matches!(list, BatchOp::List(_)));
     assert!(!list.is_write());
 
-    let get_buf = roundtrip_op(mpack!({"get_buffer_config": "users", "repo": "main"}));
+    let get_buf = typed_roundtrip(BatchOp::GetBufferConfig(GetBufferConfigOp {
+        get_buffer_config: "users".to_string(),
+        repo: "main".to_string(),
+    }));
     assert!(matches!(get_buf, BatchOp::GetBufferConfig(_)));
     assert!(!get_buf.is_write());
 
-    let mig_status = roundtrip_op(mpack!({"migration_status": "m1"}));
+    let mig_status = typed_roundtrip(BatchOp::MigrationStatus(MigrationStatusOp {
+        migration_status: "m1".to_string(),
+    }));
     assert!(matches!(mig_status, BatchOp::MigrationStatus(_)));
     assert!(!mig_status.is_write());
 }
 
 #[test]
 fn is_write_subbatch_with_only_reads_is_false() {
-    let inner_read = roundtrip_op(mpack!({"from": "users"}));
+    let inner_read = typed_read(TableRef::new("users"));
     let sub = SubBatchOp {
         batch: single_query_batch(OpSlot(1), inner_read),
         bind: TMap::<BindingSlot, FilterValue>::default(),
@@ -324,7 +367,7 @@ fn is_write_subbatch_with_only_reads_is_false() {
 
 #[test]
 fn is_write_subbatch_with_read_and_insert_is_true() {
-    let inner_read = roundtrip_op(mpack!({"from": "users"}));
+    let inner_read = typed_read(TableRef::new("users"));
     let inner_insert = typed_insert();
     let mut queries: TMap<OpSlot, QueryEntry> = TMap::default();
     queries.insert(
@@ -404,7 +447,7 @@ fn is_write_nested_subbatch_depth_2_is_true() {
 
 #[test]
 fn is_write_for_each_with_only_reads_is_false() {
-    let inner_read = roundtrip_op(mpack!({"from": "users"}));
+    let inner_read = typed_read(TableRef::new("users"));
     let fe = BatchOp::ForEach(ForEachOp {
         over: FilterValue::Array(vec![]),
         bind_row: BindingSlot(0),
@@ -484,22 +527,31 @@ fn required_access_none_for_for_each() {
 
 #[test]
 fn create_replication_profile_serde_and_classify() {
-    let op = roundtrip_op(mpack!({
-        "create_replication_profile": "cluster",
-        "streams": [
-            {
-                "scope": {"db": "app", "repo": "main", "table": "users"},
-                "direction": "pull",
-                "mode": "read_only"
-            },
-            {
-                // db-only scope — repo/table omitted.
-                "scope": {"db": "system"},
-                "direction": "both",
-                "mode": "read_write"
-            }
-        ]
-    }));
+    let op = typed_roundtrip(BatchOp::CreateReplicationProfile(
+        CreateReplicationProfileOp {
+            create_replication_profile: "cluster".to_string(),
+            streams: vec![
+                ReplStream {
+                    scope: ReplScope {
+                        db: "app".to_string(),
+                        repo: Some("main".to_string()),
+                        table: Some("users".to_string()),
+                    },
+                    direction: ReplDirection::Pull,
+                    mode: ReplMode::ReadOnly,
+                },
+                ReplStream {
+                    scope: ReplScope {
+                        db: "system".to_string(),
+                        repo: None,
+                        table: None,
+                    },
+                    direction: ReplDirection::Both,
+                    mode: ReplMode::ReadWrite,
+                },
+            ],
+        },
+    ));
     match &op {
         BatchOp::CreateReplicationProfile(c) => {
             assert_eq!(c.create_replication_profile, "cluster");
@@ -528,7 +580,10 @@ fn create_replication_profile_serde_and_classify() {
 
 #[test]
 fn drop_replication_profile_serde_and_classify() {
-    let op = roundtrip_op(mpack!({"drop_replication_profile": "cluster"}));
+    let op = typed_roundtrip(BatchOp::DropReplicationProfile(DropReplicationProfileOp {
+        drop_replication_profile: "cluster".to_string(),
+        hmac: None,
+    }));
     match &op {
         BatchOp::DropReplicationProfile(d) => {
             assert_eq!(d.drop_replication_profile, "cluster");
@@ -541,12 +596,20 @@ fn drop_replication_profile_serde_and_classify() {
 
 #[test]
 fn create_publication_serde_and_classify() {
-    let op = roundtrip_op(mpack!({
-        "create_publication": "pub_app",
-        "scopes": [
-            {"db": "app", "repo": "main"},
-            {"db": "system", "repo": "system", "table": "users"}
-        ]
+    let op = typed_roundtrip(BatchOp::CreatePublication(CreatePublicationOp {
+        create_publication: "pub_app".to_string(),
+        scopes: vec![
+            ReplScope {
+                db: "app".to_string(),
+                repo: Some("main".to_string()),
+                table: None,
+            },
+            ReplScope {
+                db: "system".to_string(),
+                repo: Some("system".to_string()),
+                table: Some("users".to_string()),
+            },
+        ],
     }));
     match &op {
         BatchOp::CreatePublication(c) => {
@@ -566,7 +629,10 @@ fn create_publication_serde_and_classify() {
 
 #[test]
 fn drop_publication_serde_and_classify() {
-    let op = roundtrip_op(mpack!({"drop_publication": "pub_app"}));
+    let op = typed_roundtrip(BatchOp::DropPublication(DropPublicationOp {
+        drop_publication: "pub_app".to_string(),
+        hmac: None,
+    }));
     match &op {
         BatchOp::DropPublication(d) => assert_eq!(d.drop_publication, "pub_app"),
         _ => panic!("expected DropPublication"),
@@ -577,11 +643,12 @@ fn drop_publication_serde_and_classify() {
 
 #[test]
 fn create_subscription_serde_and_classify() {
-    let op = roundtrip_op(mpack!({
-        "create_subscription": "sub1",
-        "upstream": "tls://leader.cluster:7432",
-        "publication": "pub_app",
-        "profile": "cluster"
+    let op = typed_roundtrip(BatchOp::CreateSubscription(CreateSubscriptionOp {
+        create_subscription: "sub1".to_string(),
+        upstream: "tls://leader.cluster:7432".to_string(),
+        publication: "pub_app".to_string(),
+        profile: "cluster".to_string(),
+        paused: false,
     }));
     match &op {
         BatchOp::CreateSubscription(c) => {
@@ -598,7 +665,10 @@ fn create_subscription_serde_and_classify() {
 
 #[test]
 fn drop_subscription_serde_and_classify() {
-    let op = roundtrip_op(mpack!({"drop_subscription": "sub1"}));
+    let op = typed_roundtrip(BatchOp::DropSubscription(DropSubscriptionOp {
+        drop_subscription: "sub1".to_string(),
+        hmac: None,
+    }));
     match &op {
         BatchOp::DropSubscription(d) => assert_eq!(d.drop_subscription, "sub1"),
         _ => panic!("expected DropSubscription"),
@@ -609,9 +679,9 @@ fn drop_subscription_serde_and_classify() {
 
 #[test]
 fn alter_subscription_pause_serde_and_classify() {
-    let op = roundtrip_op(mpack!({
-        "alter_subscription": "sub1",
-        "action": "pause"
+    let op = typed_roundtrip(BatchOp::AlterSubscription(AlterSubscriptionOp {
+        alter_subscription: "sub1".to_string(),
+        action: SubAction::Pause,
     }));
     match &op {
         BatchOp::AlterSubscription(a) => {
@@ -626,9 +696,9 @@ fn alter_subscription_pause_serde_and_classify() {
 
 #[test]
 fn alter_subscription_set_profile_roundtrips_payload() {
-    let op = roundtrip_op(mpack!({
-        "alter_subscription": "sub2",
-        "action": {"set_profile": "edge"}
+    let op = typed_roundtrip(BatchOp::AlterSubscription(AlterSubscriptionOp {
+        alter_subscription: "sub2".to_string(),
+        action: SubAction::SetProfile("edge".to_string()),
     }));
     match &op {
         BatchOp::AlterSubscription(a) => {
@@ -643,9 +713,9 @@ fn alter_subscription_set_profile_roundtrips_payload() {
 
 #[test]
 fn alter_subscription_resume_roundtrips_payload() {
-    let op = roundtrip_op(mpack!({
-        "alter_subscription": "sub3",
-        "action": "resume"
+    let op = typed_roundtrip(BatchOp::AlterSubscription(AlterSubscriptionOp {
+        alter_subscription: "sub3".to_string(),
+        action: SubAction::Resume,
     }));
     match &op {
         BatchOp::AlterSubscription(a) => assert_eq!(a.action, SubAction::Resume),
@@ -655,7 +725,9 @@ fn alter_subscription_resume_roundtrips_payload() {
 
 #[test]
 fn list_publications_serde_and_classify() {
-    let op = roundtrip_op(mpack!({"list_publications": true}));
+    let op = typed_roundtrip(BatchOp::ListPublications(ListPublicationsOp {
+        list_publications: true,
+    }));
     assert!(matches!(op, BatchOp::ListPublications(_)));
     assert!(op.is_admin());
     assert!(
@@ -666,7 +738,9 @@ fn list_publications_serde_and_classify() {
 
 #[test]
 fn list_subscriptions_serde_and_classify() {
-    let op = roundtrip_op(mpack!({"list_subscriptions": true}));
+    let op = typed_roundtrip(BatchOp::ListSubscriptions(ListSubscriptionsOp {
+        list_subscriptions: true,
+    }));
     assert!(matches!(op, BatchOp::ListSubscriptions(_)));
     assert!(op.is_admin());
     assert!(!op.is_write());
@@ -674,7 +748,9 @@ fn list_subscriptions_serde_and_classify() {
 
 #[test]
 fn replication_status_serde_and_classify() {
-    let op = roundtrip_op(mpack!({"replication_status": true}));
+    let op = typed_roundtrip(BatchOp::ReplicationStatus(ReplicationStatusOp {
+        replication_status: true,
+    }));
     assert!(matches!(op, BatchOp::ReplicationStatus(_)));
     assert!(op.is_admin());
     assert!(
@@ -727,10 +803,20 @@ fn repl_nested_enums_wire_shape() {
 /// those defaults.
 #[test]
 fn repl_stream_defaults_to_pull_readonly() {
-    let op = roundtrip_op(mpack!({
-        "create_replication_profile": "defaults",
-        "streams": [{"scope": {"db": "app"}}]
-    }));
+    let op = typed_roundtrip(BatchOp::CreateReplicationProfile(
+        CreateReplicationProfileOp {
+            create_replication_profile: "defaults".to_string(),
+            streams: vec![ReplStream {
+                scope: ReplScope {
+                    db: "app".to_string(),
+                    repo: None,
+                    table: None,
+                },
+                direction: ReplDirection::default(),
+                mode: ReplMode::default(),
+            }],
+        },
+    ));
     match &op {
         BatchOp::CreateReplicationProfile(c) => {
             let s = &c.streams[0];
@@ -752,22 +838,26 @@ fn repl_stream_defaults_to_pull_readonly() {
 
 #[test]
 fn backup_ops_are_admin_and_node_local() {
-    let start = roundtrip_op(mpack!({
-        "start_backup": true,
-        "to": "/backups/snap-1"
+    let start = typed_roundtrip(BatchOp::StartBackup(StartBackupOp {
+        start_backup: true,
+        to: "/backups/snap-1".to_string(),
     }));
     assert!(matches!(start, BatchOp::StartBackup(_)));
     assert!(start.is_admin());
     assert!(start.is_write());
     assert_eq!(start.required_access("mydb"), None);
 
-    let status = roundtrip_op(mpack!({"backup_status": true}));
+    let status = typed_roundtrip(BatchOp::BackupStatus(BackupStatusOp {
+        backup_status: true,
+    }));
     assert!(matches!(status, BatchOp::BackupStatus(_)));
     assert!(status.is_admin());
     assert!(!status.is_write());
     assert_eq!(status.required_access("mydb"), None);
 
-    let cancel = roundtrip_op(mpack!({"cancel_backup": true}));
+    let cancel = typed_roundtrip(BatchOp::CancelBackup(CancelBackupOp {
+        cancel_backup: true,
+    }));
     assert!(matches!(cancel, BatchOp::CancelBackup(_)));
     assert!(cancel.is_admin());
     assert!(cancel.is_write());
@@ -786,10 +876,11 @@ fn backup_ops_are_admin_and_node_local() {
 
 #[test]
 fn list_activity_serde_and_classify() {
-    let op = roundtrip_op(mpack!({
-        "list_activity": true,
-        "scope": "all",
-        "kind": "sessions"
+    let op = typed_roundtrip(BatchOp::ListActivity(ListActivityReq {
+        scope: ActivityScope::All,
+        kind: ActivityKind::Sessions,
+        limit: None,
+        continuation: None,
     }));
     match &op {
         BatchOp::ListActivity(request) => {
@@ -808,16 +899,20 @@ fn list_activity_serde_and_classify() {
 
 #[test]
 fn activity_name_vocabulary_is_pinned() {
-    let read = roundtrip_op(mpack!({"from": "users"}));
+    let read = typed_roundtrip(typed_read(TableRef::new("users")));
     assert_eq!(read.activity_name(), "read");
     let typed = typed_insert();
     assert_eq!(typed.activity_name(), "write");
     for wire in [typed_update(), typed_set(), typed_delete()] {
         assert_eq!(typed_roundtrip(wire).activity_name(), "write");
     }
-    let migrate = roundtrip_op(mpack!({"migration_status": ""}));
+    let migrate = typed_roundtrip(BatchOp::MigrationStatus(MigrationStatusOp {
+        migration_status: String::new(),
+    }));
     assert_eq!(migrate.activity_name(), "admin:migration_status");
-    let backup = roundtrip_op(mpack!({"backup_status": true}));
+    let backup = typed_roundtrip(BatchOp::BackupStatus(BackupStatusOp {
+        backup_status: true,
+    }));
     assert_eq!(backup.activity_name(), "admin:backup_status");
 }
 
@@ -834,12 +929,13 @@ fn activity_name_vocabulary_is_pinned() {
 
 #[test]
 fn export_ops_are_admin_and_node_local() {
-    let start = roundtrip_op(mpack!({
-        "start_export": true,
-        "database": "appdb",
-        "repo": "main",
-        "schema_only": true,
-        "include_artifacts": true
+    let start = typed_roundtrip(BatchOp::StartExport(StartExportOp {
+        start_export: true,
+        database: "appdb".to_string(),
+        repo: Some("main".to_string()),
+        table: None,
+        schema_only: true,
+        include_artifacts: true,
     }));
     let BatchOp::StartExport(op) = &start else {
         panic!("expected StartExport, got {start:?}");
@@ -853,13 +949,17 @@ fn export_ops_are_admin_and_node_local() {
     assert!(start.is_write());
     assert_eq!(start.required_access("appdb"), None);
 
-    let status = roundtrip_op(mpack!({"export_status": true}));
+    let status = typed_roundtrip(BatchOp::ExportStatus(ExportStatusOp {
+        export_status: true,
+    }));
     assert!(matches!(status, BatchOp::ExportStatus(_)));
     assert!(status.is_admin());
     assert!(!status.is_write());
     assert_eq!(status.required_access("appdb"), None);
 
-    let cancel = roundtrip_op(mpack!({"cancel_export": true}));
+    let cancel = typed_roundtrip(BatchOp::CancelExport(CancelExportOp {
+        cancel_export: true,
+    }));
     assert!(matches!(cancel, BatchOp::CancelExport(_)));
     assert!(cancel.is_admin());
     assert!(cancel.is_write());

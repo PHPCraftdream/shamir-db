@@ -15,13 +15,10 @@ use crate::filter::FilterValue;
 use crate::read::{BindingSlot, OpSlot, ReadQuery};
 use crate::wire::codec::{wire_decode, wire_encode};
 
-fn from_qv<T: serde::de::DeserializeOwned>(qv: QueryValue) -> T {
-    let bytes = rmp_serde::to_vec_named(&qv).unwrap();
-    rmp_serde::from_slice(&bytes).unwrap()
-}
-
-fn to_qv<T: serde::Serialize>(v: &T) -> QueryValue {
-    let bytes = rmp_serde::to_vec_named(v).unwrap();
+/// Serialize through the numeric wire codec, then decode the raw map into
+/// a `QueryValue` whose integer keys surface as decimal text.
+fn numeric_qv<T: serde::Serialize>(v: &T) -> QueryValue {
+    let bytes = wire_encode(v).unwrap();
     rmp_serde::from_slice(&bytes).unwrap()
 }
 
@@ -46,16 +43,8 @@ fn assert_named_batch_request_refused(qv: QueryValue) {
     assert!(decoded.is_err(), "named-form BatchRequest must refuse");
 }
 
-pub(super) fn roundtrip_op(qv: QueryValue) -> BatchOp {
-    let op: BatchOp = from_qv(qv);
-    let bytes = wire_encode(&op).unwrap();
-    let op2: BatchOp = wire_decode(&bytes).unwrap();
-    assert_eq!(op, op2);
-    op
-}
-
 /// Numeric-wire round-trip of a hand-built op. Named mode is retired, so
-/// the shared named-decode helper [`roundtrip_op`] cannot decode here.
+/// the shared named-decode helper cannot decode here.
 fn roundtrip_op_typed(op: BatchOp) -> BatchOp {
     let bytes = wire_encode(&op).unwrap();
     let back: BatchOp = wire_decode(&bytes).unwrap();
@@ -774,7 +763,7 @@ fn chown_function_serde() {
 #[test]
 fn batch_request_interner_epochs_omitted_when_empty() {
     let req = base_batch_request(1);
-    let qv = to_qv(&req);
+    let qv = numeric_qv(&req);
     assert!(
         numeric_member(&qv, 11).is_none(),
         "empty interner_epochs must be omitted (member 11 tombstoned): {qv:?}"
@@ -792,7 +781,7 @@ fn batch_request_interner_epochs_tombstone_refused() {
     epochs.insert("repo_b".to_string(), 42u64);
     let mut req = base_batch_request(1);
     req.interner_epochs = epochs;
-    let qv = to_qv(&req);
+    let qv = numeric_qv(&req);
     assert!(
         numeric_member(&qv, 11).is_none(),
         "member 11 interner_epochs is tombstoned: never emitted: {qv:?}"
@@ -811,7 +800,7 @@ fn batch_request_interner_epochs_tombstone_refused() {
     );
 
     // Named mode is retired: the named-form request DTO refuses.
-    assert_named_batch_request_refused(to_qv(&req));
+    assert_named_batch_request_refused(numeric_qv(&req));
 }
 
 #[test]
@@ -833,12 +822,13 @@ fn batch_response_interner_delta_omitted_when_empty() {
         transaction: None,
         interner_delta: TMap::default(),
     };
-    let qv = to_qv(&resp);
+    let qv = numeric_qv(&resp);
     assert!(
         numeric_member(&qv, 6).is_none(),
         "tombstoned member 6 interner_delta must be omitted when empty: {qv:?}"
     );
-    let back: BatchResponse = from_qv(qv);
+    let bytes = wire_encode(&resp).unwrap();
+    let back: BatchResponse = wire_decode(&bytes).unwrap();
     assert_eq!(resp, back);
 }
 
@@ -864,7 +854,7 @@ fn batch_response_interner_delta_tombstone_refused() {
         transaction: None,
         interner_delta: delta,
     };
-    let qv = to_qv(&resp);
+    let qv = numeric_qv(&resp);
     assert!(
         numeric_member(&qv, 6).is_none(),
         "member 6 interner_delta is tombstoned: never emitted: {qv:?}"
