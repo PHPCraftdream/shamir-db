@@ -29,7 +29,15 @@ async fn stage_applied(db: &ShamirDb, name: &str) -> (DatabaseIdentity, [u8; 32]
     let metadata = migration.metadata.clone();
     let digest = checksum(&migration);
     let generation = store
-        .acquire_schema_migration_fence(identity, 0, metadata.clone(), migration, false, &context())
+        .acquire_schema_migration_fence(
+            identity,
+            0,
+            metadata.clone(),
+            checksum(&migration),
+            migration,
+            false,
+            &context(),
+        )
         .await
         .unwrap();
     for step in [
@@ -167,7 +175,15 @@ async fn status_with_an_owned_fence_reports_the_in_flight_owner() {
     let migration = body("alpha-001", 1);
     let metadata = migration.metadata.clone();
     store
-        .acquire_schema_migration_fence(identity, 0, metadata, migration, false, &context())
+        .acquire_schema_migration_fence(
+            identity,
+            0,
+            metadata,
+            checksum(&migration),
+            migration,
+            false,
+            &context(),
+        )
         .await
         .unwrap();
 
@@ -197,7 +213,15 @@ async fn status_in_doubt_reports_the_pending_operation() {
     let metadata = migration.metadata.clone();
     let digest = checksum(&migration);
     let generation = store
-        .acquire_schema_migration_fence(identity, 0, metadata.clone(), migration, false, &context())
+        .acquire_schema_migration_fence(
+            identity,
+            0,
+            metadata.clone(),
+            checksum(&migration),
+            migration,
+            false,
+            &context(),
+        )
         .await
         .unwrap();
     store
@@ -230,8 +254,10 @@ async fn status_refuses_a_journal_whose_stored_body_no_longer_matches_its_checks
     let (identity, _digest) = stage_applied(&db, "testdb").await;
 
     // Corrupt ONLY the stored body of the started event: the journal reader
-    // validates every row's body against its recorded checksum, so a tampered
-    // body is refused as an integrity failure before any status is built.
+    // validates every row's body/metadata identity, so tampered metadata is
+    // refused as an integrity failure before any status is built (the
+    // canonical checksum itself is verified at the migration boundary over
+    // the pinned dictionaries).
     let table = db
         .system_store()
         .system_repo()
@@ -251,11 +277,7 @@ async fn status_refuses_a_journal_whose_stored_body_no_longer_matches_its_checks
     let mut event: crate::shamir_db::system_store::JournalEvent =
         rmp_serde::from_slice(&payload).unwrap();
     if let Some(body) = event.body.as_mut() {
-        let extra = shamir_query_builder::ddl::create_table("unplanned_items").build();
-        body.operations.push(
-            shamir_query_types::admin::types::schema_migration::SchemaMigrationOp::try_from(extra)
-                .expect("typed create-table operation is admitted"),
-        );
+        body.metadata.ordinal = body.metadata.ordinal.wrapping_add(1);
     }
     if let QueryValue::Map(fields) = &mut envelope {
         fields.insert(
@@ -278,9 +300,7 @@ async fn status_refuses_a_journal_whose_stored_body_no_longer_matches_its_checks
         "{error}"
     );
     assert!(
-        error
-            .to_string()
-            .contains("body metadata/checksum mismatch"),
+        error.to_string().contains("body metadata mismatch"),
         "{error}"
     );
 }

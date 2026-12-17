@@ -18,11 +18,12 @@
 //! `operation_kind_and_target`) are shared with `apply.rs`.
 
 use shamir_collections::TFxSet;
+use shamir_query_types::admin::types::schema_migration::canonical::MigrationDictionaries;
 use shamir_query_types::admin::types::schema_migration::{
-    canonical_body_checksum, SchemaMigrationBody, SchemaMigrationOp, SchemaMigrationOperationKind,
-    SchemaMigrationPlanRequest, SchemaMigrationPlanResult, SchemaMigrationPlannedOperation,
-    SchemaMigrationPredecessor, SchemaMigrationRecoveryAdvice, SchemaMigrationSubmission,
-    SchemaMigrationWarning,
+    canonical_body_checksum_with, SchemaMigrationBody, SchemaMigrationOp,
+    SchemaMigrationOperationKind, SchemaMigrationPlanRequest, SchemaMigrationPlanResult,
+    SchemaMigrationPlannedOperation, SchemaMigrationPredecessor, SchemaMigrationRecoveryAdvice,
+    SchemaMigrationSubmission, SchemaMigrationWarning,
 };
 
 use crate::access::{Action, ResourcePath};
@@ -31,6 +32,7 @@ use crate::query::read::{QueryRecord, QueryResult};
 use crate::shamir_db::system_store::{DatabaseIdentity, MigrationHistory};
 
 use super::super::admin_dispatch::ShamirAdminExecutor;
+use super::super::dictionaries::{live_dictionaries, submissions_repos};
 use super::function_family::admission::{
     is_function_family, preflight_checks, preflight_dependencies, validate_binding_scope,
 };
@@ -120,7 +122,11 @@ pub(in crate::shamir_db::execute) async fn plan_application_schema(
             ),
         ));
     }
-    let next = validate_submissions(&history, request, predecessor.ordinal)?;
+    // One pin set over every submitted body's repos: each operation
+    // resolves through its own repo's LIVE dictionary (field-id wire §11).
+    let repos = submissions_repos(&request.migrations);
+    let dictionaries = live_dictionaries(&executor.shamir, &executor.db_name, &repos).await;
+    let next = validate_submissions(&history, request, predecessor.ordinal, &dictionaries)?;
     for operation in &next.operations {
         validate_binding_scope(&executor.db_name, operation)?;
     }
@@ -155,6 +161,7 @@ fn validate_submissions<'a>(
     history: &MigrationHistory,
     request: &'a SchemaMigrationPlanRequest,
     last_applied_ordinal: u64,
+    dictionaries: &MigrationDictionaries,
 ) -> Result<&'a SchemaMigrationSubmission, BatchError> {
     let mut expected_ordinal = last_applied_ordinal.checked_add(1).ok_or_else(|| {
         coded(
@@ -171,12 +178,13 @@ fn validate_submissions<'a>(
             message: error.to_string(),
             code: None,
         })?;
-        let recomputed =
-            canonical_body_checksum(&body).map_err(|error| BatchError::QueryError {
+        let recomputed = canonical_body_checksum_with(body, dictionaries).map_err(|error| {
+            BatchError::QueryError {
                 alias: String::new(),
                 message: error.to_string(),
                 code: None,
-            })?;
+            }
+        })?;
         if recomputed != submission.checksum {
             return Err(coded(
                 "schema_migration_checksum_mismatch",

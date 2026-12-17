@@ -24,7 +24,7 @@ use crate::shamir_db::system_store::store::{
 use crate::shamir_db::system_store::SystemStore;
 use crate::{DbError, DbResult};
 use shamir_query_types::admin::types::schema_migration::{
-    canonical_body_checksum, SchemaMigrationBody, SchemaMigrationMetadata,
+    SchemaMigrationBody, SchemaMigrationMetadata,
 };
 
 /// Record kind proven by a `record_key` routing prefix, never `record_type`.
@@ -268,6 +268,7 @@ impl SystemStore {
         expected_generation: u64,
         metadata: SchemaMigrationMetadata,
         body: SchemaMigrationBody,
+        checksum: [u8; 32],
         recovery: bool,
         context: &SchemaMigrationContext,
     ) -> DbResult<u64> {
@@ -275,6 +276,7 @@ impl SystemStore {
             (identity, expected_generation),
             metadata,
             body,
+            checksum,
             recovery,
             context,
             &mut |_| {},
@@ -286,6 +288,7 @@ impl SystemStore {
         (identity, expected_generation): (DatabaseIdentity, u64),
         metadata: SchemaMigrationMetadata,
         body: SchemaMigrationBody,
+        checksum: [u8; 32],
         recovery: bool,
         context: &SchemaMigrationContext,
         observe_commit: &mut (dyn FnMut(Option<u64>) + Send),
@@ -294,8 +297,9 @@ impl SystemStore {
         let _admin = self.schema_migration_admin_lock().await;
         self.flush_journal_tail().await?;
         let history = self.read_schema_migration_history(identity).await?;
-        let checksum = canonical_body_checksum(&body)
-            .map_err(|error| DbError::Validation(format!("invalid migration body: {error}")))?;
+        // The boundary (apply admission) computed this checksum over the
+        // operations' pinned dictionaries; the journal persists it verbatim
+        // (field-id wire §11: no catalogue/journal checksum rewrite).
         body.validate()
             .map_err(|error| DbError::Validation(error.to_string()))?;
         if body.metadata != metadata {

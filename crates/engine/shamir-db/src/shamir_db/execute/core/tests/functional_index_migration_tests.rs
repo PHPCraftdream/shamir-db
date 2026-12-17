@@ -26,8 +26,11 @@ use shamir_query_builder::{
     application_schema_plan, apply_application_schema_migration, ddl, doc, filter::computed,
     write::insert, FilterValue, Query, SchemaMigration,
 };
+use shamir_query_types::admin::types::schema_migration::canonical::{
+    canonical_body_checksum_with, MigrationDictionaries, PinnedFieldDictionary,
+};
 use shamir_query_types::admin::types::schema_migration::{
-    canonical_body_checksum, SchemaMigrationApplyRequest, SchemaMigrationBody, SchemaMigrationOp,
+    SchemaMigrationApplyRequest, SchemaMigrationBody, SchemaMigrationOp,
     SchemaMigrationPlanRequest, SchemaMigrationPredecessor, SchemaMigrationSubmission,
     SchemaMigrationTarget,
 };
@@ -37,6 +40,7 @@ use shamir_query_types::read::OpSlot;
 
 use super::super::admin_dispatch::ShamirAdminExecutor;
 use super::dict_scope::{field_scope, RepoScope};
+use shamir_query_builder::dict::FieldResolver;
 
 /// Hard cap on every await in these tests (nextest's own kill is 180s; a
 /// handler that never settles fails the test well before that).
@@ -65,6 +69,11 @@ const ARGS_NOT_ADMITTED: &str =
 /// length directly and sends everything else to the user-scalar arm
 /// (`resolver.get(bare_name)` misses library-qualified registrations).
 const UNBUILDABLE_OPS: [&str; 4] = ["substring", "mod", "coalesce", "concat"];
+
+/// The fields the fixture publishes in the repo's live dictionary; the
+/// server-side pinned dictionary and the builder-side reverse dictionary
+/// must agree on exactly these pairs.
+const FIELDS: [&str; 4] = ["name", "loud", "pad", "label"];
 
 // ── private harness (the contract-suite helpers are not visible here) ─────
 
@@ -139,8 +148,24 @@ async fn target_of(db: &ShamirDb) -> SchemaMigrationTarget {
     }
 }
 
-fn checksum(body: &SchemaMigrationBody) -> [u8; 32] {
-    canonical_body_checksum(body).expect("test migration body canonicalizes")
+/// The builder-side REVERSE dictionary checksum: pin the (id → spelling)
+/// pairs the fixture's field scope published and hash the body through them
+/// (field-id wire §11). This is the value the server boundary must
+/// independently reproduce from its own live repository dictionary.
+fn checksum(body: &SchemaMigrationBody, scope: &RepoScope, fields: &[&str]) -> [u8; 32] {
+    let mut pinned = PinnedFieldDictionary::new();
+    for name in fields {
+        let id = scope
+            .resolver
+            .field(name)
+            .expect("fixture field resolves through the scope dictionary");
+        pinned
+            .insert(id, name)
+            .expect("fixture dictionary pin succeeds");
+    }
+    let mut dictionaries = MigrationDictionaries::new();
+    dictionaries.pin("main", pinned);
+    canonical_body_checksum_with(body, &dictionaries).expect("test migration body canonicalizes")
 }
 
 /// A builder-built admission body carrying the given index operation(s);
@@ -394,7 +419,7 @@ fn migration_applies_all_four_admitted_ops_and_serves_lookups() {
         let (_dir, db) = persistent_db().await;
         let exec = executor(&db);
         let target = target_of(&db).await;
-        let scope = field_scope(&db, "testdb", "main", &["name", "loud", "pad", "label"]).await;
+        let scope = field_scope(&db, "testdb", "main", &FIELDS).await;
         preinsert_rows(&db, &scope).await;
 
         // Four create_index ops, distinct field per kind so each (kind,
@@ -428,7 +453,11 @@ fn migration_applies_all_four_admitted_ops_and_serves_lookups() {
         // The plan arm admits the whole body (read-only; writes nothing).
         run_admin_op(
             &exec,
-            application_schema_plan(plan_request(target, &body, checksum(&body))),
+            application_schema_plan(plan_request(
+                target,
+                &body,
+                checksum(&body, &scope, &FIELDS),
+            )),
         )
         .await
         .expect("the all-four-op body is plannable");
@@ -437,7 +466,11 @@ fn migration_applies_all_four_admitted_ops_and_serves_lookups() {
         // The REAL apply path: journaled, fenced, DDL executed, applied.
         run_admin_op(
             &exec,
-            apply_application_schema_migration(apply_request(target, &body, checksum(&body))),
+            apply_application_schema_migration(apply_request(
+                target,
+                &body,
+                checksum(&body, &scope, &FIELDS),
+            )),
         )
         .await
         .expect("the all-four-op migration applies");
@@ -550,5 +583,40 @@ fn every_refused_form_is_refused_before_checksum_and_before_journaling() {
                     .await;
             }
         }
+    });
+}
+/// The server boundary computes the SAME semantic checksum the builder-side
+/// reverse dictionary computes (field-id wire §11): a migration carrying a
+/// CreateIndex over a dictionary-resolved field applies through the REAL
+/// apply path with the checksum derived purely from the pinned
+/// (id -> spelling) pairs — never from the wire bytes or a client hash.
+#[test]
+fn migration_checksum_matches_builder_reverse_dictionary() {
+    on_big_stack(|| async move {
+        let (_dir, db) = persistent_db().await;
+        let exec = executor(&db);
+        let target = target_of(&db).await;
+        let scope = field_scope(&db, "testdb", "main", &FIELDS).await;
+        preinsert_rows(&db, &scope).await;
+
+        let body = index_body(
+            "func-200",
+            1,
+            ddl::create_index("idx_reverse", "posts")
+                .field("name")
+                .build(scope.resolver.as_ref())
+                .unwrap(),
+        );
+        let expected = checksum(&body, &scope, &["name"]);
+
+        // Server side: the REAL apply admission recomputes over its own LIVE
+        // repository dictionary and must land on the identical value.
+        run_admin_op(
+            &exec,
+            apply_application_schema_migration(apply_request(target, &body, expected)),
+        )
+        .await
+        .expect("the migration applies with the builder-side reverse dictionary checksum");
+        assert_journal_applied_once(&db, "func-200").await;
     });
 }

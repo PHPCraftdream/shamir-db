@@ -14,7 +14,7 @@
 //! storage-move errors.
 
 use shamir_query_types::admin::types::schema_migration::{
-    canonical_body_checksum, SchemaMigrationAdminOp, SchemaMigrationAppliedEntry,
+    canonical_body_checksum_with, SchemaMigrationAdminOp, SchemaMigrationAppliedEntry,
     SchemaMigrationChecksumValidation, SchemaMigrationErrorCode, SchemaMigrationInFlight,
     SchemaMigrationStatusRequest, SchemaMigrationStatusResult, SchemaMigrationTarget,
 };
@@ -25,6 +25,7 @@ use crate::query::read::{QueryRecord, QueryResult};
 use crate::shamir_db::system_store::{DatabaseIdentity, JournalEventKind, MigrationHistory};
 
 use super::super::admin_dispatch::ShamirAdminExecutor;
+use super::super::dictionaries::body_dictionaries;
 use super::plan::map_store_error;
 
 impl ShamirAdminExecutor {
@@ -116,11 +117,13 @@ impl ShamirAdminExecutor {
             Some(_) => Some(SchemaMigrationErrorCode::SchemaMigrationInDoubt),
             None => None,
         };
+        let checksum_validation =
+            validate_last_applied_checksum(&self.shamir, &self.db_name, &history).await;
         let outcome = StatusOutcome {
             protocol_version: request.protocol_version,
             identity: serving,
             history: Some(&history),
-            checksum_validation: validate_last_applied_checksum(&history),
+            checksum_validation,
             error,
         };
         Ok(typed_status(outcome))
@@ -206,7 +209,11 @@ struct StatusOutcome<'a> {
 /// Recompute the canonical checksum of the last applied migration's stored
 /// body and compare it with the recorded applied checksum (§5.2: checksum
 /// verification is server-side; the status request carries no trusted data).
-fn validate_last_applied_checksum(history: &MigrationHistory) -> SchemaMigrationChecksumValidation {
+async fn validate_last_applied_checksum(
+    shamir: &crate::ShamirDb,
+    db_name: &str,
+    history: &MigrationHistory,
+) -> SchemaMigrationChecksumValidation {
     let Some(applied) = history.applied.last() else {
         return SchemaMigrationChecksumValidation::NotChecked;
     };
@@ -221,7 +228,8 @@ fn validate_last_applied_checksum(history: &MigrationHistory) -> SchemaMigration
     let Some(body) = body else {
         return SchemaMigrationChecksumValidation::MissingBody;
     };
-    match canonical_body_checksum(body) {
+    let dictionaries = body_dictionaries(shamir, db_name, body).await;
+    match canonical_body_checksum_with(body, &dictionaries) {
         Ok(checksum) if checksum == applied.checksum => SchemaMigrationChecksumValidation::Valid,
         Ok(_) => SchemaMigrationChecksumValidation::Mismatch,
         Err(_) => SchemaMigrationChecksumValidation::UnknownVersion,
