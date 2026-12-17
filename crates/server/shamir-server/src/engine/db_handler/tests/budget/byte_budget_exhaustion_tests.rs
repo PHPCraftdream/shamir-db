@@ -185,7 +185,7 @@ async fn measure_one_response_size(n_rows: usize) -> usize {
     let request = shamir_query_types::wire::DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "app".into(),
-        batch: select_all_batch(handler).await,
+        batch: select_all_batch(&handler).await,
     };
     let req_bytes = shamir_query_types::wire::codec::wire_encode(&request).expect("encode request");
     let response_bytes = handler

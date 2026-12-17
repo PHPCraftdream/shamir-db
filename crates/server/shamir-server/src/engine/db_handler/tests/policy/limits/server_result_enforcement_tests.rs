@@ -57,6 +57,42 @@ fn batch_response(response: DbResponse) -> BatchResponse {
     }
 }
 
+/// Resolver + wire scope fence for `app/main`, built the public way (see
+/// `cursor/get_record_tests.rs::repo_scope_named`).
+async fn repo_scope(handler: &ShamirDbHandler) -> (Rc<dyn FieldResolver>, ScopeTable) {
+    let instance = handler
+        .db()
+        .get_db("app")
+        .expect("db exists")
+        .get_repo("main")
+        .expect("repo exists");
+    let permit = instance
+        .write_domain()
+        .admit()
+        .await
+        .expect("write admission");
+    let fence = instance
+        .dictionary_incarnation_admitted(&permit)
+        .await
+        .expect("dictionary fence");
+    let mgr = instance.repo_interner().await.expect("repo interner");
+    let interner = mgr.get().await.expect("interner");
+    let key = interner
+        .touch_ind("name")
+        .expect("interner touch")
+        .into_key();
+    let id = FieldId::new(key.id()).expect("interner issued a zero id");
+    let mut dict = LocalFieldDictionary::new();
+    dict.touch("name", id).expect("dictionary touch");
+    (
+        Rc::new(dict),
+        ScopeTable {
+            repo: "main".to_string(),
+            incarnation: fence.incarnation.to_vec(),
+        },
+    )
+}
+
 async fn fixture(enabled: bool) -> (ShamirDbHandler, ShamirDbHandler) {
     let db = ShamirDb::init_memory().await.expect("init");
     let owner = Actor::User(principal64([0xAB; 16]));

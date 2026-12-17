@@ -30,10 +30,13 @@ use shamir_db::types::value::QueryValue;
 use crate::db_handler::subscribe_handler::{
     activate_subscriptions, with_projected_reply_slot, ActivationRequest, CohortSelector,
 };
-use crate::db_handler::tests::handlers::subscribe_handler_tests::{
-    hex_bytes, sub_db_with_cap, LEGACY_GRANTED_HEX,
-};
+use crate::db_handler::tests::handlers::subscribe_handler_tests::{hex_bytes, sub_db_with_cap};
 use crate::subscriptions::SubscriptionRegistry;
+
+// Legacy named-grant bytes; kept only as a negative marker the emitted
+// reply must never carry.
+const LEGACY_GRANTED_HEX: &str =
+    "83b2737562736372697074696f6e5f6772616e74c3ad736f75726365735f636f756e7401a373756201";
 
 use super::subscription_oracles::projected_reply_walk as walk;
 use super::subscription_oracles::projected_reply_walk::remap_slots;

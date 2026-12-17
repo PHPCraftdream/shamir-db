@@ -49,8 +49,6 @@ fn alice_session() -> Session {
     )
 }
 
-/// Dictionary for the `items` fixture fields (`id`, `pad`).
-
 /// Build a handler over an in-memory `ShamirDb` with `n_rows` rows of a
 /// fixed-size padding string inserted into `app.main.items`, owned by
 /// `alice` (mirrors `byte_budget_exhaustion_tests.rs::build_handler`).
@@ -156,7 +154,7 @@ async fn execute_select_with_guard(
                 &session,
                 CURRENT_QUERY_LANG_VERSION,
                 "app",
-                select_all_batch(handler).await,
+                select_all_batch(&handler).await,
                 &conn,
             )
             .await;
@@ -346,7 +344,7 @@ async fn wire_bytes_are_byte_identical_to_the_bytes_measured_for_the_budget() {
     let req = DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "app".to_string(),
-        batch: select_all_batch(handler).await,
+        batch: select_all_batch(&handler).await,
     };
     let bytes = wire_encode(&req).expect("encode request");
 
@@ -410,7 +408,7 @@ async fn execute_stashes_serialized_bytes_exactly_once_per_response() {
                 &session,
                 CURRENT_QUERY_LANG_VERSION,
                 "app",
-                select_all_batch(handler).await,
+                select_all_batch(&handler).await,
                 &conn,
             )
             .await;

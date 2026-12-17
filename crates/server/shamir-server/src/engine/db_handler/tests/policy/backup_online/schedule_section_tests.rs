@@ -20,7 +20,7 @@ use shamir_query_builder::ddl::backup_status;
 use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
-use shamir_query_types::read::{FieldId, OpSlot};
+use shamir_query_types::read::{FieldId, OpSlot, ScopeTable};
 use shamir_types::types::value::QueryValue;
 use tokio_util::sync::CancellationToken;
 

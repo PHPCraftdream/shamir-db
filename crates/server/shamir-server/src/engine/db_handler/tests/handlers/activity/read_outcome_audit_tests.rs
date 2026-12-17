@@ -181,7 +181,7 @@ async fn build_handler(query_limits: QueryLimitsCap) -> ShamirDbHandler {
     .expect("open store must complete within the 120s bound")
     .expect("open store");
 
-    let handler = ShamirDbHandler::new(Arc::new(shamir))
+    let handler = ShamirDbHandler::new(Arc::new(shamir.clone()))
         .with_cursor_limits(CursorLimitsCap::UNLIMITED)
         .with_query_limits(query_limits);
     let owner = Actor::User(principal64([0xAB; 16]));
