@@ -21,7 +21,9 @@ use crate::query::batch::{
 };
 use crate::table::TableManager;
 
-use super::super::common::{setup_resolver, TestResolver, TxTestResolver};
+use super::super::common::{
+    default_repo_scope, setup_resolver, test_repo_scope, TestResolver, TxTestResolver,
+};
 
 const SCOPE_MESSAGE: &str = "abort_on_skip requires a single-call transactional batch";
 
@@ -409,8 +411,7 @@ async fn interactive_transaction_refuses_abort_on_skip_before_staging_writes() {
 async fn run_true_when_case(flag_abort: bool) -> (BatchResponse, Rc<dyn FieldResolver>) {
     let resolver = setup_resolver().await;
     let scope = users_scope(&resolver).await;
-    let wire_scope =
-        crate::query::batch::tests::executor::common::default_repo_scope(&resolver.db).await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let mut batch = Batch::new();
     batch.id(if flag_abort { 5 } else { 6 });
     batch.transactional();
@@ -519,8 +520,7 @@ async fn true_condition_commits_with_unflagged_result_parity() {
 async fn unflagged_skip_still_commits_other_transactional_writes() {
     let resolver = setup_resolver().await;
     let scope = users_scope(&resolver).await;
-    let wire_scope =
-        crate::query::batch::tests::executor::common::default_repo_scope(&resolver.db).await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let mut batch = Batch::new();
     batch.id(7);
     batch.transactional();
@@ -572,8 +572,7 @@ async fn pessimistic_abort_releases_locks_for_a_followup_transaction() {
     .unwrap();
     let resolver = TxTestResolver { repo: repo.clone() };
     let scope = tx_users_scope(&resolver).await;
-    let wire_scope =
-        crate::query::batch::tests::executor::common::test_repo_scope(&repo, "main").await;
+    let wire_scope = test_repo_scope(&repo, "main").await;
     let mut seed = Batch::new();
     seed.try_insert(
         "seed",

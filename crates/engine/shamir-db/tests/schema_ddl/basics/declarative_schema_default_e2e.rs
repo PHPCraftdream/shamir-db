@@ -357,9 +357,11 @@ async fn required_plus_default_passes_on_absent_field() {
 
     let rows = read_all(&db, "testdb", "users").await;
     assert_eq!(rows.len(), 1);
+    let rs = field_scope(&db, "testdb", "main", &["role"]).await;
+    use crate::record_names::row_field;
     assert_eq!(
-        rows[0].get("role"),
-        Some(&mpack!("user")),
+        row_field(&rows[0], rs.resolver.field("role").unwrap()),
+        Some(mpack!("user")),
         "required+default absent field should be stamped with default"
     );
 }
