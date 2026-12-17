@@ -218,11 +218,12 @@ fn insert_select_serialize_refuses_invalid_returning_fields_and_keeps_valid() {
 
 #[test]
 fn insert_conflict_rejects_unknown_fields_and_non_lowercase_action() {
-    let conflict: InsertConflict = rmp_serde::from_slice(&shamir_types::mpack!({
+    let valid = shamir_types::mpack!({
         "target": [[1_i64]],
         "action": "select"
-    }))
-    .unwrap();
+    });
+    let conflict: InsertConflict =
+        rmp_serde::from_slice(&rmp_serde::to_vec_named(&valid).unwrap()).unwrap();
     assert_eq!(
         conflict.target,
         vec![IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap()]
