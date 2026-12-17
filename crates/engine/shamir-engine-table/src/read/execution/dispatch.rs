@@ -419,7 +419,7 @@ impl TableManager {
                             // §6: the row carries the item's output slot; the
                             // default aggregate label (last path segment) is a
                             // client-side display concern only.
-                            let row = aggregate_slot_row_qv(*alias, &qv_val, interner)?;
+                            let row = aggregate_slot_row_qv(*alias, &qv_val, ctx)?;
                             return Ok(QueryResult::with_stats(
                                 vec![row],
                                 QueryStats {
@@ -447,7 +447,7 @@ impl TableManager {
 
             if let SelectItem::CountAll { alias } = &query.select.items[0] {
                 let count: u64 = self.counter().get().await?;
-                let row = aggregate_slot_row_qv(*alias, &QueryValue::Int(count as i64), interner)?;
+                let row = aggregate_slot_row_qv(*alias, &QueryValue::Int(count as i64), ctx)?;
                 return Ok(QueryResult::with_stats(
                     vec![row],
                     QueryStats {
@@ -565,11 +565,8 @@ impl TableManager {
                             let SelectItem::CountAll { alias } = &query.select.items[0] else {
                                 unreachable!("count shortcut guards a single CountAll item");
                             };
-                            let row = aggregate_slot_row_qv(
-                                *alias,
-                                &QueryValue::Int(total as i64),
-                                interner,
-                            )?;
+                            let row =
+                                aggregate_slot_row_qv(*alias, &QueryValue::Int(total as i64), ctx)?;
                             return Ok(QueryResult::with_stats(
                                 vec![row],
                                 QueryStats {
@@ -653,7 +650,7 @@ impl TableManager {
                             };
                             // §6: slot-keyed aggregate row (label is client-side
                             // display only).
-                            let row = aggregate_slot_row_qv(*alias, &qv_val, interner)?;
+                            let row = aggregate_slot_row_qv(*alias, &qv_val, ctx)?;
                             return Ok(QueryResult {
                                 records: vec![row],
                                 stats: Some(QueryStats {

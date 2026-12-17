@@ -70,13 +70,15 @@ fn baseline_scores(result: &QueryResult) -> Vec<i64> {
 }
 
 /// `score` (i64) from a numeric slot-keyed `Projection` row (single select
-/// item ⇒ slot 0) or a legacy name-keyed `Direct` row.
+/// item ⇒ slot 0) or a legacy name-keyed row (`InsertedRecord` fields or
+/// `Direct`).
 fn row_score(record: &QueryRecord) -> Option<i64> {
     match record {
         QueryRecord::Projection(slots, _) => match slots.get(&OutputSlot(0)) {
             Some(DVal::Int(v)) => Some(*v),
             _ => None,
         },
+        QueryRecord::Inserted(rec) => rec.fields.get("score").and_then(QueryValue::as_i64),
         QueryRecord::Direct(value) => value.get("score").and_then(QueryValue::as_i64),
         _ => None,
     }

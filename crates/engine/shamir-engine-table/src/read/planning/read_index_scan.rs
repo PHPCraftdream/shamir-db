@@ -582,7 +582,7 @@ impl TableManager {
         after_id: Option<&RecordId>,
         limit: usize,
         direction: shamir_query_types::read::OrderDirection,
-        _contract: RowContract,
+        contract: RowContract,
         start: Instant,
     ) -> DbResult<QueryResult> {
         // Audit 1.2: walk the sorted index in value order, dropping the
@@ -691,10 +691,18 @@ impl TableManager {
             .iter()
             .map(|(id, _)| *id)
             .zip(result_qv)
-            .map(|(id, fields)| {
-                // SELECT identity is a read row: the record id stays in the
-                // row carrier, never a write-result row (`Inserted`).
-                crate::read::numeric_row::keyed_row(&fields, id, interner)
+            .map(|(id, fields)| match contract {
+                // Local keyset rows keep the historical `InsertedRecord`
+                // shape: name-keyed fields + the record id in the carrier
+                // (the `_id` tie-breaker channel #537 relies on).
+                RowContract::LocalDirect => Ok(QueryRecord::Inserted(
+                    shamir_query_types::write::InsertedRecord {
+                        id: Some(id),
+                        fields,
+                    },
+                )),
+                // Numeric rows are typed field-id `Full` rows, id in carrier.
+                RowContract::Numeric(_) => crate::read::numeric_row::keyed_row(&fields, id, ctx),
             })
             .collect::<shamir_storage::error::DbResult<Vec<_>>>()?;
 

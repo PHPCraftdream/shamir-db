@@ -189,6 +189,7 @@ impl TableManager {
         limit: usize,
         direction: OrderDirection,
         pinned_version: u64,
+        contract: crate::read::numeric_row::RowContract,
         start: Instant,
     ) -> DbResult<Option<QueryResult>> {
         let mvcc = self.mvcc_store_ref().ok_or_else(|| {
@@ -344,10 +345,20 @@ impl TableManager {
             .iter()
             .map(|(id, _)| *id)
             .zip(result_qv)
-            .map(|(id, fields)| {
-                // SELECT identity is a read row: the record id stays in the
-                // row carrier, never a write-result row (`Inserted`).
-                crate::read::numeric_row::keyed_row(&fields, id, interner)
+            .map(|(id, fields)| match contract {
+                // Local keyset rows keep the historical `InsertedRecord`
+                // shape (name-keyed fields + id in the carrier), mirroring
+                // `read_keyset_seek`.
+                crate::read::numeric_row::RowContract::LocalDirect => Ok(QueryRecord::Inserted(
+                    shamir_query_types::write::InsertedRecord {
+                        id: Some(id),
+                        fields,
+                    },
+                )),
+                // Numeric rows are typed field-id `Full` rows, id in carrier.
+                crate::read::numeric_row::RowContract::Numeric(_) => {
+                    crate::read::numeric_row::keyed_row(&fields, id, ctx)
+                }
             })
             .collect::<shamir_storage::error::DbResult<Vec<_>>>()?;
 

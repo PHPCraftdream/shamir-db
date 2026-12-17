@@ -190,6 +190,7 @@ impl TableManager {
                         limit,
                         direction,
                         version,
+                        contract,
                         start,
                     )
                     .await?

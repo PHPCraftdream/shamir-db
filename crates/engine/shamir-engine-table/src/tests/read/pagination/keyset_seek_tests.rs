@@ -18,6 +18,7 @@ use shamir_storage::types::Store;
 use shamir_types::types::common::new_map;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::InnerValue;
+use shamir_types::types::value::QueryValue;
 use std::sync::Arc;
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -60,6 +61,10 @@ fn score_field(interner: &shamir_types::core::interner::Interner) -> FieldId {
 }
 
 /// Collect the `score` field (i64) from each returned record, in result order.
+///
+/// Local keyset rows keep the name-keyed `InsertedRecord` shape (fields
+/// spelled `score`); numeric rows are `Full` field-id maps. Reading both
+/// keeps the pagination intent contract-agnostic.
 fn scores_in_order(
     result: &shamir_engine_query::query::read::QueryResult,
     score: FieldId,
@@ -68,6 +73,10 @@ fn scores_in_order(
         .records
         .iter()
         .filter_map(|r| match r {
+            QueryRecord::Inserted(rec) => match rec.fields.get("score") {
+                Some(QueryValue::Int(v)) => Some(*v),
+                _ => None,
+            },
             QueryRecord::Full(DVal::Map(m), _) => match m.get(&score) {
                 Some(DVal::Int(v)) => Some(*v),
                 _ => None,
@@ -86,7 +95,8 @@ fn ids_in_order(result: &shamir_engine_query::query::read::QueryResult) -> Vec<R
         .records
         .iter()
         .filter_map(|r| match r {
-            // Numeric rows carry the RecordId natively in the envelope.
+            // Both row contracts carry the RecordId in the envelope.
+            QueryRecord::Inserted(rec) => rec.id,
             QueryRecord::Full(_, id) => *id,
             _ => None,
         })
