@@ -419,9 +419,10 @@ fn admin_hmac_v2_fixture_matches_all_op_tags_and_tags_f1dc8e9a() {
 }
 
 // ---------------------------------------------------------------------------
-// Signed-input equivalence: the old named and the numeric DB request encodings
-// of the same signed admin op must decode to the same operation and therefore
-// canonicalize to the same signed bytes the reference vectors already pin.
+// Signed-input refusal: the named serde surface is removed, so a named-form
+// encode of the signed admin op is refused statically; the numeric DB request
+// encoding decodes to exactly that op and canonicalizes to the same signed
+// bytes the reference vectors already pin.
 // ---------------------------------------------------------------------------
 
 /// The reused fixed nonsecret nested/admin vector: drop_table, v2 tag 0x0003
@@ -506,8 +507,11 @@ fn decoded_drop_table(decoded: DecodedRequest, expected: BodyCodec) -> (String, 
     }
 }
 
+/// The named serde surface is removed: encoding the request through a named
+/// path must be refused statically, while the numeric encoding decodes to
+/// exactly the signed op and canonicalizes to the pinned reference bytes.
 #[test]
-fn named_and_numeric_execute_decode_to_the_same_signed_canonical() {
+fn named_surface_refused_numeric_execute_decodes_to_the_signed_canonical() {
     let fixture = vector_fixture();
     let session: [u8; 32] = hex_bytes(&fixture.session_id_hex)
         .try_into()
@@ -517,17 +521,14 @@ fn named_and_numeric_execute_decode_to_the_same_signed_canonical() {
     let (db, op) = drop_table_op(&v, None);
     let request = single_op_request(&db, op);
 
-    let named = rmp_serde::to_vec_named(&request).expect("named encode");
-    let numeric = wire_encode(&request).expect("numeric encode");
-    assert_ne!(named, numeric, "the two encodings must actually differ");
-
-    // The named grammar has no preflight: the same payload in named form is
-    // refused before any decode; only the numeric encoding is admitted.
+    let named_error = rmp_serde::to_vec_named(&request)
+        .expect_err("named-form encode of a BatchOp must be refused");
     assert!(
-        decode_db_request(&named).is_err(),
-        "named-form requests must be refused"
+        named_error.to_string().contains("numeric wire codec"),
+        "unexpected named-encode refusal: {named_error}"
     );
 
+    let numeric = wire_encode(&request).expect("numeric encode");
     let numeric_decoded = decode_db_request(&numeric).expect("numeric DB decode");
     let (db, op) = decoded_drop_table(numeric_decoded, BodyCodec::Numeric);
 
