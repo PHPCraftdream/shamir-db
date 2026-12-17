@@ -27,7 +27,7 @@ use zeroize::Zeroizing;
 
 use shamir_client::builder::batch::Batch;
 use shamir_client::builder::ddl::{self, GroupRef};
-use shamir_client::builder::dict::LocalFieldDictionary;
+use shamir_client::builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_client::builder::val::lit;
 use shamir_client::builder::write::{doc, insert};
 use shamir_client::builder::Query;
@@ -88,6 +88,7 @@ async fn run() -> Result<(), String> {
     .await
     .map_err(|e| format!("connect failed: {e}"))?;
 
+    let dict = field_dict(&client).await?;
     apply_ddl(&client, &dict).await?;
     apply_admin(&client).await?;
     verify(&client, &dict).await?;
@@ -100,7 +101,7 @@ async fn run() -> Result<(), String> {
 /// interner: touch once (BatchOp 61), then resolve each spelling into a
 /// local dictionary for the builders' explicit scopes. Ids come only from
 /// the server.
-async fn field_dict(client: &Client) -> Result<Rc<LocalFieldDictionary>, String> {
+async fn field_dict(client: &Client) -> Result<Rc<dyn FieldResolver>, String> {
     const FIELDS: [&str; 4] = ["k", "n", "vec", "note"];
     client
         .touch_fields(DB, REPO, &FIELDS)
@@ -120,7 +121,7 @@ async fn field_dict(client: &Client) -> Result<Rc<LocalFieldDictionary>, String>
 
 /// The compatibility test reads `ref_schema_basic` as `ref_user`; prove
 /// the rights allow it before the directory is captured.
-async fn verify_ref_user(addr: SocketAddr, dict: &Rc<LocalFieldDictionary>) -> Result<(), String> {
+async fn verify_ref_user(addr: SocketAddr, dict: &Rc<dyn FieldResolver>) -> Result<(), String> {
     let client = connect_ref_user(addr).await?;
     let mut batch = Batch::new();
     batch.id(1);
@@ -288,7 +289,7 @@ async fn execute(client: &Client, batch: Batch, what: &'static str) -> Result<()
     Ok(())
 }
 
-async fn apply_ddl(client: &Client, dict: &Rc<LocalFieldDictionary>) -> Result<(), String> {
+async fn apply_ddl(client: &Client, dict: &Rc<dyn FieldResolver>) -> Result<(), String> {
     // ── tables + schema version bump ─────────────────────────────
     let mut batch = Batch::new();
     batch.id(1);
@@ -603,7 +604,7 @@ const BASIC_ROWS: [(&str, i64, [f64; 4]); 3] = [
     ("r3", 30, [1.0, 0.75, 0.5, 0.25]),
 ];
 
-async fn verify(client: &Client, dict: &Rc<LocalFieldDictionary>) -> Result<(), String> {
+async fn verify(client: &Client, dict: &Rc<dyn FieldResolver>) -> Result<(), String> {
     let mut batch = Batch::new();
     batch.id(2);
     batch.query(

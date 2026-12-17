@@ -39,13 +39,14 @@
 //! idiom (ADR Decision 1), not a workaround for this bug.
 
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use tempfile::TempDir;
 use zeroize::Zeroizing;
 
 use shamir_client::builder::batch::Batch;
 use shamir_client::builder::ddl;
-use shamir_client::builder::dict::LocalFieldDictionary;
+use shamir_client::builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_client::builder::doc;
 use shamir_client::builder::filter::{is_not_null, is_null, value_gte, value_lt};
 use shamir_client::builder::val::NavStepInput;
@@ -65,13 +66,13 @@ use shamir_server::server::{BootstrapMode, ServerLauncher};
 /// placeholder ids and the batch carries no scope table. Runtime admission
 /// of these ids is CI's concern; this file's intent is the `when`/`switch`
 /// execution semantics over the real wire.
-fn placeholder_dict(fields: &[&str]) -> LocalFieldDictionary {
+fn placeholder_dict(fields: &[&str]) -> Rc<dyn FieldResolver> {
     let mut dict = LocalFieldDictionary::new();
     for (i, name) in fields.iter().enumerate() {
         let id = FieldId::new(i as u64 + 1).expect("nonzero placeholder id");
         dict.touch(name, id).expect("dictionary touch");
     }
-    dict
+    Rc::new(dict)
 }
 
 fn fast_kdf() -> KdfConfig {

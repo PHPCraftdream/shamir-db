@@ -21,7 +21,7 @@ use zeroize::Zeroizing;
 
 use shamir_client::builder::batch::Batch;
 use shamir_client::builder::ddl;
-use shamir_client::builder::dict::LocalFieldDictionary;
+use shamir_client::builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_client::builder::doc;
 use shamir_client::builder::write::insert;
 use shamir_client::builder::Query;
@@ -122,7 +122,7 @@ async fn boot() -> (ServerHandle, Client, TempDir) {
 /// Create `db`/`repo`/`table` and seed `n` rows (`{ sku: "kNNN", qty: NNN }`)
 /// via one batch upsert per row. Returns the repo's field dictionary for
 /// building dictionary-scoped read queries.
-async fn seed_rows(client: &Client, n: usize) -> Rc<LocalFieldDictionary> {
+async fn seed_rows(client: &Client, n: usize) -> Rc<dyn FieldResolver> {
     let mut mk_db = Batch::new();
     mk_db.id(0);
     mk_db.create_db("mk", ddl::create_db("prod"));

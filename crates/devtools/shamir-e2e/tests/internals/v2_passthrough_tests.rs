@@ -13,12 +13,12 @@ use zeroize::Zeroizing;
 
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
-use shamir_query_builder::dict::{FieldId, LocalFieldDictionary};
 use shamir_query_builder::doc;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::write::insert;
-use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::{FieldId, OpSlot};
 
+use shamir_client::builder::dict::LocalFieldDictionary;
 use shamir_client::{Client, ConnectOptions};
 
 use shamir_server::config::{
@@ -136,7 +136,6 @@ async fn field_dict(client: &Client, db: &str, names: &[&str]) -> LocalFieldDict
     let pairs = client
         .touch_fields(db, "main", names)
         .await
-        .expect("field touch")
         .expect("field touch");
     let mut dict = LocalFieldDictionary::new();
     for (name, id) in pairs {

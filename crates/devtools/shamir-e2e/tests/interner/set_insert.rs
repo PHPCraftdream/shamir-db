@@ -8,7 +8,6 @@ use std::time::Duration;
 
 use shamir_collections::TMap;
 use shamir_query_builder::batch::Batch;
-use shamir_query_builder::ddl;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::write::insert;
 use shamir_query_types::read::OpSlot;
@@ -17,6 +16,8 @@ use shamir_types::types::value::QueryValue;
 use tempfile::TempDir;
 use zeroize::Zeroizing;
 
+use shamir_client::builder::ddl;
+use shamir_client::builder::dict::FieldResolver;
 use shamir_client::{Client, ConnectOptions};
 use shamir_server::config::{
     Config, KdfConfig, ListenerConfig, ListenerKind, LoggingConfig, ProfileKind, TlsConfig,
@@ -143,9 +144,9 @@ async fn cold_set_of_maps_insert_and_read() {
         let dict = crate::field_dict(&client, "ic", "main", &["group", "cold_nested"]).await;
         let group_id = dict.field("group").expect("group interned");
         let nested_id = dict.field("cold_nested").expect("cold_nested interned");
-        let mut nested = TMap::new();
+        let mut nested = TMap::default();
         nested.insert(nested_id, DVal::Int(37));
-        let mut row = TMap::new();
+        let mut row = TMap::default();
         row.insert(group_id, DVal::Array(vec![DVal::Map(nested)]));
         let mut batch = Batch::new();
         batch.id(0);
