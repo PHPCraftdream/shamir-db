@@ -34,7 +34,7 @@ const GRANTED_VALUE: &str = "81098300c301010207";
 /// The §2 per-alias cap-refusal value bytes (sources 1, typed fault) —
 /// shared vector `subresultvalue-grant-cap-refusal` (numeric-only fault
 /// contract: code 10, no diagnostic string).
-const REFUSAL_VALUE: &str = "81098300c30101038100";
+const REFUSAL_VALUE: &str = "81098300c301010381000a";
 /// The §2 unsubscribe-echo value bytes (u64::MAX).
 const UNSUB_MAX_VALUE: &str = "810a8200c301cfffffffffffffffff";
 

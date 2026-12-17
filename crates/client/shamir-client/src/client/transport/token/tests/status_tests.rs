@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use serde::Serialize;
+use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::DbResponse;
 
 use crate::client::transport::token::status::parse_retry_after;
@@ -19,7 +20,7 @@ fn reply(status: u16, body: Vec<u8>) -> TokenReply {
 }
 
 fn encode(response: &DbResponse) -> Vec<u8> {
-    rmp_serde::encode::to_vec_named(response).unwrap()
+    wire_encode(response).unwrap()
 }
 
 /// Serialize mirror of the private `LoginErrorBody` (`status.rs`).

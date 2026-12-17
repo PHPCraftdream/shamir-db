@@ -54,7 +54,7 @@ fn numeric_projection_keeps_exact_u64_ids() {
 /// Keys vectors decode with exact fields.
 #[test]
 fn typed_inner_decoder_decodes_the_section2_vectors() {
-    let data = decode_subscription_data(&hex_bytes("81008500a57573657273010002a16b032a0407"))
+    let data = decode_subscription_data(&hex_bytes("81008600a57573657273010002a16b032a04070500"))
         .expect("records put");
     let SubscriptionData::Records(record) = data else {
         panic!("expected records");
@@ -64,14 +64,14 @@ fn typed_inner_decoder_decodes_the_section2_vectors() {
     assert_eq!(record.commit_version, 7);
     assert!(matches!(record.value, Some(DVal::Int(42))));
 
-    let data = decode_subscription_data(&hex_bytes("81008500a57573657273010002a16b03c00407"))
+    let data = decode_subscription_data(&hex_bytes("81008600a57573657273010002a16b03c004070500"))
         .expect("records present-nil");
     let SubscriptionData::Records(record) = data else {
         panic!("expected records");
     };
     assert!(matches!(record.value, Some(DVal::Null)), "present nil kept");
 
-    let data = decode_subscription_data(&hex_bytes("81018400a57573657273010102a16b0309"))
+    let data = decode_subscription_data(&hex_bytes("81018500a57573657273010102a16b030900"))
         .expect("keys delete");
     let SubscriptionData::Keys(record) = data else {
         panic!("expected keys");
@@ -86,7 +86,7 @@ fn typed_inner_decoder_decodes_the_section2_vectors() {
 #[test]
 fn typed_inner_decoder_refusals_and_reactive_shapes() {
     assert!(decode_subscription_data(&[]).is_err(), "empty bin");
-    let mut trailing = hex_bytes("81008500a57573657273010002a16b032a0407");
+    let mut trailing = hex_bytes("81008600a57573657273010002a16b032a04070500");
     trailing.push(0x00);
     assert!(
         decode_subscription_data(&trailing).is_err(),
@@ -104,7 +104,7 @@ fn typed_inner_decoder_refusals_and_reactive_shapes() {
     assert_eq!(response.results.len(), 0);
     assert_eq!(response.execution_time_us, 5);
 
-    let data = decode_subscription_data(&hex_bytes("810381000a")).expect("reactive error");
+    let data = decode_subscription_data(&hex_bytes("8103810081000a")).expect("reactive error");
     let SubscriptionData::ReactiveError(error) = data else {
         panic!("expected reactive error");
     };

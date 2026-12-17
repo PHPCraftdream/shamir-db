@@ -17,6 +17,7 @@ use std::thread;
 use std::time::Duration;
 
 use bytes::Bytes;
+use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::DbResponse;
 
 use crate::client::transport::token::{map_login_failure, map_reply, TokenReply};
@@ -89,7 +90,7 @@ fn assert_db(case: &str, input: &[u8], outcome: ClientError, code: &str, message
 
 /// Same-crate producer seeds (the seeded body families used by every case).
 fn db_error_seed() -> Vec<u8> {
-    rmp_serde::to_vec_named(&DbResponse::Error {
+    wire_encode(&DbResponse::Error {
         fault: Box::new(shamir_query_types::wire::WireFault::code(
             shamir_query_types::wire::WireFaultCode::Validation,
         )),
@@ -98,7 +99,7 @@ fn db_error_seed() -> Vec<u8> {
 }
 
 fn pong_seed() -> Vec<u8> {
-    rmp_serde::to_vec_named(&DbResponse::Pong).unwrap()
+    wire_encode(&DbResponse::Pong).unwrap()
 }
 
 fn login_error_seed(error: &str) -> Vec<u8> {
@@ -327,7 +328,7 @@ fn error_status_bodies_map_precisely_via_map_reply() {
     }
 
     // A second distinct fault code renders a distinct stable code.
-    let denied = rmp_serde::to_vec_named(&DbResponse::Error {
+    let denied = wire_encode(&DbResponse::Error {
         fault: Box::new(shamir_query_types::wire::WireFault::code(
             shamir_query_types::wire::WireFaultCode::AccessDenied,
         )),

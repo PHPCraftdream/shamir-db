@@ -59,6 +59,7 @@ use std::pin::pin;
 
 use shamir_connect::common::envelope::ResponseEnvelope;
 use shamir_query_types::batch::{BatchRequest, BatchResponse};
+use shamir_query_types::wire::codec::wire_encode;
 use shamir_types::types::common::TMap;
 use tokio::io::{duplex, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -156,7 +157,7 @@ async fn write_response_frame(writer: &mut (impl AsyncWrite + Unpin), rid: u32, 
 
 /// A valid framed Pong answer so a warm-up ping roundtrip completes.
 async fn write_pong(writer: &mut (impl AsyncWrite + Unpin), rid: u32) {
-    let payload = rmp_serde::to_vec_named(&DbResponse::Pong).expect("encode pong");
+    let payload = wire_encode(&DbResponse::Pong).expect("encode pong");
     write_response_frame(writer, rid, payload).await;
 }
 
@@ -174,7 +175,7 @@ fn empty_batch_response() -> BatchResponse {
 
 /// A valid framed `DbResponse::Batch` answer for `execute_with_receipts`.
 async fn write_batch_response(writer: &mut (impl AsyncWrite + Unpin), rid: u32) {
-    let payload = rmp_serde::to_vec_named(&DbResponse::Batch {
+    let payload = wire_encode(&DbResponse::Batch {
         response: empty_batch_response(),
     })
     .expect("encode batch response");

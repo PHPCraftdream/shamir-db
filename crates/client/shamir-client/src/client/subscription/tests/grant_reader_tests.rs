@@ -62,13 +62,16 @@ fn granted_numeric_slot_passes_with_typed_id() {
     assert_eq!(grants[0].grant.sub(), Some(7));
 }
 
-/// A per-alias cap refusal grant passes without an id (error text intact).
+/// A per-alias cap refusal grant passes without an id (typed numeric
+/// fault, no diagnostic string).
 #[test]
 fn cap_refusal_slot_passes_without_id() {
     // Value bytes = shared vector `subresultvalue-grant-cap-refusal`
-    // (numeric_vectors.json): {0:true, 1:1, 3:error} — no `sub` field.
+    // (numeric_vectors.json): {0:true, 1:1, 3:{0:code}} — no `sub` field,
+    // and the fault is the numeric WireFault map, never the retired
+    // diagnostic string.
     let body = hex_bytes(
-        "8103810084000701810082019004 81098300c3010103d92d737562736372697074696f6e206c696d697420726561636865642028312070657220636f6e6e656374696f6e29 02900405"
+        "8103810084000701810082019004 81098300c301010381000a 02900405"
             .replace(' ', "")
             .as_str(),
     );

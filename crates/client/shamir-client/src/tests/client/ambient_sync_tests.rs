@@ -65,7 +65,9 @@ async fn rv_client_1c219006_v1_execution_does_not_create_cache_keys() {
 
 #[tokio::test]
 async fn rv_client_1c219006_v2_execution_advertises_cold_epoch() {
-    // Decode the actual outbound frame to protect cold-v2 synchronization.
+    // §B3 tombstoned the ambient interner-epoch channel: the epoch map is
+    // removed on the wire, so even a locally populated request must carry
+    // NO epochs in the actual outbound frame (decode the real bytes).
     let (client_to_server, mut server_reader) = tokio::io::duplex(64 * 1024);
     let (_server_to_client, client_reader) = tokio::io::duplex(64 * 1024);
     let mut batch = Batch::new();
@@ -103,12 +105,11 @@ async fn rv_client_1c219006_v2_execution_advertises_cold_epoch() {
     else {
         panic!("expected Execute");
     };
-    assert_eq!(batch.interner_epochs.len(), 2);
-    assert_eq!(batch.interner_epochs.get("explicit-other"), Some(&42));
-    assert!(batch
-        .interner_epochs
-        .iter()
-        .any(|(repo, epoch)| repo != "explicit-other" && *epoch == 0));
+    assert_eq!(
+        batch.interner_epochs.len(),
+        0,
+        "the retired interner_epochs member must never reappear on the wire"
+    );
     execute.abort();
     let _ = execute.await;
 }
