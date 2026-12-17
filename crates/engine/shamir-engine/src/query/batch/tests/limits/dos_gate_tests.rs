@@ -215,6 +215,7 @@ async fn insert_body_of(repo: &RepoInstance, table: &str, field: &str, value: i6
             scope.as_ref(),
         )
         .unwrap();
+    batch.scopes([test_repo_scope(repo, "main").await]);
     batch.build()
 }
 

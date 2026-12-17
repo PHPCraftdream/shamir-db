@@ -10,7 +10,7 @@ use shamir_query_builder::write::{doc, insert};
 use shamir_query_builder::Query;
 use shamir_query_types::batch::{BatchLimits, BatchRequest, BatchResponse, LimitKind};
 use shamir_query_types::read::query_result::QueryResultValue;
-use shamir_query_types::read::{FieldId, OpSlot};
+use shamir_query_types::read::{FieldId, OpSlot, ScopeTable};
 use shamir_storage::error::DbResult;
 use shamir_types::access::Actor;
 use shamir_types::types::common::new_map;
@@ -169,7 +169,12 @@ async fn add_second_row(resolver: &Resolver) {
         .unwrap();
 }
 
-fn request(query: Query, cap: usize, scope: &Rc<dyn FieldResolver>) -> BatchRequest {
+fn request(
+    query: Query,
+    cap: usize,
+    scope: &Rc<dyn FieldResolver>,
+    wire_scope: ScopeTable,
+) -> BatchRequest {
     let mut batch = Batch::new();
     batch.limits(BatchLimits {
         max_result_size: cap,
@@ -178,6 +183,7 @@ fn request(query: Query, cap: usize, scope: &Rc<dyn FieldResolver>) -> BatchRequ
     batch
         .try_query("r", query.with_scope(scope.clone()))
         .unwrap();
+    batch.scopes([wire_scope]);
     batch.build()
 }
 
@@ -189,7 +195,7 @@ fn request(query: Query, cap: usize, scope: &Rc<dyn FieldResolver>) -> BatchRequ
 #[tokio::test]
 async fn three_sinks_stop_at_first_row_and_opt_out_is_unchanged() {
     let resolver = setup().await;
-    let _wire_scope = test_repo_scope(&resolver.0, "main").await;
+    let wire_scope = test_repo_scope(&resolver.0, "main").await;
     add_second_row(&resolver).await;
     let dict = interned_scope(&resolver).await;
     let pad = pad_field_id(&resolver).await;
@@ -216,7 +222,7 @@ async fn three_sinks_stop_at_first_row_and_opt_out_is_unchanged() {
             .order_by_asc("pad"),
         Query::from("rows").count_total(true),
     ] {
-        let request = request(query, 1024, &dict);
+        let request = request(query, 1024, &dict, wire_scope.clone());
         let scope = ExecScope::root_with_result_size(&request.limits, true);
         assert_eq!(
             run(&request, &resolver, &scope).await.unwrap_err(),
@@ -246,10 +252,10 @@ async fn three_sinks_stop_at_first_row_and_opt_out_is_unchanged() {
 #[tokio::test]
 async fn select_nested_batch_and_foreach_have_exact_composed_totals() {
     let resolver = setup().await;
-    let _wire_scope = test_repo_scope(&resolver.0, "main").await;
+    let wire_scope = test_repo_scope(&resolver.0, "main").await;
     let dict = interned_scope(&resolver).await;
     let pad = pad_field_id(&resolver).await;
-    let plain = request(Query::from("rows"), 100_000, &dict);
+    let plain = request(Query::from("rows"), 100_000, &dict, wire_scope.clone());
     let mut nested = Batch::new();
     nested.sub_batch_no_bind("n", plain.clone());
     let mut body = Batch::new();
@@ -266,7 +272,10 @@ async fn select_nested_batch_and_foreach_have_exact_composed_totals() {
             .column(dict.as_ref(), [NavStepInput::Key("pad".into())])
             .unwrap(),
         ROW_SLOT,
-        body.build(),
+        {
+            body.scopes([wire_scope.clone()]);
+            body.build()
+        },
     );
     // The stored-row byte size is measured from the REAL bytes on disk
     // (same source of truth as three_sinks and grouped_raw_input), never
@@ -294,10 +303,18 @@ async fn select_nested_batch_and_foreach_have_exact_composed_totals() {
     let plain_total = select_finish;
     let nested_total = select_finish + 80 + 156;
     let loop_total = 2 * select_finish + 104 + 16 + 156;
+    let loop_request = {
+        loop_batch.scopes([wire_scope.clone()]);
+        loop_batch.build()
+    };
+    let nested_request = {
+        nested.scopes([wire_scope.clone()]);
+        nested.build()
+    };
     for (request, alias, slot, expected) in [
         (plain, "r", OpSlot(0), plain_total),
-        (nested.build(), "n", OpSlot(0), nested_total),
-        (loop_batch.build(), "loop", OpSlot(1), loop_total),
+        (nested_request, "n", OpSlot(0), nested_total),
+        (loop_request, "loop", OpSlot(1), loop_total),
     ] {
         let scope = ExecScope::root_with_result_size(&request.limits, true);
         let response = run(&request, &resolver, &scope).await.unwrap();
@@ -326,7 +343,7 @@ async fn select_nested_batch_and_foreach_have_exact_composed_totals() {
 #[tokio::test]
 async fn grouped_raw_input_stops_before_aggregate_materialization() {
     let resolver = setup().await;
-    let _wire_scope = test_repo_scope(&resolver.0, "main").await;
+    let wire_scope = test_repo_scope(&resolver.0, "main").await;
     add_second_row(&resolver).await;
     let dict = interned_scope(&resolver).await;
     let table = resolver.0.get_table("rows").await.unwrap();
@@ -347,6 +364,7 @@ async fn grouped_raw_input_stops_before_aggregate_materialization() {
         Query::from("rows").with_scope(dict.clone()).group_by("pad"),
         1024,
         &dict,
+        wire_scope.clone(),
     );
     let scope = ExecScope::root_with_result_size(&request.limits, true);
     assert_eq!(

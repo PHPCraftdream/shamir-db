@@ -13,7 +13,7 @@ use shamir_storage::storage_in_memory::InMemoryRepo;
 use shamir_tx::{IsolationLevel, TxContext};
 use shamir_types::types::common::new_map;
 use shamir_types::types::record_id::RecordId;
-use shamir_types::types::value::InnerValue;
+use shamir_types::types::value::{InnerValue, QueryValue};
 
 use crate::query::filter::FilterContext;
 use crate::query::read::{QueryRecord, QueryResult};
@@ -134,7 +134,11 @@ fn scores(result: &QueryResult) -> Vec<i64> {
                 Some(DVal::Int(score)) => *score,
                 other => panic!("expected strict Int at OutputSlot(0), got {other:?}"),
             },
-            other => panic!("slot-keyed Projection expected, got {other:?}"),
+            QueryRecord::Direct(qv) => match &qv["score"] {
+                QueryValue::Int(score) => *score,
+                other => panic!("expected strict Int at \"score\", got {other:?}"),
+            },
+            other => panic!("Projection or Direct row expected, got {other:?}"),
         })
         .collect()
 }
