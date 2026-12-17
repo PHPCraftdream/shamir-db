@@ -148,21 +148,34 @@ fn q302_ignored_field_nested_depth_boundaries() {
          DepthLimitExceeded, got {err:?}: {}",
         diag(&deep_case, None, None, &deep),
     );
-    // Watched typed decode agreement on the boundary: the same specific
-    // DepthLimitExceeded from the typed decoder.
+    // Watched typed decode agreement on the boundary: the named grammar is
+    // retired (request_decode.rs), so the strict NUMERIC decoder refuses the
+    // named frame outright with the fixed unsigned-identifier diagnostic
+    // (StrictIds rejects the fixstr root key before any value descent).
     let typed = watched(&format!("{boundary_case}/typed"), &boundary, decode_typed);
     assert!(
-        matches!(typed, Err(RmpError::DepthLimitExceeded)),
-        "typed decode must hit the same DepthLimitExceeded on the boundary, got {typed:?}: {}",
+        matches!(
+            &typed,
+            Err(RmpError::Syntax(msg)) if msg.contains("unsigned MessagePack integer")
+        ),
+        "typed numeric decode must refuse the retired named frame with the \
+         unsigned-identifier diagnostic, got {typed:?}: {}",
         diag(&boundary_case, None, None, &boundary),
     );
-    // Named watched typed decode agreement on the 10,000-depth case too:
-    // specifically `RmpError::DepthLimitExceeded`.
+    // Named watched typed decode refusal on the 10,000-depth case too. Both
+    // numeric-decoder refusal classes are valid here: the depth pre-scan in
+    // `wire_decode` (entry.rs) mirrors rmp-serde's 1024-slot budget and
+    // refuses with `DepthLimitExceeded` before recursion, and otherwise the
+    // StrictIds identifier check refuses the named frame outright.
     let deep_typed = watched(&format!("{deep_case}/typed"), &deep, decode_typed);
     assert!(
-        matches!(deep_typed, Err(RmpError::DepthLimitExceeded)),
-        "typed decode of the {IGNORED_DEPTH}-array case must hit DepthLimitExceeded \
-         specifically, got {deep_typed:?}: {}",
+        match &deep_typed {
+            Err(RmpError::DepthLimitExceeded) => true,
+            Err(RmpError::Syntax(msg)) => msg.contains("unsigned MessagePack integer"),
+            _ => false,
+        },
+        "typed numeric decode must refuse the retired named {IGNORED_DEPTH}-array \
+         frame (depth pre-scan or unsigned-identifier diagnostic), got {deep_typed:?}: {}",
         diag(&deep_case, None, None, &deep),
     );
 }

@@ -120,12 +120,17 @@ fn assert_sweep_refusal_class(case: &str, err: &RequestDecodeError, bytes: &[u8]
                 diag(case, None, None, bytes)
             );
         }
-        RequestDecodeError::NumericCaps(_) => {
+        // NumericCaps carries BOTH the cap class and raw structural classes
+        // the walk classifies before typed decode (Malformed/Truncated, e.g.
+        // a mutated root header declaring a second root entry). Only the cap
+        // class is impossible for this sweep.
+        RequestDecodeError::NumericCaps(NumericPreflightError::AliasCapExceeded(_)) => {
             panic!(
                 "cap refusal impossible for this sweep: {err:?}: {}",
                 diag(case, None, None, bytes)
             )
         }
+        RequestDecodeError::NumericCaps(_) => {}
         RequestDecodeError::Sniff(_) | RequestDecodeError::NumericDecode(_) => {}
     }
 }

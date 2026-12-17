@@ -36,15 +36,19 @@ const HEX_KEY_FRAGMENT_HEX: &str = "a26331";
 /// §2 two-layer Event prefix: outer Event whose `data` bin claims the
 /// 21-byte `RECORDS_HEX` vector.
 const TWO_LAYER_EVENT_PREFIX_HEX: &str = "8400000101020203c415";
-/// §2 populated reactive parity: the 48-byte numeric body of
-/// `G::BATCH_RESPONSE_NUMERIC` (`response_tests.rs`, transcribed manually),
-/// prefixed by the two-byte union root `81 02`.
-const BATCH_RESPONSE_NUMERIC_LEN: usize = 48;
-/// The populated `BatchResponse` numeric body: `87` seven-field
+/// §2 populated reactive parity: the 33-byte numeric body of
+/// `BATCH_RESPONSE_NUMERIC` (`response_tests.rs`, transcribed manually),
+/// prefixed by the two-byte union root `81 02`. The ambient
+/// `interner_delta` member (BatchResponse.6) is tombstoned by design §B
+/// and never appears on the wire, so the populated body is the six-field
+/// `86` frame, not the old 48-byte seven-field one.
+const BATCH_RESPONSE_NUMERIC_LEN: usize = 33;
+/// The populated `BatchResponse` numeric body: `86` six-field
 /// map — `00 07` id, `01 {0: {1: []}}` results (slot 0, default record),
 /// `02 90` plan, `03 {1: {0: 1}}` edge provenance, `04 05` time,
-/// `05` TransactionInfo with numeric status 0, `06 {"db0": delta}`.
-const REACTIVE_SUCCESS_BODY_HEX: &str = "870007018100810190029003810181000104050586000101000529062a07c308000681a364623082000301919201a16e";
+/// `05` TransactionInfo with numeric status 0; member 6 is a tombstone.
+const REACTIVE_SUCCESS_BODY_HEX: &str =
+    "860007018100810190029003810181000104050586000101000529062a07c30800";
 
 fn hex(s: &str) -> Vec<u8> {
     (0..s.len())
@@ -195,11 +199,11 @@ fn reactive_error_decodes() {
     );
 }
 
-/// §2 populated reactive parity: the 48-byte BatchResponse
+/// §2 populated reactive parity: the 33-byte tombstone-free BatchResponse
 /// body decodes and re-encodes byte-exact under variant 2 (the exact
-/// 48 bytes of `G::BATCH_RESPONSE_NUMERIC`, not its 52-byte DB wrapper).
+/// 33 bytes of `BATCH_RESPONSE_NUMERIC`, not its 37-byte DB wrapper).
 #[test]
-fn populated_reactive_parity_is_forty_eight_bytes() {
+fn populated_reactive_parity_is_thirty_three_bytes() {
     let mut full = vec![0x81, REACTIVE_SUCCESS_TAG as u8];
     full.extend_from_slice(&hex(REACTIVE_SUCCESS_BODY_HEX));
     assert_eq!(full.len(), 2 + BATCH_RESPONSE_NUMERIC_LEN);
@@ -247,7 +251,7 @@ fn depth_over_256_is_refused_before_typed_decode() {
         matches!(
             &error,
             SubscriptionWireError::Decode(message)
-                if message.contains("nesting exceeds raw wire depth bound")
+                if message.contains("nesting exceeds the depth bound")
         ),
         "expected the raw depth-walker refusal, got {error}"
     );
