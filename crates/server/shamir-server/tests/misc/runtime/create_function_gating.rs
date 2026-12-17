@@ -36,6 +36,7 @@ use shamir_db::engine::function::{Security, Visibility};
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_query_types::hmac as canon;
+use shamir_query_types::read::OpSlot;
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_server::db_handler::{DbRequest, DbResponse, ShamirDbHandler};
 
@@ -156,7 +157,7 @@ async fn create_function_visibility_public_no_hmac_succeeds_a3d93402() {
     b.create_function("f", op);
     let res = handle(&handler, &session, &execute_built("scratch", b.build())).await;
     let resp = expect_batch_ok(res);
-    let rec = &resp.results["f"].records[0];
+    let rec = &resp.results[&OpSlot(0)].records[0];
     assert_eq!(rec.get_value_str("created_function"), Some("vis_pub"));
 
     // Persisted metadata must reflect the requested visibility.
@@ -240,7 +241,7 @@ async fn create_function_security_definer_with_correct_hmac_succeeds_a3d93402() 
     b.create_function("f", op);
     let res = handle(&handler, &session, &execute_built("scratch", b.build())).await;
     let resp = expect_batch_ok(res);
-    let rec = &resp.results["f"].records[0];
+    let rec = &resp.results[&OpSlot(0)].records[0];
     assert_eq!(rec.get_value_str("created_function"), Some("sec_def_ok"));
 
     let meta = shamir.function_meta("sec_def_ok").expect("meta present");
@@ -360,7 +361,7 @@ async fn create_function_secret_grants_with_correct_hmac_succeeds_a3d93402() {
     b.create_function("f", op);
     let res = handle(&handler, &session, &execute_built("scratch", b.build())).await;
     let resp = expect_batch_ok(res);
-    let rec = &resp.results["f"].records[0];
+    let rec = &resp.results[&OpSlot(0)].records[0];
     assert_eq!(rec.get_value_str("created_function"), Some("grants_ok"));
 
     let meta = shamir.function_meta("grants_ok").expect("meta present");
@@ -387,7 +388,7 @@ async fn create_function_plain_no_hmac_required_a3d93402() {
     b.create_function("f", op);
     let res = handle(&handler, &session, &execute_built("scratch", b.build())).await;
     let resp = expect_batch_ok(res);
-    let rec = &resp.results["f"].records[0];
+    let rec = &resp.results[&OpSlot(0)].records[0];
     assert_eq!(rec.get_value_str("created_function"), Some("plain_fn"));
 
     // Defaults preserved.

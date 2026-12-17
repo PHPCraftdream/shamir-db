@@ -62,7 +62,7 @@ async fn create_scram_user_denied_without_admin_glue() {
     );
     match res {
         DbResponse::Error { fault } => {
-            let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
+            let (code, _message) = shamir_server::db_handler::db_fault_parts(&fault);
             assert_eq!(code, "not_supported")
         }
         other => panic!("expected not_supported, got {:?}", other),
@@ -109,7 +109,7 @@ async fn create_scram_user_denied_for_non_superuser() {
     );
     match res {
         DbResponse::Error { fault } => {
-            let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
+            let (code, _message) = shamir_server::db_handler::db_fault_parts(&fault);
             assert_eq!(code, "access_denied")
         }
         other => panic!("expected permission_denied, got {:?}", other),

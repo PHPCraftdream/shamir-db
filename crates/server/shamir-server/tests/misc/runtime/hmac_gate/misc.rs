@@ -12,6 +12,7 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_query_builder::Query;
 use shamir_query_types::hmac as canon;
+use shamir_query_types::read::OpSlot;
 use shamir_server::db_handler::{DbRequest, DbResponse, ShamirDbHandler};
 
 fn valid_test_wasm_b64() -> &'static str {
@@ -73,7 +74,7 @@ async fn create_function_replace_with_valid_hmac_executes_a3d93402() {
     );
     let response = expect_batch_ok(response);
     assert_eq!(
-        response.results["create"].records[0].get_value_str("created_function"),
+        response.results[&OpSlot(0)].records[0].get_value_str("created_function"),
         Some("replaceable_fn")
     );
 
@@ -151,7 +152,7 @@ async fn create_function_replace_with_valid_hmac_executes_a3d93402() {
     );
     let response = expect_batch_ok(response);
     assert_eq!(
-        response.results["replace"].records[0].get_value_str("created_function"),
+        response.results[&OpSlot(0)].records[0].get_value_str("created_function"),
         Some("replaceable_fn")
     );
     assert!(shamir.function_meta("replaceable_fn").is_some());
@@ -187,7 +188,7 @@ async fn create_validator_replace_with_valid_hmac_executes_a3d93402() {
     );
     let response = expect_batch_ok(response);
     assert_eq!(
-        response.results["create"].records[0].get_value_str("created_validator"),
+        response.results[&OpSlot(0)].records[0].get_value_str("created_validator"),
         Some("replaceable_validator")
     );
 
@@ -252,7 +253,7 @@ async fn create_validator_replace_with_valid_hmac_executes_a3d93402() {
     );
     let response = expect_batch_ok(response);
     assert_eq!(
-        response.results["replace"].records[0].get_value_str("created_validator"),
+        response.results[&OpSlot(0)].records[0].get_value_str("created_validator"),
         Some("replaceable_validator")
     );
     assert!(shamir.validator_id("replaceable_validator").is_some());
@@ -279,7 +280,7 @@ async fn read_op_passes_without_hmac() {
             .unwrap(),
     );
     let resp = expect_batch_ok(res);
-    assert_eq!(resp.results["r"].records.len(), 0);
+    assert_eq!(resp.results[&OpSlot(0)].records.len(), 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -307,7 +308,7 @@ async fn create_table_passes_without_hmac() {
             .unwrap(),
     );
     let resp = expect_batch_ok(res);
-    let rec = &resp.results["t"].records[0];
+    let rec = &resp.results[&OpSlot(0)].records[0];
     assert_eq!(rec.get_value_str("created_table"), Some("x"));
 }
 

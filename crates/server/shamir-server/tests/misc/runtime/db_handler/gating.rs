@@ -3,8 +3,6 @@
 
 use std::sync::Arc;
 
-use shamir_types::mpack;
-
 use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
 use shamir_db::ShamirDb;
 
@@ -13,14 +11,15 @@ use shamir_query_builder::ddl;
 use shamir_query_builder::doc;
 use shamir_query_builder::write::upsert;
 use shamir_query_builder::Query;
+use shamir_query_types::read::OpSlot;
 
 use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::dispatch::RequestHandler;
 use shamir_server::db_handler::{DbResponse, QueryLimitsCap, ShamirDbHandler};
 
 use super::common::{
-    decode, encode, execute_built, execute_built_with_version, make_db_with_table, root_session,
-    user_session,
+    decode, encode, execute_built, execute_built_with_version, make_db_with_table, repo_scope,
+    root_session, user_session,
 };
 
 // --------------------------------------------------------------------------
@@ -39,7 +38,7 @@ async fn admin_batch_allowed_for_superuser() {
     let session = root_session();
 
     let mut b = Batch::new();
-    b.id("ddl");
+    b.id(1);
     b.create_table("mk", ddl::create_table("inventory").repo("main"));
     let admin = execute_built("prod", b.build());
     let res = decode(
@@ -56,19 +55,24 @@ async fn admin_batch_allowed_for_superuser() {
         DbResponse::Batch { response } => response,
         other => panic!("expected Batch from create_table, got {:?}", other),
     };
-    assert!(resp.results.contains_key("mk"), "mk result present");
+    assert!(resp.results.contains_key(&OpSlot(0)), "mk result present");
 
     // Verify table is usable: insert + read back.
+    let shamir_db = handler.db();
+    let (resolver, scope) = repo_scope(shamir_db, "prod", "main", &["sku", "stock"]).await;
     let mut b = Batch::new();
-    b.id("rw");
+    b.id(2);
+    b.scopes([scope]);
     b.try_upsert(
         "ins",
         upsert("inventory")
-            .key(mpack!({"sku": "X1"}))
+            .scoped(resolver.clone())
+            .key(doc! { "sku" => "X1" })
             .value(doc! { "sku" => "X1", "stock" => 42 }),
     )
     .unwrap();
-    b.query("rd", Query::from("inventory"));
+    b.try_query("rd", Query::from("inventory").with_scope(resolver))
+        .expect("query registers");
     let rw = execute_built("prod", b.build());
     let res2 = decode(
         &handler
@@ -80,7 +84,7 @@ async fn admin_batch_allowed_for_superuser() {
         DbResponse::Batch { response } => response,
         other => panic!("expected Batch on read, got {:?}", other),
     };
-    let rows = &resp2.results.get("rd").expect("rd alias").records;
+    let rows = &resp2.results.get(&OpSlot(1)).expect("rd result").records;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].get_value_str("sku"), Some("X1"));
     assert_eq!(rows[0].get_value_i64("stock"), Some(42));
@@ -97,7 +101,7 @@ async fn admin_batch_denied_for_non_superuser() {
     let session = user_session(); // not superuser
 
     let mut b = Batch::new();
-    b.id("ddl");
+    b.id(6);
     b.drop_table(
         "drop",
         // Unsigned on purpose: the builder requires a tag, so strip it.
@@ -154,12 +158,11 @@ async fn server_query_limits_cap_clamps_max_queries() {
     // Server-side cap clamps to 2 → planner returns TooManyQueries with
     // max=2, not max=50.
     let mut b = Batch::new();
-    b.id("v");
-    b.query("q1", Query::from("items"));
-    b.query("q2", Query::from("items"));
-    b.query("q3", Query::from("items"));
-    b.query("q4", Query::from("items"));
-    b.query("q5", Query::from("items"));
+    b.id(3);
+    for alias in ["q1", "q2", "q3", "q4", "q5"] {
+        b.try_query(alias, Query::from("items"))
+            .expect("query registers");
+    }
     let req = execute_built("prod", b.build());
     let res = decode(
         &handler
@@ -193,8 +196,9 @@ async fn unsupported_query_version_rejected_before_db_work() {
     // 99 is not in `SUPPORTED_QUERY_LANG_VERSIONS`. Expect a typed error
     // BEFORE the batch hits the DB layer.
     let mut b = Batch::new();
-    b.id("v");
-    b.query("all", Query::from("items"));
+    b.id(4);
+    b.try_query("all", Query::from("items"))
+        .expect("query registers");
     let req = execute_built_with_version("prod", 99, b.build());
     let res = decode(
         &handler
@@ -222,8 +226,9 @@ async fn current_query_version_accepted() {
     let session = user_session();
 
     let mut b = Batch::new();
-    b.id("v");
-    b.query("all", Query::from("items"));
+    b.id(5);
+    b.try_query("all", Query::from("items"))
+        .expect("query registers");
     let req = execute_built_with_version(
         "prod",
         shamir_server::version::CURRENT_QUERY_LANG_VERSION,
