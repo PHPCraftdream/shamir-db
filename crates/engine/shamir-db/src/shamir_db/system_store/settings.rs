@@ -177,14 +177,20 @@ impl SystemStore {
     /// (FK1 §A lane fkp5). Idempotent: already-interned names re-intern as
     /// no-ops, so reopen of a persistent store is safe.
     pub(super) async fn mint_fixed_system_fields(&self) -> DbResult<()> {
+        // Cold table opens take repository admission themselves: resolve every
+        // table BEFORE holding this admission (the order every other catalogue
+        // writer uses), or the open waits on the permit held here.
+        let mut tables = Vec::with_capacity(SYSTEM_TABLE_FIELDS.len());
+        for (table_name, fields) in SYSTEM_TABLE_FIELDS {
+            tables.push((self.table(table_name).await?, *fields));
+        }
         let permit = self
             .system_repo()?
             .write_domain()
             .admit()
             .await
             .map_err(|e| DbError::Internal(e.to_string()))?;
-        for (table_name, fields) in SYSTEM_TABLE_FIELDS {
-            let table = self.table(table_name).await?;
+        for (table, fields) in &tables {
             for field in *fields {
                 table
                     .intern_query_value_admitted(&permit, &field_name_doc(field))
