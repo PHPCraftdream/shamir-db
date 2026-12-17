@@ -76,6 +76,7 @@ use std::time::Duration;
 use futures_util::FutureExt;
 use shamir_client::Client;
 use shamir_query_types::durability::WalCommitTier;
+use shamir_query_types::read::OpSlot;
 use shamir_test_diag::FlakeGuard;
 use shamir_types::types::value::QueryValue;
 
