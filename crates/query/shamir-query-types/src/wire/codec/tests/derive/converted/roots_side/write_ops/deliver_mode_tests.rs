@@ -242,8 +242,14 @@ fn deliver_mode_call_numeric_bytes_and_named_refusal() {
         DeliverMode::Call(call_params.clone())
     );
 
-    // Named DeliverMode encoding is retired even when the CallOp is populated.
-    assert!(rmp_serde::to_vec_named(&DeliverMode::Call(call_params)).is_err());
+    // DeliverMode itself is an ungated plain enum: the named codec still
+    // serializes it, but the strict numeric decoder refuses the named bytes.
+    let named_bytes = rmp_serde::to_vec_named(&DeliverMode::Call(call_params.clone()))
+        .expect("named encode of the plain enum succeeds");
+    assert!(
+        wire_decode::<DeliverMode>(&named_bytes).is_err(),
+        "named DeliverMode bytes must not decode on the numeric wire"
+    );
     // Proper named bytes: `FilterValue::Int(7)` names serialize as the bare
     // fixint 07 (newtype payload, no array wrapper), matching the named
     // SubAction/SetProfile precedent.
@@ -252,7 +258,12 @@ fn deliver_mode_call_numeric_bytes_and_named_refusal() {
         0xa6, b'p', b'a', b'r', b'a', b'm', b's', 0x07, 0xa4, b'r', b'e', b'p', b'o', 0xa4, b'm',
         b'a', b'i', b'n',
     ];
-    assert!(rmp_serde::from_slice::<DeliverMode>(CALL_PARAMS_NAMED).is_err());
+    // The named codec still decodes its own plain-enum bytes to the same
+    // value; only the numeric wire refuses them.
+    assert_eq!(
+        rmp_serde::from_slice::<DeliverMode>(CALL_PARAMS_NAMED).unwrap(),
+        DeliverMode::Call(call_params)
+    );
     // Same refusal stimulus through the numeric wire decoder.
     assert!(wire_decode::<DeliverMode>(CALL_PARAMS_NAMED).is_err());
     assert!(!is_wire_mode());
