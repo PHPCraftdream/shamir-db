@@ -12,7 +12,7 @@ use crate::write::DictError;
 /// decode and named in-process rows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FieldNames {
-    pub(super) id_to_name: BTreeMap<FieldId, String>,
+    pub(in crate::write) id_to_name: BTreeMap<FieldId, String>,
 }
 
 impl FieldNames {

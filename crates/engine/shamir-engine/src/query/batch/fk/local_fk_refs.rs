@@ -35,8 +35,6 @@ pub(super) struct LocalFkRef {
     pub(super) parent_ref_field: u64,
     /// Declared `on_delete` action (mirrors the cache entry).
     pub(super) on_delete: FkAction,
-    /// Declared `on_update` action (mirrors the cache entry).
-    pub(super) on_update: FkAction,
 }
 
 /// Re-derive, from `child_table`'s own bound schema validators, every FK it
@@ -55,7 +53,6 @@ pub(super) fn local_fk_refs_for(child_table: &TableManager, parent_table: &str) 
             child_path: path.segments().iter().map(|seg| seg.get()).collect(),
             parent_ref_field: fk.ref_field.get(),
             on_delete: fk.on_delete,
-            on_update: fk.on_update,
         })
         .collect()
 }
