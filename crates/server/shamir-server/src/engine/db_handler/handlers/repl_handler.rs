@@ -149,7 +149,7 @@ impl ShamirDbHandler {
         let actor = session_actor(session);
         let publications = match authorized_publications(&self.db, &actor).await {
             Ok(publications) => publications,
-            Err(error) => {
+            Err(_) => {
                 return ReplResponse::Error {
                 leader_epoch: self.leader_epoch,
                 fault_code: WireFaultCode::Internal,
@@ -209,7 +209,7 @@ impl ShamirDbHandler {
             {
                 Ok(true) => continue,
                 Ok(false) => {}
-                Err(error) => {
+                Err(_) => {
                     return ReplResponse::Error {
                 leader_epoch: self.leader_epoch,
                 fault_code: WireFaultCode::Internal,
@@ -229,7 +229,7 @@ impl ShamirDbHandler {
             .await;
             let (identity, gap) = match metadata {
                 Ok(metadata) => metadata,
-                Err(error) => {
+                Err(_) => {
                     return ReplResponse::Error {
                 leader_epoch: self.leader_epoch,
                 fault_code: WireFaultCode::Internal,
@@ -238,7 +238,7 @@ impl ShamirDbHandler {
             };
             let schema_digest = match live_schema(&self.db, db_name, repo_name).await {
                 Ok(digest) => digest,
-                Err(error) => {
+                Err(_) => {
                     return ReplResponse::Error {
                 leader_epoch: self.leader_epoch,
                 fault_code: WireFaultCode::Internal,
@@ -247,7 +247,7 @@ impl ShamirDbHandler {
             };
             let settled_version = match instance.consistent_version().await {
                 Ok(version) => version,
-                Err(error) => {
+                Err(_) => {
                     return ReplResponse::Error {
                 leader_epoch: self.leader_epoch,
                 fault_code: WireFaultCode::Internal,
@@ -293,7 +293,7 @@ impl ShamirDbHandler {
 
         // Per-repo authorisation.
         let path = ResourcePath::store(db, repo);
-        if let Err(e) = self.db.authorize_access(&actor, &path, Action::Read).await {
+        if self.db.authorize_access(&actor, &path, Action::Read).await.is_err() {
             return ReplResponse::Error {
                 leader_epoch: self.leader_epoch,
                 fault_code: WireFaultCode::AccessDenied,
@@ -327,7 +327,7 @@ impl ShamirDbHandler {
             };
             }
             Ok(false) => {}
-            Err(error) => {
+            Err(_) => {
                 return ReplResponse::Error {
                 leader_epoch: self.leader_epoch,
                 fault_code: WireFaultCode::Internal,
@@ -491,7 +491,7 @@ impl ShamirDbHandler {
                 .collect();
         let events_bytes = match wire_encode(&wire_events) {
             Ok(bytes) => bytes,
-            Err(error) => {
+            Err(_) => {
                 return ReplResponse::Error {
                 leader_epoch: self.leader_epoch,
                 fault_code: WireFaultCode::Internal,
@@ -518,7 +518,7 @@ impl ShamirDbHandler {
         .await;
         let (current_version, identity, gap) = match metadata {
             Ok(metadata) => metadata,
-            Err(error) => {
+            Err(_) => {
                 return ReplResponse::Error {
                 leader_epoch: self.leader_epoch,
                 fault_code: WireFaultCode::Internal,
@@ -528,14 +528,14 @@ impl ShamirDbHandler {
 
         let schema_digest = match live_schema(&self.db, db, repo).await {
             Ok(digest) => digest,
-            Err(error) => {
+            Err(_) => {
                 return ReplResponse::Error {
                 leader_epoch: self.leader_epoch,
                 fault_code: WireFaultCode::Internal,
             }
             }
         };
-        if let Some(reason) = self.db.read_quarantine_reason(db, repo) {
+        if self.db.read_quarantine_reason(db, repo).is_some() {
             return ReplResponse::Error {
                 leader_epoch: self.leader_epoch,
                 fault_code: WireFaultCode::Validation,

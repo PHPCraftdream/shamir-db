@@ -52,7 +52,7 @@ impl ShamirDbHandler {
             Ok(wait) => wait,
             Err(e) => {
                 return crate::db_handler::db_error_response(
-                    e.code().unwrap_or("validation").into(),
+                    e.code().unwrap_or("validation"),
                     e.to_string(),
                 );
             }

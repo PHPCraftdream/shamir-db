@@ -28,7 +28,7 @@ fn read_only_tx_write_gate(node_mode: NodeMode, batch: &BatchRequest) -> Option<
     }
     for visit in BatchTreeVisitor::new(&batch.queries).filter(|visit| visit.body_depth().is_none())
     {
-        let (alias, entry) = (visit.alias, visit.entry);
+        let (alias, entry) = (visit.op.0.to_string(), visit.entry);
         if entry.op.is_write() {
             return Some(crate::db_handler::db_error_response(
                 "read_only_replica",
@@ -370,7 +370,7 @@ impl ShamirDbHandler {
             for visit in
                 BatchTreeVisitor::new(&batch.queries).filter(|visit| visit.body_depth().is_none())
             {
-                let (alias, entry) = (visit.alias, visit.entry);
+                let (alias, entry) = (visit.op.0.to_string(), visit.entry);
                 if entry.op.is_admin() && !is_coarse_admin_gate_exempt(&entry.op) {
                     return crate::db_handler::db_error_response(
                         "permission_denied",

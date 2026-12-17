@@ -366,7 +366,7 @@ impl ShamirDbHandler {
                     );
                 }
                 if entry.op.is_write() {
-                    return backup_handlers::follower_write_refusal(&entry.op, alias);
+                    return backup_handlers::follower_write_refusal(&entry.op, &alias);
                 }
             }
         }
@@ -776,7 +776,7 @@ impl ShamirDbHandler {
         // one top-level entry); the receipt result is keyed under it.
         let alias = BatchTreeVisitor::new(&batch.queries)
             .next()
-            .map(|visit| visit.alias);
+            .map(|visit| visit.op.0.to_string());
         match dispatch {
             super::export_gate::ExportDispatch::Start(op) => {
                 // The supervisor binds the job's cancellation to the

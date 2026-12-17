@@ -479,7 +479,7 @@ impl ShamirDbHandler {
         let cursor_id = self.next_cursor_id();
         let response = DbResponse::CursorPage {
             cursor_id: CursorId(cursor_id),
-            page,
+            page: Box::new(page),
             has_more,
         };
 
