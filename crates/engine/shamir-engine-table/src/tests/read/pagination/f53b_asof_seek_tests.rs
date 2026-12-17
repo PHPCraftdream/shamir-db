@@ -113,15 +113,16 @@ fn pinned_at(gate: &RepoTxGate) -> u64 {
 
 /// `score` (i64) for each row of a `QueryResult`, in result order.
 ///
-/// Seek-arm rows are numeric: slot-keyed `Projection` rows for a field
-/// select (single item ⇒ slot 0) or `Full` field-id rows; legacy local
-/// paths keep name-keyed `Direct` rows.
+/// Seek-arm rows under the numeric contract are slot-keyed `Projection`
+/// rows or `Full` field-id rows; local paths keep name-keyed rows
+/// (`InsertedRecord` fields or legacy `Direct`).
 fn row_score(record: &QueryRecord) -> Option<i64> {
     match record {
         QueryRecord::Projection(slots, _) => match slots.get(&OutputSlot(0)) {
             Some(DVal::Int(v)) => Some(*v),
             _ => None,
         },
+        QueryRecord::Inserted(rec) => rec.fields.get("score").and_then(QueryValue::as_i64),
         QueryRecord::Direct(value) => value.get("score").and_then(QueryValue::as_i64),
         _ => None,
     }

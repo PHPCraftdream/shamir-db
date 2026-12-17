@@ -41,11 +41,15 @@ impl RowContract {
 
 /// Convert a name-keyed `QueryValue` into an id-keyed `DVal`.
 ///
-/// Map keys are field spellings resolved through `interner`; a key that is
-/// not already registered fails closed (no dynamic interning on the read
-/// path). `Dec`/`Big`/`Set` payloads have no `DVal` representation and fail
-/// closed rather than lose precision or silently drop values.
-pub(crate) fn query_value_to_dval(value: &QueryValue, interner: &Interner) -> DbResult<DVal> {
+/// Map keys are field spellings resolved through `resolve_id` (repo
+/// interner, then the transaction-overlay forward dictionary for the read
+/// paths); a key that is neither fails closed (no dynamic interning on the
+/// read path). `Dec`/`Big`/`Set` payloads have no `DVal` representation and
+/// fail closed rather than lose precision or silently drop values.
+pub(crate) fn query_value_to_dval_with(
+    value: &QueryValue,
+    resolve_id: &dyn Fn(&str) -> Option<u64>,
+) -> DbResult<DVal> {
     match value {
         QueryValue::Null => Ok(DVal::Null),
         QueryValue::Bool(v) => Ok(DVal::Bool(*v)),
@@ -55,22 +59,19 @@ pub(crate) fn query_value_to_dval(value: &QueryValue, interner: &Interner) -> Db
         QueryValue::Bin(v) => Ok(DVal::Binary(v.clone())),
         QueryValue::List(items) => items
             .iter()
-            .map(|item| query_value_to_dval(item, interner))
+            .map(|item| query_value_to_dval_with(item, resolve_id))
             .collect::<DbResult<Vec<_>>>()
             .map(DVal::Array),
         QueryValue::Map(map) => {
             let mut out = new_map();
             for (key, inner) in map {
-                let field_id = interner
-                    .get_ind(key)
-                    .and_then(|ind| FieldId::new(ind.id()))
-                    .ok_or_else(|| {
-                        DbError::Validation(format!(
-                            "projected document field {key:?} is not registered in the current \
+                let field_id = resolve_id(key).and_then(FieldId::new).ok_or_else(|| {
+                    DbError::Validation(format!(
+                        "projected document field {key:?} is not registered in the current \
                              table's interner"
-                        ))
-                    })?;
-                out.insert(field_id, query_value_to_dval(inner, interner)?);
+                    ))
+                })?;
+                out.insert(field_id, query_value_to_dval_with(inner, resolve_id)?);
             }
             Ok(DVal::Map(out))
         }
@@ -78,6 +79,24 @@ pub(crate) fn query_value_to_dval(value: &QueryValue, interner: &Interner) -> Db
             "value cannot be represented as a numeric row element: {other:?}"
         ))),
     }
+}
+
+/// Read-path variant: spellings resolve through the repo interner and then
+/// the transaction-overlay forward dictionary (fields interned inside the
+/// current tx are overlay ids, not repo-interner entries).
+pub(crate) fn query_value_to_dval_ctx(
+    value: &QueryValue,
+    ctx: &FilterContext<'_>,
+) -> DbResult<DVal> {
+    query_value_to_dval_with(value, &|key: &str| ctx.resolve_interner_id(key))
+}
+
+/// Interner-only variant for non-read callers (insert staging / accessors),
+/// which never see transaction-overlay spellings.
+pub(crate) fn query_value_to_dval(value: &QueryValue, interner: &Interner) -> DbResult<DVal> {
+    query_value_to_dval_with(value, &|key: &str| {
+        interner.get_ind(key).map(|ind| ind.id())
+    })
 }
 
 /// Build a typed non-map row: `Full` (tag 22) for a map, `Result` (tag 24)
@@ -97,9 +116,9 @@ pub(crate) fn typed_row(value: DVal, id: Option<RecordId>) -> DbResult<QueryReco
 pub(crate) fn aggregate_slot_row_qv(
     slot: OutputSlot,
     value: &QueryValue,
-    interner: &Interner,
+    ctx: &FilterContext<'_>,
 ) -> DbResult<QueryRecord> {
-    let dval = query_value_to_dval(value, interner)?;
+    let dval = query_value_to_dval_ctx(value, ctx)?;
     Ok(QueryRecord::Projection(single_slot_map(slot, dval), None))
 }
 
@@ -114,9 +133,9 @@ fn single_slot_map(slot: OutputSlot, value: DVal) -> TMap<OutputSlot, DVal> {
 pub(crate) fn keyed_row(
     fields: &QueryValue,
     id: RecordId,
-    interner: &Interner,
+    ctx: &FilterContext<'_>,
 ) -> DbResult<QueryRecord> {
-    let dval = query_value_to_dval(fields, interner)?;
+    let dval = query_value_to_dval_ctx(fields, ctx)?;
     Ok(QueryRecord::Full(dval, Some(id)))
 }
 
@@ -243,26 +262,29 @@ fn numeric_qv_row(
     qv: &QueryValue,
     keys: &NumericRowKeys,
     id: Option<RecordId>,
-    interner: &Interner,
-    _overlay: Option<&shamir_collections::TFxMap<u64, String>>,
+    ctx: &FilterContext<'_>,
 ) -> DbResult<QueryRecord> {
+    // No overlay lookup here on purpose: slot labels and row-map keys are
+    // both SPELLINGS already overlay-resolved by SelectProjection, so the
+    // label match below is string equality; only map-valued leaves re-enter
+    // `query_value_to_dval_ctx`, which resolves overlay ids through `ctx`.
     let QueryValue::Map(map) = qv else {
-        return typed_row(query_value_to_dval(qv, interner)?, id);
+        return typed_row(query_value_to_dval_ctx(qv, ctx)?, id);
     };
     if keys.all {
-        return typed_row(query_value_to_dval(qv, interner)?, id);
+        return typed_row(query_value_to_dval_ctx(qv, ctx)?, id);
     }
     let mut slots: TMap<OutputSlot, DVal> = new_map();
     for (slot, label) in &keys.slots {
         if let Some(value) = map.get(label) {
-            slots.insert(*slot, query_value_to_dval(value, interner)?);
+            slots.insert(*slot, query_value_to_dval_ctx(value, ctx)?);
         }
     }
     for (slot, label) in &keys.group_slots {
         if let Some(value) = map.get(label) {
             slots
                 .entry(*slot)
-                .or_insert(query_value_to_dval(value, interner)?);
+                .or_insert(query_value_to_dval_ctx(value, ctx)?);
         }
     }
     Ok(QueryRecord::Projection(slots, id))
@@ -290,12 +312,11 @@ pub(crate) fn records_from_qvs(
         && !select.distinct
         && !shamir_engine_query::query::read::exec::has_aggregates(select);
     let keys = numeric_row_keys(select, group_by, interner, ctx)?;
-    let overlay = ctx.interner_overlay_reverse();
     qvs.iter()
         .enumerate()
         .map(|(index, qv)| {
             let id = if aligned { Some(ids[index]) } else { None };
-            numeric_qv_row(qv, &keys, id, interner, overlay)
+            numeric_qv_row(qv, &keys, id, ctx)
         })
         .collect()
 }
@@ -314,5 +335,5 @@ pub(crate) fn numeric_history_row(
         return Ok(QueryRecord::Direct(qv));
     };
     let keys = numeric_row_keys(select, None, interner, ctx)?;
-    numeric_qv_row(&qv, &keys, None, interner, ctx.interner_overlay_reverse())
+    numeric_qv_row(&qv, &keys, None, ctx)
 }
