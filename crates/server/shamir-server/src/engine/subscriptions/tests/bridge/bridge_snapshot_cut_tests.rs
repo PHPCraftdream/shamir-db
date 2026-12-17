@@ -129,7 +129,7 @@ fn numeric_row(bytes: &[u8]) -> Row {
         table: record.table,
         op: op_str(record.op),
         key: dval_to_qv(&record.key),
-        value: record.value.as_deref().map(dval_to_qv),
+        value: record.value.as_ref().map(dval_to_qv),
         commit_version: record.commit_version,
     }
 }
@@ -373,33 +373,38 @@ pub(super) fn make_subscribe_batch(deliver: DeliverMode, initial: bool) -> Batch
 }
 
 async fn write(db: Arc<ShamirDb>, key: &str, both: bool) -> WrittenKeys {
-    let (resolver, scope) = sub_scope(db.as_ref(), "test_db", &["_id", "group"]).await;
-    let mut batch = Batch::new();
-    batch.transactional();
-    batch.scopes([scope]);
-    batch
-        .try_insert(
-            "user",
-            insert("users").row(doc! {
-                "_id" => key,
-                "group" => 7
-            }),
-            resolver.as_ref(),
-        )
-        .expect("insert builder");
-    if both {
+    // The resolver is a test-local Rc: build the batch inside this block so
+    // it is dropped before the await and the future stays Send.
+    let request = {
+        let (resolver, scope) = sub_scope(db.as_ref(), "test_db", &["_id", "group"]).await;
+        let mut batch = Batch::new();
+        batch.transactional();
+        batch.scopes([scope]);
         batch
             .try_insert(
-                "other",
-                insert("other").row(doc! {
-                    "_id" => key
+                "user",
+                insert("users").row(doc! {
+                    "_id" => key,
+                    "group" => 7
                 }),
                 resolver.as_ref(),
             )
             .expect("insert builder");
-    }
+        if both {
+            batch
+                .try_insert(
+                    "other",
+                    insert("other").row(doc! {
+                        "_id" => key
+                    }),
+                    resolver.as_ref(),
+                )
+                .expect("insert builder");
+        }
+        batch.build()
+    };
     let response = db
-        .execute_as(Actor::System, "test_db", &batch.build())
+        .execute_as(Actor::System, "test_db", &request)
         .await
         .unwrap();
     written_keys(&response, key)

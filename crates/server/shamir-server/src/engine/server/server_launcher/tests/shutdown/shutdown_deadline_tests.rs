@@ -664,15 +664,21 @@ fn observability_rollback_clears_a_registry_with_an_open_tx() {
                     .tx_begin_as(owner.clone(), "app", "main", "pessimistic")
                     .await
                     .expect("begin interactive tx");
-                let (resolver, scope) = items_scope(db.as_ref()).await;
-                let mut batch = shamir_query_builder::batch::Batch::new();
-                batch.scopes([scope]);
-                let insert = shamir_query_builder::write::Insert::with_repo("main", "items")
-                    .row(shamir_query_builder::doc! { "id" => 1_i64 });
-                batch
-                    .try_insert("staged", insert, resolver.as_ref())
-                    .expect("insert builder");
-                db.tx_execute_as(owner.clone(), "app", &batch.build(), &mut ctx)
+                // The resolver is a test-local Rc: build the batch inside
+                // this block so it is dropped before the await and the
+                // enclosing future stays Send.
+                let staged = {
+                    let (resolver, scope) = items_scope(db.as_ref()).await;
+                    let mut batch = shamir_query_builder::batch::Batch::new();
+                    batch.scopes([scope]);
+                    let insert = shamir_query_builder::write::Insert::with_repo("main", "items")
+                        .row(shamir_query_builder::doc! { "id" => 1_i64 });
+                    batch
+                        .try_insert("staged", insert, resolver.as_ref())
+                        .expect("insert builder");
+                    batch.build()
+                };
+                db.tx_execute_as(owner.clone(), "app", &staged, &mut ctx)
                     .await
                     .expect("stage a write that takes the record lock");
                 let handle = ctx.tx_id.0;
@@ -719,7 +725,7 @@ fn observability_rollback_clears_a_registry_with_an_open_tx() {
         Ok(_) => panic!("the occupied observability port must fail the bind"),
         Err(error) => error,
     });
-    let message = error.to_string();
+    let _message = error.to_string();
     let registry = server_registry
         .lock()
         .expect("registry slot")

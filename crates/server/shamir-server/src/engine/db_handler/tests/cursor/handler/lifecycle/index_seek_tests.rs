@@ -8,7 +8,6 @@ use shamir_db::access::{principal64, Actor};
 use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
 use shamir_db::engine::table::TableConfig;
 use shamir_db::ShamirDb;
-use shamir_query_types::read::OrderBy;
 
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::doc;
@@ -55,12 +54,16 @@ async fn build_handler_with_sorted_index_scores(
         .expect("create sorted index");
 
     if !scores.is_empty() {
+        let (resolver, scope) = repo_scope(&shamir, &["seq", "score"]).await;
         let mut b = Batch::new();
+        b.scopes([scope]);
         for (i, score) in scores.iter().enumerate() {
-            b.insert(
+            b.try_insert(
                 format!("i{i}"),
                 insert("items").row(doc! { "seq" => i as i64, "score" => *score }),
-            );
+                resolver.as_ref(),
+            )
+            .expect("seed insert builder");
         }
         let batch = b.build();
         shamir

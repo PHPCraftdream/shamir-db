@@ -20,6 +20,7 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::doc;
 use shamir_query_builder::write::insert;
 use shamir_query_types::batch::{BatchRequest, BatchResponse};
+use shamir_query_types::read::query_result::QueryResultValue;
 use shamir_query_types::read::OpSlot;
 use shamir_query_types::read::QueryResult;
 use shamir_query_types::wire::preflight::BodyCodec;
@@ -86,13 +87,19 @@ fn granted_marker(sub_id: i64) -> QueryValue {
     QueryValue::Map(map)
 }
 
-fn response_with_results(entries: Vec<(&str, Option<QueryValue>)>) -> BatchResponse {
+fn response_with_results(entries: Vec<(&str, Option<QueryResultValue>)>) -> BatchResponse {
     let mut results: TMap<String, QueryResult> = Default::default();
     for (alias, value) in entries {
         results.insert(
             alias.to_string(),
             QueryResult {
-                value,
+                value: value.map(|v| {
+                    QueryResultValue::Call(
+                        crate::engine::subscriptions::core::payload::dval_from_query_value(
+                            &v, None,
+                        ),
+                    )
+                }),
                 ..Default::default()
             },
         );

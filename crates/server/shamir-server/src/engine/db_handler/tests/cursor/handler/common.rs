@@ -91,7 +91,7 @@ pub(super) async fn ordered_query(handler: &ShamirDbHandler, fields: &[&str]) ->
     let (resolver, _scope) = repo_scope(handler.db(), fields).await;
     let mut query = Query::with_repo("main", "items").with_scope(resolver);
     for field in fields {
-        query = query.order_by_asc(field);
+        query = query.order_by_asc(*field);
     }
     query.build().expect("build query")
 }

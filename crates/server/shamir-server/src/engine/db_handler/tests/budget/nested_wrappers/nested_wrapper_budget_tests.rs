@@ -115,7 +115,7 @@ fn wrapped_busy_batch(session: &Session) -> BatchRequest {
     outer.for_each(
         "loop",
         FilterValue::Array(vec![FilterValue::Int(1)]),
-        "row",
+        0,
         loop_body.build(),
     );
     outer.build()

@@ -38,7 +38,6 @@ use shamir_db::engine::table::TableConfig;
 use shamir_db::ShamirDb;
 
 use shamir_query_builder::batch::Batch;
-use shamir_query_builder::dict::LocalFieldDictionary;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::wire::admin::{list_shape_stats, reset_shape_stats};
 use shamir_query_builder::write::{doc, insert};
@@ -47,7 +46,7 @@ use shamir_query_types::admin::activity::{
 };
 use shamir_query_types::admin::shape_stats::{ListShapeStatsReq, ResetShapeStatsReq};
 use shamir_query_types::admin::{ShapeStatsPage, ShapeStatsRow, ShapeStatsTotals};
-use shamir_query_types::read::{FieldId, OpSlot};
+use shamir_query_types::read::FieldId;
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{error_code, DbRequest, DbResponse};
 
@@ -240,9 +239,11 @@ fn reset_req(db: &str, repo: &str) -> DbRequest {
 
 /// One insert that interns BOTH fixture fields (the reads below filter on
 /// real field names, so an unknown-field collapse cannot mask a bug).
-fn seed_req() -> DbRequest {
+async fn seed_req(handler: &ShamirDbHandler) -> DbRequest {
     let mut b = Batch::new();
-    b.insert(
+    let (resolver, scope) = repo_scope(handler.db()).await;
+    b.scopes([scope]);
+    b.try_insert(
         "seed",
         insert(TABLE).row(
             doc()
@@ -251,8 +252,9 @@ fn seed_req() -> DbRequest {
                 .set(FIELD_TAG, "seedtag")
                 .expect("tag field"),
         ),
-        &seed_dict(),
-    );
+        resolver.as_ref(),
+    )
+    .expect("seed insert builder");
     DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: DB.to_owned(),
@@ -264,10 +266,11 @@ fn seed_req() -> DbRequest {
 fn literal_reads(values: &[&str]) -> DbRequest {
     let mut b = Batch::new();
     for (index, value) in values.iter().enumerate() {
-        b.query(
+        b.try_query(
             format!("r{index}"),
             Query::from(TABLE).where_eq(FIELD_NOTE, *value),
-        );
+        )
+        .expect("literal read query");
     }
     DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
@@ -278,8 +281,10 @@ fn literal_reads(values: &[&str]) -> DbRequest {
 
 /// First traffic batch: two literal-only variants of ONE shape (2
 /// executions), a different-field read, a filter-less read, and one insert.
-fn traffic_first() -> DbRequest {
+async fn traffic_first(handler: &ShamirDbHandler) -> DbRequest {
     let mut b = Batch::new();
+    let (resolver, scope) = repo_scope(handler.db()).await;
+    b.scopes([scope]);
     b.try_query("a1", Query::from(TABLE).where_eq(FIELD_NOTE, "aaa"))
         .expect("q");
     b.try_query("a2", Query::from(TABLE).where_eq(FIELD_NOTE, "bbb"))
@@ -287,11 +292,12 @@ fn traffic_first() -> DbRequest {
     b.try_query("t1", Query::from(TABLE).where_eq(FIELD_TAG, "ttt"))
         .expect("q");
     b.try_query("all", Query::from(TABLE)).expect("q");
-    b.insert(
+    b.try_insert(
         "i1",
         insert(TABLE).row(doc().set(FIELD_NOTE, "another").expect("note field")),
-        &seed_dict(),
-    );
+        resolver.as_ref(),
+    )
+    .expect("traffic insert builder");
     DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: DB.to_owned(),
@@ -381,7 +387,7 @@ fn permission_denial_shapes() {
         // Seed one real shape first, so "the denied reset wiped nothing" is
         // observable below.
         assert!(matches!(
-            send(&handler, &alice, &seed_req()).await,
+            send(&handler, &alice, &seed_req(&handler).await).await,
             DbResponse::Batch { .. }
         ));
 
@@ -453,7 +459,7 @@ fn shape_stats_lifecycle_and_single_reset_audit_record() {
 
         let setup = ShamirDbHandler::new(Arc::clone(&shamir));
         assert!(matches!(
-            send(&setup, &alice, &seed_req()).await,
+            send(&setup, &alice, &seed_req(&setup).await).await,
             DbResponse::Batch { .. }
         ));
         assert!(matches!(
@@ -571,7 +577,7 @@ fn shape_stats_limits_order_and_typed_refusals() {
 
         // Setup: intern the fields, then start from an empty registry.
         assert!(matches!(
-            send(&handler, &alice, &seed_req()).await,
+            send(&handler, &alice, &seed_req(&handler).await).await,
             DbResponse::Batch { .. }
         ));
         assert!(matches!(
@@ -580,11 +586,11 @@ fn shape_stats_limits_order_and_typed_refusals() {
         ));
 
         assert!(matches!(
-            send(&handler, &alice, &traffic_first()).await,
+            send(&handler, &alice, &traffic_first(handler).await).await,
             DbResponse::Batch { .. }
         ));
         assert!(matches!(
-            send(&handler, &alice, &traffic_second()).await,
+            send(&handler, &alice, &traffic_second(handler).await).await,
             DbResponse::Batch { .. }
         ));
 
@@ -833,7 +839,7 @@ fn cancelled_reset_does_not_wipe() {
         // engine, so every handler over this fixture shares it.
         let seed = ShamirDbHandler::new(Arc::clone(&shamir));
         assert!(matches!(
-            send(&seed, &alice, &seed_req()).await,
+            send(&seed, &alice, &seed_req(&seed).await).await,
             DbResponse::Batch { .. }
         ));
 
@@ -900,7 +906,7 @@ fn wiped_reset_refuses_a_late_cancel() {
 
         let seed = ShamirDbHandler::new(Arc::clone(&shamir));
         assert!(matches!(
-            send(&seed, &alice, &seed_req()).await,
+            send(&seed, &alice, &seed_req(&seed).await).await,
             DbResponse::Batch { .. }
         ));
 
@@ -948,14 +954,35 @@ fn wiped_reset_refuses_a_late_cancel() {
     });
 }
 
-fn seed_dict() -> LocalFieldDictionary {
+/// Live dictionary resolver and scope fence for the fixture repo, built
+/// the public write-admission way; touches both fixture field spellings.
+async fn repo_scope(
+    db: &ShamirDb,
+) -> (
+    std::rc::Rc<dyn shamir_query_builder::dict::FieldResolver>,
+    shamir_query_types::read::ScopeTable,
+) {
+    let database = db.get_db(DB).expect("db exists");
+    let repo = database.get_repo(REPO).expect("repo exists");
+    let permit = repo.write_domain().admit().await.expect("write admission");
+    let fence = repo
+        .dictionary_incarnation_admitted(&permit)
+        .await
+        .expect("dictionary fence");
+    let mgr = repo.repo_interner().await.expect("repo interner");
+    let interner = mgr.get().await.expect("interner");
     let mut dict = LocalFieldDictionary::new();
-    for (i, field) in ["id", "v", "name", "_id", "n", "payload", "note", "tag"]
-        .iter()
-        .enumerate()
-    {
-        dict.touch(field, FieldId::new(i as u64 + 1).expect("nonzero field id"))
-            .expect("dictionary touch");
+    for field in [FIELD_NOTE, FIELD_TAG] {
+        let key = interner
+            .touch_ind(field)
+            .expect("interner touch")
+            .into_key();
+        let id = FieldId::new(key.id()).expect("nonzero field id");
+        dict.touch(field, id).expect("dictionary touch failed");
     }
-    dict
+    let scope = shamir_query_types::read::ScopeTable {
+        repo: REPO.to_string(),
+        incarnation: fence.incarnation.to_vec(),
+    };
+    (std::rc::Rc::new(dict), scope)
 }

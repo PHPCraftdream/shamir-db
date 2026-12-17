@@ -127,7 +127,7 @@ fn single_op_batch(
 }
 
 /// Pull the single direct record out of a successful single-alias response.
-fn first_record(resp: DbResponse, alias: &str) -> QueryValue {
+fn first_record(resp: DbResponse, _alias: &str) -> QueryValue {
     match resp {
         DbResponse::Batch { mut response } => {
             let mut result = response

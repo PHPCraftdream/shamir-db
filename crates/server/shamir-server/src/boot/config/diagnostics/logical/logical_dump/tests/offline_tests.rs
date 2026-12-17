@@ -95,7 +95,7 @@ async fn fixture(root: &Path, strings: bool) {
     home.add_table("app", "main", "rows", false).await.unwrap();
     let scope = main_scope(&home).await;
     let mut batch = Batch::new();
-    batch.scopes([scope.clone()]);
+    batch.scopes([scope.1.clone()]);
     if strings {
         batch
             .try_insert(

@@ -599,7 +599,9 @@ async fn executor_denies_rest_scope_requests_before_native_dispatch_or_audit() {
             scopes: Vec::new(),
             db: "inside".into(),
             query_version: CURRENT_QUERY_LANG_VERSION,
-            query: shamir_query_builder::query::Query::from("items").build(),
+            query: shamir_query_builder::query::Query::from("items")
+                .build()
+                .expect("rest probe query"),
             page_size: 10,
         },
         shamir_query_types::wire::DbRequest::FetchNext {

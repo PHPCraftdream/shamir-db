@@ -11,7 +11,6 @@ use shamir_connect::server::session::{Session, SessionPermissions};
 use shamir_db::access::Actor;
 use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
 use shamir_db::engine::table::TableConfig;
-use shamir_db::types::common::new_map;
 use shamir_db::types::value::QueryValue;
 use shamir_db::ShamirDb;
 use shamir_query_types::batch::{BatchLimits, BatchOp, BatchRequest, BatchResponse, QueryEntry};
@@ -171,7 +170,7 @@ async fn activate_subscriptions_injects_sub_id_into_response() {
 
     let qr = response
         .results
-        .get("my_sub")
+        .get(&OpSlot(0))
         .expect("my_sub result missing");
     let value = qr.value.as_ref().expect("value missing");
     let sub_id = match value {
@@ -349,7 +348,7 @@ async fn bridge_self_exit_releases_registry_slot() {
 
     let mut queries: TMap<OpSlot, QueryEntry> = Default::default();
     queries.insert(
-        "self_exit".to_string(),
+        OpSlot(0),
         QueryEntry {
             op: BatchOp::Subscribe(subscribe_op),
             return_result: true,
@@ -624,9 +623,13 @@ pub(crate) fn hex_bytes(hex: &str) -> Vec<u8> {
 
 /// The legacy named grant map: marker + sources_count + one of sub/error.
 fn legacy_grant_value(pairs: Vec<(&str, QueryValue)>) -> QueryResultValue {
-    let sub = pairs.iter().find_map(|(key, value)| match (key, value) {
-        ("sub", QueryValue::Int(id)) => Some(*id as u64),
-        _ => None,
+    let sub = pairs.iter().find_map(|(key, value)| {
+        if *key == "sub" {
+            if let QueryValue::Int(id) = value {
+                return Some(*id as u64);
+            }
+        }
+        None
     });
     QueryResultValue::Grant(SubscriptionResultValue::Subscribe(match sub {
         Some(sub) => SubscribeGrant::granted(1, sub),
@@ -663,7 +666,7 @@ fn subscribe_op() -> SubscribeOp {
 
 fn batch_with_ops(ops: Vec<(&str, BatchOp)>) -> BatchRequest {
     let mut queries: TMap<OpSlot, QueryEntry> = Default::default();
-    for (index, (alias, op)) in ops.into_iter().enumerate() {
+    for (index, (_alias, op)) in ops.into_iter().enumerate() {
         queries.insert(
             OpSlot(index as u64),
             QueryEntry {
@@ -755,7 +758,7 @@ async fn grant_first_subscription(db: &Arc<ShamirDb>, conn: &ConnectionServices)
 /// the typed bytes must equal the frozen vector and decode via the lane-1 decoder.
 fn assert_slot_substitution(
     response: &BatchResponse,
-    grants: &[(String, SubscriptionResultValue)],
+    grants: &[(OpSlot, SubscriptionResultValue)],
     legacy_hex: &str,
     typed_hex: &str,
 ) {

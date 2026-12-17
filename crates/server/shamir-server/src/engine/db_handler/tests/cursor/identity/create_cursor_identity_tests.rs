@@ -106,10 +106,10 @@ async fn build_handler() -> ShamirDbHandler {
         .await
         .expect("add repo within bound")
         .expect("add repo");
+    let (resolver, scope) = repo_scope(&db, &["id", "v"]).await;
     let handler = ShamirDbHandler::new(Arc::new(db))
         .with_cursor_limits(CursorLimitsCap::UNLIMITED)
         .with_byte_budget(ByteBudget::unbounded());
-    let (resolver, scope) = repo_scope(&db, &["id", "v"]).await;
     let mut batch = Batch::new();
     batch.scopes([scope]);
     batch.insert(

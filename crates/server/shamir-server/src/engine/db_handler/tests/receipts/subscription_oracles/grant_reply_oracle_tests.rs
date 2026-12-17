@@ -10,12 +10,14 @@ use shamir_db::access::Actor;
 use shamir_query_types::batch::{
     BatchOp, BatchRequest, BatchResponse, EdgeKind, InternerDelta, TransactionInfo,
 };
+use shamir_query_types::read::query_result::QueryResultValue;
 use shamir_query_types::read::OpSlot;
 use shamir_query_types::read::QueryResult;
 use shamir_query_types::subscribe::{DeliverMode, SubscribeOp, SubscriptionSource, UnsubscribeOp};
 use shamir_query_types::subscription_wire::ExpectedGrant;
 use shamir_query_types::wire::preflight::{encode_reply, BodyCodec};
 use shamir_query_types::wire::DbResponse;
+use shamir_query_types::write::DVal;
 use shamir_query_types::TableRef;
 use shamir_types::types::value::QueryValue;
 
@@ -51,10 +53,10 @@ fn subscribe_op() -> SubscribeOp {
 }
 
 fn batch_with_ops(ops: Vec<(&str, BatchOp)>) -> BatchRequest {
-    let mut queries: TMap<String, shamir_query_types::batch::QueryEntry> = Default::default();
-    for (alias, op) in ops {
+    let mut queries: TMap<OpSlot, shamir_query_types::batch::QueryEntry> = Default::default();
+    for (index, (_alias, op)) in ops.into_iter().enumerate() {
         queries.insert(
-            alias.to_string(),
+            OpSlot(index as u64),
             shamir_query_types::batch::QueryEntry {
                 op,
                 return_result: true,
@@ -94,7 +96,7 @@ fn legacy_unsub_marker() -> QueryValue {
     QueryValue::Map(map)
 }
 
-fn response_with_results(entries: Vec<(&str, Option<QueryValue>)>) -> BatchResponse {
+fn response_with_results(entries: Vec<(&str, Option<QueryResultValue>)>) -> BatchResponse {
     let mut results: TMap<String, QueryResult> = Default::default();
     for (alias, value) in entries {
         results.insert(
@@ -131,11 +133,14 @@ fn projected_reply_without_grants_equals_the_db_response_batch_encode() {
     // (a) all optional members absent (skipped).
     let minimal = response_with_results(vec![("s", None)]);
     // (b) all optional members present.
-    let mut populated = response_with_results(vec![("s", Some(QueryValue::Str("kept".into())))]);
+    let mut populated = response_with_results(vec![(
+        "s",
+        Some(QueryResultValue::Call(DVal::String("kept".into()))),
+    )]);
     let mut edge = TMap::default();
     let mut inner = TMap::default();
-    inner.insert("s".to_string(), EdgeKind::DataFlow);
-    edge.insert("s".to_string(), inner);
+    inner.insert(OpSlot(0), EdgeKind::DataFlow);
+    edge.insert(OpSlot(0), inner);
     populated.edge_provenance = edge;
     populated.transaction = Some(committed.clone());
     let mut delta = TMap::default();
@@ -149,16 +154,16 @@ fn projected_reply_without_grants_equals_the_db_response_batch_encode() {
     populated.interner_delta = delta;
     // (c) a result with present optional members next to a lean one.
     let mut mixed = response_with_results(vec![("lean", None)]);
-    let mut rich_results: TMap<String, QueryResult> = Default::default();
+    let mut rich_results: TMap<OpSlot, QueryResult> = Default::default();
     rich_results.insert(
-        "rich".to_string(),
+        OpSlot(0),
         QueryResult {
             receipt: Some(committed),
             value: Some(QueryResultValue::Call(DVal::String("kept".into()))),
             ..Default::default()
         },
     );
-    rich_results.insert("lean".to_string(), QueryResult::default());
+    rich_results.insert(OpSlot(1), QueryResult::default());
     mixed.results = rich_results;
 
     for response in [minimal, populated, mixed] {
@@ -192,8 +197,24 @@ async fn projected_reply_decodes_to_its_full_extent_with_checked_slots() {
         ("u", BatchOp::Unsubscribe(UnsubscribeOp { unsubscribe: 1 })),
     ]);
     let mut response = response_with_results(vec![
-        ("s", Some(legacy_grant_marker())),
-        ("u", Some(legacy_unsub_marker())),
+        (
+            "s",
+            Some(QueryResultValue::Call(
+                crate::engine::subscriptions::core::payload::dval_from_query_value(
+                    &legacy_grant_marker(),
+                    None,
+                ),
+            )),
+        ),
+        (
+            "u",
+            Some(QueryResultValue::Call(
+                crate::engine::subscriptions::core::payload::dval_from_query_value(
+                    &legacy_unsub_marker(),
+                    None,
+                ),
+            )),
+        ),
         ("o", Some(QueryValue::Str("ordinary content".into()))),
     ]);
     let mut activation = activate_subscriptions(

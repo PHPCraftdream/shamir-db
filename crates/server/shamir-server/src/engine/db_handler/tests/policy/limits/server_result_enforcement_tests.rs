@@ -107,7 +107,10 @@ fn materializing_batch(reads: usize) -> BatchRequest {
         )
         .expect("marker insert registers");
     for index in 0..reads {
-        let read = batch.query_silent(format!("hidden_{index}"), Query::from("items"));
+        let read = batch.query_silent(
+            format!("hidden_{index}"),
+            Query::from("items").build().expect("hidden read query"),
+        );
         batch.after(&read, &previous);
         previous = read;
     }
@@ -145,8 +148,8 @@ async fn server_result_enforcement_cumulative_silent_reads_abort_before_commit()
     // 7000 bytes; two materializations exceed it. Neither read is returned.
     // The preceding write must roll back, not commit then fail serialization.
     let request = materializing_batch(2);
-    assert!(!request.queries["hidden_0"].return_result);
-    assert!(!request.queries["hidden_1"].return_result);
+    assert!(!request.queries[&OpSlot(1)].return_result);
+    assert!(!request.queries[&OpSlot(2)].return_result);
     match execute(&handler, request).await {
         DbResponse::Error { fault } => {
             let (code, _) = crate::db_handler::db_fault_parts(&fault);

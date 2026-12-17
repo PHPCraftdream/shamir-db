@@ -168,12 +168,11 @@ async fn configured_zero_as_of_budget_reaches_real_server_execution() {
     assert!(matches!(
         response,
         DbResponse::AsOfVisibilityTimeout {
+            fault,
             requested: 1,
             visible_through: 0,
             blocking_version: 1,
-            code,
-            ..
-        } if code == "as_of_visibility_timeout",
+        } if fault.code == shamir_query_types::wire::WireFaultCode::Internal,
     ));
     assert_eq!(gate.visible_floor(), 0);
     drop(lower);

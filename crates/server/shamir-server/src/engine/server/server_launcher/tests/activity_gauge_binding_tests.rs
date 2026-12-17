@@ -92,7 +92,6 @@ const CANARY: &str = "GAUGE-BINDING-CANARY-4b1";
 
 /// Existing launcher/boot test convention: deep boot and engine futures
 /// need a roomy stack; one runner per test, no runtime-inside-runtime.
-
 fn on_big_stack<F, Fut>(body: F)
 where
     F: FnOnce() -> Fut + Send + 'static,

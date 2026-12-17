@@ -419,7 +419,7 @@ fn decode_records(bytes: &[u8], codec: BodyCodec) -> RecordsEvent {
                 key: super::bridge_snapshot_cut_tests::dval_to_qv(&record.key),
                 value: record
                     .value
-                    .as_deref()
+                    .as_ref()
                     .map(super::bridge_snapshot_cut_tests::dval_to_qv),
                 commit_version: record.commit_version,
             },

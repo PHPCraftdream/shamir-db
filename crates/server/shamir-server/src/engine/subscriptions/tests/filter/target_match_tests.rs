@@ -10,9 +10,9 @@ use shamir_tx::ChangeOp;
 
 use crate::subscriptions::target_match::{mask_matches, matches_any};
 
-/// Build a `(Arc<[u8]>, Arc<InternerReadView>)` tuple from flat key-value
-/// pairs, suitable for passing as `bytes_decoded` to `matches_any`.
-/// Deterministic test-local field-id space: within one test (one thread) the
+// Build a `(Arc<[u8]>, Arc<InternerReadView>)` tuple from flat key-value
+// pairs, suitable for passing as `bytes_decoded` to `matches_any`.
+// Deterministic test-local field-id space: within one test (one thread) the
 /// same name always maps to the same numeric id, shared by the filter
 /// targets and the record keys.
 thread_local! {
@@ -46,7 +46,7 @@ fn target(path: &[&str]) -> shamir_query_types::read::FieldTarget {
 /// A record interner whose ids mirror the test-local field-id space: names
 /// are touched in ascending field-id order.
 fn record_interner(names_in_id_order: &[&str]) -> Interner {
-    let mut interner = Interner::new();
+    let interner = Interner::new();
     for name in names_in_id_order {
         interner.touch_ind(name).expect("intern field");
     }
