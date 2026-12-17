@@ -25,6 +25,7 @@ use tempfile::TempDir;
 use zeroize::Zeroizing;
 
 use shamir_client::builder::batch::Batch;
+use shamir_client::builder::ddl;
 use shamir_client::builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_client::builder::val::{func, lit, param, NavStepInput};
 use shamir_client::builder::write::insert;
@@ -144,7 +145,7 @@ async fn repo_scope(
     db: &str,
     repo: &str,
     fields: &[&str],
-) -> (Rc<LocalFieldDictionary>, ScopeTable) {
+) -> (Rc<dyn FieldResolver>, ScopeTable) {
     let mappings = client
         .touch_fields(db, repo, fields)
         .await

@@ -4,7 +4,7 @@
 
 use std::rc::Rc;
 
-use shamir_client::builder::dict::LocalFieldDictionary;
+use shamir_client::builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_client::Client;
 use shamir_query_types::read::FieldId;
 
@@ -13,7 +13,7 @@ pub async fn field_dict(
     db: &str,
     repo: &str,
     names: &[&str],
-) -> Rc<LocalFieldDictionary> {
+) -> Rc<dyn FieldResolver> {
     let mappings = client
         .touch_fields(db, repo, names)
         .await

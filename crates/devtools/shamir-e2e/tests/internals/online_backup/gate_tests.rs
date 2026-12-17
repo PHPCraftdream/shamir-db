@@ -199,7 +199,7 @@ fn single_record(mut response: BatchResponse, slot: OpSlot, what: &'static str) 
         .records
         .into_iter()
         .next()
-        .unwrap_or_else(|| panic!("{what}: '{alias}' returned no records"))
+        .unwrap_or_else(|| panic!("{what}: op slot {slot:?} returned no records"))
 }
 
 /// The row field values of one record: `(writer, seq, value)`.
@@ -393,7 +393,7 @@ async fn read_restored_rows(client: &shamir_client::Client) -> BTreeMap<(i64, i6
     scan.try_query(
         "scan",
         Query::with_repo(REPO, TABLE)
-            .with_scope(std::rc::Rc::new(dict))
+            .with_scope(std::rc::Rc::new(dict.clone()))
             .select(["writer", "seq", "value"])
             .where_gte("seq", 1_i64),
     )

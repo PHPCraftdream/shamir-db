@@ -14,9 +14,10 @@ use zeroize::Zeroizing;
 
 use shamir_client::builder::batch::Batch;
 use shamir_client::builder::ddl::{self, RepoEngine};
-use shamir_client::builder::dict::{FieldId, LocalFieldDictionary};
+use shamir_client::builder::dict::LocalFieldDictionary;
 use shamir_client::{Client, ClientError, ConnectOptions};
 use shamir_query_types::batch::{BatchRequest, BatchResponse};
+use shamir_query_types::read::FieldId;
 
 use shamir_server::config::{
     Config, KdfConfig, ListenerConfig, ListenerKind, LoggingConfig, ProfileKind, SecurityConfig,
@@ -271,8 +272,7 @@ pub async fn field_dict(
     let pairs = client
         .touch_fields(db, repo, names)
         .await
-        .expect("field touch deadline")
-        .expect("field touch");
+        .expect("field touch deadline");
     let mut dict = LocalFieldDictionary::new();
     for (name, id) in pairs {
         let id = FieldId::new(id).expect("interner issued a zero id");
