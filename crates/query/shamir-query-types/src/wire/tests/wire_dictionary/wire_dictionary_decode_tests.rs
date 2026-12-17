@@ -554,10 +554,21 @@ fn batch_request_rejects_out_of_range_integer_key_numeric_to_numeric() {
 /// current numeric-wire coverage.
 #[test]
 fn batch_request_accepts_in_range_single_string_key() {
+    // The named surface is retired: a string key must be refused by the
+    // numeric decoder; the in-range numeric key (0: id) decodes.
+    let mut named = Vec::new();
+    write_map_len(&mut named, 1).unwrap();
+    write_str(&mut named, "id").unwrap();
+    write_uint(&mut named, 2).unwrap();
+    assert!(
+        wire_decode::<BatchRequest>(&named).is_err(),
+        "named string key must not decode on the numeric wire"
+    );
+
     let mut buf = Vec::new();
-    write_map_len(&mut buf, 2).unwrap(); // keys "id" and 7
-    write_str(&mut buf, "id").unwrap(); // valid named BatchRequest key
-    write_uint(&mut buf, 2).unwrap(); // valid named BatchRequest key's numeric value
+    write_map_len(&mut buf, 2).unwrap(); // keys 0 (id) and 7 (queries)
+    write_uint(&mut buf, 0).unwrap(); // 0: id
+    write_uint(&mut buf, 2).unwrap(); // id value
     write_uint(&mut buf, 7).unwrap(); // 7: queries
     write_map_len(&mut buf, 0).unwrap(); // empty queries map
     let expected = BatchRequest {
@@ -575,7 +586,9 @@ fn batch_request_accepts_in_range_single_string_key() {
         interner_epochs: TMap::default(), // key 11 absent → default
         scopes: Vec::new(),               // member 13 absent → empty inherited table
     };
-    assert_indexed_matches_named(&buf, &expected);
+    let decoded: BatchRequest =
+        wire_decode(&buf).unwrap_or_else(|e| panic!("in-range numeric key decode failed: {e:?}"));
+    assert_eq!(decoded, expected);
 }
 
 /// Named `values` INSERT payloads are retired; a QueryEntry carrying that

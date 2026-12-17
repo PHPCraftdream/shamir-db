@@ -471,24 +471,18 @@ fn decode_db_request_does_not_retry_under_the_other_codec() {
         );
     }
 
-    // Named-classified body with a malformed `op` tag (integer, not a known
-    // string variant identifier): must surface NamedDecode, never a numeric
-    // retry.
+    // Named-classified body: the named grammar is retired, so the body is
+    // refused before any parsing with a fixed generic diagnostic — never a
+    // numeric retry, never an echo of the untrusted bytes.
     let named_bad_op = [0x81, 0xa2, b'o', b'p', 0x05];
-    let old_text = rmp_serde::from_slice::<DbRequest>(&named_bad_op)
-        .unwrap_err()
-        .to_string();
     match decode_db_request(&named_bad_op) {
         Err(RequestDecodeError::NamedDecode(error)) => {
-            let text = error.to_string();
-            if text != old_text {
-                failures.push(format!(
-                    "named malformed op payload: Display mismatch: old {old_text:?} vs new {text:?}"
-                ));
+            if error.to_string() != "numeric-only request body" {
+                failures.push(format!("named body: fixed diagnostic mismatch: {error:?}"));
             }
         }
         other => failures.push(format!(
-            "named malformed op payload: expected NamedDecode, got {other:?}"
+            "named body: expected NamedDecode refusal, got {other:?}"
         )),
     }
     if is_wire_mode() {
@@ -813,14 +807,14 @@ fn numeric_depth_exceeded_before_typed_construction() {
 
 #[test]
 fn reply_codec_follows_the_failed_path() {
-    // (body, expected reply codec): unclassifiable and named failures answer
-    // named, numeric failures answer numeric.
+    // (body, expected reply codec): every failure answers numeric under the
+    // numeric-only grammar — unclassifiable, retired-named and numeric.
     let cases: [(&str, &[u8], BodyCodec); 3] = [
-        ("empty map", &[0x80], BodyCodec::Named),
+        ("empty map", &[0x80], BodyCodec::Numeric),
         (
             "named unknown variant",
             &[0x81, 0xa6, 0x70, 0x69, 0x6e, 0x67, 0x5f, 0x78, 0xc0],
-            BodyCodec::Named,
+            BodyCodec::Numeric,
         ),
         (
             "numeric unknown id",

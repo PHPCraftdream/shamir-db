@@ -37,7 +37,7 @@ fn error_response_wire_bytes_are_unchanged_when_fault_is_boxed() {
     };
     assert_eq!(
         crate::wire::codec::wire_encode(&response).unwrap(),
-        hex("810e810081000a"),
+        hex("810e81000a"), // flat WireFault {0: code 10}
     );
 }
 
@@ -301,17 +301,37 @@ fn tx_begin_isolation_optional_and_query_version_defaults() {
 
 #[test]
 fn tx_execute_request_roundtrip() {
-    let v = mpack!({
-        "op": "tx_execute",
-        "db": "app",
-        "tx_handle": 42_i64,
-        "batch": {
-            "id": 1_i64,
-            "queries": {}
+    // Numeric wire only: the named BatchRequest DTO is refused on decode.
+    let req = DbRequest::TxExecute {
+        query_version: CURRENT_QUERY_LANG_VERSION,
+        db: "app".into(),
+        tx_handle: 42,
+        batch: crate::batch::BatchRequest {
+            id: 1,
+            name: None,
+            transactional: true,
+            isolation: None,
+            durability: None,
+            index_visibility: None,
+            visibility_wait: None,
+            queries: shamir_collections::new_map(),
+            return_all: true,
+            return_only: None,
+            limits: Default::default(),
+            interner_epochs: Default::default(),
+            scopes: Vec::new(),
+        },
+    };
+    let bytes = wire_encode(&req).expect("numeric encode");
+    let back: DbRequest = wire_decode(&bytes).expect("numeric decode");
+    assert!(matches!(back, DbRequest::TxExecute { tx_handle: 42, .. }));
+    assert!(matches!(
+        back,
+        DbRequest::TxExecute {
+            query_version: CURRENT_QUERY_LANG_VERSION,
+            ..
         }
-    });
-    let req: DbRequest = from_qv(v);
-    assert!(matches!(req, DbRequest::TxExecute { tx_handle, .. } if tx_handle == 42));
+    ));
 }
 
 #[test]
@@ -786,7 +806,7 @@ fn visibility_request_response_roundtrip_and_tags() {
         assert_eq!(
             bytes,
             hex(&format!(
-                "810185000401a361707002a46d61696e03cf7fffffffffffffff04{wait_hex}"
+                "810185000501a361707002a46d61696e03cf7fffffffffffffff04{wait_hex}"
             )), // 4: visibility_wait
             "WaitForVisibility numeric frame must match the derived bytes",
         );
@@ -811,7 +831,7 @@ fn visibility_request_response_roundtrip_and_tags() {
     assert_eq!(
         bytes,
         hex(concat!(
-            "8101850004",
+            "8101850005",
             "01a3617070",
             "02a46d61696e",
             "03cfffffffffffffffff",

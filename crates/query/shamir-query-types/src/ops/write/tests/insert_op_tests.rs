@@ -218,35 +218,47 @@ fn insert_select_serialize_refuses_invalid_returning_fields_and_keeps_valid() {
 
 #[test]
 fn insert_conflict_rejects_unknown_fields_and_non_lowercase_action() {
-    let valid = shamir_types::mpack!({
-        "target": [[1_i64]],
-        "action": "select"
-    });
-    let conflict: InsertConflict =
-        rmp_serde::from_slice(&rmp_serde::to_vec_named(&valid).unwrap()).unwrap();
+    // Numeric grammar only: member keys are the field ids 0 (target) and
+    // 1 (action); the action rides its numeric variant id.
+    let typed = InsertConflict {
+        target: vec![IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap()],
+        action: ConflictAction::Select,
+    };
+    let bytes = wire_encode(&typed).unwrap();
     assert_eq!(
-        conflict.target,
-        vec![IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap()]
+        wire_decode::<InsertConflict>(&bytes).unwrap(),
+        typed,
+        "numeric InsertConflict frame round-trips"
     );
-    assert_eq!(conflict.action, ConflictAction::Select);
 
-    let unknown = shamir_types::mpack!({
-        "target": [[1_i64]],
-        "action": "select",
-        "extra": 1_i64
-    });
+    // Unknown member 2 denied.
+    let unknown = {
+        let mut frame = bytes.clone();
+        // Grow the member map header from 2 to 3 entries and append {2: 1}.
+        frame[0] = 0x83;
+        frame.extend_from_slice(&[0x02, 0x01]);
+        frame
+    };
     assert!(
-        rmp_serde::from_slice::<InsertConflict>(&rmp_serde::to_vec_named(&unknown).unwrap())
-            .is_err(),
+        wire_decode::<InsertConflict>(&unknown).is_err(),
         "unknown fields must be denied on InsertConflict"
     );
 
-    let upper = shamir_types::mpack!({
-        "target": [[1_i64]],
-        "action": "SELECT"
-    });
+    // A string action identifier is refused on the numeric wire, so the
+    // legacy non-lowercase (and lowercase) names cannot decode.
+    let upper = {
+        let mut frame = Vec::new();
+        rmp::encode::write_map_len(&mut frame, 2).unwrap();
+        rmp::encode::write_uint(&mut frame, 0).unwrap();
+        rmp::encode::write_array_len(&mut frame, 1).unwrap();
+        rmp::encode::write_array_len(&mut frame, 1).unwrap();
+        rmp::encode::write_uint(&mut frame, 1).unwrap();
+        rmp::encode::write_uint(&mut frame, 1).unwrap();
+        rmp::encode::write_str(&mut frame, "SELECT").unwrap();
+        frame
+    };
     assert!(
-        rmp_serde::from_slice::<InsertConflict>(&rmp_serde::to_vec_named(&upper).unwrap()).is_err(),
+        wire_decode::<InsertConflict>(&upper).is_err(),
         "non-lowercase action must be denied on InsertConflict"
     );
 }
