@@ -333,11 +333,11 @@ fn await_parked_row(
         assert!(!cap.is_zero(), "active deadline expired while polling");
         // Read-only TxExecute renews the transaction lease.
         let mut batch = Batch::new();
-        let batch_query = shamir_query_builder::Query::with_repo(REPO_NAME, PLAIN_TABLE)
-            .build()
-            .expect("keeper query builds");
         batch
-            .try_query("keeper", batch_query)
+            .try_query(
+                "keeper",
+                shamir_query_builder::Query::with_repo(REPO_NAME, PLAIN_TABLE),
+            )
             .expect("query registers");
         let (_, reply) = holder.ask(
             fixture,

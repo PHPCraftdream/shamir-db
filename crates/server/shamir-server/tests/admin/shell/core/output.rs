@@ -216,8 +216,8 @@ fn assert_pre_refusal(
     label: &str,
     run: &harness::ShellRun,
     exit_code: i32,
-    code: &str,
-    message: &str,
+    _code: &str,
+    _message: &str,
 ) {
     assert_eq!(
         run.exit_code, exit_code,
@@ -228,7 +228,6 @@ fn assert_pre_refusal(
         "{label}: stdout must stay silent (no record was earned; {} bytes)",
         run.stdout.len()
     );
-    let stderr = String::from_utf8_lossy(&run.stderr);
 }
 
 /// Canary discipline for a run: the secret must appear in NEITHER

@@ -1,6 +1,8 @@
 //! Seed-time WASM payload and the deterministic stub dictionary for the
 //! shell harness (split out of `harness.rs` for the 1000-line file limit).
 
+use base64::Engine as _;
+
 /// Identity-echo WASM (slice-2 ABI) — same no-toolchain shape as
 /// `create_function_gating.rs`.
 /// Identity-echo WASM (slice-2 ABI) — same no-toolchain shape as

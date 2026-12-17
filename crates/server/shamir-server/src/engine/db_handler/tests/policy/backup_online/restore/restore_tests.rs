@@ -49,6 +49,7 @@ use shamir_db::engine::db_instance::replay_to::{ReplayScopeError, ReplayToError}
 use shamir_db::{DbError, ShamirDb, SystemStoreConfig};
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::Query;
+use shamir_query_types::read::OpSlot;
 use shamir_test_diag::FlakeGuard;
 
 use super::fixture::{on_big_stack, Fixture};

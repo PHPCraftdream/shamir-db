@@ -26,6 +26,7 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::dict::LocalFieldDictionary;
 use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
+use shamir_query_types::read::FieldId;
 use shamir_test_diag::FlakeGuard;
 use shamir_tx::IsolationLevel;
 use shamir_types::types::value::InnerValue;

@@ -49,6 +49,16 @@ fn alice_session() -> Session {
     )
 }
 
+/// Dictionary for the `items` fixture fields (`id`, `pad`).
+fn dict() -> LocalFieldDictionary {
+    let mut dict = LocalFieldDictionary::new();
+    for (i, field) in ["id", "pad"].iter().enumerate() {
+        dict.touch(field, FieldId::new(i as u64 + 1).expect("nonzero field id"))
+            .expect("dictionary touch");
+    }
+    dict
+}
+
 /// Build a handler over an in-memory `ShamirDb` with `n_rows` rows of a
 /// fixed-size padding string inserted into `app.main.items`, owned by
 /// `alice` (mirrors `byte_budget_exhaustion_tests.rs::build_handler`).

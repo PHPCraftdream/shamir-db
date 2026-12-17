@@ -312,7 +312,7 @@ pub async fn build_fixture(root: &Path) -> Fixture {
                 Value::List(items) => {
                     DVal::Array(items.iter().map(|v| qv_scalar(resolver, v)).collect())
                 }
-                Value::Map(nested) => qv_row(resolver, nested),
+                Value::Map(nested) => DVal::Map(qv_row(resolver, nested)),
                 other => panic!("unsupported fixture value kind: {other:?}"),
             };
             out.insert(id, dv);
@@ -367,7 +367,7 @@ pub async fn build_fixture(root: &Path) -> Fixture {
             &["s", "i", "f", "b", "z", "flag", "l", "m", "a", "name"],
         )
         .await;
-        let (events_resolver, events_scope) = scope_of(&home, "app", "cold", &["kind", "n"]).await;
+        let (_events_resolver, events_scope) = scope_of(&home, "app", "cold", &["kind", "n"]).await;
         batch.scopes([rows_scope, events_scope]);
         batch.op(
             "put_rows_rich",

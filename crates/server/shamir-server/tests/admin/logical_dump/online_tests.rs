@@ -263,7 +263,7 @@ async fn execute(client: &Client, db: &str, batch: Batch, aliases: &[&str]) -> B
 /// Create `app`/`main`/`rows` AS the connected SCRAM superuser (never a
 /// default System-owned database: the superuser issues the DDL itself over
 /// the wire) and insert the marker rows of [`ROW_MARKERS`].
-
+///
 /// OWNER NEED (FK field-id wire follow-up): this test drives a REAL server
 /// over the typed client and no public wire API exposes the repo dictionary
 /// or its dictionary incarnation to a client (the BatchOp-61 touch reply

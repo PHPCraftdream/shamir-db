@@ -225,6 +225,9 @@ async fn concurrent_cas_via_real_server_exactly_one_wins() {
     let v0 = read_version(&setup_client, &dict, "counter").await;
 
     // Two concurrent tokio tasks racing the SAME shared connection.
+    // The filter is built OUTSIDE the spawned tasks: the Rc-backed field
+    // dictionary is not Send and must not be captured by tokio::spawn.
+    let counter_filter = filter::eq(dict.as_ref(), "id", "counter").expect("filter");
     let client_a = setup_client.clone();
     let client_b = setup_client.clone();
 
@@ -234,7 +237,7 @@ async fn concurrent_cas_via_real_server_exactly_one_wins() {
         b.try_update(
             "ua",
             update("kv")
-                .where_(filter::eq(dict.as_ref(), "id", "counter").expect("filter"))
+                .where_(counter_filter.clone())
                 .set(doc! { "val" => 100 })
                 .expected_version(v0),
         )
@@ -248,7 +251,7 @@ async fn concurrent_cas_via_real_server_exactly_one_wins() {
         b.try_update(
             "ub",
             update("kv")
-                .where_(filter::eq(dict.as_ref(), "id", "counter").expect("filter"))
+                .where_(counter_filter)
                 .set(doc! { "val" => 200 })
                 .expected_version(v0),
         )
@@ -351,6 +354,7 @@ async fn concurrent_cas_via_real_server_exactly_one_wins() {
     // (there is no `TransactionInfo` wrapper on a non-transactional batch),
     // identically to the immediate staging-time check.
     let v2 = read_version(&setup_client, &dict, "counter").await;
+    let plain_filter = filter::eq(dict.as_ref(), "id", "counter").expect("filter");
     let client_c = setup_client.clone();
     let client_d = setup_client.clone();
 
@@ -360,7 +364,7 @@ async fn concurrent_cas_via_real_server_exactly_one_wins() {
         b.try_update(
             "uc",
             update("kv")
-                .where_(filter::eq(dict.as_ref(), "id", "counter").expect("filter"))
+                .where_(plain_filter.clone())
                 .set(doc! { "val" => 300 })
                 .expected_version(v2),
         )
@@ -374,7 +378,7 @@ async fn concurrent_cas_via_real_server_exactly_one_wins() {
         b.try_update(
             "ud",
             update("kv")
-                .where_(filter::eq(dict.as_ref(), "id", "counter").expect("filter"))
+                .where_(plain_filter)
                 .set(doc! { "val" => 400 })
                 .expected_version(v2),
         )

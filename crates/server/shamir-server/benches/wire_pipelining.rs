@@ -42,8 +42,6 @@ use std::sync::Arc;
 
 use bench_scale_tool::Harness;
 
-use shamir_query_types::read::FieldId;
-
 use futures_util::future::join_all;
 
 use shamir_connect::common::time::UnixNanos;
@@ -228,25 +226,4 @@ fn main() {
     }
 
     h.run();
-}
-
-/// Deterministic stub dictionary: the bench builds wire bytes ahead of any
-/// live repo handle, so textual keys lower through a local FNV stub.
-struct WireStubDict;
-
-impl shamir_query_builder::dict::FieldResolver for WireStubDict {
-    fn field(&self, name: &str) -> Result<FieldId, shamir_query_builder::dict::DictError> {
-        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-        for byte in name.bytes() {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-        FieldId::new(hash).ok_or(shamir_query_builder::dict::DictError::UnknownField(
-            name.to_string(),
-        ))
-    }
-}
-
-fn wire_stub_scope() -> std::rc::Rc<dyn shamir_query_builder::dict::FieldResolver> {
-    std::rc::Rc::new(WireStubDict)
 }

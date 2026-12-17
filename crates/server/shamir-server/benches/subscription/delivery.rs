@@ -321,9 +321,9 @@ async fn seed_table(
     db: &str,
     table: &str,
     n: usize,
-    resolver: &Rc<dyn FieldResolver>,
-    scope: &ScopeTable,
+    dicts: &(Rc<dyn FieldResolver>, ScopeTable),
 ) {
+    let (resolver, scope) = (&dicts.0, &dicts.1);
     for i in 0..n {
         let mut wb = Batch::new();
         wb.id((i as u64) + 1);
@@ -588,7 +588,13 @@ fn main() {
         let registry_seed = Arc::new(SubscriptionRegistry::new());
         let conn_seed = conn_with(push_seed, registry_seed);
         setup_block_on(seed_table(
-            &handler, &seed_sess, &conn_seed, "app", "messages", n, &resolver, &scope,
+            &handler,
+            &seed_sess,
+            &conn_seed,
+            "app",
+            "messages",
+            n,
+            &(resolver, scope),
         ));
 
         let shared = Arc::new(SnapshotShared {
@@ -623,8 +629,7 @@ fn main() {
         "app",
         "messages",
         RETRY_ROWS,
-        &resolver,
-        &scope,
+        &(resolver, scope),
     ));
     h.bench_batched_async(
         "subscription_bounded_retry/subscribe_drain_unsubscribe/n_2/k_2",
