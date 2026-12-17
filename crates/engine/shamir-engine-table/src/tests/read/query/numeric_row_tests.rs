@@ -25,7 +25,7 @@ fn overlay_spelling_resolves_in_numeric_row_map() {
     let overlay: scc::HashMap<String, u64, THasher> = scc::HashMap::with_hasher(THasher::default());
     let id = shamir_tx::OVERLAY_ID_BASE;
     overlay
-        .insert("score".to_owned(), id)
+        .insert_sync("score".to_owned(), id)
         .expect("overlay insert");
     let refs = new_map();
     let ctx = FilterContext::new(&interner, &refs).with_read_overlay(&overlay);
