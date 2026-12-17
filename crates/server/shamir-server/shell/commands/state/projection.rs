@@ -11,7 +11,8 @@ use shamir_query_types::admin::SeedSubscriptionLiveStatus;
 use shamir_query_types::read::{QueryRecord, QueryResult, TypedReplyDto};
 use shamir_types::types::value::QueryValue;
 
-use super::super::output::{value, ShellError};
+use crate::shell::output::{value, ShellError};
+
 use super::command::single_direct_value;
 /// Allowlisted fields of one `replication subscriptions` entry (design
 /// §4.2: identities, state, local consistent version, bookmarks, gap
@@ -52,7 +53,7 @@ const LINEAGE_ID_BYTES: usize = 16;
 /// terminal reasons, source paths) are dropped, and a value whose SHAPE
 /// does not match the engine's own record is the typed `Server` refusal
 /// rather than data — the offending value is never echoed.
-pub(super) fn project_subscriptions(result: &QueryResult) -> Result<Value, ShellError> {
+pub(in crate::shell) fn project_subscriptions(result: &QueryResult) -> Result<Value, ShellError> {
     let qv = subscription_projection_input(result)?;
     let QueryValue::Map(fields) = qv else {
         return Err(ShellError::Server);
@@ -295,7 +296,7 @@ fn lineage_field(element: &QueryValue) -> Result<Value, ShellError> {
 ///
 /// Arbitrary text is NOT that shape: `"abc"`, `"7"`, `"007"`, `"+1"`,
 /// `" 7"`, `"7 "`, `"-1"` and anything above `u64::MAX` are refused.
-pub(super) fn is_optional_version(element: &QueryValue) -> bool {
+pub(in crate::shell) fn is_optional_version(element: &QueryValue) -> bool {
     match element {
         QueryValue::Null | QueryValue::Int(0..) => true,
         QueryValue::Big(value) => u64::try_from(value).is_ok(),

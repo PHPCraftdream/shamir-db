@@ -10,7 +10,8 @@
 //!   epoch and stamp outcome were captured by the server LAUNCHER at boot;
 //!   the shell never reads the data directory.
 //! - `data count` → `Query::with_repo(..).select([count_all])`, limit only,
-//!   no ORDER BY, through the batch path (`BatchOp::Read`).
+//!   no ORDER BY, through the batch path (`BatchOp::Read`); the engine
+//!   labels the `COUNT(*)` cell `count` in the row map.
 //! - `data head` → `Query::with_repo(..).limit(min(rows, 100))`, no ORDER BY
 //!   (no ordering promise), through the batch path; shell-side caps:
 //!   100 rows, 256 KiB of projected row bytes, and a 5 s MONOTONIC
@@ -34,16 +35,29 @@ use shamir_query_builder::ddl::replication::replication_status;
 use shamir_query_builder::select::count_all;
 use shamir_query_builder::Query;
 use shamir_query_types::batch::BatchResponse;
-use shamir_query_types::read::{QueryRecord, QueryResult};
+use shamir_query_types::read::{OpSlot, QueryRecord, QueryResult};
 use shamir_query_types::wire::db_message::{
     OperatorStatus, StatusRepository, StatusRole, StatusStampOutcome, StatusWal,
 };
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
 
-use super::super::output::{self, value, ShellError};
-use super::projection::project_subscriptions;
 use crate::shell::connect::{request_error, SessionClient};
+use crate::shell::output::{self, value, ShellError};
+
+use super::projection::project_subscriptions;
+
+/// `data head` hard row cap.
+const HEAD_MAX_ROWS: u64 = 100;
+
+/// `data head` projected-row byte budget.
+const HEAD_MAX_ROW_BYTES: usize = 256 * 1024;
+
+/// `data head` whole-operation monotonic budget.
+const HEAD_WALL: Duration = Duration::from_secs(5);
+
+/// A Base58 `RecordId` is at most 22 bytes; the shell caps before parsing.
+const GET_KEY_MAX_BYTES: usize = 22;
 
 /// (16 bytes). A malformed fence is a local usage error refused before any
 /// connection.
@@ -200,8 +214,9 @@ impl StateCommand {
             }
             StateCommand::Count { db, repo, table } => {
                 let query = Query::with_repo(repo.clone(), table.clone())
-                    .select([count_all(RESULT_ALIAS)])
-                    .build();
+                    .select([count_all(0)])
+                    .build()
+                    .map_err(|_| ShellError::Usage)?;
                 let result = self.run_read(client, db, query).await?;
                 let payload = project_count(&result)?;
                 client.check_catalogue_output(&payload)?;
@@ -218,7 +233,8 @@ impl StateCommand {
                 let limit = requested.min(HEAD_MAX_ROWS);
                 let query = Query::with_repo(repo.clone(), table.clone())
                     .limit(limit)
-                    .build();
+                    .build()
+                    .map_err(|_| ShellError::Usage)?;
                 // One monotonic deadline covers request + projection: the
                 // read is bounded by `timeout_at` (elapsed maps to the typed
                 // `head_wall_time`), and the SAME deadline bounds the local
@@ -275,11 +291,11 @@ impl StateCommand {
         op: shamir_query_types::batch::BatchOp,
     ) -> Result<Value, ShellError> {
         let mut batch = Batch::new();
-        batch.insert(RESULT_ALIAS, op);
+        let handle = batch.insert(RESULT_ALIAS, op);
         // Client-side validation failure is a local usage problem.
         let request = batch.try_build().map_err(|_| ShellError::Usage)?;
         let response = client.execute(db, request).await.map_err(request_error)?;
-        let result = take_result(response)?;
+        let result = take_result(response, handle.slot())?;
         project_subscriptions(&result)
     }
 
@@ -293,19 +309,19 @@ impl StateCommand {
         query: shamir_query_types::read::ReadQuery,
     ) -> Result<QueryResult, ShellError> {
         let mut batch = Batch::new();
-        batch.query(RESULT_ALIAS, query);
+        let handle = batch.query(RESULT_ALIAS, query);
         let request = batch.try_build().map_err(|_| ShellError::Usage)?;
         let response = client.execute(db, request).await.map_err(request_error)?;
-        take_result(response)
+        take_result(response, handle.slot())
     }
 }
 
-/// Extract the one-alias batch result as an owned, unprojected
-/// [`QueryResult`]. A missing or skipped alias is a protocol mismatch,
+/// Extract the one-op batch result as an owned, unprojected
+/// [`QueryResult`]. A missing or skipped op slot is a protocol mismatch,
 /// reported as `Server` without echoing peer-supplied detail.
-fn take_result(response: BatchResponse) -> Result<QueryResult, ShellError> {
+fn take_result(response: BatchResponse, slot: u64) -> Result<QueryResult, ShellError> {
     let mut results = response.results;
-    let result = results.get_mut(RESULT_ALIAS).ok_or(ShellError::Server)?;
+    let result = results.get_mut(&OpSlot(slot)).ok_or(ShellError::Server)?;
     if result.skipped {
         return Err(ShellError::Server);
     }
@@ -343,7 +359,7 @@ pub(super) fn single_direct_value(result: &QueryResult) -> Result<&QueryValue, S
 /// cost is bounded only by the server's result cap — this is NOT a hard
 /// wall-time bound on one row. An already-elapsed deadline wins over any
 /// per-row projection refusal ([`head_error`]).
-fn project_head(
+pub(in crate::shell) fn project_head(
     result: &QueryResult,
     requested: u64,
     limit: u64,
@@ -408,7 +424,10 @@ fn project_head(
 /// exit 5). A single row is NOT interruptible — the budget is checked
 /// between rows, so one row's projection cost is bounded only by the
 /// server's result cap.
-fn head_error(deadline: tokio::time::Instant, error: ShellError) -> ShellError {
+pub(in crate::shell) fn head_error(
+    deadline: tokio::time::Instant,
+    error: ShellError,
+) -> ShellError {
     if tokio::time::Instant::now() >= deadline {
         ShellError::HeadWallTime
     } else {
@@ -423,7 +442,7 @@ fn head_error(deadline: tokio::time::Instant, error: ShellError) -> ShellError {
 /// clean (which would otherwise exit 0) or refused (which would otherwise
 /// exit 5). The scan itself is not interruptible: this is ordering, not
 /// preemption.
-fn head_tail(
+pub(in crate::shell) fn head_tail(
     deadline: tokio::time::Instant,
     projected: Result<Value, ShellError>,
     scan: impl FnOnce(&Value) -> Result<(), ShellError>,
@@ -435,7 +454,7 @@ fn head_tail(
 /// `now()` instead of the ambient clock, so a test can drive the ordering
 /// (before vs. after the scan) without sleeping. That covers BOTH
 /// consultations: the projection refusal and the post-scan recheck.
-pub(super) fn head_tail_with_now<R>(
+pub(in crate::shell) fn head_tail_with_now<R>(
     deadline: tokio::time::Instant,
     payload: Result<R, ShellError>,
     scan: impl FnOnce(&R) -> Result<(), ShellError>,
@@ -463,14 +482,14 @@ pub(super) fn head_tail_with_now<R>(
 }
 
 /// Project the `data count` result. The count row is exactly one direct
-/// record: a map with EXACTLY the named alias `result` carrying a
+/// record: a map with EXACTLY the engine's `count` label carrying a
 /// nonnegative integer, rendered as a decimal string. The engine dispatch
 /// ground truth: `QueryStats` present with
 /// `index_used == Some("__record_counter__")` is the O(1) counter path;
 /// statistics present with `records_scanned > 0` is a scan (the plain
 /// `CountAll` path); anything else stays `unknown` and carries the fixed
 /// caveat — the shell never invents a scan marker.
-fn project_count(result: &QueryResult) -> Result<Value, ShellError> {
+pub(in crate::shell) fn project_count(result: &QueryResult) -> Result<Value, ShellError> {
     let qv = single_direct_value(result)?;
     let QueryValue::Map(fields) = qv else {
         return Err(ShellError::Server);
@@ -478,10 +497,10 @@ fn project_count(result: &QueryResult) -> Result<Value, ShellError> {
     if fields.len() != 1 {
         return Err(ShellError::Server);
     }
-    let QueryValue::Int(count) = fields.get(RESULT_ALIAS).ok_or(ShellError::Server)? else {
+    let QueryValue::Int(count) = fields.get("count").ok_or(ShellError::Server)? else {
         return Err(ShellError::Server);
     };
-    if *count < 0 {
+    if count < 0 {
         return Err(ShellError::Server);
     }
     let count_path = match &result.stats {

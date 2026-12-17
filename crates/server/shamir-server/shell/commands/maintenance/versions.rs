@@ -2,7 +2,7 @@
 
 use serde_json::json;
 use shamir_query_builder::batch::Batch;
-use shamir_query_types::read::{QueryRecord, TypedReplyDto};
+use shamir_query_types::read::{OpSlot, QueryRecord, TypedReplyDto};
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
 
@@ -36,7 +36,7 @@ pub(in crate::shell) async fn query(
 ) -> Result<serde_json::Value, ShellError> {
     let request = {
         let mut batch = Batch::new();
-        batch.insert(
+        let handle = batch.insert(
             RESULT_ALIAS,
             shamir_query_builder::application_schema_status(
                 shamir_query_types::admin::types::schema_migration::SchemaMigrationStatusRequest {
@@ -56,7 +56,7 @@ pub(in crate::shell) async fn query(
         .map_err(crate::shell::connect::request_error)?;
     let result = response
         .results
-        .get_mut(RESULT_ALIAS)
+        .get_mut(&OpSlot(handle.slot()))
         .ok_or(ShellError::Server)?;
     if result.skipped {
         return Err(ShellError::Server);
