@@ -205,13 +205,13 @@ async fn insert_row_with_fn_ref_and_query_ref_siblings_both_resolve_correctly() 
     assert_eq!(rows.len(), 1);
     assert_eq!(
         direct_row_str(&rows[0], &resolver, "orders", "email_norm").await,
-        Some("j@x.com"),
+        Some("j@x.com".to_owned()),
         "the $fn+$ref field must be resolved by the table layer against the \
          row's own literal 'email' field"
     );
     assert_eq!(
         direct_row_str(&rows[0], &resolver, "orders", "owner").await,
-        Some("Judy"),
+        Some("Judy".to_owned()),
         "the sibling $query field must still resolve at the batch level, \
          proving the $ref pass-through fix doesn't break #641's own \
          resolution path when both marker kinds appear in the same row"
@@ -259,7 +259,7 @@ async fn insert_value_with_cond_resolves_true_branch() {
     assert_eq!(rows.len(), 1);
     assert_eq!(
         direct_row_str(&rows[0], &resolver, "orders", "band").await,
-        Some("high"),
+        Some("high".to_owned()),
         "the $cond marker inside the INSERT value must resolve its TRUE \
          branch to the real value, not be stored as the literal marker map"
     );
@@ -299,6 +299,6 @@ async fn insert_value_with_cond_resolves_false_branch() {
     assert_eq!(rows.len(), 1);
     assert_eq!(
         direct_row_str(&rows[0], &resolver, "orders", "band").await,
-        Some("low")
+        Some("low".to_owned())
     );
 }

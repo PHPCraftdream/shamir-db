@@ -70,9 +70,7 @@ fn direct_row_str(record: &QueryRecord, scope: &dyn FieldResolver, field: &str) 
             Some(other) => panic!("field '{field}' is not a string, got {other:?}"),
             None => None,
         },
-        other => panic!(
-            "in-process results must be ID-keyed Full rows (design §C), got {other:?}"
-        ),
+        other => panic!("in-process results must be ID-keyed Full rows (design §C), got {other:?}"),
     }
 }
 

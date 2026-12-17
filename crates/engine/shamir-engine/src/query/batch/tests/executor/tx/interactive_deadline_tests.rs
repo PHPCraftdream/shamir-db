@@ -21,7 +21,6 @@ use shamir_query_types::batch::BatchLimits;
 use shamir_query_types::read::{FieldId, OpSlot, QueryRecord};
 use shamir_types::access::Actor;
 use shamir_types::core::interner::TouchInd;
-use shamir_types::types::value::QueryValue;
 
 struct TxTestResolver {
     repo: RepoInstance,
@@ -67,7 +66,10 @@ async fn users_interner_scope(repo: &RepoInstance) -> Rc<LocalFieldDictionary> {
 // rows (design §C): `name` is read by the published [`FieldId`] resolved
 // from the repo's real interner — never by spelling.
 async fn direct_row_name(record: &QueryRecord, repo: &crate::repo::RepoInstance) -> Option<String> {
-    let tbl = repo.get_table("users").expect("fixture table 'users'");
+    let tbl = repo
+        .get_table("users")
+        .await
+        .expect("fixture table 'users'");
     let interner = tbl.interner().get().await.expect("fixture interner");
     let ind = interner.get_ind("name").expect("name is interned");
     let id = FieldId::new(ind.id()).expect("interner ids are nonzero");

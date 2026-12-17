@@ -502,7 +502,7 @@ async fn true_condition_commits_with_unflagged_result_parity() {
     assert_eq!(flagged.results[&OpSlot(0)].records.len(), 1);
     assert_eq!(
         inserted_name(&flagged.results[&OpSlot(0)].records[0], _scope.as_ref()),
-        Some("committed_row")
+        Some("committed_row".to_owned())
     );
     assert_eq!(flagged.results[&OpSlot(1)].records.len(), 1);
     assert_eq!(
@@ -511,7 +511,7 @@ async fn true_condition_commits_with_unflagged_result_parity() {
             _scope.as_ref(),
             "name"
         ),
-        Some("committed_row")
+        Some("committed_row".to_owned())
     );
 }
 

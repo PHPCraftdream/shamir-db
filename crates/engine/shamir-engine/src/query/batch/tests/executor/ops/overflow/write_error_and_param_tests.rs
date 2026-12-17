@@ -203,7 +203,7 @@ async fn insert_value_with_param_still_resolves_via_sub_batch_bind() {
     assert_eq!(rows.len(), 1);
     assert_eq!(
         direct_row_str(&rows[0], &resolver, "users", "name").await,
-        Some("Frank"),
+        Some("Frank".to_owned()),
         "$param resolution inside a write value (pre-existing behavior) \
          must be unchanged after generalizing the resolver"
     );
@@ -231,6 +231,7 @@ async fn insert_value_with_unbound_param_still_errors() {
 
     let mut outer = Batch::new();
     outer.id(2);
+    outer.scopes([wire_scope.clone()]);
     outer.sub_batch("sub", inner_req, new_map());
     let req = outer.build();
 

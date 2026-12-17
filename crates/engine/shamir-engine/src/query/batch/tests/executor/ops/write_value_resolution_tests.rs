@@ -78,8 +78,8 @@ async fn table_scope(
 
 /// Resolve a registered field spelling to the table's published [`FieldId`].
 async fn direct_field_id(resolver: &TestResolver, table: &str, field: &str) -> FieldId {
-    let table = resolver.db.get_table(&resolver.repo, table).await.unwrap();
-    let interner = table.interner().get().await.unwrap();
+    let manager = resolver.db.get_table(&resolver.repo, table).await.unwrap();
+    let interner = manager.interner().get().await.unwrap();
     let ind = interner
         .get_ind(field)
         .unwrap_or_else(|| panic!("field '{field}' must be interned on table '{table}'"));
@@ -208,7 +208,7 @@ async fn insert_value_with_query_ref_resolves_to_real_value() {
     assert_eq!(rows.len(), 1);
     assert_eq!(
         direct_row_str(&rows[0], &resolver, "orders", "owner").await,
-        Some("Alice"),
+        Some("Alice".to_owned()),
         "the $query ref inside the INSERT value must resolve to the REAL \
          value it points to, not be stored as the literal marker map"
     );
@@ -302,7 +302,7 @@ async fn update_set_value_with_query_ref_resolves_to_real_value() {
     assert_eq!(rows.len(), 1);
     assert_eq!(
         direct_row_str(&rows[0], &resolver, "users", "name").await,
-        Some("Bob"),
+        Some("Bob".to_owned()),
         "UPDATE's `set` document must resolve an embedded $query ref to the \
          real value, not store the literal marker map"
     );
@@ -384,7 +384,7 @@ async fn upsert_value_with_query_ref_resolves_to_real_value() {
     assert_eq!(rows.len(), 1);
     assert_eq!(
         direct_row_str(&rows[0], &resolver, "orders", "owner").await,
-        Some("Carol"),
+        Some("Carol".to_owned()),
         "SET(upsert)'s `value` must resolve an embedded $query ref to the \
          real value, not store the literal marker map"
     );
@@ -439,7 +439,7 @@ async fn insert_value_with_fn_call_literal_arg_resolves() {
     assert_eq!(rows.len(), 1);
     assert_eq!(
         direct_row_str(&rows[0], &resolver, "users", "name_norm").await,
-        Some("eve"),
+        Some("eve".to_owned()),
         "the $fn marker inside the INSERT value must resolve to the REAL \
          computed value, not be stored as the literal marker map"
     );

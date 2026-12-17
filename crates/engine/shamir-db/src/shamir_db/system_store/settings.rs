@@ -2,7 +2,7 @@ use shamir_types::types::common::new_map;
 use shamir_types::types::value::QueryValue;
 
 use crate::engine::table::TableManager;
-use crate::DbResult;
+use crate::{DbError, DbResult};
 
 use super::store::{
     dval_from_qv, dval_map1, TABLE_PUBLICATIONS, TABLE_REPLICATION_PROFILES, TABLE_ROLES,

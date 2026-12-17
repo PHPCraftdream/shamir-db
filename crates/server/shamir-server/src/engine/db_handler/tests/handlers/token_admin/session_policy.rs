@@ -32,10 +32,7 @@ async fn token_origin_is_denied_for_all_four_administration_requests() {
         },
     ];
     for request in &requests {
-        Fixture::assert_error(
-            f.call(&token_session, request).await,
-            "access_denied",
-        );
+        Fixture::assert_error(f.call(&token_session, request).await, "access_denied");
     }
 }
 

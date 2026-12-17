@@ -532,7 +532,6 @@ async fn binding_cascade_drop_db_over_bound_destination_refused_and_intact() {
     let instance = shamir.get_db("testdb").unwrap();
     assert!(instance.get_repo("main").is_some());
     assert!(instance.get_repo("side").is_some());
-    let resp = read_users(&shamir, "testdb", "main").await.unwrap();
     let served = read_users(&shamir, "testdb", "main").await.unwrap();
     assert_eq!(served.get("name").and_then(|v| v.as_str()), Some("Alice"));
     assert!(read_users(&shamir, "testdb", "side").await.is_ok());
