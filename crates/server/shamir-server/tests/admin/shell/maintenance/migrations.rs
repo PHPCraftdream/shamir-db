@@ -14,8 +14,9 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_query_builder::SchemaMigration;
 use shamir_query_types::admin::types::schema_migration::{
-    canonical_body_checksum, SchemaMigrationApplyRequest, SchemaMigrationBody,
-    SchemaMigrationPredecessor, SchemaMigrationSubmission, SchemaMigrationTarget,
+    canonical_body_checksum_with, MigrationDictionaries, PinnedFieldDictionary,
+    SchemaMigrationApplyRequest, SchemaMigrationBody, SchemaMigrationPredecessor,
+    SchemaMigrationSubmission, SchemaMigrationTarget,
 };
 use shamir_query_types::read::{QueryRecord, TypedReplyDto};
 use shamir_types::types::record_id::RecordId;
@@ -64,7 +65,11 @@ fn status(fixture: &ShellFixture, identity: &str) -> Value {
 /// A refusal is an envelope-level error, so a result RECORD is required.
 fn apply_migration(fixture: &ShellFixture, identity: &str) {
     let body = applied_body();
-    let checksum = canonical_body_checksum(&body).expect("the body canonicalizes");
+    // create-table carries no field paths: an empty pinned dictionary suffices.
+    let mut dictionaries = MigrationDictionaries::new();
+    dictionaries.pin(REPO_NAME, PinnedFieldDictionary::new());
+    let checksum =
+        canonical_body_checksum_with(&body, &dictionaries).expect("the body canonicalizes");
     let request = SchemaMigrationApplyRequest {
         protocol_version: 1,
         target: SchemaMigrationTarget {

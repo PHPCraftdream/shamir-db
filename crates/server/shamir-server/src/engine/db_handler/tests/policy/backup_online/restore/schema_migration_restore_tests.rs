@@ -31,7 +31,9 @@ use shamir_query_builder::apply_application_schema_migration;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_query_builder::SchemaMigration;
-use shamir_query_types::admin::types::schema_migration::canonical_body_checksum;
+use shamir_query_types::admin::types::schema_migration::{
+    canonical_body_checksum_with, MigrationDictionaries, PinnedFieldDictionary,
+};
 use shamir_query_types::admin::types::schema_migration::{
     SchemaMigrationApplyRequest, SchemaMigrationBody, SchemaMigrationPredecessor,
     SchemaMigrationStatusRequest, SchemaMigrationSubmission, SchemaMigrationTarget,
@@ -66,7 +68,13 @@ fn migration_body(ordinal: u64, table: &str) -> SchemaMigrationBody {
 }
 
 fn submission(body: &SchemaMigrationBody) -> SchemaMigrationSubmission {
-    SchemaMigrationSubmission::new(body, canonical_body_checksum(body).unwrap())
+    // create-table carries no field paths: an empty pinned dictionary suffices.
+    let mut dictionaries = MigrationDictionaries::new();
+    dictionaries.pin("main", PinnedFieldDictionary::new());
+    SchemaMigrationSubmission::new(
+        body,
+        canonical_body_checksum_with(body, &dictionaries).unwrap(),
+    )
 }
 
 fn status_batch(identity: &DatabaseIdentity) -> shamir_query_builder::BatchRequest {
