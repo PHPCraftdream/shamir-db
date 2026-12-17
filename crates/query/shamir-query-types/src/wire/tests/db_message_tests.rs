@@ -584,6 +584,30 @@ fn create_cursor_request_roundtrip_and_tag() {
 }
 
 #[test]
+fn create_cursor_query_version_defaults_when_absent() {
+    // Numeric frame with member 0 (query_version) omitted: the decoder must
+    // default it to 0 (legacy), never an implicit opt-in to the current
+    // version (db_message.rs `default_query_version`).
+    let bytes = hex(concat!(
+        "8111",
+        "84",
+        "01a3617070",
+        "02",
+        "8200a5757365727301",
+        "8200910001c2",
+        "0332",
+        "049192a46d61696ec410",
+        "00000000000000000000000000000000"
+    ));
+    match wire_decode::<DbRequest>(&bytes).expect("numeric decode") {
+        DbRequest::CreateCursor { query_version, .. } => {
+            assert_eq!(query_version, 0, "absent query_version is legacy");
+        }
+        _ => panic!("expected CreateCursor"),
+    }
+}
+
+#[test]
 fn create_cursor_named_with_empty_scopes_is_refused_never_decoded() {
     // Named grammar is retired: a named `create_cursor` with an empty scope
     // table is refused by the shared numeric preflight entry point before any

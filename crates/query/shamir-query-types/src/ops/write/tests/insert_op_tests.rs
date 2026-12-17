@@ -215,3 +215,37 @@ fn insert_select_serialize_refuses_invalid_returning_fields_and_keeps_valid() {
     let bytes = wire_encode(&valid).unwrap();
     assert_eq!(wire_decode::<InsertSelect>(&bytes).unwrap(), valid);
 }
+
+#[test]
+fn insert_conflict_rejects_unknown_fields_and_non_lowercase_action() {
+    let conflict: InsertConflict = rmp_serde::from_slice(&shamir_types::mpack!({
+        "target": [[1_i64]],
+        "action": "select"
+    }))
+    .unwrap();
+    assert_eq!(
+        conflict.target,
+        vec![IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap()]
+    );
+    assert_eq!(conflict.action, ConflictAction::Select);
+
+    let unknown = shamir_types::mpack!({
+        "target": [[1_i64]],
+        "action": "select",
+        "extra": 1_i64
+    });
+    assert!(
+        rmp_serde::from_slice::<InsertConflict>(&rmp_serde::to_vec_named(&unknown).unwrap())
+            .is_err(),
+        "unknown fields must be denied on InsertConflict"
+    );
+
+    let upper = shamir_types::mpack!({
+        "target": [[1_i64]],
+        "action": "SELECT"
+    });
+    assert!(
+        rmp_serde::from_slice::<InsertConflict>(&rmp_serde::to_vec_named(&upper).unwrap()).is_err(),
+        "non-lowercase action must be denied on InsertConflict"
+    );
+}
