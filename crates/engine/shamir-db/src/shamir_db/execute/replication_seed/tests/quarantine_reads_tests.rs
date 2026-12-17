@@ -531,7 +531,6 @@ pub(crate) mod recovery {
     use async_trait::async_trait;
     use shamir_engine::meta::repo_identity::RepoIdentity;
     use shamir_engine::repo::{SeedImageWriter, SeedReceipt, SeedTable};
-    use shamir_query_builder::doc;
     use shamir_query_types::admin::{
         CreatePublicationOp, CreateSubscriptionOp, ReplDirection, ReplMode, ReplScope, ReplStream,
     };
@@ -540,6 +539,7 @@ pub(crate) mod recovery {
     use shamir_types::codecs::CodecError;
     use shamir_types::core::interner::InternerKey;
     use shamir_types::types::record_id::RecordId;
+    use shamir_types::types::value::QueryValue;
 
     use crate::{ResumeProbe, SeedRefusal, ShamirDb};
 
