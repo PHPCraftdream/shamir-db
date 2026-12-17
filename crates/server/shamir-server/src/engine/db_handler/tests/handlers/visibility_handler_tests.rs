@@ -15,7 +15,7 @@ use shamir_query_builder::visibility::wait_for_visibility;
 use shamir_query_builder::{batch::Batch, Query};
 use shamir_query_types::batch::{VisibilityState, VisibilityWait};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
-use shamir_query_types::wire::{DbRequest, DbResponse};
+use shamir_query_types::wire::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
 
 use crate::config::TransactionsConfig;
 use crate::db_handler::ShamirDbHandler;
@@ -111,7 +111,7 @@ async fn visibility_wire_authorization_overrides_and_legacy_gate() {
                 wait_for_visibility("app", "main", 0, wait),
             )
             .await,
-            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest,
+            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::Validation,
         ));
     }
     assert!(handler.tx_registry.is_empty());
@@ -211,7 +211,9 @@ async fn interactive_as_of_timeout_preserves_handle_and_structured_fields() {
         read_visibility_timeout_ms: 0,
         ..TransactionsConfig::default()
     });
-    let opened = handler.tx_begin(&owner, 4, "app", "main", None).await;
+    let opened = handler
+        .tx_begin(&owner, CURRENT_QUERY_LANG_VERSION, "app", "main", None)
+        .await;
     let handle = match opened {
         DbResponse::TxOpened { tx_handle, .. } => tx_handle,
         other => panic!("begin failed: {other:?}"),
@@ -221,7 +223,13 @@ async fn interactive_as_of_timeout_preserves_handle_and_structured_fields() {
         .try_query("read", Query::with_repo("main", "items").as_of_version(1))
         .expect("query registers");
     let result = handler
-        .tx_execute(&owner, 4, "app", handle, batch.build())
+        .tx_execute(
+            &owner,
+            CURRENT_QUERY_LANG_VERSION,
+            "app",
+            handle,
+            batch.build(),
+        )
         .await;
     assert!(matches!(
         result,
@@ -282,7 +290,13 @@ async fn configured_nonzero_budget_times_out_at_server_read_seam() {
         .try_query("read", Query::with_repo("main", "items").as_of_version(1))
         .expect("query registers");
     let conn = ConnectionServices::without_push(0);
-    let mut execution = Box::pin(handler.execute(&owner, 4, "app", batch.build(), &conn));
+    let mut execution = Box::pin(handler.execute(
+        &owner,
+        CURRENT_QUERY_LANG_VERSION,
+        "app",
+        batch.build(),
+        &conn,
+    ));
     poll_fn(|cx| {
         assert!(execution.as_mut().poll(cx).is_pending());
         Poll::Ready(())

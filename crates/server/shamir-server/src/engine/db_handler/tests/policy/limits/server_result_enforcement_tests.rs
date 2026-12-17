@@ -1,6 +1,7 @@
 //! W4b: real handler execution, not merely the policy declaration.
 //! Red before wiring: the cumulative silent reads succeed and commit the marker.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use shamir_connect::common::types::{BindingMode, TransportKind};
@@ -11,12 +12,12 @@ use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
 use shamir_db::engine::table::TableConfig;
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
-use shamir_query_builder::dict::LocalFieldDictionary;
+use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::doc;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::write::insert;
 use shamir_query_types::batch::{BatchLimits, BatchRequest, BatchResponse};
-use shamir_query_types::read::{FieldId, OpSlot};
+use shamir_query_types::read::{FieldId, OpSlot, ScopeTable};
 
 use crate::config::QueryLimitsConfig;
 use crate::db_handler::config::QueryLimitsCap;
@@ -74,13 +75,16 @@ async fn fixture(enabled: bool) -> (ShamirDbHandler, ShamirDbHandler) {
     let db = Arc::new(db);
     let observer =
         ShamirDbHandler::new(Arc::clone(&db)).with_query_limits(QueryLimitsCap::UNLIMITED);
+    let (resolver, scope) = repo_scope(&observer).await;
     let mut seed = Batch::new();
-    seed.try_insert(
+    seed.scopes([scope]);
+    seed.insert(
         "seed",
-        insert("items").row(doc! { "payload" => "x".repeat(4096) }),
-        &dict(),
-    )
-    .expect("seed insert registers");
+        insert("items")
+            .row(doc! { "payload" => "x".repeat(4096) })
+            .build(resolver.as_ref())
+            .expect("seed insert builds"),
+    );
     let seeded = batch_response(execute(&observer, seed.build()).await);
     assert_eq!(seeded.results[&OpSlot(0)].records.len(), 1);
 
@@ -94,18 +98,20 @@ async fn fixture(enabled: bool) -> (ShamirDbHandler, ShamirDbHandler) {
     (handler, observer)
 }
 
-fn materializing_batch(reads: usize) -> BatchRequest {
+async fn materializing_batch(handler: &ShamirDbHandler, reads: usize) -> BatchRequest {
+    let (resolver, scope) = repo_scope(handler).await;
     let mut batch = Batch::new();
+    batch.scopes([scope]);
     batch.transactional();
     batch.return_flagged();
     batch.limits(BatchLimits::CEILING);
-    let mut previous = batch
-        .try_insert(
-            "marker",
-            insert("markers").row(doc! { "name" => "staged" }),
-            &dict(),
-        )
-        .expect("marker insert registers");
+    let mut previous = batch.insert(
+        "marker",
+        insert("markers")
+            .row(doc! { "name" => "staged" })
+            .build(resolver.as_ref())
+            .expect("marker insert builds"),
+    );
     for index in 0..reads {
         let read = batch.query_silent(
             format!("hidden_{index}"),
@@ -118,7 +124,9 @@ fn materializing_batch(reads: usize) -> BatchRequest {
 }
 
 async fn marker_count(observer: &ShamirDbHandler) -> usize {
+    let (_, scope) = repo_scope(observer).await;
     let mut batch = Batch::new();
+    batch.scopes([scope]);
     batch
         .try_query("markers", Query::from("markers"))
         .expect("query registers");
@@ -147,7 +155,7 @@ async fn server_result_enforcement_cumulative_silent_reads_abort_before_commit()
     // Each 4096-byte string plus record/result shells is individually below
     // 7000 bytes; two materializations exceed it. Neither read is returned.
     // The preceding write must roll back, not commit then fail serialization.
-    let request = materializing_batch(2);
+    let request = materializing_batch(&handler, 2).await;
     assert!(!request.queries[&OpSlot(1)].return_result);
     assert!(!request.queries[&OpSlot(2)].return_result);
     match execute(&handler, request).await {
@@ -167,22 +175,13 @@ async fn server_result_enforcement_cumulative_silent_reads_abort_before_commit()
 #[tokio::test]
 async fn server_result_enforcement_below_cap_commits_and_filters_intermediate() {
     let (handler, observer) = fixture(true).await;
-    assert_committed_marker(execute(&handler, materializing_batch(1)).await);
+    assert_committed_marker(execute(&handler, materializing_batch(&handler, 1).await).await);
     assert_eq!(marker_count(&observer).await, 1);
 }
 
 #[tokio::test]
 async fn server_result_enforcement_false_preserves_over_cap_batch() {
     let (handler, observer) = fixture(false).await;
-    assert_committed_marker(execute(&handler, materializing_batch(2)).await);
+    assert_committed_marker(execute(&handler, materializing_batch(&handler, 2).await).await);
     assert_eq!(marker_count(&observer).await, 1);
-}
-
-fn dict() -> LocalFieldDictionary {
-    let mut dict = LocalFieldDictionary::new();
-    for (i, field) in ["payload", "name"].iter().enumerate() {
-        dict.touch(field, FieldId::new(i as u64 + 1).expect("nonzero field id"))
-            .expect("dictionary touch");
-    }
-    dict
 }

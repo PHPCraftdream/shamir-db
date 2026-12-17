@@ -25,15 +25,60 @@ use shamir_db::engine::table::TableConfig;
 use shamir_db::ShamirDb;
 
 use shamir_query_builder::batch::Batch;
-use shamir_query_builder::dict::LocalFieldDictionary;
+use std::rc::Rc;
+
+use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::doc;
 use shamir_query_builder::write::insert;
-use shamir_query_types::read::{FieldId, OpSlot};
+use shamir_query_types::read::{FieldId, OpSlot, ScopeTable};
 use shamir_query_types::wire::repl::{ReplRequest, ReplResponse, CURRENT_REPL_PROTO_VER};
 use shamir_server_security::observability::StreamState;
 
 use crate::db_handler::handler::ShamirDbHandler;
 use crate::db_handler::handlers::repl_handler::FAIL_PULL_HEAD_READ;
+
+/// Resolver + wire scope fence for one repo of `db`, built the public way
+/// (see `cursor/get_record_tests.rs::repo_scope_named`): touch the fields
+/// in the repo interner and mint the write-admission dictionary
+/// incarnation.
+async fn repo_scope_named(
+    shamir: &ShamirDb,
+    db: &str,
+    repo: &str,
+    fields: &[&str],
+) -> (Rc<dyn FieldResolver>, ScopeTable) {
+    let db_handle = shamir.get_db(db).expect("db exists");
+    let instance = db_handle
+        .get_repo(repo)
+        .unwrap_or_else(|| panic!("repo {repo} exists"));
+    let permit = instance
+        .write_domain()
+        .admit()
+        .await
+        .expect("write admission");
+    let fence = instance
+        .dictionary_incarnation_admitted(&permit)
+        .await
+        .expect("dictionary fence");
+    let mgr = instance.repo_interner().await.expect("repo interner");
+    let interner = mgr.get().await.expect("interner");
+    let mut dict = LocalFieldDictionary::new();
+    for field in fields {
+        let key = interner
+            .touch_ind(field)
+            .unwrap_or_else(|e| panic!("interner touch {field:?}: {e}"))
+            .into_key();
+        let id = FieldId::new(key.id()).expect("interner issued a zero id");
+        dict.touch(field, id).expect("dictionary touch failed");
+    }
+    (
+        Rc::new(dict),
+        ScopeTable {
+            repo: repo.to_string(),
+            incarnation: fence.incarnation.to_vec(),
+        },
+    )
+}
 
 // ---------------------------------------------------------------------------
 // Session fixtures
@@ -128,26 +173,23 @@ async fn write_rows(handler: &ShamirDbHandler, n: usize) {
     use shamir_query_builder::write::insert;
     let db = handler.db();
     let owner = Actor::User(principal64([0xAB; 16]));
-    let mut dict = LocalFieldDictionary::new();
-    for (i, field) in ["id", "v"].iter().enumerate() {
-        dict.touch(field, FieldId::new(i as u64 + 1).expect("nonzero field id"))
-            .expect("dictionary touch");
-    }
+    let (resolver, scope) = repo_scope_named(db, "app", "main", &["id", "v"]).await;
     for i in 0..n {
         let key_str = format!("k{i}");
         let mut batch = Batch::named("ins");
         batch.id(1);
+        batch.scopes([scope.clone()]);
         batch.transactional();
-        batch
-            .try_insert(
-                "i",
-                insert("items").rows([doc! {
+        batch.insert(
+            "i",
+            insert("items")
+                .rows([doc! {
                     "id" => key_str,
                     "v" => i as i64,
-                }]),
-                &dict,
-            )
-            .expect("insert registers");
+                }])
+                .build(resolver.as_ref())
+                .expect("insert builds"),
+        );
         let resp = db
             .execute_as(owner.clone(), "app", &batch.build())
             .await
@@ -207,7 +249,7 @@ async fn deny_without_replicator_role() {
             assert_eq!(leader_epoch, 1, "default epoch is 1");
             assert_eq!(
                 fault_code,
-                shamir_query_types::wire::WireFaultCode::InvalidRequest,
+                shamir_query_types::wire::WireFaultCode::AccessDenied,
                 "wrong code"
             );
         }
@@ -531,7 +573,7 @@ async fn proto_ver_upper_bound_reject_and_accept() {
             assert_eq!(leader_epoch, 1, "default epoch is 1");
             assert_eq!(
                 fault_code,
-                shamir_query_types::wire::WireFaultCode::InvalidRequest,
+                shamir_query_types::wire::WireFaultCode::UnsupportedOperation,
                 "wrong code"
             );
         }
@@ -631,7 +673,7 @@ async fn pull_refused_with_downstream_resync_required() {
         ReplResponse::Error { fault_code, .. } => {
             assert_eq!(
                 fault_code,
-                shamir_query_types::wire::WireFaultCode::InvalidRequest
+                shamir_query_types::wire::WireFaultCode::Validation
             );
         }
         other => panic!("expected Error(downstream_resync_required), got {other:?}"),
@@ -659,20 +701,19 @@ async fn pull_records_leader_stream_metrics_for_authorized_repo() {
         .await
         .expect("create repo");
 
+    let (resolver, scope) = repo_scope_named(&shamir, db_name, repo_name, &["id"]).await;
     let mut batch = Batch::named("metrics_bridge_insert");
+    batch.scopes([scope]);
     batch.transactional();
-    let mut dict = LocalFieldDictionary::new();
-    dict.touch("id", FieldId::new(1).expect("nonzero field id"))
-        .expect("dictionary touch");
-    batch
-        .try_insert(
-            "insert_item",
-            insert("items").rows([doc! {
+    batch.insert(
+        "insert_item",
+        insert("items")
+            .rows([doc! {
                 "id" => "metrics-bridge-item"
-            }]),
-            &dict,
-        )
-        .expect("insert registers");
+            }])
+            .build(resolver.as_ref())
+            .expect("insert builds"),
+    );
     shamir
         .execute_as(owner.clone(), db_name, &batch.build())
         .await
