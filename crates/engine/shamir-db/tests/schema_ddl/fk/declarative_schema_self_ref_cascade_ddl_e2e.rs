@@ -61,9 +61,9 @@ async fn exec_add_schema_rule(
     alias: &str,
     table: &str,
     rule: ddl::FieldBuilder,
-    rule_field: &str,
+    rule_fields: &[&str],
 ) -> Result<shamir_types::types::value::QueryValue, String> {
-    let scope = field_scope(db, "testdb", "main", &[rule_field]).await;
+    let scope = field_scope(db, "testdb", "main", rule_fields).await;
     let mut b = Batch::new();
     b.id(1);
     b.scopes([scope.scope.clone()]);
@@ -140,7 +140,7 @@ async fn self_ref_cascade_rejected_via_set_table_schema() {
             .int()
             .nullable()
             .foreign_key_on_delete("employees", "id", FkAction::Cascade)],
-        &["manager_id"],
+        &["manager_id", "id"],
     )
     .await;
 
@@ -171,7 +171,7 @@ async fn self_ref_cascade_rejected_via_add_schema_rule() {
             .int()
             .nullable()
             .foreign_key_on_delete("employees", "id", FkAction::Cascade),
-        "manager_id",
+        &["manager_id", "id"],
     )
     .await;
 
@@ -205,7 +205,7 @@ async fn self_ref_set_null_accepted_at_ddl() {
             .int()
             .nullable()
             .foreign_key_on_delete("employees", "id", FkAction::SetNull)],
-        &["manager_id"],
+        &["manager_id", "id"],
     )
     .await;
 
@@ -265,7 +265,7 @@ async fn non_self_ref_cascade_still_accepted() {
             .int()
             .nullable()
             .foreign_key_on_delete("parent", "id", FkAction::Cascade)],
-        &["parent_id"],
+        &["parent_id", "id"],
     )
     .await;
 

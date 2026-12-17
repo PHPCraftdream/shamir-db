@@ -56,7 +56,7 @@ async fn exec_create(shamir: &ShamirDb, builder: ddl::CreateIndex) -> Result<(),
         .expect("fixture interner manager");
     let interner = mgr.get().await.expect("fixture interner");
     let mut dict = shamir_query_builder::dict::LocalFieldDictionary::new();
-    for field in ["embedding", "body", "score"] {
+    for field in ["embedding", "body", "score", "title", "label"] {
         let key = interner
             .touch_ind(field)
             .unwrap_or_else(|e| panic!("fixture interner touch {field:?}: {e}"))

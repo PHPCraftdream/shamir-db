@@ -208,10 +208,7 @@ async fn schema_rejects_invalid_and_accepts_valid() {
         "missing required field should be rejected"
     );
     let err_msg = resp_bad.unwrap_err().to_string();
-    assert!(
-        err_msg.contains("missing_required"),
-        "error should mention 'missing_required', got: {err_msg}"
-    );
+    crate::record_names::assert_validator_fault(&err_msg, 6);
 
     // Verify the bad write was NOT persisted (still 1 row).
     let read2 = read_all_request("verify2", "users", &db).await;
@@ -239,10 +236,7 @@ async fn schema_rejects_type_mismatch() {
     let resp = db.execute("testdb", &req).await;
     assert!(resp.is_err(), "type mismatch should be rejected");
     let err_msg = resp.unwrap_err().to_string();
-    assert!(
-        err_msg.contains("type_mismatch"),
-        "error should contain 'type_mismatch', got: {err_msg}"
-    );
+    crate::record_names::assert_validator_fault(&err_msg, 6);
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -270,9 +264,10 @@ async fn schema_accumulates_multiple_errors() {
     assert!(resp.is_err(), "all-missing should be rejected");
     let err_msg = resp.unwrap_err().to_string();
     // All three missing_required errors should be present.
+    let fault_count = err_msg.matches("]: 6").count();
     assert!(
-        err_msg.contains("missing_required"),
-        "should contain 'missing_required', got: {err_msg}"
+        err_msg.contains("Validator rejected") && fault_count >= 3,
+        "expected three numeric validation faults, got: {err_msg}"
     );
 }
 
@@ -375,10 +370,7 @@ async fn schema_one_of_constraint() {
     let resp_bad = db.execute("testdb", &req_bad).await;
     assert!(resp_bad.is_err(), "invalid one_of should be rejected");
     let err_msg = resp_bad.unwrap_err().to_string();
-    assert!(
-        err_msg.contains("not_in_enum"),
-        "error should contain 'not_in_enum', got: {err_msg}"
-    );
+    crate::record_names::assert_validator_fault(&err_msg, 6);
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -424,10 +416,7 @@ async fn schema_int_unsigned() {
     let resp_neg = db.execute("testdb", &req_neg).await;
     assert!(resp_neg.is_err(), "negative unsigned should be rejected");
     let err_msg = resp_neg.unwrap_err().to_string();
-    assert!(
-        err_msg.contains("out_of_range"),
-        "error should contain 'out_of_range', got: {err_msg}"
-    );
+    crate::record_names::assert_validator_fault(&err_msg, 6);
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -462,13 +451,13 @@ async fn schema_int_boundaries() {
     let req_low = insert_request("low", "users", low_record, &db).await;
     let resp_low = db.execute("testdb", &req_low).await;
     assert!(resp_low.is_err());
-    assert!(resp_low.unwrap_err().to_string().contains("out_of_range"));
+    crate::record_names::assert_validator_fault(&resp_low.unwrap_err().to_string(), 6);
 
     // Above maximum — rejected.
     let req_high = insert_request("high", "users", mpack!({"age": 200}), &db).await;
     let resp_high = db.execute("testdb", &req_high).await;
     assert!(resp_high.is_err());
-    assert!(resp_high.unwrap_err().to_string().contains("out_of_range"));
+    crate::record_names::assert_validator_fault(&resp_high.unwrap_err().to_string(), 6);
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -520,10 +509,7 @@ async fn schema_null_not_allowed() {
     let resp = db.execute("testdb", &req).await;
     assert!(resp.is_err(), "null on non-nullable should be rejected");
     let err_msg = resp.unwrap_err().to_string();
-    assert!(
-        err_msg.contains("null_not_allowed"),
-        "error should contain 'null_not_allowed', got: {err_msg}"
-    );
+    crate::record_names::assert_validator_fault(&err_msg, 6);
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -629,7 +615,7 @@ async fn schema_and_native_validator_coexist() {
     let req_no_email = insert_request("no_email", "users", mpack!({"age": 30}), &db).await;
     let resp = db.execute("testdb", &req_no_email).await;
     assert!(resp.is_err());
-    assert!(resp.unwrap_err().to_string().contains("missing_required"));
+    crate::record_names::assert_validator_fault(&resp.unwrap_err().to_string(), 6);
 
     // Native fails (age < 18) — rejected.
     let req_young = insert_request(
@@ -713,7 +699,7 @@ async fn schema_string_length_constraints() {
     let req_short = insert_request("short", "users", mpack!({"code": "a"}), &db).await;
     let resp = db.execute("testdb", &req_short).await;
     assert!(resp.is_err());
-    assert!(resp.unwrap_err().to_string().contains("too_short"));
+    crate::record_names::assert_validator_fault(&resp.unwrap_err().to_string(), 6);
 
     // Too long.
     let req_long = insert_request("long", "users", mpack!({"code": "abcdef"}), &db).await;
@@ -819,10 +805,7 @@ async fn phase_b_scalar_bridge_email_through_engine() {
     let resp_bad = db.execute("testdb", &req_bad).await;
     assert!(resp_bad.is_err(), "invalid email should be rejected");
     let err_msg = resp_bad.unwrap_err().to_string();
-    assert!(
-        err_msg.contains("scalar_rejected"),
-        "error should contain 'scalar_rejected', got: {err_msg}"
-    );
+    crate::record_names::assert_validator_fault(&err_msg, 6);
 }
 
 // ── Test 17: format (email) through the engine ─────────────────────────────
@@ -851,7 +834,7 @@ async fn phase_b_format_email_through_engine() {
     let req_bad = insert_request("bad", "users", mpack!({"email": "garbage"}), &db).await;
     let resp_bad = db.execute("testdb", &req_bad).await;
     assert!(resp_bad.is_err(), "bad format should be rejected");
-    assert!(resp_bad.unwrap_err().to_string().contains("bad_format"));
+    crate::record_names::assert_validator_fault(&resp_bad.unwrap_err().to_string(), 6);
 }
 
 // ── Test 18: format (uuid) through the engine ──────────────────────────────
@@ -886,7 +869,7 @@ async fn phase_b_format_uuid_through_engine() {
     let req_bad = insert_request("bad", "users", mpack!({"device_id": "not-a-uuid"}), &db).await;
     let resp_bad = db.execute("testdb", &req_bad).await;
     assert!(resp_bad.is_err());
-    assert!(resp_bad.unwrap_err().to_string().contains("bad_format"));
+    crate::record_names::assert_validator_fault(&resp_bad.unwrap_err().to_string(), 6);
 }
 
 // ── Test 19: format (date) through the engine ──────────────────────────────
@@ -925,7 +908,7 @@ async fn phase_b_format_date_through_engine() {
     let req_bad = insert_request("bad", "users", mpack!({"created_at": "hello"}), &db).await;
     let resp_bad = db.execute("testdb", &req_bad).await;
     assert!(resp_bad.is_err());
-    assert!(resp_bad.unwrap_err().to_string().contains("bad_format"));
+    crate::record_names::assert_validator_fault(&resp_bad.unwrap_err().to_string(), 6);
 }
 
 // ── Test 20: cross-field (start <= end) through the engine ─────────────────
@@ -957,10 +940,7 @@ async fn phase_b_cross_field_le_through_engine() {
     let req_bad = insert_request("bad", "users", mpack!({"start": 10, "end": 5}), &db).await;
     let resp_bad = db.execute("testdb", &req_bad).await;
     assert!(resp_bad.is_err(), "end < start should be rejected");
-    assert!(resp_bad
-        .unwrap_err()
-        .to_string()
-        .contains("compare_violation"));
+    crate::record_names::assert_validator_fault(&resp_bad.unwrap_err().to_string(), 6);
 }
 
 // ── Test 21: cross-field absent other path is skipped ───────────────────────

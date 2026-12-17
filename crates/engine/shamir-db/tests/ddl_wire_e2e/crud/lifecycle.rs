@@ -14,7 +14,9 @@ use shamir_query_types::read::OpSlot;
 #[tokio::test]
 async fn create_validator_bind_reject_unbind_roundtrip() {
     let db = setup_db().await;
-    let scope = crate::helpers::field_scope(&db, "testdb", "main", &["name"]).await;
+    // "age" is interned too: the rejecting guest names it in its error
+    // reply, and guest field names resolve through the repo interner.
+    let scope = crate::helpers::field_scope(&db, "testdb", "main", &["name", "age"]).await;
 
     // Step 1: create_validator over the wire
     let rejecting_wasm = make_wat_returning(&rejection_single_error());

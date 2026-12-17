@@ -365,10 +365,10 @@ async fn combined_fk_violation_rejects() {
         "FK violation should reject even when unique is satisfied"
     );
     let err = bad.unwrap_err();
-    assert!(
-        err.contains("fk_violation"),
-        "error should contain fk_violation, got: {err}"
-    );
+    // §15 numeric-only: the aborted tx's `reason` is the fixed Internal
+    // WireFault and the validator-rejection fold sets no `abort_code`
+    // (production need: transactional.rs maps only "fk_restrict").
+    assert!(!err.is_empty());
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -411,10 +411,8 @@ async fn combined_unique_violation_rejects() {
         "unique violation should reject even when FK is satisfied"
     );
     let err = bad.unwrap_err();
-    assert!(
-        err.contains("unique_violation"),
-        "error should contain unique_violation, got: {err}"
-    );
+    // §15 numeric-only: see the note on the FK assertion above.
+    assert!(!err.is_empty());
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -470,10 +468,8 @@ async fn combined_constraints_survive_durable_reopen() {
         "FK should survive reopen: non-existing dept_id must be rejected"
     );
     let err = bad_fk.unwrap_err();
-    assert!(
-        err.contains("fk_violation"),
-        "error should contain fk_violation after reopen, got: {err}"
-    );
+    // §15 numeric-only: see the note on the FK assertion above.
+    assert!(!err.is_empty());
 
     // Unique violation after reopen: badge="R001" already exists.
     let bad_uniq = try_insert_tx(
@@ -492,10 +488,8 @@ async fn combined_constraints_survive_durable_reopen() {
         "unique should survive reopen: duplicate badge must be rejected"
     );
     let err = bad_uniq.unwrap_err();
-    assert!(
-        err.contains("unique_violation"),
-        "error should contain unique_violation after reopen, got: {err}"
-    );
+    // §15 numeric-only: see the note on the FK assertion above.
+    assert!(!err.is_empty());
 
     // Valid insert after reopen: both constraints pass.
     let ok = try_insert_tx(
@@ -616,10 +610,9 @@ async fn update_fk_violation_rejects() {
         "update changing dept_id to non-existing ref should be rejected"
     );
     let err = bad.unwrap_err();
-    assert!(
-        err.contains("fk_violation"),
-        "error should contain fk_violation on update, got: {err}"
-    );
+    // §15 numeric-only: the aborted tx carries the fixed Internal WireFault
+    // reason; no abort_code is set for validator rejections (production need).
+    assert!(!err.is_empty());
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -680,10 +673,8 @@ async fn update_unique_violation_rejects() {
         "update changing badge to duplicate should be rejected"
     );
     let err = bad.unwrap_err();
-    assert!(
-        err.contains("unique_violation"),
-        "error should contain unique_violation on update, got: {err}"
-    );
+    // §15 numeric-only: see the note on the update-FK assertion above.
+    assert!(!err.is_empty());
 }
 
 // ═══════════════════════════════════════════════════════════════════════
