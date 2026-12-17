@@ -31,26 +31,28 @@ import type {
 } from '../../../../types/schema/migration-body.js';
 import { MigrationFloat } from '../model/float.js';
 import { CanonicalEncodeError, Encoder } from './encoder.js';
-import { PinnedFieldDictionary, encodePinnedPath } from './dictionary.js';
+import { encodePinnedPath } from './dictionary.js';
 import { encodeDefaultValue } from './values.js';
 
 /** `rules = count || rule*` (authored order preserved). */
 export function encodeRules(
   e: Encoder,
   rules: readonly MigrationFieldRuleDto[],
-  dictionary: PinnedFieldDictionary,
+  repo: string | undefined,
+  dictionaries: MigrationDictionaries,
 ): void {
   e.count(rules.length);
-  for (const rule of rules) encodeRule(e, rule, dictionary);
+  for (const rule of rules) encodeRule(e, rule, repo, dictionaries);
 }
 
 /** One `FieldRuleDto` in the exact canonical field order. */
 export function encodeRule(
   e: Encoder,
   rule: MigrationFieldRuleDto,
-  dictionary: PinnedFieldDictionary,
+  repo: string | undefined,
+  dictionaries: MigrationDictionaries,
 ): void {
-  encodePinnedPath(e, rule.path, dictionary);
+  encodePinnedPath(e, rule.path, repo, dictionaries);
   e.str(rule.type);
   optBool(e, rule.required);
   optBool(e, rule.nullable);

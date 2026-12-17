@@ -123,17 +123,32 @@ export class MigrationDictionaries {
 }
 
 /**
- * One canonical path: `count || segment*`, every segment spelling verified
- * against the pinned repository dictionary before it enters the bytes
- * (mirror of Rust `encode_paths`' per-segment `resolve`).
+ * `count || path`, LAZY RESOLUTION (mirror of Rust `resolve_path`): an empty
+ * path encodes without any pin; a nonempty path pins the operation's repo
+ * dictionary only at the first real segment.
  */
-export function encodePinnedPath(e: Encoder, path: readonly string[], dictionary: PinnedFieldDictionary): void {
-  e.count(path.length);
-  for (const segment of path) e.str(dictionary.requireSpelling(segment));
+export function encodePinnedPath(
+  e: Encoder,
+  path: readonly string[],
+  repo: string | undefined,
+  dictionaries: MigrationDictionaries,
+): void {
+  if (path.length > 0) {
+    const dictionary = dictionaries.forRepo(repo ?? 'main');
+    e.count(path.length);
+    for (const segment of path) e.str(dictionary.requireSpelling(segment));
+    return;
+  }
+  e.count(0);
 }
 
-/** `count || path*` over pinned paths (mirror of Rust `encode_paths`). */
-export function encodePinnedPaths(e: Encoder, paths: readonly string[][], dictionary: PinnedFieldDictionary): void {
+/** `count || path*` over lazily pinned paths (mirror of Rust `encode_paths`). */
+export function encodePinnedPaths(
+  e: Encoder,
+  paths: readonly string[][],
+  repo: string | undefined,
+  dictionaries: MigrationDictionaries,
+): void {
   e.count(paths.length);
-  for (const path of paths) encodePinnedPath(e, path, dictionary);
+  for (const path of paths) encodePinnedPath(e, path, repo, dictionaries);
 }
