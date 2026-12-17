@@ -238,14 +238,19 @@ impl Fixture {
         let (acked_tx, acked_rx) = oneshot::channel();
         let writer = {
             let db = Arc::clone(&self.db);
-            self.runtime.spawn(async move {
-                let committed = bounded(
-                    "between-copy commit",
-                    insert_row(&db, REPO, PROBE_TABLE, "before_seal"),
-                )
-                .await;
-                let _ = acked_tx.send(());
-                committed
+            let handle = self.runtime.handle().clone();
+            // The row helper holds a non-`Send` resolver across awaits, so
+            // the writer runs on a blocking thread driving its own future.
+            self.runtime.spawn_blocking(move || {
+                handle.block_on(async move {
+                    let committed = bounded(
+                        "between-copy commit",
+                        insert_row(&db, REPO, PROBE_TABLE, "before_seal"),
+                    )
+                    .await;
+                    let _ = acked_tx.send(());
+                    committed
+                })
             })
         };
         self.runtime
