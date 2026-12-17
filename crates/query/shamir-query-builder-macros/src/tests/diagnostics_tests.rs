@@ -49,7 +49,21 @@ fn rv_query_builder_macros_13a0d25a_field_and_alias_literal_spans() {
         literal_source(tokens.clone(), "city").as_deref(),
         Some("city")
     );
-    assert_eq!(literal_source(tokens, "label").as_deref(), Some("r#label"));
+    // FK1 row 6: the textual `as` label is presentation-only and must not
+    // reach the lowered tokens; alias and alias-less select lower identically.
+    let unaliased = parse_q(
+        "from t group_by profile.city having profile.city == 1 select profile.city order_by profile.city asc",
+    )
+    .unwrap();
+    let unaliased_tokens = unaliased
+        .to_tokens(&quote::quote! { ::qb }, &scope_ts())
+        .unwrap();
+    assert_eq!(
+        literal_source(tokens, "label"),
+        None,
+        "the `as` alias must stay client-side"
+    );
+    assert_eq!(tokens.to_string(), unaliased_tokens.to_string());
 }
 
 fn parse_q(src: &str) -> syn::Result<QMacro> {

@@ -26,9 +26,9 @@
 use crate::support::test_seams::test_support::filter_field_target::field_target;
 use crate::TableManager;
 use shamir_engine_query::query::filter::eval_context::FilterContext;
-use shamir_engine_query::query::read::QueryResult;
+use shamir_engine_query::query::read::{QueryRecord, QueryResult};
 use shamir_query_types::read::select::Select;
-use shamir_query_types::read::{At, OrderBy, Pagination, ReadQuery, Temporal};
+use shamir_query_types::read::{At, OrderBy, OutputSlot, Pagination, ReadQuery, Temporal};
 use shamir_query_types::write::DVal;
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::Store;
@@ -36,7 +36,7 @@ use shamir_tx::{MvccStore, RepoTxGate, Retention};
 use shamir_types::core::interner::Interner;
 use shamir_types::types::common::new_map;
 use shamir_types::types::record_id::RecordId;
-use shamir_types::types::value::InnerValue;
+use shamir_types::types::value::{InnerValue, QueryValue};
 use std::sync::Arc;
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -66,11 +66,20 @@ async fn insert_score(
 }
 
 fn baseline_scores(result: &QueryResult) -> Vec<i64> {
-    result
-        .records
-        .iter()
-        .filter_map(|r| r.get_value_i64("score"))
-        .collect()
+    result.records.iter().filter_map(row_score).collect()
+}
+
+/// `score` (i64) from a numeric slot-keyed `Projection` row (single select
+/// item ⇒ slot 0) or a legacy name-keyed `Direct` row.
+fn row_score(record: &QueryRecord) -> Option<i64> {
+    match record {
+        QueryRecord::Projection(slots, _) => match slots.get(&OutputSlot(0)) {
+            Some(DVal::Int(v)) => Some(*v),
+            _ => None,
+        },
+        QueryRecord::Direct(value) => value.get("score").and_then(QueryValue::as_i64),
+        _ => None,
+    }
 }
 
 /// Full-scan AsOf query — ORDER BY score ASC, no keyset pagination shape, so

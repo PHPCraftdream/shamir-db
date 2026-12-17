@@ -40,7 +40,7 @@ use shamir_engine_query::query::filter::eval_context::FilterContext;
 use shamir_engine_query::query::read::{QueryRecord, QueryResult};
 use shamir_query_types::filter::{Filter, FilterValue};
 use shamir_query_types::read::select::Select;
-use shamir_query_types::read::{At, OrderBy, Pagination, ReadQuery, Temporal};
+use shamir_query_types::read::{At, OrderBy, OutputSlot, Pagination, ReadQuery, Temporal};
 use shamir_query_types::write::DVal;
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::Store;
@@ -48,7 +48,7 @@ use shamir_tx::{MvccStore, RepoTxGate, Retention};
 use shamir_types::core::interner::Interner;
 use shamir_types::types::common::new_map;
 use shamir_types::types::record_id::RecordId;
-use shamir_types::types::value::InnerValue;
+use shamir_types::types::value::{InnerValue, QueryValue};
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::Arc;
 
@@ -112,12 +112,23 @@ fn pinned_at(gate: &RepoTxGate) -> u64 {
 }
 
 /// `score` (i64) for each row of a `QueryResult`, in result order.
+///
+/// Seek-arm rows are numeric: slot-keyed `Projection` rows for a field
+/// select (single item ⇒ slot 0) or `Full` field-id rows; legacy local
+/// paths keep name-keyed `Direct` rows.
+fn row_score(record: &QueryRecord) -> Option<i64> {
+    match record {
+        QueryRecord::Projection(slots, _) => match slots.get(&OutputSlot(0)) {
+            Some(DVal::Int(v)) => Some(*v),
+            _ => None,
+        },
+        QueryRecord::Direct(value) => value.get("score").and_then(QueryValue::as_i64),
+        _ => None,
+    }
+}
+
 fn baseline_scores(result: &QueryResult) -> Vec<i64> {
-    result
-        .records
-        .iter()
-        .filter_map(|r| r.get_value_i64("score"))
-        .collect()
+    result.records.iter().filter_map(row_score).collect()
 }
 
 /// Extract the `_id` (RecordId) from a `QueryRecord::Inserted` row — the
@@ -126,6 +137,7 @@ fn baseline_scores(result: &QueryResult) -> Vec<i64> {
 fn row_id(record: &QueryRecord) -> Option<RecordId> {
     match record {
         QueryRecord::Inserted(rec) => rec.id,
+        QueryRecord::Full(_, id) | QueryRecord::Projection(_, id) => *id,
         _ => None,
     }
 }
@@ -262,7 +274,7 @@ async fn asof_seek_asc_pages_match_baseline() {
 
         // Thread the tie-breaker for the next page.
         if let Some(last) = p.records.last() {
-            seek_val = last.get_value_i64("score").unwrap();
+            seek_val = row_score(last).unwrap();
             after_id = row_id(last);
         }
     }
@@ -351,7 +363,7 @@ async fn asof_seek_desc_parity() {
 
     // Thread the tie-breaker.
     let last_id_1 = row_id(p1.records.last().unwrap()).unwrap();
-    let last_score_1 = p1.records.last().unwrap().get_value_i64("score").unwrap();
+    let last_score_1 = row_score(p1.records.last().unwrap()).unwrap();
 
     // Page 2 DESC: 190, 180, ..., 100.
     let q2 = seek_query_desc(interner, last_score_1, page_size, pinned, Some(last_id_1));
@@ -365,7 +377,7 @@ async fn asof_seek_desc_parity() {
 
     // Page 3 DESC: 90, 80, ..., 0.
     let last_id_2 = row_id(p2.records.last().unwrap()).unwrap();
-    let last_score_2 = p2.records.last().unwrap().get_value_i64("score").unwrap();
+    let last_score_2 = row_score(p2.records.last().unwrap()).unwrap();
     let q3 = seek_query_desc(interner, last_score_2, page_size, pinned, Some(last_id_2));
     let p3 = tbl.read(&q3, &ctx).await.unwrap();
     assert_seek_path(&p3);

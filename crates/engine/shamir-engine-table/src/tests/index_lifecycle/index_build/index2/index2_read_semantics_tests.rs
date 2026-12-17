@@ -216,6 +216,19 @@ async fn fts_count_and_sum() {
                     shamir_query_types::write::DVal::Int(expected)
                 );
             }
+            // Local in-process contract: label-keyed `Direct` aggregate row.
+            shamir_engine_query::query::read::QueryRecord::Direct(
+                shamir_types::types::value::QueryValue::Map(map),
+            ) => {
+                let got = map
+                    .get(alias)
+                    .unwrap_or_else(|| panic!("expected {alias} in aggregate row"));
+                assert_eq!(
+                    got,
+                    &shamir_types::types::value::QueryValue::Int(expected),
+                    "{alias} must equal {expected}"
+                );
+            }
             other => panic!("expected projection, got {other:?}"),
         }
     }
@@ -326,6 +339,16 @@ async fn empty_fts_count() {
             assert_eq!(
                 map[&shamir_query_types::read::OutputSlot(0)],
                 shamir_query_types::write::DVal::Int(0)
+            );
+        }
+        // Local in-process contract: label-keyed `Direct` aggregate row.
+        shamir_engine_query::query::read::QueryRecord::Direct(
+            shamir_types::types::value::QueryValue::Map(map),
+        ) => {
+            assert_eq!(
+                map.get("count"),
+                Some(&shamir_types::types::value::QueryValue::Int(0)),
+                "count must equal 0"
             );
         }
         other => panic!("expected projection, got {other:?}"),

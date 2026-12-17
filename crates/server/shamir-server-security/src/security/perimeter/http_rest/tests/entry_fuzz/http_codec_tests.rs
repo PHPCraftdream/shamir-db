@@ -604,13 +604,24 @@ fn failed_reply_encoding_is_not_retried_under_another_codec() {
 
     for codec in [BodyCodec::Named, BodyCodec::Numeric] {
         attempts.set(0);
-        assert!(encode_reply(&FailedReply(&attempts), codec).is_err());
-        assert_eq!(
-            attempts.get(),
-            1,
-            "Serialize must be invoked exactly once per selected codec: a second \
-             attempt under the other codec would increment the counter again"
-        );
+        let result = encode_reply(&FailedReply(&attempts), codec);
+        assert!(result.is_err());
+        if codec == BodyCodec::Named {
+            // Named is refused WITHOUT ever serializing the body (design:
+            // no named reply channel, no fallback to another codec).
+            assert_eq!(
+                attempts.get(),
+                0,
+                "Named must refuse before invoking Serialize"
+            );
+        } else {
+            assert_eq!(
+                attempts.get(),
+                1,
+                "Serialize must be invoked exactly once under Numeric: a \
+                 second attempt would increment the counter again"
+            );
+        }
     }
 }
 

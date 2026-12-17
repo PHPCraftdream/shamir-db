@@ -450,8 +450,10 @@ fn expression_sum_preserves_numeric_accumulator_lanes() {
         }]);
         let field_result =
             apply_aggregate_all_with_context(&records, &field_select, &interner, &ctx).unwrap();
-        assert_eq!(field_result[0].get("sum"), Some(&expected));
-        assert_eq!(result, field_result);
+        // A field aggregate's derived label is func + "_" + field spelling.
+        assert_eq!(field_result[0].get("sum_v"), Some(&expected));
+        // Same accumulated value behind the expression and field labels.
+        assert_eq!(result[0].get("sum"), field_result[0].get("sum_v"));
     }
 
     // Parameters bypass the lossy storage encoding, so these exercise the

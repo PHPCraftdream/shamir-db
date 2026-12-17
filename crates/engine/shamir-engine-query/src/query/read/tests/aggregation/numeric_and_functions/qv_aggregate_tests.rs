@@ -105,9 +105,10 @@ fn aggregate_sum_float_serialisation() {
     let qv_bytes = rmp_serde::to_vec_named(&result[0]).unwrap();
 
     let total = 1.5 + 2.5 + 3.5 + 0.5; // = 8.0
+                                       // Derived label of a field SUM: func + "_" + field spelling.
     let expected_map = QueryValue::Map({
         let mut m = new_map_wc(1);
-        m.insert("total_score".to_string(), QueryValue::F64(total));
+        m.insert("sum_score".to_string(), QueryValue::F64(total));
         m
     });
     let expected_bytes = rmp_serde::to_vec_named(&expected_map).unwrap();
