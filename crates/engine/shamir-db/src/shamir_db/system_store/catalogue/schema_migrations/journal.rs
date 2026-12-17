@@ -262,6 +262,10 @@ impl SystemStore {
         Ok(history)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the boundary-computed checksum is a separate argument"
+    )]
     pub async fn acquire_schema_migration_fence(
         &self,
         identity: DatabaseIdentity,
@@ -283,6 +287,10 @@ impl SystemStore {
         ))
         .await
     }
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the boundary-computed checksum is a separate argument"
+    )]
     pub(in crate::shamir_db) async fn acquire_schema_migration_fence_tracked(
         &self,
         (identity, expected_generation): (DatabaseIdentity, u64),

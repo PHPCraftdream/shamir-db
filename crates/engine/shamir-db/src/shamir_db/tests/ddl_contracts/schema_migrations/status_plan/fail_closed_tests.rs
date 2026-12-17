@@ -80,8 +80,8 @@ async fn run_plan(
             },
             migrations: vec![SchemaMigrationSubmission::new(
                 migration,
-                )],
-            checksum(migration),
+                checksum(migration),
+            )],
         }),
     );
     let request = b.to_request_via_msgpack().unwrap();

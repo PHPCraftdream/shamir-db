@@ -309,8 +309,8 @@ pub(super) async fn journal_prefix(
             target,
             0,
             metadata.clone(),
-            super::super::helpers::checksum(migration),
             migration.clone(),
+            super::super::helpers::checksum(migration),
             false,
             &context,
         )
