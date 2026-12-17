@@ -244,9 +244,8 @@ async fn send(handler: &ShamirDbHandler, session: &Session, req: DbRequest) -> D
 }
 
 /// Insert one row through the ENGINE's real `execute_as` path and return
-/// its STORAGE `RecordId` — the typed `QueryRecord::Inserted` /
-/// `InsertedRecord::id` the write result carries, never any payload
-/// field. The insert deliberately does NOT go through the handler's
+/// its STORAGE `RecordId` — the id-keyed `QueryRecord::Full` row the
+/// write result carries (design §14), never any payload field. The insert deliberately does NOT go through the handler's
 /// wire path: the result-size fixtures configure an 8-byte
 /// `max_result_size_bytes` cap on the handler, which would reject the
 /// insert's OWN batch response with `result_too_large` before any
@@ -275,10 +274,8 @@ async fn insert_row_and_get_storage_id(handler: &ShamirDbHandler, payload_id: &s
         .get(&OpSlot(0))
         .expect("insert op slot returned");
     match result.records.first() {
-        Some(QueryRecord::Inserted(record)) => {
-            record.id.expect("insert must carry the storage RecordId")
-        }
-        other => panic!("expected an Inserted write-result row, got {other:?}"),
+        Some(QueryRecord::Full(_, id)) => id.expect("insert must carry the storage RecordId"),
+        other => panic!("expected an id-keyed write-result row, got {other:?}"),
     }
 }
 
