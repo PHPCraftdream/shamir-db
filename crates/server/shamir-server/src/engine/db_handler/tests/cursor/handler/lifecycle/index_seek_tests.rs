@@ -213,6 +213,7 @@ async fn index_seek_falls_back_to_offset_on_concurrent_write_and_stays_there() {
     // auto-close on the final exhausted page (page 4), instead of racing it.
     let scores: Vec<i64> = (0..40).map(|i| i * 10).collect();
     let handler = build_handler_with_sorted_index_scores(&scores, CursorLimitsCap::UNLIMITED).await;
+    let score = field_ids(&handler, &["score"]).await.remove(0);
     let session = alice_session();
 
     let query = ordered_query(&handler, &["score"]).await;
@@ -232,7 +233,7 @@ async fn index_seek_falls_back_to_offset_on_concurrent_write_and_stays_there() {
             let vals: Vec<i64> = page
                 .records
                 .iter()
-                .map(|r| r.get_value_i64("score").expect("score present"))
+                .map(|r| record_i64(r, score).expect("score present"))
                 .collect();
             (cursor_id, vals)
         }
@@ -257,7 +258,7 @@ async fn index_seek_falls_back_to_offset_on_concurrent_write_and_stays_there() {
             assert!(has_more, "20 of 40 consumed -> more pages remain");
             page.records
                 .iter()
-                .map(|r| r.get_value_i64("score").expect("score present"))
+                .map(|r| record_i64(r, score).expect("score present"))
                 .collect::<Vec<_>>()
         }
         other => panic!("expected CursorPage, got {other:?}"),
@@ -310,7 +311,7 @@ async fn index_seek_falls_back_to_offset_on_concurrent_write_and_stays_there() {
             assert!(has_more, "30 of 40 consumed -> one more page remains");
             page.records
                 .iter()
-                .map(|r| r.get_value_i64("score").expect("score present"))
+                .map(|r| record_i64(r, score).expect("score present"))
                 .collect::<Vec<_>>()
         }
         other => panic!("expected CursorPage, got {other:?}"),
@@ -342,7 +343,7 @@ async fn index_seek_falls_back_to_offset_on_concurrent_write_and_stays_there() {
             );
             page.records
                 .iter()
-                .map(|r| r.get_value_i64("score").expect("score present"))
+                .map(|r| record_i64(r, score).expect("score present"))
                 .collect::<Vec<_>>()
         }
         other => panic!("expected CursorPage, got {other:?}"),
@@ -374,6 +375,7 @@ async fn index_seek_offset_fallback_holds_permanently_across_page_3() {
     // still observe the (not-yet-auto-closed) cursor.
     let scores: Vec<i64> = (0..25).map(|i| i * 10).collect();
     let handler = build_handler_with_sorted_index_scores(&scores, CursorLimitsCap::UNLIMITED).await;
+    let score = field_ids(&handler, &["score"]).await.remove(0);
     let session = alice_session();
 
     let query = ordered_query(&handler, &["score"]).await;
@@ -438,7 +440,7 @@ async fn index_seek_offset_fallback_holds_permanently_across_page_3() {
             assert!(has_more, "15 of 25 consumed -> more pages remain");
             page.records
                 .iter()
-                .map(|r| r.get_value_i64("score").expect("score present"))
+                .map(|r| record_i64(r, score).expect("score present"))
                 .collect()
         }
         other => panic!("expected CursorPage, got {other:?}"),
@@ -462,7 +464,7 @@ async fn index_seek_offset_fallback_holds_permanently_across_page_3() {
             assert!(has_more, "20 of 25 consumed -> one more page remains");
             page.records
                 .iter()
-                .map(|r| r.get_value_i64("score").expect("score present"))
+                .map(|r| record_i64(r, score).expect("score present"))
                 .collect()
         }
         other => panic!("expected CursorPage, got {other:?}"),
@@ -483,7 +485,7 @@ async fn index_seek_offset_fallback_holds_permanently_across_page_3() {
             assert!(!has_more, "all 25 rows consumed across 5 pages");
             page.records
                 .iter()
-                .map(|r| r.get_value_i64("score").expect("score present"))
+                .map(|r| record_i64(r, score).expect("score present"))
                 .collect()
         }
         other => panic!("expected CursorPage, got {other:?}"),
@@ -505,6 +507,7 @@ async fn index_seek_desc_direction_parity() {
     // 20 rows: scores 0,10,...,190.
     let scores: Vec<i64> = (0..20).map(|i| i * 10).collect();
     let handler = build_handler_with_sorted_index_scores(&scores, CursorLimitsCap::UNLIMITED).await;
+    let score = field_ids(&handler, &["score"]).await.remove(0);
     let session = alice_session();
 
     let query = ordered_query_desc(&handler, "score").await;
@@ -524,7 +527,7 @@ async fn index_seek_desc_direction_parity() {
             let vals: Vec<i64> = page
                 .records
                 .iter()
-                .map(|r| r.get_value_i64("score").expect("score present"))
+                .map(|r| record_i64(r, score).expect("score present"))
                 .collect();
             (cursor_id, vals)
         }
@@ -547,7 +550,7 @@ async fn index_seek_desc_direction_parity() {
         match resp {
             DbResponse::CursorPage { page, has_more, .. } => {
                 for r in &page.records {
-                    all_scores.push(r.get_value_i64("score").expect("score present"));
+                    all_scores.push(record_i64(r, score).expect("score present"));
                 }
                 if !has_more {
                     // The final, exhausted page auto-closes the cursor

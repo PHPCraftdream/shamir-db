@@ -157,7 +157,7 @@ async fn schema_typed_nullable_int_composes_with_existing_null_probe() {
             let seqs: Vec<i64> = page
                 .records
                 .iter()
-                .map(|r| r.get_value_i64("seq").expect("seq present"))
+                .map(|r| record_i64(r, seq).expect("seq present"))
                 .collect();
             (cursor_id, seqs)
         }
@@ -263,7 +263,7 @@ async fn mixed_type_order_by_column_no_longer_silently_drops_rows() {
             let seqs: Vec<i64> = page
                 .records
                 .iter()
-                .map(|r| r.get_value_i64("seq").expect("seq present"))
+                .map(|r| record_i64(r, seq).expect("seq present"))
                 .collect();
             (cursor_id, seqs)
         }
@@ -292,10 +292,7 @@ async fn mixed_type_order_by_column_no_longer_silently_drops_rows() {
                 page, has_more: hm, ..
             } => {
                 for r in &page.records {
-                    seqs.push(
-                        r.get_value_i64("seq")
-                            .expect("every row must carry a seq field"),
-                    );
+                    seqs.push(record_i64(r, seq).expect("every row must carry a seq field"));
                 }
                 has_more = hm;
             }
@@ -414,7 +411,7 @@ async fn schema_bound_after_mixed_type_data_still_falls_back_to_offset() {
             let seqs: Vec<i64> = page
                 .records
                 .iter()
-                .map(|r| r.get_value_i64("seq").expect("seq present"))
+                .map(|r| record_i64(r, seq).expect("seq present"))
                 .collect();
             (cursor_id, seqs)
         }
@@ -447,10 +444,7 @@ async fn schema_bound_after_mixed_type_data_still_falls_back_to_offset() {
                 page, has_more: hm, ..
             } => {
                 for r in &page.records {
-                    seqs.push(
-                        r.get_value_i64("seq")
-                            .expect("every row must carry a seq field"),
-                    );
+                    seqs.push(record_i64(r, seq).expect("every row must carry a seq field"));
                 }
                 has_more = hm;
             }
@@ -540,7 +534,7 @@ async fn ddl_schema_on_empty_table_reaches_keyset_mode() {
             let seqs: Vec<i64> = page
                 .records
                 .iter()
-                .map(|r| r.get_value_i64("seq").expect("seq present"))
+                .map(|r| record_i64(r, seq).expect("seq present"))
                 .collect();
             (cursor_id, seqs)
         }
@@ -657,7 +651,7 @@ async fn upsert_identical_rule_preserves_keyset_safe_proof() {
             let seqs: Vec<i64> = page
                 .records
                 .iter()
-                .map(|r| r.get_value_i64("seq").expect("seq present"))
+                .map(|r| record_i64(r, seq).expect("seq present"))
                 .collect();
             (cursor_id, seqs)
         }

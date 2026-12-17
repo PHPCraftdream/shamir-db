@@ -119,7 +119,7 @@ async fn schema_typed_int_required_order_by_uses_keyset_mode() {
             let seqs: Vec<i64> = page
                 .records
                 .iter()
-                .map(|r| r.get_value_i64("seq").expect("seq present"))
+                .map(|r| record_i64(r, seq).expect("seq present"))
                 .collect();
             (cursor_id, seqs)
         }
@@ -212,7 +212,7 @@ async fn schema_typed_f64_order_by_still_forces_offset_mode() {
             let seqs: Vec<i64> = page
                 .records
                 .iter()
-                .map(|r| r.get_value_i64("seq").expect("seq present"))
+                .map(|r| record_i64(r, seq).expect("seq present"))
                 .collect();
             (cursor_id, seqs)
         }
@@ -245,6 +245,7 @@ async fn schemaless_table_order_by_forces_offset_mode() {
     // build_handler_with_rows seeds a schemaless `app.main.items` table with
     // no validator bound at all.
     let handler = build_handler_with_rows(5, CursorLimitsCap::UNLIMITED).await;
+    let v = field_ids(&handler, &["v"]).await.remove(0);
     let session = alice_session();
 
     let query = ordered_query(&handler, "v").await;
@@ -264,7 +265,7 @@ async fn schemaless_table_order_by_forces_offset_mode() {
             let vs: Vec<i64> = page
                 .records
                 .iter()
-                .map(|r| r.get_value_i64("v").expect("v present"))
+                .map(|r| record_i64(r, v).expect("v present"))
                 .collect();
             (cursor_id, vs)
         }
@@ -285,7 +286,7 @@ async fn schemaless_table_order_by_forces_offset_mode() {
         match resp {
             DbResponse::CursorPage { page, has_more, .. } => {
                 for r in &page.records {
-                    seen_vs.push(r.get_value_i64("v").expect("v present"));
+                    seen_vs.push(record_i64(r, v).expect("v present"));
                 }
                 if !has_more {
                     break;

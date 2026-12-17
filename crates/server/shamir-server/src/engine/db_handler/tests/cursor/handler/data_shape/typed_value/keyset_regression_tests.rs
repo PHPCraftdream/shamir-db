@@ -108,7 +108,7 @@ async fn str_order_by_regression_still_uses_real_keyset_seek() {
             let seqs: Vec<i64> = page
                 .records
                 .iter()
-                .map(|r| r.get_value_i64("seq").expect("seq present"))
+                .map(|r| record_i64(r, seq).expect("seq present"))
                 .collect();
             (cursor_id, seqs)
         }
@@ -205,7 +205,7 @@ async fn bool_order_by_regression_uses_real_keyset_seek() {
             let seqs: Vec<i64> = page
                 .records
                 .iter()
-                .map(|r| r.get_value_i64("seq").expect("seq present"))
+                .map(|r| record_i64(r, seq).expect("seq present"))
                 .collect();
             (cursor_id, seqs)
         }
@@ -238,6 +238,7 @@ async fn bool_order_by_regression_uses_real_keyset_seek() {
 #[tokio::test]
 async fn int_order_by_regression_still_uses_real_keyset_seek() {
     let handler = build_handler_with_scores(&[10, 10, 10, 10], CursorLimitsCap::UNLIMITED).await;
+    let seq = field_ids(&handler, &["seq"]).await.remove(0);
     let session = alice_session();
 
     let query = ordered_query(&handler, "score").await;
@@ -257,7 +258,7 @@ async fn int_order_by_regression_still_uses_real_keyset_seek() {
             let seqs: Vec<i64> = page
                 .records
                 .iter()
-                .map(|r| r.get_value_i64("seq").expect("seq present"))
+                .map(|r| record_i64(r, seq).expect("seq present"))
                 .collect();
             (cursor_id, seqs)
         }
@@ -344,7 +345,7 @@ async fn f64_order_by_regression_paginates_correctly_via_offset() {
             let seqs: Vec<i64> = page
                 .records
                 .iter()
-                .map(|r| r.get_value_i64("seq").expect("seq present"))
+                .map(|r| record_i64(r, seq).expect("seq present"))
                 .collect();
             (cursor_id, seqs)
         }

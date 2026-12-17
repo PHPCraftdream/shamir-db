@@ -220,6 +220,7 @@ async fn build_handler_with_bin_scores(
 async fn dec_order_by_value_now_forces_offset_mode_no_hard_error() {
     let scores = [5, 3, 1, 4, 2];
     let handler = build_handler_with_dec_scores(&scores, CursorLimitsCap::UNLIMITED).await;
+    let seq = field_ids(&handler, &["seq"]).await.remove(0);
     let session = alice_session();
 
     let query = ordered_query(&handler, "score").await;
@@ -239,7 +240,7 @@ async fn dec_order_by_value_now_forces_offset_mode_no_hard_error() {
             let seqs: Vec<i64> = page
                 .records
                 .iter()
-                .map(|r| r.get_value_i64("seq").expect("seq present"))
+                .map(|r| record_i64(r, seq).expect("seq present"))
                 .collect();
             (cursor_id, seqs)
         }
@@ -275,6 +276,7 @@ async fn dec_order_by_value_now_forces_offset_mode_no_hard_error() {
 async fn big_order_by_value_now_forces_offset_mode_no_hard_error() {
     let scores = [5, 3, 1, 4, 2];
     let handler = build_handler_with_big_scores(&scores, CursorLimitsCap::UNLIMITED).await;
+    let seq = field_ids(&handler, &["seq"]).await.remove(0);
     let session = alice_session();
 
     let query = ordered_query(&handler, "score").await;
@@ -294,7 +296,7 @@ async fn big_order_by_value_now_forces_offset_mode_no_hard_error() {
             let seqs: Vec<i64> = page
                 .records
                 .iter()
-                .map(|r| r.get_value_i64("seq").expect("seq present"))
+                .map(|r| record_i64(r, seq).expect("seq present"))
                 .collect();
             (cursor_id, seqs)
         }
@@ -346,6 +348,7 @@ async fn big_order_by_value_now_forces_offset_mode_no_hard_error() {
 async fn bin_order_by_value_now_forces_offset_mode_no_silent_drop() {
     let scores: [u8; 5] = [50, 30, 10, 40, 20];
     let handler = build_handler_with_bin_scores(&scores, CursorLimitsCap::UNLIMITED).await;
+    let seq = field_ids(&handler, &["seq"]).await.remove(0);
     let session = alice_session();
 
     let query = ordered_query(&handler, "score").await;
@@ -365,7 +368,7 @@ async fn bin_order_by_value_now_forces_offset_mode_no_silent_drop() {
             let seqs: Vec<i64> = page
                 .records
                 .iter()
-                .map(|r| r.get_value_i64("seq").expect("seq present"))
+                .map(|r| record_i64(r, seq).expect("seq present"))
                 .collect();
             (cursor_id, seqs)
         }
@@ -463,7 +466,7 @@ async fn list_order_by_value_now_forces_offset_mode_no_silent_drop() {
             let seqs: Vec<i64> = page
                 .records
                 .iter()
-                .map(|r| r.get_value_i64("seq").expect("seq present"))
+                .map(|r| record_i64(r, seq).expect("seq present"))
                 .collect();
             (cursor_id, seqs)
         }

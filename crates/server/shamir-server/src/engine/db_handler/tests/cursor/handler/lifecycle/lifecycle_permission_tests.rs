@@ -151,6 +151,7 @@ async fn cancel_unknown_cursor_is_not_an_error() {
 #[tokio::test]
 async fn cursor_does_not_observe_a_write_committed_after_creation() {
     let handler = build_handler_with_rows(3, CursorLimitsCap::UNLIMITED).await;
+    let v = field_ids(&handler, &["v"]).await.remove(0);
     let session = alice_session();
 
     // Open the cursor over the 3 existing rows, one row per page so the
@@ -229,7 +230,7 @@ async fn cursor_does_not_observe_a_write_committed_after_creation() {
             DbResponse::CursorPage { page, has_more, .. } => {
                 total_seen += page.records.len();
                 for r in &page.records {
-                    if r.get_value_i64("v") == Some(999) {
+                    if record_i64(r, v) == Some(999) {
                         seen_v999 = true;
                     }
                 }
@@ -610,8 +611,10 @@ async fn create_cursor_evaluates_select_expression() {
         DbResponse::CursorPage { page, .. } => {
             assert_eq!(page.records.len(), 3);
             for r in &page.records {
-                let v = r.get_value_i64("v").expect("v must be present");
-                let bumped = r.get_value_i64("bumped").expect("bumped must be present");
+                // v is projected as output slot 0, the computed
+                // expression holds output slot 1 (field-id wire SS6).
+                let v = slot_i64(r, 0).expect("v must be present");
+                let bumped = slot_i64(r, 1).expect("bumped must be present");
                 assert_eq!(bumped, v + 1, "bumped must equal v + 1");
             }
         }

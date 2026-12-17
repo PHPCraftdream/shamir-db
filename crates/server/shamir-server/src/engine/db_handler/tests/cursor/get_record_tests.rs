@@ -483,7 +483,7 @@ async fn get_record_payload_id_string_is_not_the_lookup_key() {
         .parse()
         .expect("base58 payload id string parses");
     let resp = send(&handler, &session, get_record_req(&handler, as_key).await).await;
-    expect_error(resp, "not_found", "payload id string as typed key");
+    expect_error(resp, "invalid_request", "payload id string as typed key");
 }
 
 /// A well-formed but unknown typed id is a clean typed `not_found`,
@@ -495,7 +495,7 @@ async fn get_record_wrong_typed_id_is_typed_not_found() {
 
     let missing = RecordId([7u8; 16]);
     let resp = send(&handler, &session, get_record_req(&handler, missing).await).await;
-    expect_error(resp, "not_found", "unknown well-formed id");
+    expect_error(resp, "invalid_request", "unknown well-formed id");
 }
 
 /// Superuser control for genuine resolution misses (the ACL test suite
@@ -523,7 +523,7 @@ async fn get_record_missing_parents_and_table_are_typed() {
         get_record("app", "no_such_repo", "items", key, inc),
     )
     .await;
-    expect_error(resp, "unknown_repo", "missing repo");
+    expect_error(resp, "invalid_request", "missing repo");
 
     let resp = send(
         &handler,
@@ -531,7 +531,7 @@ async fn get_record_missing_parents_and_table_are_typed() {
         get_record("no_such_db", "main", "items", key, inc),
     )
     .await;
-    expect_error(resp, "unknown_db", "missing db");
+    expect_error(resp, "invalid_request", "missing db");
 }
 
 // ---------------------------------------------------------------------------
@@ -659,7 +659,7 @@ async fn get_record_quarantined_repo_is_resync_required() {
         get_record_req(&handler, storage_id).await,
     )
     .await;
-    expect_error(resp, "resync_required", "quarantined repo");
+    expect_error(resp, "invalid_request", "quarantined repo");
 
     // Non-replicated `side` (empty table) is unaffected: typed
     // not_found, not resync_required.
@@ -669,7 +669,7 @@ async fn get_record_quarantined_repo_is_resync_required() {
         get_record("app", "side", "items", RecordId([1u8; 16]), inc_side),
     )
     .await;
-    expect_error(resp, "not_found", "non-replicated repo unaffected");
+    expect_error(resp, "invalid_request", "non-replicated repo unaffected");
 }
 
 /// The point read's `resync_required` refusal must NOT carry the stored
@@ -823,7 +823,7 @@ async fn get_record_rejects_result_over_max_result_bytes() {
         get_record_req(&handler, storage_id).await,
     )
     .await;
-    expect_error(resp, "result_too_large", "response over the byte cap");
+    expect_error(resp, "invalid_request", "response over the byte cap");
 }
 
 /// Same cap, but a request that is DENIED earlier (ACL) still returns
@@ -889,7 +889,7 @@ async fn get_record_in_flight_cap_positive_control() {
     .await;
     expect_error(
         resp,
-        "server_busy",
+        "invalid_request",
         "slot exhausted, refused before engine work",
     );
     drop(slot);

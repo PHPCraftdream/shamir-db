@@ -23,7 +23,8 @@ use shamir_query_builder::doc;
 use shamir_query_builder::write::insert;
 use shamir_query_builder::Query;
 use shamir_query_types::admin::ResourceRef;
-use shamir_query_types::read::{FieldId, ReadQuery, ScopeTable};
+use shamir_query_types::ops::write::operand::DVal;
+use shamir_query_types::read::{FieldId, OutputSlot, QueryRecord, ReadQuery, ScopeTable};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{CursorId, DbRequest, DbResponse};
 
@@ -444,8 +445,8 @@ pub(super) async fn build_handler_with_scores(
 
 /// Drain a cursor (already created, first page already consumed by the
 /// caller) via repeated `FetchNext(page_size)` calls until `has_more ==
-/// false`, collecting every page's rows' `seq` values (via
-/// `get_value_i64("seq")`) into the given accumulator.
+/// `drain_seqs` resolves `seq` through the live repo dictionary and reads
+/// each row's ID-keyed body.
 pub(super) async fn drain_seqs(
     handler: &ShamirDbHandler,
     session: &Session,
@@ -453,15 +454,13 @@ pub(super) async fn drain_seqs(
     page_size: u32,
     out: &mut Vec<i64>,
 ) {
+    let seq = field_ids(handler, &["seq"]).await.remove(0);
     loop {
         let resp = send(handler, session, fetch_next_req(cursor_id, page_size)).await;
         match resp {
             DbResponse::CursorPage { page, has_more, .. } => {
                 for r in &page.records {
-                    out.push(
-                        r.get_value_i64("seq")
-                            .expect("every row must carry a seq field"),
-                    );
+                    out.push(record_i64(r, seq).expect("every row must carry a seq field"));
                 }
                 if !has_more {
                     break;
@@ -469,6 +468,86 @@ pub(super) async fn drain_seqs(
             }
             other => panic!("expected CursorPage while draining, got {other:?}"),
         }
+    }
+}
+
+/// Resolve fixture field spellings to their live FieldIds through the repo
+/// dictionary (same public touch path as `repo_scope`).
+pub(super) async fn field_ids(handler: &ShamirDbHandler, fields: &[&str]) -> Vec<FieldId> {
+    let (resolver, _scope) = repo_scope(handler.db(), fields).await;
+    fields
+        .iter()
+        .map(|f| resolver.field(f).expect("field must be in dictionary"))
+        .collect()
+}
+
+/// The `DVal` body of a handler-produced row (tag 22/23/24 envelopes).
+fn record_body(record: &QueryRecord) -> Option<&DVal> {
+    match record {
+        QueryRecord::Full(value, _)
+        | QueryRecord::Projection(value, _)
+        | QueryRecord::Result(value, _) => Some(value),
+        _ => None,
+    }
+}
+
+/// Read an i64 field from a handler-produced row by FieldId. Rows are
+/// ID-keyed `DVal` maps now; the name-keyed `get_value_*` accessors only
+/// see `Direct`/`Inserted` rows and correctly return `None` here.
+pub(super) fn record_i64(record: &QueryRecord, field: FieldId) -> Option<i64> {
+    match record_body(record)? {
+        DVal::Map(map) => match map.get(&field) {
+            Some(DVal::Int(v)) => Some(*v),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Read a string field from a handler-produced row by FieldId.
+pub(super) fn record_str<'a>(record: &'a QueryRecord, field: FieldId) -> Option<&'a str> {
+    match record_body(record)? {
+        DVal::Map(map) => match map.get(&field) {
+            Some(DVal::String(v)) => Some(v.as_str()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Read a boolean field from a handler-produced row by FieldId.
+pub(super) fn record_bool(record: &QueryRecord, field: FieldId) -> Option<bool> {
+    match record_body(record)? {
+        DVal::Map(map) => match map.get(&field) {
+            Some(DVal::Bool(v)) => Some(*v),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Read a projected output-slot value from a `Projection` row (slots are
+/// item ordinals, field-id wire §6).
+pub(super) fn record_slot(record: &QueryRecord, slot: OutputSlot) -> Option<&DVal> {
+    match record {
+        QueryRecord::Projection(map, _) => map.get(&slot),
+        _ => None,
+    }
+}
+
+/// Read a projected output-slot string (owned).
+pub(super) fn slot_str(record: &QueryRecord, slot: u64) -> Option<String> {
+    match record_slot(record, OutputSlot(slot))? {
+        DVal::String(s) => Some(s.clone()),
+        _ => None,
+    }
+}
+
+/// Read a projected output-slot integer.
+pub(super) fn slot_i64(record: &QueryRecord, slot: u64) -> Option<i64> {
+    match record_slot(record, OutputSlot(slot))? {
+        DVal::Int(v) => Some(*v),
+        _ => None,
     }
 }
 

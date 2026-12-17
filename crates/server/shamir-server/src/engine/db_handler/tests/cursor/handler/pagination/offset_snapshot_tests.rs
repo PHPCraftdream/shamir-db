@@ -37,6 +37,7 @@ use super::super::common::*;
 async fn offset_path_no_order_by_full_pagination_every_row_once() {
     // 7 rows, page_size 3 -> pages of 3, 3, 1.
     let handler = build_handler_with_rows(7, CursorLimitsCap::UNLIMITED).await;
+    let vid = field_ids(&handler, &["v"]).await.remove(0);
     let session = alice_session();
 
     let query = ReadQuery::new("items"); // no .order_by(...) at all
@@ -57,7 +58,7 @@ async fn offset_path_no_order_by_full_pagination_every_row_once() {
             let vs: Vec<i64> = page
                 .records
                 .iter()
-                .map(|r| r.get_value_i64("v").expect("v present"))
+                .map(|r| record_i64(r, vid).expect("v present"))
                 .collect();
             (cursor_id, vs)
         }
@@ -69,7 +70,7 @@ async fn offset_path_no_order_by_full_pagination_every_row_once() {
         match resp {
             DbResponse::CursorPage { page, has_more, .. } => {
                 for r in &page.records {
-                    seen_vs.push(r.get_value_i64("v").expect("v present"));
+                    seen_vs.push(record_i64(r, vid).expect("v present"));
                 }
                 if !has_more {
                     break;
@@ -98,6 +99,7 @@ async fn offset_path_no_order_by_full_pagination_every_row_once() {
 #[tokio::test]
 async fn offset_path_multi_column_order_by_falls_back_correctly() {
     let handler = build_handler_with_rows(7, CursorLimitsCap::UNLIMITED).await;
+    let vid = field_ids(&handler, &["v"]).await.remove(0);
     let session = alice_session();
 
     let query = ordered_query(&handler, &["v", "id"]).await;
@@ -118,7 +120,7 @@ async fn offset_path_multi_column_order_by_falls_back_correctly() {
             let vs: Vec<i64> = page
                 .records
                 .iter()
-                .map(|r| r.get_value_i64("v").expect("v present"))
+                .map(|r| record_i64(r, vid).expect("v present"))
                 .collect();
             (cursor_id, vs)
         }
@@ -130,7 +132,7 @@ async fn offset_path_multi_column_order_by_falls_back_correctly() {
         match resp {
             DbResponse::CursorPage { page, has_more, .. } => {
                 for r in &page.records {
-                    seen_vs.push(r.get_value_i64("v").expect("v present"));
+                    seen_vs.push(record_i64(r, vid).expect("v present"));
                 }
                 if !has_more {
                     break;
@@ -164,6 +166,7 @@ async fn offset_path_varying_page_size_across_fetch_next_calls() {
     // 10 rows: CreateCursor(page_size=2), then FetchNext(5), FetchNext(1),
     // FetchNext(whatever's left).
     let handler = build_handler_with_rows(10, CursorLimitsCap::UNLIMITED).await;
+    let vid = field_ids(&handler, &["v"]).await.remove(0);
     let session = alice_session();
 
     let query = ReadQuery::new("items"); // no ORDER BY -> offset path
@@ -184,7 +187,7 @@ async fn offset_path_varying_page_size_across_fetch_next_calls() {
             let vs: Vec<i64> = page
                 .records
                 .iter()
-                .map(|r| r.get_value_i64("v").expect("v present"))
+                .map(|r| record_i64(r, vid).expect("v present"))
                 .collect();
             (cursor_id, vs)
         }
@@ -203,7 +206,7 @@ async fn offset_path_varying_page_size_across_fetch_next_calls() {
             );
             assert!(has_more, "3 rows still remain after this page");
             for r in &page.records {
-                seen_vs.push(r.get_value_i64("v").expect("v present"));
+                seen_vs.push(record_i64(r, vid).expect("v present"));
             }
         }
         other => panic!("expected CursorPage, got {other:?}"),
@@ -220,7 +223,7 @@ async fn offset_path_varying_page_size_across_fetch_next_calls() {
             );
             assert!(has_more, "2 rows still remain after this page");
             for r in &page.records {
-                seen_vs.push(r.get_value_i64("v").expect("v present"));
+                seen_vs.push(record_i64(r, vid).expect("v present"));
             }
         }
         other => panic!("expected CursorPage, got {other:?}"),
@@ -238,7 +241,7 @@ async fn offset_path_varying_page_size_across_fetch_next_calls() {
             );
             assert!(!has_more, "last page must report has_more == false");
             for r in &page.records {
-                seen_vs.push(r.get_value_i64("v").expect("v present"));
+                seen_vs.push(record_i64(r, vid).expect("v present"));
             }
         }
         other => panic!("expected CursorPage, got {other:?}"),
@@ -270,6 +273,7 @@ async fn offset_path_varying_page_size_across_fetch_next_calls() {
 #[tokio::test]
 async fn offset_path_concurrent_fetch_next_same_cursor_serializes_disjoint_pages() {
     let handler = build_handler_with_rows(8, CursorLimitsCap::UNLIMITED).await;
+    let vid = field_ids(&handler, &["v"]).await.remove(0);
     let session = alice_session();
 
     let query = ReadQuery::new("items"); // no ORDER BY -> offset path
@@ -289,7 +293,7 @@ async fn offset_path_concurrent_fetch_next_same_cursor_serializes_disjoint_pages
             let vs: Vec<i64> = page
                 .records
                 .iter()
-                .map(|r| r.get_value_i64("v").expect("v present"))
+                .map(|r| record_i64(r, vid).expect("v present"))
                 .collect();
             (cursor_id, vs)
         }
@@ -320,7 +324,7 @@ async fn offset_path_concurrent_fetch_next_same_cursor_serializes_disjoint_pages
                     "4 of 8 consumed so far by these two pages -> more pages remain"
                 );
                 for r in &page.records {
-                    seen_vs.push(r.get_value_i64("v").expect("v present"));
+                    seen_vs.push(record_i64(r, vid).expect("v present"));
                 }
             }
             other => panic!("expected CursorPage from a concurrent FetchNext, got {other:?}"),
@@ -345,7 +349,7 @@ async fn offset_path_concurrent_fetch_next_same_cursor_serializes_disjoint_pages
         match resp {
             DbResponse::CursorPage { page, has_more, .. } => {
                 for r in &page.records {
-                    seen_vs.push(r.get_value_i64("v").expect("v present"));
+                    seen_vs.push(record_i64(r, vid).expect("v present"));
                 }
                 if !has_more {
                     break;
@@ -395,6 +399,7 @@ async fn offset_path_concurrent_fetch_next_same_cursor_serializes_disjoint_pages
 #[tokio::test]
 async fn keyset_eligible_but_unprojected_order_by_field_falls_back_to_offset_correctly() {
     let handler = build_handler_with_rows(7, CursorLimitsCap::UNLIMITED).await;
+    let vid = field_ids(&handler, &["v"]).await.remove(0);
     let session = alice_session();
 
     // ORDER BY v (single column -> keyset-eligible per pagination_mode_for_
@@ -426,18 +431,14 @@ async fn keyset_eligible_but_unprojected_order_by_field_falls_back_to_offset_cor
             // because the projection accidentally still included v).
             for r in &page.records {
                 assert!(
-                    r.get_value_i64("v").is_none(),
+                    record_i64(r, vid).is_none(),
                     "v must be excluded from the projection for this test to be meaningful"
                 );
             }
             let ids: Vec<String> = page
                 .records
                 .iter()
-                .map(|r| {
-                    r.get_value("id")
-                        .and_then(|v| v.as_str().map(str::to_string))
-                        .expect("id present (it IS projected)")
-                })
+                .map(|r| slot_str(r, 0).expect("id present (it IS projected)"))
                 .collect();
             (cursor_id, ids)
         }
@@ -450,14 +451,10 @@ async fn keyset_eligible_but_unprojected_order_by_field_falls_back_to_offset_cor
             DbResponse::CursorPage { page, has_more, .. } => {
                 for r in &page.records {
                     assert!(
-                        r.get_value_i64("v").is_none(),
+                        record_i64(r, vid).is_none(),
                         "v must stay excluded from every subsequent page's projection too"
                     );
-                    seen_ids.push(
-                        r.get_value("id")
-                            .and_then(|v| v.as_str().map(str::to_string))
-                            .expect("id present"),
-                    );
+                    seen_ids.push(slot_str(r, 0).expect("id present"));
                 }
                 if !has_more {
                     break;
@@ -502,6 +499,7 @@ async fn keyset_eligible_but_unprojected_order_by_field_falls_back_to_offset_cor
 #[tokio::test]
 async fn cursor_still_returns_a_row_deleted_mid_scroll() {
     let handler = build_handler_with_rows(5, CursorLimitsCap::UNLIMITED).await;
+    let vid = field_ids(&handler, &["v"]).await.remove(0);
     let session = alice_session();
 
     // Small page_size so multiple FetchNext calls are needed to drain all 5
@@ -521,7 +519,7 @@ async fn cursor_still_returns_a_row_deleted_mid_scroll() {
             let vs: Vec<i64> = page
                 .records
                 .iter()
-                .map(|r| r.get_value_i64("v").unwrap())
+                .map(|r| record_i64(r, vid).unwrap())
                 .collect();
             assert_eq!(vs, vec![0, 1], "first page covers v=0,1 only");
             cursor_id
@@ -581,7 +579,7 @@ async fn cursor_still_returns_a_row_deleted_mid_scroll() {
             DbResponse::CursorPage { page, has_more, .. } => {
                 total_seen += page.records.len();
                 for r in &page.records {
-                    seen_vs.push(r.get_value_i64("v").expect("v present"));
+                    seen_vs.push(record_i64(r, vid).expect("v present"));
                 }
                 if !has_more {
                     break;
@@ -615,6 +613,7 @@ async fn cursor_still_returns_a_row_deleted_mid_scroll() {
 #[tokio::test]
 async fn cursor_keeps_pinned_value_for_a_row_updated_mid_scroll() {
     let handler = build_handler_with_rows(5, CursorLimitsCap::UNLIMITED).await;
+    let vid = field_ids(&handler, &["v"]).await.remove(0);
     let session = alice_session();
 
     let query = ordered_query(&handler, &["v"]).await;
@@ -631,7 +630,7 @@ async fn cursor_keeps_pinned_value_for_a_row_updated_mid_scroll() {
             let vs: Vec<i64> = page
                 .records
                 .iter()
-                .map(|r| r.get_value_i64("v").unwrap())
+                .map(|r| record_i64(r, vid).unwrap())
                 .collect();
             assert_eq!(vs, vec![0, 1], "first page covers v=0,1 only");
             cursor_id
@@ -679,7 +678,7 @@ async fn cursor_keeps_pinned_value_for_a_row_updated_mid_scroll() {
     let fresh_vs: Vec<i64> = fresh_result
         .records
         .iter()
-        .map(|r| r.get_value_i64("v").expect("v present"))
+        .map(|r| record_i64(r, vid).expect("v present"))
         .collect();
     assert!(
         fresh_vs.contains(&9999),
@@ -694,7 +693,7 @@ async fn cursor_keeps_pinned_value_for_a_row_updated_mid_scroll() {
         match resp {
             DbResponse::CursorPage { page, has_more, .. } => {
                 for r in &page.records {
-                    seen_vs.push(r.get_value_i64("v").expect("v present"));
+                    seen_vs.push(record_i64(r, vid).expect("v present"));
                 }
                 if !has_more {
                     break;

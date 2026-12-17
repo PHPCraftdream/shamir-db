@@ -288,12 +288,36 @@ pub(super) async fn send_with_call_timeout(
     wire_decode(&resp_bytes).expect("decode response")
 }
 
-pub(super) fn create_cursor_req(query: ReadQuery, page_size: u32) -> DbRequest {
+/// Build the CreateCursor request with the target repo's live dictionary
+/// fence (public fixture path, mirrors `handler/common.rs::cursor_scopes`).
+/// An absent repo keeps the empty table: the typed refusal fires before
+/// scope validation there.
+pub(super) async fn create_cursor_req(
+    handler: &ShamirDbHandler,
+    query: ReadQuery,
+    page_size: u32,
+) -> DbRequest {
+    let repo = query.from.repo.clone();
+    let scopes = match handler.db().get_db("app").and_then(|db| db.get_repo(&repo)) {
+        Some(instance) => {
+            let permit = instance
+                .write_domain()
+                .admit()
+                .await
+                .expect("write admission");
+            let fence = instance
+                .dictionary_incarnation_admitted(&permit)
+                .await
+                .expect("dictionary fence");
+            vec![ScopeTable {
+                repo,
+                incarnation: fence.incarnation.to_vec(),
+            }]
+        }
+        None => Vec::new(),
+    };
     DbRequest::CreateCursor {
-        // TODO(FK1 scopes): success-path tests must present the live
-        // dictionary incarnation fence; the empty scope here only keeps the
-        // literal compiling and will be refused by the server fence check.
-        scopes: Vec::new(),
+        scopes,
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "app".to_string(),
         query,

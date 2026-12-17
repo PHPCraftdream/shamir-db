@@ -205,6 +205,7 @@ async fn fetch_next_offset_path_non_multiple_result_unchanged() {
 #[tokio::test]
 async fn create_cursor_then_fetch_next_offset_path_peek_row_not_skipped_or_duplicated() {
     let handler = build_handler_with_rows(3, CursorLimitsCap::UNLIMITED).await;
+    let v = field_ids(&handler, &["v"]).await.remove(0);
     let session = alice_session();
 
     // No ORDER BY -> offset/no-keyset path; `build_handler_with_rows` seeds
@@ -229,7 +230,7 @@ async fn create_cursor_then_fetch_next_offset_path_peek_row_not_skipped_or_dupli
             let vs: Vec<i64> = page
                 .records
                 .iter()
-                .map(|r| r.get_value_i64("v").expect("v present"))
+                .map(|r| record_i64(r, v).expect("v present"))
                 .collect();
             (cursor_id, vs)
         }
@@ -242,7 +243,7 @@ async fn create_cursor_then_fetch_next_offset_path_peek_row_not_skipped_or_dupli
             assert_eq!(page.records.len(), 1, "only the trimmed-peek row remains");
             assert!(!has_more);
             for r in &page.records {
-                seen_vs.push(r.get_value_i64("v").expect("v present"));
+                seen_vs.push(record_i64(r, v).expect("v present"));
             }
         }
         other => panic!("expected CursorPage, got {other:?}"),
@@ -262,6 +263,7 @@ async fn create_cursor_then_fetch_next_offset_path_peek_row_not_skipped_or_dupli
 #[tokio::test]
 async fn fetch_next_offset_path_multi_page_drain_peek_rows_not_skipped_or_duplicated() {
     let handler = build_handler_with_rows(9, CursorLimitsCap::UNLIMITED).await;
+    let v = field_ids(&handler, &["v"]).await.remove(0);
     let session = alice_session();
 
     let query = ReadQuery::new("items");
@@ -281,7 +283,7 @@ async fn fetch_next_offset_path_multi_page_drain_peek_rows_not_skipped_or_duplic
             let vs: Vec<i64> = page
                 .records
                 .iter()
-                .map(|r| r.get_value_i64("v").expect("v present"))
+                .map(|r| record_i64(r, v).expect("v present"))
                 .collect();
             (cursor_id, vs)
         }
@@ -293,7 +295,7 @@ async fn fetch_next_offset_path_multi_page_drain_peek_rows_not_skipped_or_duplic
         match resp {
             DbResponse::CursorPage { page, has_more, .. } => {
                 for r in &page.records {
-                    seen_vs.push(r.get_value_i64("v").expect("v present"));
+                    seen_vs.push(record_i64(r, v).expect("v present"));
                 }
                 if !has_more {
                     break;
@@ -327,6 +329,7 @@ async fn keyset_path_exact_multiple_result_still_correct_untouched_by_this_task(
     // mode (single-column ORDER BY).
     let scores: Vec<i64> = (0..4).collect();
     let handler = build_handler_with_scores(&scores, CursorLimitsCap::UNLIMITED).await;
+    let seq = field_ids(&handler, &["seq"]).await.remove(0);
     let session = alice_session();
 
     let query = ordered_query(&handler, &["score"]).await;
@@ -346,7 +349,7 @@ async fn keyset_path_exact_multiple_result_still_correct_untouched_by_this_task(
             let seqs: Vec<i64> = page
                 .records
                 .iter()
-                .map(|r| r.get_value_i64("seq").expect("seq present"))
+                .map(|r| record_i64(r, seq).expect("seq present"))
                 .collect();
             (cursor_id, seqs)
         }
@@ -360,7 +363,7 @@ async fn keyset_path_exact_multiple_result_still_correct_untouched_by_this_task(
         match resp {
             DbResponse::CursorPage { page, has_more, .. } => {
                 for r in &page.records {
-                    seqs.push(r.get_value_i64("seq").expect("seq present"));
+                    seqs.push(record_i64(r, seq).expect("seq present"));
                 }
                 if !has_more {
                     break;
