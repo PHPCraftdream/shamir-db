@@ -136,11 +136,12 @@ describe('inner SubscriptionData union', () => {
     expect(encodeSubscriptionData(data)).toEqual(full);
   });
 
-  it('reactive failure decodes the error text (data_tests.rs)', () => {
+  it('reactive failure decodes the numeric WireFault code (data_tests.rs)', () => {
     const err = decodeSubscriptionData(vectorBytes('subdata-reactive-error'));
     expect(err.variant).toBe('reactive-error');
     if (err.variant !== 'reactive-error') return;
-    expect(err.error).toBe('x');
+    // {3: {0: {0: 10}}} — WireFault(Internal), code only, no prose member.
+    expect(err.error).toBe(10);
     expect(encodeSubscriptionData(err)).toEqual(vectorBytes('subdata-reactive-error'));
   });
 

@@ -11,7 +11,6 @@
 //! `ClientError::Db` code
 //! and message of a definitive rejection are preserved verbatim.
 
-use serde_bytes::ByteBuf;
 use shamir_connect::common::envelope::ResponseEnvelope;
 use shamir_transport_tcp::framing::write_frame;
 use std::future::Future;
@@ -22,6 +21,7 @@ use shamir_query_types::batch::{BatchOp, BatchResponse, QueryEntry};
 use shamir_query_types::read::{OpSlot, QueryRecord, QueryResult, TypedReplyDto};
 use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::{DbRequest, DbResponse, WireFaultCode};
+use shamir_query_types::write::DVal;
 use shamir_types::types::value::QueryValue;
 
 use crate::error::ClientError;
@@ -49,14 +49,10 @@ async fn respond_named_direct<W: tokio::io::AsyncWriteExt + Unpin>(
     .expect("write named response frame");
 }
 
-async fn respond_numeric_direct<W: tokio::io::AsyncWriteExt + Unpin>(
-    writer: &mut W,
-    rid: Option<u32>,
-    slot: OpSlot,
-    payload: QueryValue,
-) {
-    let response = admin_batch_response(slot, payload);
-    respond(writer, rid, DbResponse::Batch { response }).await;
+/// Numeric-wire fixture record for the refusal arms: a tag-24 scalar row
+/// is encodable on the numeric wire yet is never a typed receipt record.
+fn numeric_row_record() -> QueryRecord {
+    QueryRecord::Result(DVal::Int(1), None)
 }
 
 async fn respond_typed_admin_payload<W: tokio::io::AsyncWriteExt + Unpin>(
@@ -89,7 +85,7 @@ async fn respond_typed_admin_payload<W: tokio::io::AsyncWriteExt + Unpin>(
             }),
         _ => None,
     }
-    .unwrap_or(QueryRecord::Direct(payload));
+    .expect("every export op carries a typed reply");
     let mut results = shamir_collections::new_map();
     results.insert(
         slot,
@@ -336,7 +332,7 @@ async fn db_error_preserves_typed_code_and_message() {
 }
 
 /// A result carrying MORE than one record fails CLOSED: the client accepts
-/// exactly the single direct record of the server's one-result dispatch
+/// exactly the single typed record of the server's one-result dispatch
 /// convention, nothing wider.
 #[tokio::test]
 async fn two_record_result_fails_closed() {
@@ -350,7 +346,17 @@ async fn two_record_result_fails_closed() {
             .await
             .expect("peer reads the status request");
         let (_, slot, _) = export_op(&request);
-        let record = QueryRecord::Direct(QueryValue::Map(shamir_collections::new_map()));
+        let record = QueryRecord::TypedReply(Box::new(TypedReplyDto::ExportStatusReceipt(
+            ExportStatusReceipt {
+                export_id: "exp-1".into(),
+                phase: ExportPhase::Done,
+                sections: 0,
+                items: 0,
+                bytes: 0,
+                artifact_name: None,
+                failure: None,
+            },
+        )));
         let mut results = shamir_collections::new_map();
         results.insert(
             slot,
@@ -383,8 +389,9 @@ async fn two_record_result_fails_closed() {
     bound(peer).await.expect("peer task");
 }
 
-/// A NON-direct record fails CLOSED; the error names the local alias and
-/// carries no peer payload.
+/// A NON-typed record fails CLOSED; the error names the local alias and
+/// carries no peer payload. The numeric wire carries the refusal as a
+/// tag-24 scalar row — encodable, yet never a receipt carrier.
 #[tokio::test]
 async fn non_direct_record_fails_closed() {
     let (client_to_server, server_reader) = tokio::io::duplex(64 * 1024);
@@ -401,7 +408,7 @@ async fn non_direct_record_fails_closed() {
         results.insert(
             slot,
             QueryResult {
-                records: vec![QueryRecord::IdBytes(ByteBuf::from(vec![1, 2, 3]))],
+                records: vec![numeric_row_record()],
                 ..QueryResult::default()
             },
         );
@@ -422,10 +429,9 @@ async fn non_direct_record_fails_closed() {
     let ClientError::Protocol(text) = error else {
         panic!("expected a typed protocol failure");
     };
-    assert!(
-        text.contains("export_status")
-            && text.contains("export_status payload is not a typed receipt record"),
-        "the failure names the local alias and exact shape refusal: {text}"
+    assert_eq!(
+        text, "export_status numeric row record is not a typed receipt record",
+        "the exact static shape refusal, no peer payload echoed: {text}"
     );
     bound(peer).await.expect("peer task");
 }
@@ -661,37 +667,47 @@ async fn cancel_sends_typed_op_and_decodes_receipt() {
     bound(peer).await.expect("peer task");
 }
 
+/// The numeric wire cannot carry a legacy direct receipt map at all
+/// (`QueryRecord::Direct` refuses numeric row encoding), so the numeric
+/// refusal arm is exercised with the nearest encodable non-typed carrier:
+/// a tag-24 scalar row must still be refused as a receipt.
 #[tokio::test]
-async fn numeric_export_refuses_a_named_direct_receipt_map() {
-    use shamir_query_types::wire::preflight::BodyCodec;
-
+async fn numeric_export_refuses_a_numeric_row_record() {
     let (client_to_server, server_reader) = tokio::io::duplex(64 * 1024);
     let (server_writer, client_reader) = tokio::io::duplex(64 * 1024);
-    let client = crate::Client::for_test_with_auth_and_codec(
-        client_reader,
-        client_to_server,
-        crate::client::LifecycleHooks::default(),
-        crate::client::AuthKind::Scram,
-        BodyCodec::Numeric,
-    );
+    let client = client_on(client_reader, client_to_server);
     let peer = tokio::spawn(async move {
         let mut writer = server_writer;
         let mut reader = server_reader;
         let (rid, request) = bound(read_request(&mut reader))
             .await
             .expect("read numeric status request");
-        let (envelope_db, slot, op) = export_op(&request);
-        assert_eq!(envelope_db, ENVELOPE_DB);
-        assert_eq!(slot, OpSlot(0));
-        assert!(matches!(op, BatchOp::ExportStatus(_)));
-        respond_numeric_direct(&mut writer, rid, slot, valid_done_status_payload()).await;
+        let (_, slot, _) = export_op(&request);
+        let mut results = shamir_collections::new_map();
+        results.insert(
+            slot,
+            QueryResult {
+                records: vec![numeric_row_record()],
+                ..QueryResult::default()
+            },
+        );
+        let response = BatchResponse {
+            id: 0,
+            results,
+            execution_plan: Vec::new(),
+            edge_provenance: shamir_collections::new_map(),
+            execution_time_us: 0,
+            transaction: None,
+            interner_delta: shamir_collections::new_map(),
+        };
+        respond(&mut writer, rid, DbResponse::Batch { response }).await;
     });
     let error = bound(client.export_status(ENVELOPE_DB))
         .await
-        .expect_err("named map is wrong for numeric");
+        .expect_err("a numeric row record is not a receipt");
     assert!(
-        matches!(&error, ClientError::Protocol(message) if message == "export_status numeric payload is not a typed receipt record"),
-        "named direct receipt map is rejected by numeric codec without echo: {error:?}"
+        matches!(&error, ClientError::Protocol(message) if message == "export_status numeric row record is not a typed receipt record"),
+        "numeric row record is rejected by the receipt decode without echo: {error:?}"
     );
     bound(peer).await.expect("peer task");
 }
