@@ -476,7 +476,7 @@ async fn on_conflict_select_returns_overlay_field_from_prior_staged_row() {
         let interner = tbl.interner().get().await.unwrap();
         let tx_scope = TxScope {
             layered: shamir_tx::LayeredInterner::Layered {
-                base: &interner,
+                base: interner,
                 overlay: &tx.interner_overlay,
                 next_overlay_id: &tx.next_overlay_id,
             },
@@ -513,7 +513,7 @@ async fn on_conflict_select_returns_overlay_field_from_prior_staged_row() {
         let interner = tbl.interner().get().await.unwrap();
         let tx_scope = TxScope {
             layered: shamir_tx::LayeredInterner::Layered {
-                base: &interner,
+                base: interner,
                 overlay: &tx.interner_overlay,
                 next_overlay_id: &tx.next_overlay_id,
             },
