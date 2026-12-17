@@ -80,18 +80,6 @@ async fn get_record_refuses_when_the_repo_is_quarantined_while_parked() {
     let resp = tokio::time::timeout(CALL_TIMEOUT, read)
         .await
         .expect("the released read must complete within the 120s bound");
-    // The code through the file's shared helper (which checks the code only
-    // and drops the message), the FIXED text asserted exactly below.
-    let message = match &resp {
-        DbResponse::Error { fault } => {
-            let (_, message) = crate::db_handler::db_fault_parts(&fault);
-            message.clone()
-        }
-        other => panic!("expected the fixed resync_required refusal, got {other:?}"),
-    };
+    // The flat WireFault carries no prose; the label pins the refusal class.
     expect_error(resp, "resync_required", "quarantined while parked");
-    assert_eq!(
-        message, "repository is quarantined; resynchronize before reading",
-        "the parked refusal must be the fixed point-read text"
-    );
 }

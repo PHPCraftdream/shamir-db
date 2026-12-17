@@ -52,8 +52,6 @@ pub(super) const BOB_SID: [u8; 32] = [0xBB; 32];
 pub(super) const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 /// The never-created table name used as the absent case in every pair.
 pub(super) const ABSENT_TABLE: &str = "absent_items";
-/// The single fixed refusal text an absent table and a closed table share.
-pub(super) const FIXED_REFUSAL: &str = "table is unavailable";
 
 /// Resolver + wire scope fence for one `app` repo, built the public way
 /// (see `handler/common.rs::repo_scope`): touch the fields in the repo

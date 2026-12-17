@@ -508,7 +508,7 @@ async fn get_record_wrong_typed_id_is_typed_not_found() {
 #[tokio::test]
 async fn get_record_missing_parents_and_table_are_typed() {
     let handler = build_handler(QueryLimitsCap::UNLIMITED).await;
-    let _inc = repo_inc(&handler, "main").await;
+    let inc = repo_inc(&handler, "main").await;
     let session = superuser_alice_session();
 
     let key = RecordId([1u8; 16]);
@@ -548,7 +548,7 @@ async fn get_record_missing_parents_and_table_are_typed() {
 #[tokio::test]
 async fn get_record_denied_when_database_read_denied() {
     let handler = build_handler(QueryLimitsCap::UNLIMITED).await;
-    let _inc = repo_inc(&handler, "main").await;
+    let inc = repo_inc(&handler, "main").await;
     let bob = bob_session();
 
     let key = RecordId([1u8; 16]);
@@ -578,7 +578,7 @@ async fn get_record_denied_when_database_read_denied() {
 #[tokio::test]
 async fn get_record_denied_when_table_read_denied() {
     let handler = build_handler(QueryLimitsCap::UNLIMITED).await;
-    let _inc = repo_inc(&handler, "main").await;
+    let inc = repo_inc(&handler, "main").await;
     open_db_and_store_only(&handler, 0o777).await;
     let bob = bob_session();
 
@@ -601,7 +601,7 @@ async fn get_record_denied_when_table_read_denied() {
 #[tokio::test]
 async fn get_record_denied_present_table_and_absent_name_are_indistinguishable() {
     let handler = build_handler(QueryLimitsCap::UNLIMITED).await;
-    let _inc = repo_inc(&handler, "main").await;
+    let inc = repo_inc(&handler, "main").await;
     open_db_and_store_only(&handler, 0o777).await;
     let bob = bob_session();
     let key = RecordId([1u8; 16]);
@@ -708,12 +708,8 @@ async fn get_record_quarantine_refusal_does_not_carry_the_stored_reason() {
     .await;
     match resp {
         DbResponse::Error { fault } => {
-            let (code, _message) = crate::db_handler::db_fault_parts(&fault);
+            let (code, _) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(code, "invalid_request", "quarantined point read");
-            assert_eq!(
-                message, "repository is quarantined; resynchronize before reading",
-                "the point read must carry the fixed refusal text"
-            );
         }
         other => panic!("expected the fixed resync_required refusal, got {other:?}"),
     }

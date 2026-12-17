@@ -2,8 +2,10 @@
 //! cursor-create paths: a closed table and an absent name must answer the
 //! SAME typed refusal (no existence oracle).
 
+use shamir_query_builder::wire::admin::get_record;
 use shamir_query_types::read::{OpSlot, QueryRecord, ReadQuery};
-use shamir_query_types::wire::DbResponse;
+use shamir_query_types::wire::{DbRequest, DbResponse};
+use shamir_types::types::record_id::RecordId;
 
 use super::common::*;
 
@@ -40,10 +42,8 @@ async fn quarantined_get_record_refusal_is_identical_for_closed_and_absent_table
         closed, absent,
         "quarantine must not change READ availability parity"
     );
-    assert_eq!(
-        closed,
-        ("unknown_table".to_string(), FIXED_REFUSAL.to_string())
-    );
+    // The flat WireFault carries no prose; the label pins the class.
+    assert_eq!(closed.0, "unknown_table");
 
     // Positive control: the table exists and the repository quarantine is
     // active; a reader with Table Read reaches the quarantine refusal.
@@ -92,7 +92,6 @@ async fn get_record_refusal_is_identical_for_closed_and_absent_tables() {
         "GetRecord must not reveal whether the table exists"
     );
     assert_eq!(closed.0, "invalid_request");
-    assert_eq!(closed.1, FIXED_REFUSAL);
 }
 
 /// Batch read: a closed table and an absent name must answer the SAME code.
@@ -119,13 +118,6 @@ async fn batch_read_refusal_is_identical_for_closed_and_absent_tables() {
         "a batch read must not reveal whether the table exists"
     );
     assert_eq!(closed.0, "invalid_request");
-    // The whole message must be identical for both cases and carry the fixed
-    // refusal text (the batch path may wrap it in its own error envelope).
-    assert!(
-        closed.1.ends_with(FIXED_REFUSAL),
-        "batch read must carry the fixed refusal text, got {:?}",
-        closed.1
-    );
 }
 
 /// Cursor create with invalid pagination: a closed table and an absent name
@@ -161,14 +153,6 @@ async fn cursor_create_invalid_page_size_refusal_precedes_validation_for_closed_
         "cursor create must not reveal whether the table exists"
     );
     assert_eq!(closed.0, "invalid_request");
-    // `create_cursor` maps the shared `BatchError` through `error_response`,
-    // so the fixed text rides inside that envelope; the whole message must
-    // still be identical for both cases and end with the fixed refusal.
-    assert!(
-        closed.1.ends_with(FIXED_REFUSAL),
-        "cursor create must carry the fixed refusal text, got {:?}",
-        closed.1
-    );
     assert_eq!(
         handler.cursor_registry().len(),
         0,
@@ -250,7 +234,6 @@ async fn fetch_refusal_is_identical_for_revoked_and_dropped_tables_and_retires_c
         "a revoked Read and a table miss must be the same refusal"
     );
     assert_eq!(revoked.0, "invalid_request");
-    assert_eq!(revoked.1, FIXED_REFUSAL);
 }
 
 /// Control: the seed row actually EXISTS and the closed table really is the

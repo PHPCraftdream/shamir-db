@@ -14,7 +14,7 @@ use shamir_query_builder::write::insert;
 use shamir_query_types::admin::ResourceRef;
 use shamir_query_types::batch::BatchError;
 use shamir_query_types::read::{
-    OrderBy, ReadQuery, Select, SelectExpr, SelectExprValue, SelectItem, Temporal,
+    OpSlot, OrderBy, ReadQuery, Select, SelectExpr, SelectExprValue, SelectItem, Temporal,
 };
 use shamir_query_types::wire::{CursorId, DbRequest, DbResponse};
 
@@ -27,7 +27,7 @@ async fn create_fetch_cancel_happy_path_paginates_all_rows() {
     let handler = build_handler_with_rows(5, CursorLimitsCap::UNLIMITED).await;
     let session = alice_session();
 
-    let Nonequery = ordered_query(&handler, &["v"]).await;
+    let query = ordered_query(&handler, &["v"]).await;
     let resp = send(
         &handler,
         &session,
@@ -98,7 +98,7 @@ async fn cancel_cursor_mid_scroll_then_fetch_is_clean_error() {
     let handler = build_handler_with_rows(5, CursorLimitsCap::UNLIMITED).await;
     let session = alice_session();
 
-    let Nonequery = ordered_query(&handler, &["v"]).await;
+    let query = ordered_query(&handler, &["v"]).await;
     let resp = send(
         &handler,
         &session,
@@ -157,7 +157,7 @@ async fn cursor_does_not_observe_a_write_committed_after_creation() {
     // scroll takes multiple FetchNext round-trips (giving the concurrent
     // write plenty of opportunity to be observed if snapshot isolation
     // were broken).
-    let Nonequery = ordered_query(&handler, &["v"]).await;
+    let query = ordered_query(&handler, &["v"]).await;
     let resp = send(
         &handler,
         &session,
@@ -692,7 +692,7 @@ async fn create_cursor_denies_non_owner_without_grant() {
         )
         .await
         .expect("open parent store for table-only ACL test");
-    let Nonequery = ordered_query(&handler, &["v"]).await;
+    let query = ordered_query(&handler, &["v"]).await;
     let resp = send(&handler, &bob, create_cursor_req(&handler, query, 2).await).await;
 
     match resp {
@@ -701,10 +701,6 @@ async fn create_cursor_denies_non_owner_without_grant() {
             assert_eq!(
                 code, "invalid_request",
                 "enforced default (0o700) must deny bob"
-            );
-            assert_eq!(
-                message, "Query '' failed [unknown_table]: table is unavailable",
-                "message should use the fixed wire refusal"
             );
         }
         other => panic!("expected unknown_table, got {other:?}"),
@@ -842,7 +838,7 @@ async fn multi_page_first_page_is_still_registered() {
     let handler = build_handler_with_rows(5, CursorLimitsCap::UNLIMITED).await;
     let session = alice_session();
 
-    let Nonequery = ordered_query(&handler, &["v"]).await;
+    let query = ordered_query(&handler, &["v"]).await;
     let resp = send(
         &handler,
         &session,
@@ -871,7 +867,7 @@ async fn create_cursor_allows_owner() {
     let handler = build_handler_with_rows(5, CursorLimitsCap::UNLIMITED).await;
     let alice = alice_session();
 
-    let Nonequery = ordered_query(&handler, &["v"]).await;
+    let query = ordered_query(&handler, &["v"]).await;
     let resp = send(
         &handler,
         &alice,
@@ -904,7 +900,7 @@ async fn fetch_next_denies_after_permission_revoked_mid_scroll() {
     // not just the target table.
     open_app_main_items(&handler, 0o777).await;
 
-    let Nonequery = ordered_query(&handler, &["v"]).await;
+    let query = ordered_query(&handler, &["v"]).await;
     let resp = send(&handler, &bob, create_cursor_req(&handler, query, 2).await).await;
     let cursor_id = match resp {
         DbResponse::CursorPage { cursor_id, .. } => cursor_id,

@@ -1,6 +1,11 @@
 //! Cold-resolver cell retention and slot-saturation tests of the point read (a child
 //! module of `get_record_authz_tests`: it reuses that file's private helpers).
 
+use shamir_query_builder::Query;
+use shamir_query_types::read::ReadQuery;
+
+use crate::db_handler::config::CursorLimitsCap;
+
 use super::*;
 
 // ---------------------------------------------------------------------------
@@ -215,16 +220,12 @@ async fn get_record_absent_and_closed_tables_are_never_server_busy_under_saturat
     .await;
     drop(held);
     for (resp, label) in [(closed, "closed"), (absent, "absent")] {
-        let (code, message) = match resp {
-            DbResponse::Error { fault } => {
-                let (code, message) = crate::db_handler::db_fault_parts(&fault);
-                (code, message)
-            }
+        let code = match resp {
+            DbResponse::Error { fault } => crate::db_handler::db_fault_parts(&fault).0,
             other => panic!("{label} table: expected the fixed refusal, got {other:?}"),
         };
         assert_eq!(
-            (code.as_str(), message.as_str()),
-            ("unknown_table", "table is unavailable"),
+            code, "unknown_table",
             "{label} table under a saturated slot"
         );
     }

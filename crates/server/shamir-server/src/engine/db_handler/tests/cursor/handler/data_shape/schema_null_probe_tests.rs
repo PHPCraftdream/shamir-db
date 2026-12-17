@@ -62,14 +62,28 @@ async fn schema_typed_nullable_int_composes_with_existing_null_probe() {
             Constraints, FieldRule, SchemaValidator, TypeTag,
         };
         use shamir_db::engine::validator::WriteOp;
+        use shamir_query_types::read::{FieldId, IdPath};
         use shamir_types::types::record_id::RecordId;
+
+        // The rule path is an IdPath over repo-published field ids (the
+        // public fixture path, see `repo_scope` in `common`).
+        let db = shamir.get_db("app").expect("db exists");
+        let repo = db.get_repo("main").expect("repo exists");
+        let mgr = repo.repo_interner().await.expect("repo interner");
+        let interner = mgr.get().await.expect("interner");
+        let key = interner
+            .touch_ind("score")
+            .expect("interner touch score")
+            .into_key();
+        let field_id = FieldId::new(key.id()).expect("interner issued a zero id");
+        let path = IdPath::new(vec![field_id]).expect("single-segment path must be nonempty");
 
         let constraints = Constraints {
             nullable: true,
             ..Constraints::default()
         };
         let rule = FieldRule {
-            path: vec!["score".to_string()],
+            path,
             ty: TypeTag::Int,
             constraints,
             // F-17 (#810): schema bound BEFORE rows are seeded.

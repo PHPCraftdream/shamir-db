@@ -351,6 +351,8 @@ pub(super) async fn bind_schema(
     // field in the repo interner (the public fixture path, see `repo_scope`
     // above).
     let repo_instance = db
+        .get_db(db_name)
+        .unwrap_or_else(|| panic!("bind_schema db {db_name} not found"))
         .get_repo(repo_name)
         .unwrap_or_else(|| panic!("bind_schema repo {repo_name} not found"));
     let mgr = repo_instance
