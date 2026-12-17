@@ -41,8 +41,6 @@ use std::hint::black_box;
 use std::sync::Arc;
 
 use bench_scale_tool::Harness;
-use shamir_types::mpack;
-use shamir_types::types::value::QueryValue;
 
 use futures_util::future::join_all;
 
@@ -122,7 +120,7 @@ fn execute_bytes_with_durability(i: usize, durability: Option<&str>) -> Vec<u8> 
     b.try_upsert(
         format!("w{i}"),
         upsert("items")
-            .key(mpack!({ "id": @(QueryValue::from(id.as_str())) }))
+            .key(doc! { "id" => id.as_str() })
             .value(doc! { "id" => id.clone(), "v" => i as i64 }),
     )
     .unwrap();
@@ -228,4 +226,25 @@ fn main() {
     }
 
     h.run();
+}
+
+/// Deterministic stub dictionary: the bench builds wire bytes ahead of any
+/// live repo handle, so textual keys lower through a local FNV stub.
+struct WireStubDict;
+
+impl shamir_query_builder::dict::FieldResolver for WireStubDict {
+    fn field(&self, name: &str) -> Result<FieldId, shamir_query_builder::dict::DictError> {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in name.bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        FieldId::new(hash).ok_or(shamir_query_builder::dict::DictError::UnknownField(
+            name.to_string(),
+        ))
+    }
+}
+
+fn wire_stub_scope() -> std::rc::Rc<dyn shamir_query_builder::dict::FieldResolver> {
+    std::rc::Rc::new(WireStubDict)
 }

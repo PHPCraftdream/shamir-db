@@ -1,11 +1,10 @@
 //! Shomer DAC wire enforcement and per-tx staging byte budget (`tx_too_large`).
 
-use shamir_types::mpack;
-
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::doc;
 use shamir_query_builder::write::{insert, upsert};
 use shamir_query_builder::Query;
+use shamir_query_types::read::OpSlot;
 
 use shamir_connect::common::types::{BindingMode, TransportKind};
 use shamir_connect::server::conn_services::ConnectionServices;
@@ -14,7 +13,7 @@ use shamir_connect::server::session::{Session, SessionPermissions};
 use shamir_server::db_handler::{DbRequest, DbResponse, ShamirDbHandler, TxLimitsCap};
 
 use super::common::{
-    decode, encode, execute_built, make_db_with_table, root_session, user_session,
+    decode, encode, execute_built, make_db_with_table, repo_scope, root_session, user_session,
 };
 
 /// Build a non-superuser session with a specific username.
@@ -54,13 +53,16 @@ async fn shomer_dac_denies_non_owner_through_handler_wire() {
     let shamir = make_db_with_table("acl", "main", "secret").await;
 
     // Seed a row so Read has something to return on the allow path.
+    let (resolver, scope) = repo_scope(&shamir, "acl", "main", &["id", "data"]).await;
     let mut b = Batch::new();
-    b.id("seed");
+    b.id(1);
+    b.scopes([scope.clone()]);
     b.return_only(std::iter::empty::<String>());
     b.try_upsert(
         "s",
         upsert("secret")
-            .key(mpack!({"id": 1}))
+            .scoped(resolver.clone())
+            .key(doc! { "id" => 1 })
             .value(doc! { "id" => 1, "data" => "classified" }),
     )
     .unwrap();
@@ -92,8 +94,10 @@ async fn shomer_dac_denies_non_owner_through_handler_wire() {
     );
 
     let mut b = Batch::new();
-    b.id("rd");
-    b.query("r", Query::from("secret"));
+    b.id(2);
+    b.scopes([scope]);
+    b.try_query("r", Query::from("secret").with_scope(resolver))
+        .expect("query registers");
     let read = execute_built("acl", b.build());
     let res = decode(
         &handler
@@ -126,7 +130,7 @@ async fn shomer_dac_denies_non_owner_through_handler_wire() {
     );
     match res {
         DbResponse::Batch { response } => {
-            let rows = &response.results.get("r").expect("r alias").records;
+            let rows = &response.results.get(&OpSlot(0)).expect("r result").records;
             assert_eq!(rows.len(), 1, "superuser should see the seeded row");
         }
         other => panic!("expected Batch for superuser, got {:?}", other),
@@ -167,15 +171,18 @@ async fn tx_too_large_aborts_and_removes_handle() {
     };
 
     // EXECUTE — insert one row (well above 32 bytes once MessagePack-encoded).
+    let (resolver, scope) = repo_scope(&shamir, "prod", "main", &["name", "tag"]).await;
     let mut b = Batch::new();
-    b.id("v");
-    b.insert(
-        "ins",
-        insert("items").row(doc! {
+    b.id(3);
+    b.scopes([scope]);
+    let op = insert("items")
+        .row(doc! {
             "name" => "Alice the Great",
             "tag" => "padding-to-blow-past-32-bytes",
-        }),
-    );
+        })
+        .build(resolver.as_ref())
+        .expect("insert builder");
+    b.insert("ins", op);
     let body = b.build();
     let exec = DbRequest::TxExecute {
         query_version: shamir_server::version::CURRENT_QUERY_LANG_VERSION,
@@ -260,9 +267,15 @@ async fn tx_under_cap_passes_through() {
         DbResponse::TxOpened { tx_handle, .. } => tx_handle,
         other => panic!("expected TxOpened, got {:?}", other),
     };
+    let (resolver, scope) = repo_scope(&shamir, "prod", "main", &["name"]).await;
     let mut b = Batch::new();
-    b.id("v");
-    b.insert("ins", insert("items").row(doc! { "name" => "Alice" }));
+    b.id(4);
+    b.scopes([scope]);
+    let op = insert("items")
+        .row(doc! { "name" => "Alice" })
+        .build(resolver.as_ref())
+        .expect("insert builder");
+    b.insert("ins", op);
     let body = b.build();
     let res = decode(
         &handler

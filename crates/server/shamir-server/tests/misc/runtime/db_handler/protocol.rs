@@ -2,7 +2,6 @@
 
 use std::sync::Arc;
 
-use shamir_db::types::value::QueryValue;
 use shamir_db::ShamirDb;
 
 use shamir_query_builder::batch::Batch;
@@ -60,7 +59,7 @@ async fn invalid_msgpack_returns_protocol_err() {
         .expect("invalid request must be a structured response");
     match decode(&bytes) {
         DbResponse::Error { fault } => {
-            let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
+            let (code, _message) = shamir_server::db_handler::db_fault_parts(&fault);
             assert_eq!(code, "invalid_request")
         }
         other => panic!("expected invalid_request Error, got {:?}", other),
@@ -79,7 +78,8 @@ async fn unknown_db_returns_typed_error() {
 
     let mut b = Batch::new();
     b.id(1);
-    b.query("ping", Query::from("users"));
+    b.try_query("ping", Query::from("users"))
+        .expect("query registers");
     let req = execute_built("nope", b.build());
     let res = decode(
         &handler
@@ -93,7 +93,7 @@ async fn unknown_db_returns_typed_error() {
     );
     match res {
         DbResponse::Error { fault } => {
-            let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
+            let (code, _message) = shamir_server::db_handler::db_fault_parts(&fault);
             assert_eq!(code, "invalid_request");
         }
         other => panic!("expected unknown_db Error, got {:?}", other),
@@ -110,9 +110,11 @@ async fn batch_response_echoes_request_id() {
     let handler = ShamirDbHandler::new(shamir);
     let session = user_session();
 
+    const CORRELATION_ID: u64 = 4242;
     let mut b = Batch::new();
-    b.id("client-correlation-token-42");
-    b.query("all", Query::from("items"));
+    b.id(CORRELATION_ID);
+    b.try_query("all", Query::from("items"))
+        .expect("query registers");
     let req = execute_built("prod", b.build());
     let res = decode(
         &handler
@@ -127,8 +129,7 @@ async fn batch_response_echoes_request_id() {
     match res {
         DbResponse::Batch { response } => {
             assert_eq!(
-                response.id,
-                QueryValue::Str("client-correlation-token-42".into()),
+                response.id, CORRELATION_ID,
                 "BatchResponse.id should echo BatchRequest.id verbatim"
             );
         }

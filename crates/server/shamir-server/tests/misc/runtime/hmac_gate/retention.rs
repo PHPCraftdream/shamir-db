@@ -11,6 +11,7 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_query_types::admin::PurgeScope;
 use shamir_query_types::hmac as canon;
+use shamir_query_types::read::OpSlot;
 use shamir_server::db_handler::{DbResponse, ShamirDbHandler};
 
 // --------------------------------------------------------------------------
@@ -247,7 +248,7 @@ async fn set_retention_with_correct_hmac_accepted() {
             .unwrap(),
     );
     let resp = expect_batch_ok(res);
-    let rec = &resp.results["s"].records[0];
+    let rec = &resp.results[&OpSlot(0)].records[0];
     assert_eq!(rec.get_value_str("set_retention"), Some("items"));
 }
 
