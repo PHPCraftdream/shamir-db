@@ -164,7 +164,7 @@ fn named_decode_refuses_malformed_fn_marker_payload_at_codec_boundary() {
 #[tokio::test]
 async fn insert_value_with_param_still_resolves_via_sub_batch_bind() {
     let resolver = setup_resolver().await;
-    let wire_scope = default_repo_scope(&resolver.db).await;
+    let _wire_scope = default_repo_scope(&resolver.db).await;
     let users_scope = table_scope(&resolver, "users", &["name"]).await;
 
     let mut inner = Batch::new();
@@ -212,7 +212,7 @@ async fn insert_value_with_param_still_resolves_via_sub_batch_bind() {
 #[tokio::test]
 async fn insert_value_with_unbound_param_still_errors() {
     let resolver = setup_resolver().await;
-    let wire_scope = default_repo_scope(&resolver.db).await;
+    let _wire_scope = default_repo_scope(&resolver.db).await;
     let users_scope = table_scope(&resolver, "users", &["name"]).await;
 
     let mut inner = Batch::new();
@@ -434,7 +434,7 @@ fn named_decode_refuses_named_filter_cond_condition_at_codec_boundary() {
 #[tokio::test]
 async fn upsert_key_with_unbound_param_errors_proving_key_is_resolved() {
     let resolver = setup_resolver().await;
-    let wire_scope = default_repo_scope(&resolver.db).await;
+    let _wire_scope = default_repo_scope(&resolver.db).await;
     let orders_scope = table_scope(&resolver, "orders", &["name", "total"]).await;
 
     let mut inner = Batch::new();
@@ -629,7 +629,7 @@ async fn insert_value_with_nested_query_ref_inside_fn_arg_unknown_alias_fails() 
 #[tokio::test]
 async fn insert_with_param_preserves_idmsgpack_channel() {
     let resolver = setup_resolver().await;
-    let wire_scope = default_repo_scope(&resolver.db).await;
+    let _wire_scope = default_repo_scope(&resolver.db).await;
     let orders_scope = table_scope(&resolver, "orders", &["total"]).await;
 
     // Craft a valid id-keyed record for `orders` using the table's own

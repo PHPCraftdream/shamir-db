@@ -28,7 +28,7 @@ use crate::db_instance::db_instance::DbInstance;
 use crate::query::batch::query_runner::{
     effective_max_iterations, ABSOLUTE_MAX_FOR_EACH_ITERATIONS,
 };
-use crate::query::batch::tests::executor::common::default_repo_scope;
+use crate::query::batch::tests::executor::common::{default_repo_scope, test_repo_scope};
 use crate::query::batch::ExecutionDeadline;
 use crate::query::batch::{
     execute_batch_unchecked as execute_batch, BatchError, BatchResolver, TableResolver,
@@ -351,7 +351,7 @@ async fn for_each_max_iterations_below_ceiling_end_to_end() {
 #[tokio::test]
 async fn execute_batch_exceeding_time_budget_returns_execution_timed_out() {
     let resolver = setup().await;
-    let wire_scope = default_repo_scope(&resolver.db).await;
+    let _wire_scope = default_repo_scope(&resolver.db).await;
     // `max_execution_time_secs` is `u64` seconds; `.max(1)` inside
     // `ExecutionDeadline::from_budget_secs` means the smallest real budget
     // is 1 real second. The slow mock's delay must genuinely exceed that so
@@ -395,7 +395,7 @@ async fn execute_batch_exceeding_time_budget_returns_execution_timed_out() {
 #[tokio::test]
 async fn execute_batch_within_time_budget_succeeds_unaffected() {
     let resolver = setup().await;
-    let wire_scope = default_repo_scope(&resolver.db).await;
+    let _wire_scope = default_repo_scope(&resolver.db).await;
 
     let mut req = insert_body_of(
         &resolver.db.get_repo("default").unwrap(),
@@ -443,7 +443,7 @@ fn execution_deadline_from_absurd_budget_does_not_panic() {
 #[tokio::test]
 async fn execute_batch_with_absurd_budget_succeeds_without_panicking() {
     let resolver = setup().await;
-    let wire_scope = default_repo_scope(&resolver.db).await;
+    let _wire_scope = default_repo_scope(&resolver.db).await;
 
     let mut req = insert_body_of(
         &resolver.db.get_repo("default").unwrap(),

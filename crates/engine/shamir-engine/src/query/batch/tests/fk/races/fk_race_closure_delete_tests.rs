@@ -358,7 +358,7 @@ async fn cascade_race_closed_end_to_end_via_execute_batch() {
 #[tokio::test]
 async fn quiescent_restrict_delete_does_not_spuriously_abort() {
     for trial in 0..50 {
-        let (resolver, _repo) = setup_race_test(FkAction::Restrict).await;
+        let (resolver, repo) = setup_race_test(FkAction::Restrict).await;
         let wire_scope = test_repo_scope(&repo, "main").await;
         let (scope, _) =
             make_scope(&resolver, "parent", &["id", "name", "parent_id", "label"]).await;

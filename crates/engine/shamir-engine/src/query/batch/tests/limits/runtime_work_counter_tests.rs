@@ -20,7 +20,7 @@ use shamir_types::types::common::new_map;
 use crate::query::batch::batch_execute::{
     execute_batch_impl, execute_plan_impl, execute_plan_tx, execute_transactional_impl,
 };
-use crate::query::batch::tests::executor::common::default_repo_scope;
+use crate::query::batch::tests::executor::common::{default_repo_scope, test_repo_scope};
 use crate::query::batch::{
     commit_interactive_tx, execute_batch_unchecked, open_interactive_tx, BatchError, BatchResolver,
     ExecScope, TableResolver,
@@ -212,7 +212,7 @@ async fn run(
 async fn dynamic_nested_work_limit_and_transactional_rollback() {
     for transactional in [false, true] {
         let resolver = setup().await;
-        let wire_scope = default_repo_scope(&resolver.db).await;
+        let wire_scope = test_repo_scope(&resolver.repo, "main").await;
         let scope = interned_scope(&resolver.repo).await;
         let request = nested(50, transactional, &scope, wire_scope.clone());
         let scope = ExecScope::root(&request.limits);
@@ -237,7 +237,7 @@ async fn dynamic_nested_generous_and_exact_caps_count_122() {
     for cap in [1000, 122] {
         for transactional in [false, true] {
             let resolver = setup().await;
-            let wire_scope = default_repo_scope(&resolver.db).await;
+            let wire_scope = test_repo_scope(&resolver.repo, "main").await;
             let scope = interned_scope(&resolver.repo).await;
             let request = nested(cap, transactional, &scope, wire_scope.clone());
             let scope = ExecScope::root(&request.limits);
@@ -255,7 +255,7 @@ async fn dynamic_nested_generous_and_exact_caps_count_122() {
 #[tokio::test]
 async fn dynamic_precheck_rejects_before_iteration_zero_without_charging() {
     let resolver = setup().await;
-    let wire_scope = default_repo_scope(&resolver.db).await;
+    let wire_scope = test_repo_scope(&resolver.repo, "main").await;
     let scope = interned_scope(&resolver.repo).await;
     let mut nested_body = Batch::new();
     nested_body
@@ -352,7 +352,7 @@ fn work_checks_do_not_charge_and_reject_overflow() {
 #[tokio::test]
 async fn exhausted_scope_is_rejected_before_closed_transaction_commit() {
     let resolver = setup().await;
-    let wire_scope = default_repo_scope(&resolver.db).await;
+    let wire_scope = test_repo_scope(&resolver.repo, "main").await;
     let scope = interned_scope(&resolver.repo).await;
     let mut batch = Batch::new();
     batch.transactional().limits(BatchLimits {
@@ -400,7 +400,7 @@ async fn exhausted_scope_is_rejected_before_closed_transaction_commit() {
 #[tokio::test]
 async fn skipped_entries_are_not_charged_in_either_stage_loop() {
     let resolver = setup().await;
-    let wire_scope = default_repo_scope(&resolver.db).await;
+    let wire_scope = test_repo_scope(&resolver.repo, "main").await;
     let scope = interned_scope(&resolver.repo).await;
     let mut batch = Batch::new();
     batch.return_all();
@@ -511,7 +511,7 @@ fn work_overflow_cannot_wrap_into_a_successful_budget_check() {
 #[tokio::test]
 async fn interactive_commit_does_not_charge_or_check_execution_budget() {
     let resolver = setup().await;
-    let wire_scope = default_repo_scope(&resolver.db).await;
+    let wire_scope = test_repo_scope(&resolver.repo, "main").await;
     let scope = interned_scope(&resolver.repo).await;
     let mut batch = Batch::new();
     batch.limits(BatchLimits {

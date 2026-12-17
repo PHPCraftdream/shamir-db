@@ -19,7 +19,7 @@ use crate::query::batch::{
 };
 
 use super::super::common::TxTestResolver;
-use crate::query::batch::tests::executor::common::{default_repo_scope, test_repo_scope};
+use crate::query::batch::tests::executor::common::test_repo_scope;
 
 /// Stamp the batch with the fixture's wire scope and build it.
 fn scoped(
@@ -134,7 +134,7 @@ async fn interactive_tx_read_resolves_overlay_interned_field_names() {
     .await
     .unwrap();
     let resolver = TxTestResolver { repo: repo.clone() };
-    let wire_scope = test_repo_scope(&repo, "main").await;
+    let _wire_scope = test_repo_scope(&repo, "main").await;
     let users = repo.get_table("users").await.unwrap();
     let scope = std::rc::Rc::new(
         InternerScope::from_table(&users, &["name", "qty", "overlay_group"]).await,
@@ -770,7 +770,7 @@ async fn two_interactive_si_txs_race_last_commit_wins() {
     .await
     .unwrap();
     let resolver = TxTestResolver { repo: repo.clone() };
-    let wire_scope = test_repo_scope(&repo, "main").await;
+    let _wire_scope = test_repo_scope(&repo, "main").await;
 
     // Seed a baseline row OUTSIDE any tx.
     let tbl = repo.get_table("users").await.unwrap();
@@ -899,7 +899,7 @@ async fn crash_mid_interactive_tx_leaves_no_durable_footprint() {
             vec![crate::table::TableConfig::new("users")],
         );
         let resolver = TxTestResolver { repo: repo.clone() };
-        let wire_scope = test_repo_scope(&repo, "main").await;
+        let _wire_scope = test_repo_scope(&repo, "main").await;
         let tbl = repo.get_table("users").await.unwrap();
         let scope = std::rc::Rc::new(InternerScope::from_table(&tbl, &["name"]).await);
 

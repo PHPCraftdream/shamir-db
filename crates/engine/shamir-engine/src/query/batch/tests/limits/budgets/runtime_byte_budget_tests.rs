@@ -32,6 +32,7 @@ use crate::query::batch::batch_execute::execute_batch_impl;
 use crate::query::batch::exec::exec_scope::ScopeRowMeter;
 use crate::query::batch::query_value_serializer::to_query_value;
 use crate::query::batch::result_size::ResultSize;
+use crate::query::batch::tests::executor::common::test_repo_scope;
 use crate::query::batch::{
     execute_batch, Authorized, BatchError, BatchResolver, ExecScope, FunctionInvoker, TableResolver,
 };

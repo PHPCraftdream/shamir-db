@@ -22,6 +22,7 @@ use smallvec::smallvec;
 
 use crate::db_instance::db_instance::DbInstance;
 use crate::query::batch::execute_batch_unchecked as execute_batch;
+use crate::query::batch::tests::executor::common::test_repo_scope;
 use crate::query::batch::{BatchResolver, TableResolver};
 use crate::query::TableRef;
 use crate::repo::repo_types::BoxRepoFactory;
@@ -522,7 +523,7 @@ pub(super) async fn read_first_i64(
     field: &str,
 ) -> Option<i64> {
     let (scope, ids) = make_scope(resolver, table, &[field]).await;
-    let wire_scope = test_repo_scope(
+    let _wire_scope = test_repo_scope(
         &resolver.db.get_repo(&resolver.repo).expect("fixture repo"),
         "main",
     )
@@ -551,7 +552,7 @@ pub(super) async fn seed_parent(
     scope: &dyn FieldResolver,
     id: i64,
 ) {
-    let wire_scope = test_repo_scope(
+    let _wire_scope = test_repo_scope(
         &resolver.db.get_repo(&resolver.repo).expect("fixture repo"),
         "main",
     )
@@ -614,7 +615,7 @@ pub(super) async fn rekey_parent(
     from: i64,
     to: i64,
 ) -> Result<crate::query::batch::BatchResponse, crate::query::batch::BatchError> {
-    let wire_scope = test_repo_scope(
+    let _wire_scope = test_repo_scope(
         &resolver.db.get_repo(&resolver.repo).expect("fixture repo"),
         "main",
     )

@@ -4,7 +4,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use crate::query::batch::interactive_tx::execute_in_open_tx_with_scope;
-use crate::query::batch::tests::executor::common::{default_repo_scope, test_repo_scope};
+use crate::query::batch::tests::executor::common::test_repo_scope;
 use crate::query::batch::{
     execute_in_open_tx_unchecked as execute_in_open_tx, open_interactive_tx, Authorized,
     BatchError, BatchResolver, ExecScope, ExecutionDeadline, TableResolver,

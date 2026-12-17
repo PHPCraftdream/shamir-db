@@ -15,7 +15,7 @@ use crate::query::batch::{
 };
 
 use super::super::common::TxTestResolver;
-use crate::query::batch::tests::executor::common::{default_repo_scope, test_repo_scope};
+use crate::query::batch::tests::executor::common::test_repo_scope;
 
 /// Field dictionary bound to the REAL interner IDs the inserted table rows
 /// carry: the fixture needs the scope before the seed inserts run, so each

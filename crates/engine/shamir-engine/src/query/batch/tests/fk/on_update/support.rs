@@ -20,6 +20,7 @@ use smallvec::smallvec;
 
 use crate::db_instance::db_instance::DbInstance;
 use crate::query::batch::execute_batch_unchecked as execute_batch;
+use crate::query::batch::tests::executor::common::default_repo_scope;
 use crate::query::batch::{BatchResolver, TableResolver};
 use crate::query::TableRef;
 use crate::table::TableManager;
@@ -205,6 +206,7 @@ pub(super) async fn count_rows(resolver: &FkTestResolver, table_name: &str) -> u
         Query::from(table_name).with_scope(Rc::clone(&scope)),
     )
     .unwrap();
+    b.scopes([wire_scope.clone()]);
     let req = b.build();
     let resp = execute_batch(&req, resolver, None, None, Actor::System, "test")
         .await
@@ -224,6 +226,7 @@ pub(super) async fn read_first_field(
     b.id(9998);
     b.try_query("q", Query::from(table_name).with_scope(scope))
         .unwrap();
+    b.scopes([wire_scope.clone()]);
     let req = b.build();
     let resp = execute_batch(&req, resolver, None, None, Actor::System, "test")
         .await
@@ -247,6 +250,7 @@ pub(super) async fn read_field_all(
     b.id(9997);
     b.try_query("q", Query::from(table_name).with_scope(scope))
         .unwrap();
+    b.scopes([wire_scope.clone()]);
     let req = b.build();
     let resp = execute_batch(&req, resolver, None, None, Actor::System, "test")
         .await
@@ -271,6 +275,7 @@ pub(super) async fn insert_row(
     b.id(0);
     b.try_insert(alias, write::insert(table).row(doc), scope)
         .unwrap();
+    b.scopes([wire_scope.clone()]);
     let req = b.build();
     execute_batch(&req, resolver, None, None, Actor::System, "test")
         .await

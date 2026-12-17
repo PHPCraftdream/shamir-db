@@ -21,6 +21,7 @@ use shamir_types::access::Actor;
 use shamir_types::core::interner::TouchInd;
 
 use crate::db_instance::db_instance::DbInstance;
+use crate::query::batch::tests::executor::common::default_repo_scope;
 use crate::query::batch::{execute_batch_unchecked as execute_batch, BatchResolver, TableResolver};
 #[cfg(feature = "fjall")]
 use crate::query::batch::{Authorized, BatchError};

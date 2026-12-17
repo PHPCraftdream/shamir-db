@@ -623,7 +623,7 @@ async fn delete_a(resolver: &FkTestResolver) -> Result<BatchResponse, BatchError
 #[tokio::test]
 async fn cascade_grandchild_index_fast_path_propagates_read_error() {
     let resolver = setup_grandchild_cascade_chain().await;
-    let wire_scope = default_repo_scope(&resolver.db).await;
+    let _wire_scope = default_repo_scope(&resolver.db).await;
 
     // Supporting index on c's FK field only -> site 2's fast path engages
     // for the grandchild level. No index on b's FK field (see module doc) ->
@@ -656,7 +656,7 @@ async fn cascade_grandchild_index_fast_path_propagates_read_error() {
 #[tokio::test]
 async fn cascade_grandchild_ref_field_collection_propagates_read_error() {
     let resolver = setup_grandchild_cascade_chain().await;
-    let wire_scope = default_repo_scope(&resolver.db).await;
+    let _wire_scope = default_repo_scope(&resolver.db).await;
 
     // Arm ONLY b's row. Site 3 (`plan_cascade_for_ids`'s ref-field
     // collection loop) re-reads b's row BEFORE site 2's by-child-table loop
@@ -706,7 +706,7 @@ async fn cascade_grandchild_ref_field_collection_propagates_read_error() {
 #[tokio::test]
 async fn rv_engine_80890c84_cascade_fails_closed_on_malformed_map_body() {
     let resolver = setup_grandchild_cascade_chain().await;
-    let wire_scope = default_repo_scope(&resolver.db).await;
+    let _wire_scope = default_repo_scope(&resolver.db).await;
 
     let b_table = resolver.db.get_table("default", "b").await.unwrap();
     let b_token = b_table.table_token();
@@ -735,7 +735,7 @@ async fn rv_engine_80890c84_cascade_fails_closed_on_malformed_map_body() {
 #[tokio::test]
 async fn cascade_grandchild_ref_field_collection_fails_closed_on_decode_corrupt_row() {
     let resolver = setup_grandchild_cascade_chain().await;
-    let wire_scope = default_repo_scope(&resolver.db).await;
+    let _wire_scope = default_repo_scope(&resolver.db).await;
 
     let b_table = resolver.db.get_table("default", "b").await.unwrap();
     let b_token = b_table.table_token();

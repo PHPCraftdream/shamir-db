@@ -19,7 +19,7 @@ use shamir_query_types::write::InsertedRecord;
 use shamir_types::access::Actor;
 use shamir_types::core::interner::TouchInd;
 
-use crate::query::batch::tests::executor::common::TxTestResolver;
+use crate::query::batch::tests::executor::common::{test_repo_scope, TxTestResolver};
 use crate::query::batch::{
     execute_batch_unchecked as execute_batch, runner::query_runner::UniqueRetryCause,
 };
@@ -137,6 +137,7 @@ pub(crate) async fn insert_on_conflict(
         scope.as_ref(),
     )
     .expect("insert lowers in fixture scope");
+    b.scopes([wire_scope.clone()]);
     b.build()
 }
 
@@ -169,6 +170,7 @@ pub(crate) async fn insert_on_conflict_with_extra(
         scope.as_ref(),
     )
     .expect("insert lowers in fixture scope");
+    b.scopes([wire_scope.clone()]);
     b.build()
 }
 
@@ -202,6 +204,7 @@ pub(crate) async fn upsert(
             .build()
             .expect("upsert lowers in fixture scope"),
     );
+    b.scopes([wire_scope.clone()]);
     b.build()
 }
 
@@ -237,6 +240,7 @@ pub(crate) async fn upsert_with_extra(
             .build()
             .expect("upsert lowers in fixture scope"),
     );
+    b.scopes([wire_scope.clone()]);
     b.build()
 }
 

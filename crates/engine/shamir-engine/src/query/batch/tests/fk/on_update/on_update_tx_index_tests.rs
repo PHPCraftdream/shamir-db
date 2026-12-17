@@ -55,7 +55,7 @@ async fn cascade_and_direct_update_on_same_child_row_both_survive() {
         repo: "default".to_string(),
         registry,
     };
-    let wire_scope = default_repo_scope(&resolver.db).await;
+    let wire_scope = default_repo_scope(&inner.db).await;
 
     let (scope, _) = make_scope(
         &resolver,
@@ -167,7 +167,7 @@ async fn delete_then_update_same_row_in_one_tx_row_stays_deleted() {
         repo: "default".to_string(),
         registry,
     };
-    let wire_scope = default_repo_scope(&resolver.db).await;
+    let wire_scope = default_repo_scope(&inner.db).await;
 
     let (scope, _) = make_scope(&resolver, "items", &["id", "name"]).await;
 
@@ -258,7 +258,7 @@ async fn on_update_cascade_with_index_fast_path_rekeys_same_children() {
         repo: "default".to_string(),
         registry,
     };
-    let wire_scope = default_repo_scope(&resolver.db).await;
+    let wire_scope = default_repo_scope(&inner.db).await;
 
     let (scope, _) = make_scope(
         &resolver,
@@ -391,7 +391,7 @@ async fn on_update_set_null_with_index_fast_path_nulls_same_children() {
         repo: "default".to_string(),
         registry,
     };
-    let wire_scope = default_repo_scope(&resolver.db).await;
+    let wire_scope = default_repo_scope(&inner.db).await;
 
     let (scope, _) = make_scope(
         &resolver,
@@ -512,7 +512,7 @@ async fn on_update_restrict_blocks_on_middle_value_among_several_deduped_parents
         repo: "default".to_string(),
         registry,
     };
-    let wire_scope = default_repo_scope(&resolver.db).await;
+    let wire_scope = default_repo_scope(&inner.db).await;
 
     let (scope, _) = make_scope(
         &resolver,
@@ -723,7 +723,7 @@ async fn on_update_noop_after_cache_warm_skips_child_table_resolve() {
         repo: "default".to_string(),
         registry,
     };
-    let wire_scope = default_repo_scope(&resolver.db).await;
+    let wire_scope = default_repo_scope(&inner.db).await;
 
     let (scope, _) = make_scope(
         &inner,
@@ -868,7 +868,7 @@ async fn on_update_cascade_fires_correctly_after_cache_warmed_by_prior_noop() {
         repo: "default".to_string(),
         registry,
     };
-    let wire_scope = default_repo_scope(&resolver.db).await;
+    let wire_scope = default_repo_scope(&inner.db).await;
 
     let (scope, _) = make_scope(
         &resolver,

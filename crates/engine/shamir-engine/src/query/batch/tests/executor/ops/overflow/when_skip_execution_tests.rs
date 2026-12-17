@@ -29,7 +29,7 @@ fn insert_op(scope: &dyn FieldResolver, name: &str) -> InsertOp {
 #[tokio::test]
 async fn switch_without_cases_executes_default_exactly_once() {
     let resolver = setup_resolver().await;
-    let wire_scope = default_repo_scope(&resolver.db).await;
+    let _wire_scope = default_repo_scope(&resolver.db).await;
     let scope = users_scope(&resolver.db).await;
     let mut batch = Batch::new();
     batch.id(1);
@@ -441,7 +441,7 @@ async fn skipped_write_inside_transactional_batch_has_no_side_effect_on_commit()
 #[tokio::test]
 async fn when_false_on_sub_batch_alias_skips_entire_inner_recursion() {
     let resolver = setup_resolver().await;
-    let wire_scope = default_repo_scope(&resolver.db).await;
+    let _wire_scope = default_repo_scope(&resolver.db).await;
     let scope = users_scope(&resolver.db).await;
 
     // Build the inner batch: a plain insert that would be observable if it

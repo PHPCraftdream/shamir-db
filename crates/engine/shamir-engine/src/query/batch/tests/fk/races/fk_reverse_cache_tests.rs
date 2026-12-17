@@ -44,6 +44,7 @@ use crate::query::batch::execute_batch_unchecked as execute_batch;
 use crate::query::batch::query_runner::{
     FkRoleDecisionHook, TEST_CHILD_PRE_ROLE_DECISION_HOOK, TEST_PARENT_PRE_ROLE_DECISION_HOOK,
 };
+use crate::query::batch::tests::executor::common::default_repo_scope;
 use crate::query::batch::{
     implicit_tx_isolation_for_fk_parent, require_footprint_if_fk_child, FkParentOpKind,
 };
@@ -88,7 +89,7 @@ async fn seed_role_graph(resolver: &FkTestResolver) -> crate::repo::RepoInstance
 #[tokio::test]
 async fn parent_role_decision_survives_invalidation() {
     let resolver = setup_no_fk().await;
-    let wire_scope = default_repo_scope(&resolver.db).await;
+    let _wire_scope = default_repo_scope(&resolver.db).await;
     let hook = Arc::new(FkRoleDecisionHook::new());
     TEST_PARENT_PRE_ROLE_DECISION_HOOK
         .set(Arc::clone(&hook))
@@ -116,7 +117,7 @@ async fn parent_role_decision_survives_invalidation() {
 #[tokio::test]
 async fn child_role_decision_survives_invalidation() {
     let resolver = setup_no_fk().await;
-    let wire_scope = default_repo_scope(&resolver.db).await;
+    let _wire_scope = default_repo_scope(&resolver.db).await;
     let repo = seed_role_graph(&resolver).await;
     let hook = Arc::new(FkRoleDecisionHook::new());
     TEST_CHILD_PRE_ROLE_DECISION_HOOK
@@ -340,7 +341,7 @@ async fn try_delete_parent(resolver: &FkTestResolver, id: i64) -> Result<(), Bat
 #[tokio::test]
 async fn cache_reflects_newly_added_fk_reference() {
     let resolver = setup_no_fk().await;
-    let wire_scope = default_repo_scope(&resolver.db).await;
+    let _wire_scope = default_repo_scope(&resolver.db).await;
 
     insert_parent(&resolver, 1).await;
 
@@ -398,7 +399,7 @@ async fn cache_reflects_newly_added_fk_reference() {
 #[tokio::test]
 async fn cache_reflects_removed_fk_reference() {
     let resolver = setup_no_fk().await;
-    let wire_scope = default_repo_scope(&resolver.db).await;
+    let _wire_scope = default_repo_scope(&resolver.db).await;
     let validator_id = RecordId::from_ts(9102);
     bind_restrict_fk(&resolver, validator_id).await;
 
@@ -455,7 +456,7 @@ async fn cache_reflects_removed_fk_reference() {
 #[tokio::test]
 async fn repeated_deletes_do_not_rerun_discovery_scan() {
     let resolver = setup_no_fk().await;
-    let wire_scope = default_repo_scope(&resolver.db).await;
+    let _wire_scope = default_repo_scope(&resolver.db).await;
     bind_restrict_fk(&resolver, RecordId::from_ts(9103)).await;
 
     // Seed 3 parent rows, each with a referencing child, so 3 independent

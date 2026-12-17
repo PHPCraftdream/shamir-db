@@ -19,6 +19,7 @@ use shamir_types::types::common::{new_map, TMap};
 
 use crate::db_instance::db_instance::DbInstance;
 use crate::query::batch::executor_traits::FunctionInvoker;
+use crate::query::batch::tests::executor::common::default_repo_scope;
 use crate::query::batch::{
     execute_batch_unchecked as execute_batch, register_op_watchdog, BatchError, IN_ITER_SYNC,
     REGISTRY, THREAD_SPAWN_COUNT,

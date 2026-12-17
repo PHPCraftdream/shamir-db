@@ -15,7 +15,7 @@ use crate::query::batch::execute_batch_unchecked as execute_batch;
 use crate::tx::tx_outcome::MaterializationState;
 
 use super::super::common::TxTestResolver;
-use crate::query::batch::tests::executor::common::{default_repo_scope, test_repo_scope};
+use crate::query::batch::tests::executor::common::test_repo_scope;
 
 // ── field-id dictionary scope ───────────────────────────────────────
 

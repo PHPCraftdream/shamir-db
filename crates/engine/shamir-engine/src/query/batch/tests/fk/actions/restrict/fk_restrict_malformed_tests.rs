@@ -141,7 +141,7 @@ async fn staged_corrupt_parent_fixture(resolver: &FkTestResolver) -> TxContext {
 #[tokio::test]
 async fn rv_engine_bec5d158_restrict_parent_scan_fails_closed_on_corrupt_body() {
     let resolver = fixture().await;
-    let wire_scope = default_repo_scope(&resolver.db).await;
+    let _wire_scope = default_repo_scope(&resolver.db).await;
     insert_parent(&resolver).await;
     let tx = staged_corrupt_parent_fixture(&resolver).await;
     let parent = resolver.db.get_table("default", "parent").await.unwrap();
