@@ -453,9 +453,9 @@ pub(crate) fn legacy_outer_batch_named() -> Vec<u8> {
 /// Per-root exact LEGACY named refusal fixture for `Execute` (variant id 2):
 /// {"op":"execute","query_version":5,"db":"db0","batch":<legacy batch>} —
 /// FOUR pairs, so the map is 0x84; the head is
-/// 1 + (2+8) + (14+1) + (2+4) + 6 = 38 bytes. Refusal stimulus only (never a
+/// 1 + (3+8) + (14+1) + (3+4) + 6 = 40 bytes. Refusal stimulus only (never a
 /// positive oracle): retired member 12 present, no §B member 13 `scopes`.
-pub(crate) const EXECUTE_LEGACY_HEAD_LEN: usize = 38;
+pub(crate) const EXECUTE_LEGACY_HEAD_LEN: usize = 40;
 pub(crate) fn execute_legacy_named() -> Vec<u8> {
     let mut named = Vec::new();
     let head = [

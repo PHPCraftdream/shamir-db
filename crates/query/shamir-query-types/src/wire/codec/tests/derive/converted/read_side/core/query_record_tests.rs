@@ -223,7 +223,10 @@ fn query_record_numeric_envelopes_reject_invalid_shapes_and_members() {
         &[0x81, 0x18, 0x82, 0x00, 0x07, 0x02, 0x01], // unknown member
         &[0x81, 0x18, 0x82, 0x00, 0x07, 0x00, 0x08], // duplicate member
     ];
-    let unknown_tag = [0x81, 0x19, 0x81, 0x00, 0xc0];
+    // Tag 26 is assigned to no row variant (tags 0..=8, 13, 18, 25 are the
+    // TypedReply reply types and 22..=24 the numeric rows); the decoder must
+    // classify it as an invalid identifier.
+    let unknown_tag = [0x81, 0x1a, 0x81, 0x00, 0xc0];
     let error = wire_decode::<QueryRecord>(&unknown_tag).expect_err("unknown row tag decoded");
     assert!(
         typed_error_contract::matches(&error, Expected::InvalidIdentifier),
