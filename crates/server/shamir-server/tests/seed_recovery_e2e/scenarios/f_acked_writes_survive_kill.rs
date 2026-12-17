@@ -493,10 +493,15 @@ async fn run_cycles(
         let burst_clients = clients
             .take()
             .expect("burst sessions logged in before the series");
+        let dict = crate::common::repo_field_dict(&admin, wire::DB, wire::REPO, &["id", "v"]).await;
         for (i, client) in burst_clients.into_iter().enumerate() {
             let key = attempt_key(cycle, i as u32);
             let v = attempt_value(cycle, i as u32);
             let tx = attempt_tx.clone();
+            // The request is lowered through the dictionary OUTSIDE the
+            // spawned task: the Rc resolver is not Send, so it must not be
+            // captured across the task boundary.
+            let request = wire::pair_batch(dict.as_ref(), &key, v);
             let task = tokio::spawn(async move {
                 // Poll the pair-write future exactly once; on `Pending`
                 // drop it unobserved (request canceled, response never
@@ -504,11 +509,10 @@ async fn run_cycles(
                 // The future lives only inside this block: it is dropped (the
                 // request canceled) BEFORE the signal below is sent.
                 let outcome = {
-                    let mut fut =
-                        std::pin::pin!(client.execute(wire::DB, wire::pair_batch(&key, v)));
+                    let mut fut = std::pin::pin!(client.execute(wire::DB, request));
                     match poll_once(fut.as_mut()) {
                         BurstOutcomePoll::ReadyOk(response) => {
-                            let committed = !response.results.contains_key("__error")
+                            let committed = response.results.contains_key(&OpSlot(0))
                                 && response
                                     .transaction
                                     .as_ref()

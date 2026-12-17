@@ -71,20 +71,14 @@ fn seed_subscription(fixture: &ShellFixture) {
             .await
             .expect("subscription seed hang bound")
             .expect("subscription seed batch executes");
-        for alias in ["publication", "profile", "sub"] {
-            assert!(
-                !response
-                    .results
-                    .contains_key(&shamir_query_types::read::OpSlot(0)),
-                "subscription seed batch failed: __error present"
-            );
+        for slot in 0..3u64 {
             let result = response
                 .results
-                .get(&shamir_query_types::read::OpSlot(0))
-                .unwrap_or_else(|| panic!("subscription seed lost alias {alias}"));
+                .get(&shamir_query_types::read::OpSlot(slot))
+                .unwrap_or_else(|| panic!("subscription seed lost slot {slot}"));
             assert!(
                 !result.skipped,
-                "subscription seed op `{alias}` was skipped"
+                "subscription seed op slot {slot} was skipped"
             );
         }
         // Bounded teardown: `close` awaits a write lock and the transport
