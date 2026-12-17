@@ -327,19 +327,13 @@ async fn set_superuser_revoke_last_refused() {
             .await
             .unwrap(),
     );
-    let (code, msg) = expect_error(res);
-    assert!(
-        msg.contains("last remaining superuser"),
-        "wire error must surface the directory's typed refusal: {msg}"
-    );
-    // The error code is a codebase-conventional string (see task brief §6:
-    // pick whatever fits from existing vocabulary). We assert it's not the
-    // generic `query` fallback to prove the directory's specific refusal
-    // was surfaced — the EXACT code is asserted in
-    // `set_superuser_revoke_last_uses_invalid_owner_code` below.
-    assert!(
-        code != "query",
-        "the last-superuser refusal must surface a typed code, not the generic `query` fallback"
+    let (code, _msg) = expect_error(res);
+    // The wire fault is flat and numeric: the directory's `invalid_owner`
+    // classification folds to WireFaultCode::InvalidRequest (no free text
+    // travels the wire), so the label mirrors the code.
+    assert_eq!(
+        code, "invalid_request",
+        "the last-superuser refusal must surface the numeric InvalidRequest fold"
     );
 
     // Flag stays true (refusal short-circuited before any write).

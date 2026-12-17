@@ -10,11 +10,47 @@ use shamir_db::engine::repo::RepoConfig;
 use shamir_db::ShamirDb;
 use shamir_db::SystemStoreConfig;
 use shamir_query_builder::batch::Batch;
+use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
+use shamir_query_types::read::{FieldId, ScopeTable};
 
-/// FK1 stub: empty dictionary scope (compile-time shape only; the real
-/// per-repo resolver must come from the server dictionary dump).
-fn fk_stub_dict() -> shamir_query_builder::dict::LocalFieldDictionary {
-    shamir_query_builder::dict::LocalFieldDictionary::new()
+/// Live dictionary resolver + §B.6 scope fence for one repo (public path;
+/// mirrors the helper nested in `common.rs::build_fixture`, which is
+/// private to that function).
+async fn scope_of(
+    home: &ShamirDb,
+    db: &str,
+    repo: &str,
+    fields: &[&str],
+) -> (std::rc::Rc<dyn FieldResolver>, ScopeTable) {
+    let db_handle = home.get_db(db).expect("db exists");
+    let repo_handle = db_handle.get_repo(repo).expect("repo exists");
+    let permit = repo_handle
+        .write_domain()
+        .admit()
+        .await
+        .expect("write admission");
+    let fence = repo_handle
+        .dictionary_incarnation_admitted(&permit)
+        .await
+        .expect("dictionary fence");
+    let mgr = repo_handle.repo_interner().await.expect("repo interner");
+    let interner = mgr.get().await.expect("interner");
+    let mut dict = LocalFieldDictionary::new();
+    for field in fields {
+        let key = interner
+            .touch_ind(field)
+            .unwrap_or_else(|e| panic!("interner touch {field:?}: {e}"))
+            .into_key();
+        let id = FieldId::new(key.id()).expect("interner issued a zero id");
+        dict.touch(field, id).expect("dictionary touch failed");
+    }
+    (
+        std::rc::Rc::new(dict),
+        ScopeTable {
+            repo: repo.to_string(),
+            incarnation: fence.incarnation.to_vec(),
+        },
+    )
 }
 
 use shamir_query_builder::ddl::rename_table;
@@ -182,15 +218,18 @@ fn retry_with_a_different_artifact_is_refused() {
             root.join("shamir_db_meta.redb"),
         )))
         .unwrap();
-    let mut batch = Batch::new();
-    batch.op(
-        "put_events_extra",
-        write::Insert::with_repo("cold", "events")
-            .row(doc! { "kind" => "extra", "n" => 8_i64 })
-            .build(&fk_stub_dict())
-            .expect("row lowers"),
-    );
     rt.block_on(async {
+        let (events_resolver, events_scope) =
+            scope_of(&reopened, "app", "cold", &["kind", "n"]).await;
+        let mut batch = Batch::new();
+        batch.scopes([events_scope]);
+        batch.op(
+            "put_events_extra",
+            write::Insert::with_repo("cold", "events")
+                .row(doc! { "kind" => "extra", "n" => 8_i64 })
+                .build(events_resolver.as_ref())
+                .expect("row lowers"),
+        );
         reopened.execute("app", &batch.build()).await.unwrap();
         reopened.flush_all_waiting().await.unwrap();
     });
@@ -271,19 +310,21 @@ fn renamed_plain_table_exports_current_name_and_round_trips() {
         home.add_table_as("app", "main", "rows", false, Actor::System)
             .await
             .unwrap();
+        let (rows_resolver, rows_scope) = scope_of(&home, "app", "main", &["s", "n"]).await;
         let mut batch = Batch::new();
+        batch.scopes([rows_scope]);
         batch.op(
             "put_one",
             write::Insert::with_repo("main", "rows")
                 .row(doc! { "s" => "one", "n" => 1_i64 })
-                .build(&fk_stub_dict())
+                .build(rows_resolver.as_ref())
                 .expect("row lowers"),
         );
         batch.op(
             "put_two",
             write::Insert::with_repo("main", "rows")
                 .row(doc! { "s" => "two", "n" => 2_i64 })
-                .build(&fk_stub_dict())
+                .build(rows_resolver.as_ref())
                 .expect("row lowers"),
         );
         let write_response = home

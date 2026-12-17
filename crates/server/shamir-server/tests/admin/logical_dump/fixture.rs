@@ -329,7 +329,8 @@ pub async fn build_small_fixture(root: &Path) -> SmallFixture {
         DB_NAME,
         "main",
         &[
-            "n", "flag", "off", "i_zero", "i_pos", "i_neg", "f", "s", "bin", "l", "m", "name",
+            "n", "flag", "off", "i_zero", "i_pos", "i_neg", "f", "s", "bin", "l", "m", "name", "z",
+            "a", "deep",
         ],
     )
     .await;
@@ -462,6 +463,7 @@ pub async fn build_streaming_fixture_scaled(
         if pending == STREAM_BATCH_OPS {
             home.execute(DB_NAME, &batch.build()).await.unwrap();
             batch = Batch::new();
+            batch.scopes([many_scope.clone(), large_scope.clone()]);
             pending = 0;
             // Keep the buffer from accumulating the dataset in memory.
             home.flush_all_waiting().await.unwrap();
@@ -482,6 +484,7 @@ pub async fn build_streaming_fixture_scaled(
         if pending == STREAM_BATCH_OPS {
             home.execute(DB_NAME, &batch.build()).await.unwrap();
             batch = Batch::new();
+            batch.scopes([many_scope.clone(), large_scope.clone()]);
             pending = 0;
             home.flush_all_waiting().await.unwrap();
         }

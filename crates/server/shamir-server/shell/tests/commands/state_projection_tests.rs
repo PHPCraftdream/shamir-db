@@ -272,8 +272,9 @@ fn head_row_markers_follow_request_cap_and_pagination() {
 #[test]
 fn count_path_follows_query_stats() {
     let row = || {
+        // The engine labels the COUNT(*) cell `count` in the row map.
         let mut fields = shamir_collections::new_map();
-        fields.insert(String::from("result"), QueryValue::Int(7));
+        fields.insert(String::from("count"), QueryValue::Int(7));
         result_with(vec![QueryRecord::Direct(QueryValue::Map(fields))])
     };
 

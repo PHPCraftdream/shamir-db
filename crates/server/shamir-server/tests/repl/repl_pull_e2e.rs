@@ -404,7 +404,7 @@ async fn repl_deny_by_default_no_replicator_role() {
             assert_eq!(leader_epoch, 1, "default leader_epoch is 1");
             assert_eq!(
                 fault_code,
-                WireFaultCode::InvalidRequest,
+                WireFaultCode::AccessDenied,
                 "deny-by-default: {fault_code:?}"
             );
         }
