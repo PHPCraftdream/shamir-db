@@ -55,6 +55,46 @@ fn keyset_accessor_returns_dval_tuple() {
     let pagination = Pagination::after(key.clone(), Some(3));
     assert_eq!(pagination.keyset().unwrap(), (key.as_slice(), Some(3)));
     assert!(Pagination::None.keyset().is_none());
+    assert!(Pagination::LimitOffset {
+        limit: Some(10),
+        offset: 0
+    }
+    .keyset()
+    .is_none());
+    assert!(Pagination::page(1, 10).keyset().is_none());
+}
+
+#[test]
+fn after_without_limit_round_trip() {
+    let key = vec![DVal::Int(7)];
+    let pagination = Pagination::after(key, None);
+    let bytes = wire_encode(&pagination).unwrap();
+    assert_eq!(wire_decode::<Pagination>(&bytes).unwrap(), pagination);
+}
+
+#[test]
+fn after_with_id_none_equals_plain_after() {
+    let a = Pagination::after_with_id(vec![DVal::Int(7)], Some(1), None);
+    let b = Pagination::after(vec![DVal::Int(7)], Some(1));
+    assert_eq!(a, b);
+    assert_eq!(wire_encode(&a).unwrap(), wire_encode(&b).unwrap());
+}
+
+#[test]
+fn after_without_tiebreaker_wire_shape_unchanged() {
+    let id = RecordId::try_from_bytes(&[0u8; 16]).unwrap();
+    let with_none = Pagination::after_with_id(vec![DVal::Int(30)], Some(2), None);
+    let plain = Pagination::after(vec![DVal::Int(30)], Some(2));
+    assert_eq!(with_none.after_id(), None);
+    assert_eq!(
+        wire_encode(&with_none).unwrap(),
+        wire_encode(&plain).unwrap()
+    );
+    let with_some = Pagination::after_with_id(vec![DVal::Int(30)], Some(2), Some(id));
+    assert_ne!(
+        wire_encode(&with_some).unwrap(),
+        wire_encode(&plain).unwrap()
+    );
 }
 
 #[test]
@@ -78,6 +118,48 @@ fn after_equality_compares_wire_representation() {
         Pagination::after(vec![DVal::Int(1), DVal::Float(0.0)], None),
         Pagination::after(vec![DVal::Int(1), DVal::Float(-0.0)], None)
     );
+}
+
+#[test]
+fn after_equality_matches_messagepack_cross_product() {
+    let nan_a = DVal::Float(f64::from_bits(0x7ff8_0000_0000_0001));
+    let nan_b = DVal::Float(f64::from_bits(0x7ff8_0000_0000_0002));
+    let mut map_a = shamir_collections::TMap::default();
+    let mut map_b = shamir_collections::TMap::default();
+    map_a.insert(crate::read::FieldId::new(1).unwrap(), DVal::Int(1));
+    map_a.insert(crate::read::FieldId::new(2).unwrap(), DVal::Int(2));
+    map_b.insert(crate::read::FieldId::new(2).unwrap(), DVal::Int(2));
+    map_b.insert(crate::read::FieldId::new(1).unwrap(), DVal::Int(1));
+    let values = vec![
+        DVal::Null,
+        DVal::Bool(false),
+        DVal::Int(1),
+        DVal::Uint(u64::MAX),
+        DVal::Float(0.0),
+        DVal::Float(-0.0),
+        nan_a.clone(),
+        nan_b.clone(),
+        DVal::Binary(vec![1]),
+        DVal::String("1".to_owned()),
+        DVal::String("1.0".to_owned()),
+        DVal::Array(vec![DVal::Int(1)]),
+        DVal::Array(vec![DVal::String("1".to_owned())]),
+        DVal::Map(map_a),
+        DVal::Map(map_b),
+    ];
+    let wire_bytes =
+        |value: &DVal| wire_encode(&Pagination::after(vec![value.clone()], None)).unwrap();
+    for a in &values {
+        for b in &values {
+            let expected = wire_bytes(a) == wire_bytes(b);
+            assert_eq!(
+                Pagination::after(vec![a.clone()], None)
+                    == Pagination::after(vec![b.clone()], None),
+                expected,
+                "{a:?} vs {b:?}"
+            );
+        }
+    }
 }
 
 #[test]
