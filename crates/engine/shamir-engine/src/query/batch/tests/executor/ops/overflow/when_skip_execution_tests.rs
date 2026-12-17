@@ -29,7 +29,7 @@ fn insert_op(scope: &dyn FieldResolver, name: &str) -> InsertOp {
 #[tokio::test]
 async fn switch_without_cases_executes_default_exactly_once() {
     let resolver = setup_resolver().await;
-    let _wire_scope = default_repo_scope(&resolver.db).await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let scope = users_scope(&resolver.db).await;
     let mut batch = Batch::new();
     batch.id(1);
@@ -38,7 +38,10 @@ async fn switch_without_cases_executes_default_exactly_once() {
     let handles = batch.switch(cases, ("default", default_op));
     assert_eq!(handles.len(), 1);
     let default = &handles[0];
-    let request = batch.try_build().unwrap();
+    let request = {
+        batch.scopes([wire_scope.clone()]);
+        batch.try_build().unwrap()
+    };
     let response = execute_batch(&request, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -54,7 +57,10 @@ async fn switch_without_cases_executes_default_exactly_once() {
         )
         .expect("rows query lowers in interner-backed test scope");
     let response = execute_batch(
-        &read.try_build().unwrap(),
+        &{
+            read.scopes([wire_scope.clone()]);
+            read.try_build().unwrap()
+        },
         &resolver,
         None,
         None,
@@ -119,7 +125,10 @@ async fn when_false_skips_op() {
     let mut seed = Batch::new();
     seed.id(1);
     seed.op_silent("seed", insert_op(&scope, "Alice"));
-    let seed_req = seed.build();
+    let seed_req = {
+        seed.scopes([wire_scope.clone()]);
+        seed.build()
+    };
     execute_batch(&seed_req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -187,7 +196,10 @@ async fn cascade_skip_propagates_through_dataflow_edge() {
             .build(&scope)
             .expect("seed insert lowers in interner-backed test scope"),
     );
-    let seed_req = seed.build();
+    let seed_req = {
+        seed.scopes([wire_scope.clone()]);
+        seed.build()
+    };
     execute_batch(&seed_req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -268,7 +280,10 @@ async fn after_only_dependency_on_skipped_alias_does_not_cascade() {
             .build(&scope)
             .expect("seed insert lowers in interner-backed test scope"),
     );
-    let seed_req = seed.build();
+    let seed_req = {
+        seed.scopes([wire_scope.clone()]);
+        seed.build()
+    };
     execute_batch(&seed_req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -527,7 +542,10 @@ async fn after_edge_from_skipped_alias_combined_with_own_independent_when() {
             .build(&scope)
             .expect("seed insert lowers in interner-backed test scope"),
     );
-    let seed_req = seed.build();
+    let seed_req = {
+        seed.scopes([wire_scope.clone()]);
+        seed.build()
+    };
     execute_batch(&seed_req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();

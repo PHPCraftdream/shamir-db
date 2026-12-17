@@ -110,38 +110,42 @@ fn assert_validation(err: BatchError) {
     }
 }
 
-/// Assert a result row is the engine's LOCAL [`QueryRecord::Direct`] row
-/// (design §C, `field-id-wire.md`: the engine keeps ID-native rows navigable
-/// until all refs finish and only chooses the row BIN at the final wire
-/// projection, so in-process results are never `QueryRecord::IdBytes`).
-fn direct_row(record: &QueryRecord) -> &QueryRecord {
+/// String read of `field` on an in-process ID-keyed [`QueryRecord::Full`]
+/// row (design §C: rows stay ID-native in-process; `scope` resolves the
+/// published [`FieldId`] for the spelling).
+fn direct_row_str(record: &QueryRecord, scope: &dyn FieldResolver, field: &str) -> Option<String> {
+    let id = scope
+        .field(field)
+        .unwrap_or_else(|_| panic!("field '{field}' must resolve in the test scope"));
     match record {
-        record @ QueryRecord::Direct(_) => record,
-        other => panic!("in-process results must be local Direct rows (design §C), got {other:?}"),
-    }
-}
-
-/// Insert (write) results are `QueryRecord::Inserted`: the `fields` payload
-/// is a name-keyed `QueryValue::Map`, so
-/// read the field straight from the map instead of forcing the id path.
-fn inserted_name(record: &QueryRecord) -> Option<&str> {
-    match record {
-        QueryRecord::Inserted(inserted) => match &inserted.fields {
-            QueryValue::Map(fields) => fields.get("name").and_then(|v| v.as_str()),
-            other => panic!("Inserted fields must be a name-keyed map, got {other:?}"),
+        QueryRecord::Full(shamir_query_types::write::DVal::Map(map), _) => match map.get(&id) {
+            Some(shamir_query_types::write::DVal::String(v)) => Some(v.clone()),
+            Some(other) => panic!("field '{field}' is not a string, got {other:?}"),
+            None => None,
         },
-        other => panic!("insert result must be QueryRecord::Inserted, got {other:?}"),
+        other => panic!("in-process rows must be ID-keyed Full rows, got {other:?}"),
     }
 }
 
-/// Named string read on a local [`QueryRecord::Direct`] row.
-fn direct_row_str<'a>(record: &'a QueryRecord, field: &str) -> Option<&'a str> {
-    direct_row(record).get_value_str(field)
+/// Integer read of `field` on an in-process ID-keyed [`QueryRecord::Full`] row.
+fn direct_row_i64(record: &QueryRecord, scope: &dyn FieldResolver, field: &str) -> Option<i64> {
+    let id = scope
+        .field(field)
+        .unwrap_or_else(|_| panic!("field '{field}' must resolve in the test scope"));
+    match record {
+        QueryRecord::Full(shamir_query_types::write::DVal::Map(map), _) => match map.get(&id) {
+            Some(shamir_query_types::write::DVal::Int(v)) => Some(*v),
+            Some(other) => panic!("field '{field}' is not an i64, got {other:?}"),
+            None => None,
+        },
+        other => panic!("in-process rows must be ID-keyed Full rows, got {other:?}"),
+    }
 }
 
-/// Named integer read on a local [`QueryRecord::Direct`] row.
-fn direct_row_i64(record: &QueryRecord, field: &str) -> Option<i64> {
-    direct_row(record).get_value_i64(field)
+/// Insert (write) results are ID-keyed [`QueryRecord::Full`] rows; read the
+/// `name` spelling through the scope.
+fn inserted_name(record: &QueryRecord, scope: &dyn FieldResolver) -> Option<String> {
+    direct_row_str(record, scope, "name")
 }
 
 async fn read_names(resolver: &TestResolver, scope: &Rc<dyn FieldResolver>) -> Vec<String> {
@@ -153,7 +157,7 @@ async fn read_names(resolver: &TestResolver, scope: &Rc<dyn FieldResolver>) -> V
     let mut names = response.results[&OpSlot(0)]
         .records
         .iter()
-        .filter_map(|record| direct_row_str(record, "name").map(str::to_owned))
+        .filter_map(|record| direct_row_str(record, scope.as_ref(), "name"))
         .collect::<Vec<_>>();
     names.sort();
     names
@@ -405,6 +409,8 @@ async fn interactive_transaction_refuses_abort_on_skip_before_staging_writes() {
 async fn run_true_when_case(flag_abort: bool) -> (BatchResponse, Rc<dyn FieldResolver>) {
     let resolver = setup_resolver().await;
     let scope = users_scope(&resolver).await;
+    let wire_scope =
+        crate::query::batch::tests::executor::common::default_repo_scope(&resolver.db).await;
     let mut batch = Batch::new();
     batch.id(if flag_abort { 5 } else { 6 });
     batch.transactional();
@@ -421,9 +427,19 @@ async fn run_true_when_case(flag_abort: bool) -> (BatchResponse, Rc<dyn FieldRes
     }
     let read = batch.try_query("visible", q("users", &scope)).unwrap();
     batch.after(&read, &inserted);
-    let mut response = execute_batch(&batch.build(), &resolver, None, None, Actor::System, "test")
-        .await
-        .expect("true when condition must execute and commit");
+    let mut response = execute_batch(
+        &{
+            batch.scopes([wire_scope.clone()]);
+            batch.build()
+        },
+        &resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await
+    .expect("true when condition must execute and commit");
     assert!(!response.results[&OpSlot(0)].skipped);
     assert_eq!(
         response.transaction.as_ref().map(|info| info.status),
@@ -485,12 +501,16 @@ async fn true_condition_commits_with_unflagged_result_parity() {
     assert_eq!(flagged, unflagged);
     assert_eq!(flagged.results[&OpSlot(0)].records.len(), 1);
     assert_eq!(
-        inserted_name(&flagged.results[&OpSlot(0)].records[0]),
+        inserted_name(&flagged.results[&OpSlot(0)].records[0], _scope.as_ref()),
         Some("committed_row")
     );
     assert_eq!(flagged.results[&OpSlot(1)].records.len(), 1);
     assert_eq!(
-        direct_row_str(&flagged.results[&OpSlot(1)].records[0], "name"),
+        direct_row_str(
+            &flagged.results[&OpSlot(1)].records[0],
+            _scope.as_ref(),
+            "name"
+        ),
         Some("committed_row")
     );
 }
@@ -499,6 +519,8 @@ async fn true_condition_commits_with_unflagged_result_parity() {
 async fn unflagged_skip_still_commits_other_transactional_writes() {
     let resolver = setup_resolver().await;
     let scope = users_scope(&resolver).await;
+    let wire_scope =
+        crate::query::batch::tests::executor::common::default_repo_scope(&resolver.db).await;
     let mut batch = Batch::new();
     batch.id(7);
     batch.transactional();
@@ -518,9 +540,19 @@ async fn unflagged_skip_still_commits_other_transactional_writes() {
         .unwrap();
     batch.after(&skipped, &first);
     batch.when(&skipped, false_when(scope.as_ref()));
-    let response = execute_batch(&batch.build(), &resolver, None, None, Actor::System, "test")
-        .await
-        .expect("an ordinary conditional skip is not a transaction failure");
+    let response = execute_batch(
+        &{
+            batch.scopes([wire_scope.clone()]);
+            batch.build()
+        },
+        &resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await
+    .expect("an ordinary conditional skip is not a transaction failure");
     assert_eq!(
         response.transaction.as_ref().map(|info| info.status),
         Some(TransactionStatus::Committed)
@@ -540,6 +572,8 @@ async fn pessimistic_abort_releases_locks_for_a_followup_transaction() {
     .unwrap();
     let resolver = TxTestResolver { repo: repo.clone() };
     let scope = tx_users_scope(&resolver).await;
+    let wire_scope =
+        crate::query::batch::tests::executor::common::test_repo_scope(&repo, "main").await;
     let mut seed = Batch::new();
     seed.try_insert(
         "seed",
@@ -553,9 +587,19 @@ async fn pessimistic_abort_releases_locks_for_a_followup_transaction() {
         &scope,
     )
     .unwrap();
-    execute_batch(&seed.build(), &resolver, None, None, Actor::System, "test")
-        .await
-        .expect("seed insert should commit");
+    execute_batch(
+        &{
+            seed.scopes([wire_scope.clone()]);
+            seed.build()
+        },
+        &resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await
+    .expect("seed insert should commit");
 
     let mut aborting = Batch::new();
     aborting.id(8);
@@ -575,7 +619,10 @@ async fn pessimistic_abort_releases_locks_for_a_followup_transaction() {
     aborting.when(&skipped, false_when(scope.as_ref()));
     aborting.abort_on_skip(&skipped);
     let response = execute_batch(
-        &aborting.build(),
+        &{
+            aborting.scopes([wire_scope.clone()]);
+            aborting.build()
+        },
         &resolver,
         None,
         None,
@@ -600,7 +647,10 @@ async fn pessimistic_abort_releases_locks_for_a_followup_transaction() {
             .unwrap(),
     );
     let response = execute_batch(
-        &followup.build(),
+        &{
+            followup.scopes([wire_scope.clone()]);
+            followup.build()
+        },
         &resolver,
         None,
         None,
@@ -622,12 +672,26 @@ async fn pessimistic_abort_releases_locks_for_a_followup_transaction() {
             .where_eq("key", 1_i64),
     )
     .unwrap();
-    let response = execute_batch(&read.build(), &resolver, None, None, Actor::System, "test")
-        .await
-        .expect("observer should read the committed follow-up update");
+    let response = execute_batch(
+        &{
+            read.scopes([wire_scope.clone()]);
+            read.build()
+        },
+        &resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await
+    .expect("observer should read the committed follow-up update");
     assert_eq!(response.results[&OpSlot(0)].records.len(), 1);
     assert_eq!(
-        direct_row_i64(&response.results[&OpSlot(0)].records[0], "value"),
+        direct_row_i64(
+            &response.results[&OpSlot(0)].records[0],
+            scope.as_ref(),
+            "value"
+        ),
         Some(2)
     );
 }

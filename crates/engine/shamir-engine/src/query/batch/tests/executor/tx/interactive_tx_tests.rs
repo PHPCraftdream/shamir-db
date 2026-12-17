@@ -134,7 +134,7 @@ async fn interactive_tx_read_resolves_overlay_interned_field_names() {
     .await
     .unwrap();
     let resolver = TxTestResolver { repo: repo.clone() };
-    let _wire_scope = test_repo_scope(&repo, "main").await;
+    let wire_scope = test_repo_scope(&repo, "main").await;
     let users = repo.get_table("users").await.unwrap();
     let scope = std::rc::Rc::new(
         InternerScope::from_table(&users, &["name", "qty", "overlay_group"]).await,
@@ -190,7 +190,7 @@ async fn interactive_tx_read_resolves_overlay_interned_field_names() {
         )
         .unwrap();
     execute_in_open_tx(
-        &insert_batch.build(),
+        &scoped(insert_batch, &wire_scope),
         &resolver,
         None,
         None,
@@ -211,7 +211,7 @@ async fn interactive_tx_read_resolves_overlay_interned_field_names() {
         )
         .unwrap();
     let response = execute_in_open_tx(
-        &read_batch.build(),
+        &scoped(read_batch, &wire_scope),
         &resolver,
         None,
         None,
@@ -292,7 +292,7 @@ async fn interactive_tx_read_resolves_overlay_interned_field_names() {
         )
         .unwrap();
     let response = execute_in_open_tx(
-        &ordered.build(),
+        &scoped(ordered, &wire_scope),
         &resolver,
         None,
         None,
@@ -374,7 +374,7 @@ async fn interactive_tx_read_resolves_overlay_interned_field_names() {
         )
         .unwrap();
     let response = execute_in_open_tx(
-        &aggregates.build(),
+        &scoped(aggregates, &wire_scope),
         &resolver,
         None,
         None,
@@ -770,7 +770,7 @@ async fn two_interactive_si_txs_race_last_commit_wins() {
     .await
     .unwrap();
     let resolver = TxTestResolver { repo: repo.clone() };
-    let _wire_scope = test_repo_scope(&repo, "main").await;
+    let wire_scope = test_repo_scope(&repo, "main").await;
 
     // Seed a baseline row OUTSIDE any tx.
     let tbl = repo.get_table("users").await.unwrap();
@@ -783,7 +783,7 @@ async fn two_interactive_si_txs_race_last_commit_wins() {
         scope.as_ref(),
     )
     .unwrap();
-    let seed_req = sb.build();
+    let seed_req = scoped(sb, &wire_scope);
     let seed_resp = execute_batch(&seed_req, &resolver, None, None, Actor::System, "test").await;
     assert!(
         seed_resp.is_ok(),
@@ -809,7 +809,7 @@ async fn two_interactive_si_txs_race_last_commit_wins() {
             scope.as_ref(),
         )
         .unwrap();
-        b.build()
+        scoped(b, &wire_scope)
     };
     let ins_a1 = mk_ins(1, "a1");
     let ins_a2 = mk_ins(2, "a2");
@@ -899,7 +899,7 @@ async fn crash_mid_interactive_tx_leaves_no_durable_footprint() {
             vec![crate::table::TableConfig::new("users")],
         );
         let resolver = TxTestResolver { repo: repo.clone() };
-        let _wire_scope = test_repo_scope(&repo, "main").await;
+        let wire_scope = test_repo_scope(&repo, "main").await;
         let tbl = repo.get_table("users").await.unwrap();
         let scope = std::rc::Rc::new(InternerScope::from_table(&tbl, &["name"]).await);
 
@@ -916,7 +916,7 @@ async fn crash_mid_interactive_tx_leaves_no_durable_footprint() {
             scope.as_ref(),
         )
         .unwrap();
-        let c1 = b1.build();
+        let c1 = scoped(b1, &wire_scope);
 
         let mut b2 = Batch::new();
         b2.id(2);
@@ -926,7 +926,7 @@ async fn crash_mid_interactive_tx_leaves_no_durable_footprint() {
             scope.as_ref(),
         )
         .unwrap();
-        let c2 = b2.build();
+        let c2 = scoped(b2, &wire_scope);
 
         execute_in_open_tx(&c1, &resolver, None, None, &Actor::System, "test", &mut tx)
             .await

@@ -164,7 +164,7 @@ fn named_decode_refuses_malformed_fn_marker_payload_at_codec_boundary() {
 #[tokio::test]
 async fn insert_value_with_param_still_resolves_via_sub_batch_bind() {
     let resolver = setup_resolver().await;
-    let _wire_scope = default_repo_scope(&resolver.db).await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let users_scope = table_scope(&resolver, "users", &["name"]).await;
 
     let mut inner = Batch::new();
@@ -190,7 +190,10 @@ async fn insert_value_with_param_still_resolves_via_sub_batch_bind() {
             Query::from("users").with_scope(Rc::clone(&users_scope)),
         )
         .unwrap();
-    let req = outer.build();
+    let req = {
+        outer.scopes([wire_scope.clone()]);
+        outer.build()
+    };
 
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -199,7 +202,7 @@ async fn insert_value_with_param_still_resolves_via_sub_batch_bind() {
     let rows = &resp.results[&OpSlot(check.slot())].records;
     assert_eq!(rows.len(), 1);
     assert_eq!(
-        direct_row_str(&rows[0], "name"),
+        direct_row_str(&rows[0], &resolver, "users", "name").await,
         Some("Frank"),
         "$param resolution inside a write value (pre-existing behavior) \
          must be unchanged after generalizing the resolver"
@@ -212,7 +215,7 @@ async fn insert_value_with_param_still_resolves_via_sub_batch_bind() {
 #[tokio::test]
 async fn insert_value_with_unbound_param_still_errors() {
     let resolver = setup_resolver().await;
-    let _wire_scope = default_repo_scope(&resolver.db).await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let users_scope = table_scope(&resolver, "users", &["name"]).await;
 
     let mut inner = Batch::new();
@@ -320,7 +323,7 @@ async fn insert_value_with_top_level_expr_literal_resolves() {
     let rows = &resp.results[&OpSlot(check.slot())].records;
     assert_eq!(rows.len(), 1);
     assert_eq!(
-        direct_row_i64(&rows[0], "total"),
+        direct_row_i64(&rows[0], &resolver, "orders", "total").await,
         Some(5),
         "the $expr marker inside the INSERT value must resolve to the REAL \
          computed value (2+3=5), not be stored as the literal marker map"
@@ -629,7 +632,7 @@ async fn insert_value_with_nested_query_ref_inside_fn_arg_unknown_alias_fails() 
 #[tokio::test]
 async fn insert_with_param_preserves_idmsgpack_channel() {
     let resolver = setup_resolver().await;
-    let _wire_scope = default_repo_scope(&resolver.db).await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let orders_scope = table_scope(&resolver, "orders", &["total"]).await;
 
     // Craft a valid id-keyed record for `orders` using the table's own
@@ -676,7 +679,10 @@ async fn insert_with_param_preserves_idmsgpack_channel() {
             Query::from("orders").with_scope(Rc::clone(&orders_scope)),
         )
         .unwrap();
-    let req = outer.build();
+    let req = {
+        outer.scopes([wire_scope.clone()]);
+        outer.build()
+    };
 
     let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
@@ -693,10 +699,14 @@ async fn insert_with_param_preserves_idmsgpack_channel() {
          the substitution path — resetting \
          records_idmsgpack to empty silently drops a row (#2128)"
     );
-    let totals: Vec<_> = rows
-        .iter()
-        .map(|row| direct_row_i64(row, "total").expect("both rows carry total"))
-        .collect();
+    let mut totals = Vec::new();
+    for row in rows {
+        totals.push(
+            direct_row_i64(row, &resolver, "orders", "total")
+                .await
+                .expect("both rows carry total"),
+        );
+    }
     assert!(
         totals.contains(&99),
         "the template row's $param must resolve to the bound value 99: {totals:?}"

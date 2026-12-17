@@ -6,7 +6,8 @@ use shamir_query_builder::query::Query;
 use shamir_query_builder::select;
 use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
-use shamir_query_types::read::{FieldId, OpSlot};
+use shamir_query_types::read::{FieldId, OpSlot, OutputSlot, QueryRecord};
+use shamir_query_types::write::DVal;
 use shamir_types::access::Actor;
 use shamir_types::core::interner::TouchInd;
 
@@ -23,6 +24,63 @@ use crate::query::batch::tests::executor::common::test_repo_scope;
 /// interner (idempotent, so any seed-interned mapping is preserved) and
 /// persisted; the scoped builder then lowers to exactly the `InternerKey`
 /// ids the stored rows use.
+/// String read of `field` on an in-process ID-keyed [`QueryRecord::Full`]
+/// row (design §C: rows stay ID-native in-process; `scope` resolves the
+/// published [`FieldId`] for the spelling).
+fn full_str(record: &QueryRecord, scope: &dyn FieldResolver, field: &str) -> Option<String> {
+    let id = scope
+        .field(field)
+        .unwrap_or_else(|_| panic!("field '{field}' must resolve in the test scope"));
+    match record {
+        QueryRecord::Full(DVal::Map(map), _) => match map.get(&id) {
+            Some(DVal::String(v)) => Some(v.clone()),
+            other => panic!("field '{field}' is not a string, got {other:?}"),
+        },
+        other => panic!("expected an ID-keyed Full row, got {other:?}"),
+    }
+}
+
+/// Integer read of `field` on an in-process ID-keyed [`QueryRecord::Full`]
+/// row.
+fn full_i64(record: &QueryRecord, scope: &dyn FieldResolver, field: &str) -> Option<i64> {
+    let id = scope
+        .field(field)
+        .unwrap_or_else(|_| panic!("field '{field}' must resolve in the test scope"));
+    match record {
+        QueryRecord::Full(DVal::Map(map), _) => match map.get(&id) {
+            Some(DVal::Int(v)) => Some(*v),
+            other => panic!("field '{field}' is not an i64, got {other:?}"),
+        },
+        other => panic!("expected an ID-keyed Full row, got {other:?}"),
+    }
+}
+
+/// Integer read of output slot `slot` on an in-process slot-keyed
+/// [`QueryRecord::Projection`] row (grouped/aggregate rows).
+fn proj_i64(record: &QueryRecord, slot: u64) -> Option<i64> {
+    match record {
+        QueryRecord::Projection(map, _) => match map.get(&OutputSlot(slot)) {
+            Some(DVal::Int(v)) => Some(*v),
+            Some(other) => panic!("output slot {slot} is not an i64, got {other:?}"),
+            None => None,
+        },
+        other => panic!("expected a slot-keyed Projection row, got {other:?}"),
+    }
+}
+
+/// String read of output slot `slot` on an in-process slot-keyed
+/// [`QueryRecord::Projection`] row (group keys).
+fn proj_str(record: &QueryRecord, slot: u64) -> Option<String> {
+    match record {
+        QueryRecord::Projection(map, _) => match map.get(&OutputSlot(slot)) {
+            Some(DVal::String(v)) => Some(v.clone()),
+            Some(other) => panic!("output slot {slot} is not a string, got {other:?}"),
+            None => None,
+        },
+        other => panic!("expected a slot-keyed Projection row, got {other:?}"),
+    }
+}
+
 struct RowInternerDict {
     name: FieldId,
     qty: FieldId,
@@ -173,9 +231,9 @@ async fn interactive_overlay_having_then_projection_filter_and_totals() {
     .unwrap();
     let kept = &response.results[&OpSlot(0)].records;
     assert_eq!(kept.len(), 1);
-    assert_eq!(kept[0].get_value_str("overlay_group"), Some("shared"));
-    // Aggregate labels are slot-derived now: `SUM(qty)` projects as `sum_qty`.
-    assert_eq!(kept[0].get_value_i64("sum_qty"), Some(19));
+    assert_eq!(proj_str(&kept[0], 0), Some("shared".to_string()));
+    // `SUM(qty)` is output slot 1 by declaration order.
+    assert_eq!(proj_i64(&kept[0], 1), Some(19));
 
     let mut reads = Batch::new();
     reads
@@ -228,9 +286,9 @@ async fn interactive_overlay_having_then_projection_filter_and_totals() {
         .iter()
         .map(|r| {
             (
-                r.get_value_str("name").unwrap().to_owned(),
-                r.get_value_i64("qty").unwrap(),
-                r.get_value_str("overlay_group").unwrap().to_owned(),
+                full_str(r, &*scope, "name").unwrap(),
+                full_i64(r, &*scope, "qty").unwrap(),
+                full_str(r, &*scope, "overlay_group").unwrap(),
             )
         })
         .collect::<Vec<_>>();
@@ -249,8 +307,8 @@ async fn interactive_overlay_having_then_projection_filter_and_totals() {
         .iter()
         .map(|r| {
             (
-                r.get_value_str("name").unwrap().to_owned(),
-                r.get_value_i64("qty").unwrap(),
+                full_str(r, &*scope, "name").unwrap(),
+                full_i64(r, &*scope, "qty").unwrap(),
             )
         })
         .collect::<Vec<_>>();
@@ -267,10 +325,10 @@ async fn interactive_overlay_having_then_projection_filter_and_totals() {
         .iter()
         .map(|r| {
             (
-                r.get_value_str("overlay_group").unwrap().to_owned(),
-                // Slot-derived labels: `COUNT(*)` → `count`, `SUM(qty)` → `sum_qty`.
-                r.get_value_i64("count").unwrap(),
-                r.get_value_i64("sum_qty").unwrap(),
+                proj_str(r, 0).unwrap(),
+                // Output slots: `overlay_group` 0, `COUNT(*)` 1, `SUM(qty)` 2.
+                proj_i64(r, 1).unwrap(),
+                proj_i64(r, 2).unwrap(),
             )
         })
         .collect::<Vec<_>>();

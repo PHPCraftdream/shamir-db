@@ -70,33 +70,55 @@ async fn table_scope(
 // Local-result decode helpers (shared with the extracted `overflow/` sibling
 // modules via `use super::*;`).
 //
-// In-process batch execution never produces the wire row BIN: per design §C
-// (`docs/dev-artifacts/design/field-id-wire.md`), the engine keeps ID-native
-// rows navigable until all refs finish and only chooses the row BIN at the
-// FINAL wire projection. Rows asserted here are therefore the engine's local
-// [`QueryRecord::Direct`] name-keyed rows, read with the standard named
-// getters; an `IdBytes` row here would mean the wire envelope leaked into the
-// in-process result map.
+// In-process rows are ID-native (design §C): the engine maps local write rows
+// to numeric `QueryRecord::Full` maps keyed by the table's published
+// [`FieldId`]s. Reads go through the table's real interner, so a missing
+// spelling fails loudly instead of silently reading nothing.
 // ---------------------------------------------------------------------------
 
-/// Assert a result row is the engine's local [`QueryRecord::Direct`] row
-/// (design §C: the row BIN is only chosen at the final wire projection, so
-/// in-process results must never be [`QueryRecord::IdBytes`]).
-fn direct_row(record: &QueryRecord) -> &QueryRecord {
+/// Resolve a registered field spelling to the table's published [`FieldId`].
+async fn direct_field_id(resolver: &TestResolver, table: &str, field: &str) -> FieldId {
+    let table = resolver.db.get_table(&resolver.repo, table).await.unwrap();
+    let interner = table.interner().get().await.unwrap();
+    let ind = interner
+        .get_ind(field)
+        .unwrap_or_else(|| panic!("field '{field}' must be interned on table '{table}'"));
+    FieldId::new(ind.id()).unwrap()
+}
+
+/// String read on an in-process [`QueryRecord::Full`] ID-keyed row.
+async fn direct_row_str(
+    record: &QueryRecord,
+    resolver: &TestResolver,
+    table: &str,
+    field: &str,
+) -> Option<String> {
+    let id = direct_field_id(resolver, table, field).await;
     match record {
-        record @ QueryRecord::Direct(_) => record,
-        other => panic!("in-process results must be local Direct rows (design §C), got {other:?}"),
+        QueryRecord::Full(DVal::Map(map), _) => map.get(&id).map(|dv| match dv {
+            DVal::String(s) => s.clone(),
+            other => panic!("field '{field}' is not a string, got {other:?}"),
+        }),
+        other => panic!("in-process results must be ID-keyed Full rows (design §C), got {other:?}"),
     }
 }
 
-/// Named string read on a local [`QueryRecord::Direct`] row.
-fn direct_row_str<'a>(record: &'a QueryRecord, field: &str) -> Option<&'a str> {
-    direct_row(record).get_value_str(field)
-}
-
-/// Named integer read on a local [`QueryRecord::Direct`] row.
-fn direct_row_i64(record: &QueryRecord, field: &str) -> Option<i64> {
-    direct_row(record).get_value_i64(field)
+/// Integer read on an in-process [`QueryRecord::Full`] ID-keyed row.
+async fn direct_row_i64(
+    record: &QueryRecord,
+    resolver: &TestResolver,
+    table: &str,
+    field: &str,
+) -> Option<i64> {
+    let id = direct_field_id(resolver, table, field).await;
+    match record {
+        QueryRecord::Full(DVal::Map(map), _) => match map.get(&id) {
+            Some(DVal::Int(v)) => Some(*v),
+            Some(other) => panic!("field '{field}' is not an i64, got {other:?}"),
+            None => None,
+        },
+        other => panic!("in-process results must be ID-keyed Full rows (design §C), got {other:?}"),
+    }
 }
 
 // ============================================================================
@@ -122,7 +144,10 @@ async fn insert_value_with_query_ref_resolves_to_real_value() {
         &*users_scope,
     )
     .unwrap();
-    let seed_req = seed.build();
+    let seed_req = {
+        seed.scopes([wire_scope.clone()]);
+        seed.build()
+    };
     execute_batch(&seed_req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -182,7 +207,7 @@ async fn insert_value_with_query_ref_resolves_to_real_value() {
     let rows = &resp.results[&OpSlot(check.slot())].records;
     assert_eq!(rows.len(), 1);
     assert_eq!(
-        direct_row_str(&rows[0], "owner"),
+        direct_row_str(&rows[0], &resolver, "orders", "owner").await,
         Some("Alice"),
         "the $query ref inside the INSERT value must resolve to the REAL \
          value it points to, not be stored as the literal marker map"
@@ -213,7 +238,10 @@ async fn update_set_value_with_query_ref_resolves_to_real_value() {
         &*users_scope,
     )
     .unwrap();
-    let seed_req = seed.build();
+    let seed_req = {
+        seed.scopes([wire_scope.clone()]);
+        seed.build()
+    };
     execute_batch(&seed_req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -273,7 +301,7 @@ async fn update_set_value_with_query_ref_resolves_to_real_value() {
     let rows = &resp.results[&OpSlot(check.slot())].records;
     assert_eq!(rows.len(), 1);
     assert_eq!(
-        direct_row_str(&rows[0], "name"),
+        direct_row_str(&rows[0], &resolver, "users", "name").await,
         Some("Bob"),
         "UPDATE's `set` document must resolve an embedded $query ref to the \
          real value, not store the literal marker map"
@@ -301,7 +329,10 @@ async fn upsert_value_with_query_ref_resolves_to_real_value() {
         &*users_scope,
     )
     .unwrap();
-    let seed_req = seed.build();
+    let seed_req = {
+        seed.scopes([wire_scope.clone()]);
+        seed.build()
+    };
     execute_batch(&seed_req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
@@ -352,7 +383,7 @@ async fn upsert_value_with_query_ref_resolves_to_real_value() {
     let rows = &resp.results[&OpSlot(check.slot())].records;
     assert_eq!(rows.len(), 1);
     assert_eq!(
-        direct_row_str(&rows[0], "owner"),
+        direct_row_str(&rows[0], &resolver, "orders", "owner").await,
         Some("Carol"),
         "SET(upsert)'s `value` must resolve an embedded $query ref to the \
          real value, not store the literal marker map"
@@ -407,7 +438,7 @@ async fn insert_value_with_fn_call_literal_arg_resolves() {
     let rows = &resp.results[&OpSlot(check.slot())].records;
     assert_eq!(rows.len(), 1);
     assert_eq!(
-        direct_row_str(&rows[0], "name_norm"),
+        direct_row_str(&rows[0], &resolver, "users", "name_norm").await,
         Some("eve"),
         "the $fn marker inside the INSERT value must resolve to the REAL \
          computed value, not be stored as the literal marker map"

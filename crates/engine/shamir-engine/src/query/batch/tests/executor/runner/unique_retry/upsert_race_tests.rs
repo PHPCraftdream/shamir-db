@@ -23,7 +23,7 @@ use crate::tx::commit::{PreVisibilityPublishHook, TEST_PRE_VISIBILITY_PUBLISH_HO
 use super::fixtures::{
     assert_all_ok, assert_inserted_ids_strict, assert_present_ids_equal,
     assert_upsert_new_key_results, assert_upsert_update_results, insert_on_conflict, make_repo,
-    race, row_count, upsert,
+    race, row_count, table_scope, upsert,
 };
 
 /// Two concurrent upserts of the same NEW key: both take the insert branch
@@ -43,7 +43,8 @@ async fn two_upsert_writers_same_new_key_settle_to_one_row() {
     let outs = race(repo.clone(), reqs).await;
     guard.mark("race-settled");
     assert_present_ids_equal(&outs, "upsert new-key race");
-    assert_upsert_new_key_results(&outs, "upsert new-key race", "name", "k", &[1, 2]);
+    let scope = table_scope(&repo, "users", &["name", "score"]).await;
+    assert_upsert_new_key_results(&outs, "upsert new-key race", "name", "k", &scope, &[1, 2]);
     let count = row_count(&repo, "users").await;
     guard.note("row-count", format!("{count}"));
     assert_eq!(count, 1);
@@ -127,7 +128,8 @@ async fn stale_snapshot_retry_waits_for_committed_target_then_merges() {
     publish_hook.resume.notify_one();
     winner.await.unwrap().unwrap();
     let loser_out = loser.await.unwrap().unwrap();
-    assert_upsert_update_results(&[Ok(loser_out)], "stale-snapshot retry merge", &[2]);
+    let scope = table_scope(&repo, "users", &["name", "score"]).await;
+    assert_upsert_update_results(&[Ok(loser_out)], "stale-snapshot retry merge", &scope, &[2]);
     // 2 initial writer begins + exactly ONE retry begin = 3: the retry
     // ran once after visibility, it did not loop further.
     assert_eq!(
@@ -153,7 +155,8 @@ async fn eight_upsert_writers_same_new_key_settle_to_one_row() {
     guard.mark("race-settled");
     assert_present_ids_equal(&outs, "8-writer upsert race");
     let allowed: Vec<i64> = (0..8).collect();
-    assert_upsert_new_key_results(&outs, "8-writer upsert race", "name", "k", &allowed);
+    let scope = table_scope(&repo, "users", &["name", "score"]).await;
+    assert_upsert_new_key_results(&outs, "8-writer upsert race", "name", "k", &scope, &allowed);
     let count = row_count(&repo, "users").await;
     guard.note("row-count", format!("{count}"));
     assert_eq!(count, 1);
@@ -207,7 +210,8 @@ async fn upsert_existing_key_race_preserves_single_row() {
     ];
     let outs = race(repo.clone(), reqs).await;
     guard.mark("race-settled");
-    assert_upsert_update_results(&outs, "upsert existing-key race", &[1, 2]);
+    let scope = table_scope(&repo, "users", &["name", "score"]).await;
+    assert_upsert_update_results(&outs, "upsert existing-key race", &scope, &[1, 2]);
     let count = row_count(&repo, "users").await;
     guard.note("row-count", format!("{count}"));
     assert_eq!(count, 1);

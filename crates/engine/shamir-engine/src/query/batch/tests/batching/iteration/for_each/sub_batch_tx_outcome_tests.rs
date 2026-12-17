@@ -214,7 +214,8 @@ async fn transactional_sub_batch_aborted_commit_fails_the_container_not_empty_su
     match &err {
         crate::query::batch::BatchError::QueryError { message, .. } => {
             assert!(
-                message.contains("abort code tx_conflict"),
+                // The abort's numeric classification (10) stays in the text.
+                message.contains("abort code 10"),
                 "the abort cause must stay in the message, got: {message}"
             );
         }

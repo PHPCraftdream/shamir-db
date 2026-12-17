@@ -57,14 +57,22 @@ fn q(table: &str, scope: &Rc<dyn FieldResolver>) -> Query {
     Query::from(table).with_scope(Rc::clone(scope))
 }
 
-/// Named string read on a LOCAL [`QueryRecord::Direct`] row (design §C,
-/// `field-id-wire.md`: the engine keeps ID-native rows navigable until all
-/// refs finish and only chooses the row BIN at the final wire projection,
-/// so in-process results are never `QueryRecord::IdBytes`).
-fn direct_row_str<'a>(record: &'a QueryRecord, field: &str) -> Option<&'a str> {
+/// String read of `field` on an in-process ID-keyed [`QueryRecord::Full`]
+/// row (design §C: rows stay ID-native in-process; `scope` resolves the
+/// published [`FieldId`] for the spelling).
+fn direct_row_str(record: &QueryRecord, scope: &dyn FieldResolver, field: &str) -> Option<String> {
+    let id = scope
+        .field(field)
+        .unwrap_or_else(|_| panic!("field '{field}' must resolve in the test scope"));
     match record {
-        QueryRecord::Direct(_) => record.get_value_str(field),
-        other => panic!("in-process results must be local Direct rows (design §C), got {other:?}"),
+        QueryRecord::Full(shamir_query_types::write::DVal::Map(map), _) => match map.get(&id) {
+            Some(shamir_query_types::write::DVal::String(s)) => Some(s.clone()),
+            Some(other) => panic!("field '{field}' is not a string, got {other:?}"),
+            None => None,
+        },
+        other => panic!(
+            "in-process results must be ID-keyed Full rows (design §C), got {other:?}"
+        ),
     }
 }
 
@@ -231,7 +239,7 @@ async fn rls_read_returns_only_matching_rows() {
     );
     let names: Vec<String> = records
         .iter()
-        .filter_map(|r| direct_row_str(r, "name").map(str::to_owned))
+        .filter_map(|r| direct_row_str(r, &*scope, "name"))
         .collect();
     assert!(names.iter().any(|name| name == "Alice"), "Alice is active");
     assert!(names.iter().any(|name| name == "Carol"), "Carol is active");
@@ -337,8 +345,8 @@ async fn rls_delete_only_removes_matching_rows() {
         "only the inactive row should remain after RLS-scoped delete"
     );
     assert_eq!(
-        direct_row_str(&remaining[0], "name"),
-        Some("Bob"),
+        direct_row_str(&remaining[0], &*scope, "name"),
+        Some("Bob".to_string()),
         "the surviving row must be the inactive one"
     );
 }
@@ -491,7 +499,7 @@ async fn rls_update_only_affects_matching_rows() {
     let bob = &verify_resp.results[&OpSlot(0)].records;
     assert_eq!(bob.len(), 1, "Bob should still exist");
     assert!(
-        direct_row_str(&bob[0], "tag").is_none(),
+        direct_row_str(&bob[0], &*scope, "tag").is_none(),
         "Bob should NOT have the 'tag' field — Update was RLS-restricted to active rows"
     );
 }
