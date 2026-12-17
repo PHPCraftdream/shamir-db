@@ -154,7 +154,6 @@ fn happy_path_full_round_trip() {
         resumption_expires_at_ns: None,
         rotation_in_progress: None,
         kdf_upgrade_required: None,
-        dictionaries: Vec::new(),
     };
     let success = client
         .process_auth_ok(&auth_ok_client, &derived, &am_client, |_pin| {
@@ -596,7 +595,6 @@ fn tofu_first_connect_invokes_pin_callback() {
         resumption_expires_at_ns: None,
         rotation_in_progress: None,
         kdf_upgrade_required: None,
-        dictionaries: Vec::new(),
     };
 
     let mut tofu_fired = false;
@@ -682,7 +680,6 @@ fn tampered_identity_sig_aborts_client() {
         resumption_expires_at_ns: None,
         rotation_in_progress: None,
         kdf_upgrade_required: None,
-        dictionaries: Vec::new(),
     };
 
     let result = client.process_auth_ok(&server_auth_ok, &derived, &am_client, |_| {});
