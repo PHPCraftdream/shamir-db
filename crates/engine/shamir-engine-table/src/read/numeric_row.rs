@@ -9,8 +9,10 @@
 //! on a full in-process cutover).
 
 use shamir_collections::TMap;
+use shamir_engine_query::query::filter::eval_context::FilterContext;
 use shamir_query_types::batch::ResultEncoding;
-use shamir_query_types::read::{FieldId, FieldTarget, OutputSlot, QueryRecord, SelectItem};
+use shamir_query_types::read::group_by::GroupBy;
+use shamir_query_types::read::{FieldId, FieldTarget, OutputSlot, QueryRecord, Select, SelectItem};
 use shamir_query_types::write::DVal;
 use shamir_storage::error::{DbError, DbResult};
 use shamir_types::core::interner::Interner;
@@ -163,4 +165,154 @@ pub(crate) fn field_projection_row(
         slots.get_or_insert_with(new_map).insert(*alias, value);
     }
     Ok(slots.map(|slots| QueryRecord::Projection(slots, Some(id))))
+}
+
+/// Registered spelling of a field id, resolving transaction-overlay ids
+/// (`>= OVERLAY_ID_BASE`) through the overlay dictionary.
+fn overlay_spelling(
+    interner: &Interner,
+    overlay: Option<&shamir_collections::TFxMap<u64, String>>,
+    id: u64,
+) -> Option<String> {
+    if id >= shamir_tx::OVERLAY_ID_BASE {
+        return overlay.and_then(|o| o.get(&id).cloned());
+    }
+    interner
+        .get_str(&shamir_types::core::interner::InternerKey::new(id))
+        .map(|spelling| spelling.to_string())
+}
+
+fn overlay_last_spelling(
+    interner: &Interner,
+    overlay: Option<&shamir_collections::TFxMap<u64, String>>,
+    path: &shamir_query_types::read::IdPath,
+) -> DbResult<String> {
+    path.segments()
+        .last()
+        .and_then(|&id| overlay_spelling(interner, overlay, id.get()))
+        .ok_or_else(|| DbError::Validation("field_not_registered".into()))
+}
+
+/// Slot → label map for the numeric projection of one query: the derived
+/// output labels of the select items (built by the same [`SelectProjection`]
+/// the local paths project with, so labels match the name-keyed row maps
+/// exactly) plus the GROUP BY key slots and their labels.
+struct NumericRowKeys {
+    slots: TMap<OutputSlot, String>,
+    group_slots: Vec<(OutputSlot, String)>,
+    all: bool,
+}
+
+fn numeric_row_keys(
+    select: &Select,
+    group_by: Option<&GroupBy>,
+    interner: &Interner,
+    ctx: &FilterContext<'_>,
+) -> DbResult<NumericRowKeys> {
+    let proj = shamir_engine_query::query::read::exec::SelectProjection::new_with_context(
+        select,
+        interner,
+        ctx.scalars.clone(),
+        Some(ctx),
+    )?;
+    let mut slots: TMap<OutputSlot, String> = new_map();
+    for (slot, label) in proj.output_keys() {
+        slots.insert(OutputSlot(*slot), label.clone());
+    }
+    let mut group_slots = Vec::new();
+    if let Some(group_by) = group_by {
+        for (slot, path) in group_by.output_slots.iter().zip(&group_by.fields) {
+            let label = overlay_last_spelling(interner, ctx.interner_overlay.as_deref(), path)?;
+            group_slots.push((*slot, label));
+        }
+    }
+    Ok(NumericRowKeys {
+        slots,
+        group_slots,
+        all: crate::read::execution::dispatch::is_select_all(select),
+    })
+}
+
+/// Convert one name-keyed projected `QueryValue` into its numeric row under
+/// the [`RowContract::Numeric`] contract: a slot-keyed `Projection` for
+/// label-matched maps (select outputs are slot-keyed projections, not
+/// document fields — aggregate/group labels never go through the interner),
+/// a `Full`/`Result` row for SELECT * / scalar rows. A label absent on the
+/// row leaves its slot absent (§14).
+fn numeric_qv_row(
+    qv: &QueryValue,
+    keys: &NumericRowKeys,
+    id: Option<RecordId>,
+    interner: &Interner,
+    overlay: Option<&shamir_collections::TFxMap<u64, String>>,
+) -> DbResult<QueryRecord> {
+    let QueryValue::Map(map) = qv else {
+        return typed_row(query_value_to_dval(qv, interner)?, id);
+    };
+    if keys.all {
+        return typed_row(query_value_to_dval(qv, interner)?, id);
+    }
+    let mut slots: TMap<OutputSlot, DVal> = new_map();
+    for (slot, label) in &keys.slots {
+        if let Some(value) = map.get(label) {
+            slots.insert(*slot, query_value_to_dval(value, interner)?);
+        }
+    }
+    for (slot, label) in &keys.group_slots {
+        if let Some(value) = map.get(label) {
+            slots
+                .entry(*slot)
+                .or_insert(query_value_to_dval(value, interner)?);
+        }
+    }
+    Ok(QueryRecord::Projection(slots, id))
+}
+
+/// Convert a batch of projected `QueryValue` rows to the contract's row
+/// shape. `LocalDirect` keeps the name-keyed `Direct` rows; `Numeric`
+/// emits the typed rows, carrying `ids[i]` in the row carrier when `ids`
+/// aligns 1:1 with the projected rows (1:1 = no collapse: no aggregates,
+/// GROUP BY or DISTINCT on the producing path).
+pub(crate) fn records_from_qvs(
+    qvs: Vec<QueryValue>,
+    contract: RowContract,
+    select: &Select,
+    group_by: Option<&GroupBy>,
+    ids: &[RecordId],
+    interner: &Interner,
+    ctx: &FilterContext<'_>,
+) -> DbResult<Vec<QueryRecord>> {
+    let RowContract::Numeric(_) = contract else {
+        return Ok(qvs.into_iter().map(QueryRecord::Direct).collect());
+    };
+    let aligned = ids.len() == qvs.len()
+        && group_by.is_none()
+        && !select.distinct
+        && !shamir_engine_query::query::read::exec::has_aggregates(select);
+    let keys = numeric_row_keys(select, group_by, interner, ctx)?;
+    let overlay = ctx.interner_overlay.as_deref();
+    qvs.iter()
+        .enumerate()
+        .map(|(index, qv)| {
+            let id = if aligned { Some(ids[index]) } else { None };
+            numeric_qv_row(qv, &keys, id, interner, overlay)
+        })
+        .collect()
+}
+
+/// One HISTORY temporal row under the read contract: the version-timeline
+/// metadata (`_version` / `_ts`) has no output slot, so under the numeric
+/// contract only the declared select slots are emitted.
+pub(crate) fn numeric_history_row(
+    qv: QueryValue,
+    contract: RowContract,
+    select: &Select,
+    interner: &Interner,
+    ctx: &FilterContext<'_>,
+) -> DbResult<QueryRecord> {
+    let RowContract::Numeric(_) = contract else {
+        return Ok(QueryRecord::Direct(qv));
+    };
+    let keys = numeric_row_keys(select, None, interner, ctx)?;
+    numeric_qv_row(&qv, &keys, None, interner, ctx.interner_overlay.as_deref())
 }

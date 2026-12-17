@@ -165,7 +165,7 @@ fn select_with_unregistered_field() -> Select {
 #[test]
 fn rv_types_2eb39dfd_label_derivation_refuses_unregistered_field_id() {
     let interner = Interner::new();
-    let err = select_output_keys(&select_with_unregistered_field(), &interner)
+    let err = select_output_keys(&select_with_unregistered_field(), &interner, None)
         .expect_err("unregistered field id must refuse label derivation");
     assert!(matches!(err, DbError::Validation(code) if code.contains("field_not_registered")));
 }
@@ -177,7 +177,7 @@ fn rv_types_2eb39dfd_label_derivation_keys_registered_field_by_slot() {
     interner
         .touch_ind("value")
         .expect("register test field spelling");
-    let keys = select_output_keys(&select_with_registered_value(), &interner)
+    let keys = select_output_keys(&select_with_registered_value(), &interner, None)
         .expect("registered field id derives its label");
     assert_eq!(keys.get(&0u64).map(String::as_str), Some("value"));
 }

@@ -18,6 +18,7 @@ use shamir_types::core::interner::Interner;
 use shamir_types::types::record_id::RecordId;
 
 use crate::read::execution::dispatch::{collect_versions, DynBatchStream};
+use crate::read::numeric_row::RowContract;
 
 impl TableManager {
     /// Collecting path: streams batches, accumulates what's needed, then applies
@@ -37,6 +38,7 @@ impl TableManager {
         batch_size: usize,
         start: Instant,
         tx: Option<&shamir_tx::TxContext>,
+        contract: RowContract,
     ) -> DbResult<QueryResult> {
         // Use bytes-level pre-filter when a compiled filter is present: rows
         // that definitely don't match are skipped before full InnerValue decode.
@@ -55,7 +57,10 @@ impl TableManager {
             Box::pin(self.list_stream(batch_size))
         };
 
-        Box::pin(self.read_collecting_from(query, ctx, interner, filter_cb, stream, start)).await
+        Box::pin(
+            self.read_collecting_from(query, ctx, interner, filter_cb, stream, start, contract),
+        )
+        .await
     }
 
     pub(in crate::read) async fn read_collecting_from(
@@ -66,6 +71,7 @@ impl TableManager {
         filter_cb: Option<&FilterNode>,
         mut stream: DynBatchStream<'_>,
         start: Instant,
+        contract: RowContract,
     ) -> DbResult<QueryResult> {
         let has_group_by = query.group_by.is_some();
         let has_agg = exec::has_aggregates(&query.select);
@@ -441,10 +447,25 @@ impl TableManager {
                 exec::apply_pagination(qv_result, &query.pagination, query.count_total)
             }
         };
-        let final_records: Vec<shamir_engine_query::query::read::QueryRecord> = paged
-            .into_iter()
-            .map(shamir_engine_query::query::read::QueryRecord::Direct)
-            .collect();
+        let mut final_records: Vec<shamir_engine_query::query::read::QueryRecord> = Vec::new();
+        if let RowContract::Numeric(_) = contract {
+            let ids: Vec<RecordId> = std::mem::take(&mut paged_ids);
+            final_records = crate::read::numeric_row::records_from_qvs(
+                paged,
+                contract,
+                &query.select,
+                query.group_by.as_ref(),
+                &ids,
+                interner,
+                ctx,
+            )?;
+            paged_ids = ids;
+        } else {
+            final_records = paged
+                .into_iter()
+                .map(shamir_engine_query::query::read::QueryRecord::Direct)
+                .collect();
+        }
 
         if !needs_raw {
             if let Some(meter) = ctx

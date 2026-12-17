@@ -27,6 +27,7 @@ use crate::read::dispatch::explain::{
     apply_select_value_bytes, try_project_page_only, try_project_page_only_bytes,
 };
 use crate::read::execution::dispatch::{collect_versions, versions_from_matched};
+use crate::read::numeric_row::RowContract;
 use crate::table_manager::TableManager;
 
 impl TableManager {
@@ -43,6 +44,7 @@ impl TableManager {
         lower_encoded: Option<&[u8]>,
         upper_encoded: Option<&[u8]>,
         residual: Option<&Filter>,
+        contract: RowContract,
         start: Instant,
     ) -> DbResult<QueryResult> {
         // ── Covering index-only eligibility gate (slice A3) ──────────────────
@@ -185,9 +187,9 @@ impl TableManager {
 
                                     // Pipeline tail: no residual, no group_by, no aggregates,
                                     // no order_by (all excluded by the eligibility guard above).
-                                    if let Some((paged, pagination)) =
-                                        try_project_page_only(query, &matched, interner, ctx)?
-                                    {
+                                    if let Some((paged, pagination)) = try_project_page_only(
+                                        query, &matched, interner, ctx, contract,
+                                    )? {
                                         let records_returned = paged.len() as u64;
                                         return Ok(QueryResult::with_stats(
                                             paged,
@@ -216,7 +218,15 @@ impl TableManager {
                                         query.count_total,
                                     );
                                     let paged: Vec<QueryRecord> =
-                                        paged_qv.into_iter().map(QueryRecord::Direct).collect();
+                                        crate::read::numeric_row::records_from_qvs(
+                                            paged_qv,
+                                            contract,
+                                            &query.select,
+                                            query.group_by.as_ref(),
+                                            &[],
+                                            interner,
+                                            ctx,
+                                        )?;
                                     let records_returned = paged.len() as u64;
                                     return Ok(QueryResult::with_stats(
                                         paged,
@@ -318,7 +328,15 @@ impl TableManager {
 
             let (paged_qv, pagination) =
                 exec::apply_pagination(result_qv, &query.pagination, query.count_total);
-            let paged: Vec<QueryRecord> = paged_qv.into_iter().map(QueryRecord::Direct).collect();
+            let paged: Vec<QueryRecord> = crate::read::numeric_row::records_from_qvs(
+                paged_qv,
+                contract,
+                &query.select,
+                query.group_by.as_ref(),
+                &[],
+                interner,
+                ctx,
+            )?;
             let records_returned = paged.len() as u64;
 
             Ok(QueryResult::with_stats(
@@ -371,6 +389,7 @@ impl TableManager {
                 query,
                 &matched,
                 interner,
+                contract,
                 ctx,
                 self.name(),
                 &mut corrupt,
@@ -409,7 +428,15 @@ impl TableManager {
 
             let (paged_qv, pagination) =
                 exec::apply_pagination(result_qv, &query.pagination, query.count_total);
-            let paged: Vec<QueryRecord> = paged_qv.into_iter().map(QueryRecord::Direct).collect();
+            let paged: Vec<QueryRecord> = crate::read::numeric_row::records_from_qvs(
+                paged_qv,
+                contract,
+                &query.select,
+                query.group_by.as_ref(),
+                &[],
+                interner,
+                ctx,
+            )?;
             let records_returned = paged.len() as u64;
 
             Ok(QueryResult::with_stats(
@@ -444,6 +471,7 @@ impl TableManager {
         take: usize,
         skip: usize,
         direction: shamir_query_types::read::OrderDirection,
+        contract: RowContract,
         start: Instant,
     ) -> DbResult<QueryResult> {
         let want = skip.checked_add(take).ok_or_else(|| {
@@ -496,7 +524,16 @@ impl TableManager {
             &mut corrupt,
         )?;
         let records_returned = result_qv.len() as u64;
-        let result: Vec<QueryRecord> = result_qv.into_iter().map(QueryRecord::Direct).collect();
+        let ids: Vec<RecordId> = matched.iter().map(|(id, _)| *id).collect();
+        let result: Vec<QueryRecord> = crate::read::numeric_row::records_from_qvs(
+            result_qv,
+            contract,
+            &query.select,
+            query.group_by.as_ref(),
+            &ids,
+            interner,
+            ctx,
+        )?;
 
         Ok(QueryResult {
             records: result,
@@ -545,6 +582,7 @@ impl TableManager {
         after_id: Option<&RecordId>,
         limit: usize,
         direction: shamir_query_types::read::OrderDirection,
+        contract: RowContract,
         start: Instant,
     ) -> DbResult<QueryResult> {
         // Audit 1.2: walk the sorted index in value order, dropping the
@@ -686,6 +724,7 @@ impl TableManager {
         index_name: u64,
         lookup_sets: &[Vec<InnerValue>],
         residual: Option<&Filter>,
+        contract: RowContract,
         start: Instant,
     ) -> DbResult<Option<QueryResult>> {
         // 1. Lookup matching RecordIds from index (union across all sets)
@@ -795,8 +834,16 @@ impl TableManager {
 
             let elapsed = start.elapsed();
             let records_returned = records_qv.len() as u64;
-            let records: Vec<QueryRecord> =
-                records_qv.into_iter().map(QueryRecord::Direct).collect();
+            let ids: Vec<RecordId> = matched.iter().map(|(id, _)| *id).collect();
+            let records: Vec<QueryRecord> = crate::read::numeric_row::records_from_qvs(
+                records_qv,
+                contract,
+                &query.select,
+                query.group_by.as_ref(),
+                &ids,
+                interner,
+                ctx,
+            )?;
 
             Ok(Some(
                 QueryResult::with_stats(
@@ -850,6 +897,7 @@ impl TableManager {
                 query,
                 &matched,
                 interner,
+                contract,
                 ctx,
                 self.name(),
                 &mut corrupt,
@@ -897,8 +945,16 @@ impl TableManager {
 
             let elapsed = start.elapsed();
             let records_returned = records_qv.len() as u64;
-            let records: Vec<QueryRecord> =
-                records_qv.into_iter().map(QueryRecord::Direct).collect();
+            let ids: Vec<RecordId> = matched.iter().map(|(id, _)| *id).collect();
+            let records: Vec<QueryRecord> = crate::read::numeric_row::records_from_qvs(
+                records_qv,
+                contract,
+                &query.select,
+                query.group_by.as_ref(),
+                &ids,
+                interner,
+                ctx,
+            )?;
 
             Ok(Some(
                 QueryResult::with_stats(
