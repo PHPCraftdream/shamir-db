@@ -31,6 +31,11 @@ const REGISTERED_HELPER_TARGETS: &[(&str, &str, &str)] = &[
         "serde_bytes",
         "ChangePasswordSecrets",
     ),
+    (
+        "ops::batch::ops::query_entry",
+        "deserialize_strict_after",
+        "QueryEntry",
+    ),
     ("wire::db_message", "serde_bytes", "DbRequest"),
     ("wire::db_message", "record_id_wire", "DbRequest"),
     ("wire::db_message", "deserialize_tx_isolation", "DbRequest"),
