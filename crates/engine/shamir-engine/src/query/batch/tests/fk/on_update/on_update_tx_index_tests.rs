@@ -55,7 +55,7 @@ async fn cascade_and_direct_update_on_same_child_row_both_survive() {
         repo: "default".to_string(),
         registry,
     };
-    let wire_scope = default_repo_scope(&inner.db).await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
 
     let (scope, _) = make_scope(
         &resolver,
