@@ -274,6 +274,56 @@ fn get_record_hand_written_frame_without_scopes_is_refused() {
     );
 }
 
+/// `GET_RECORD_FRAME` plus the mandatory §B.6 `scopes` member naming the
+/// analytics repo — msgpack map(6), same bytes otherwise.
+const GET_RECORD_SCOPED_FRAME: &[u8] = &[
+    0x86, // map(6)
+    0xA2, b'o', b'p', // "op" (fixstr 2)
+    0xAA, b'g', b'e', b't', b'_', b'r', b'e', b'c', b'o', b'r', b'd', // "get_record"
+    0xA2, b'd', b'b', // "db"
+    0xA4, b'm', b'a', b'i', b'n', // "main"
+    0xA4, b'r', b'e', b'p', b'o', // "repo"
+    0xA9, b'a', b'n', b'a', b'l', b'y', b't', b'i', b'c', b's', // "analytics"
+    0xA5, b't', b'a', b'b', b'l', b'e', // "table"
+    0xA6, b'e', b'v', b'e', b'n', b't', b's', // "events"
+    0xA3, b'k', b'e', b'y', // "key"
+    0xC4, 0x10, // bin8, 16 bytes
+    0xAB, 0xAB, 0xAB, 0xAB, 0xAB, 0xAB, 0xAB, 0xAB, // 8
+    0xAB, 0xAB, 0xAB, 0xAB, 0xAB, 0xAB, 0xAB, 0xAB, // 16
+    0xA6, b's', b'c', b'o', b'p', b'e', b's', // "scopes"
+    0x91, // array(1)
+    0x82, // map(2)
+    0xA4, b'r', b'e', b'p', b'o', // "repo"
+    0xA9, b'a', b'n', b'a', b'l', b'y', b't', b'i', b'c', b's', // "analytics"
+    0xAB, // "incarnation" (fixstr 11)
+    b'i', b'n', b'c', b'a', b'r', b'n', b'a', b't', b'i', b'o', b'n', 0xC4,
+    0x10, // bin8, 16 bytes
+    0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, // 8
+    0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, // 16
+];
+
+#[test]
+fn get_record_decodes_from_hand_written_msgpack() {
+    let decoded: DbRequest = rmp_serde::from_slice(GET_RECORD_SCOPED_FRAME)
+        .expect("hand-written get_record frame decodes");
+    match decoded {
+        DbRequest::GetRecord {
+            db,
+            repo,
+            table,
+            key,
+            scopes,
+        } => {
+            assert_eq!(db, "main");
+            assert_eq!(repo, "analytics");
+            assert_eq!(table, "events");
+            assert_eq!(key, test_key(), "the key is a fixed 16-byte msgpack bin");
+            assert_eq!(scopes, analytics_scope(), "the §B.6 scope fence travels");
+        }
+        other => panic!("expected GetRecord, got {other:?}"),
+    }
+}
+
 #[test]
 fn status_decodes_from_hand_written_msgpack() {
     let decoded: DbRequest =
