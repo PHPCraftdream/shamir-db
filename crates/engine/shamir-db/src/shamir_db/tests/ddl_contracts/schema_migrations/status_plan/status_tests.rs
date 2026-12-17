@@ -33,8 +33,8 @@ async fn stage_applied(db: &ShamirDb, name: &str) -> (DatabaseIdentity, [u8; 32]
             identity,
             0,
             metadata.clone(),
+            migration.clone(),
             checksum(&migration),
-            migration,
             false,
             &context(),
         )
@@ -179,8 +179,8 @@ async fn status_with_an_owned_fence_reports_the_in_flight_owner() {
             identity,
             0,
             metadata,
+            migration.clone(),
             checksum(&migration),
-            migration,
             false,
             &context(),
         )
@@ -217,8 +217,8 @@ async fn status_in_doubt_reports_the_pending_operation() {
             identity,
             0,
             metadata.clone(),
+            migration.clone(),
             checksum(&migration),
-            migration,
             false,
             &context(),
         )

@@ -34,8 +34,8 @@ fn schema_migration_journal_round_trips_after_cold_restart() {
                 identity,
                 0,
                 metadata.clone(),
-                checksum(&migration),
                 migration.clone(),
+                checksum(&migration),
                 false,
                 &context(),
             )
@@ -148,8 +148,8 @@ async fn schema_migration_journals_are_partitioned_by_identity_and_recreated_emp
             alpha,
             0,
             metadata.clone(),
+            migration.clone(),
             checksum(&migration),
-            migration,
             false,
             &context(),
         )
@@ -222,8 +222,8 @@ async fn invalid_journal_transitions_leave_history_unchanged() {
             identity,
             0,
             gap.metadata.clone(),
+            gap.clone(),
             checksum(&gap),
-            gap,
             false,
             &context(),
         )
@@ -243,8 +243,8 @@ async fn invalid_journal_transitions_leave_history_unchanged() {
             identity,
             0,
             metadata.clone(),
+            migration.clone(),
             checksum(&migration),
-            migration,
             false,
             &context(),
         )
@@ -454,8 +454,8 @@ async fn persisted_corruption_reports_record_context() {
                 identity,
                 0,
                 migration.metadata.clone(),
+                migration.clone(),
                 checksum(&migration),
-                migration,
                 false,
                 &context(),
             )
@@ -586,8 +586,8 @@ async fn memory_system_store_refuses_durable_journal_operations() {
             identity,
             0,
             migration.metadata.clone(),
+            migration.clone(),
             checksum(&migration),
-            migration,
             false,
             &context(),
         )
@@ -663,8 +663,8 @@ async fn frozen_legacy_journal(dir: &std::path::Path) -> ShamirDb {
             generated,
             0,
             metadata.clone(),
+            migration.clone(),
             checksum(&migration),
-            migration,
             false,
             &context(),
         )

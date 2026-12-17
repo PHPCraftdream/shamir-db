@@ -173,8 +173,8 @@ async fn corrupted_event_scenario() {
             alpha,
             0,
             damaged.metadata.clone(),
+            damaged.clone(),
             checksum(&damaged),
-            damaged,
             false,
             &context(),
         )
@@ -271,8 +271,8 @@ async fn corrupted_event_whole_open_scenario() {
             alpha,
             0,
             damaged.metadata.clone(),
+            damaged.clone(),
             checksum(&damaged),
-            damaged,
             false,
             &context(),
         )

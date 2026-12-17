@@ -342,8 +342,8 @@ fn rename_and_drop_of_an_in_doubt_database_are_refused_and_identity_and_journal_
                     alpha,
                     0,
                     alpha_body.metadata.clone(),
+                    alpha_body.clone(),
                     checksum(&alpha_body),
-                    alpha_body,
                     false,
                     &context(),
                 )

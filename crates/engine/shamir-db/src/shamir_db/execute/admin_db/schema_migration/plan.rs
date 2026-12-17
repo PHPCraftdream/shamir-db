@@ -32,7 +32,7 @@ use crate::query::read::{QueryRecord, QueryResult};
 use crate::shamir_db::system_store::{DatabaseIdentity, MigrationHistory};
 
 use super::super::admin_dispatch::ShamirAdminExecutor;
-use super::super::dictionaries::{live_dictionaries, submissions_repos};
+use super::dictionaries::{live_dictionaries, submissions_repos};
 use super::function_family::admission::{
     is_function_family, preflight_checks, preflight_dependencies, validate_binding_scope,
 };
@@ -178,7 +178,7 @@ fn validate_submissions<'a>(
             message: error.to_string(),
             code: None,
         })?;
-        let recomputed = canonical_body_checksum_with(body, dictionaries).map_err(|error| {
+        let recomputed = canonical_body_checksum_with(&body, dictionaries).map_err(|error| {
             BatchError::QueryError {
                 alias: String::new(),
                 message: error.to_string(),

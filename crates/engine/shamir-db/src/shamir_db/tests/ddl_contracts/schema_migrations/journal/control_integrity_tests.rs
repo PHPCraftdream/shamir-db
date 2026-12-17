@@ -220,8 +220,8 @@ async fn control_integrity_scenario(damage: Damage) {
             alpha,
             0,
             alpha_body.metadata.clone(),
+            alpha_body.clone(),
             checksum(&alpha_body),
-            alpha_body,
             false,
             &context(),
         )
@@ -378,8 +378,8 @@ async fn unattributable_row_scenario(damage: UnattributableDamage) {
             alpha,
             0,
             alpha_body.metadata.clone(),
+            alpha_body.clone(),
             checksum(&alpha_body),
-            alpha_body,
             false,
             &context(),
         )

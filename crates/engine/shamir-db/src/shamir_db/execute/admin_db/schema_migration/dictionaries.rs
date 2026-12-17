@@ -78,7 +78,7 @@ pub(in crate::shamir_db::execute) fn submissions_repos(
     repos.into_iter().map(str::to_owned).collect()
 }
 
-fn collect_op_repo(operation: &SchemaMigrationOp, repos: &mut BTreeSet<&str>) {
+fn collect_op_repo<'a>(operation: &'a SchemaMigrationOp, repos: &mut BTreeSet<&'a str>) {
     match operation {
         SchemaMigrationOp::CreateTable(op) => {
             repos.insert(op.repo.as_str());
@@ -112,7 +112,7 @@ async fn pinned_repo_dictionary(repo_instance: &RepoInstance) -> PinnedFieldDict
         let Some(name) = slot.get() else {
             continue;
         };
-        let Ok(field_id) = FieldId::new(id as u64) else {
+        let Some(field_id) = FieldId::new(id as u64) else {
             continue;
         };
         if pinned.insert(field_id, name).is_err() {

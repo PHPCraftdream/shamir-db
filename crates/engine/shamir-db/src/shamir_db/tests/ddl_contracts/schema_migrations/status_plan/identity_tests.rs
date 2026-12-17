@@ -137,8 +137,8 @@ fn database_identity_survives_cold_restart_and_rename() {
                 identity,
                 0,
                 metadata.clone(),
-                checksum(&migration),
                 migration.clone(),
+                checksum(&migration),
                 false,
                 &context(),
             )

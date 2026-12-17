@@ -80,8 +80,8 @@ async fn run_plan(
             },
             migrations: vec![SchemaMigrationSubmission::new(
                 migration,
-                checksum(migration),
-            )],
+                )],
+            checksum(migration),
         }),
     );
     let request = b.to_request_via_msgpack().unwrap();
@@ -168,8 +168,8 @@ async fn unknown_journal_record_version_scenario() {
         identity,
         0,
         metadata.clone(),
-        checksum(&migration),
         migration.clone(),
+        checksum(&migration),
         false,
         &context(),
     ))

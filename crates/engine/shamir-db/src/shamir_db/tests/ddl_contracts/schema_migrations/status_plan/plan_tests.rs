@@ -43,8 +43,8 @@ async fn acquire_first(
             identity,
             0,
             migration.metadata.clone(),
-            checksum(migration),
             migration.clone(),
+            checksum(migration),
             false,
             &context(),
         )
@@ -521,7 +521,7 @@ async fn plan_refuses_while_a_migration_is_in_flight_or_in_doubt() {
         .append_schema_migration_event(
             identity,
             generation,
-            metadata,
+            migration.metadata.clone(),
             digest,
             SchemaMigrationStep {
                 kind: JournalEventKind::OperationIntent,

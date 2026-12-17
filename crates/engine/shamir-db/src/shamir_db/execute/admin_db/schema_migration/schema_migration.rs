@@ -25,7 +25,7 @@ use crate::query::read::{QueryRecord, QueryResult};
 use crate::shamir_db::system_store::{DatabaseIdentity, JournalEventKind, MigrationHistory};
 
 use super::super::admin_dispatch::ShamirAdminExecutor;
-use super::super::dictionaries::body_dictionaries;
+use super::dictionaries::body_dictionaries;
 use super::plan::map_store_error;
 
 impl ShamirAdminExecutor {
