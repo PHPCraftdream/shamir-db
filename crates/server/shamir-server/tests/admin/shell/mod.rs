@@ -15,6 +15,8 @@
 mod harness;
 #[path = "core/interactive.rs"]
 mod interactive;
+#[path = "core/ktav_edit.rs"]
+pub(crate) mod ktav_edit;
 #[path = "core/output.rs"]
 mod output;
 #[path = "core/runtime.rs"]

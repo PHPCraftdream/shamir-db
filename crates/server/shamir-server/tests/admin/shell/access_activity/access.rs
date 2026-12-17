@@ -211,8 +211,11 @@ fn group_tree_db_filter_does_not_narrow_permission() {
 
     // The restricted profile replaces admin credentials; both probes run on
     // the SAME server as the admin controls below.
-    let restricted = scram_profile(fixture, "tls-tcp", &fixture.tls_addr.to_string())
-        .replace("username: admin\n", &format!("username: {SHELL_USER}\n"));
+    let restricted = super::ktav_edit::set_string(
+        &scram_profile(fixture, "tls-tcp", &fixture.tls_addr.to_string()),
+        "username",
+        SHELL_USER,
+    );
     overwrite_profile(fixture, &restricted);
     for args in [
         &["group", "tree"][..],

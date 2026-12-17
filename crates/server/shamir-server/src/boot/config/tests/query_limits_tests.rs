@@ -5,6 +5,7 @@
 //! resolve to `shamir_tunables::instance_defaults::CONN_MAX_IN_FLIGHT`.
 
 use crate::config::{Config, ConfigError};
+use crate::tests::boot::config::ktav_edit::insert_value;
 
 const EXAMPLE: &str = include_str!("../../../../../../../deploy/server.example.ktav");
 
@@ -38,17 +39,10 @@ fn omitted_field_resolves_to_conn_max_in_flight() {
 /// A nonzero explicit value in the file is accepted and kept verbatim.
 #[test]
 fn explicit_nonzero_field_is_accepted() {
-    let newline = if EXAMPLE.contains("\r\n") {
-        "\r\n"
-    } else {
-        "\n"
-    };
-    let text = EXAMPLE.replacen(
-        &format!("query_limits: {{{newline}"),
-        &format!(
-            "query_limits: {{{newline}        max_in_flight_requests_per_session: 17{newline}"
-        ),
-        1,
+    let text = insert_value(
+        EXAMPLE,
+        "security.query_limits.max_in_flight_requests_per_session",
+        &ktav::Value::Integer("17".into()),
     );
     assert_ne!(text, EXAMPLE, "injection point must exist in the example");
     let cfg: Config = ktav::from_str(&text).unwrap();

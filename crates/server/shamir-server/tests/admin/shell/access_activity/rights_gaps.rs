@@ -266,8 +266,11 @@ fn ordinary_user_is_denied_every_rights_view() {
     let fixture = &secure.shell;
     seed_catalogue(fixture);
     let user_password = seed_shell_user(fixture);
-    let restricted = scram_profile(fixture, "tls-tcp", &fixture.tls_addr.to_string())
-        .replace("username: admin\n", &format!("username: {SHELL_USER}\n"));
+    let restricted = super::ktav_edit::set_string(
+        &scram_profile(fixture, "tls-tcp", &fixture.tls_addr.to_string()),
+        "username",
+        SHELL_USER,
+    );
     overwrite_profile(fixture, &restricted);
 
     for (args, command_part) in [

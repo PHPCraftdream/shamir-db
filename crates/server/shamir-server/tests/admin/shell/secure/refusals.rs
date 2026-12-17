@@ -106,8 +106,8 @@ fn shell_secure_transport_refusals() {
         profile_text(transport, address, sni, Some(DB_NAME))
     };
     let write = |transport: &str, address: &str| {
-        let text = profile(transport, address)
-            .replace("pin: <PIN>\n", &format!("pin: {}\n", fixture.pin_hex()));
+        let text =
+            super::ktav_edit::set_string(&profile(transport, address), "pin", &fixture.pin_hex());
         overwrite_profile(fixture, &text);
     };
     let loopback = fixture.tls_addr.to_string();
@@ -192,7 +192,7 @@ fn shell_secure_transport_refusals() {
     let wss = secure.wss_addr.to_string();
     overwrite_profile(
         fixture,
-        &profile("native-wss", &wss).replace("pin: <PIN>\n", ""),
+        &super::ktav_edit::remove_setting(&profile("native-wss", &wss), "pin"),
     );
     policy_probe(
         fixture,
@@ -202,7 +202,7 @@ fn shell_secure_transport_refusals() {
         ("missing_pin", MISSING_PIN),
     );
     let wrong_pin = if fixture.pin == [0; 32] { "ab" } else { "00" }.repeat(32);
-    let text = profile("wss", &wss).replace("pin: <PIN>\n", &format!("pin: {wrong_pin}\n"));
+    let text = super::ktav_edit::set_string(&profile("wss", &wss), "pin", &wrong_pin);
     overwrite_profile(fixture, &text);
     policy_probe(
         fixture,

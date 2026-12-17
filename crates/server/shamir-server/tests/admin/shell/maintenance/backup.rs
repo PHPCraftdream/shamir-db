@@ -122,13 +122,16 @@ fn use_admin_profile(fixture: &ShellFixture) {
 /// Point a follower's profile at the bootstrap admin over TLS-TCP on the
 /// launcher-created [`DEFAULT_DB`].
 fn use_default_profile(fixture: &ShellFixture) {
-    let text = profile_text(
-        "tls-tcp",
-        &fixture.tls_addr.to_string(),
-        Some("localhost"),
-        Some(DEFAULT_DB),
-    )
-    .replace("pin: <PIN>\n", &format!("pin: {}\n", fixture.pin_hex()));
+    let text = super::ktav_edit::set_string(
+        &profile_text(
+            "tls-tcp",
+            &fixture.tls_addr.to_string(),
+            Some("localhost"),
+            Some(DEFAULT_DB),
+        ),
+        "pin",
+        &fixture.pin_hex(),
+    );
     overwrite_profile(fixture, &text);
 }
 

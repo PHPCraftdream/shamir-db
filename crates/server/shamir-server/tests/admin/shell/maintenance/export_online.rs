@@ -672,7 +672,7 @@ fn batch_status_cancel_are_session_only_refusals() {
         let relay = Relay::start(&fixture, fixture.tls_addr);
         overwrite_profile(
             &fixture,
-            &profile.replace(&fixture.tls_addr.to_string(), &relay.addr.to_string()),
+            &super::ktav_edit::set_string(&profile, "address", &relay.addr.to_string()),
         );
         let run = run_shell(&fixture, args);
         assert_export_guide_examples(&fixture);
@@ -750,8 +750,11 @@ fn export_start_non_superuser_is_refused_by_the_privilege_preflight() {
     let fixture = boot_export("export_start_non_superuser_is_refused_by_the_privilege_preflight");
     seed_catalogue(&fixture);
     let restricted_password = seed_shell_user(&fixture);
-    let restricted = scram_profile(&fixture, "tls-tcp", &fixture.tls_addr.to_string())
-        .replace("username: admin\n", &format!("username: {SHELL_USER}\n"));
+    let restricted = super::ktav_edit::set_string(
+        &scram_profile(&fixture, "tls-tcp", &fixture.tls_addr.to_string()),
+        "username",
+        SHELL_USER,
+    );
     overwrite_profile(&fixture, &restricted);
     fixture
         .guard
