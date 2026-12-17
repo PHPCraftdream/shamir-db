@@ -216,5 +216,18 @@ pub(crate) fn guest_code_spelling(code: WireFaultCode) -> &'static str {
         WireFaultCode::ConflictingBinding => "conflicting_binding",
         WireFaultCode::MissingBinding => "missing_binding",
         WireFaultCode::AmbiguousOutput => "ambiguous_output",
+        WireFaultCode::WalDurability => "wal_durability",
+        WireFaultCode::TxConflict => "tx_conflict",
+        WireFaultCode::VersionConflict => "version_conflict",
+        WireFaultCode::WalRequiresReopen => "wal_requires_reopen",
+        WireFaultCode::WalOutcomeUnknown => "wal_outcome_unknown",
+        WireFaultCode::WalRetentionExceeded => "wal_retention_exceeded",
+        WireFaultCode::CommitAdmissionRefused => "commit_admission_refused",
+        WireFaultCode::Cancelled => "cancelled",
+        WireFaultCode::MigrationFrozen => "migration_frozen",
+        WireFaultCode::CallInTxNotSupported => "call_in_tx_not_supported",
+        WireFaultCode::UnboundParam => "unbound_param",
+        WireFaultCode::TxExpired => "tx_expired",
+        WireFaultCode::SkipAborted => "skip_aborted",
     }
 }

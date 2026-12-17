@@ -51,7 +51,7 @@ impl FieldNames {
     pub fn field(&self, name: &str) -> Option<FieldId> {
         self.id_to_name
             .iter()
-            .find(|(_, existing)| existing == name)
+            .find(|(_, existing)| existing.as_str() == name)
             .map(|(id, _)| *id)
     }
 

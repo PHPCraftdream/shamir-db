@@ -45,7 +45,10 @@ pub fn named_row(
         QueryRecord::Direct(value) => {
             // Name-keyed Direct rows pass through unchanged (generic read
             // path rows keep their named representation).
-            Ok(value.clone())
+            match value {
+                QueryValue::Map(map) => Ok(map.clone()),
+                _ => Err(DictError::NotNamedValue("Direct(non-map)")),
+            }
         }
         _ => {
             let kind = match record {

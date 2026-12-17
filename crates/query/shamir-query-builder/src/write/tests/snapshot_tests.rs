@@ -53,10 +53,10 @@ fn decode_refuses_malformed_shapes() {
     // Trailing bytes.
     let mut trailing = good.clone();
     trailing.push(0x00);
-    assert_eq!(
+    assert!(matches!(
         DictionarySnapshot::decode("main", &trailing),
         Err(SnapshotError::TrailingBytes)
-    );
+    ));
     // Signed member key (negative fixint marker).
     let mut signed = good.clone();
     signed[1] = 0xff;

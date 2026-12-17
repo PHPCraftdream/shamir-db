@@ -31,7 +31,7 @@ fn full_map_row_becomes_name_keyed() {
     let names = dict().reverse();
     let mut row: TMap<FieldId, DVal> = new_map();
     row.insert(fid(1), DVal::Int(7));
-    row.insert(fid(300), DVal::Str("x".to_owned()));
+    row.insert(fid(300), DVal::String("x".to_owned()));
     let record = QueryRecord::Full(DVal::Map(row), None);
     let named = named_row(&record, &names, &labels([])).unwrap();
     assert_eq!(named.get("a"), Some(&QueryValue::Int(7)));
@@ -73,13 +73,13 @@ fn projection_row_uses_supplied_labels() {
     let names = dict().reverse();
     let mut slots: TMap<OutputSlot, DVal> = new_map();
     slots.insert(OutputSlot(0), DVal::Int(1));
-    slots.insert(OutputSlot(1), DVal::Uint(u64::from(i64::MAX) + 1));
+    slots.insert(OutputSlot(1), DVal::Uint(i64::MAX as u64 + 1));
     let record = QueryRecord::Projection(slots, None);
     let named = named_row(&record, &names, &labels([(0, "total"), (1, "big")])).unwrap();
     assert_eq!(named.get("total"), Some(&QueryValue::Int(1)));
     assert_eq!(
         named.get("big"),
-        Some(&QueryValue::Big((u64::from(i64::MAX) + 1).into()))
+        Some(&QueryValue::Big((i64::MAX as u64 + 1).into()))
     );
     let err = named_row(&record, &names, &labels([(0, "total")])).unwrap_err();
     assert_eq!(err, DictError::UnknownOutputSlot(1));
