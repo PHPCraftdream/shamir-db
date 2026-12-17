@@ -74,7 +74,9 @@ fn table_cell_count(handler: &ShamirDbHandler) -> usize {
 
 fn batch_read_req(table: &str) -> DbRequest {
     let mut batch = Batch::new();
-    batch.query("read", Query::with_repo("main", table));
+    batch
+        .try_query("read", Query::with_repo("main", table))
+        .expect("build batch read query");
     DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "app".to_string(),
@@ -198,11 +200,17 @@ async fn get_record_absent_and_closed_tables_are_never_server_busy_under_saturat
     let session = store.insert(ALICE_SID, alice_session());
     chmod_items_table(&handler, 0o000).await;
     let held = session.try_acquire_request_slot(1).expect("the cap-1 slot");
-    let closed = send(&handler, &session, get_record_req(seeded)).await;
+    let closed = send(&handler, &session, get_record_req(&handler, seeded).await).await;
     let absent = send(
         &handler,
         &session,
-        get_record("app", "main", "absent_items", seeded),
+        get_record(
+            "app",
+            "main",
+            "absent_items",
+            seeded,
+            main_inc(&handler).await,
+        ),
     )
     .await;
     drop(held);

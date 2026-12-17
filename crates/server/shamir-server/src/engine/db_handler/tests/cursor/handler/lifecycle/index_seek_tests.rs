@@ -8,7 +8,7 @@ use shamir_db::access::{principal64, Actor};
 use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
 use shamir_db::engine::table::TableConfig;
 use shamir_db::ShamirDb;
-use shamir_query_types::read::{OrderBy, ReadQuery};
+use shamir_query_types::read::OrderBy;
 
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::doc;
@@ -86,7 +86,7 @@ async fn create_cursor_pins_index_seek_for_eligible_query_not_for_ineligible() {
     let session = alice_session();
 
     // Eligible: no WHERE, single indexed ORDER BY column.
-    let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
+    let query = ordered_query(&handler, &["score"]).await;
     let resp = send(
         &handler,
         &session,
@@ -114,11 +114,12 @@ async fn create_cursor_pins_index_seek_for_eligible_query_not_for_ineligible() {
     // Ineligible: a WHERE clause on the same indexed column disqualifies
     // IndexSeek entirely (try_plan_keyset_seek's shared where.is_some()
     // guard) -- falls through to the existing Keyset chain instead.
-    let mut query_where = ReadQuery::new("items").order_by(OrderBy::asc("score"));
-    query_where.r#where = Some(shamir_query_types::filter::Filter::Gte {
-        field: shamir_query_types::filter::FieldPath::from(vec!["score".to_string()]),
-        value: shamir_query_types::filter::FilterValue::Int(0),
-    });
+    let (where_resolver, _where_scope) = repo_scope(handler.db(), &["score"]).await;
+    let mut query_where = ordered_query(&handler, &["score"]).await;
+    query_where.r#where = Some(
+        shamir_query_builder::filter::gte(where_resolver.as_ref(), "score", 0i64)
+            .expect("build filter"),
+    );
     let resp = send(
         &handler,
         &session,
@@ -137,7 +138,7 @@ async fn create_cursor_pins_index_seek_for_eligible_query_not_for_ineligible() {
     send(&handler, &session, DbRequest::CancelCursor { cursor_id }).await;
 
     // Ineligible: ORDER BY on a column with no sorted index.
-    let query_unindexed = ReadQuery::new("items").order_by(OrderBy::asc("seq"));
+    let query_unindexed = ordered_query(&handler, &["seq"]).await;
     let resp = send(
         &handler,
         &session,
@@ -156,16 +157,21 @@ async fn create_cursor_pins_index_seek_for_eligible_query_not_for_ineligible() {
     send(&handler, &session, DbRequest::CancelCursor { cursor_id }).await;
 
     // Ineligible: multi-column ORDER BY (no composite seek primitive).
-    let mut query_multi = ReadQuery::new("items").order_by(OrderBy::asc("score"));
+    let (multi_resolver, _multi_scope) = repo_scope(handler.db(), &["score", "seq"]).await;
+    let target = |name| {
+        shamir_query_builder::dict::field_target(multi_resolver.as_ref(), name)
+            .expect("field target")
+    };
+    let mut query_multi = ordered_query(&handler, &["score"]).await;
     query_multi.order_by = Some(shamir_query_types::read::OrderBy {
         items: vec![
             shamir_query_types::read::OrderByItem {
-                field: vec!["score".to_string()],
+                field: target("score"),
                 direction: shamir_query_types::read::OrderDirection::Asc,
                 nulls: None,
             },
             shamir_query_types::read::OrderByItem {
-                field: vec!["seq".to_string()],
+                field: target("seq"),
                 direction: shamir_query_types::read::OrderDirection::Asc,
                 nulls: None,
             },
@@ -206,7 +212,7 @@ async fn index_seek_falls_back_to_offset_on_concurrent_write_and_stays_there() {
     let handler = build_handler_with_sorted_index_scores(&scores, CursorLimitsCap::UNLIMITED).await;
     let session = alice_session();
 
-    let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
+    let query = ordered_query(&handler, &["score"]).await;
     let resp = send(
         &handler,
         &session,
@@ -269,12 +275,18 @@ async fn index_seek_falls_back_to_offset_on_concurrent_write_and_stays_there() {
     // the next one -- trips the F-53b Step 2 last_mutation_version gate for
     // the WHOLE index (a one-way ratchet), same scenario the spike proved.
     let owner = Actor::User(principal64([0xAB; 16]));
+    let (resolver, scope) = repo_scope(handler.db(), &["seq", "score"]).await;
     let mut update_batch = Batch::new();
+    update_batch.scopes([scope]);
     update_batch
         .try_update(
             "mv",
             shamir_query_builder::write::update("items")
-                .where_(shamir_query_builder::filter::eq("seq", 30i64))
+                .scoped(resolver.clone())
+                .where_(
+                    shamir_query_builder::filter::eq(resolver.as_ref(), "seq", 30i64)
+                        .expect("build filter"),
+                )
                 .set(shamir_query_builder::doc! { "score" => 305i64 }),
         )
         .unwrap();
@@ -361,7 +373,7 @@ async fn index_seek_offset_fallback_holds_permanently_across_page_3() {
     let handler = build_handler_with_sorted_index_scores(&scores, CursorLimitsCap::UNLIMITED).await;
     let session = alice_session();
 
-    let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
+    let query = ordered_query(&handler, &["score"]).await;
     let resp = send(
         &handler,
         &session,
@@ -394,12 +406,18 @@ async fn index_seek_offset_fallback_holds_permanently_across_page_3() {
 
     // Concurrent write trips the gate.
     let owner = Actor::User(principal64([0xAB; 16]));
+    let (resolver, scope) = repo_scope(handler.db(), &["seq", "score"]).await;
     let mut update_batch = Batch::new();
+    update_batch.scopes([scope]);
     update_batch
         .try_update(
             "mv",
             shamir_query_builder::write::update("items")
-                .where_(shamir_query_builder::filter::eq("seq", 20i64))
+                .scoped(resolver.clone())
+                .where_(
+                    shamir_query_builder::filter::eq(resolver.as_ref(), "seq", 20i64)
+                        .expect("build filter"),
+                )
                 .set(shamir_query_builder::doc! { "score" => 205i64 }),
         )
         .unwrap();
@@ -486,7 +504,7 @@ async fn index_seek_desc_direction_parity() {
     let handler = build_handler_with_sorted_index_scores(&scores, CursorLimitsCap::UNLIMITED).await;
     let session = alice_session();
 
-    let query = ReadQuery::new("items").order_by(OrderBy::desc("score"));
+    let query = ordered_query_desc(&handler, "score").await;
     let resp = send(
         &handler,
         &session,

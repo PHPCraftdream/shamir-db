@@ -21,6 +21,7 @@ use shamir_query_builder::ddl::chmod;
 use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::doc;
 use shamir_query_builder::write::insert;
+use shamir_query_builder::Query;
 use shamir_query_types::admin::ResourceRef;
 use shamir_query_types::read::{FieldId, ReadQuery, ScopeTable};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
@@ -66,6 +67,44 @@ pub(super) async fn repo_scope(
         incarnation: fence.incarnation.to_vec(),
     };
     (Rc::new(dict), scope)
+}
+
+/// The 16-byte dictionary-incarnation fence for `app.main`, read the public
+/// way (`repo_scope` above). Used by the wire builders (`create_cursor`,
+/// `get_record`) that take the incarnation bytes directly.
+pub(super) async fn main_incarnation(shamir: &ShamirDb) -> [u8; 16] {
+    let db = shamir.get_db("app").expect("db exists");
+    let repo = db.get_repo("main").expect("repo exists");
+    let permit = repo.write_domain().admit().await.expect("write admission");
+    let fence = repo
+        .dictionary_incarnation_admitted(&permit)
+        .await
+        .expect("dictionary fence");
+    let mut out = [0u8; 16];
+    out.copy_from_slice(&fence.incarnation[..16]);
+    out
+}
+
+/// Build a ReadQuery over `app.main.items` ordered by the given textual
+/// fields, all lowered through the repo's live dictionary (field-ID wire).
+pub(super) async fn ordered_query(handler: &ShamirDbHandler, fields: &[&str]) -> ReadQuery {
+    let (resolver, _scope) = repo_scope(handler.db(), fields).await;
+    let mut query = Query::with_repo("main", "items").with_scope(resolver);
+    for field in fields {
+        query = query.order_by_asc(field);
+    }
+    query.build().expect("build query")
+}
+
+/// Build a ReadQuery over `app.main.items` ordered DESCENDING by `field`,
+/// lowered through the repo's live dictionary (field-ID wire).
+pub(super) async fn ordered_query_desc(handler: &ShamirDbHandler, field: &str) -> ReadQuery {
+    let (resolver, _scope) = repo_scope(handler.db(), &[field]).await;
+    Query::with_repo("main", "items")
+        .with_scope(resolver)
+        .order_by_desc(field)
+        .build()
+        .expect("build query")
 }
 
 /// `Session::new` does not take `session_id` as a constructor argument (it
@@ -305,10 +344,30 @@ pub(super) async fn bind_schema(
 ) {
     use shamir_db::engine::validator::schema::{Constraints, FieldRule, SchemaValidator};
     use shamir_db::engine::validator::WriteOp;
+    use shamir_query_types::read::{FieldId, IdPath};
     use shamir_types::types::record_id::RecordId;
 
+    // The rule path is an IdPath over repo-published field ids: touch the
+    // field in the repo interner (the public fixture path, see `repo_scope`
+    // above).
+    let repo_instance = db
+        .get_repo(repo_name)
+        .unwrap_or_else(|| panic!("bind_schema repo {repo_name} not found"));
+    let mgr = repo_instance
+        .repo_interner()
+        .await
+        .expect("bind_schema repo interner");
+    let interner = mgr.get().await.expect("bind_schema interner");
+    let key = interner
+        .touch_ind(field)
+        .expect("bind_schema interner touch")
+        .into_key();
+    let field_id = FieldId::new(key.id()).expect("bind_schema issued a zero id");
+    let path =
+        IdPath::new(vec![field_id]).expect("bind_schema single-segment path must be nonempty");
+
     let field_rule = FieldRule {
-        path: vec![field.to_string()],
+        path,
         ty,
         constraints: Constraints {
             required: true,

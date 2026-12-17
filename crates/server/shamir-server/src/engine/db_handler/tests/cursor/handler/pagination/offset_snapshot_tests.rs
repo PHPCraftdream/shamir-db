@@ -2,11 +2,10 @@
 //! stability tests (rows deleted/updated mid-scroll).
 
 use shamir_db::access::{principal64, Actor};
-use shamir_query_types::read::{OrderBy, ReadQuery};
+use shamir_query_types::read::{OpSlot, ReadQuery};
 
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::doc;
-use shamir_query_types::read::Select;
 use shamir_query_types::wire::DbResponse;
 
 use crate::db_handler::config::CursorLimitsCap;
@@ -101,10 +100,7 @@ async fn offset_path_multi_column_order_by_falls_back_correctly() {
     let handler = build_handler_with_rows(7, CursorLimitsCap::UNLIMITED).await;
     let session = alice_session();
 
-    let query = ReadQuery::new("items").order_by(OrderBy::new([
-        shamir_query_types::read::OrderByItem::asc("v"),
-        shamir_query_types::read::OrderByItem::asc("id"),
-    ]));
+    let query = ordered_query(&handler, &["v", "id"]).await;
     let resp = send(
         &handler,
         &session,
@@ -404,9 +400,13 @@ async fn keyset_eligible_but_unprojected_order_by_field_falls_back_to_offset_cor
     // ORDER BY v (single column -> keyset-eligible per pagination_mode_for_
     // query), but SELECT projects only "id" -- v is excluded from the
     // returned rows, so order_by_field_value can never extract a seek key.
-    let query = ReadQuery::new("items")
-        .select(Select::fields(["id"]))
-        .order_by(OrderBy::asc("v"));
+    let (resolver, _qscope) = repo_scope(handler.db(), &["id", "v"]).await;
+    let query = shamir_query_builder::Query::with_repo("main", "items")
+        .with_scope(resolver)
+        .select(["id"])
+        .order_by_asc("v")
+        .build()
+        .expect("build query");
     let resp = send(
         &handler,
         &session,
@@ -507,7 +507,7 @@ async fn cursor_still_returns_a_row_deleted_mid_scroll() {
     // Small page_size so multiple FetchNext calls are needed to drain all 5
     // rows (v = 0..5), ordered so the delete target (v=2) is not yet fetched
     // after the first page.
-    let query = ReadQuery::new("items").order_by(OrderBy::asc("v"));
+    let query = ordered_query(&handler, &["v"]).await;
     let resp = send(
         &handler,
         &session,
@@ -533,11 +533,15 @@ async fn cursor_still_returns_a_row_deleted_mid_scroll() {
     // separate, real batch call -- the cursor's pinned snapshot predates
     // this delete.
     let owner = Actor::User(principal64([0xAB; 16]));
+    let (resolver, scope) = repo_scope(handler.db(), &["id", "v"]).await;
     let mut del = Batch::new();
+    del.scopes([scope]);
     del.try_delete(
         "d",
-        shamir_query_builder::write::delete("items")
-            .where_(shamir_query_builder::filter::eq("id", "k002")),
+        shamir_query_builder::write::delete("items").where_(
+            shamir_query_builder::filter::eq(resolver.as_ref(), "id", "k002")
+                .expect("build filter"),
+        ),
     )
     .unwrap();
     handler
@@ -548,13 +552,18 @@ async fn cursor_still_returns_a_row_deleted_mid_scroll() {
 
     // Sanity: a fresh, non-cursor read no longer sees the deleted row.
     let mut fresh = Batch::new();
-    fresh.query("r", shamir_query_builder::query::Query::from("items"));
+    fresh
+        .try_query("r", shamir_query_builder::query::Query::from("items"))
+        .expect("build fresh read");
     let fresh_resp = handler
         .db()
         .execute_as(Actor::System, "app", &fresh.build())
         .await
         .expect("fresh read");
-    let fresh_result = fresh_resp.results.get("r").expect("alias r present");
+    let fresh_result = fresh_resp
+        .results
+        .get(&OpSlot(0))
+        .expect("fresh op slot present");
     assert_eq!(
         fresh_result.records.len(),
         4,
@@ -608,7 +617,7 @@ async fn cursor_keeps_pinned_value_for_a_row_updated_mid_scroll() {
     let handler = build_handler_with_rows(5, CursorLimitsCap::UNLIMITED).await;
     let session = alice_session();
 
-    let query = ReadQuery::new("items").order_by(OrderBy::asc("v"));
+    let query = ordered_query(&handler, &["v"]).await;
     let resp = send(
         &handler,
         &session,
@@ -633,11 +642,17 @@ async fn cursor_keeps_pinned_value_for_a_row_updated_mid_scroll() {
     // Concurrent UPDATE of a row NOT yet fetched (v=2, "k002") -> v=9999,
     // via a separate, real batch call.
     let owner = Actor::User(principal64([0xAB; 16]));
+    let (resolver, scope) = repo_scope(handler.db(), &["id", "v"]).await;
     let mut upd = Batch::new();
+    upd.scopes([scope]);
     upd.try_update(
         "u",
         shamir_query_builder::write::update("items")
-            .where_(shamir_query_builder::filter::eq("id", "k002"))
+            .scoped(resolver.clone())
+            .where_(
+                shamir_query_builder::filter::eq(resolver.as_ref(), "id", "k002")
+                    .expect("build filter"),
+            )
             .set(shamir_query_builder::doc! { "v" => 9999_i64 }),
     )
     .unwrap();
@@ -649,13 +664,18 @@ async fn cursor_keeps_pinned_value_for_a_row_updated_mid_scroll() {
 
     // Sanity: a fresh, non-cursor read sees the updated value.
     let mut fresh = Batch::new();
-    fresh.query("r", shamir_query_builder::query::Query::from("items"));
+    fresh
+        .try_query("r", shamir_query_builder::query::Query::from("items"))
+        .expect("build fresh read");
     let fresh_resp = handler
         .db()
         .execute_as(Actor::System, "app", &fresh.build())
         .await
         .expect("fresh read");
-    let fresh_result = fresh_resp.results.get("r").expect("alias r present");
+    let fresh_result = fresh_resp
+        .results
+        .get(&OpSlot(0))
+        .expect("fresh op slot present");
     let fresh_vs: Vec<i64> = fresh_result
         .records
         .iter()

@@ -77,13 +77,15 @@ async fn build_handler(
 
     if n_rows > 0 {
         let padding = "x".repeat(256);
+        let (resolver, scope) = repo_scope(&shamir, &["id", "pad", "v"]).await;
         let mut b = Batch::new();
+        b.scopes([scope]);
         for i in 0..n_rows {
             b.insert(
                 format!("i{i}"),
                 insert("items").row(
                     doc! { "id" => format!("k{i:03}"), "pad" => padding.clone(), "v" => i as i64 },
-                ),
+                ).build(resolver.as_ref()).expect("build insert"),
             );
         }
         let session = alice_session();
@@ -140,13 +142,15 @@ async fn build_handler_with_cursor_limits(
 
     if n_rows > 0 {
         let padding = "x".repeat(256);
+        let (resolver, scope) = repo_scope(&shamir, &["id", "pad", "v"]).await;
         let mut b = Batch::new();
+        b.scopes([scope]);
         for i in 0..n_rows {
             b.insert(
                 format!("i{i}"),
                 insert("items").row(
                     doc! { "id" => format!("k{i:03}"), "pad" => padding.clone(), "v" => i as i64 },
-                ),
+                ).build(resolver.as_ref()).expect("build insert"),
             );
         }
         let session = alice_session();
@@ -538,7 +542,7 @@ async fn cursor_page_too_large_is_rejected_and_reserves_no_budget() {
     let (resp, guard) = send_with_guard(&handler, &session, create_cursor_req(50)).await;
     match resp {
         DbResponse::Error { fault } => {
-            let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            let (code, _message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(code, "invalid_request");
         }
         other => panic!("expected cursor_page_too_large, got {other:?}"),
@@ -604,7 +608,7 @@ async fn fetch_next_page_too_large_leaves_cursor_bookmark_untouched() {
     let (resp2, guard2) = send_with_guard(&handler, &session, fetch_next_req(cursor_id, 50)).await;
     match resp2 {
         DbResponse::Error { fault } => {
-            let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            let (code, _message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(code, "invalid_request")
         }
         other => panic!("expected cursor_page_too_large, got {other:?}"),
@@ -820,7 +824,7 @@ async fn register_failure_does_not_leak_stale_cursor_page_bytes() {
 
     match &resp2 {
         DbResponse::Error { fault } => {
-            let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            let (code, _message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(
                 code, "invalid_request",
                 "expected cursor_limit_exceeded, got error code {code:?}"

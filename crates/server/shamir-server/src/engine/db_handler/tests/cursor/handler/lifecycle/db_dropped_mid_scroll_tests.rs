@@ -4,7 +4,6 @@ use shamir_db::access::{principal64, Actor};
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl::chmod;
 use shamir_query_types::admin::ResourceRef;
-use shamir_query_types::read::{OrderBy, ReadQuery};
 use shamir_query_types::wire::DbResponse;
 
 use crate::db_handler::config::CursorLimitsCap;
@@ -42,7 +41,7 @@ async fn fetch_next_after_db_dropped_mid_scroll_surfaces_unknown_table_not_unkno
     // narrow the table back down below before the db itself is dropped.
     open_app_main_items(&handler, 0o777).await;
 
-    let query = ReadQuery::new("items").order_by(OrderBy::asc("v"));
+    let query = ordered_query(&handler, &["v"]).await;
     let resp = send(&handler, &bob, create_cursor_req(&handler, query, 2).await).await;
     let cursor_id = match resp {
         DbResponse::CursorPage { cursor_id, .. } => cursor_id,

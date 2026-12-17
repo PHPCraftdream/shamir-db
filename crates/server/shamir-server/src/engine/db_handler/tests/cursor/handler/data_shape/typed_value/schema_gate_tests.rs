@@ -1,8 +1,6 @@
-//! Schema-typed keyset gating (F-1 #792): schema-enforced scalar ORDER BY
-//! columns use keyset mode; F64/Dec/Big/containers stay offset; schemaless
-//! tables stay offset.
+//! Typed-value fallback cursor tests, split by topic. Shared fixtures live
+//! in `super::super::common`.
 
-use shamir_query_types::read::{OrderBy, ReadQuery};
 use std::sync::Arc;
 
 use shamir_db::access::{principal64, Actor};
@@ -10,19 +8,29 @@ use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
 use shamir_db::engine::table::TableConfig;
 use shamir_db::ShamirDb;
 
-use num_bigint::BigInt;
-use rust_decimal::Decimal;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::doc;
 use shamir_query_builder::write::insert;
+use shamir_query_builder::Query;
+use shamir_query_types::read::ReadQuery;
 use shamir_query_types::wire::DbResponse;
-use shamir_types::types::value::QueryValue;
 
 use crate::cursor_registry::PaginationMode;
 use crate::db_handler::config::CursorLimitsCap;
 use crate::db_handler::handler::ShamirDbHandler;
 
 use super::super::common::*;
+
+/// Build a ReadQuery over `app.main.items` ordered by `field`, with the
+/// textual field lowered through the repo's live dictionary (field-ID wire).
+async fn ordered_query(handler: &ShamirDbHandler, field: &str) -> ReadQuery {
+    let (resolver, _scope) = repo_scope(handler.db(), &["seq", "score", "v"]).await;
+    Query::with_repo("main", "items")
+        .with_scope(resolver)
+        .order_by_asc(field)
+        .build()
+        .expect("build query")
+}
 
 // ---------------------------------------------------------------------------
 // F-1 (#792, release blocker) — keyset cursor: gate on schema-typed
@@ -76,12 +84,13 @@ async fn schema_typed_int_required_order_by_uses_keyset_mode() {
     let mut b = Batch::new();
     b.scopes([scope]);
     for i in 0..5i64 {
-        b.try_insert(
+        b.insert(
             format!("i{i}"),
-            insert("items").row(doc! { "seq" => i, "score" => 4 - i }),
-            resolver.as_ref(),
-        )
-        .expect("insert builder");
+            insert("items")
+                .row(doc! { "seq" => i, "score" => 4 - i })
+                .build(resolver.as_ref())
+                .expect("build insert"),
+        );
     }
     let batch = b.build();
     shamir
@@ -93,7 +102,7 @@ async fn schema_typed_int_required_order_by_uses_keyset_mode() {
         ShamirDbHandler::new(Arc::new(shamir)).with_cursor_limits(CursorLimitsCap::UNLIMITED);
     let session = alice_session();
 
-    let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
+    let query = ordered_query(&handler, "score").await;
     let resp = send(
         &handler,
         &session,
@@ -168,12 +177,13 @@ async fn schema_typed_f64_order_by_still_forces_offset_mode() {
     let mut b = Batch::new();
     b.scopes([scope]);
     for i in 0..5i64 {
-        b.try_insert(
+        b.insert(
             format!("i{i}"),
-            insert("items").row(doc! { "seq" => i, "score" => (4 - i) as f64 }),
-            resolver.as_ref(),
-        )
-        .expect("insert builder");
+            insert("items")
+                .row(doc! { "seq" => i, "score" => (4 - i) as f64 })
+                .build(resolver.as_ref())
+                .expect("build insert"),
+        );
     }
     let batch = b.build();
     shamir
@@ -185,7 +195,7 @@ async fn schema_typed_f64_order_by_still_forces_offset_mode() {
         ShamirDbHandler::new(Arc::new(shamir)).with_cursor_limits(CursorLimitsCap::UNLIMITED);
     let session = alice_session();
 
-    let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
+    let query = ordered_query(&handler, "score").await;
     let resp = send(
         &handler,
         &session,
@@ -237,7 +247,7 @@ async fn schemaless_table_order_by_forces_offset_mode() {
     let handler = build_handler_with_rows(5, CursorLimitsCap::UNLIMITED).await;
     let session = alice_session();
 
-    let query = ReadQuery::new("items").order_by(OrderBy::asc("v"));
+    let query = ordered_query(&handler, "v").await;
     let resp = send(
         &handler,
         &session,

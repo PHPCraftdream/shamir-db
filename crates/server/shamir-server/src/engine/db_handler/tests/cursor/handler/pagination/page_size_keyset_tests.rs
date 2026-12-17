@@ -1,8 +1,6 @@
 //! Page-size validation/default tests plus CR-A4 keyset-pagination
 //! (tie-run, bounded retry, ceiling transition, mode pinning) tests.
 
-use shamir_query_builder::doc;
-use shamir_query_types::read::{OrderBy, ReadQuery};
 use shamir_query_types::wire::DbResponse;
 
 use crate::db_handler::config::CursorLimitsCap;
@@ -24,7 +22,7 @@ async fn create_cursor_rejects_page_size_zero() {
     let handler = build_handler_with_rows(5, CursorLimitsCap::UNLIMITED).await;
     let session = alice_session();
 
-    let query = ReadQuery::new("items").order_by(OrderBy::asc("v"));
+    let query = ordered_query(&handler, &["v"]).await;
     let resp = send(
         &handler,
         &session,
@@ -57,7 +55,7 @@ async fn fetch_next_rejects_page_size_zero_and_cursor_survives() {
     let handler = build_handler_with_rows(5, CursorLimitsCap::UNLIMITED).await;
     let session = alice_session();
 
-    let query = ReadQuery::new("items").order_by(OrderBy::asc("v"));
+    let query = ordered_query(&handler, &["v"]).await;
     let resp = send(
         &handler,
         &session,
@@ -118,7 +116,7 @@ async fn create_cursor_rejects_page_size_above_configured_max() {
     .await;
     let session = alice_session();
 
-    let query = ReadQuery::new("items").order_by(OrderBy::asc("v"));
+    let query = ordered_query(&handler, &["v"]).await;
     let resp = send(
         &handler,
         &session,
@@ -157,7 +155,7 @@ async fn fetch_next_rejects_page_size_above_configured_max() {
     .await;
     let session = alice_session();
 
-    let query = ReadQuery::new("items").order_by(OrderBy::asc("v"));
+    let query = ordered_query(&handler, &["v"]).await;
     let resp = send(
         &handler,
         &session,
@@ -206,7 +204,7 @@ async fn fetch_next_omitted_page_size_uses_create_cursor_default() {
 
     // CreateCursor-time default is 2 — every FetchNext that omits page_size
     // must keep returning 2-row pages until the data runs out.
-    let query = ReadQuery::new("items").order_by(OrderBy::asc("v"));
+    let query = ordered_query(&handler, &["v"]).await;
     let resp = send(
         &handler,
         &session,
@@ -262,7 +260,7 @@ async fn fetch_next_explicit_page_size_still_overrides_default() {
 
     // CreateCursor-time default is 2, but this FetchNext explicitly asks
     // for 1 row.
-    let query = ReadQuery::new("items").order_by(OrderBy::asc("v"));
+    let query = ordered_query(&handler, &["v"]).await;
     let resp = send(
         &handler,
         &session,
@@ -308,7 +306,7 @@ async fn keyset_tie_run_exactly_one_page_boundary_no_loss() {
     let handler = build_handler_with_scores(&[10, 10, 10, 10], CursorLimitsCap::UNLIMITED).await;
     let session = alice_session();
 
-    let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
+    let query = ordered_query(&handler, &["score"]).await;
     let resp = send(
         &handler,
         &session,
@@ -359,8 +357,13 @@ async fn keyset_heavy_duplication_no_loss_no_duplication_across_page_sizes() {
         let handler = build_handler_with_scores(&scores, CursorLimitsCap::UNLIMITED).await;
         let session = alice_session();
 
-        let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
-        let resp = send(&handler, &session, create_cursor_req(query, page_size)).await;
+        let query = ordered_query(&handler, &["score"]).await;
+        let resp = send(
+            &handler,
+            &session,
+            create_cursor_req(&handler, query, page_size).await,
+        )
+        .await;
         let (cursor_id, mut seqs, has_more) = match resp {
             DbResponse::CursorPage {
                 cursor_id,
@@ -414,7 +417,7 @@ async fn keyset_tie_run_larger_than_one_page_uses_bounded_retry() {
     let handler = build_handler_with_scores(&scores, CursorLimitsCap::UNLIMITED).await;
     let session = alice_session();
 
-    let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
+    let query = ordered_query(&handler, &["score"]).await;
     let resp = send(
         &handler,
         &session,
@@ -475,7 +478,7 @@ async fn keyset_tie_run_exceeding_ceiling_does_not_livelock() {
     let handler = build_handler_with_scores(&scores, cursor_limits).await;
     let session = alice_session();
 
-    let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
+    let query = ordered_query(&handler, &["score"]).await;
     let resp = send(
         &handler,
         &session,
@@ -584,7 +587,7 @@ async fn keyset_ceiling_transition_to_offset_mode_is_exactly_once() {
     let handler = build_handler_with_scores(&scores, cursor_limits).await;
     let session = alice_session();
 
-    let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
+    let query = ordered_query(&handler, &["score"]).await;
     let resp = send(
         &handler,
         &session,
@@ -656,7 +659,7 @@ async fn keyset_pagination_mode_pinned_at_creation_stays_stable() {
     let handler = build_handler_with_scores(&[1, 1, 2, 2, 3, 3], CursorLimitsCap::UNLIMITED).await;
     let session = alice_session();
 
-    let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
+    let query = ordered_query(&handler, &["score"]).await;
     let resp = send(
         &handler,
         &session,
@@ -706,7 +709,7 @@ async fn keyset_no_ties_regression_every_row_returned_once_in_order() {
     let handler = build_handler_with_scores(&scores, CursorLimitsCap::UNLIMITED).await;
     let session = alice_session();
 
-    let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
+    let query = ordered_query(&handler, &["score"]).await;
     let resp = send(
         &handler,
         &session,

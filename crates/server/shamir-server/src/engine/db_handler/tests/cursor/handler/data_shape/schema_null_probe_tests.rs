@@ -2,7 +2,7 @@
 //! ORDER BY columns, schema binding after mixed data, DDL on empty tables
 //! and upsert-idempotence proofs.
 
-use shamir_query_types::read::{OrderBy, ReadQuery};
+use shamir_query_types::read::ReadQuery;
 use std::sync::Arc;
 
 use shamir_db::access::{principal64, Actor};
@@ -14,6 +14,7 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl::{add_schema_rule, field, set_table_schema};
 use shamir_query_builder::doc;
 use shamir_query_builder::write::insert;
+use shamir_query_builder::Query;
 use shamir_query_types::filter::FilterValue;
 use shamir_query_types::wire::DbResponse;
 
@@ -22,6 +23,17 @@ use crate::db_handler::config::CursorLimitsCap;
 use crate::db_handler::handler::ShamirDbHandler;
 
 use super::super::common::*;
+
+/// Build a ReadQuery over `app.main.items` ordered by `field`, with the
+/// textual field lowered through the repo's live dictionary (field-ID wire).
+async fn ordered_query(handler: &ShamirDbHandler, field: &str) -> ReadQuery {
+    let (resolver, _scope) = repo_scope(handler.db(), &["seq", "score"]).await;
+    Query::with_repo("main", "items")
+        .with_scope(resolver)
+        .order_by_asc(field)
+        .build()
+        .expect("build query")
+}
 
 /// A table with a schema declaring the field as `Int` but the field is
 /// `nullable`/optional (not `required`) -> schema gate still passes (keyset
@@ -83,17 +95,25 @@ async fn schema_typed_nullable_int_composes_with_existing_null_probe() {
     }
 
     // 3 rows with a real Int score, 2 rows with an explicit Null score.
+    let (resolver, scope) = repo_scope(&shamir, &["seq", "score"]).await;
     let mut b = Batch::new();
+    b.scopes([scope]);
     for i in 0..3i64 {
         b.insert(
             format!("i{i}"),
-            insert("items").row(doc! { "seq" => i, "score" => i }),
+            insert("items")
+                .row(doc! { "seq" => i, "score" => i })
+                .build(resolver.as_ref())
+                .expect("build insert"),
         );
     }
     for i in 3..5i64 {
         b.insert(
             format!("i{i}"),
-            insert("items").row(doc! { "seq" => i, "score" => FilterValue::Null }),
+            insert("items")
+                .row(doc! { "seq" => i, "score" => FilterValue::Null })
+                .build(resolver.as_ref())
+                .expect("build insert"),
         );
     }
     let batch = b.build();
@@ -106,7 +126,7 @@ async fn schema_typed_nullable_int_composes_with_existing_null_probe() {
         ShamirDbHandler::new(Arc::new(shamir)).with_cursor_limits(CursorLimitsCap::UNLIMITED);
     let session = alice_session();
 
-    let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
+    let query = ordered_query(&handler, "score").await;
     let resp = send(
         &handler,
         &session,
@@ -182,11 +202,16 @@ async fn mixed_type_order_by_column_no_longer_silently_drops_rows() {
 
     // 3 rows with an Int score (0, 1, 2), 2 rows with a Str score ("a", "b")
     // -- a mixed-type column, no schema bound at all.
+    let (resolver, scope) = repo_scope(&shamir, &["seq", "score"]).await;
     let mut b = Batch::new();
+    b.scopes([scope]);
     for i in 0..3i64 {
         b.insert(
             format!("i{i}"),
-            insert("items").row(doc! { "seq" => i, "score" => i }),
+            insert("items")
+                .row(doc! { "seq" => i, "score" => i })
+                .build(resolver.as_ref())
+                .expect("build insert"),
         );
     }
     let str_scores = ["a", "b"];
@@ -194,7 +219,10 @@ async fn mixed_type_order_by_column_no_longer_silently_drops_rows() {
         let i = 3 + j as i64;
         b.insert(
             format!("i{i}"),
-            insert("items").row(doc! { "seq" => i, "score" => s.to_string() }),
+            insert("items")
+                .row(doc! { "seq" => i, "score" => s.to_string() })
+                .build(resolver.as_ref())
+                .expect("build insert"),
         );
     }
     let batch = b.build();
@@ -207,7 +235,7 @@ async fn mixed_type_order_by_column_no_longer_silently_drops_rows() {
         ShamirDbHandler::new(Arc::new(shamir)).with_cursor_limits(CursorLimitsCap::UNLIMITED);
     let session = alice_session();
 
-    let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
+    let query = ordered_query(&handler, "score").await;
     let resp = send(
         &handler,
         &session,
@@ -304,11 +332,16 @@ async fn schema_bound_after_mixed_type_data_still_falls_back_to_offset() {
     // Step 1-2: insert MIXED-TYPE data into `score` BEFORE any schema is
     // bound -- 3 rows with an Int score, 2 rows with a Str score. This is
     // legal for a schemaless document table.
+    let (resolver, scope) = repo_scope(&shamir, &["seq", "score"]).await;
     let mut b = Batch::new();
+    b.scopes([scope]);
     for i in 0..3i64 {
         b.insert(
             format!("i{i}"),
-            insert("items").row(doc! { "seq" => i, "score" => i }),
+            insert("items")
+                .row(doc! { "seq" => i, "score" => i })
+                .build(resolver.as_ref())
+                .expect("build insert"),
         );
     }
     let str_scores = ["a", "b"];
@@ -316,7 +349,10 @@ async fn schema_bound_after_mixed_type_data_still_falls_back_to_offset() {
         let i = 3 + j as i64;
         b.insert(
             format!("i{i}"),
-            insert("items").row(doc! { "seq" => i, "score" => s.to_string() }),
+            insert("items")
+                .row(doc! { "seq" => i, "score" => s.to_string() })
+                .build(resolver.as_ref())
+                .expect("build insert"),
         );
     }
     let batch = b.build();
@@ -330,10 +366,15 @@ async fn schema_bound_after_mixed_type_data_still_falls_back_to_offset() {
     // handler validates the rule's shape but never scans pre-existing rows;
     // `stamp_keyset_safe` computes `table.count() == 0` which is FALSE (5
     // rows exist), so `keyset_safe: false` is recorded.
+    let (resolver, _scope) = repo_scope(&shamir, &["score"]).await;
     let mut b = Batch::new();
     b.set_table_schema(
         "ss",
-        set_table_schema("items").rules(vec![field(["score"]).int().required().build()]),
+        set_table_schema("items").rules(vec![field(["score"])
+            .int()
+            .required()
+            .build(resolver.as_ref())
+            .expect("build field rule")]),
     );
     shamir
         .execute_as(owner, "app", &b.build())
@@ -345,7 +386,7 @@ async fn schema_bound_after_mixed_type_data_still_falls_back_to_offset() {
     let session = alice_session();
 
     // Step 4: open a keyset-requesting cursor ordering by `score`.
-    let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
+    let query = ordered_query(&handler, "score").await;
     let resp = send(
         &handler,
         &session,
@@ -434,10 +475,15 @@ async fn ddl_schema_on_empty_table_reaches_keyset_mode() {
         .expect("add repo");
 
     // Bind schema on an EMPTY table → keyset_safe: true.
+    let (resolver, _scope) = repo_scope(&shamir, &["score"]).await;
     let mut b = Batch::new();
     b.set_table_schema(
         "ss",
-        set_table_schema("items").rules(vec![field(["score"]).int().required().build()]),
+        set_table_schema("items").rules(vec![field(["score"])
+            .int()
+            .required()
+            .build(resolver.as_ref())
+            .expect("build field rule")]),
     );
     shamir
         .execute_as(owner.clone(), "app", &b.build())
@@ -445,11 +491,16 @@ async fn ddl_schema_on_empty_table_reaches_keyset_mode() {
         .expect("set_table_schema should succeed");
 
     // NOW seed rows (all Int, conforming to the schema).
+    let (resolver, scope) = repo_scope(&shamir, &["seq", "score"]).await;
     let mut b = Batch::new();
+    b.scopes([scope]);
     for i in 0..5i64 {
         b.insert(
             format!("i{i}"),
-            insert("items").row(doc! { "seq" => i, "score" => i * 10 }),
+            insert("items")
+                .row(doc! { "seq" => i, "score" => i * 10 })
+                .build(resolver.as_ref())
+                .expect("build insert"),
         );
     }
     shamir
@@ -461,7 +512,7 @@ async fn ddl_schema_on_empty_table_reaches_keyset_mode() {
         ShamirDbHandler::new(Arc::new(shamir)).with_cursor_limits(CursorLimitsCap::UNLIMITED);
     let session = alice_session();
 
-    let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
+    let query = ordered_query(&handler, "score").await;
     let resp = send(
         &handler,
         &session,
@@ -521,7 +572,12 @@ async fn upsert_identical_rule_preserves_keyset_safe_proof() {
         .expect("add repo");
 
     // Step 1: bind schema on an EMPTY table → keyset_safe: true.
-    let rule = field(["score"]).int().required().build();
+    let (resolver, _scope) = repo_scope(&shamir, &["score"]).await;
+    let rule = field(["score"])
+        .int()
+        .required()
+        .build(resolver.as_ref())
+        .expect("build field rule");
     let mut b = Batch::new();
     b.set_table_schema("ss", set_table_schema("items").rules(vec![rule]));
     shamir
@@ -530,11 +586,16 @@ async fn upsert_identical_rule_preserves_keyset_safe_proof() {
         .expect("set_table_schema should succeed");
 
     // Step 2: seed rows (table is now non-empty).
+    let (resolver, scope) = repo_scope(&shamir, &["seq", "score"]).await;
     let mut b = Batch::new();
+    b.scopes([scope]);
     for i in 0..4i64 {
         b.insert(
             format!("i{i}"),
-            insert("items").row(doc! { "seq" => i, "score" => i * 10 }),
+            insert("items")
+                .row(doc! { "seq" => i, "score" => i * 10 })
+                .build(resolver.as_ref())
+                .expect("build insert"),
         );
     }
     shamir
@@ -545,10 +606,18 @@ async fn upsert_identical_rule_preserves_keyset_safe_proof() {
     // Step 3: re-declare the SAME rule via add_schema_rule. The table is
     // non-empty, but since the rule's path + type are UNCHANGED,
     // stamp_keyset_safe preserves the prior keyset_safe: true.
+    let (resolver, _scope) = repo_scope(&shamir, &["score"]).await;
     let mut b = Batch::new();
     b.try_add_schema_rule(
         "ar",
-        add_schema_rule("items").rule(field(["score"]).int().required().build()),
+        add_schema_rule("items").rule(
+            field(["score"])
+                .int()
+                .required()
+                .build(resolver.as_ref())
+                .expect("build field rule"),
+        ),
+        resolver.as_ref(),
     )
     .unwrap();
     shamir
@@ -560,7 +629,7 @@ async fn upsert_identical_rule_preserves_keyset_safe_proof() {
         ShamirDbHandler::new(Arc::new(shamir)).with_cursor_limits(CursorLimitsCap::UNLIMITED);
     let session = alice_session();
 
-    let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
+    let query = ordered_query(&handler, "score").await;
     let resp = send(
         &handler,
         &session,
