@@ -56,21 +56,49 @@ pub fn db_fault_label(fault: &WireFault) -> String {
     }
 }
 
-/// Local `(code, message)` reconstruction for tests. Prose messages are
-/// no longer carried by the fault, so `message` mirrors the label (the
-/// historical single-word classification text) rather than any payload
-/// detail — never serialize this pair.
+/// Local `(code, message)` reconstruction for tests. Prose is not carried
+/// by the fault; the message is rebuilt from the structured members: the
+/// label, plus the refused wire member id when the fault names one
+/// (task #2334: `invalid_request: member 13`). Never serialize this pair.
 pub fn db_fault_parts(fault: &WireFault) -> (String, String) {
     let label = db_fault_label(fault);
-    (label.clone(), label)
+    let message = match fault.grammar_member {
+        Some(member) => format!("{label}: member {member}"),
+        None => label.clone(),
+    };
+    (label, message)
+}
+
+/// Extract the wire member id a decode refusal names: the strict decoder's
+/// structured `member <n>` context, or serde's `integer `<n>`` field-index
+/// diagnostic. Digits only — untrusted body text is never echoed.
+fn decode_member_hint(message: &str) -> Option<u64> {
+    fn after_prefix(prefix: &str, message: &str) -> Option<u64> {
+        let mut rest = message;
+        while let Some(pos) = rest.find(prefix) {
+            let after = &rest[pos + prefix.len()..];
+            let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
+            if let Ok(n) = digits.parse::<u64>() {
+                return Some(n);
+            }
+            rest = after;
+        }
+        None
+    }
+    after_prefix("member ", message).or_else(|| after_prefix("integer `", message))
 }
 
 /// Build the flat `WireFault` error response from the legacy string
-/// classification. The message is NOT carried on the wire; it exists
-/// only for local logs.
+/// classification. Free-text messages are NOT carried on the wire; when the
+/// message names a refused wire member id, it is carried structurally in
+/// fault member 8 (`grammar_member`).
 pub fn db_error_response(code: impl Into<String>, message: impl std::fmt::Display) -> DbResponse {
-    let _ = &message;
+    let message = message.to_string();
+    let grammar_member = decode_member_hint(&message);
     DbResponse::Error {
-        fault: Box::new(WireFault::code(fault_code(&code.into()))),
+        fault: Box::new(WireFault {
+            grammar_member,
+            ..WireFault::code(fault_code(&code.into()))
+        }),
     }
 }

@@ -246,7 +246,7 @@ async fn handler_rejects_unknown_batch_key_as_invalid_request() {
         .expect("malformed request returns DbResponse::Error");
     let response: DbResponse = wire_decode(&response).expect("decode error response");
     assert!(
-        matches!(&response, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(fault) == "invalid_request" && crate::db_handler::db_fault_parts(fault).1.contains("13"))
+        matches!(&response, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(fault) == "invalid_request" && crate::db_handler::db_fault_parts(fault).1.contains("member 13"))
     );
     assert_eq!(handler.decoded_request_count(), 0);
 }
@@ -292,7 +292,9 @@ async fn named_ping_is_refused_by_numeric_entrance() {
         .expect("named ping refusal returns numeric error");
     let decoded: DbResponse = wire_decode(&response).expect("refusal uses numeric wire");
     assert!(
-        matches!(&decoded, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(fault) == "invalid_request" && crate::db_handler::db_fault_parts(fault).1.contains("numeric request required"))
+        // The refusal prose is not carried on the wire (member 1 is
+        // forbidden); the numeric-only classification is the diagnostic.
+        matches!(&decoded, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(fault) == "invalid_request")
     );
     assert_eq!(handler.decoded_request_count(), 0);
 }

@@ -59,15 +59,15 @@ impl core::fmt::Display for RequestDecodeError {
             // Retired named-path diagnostics, kept for API compatibility.
             RequestDecodeError::NamedDepth(e) => write!(f, "named body depth walk failed: {e}"),
             RequestDecodeError::NamedPreflight(e) | RequestDecodeError::NamedDecode(e) => {
-                write!(f, "{e}")
+                write!(f, "named body refused by the numeric-only grammar: {e}")
             }
             RequestDecodeError::Sniff(e) => write!(f, "request body could not be classified: {e}"),
             RequestDecodeError::NumericDepth(e) => write!(f, "numeric body depth walk failed: {e}"),
             RequestDecodeError::NumericCaps(e) => {
                 write!(f, "numeric body failed cap validation: {e}")
             }
-            RequestDecodeError::NumericDecode(_) => {
-                write!(f, "numeric body failed strict decode")
+            RequestDecodeError::NumericDecode(e) => {
+                write!(f, "numeric request decode refused: {e}")
             }
         }
     }
@@ -98,23 +98,21 @@ impl std::error::Error for RequestDecodeError {
 /// recursive decoding; the numeric alias-cap walk is a separate,
 /// schema-aware pass over the same cursor primitives.
 pub fn decode_db_request(body: &[u8]) -> Result<DecodedRequest, RequestDecodeError> {
-    /// Fixed, safe generic diagnostic for a body classified (or snuffed) as
-    /// named: the named grammar is retired and is never parsed or echoed.
+    /// Fixed diagnostic for a body classified (or snuffed) as named: the
+    /// named grammar is retired and is never parsed or echoed.
     fn named_refused_decode() -> RmpDecodeError {
-        RmpDecodeError::Syntax("numeric-only request body".to_owned())
+        RmpDecodeError::Syntax("numeric request required".to_owned())
     }
 
     /// Strict numeric typed decode with the fixed generic diagnostic for
     /// parser text from untrusted bytes; typed variants carry no body text.
     fn numeric_decode(body: &[u8]) -> Result<DbRequest, RequestDecodeError> {
-        wire_decode::<DbRequest>(body).map_err(|error| {
-            RequestDecodeError::NumericDecode(match error {
-                StrictIdsError::Decode(_) => StrictIdsError::Decode(RmpDecodeError::Syntax(
-                    "numeric request decode failed".to_owned(),
-                )),
-                typed => typed,
-            })
-        })
+        // Task #2334: the typed refusal (including the strict decoder's
+        // structured `Member` context and serde's member-index diagnostics)
+        // is kept verbatim — member ids, member names and nesting paths are
+        // static grammar facts; untrusted body text is never echoed because
+        // every refusal site now emits a static message.
+        wire_decode::<DbRequest>(body).map_err(RequestDecodeError::NumericDecode)
     }
 
     let codec = sniff_root(body).map_err(RequestDecodeError::Sniff)?;
