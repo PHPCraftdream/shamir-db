@@ -8,8 +8,11 @@
 //! `BatchLimits::CEILING.max_queries` occurrences per collection:
 //!
 //! - `BatchRequest` numeric field 7 (`queries`): a map of unsigned
-//!   operation-slot -> `QueryEntry`; every raw occurrence counts, duplicates
-//!   and over-cap entries are refused before the entry's value is read.
+//!   operation-slot -> `QueryEntry`; every raw occurrence counts toward the
+//!   cap, which is enforced before the entry's value is read. Duplicate wire
+//!   keys are NOT refused here: the typed top-level `TMap` collapses them,
+//!   so this wire counter is the network boundary (see
+//!   `preflight_hostile_tests::q302_huge_duplicate_map_and_alias_array_terminate_fast`).
 //! - `SubBatchOp` numeric field 1 (`bind`): a map of unsigned binding slot ->
 //!   `FilterValue`; occurrences are capped and duplicates refused before the
 //!   value is walked.
@@ -115,6 +118,42 @@ pub enum NumericPreflightError {
     /// external-enum entry, a wrong container shape at a schema position, a
     /// malformed marker, or trailing bytes.
     Malformed,
+}
+
+/// Why the alias walk refused a numeric request body.
+///
+/// [`AliasWalkError::Raw`] carries the refusals the typed strict decoder
+/// cannot reproduce itself: retired tombstones and raw MessagePack BIN
+/// marker provenance (rmp-serde routes an invalid-UTF-8 STR to the same
+/// serde bytes callback as a genuine BIN). [`AliasWalkError::Typed`]
+/// carries schema-shape refusals the typed strict decode is the authority
+/// for; `decode_db_request` defers to it, keeping the raw class only when
+/// the typed decoder accepts the bytes.
+pub(super) enum AliasWalkError {
+    Cap(AliasCollection),
+    Raw(NumericPreflightError),
+    Typed(NumericPreflightError),
+}
+
+impl AliasWalkError {
+    fn flat(self) -> NumericPreflightError {
+        match self {
+            AliasWalkError::Cap(collection) => NumericPreflightError::AliasCapExceeded(collection),
+            AliasWalkError::Raw(error) | AliasWalkError::Typed(error) => error,
+        }
+    }
+}
+
+/// Structural read errors inside the schema walk: the typed strict decode
+/// reproduces them (or, when unreachable, the decode-entry fallback keeps
+/// the raw class).
+fn typed(error: RawCursorError) -> AliasWalkError {
+    AliasWalkError::Typed(NumericPreflightError::from(error))
+}
+
+/// Raw-only refusals the typed decoder cannot reproduce.
+fn raw(error: RawCursorError) -> AliasWalkError {
+    AliasWalkError::Raw(NumericPreflightError::from(error))
 }
 
 impl From<RawCursorError> for NumericPreflightError {
@@ -510,22 +549,19 @@ const _: () = {
 /// whole-body raw walk; the request entry composes the alias-only helper with
 /// its own single raw walk instead.
 pub fn validate_numeric_request_caps(body: &[u8]) -> Result<(), NumericPreflightError> {
-    let alias = walk_aliases(body);
-    if let Err(cap @ NumericPreflightError::AliasCapExceeded(_)) = alias {
-        return Err(cap);
-    }
-    match walk_raw_body(body) {
-        Ok(()) => alias,
-        Err(raw_error) => Err(NumericPreflightError::from(raw_error)),
+    match walk_aliases(body) {
+        Err(cap @ AliasWalkError::Cap(_)) => return Err(cap.flat()),
+        alias => match walk_raw_body(body) {
+            Ok(()) => alias.map_err(AliasWalkError::flat),
+            Err(raw_error) => Err(NumericPreflightError::from(raw_error)),
+        },
     }
 }
 
 /// Validate only schema-aware alias caps. `decode_db_request` runs this after
 /// its single whole-body raw walk; standalone callers wanting cap+depth in one
 /// call use [`validate_numeric_request_caps`].
-pub(super) fn validate_numeric_request_alias_caps(
-    body: &[u8],
-) -> Result<(), NumericPreflightError> {
+pub(super) fn validate_numeric_request_alias_caps(body: &[u8]) -> Result<(), AliasWalkError> {
     walk_aliases(body)
 }
 
@@ -537,32 +573,34 @@ pub(super) fn alias_walk_with_cursor_position(
     body: &[u8],
 ) -> (Result<(), NumericPreflightError>, usize) {
     let mut cursor = RawCursor::new(body);
-    let result = walk_aliases_cursor(&mut cursor);
+    let result = walk_aliases_cursor(&mut cursor).map_err(AliasWalkError::flat);
     (result, cursor.position())
 }
 
 /// Walk the numeric request grammar and enforce the per-collection alias caps.
-fn walk_aliases(body: &[u8]) -> Result<(), NumericPreflightError> {
+fn walk_aliases(body: &[u8]) -> Result<(), AliasWalkError> {
     let mut cursor = RawCursor::new(body);
     walk_aliases_cursor(&mut cursor)
 }
 
 /// The shared alias-cursor routine over one body.
-fn walk_aliases_cursor(cursor: &mut RawCursor<'_>) -> Result<(), NumericPreflightError> {
+fn walk_aliases_cursor(cursor: &mut RawCursor<'_>) -> Result<(), AliasWalkError> {
     // Bare unsigned unit id: no collection exists; nothing to count.
-    if is_unsigned_marker(cursor.peek_marker()?) {
+    if is_unsigned_marker(cursor.peek_marker().map_err(typed)?) {
         return Ok(());
     }
     // Root: exactly one entry in the external DbRequest enum map.
-    let root_entries = match read_frame(cursor)? {
+    let root_entries = match read_frame(cursor).map_err(typed)? {
         Frame::Map(entries) => entries,
-        _ => return Err(NumericPreflightError::Malformed),
+        // A non-map root cannot be a request enum: raw-only class (pinned by
+        // request_decode_tests' second-root-entry table row).
+        _ => return Err(AliasWalkError::Raw(NumericPreflightError::Malformed)),
     };
     if root_entries != 1 {
-        // A second external-enum entry is malformed.
-        return Err(NumericPreflightError::Malformed);
+        // A second external-enum entry is malformed before typed decode.
+        return Err(AliasWalkError::Raw(NumericPreflightError::Malformed));
     }
-    let variant = read_unsigned_id(cursor)?;
+    let variant = read_unsigned_id(cursor).map_err(typed)?;
     if variant == IDS.db_request_execute {
         walk_struct(cursor, 1, &EXECUTE_FIELDS)
     } else if variant == IDS.db_request_tx_execute {
@@ -575,7 +613,7 @@ fn walk_aliases_cursor(cursor: &mut RawCursor<'_>) -> Result<(), NumericPrefligh
         // Other DB request variants carry no capped collection. The root
         // external-enum map is level 1, so the skipped payload starts at
         // base depth 1 (its own first container becomes level 2).
-        skip_value_at_depth(cursor, 1).map_err(NumericPreflightError::from)
+        skip_value_at_depth(cursor, 1).map_err(typed)
     }
 }
 
@@ -585,12 +623,12 @@ fn is_unsigned_marker(marker: u8) -> bool {
 }
 
 /// Enter one more protocol container, enforcing [`MAX_RAW_WIRE_DEPTH`].
-fn enter(depth: usize) -> Result<usize, NumericPreflightError> {
+fn enter(depth: usize) -> Result<usize, AliasWalkError> {
     let next = depth
         .checked_add(1)
-        .ok_or(NumericPreflightError::DepthExceeded)?;
+        .ok_or_else(|| raw(RawCursorError::DepthExceeded))?;
     if next > MAX_RAW_WIRE_DEPTH {
-        return Err(NumericPreflightError::DepthExceeded);
+        return Err(raw(RawCursorError::DepthExceeded));
     }
     Ok(next)
 }
@@ -601,21 +639,22 @@ fn walk_struct(
     cursor: &mut RawCursor<'_>,
     depth: usize,
     fields: &[(u64, FieldAction)],
-) -> Result<(), NumericPreflightError> {
+) -> Result<(), AliasWalkError> {
     let depth = enter(depth)?;
-    let entries = match read_frame(cursor)? {
+    let entries = match read_frame(cursor).map_err(typed)? {
         Frame::Map(entries) => entries,
-        _ => return Err(NumericPreflightError::Malformed),
+        _ => return Err(typed(RawCursorError::Malformed)),
     };
     let mut seen = [0u64; MAX_KNOWN_FIELDS];
     let mut seen_count = 0usize;
     for _ in 0..entries {
-        let id = read_unsigned_id(cursor)?;
+        let id = read_unsigned_id(cursor).map_err(typed)?;
         let action = fields.iter().find(|(known, _)| *known == id);
         if let Some((_, action)) = action {
-            // Duplicate known field ids are malformed.
+            // Duplicate known field ids are refused by the typed strict
+            // decode (duplicate field), so the typed class is authoritative.
             if seen[..seen_count].contains(&id) {
-                return Err(NumericPreflightError::Malformed);
+                return Err(typed(RawCursorError::Malformed));
             }
             seen[seen_count] = id;
             seen_count += 1;
@@ -625,7 +664,7 @@ fn walk_struct(
             // the physical depth ledger stays shared with the schema walk;
             // typed strict decode remains the authority for type-specific
             // unknown ids.
-            skip_value_at_depth(cursor, depth)?;
+            skip_value_at_depth(cursor, depth).map_err(typed)?;
         }
     }
     Ok(())
@@ -636,23 +675,23 @@ fn apply_field(
     cursor: &mut RawCursor<'_>,
     depth: usize,
     action: FieldAction,
-) -> Result<(), NumericPreflightError> {
+) -> Result<(), AliasWalkError> {
     match action {
-        FieldAction::Skip => {
-            skip_value_at_depth(cursor, depth).map_err(NumericPreflightError::from)
-        }
+        FieldAction::Skip => skip_value_at_depth(cursor, depth).map_err(typed),
         FieldAction::Batch => walk_struct(cursor, depth, &BATCH_REQUEST_FIELDS),
         FieldAction::Queries => count_alias_map(cursor, depth),
         FieldAction::ReturnOnly => count_return_only(cursor, depth),
         FieldAction::Retired => {
             // Retired tombstone member: refused before its value is read;
             // never skipped as an unknown extension (FK1 §A "How to read").
-            Err(NumericPreflightError::Malformed)
+            // Raw-only class: pinned by the decode_cap_tests and
+            // preflight_inflation_tests tombstone refusals.
+            Err(AliasWalkError::Raw(NumericPreflightError::Malformed))
         }
         FieldAction::Scopes => read_scope_table(cursor, depth),
-        FieldAction::Bin16 => read_exact_bin16(cursor).map_err(NumericPreflightError::from),
+        FieldAction::Bin16 => read_exact_bin16(cursor).map_err(raw),
         FieldAction::BinRows => read_bin_rows(cursor, depth),
-        FieldAction::BinAny => read_bin_any(cursor).map_err(NumericPreflightError::from),
+        FieldAction::BinAny => read_bin_any(cursor).map_err(raw),
         FieldAction::Bind => count_bind_map(cursor, depth),
         FieldAction::Op => walk_batch_op(cursor, depth),
     }
@@ -663,13 +702,13 @@ fn apply_field(
 /// Only `Insert` (-> `InsertOp`), `Batch` (-> `SubBatchOp`) and `ForEach`
 /// (-> `ForEachOp`) payloads are followed; unknown variant payloads are
 /// structurally skipped and a second enum entry is malformed.
-fn walk_batch_op(cursor: &mut RawCursor<'_>, depth: usize) -> Result<(), NumericPreflightError> {
+fn walk_batch_op(cursor: &mut RawCursor<'_>, depth: usize) -> Result<(), AliasWalkError> {
     let depth = enter(depth)?;
-    match read_frame(cursor)? {
+    match read_frame(cursor).map_err(typed)? {
         Frame::Map(1) => {}
-        _ => return Err(NumericPreflightError::Malformed),
+        _ => return Err(typed(RawCursorError::Malformed)),
     }
-    let variant = read_unsigned_id(cursor)?;
+    let variant = read_unsigned_id(cursor).map_err(typed)?;
     if variant == IDS.batch_op_insert {
         walk_struct(cursor, depth, &INSERT_OP_FIELDS)
     } else if variant == IDS.batch_op_batch {
@@ -678,34 +717,30 @@ fn walk_batch_op(cursor: &mut RawCursor<'_>, depth: usize) -> Result<(), Numeric
         walk_struct(cursor, depth, &FOR_EACH_OP_FIELDS)
     } else {
         // Unknown BatchOp variant payload: skipped at the enum-map's depth.
-        skip_value_at_depth(cursor, depth).map_err(NumericPreflightError::from)
+        skip_value_at_depth(cursor, depth).map_err(typed)
     }
 }
 
 /// Count the entries of the unsigned-slot-keyed `queries` map at the cursor.
 ///
 /// Keys are unsigned operation slots; values are walked as `QueryEntry`
-/// structs.
-fn count_alias_map(cursor: &mut RawCursor<'_>, depth: usize) -> Result<(), NumericPreflightError> {
+/// structs. EVERY wire occurrence counts toward the cap — the cap is
+/// enforced before the entry's value is read, and duplicate slots are left
+/// to the typed decoder (the top-level `TMap` collapses them, so this raw
+/// wire counter is the network boundary).
+fn count_alias_map(cursor: &mut RawCursor<'_>, depth: usize) -> Result<(), AliasWalkError> {
     let depth = enter(depth)?;
-    let entries = match read_frame(cursor)? {
+    let entries = match read_frame(cursor).map_err(typed)? {
         Frame::Map(entries) => entries,
-        _ => return Err(NumericPreflightError::Malformed),
+        _ => return Err(typed(RawCursorError::Malformed)),
     };
     let mut count = 0usize;
-    let mut seen = BTreeSet::new();
     for _ in 0..entries {
-        let slot = read_unsigned_id(cursor)?;
-        if !seen.insert(slot) {
-            // Duplicate operation slot: refused before its value.
-            return Err(NumericPreflightError::Malformed);
-        }
+        read_unsigned_id(cursor).map_err(typed)?;
         count += 1;
         if count > MAX_ALIAS_ENTRIES {
             // Rejected before reading this entry's value.
-            return Err(NumericPreflightError::AliasCapExceeded(
-                AliasCollection::Queries,
-            ));
+            return Err(AliasWalkError::Cap(AliasCollection::Queries));
         }
         walk_struct(cursor, depth, &QUERY_ENTRY_FIELDS)?;
     }
@@ -717,28 +752,27 @@ fn count_alias_map(cursor: &mut RawCursor<'_>, depth: usize) -> Result<(), Numer
 /// Keys are unsigned binding slots; duplicates are refused and occurrences
 /// are capped before each entry's value is read. Values are walked with the
 /// shared raw `FilterValue` walk at the bind map's own depth.
-fn count_bind_map(cursor: &mut RawCursor<'_>, depth: usize) -> Result<(), NumericPreflightError> {
+fn count_bind_map(cursor: &mut RawCursor<'_>, depth: usize) -> Result<(), AliasWalkError> {
     let depth = enter(depth)?;
-    let entries = match read_frame(cursor)? {
+    let entries = match read_frame(cursor).map_err(typed)? {
         Frame::Map(entries) => entries,
-        _ => return Err(NumericPreflightError::Malformed),
+        _ => return Err(typed(RawCursorError::Malformed)),
     };
     let mut count = 0usize;
     let mut seen = BTreeSet::new();
     for _ in 0..entries {
-        let slot = read_unsigned_id(cursor)?;
+        let slot = read_unsigned_id(cursor).map_err(typed)?;
         if !seen.insert(slot) {
-            // Duplicate binding slot: refused before its value.
-            return Err(NumericPreflightError::Malformed);
+            // Duplicate binding slot: the typed bind TMap collapses
+            // duplicates, so this is a raw-only refusal before its value.
+            return Err(AliasWalkError::Raw(NumericPreflightError::Malformed));
         }
         count += 1;
         if count > MAX_ALIAS_ENTRIES {
             // Rejected before reading this entry's value.
-            return Err(NumericPreflightError::AliasCapExceeded(
-                AliasCollection::Bind,
-            ));
+            return Err(AliasWalkError::Cap(AliasCollection::Bind));
         }
-        walk_filter_value(cursor, depth).map_err(NumericPreflightError::from)?;
+        walk_filter_value(cursor, depth).map_err(raw)?;
     }
     Ok(())
 }
@@ -746,35 +780,30 @@ fn count_bind_map(cursor: &mut RawCursor<'_>, depth: usize) -> Result<(), Numeri
 /// Count `return_only`: nil/absent or an array of unsigned operation slots.
 ///
 /// Element 1001 is rejected before its bytes are consumed.
-fn count_return_only(
-    cursor: &mut RawCursor<'_>,
-    depth: usize,
-) -> Result<(), NumericPreflightError> {
+fn count_return_only(cursor: &mut RawCursor<'_>, depth: usize) -> Result<(), AliasWalkError> {
     let _depth = enter(depth)?;
-    match cursor.peek_marker()? {
+    match cursor.peek_marker().map_err(typed)? {
         0xc0 => {
-            read_frame(cursor)?;
+            read_frame(cursor).map_err(typed)?;
             Ok(())
         }
         0x90..=0x9f | 0xdc | 0xdd => {
-            let elements = match read_frame(cursor)? {
+            let elements = match read_frame(cursor).map_err(typed)? {
                 Frame::Array(elements) => elements,
-                _ => return Err(NumericPreflightError::Malformed),
+                _ => return Err(typed(RawCursorError::Malformed)),
             };
             let mut count = 0usize;
             for _ in 0..elements {
                 count += 1;
                 if count > MAX_ALIAS_ENTRIES {
                     // Rejected before consuming this element.
-                    return Err(NumericPreflightError::AliasCapExceeded(
-                        AliasCollection::ReturnOnly,
-                    ));
+                    return Err(AliasWalkError::Cap(AliasCollection::ReturnOnly));
                 }
-                read_unsigned_id(cursor)?;
+                read_unsigned_id(cursor).map_err(typed)?;
             }
             Ok(())
         }
-        _ => Err(NumericPreflightError::Malformed),
+        _ => Err(typed(RawCursorError::Malformed)),
     }
 }
 
@@ -783,31 +812,31 @@ fn count_return_only(
 /// The incarnation marker type is checked on the raw bytes here because the
 /// serde layer cannot distinguish a genuine BIN from an invalid-UTF-8 STR
 /// fallback in rmp-serde's `deserialize_any`.
-fn read_scope_table(cursor: &mut RawCursor<'_>, depth: usize) -> Result<(), NumericPreflightError> {
+fn read_scope_table(cursor: &mut RawCursor<'_>, depth: usize) -> Result<(), AliasWalkError> {
     let depth = enter(depth)?;
-    let entries = match read_frame(cursor)? {
+    let entries = match read_frame(cursor).map_err(raw)? {
         Frame::Array(entries) => entries,
-        _ => return Err(NumericPreflightError::Malformed),
+        _ => return Err(AliasWalkError::Raw(NumericPreflightError::Malformed)),
     };
     if entries > MAX_ALIAS_ENTRIES {
-        return Err(NumericPreflightError::Malformed);
+        return Err(AliasWalkError::Raw(NumericPreflightError::Malformed));
     }
     for _ in 0..entries {
         // Each entry is an exact 2-tuple; sibling tuples are validated from
         // the same parent depth, never accumulated across entries.
         let _entry_depth = enter(depth)?;
-        match read_frame(cursor)? {
+        match read_frame(cursor).map_err(raw)? {
             Frame::Array(2) => {}
-            _ => return Err(NumericPreflightError::Malformed),
+            _ => return Err(AliasWalkError::Raw(NumericPreflightError::Malformed)),
         }
         // Repo name: any MessagePack str width, consumed whole.
-        match cursor.peek_marker().map_err(NumericPreflightError::from)? {
+        match cursor.peek_marker().map_err(raw)? {
             0xa0..=0xbf | 0xd9..=0xdb => {
-                read_frame(cursor).map_err(NumericPreflightError::from)?;
+                read_frame(cursor).map_err(raw)?;
             }
-            _ => return Err(NumericPreflightError::Malformed),
+            _ => return Err(AliasWalkError::Raw(NumericPreflightError::Malformed)),
         }
-        read_exact_bin16(cursor).map_err(NumericPreflightError::from)?;
+        read_exact_bin16(cursor).map_err(raw)?;
     }
     Ok(())
 }
@@ -841,14 +870,14 @@ fn read_bin_any(cursor: &mut RawCursor<'_>) -> Result<(), RawCursorError> {
 /// raw MessagePack BIN marker (any width, any length) before the typed
 /// decoder runs. Row contents are never parsed or allocated here; the
 /// existing insert template/storage walker validates them later.
-fn read_bin_rows(cursor: &mut RawCursor<'_>, depth: usize) -> Result<(), NumericPreflightError> {
+fn read_bin_rows(cursor: &mut RawCursor<'_>, depth: usize) -> Result<(), AliasWalkError> {
     enter(depth)?;
-    let rows = match read_frame(cursor)? {
+    let rows = match read_frame(cursor).map_err(raw)? {
         Frame::Array(rows) => rows,
-        _ => return Err(NumericPreflightError::Malformed),
+        _ => return Err(AliasWalkError::Raw(NumericPreflightError::Malformed)),
     };
     for _ in 0..rows {
-        read_bin_any(cursor).map_err(NumericPreflightError::from)?;
+        read_bin_any(cursor).map_err(raw)?;
     }
     Ok(())
 }

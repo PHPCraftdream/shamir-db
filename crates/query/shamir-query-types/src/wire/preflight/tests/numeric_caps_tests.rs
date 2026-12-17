@@ -118,8 +118,8 @@ fn slot_bytes(slot: usize) -> Vec<u8> {
 
 /// One whole queries-map entry for numeric operation slot `slot` followed by
 /// [`q`]: the slot key comes from [`slot_bytes`] (fixint / `cc` uint8 /
-/// `cd` uint16be), and every slot in a flood must be DISTINCT — the walker
-/// refuses a duplicate slot key before the cap.
+/// `cd` uint16be). Flood slots are DISTINCT so the raw cap — not a typed
+/// duplicate-key collapse — is what fires.
 fn slot_entry(slot: usize) -> Vec<u8> {
     let mut bytes = slot_bytes(slot);
     bytes.extend_from_slice(&q());
@@ -829,8 +829,8 @@ fn minimal_empty_key_flood_cap_dominates_truncation() {
 
     // Minimal distinct-slot flood: the queries map declares 1001 entries,
     // 1000 complete entries follow, and only the 1001st key (a DISTINCT
-    // slot — a duplicate slot key would be refused as Malformed before the
-    // cap is consulted) is physically present with no value. The 1001 keys
+    // slot, so the raw cap — not a typed duplicate-key collapse — is what
+    // fires) is physically present with no value. The 1001 keys
     // are physically present, so the alias cap must be reported before the
     // missing 1001st value is requested; the conservative minimum-bytes
     // container check must not preempt it with Truncated.

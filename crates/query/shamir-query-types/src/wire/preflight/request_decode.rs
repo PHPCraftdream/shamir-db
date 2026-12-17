@@ -9,7 +9,7 @@ use rmp_serde::decode::Error as RmpDecodeError;
 use crate::wire::codec::{wire_decode, StrictIdsError};
 use crate::wire::db_message::DbRequest;
 use crate::wire::preflight::numeric_caps::{
-    validate_numeric_request_alias_caps, NumericPreflightError,
+    validate_numeric_request_alias_caps, AliasWalkError, NumericPreflightError,
 };
 use crate::wire::preflight::raw_cursor::{walk_raw_body, RawCursorError};
 use crate::wire::preflight::root_sniff::{sniff_root, BodyCodec, RootSniffError};
@@ -104,27 +104,54 @@ pub fn decode_db_request(body: &[u8]) -> Result<DecodedRequest, RequestDecodeErr
         RmpDecodeError::Syntax("numeric-only request body".to_owned())
     }
 
+    /// Strict numeric typed decode with the fixed generic diagnostic for
+    /// parser text from untrusted bytes; typed variants carry no body text.
+    fn numeric_decode(body: &[u8]) -> Result<DbRequest, RequestDecodeError> {
+        wire_decode::<DbRequest>(body).map_err(|error| {
+            RequestDecodeError::NumericDecode(match error {
+                StrictIdsError::Decode(_) => StrictIdsError::Decode(RmpDecodeError::Syntax(
+                    "numeric request decode failed".to_owned(),
+                )),
+                typed => typed,
+            })
+        })
+    }
+
     let codec = sniff_root(body).map_err(RequestDecodeError::Sniff)?;
     let request = match codec {
         BodyCodec::Named => return Err(RequestDecodeError::NamedDecode(named_refused_decode())),
         BodyCodec::Numeric => {
             // The shared iterative raw walk runs FIRST — before any recursive
             // schema traversal — so the physical depth bound guards the alias
-            // walker itself. Alias caps then keep their established
-            // classification (a fully parseable over-cap body still reports
-            // NumericCaps after the walk succeeds).
+            // walker itself.
             walk_raw_body(body).map_err(RequestDecodeError::NumericDepth)?;
-            validate_numeric_request_alias_caps(body).map_err(RequestDecodeError::NumericCaps)?;
-            wire_decode::<DbRequest>(body).map_err(|error| {
-                RequestDecodeError::NumericDecode(match error {
-                    // Replace parser text from untrusted bytes with a fixed
-                    // generic diagnostic; typed variants carry no body text.
-                    StrictIdsError::Decode(_) => StrictIdsError::Decode(RmpDecodeError::Syntax(
-                        "numeric request decode failed".to_owned(),
-                    )),
-                    typed => typed,
-                })
-            })?
+            match validate_numeric_request_alias_caps(body) {
+                Ok(()) => {}
+                Err(AliasWalkError::Cap(collection)) => {
+                    // The alias cap fires before any typed decode so a
+                    // duplicate-key flood can never buffer.
+                    return Err(RequestDecodeError::NumericCaps(
+                        NumericPreflightError::AliasCapExceeded(collection),
+                    ));
+                }
+                Err(AliasWalkError::Raw(error)) => {
+                    // Raw-only refusals the typed strict decoder cannot
+                    // reproduce: retired tombstones and raw BIN marker
+                    // provenance (rmp-serde routes an invalid-UTF-8 STR to
+                    // the same serde bytes callback as a genuine BIN).
+                    return Err(RequestDecodeError::NumericCaps(error));
+                }
+                Err(AliasWalkError::Typed(error)) => {
+                    // Schema-shape refusal: the typed strict decode is the
+                    // authority for the class; keep the raw class only if it
+                    // accepts the bytes.
+                    match numeric_decode(body) {
+                        Err(error) => return Err(error),
+                        Ok(_) => return Err(RequestDecodeError::NumericCaps(error)),
+                    }
+                }
+            }
+            numeric_decode(body)?
         }
     };
     Ok(DecodedRequest { request, codec })

@@ -36,18 +36,16 @@ use shamir_types::types::record_id::RecordId;
 /// request-tree keys are rejected, except compatibility-preserved
 /// shared storage/response types and open user-data maps; v3 and older are
 /// rejected by the server.
-/// v5: request-side field-ID/scope grammar AND the flat typed error
-/// response — `DbResponse` numeric
-/// encoding is now hand-written (FW-3, FK1 §A.15): fixed external-enum
-/// field IDs per variant (`0` Pong, `1` VisibilityObserved, `2`
-/// AsOfVisibilityTimeout, `3` Batch, `4` UserCreated, `5` SuperuserSet,
-/// `6` ReplicatorSet, `7` ApiTokenCreated, `8` ApiTokensListed, `9`
-/// ApiTokenRevoked, `10` ApiUserTokensRevoked, `11` ActivityPage, `12`
-/// ShapeStatsPage, `13` ShapeStatsReset, `14` Error, `15` TxOpened, `16`
-/// TxBatch, `17` TxCommitted, `18` TxRolledBack, `19` Repl, `20`
-/// ChangePasswordChallenge, `21` ChangePasswordOk, `22` CursorPage, `23`
-/// CursorClosed, `24` DdlOpStatus, `25` CancelOutcome, `26` Status, `27`
-/// Record), with `Error` encoded flat as `{14: <WireFault>}`.
+/// v5: request-side field-ID/scope grammar AND the flat typed error response —
+/// `DbResponse` numeric encoding is now hand-written (FW-3, FK1 §A.15) with
+/// fixed external-enum field IDs per variant: `0` Pong, `1` VisibilityObserved,
+/// `2` AsOfVisibilityTimeout, `3` Batch, `4` UserCreated, `5` SuperuserSet, `6`
+/// ReplicatorSet, `7` ApiTokenCreated, `8` ApiTokensListed, `9` ApiTokenRevoked,
+/// `10` ApiUserTokensRevoked, `11` ActivityPage, `12` ShapeStatsPage, `13`
+/// ShapeStatsReset, `14` Error, `15` TxOpened, `16` TxBatch, `17` TxCommitted,
+/// `18` TxRolledBack, `19` Repl, `20` ChangePasswordChallenge, `21`
+/// ChangePasswordOk, `22` CursorPage, `23` CursorClosed, `24` DdlOpStatus, `25`
+/// CancelOutcome, `26` Status, `27` Record; `Error` is flat `{14: <WireFault>}`.
 pub const CURRENT_QUERY_LANG_VERSION: u32 = 5;
 
 fn deserialize_tx_isolation<'de, D>(deserializer: D) -> Result<Option<IsolationLevel>, D::Error>
@@ -69,7 +67,8 @@ fn default_query_version() -> u32 {
 /// field — so the derived `Debug` here is safe for logging on every
 /// variant.
 #[derive(Debug, Clone, WireCodec)]
-#[serde(remote = "Self", tag = "op", rename_all = "snake_case")]
+#[rustfmt::skip]
+#[serde(remote = "Self", tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 #[wire_codec(crate = "crate")]
 #[allow(clippy::large_enum_variant)] // dispatch enum: rarely on the stack; mirrors BatchOp::Read(ReadQuery)
 pub enum DbRequest {
