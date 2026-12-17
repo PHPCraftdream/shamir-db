@@ -55,6 +55,7 @@ impl From<StrictIdsError<rmp_serde::decode::Error>> for SubscriptionWireError {
                 SubscriptionWireError::InvalidShape("union must be a one-entry unsigned map")
             }
             StrictIdsError::Decode(e) => SubscriptionWireError::Decode(e.to_string()),
+            StrictIdsError::Member { .. } => SubscriptionWireError::Decode(error.to_string()),
         }
     }
 }
