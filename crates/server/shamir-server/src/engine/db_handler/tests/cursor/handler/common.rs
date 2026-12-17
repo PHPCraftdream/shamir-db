@@ -23,10 +23,10 @@ use shamir_query_builder::doc;
 use shamir_query_builder::write::insert;
 use shamir_query_builder::Query;
 use shamir_query_types::admin::ResourceRef;
-use shamir_query_types::ops::write::operand::DVal;
 use shamir_query_types::read::{FieldId, OutputSlot, QueryRecord, ReadQuery, ScopeTable};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{CursorId, DbRequest, DbResponse};
+use shamir_query_types::write::DVal;
 
 use crate::cursor_registry::PaginationMode;
 use crate::db_handler::config::CursorLimitsCap;
@@ -484,9 +484,7 @@ pub(super) async fn field_ids(handler: &ShamirDbHandler, fields: &[&str]) -> Vec
 /// The `DVal` body of a handler-produced row (tag 22/23/24 envelopes).
 fn record_body(record: &QueryRecord) -> Option<&DVal> {
     match record {
-        QueryRecord::Full(value, _)
-        | QueryRecord::Projection(value, _)
-        | QueryRecord::Result(value, _) => Some(value),
+        QueryRecord::Full(value, _) | QueryRecord::Result(value, _) => Some(value),
         _ => None,
     }
 }

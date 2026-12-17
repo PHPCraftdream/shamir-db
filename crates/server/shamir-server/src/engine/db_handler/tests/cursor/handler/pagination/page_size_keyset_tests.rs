@@ -356,6 +356,7 @@ async fn keyset_heavy_duplication_no_loss_no_duplication_across_page_sizes() {
 
     for &page_size in &[1u32, 3, 5, 7, 20] {
         let handler = build_handler_with_scores(&scores, CursorLimitsCap::UNLIMITED).await;
+        let seq = field_ids(&handler, &["seq"]).await.remove(0);
         let session = alice_session();
 
         let query = ordered_query(&handler, &["score"]).await;

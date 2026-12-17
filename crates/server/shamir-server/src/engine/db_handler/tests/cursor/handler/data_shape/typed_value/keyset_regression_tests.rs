@@ -89,6 +89,7 @@ async fn str_order_by_regression_still_uses_real_keyset_seek() {
 
     let handler =
         ShamirDbHandler::new(Arc::new(shamir)).with_cursor_limits(CursorLimitsCap::UNLIMITED);
+    let seq = field_ids(&handler, &["seq"]).await.remove(0);
     let session = alice_session();
 
     let query = ordered_query(&handler, "score").await;
@@ -186,6 +187,7 @@ async fn bool_order_by_regression_uses_real_keyset_seek() {
 
     let handler =
         ShamirDbHandler::new(Arc::new(shamir)).with_cursor_limits(CursorLimitsCap::UNLIMITED);
+    let seq = field_ids(&handler, &["seq"]).await.remove(0);
     let session = alice_session();
 
     let query = ordered_query(&handler, "score").await;
@@ -326,6 +328,7 @@ async fn f64_order_by_regression_paginates_correctly_via_offset() {
 
     let handler =
         ShamirDbHandler::new(Arc::new(shamir)).with_cursor_limits(CursorLimitsCap::UNLIMITED);
+    let seq = field_ids(&handler, &["seq"]).await.remove(0);
     let session = alice_session();
 
     let query = ordered_query(&handler, "score").await;

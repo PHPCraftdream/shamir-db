@@ -3,9 +3,9 @@
 //! SAME typed refusal (no existence oracle).
 
 use shamir_query_builder::wire::admin::get_record;
-use shamir_query_types::ops::write::DVal;
 use shamir_query_types::read::{OpSlot, QueryRecord, ReadQuery};
 use shamir_query_types::wire::{DbRequest, DbResponse};
+use shamir_query_types::write::DVal;
 use shamir_types::types::record_id::RecordId;
 
 use super::common::*;
