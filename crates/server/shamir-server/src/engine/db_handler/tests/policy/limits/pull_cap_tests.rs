@@ -13,8 +13,10 @@ use shamir_db::engine::table::TableConfig;
 use shamir_db::engine::ChangelogEvent;
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
+use shamir_query_builder::dict::LocalFieldDictionary;
 use shamir_query_builder::doc;
 use shamir_query_builder::write::insert;
+use shamir_query_types::read::{FieldId, OpSlot};
 use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::repl::{ReplRequest, ReplResponse};
 use shamir_query_types::wire::{DbRequest, DbResponse};
@@ -57,19 +59,22 @@ async fn committed_fixture(
     for i in 0..n {
         let mut batch = Batch::named("insert");
         batch.transactional();
-        batch.insert(
-            "row",
-            insert("items").rows([doc! {
-                "id" => format!("k{i}"),
-                "payload" => payload.clone(),
-            }]),
-        );
+        batch
+            .try_insert(
+                "row",
+                insert("items").rows([doc! {
+                    "id" => format!("k{i}"),
+                    "payload" => payload.clone(),
+                }]),
+                &seed_dict(),
+            )
+            .expect("insert registers");
         let response = db
             .execute_as(owner.clone(), "app", &batch.build())
             .await
             .expect("commit row");
         assert!(
-            !response.results.contains_key("__error"),
+            response.results.get(&OpSlot(0)).is_none_or(|r| !r.skipped),
             "fixture commit failed: {response:?}",
         );
         let version = db
@@ -206,4 +211,12 @@ async fn wire_byte_budget_returns_nonempty_prefix_and_resumes() {
         committed[first.len()..],
         "resume without loss or duplication",
     );
+}
+fn seed_dict() -> LocalFieldDictionary {
+    let mut dict = LocalFieldDictionary::new();
+    for (i, field) in ["id", "payload"].iter().enumerate() {
+        dict.touch(field, FieldId::new(i as u64 + 1).expect("nonzero field id"))
+            .expect("dictionary touch");
+    }
+    dict
 }

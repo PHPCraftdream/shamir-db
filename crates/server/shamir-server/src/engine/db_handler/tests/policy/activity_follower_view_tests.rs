@@ -250,7 +250,9 @@ fn follower_allows_unsigned_cancel_request() {
             max_result_size: 1,
             ..BatchLimits::default()
         });
-        batch.query("read", Query::with_repo("main", "items"));
+        batch
+            .try_query("read", Query::with_repo("main", "items"))
+            .expect("query registers");
         let req = DbRequest::Execute {
             query_version: CURRENT_QUERY_LANG_VERSION,
             db: "app".into(),

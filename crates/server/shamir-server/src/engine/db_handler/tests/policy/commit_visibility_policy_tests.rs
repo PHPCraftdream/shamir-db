@@ -11,12 +11,14 @@ use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
 use shamir_db::engine::table::TableConfig;
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
+use shamir_query_builder::dict::LocalFieldDictionary;
 use shamir_query_builder::val::lit;
 use shamir_query_builder::visibility::wait_for_visibility;
 use shamir_query_builder::write::{doc, Insert};
 use shamir_query_types::batch::{
     BatchRequest, VisibilityPendingReason, VisibilityState, VisibilityWait,
 };
+use shamir_query_types::read::{FieldId, OpSlot};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 
@@ -77,10 +79,13 @@ fn writes(wait: Option<VisibilityWait>, transactional: bool) -> BatchRequest {
     if let Some(wait) = wait {
         batch.visibility_wait(wait);
     }
-    batch.insert(
-        "written",
-        Insert::with_repo("main", "items").row(doc().set("name", "receipt").unwrap()),
-    );
+    batch
+        .try_insert(
+            "written",
+            Insert::with_repo("main", "items").row(doc().set("name", "receipt").unwrap()),
+            &dict(),
+        )
+        .expect("insert registers");
     batch.build()
 }
 
@@ -194,7 +199,7 @@ async fn zero_bounded_transactional_execute_returns_pending_receipt_over_wire() 
         );
     let info = match task.await.unwrap() {
         DbResponse::Batch { response } => {
-            assert!(response.results.contains_key("written"));
+            assert!(response.results.contains_key(&OpSlot(0)));
             response.transaction.unwrap()
         }
         other => panic!("transactional Execute failed: {other:?}"),
@@ -249,7 +254,7 @@ async fn execute_validates_all_overrides_before_writes_and_default_strict_is_not
     let response = send(&handler, &session, execute(writes(None, true))).await;
     match response {
         DbResponse::Batch { response } => {
-            assert!(response.results.contains_key("written"));
+            assert!(response.results.contains_key(&OpSlot(0)));
             assert!(response.transaction.unwrap().is_visible());
         }
         other => panic!("default Strict rejected: {other:?}"),
@@ -282,15 +287,18 @@ async fn recursive_body_invalid_overrides_fail_closed_before_writes() {
             middle.for_each(
                 "loop",
                 vec![lit(1)],
-                "row",
+                0,
                 writes(Some(wait), body_transactional),
             );
             let mut outer = Batch::new();
             // A write preceding the invalid subtree must never execute.
-            outer.insert(
-                "first",
-                Insert::with_repo("main", "items").row(doc().set("name", "first").unwrap()),
-            );
+            outer
+                .try_insert(
+                    "first",
+                    Insert::with_repo("main", "items").row(doc().set("name", "first").unwrap()),
+                    &dict(),
+                )
+                .expect("insert registers");
             outer.sub_batch_no_bind("nested", middle.build());
             invalid(send(&handler, &session, execute(outer.build())).await);
             assert_eq!(gate.version_allocation_high_water_mark(), 0);
@@ -392,4 +400,11 @@ async fn tx_execute_still_rejects_commit_only_options_without_consuming_handle()
     }
     handler.tx_rollback(&session, "app", handle).await;
     assert!(gate.active_snapshots_empty());
+}
+
+fn dict() -> LocalFieldDictionary {
+    let mut dict = LocalFieldDictionary::new();
+    dict.touch("name", FieldId::new(1).expect("nonzero field id"))
+        .expect("dictionary touch");
+    dict
 }

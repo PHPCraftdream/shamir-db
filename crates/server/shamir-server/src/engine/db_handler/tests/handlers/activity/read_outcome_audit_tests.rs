@@ -31,11 +31,13 @@ use shamir_db::ShamirDb;
 
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::cursor::{create_cursor, fetch_next};
+use shamir_query_builder::dict::LocalFieldDictionary;
 use shamir_query_builder::doc;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::wire::admin::get_record;
 use shamir_query_builder::write::insert;
 use shamir_query_types::read::QueryRecord;
+use shamir_query_types::read::{FieldId, OpSlot};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 
@@ -121,10 +123,12 @@ async fn build_handler(query_limits: QueryLimitsCap) -> ShamirDbHandler {
     let owner = Actor::User(principal64([0xAB; 16]));
     let mut b = Batch::new();
     b.id(1);
-    b.insert(
+    b.try_insert(
         "seed_k000",
         insert("items").row(doc! { "id" => "k000", "v" => 0_i64 }),
-    );
+        &test_dict(),
+    )
+    .expect("seed insert registers");
     let response = tokio::time::timeout(
         CALL_TIMEOUT,
         handler.db().execute_as(owner, "app", &b.build()),
@@ -134,7 +138,7 @@ async fn build_handler(query_limits: QueryLimitsCap) -> ShamirDbHandler {
     .expect("seed row");
     match response
         .results
-        .get("seed_k000")
+        .get(&OpSlot(0))
         .and_then(|result| result.records.first())
     {
         Some(QueryRecord::Inserted(record)) => {
@@ -161,7 +165,15 @@ async fn send(handler: &ShamirDbHandler, session: &Session, req: DbRequest) -> D
 }
 
 fn cursor_create_req() -> DbRequest {
-    create_cursor("app", Query::with_repo("main", "items").build(), 10)
+    create_cursor(
+        "app",
+        Query::with_repo("main", "items")
+            .build()
+            .expect("query builds"),
+        10,
+        "main",
+        [0u8; 16],
+    )
 }
 
 /// Insert one row through the ENGINE's real `execute_as` path and return
@@ -175,10 +187,12 @@ fn cursor_create_req() -> DbRequest {
 /// budget so only the measured request is under the cap.
 async fn insert_row_and_get_storage_id(handler: &ShamirDbHandler, payload_id: &str) -> RecordId {
     let mut b = Batch::new();
-    b.insert(
+    b.try_insert(
         "row",
         insert("items").row(doc! { "id" => payload_id, "v" => 1_i64 }),
-    );
+        &test_dict(),
+    )
+    .expect("insert registers");
     let response = tokio::time::timeout(
         CALL_TIMEOUT,
         handler.db().execute_as(Actor::System, "app", &b.build()),
@@ -186,7 +200,10 @@ async fn insert_row_and_get_storage_id(handler: &ShamirDbHandler, payload_id: &s
     .await
     .expect("engine insert must complete within the 120s bound")
     .expect("engine insert must succeed");
-    let result = response.results.get("row").expect("insert alias returned");
+    let result = response
+        .results
+        .get(&OpSlot(0))
+        .expect("insert alias returned");
     match result.records.first() {
         Some(QueryRecord::Inserted(record)) => {
             record.id.expect("insert must carry the storage RecordId")
@@ -196,7 +213,7 @@ async fn insert_row_and_get_storage_id(handler: &ShamirDbHandler, payload_id: &s
 }
 
 fn get_record_req(key: RecordId) -> DbRequest {
-    get_record("app", "main", "items", key)
+    get_record("app", "main", "items", key, [0u8; 16])
 }
 
 /// Append sink copied from the shape-reset audit fixture: records every
@@ -400,7 +417,7 @@ async fn get_record_refusal_emits_one_security_audit_record() {
             .expect("close table");
         }
         let request = if table == "absent" {
-            get_record("app", "main", "absent", storage_id)
+            get_record("app", "main", "absent", storage_id, [0u8; 16])
         } else {
             get_record_req(storage_id)
         };
@@ -581,7 +598,15 @@ async fn refused_fetch_after_table_acl_revocation_audits_original_scope() {
     let cursor_id = match send(
         &handler,
         &session,
-        create_cursor("app", Query::with_repo("main", "items").build(), 1),
+        create_cursor(
+            "app",
+            Query::with_repo("main", "items")
+                .build()
+                .expect("query builds"),
+            1,
+            "main",
+            [0u8; 16],
+        ),
     )
     .await
     {
@@ -633,10 +658,13 @@ async fn non_read_refusal_emits_no_refused_read_event() {
     let (captured, writer) = audit_writer();
     let handler = handler.with_audit_writer(writer);
     let mut batch = Batch::new();
-    batch.insert(
-        "denied_insert",
-        insert("items").row(doc! { "id" => "denied-audit", "v" => 2_i64 }),
-    );
+    batch
+        .try_insert(
+            "denied_insert",
+            insert("items").row(doc! { "id" => "denied-audit", "v" => 2_i64 }),
+            &test_dict(),
+        )
+        .expect("insert registers");
     let response = send(
         &handler,
         &bob_session(),
@@ -708,6 +736,15 @@ async fn get_record_logs_slow_query_past_the_threshold_and_not_when_disabled() {
 
     let records = captured.lock().expect("slow-query capture mutex");
     assert_eq!(records.len(), 1, "exactly one slow-query WARN");
-    let (level, message) = &records[0];
+    let (level, _message) = &records[0];
     assert_eq!(level, "WARN");
+}
+
+fn test_dict() -> LocalFieldDictionary {
+    let mut dict = LocalFieldDictionary::new();
+    for (i, field) in ["id", "v"].iter().enumerate() {
+        dict.touch(field, FieldId::new(i as u64 + 1).expect("nonzero field id"))
+            .expect("dictionary touch");
+    }
+    dict
 }

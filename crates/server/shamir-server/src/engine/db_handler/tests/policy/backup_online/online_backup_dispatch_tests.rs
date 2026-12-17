@@ -24,6 +24,7 @@ use shamir_db::ShamirDb;
 use shamir_db::{OnlineBackupAdminError, OnlineBackupAdminPort};
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl::{backup_status, cancel_backup, start_backup};
+use shamir_query_types::read::OpSlot;
 use shamir_query_types::read::QueryRecord;
 use shamir_types::types::common::new_map;
 use shamir_types::types::value::QueryValue;
@@ -129,7 +130,10 @@ fn single_op_batch(
 fn first_record(resp: DbResponse, alias: &str) -> QueryValue {
     match resp {
         DbResponse::Batch { mut response } => {
-            let mut result = response.results.shift_remove(alias).expect("alias present");
+            let mut result = response
+                .results
+                .shift_remove(&OpSlot(0))
+                .expect("alias present");
             match result.records.pop() {
                 Some(QueryRecord::Direct(value)) => value,
                 other => panic!("expected one direct record, got: {other:?}"),
@@ -251,7 +255,7 @@ async fn non_superuser_is_refused_before_dispatch() {
 
     match resp {
         DbResponse::Error { fault } => {
-            let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            let (code, _message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(code, "access_denied")
         }
         other => panic!("non-superuser must be refused, got: {other:?}"),
@@ -297,7 +301,7 @@ async fn follower_allows_status_but_refuses_start_and_cancel() {
             .await;
         match resp {
             DbResponse::Error { fault } => {
-                let (code, message) = crate::db_handler::db_fault_parts(&fault);
+                let (code, _message) = crate::db_handler::db_fault_parts(&fault);
                 assert_eq!(code, "invalid_request", "message: {message}");
             }
             other => panic!("follower must refuse {alias}, got: {other:?}"),

@@ -25,6 +25,7 @@ use shamir_db::engine::table::TableConfig;
 use shamir_db::ShamirDb;
 
 use shamir_query_builder::batch::Batch;
+use shamir_query_builder::dict::LocalFieldDictionary;
 use shamir_query_builder::doc;
 use shamir_query_builder::write::insert;
 use shamir_query_types::wire::repl::{ReplRequest, ReplResponse, CURRENT_REPL_PROTO_VER};
@@ -126,24 +127,32 @@ async fn write_rows(handler: &ShamirDbHandler, n: usize) {
     use shamir_query_builder::write::insert;
     let db = handler.db();
     let owner = Actor::User(principal64([0xAB; 16]));
+    let mut dict = LocalFieldDictionary::new();
+    for (i, field) in ["id", "v"].iter().enumerate() {
+        dict.touch(field, FieldId::new(i as u64 + 1).expect("nonzero field id"))
+            .expect("dictionary touch");
+    }
     for i in 0..n {
         let key_str = format!("k{i}");
         let mut batch = Batch::named("ins");
-        batch.id("ins");
+        batch.id(1);
         batch.transactional();
-        batch.insert(
-            "i",
-            insert("items").rows([doc! {
-                "id" => key_str,
-                "v" => i as i64,
-            }]),
-        );
+        batch
+            .try_insert(
+                "i",
+                insert("items").rows([doc! {
+                    "id" => key_str,
+                    "v" => i as i64,
+                }]),
+                &dict,
+            )
+            .expect("insert registers");
         let resp = db
             .execute_as(owner.clone(), "app", &batch.build())
             .await
             .expect("fixture write should succeed");
         assert!(
-            !resp.results.contains_key("__error"),
+            !resp.results.contains_key(&OpSlot(0)),
             "write failed: {resp:?}",
         );
     }
@@ -191,11 +200,15 @@ async fn deny_without_replicator_role() {
     match resp {
         ReplResponse::Error {
             leader_epoch,
-            code,
-            message,
+            fault_code,
+            ..
         } => {
             assert_eq!(leader_epoch, 1, "default epoch is 1");
-            assert_eq!(code, "invalid_request", "wrong code; message: {message}");
+            assert_eq!(
+                fault_code,
+                shamir_query_types::wire::WireFaultCode::InvalidRequest,
+                "wrong code"
+            );
         }
         other => panic!("expected Error(bad_role), got: {other:?}"),
     }
@@ -316,7 +329,10 @@ async fn pull_returns_read_error_when_head_read_fails() {
         .await;
     assert!(matches!(
         response,
-        ReplResponse::Error { code, .. } if code == "replication_read_error"
+        ReplResponse::Error {
+            fault_code: shamir_query_types::wire::WireFaultCode::Internal,
+            ..
+        }
     ));
 }
 
@@ -343,10 +359,16 @@ async fn pull_denied_without_grant() {
 
     match resp {
         ReplResponse::Error {
-            leader_epoch, code, ..
+            leader_epoch,
+            fault_code,
+            ..
         } => {
             assert_eq!(leader_epoch, 1);
-            assert_eq!(code, "access_denied", "carol has no grant on main");
+            assert_eq!(
+                fault_code,
+                shamir_query_types::wire::WireFaultCode::AccessDenied,
+                "carol has no grant on main"
+            );
         }
         other => panic!("expected Error(denied_repo), got: {other:?}"),
     }
@@ -502,11 +524,15 @@ async fn proto_ver_upper_bound_reject_and_accept() {
     match resp {
         ReplResponse::Error {
             leader_epoch,
-            code,
-            message,
+            fault_code,
+            ..
         } => {
             assert_eq!(leader_epoch, 1, "default epoch is 1");
-            assert_eq!(code, "invalid_request", "wrong code; message: {message}");
+            assert_eq!(
+                fault_code,
+                shamir_query_types::wire::WireFaultCode::InvalidRequest,
+                "wrong code"
+            );
         }
         other => panic!("expected Error(proto_ver_unsupported), got: {other:?}"),
     }
@@ -601,8 +627,11 @@ async fn pull_refused_with_downstream_resync_required() {
         )
         .await;
     match resp {
-        ReplResponse::Error { code, message, .. } => {
-            assert_eq!(code, "invalid_request", "message: {message}");
+        ReplResponse::Error { fault_code, .. } => {
+            assert_eq!(
+                fault_code,
+                shamir_query_types::wire::WireFaultCode::InvalidRequest
+            );
         }
         other => panic!("expected Error(downstream_resync_required), got {other:?}"),
     }
@@ -631,12 +660,18 @@ async fn pull_records_leader_stream_metrics_for_authorized_repo() {
 
     let mut batch = Batch::named("metrics_bridge_insert");
     batch.transactional();
-    batch.insert(
-        "insert_item",
-        insert("items").rows([doc! {
-            "id" => "metrics-bridge-item"
-        }]),
-    );
+    let mut dict = LocalFieldDictionary::new();
+    dict.touch("id", FieldId::new(1).expect("nonzero field id"))
+        .expect("dictionary touch");
+    batch
+        .try_insert(
+            "insert_item",
+            insert("items").rows([doc! {
+                "id" => "metrics-bridge-item"
+            }]),
+            &dict,
+        )
+        .expect("insert registers");
     shamir
         .execute_as(owner.clone(), db_name, &batch.build())
         .await
@@ -658,7 +693,13 @@ async fn pull_records_leader_stream_metrics_for_authorized_repo() {
             },
         )
         .await;
-    assert!(matches!(denied, ReplResponse::Error { ref code, .. } if code == "denied_repo"));
+    assert!(matches!(
+        denied,
+        ReplResponse::Error {
+            fault_code: shamir_query_types::wire::WireFaultCode::AccessDenied,
+            ..
+        }
+    ));
     assert!(shamir_sync::replication::replication_metrics_snapshot()
         .iter()
         .all(|snapshot| snapshot.db != db_name || snapshot.repo != repo_name));

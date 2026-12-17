@@ -37,6 +37,7 @@ use shamir_db::shamir_db::system_store::SystemStore;
 use shamir_db::{DbError, DbResult, ShamirDb, SystemStoreConfig};
 use shamir_query_builder::batch::durability::Durability;
 use shamir_query_builder::batch::Batch;
+use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::{write, Query};
 use shamir_types::types::common::new_map;
 use shamir_types::types::value::QueryValue;
@@ -355,12 +356,14 @@ impl Fixture {
 /// read response rows with `name` string fields.
 async fn read_rows(db: &ShamirDb, repo: &str, table: &str) -> DbResult<Vec<String>> {
     let mut batch = Batch::new();
-    batch.query("probe", Query::with_repo(repo, table));
+    batch
+        .try_query("probe", Query::with_repo(repo, table))
+        .map_err(|error| DbError::Internal(error.to_string()))?;
     let response = db
         .execute(DB_NAME, &batch.build())
         .await
         .map_err(|error| DbError::Internal(error.to_string()))?;
-    let mut names: Vec<String> = response.results["probe"]
+    let mut names: Vec<String> = response.results[&OpSlot(0)]
         .records
         .iter()
         .map(|row| row.get_value_str("name").unwrap().to_owned())
@@ -372,15 +375,20 @@ async fn read_rows(db: &ShamirDb, repo: &str, table: &str) -> DbResult<Vec<Strin
 /// One committed, flushed insert through the explicit transactional batch
 /// builder; returns the committed version from the transaction metadata.
 async fn insert_row(db: &ShamirDb, repo: &str, table: &str, name: &str) -> DbResult<u64> {
-    let mut fields = new_map();
-    fields.insert("name".into(), QueryValue::Str(name.into()));
     let mut batch = Batch::new();
     batch.transactional();
     batch.durability(Durability::Synced);
-    batch.insert(
-        format!("ins_{name}"),
-        write::Insert::with_repo(repo, table).row(QueryValue::Map(fields)),
-    );
+    batch
+        .try_insert(
+            format!("ins_{name}"),
+            write::Insert::with_repo(repo, table).row(
+                doc()
+                    .set("name", name)
+                    .map_err(|e| DbError::Internal(e.to_string()))?,
+            ),
+            &row_dict(),
+        )
+        .map_err(|error| DbError::Internal(error.to_string()))?;
     let response = db
         .execute(DB_NAME, &batch.build())
         .await
@@ -712,4 +720,12 @@ fn copy_tree_inner(source: &Path, target: &Path, exclude_root_lock: bool) {
             fs::copy(entry.path(), destination).expect("copy file");
         }
     }
+}
+
+/// Local dictionary for the single `name` row field used by `insert_row`.
+pub fn row_dict() -> LocalFieldDictionary {
+    let mut dict = LocalFieldDictionary::new();
+    dict.touch("name", FieldId::new(1).expect("nonzero field id"))
+        .expect("dictionary touch");
+    dict
 }

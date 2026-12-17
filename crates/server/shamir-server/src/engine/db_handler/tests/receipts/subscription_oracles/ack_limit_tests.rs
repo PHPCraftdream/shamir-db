@@ -20,6 +20,7 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::doc;
 use shamir_query_builder::write::insert;
 use shamir_query_types::batch::{BatchRequest, BatchResponse};
+use shamir_query_types::read::OpSlot;
 use shamir_query_types::read::QueryResult;
 use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::DbResponse;
@@ -97,8 +98,8 @@ fn response_with_results(entries: Vec<(&str, Option<QueryValue>)>) -> BatchRespo
         );
     }
     BatchResponse {
-        id: QueryValue::Int(1),
-        results,
+        id: 1,
+        results: remap_slots(results),
         execution_plan: vec![],
         edge_provenance: Default::default(),
         execution_time_us: 5,
@@ -229,4 +230,14 @@ async fn ack_one_byte_over_the_measured_limit_refuses_and_cleans_every_reservati
         0,
         "the refusal removes ALL of this request's reservations"
     );
+}
+
+fn remap_slots<V>(
+    map: impl IntoIterator<Item = (String, V)>,
+) -> shamir_collections::TMap<OpSlot, V> {
+    let mut out = shamir_collections::new_map();
+    for (index, (_alias, value)) in map.into_iter().enumerate() {
+        out.insert(OpSlot(index as u64), value);
+    }
+    out
 }

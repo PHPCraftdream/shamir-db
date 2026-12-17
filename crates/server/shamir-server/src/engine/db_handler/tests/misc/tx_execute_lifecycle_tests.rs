@@ -7,6 +7,7 @@ use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::dispatch::RequestHandler;
 use shamir_query_builder::write::{doc, insert};
 use shamir_query_types::batch::{BatchLimits, BatchRequest, VisibilityWait};
+use shamir_query_types::read::OpSlot;
 use shamir_query_types::wire::DbRequest;
 
 use shamir_connect::common::types::{BindingMode, TransportKind};
@@ -107,7 +108,9 @@ async fn quarantine_repo(handler: &ShamirDbHandler) {
 
 fn read(table: &str) -> BatchRequest {
     let mut batch = Batch::new();
-    batch.query("read", Query::from(table));
+    batch
+        .try_query("read", Query::from(table))
+        .expect("query registers");
     batch.build()
 }
 
@@ -148,7 +151,9 @@ where
 
 fn read_from_repo(repo: &str) -> BatchRequest {
     let mut batch = Batch::new();
-    batch.query("read", Query::with_repo(repo, "items").build());
+    batch
+        .try_query("read", Query::with_repo(repo, "items"))
+        .expect("query registers");
     batch.build()
 }
 
@@ -178,7 +183,7 @@ fn tx_execute_explicit_wrong_existing_repo_consumes_handle() {
         };
         match execute(&handler, &session, handle, read_from_repo("other")).await {
             DbResponse::Error { fault } => {
-                let (code, message) = crate::db_handler::db_fault_parts(&fault);
+                let (code, _message) = crate::db_handler::db_fault_parts(&fault);
                 assert_eq!(code, "invalid_request");
             }
             other => panic!("expected explicit repository refusal, got {other:?}"),
@@ -210,7 +215,7 @@ fn tx_execute_explicit_wrong_missing_repo_consumes_handle() {
         };
         match execute(&handler, &session, handle, read_from_repo("missing_repo")).await {
             DbResponse::Error { fault } => {
-                let (code, message) = crate::db_handler::db_fault_parts(&fault);
+                let (code, _message) = crate::db_handler::db_fault_parts(&fault);
                 assert_eq!(code, "invalid_request");
             }
             other => panic!("expected explicit repository refusal, got {other:?}"),
@@ -283,7 +288,7 @@ fn tx_execute_wrong_repo_refusal_preserves_unrelated_transaction() {
         };
         match execute(&handler, &session, refused, read_from_repo("other")).await {
             DbResponse::Error { fault } => {
-                let (code, message) = crate::db_handler::db_fault_parts(&fault);
+                let (code, _message) = crate::db_handler::db_fault_parts(&fault);
                 assert_eq!(code, "invalid_request")
             }
             other => panic!("expected wrong-repo refusal, got {other:?}"),
@@ -331,7 +336,7 @@ fn tx_execute_refuses_when_bound_repository_name_no_longer_resolves() {
 
         match execute(&handler, &session, handle, read("items")).await {
             DbResponse::Error { fault } => {
-                let (code, message) = crate::db_handler::db_fault_parts(&fault);
+                let (code, _message) = crate::db_handler::db_fault_parts(&fault);
                 assert_eq!(code, "invalid_request");
             }
             other => panic!("expected repository binding refusal, got {other:?}"),
@@ -397,7 +402,7 @@ fn tx_execute_refuses_replacement_repo_and_unchanged_repo_control_works() {
         ));
         match execute(&handler, &session, handle, read("items")).await {
             DbResponse::Error { fault } => {
-                let (code, message) = crate::db_handler::db_fault_parts(&fault);
+                let (code, _message) = crate::db_handler::db_fault_parts(&fault);
                 assert_eq!(code, "invalid_request");
             }
             other => panic!("expected replacement binding refusal, got {other:?}"),
@@ -529,14 +534,14 @@ fn tx_execute_quarantine_masks_absent_and_closed_table_equally() {
         let absent = execute(&handler, &session, handle, read("missing")).await;
         let existing_error = match existing {
             DbResponse::Error { fault } => {
-                let (code, message) = crate::db_handler::db_fault_parts(&fault);
+                let (code, _message) = crate::db_handler::db_fault_parts(&fault);
                 (code, message)
             }
             other => panic!("expected closed-table quarantine refusal, got {other:?}"),
         };
         let absent_error = match absent {
             DbResponse::Error { fault } => {
-                let (code, message) = crate::db_handler::db_fault_parts(&fault);
+                let (code, _message) = crate::db_handler::db_fault_parts(&fault);
                 (code, message)
             }
             other => panic!("expected absent-table quarantine refusal, got {other:?}"),
@@ -563,7 +568,9 @@ fn tx_execute_invalid_pagination_masks_absent_and_closed_and_preserves_handle() 
         let invalid_read = |table: &str| {
             let mut batch = Batch::new();
             batch.limits(BatchLimits::CEILING);
-            batch.query("read", Query::from(table).limit(3));
+            batch
+                .try_query("read", Query::from(table).limit(3))
+                .expect("query registers");
             batch.build()
         };
         let absent = execute(&handler, &session, handle, invalid_read("missing")).await;
@@ -589,14 +596,14 @@ fn tx_execute_invalid_pagination_masks_absent_and_closed_and_preserves_handle() 
         let closed = execute(&handler, &session, handle, invalid_read("items")).await;
         let absent_error = match absent {
             DbResponse::Error { fault } => {
-                let (code, message) = crate::db_handler::db_fault_parts(&fault);
+                let (code, _message) = crate::db_handler::db_fault_parts(&fault);
                 (code, message)
             }
             other => panic!("expected absent-table pagination refusal, got {other:?}"),
         };
         let closed_error = match closed {
             DbResponse::Error { fault } => {
-                let (code, message) = crate::db_handler::db_fault_parts(&fault);
+                let (code, _message) = crate::db_handler::db_fault_parts(&fault);
                 (code, message)
             }
             other => panic!("expected closed-table pagination refusal, got {other:?}"),
@@ -648,7 +655,7 @@ fn ordinary_query_error_preserves_handle_for_successful_execute() {
         let (handler, session, handle) = fixture(Duration::from_secs(300)).await;
         match execute(&handler, &session, handle, read("missing")).await {
             DbResponse::Error { fault } => {
-                let (code, message) = crate::db_handler::db_fault_parts(&fault);
+                let (code, _message) = crate::db_handler::db_fault_parts(&fault);
                 // A missing table on a READ is the same typed, name-hiding
                 // refusal as a closed table (no existence oracle).
                 assert_eq!(code, "invalid_request");
@@ -661,7 +668,10 @@ fn ordinary_query_error_preserves_handle_for_successful_execute() {
         }
         match execute(&handler, &session, handle, read("items")).await {
             DbResponse::TxBatch { response } => {
-                let result = response.results.get("read").expect("executed read result");
+                let result = response
+                    .results
+                    .get(&OpSlot(0))
+                    .expect("executed read result");
                 assert!(!result.skipped, "read must actually execute");
                 assert!(result.records.is_empty(), "fixture table is empty");
                 assert!(response.transaction.is_none(), "execute must not commit");
@@ -683,10 +693,13 @@ fn vis1_legacy_requests_reject_before_writes_and_commit_consumption() {
         let (handler, session, handle) = fixture(Duration::from_secs(300)).await;
         let conn = ConnectionServices::without_push(0);
         let mut write = Batch::new();
-        write.insert(
-            "insert",
-            insert("items").row(doc().set("marker", "vis1").unwrap()),
-        );
+        write
+            .try_insert(
+                "insert",
+                insert("items").row(doc().set("marker", "vis1").unwrap()),
+                &seed_dict(),
+            )
+            .expect("insert registers");
         for query_version in [0, 1, 2, 99] {
             let request = DbRequest::Execute {
                 query_version,
@@ -726,7 +739,7 @@ fn vis1_legacy_requests_reject_before_writes_and_commit_consumption() {
         match execute(&handler, &session, handle, read("items")).await {
             DbResponse::TxBatch { response } => {
                 assert!(
-                    response.results["read"].records.is_empty(),
+                    response.results[&OpSlot(0)].records.is_empty(),
                     "nothing staged"
                 );
             }
@@ -769,7 +782,7 @@ fn vis1_legacy_requests_reject_before_writes_and_commit_consumption() {
         {
             DbResponse::Batch { response } => {
                 assert!(
-                    response.results["read"].records.is_empty(),
+                    response.results[&OpSlot(0)].records.is_empty(),
                     "no write committed"
                 );
             }
@@ -784,10 +797,13 @@ fn vis1_tx_execute_rejects_commit_only_override_without_staging() {
     on_big_stack(|| async {
         let (handler, session, handle) = fixture(Duration::from_secs(300)).await;
         let mut write = Batch::new();
-        write.insert(
-            "insert",
-            insert("items").row(doc().set("marker", "must-not-stage").unwrap()),
-        );
+        write
+            .try_insert(
+                "insert",
+                insert("items").row(doc().set("marker", "must-not-stage").unwrap()),
+                &seed_dict(),
+            )
+            .expect("insert registers");
         for wait in [
             VisibilityWait::Strict,
             VisibilityWait::Bounded { timeout_ms: 0 },
@@ -803,10 +819,13 @@ fn vis1_tx_execute_rejects_commit_only_override_without_staging() {
         }
         let mut inner = Batch::new();
         inner.visibility_wait(VisibilityWait::Strict);
-        inner.insert(
-            "insert",
-            insert("items").row(doc().set("marker", "nested").unwrap()),
-        );
+        inner
+            .try_insert(
+                "insert",
+                insert("items").row(doc().set("marker", "nested").unwrap()),
+                &seed_dict(),
+            )
+            .expect("insert registers");
         let mut outer = Batch::new();
         outer.sub_batch_no_bind("nested", inner.build());
         match execute(&handler, &session, handle, outer.build()).await {
@@ -819,7 +838,7 @@ fn vis1_tx_execute_rejects_commit_only_override_without_staging() {
         match execute(&handler, &session, handle, read("items")).await {
             DbResponse::TxBatch { response } => {
                 assert!(
-                    response.results["read"].records.is_empty(),
+                    response.results[&OpSlot(0)].records.is_empty(),
                     "nothing staged"
                 );
                 assert!(response.transaction.is_none());
@@ -876,4 +895,16 @@ fn wal_retention_exceeded_query_error_passes_through_to_wire_code() {
         }
         other => panic!("expected wire Error, got {other:?}"),
     }
+}
+
+fn seed_dict() -> LocalFieldDictionary {
+    let mut dict = LocalFieldDictionary::new();
+    for (i, field) in ["id", "v", "name", "_id", "n", "payload", "note", "tag"]
+        .iter()
+        .enumerate()
+    {
+        dict.touch(field, FieldId::new(i as u64 + 1).expect("nonzero field id"))
+            .expect("dictionary touch");
+    }
+    dict
 }

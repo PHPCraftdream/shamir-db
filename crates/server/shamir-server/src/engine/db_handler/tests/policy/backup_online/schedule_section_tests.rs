@@ -16,8 +16,9 @@ use shamir_db::engine::table::TableConfig;
 use shamir_db::{ShamirDb, SystemStoreConfig};
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl::backup_status;
+use shamir_query_builder::dict::LocalFieldDictionary;
 use shamir_query_builder::write;
-use shamir_types::types::common::new_map;
+use shamir_query_builder::write::doc;
 use shamir_types::types::value::QueryValue;
 use tokio_util::sync::CancellationToken;
 
@@ -53,14 +54,16 @@ async fn fixture(root: &Path) -> (Arc<ShamirDb>, OnlineBackupRegistry) {
     )
     .await
     .expect("add repo");
+    let dict = seed_dict();
     let mut batch = Batch::new();
     for (alias, n) in [("a", 1), ("b", 2)] {
-        let mut row = new_map();
-        row.insert("n".into(), QueryValue::Int(n));
-        batch.op(
-            alias,
-            write::Insert::with_repo("main", "rows").row(QueryValue::Map(row)),
-        );
+        batch
+            .try_insert(
+                alias,
+                write::Insert::with_repo("main", "rows").row(doc().set("n", n).expect("field n")),
+                &dict,
+            )
+            .expect("seed insert registers");
     }
     db.execute("app", &batch.build())
         .await
@@ -145,7 +148,7 @@ async fn status(
         DbResponse::Batch { mut response } => {
             let mut result = response
                 .results
-                .shift_remove("status")
+                .shift_remove(&OpSlot(0))
                 .expect("status alias");
             match result.records.pop() {
                 Some(shamir_query_types::read::QueryRecord::Direct(value)) => Ok(value),
@@ -653,4 +656,11 @@ fn typed_cancelled_outcome_is_labeled_cancelled() {
         .expect("cancel outcome");
     assert_eq!(run.result, "cancelled");
     assert_eq!(run.stage, "preparing");
+}
+
+fn seed_dict() -> LocalFieldDictionary {
+    let mut dict = LocalFieldDictionary::new();
+    dict.touch("n", FieldId::new(1).expect("nonzero field id"))
+        .expect("dictionary touch");
+    dict
 }

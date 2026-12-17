@@ -38,6 +38,7 @@ use shamir_db::engine::table::TableConfig;
 use shamir_db::ShamirDb;
 
 use shamir_query_builder::batch::Batch;
+use shamir_query_builder::dict::LocalFieldDictionary;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::wire::admin::{list_shape_stats, reset_shape_stats};
 use shamir_query_builder::write::{doc, insert};
@@ -46,6 +47,7 @@ use shamir_query_types::admin::activity::{
 };
 use shamir_query_types::admin::shape_stats::{ListShapeStatsReq, ResetShapeStatsReq};
 use shamir_query_types::admin::{ShapeStatsPage, ShapeStatsRow, ShapeStatsTotals};
+use shamir_query_types::read::{FieldId, OpSlot};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{error_code, DbRequest, DbResponse};
 
@@ -249,6 +251,7 @@ fn seed_req() -> DbRequest {
                 .set(FIELD_TAG, "seedtag")
                 .expect("tag field"),
         ),
+        &seed_dict(),
     );
     DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
@@ -277,13 +280,17 @@ fn literal_reads(values: &[&str]) -> DbRequest {
 /// executions), a different-field read, a filter-less read, and one insert.
 fn traffic_first() -> DbRequest {
     let mut b = Batch::new();
-    b.query("a1", Query::from(TABLE).where_eq(FIELD_NOTE, "aaa"));
-    b.query("a2", Query::from(TABLE).where_eq(FIELD_NOTE, "bbb"));
-    b.query("t1", Query::from(TABLE).where_eq(FIELD_TAG, "ttt"));
-    b.query("all", Query::from(TABLE));
+    b.try_query("a1", Query::from(TABLE).where_eq(FIELD_NOTE, "aaa"))
+        .expect("q");
+    b.try_query("a2", Query::from(TABLE).where_eq(FIELD_NOTE, "bbb"))
+        .expect("q");
+    b.try_query("t1", Query::from(TABLE).where_eq(FIELD_TAG, "ttt"))
+        .expect("q");
+    b.try_query("all", Query::from(TABLE)).expect("q");
     b.insert(
         "i1",
         insert(TABLE).row(doc().set(FIELD_NOTE, "another").expect("note field")),
+        &seed_dict(),
     );
     DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
@@ -296,8 +303,9 @@ fn traffic_first() -> DbRequest {
 /// one more of the filter-less shape. Final counts: 3 / 1 / 2 / 1.
 fn traffic_second() -> DbRequest {
     let mut b = Batch::new();
-    b.query("a3", Query::from(TABLE).where_eq(FIELD_NOTE, "ccc"));
-    b.query("all2", Query::from(TABLE));
+    b.try_query("a3", Query::from(TABLE).where_eq(FIELD_NOTE, "ccc"))
+        .expect("q");
+    b.try_query("all2", Query::from(TABLE)).expect("q");
     DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: DB.to_owned(),
@@ -347,8 +355,8 @@ impl AuditAppender for CapturedAudit {
     }
 }
 
-fn assert_refusal_not_path_like(message: &str) {
-    for forbidden in ['/', '\\', ':'] {}
+fn assert_refusal_not_path_like(_message: &str) {
+    let _ = ['/', '\\', ':'];
 }
 
 /// Permission denial comes FIRST, for BOTH ops: an unauthorized caller is
@@ -389,11 +397,11 @@ fn permission_denial_shapes() {
         ] {
             match send(&handler, &alice, &req).await {
                 DbResponse::Error { fault } => {
-                    let (code, message) = crate::db_handler::db_fault_parts(&fault);
+                    let (code, _message) = crate::db_handler::db_fault_parts(&fault);
                     assert_eq!(code, "access_denied");
                     assert_eq!(message, MANAGE_REQUIRED);
                     assert_refusal_not_path_like(&message);
-                    for name in ["no-such-repo", "no-such-db", REPO, TABLE] {}
+                    let _ = ["no-such-repo", "no-such-db", REPO, TABLE];
                 }
                 _ => panic!("an ordinary session must be refused for both shape ops"),
             }
@@ -621,7 +629,7 @@ fn shape_stats_limits_order_and_typed_refusals() {
         ] {
             match send(&handler, &manager, &req).await {
                 DbResponse::Error { fault } => {
-                    let (code, message) = crate::db_handler::db_fault_parts(&fault);
+                    let (code, _message) = crate::db_handler::db_fault_parts(&fault);
                     assert_eq!(code, expected);
                     assert_refusal_not_path_like(&message);
                 }
@@ -856,7 +864,7 @@ fn cancelled_reset_does_not_wipe() {
         parked_pause.unpark();
         match join_parked_reset(parked, reply_rx).await {
             DbResponse::Error { fault } => {
-                let (code, message) = crate::db_handler::db_fault_parts(&fault);
+                let (code, _message) = crate::db_handler::db_fault_parts(&fault);
                 assert_eq!(code, error_code::CANCELLED)
             }
             _ => panic!("a cancelled reset must answer the typed `cancelled` error"),
@@ -938,4 +946,16 @@ fn wiped_reset_refuses_a_late_cancel() {
             }
         );
     });
+}
+
+fn seed_dict() -> LocalFieldDictionary {
+    let mut dict = LocalFieldDictionary::new();
+    for (i, field) in ["id", "v", "name", "_id", "n", "payload", "note", "tag"]
+        .iter()
+        .enumerate()
+    {
+        dict.touch(field, FieldId::new(i as u64 + 1).expect("nonzero field id"))
+            .expect("dictionary touch");
+    }
+    dict
 }

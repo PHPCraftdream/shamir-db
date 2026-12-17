@@ -87,14 +87,16 @@ fn boot_probe_rows(fixture: &Fixture) -> Vec<String> {
         ))
         .expect("boot restored engine");
     let mut batch = Batch::new();
-    batch.query("probe", Query::with_repo("main", "rows"));
+    batch
+        .try_query("probe", Query::with_repo("main", "rows"))
+        .map_err(|error| DbError::Internal(error.to_string()))?;
     let response = fixture
         .runtime
         .block_on(super::fixture::bounded("restored probe read", async {
             db.execute("app", &batch.build()).await
         }))
         .expect("restored probe batch");
-    let mut names: Vec<String> = response.results["probe"]
+    let mut names: Vec<String> = response.results[&OpSlot(0)]
         .records
         .iter()
         .map(|row| row.get_value_str("name").unwrap().to_owned())

@@ -10,6 +10,7 @@ use shamir_connect::server::session::{Session, SessionPermissions};
 use shamir_db::ShamirDb;
 
 use shamir_query_types::batch::{BatchOp, BatchRequest, BatchResponse};
+use shamir_query_types::read::OpSlot;
 use shamir_query_types::read::QueryResult;
 use shamir_query_types::subscribe::{DeliverMode, SubscribeOp, SubscriptionSource};
 use shamir_query_types::subscription_wire::{CheckedGrant, ExpectedGrant};
@@ -85,14 +86,14 @@ fn batch_with_ops(ops: Vec<(&str, BatchOp)>) -> BatchRequest {
         );
     }
     BatchRequest {
-        id: QueryValue::Int(1),
+        id: 1,
         name: None,
         transactional: false,
         isolation: None,
         visibility_wait: None,
         durability: None,
         index_visibility: None,
-        queries,
+        queries: remap_slots(queries),
         return_all: true,
         return_only: None,
         limits: shamir_query_types::batch::BatchLimits::default(),
@@ -121,8 +122,8 @@ fn response_with_results(entries: Vec<(&str, Option<QueryValue>)>) -> BatchRespo
         );
     }
     BatchResponse {
-        id: QueryValue::Int(1),
-        results,
+        id: 1,
+        results: remap_slots(results),
         execution_plan: vec![],
         edge_provenance: Default::default(),
         execution_time_us: 5,
@@ -306,11 +307,15 @@ async fn mixed_write_and_unsubscribe_keeps_the_independent_write_outcome() {
     assert_eq!(registry.count(), 1);
     let handler = crate::db_handler::handler::ShamirDbHandler::new(db.clone());
     let mut batch = shamir_query_builder::batch::Batch::new();
-    batch.insert(
-        "i1",
-        shamir_query_builder::write::insert("users")
-            .row(shamir_query_builder::doc! { "_id" => "k1" }),
-    );
+    let dict = seed_dict();
+    batch
+        .try_insert(
+            "i1",
+            shamir_query_builder::write::insert("users")
+                .row(shamir_query_builder::doc! { "_id" => "k1" }),
+            &dict,
+        )
+        .expect("insert registers");
     batch.unsubscribe("u", 1);
     let ctx = crate::db_handler::execute::ExecuteCtx::new(&session, &conn, None, BodyCodec::Named);
     let response = handler
@@ -320,8 +325,20 @@ async fn mixed_write_and_unsubscribe_keeps_the_independent_write_outcome() {
         panic!("mixed write + unsubscribe batch must succeed");
     };
     assert!(
-        response.results["i1"].receipt.is_some(),
+        response.results[&OpSlot(0)].receipt.is_some(),
         "the independent write outcome survives the unsubscribe cleanup"
     );
     assert_eq!(registry.count(), 0, "the executed unsubscribe deactivates");
+}
+
+fn seed_dict() -> LocalFieldDictionary {
+    let mut dict = LocalFieldDictionary::new();
+    for (i, field) in ["id", "v", "name", "_id", "n", "payload", "note", "tag"]
+        .iter()
+        .enumerate()
+    {
+        dict.touch(field, FieldId::new(i as u64 + 1).expect("nonzero field id"))
+            .expect("dictionary touch");
+    }
+    dict
 }

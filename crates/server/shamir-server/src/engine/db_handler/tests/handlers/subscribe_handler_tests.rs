@@ -15,10 +15,14 @@ use shamir_db::types::common::new_map;
 use shamir_db::types::value::QueryValue;
 use shamir_db::ShamirDb;
 use shamir_query_types::batch::{BatchLimits, BatchOp, BatchRequest, BatchResponse, QueryEntry};
+use shamir_query_types::read::query_result::QueryResultValue;
+use shamir_query_types::read::OpSlot;
 use shamir_query_types::read::QueryResult;
 use shamir_query_types::subscribe::{DeliverMode, SubscribeOp, SubscriptionSource, UnsubscribeOp};
 use shamir_query_types::subscription_wire::decode_grant;
-use shamir_query_types::subscription_wire::SubscriptionResultValue;
+use shamir_query_types::subscription_wire::{
+    SubscribeGrant, SubscriptionResultValue, UnsubscribeGrant,
+};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::preflight::{encode_reply, BodyCodec};
 use shamir_query_types::wire::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
@@ -102,9 +106,9 @@ async fn activate_subscriptions_injects_sub_id_into_response() {
         from_version: None,
     };
 
-    let mut queries: TMap<String, QueryEntry> = Default::default();
+    let mut queries: TMap<OpSlot, QueryEntry> = Default::default();
     queries.insert(
-        "my_sub".to_string(),
+        OpSlot(0),
         QueryEntry {
             op: BatchOp::Subscribe(subscribe_op),
             return_result: true,
@@ -115,7 +119,7 @@ async fn activate_subscriptions_injects_sub_id_into_response() {
     );
 
     let batch = BatchRequest {
-        id: QueryValue::Int(1),
+        id: 1,
         name: None,
         transactional: false,
         isolation: None,
@@ -131,7 +135,7 @@ async fn activate_subscriptions_injects_sub_id_into_response() {
     };
 
     let mut response = BatchResponse {
-        id: QueryValue::Int(1),
+        id: 1,
         results: Default::default(),
         execution_plan: vec![],
         edge_provenance: Default::default(),
@@ -139,12 +143,11 @@ async fn activate_subscriptions_injects_sub_id_into_response() {
         transaction: None,
         interner_delta: Default::default(),
     };
-    let mut initial_value = new_map();
-    initial_value.insert("subscription_grant".to_string(), QueryValue::Bool(true));
-    initial_value.insert("sources_count".to_string(), QueryValue::Int(1));
     response.results.insert(
-        "my_sub".to_string(),
-        QueryResult::with_value(QueryValue::Map(initial_value)),
+        OpSlot(0),
+        QueryResult::with_value(QueryResultValue::Grant(SubscriptionResultValue::Subscribe(
+            SubscribeGrant::granted(1, 0),
+        ))),
     );
 
     let response_codec = shamir_query_types::wire::preflight::BodyCodec::Numeric;
@@ -172,11 +175,10 @@ async fn activate_subscriptions_injects_sub_id_into_response() {
         .expect("my_sub result missing");
     let value = qr.value.as_ref().expect("value missing");
     let sub_id = match value {
-        QueryValue::Map(m) => match m.get("sub") {
-            Some(QueryValue::Int(id)) => *id as u64,
-            other => panic!("expected sub field as Int, got {:?}", other),
-        },
-        other => panic!("expected Map value, got {:?}", other),
+        QueryResultValue::Grant(SubscriptionResultValue::Subscribe(grant)) => {
+            grant.sub.expect("granted sub id")
+        }
+        other => panic!("expected subscribe grant, got {:?}", other),
     };
     assert_eq!(sub_id, 1, "first subscription should get sub_id = 1");
     assert_eq!(registry.count(), 1);
@@ -222,10 +224,10 @@ async fn activate_subscriptions_enforces_per_connection_cap() {
     };
 
     // Three Subscribe ops in one batch; cap is 2 → the third is rejected.
-    let mut queries: TMap<String, QueryEntry> = Default::default();
+    let mut queries: TMap<OpSlot, QueryEntry> = Default::default();
     for alias in ["s1", "s2", "s3"] {
         queries.insert(
-            alias.to_string(),
+            OpSlot(index as u64),
             QueryEntry {
                 op: make_op(),
                 return_result: true,
@@ -237,7 +239,7 @@ async fn activate_subscriptions_enforces_per_connection_cap() {
     }
 
     let batch = BatchRequest {
-        id: QueryValue::Int(1),
+        id: 1,
         name: None,
         transactional: false,
         isolation: None,
@@ -253,7 +255,7 @@ async fn activate_subscriptions_enforces_per_connection_cap() {
     };
 
     let mut response = BatchResponse {
-        id: QueryValue::Int(1),
+        id: 1,
         results: Default::default(),
         execution_plan: vec![],
         edge_provenance: Default::default(),
@@ -261,12 +263,12 @@ async fn activate_subscriptions_enforces_per_connection_cap() {
         transaction: None,
         interner_delta: Default::default(),
     };
-    for alias in ["s1", "s2", "s3"] {
-        let mut v = new_map();
-        v.insert("subscription_grant".to_string(), QueryValue::Bool(true));
+    for index in 0..3u64 {
         response.results.insert(
-            alias.to_string(),
-            QueryResult::with_value(QueryValue::Map(v)),
+            OpSlot(index),
+            QueryResult::with_value(QueryResultValue::Grant(SubscriptionResultValue::Subscribe(
+                SubscribeGrant::granted(1, index),
+            ))),
         );
     }
 
@@ -291,10 +293,12 @@ async fn activate_subscriptions_enforces_per_connection_cap() {
     // Count how many aliases carry a `sub` id vs an `error`.
     let mut granted = 0usize;
     let mut rejected = 0usize;
-    for alias in ["s1", "s2", "s3"] {
-        let qr = response.results.get(alias).unwrap();
-        if let Some(QueryValue::Map(m)) = qr.value.as_ref() {
-            if m.get("sub").is_some() {
+    for index in 0..3u64 {
+        let qr = response.results.get(&OpSlot(index)).unwrap();
+        if let Some(QueryResultValue::Grant(SubscriptionResultValue::Subscribe(grant))) =
+            qr.value.as_ref()
+        {
+            if grant.sub.is_some() {
                 granted += 1;
             }
             if m.get("error").is_some() {
@@ -343,7 +347,7 @@ async fn bridge_self_exit_releases_registry_slot() {
         from_version: None,
     };
 
-    let mut queries: TMap<String, QueryEntry> = Default::default();
+    let mut queries: TMap<OpSlot, QueryEntry> = Default::default();
     queries.insert(
         "self_exit".to_string(),
         QueryEntry {
@@ -356,7 +360,7 @@ async fn bridge_self_exit_releases_registry_slot() {
     );
 
     let batch = BatchRequest {
-        id: QueryValue::Int(1),
+        id: 1,
         name: None,
         transactional: false,
         isolation: None,
@@ -372,7 +376,7 @@ async fn bridge_self_exit_releases_registry_slot() {
     };
 
     let mut response = BatchResponse {
-        id: QueryValue::Int(1),
+        id: 1,
         results: Default::default(),
         execution_plan: vec![],
         edge_provenance: Default::default(),
@@ -380,11 +384,11 @@ async fn bridge_self_exit_releases_registry_slot() {
         transaction: None,
         interner_delta: Default::default(),
     };
-    let mut v = new_map();
-    v.insert("subscription_grant".to_string(), QueryValue::Bool(true));
     response.results.insert(
-        "self_exit".to_string(),
-        QueryResult::with_value(QueryValue::Map(v)),
+        OpSlot(0),
+        QueryResult::with_value(QueryResultValue::Grant(SubscriptionResultValue::Subscribe(
+            SubscribeGrant::granted(1, 0),
+        ))),
     );
 
     let mut activation = activate_subscriptions(
@@ -619,21 +623,26 @@ pub(crate) fn hex_bytes(hex: &str) -> Vec<u8> {
 }
 
 /// The legacy named grant map: marker + sources_count + one of sub/error.
-fn legacy_grant_value(pairs: Vec<(&str, QueryValue)>) -> QueryValue {
-    let mut map = new_map();
-    map.insert("subscription_grant".to_string(), QueryValue::Bool(true));
-    map.insert("sources_count".to_string(), QueryValue::Int(1));
-    for (key, value) in pairs {
-        map.insert(key.to_string(), value);
-    }
-    QueryValue::Map(map)
+fn legacy_grant_value(pairs: Vec<(&str, QueryValue)>) -> QueryResultValue {
+    let sub = pairs.iter().find_map(|(key, value)| match (key, value) {
+        ("sub", QueryValue::Int(id)) => Some(*id as u64),
+        _ => None,
+    });
+    QueryResultValue::Grant(SubscriptionResultValue::Subscribe(match sub {
+        Some(sub) => SubscribeGrant::granted(1, sub),
+        None => SubscribeGrant::refused(
+            1,
+            shamir_query_types::wire::WireFault::code(
+                shamir_query_types::wire::WireFaultCode::InvalidRequest,
+            ),
+        ),
+    }))
 }
 
-fn legacy_unsub_value(sub_id: i64) -> QueryValue {
-    let mut map = new_map();
-    map.insert("unsubscribe_grant".to_string(), QueryValue::Bool(true));
-    map.insert("sub_id".to_string(), QueryValue::Int(sub_id));
-    QueryValue::Map(map)
+fn legacy_unsub_value(sub_id: i64) -> QueryResultValue {
+    QueryResultValue::Grant(SubscriptionResultValue::Unsubscribe(UnsubscribeGrant::new(
+        sub_id as u64,
+    )))
 }
 
 fn subscribe_op() -> SubscribeOp {
@@ -653,10 +662,10 @@ fn subscribe_op() -> SubscribeOp {
 }
 
 fn batch_with_ops(ops: Vec<(&str, BatchOp)>) -> BatchRequest {
-    let mut queries: TMap<String, QueryEntry> = Default::default();
-    for (alias, op) in ops {
+    let mut queries: TMap<OpSlot, QueryEntry> = Default::default();
+    for (index, (alias, op)) in ops.into_iter().enumerate() {
         queries.insert(
-            alias.to_string(),
+            OpSlot(index as u64),
             QueryEntry {
                 op,
                 return_result: true,
@@ -667,7 +676,7 @@ fn batch_with_ops(ops: Vec<(&str, BatchOp)>) -> BatchRequest {
         );
     }
     BatchRequest {
-        id: QueryValue::Int(1),
+        id: 1,
         name: None,
         transactional: false,
         isolation: None,
@@ -683,11 +692,11 @@ fn batch_with_ops(ops: Vec<(&str, BatchOp)>) -> BatchRequest {
     }
 }
 
-fn response_with_results(entries: Vec<(&str, Option<QueryValue>, bool)>) -> BatchResponse {
-    let mut results: TMap<String, QueryResult> = Default::default();
-    for (alias, value, skipped) in entries {
+fn response_with_results(entries: Vec<(&str, Option<QueryResultValue>, bool)>) -> BatchResponse {
+    let mut results: TMap<OpSlot, QueryResult> = Default::default();
+    for (index, (_alias, value, skipped)) in entries.into_iter().enumerate() {
         results.insert(
-            alias.to_string(),
+            OpSlot(index as u64),
             QueryResult {
                 value,
                 skipped,
@@ -696,7 +705,7 @@ fn response_with_results(entries: Vec<(&str, Option<QueryValue>, bool)>) -> Batc
         );
     }
     BatchResponse {
-        id: QueryValue::Int(1),
+        id: 1,
         results,
         execution_plan: vec![],
         edge_provenance: Default::default(),

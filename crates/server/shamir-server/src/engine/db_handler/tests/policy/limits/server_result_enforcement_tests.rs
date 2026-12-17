@@ -11,10 +11,12 @@ use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
 use shamir_db::engine::table::TableConfig;
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
+use shamir_query_builder::dict::LocalFieldDictionary;
 use shamir_query_builder::doc;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::write::insert;
 use shamir_query_types::batch::{BatchLimits, BatchRequest, BatchResponse};
+use shamir_query_types::read::{FieldId, OpSlot};
 
 use crate::config::QueryLimitsConfig;
 use crate::db_handler::config::QueryLimitsCap;
@@ -73,12 +75,14 @@ async fn fixture(enabled: bool) -> (ShamirDbHandler, ShamirDbHandler) {
     let observer =
         ShamirDbHandler::new(Arc::clone(&db)).with_query_limits(QueryLimitsCap::UNLIMITED);
     let mut seed = Batch::new();
-    seed.insert(
+    seed.try_insert(
         "seed",
         insert("items").row(doc! { "payload" => "x".repeat(4096) }),
-    );
+        &dict(),
+    )
+    .expect("seed insert registers");
     let seeded = batch_response(execute(&observer, seed.build()).await);
-    assert_eq!(seeded.results["seed"].records.len(), 1);
+    assert_eq!(seeded.results[&OpSlot(0)].records.len(), 1);
 
     // Exercise the complete operator config -> cap -> runtime policy chain.
     let config = QueryLimitsConfig {
@@ -95,7 +99,13 @@ fn materializing_batch(reads: usize) -> BatchRequest {
     batch.transactional();
     batch.return_flagged();
     batch.limits(BatchLimits::CEILING);
-    let mut previous = batch.insert("marker", insert("markers").row(doc! { "name" => "staged" }));
+    let mut previous = batch
+        .try_insert(
+            "marker",
+            insert("markers").row(doc! { "name" => "staged" }),
+            &dict(),
+        )
+        .expect("marker insert registers");
     for index in 0..reads {
         let read = batch.query_silent(format!("hidden_{index}"), Query::from("items"));
         batch.after(&read, &previous);
@@ -106,8 +116,10 @@ fn materializing_batch(reads: usize) -> BatchRequest {
 
 async fn marker_count(observer: &ShamirDbHandler) -> usize {
     let mut batch = Batch::new();
-    batch.query("markers", Query::from("markers"));
-    batch_response(execute(observer, batch.build()).await).results["markers"]
+    batch
+        .try_query("markers", Query::from("markers"))
+        .expect("query registers");
+    batch_response(execute(observer, batch.build()).await).results[&OpSlot(0)]
         .records
         .len()
 }
@@ -123,7 +135,7 @@ fn assert_committed_marker(response: DbResponse) {
         1,
         "silent intermediates stay hidden",
     );
-    assert_eq!(response.results["marker"].records.len(), 1);
+    assert_eq!(response.results[&OpSlot(0)].records.len(), 1);
 }
 
 #[tokio::test]
@@ -161,4 +173,13 @@ async fn server_result_enforcement_false_preserves_over_cap_batch() {
     let (handler, observer) = fixture(false).await;
     assert_committed_marker(execute(&handler, materializing_batch(2)).await);
     assert_eq!(marker_count(&observer).await, 1);
+}
+
+fn dict() -> LocalFieldDictionary {
+    let mut dict = LocalFieldDictionary::new();
+    for (i, field) in ["payload", "name"].iter().enumerate() {
+        dict.touch(field, FieldId::new(i as u64 + 1).expect("nonzero field id"))
+            .expect("dictionary touch");
+    }
+    dict
 }

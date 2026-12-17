@@ -156,8 +156,9 @@ fn encode_numeric_value(value: &serde_json::Value, out: &mut Vec<u8>) {
 /// BatchRequest durability=4, isolation=3, and the first unknown key=13.
 fn mutated_batch_bytes(mutate: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
     let mut b = Batch::new();
-    b.id("v");
-    b.query("all", Query::from("items"));
+    b.id(0);
+    b.try_query("all", Query::from("items"))
+        .expect("query registers");
     let req = DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "prod".into(),
@@ -376,8 +377,9 @@ async fn named_body_is_refused_by_numeric_entrance() {
     let session = session();
 
     let mut b = Batch::new();
-    b.id("v");
-    b.query("all", Query::from("items"));
+    b.id(0);
+    b.try_query("all", Query::from("items"))
+        .expect("query registers");
     let named = rmp_serde::to_vec_named(&DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "prod".into(),

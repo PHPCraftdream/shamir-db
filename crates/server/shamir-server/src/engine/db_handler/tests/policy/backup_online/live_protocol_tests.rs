@@ -23,11 +23,12 @@ use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
 use shamir_db::engine::table::TableConfig;
 use shamir_db::{ShamirDb, SystemStoreConfig};
 use shamir_query_builder::batch::Batch;
+use shamir_query_builder::dict::LocalFieldDictionary;
 use shamir_query_builder::write;
+use shamir_query_builder::write::doc;
 use shamir_test_diag::FlakeGuard;
 use shamir_tx::IsolationLevel;
-use shamir_types::types::common::new_map;
-use shamir_types::types::value::{InnerValue, QueryValue};
+use shamir_types::types::value::InnerValue;
 use tokio::runtime::Builder;
 use tokio_util::sync::CancellationToken;
 
@@ -64,19 +65,22 @@ async fn durable_engine_with_wal(root: &Path) -> Arc<ShamirDb> {
     )
     .await
     .expect("add_repo");
+    let dict = seed_dict();
     let mut batch = Batch::new();
-    let mut row_a = new_map();
-    row_a.insert("n".to_string(), QueryValue::Int(1));
-    batch.op(
-        "ins_a",
-        write::Insert::with_repo("main", "rows").row(QueryValue::Map(row_a)),
-    );
-    let mut row_b = new_map();
-    row_b.insert("n".to_string(), QueryValue::Int(2));
-    batch.op(
-        "ins_b",
-        write::Insert::with_repo("main", "rows").row(QueryValue::Map(row_b)),
-    );
+    batch
+        .try_insert(
+            "ins_a",
+            write::Insert::with_repo("main", "rows").row(doc().set("n", 1).expect("field n")),
+            &dict,
+        )
+        .expect("ins_a registers");
+    batch
+        .try_insert(
+            "ins_b",
+            write::Insert::with_repo("main", "rows").row(doc().set("n", 2).expect("field n")),
+            &dict,
+        )
+        .expect("ins_b registers");
     db.execute("app", &batch.build())
         .await
         .expect("insert rows");
@@ -648,7 +652,7 @@ fn seal_recopy_byte_cap_semantics_on_synthetic_file_port() {
     .expect_err("the former 64 MiB cap must fail a >64 MiB full-file rewrite");
     let OnlineBackupError::Failed {
         stage,
-        source: OnlineBackupFailure::RecopyCap(message),
+        source: OnlineBackupFailure::RecopyCap(_message),
         ..
     } = &error
     else {
@@ -682,7 +686,7 @@ fn seal_recopy_byte_cap_semantics_on_synthetic_file_port() {
     .expect_err("a tiny byte cap must fail the rewrite");
     let OnlineBackupError::Failed {
         stage,
-        source: OnlineBackupFailure::RecopyCap(message),
+        source: OnlineBackupFailure::RecopyCap(_message),
         ..
     } = &error
     else {
@@ -731,4 +735,11 @@ fn seal_recopy_byte_cap_semantics_on_synthetic_file_port() {
     );
     verify_manifest(&report.dest_dir).expect("the snapshot must verify");
     assert_eq!(port.pins.get(), 0, "pins must be released on success");
+}
+
+fn seed_dict() -> LocalFieldDictionary {
+    let mut dict = LocalFieldDictionary::new();
+    dict.touch("n", FieldId::new(1).expect("nonzero field id"))
+        .expect("dictionary touch");
+    dict
 }

@@ -13,6 +13,18 @@ use shamir_db::types::value::QueryValue;
 use shamir_query_builder::batch::subscribe::Subscribe;
 use shamir_query_builder::batch::Batch;
 use shamir_query_types::batch::BatchResponse;
+use shamir_query_types::ops::write::operand::DVal;
+use shamir_query_types::ops::write::operand::DVal;
+use shamir_query_types::ops::write::operand::DVal;
+use shamir_query_types::ops::write::operand::DVal;
+use shamir_query_types::read::query_result::QueryResultValue;
+use shamir_query_types::read::query_result::QueryResultValue;
+use shamir_query_types::read::query_result::QueryResultValue;
+use shamir_query_types::read::query_result::QueryResultValue;
+use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::OpSlot;
 use shamir_query_types::read::QueryResult;
 use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::{DbResponse, CURRENT_QUERY_LANG_VERSION};
@@ -48,8 +60,8 @@ fn response_with_results(entries: Vec<(&str, Option<QueryValue>)>) -> BatchRespo
         );
     }
     BatchResponse {
-        id: QueryValue::Int(1),
-        results,
+        id: 1,
+        results: remap_slots(results),
         execution_plan: vec![],
         edge_provenance: Default::default(),
         execution_time_us: 5,
@@ -101,11 +113,11 @@ async fn nested_sub_batch_subscribe_is_a_marker_never_a_live_handle() {
         0,
         "a nested subscribe marker reserves no slot and spawns no bridge"
     );
-    let value = response.results["nested"]
+    let value = response.results[&OpSlot(0)]
         .value
         .as_ref()
         .expect("value present");
-    let QueryValue::Map(map) = value else {
+    let QueryResultValue::Call(DVal::Map(map)) = value else {
         panic!("the alias value stays the marker map");
     };
     assert!(
@@ -171,11 +183,11 @@ async fn tx_batch_subscribe_body() {
     let DbResponse::TxBatch { response } = response else {
         panic!("the tx execute replies with the TxBatch shape");
     };
-    let value = response.results["s"]
+    let value = response.results[&OpSlot(0)]
         .value
         .as_ref()
         .expect("grant marker value");
-    let QueryValue::Map(map) = value else {
+    let QueryResultValue::Call(DVal::Map(map)) = value else {
         panic!("the engine produced the subscribe grant marker");
     };
     assert_eq!(
