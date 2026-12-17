@@ -176,7 +176,7 @@ impl StateCommand {
                     .map(|_| ())
                     .map_err(|_| ShellError::InvalidRecordId)?;
                 // The §B.6 scope fence: exactly 32 hex digits → 16 bytes.
-                parse_scope_hex(scope)
+                parse_scope_hex(scope).map(|_| ())
             }
             _ => Ok(()),
         }
@@ -273,6 +273,7 @@ impl StateCommand {
                 let record = client.get_record(db, repo, table, id, incarnation).await?;
                 let payload = match record {
                     QueryRecord::Direct(qv) => value(&qv)?,
+                    QueryRecord::Full(dval, _) => crate::shell::output::dval_value(&dval)?,
                     _ => return Err(ShellError::Server),
                 };
                 client.check_catalogue_output(&payload)?;
@@ -374,10 +375,12 @@ pub(in crate::shell) fn project_head(
         if tokio::time::Instant::now() >= deadline {
             return Err(ShellError::HeadWallTime);
         }
-        let QueryRecord::Direct(qv) = record else {
-            return Err(head_error(deadline, ShellError::Server));
-        };
-        let rendered = value(qv).map_err(|error| head_error(deadline, error))?;
+        let rendered = match record {
+            QueryRecord::Direct(qv) => value(qv),
+            QueryRecord::Full(dval, _) => crate::shell::output::dval_value(dval),
+            _ => Err(ShellError::Server),
+        }
+        .map_err(|error| head_error(deadline, error))?;
         let width = serde_json::to_string(&rendered)
             .map(|text| text.len())
             .map_err(|_| head_error(deadline, ShellError::ProjectionLimit))?;
@@ -500,7 +503,7 @@ pub(in crate::shell) fn project_count(result: &QueryResult) -> Result<Value, She
     let QueryValue::Int(count) = fields.get("count").ok_or(ShellError::Server)? else {
         return Err(ShellError::Server);
     };
-    if count < 0 {
+    if *count < 0 {
         return Err(ShellError::Server);
     }
     let count_path = match &result.stats {
