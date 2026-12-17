@@ -10,10 +10,11 @@ use shamir_query_builder::ddl::{
 use shamir_query_builder::doc;
 use shamir_query_builder::Query;
 use shamir_query_types::admin::{ReplDirection, ReplMode};
-use shamir_query_types::batch::{BatchError, BatchResponse};
+use shamir_query_types::batch::BatchError;
 use shamir_query_types::read::OpSlot;
 
 use crate::shamir_db::dict_scope::field_scope;
+use crate::types::value::QueryValue;
 
 use crate::engine::repo::repo_types::BoxRepoFactory;
 use crate::engine::repo::RepoConfig;
@@ -64,20 +65,31 @@ async fn insert_row(shamir: &ShamirDb, db: &str, repo: &str, name: &str, age: i6
         .unwrap();
 }
 
-/// Plain SELECT against `{db}/{repo}.users`.
-async fn read_users(shamir: &ShamirDb, db: &str, repo: &str) -> Result<BatchResponse, BatchError> {
+/// Plain SELECT against `{db}/{repo}.users`, returning the served row as a
+/// named `QueryValue` map: numeric wire rows are ID-keyed `Full` DVal maps,
+/// lowered through the fixture dictionary.
+async fn read_users(shamir: &ShamirDb, db: &str, repo: &str) -> Result<QueryValue, BatchError> {
     let mut b = Batch::new();
     b.id(9);
     let rs = field_scope(shamir, db, repo, &["name", "age"]).await;
     b.scopes([rs.scope]);
-    b.try_query("r", Query::with_repo(repo, "users").with_scope(rs.resolver))
-        .expect("fixture query build");
-    shamir
+    b.try_query(
+        "r",
+        Query::with_repo(repo, "users").with_scope(std::rc::Rc::clone(&rs.resolver)),
+    )
+    .expect("fixture query build");
+    let resp = shamir
         .execute(
             db,
             &b.to_request_via_msgpack().expect("batch request encoding"),
         )
-        .await
+        .await?;
+    let rec = &resp.results[&OpSlot(0)].records[0];
+    Ok(crate::shamir_db::dict_scope::served_row(
+        rec,
+        &*rs.resolver,
+        &["name", "age"],
+    ))
 }
 
 /// Create ONE Pull profile over `testdb/main` plus an ACTIVE subscription
@@ -154,8 +166,7 @@ async fn drop_db_cascade_from_session_db_spares_session_db() {
         shamir.get_db("sessdb").is_some(),
         "the session database must survive"
     );
-    let resp = read_users(&shamir, "sessdb", "main").await.unwrap();
-    let served = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
+    let served = read_users(&shamir, "sessdb", "main").await.unwrap();
     assert_eq!(
         served.get("name").and_then(|v| v.as_str()),
         Some("Alice"),
@@ -364,8 +375,7 @@ async fn prepublished_quarantine_cache_blocks_destination_lifecycle() {
     assert_eq!(err.code(), Some("replication_destination_bound"), "{err}");
 
     // The populated unrelated repo is untouched and readable.
-    let resp = read_users(&shamir, "otherdb", "main").await.unwrap();
-    let served = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
+    let served = read_users(&shamir, "otherdb", "main").await.unwrap();
     assert_eq!(served.get("name").and_then(|v| v.as_str()), Some("Carol"));
 
     drop(fault);

@@ -294,7 +294,7 @@ async fn rv_db_9257b8e1_removing_missing_rule_keeps_schema_version() {
         .to_request_via_msgpack()
         .expect("batch request encoding");
     let response = shamir.execute("testdb", &request).await.unwrap();
-    let result = &response.results[&OpSlot(5)];
+    let result = &response.results[&OpSlot(0)];
     let record = &result.records[0];
     let crate::query::read::QueryRecord::Direct(record) = record else {
         panic!("DDL result should be a direct record");

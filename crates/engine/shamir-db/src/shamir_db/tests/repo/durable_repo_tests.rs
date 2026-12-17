@@ -134,18 +134,18 @@ async fn wire_created_repo_is_durable_across_reopen() {
     b.scopes([rs.scope]);
     b.try_query(
         "r",
-        Query::with_repo("data", "items").with_scope(rs.resolver),
+        Query::with_repo("data", "items").with_scope(std::rc::Rc::clone(&rs.resolver)),
     )
     .expect("fixture query build");
     let read = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = shamir.execute("appdb", &read).await.unwrap();
-    let records = &resp.results[&OpSlot(1)].records;
+    let records = &resp.results[&OpSlot(0)].records;
     assert_eq!(
         records.len(),
         1,
         "data must survive restart in a durable repo"
     );
-    let r0 = records[0].as_value();
+    let r0 = crate::shamir_db::dict_scope::served_row(&records[0], &*rs.resolver, &["name", "qty"]);
     assert_eq!(r0.get("name").and_then(|v| v.as_str()), Some("widget"));
     assert_eq!(r0.get("qty").and_then(|v| v.as_i64()), Some(42));
 }
@@ -208,13 +208,13 @@ async fn explicit_in_memory_repo_is_ephemeral() {
     b.scopes([rs.scope]);
     b.try_query(
         "r",
-        Query::with_repo("scratch", "tmp").with_scope(rs.resolver),
+        Query::with_repo("scratch", "tmp").with_scope(std::rc::Rc::clone(&rs.resolver)),
     )
     .expect("fixture query build");
     let read = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = shamir.execute("appdb", &read).await.unwrap();
     assert_eq!(
-        resp.results[&OpSlot(1)].records.len(),
+        resp.results[&OpSlot(0)].records.len(),
         0,
         "in_memory repo data must NOT survive restart"
     );

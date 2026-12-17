@@ -126,6 +126,7 @@ async fn hybrid_repo_config_survives_restart_but_data_is_ephemeral() {
         // Insert a row (table DATA -> ephemeral in-memory, must NOT survive).
         let mut b = Batch::new();
         b.id(4);
+        b.scopes([scope.scope.clone()]);
         b.try_insert(
             "ins",
             write::Insert::with_repo("hyrepo", "items").row(doc! {
@@ -376,11 +377,25 @@ async fn hybrid_repo_validator_genuinely_enforces_post_restart() {
     let mut b = Batch::new();
     b.id(3);
     b.scopes([scope.scope.clone()]);
+    // The unknown spelling is refused at BUILD time now: the numeric
+    // dictionary gate refuses any field the fixture dictionary does not
+    // publish, before the wire ever carries it.
+    let unknown_field = write::Insert::with_repo("hyrepo", "items").row(doc! {
+        "other" => "value",
+    });
+    let build_refusal = unknown_field
+        .build(scope.resolver.as_ref())
+        .expect_err("an unregistered field spelling must be refused at build time");
+    assert!(
+        build_refusal.to_string().contains("other"),
+        "build refusal must name the unknown spelling, got: {build_refusal}"
+    );
+
+    // An empty row passes the dictionary gate but the validator refuses the
+    // missing required field post-restart.
     b.try_insert(
         "bad",
-        write::Insert::with_repo("hyrepo", "items").row(doc! {
-            "other" => "value",
-        }),
+        write::Insert::with_repo("hyrepo", "items").row(doc! {}),
         scope.resolver.as_ref(),
     )
     .expect("insert build");
@@ -484,6 +499,7 @@ async fn hybrid_repo_index_genuinely_usable_post_restart() {
 
         let mut b = Batch::new();
         b.id(3);
+        b.scopes([scope.scope.clone()]);
         b.try_insert(
             "ins",
             write::Insert::with_repo("hyrepo", "items").row(doc! {
@@ -660,6 +676,7 @@ async fn hybrid_repo_index_stays_usable_across_two_restarts() {
 
         let mut b = Batch::new();
         b.id(3);
+        b.scopes([scope.scope.clone()]);
         b.try_insert(
             "ins",
             write::Insert::with_repo("hyrepo", "items").row(doc! {

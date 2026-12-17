@@ -88,14 +88,14 @@ async fn synced_batch_survives_immediate_drop() {
     b.scopes([rs.scope]);
     b.try_query(
         "r",
-        Query::with_repo("data", "items").with_scope(rs.resolver),
+        Query::with_repo("data", "items").with_scope(std::rc::Rc::clone(&rs.resolver)),
     )
     .expect("fixture query build");
     let read = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = shamir.execute("appdb", &read).await.unwrap();
-    let records = &resp.results[&OpSlot(1)].records;
+    let records = &resp.results[&OpSlot(0)].records;
     assert_eq!(records.len(), 1, "synced batch must survive immediate drop");
-    let r0 = records[0].as_value();
+    let r0 = crate::shamir_db::dict_scope::served_row(&records[0], &*rs.resolver, &["name", "qty"]);
     assert_eq!(r0.get("name").and_then(|v| v.as_str()), Some("widget"));
     assert_eq!(r0.get("qty").and_then(|v| v.as_i64()), Some(42));
 }
@@ -146,14 +146,13 @@ async fn buffered_batch_executes_successfully() {
     let insert = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = shamir.execute("appdb", &insert).await.unwrap();
     assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
-    assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_str("name"),
-        Some("widget")
+    let ins_row = crate::shamir_db::dict_scope::served_row(
+        &resp.results[&OpSlot(0)].records[0],
+        &*rs.resolver,
+        &["name", "qty"],
     );
-    assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_i64("qty"),
-        Some(42)
-    );
+    assert_eq!(ins_row.get("name").and_then(|v| v.as_str()), Some("widget"));
+    assert_eq!(ins_row.get("qty").and_then(|v| v.as_i64()), Some(42));
 
     shamir.flush_all_for_test().await.unwrap();
 }

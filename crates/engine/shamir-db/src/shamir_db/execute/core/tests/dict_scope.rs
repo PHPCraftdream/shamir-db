@@ -101,3 +101,62 @@ pub(crate) fn eq_filter(
         value,
     }
 }
+
+/// Lower one numeric wire row into the named `QueryValue` map the row
+/// assertions read: read rows arrive as ID-keyed `Full` DVal maps keyed by
+/// the fixture dictionary; other carriers keep their generic view. Only the
+/// spellings in `names` are mapped (the fixture dictionary's fields).
+pub(crate) fn served_row(
+    rec: &shamir_query_types::read::QueryRecord,
+    resolver: &dyn FieldResolver,
+    names: &[&str],
+) -> shamir_types::types::value::QueryValue {
+    use shamir_query_types::write::DVal;
+
+    if let shamir_query_types::read::QueryRecord::Full(DVal::Map(fields), _) = rec {
+        let mut map = crate::types::common::new_map();
+        for name in names {
+            let Ok(id) = resolver.field(name) else {
+                continue;
+            };
+            let Some(value) = fields.get(&id) else {
+                continue;
+            };
+            map.insert(name.to_string(), dval_query_value(value));
+        }
+        return shamir_types::types::value::QueryValue::Map(map);
+    }
+    rec.as_value().into_owned()
+}
+
+/// Fixture-grade DVal → QueryValue lowering (test rows carry only scalars,
+/// lists and maps).
+fn dval_query_value(
+    value: &shamir_query_types::write::DVal,
+) -> shamir_types::types::value::QueryValue {
+    use shamir_query_types::write::DVal;
+
+    match value {
+        DVal::Null => shamir_types::types::value::QueryValue::Null,
+        DVal::Bool(b) => shamir_types::types::value::QueryValue::Bool(*b),
+        DVal::Int(i) => shamir_types::types::value::QueryValue::Int(*i),
+        DVal::Float(f) => shamir_types::types::value::QueryValue::F64(*f),
+        DVal::Binary(b) => shamir_types::types::value::QueryValue::Bin(b.clone()),
+        DVal::String(s) => shamir_types::types::value::QueryValue::Str(s.clone()),
+        DVal::Array(a) => {
+            shamir_types::types::value::QueryValue::List(a.iter().map(dval_query_value).collect())
+        }
+        DVal::Map(m) => {
+            let mut map = crate::types::common::new_map();
+            for (id, v) in m {
+                map.insert(id.get().to_string(), dval_query_value(v));
+            }
+            shamir_types::types::value::QueryValue::Map(map)
+        }
+        // Fixture rows never carry executable operands, reflective keys or
+        // unsigned values above i64::MAX.
+        DVal::Uint(_) | DVal::Executable(_) | DVal::ReflectiveKey { .. } => {
+            shamir_types::types::value::QueryValue::Null
+        }
+    }
+}

@@ -145,6 +145,7 @@ async fn parent_update_and_delete_succeed_while_child_rename_in_doubt() {
         b.try_update(
             "upd_dept",
             write::update("departments")
+                .scoped(std::rc::Rc::clone(&rs.resolver))
                 .where_(filter::eq(&*rs.resolver, "dept_id", 100).unwrap())
                 .set(doc().set("name", "Platform").unwrap())
                 .returning(UpdateReturnMode::All),
@@ -157,7 +158,7 @@ async fn parent_update_and_delete_succeed_while_child_rename_in_doubt() {
             )
             .await
             .expect("parent update must succeed while the child is fenced");
-        assert_eq!(resp.results[&OpSlot(2)].records.len(), 1);
+        assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
 
         // Parent DELETE likewise: the read-only FK discovery walk must not
         // trip over the fence.
@@ -178,7 +179,7 @@ async fn parent_update_and_delete_succeed_while_child_rename_in_doubt() {
             )
             .await
             .expect("parent delete must succeed while the child is fenced");
-        assert_eq!(resp.results[&OpSlot(3)].records.len(), 1);
+        assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
     })
     .await
     .expect("fk walk test exceeded 30 seconds");

@@ -458,7 +458,7 @@ async fn p1065_idempotent_retry_does_not_reexecute() {
     );
     let req1 = b1.to_request_via_msgpack().expect("batch request encoding");
     let resp1 = shamir.execute("testdb", &req1).await.unwrap();
-    let result1 = &resp1.results[&OpSlot(1)];
+    let result1 = &resp1.results[&OpSlot(0)];
     assert_eq!(result1.op_id.unwrap(), client_supplied_id);
 
     // Second send: SAME request_id. If the code re-executed the drop
@@ -481,7 +481,7 @@ async fn p1065_idempotent_retry_does_not_reexecute() {
     );
     let req2 = b2.to_request_via_msgpack().expect("batch request encoding");
     let resp2 = shamir.execute("testdb", &req2).await.unwrap();
-    let result2 = &resp2.results[&OpSlot(1)];
+    let result2 = &resp2.results[&OpSlot(0)];
 
     assert_eq!(result2.op_id.unwrap(), client_supplied_id);
     let existed1 = result1.records[0].get_value_bool("existed");

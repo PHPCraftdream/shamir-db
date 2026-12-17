@@ -573,14 +573,14 @@ async fn resync_marking_keeps_bound_destinations_blocked_without_profile() {
     b.scopes([rs.scope.clone()]);
     b.try_query(
         "r",
-        Query::with_repo("side", "users").with_scope(rs.resolver),
+        Query::with_repo("side", "users").with_scope(std::rc::Rc::clone(&rs.resolver)),
     )
     .expect("fixture query build");
     let resp = shamir
         .execute("testdb", &b.to_request_via_msgpack().unwrap())
         .await
         .unwrap();
-    assert_eq!(resp.results[&OpSlot(4)].records.len(), 1);
+    assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
 
     // status/list show the quarantined state.
     let mut b = Batch::new();
@@ -916,14 +916,18 @@ async fn recreating_profile_with_different_scopes_keeps_original_binding() {
     b.scopes([rs.scope.clone()]);
     b.try_query(
         "r",
-        Query::with_repo("side", "users").with_scope(rs.resolver),
+        Query::with_repo("side", "users").with_scope(std::rc::Rc::clone(&rs.resolver)),
     )
     .expect("fixture query build");
     let resp = shamir
         .execute("testdb", &b.to_request_via_msgpack().unwrap())
         .await
         .unwrap();
-    let served = resp.results[&OpSlot(5)].records[0].as_value().into_owned();
+    let served = crate::shamir_db::dict_scope::served_row(
+        &resp.results[&OpSlot(0)].records[0],
+        &*rs.resolver,
+        &["name", "age"],
+    );
     assert_eq!(served.get("name").and_then(|v| v.as_str()), Some("Side"));
 
     // Drop again, then recreate with the SAME scopes: the original gate

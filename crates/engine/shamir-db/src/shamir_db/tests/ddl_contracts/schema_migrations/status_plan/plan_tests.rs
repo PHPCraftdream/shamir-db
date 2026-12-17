@@ -717,6 +717,7 @@ fn dml_operations_cannot_enter_a_schema_migration_body() {
     );
 
     let update = write::update("items_2")
+        .scoped(std::rc::Rc::new(mini_dict()))
         .where_(filter::eq(&mini_dict(), "name", "Alice").expect("fixture eq"))
         .set(write::doc().set("name", "Bob").expect("literal field"))
         .build()

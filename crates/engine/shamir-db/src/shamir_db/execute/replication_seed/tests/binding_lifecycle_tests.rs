@@ -67,17 +67,24 @@ pub(super) async fn seed_row(shamir: &ShamirDb, repo: &str) {
         .unwrap();
 }
 
-/// Plain SELECT against `{db}/{repo}.users`.
-async fn read_users(shamir: &ShamirDb, db: &str, repo: &str) -> Result<BatchResponse, BatchError> {
+/// Plain SELECT against `{db}/{repo}.users`, returning the served row as a
+/// named `QueryValue` map: numeric wire rows are ID-keyed `Full` DVal maps,
+/// lowered through the fixture dictionary.
+async fn read_users(shamir: &ShamirDb, db: &str, repo: &str) -> Result<QueryValue, BatchError> {
     let mut b = Batch::new();
     b.id(9);
     let rs = field_scope(shamir, db, repo, &["name", "age"]).await;
     b.scopes([rs.scope]);
-    b.try_query("r", Query::with_repo(repo, "users").with_scope(rs.resolver))
-        .expect("fixture query build");
-    shamir
+    b.try_query(
+        "r",
+        Query::with_repo(repo, "users").with_scope(std::rc::Rc::clone(&rs.resolver)),
+    )
+    .expect("fixture query build");
+    let resp = shamir
         .execute(db, &b.to_request_via_msgpack().unwrap())
-        .await
+        .await?;
+    let rec = &resp.results[&OpSlot(0)].records[0];
+    Ok(dict_scope::served_row(rec, &*rs.resolver, &["name", "age"]))
 }
 
 /// Create ONE Pull profile over a single `(db, repo)` scope (builder-only).
@@ -400,7 +407,7 @@ async fn binding_quarantined_destination_drop_rename_and_subscription_drop_refus
         .execute("testdb", &b.to_request_via_msgpack().unwrap())
         .await
         .unwrap();
-    let subs = resp.results[&OpSlot(1)].records[0]
+    let subs = resp.results[&OpSlot(0)].records[0]
         .as_value()
         .into_owned()
         .get("subscriptions")
@@ -485,8 +492,7 @@ async fn binding_cascade_drop_repo_over_bound_destination_refused_and_intact() {
         shamir.get_db("testdb").unwrap().get_repo("main").is_some(),
         "the refused cascade must not remove the repo"
     );
-    let resp = read_users(&shamir, "testdb", "main").await.unwrap();
-    let served = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
+    let served = read_users(&shamir, "testdb", "main").await.unwrap();
     assert_eq!(served.get("name").and_then(|v| v.as_str()), Some("Alice"));
 }
 
@@ -527,7 +533,7 @@ async fn binding_cascade_drop_db_over_bound_destination_refused_and_intact() {
     assert!(instance.get_repo("main").is_some());
     assert!(instance.get_repo("side").is_some());
     let resp = read_users(&shamir, "testdb", "main").await.unwrap();
-    let served = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
+    let served = read_users(&shamir, "testdb", "main").await.unwrap();
     assert_eq!(served.get("name").and_then(|v| v.as_str()), Some("Alice"));
     assert!(read_users(&shamir, "testdb", "side").await.is_ok());
 }
@@ -833,8 +839,7 @@ async fn binding_cascade_interlock_serializes_create_and_never_partial_drops() {
     assert!(shamir.get_db("testdb").unwrap().get_repo("side").is_some());
     assert!(shamir.get_db("otherdb").unwrap().get_repo("main").is_some());
     let resp = read_users(&shamir, "testdb", "main").await.unwrap();
-    let served = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
-    assert_eq!(served.get("name").and_then(|v| v.as_str()), Some("Alice"));
+    assert_eq!(resp.get("name").and_then(|v| v.as_str()), Some("Alice"));
 
     // The creation must wait on the lock the cascade HOLDS.
     assert!(
