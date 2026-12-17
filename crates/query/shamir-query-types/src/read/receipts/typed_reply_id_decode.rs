@@ -123,6 +123,7 @@ impl ReplyTypeIdVisitor {
             8 => ReplyTypeId::SeedRepositoryStatusLive,
             13 => ReplyTypeId::ListIndexes,
             18 => ReplyTypeId::SchemaReceipt,
+            21 => ReplyTypeId::DictionaryReceipt,
             25 => ReplyTypeId::DescribeTable,
             _ => return Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER)),
         };
