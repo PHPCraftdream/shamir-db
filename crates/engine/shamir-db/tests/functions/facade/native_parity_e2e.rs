@@ -283,9 +283,11 @@ async fn native_validator_rejects_violating_write() {
     assert!(resp.is_err(), "violating write should be rejected");
 
     let err_msg = resp.unwrap_err().to_string();
+    // FK1 numeric fault display: the guest code string no longer surfaces;
+    // the fold renders the numeric validation fault code.
     assert!(
-        err_msg.contains("too_young"),
-        "error should contain 'too_young', got: {err_msg}"
+        err_msg.contains("Validator rejected") && err_msg.contains(": 6"),
+        "expected the numeric validator rejection with code 6, got: {err_msg}"
     );
 
     // Verify NOT persisted.

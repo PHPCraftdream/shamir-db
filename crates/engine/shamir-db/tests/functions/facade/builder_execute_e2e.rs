@@ -7,9 +7,9 @@
 //!
 //!   native fn  -->  ctx.db_gateway().execute()
 //!              -->  FacadeDbGateway::execute
-//!              -->  rmp_serde::from_slice (decode BatchRequest)
+//!              -->  wire_decode (decode BatchRequest)
 //!              -->  ShamirDb::execute_as (real engine, real actor)
-//!              -->  rmp_serde::to_vec_named (encode BatchResponse)
+//!              -->  wire_encode (encode BatchResponse)
 //!              -->  back to native fn (decode, extract, return)
 
 use std::rc::Rc;
@@ -30,6 +30,7 @@ use shamir_query_builder::write::insert;
 use shamir_query_builder::Query;
 use shamir_query_types::filter::FilterValue;
 use shamir_query_types::read::{OpSlot, ScopeTable};
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_types::access::Actor;
 use shamir_types::types::value::QueryValue;
 
@@ -97,7 +98,7 @@ impl ShamirFunction for RunBatchProc {
         .unwrap();
 
         let req: BatchRequest = b.to_request_via_msgpack().expect("batch request encoding");
-        let bytes = rmp_serde::to_vec_named(&req)
+        let bytes = wire_encode(&req)
             .map_err(|e| FunctionError::Compute(format!("encode BatchRequest: {e}")))?;
 
         // Call through the gateway — this exercises FacadeDbGateway::execute.
@@ -110,7 +111,7 @@ impl ShamirFunction for RunBatchProc {
             .map_err(|e| FunctionError::Compute(e.to_string()))?;
 
         // Decode the response.
-        let resp: BatchResponse = rmp_serde::from_slice(&resp_bytes)
+        let resp: BatchResponse = wire_decode(&resp_bytes)
             .map_err(|e| FunctionError::Compute(format!("decode BatchResponse: {e}")))?;
 
         // Extract the row count from the rows result.
@@ -243,7 +244,7 @@ impl ShamirFunction for GatewayExecuteProc {
         let req: BatchRequest = request
             .to_request_via_msgpack()
             .map_err(|e| FunctionError::Compute(format!("encode BatchRequest: {e}")))?;
-        let bytes = rmp_serde::to_vec_named(&req)
+        let bytes = wire_encode(&req)
             .map_err(|e| FunctionError::Compute(format!("encode BatchRequest: {e}")))?;
         let gateway = ctx
             .db_gateway()

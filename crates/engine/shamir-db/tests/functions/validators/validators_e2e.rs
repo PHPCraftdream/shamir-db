@@ -374,13 +374,15 @@ async fn reject_validator_blocks_insert_with_field_error() {
     assert!(response.is_err(), "insert should be rejected by validator");
 
     let err_msg = response.unwrap_err().to_string();
+    // FK1 numeric fault display: guest code strings no longer surface; the
+    // fold renders per-field entries with the numeric validation code.
     assert!(
-        err_msg.contains("too_young"),
-        "error should contain the rejection code 'too_young', got: {err_msg}"
+        err_msg.contains("Validator rejected"),
+        "expected the numeric validator rejection, got: {err_msg}"
     );
     assert!(
-        err_msg.contains("age"),
-        "error should reference the field 'age', got: {err_msg}"
+        err_msg.contains(": 6"),
+        "expected the numeric validation fault code 6, got: {err_msg}"
     );
 
     // Verify the row was NOT persisted — a follow-up read returns nothing.
@@ -424,13 +426,15 @@ async fn single_validator_multi_error() {
     assert!(response.is_err(), "multi-error insert should be rejected");
 
     let err_msg = response.unwrap_err().to_string();
+    // FK1 numeric fault display: two per-field entries, both code 6.
     assert!(
-        err_msg.contains("too_young"),
-        "should contain 'too_young', got: {err_msg}"
+        err_msg.contains("Validator rejected"),
+        "expected the numeric validator rejection, got: {err_msg}"
     );
-    assert!(
-        err_msg.contains("too_short"),
-        "should contain 'too_short', got: {err_msg}"
+    assert_eq!(
+        err_msg.matches(": 6").count(),
+        2,
+        "expected both field faults with code 6, got: {err_msg}"
     );
 }
 
@@ -691,12 +695,14 @@ async fn collect_all_two_validators_both_codes_present() {
     );
 
     let err_msg = response.unwrap_err().to_string();
+    // FK1 numeric fault display: two per-field entries, both code 6.
     assert!(
-        err_msg.contains("too_young"),
-        "should contain validator A's code 'too_young', got: {err_msg}"
+        err_msg.contains("Validator rejected"),
+        "expected the numeric validator rejection, got: {err_msg}"
     );
-    assert!(
-        err_msg.contains("too_short"),
-        "should contain validator B's code 'too_short', got: {err_msg}"
+    assert_eq!(
+        err_msg.matches(": 6").count(),
+        2,
+        "expected both field faults with code 6, got: {err_msg}"
     );
 }

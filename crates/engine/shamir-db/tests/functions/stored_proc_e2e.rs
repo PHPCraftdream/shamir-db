@@ -26,6 +26,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 
+use shamir_db::engine::repo::repo_types::BoxRepoFactory;
+use shamir_db::engine::repo::RepoConfig;
 use shamir_db::ShamirDb;
 use shamir_engine::function::{FnBatch, FnCtx, FunctionError, Params, ShamirFunction};
 use shamir_query_builder::batch::Batch;
@@ -163,6 +165,17 @@ async fn setup_shamir() -> ShamirDb {
     let shamir = ShamirDb::init_memory().await.unwrap();
     shamir.create_db("testdb").await.expect("create_db");
     shamir
+}
+
+/// Add the bare `main` repo for tests that only call procedures (no
+/// batched create_repo fixture) but still intern fields and stamp a wire
+/// scope against a live repo handle.
+async fn add_main_repo(shamir: &ShamirDb) {
+    let config = RepoConfig::new("main", BoxRepoFactory::in_memory());
+    shamir
+        .add_repo("testdb", config)
+        .await
+        .expect("add main repo");
 }
 
 /// Register a native function with a catalogue entry (for setuid/mode).
@@ -706,6 +719,7 @@ async fn phase2_params_from_read_ref() {
 #[tokio::test]
 async fn phase2_params_from_call_ref() {
     let shamir = setup_shamir().await;
+    add_main_repo(&shamir).await;
     register_native_fn(&shamir, "const_obj", Arc::new(ConstObjectProc)).await;
     register_native_fn(&shamir, "echo_first", Arc::new(EchoFirstParamProc)).await;
 
@@ -868,6 +882,7 @@ async fn phase2_call_result_as_read_filter_ref() {
 #[tokio::test]
 async fn phase2_unknown_alias_in_call_params() {
     let shamir = setup_shamir().await;
+    add_main_repo(&shamir).await;
     register_native_fn(&shamir, "echo_first", Arc::new(EchoFirstParamProc)).await;
 
     let scope = items_scope(&shamir).await;
