@@ -380,6 +380,7 @@ pub(super) fn admin_batch_cases() -> Vec<(BatchOp, &'static str)> {
             BatchOp::InternerDump(InternerDumpOp {
                 interner_dump: "main".into(),
                 since: None,
+                incarnation: None,
             }),
             "InternerDump",
         ),
@@ -387,6 +388,7 @@ pub(super) fn admin_batch_cases() -> Vec<(BatchOp, &'static str)> {
             BatchOp::InternerTouch(InternerTouchOp {
                 interner_touch: "main".into(),
                 names: vec!["x".into()],
+                incarnation: [0; 16],
             }),
             "InternerTouch",
         ),
