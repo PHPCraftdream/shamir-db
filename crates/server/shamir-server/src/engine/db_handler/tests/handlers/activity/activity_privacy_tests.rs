@@ -34,8 +34,8 @@ use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
 use shamir_db::engine::table::TableConfig;
 use shamir_db::{ShamirDb, SystemStoreConfig};
 
-use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
+use shamir_query_builder::dict::LocalFieldDictionary;
 use shamir_query_builder::query::Query;
 use shamir_query_types::admin::activity::{
     ActivityKind, ActivityRequestState, ActivityRow, ActivityScope, CancelOutcome, ListActivityReq,
@@ -590,7 +590,8 @@ fn budget_parked_target_keeps_cancelled_error_at_tiny_result_cap() {
                     max_result_size: 1,
                     ..BatchLimits::default()
                 },
-            ),
+            )
+            .await,
         };
         let mut target = call_raw(&handler, &session, &target_req);
         poll_fn(|cx| {

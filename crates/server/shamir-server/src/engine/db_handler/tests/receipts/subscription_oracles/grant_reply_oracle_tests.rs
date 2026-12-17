@@ -29,8 +29,8 @@ use crate::db_handler::tests::handlers::subscribe_handler_tests::sub_db_with_cap
 use crate::subscriptions::SubscriptionRegistry;
 
 use super::projected_reply_walk::{
-    alias_result, projected_envelope_body, raw_map_entries, read_slot, results_field, value_len,
-    value_slot,
+    alias_result, projected_envelope_body, raw_map_entries, read_slot, remap_slots, results_field,
+    value_len, value_slot,
 };
 
 use shamir_collections::TMap;
@@ -215,7 +215,15 @@ async fn projected_reply_decodes_to_its_full_extent_with_checked_slots() {
                 ),
             )),
         ),
-        ("o", Some(QueryValue::Str("ordinary content".into()))),
+        (
+            "o",
+            Some(QueryResultValue::Call(
+                crate::engine::subscriptions::core::payload::dval_from_query_value(
+                    &QueryValue::Str("ordinary content".into()),
+                    None,
+                ),
+            )),
+        ),
     ]);
     let mut activation = activate_subscriptions(
         ActivationRequest {

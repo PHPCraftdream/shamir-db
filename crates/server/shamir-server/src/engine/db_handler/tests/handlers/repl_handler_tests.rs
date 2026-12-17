@@ -28,6 +28,7 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::dict::LocalFieldDictionary;
 use shamir_query_builder::doc;
 use shamir_query_builder::write::insert;
+use shamir_query_types::read::{FieldId, OpSlot};
 use shamir_query_types::wire::repl::{ReplRequest, ReplResponse, CURRENT_REPL_PROTO_VER};
 use shamir_server_security::observability::StreamState;
 
