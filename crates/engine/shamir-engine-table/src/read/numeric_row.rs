@@ -291,10 +291,17 @@ fn numeric_qv_row(
 }
 
 /// Convert a batch of projected `QueryValue` rows to the contract's row
-/// shape. `LocalDirect` keeps the name-keyed `Direct` rows; `Numeric`
-/// emits the typed rows, carrying `ids[i]` in the row carrier when `ids`
+/// shape. Both contracts carry the record id in the row carrier when `ids`
 /// aligns 1:1 with the projected rows (1:1 = no collapse: no aggregates,
-/// GROUP BY or DISTINCT on the producing path).
+/// GROUP BY or DISTINCT on the producing path) — §14: a projection row's
+/// `record_id?` member is part of the row contract, not the numeric
+/// grammar, so the local contract keeps it too.
+///
+/// `Numeric` emits the typed rows (`Full` / `Projection` / `Result`).
+/// `LocalDirect` emits slot-keyed `Projection` rows for plain field
+/// projections (the output slot is the projection identity per §6) and
+/// keeps the name-keyed `Direct` rows for `SELECT *` / non-map rows, where
+/// no in-process id carrier exists.
 pub(crate) fn records_from_qvs(
     qvs: Vec<QueryValue>,
     contract: RowContract,
@@ -304,13 +311,27 @@ pub(crate) fn records_from_qvs(
     interner: &Interner,
     ctx: &FilterContext<'_>,
 ) -> DbResult<Vec<QueryRecord>> {
-    let RowContract::Numeric(_) = contract else {
-        return Ok(qvs.into_iter().map(QueryRecord::Direct).collect());
-    };
     let aligned = ids.len() == qvs.len()
         && group_by.is_none()
         && !select.distinct
         && !shamir_engine_query::query::read::exec::has_aggregates(select);
+    let RowContract::Numeric(_) = contract else {
+        if !aligned {
+            return Ok(qvs.into_iter().map(QueryRecord::Direct).collect());
+        }
+        let keys = numeric_row_keys(select, group_by, interner, ctx)?;
+        if keys.all {
+            return Ok(qvs.into_iter().map(QueryRecord::Direct).collect());
+        }
+        return qvs
+            .iter()
+            .enumerate()
+            .map(|(index, qv)| match qv {
+                QueryValue::Map(_) => numeric_qv_row(qv, &keys, Some(ids[index]), ctx),
+                _ => Ok(QueryRecord::Direct(qv.clone())),
+            })
+            .collect();
+    };
     let keys = numeric_row_keys(select, group_by, interner, ctx)?;
     qvs.iter()
         .enumerate()

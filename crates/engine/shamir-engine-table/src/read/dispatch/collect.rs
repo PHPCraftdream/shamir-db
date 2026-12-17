@@ -157,6 +157,7 @@ impl TableManager {
             Some(crate::read::dispatch::explain::select_slot_keys(
                 &query.select,
                 interner,
+                ctx.interner_overlay_reverse(),
             )?)
         } else {
             None
@@ -421,14 +422,22 @@ impl TableManager {
                         &mut id_acc,
                         order_by,
                         interner,
-                        &crate::read::dispatch::explain::select_slot_keys(&query.select, interner)?,
+                        &crate::read::dispatch::explain::select_slot_keys(
+                            &query.select,
+                            interner,
+                            ctx.interner_overlay_reverse(),
+                        )?,
                     );
                 } else {
                     exec::apply_order_by_qv(
                         &mut qv_result,
                         order_by,
                         interner,
-                        &crate::read::dispatch::explain::select_slot_keys(&query.select, interner)?,
+                        &crate::read::dispatch::explain::select_slot_keys(
+                            &query.select,
+                            interner,
+                            ctx.interner_overlay_reverse(),
+                        )?,
                     );
                 }
             }
