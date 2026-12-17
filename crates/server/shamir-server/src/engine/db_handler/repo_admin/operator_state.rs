@@ -113,6 +113,7 @@ use crate::db_handler::cursor_handlers::error_response;
 use crate::db_handler::cursor_support::{authorize_cursor_read, resolve_repo};
 use crate::db_handler::handler::{error_code, session_actor, ShamirDbHandler};
 use crate::db_handler::visibility_handlers::quarantine_cursor_error;
+use crate::engine::subscriptions::core::payload::dval_from_query_value;
 
 /// Longest accepted `db`/`repo`/`table` name, in UTF-8 bytes: the
 /// PHYSICAL keyspace-name limit of the storage layer (fjall repo keyspace
@@ -307,6 +308,10 @@ impl ShamirDbHandler {
 
     /// P2 — `DbRequest::GetRecord`: the typed exact-key point read.
     /// See the module docs for the gate ordering and the budget story.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "scope fence and codec ride with the request"
+    )]
     pub(super) async fn get_record(
         &self,
         session: &Session,
@@ -334,6 +339,10 @@ impl ShamirDbHandler {
         response
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "scope fence and codec ride with the request"
+    )]
     async fn get_record_inner(
         &self,
         session: &Session,
@@ -537,7 +546,7 @@ impl ShamirDbHandler {
             Ok(view) => Some(view),
             Err(e) => return db_error_response(e),
         };
-        let dval = crate::engine::subscriptions::core::payload::dval_from_query_value(
+        let dval = dval_from_query_value(
             &value,
             interner.as_deref(),
         );

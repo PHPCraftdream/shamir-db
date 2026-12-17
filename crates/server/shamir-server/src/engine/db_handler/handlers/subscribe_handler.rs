@@ -532,10 +532,7 @@ fn grant_slot_compatible(result: &QueryResult) -> bool {
         && result.corrupt_records.is_empty()
         && result.op_id.is_none()
         && result.ddl_status.is_none()
-        && match &result.value {
-            Some(QueryResultValue::Grant(_)) => true,
-            _ => false,
-        }
+        && matches!(&result.value, Some(QueryResultValue::Grant(_)))
 }
 
 /// Serialize the alias results map, substituting the typed grant union at

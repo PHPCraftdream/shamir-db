@@ -29,6 +29,10 @@ impl ShamirDbHandler {
     /// FG-5b CREATE — resolve the query's table, open an MVCC snapshot
     /// pinned for the cursor's whole lifetime, run the first page, and
     /// park the cursor in the registry bound to this session.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "scope fence and codec ride with the request"
+    )]
     pub(in crate::engine::db_handler) async fn create_cursor(
         &self,
         session: &Session,
@@ -66,6 +70,10 @@ impl ShamirDbHandler {
         response
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "scope fence and codec ride with the request"
+    )]
     async fn create_cursor_inner(
         &self,
         session: &Session,
@@ -241,7 +249,7 @@ impl ShamirDbHandler {
         let interner = match table.info_store_read_view().interner_read_view().await {
             Ok(i) => i,
             Err(e) => {
-                return error_response(&BatchError::query_coded("", "internal", &e.to_string()))
+                return error_response(&BatchError::query_coded("", "internal", e.to_string()))
             }
         };
 

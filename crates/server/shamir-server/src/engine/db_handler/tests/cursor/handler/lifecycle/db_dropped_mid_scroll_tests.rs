@@ -11,6 +11,26 @@ use crate::db_handler::config::CursorLimitsCap;
 
 use super::super::common::*;
 
+/// W-6 (#790, Wave D review): regression guard pinning the EXACT (accepted,
+/// documented) behavior change from CR-D5/N-9's `fetch_next` authorize-
+/// before-resolve reorder — a db dropped between `CreateCursor` and a later
+/// `FetchNext` surfaces through the surviving TABLE ACL (not `unknown_db`)
+/// for a non-admin actor, and that table-level refusal is now the SAME typed
+/// `unknown_table` every read path answers for an absent/forbidden table
+/// (read-refusal parity: not `access_denied`, which would disclose that the
+/// table exists).
+///
+/// Mechanism (see the comment at `fetch_next`'s N-9/W-6 authorize call
+/// site): `ShamirDb::remove_db` only deletes the db's OWN catalogue row
+/// (`TABLE_DATABASES`) plus the in-memory `dbs` registry entry — the
+/// table's own persisted ACL (`TABLE_TABLES`, untouched) survives. Under
+/// the NEW order, `authorize_cursor_read` runs first and denies bob (a
+/// non-owner) via that still-real, still-enforced table ACL BEFORE
+/// `resolve_repo` ever gets a chance to run and return `unknown_db` for
+/// the now-missing db. This is NOT a bug fix — it is a regression guard for
+/// the intentionally-accepted new behavior (the review calls it
+/// "defensible" / "arguably more correct"); it must never silently flip
+/// back to `unknown_db` without that being a deliberate, reviewed change.
 #[tokio::test]
 async fn fetch_next_after_db_dropped_mid_scroll_surfaces_unknown_table_not_unknown_db() {
     let handler = build_handler_with_rows(5, CursorLimitsCap::UNLIMITED).await;

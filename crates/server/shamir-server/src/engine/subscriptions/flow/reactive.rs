@@ -149,8 +149,8 @@ pub(crate) async fn execute_reactive_call(
     repo: &str,
     actor: &Actor,
     call_op: &shamir_query_types::call::CallOp,
-    change: &shamir_tx::changefeed::RecordChange,
-    commit_version: u64,
+    _change: &shamir_tx::changefeed::RecordChange,
+    _commit_version: u64,
     query_limits: &BatchLimits,
     codec: BodyCodec,
 ) -> Result<Vec<u8>, SubscriptionWireError> {

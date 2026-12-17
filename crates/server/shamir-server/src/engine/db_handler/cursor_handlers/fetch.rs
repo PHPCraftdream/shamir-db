@@ -480,7 +480,7 @@ impl ShamirDbHandler {
         let interner = match table.info_store_read_view().interner_read_view().await {
             Ok(i) => i,
             Err(e) => {
-                return error_response(&BatchError::query_coded("", "internal", &e.to_string()))
+                return error_response(&BatchError::query_coded("", "internal", e.to_string()))
             }
         };
 

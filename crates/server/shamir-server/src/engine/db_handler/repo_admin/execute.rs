@@ -711,7 +711,7 @@ impl ShamirDbHandler {
         // change when decided; do not fold this arm into another branch.
         if matches!(
             &final_response,
-            DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == shamir_query_types::wire::error_code::CANCELLED
+            DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(fault) == shamir_query_types::wire::error_code::CANCELLED
         ) {
             if let Some(activation) = pending_activation.as_mut() {
                 activation.abort();
@@ -978,7 +978,7 @@ fn receipt_response(
     );
     DbResponse::Batch {
         response: shamir_query_types::batch::BatchResponse {
-            id: batch.id.clone(),
+            id: batch.id,
             results,
             execution_plan: vec![vec![slot]],
             edge_provenance: shamir_collections::TMap::default(),

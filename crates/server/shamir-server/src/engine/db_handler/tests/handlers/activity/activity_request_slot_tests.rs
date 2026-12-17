@@ -852,9 +852,6 @@ fn seed_dict() -> LocalFieldDictionary {
     }
     dict
 }
-.expect("query registers");
-    b.build()
-}
 
 /// Existing server fixture convention: deep engine futures need a roomy
 /// stack; one runtime per test, every await bounded by construction here
