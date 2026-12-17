@@ -678,7 +678,15 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                             continue;
                         }
                         let mut query =
-                            Query::with_repo(target_repo.as_str(), target_table.as_str()).build();
+                            match Query::with_repo(target_repo.as_str(), target_table.as_str())
+                                .build()
+                            {
+                                Ok(query) => query,
+                                Err(error) => {
+                                    tracing::warn!(sub_id, %error, "snapshot query build failed");
+                                    return;
+                                }
+                            };
                         if filter.is_some() {
                             query.r#where = filter.clone();
                         }
@@ -700,7 +708,7 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                         // interner to resolve record map keys to canonical
                         // `FieldId`s (report 451 §2).
                         let snapshot_interner: Option<Arc<InternerReadView>> = db
-                            .get_table_interner_read_view(db_name, repo, target_table)
+                            .get_table_interner_read_view(&db_name, repo, target_table)
                             .await;
                         match db
                             .tx_execute_as(actor.clone(), &db_name, &find_req, &mut tx)

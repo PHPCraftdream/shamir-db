@@ -718,10 +718,7 @@ impl ShamirDbHandler {
                 tx_handle,
             } => {
                 if let Err(e) = crate::version::check_query_lang(query_version) {
-                    crate::db_handler::db_error_response(
-                        "unsupported_query_version",
-                        e.to_string(),
-                    )
+                    crate::db_handler::db_error_response("unsupported_query_version", e.to_string())
                 } else {
                     match visibility_wait {
                         None => self.tx_commit(session, &db, tx_handle).await,
@@ -866,7 +863,6 @@ pub(in crate::engine::db_handler) fn error_code(e: &BatchError) -> &str {
         | BatchError::ExecutionTimedOut { .. } => "limits",
         BatchError::CircularDependency { .. }
         | BatchError::UnknownAlias { .. }
-        | BatchError::AfterPathIgnored { .. }
         | BatchError::InvalidWhenFilter { .. }
         | BatchError::InvalidCondCondition { .. } => "validation",
         BatchError::Timeout { .. } => "timeout",
@@ -990,7 +986,7 @@ impl ShamirDbHandler {
                     crate::db_handler::db_error_response(
                         code.to_string(),
                         format!("Failed to read DDL op status: {}", other),
-                    );
+                    )
                 }
             },
         }

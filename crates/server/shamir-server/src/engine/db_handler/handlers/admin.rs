@@ -287,10 +287,7 @@ pub(crate) async fn set_superuser(
     let now_ns = match UnixNanos::try_now() {
         Ok(now) => now.as_u64(),
         Err(_) => {
-            return crate::db_handler::db_error_response(
-                "auth_failed",
-                "authentication failed",
-            )
+            return crate::db_handler::db_error_response("auth_failed", "authentication failed")
         }
     };
     match admin.user_dir.set_superuser(&user, on, now_ns) {
@@ -378,10 +375,7 @@ pub(crate) async fn set_replicator(
     let now_ns = match UnixNanos::try_now() {
         Ok(now) => now.as_u64(),
         Err(_) => {
-            return crate::db_handler::db_error_response(
-                "auth_failed",
-                "authentication failed",
-            )
+            return crate::db_handler::db_error_response("auth_failed", "authentication failed")
         }
     };
     match admin.user_dir.set_replicator(&user, on, now_ns) {
@@ -436,10 +430,7 @@ pub(crate) async fn change_password_challenge(
     let now_ns = match UnixNanos::try_now() {
         Ok(now) => now.as_u64(),
         Err(_) => {
-            return crate::db_handler::db_error_response(
-                "auth_failed",
-                "authentication failed",
-            )
+            return crate::db_handler::db_error_response("auth_failed", "authentication failed")
         }
     };
     let view = match start_change_password_challenge(
@@ -451,10 +442,7 @@ pub(crate) async fn change_password_challenge(
     ) {
         Ok(view) => view,
         Err(_) => {
-            return crate::db_handler::db_error_response(
-                "auth_failed",
-                "authentication failed",
-            )
+            return crate::db_handler::db_error_response("auth_failed", "authentication failed")
         }
     };
 
@@ -522,10 +510,7 @@ pub(crate) async fn change_password_verify(
     let now_ns = match UnixNanos::try_now() {
         Ok(now) => now.as_u64(),
         Err(_) => {
-            return crate::db_handler::db_error_response(
-                "auth_failed",
-                "authentication failed",
-            )
+            return crate::db_handler::db_error_response("auth_failed", "authentication failed")
         }
     };
     let apply = match verify_change_password_request_with_sid(
@@ -677,7 +662,9 @@ pub(crate) fn check_destructive_hmacs(
     };
 
     for visit in BatchTreeVisitor::new(&batch.queries) {
-        let alias = visit.alias;
+        // Entries are keyed by request-local operation slots (no textual
+        // alias remains on the tree entry); diagnostics name the slot.
+        let alias = visit.op.0.to_string();
         let op = &visit.entry.op;
         if canon::hmac_policy(op) == canon::HmacPolicy::NotGated {
             continue;

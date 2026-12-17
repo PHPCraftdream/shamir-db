@@ -230,10 +230,19 @@ impl ShamirDbHandler {
             tracing::warn!(?e, db = db_name, repo = %repo_name, "create_cursor: drain_all failed");
         }
 
-        let empty_refs: TMap<String, shamir_db::query::read::QueryResult> = new_map();
+        let empty_refs: TMap<
+            shamir_query_types::read::OpSlot,
+            shamir_db::query::read::QueryResult,
+        > = new_map();
         let ctx = match build_filter_context(&table, &empty_refs).await {
             Ok(c) => c,
             Err(e) => return error_response(&e),
+        };
+        let interner = match table.info_store_read_view().interner_read_view().await {
+            Ok(i) => i,
+            Err(e) => {
+                return error_response(&BatchError::query_coded("", "internal", &e.to_string()))
+            }
         };
 
         // W-4 (#790, Wave D review): reserve the RI-15 upfront budget slice
@@ -412,7 +421,7 @@ impl ShamirDbHandler {
             match page
                 .records
                 .last()
-                .and_then(|r| order_by_field_value(&query, r))
+                .and_then(|r| order_by_field_value(&query, r, &interner))
             {
                 Some(last_value) => {
                     // CR-A4: how many rows in THIS page already share the
@@ -429,7 +438,7 @@ impl ShamirDbHandler {
                         .records
                         .iter()
                         .filter(|r| {
-                            order_by_field_value(&query, r)
+                            order_by_field_value(&query, r, &interner)
                                 .is_some_and(|v| same_boundary_value(&v, &last_value))
                         })
                         .count() as u64;
@@ -457,7 +466,7 @@ impl ShamirDbHandler {
             if has_more {
                 page.records
                     .last()
-                    .and_then(|r| order_by_field_value(&query, r))
+                    .and_then(|r| order_by_field_value(&query, r, &interner))
             } else {
                 None
             }
@@ -579,10 +588,9 @@ impl ShamirDbHandler {
                 // `RequestHandler::handle`, same as any other error response.
                 error_response(&BatchError::CursorLimitExceeded { limit })
             }
-            Err(_) => crate::db_handler::db_error_response(
-                "cursor_error",
-                "could not register cursor",
-            ),
+            Err(_) => {
+                crate::db_handler::db_error_response("cursor_error", "could not register cursor")
+            }
         }
     }
 }

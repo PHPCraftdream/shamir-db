@@ -1,13 +1,14 @@
+use num_bigint::Sign;
 use serde::{Deserialize, Serialize};
 use shamir_db::engine::table::InternerReadView;
 use shamir_db::types::value::QueryValue;
-use shamir_query_types::ops::write::DVal;
 use shamir_query_types::read::FieldId;
 use shamir_query_types::subscription_wire::{
     encode_subscription_data, ReactiveError, SubscriptionData, SubscriptionDataOp,
     SubscriptionKeyRecord, SubscriptionRecord, SubscriptionWireError,
 };
 use shamir_query_types::wire::preflight::{encode_reply, BodyCodec};
+use shamir_query_types::write::DVal;
 use shamir_tx::ChangeOp;
 
 pub fn hex_encode(bytes: &[u8]) -> String {
@@ -63,12 +64,21 @@ pub(crate) fn dval_from_query_value(
         QueryValue::F64(v) => DVal::Float(*v),
         QueryValue::Dec(v) => DVal::String(v.to_string()),
         QueryValue::Big(v) => {
-            if let Some(i) = v.to_i64() {
-                DVal::Int(i)
-            } else if let Some(u) = v.to_u64() {
-                DVal::Uint(u)
-            } else {
-                DVal::String(v.to_string())
+            // `num_traits::ToPrimitive` is not a direct dependency; classify
+            // through the bigint's sign and digit count instead. A single-
+            // digit magnitude maps to the exact i64/u64 range; `wrapping_neg`
+            // carries `i64::MIN` correctly.
+            let sign = v.sign();
+            let mut digits = v.iter_u64_digits();
+            let (first, second) = (digits.next(), digits.next());
+            match (sign, first, second) {
+                (Sign::NoSign, _, _) => DVal::Int(0),
+                (Sign::Plus, Some(d), None) if d <= i64::MAX as u64 => DVal::Int(d as i64),
+                (Sign::Plus, Some(d), None) => DVal::Uint(d),
+                (Sign::Minus, Some(d), None) if d <= i64::MAX as u64 => {
+                    DVal::Int((d as i64).wrapping_neg())
+                }
+                _ => DVal::String(v.to_string()),
             }
         }
         QueryValue::Str(v) => DVal::String(v.clone()),

@@ -24,6 +24,7 @@ use crate::db_handler::cursor_support::{authorize_cursor_read, resolve_repo};
 use crate::db_handler::handler::{error_code, session_actor, DbResponse, ShamirDbHandler};
 use crate::db_handler::operator_state::table_unavailable_response;
 use crate::engine::db_handler::repo_audit::enqueue_refused_read_audit;
+use crate::engine::subscriptions::core::payload::dval_from_query_value;
 
 use crate::db_handler::visibility_handlers::quarantine_cursor_error;
 
@@ -471,10 +472,16 @@ impl ShamirDbHandler {
             ));
         }
 
-        let empty_refs: TMap<String, shamir_db::query::read::QueryResult> = new_map();
+        let empty_refs: TMap<shamir_query_types::read::OpSlot, QueryResult> = new_map();
         let ctx = match build_filter_context(&table, &empty_refs).await {
             Ok(c) => c,
             Err(e) => return error_response(&e),
+        };
+        let interner = match table.info_store_read_view().interner_read_view().await {
+            Ok(i) => i,
+            Err(e) => {
+                return error_response(&BatchError::query_coded("", "internal", &e.to_string()))
+            }
         };
 
         let base_query = state.query.clone();
@@ -557,7 +564,9 @@ impl ShamirDbHandler {
                 let internal_limit = (effective_page_size as u64).saturating_add(1);
                 let mut q = base_query.clone();
                 q.pagination = Pagination::after_with_id(
-                    seek_key_opt.map(|v| vec![v]).unwrap_or_default(),
+                    seek_key_opt
+                        .map(|v| vec![dval_from_query_value(&v, None)])
+                        .unwrap_or_default(),
                     Some(internal_limit),
                     state.after_id,
                 );
@@ -603,7 +612,7 @@ impl ShamirDbHandler {
                         result
                             .records
                             .last()
-                            .and_then(|r| order_by_field_value(&base_query, r))
+                            .and_then(|r| order_by_field_value(&base_query, r, &interner))
                     } else {
                         None
                     };
@@ -657,6 +666,7 @@ impl ShamirDbHandler {
                     effective_page_size,
                     cursor.pinned_version(),
                     max_page_size,
+                    &interner,
                 )
                 .await
                 {
@@ -743,7 +753,7 @@ impl ShamirDbHandler {
         // once it clears the budget gate below and wins that removal.
         let response = DbResponse::CursorPage {
             cursor_id,
-            page,
+            page: Box::new(page),
             has_more,
         };
 
@@ -865,9 +875,8 @@ pub(super) fn cursor_registry_error_response(
         // R4b-1: the id is already held by a live cursor. Stable,
         // machine-readable code; the message carries no private data
         // (no filter values, credentials or token material).
-        CursorRegistryError::CursorIdAlreadyOpen => crate::db_handler::db_error_response(
-            "cursor_id_conflict",
-            "cursor id already open",
-        ),
+        CursorRegistryError::CursorIdAlreadyOpen => {
+            crate::db_handler::db_error_response("cursor_id_conflict", "cursor id already open")
+        }
     }
 }

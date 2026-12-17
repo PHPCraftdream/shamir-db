@@ -773,10 +773,10 @@ impl ShamirDbHandler {
             return super::export_gate::not_configured_refusal();
         };
         // The single entry's alias (the form validator guaranteed exactly
-        // one top-level entry); the receipt result is keyed under it.
-        let alias = BatchTreeVisitor::new(&batch.queries)
+        // one top-level entry); the receipt result is keyed under its op slot.
+        let slot = BatchTreeVisitor::new(&batch.queries)
             .next()
-            .map(|visit| visit.op.0.to_string());
+            .map(|visit| *visit.op);
         match dispatch {
             super::export_gate::ExportDispatch::Start(op) => {
                 // The supervisor binds the job's cancellation to the
@@ -793,7 +793,7 @@ impl ShamirDbHandler {
                 match service.start(session, op.clone(), connection_closed).await {
                     Ok(receipt) => receipt_response(
                         batch,
-                        alias,
+                        slot,
                         super::export_gate::typed_receipt(
                             shamir_query_types::read::TypedReplyDto::ExportStartReceipt(receipt),
                         ),
@@ -805,7 +805,7 @@ impl ShamirDbHandler {
                 match service.status_for(session, db_name) {
                     Some(receipt) => receipt_response(
                         batch,
-                        alias,
+                        slot,
                         super::export_gate::typed_receipt(
                             shamir_query_types::read::TypedReplyDto::ExportStatusReceipt(receipt),
                         ),
@@ -820,7 +820,7 @@ impl ShamirDbHandler {
                 match service.cancel_for(session, db_name) {
                     Some(receipt) => receipt_response(
                         batch,
-                        alias,
+                        slot,
                         super::export_gate::typed_receipt(
                             shamir_query_types::read::TypedReplyDto::ExportCancelReceipt(receipt),
                         ),
@@ -964,13 +964,13 @@ fn service_error_response(e: ServiceError) -> DbResponse {
 /// named projection or strict numeric envelope when the reply is encoded.
 fn receipt_response(
     batch: &BatchRequest,
-    alias: Option<&str>,
+    slot: Option<shamir_query_types::read::OpSlot>,
     record: shamir_query_types::read::QueryRecord,
 ) -> DbResponse {
-    let alias = alias.unwrap_or_default();
+    let slot = slot.unwrap_or(shamir_query_types::read::OpSlot(0));
     let mut results = shamir_collections::TMap::default();
     results.insert(
-        alias.to_string(),
+        slot,
         QueryResult {
             records: vec![record],
             ..QueryResult::default()
@@ -980,7 +980,7 @@ fn receipt_response(
         response: shamir_query_types::batch::BatchResponse {
             id: batch.id.clone(),
             results,
-            execution_plan: vec![vec![alias.to_string()]],
+            execution_plan: vec![vec![slot]],
             edge_provenance: shamir_collections::TMap::default(),
             execution_time_us: 0,
             transaction: None,

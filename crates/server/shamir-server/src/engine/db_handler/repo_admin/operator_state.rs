@@ -94,13 +94,13 @@ use shamir_db::engine::repo::durability_policy::DurabilityMetricsSnapshot;
 use shamir_db::engine::repo::DurabilityPolicy;
 use shamir_db::query::batch::BatchError;
 use shamir_query_types::durability::DurabilityOverride;
-use shamir_query_types::write::DVal;
 use shamir_query_types::read::{QueryRecord, ScopeTable};
 use shamir_query_types::wire::preflight::{encode_reply, BodyCodec};
 use shamir_query_types::wire::{
     DbResponse, OperatorStatus, StatusReplication, StatusRepository, StatusRole,
     StatusStampOutcome, StatusWal,
 };
+use shamir_query_types::write::DVal;
 use shamir_types::types::record_id::RecordId;
 
 use super::activity::server_busy_response;
@@ -533,7 +533,7 @@ impl ShamirDbHandler {
         // carrier — a `DVal` map row carries its record id
         // (`QueryRecord::Full` / `dml_output`); a non-map row stays
         // `QueryRecord::Result`.
-        let interner = match table.interner_read_view().await {
+        let interner = match table.info_store_read_view().interner_read_view().await {
             Ok(view) => Some(view),
             Err(e) => return db_error_response(e),
         };
