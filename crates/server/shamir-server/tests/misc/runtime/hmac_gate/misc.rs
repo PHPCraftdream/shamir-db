@@ -11,6 +11,8 @@ use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_query_builder::Query;
+use shamir_query_types::admin::{CreateFunctionOp, CreateValidatorOp};
+use shamir_query_types::batch::BatchOp;
 use shamir_query_types::hmac as canon;
 use shamir_query_types::read::OpSlot;
 use shamir_server::db_handler::{DbRequest, DbResponse, ShamirDbHandler};
@@ -558,4 +560,130 @@ async fn create_scram_user_with_invalid_precis_name_rejected() {
     );
     let (code, _msg) = expect_error(res);
     assert_eq!(code, "invalid_request");
+}
+
+// --------------------------------------------------------------------------
+// replace function / validator HMAC gates
+// --------------------------------------------------------------------------
+
+fn replace_op(hmac: Option<String>) -> BatchOp {
+    BatchOp::CreateFunction(CreateFunctionOp {
+        create_function: "fn".into(),
+        source: Some("pub fn shamir_call() {}".into()),
+        wasm: None,
+        replace: true,
+        visibility: None,
+        security: None,
+        secret_grants: vec![],
+        net_grants: vec![],
+        lang: None,
+        optimize: None,
+        hmac,
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn create_function_replace_without_hmac_rejected_a3d93402() {
+    let shamir = make_db_with_table("prod", "items").await;
+    let handler = ShamirDbHandler::new(shamir);
+    let session = root_session();
+    let mut b = Batch::new();
+    b.id(1);
+    b.op("f", replace_op(None));
+    let res = decode(
+        &handler
+            .handle(
+                &session,
+                &encode(&execute_built("prod", b.build())),
+                &ConnectionServices::without_push(0),
+            )
+            .await
+            .unwrap(),
+    );
+    let (code, _) = expect_error(res);
+    assert_eq!(code, "access_denied");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn create_function_replace_with_wrong_hmac_rejected_a3d93402() {
+    let shamir = make_db_with_table("prod", "items").await;
+    let handler = ShamirDbHandler::new(shamir);
+    let session = root_session();
+    let mut b = Batch::new();
+    b.id(1);
+    b.op("f", replace_op(Some("deadbeef".repeat(8))));
+    let res = decode(
+        &handler
+            .handle(
+                &session,
+                &encode(&execute_built("prod", b.build())),
+                &ConnectionServices::without_push(0),
+            )
+            .await
+            .unwrap(),
+    );
+    let (code, _) = expect_error(res);
+    assert_eq!(code, "access_denied");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn create_validator_replace_without_hmac_rejected_a3d93402() {
+    let shamir = make_db_with_table("prod", "items").await;
+    let handler = ShamirDbHandler::new(shamir);
+    let session = root_session();
+    let mut b = Batch::new();
+    b.id(1);
+    b.op(
+        "v",
+        BatchOp::CreateValidator(CreateValidatorOp {
+            create_validator: "validator".into(),
+            source: Some("pub fn shamir_call() {}".into()),
+            wasm: None,
+            replace: true,
+            hmac: None,
+        }),
+    );
+    let res = decode(
+        &handler
+            .handle(
+                &session,
+                &encode(&execute_built("prod", b.build())),
+                &ConnectionServices::without_push(0),
+            )
+            .await
+            .unwrap(),
+    );
+    let (code, _) = expect_error(res);
+    assert_eq!(code, "access_denied");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn create_validator_replace_with_wrong_hmac_rejected_a3d93402() {
+    let shamir = make_db_with_table("prod", "items").await;
+    let handler = ShamirDbHandler::new(shamir);
+    let session = root_session();
+    let mut b = Batch::new();
+    b.id(1);
+    b.op(
+        "v",
+        BatchOp::CreateValidator(CreateValidatorOp {
+            create_validator: "validator".into(),
+            source: Some("pub fn shamir_call() {}".into()),
+            wasm: None,
+            replace: true,
+            hmac: Some("deadbeef".repeat(8)),
+        }),
+    );
+    let res = decode(
+        &handler
+            .handle(
+                &session,
+                &encode(&execute_built("prod", b.build())),
+                &ConnectionServices::without_push(0),
+            )
+            .await
+            .unwrap(),
+    );
+    let (code, _) = expect_error(res);
+    assert_eq!(code, "access_denied");
 }
