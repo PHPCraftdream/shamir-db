@@ -18,7 +18,8 @@ use shamir_query_builder::batch::{Batch, Isolation};
 use shamir_query_builder::filter;
 use shamir_query_builder::write::{update, upsert};
 use shamir_query_builder::{doc, Query};
-use shamir_query_types::read::{OpSlot, TransactionStatus};
+use shamir_query_types::batch::TransactionStatus;
+use shamir_query_types::read::OpSlot;
 
 async fn connect_admin(addr: std::net::SocketAddr, admin_pw: &[u8]) -> Client {
     Client::connect(ConnectOptions {
@@ -142,7 +143,10 @@ async fn with_version_read_and_expected_version_write_e2e() {
     check_b.id(6);
     check_b.query(
         "g",
-        Query::from("kv").where_(filter::eq(dict.as_ref(), "id", "row1").expect("filter")),
+        Query::from("kv")
+            .with_scope(dict.clone())
+            .where_(filter::eq(dict.as_ref(), "id", "row1").expect("filter"))
+            .unwrap_build(),
     );
     let resp = client
         .execute("default", check_b.build())
@@ -401,7 +405,7 @@ async fn concurrent_cas_via_real_server_exactly_one_wins() {
          c_conflict={c_conflict} d_conflict={d_conflict} res_c={res_c:?} res_d={res_d:?}"
     );
 
-    let v3 = read_version(&setup_client, "counter").await;
+    let v3 = read_version(&setup_client, &dict, "counter").await;
     assert!(
         v3 > v2,
         "version must have advanced after the winning plain-path commit: {v2} -> {v3}"

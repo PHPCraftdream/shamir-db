@@ -269,7 +269,7 @@ async fn crit5_preflight_refusal_precedes_batch_writes_and_is_indistinguishable(
         let decoded = decode(&request, &response);
         match &decoded {
             DbResponse::Error { fault } => {
-                let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
+                let (code, _message) = shamir_server::db_handler::db_fault_parts(&fault);
                 assert_eq!(code, "invalid_request");
             }
             other => panic!("expected fixed table refusal, got {:?}", other),
@@ -395,6 +395,8 @@ async fn crit5_mixed_subscription_with_a_denied_source_is_refused_whole() {
     let shamir = make_db_one_repo_split_acl("app", "main").await;
     let handler = ShamirDbHandler::new(shamir.clone());
     let alice = user_session();
+    let (dict, scope) =
+        repo_scope_dict(&shamir, "app", "main", &["_id", "thread_id", "payload"]).await;
 
     let (push, mut rx) = capture();
     let registry = Arc::new(SubscriptionRegistry::new());
