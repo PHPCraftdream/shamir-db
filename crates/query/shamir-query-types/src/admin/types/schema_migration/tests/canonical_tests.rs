@@ -207,3 +207,69 @@ fn query_value_literals_are_canonically_encodable() {
     let value = QueryValue::List(vec![QueryValue::Str("x".to_owned())]);
     assert!(canonical_query_value(&value).is_ok());
 }
+
+/// A field-free create_table encodes with NO pinned dictionary and its
+/// checksum equals the value the independent stdlib reference script
+/// (`test-vectors/schema_migration_v1_reference.py`) computes over the
+/// same neutral descriptor — the dictionary is consulted lazily, only
+/// when an id-addressed path must resolve.
+#[cfg(feature = "crypto")]
+#[test]
+fn field_free_create_table_checksums_without_any_dictionary_pin() {
+    let mut body = empty_body();
+    body.metadata.id = "field_free".to_owned();
+    body.metadata.display_name = "Field-free create table".to_owned();
+    body.operations
+        .push(SchemaMigrationOp::CreateTable(Box::new(
+            crate::admin::types::CreateTableOp {
+                create_table: "t".to_owned(),
+                repo: "main".to_owned(),
+                if_not_exists: false,
+                retention: None,
+                schema: None,
+            },
+        )));
+    assert!(body.validate().is_ok());
+    let checksum = canonical_body_checksum(&body).unwrap();
+    const REFERENCE_HEX: &str = "15f5240430dbf153e24a68c09ea137356ec0feed5e4c7fb68180bed2af3736d8";
+    let mut hex = String::new();
+    for byte in checksum {
+        hex.push_str(&format!("{byte:02x}"));
+    }
+    assert_eq!(hex, REFERENCE_HEX);
+}
+
+/// An operation that carries an id-addressed path against an unpinned repo
+/// still refuses closed; the same operation encodes once the repo's
+/// reverse dictionary is pinned (FK1 §11).
+#[cfg(feature = "crypto")]
+#[test]
+fn path_bearing_operation_refuses_unpinned_and_encodes_pinned() {
+    use crate::admin::types::schema_migration::{MigrationDictionaries, PinnedFieldDictionary};
+    let mut body = empty_body();
+    body.operations
+        .push(SchemaMigrationOp::RemoveSchemaRule(Box::new(
+            crate::admin::types::RemoveSchemaRuleOp {
+                remove_schema_rule: "items".to_owned(),
+                repo: "main".to_owned(),
+                path: crate::read::IdPath::new(vec![crate::read::FieldId::new(3).unwrap()])
+                    .unwrap(),
+            },
+        )));
+    assert!(matches!(
+        canonical_body_checksum(&body),
+        Err(crate::admin::types::schema_migration::SchemaMigrationCanonicalError::InvalidModel(
+            message,
+        )) if message.contains("pinned repository dictionary")
+    ));
+    let mut dictionaries = MigrationDictionaries::new();
+    dictionaries.pin(
+        "main",
+        PinnedFieldDictionary::from_pairs([(crate::read::FieldId::new(3).unwrap(), "qty")])
+            .unwrap(),
+    );
+    assert!(
+        crate::admin::types::schema_migration::canonical_body_checksum_with(&body, &dictionaries,)
+            .is_ok()
+    );
+}
