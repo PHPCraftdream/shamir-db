@@ -8,7 +8,7 @@ use shamir_query_builder::write::doc;
 use shamir_query_builder::write::field_dictionary::LocalFieldDictionary;
 use shamir_query_builder::{batch::Batch, write};
 use shamir_query_types::batch::{VisibilityPendingReason, VisibilityState, VisibilityWait};
-use shamir_query_types::read::{FieldId, OpSlot};
+use shamir_query_types::read::{FieldId, OpSlot, ScopeTable};
 use shamir_query_types::wire::WireFaultCode;
 use shamir_storage::error::DbResult;
 use shamir_tx::{CommitVisibility, IsolationLevel};
@@ -41,6 +41,18 @@ async fn name_scope(repo: &RepoInstance, table: &str) -> LocalFieldDictionary {
     dict
 }
 
+/// Wire scope for the batch request: the repo's live dictionary-incarnation
+/// fence via the public admission path (ops spell plain table names, so the
+/// wire repo is the TableRef default "main").
+async fn wire_scope(repo: &RepoInstance) -> ScopeTable {
+    let permit = repo.write_domain().admit().await.unwrap();
+    let fence = repo.dictionary_incarnation_admitted(&permit).await.unwrap();
+    ScopeTable {
+        repo: "main".to_string(),
+        incarnation: fence.incarnation.to_vec(),
+    }
+}
+
 struct Resolver(RepoInstance);
 
 #[async_trait::async_trait]
@@ -66,6 +78,7 @@ async fn transactional_batch_forwards_policy_and_retains_results() {
     let scope = name_scope(&repo, "b").await;
     let mut batch = Batch::new();
     batch.transactional().visibility_wait(STATUS);
+    batch.scopes([wire_scope(&repo).await]);
     let written = batch
         .try_insert(
             "written",
@@ -494,6 +507,7 @@ async fn nested_bounded_override_in_implicit_outer_commits_with_receipts() {
         .unwrap();
     let outer_scope = name_scope(&repo, "a").await;
     let mut outer = Batch::new();
+    outer.scopes([wire_scope(&repo).await]);
     let outer_op = outer
         .try_insert(
             "outer",
@@ -533,6 +547,7 @@ async fn non_transactional_bounded_batch_returns_alias_receipt() {
     let scope = name_scope(&repo, "b").await;
     let mut batch = Batch::new();
     batch.visibility_wait(STATUS);
+    batch.scopes([wire_scope(&repo).await]);
     let written = batch
         .try_insert(
             "written",

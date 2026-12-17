@@ -16,7 +16,7 @@ use shamir_query_builder::dict::{DictError, FieldResolver};
 use shamir_query_builder::write::doc;
 use shamir_query_builder::{write, Query};
 use shamir_query_types::batch::VisibilityWait;
-use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::{OpSlot, ScopeTable};
 use shamir_storage::error::DbResult;
 use shamir_types::access::Actor;
 use shamir_types::types::record_id::RecordId;
@@ -36,6 +36,24 @@ const REPO: &str = "data";
 const TABLE: &str = "items";
 
 struct Resolver(RepoInstance);
+
+impl Resolver {
+    fn repo(&self) -> &RepoInstance {
+        &self.0
+    }
+}
+
+/// Wire scope for a batch request: the repo's live dictionary-incarnation
+/// fence via the public admission path. Ops spell plain table names, so the
+/// wire repo is the TableRef default ("main").
+async fn wire_scope(repo: &RepoInstance) -> ScopeTable {
+    let permit = repo.write_domain().admit().await.unwrap();
+    let fence = repo.dictionary_incarnation_admitted(&permit).await.unwrap();
+    ScopeTable {
+        repo: "main".to_string(),
+        incarnation: fence.incarnation.to_vec(),
+    }
+}
 
 struct InternerScope(Vec<(String, u64)>);
 
@@ -118,6 +136,7 @@ async fn commit(
     if matches!(visibility, VisibilityWait::Strict) {
         batch.durability(Durability::Synced);
     }
+    batch.scopes([wire_scope(resolver.repo()).await]);
     batch.insert(
         name,
         write::insert(TABLE)
@@ -137,6 +156,7 @@ async fn commit(
 async fn rows(repo: &RepoInstance) -> Vec<String> {
     let resolver = Resolver(repo.clone());
     let mut batch = Batch::new();
+    batch.scopes([wire_scope(repo).await]);
     let probe = batch.try_query("probe", Query::from(TABLE)).unwrap();
     let response = bounded(
         "read probe rows",

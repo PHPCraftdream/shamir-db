@@ -13,7 +13,7 @@ use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
 use shamir_query_builder::write::UpdateReturnMode;
 use shamir_query_types::admin::FkAction;
-use shamir_query_types::read::{FieldId, IdPath, OpSlot};
+use shamir_query_types::read::{FieldId, IdPath, OpSlot, ScopeTable};
 use shamir_storage::error::{DbError, DbResult};
 use shamir_storage::storage_in_memory::InMemoryRepo;
 use shamir_types::access::Actor;
@@ -114,11 +114,27 @@ async fn registered_scope(table: &TableManager, names: &[&str]) -> Rc<InternerSc
 ///
 /// Returns the parent-table scope so tests can lower their parent filters
 /// through the same dictionary the fixture used.
-async fn fixture() -> (WalkResolver, RepoInstance, Rc<InternerScope>) {
+async fn fixture() -> (WalkResolver, RepoInstance, Rc<InternerScope>, ScopeTable) {
     fixture_with_action(FkAction::NoAction).await
 }
 
-async fn fixture_with_action(action: FkAction) -> (WalkResolver, RepoInstance, Rc<InternerScope>) {
+/// Wire scope for the batch request: the repo's live dictionary-incarnation
+/// fence, built through the public admission path (without it every batch is
+/// refused with `unknown_repo_scope`).
+async fn repo_scope(repo: &RepoInstance) -> ScopeTable {
+    let permit = repo.write_domain().admit().await.unwrap();
+    let fence = repo.dictionary_incarnation_admitted(&permit).await.unwrap();
+    ScopeTable {
+        // ops spell plain table names, so the wire repo is the
+        // TableRef default ("main"), not the fixture's local repo name.
+        repo: "main".to_string(),
+        incarnation: fence.incarnation.to_vec(),
+    }
+}
+
+async fn fixture_with_action(
+    action: FkAction,
+) -> (WalkResolver, RepoInstance, Rc<InternerScope>, ScopeTable) {
     let repo_config = RepoConfig {
         name: "default".to_string(),
         factory: BoxRepoFactory::in_memory(),
@@ -126,6 +142,7 @@ async fn fixture_with_action(action: FkAction) -> (WalkResolver, RepoInstance, R
     };
     let db = DbInstance::with_repos(vec![repo_config]).await.unwrap();
     let repo = db.get_repo("default").unwrap();
+    let wire_scope = repo_scope(&repo).await;
 
     let registry = Arc::new(ValidatorRegistry::new());
     let mut child_table = db.get_table("default", "child").await.unwrap();
@@ -175,6 +192,7 @@ async fn fixture_with_action(action: FkAction) -> (WalkResolver, RepoInstance, R
 
     let mut b = Batch::new();
     b.id(1);
+    b.scopes([wire_scope.clone()]);
     let ins_parent = b.insert(
         "ins_parent",
         write::insert("parent")
@@ -196,6 +214,7 @@ async fn fixture_with_action(action: FkAction) -> (WalkResolver, RepoInstance, R
 
     let mut b = Batch::new();
     b.id(2);
+    b.scopes([wire_scope.clone()]);
     let ins_child = b.insert(
         "ins_child",
         write::insert("child")
@@ -221,7 +240,7 @@ async fn fixture_with_action(action: FkAction) -> (WalkResolver, RepoInstance, R
         1
     );
 
-    (resolver, repo, Rc::clone(&parent_scope))
+    (resolver, repo, Rc::clone(&parent_scope), wire_scope)
 }
 
 /// Force the CHILD rename into the in-doubt (fenced) state using the same
@@ -245,13 +264,14 @@ async fn fence_child_rename_in_doubt(repo: &RepoInstance) {
 #[tokio::test]
 async fn parent_fk_update_still_works_while_rename_in_doubt() {
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
-        let (resolver, repo, parent_scope) = fixture().await;
+        let (resolver, repo, parent_scope, wire_scope) = fixture().await;
         fence_child_rename_in_doubt(&repo).await;
 
         // A parent update rebuilds the cold reverse-FK cache, whose repo-wide
         // walk must resolve the fenced child name.
         let mut b = Batch::new();
         b.id(3);
+        b.scopes([wire_scope.clone()]);
         let upd_parent = b
             .try_update(
                 "upd_parent",
@@ -290,7 +310,7 @@ async fn parent_fk_update_still_works_while_rename_in_doubt() {
 #[tokio::test]
 async fn parent_fk_delete_still_works_while_rename_in_doubt() {
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
-        let (resolver, repo, parent_scope) = fixture().await;
+        let (resolver, repo, parent_scope, wire_scope) = fixture().await;
         fence_child_rename_in_doubt(&repo).await;
 
         // Parent delete triggers restrict/action discovery, whose repo-wide
@@ -298,6 +318,7 @@ async fn parent_fk_delete_still_works_while_rename_in_doubt() {
         // NoAction, so the delete itself is allowed to proceed.
         let mut b = Batch::new();
         b.id(3);
+        b.scopes([wire_scope.clone()]);
         let del_parent = b
             .try_delete(
                 "del_parent",
@@ -332,7 +353,8 @@ async fn parent_fk_delete_still_works_while_rename_in_doubt() {
 #[tokio::test]
 async fn fenced_child_restrict_parent_delete_fails_conflict() {
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
-        let (resolver, _repo, parent_scope) = fixture_with_action(FkAction::Restrict).await;
+        let (resolver, _repo, parent_scope, wire_scope) =
+            fixture_with_action(FkAction::Restrict).await;
         fence_child_rename_in_doubt(&_repo).await;
 
         // Fail closed: the RESTRICT gate resolves the fenced child through the
@@ -340,6 +362,7 @@ async fn fenced_child_restrict_parent_delete_fails_conflict() {
         // instead of silently skipping the child.
         let mut b = Batch::new();
         b.id(3);
+        b.scopes([wire_scope.clone()]);
         b.try_delete(
             "del_parent",
             write::delete("parent")
@@ -361,7 +384,8 @@ async fn fenced_child_restrict_parent_delete_fails_conflict() {
 #[tokio::test]
 async fn fenced_child_cascade_parent_delete_fails_conflict() {
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
-        let (resolver, _repo, parent_scope) = fixture_with_action(FkAction::Cascade).await;
+        let (resolver, _repo, parent_scope, wire_scope) =
+            fixture_with_action(FkAction::Cascade).await;
         fence_child_rename_in_doubt(&_repo).await;
 
         // Fail closed: the CASCADE action planner resolves the fenced child
@@ -369,6 +393,7 @@ async fn fenced_child_cascade_parent_delete_fails_conflict() {
         // fence error instead of silently skipping the child.
         let mut b = Batch::new();
         b.id(3);
+        b.scopes([wire_scope.clone()]);
         b.try_delete(
             "del_parent",
             write::delete("parent")
