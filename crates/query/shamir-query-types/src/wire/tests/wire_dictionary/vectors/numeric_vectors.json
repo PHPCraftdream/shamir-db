@@ -2220,7 +2220,7 @@
     "kind": "reject",
     "error": "invalid-identifier",
     "hex": "8108810091810280"
-  },,
+  },
   {
     "name": "typed-reply-dictionary-touch-receipt",
     "family": "TypedReplyDto",
