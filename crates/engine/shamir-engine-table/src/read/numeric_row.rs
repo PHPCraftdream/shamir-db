@@ -213,7 +213,7 @@ fn overlay_last_spelling(
 }
 
 /// Slot → label map for the numeric projection of one query: the derived
-/// output labels of the select items (built by the same [`SelectProjection`]
+/// output labels of the select items (built by the same `SelectProjection`
 /// the local paths project with, so labels match the name-keyed row maps
 /// exactly) plus the GROUP BY key slots and their labels.
 struct NumericRowKeys {

@@ -201,7 +201,7 @@ impl TableManager {
     ///
     /// `encoding == Id` and a "simple" query (SELECT * or plain field
     /// projection, no GROUP BY / aggregates / computed) emit typed numeric
-    /// rows (see [`crate::read::numeric_row`]); everything else keeps the
+    /// rows (see `crate::read::numeric_row`); everything else keeps the
     /// local Direct row contract.
     pub async fn read_with_encoding(
         &self,

@@ -127,6 +127,7 @@ mod imp {
 
     /// Guest-side cap for one dictionary reply; larger replies are refused
     /// instead of retried forever.
+    #[cfg(feature = "query-builder")]
     const MAX_DICTIONARY_REPLY: usize = 1 << 20;
 
     /// Run a raw-byte dictionary import against a growable guest buffer.
@@ -134,6 +135,7 @@ mod imp {
     /// The import returns the FULL reply length; `len > cap` means the reply
     /// was truncated and the call is retried with an exactly-sized buffer.
     /// A non-positive return means the host produced no reply (absent).
+    #[cfg(feature = "query-builder")]
     fn raw_dictionary_reply(call: impl Fn(i32, i32) -> i64) -> Result<Vec<u8>> {
         let mut cap = 4096usize;
         loop {
@@ -162,12 +164,14 @@ mod imp {
 
     /// Snapshot of the implicit repo's dictionary: `DictionarySnapshot`
     /// payload bytes (FK1 §B.2 shape).
+    #[cfg(feature = "query-builder")]
     pub fn db_dictionary() -> Result<Vec<u8>> {
         raw_dictionary_reply(|out_ptr, out_cap| unsafe { host_db_dictionary(out_ptr, out_cap) })
     }
 
     /// Touch: register `names_blob` (length-prefixed UTF-8 name list, see the
     /// dictionary module) and get the minted ids in request order.
+    #[cfg(feature = "query-builder")]
     pub fn db_touch_fields(names_blob: &[u8]) -> Result<Vec<u8>> {
         let names_ptr = names_blob.as_ptr() as i32;
         let names_len = names_blob.len() as i32;
@@ -177,6 +181,7 @@ mod imp {
     }
 
     /// Refresh: dictionary entries with id > `since` from the live snapshot.
+    #[cfg(feature = "query-builder")]
     pub fn db_refresh(since: u64) -> Result<Vec<u8>> {
         let since = i64::try_from(since)
             .map_err(|_| crate::error::Error::host("refresh watermark outside the ABI range"))?;
