@@ -121,16 +121,26 @@ function writeSlotMap(writer: WireWriter, value: unknown, what: string, writeVal
   }
 }
 
-/** A plain `Option<Vec<String>>` member: nil = None, else a string array. */
-function readOptionStringArray(reader: StrictReader): string[] | null {
+/** `return_only`: `Option<Vec<OpSlot>>` (nil = None); the TS named side
+ * carries each slot as its decimal string. */
+function readOptionSlotArray(reader: StrictReader): string[] | null {
   if (reader.peekByte() === 0xc0) {
     reader.readNil();
     return null;
   }
   const count = reader.readArrayHeader();
   const items: string[] = [];
-  for (let i = 0; i < count; i += 1) items.push(reader.readStr());
+  for (let i = 0; i < count; i += 1) items.push(String(reader.readU64()));
   return items;
+}
+
+/** One decimal OpSlot entry of `return_only` (the bridge's lowered form). */
+function returnOnlyEntry(item: unknown): bigint {
+  const raw = typeof item === 'number' ? String(item) : item;
+  if (typeof raw !== 'string' || !/^\d+$/.test(raw)) {
+    throw new TypeError('BatchRequest return_only requires decimal operation-slot entries');
+  }
+  return BigInt(raw);
 }
 
 function readScopes(reader: StrictReader): [string, Uint8Array][] {
@@ -197,7 +207,7 @@ export const BATCH_REQUEST_ADAPTER: WireDictAdapter = {
           values.set(id, reader.readBool());
           break;
         case 9:
-          values.set(id, readOptionStringArray(reader));
+          values.set(id, readOptionSlotArray(reader));
           break;
         case 10:
           values.set(id, sliceCodec().read(reader, 'BatchLimits', budget));
@@ -263,14 +273,14 @@ export const BATCH_REQUEST_ADAPTER: WireDictAdapter = {
     entries.push({ index: 8, write: () => writer.writeBool(record['return_all'] === true) });
     if (!isNone(record['return_only'])) {
       const only = record['return_only'];
-      if (!Array.isArray(only) || only.some((item) => typeof item !== 'string')) {
-        throw new TypeError('BatchRequest return_only requires an array of strings or null');
+      if (!Array.isArray(only)) {
+        throw new TypeError('BatchRequest return_only requires an array of decimal operation slots or null');
       }
       entries.push({
         index: 9,
         write: () => {
-          writer.writeArrayHeader((only as string[]).length);
-          for (const item of only as string[]) writer.writeStr(item);
+          writer.writeArrayHeader((only as unknown[]).length);
+          for (const item of only as unknown[]) writer.writeUnsigned(returnOnlyEntry(item));
         },
       });
     }

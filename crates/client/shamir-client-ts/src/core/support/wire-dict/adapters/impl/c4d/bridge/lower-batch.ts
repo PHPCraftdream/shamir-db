@@ -84,6 +84,56 @@ function shapeError(message: string): never {
   throw new WireStrictError('invalid-shape', message);
 }
 
+const DECIMAL_SLOT = /^\d+$/;
+
+/** The builder's canonical alias marker (`builders/write/batch.ts`
+ * `extractBaseAlias`): a leading `@` is presentation-only and never part of
+ * the alias a slot is assigned to. */
+export function baseAlias(alias: string): string {
+  return alias.startsWith('@') ? alias.slice(1) : alias;
+}
+
+/**
+ * THE shared alias-to-OpSlot assignment (used by BOTH the request lowering
+ * and the reply re-keying, so the two sides cannot drift): the op slots are
+ * ZERO-BASED in declaration order PER BODY (field-id-wire §A/§7,
+ * `Handle::slot() == 0`, receipts `extract.ts`); a nested body numbers its
+ * own ops from 0, child-local. A key that is already a decimal slot keeps
+ * its own value; a string alias (leading `@` stripped) takes its 0-based
+ * position in the body's `queries` insertion order.
+ */
+export interface BodySlots {
+  readonly aliasToSlot: ReadonlyMap<string, string>;
+  readonly slotToAlias: ReadonlyMap<string, string>;
+}
+
+export function assignBodySlots(body: unknown): BodySlots {
+  const aliasToSlot = new Map<string, string>();
+  const slotToAlias = new Map<string, string>();
+  const queries = (body as { queries?: unknown } | null)?.queries;
+  if (queries === null || typeof queries !== 'object' || Array.isArray(queries)) {
+    return { aliasToSlot, slotToAlias };
+  }
+  const keys = Object.keys(queries as Record<string, unknown>);
+  keys.forEach((key, slot) => {
+    if (DECIMAL_SLOT.test(key)) return;
+    const alias = baseAlias(key);
+    aliasToSlot.set(alias, String(slot));
+    slotToAlias.set(String(slot), alias);
+  });
+  return { aliasToSlot, slotToAlias };
+}
+
+/** The OpSlot of one alias reference: a decimal slot passes through, a
+ * string alias is resolved through the body's assignment (never guessed). */
+function slotFor(ctx: BridgeContext, alias: unknown, what: string): string {
+  if (typeof alias === 'number' && Number.isSafeInteger(alias) && alias >= 0) return String(alias);
+  if (typeof alias === 'string' && DECIMAL_SLOT.test(alias)) return alias;
+  const slot = ctx.aliasSlots?.get(baseAlias(String(alias)));
+  if (slot === undefined) shapeError(`${what} references the unknown alias "${String(alias)}"`);
+  return slot;
+}
+
 /**
  * The BatchOp ENUM SITE's own error class: the adapter refuses an untagged
  * or undeclared-variant entry with a `TypeError` (a caller mistake, not a
@@ -302,10 +352,18 @@ function lowerSubBatchOp(value: unknown, ctx: BridgeContext, lower: LowerFn): Re
   if (!('batch' in value)) shapeError('SubBatchOp requires the nested "batch"');
   const out: Record<string, unknown> = { batch: lower('BatchRequest', value['batch'], ctx) };
   const bind = value['bind'];
+  const bindCtx: BridgeContext = { ...ctx, bindingSlots: new Map() };
   if (bind !== undefined && bind !== null) {
     if (!isPlainRecord(bind)) shapeError('SubBatchOp bind must be an object of FilterValue');
+    // BindingSlots are zero-based per sub-batch (BindingSlot u64): the bind
+    // declaration order IS the slot order; the nested body's `$param`
+    // resolves through the same map.
+    const slots = bindCtx.bindingSlots as Map<string, string>;
     const lowered: Record<string, unknown> = {};
-    for (const [name, raw] of Object.entries(bind)) lowered[name] = lower('FilterValue', raw, ctx);
+    Object.keys(bind).forEach((name, slot) => {
+      slots.set(baseAlias(name), String(slot));
+      lowered[String(slot)] = lower('FilterValue', bind[name], bindCtx);
+    });
     out['bind'] = lowered;
   }
   for (const key of Object.keys(value)) {
@@ -328,11 +386,14 @@ function lowerForEachOp(value: unknown, ctx: BridgeContext, lower: LowerFn): Rec
   if (!('over' in value) || !('bind_row' in value) || !('for_each' in value)) {
     shapeError('ForEachOp requires "over", "bind_row" and "for_each"');
   }
-  if (typeof value['bind_row'] !== 'string') shapeError('ForEachOp bind_row must be a string');
+  const bindRow = value['bind_row'];
+  if (typeof bindRow !== 'string') shapeError('ForEachOp bind_row must be a string');
+  const slot = DECIMAL_SLOT.test(bindRow) ? bindRow : ctx.bindingSlots?.get(baseAlias(bindRow));
+  if (slot === undefined) shapeError(`ForEachOp bind_row "${bindRow}" has no assigned binding slot`);
   return {
     over: lower('FilterValue', value['over'], ctx),
-    bind_row: value['bind_row'],
-    batch: lower('BatchRequest', value['for_each'], ctx),
+    bind_row: Number(slot),
+    batch: lower('BatchRequest', value['for_each'], { ...ctx, bindingSlots: new Map([[baseAlias(bindRow), slot]]) }),
   };
 }
 
@@ -344,13 +405,24 @@ function lowerBatchRequest(value: unknown, ctx: BridgeContext, lower: LowerFn): 
   }
   if (value['id'] === undefined) shapeError('BatchRequest requires "id"');
   if (!isPlainRecord(value['queries'])) shapeError('BatchRequest requires a "queries" map');
+  // String aliases are lowered to numeric OpSlots (field-id-wire.md §7): the
+  // wire frames carry only slots, the public labels stay client-side. An
+  // already-lowered (numeric-keyed) tree is idempotent: no re-assignment.
+  // String aliases are lowered to numeric OpSlots (field-id-wire.md §7): the
+  // wire frames carry only slots, the public labels stay client-side. The
+  // slots are zero-based per body; an already-lowered (numeric-keyed) body
+  // re-lowers to itself (idempotent, no re-assignment).
+  const assigned = assignBodySlots(value);
+  const batchCtx: BridgeContext = assigned.aliasToSlot.size > 0
+    ? { ...ctx, aliasSlots: assigned.aliasToSlot }
+    : ctx;
   const out: Record<string, unknown> = {};
   for (const [key, raw] of Object.entries(value)) {
     if (raw === undefined) continue;
     if (key === 'queries') {
       const queries: Record<string, unknown> = {};
       for (const [alias, entry] of Object.entries(raw as Record<string, unknown>)) {
-        queries[alias] = lower('QueryEntry', entry, ctx);
+        queries[slotFor(batchCtx, alias, 'BatchRequest.queries')] = lower('QueryEntry', entry, batchCtx);
       }
       out['queries'] = queries;
       continue;
@@ -394,7 +466,9 @@ function lowerBatchRequest(value: unknown, ctx: BridgeContext, lower: LowerFn): 
       continue;
     }
     if (key === 'return_only') {
-      out['return_only'] = raw === null ? null : checkTerminal('string-array', raw, 'BatchRequest.return_only');
+      if (raw === null || raw === undefined) continue;
+      if (!Array.isArray(raw)) shapeError('BatchRequest return_only requires an array of aliases');
+      out['return_only'] = raw.map((alias) => slotFor(batchCtx, alias, 'BatchRequest.return_only'));
       continue;
     }
     if (key === 'transactional' || key === 'return_all') {
@@ -425,6 +499,10 @@ function lowerQueryEntry(value: unknown, ctx: BridgeContext, lower: LowerFn): Re
   for (const [key, raw] of Object.entries(value)) {
     if (BATCH_METADATA_KEYS.has(key)) {
       if (raw === undefined) continue;
+      if (key === 'after' && Array.isArray(raw)) {
+        out[key] = raw.map((alias) => slotFor(ctx, alias, 'QueryEntry.after'));
+        continue;
+      }
       out[key] = key === 'when'
         ? (raw === null ? null : lower('Filter', raw, ctx))
         : raw;
