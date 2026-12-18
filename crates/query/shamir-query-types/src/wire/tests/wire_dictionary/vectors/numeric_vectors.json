@@ -2227,7 +2227,7 @@
     "type": "TypedReplyDto",
     "kind": "accept",
     "hex": "811584003d01c410000102030405060708090a0b0c0d0e0f0203039105"
-  }
+  },
   {
     "name": "seed-subscription-live-row-tag-string",
     "family": "SeedSubscriptionLiveStatus",
