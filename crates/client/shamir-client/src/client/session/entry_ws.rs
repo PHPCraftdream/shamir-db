@@ -175,6 +175,9 @@ impl Client {
                 request_timeout: None,
                 rotation_in_progress: None,
                 kdf_upgrade_required: false,
+                // FK1-D §4: a resumed/token session does NOT redeliver
+                // dictionaries; only a fresh authorization does.
+                dictionaries: Vec::new(),
                 auth: AuthKind::Scram,
             },
             LifecycleHooks::default(),
@@ -271,6 +274,9 @@ impl Client {
                 request_timeout: None,
                 rotation_in_progress: None,
                 kdf_upgrade_required: false,
+                // FK1-D §4: a resumed/token session does NOT redeliver
+                // dictionaries; only a fresh authorization does.
+                dictionaries: Vec::new(),
                 auth: AuthKind::Scram,
             },
             LifecycleHooks::default(),
@@ -314,6 +320,9 @@ impl Client {
                 request_timeout: None,
                 rotation_in_progress: None,
                 kdf_upgrade_required: false,
+                // FK1-D §4: a resumed/token session does NOT redeliver
+                // dictionaries; only a fresh authorization does.
+                dictionaries: Vec::new(),
                 auth: AuthKind::Scram,
             },
             LifecycleHooks::default(),
@@ -351,6 +360,9 @@ impl Client {
                 request_timeout: None,
                 rotation_in_progress: None,
                 kdf_upgrade_required: false,
+                // FK1-D §4: a resumed/token session does NOT redeliver
+                // dictionaries; only a fresh authorization does.
+                dictionaries: Vec::new(),
                 auth: AuthKind::Scram,
             },
             LifecycleHooks::default(),
@@ -457,6 +469,8 @@ impl Client {
                 request_timeout,
                 rotation_in_progress: None,
                 kdf_upgrade_required: false,
+                // FK1-D §4: token sessions never carry dictionaries.
+                dictionaries: Vec::new(),
                 auth: AuthKind::Token,
             },
             LifecycleHooks::default(),

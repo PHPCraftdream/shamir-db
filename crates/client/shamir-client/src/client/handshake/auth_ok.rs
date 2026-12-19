@@ -1,6 +1,7 @@
 use shamir_connect::client::handshake::{ClientHandshake, HandshakeSuccess, ServerAuthOk};
 use shamir_connect::common::auth_message::AuthMessage;
 use shamir_connect::common::scram::DerivedKeys;
+use shamir_connect::common::wire::RepoDictionarySnapshot;
 
 use super::wire::WireAuthOk;
 use crate::error::ClientError;
@@ -11,6 +12,8 @@ pub(crate) struct VerifiedAuthOk {
     pub(crate) resumption_expires_at_ns: Option<u64>,
     pub(crate) success: HandshakeSuccess,
     pub(crate) pinned_hash: [u8; 32],
+    /// FK1-D §4: repo dictionaries delivered at this authorization.
+    pub(crate) dictionaries: Vec<RepoDictionarySnapshot>,
 }
 
 pub(super) fn verify_auth_ok(
@@ -108,5 +111,6 @@ pub(super) fn verify_auth_ok(
         resumption_expires_at_ns,
         success,
         pinned_hash,
+        dictionaries: wire.dictionaries.clone(),
     })
 }
