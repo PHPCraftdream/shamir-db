@@ -16,8 +16,8 @@ import type { NodeTokenHttpConnectOptions } from '../../../core/types/connection
 function numericBatchBody(): Uint8Array {
   return encodeDbResponse({ kind: 'batch', response: {
     id: 1,
-    results: { read: { records: [] } },
-    execution_plan: [['read']],
+    results: { '0': { records: [] } },
+    execution_plan: [['0']],
     execution_time_us: 42,
   } });
 }
@@ -118,7 +118,7 @@ describe('Node token HTTP adapter', () => {
       await expect(transport.request({ op: 'ping' })).resolves.toEqual({ kind: 'pong' });
       const batch = Batch.create('b').add('read', Query.from('items').select(['name'])).build();
       const executeResult = await transport.request({ op: 'execute', db: 'app', batch, query_version: 4 });
-      expect(executeResult).toEqual({ kind: 'batch', response: { id: 1, results: { read: { records: [] } }, execution_plan: [['read']], execution_time_us: 42 } });
+      expect(executeResult).toEqual({ kind: 'batch', response: { id: 1, results: { '0': { records: [] } }, execution_plan: [['0']], execution_time_us: 42 } });
       expect(fixture.seen).toHaveLength(2);
       for (const item of fixture.seen) {
         expect(item.authorization).toBe(`Bearer ${rawToken}`);
@@ -132,7 +132,7 @@ describe('Node token HTTP adapter', () => {
       expect(wire).not.toHaveProperty('interner_epochs');
       expect(wire).not.toHaveProperty('result_encoding');
       const wireBatch = wire.batch as { queries: Record<string, Record<string, unknown>> };
-      expect(Object.keys(wireBatch.queries)).toContain('read');
+      expect(Object.keys(wireBatch.queries)).toContain('0');
       // Rust `BatchRequest.interner_epochs` (batch_request.rs declaration
       // index 11) is a RETIRED tombstone: never emitted, refused on decode.
       const rawBatch = rawExecuteBatchMap(fixture.seen[1].body);
@@ -146,10 +146,11 @@ describe('Node token HTTP adapter', () => {
         expect(operation).not.toHaveProperty('result_encoding');
       }
       // The captured request is the LOWERED numeric wire form, not the
-      // pre-lowering builder shape (`batch.queries.read`): compare against
+      // pre-lowering builder shape: compare against
       // the exact adapter output shape pinned in
-      // entry/ws/__tests__/token-execute-wire.test.ts.
-      expect(wireBatch.queries.read).toEqual({
+      // entry/ws/__tests__/token-execute-wire.test.ts (slot 0 is the body's
+      // only op).
+      expect(wireBatch.queries['0']).toEqual({
         op: {
           variant: 'from',
           from: { repo: 'main', table: 'items' },
@@ -159,7 +160,7 @@ describe('Node token HTTP adapter', () => {
         },
         return_result: true, after: [], when: null, abort_on_skip: false,
       });
-      expect(wireBatch.queries.read).toMatchObject({ op: { from: { repo: 'main', table: 'items' } } });
+      expect(wireBatch.queries['0']).toMatchObject({ op: { from: { repo: 'main', table: 'items' } } });
     } finally { await shutdown(fixture.server, [transport]); }
   });
 
