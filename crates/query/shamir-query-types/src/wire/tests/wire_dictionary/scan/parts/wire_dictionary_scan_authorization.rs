@@ -63,17 +63,17 @@ const REGISTERED_HELPER_TARGETS: &[(&str, &str, &str)] = &[
         "DdlOpState",
     ),
     (
-        "read::core::query_result",
+        "read::core::results::query_result",
         "id_as_base58_string",
         "QueryResult",
     ),
     (
-        "read::core::query_result",
+        "read::core::results::query_result",
         "id_as_base58_string",
         "CorruptRecordRef",
     ),
     (
-        "read::core::query_result",
+        "read::core::results::query_result",
         "crate::wire::record_id_string::option",
         "QueryResult",
     ),
@@ -376,6 +376,34 @@ const REGISTERED_HELPER_TARGETS: &[(&str, &str, &str)] = &[
         "reject_nested_scopes_ser",
         "ForEachOp",
     ),
+    // QueryResult.value: decode distinguishes absent from present nil.
+    (
+        "read::core::results::query_result",
+        "nil_preserving_query_result_value",
+        "QueryResult",
+    ),
+    // Private numeric mirrors: omitted versus explicit nil double options.
+    (
+        "read::receipts::schema_receipt",
+        "deserialize_double_option",
+        "SchemaMutationReceipt",
+    ),
+    (
+        "read::receipts::schema_receipt",
+        "deserialize_double_option",
+        "DescribeTableReceipt",
+    ),
+    // LIST INDEXES target pinned to 3 on both directions.
+    (
+        "read::receipts::schema_receipt",
+        "serialize_list_indexes_target",
+        "ListIndexesReceipt",
+    ),
+    (
+        "read::receipts::schema_receipt",
+        "deserialize_list_indexes_target",
+        "ListIndexesReceipt",
+    ),
 ];
 
 pub(in crate::wire::tests::wire_dictionary) fn snapshot_file() -> Result<PathBuf, String> {
@@ -503,7 +531,17 @@ pub(in crate::wire::tests::wire_dictionary) fn registered_helper_target(
             .join(pin.strip_prefix("src/").unwrap_or(pin));
         let relative = path.strip_prefix(Path::new(env!("CARGO_MANIFEST_DIR")).join("src"))
             .map_err(|error| format!("helper owner {owner} pin {} is outside source root: {error}; update the snapshot path pin", path.display()))?;
-        if file_module_path(&path).join("::") != *scope || *scope != module_scope {
+        // The helper occurrence may sit inside a private inline module
+        // of the same pinned file (e.g. `mod numeric` in
+        // schema_receipt.rs); the owner is still the file-pinned type,
+        // so a nested module scope under the pinned file's own module
+        // path matches the same row.
+        let pin_scope = file_module_path(&path).join("::");
+        let inline_nested = module_scope
+            .strip_prefix(scope.as_str())
+            .and_then(|rest| rest.strip_prefix("::"))
+            .is_some();
+        if pin_scope != *scope || (*scope != module_scope && !inline_nested) {
             continue;
         }
         if actual == relative.to_string_lossy().replace('\\', "/") {
