@@ -172,7 +172,9 @@ async fn rename_populated_survives_cold_restart() {
     // Verify specific names survived.
     let names: shamir_collections::TFxSet<_> = records
         .iter()
-        .filter_map(|r| r.get_value_str("name").map(|s| s.to_string()))
+        .filter_map(|r| {
+            crate::scope_util::row_get_str(r, read_scope.field_id("name")).map(|s| s.to_string())
+        })
         .collect();
     assert!(names.contains("Alice"), "Alice must survive restart");
     assert!(names.contains("Bob"), "Bob must survive restart");

@@ -268,7 +268,10 @@ async fn cas_accepts_fresh_then_rejects_stale_replay() {
         .await
         .unwrap();
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_str("body"),
+        crate::scope_util::row_get_str(
+            &resp.results[&OpSlot(0)].records[0],
+            scope.field_id("body"),
+        ),
         Some("v2")
     );
 
@@ -300,7 +303,10 @@ async fn cas_accepts_fresh_then_rejects_stale_replay() {
         .await
         .unwrap();
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_str("body"),
+        crate::scope_util::row_get_str(
+            &resp.results[&OpSlot(0)].records[0],
+            scope.field_id("body"),
+        ),
         Some("v2"),
         "the stale write must not have overwritten v2"
     );
@@ -356,7 +362,10 @@ async fn cas_correct_chain_passes_each_step() {
         .await
         .unwrap();
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_str("body"),
+        crate::scope_util::row_get_str(
+            &resp.results[&OpSlot(0)].records[0],
+            scope.field_id("body"),
+        ),
         Some("v3"),
         "the chain v1→v2→v3 must have advanced the row to v3"
     );

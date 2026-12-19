@@ -250,7 +250,7 @@ async fn test_create_index_via_query() {
     .await;
     assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_str("name"),
+        scope_util::row_get_str(&resp.results[&OpSlot(0)].records[0], scope.field_id("name")),
         Some("Alice")
     );
 }
@@ -369,7 +369,7 @@ async fn test_ddl_then_dml_pipeline() {
         .unwrap();
     assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_str("name"),
+        scope_util::row_get_str(&resp.results[&OpSlot(0)].records[0], scope.field_id("name")),
         Some("Widget")
     );
 }

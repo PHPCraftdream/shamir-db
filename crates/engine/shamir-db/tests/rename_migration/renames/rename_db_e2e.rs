@@ -319,9 +319,9 @@ async fn rename_db_rekeys_all_catalogues_and_preserves_data() {
     let records = &resp.results[&OpSlot(0)].records;
     assert_eq!(records.len(), 4, "table must have 4 rows after append");
     assert!(
-        records
-            .iter()
-            .any(|r| r.get_value_str("name") == Some("Dave")),
+        records.iter().any(|r| {
+            crate::scope_util::row_get_str(r, read_scope.field_id("name")) == Some("Dave")
+        }),
         "appended row must be readable under the new db name"
     );
 }
@@ -486,7 +486,7 @@ async fn rename_db_survives_durable_reopen() {
         "table data must survive rename + reopen (1 row)"
     );
     assert_eq!(
-        records[0].get_value_str("sku"),
+        crate::scope_util::row_get_str(&records[0], read_scope.field_id("sku")),
         Some("A-1"),
         "the inserted row must be intact"
     );
@@ -642,7 +642,7 @@ async fn rename_db_preserves_table_data_on_same_handle() {
     let records = &resp.results[&OpSlot(0)].records;
     assert_eq!(records.len(), 1, "row must be found under the new db name");
     assert_eq!(
-        records[0].get_value_str("label"),
+        crate::scope_util::row_get_str(&records[0], read_scope.field_id("label")),
         Some("hello"),
         "data must be intact on the same physical handle"
     );

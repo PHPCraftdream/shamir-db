@@ -140,7 +140,10 @@ async fn rename_table_migrates_empty_table() {
     .await;
     let records = &resp.results[&OpSlot(0)].records;
     assert_eq!(records.len(), 1);
-    assert_eq!(records[0].get_value_str("name"), Some("Dave"));
+    assert_eq!(
+        crate::scope_util::row_get_str(&records[0], scope.field_id("name")),
+        Some("Dave")
+    );
 
     // Catalogue reflects the new name only.
     let mut b = Batch::new();
@@ -330,7 +333,9 @@ async fn rename_table_migrates_populated() {
     );
     let names: shamir_collections::TFxSet<_> = records
         .iter()
-        .filter_map(|r| r.get_value_str("name").map(|s| s.to_string()))
+        .filter_map(|r| {
+            crate::scope_util::row_get_str(r, scope.field_id("name")).map(|s| s.to_string())
+        })
         .collect();
     assert!(names.contains("Alice"), "Alice must be in renamed table");
     assert!(names.contains("Bob"), "Bob must be in renamed table");
@@ -375,7 +380,7 @@ async fn rename_table_migrates_populated() {
     assert!(
         records
             .iter()
-            .any(|r| r.get_value_str("name") == Some("Dave")),
+            .any(|r| { crate::scope_util::row_get_str(r, scope.field_id("name")) == Some("Dave") }),
         "appended row must be readable"
     );
 }

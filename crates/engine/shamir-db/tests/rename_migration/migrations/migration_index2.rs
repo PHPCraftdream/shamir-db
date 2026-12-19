@@ -494,7 +494,11 @@ async fn migration_preserves_vector_index() {
     assert_eq!(src_records.len(), 3);
     let src_label_strs: Vec<String> = src_records
         .iter()
-        .map(|r| r.get_value_str("label").unwrap().to_string())
+        .map(|r| {
+            crate::scope_util::row_get_str(r, scope.field_id("label"))
+                .unwrap()
+                .to_string()
+        })
         .collect();
     let src_labels: Vec<&str> = src_label_strs.iter().map(String::as_str).collect();
     let src_stats = src_resp.results[&OpSlot(0)]
@@ -568,7 +572,11 @@ async fn migration_preserves_vector_index() {
     assert_eq!(dst_records.len(), 3);
     let dst_label_strs: Vec<String> = dst_records
         .iter()
-        .map(|r| r.get_value_str("label").unwrap().to_string())
+        .map(|r| {
+            crate::scope_util::row_get_str(r, scope_dst.field_id("label"))
+                .unwrap()
+                .to_string()
+        })
         .collect();
     let dst_labels: Vec<&str> = dst_label_strs.iter().map(String::as_str).collect();
     let dst_stats = dst_resp.results[&OpSlot(0)]

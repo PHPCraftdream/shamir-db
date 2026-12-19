@@ -34,10 +34,10 @@ use shamir_query_builder::filter::eq;
 use shamir_query_builder::write::{insert, update};
 use shamir_query_builder::Query;
 use shamir_query_types::admin::{PurgeScope, Retention};
-use shamir_query_types::read::{OpSlot, QueryRecord, TypedReplyDto};
+use shamir_query_types::read::{FieldId, OpSlot, QueryRecord, TypedReplyDto};
 use shamir_types::types::value::QueryValue;
 
-use crate::scope_util::{field_scope, RepoScope};
+use crate::scope_util::{self, field_scope, RepoScope};
 
 // ---------------------------------------------------------------------------
 // Fixtures & helpers
@@ -92,8 +92,23 @@ async fn table_retention(
 }
 
 /// Resolver + wire scope for the `users` fields (FK1 numeric wire).
+/// History rows inject the timeline metadata `_version`/`_ts`, which the
+/// numeric row contract keys through the same repo interner, so the fixture
+/// registers those spellings too.
 async fn users_scope(shamir: &ShamirDb) -> RepoScope {
-    field_scope(shamir, "testdb", "main", &["name", "age"]).await
+    field_scope(
+        shamir,
+        "testdb",
+        "main",
+        &["name", "age", "_version", "_ts"],
+    )
+    .await
+}
+
+/// Field id for a `users` spelling, resolved through the repo interner the
+/// same way `users_scope` builds the wire scope.
+async fn users_fid(shamir: &ShamirDb, field: &str) -> FieldId {
+    users_scope(shamir).await.field_id(field)
 }
 
 /// Insert a single record `(name, age)` into `table` via its own batch.
@@ -156,8 +171,9 @@ async fn recv_version(rx: &mut ChangelogReceiver) -> u64 {
 }
 
 /// Run a `Query` (any temporal mode) filtered by `name` and return its
-/// record list. The query already carries its target table via `Query::from`.
-async fn run_query(shamir: &ShamirDb, db: &str, q: Query) -> Vec<QueryValue> {
+/// numeric row records. The query already carries its target table via
+/// `Query::from`; rows are read back by field id (`scope_util::row_get_*`).
+async fn run_query(shamir: &ShamirDb, db: &str, q: Query) -> Vec<QueryRecord> {
     let scope = users_scope(shamir).await;
     let mut b = Batch::new();
     b.id(3);
@@ -176,11 +192,7 @@ async fn run_query(shamir: &ShamirDb, db: &str, q: Query) -> Vec<QueryValue> {
         )
         .await
         .expect("query execute");
-    resp.results[&OpSlot(0)]
-        .records
-        .iter()
-        .map(|r| r.as_value().into_owned())
-        .collect()
+    resp.results[&OpSlot(0)].records.clone()
 }
 
 /// Run `ChangesSince { changes_since: cursor }` against `(db, main)` and
@@ -296,12 +308,14 @@ async fn temporal_lifecycle_e2e() {
     // resolves the record state AS IT WAS at v2.
     let early = run_query(&shamir, "testdb", Query::from("users").as_of_version(v2)).await;
     assert_eq!(early.len(), 1, "as_of returns the one alice record");
-    let early_age = early[0]["age"].as_i64().expect("age is int");
+    let early_age =
+        scope_util::row_get_i64(&early[0], users_fid(&shamir, "age").await).expect("age is int");
     // At v2 the age was 31. Fails if AsOf returns the current (33) or v1 (30).
     assert_eq!(early_age, 31, "as_of(v2) returns the v2 value (age=31)");
 
     let late = run_query(&shamir, "testdb", Query::from("users").as_of_version(v4)).await;
-    let late_age = late[0]["age"].as_i64().expect("age is int");
+    let late_age =
+        scope_util::row_get_i64(&late[0], users_fid(&shamir, "age").await).expect("age is int");
     // Fails if AsOf and Latest disagree on the current state.
     assert_eq!(late_age, 33, "as_of(v4) returns the latest value (age=33)");
     assert_ne!(early_age, late_age, "as_of early vs latest differ");
@@ -314,7 +328,7 @@ async fn temporal_lifecycle_e2e() {
     assert_eq!(hist.len(), 4, "history covers all 4 writes");
     let versions: Vec<u64> = hist
         .iter()
-        .filter_map(|r| r.get("_version").and_then(|v| v.as_u64()))
+        .filter_map(|r| scope_util::row_get_u64(r, users_fid(&shamir, "_version").await))
         .collect();
     // _version must be present and ascending. Fails if History stops
     // injecting _version or returns out-of-order rows.
@@ -325,7 +339,7 @@ async fn temporal_lifecycle_e2e() {
     );
     let ages: Vec<i64> = hist
         .iter()
-        .filter_map(|r| r.get("age").and_then(|v| v.as_i64()))
+        .filter_map(|r| scope_util::row_get_i64(r, users_fid(&shamir, "age").await))
         .collect();
     // Fails if History returns the wrong value at a version.
     assert_eq!(
@@ -436,7 +450,8 @@ async fn temporal_lifecycle_e2e() {
     // the in-main current version). A Latest read returns age=33.
     let latest = run_query(&shamir, "testdb", Query::from("users")).await;
     assert_eq!(latest.len(), 1, "Latest read returns the one alice record");
-    let latest_age = latest[0]["age"].as_i64().expect("age is int");
+    let latest_age =
+        scope_util::row_get_i64(&latest[0], users_fid(&shamir, "age").await).expect("age is int");
     assert_eq!(
         latest_age, 33,
         "Latest read still correct after purge (age=33)"
@@ -444,7 +459,7 @@ async fn temporal_lifecycle_e2e() {
     // Latest must NOT attach _version (only History does).
     // Fails if a regression accidentally leaks _version into Latest reads.
     assert!(
-        latest[0].get("_version").is_none(),
+        scope_util::row_field(&latest[0], users_fid(&shamir, "_version").await).is_none(),
         "Latest read must not carry _version"
     );
 
@@ -517,7 +532,7 @@ async fn temporal_lifecycle_e2e() {
     // The current value is still correct after the retention tighten.
     let cur_age = hist_bounded
         .last()
-        .and_then(|r| r.get("age").and_then(|v| v.as_i64()))
+        .and_then(|r| scope_util::row_get_i64(r, users_fid(&shamir, "age").await))
         .expect("current value present");
     assert_eq!(
         cur_age, 35,
@@ -576,7 +591,8 @@ async fn as_of_timestamp_resolves_point_in_time() {
     )
     .await;
     assert_eq!(rows.len(), 1);
-    let age = rows[0]["age"].as_i64().expect("age is int");
+    let age =
+        scope_util::row_get_i64(&rows[0], users_fid(&shamir, "age").await).expect("age is int");
     // Fails if as_of_timestamp returns the current (31) instead of v1 (30).
     assert_eq!(age, 30, "as_of_timestamp(5_000) resolves to v1 (age=30)");
 
@@ -587,6 +603,7 @@ async fn as_of_timestamp_resolves_point_in_time() {
         Query::from("users").as_of_timestamp(15_000),
     )
     .await;
-    let age = rows[0]["age"].as_i64().expect("age is int");
+    let age =
+        scope_util::row_get_i64(&rows[0], users_fid(&shamir, "age").await).expect("age is int");
     assert_eq!(age, 31, "as_of_timestamp(15_000) resolves to v2 (age=31)");
 }
