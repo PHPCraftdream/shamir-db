@@ -747,6 +747,64 @@ function lowerInsertRowWithTouch(row: unknown, dictionary: BridgeDictionary, low
   }
 }
 
+/**
+ * `CreateIndexOp` (numeric wire: `fields` / `include` are `Vec<IdPath>` —
+ * arrays of numeric FieldIds, `create_index_op_tests.rs`): the builder's
+ * field-name paths lower through the dictionary scope under the SAME
+ * fail-closed contract as the INSERT rows (FK1-D §2): encode; on a
+ * `DictionaryFieldError` apply ONE op-61 touch of the path's missing
+ * spellings through the scope, retry ONCE; a second miss fails closed
+ * naming the spelling.
+ */
+function lowerFieldIdPath(path: unknown, dictionary: BridgeDictionary, what: string): bigint[] {
+  if (!Array.isArray(path) || path.length === 0 || path.some((name) => typeof name !== 'string')) {
+    shapeError(`${what}: a field path must be a nonempty array of field-name strings`);
+  }
+  const names = path as string[];
+  const lowerOnce = (): bigint[] => names.map((name) => {
+    const id = dictionary.field(name);
+    if (id === undefined) throw new DictionaryFieldError(name);
+    return id;
+  });
+  try {
+    return lowerOnce();
+  } catch (error) {
+    if (!(error instanceof DictionaryFieldError)) throw error;
+    const missing = names.filter((name) => dictionary.field(name) === undefined);
+    dictionary.touch(missing);
+    return lowerOnce();
+  }
+}
+
+/** `CreateIndexOp`: names through the dictionary scope, every other member
+ * by its declared table type. */
+function lowerCreateIndexOp(value: unknown, ctx: BridgeContext, lower: LowerFn): Record<string, unknown> {
+  const table = structTable('CreateIndexOp');
+  if (table === undefined) throw new BridgeUnsupportedError('CreateIndexOp has no generated struct table');
+  if (!isPlainRecord(value)) shapeError('CreateIndexOp requires an object');
+  const dictionary = ctx.dictionary;
+  if (dictionary === undefined) {
+    shapeError('CreateIndexOp requires a dictionary scope: field paths are lowered to numeric FieldIds, never a placeholder');
+  }
+  const out: Record<string, unknown> = {};
+  for (const [key, raw] of Object.entries(value)) {
+    if (raw === undefined) continue;
+    if (key === 'fields' || key === 'include') {
+      if (!Array.isArray(raw)) shapeError(`CreateIndexOp ${key} requires an array of field paths`);
+      out[key] = raw.map((path) => lowerFieldIdPath(path, dictionary as BridgeDictionary, `CreateIndexOp.${key}`));
+      continue;
+    }
+    const field = table.fields.find((candidate) => candidate.wire === key);
+    if (field === undefined) shapeError(`CreateIndexOp has undeclared member "${key}"`);
+    if (raw === null && field.option) {
+      out[key] = null;
+      continue;
+    }
+    out[key] = lowerField(field, raw, ctx, lower, 'CreateIndexOp');
+  }
+  return out;
+}
+
 /** The numeric dial's handler map for the batch graph. */
 export const BATCH_HANDLERS: Readonly<Record<string, TypeLowerer>> = Object.freeze({
   BatchRequest: (value, ctx, lower) => lowerBatchRequest(value, ctx, lower),
@@ -758,5 +816,6 @@ export const BATCH_HANDLERS: Readonly<Record<string, TypeLowerer>> = Object.free
   DeliverMode: (value, ctx, lower) => lowerDeliverMode(value, ctx, lower),
   SubscriptionSource: (value, ctx, lower) => lowerSubscriptionSource(value, ctx, lower),
   InsertOp: (value, ctx, lower) => lowerInsertOp(value, ctx, lower),
+  CreateIndexOp: (value, ctx, lower) => lowerCreateIndexOp(value, ctx, lower),
   TableRef: (value) => lowerTableRef(value, 'TableRef'),
 });
