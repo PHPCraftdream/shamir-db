@@ -102,14 +102,15 @@ pub fn wire_decode<T: DeserializeOwned>(
 }
 
 /// rmp-serde 1.3.1's nesting budget: `depth_count!` decrements the remaining
-/// budget before entering each nested map/array (and ext newtype) and refuses
-/// the moment it reaches zero, so the 1024th entered container is the first
-/// refusal.
+/// budget before entering each nested map/array (and ext newtype), refuses the
+/// moment it reaches zero and RESTORES it when the container ends, so the
+/// 1024th simultaneously open container is the first refusal (sibling
+/// containers never accumulate).
 const RMP_SERDE_DEPTH_BUDGET: usize = 1024;
 
 /// Iterative, non-recursive scan of the FIRST MessagePack value in `bytes`:
-/// `true` only when a valid prefix enters its 1024th container (the exact
-/// rmp-serde `DepthLimitExceeded` boundary). Malformed, truncated, or
+/// `true` only when a valid prefix opens its 1024th nested container (the
+/// exact rmp-serde `DepthLimitExceeded` boundary). Malformed, truncated, or
 /// trailing bytes return `false` — the typed decode then produces its own
 /// specific cause. One stack entry per open container; scalar payloads
 /// (str/bin/ext data) are skipped by declared length, never interpreted.
@@ -123,7 +124,6 @@ fn scan_budget(bytes: &[u8]) -> Option<bool> {
     let mut open: Vec<usize> = Vec::new();
     open.push(1usize);
     let mut pos = 0usize;
-    let mut containers = 0usize;
     while let Some(top) = open.last_mut() {
         if *top == 0 {
             open.pop();
@@ -193,8 +193,10 @@ fn scan_budget(bytes: &[u8]) -> Option<bool> {
             _ => return None,
         };
         if let Some(count) = count {
-            containers += 1;
-            if containers >= RMP_SERDE_DEPTH_BUDGET {
+            // `open` holds the root sentinel plus every enclosing container
+            // (finished ones are already popped): its length is the nesting
+            // level this container (or ext slot) would enter.
+            if open.len() >= RMP_SERDE_DEPTH_BUDGET {
                 return Some(true);
             }
             if !is_ext {

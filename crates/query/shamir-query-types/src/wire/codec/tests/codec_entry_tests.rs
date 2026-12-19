@@ -86,3 +86,12 @@ fn mode_cell_is_thread_local() {
     });
     assert!(!is_wire_mode());
 }
+
+#[test]
+fn many_sibling_containers_do_not_exhaust_the_nesting_budget() {
+    // rmp-serde's depth budget is a NESTING limit (restored when a container
+    // ends): thousands of sibling containers are legal wire bytes.
+    let value: Vec<Vec<u64>> = (0..3000u64).map(|index| vec![index, index + 1]).collect();
+    let bytes = wire_encode(&value).unwrap();
+    assert_eq!(wire_decode::<Vec<Vec<u64>>>(&bytes).unwrap(), value);
+}
