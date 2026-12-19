@@ -252,6 +252,11 @@ export function decodeGrantReader(reader: StrictReader): SubscriptionResultValue
     if (!fields.has(GRANT_SOURCES_COUNT)) {
       throw decodeError('SubscribeGrant requires field 1 (sources_count)');
     }
+    if (!fields.has(GRANT_SUB) && !fields.has(GRANT_ERROR)) {
+      // `SubscribeGrant::validate` (grant_tests.rs 52-55): a payload with
+      // neither `sub` nor `error` is the `decode` class.
+      throw decodeError('SubscribeGrant must carry either sub or error');
+    }
     if (fields.get(GRANT_MARKER) !== true) {
       throw decodeError('subscription_grant must be true');
     }
