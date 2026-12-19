@@ -1,6 +1,5 @@
 import type { Platform } from '../support/platform.js';
 import type { BatchResponse } from '../types/write/batch.js';
-import type { WireValue } from '../types/write/write.js';
 import type { HmacSigner } from '../types/access/admin.js';
 import type { KdfParams } from '../protocol/scram.js';
 import type { ChannelBinding } from '../protocol/session/binding.js';
@@ -15,16 +14,10 @@ import {
   setReplicator as buildSetReplicatorOp,
 } from '../builders/admin/index.js';
 import { listUsers } from '../builders/ddl/index.js';
-import { InternerCacheRegistry } from '../support/dictionary/field-map.js';
-import type { InternerDelta } from '../support/dictionary/field-map.js';
 import { createApiToken, listApiTokens, revokeApiToken, revokeUserTokens } from '../builders/admin/token-admin.js';
 import type { ApiTokenAdmin, ApiTokenInfo, ApiTokenMode, ApiTokenChannels, CreatedApiToken } from '../types/access/token-admin.js';
 import { ApiToken } from '../../entry/api-token.js';
 import type { DdlOpStatus } from '../types/write/batch.js';
-import {
-  collectFieldNames,
-  deinternResponse,
-} from '../support/dictionary/interner-ops.js';
 
 export function apiTokenAdmin(
   sendDbRequest: (req: object) => Promise<Record<string, unknown>>,
@@ -515,160 +508,3 @@ export async function resolvePrincipal(
   return BigInt(entry.principal64);
 }
 
-/**
- * Merge `response.interner_delta` into the per-repo FieldMap caches for
- * `db`. Called after every successful `execute` response.
- *
- * Monotonic: the FieldMap's `applyDelta` rejects stale epochs, so
- * out-of-order or duplicate deltas are harmless.
- */
-export function mergeInternerDelta(
-  internerCache: InternerCacheRegistry,
-  db: string,
-  response: BatchResponse,
-): void {
-  const delta = response.interner_delta;
-  if (delta === undefined || delta === null) return;
-  for (const [repo, repoDelta] of Object.entries(delta)) {
-    const fm = internerCache.getOrCreate(db, repo);
-    const normalised: InternerDelta = {
-      epoch: BigInt(repoDelta.epoch),
-      entries: repoDelta.entries.map(([id, name]) => [BigInt(id), name]),
-    };
-    fm.applyDelta(normalised);
-  }
-}
-
-/**
- * Register field `names` against the server's interner for `(db, repo)`
- * and merge the returned `(name, id)` mappings into the local cache.
- *
- * Returns the resolved `{ name → id }` map in input order. Idempotent:
- * the server returns existing ids for already-interned names.
- *
- * Short-circuits when every name is already cached (no roundtrip).
- */
-export async function touchFields(
-  internerCache: InternerCacheRegistry,
-  execute: (db: string, batch: object) => Promise<BatchResponse>,
-  db: string,
-  repo: string,
-  names: string[],
-): Promise<Map<string, bigint>> {
-  const fm = internerCache.getOrCreate(db, repo);
-  const missing = fm.missingNames(names);
-
-  if (missing.length > 0) {
-    // Send an interner_touch op for the unknown names.
-    const alias = '_ic_touch';
-    const batch = {
-      id: '_ic_touch',
-      queries: {
-        [alias]: { interner_touch: repo, names: missing },
-      },
-    };
-    const resp = await execute(db, batch);
-    // Parse the touch payload: server returns
-    // `{ "interner_touch": "<repo>", "epoch": <u64>, "mappings": [[name, id], ...] }`
-    const result = resp.results[alias];
-    if (result !== undefined && result.records.length > 0) {
-      const rec = result.records[0] as Record<string, unknown>;
-      const epoch = rec['epoch'];
-      const mappings = rec['mappings'];
-      if (Array.isArray(mappings)) {
-        for (const pair of mappings as unknown[]) {
-          if (Array.isArray(pair) && pair.length === 2) {
-            const name = pair[0] as string;
-            const id = BigInt(pair[1] as number | bigint);
-            fm.insertEntry(name, id);
-          }
-        }
-      }
-      if (epoch !== undefined && epoch !== null) {
-        const bigEpoch = BigInt(epoch as number | bigint);
-        if (bigEpoch > fm.epoch()) {
-          // applyDelta with just the epoch bump
-          fm.applyDelta({ epoch: bigEpoch, entries: [] });
-        }
-      }
-    }
-  }
-
-  // Return resolved map for all requested names (both cached + freshly minted).
-  const result = new Map<string, bigint>();
-  for (const name of names) {
-    const id = fm.getId(name);
-    if (id !== undefined) {
-      result.set(name, id);
-    }
-  }
-  return result;
-}
-
-/**
- * Execute a batch with automatic client-side field interning (Stage 5-wire).
- *
- * 1. Collects field names from INSERT/SET/UPDATE ops, grouped by repo.
- * 2. Touches unknown field names per repo (populates the FieldMap cache).
- * 3. Registers fields and attaches epochs so result deltas stay current.
- * 4. Calls `execute()`.
- * 5. De-interns any id-keyed result rows already present in the response.
- *
- * Mirrors the Rust `Client::execute_with_touch`.
- */
-export async function executeWithTouch(
-  internerCache: InternerCacheRegistry,
-  execute: (db: string, batch: object) => Promise<BatchResponse>,
-  touchFieldsFn: (db: string, repo: string, names: string[]) => Promise<Map<string, bigint>>,
-  db: string,
-  batch: object,
-): Promise<BatchResponse> {
-  const batchObj = batch as Record<string, unknown>;
-  const queries = batchObj['queries'] as
-    | Record<string, Record<string, unknown>>
-    | undefined;
-  if (!queries) {
-    return execute(db, batch);
-  }
-
-  // Collect field names per repo (write ops only).
-  const perRepo = new Map<string, string[]>();
-  // Collect ALL repos referenced by any data op (read + write) for
-  // de-interning the response.
-  const allRepos = new Set<string>();
-
-  for (const entry of Object.values(queries)) {
-    collectFieldNames(entry, perRepo);
-    // Extract repo from table-ref for all data ops.
-    const repo = extractRepo(entry);
-    if (repo !== undefined) {
-      allRepos.add(repo);
-    }
-  }
-
-  // Register the fields before the numeric batch lowering; no id-keyed raw-record side channel.
-  let touchOk = true;
-  for (const [repo, names] of perRepo) {
-    const unique = [...new Set(names)].sort();
-    if (unique.length > 0) {
-      try {
-        await touchFieldsFn(db, repo, unique);
-      } catch {
-        touchOk = false;
-        break;
-      }
-    }
-  }
-
-  if (!touchOk) {
-    // Touch failed — fall back to plain execute (name-keyed, no id-on-wire).
-    return execute(db, batch);
-  }
-
-  // BatchRequest.interner_epochs (member 11) is a retired tombstone: the
-  // encoder refuses it, so no epoch attachment happens here.
-
-  const response = await execute(db, batch);
-  const repos = [...allRepos];
-  return deinternResponse(internerCache, db, response, repos);
-}
