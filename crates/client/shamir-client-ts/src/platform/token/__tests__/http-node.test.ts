@@ -118,7 +118,10 @@ describe('Node token HTTP adapter', () => {
       await expect(transport.request({ op: 'ping' })).resolves.toEqual({ kind: 'pong' });
       const batch = Batch.create('b').add('read', Query.from('items').select(['name'])).build();
       const executeResult = await transport.request({ op: 'execute', db: 'app', batch, query_version: 4 });
-      expect(executeResult).toEqual({ kind: 'batch', response: { id: 1, results: { '0': { records: [] } }, execution_plan: [['0']], execution_time_us: 42 } });
+      // The numeric dial maps reply slots back to the public labels (the
+      // wire stays decimal-slot keyed; the SDK object carries readable
+      // alias keys — the demux in db-bridge.ts).
+      expect(executeResult).toEqual({ kind: 'batch', response: { id: 1, results: { read: { records: [] } }, execution_plan: [['read']], execution_time_us: 42 } });
       expect(fixture.seen).toHaveLength(2);
       for (const item of fixture.seen) {
         expect(item.authorization).toBe(`Bearer ${rawToken}`);
