@@ -3077,28 +3077,28 @@
     "family": "TransactionInfo",
     "type": "TransactionInfo",
     "kind": "accept",
-    "hex": "8800070101010281000a0306048100060505060607c2"
+    "hex": "88000701010281000a0306048100060505060607c2"
   },
   {
     "name": "transaction-info-indeterminate",
     "family": "TransactionInfo",
     "type": "TransactionInfo",
     "kind": "accept",
-    "hex": "8600080201020481000a0509060a07c2"
+    "hex": "86000801020481000a0509060a07c2"
   },
   {
     "name": "transaction-info-committed-visible",
     "family": "TransactionInfo",
     "type": "TransactionInfo",
     "kind": "accept",
-    "hex": "8400020007c30800"
+    "hex": "840002010007c30800"
   },
   {
     "name": "transaction-info-committed-pending",
     "family": "TransactionInfo",
     "type": "TransactionInfo",
     "kind": "accept",
-    "hex": "8400030007c308810183000501060200"
+    "hex": "840003010007c308810183000501060200"
   },
   {
     "name": "dbrequest-get-record",
@@ -3233,7 +3233,7 @@
     "family": "TransactionInfo",
     "type": "TransactionInfo",
     "kind": "reject",
-    "hex": "82000101",
+    "hex": "8200010100",
     "error": "decode"
   },
   {
