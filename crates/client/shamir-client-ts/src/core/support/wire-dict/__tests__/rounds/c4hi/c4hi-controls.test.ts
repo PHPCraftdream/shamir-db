@@ -82,17 +82,20 @@ function expectRejected(hex: string, type: string, kind: WireStrictError['kind']
 describe('round C4hi slice additions: closed covered set and generated tables', () => {
   it('the six seeded structs are exactly the round additions, in snapshot key order', () => {
     const structKeys = Object.keys(SLICE_STRUCTS);
-    for (const name of ['DeleteOp', 'CallOp', 'SubscriptionSource', 'GroupBy', 'CreateRepoOp', 'AlterRepoOp']) {
+    // `SubscriptionSource` left the struct table: the regenerated tables
+    // own it as the C4m ADAPTER family row (`SLICE_ADAPTERS`), so the six
+    // list narrows to five structs plus the adapter-owned member.
+    for (const name of ['DeleteOp', 'CallOp', 'GroupBy', 'CreateRepoOp', 'AlterRepoOp']) {
       expect(structKeys, name).toContain(name);
     }
+    expect(Object.hasOwn(SLICE_ADAPTERS, 'SubscriptionSource'), 'SubscriptionSource adapter').toBe(true);
     // Snapshot-key-order positions of the six new keys (indices into the
     // committed struct table; the snapshot key order is UpdateSelect,
     // DeleteSelect, InsertSelect, DeleteOp, CallOp, SubscriptionSource,
     // UnsubscribeOp, GroupBy, ..., CreateDbOp, DropDbOp, CreateRepoOp,
     // DropRepoOp, AlterRepoOp, RenameRepoOp).
-    expect(structKeys.indexOf('DeleteOp')).toBe(structKeys.indexOf('InsertSelect') + 4); // C4j adds InsertOp, UpdateOp, SetOp in between
+    expect(structKeys.indexOf('DeleteOp')).toBe(structKeys.indexOf('InsertSelect') + 3); // C4j adds UpdateOp and SetOp in between (the regenerated tables keep InsertOp OUT of the slice, owner admission pending)
     expect(structKeys.indexOf('CallOp')).toBe(structKeys.indexOf('DeleteOp') + 2); // round 373 (`InsertOp.on_conflict` wire closure) adds `InsertConflict` in between (pure snapshot insertion right after `WriteResult`)
-    expect(structKeys.indexOf('SubscriptionSource')).toBe(structKeys.indexOf('CallOp') + 1);
     // Round C4k remainder inserts `ReadQuery` and `Select` between
     // `UnsubscribeOp` and `GroupBy` (pure snapshot key order: UnsubscribeOp,
     // ReadQuery, Select, ... — both admitted by the C4k remainder closure),
@@ -118,11 +121,9 @@ describe('round C4hi slice additions: closed covered set and generated tables', 
         { wire: 'params', type: 'FilterValue', vec: true, dv: [] },
         { wire: 'repo', type: 'string', dv: 'main' },
       ],
-      SubscriptionSource: [
-        { wire: 'table', type: 'TableRef' },
-        { wire: 'filter', type: 'Filter', dv: null },
-        { wire: 'events', type: 'EventMask', dv: 'all' },
-      ],
+      // `SubscriptionSource` reads through the C4m adapter now (the
+      // regenerated tables carry it as `SLICE_ADAPTERS['subscription-source']`,
+      // members 3), not as a struct row.
       GroupBy: [
         { wire: 'fields', type: 'string-array', vec: true },
         { wire: 'having', type: 'Filter', dv: null },
@@ -360,7 +361,9 @@ describe('round C4hi: wrong-shape tests and oracle-exact rejects', () => {
     for (const vector of roundRejects) {
       expect(vector.error, vector.name).toBeDefined();
       if (vector.type !== 'serde_bytes::ByteBuf') {
-        expect(isSliceStruct(vector.type), vector.type).toBe(true);
+        // `SubscriptionSource` rides the C4m adapter family since the
+        // regenerated tables, not the struct table.
+        expect(isSliceStruct(vector.type) || Object.hasOwn(SLICE_ADAPTERS, vector.type), vector.type).toBe(true);
       }
     }
   });

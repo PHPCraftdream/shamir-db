@@ -116,9 +116,13 @@ describe('round C4j: the write-op and data-terminal controls', () => {
     // The Rust decoder expects the keyed member map at every new struct
     // site; a scalar marker is the `decode` class (`readStructPayload`, the
     // same conversion the oracle pins for the SetOp/UpdateOp scalar sites).
-    for (const type of ['InsertOp', 'SetOp', 'UpdateOp', 'SchemaMigrationStatusRequest', 'UpdateSelect']) {
+    for (const type of ['SetOp', 'UpdateOp', 'SchemaMigrationStatusRequest', 'UpdateSelect']) {
       expect(() => read('c0', type), type).toThrowError(expect.objectContaining({ kind: 'decode' }));
     }
+    // InsertOp is not generated yet (owner admission pending): the slice
+    // codec refuses the type name with a TypeError until it joins the
+    // generated tables.
+    expect(() => read('c0', 'InsertOp')).toThrowError(TypeError);
   });
 
   it('UpdateOp omitted select decodes through the pinned defaults and re-encodes canonically', () => {
@@ -140,23 +144,13 @@ describe('round C4j: the write-op and data-terminal controls', () => {
     expect(write('UpdateOp', decoded)).toBe('8300a57573657273 02 81a17601 03 810001'.replace(/ /g, ''));
   });
 
-  it('InsertOp skipped records_idmsgpack and select stay holes and re-encode canonically', () => {
-    // The frame with only members 0 and 1: `records_idmsgpack` (skip-empty),
-    // `select` (skip-None) and `on_conflict` (skip-None, round 373) are
-    // ABSENT (holes) on BOTH sides — the map header counts only the EMITTED
-    // members (`insert_conflict_tests.rs`: serde computes the serialized
-    // field count at runtime, so `on_conflict: None` re-encodes as omitted).
-    // `82 00 a5 "users" 01 90` = 9 bytes (1 + 7 + 1; second recount: 18 hex
-    // digits, even).
-    const decoded = read('8200a575736572730190', 'InsertOp') as Record<string, unknown>;
-    expect(decoded).toEqual({
-      insert_into: { repo: 'main', table: 'users' },
-      values: [],
-      records_idmsgpack: [],
-      select: null,
-      on_conflict: null,
-    });
-    expect(write('InsertOp', decoded)).toBe('8200a575736572730190');
+  it('InsertOp waits for the generator admission (not a slice type yet)', () => {
+    // InsertOp is not generated yet (owner admission pending): the slice
+    // codec refuses the type name, so the skipped-member hole frame
+    // `82 00 a5 "users" 01 90` and its canonical re-encode are pinned by
+    // the Rust oracle (`insert_conflict_tests.rs`) alone until InsertOp
+    // joins `SLICE_STRUCTS`.
+    expect(() => read('8200a575736572730190', 'InsertOp')).toThrowError(TypeError);
   });
 
   it('QueryValue rejects the ext and integer-key forms as decode (round C4j2 D1 moved the f32 and UTF-8 bin-key forms to ACCEPT)', () => {

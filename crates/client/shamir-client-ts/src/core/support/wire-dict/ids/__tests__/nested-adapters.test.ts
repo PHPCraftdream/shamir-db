@@ -208,9 +208,13 @@ describe('adapter-owned family drift (round C4c-2)', () => {
       expect(SLICE.has(seeded), seeded).toBe(true);
     }
     // Round C4hi: the committed seeds admit the six adapter-riding structs.
-    for (const seeded of ['DeleteOp', 'CallOp', 'SubscriptionSource', 'GroupBy', 'CreateRepoOp', 'AlterRepoOp']) {
+    // `SubscriptionSource` left the slice: the regenerated tables carry it
+    // as the C4m ADAPTER family row (`SLICE_ADAPTERS`), excluded from the
+    // fixed point exactly like the other adapter seeds.
+    for (const seeded of ['DeleteOp', 'CallOp', 'GroupBy', 'CreateRepoOp', 'AlterRepoOp']) {
       expect(SLICE.has(seeded), seeded).toBe(true);
     }
+    expect(Object.hasOwn(SLICE_ADAPTERS, 'SubscriptionSource'), 'SubscriptionSource adapter').toBe(true);
     expect(generateNestedTables(snapshot)).toBe(committedNested);
   });
 

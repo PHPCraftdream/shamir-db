@@ -34,9 +34,11 @@ const vectors = JSON.parse(readFileSync(new URL(
   import.meta.url,
 ), 'utf8')) as readonly VectorRecord[];
 
-// Two shared-JSON rows still carry the pre-round field sets; the Rust
-// `data_tests.rs` constants are authoritative and re-pinned here until the
-// orchestrator regenerates the JSON (owner ruling: Rust is the oracle).
+// Two shared-JSON rows are STALE RUST-SIDE (each re-uses field id 0 where
+// the source_ordinal id belongs): `subdata-keys-delete` misses id 4,
+// `subdata-snapshot-records` misses id 5 and carries a pre-round value
+// shape. The Rust codec is the oracle, so the authoritative bytes are
+// re-pinned here until the vector JSON is regenerated.
 const RUST_REPINS: Readonly<Record<string, string>> = Object.freeze({
   'subdata-keys-delete': '81018500a57573657273010102a16b03090400',
   'subdata-snapshot-records': '81008600a57573657273010002a16b0381c40101a16b04000500',

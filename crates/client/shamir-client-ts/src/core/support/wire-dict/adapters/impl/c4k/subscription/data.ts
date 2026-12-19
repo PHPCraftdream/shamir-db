@@ -210,7 +210,9 @@ export function encodeSubscriptionData(data: SubscriptionData): Uint8Array {
     const withValue = data.variant === 'records';
     writer.writeMapHeader(1);
     writer.writeUnsigned(withValue ? RECORDS_TAG : KEYS_TAG);
-    let emitted = 4;
+    // Rust rows are ALWAYS 5-entry maps (0 table, 1 op, 2 key, 4|3
+    // commit_version, 5|4 source_ordinal); a present Records value adds id 3.
+    let emitted = 5;
     if (withValue && data.valuePresent) emitted += 1;
     writer.writeMapHeader(emitted);
     writer.writeUnsigned(FIELD_TABLE);
