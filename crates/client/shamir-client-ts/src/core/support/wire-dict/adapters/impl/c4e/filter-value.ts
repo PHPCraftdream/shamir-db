@@ -831,9 +831,9 @@ export const FILTER_VALUE_ADAPTER: WireDictAdapter = {
     ];
     const variant = variantNames[decoded.id - 1]!;
     if (variant === 'QueryRef') {
-      // The RefStep members ride the named form directly (the payload map
-      // IS the RefStep struct, decoder line 264-266).
-      const refStep = payload['ref'] as { op: bigint; steps: unknown[] };
+      // The id-8 payload map IS the bare RefStep struct `{0: op, 1: steps}`
+      // (`read/core/query_ref.rs` RefStepVisitor); no `ref` wrapper exists.
+      const refStep = payload as { op: unknown; steps: unknown[] };
       return { variant, op: refStep.op, steps: refStep.steps };
     }
     return { variant, ...payload };

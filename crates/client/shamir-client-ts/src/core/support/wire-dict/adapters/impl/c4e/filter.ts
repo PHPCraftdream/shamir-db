@@ -223,8 +223,19 @@ function writeTarget(writer: WireWriter, raw: unknown): void {
   if (Array.isArray(raw)) {
     if (raw.length === 0) throw new TypeError('Filter Target path must not be empty');
     writer.writeArrayHeader(raw.length);
+    let position = 0;
     for (const segment of raw) {
-      const id = typeof segment === 'bigint' ? segment : BigInt(segment);
+      let id: bigint;
+      if (typeof segment === 'bigint') {
+        id = segment;
+      } else if (typeof segment === 'number' && Number.isSafeInteger(segment) && segment > 0) {
+        id = BigInt(segment);
+      } else {
+        throw new TypeError(
+          `Filter Target segment at position ${position} must be a field-id integer, got ${JSON.stringify(segment)}`,
+        );
+      }
+      position += 1;
       if (id <= 0n) throw new TypeError('Filter Target segments must be nonzero field ids');
       writer.writeUnsigned(id);
     }
