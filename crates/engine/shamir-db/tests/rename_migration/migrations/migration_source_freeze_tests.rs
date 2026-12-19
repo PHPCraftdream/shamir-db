@@ -43,6 +43,16 @@ async fn exec(db: &ShamirDb, request: BatchRequest) -> BatchResponse {
     response
 }
 
+/// Wire scope for the `docs.body` field of one migration repo.
+async fn body_scope(db: &ShamirDb, repo: &str) -> crate::scope_util::RepoScope {
+    crate::scope_util::field_scope(db, "testdb", repo, &["body"]).await
+}
+
+/// Field id for `docs.body` in one migration repo.
+async fn body_fid(db: &ShamirDb, repo: &str) -> shamir_query_types::read::FieldId {
+    body_scope(db, repo).await.field_id("body")
+}
+
 async fn insert(db: &ShamirDb, body: &str) -> BatchRequest {
     let scope = crate::scope_util::field_scope(db, "testdb", "src", &["body"]).await;
     let mut batch = Batch::new();
@@ -182,7 +192,10 @@ async fn r2_pre_start_interactive_transaction_aborts_at_commit() {
     let source = rows(&db, "src").await;
     assert_eq!(source.results[&OpSlot(0)].records.len(), 1);
     assert_eq!(
-        source.results[&OpSlot(0)].records[0].get_value_str("body"),
+        crate::scope_util::row_get_str(
+            &source.results[&OpSlot(0)].records[0],
+            body_fid(&db, "src").await,
+        ),
         Some("original"),
     );
     commit(&db, &id).await;
@@ -203,7 +216,7 @@ async fn r3_update_is_rejected_without_changing_original_data() {
         "write",
         Update::with_repo("src", "docs")
             .set(doc! { "body" => "changed" })
-            .build()
+            .build(body_scope(&db, "src").await.resolver.as_ref())
             .unwrap(),
     );
     assert_frozen(
@@ -373,7 +386,10 @@ async fn r5_commit_error_after_final_drain_releases_source_freeze() {
     let response = rows(&db, "src").await;
     assert_eq!(response.results[&OpSlot(0)].records.len(), 2);
     assert_eq!(
-        response.results[&OpSlot(0)].records[0].get_value_str("body"),
+        crate::scope_util::row_get_str(
+            &response.results[&OpSlot(0)].records[0],
+            body_fid(&db, "src").await,
+        ),
         Some("after commit error"),
     );
 }

@@ -131,7 +131,10 @@ async fn rename_index_preserves_data_and_lookup() {
     );
     let records = &resp.results[&OpSlot(0)].records;
     assert_eq!(records.len(), 1);
-    assert_eq!(records[0].get_value_str("name"), Some("Alice"));
+    assert_eq!(
+        crate::scope_util::row_get_str(&records[0], scope.field_id("name")),
+        Some("Alice")
+    );
 
     // Rename idx_email → idx_mail.
     let mut b = Batch::new();
@@ -187,7 +190,10 @@ async fn rename_index_preserves_data_and_lookup() {
     );
     let records = &resp.results[&OpSlot(0)].records;
     assert_eq!(records.len(), 1);
-    assert_eq!(records[0].get_value_str("name"), Some("Alice"));
+    assert_eq!(
+        crate::scope_util::row_get_str(&records[0], scope.field_id("name")),
+        Some("Alice")
+    );
 
     // Query for Bob — data integrity check (second row also intact).
     let mut b = Batch::new();
@@ -207,7 +213,10 @@ async fn rename_index_preserves_data_and_lookup() {
     .await;
     let records = &resp.results[&OpSlot(0)].records;
     assert_eq!(records.len(), 1);
-    assert_eq!(records[0].get_value_str("name"), Some("Bob"));
+    assert_eq!(
+        crate::scope_util::row_get_str(&records[0], scope.field_id("name")),
+        Some("Bob")
+    );
 }
 
 /// Renaming onto an existing index name is refused with a QueryError.
