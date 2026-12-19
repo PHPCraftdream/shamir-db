@@ -133,3 +133,41 @@ export function boxEnumSeedsComplete(
 /** Exact owner/field-wire + member type + single `with` fact allowlist behind `OPTIONAL_BIN_MEMBER_SEEDS`; any unseeded owner key or mutated/extra fact fails closed. */
 export function fieldRidesOptionalBin(field: SnapshotField, memberKey?: string): boolean { if (memberKey === undefined) return false; const seed = OPTIONAL_BIN_MEMBER_SEEDS[memberKey]; const facts = (field.serde ?? []).filter((fact) => fact.name === 'with'); return seed !== undefined && field.type === seed.type && facts.length === 1 && facts[0]!.value === seed.fact; }
 
+/**
+ * Round numeric-fkts16d (task #2353, chunk 1): the CLOSED bin16 member-fact
+ * table behind the interner control-op admission. `Inc` is the opaque
+ * 16-byte dictionary-instance token and the hand-written numeric codec
+ * emits/accepts it as a MessagePack BIN16 (`0xc4 0x10`), NOT the generic
+ * `byte-array` array-of-integers grammar — pinned byte for byte by
+ * crates/query/shamir-query-types/src/wire/codec/tests/derive/converted/batch_side/batch_op/batch_op_tests.rs
+ * lines 831–851 (`InternerDump` member 2 and `InternerTouch` member 2
+ * encode `0xc4 0x10` + SAMPLE_INC). The exact owner keys only: an unseeded
+ * `[u8; 16]` member keeps the `byte-array` tag (fail closed).
+ */
+export const BIN16_MEMBER_SEEDS: Readonly<Record<string, { readonly type: string }>> = {
+  'InternerTouchOp.incarnation': { type: '[u8; 16]' },
+  'InternerDumpOp.incarnation': { type: 'Option<[u8; 16]>' },
+};
+
+/** Exact owner/type allowlist behind `BIN16_MEMBER_SEEDS`; unseeded riders fail closed. */
+export function fieldRidesBin16(field: SnapshotField, memberKey?: string): boolean {
+  const seed = memberKey === undefined ? undefined : BIN16_MEMBER_SEEDS[memberKey];
+  return seed !== undefined && field.type === seed.type;
+}
+
+/**
+ * Round numeric-fkts16d (task #2353, chunk 1): the CLOSED strict-numeric
+ * struct-oracle seeds of this round's OWN slice additions (`InternerDumpOp`
+ * / `InternerTouchOp`), the fkts5 `STRUCT_ORACLE_SEEDS` rule for
+ * `hand_written` numeric codecs applied to the interner ops: both structs
+ * join the STRUCT tables ONLY through this set plus their own pinned
+ * admission (`impl: hand_written`, `strict_numeric_keys`, the exact member
+ * facts), pinned by
+ * crates/query/shamir-query-types/src/wire/codec/tests/derive/converted/batch_side/batch_op/batch_op_tests.rs
+ * lines 831–851. An unseeded hand_written strict-numeric rider stays out.
+ */
+export const NUMERIC_CODEC_STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set([
+  'InternerDumpOp',
+  'InternerTouchOp',
+]);
+

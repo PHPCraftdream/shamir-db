@@ -45,7 +45,13 @@ export type TerminalFieldType =
   // record_id_string` / `::option` / `id_as_base58_string`, `scalars/
   // record_id_string.rs`): a msgpack STRING of the canonical base58btc text
   // of the 16 raw id bytes — the named-form TS value is the string itself.
-  | 'record-id-base58';
+  | 'record-id-base58'
+  // Round numeric-fkts16d (task #2353): the fixed 16-byte dictionary-instance
+  // token (`Inc`, the interner op members). The wire form is a FIXED MessagePack
+  // BIN16 — the exact `0xc4 0x10` header + 16 bytes — NOT the wider bin widths
+  // and NOT the `byte-array` integer form. Pinned by batch_op_tests.rs 831–851
+  // (op 60 member 2 and op 61 member 2 both carry `c4 10` + 16 zero bytes).
+  | 'bin16';
 
 export interface RootStructField {
   readonly index: number;
@@ -352,6 +358,21 @@ export function readTerminalValue(reader: StrictReader, field: RootStructField):
     }
     return out;
   }
+  if (field.type === 'bin16') {
+    // Round numeric-fkts16d: the fixed BIN16 header `0xc4 0x10` + exactly 16
+    // bytes; a wider bin marker (bin16/bin32 header) or a wrong payload length
+    // is the Rust decoder's `custom` error — the `decode` class (the module
+    // doc of interner_ops.rs refuses noncanonical widths).
+    const marker = reader.peekByte();
+    if (marker !== 0xc4) {
+      throw new WireStrictError('decode', `field "${field.wire}" requires the fixed bin16 header 0xc4 0x10, got marker ${marker === undefined ? 'end of input' : '0x' + marker.toString(16)}`);
+    }
+    const raw = reader.readBin();
+    if (raw.length !== 16) {
+      throw new WireStrictError('decode', `field "${field.wire}" must carry exactly 16 bytes, got ${raw.length}`);
+    }
+    return raw;
+  }
   if (field.type === 'record-id-base58') {
     // Round C4f: a strict msgpack STRING of the canonical base58 text (see
     // the block comment above); every other marker `readStr` rejects, and a
@@ -450,6 +471,19 @@ export function writeTerminalValue(writer: WireWriter, field: RootStructField, r
       for (const byte of raw) {
         writer.writeUnsigned(byte);
       }
+      return;
+    }
+    case 'bin16': {
+      // Round numeric-fkts16d: the canonical write is the fixed BIN16 form —
+      // `writer.writeBin` of exactly 16 bytes emits `0xc4 0x10` + payload —
+      // and the length is enforced before any bytes are written.
+      if (!(raw instanceof Uint8Array)) {
+        throw new TypeError(`struct field "${field.wire}" requires a Uint8Array`);
+      }
+      if (raw.length !== 16) {
+        throw new TypeError(`struct field "${field.wire}" requires exactly 16 bytes`);
+      }
+      writer.writeBin(raw);
       return;
     }
     case 'record-id-base58': {
