@@ -21,6 +21,8 @@
 //! exception: "Guard across `.await`, bounded contention → tokio::sync").
 
 mod cache;
+mod dictionary_cache;
 pub mod ops;
 
 pub use cache::{FieldMap, InternerCacheRegistry};
+pub use dictionary_cache::DictionaryCache;

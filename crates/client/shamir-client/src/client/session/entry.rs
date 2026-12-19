@@ -63,6 +63,9 @@ pub(in crate::client) fn session_meta(
         request_timeout,
         rotation_in_progress: verified.auth_ok.rotation_in_progress,
         kdf_upgrade_required: outcome.kdf_upgrade_required,
+        // FK1-D §4: dictionaries delivered at THIS authorization (moved out
+        // of the verified reply — consumed exactly once).
+        dictionaries: verified.dictionaries,
         auth: AuthKind::Scram,
     }
 }
@@ -339,6 +342,9 @@ impl Client {
                 request_timeout: None,
                 rotation_in_progress: None,
                 kdf_upgrade_required: false,
+                // FK1-D §4: a resumed session does NOT redeliver
+                // dictionaries; the §B.7 fenced-refresh path is a later lane.
+                dictionaries: Vec::new(),
                 auth: AuthKind::Scram,
             },
             LifecycleHooks::default(),

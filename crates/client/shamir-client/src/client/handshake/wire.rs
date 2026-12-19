@@ -101,6 +101,11 @@ pub(crate) struct WireAuthOk {
     pub rotation_in_progress: Option<shamir_connect::common::wire::RotationInProgressWire>,
     #[serde(default)]
     pub kdf_upgrade_required: Option<bool>,
+    /// FK1-D §4: repo dictionaries delivered at EVERY authorization. The
+    /// envelope head parser reads only element 1, so appending this tail
+    /// member is safe; pre-delivery servers omit it (serde default empty).
+    #[serde(default)]
+    pub dictionaries: Vec<shamir_connect::common::wire::RepoDictionarySnapshot>,
 }
 
 pub(crate) struct WireAuthOkEnvelope {

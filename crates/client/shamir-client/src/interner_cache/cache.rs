@@ -164,6 +164,27 @@ impl FieldMap {
         self.populated.initialized()
     }
 
+    /// Mark the map populated without running a dump (FK1-D §4): used by
+    /// the authorization-delivered dictionary path, where a complete
+    /// snapshot IS the full dump. Setting an already-set cell is a no-op
+    /// (the sync `set` result is intentionally ignored).
+    pub(crate) fn mark_populated(&self) {
+        let _ = self.populated.set(());
+    }
+
+    /// Export the current `(id, name)` pairs (FK1-D §4: feeding a builder
+    /// scope). Off the hot path — a full O(N) lock-free scan; intentionally
+    /// avoids `scc` cardinality helpers. Sorted by id for stable output.
+    pub fn entries(&self) -> Vec<(u64, String)> {
+        let mut out: Vec<(u64, String)> = self
+            .id_to_name
+            .iter()
+            .map(|(id, name)| (*id, name.clone()))
+            .collect();
+        out.sort_by_key(|(id, _)| *id);
+        out
+    }
+
     /// Run a full dump, coalescing concurrent first callers while allowing
     /// subsequent calls to fetch again. Failed first attempts remain retryable.
     pub async fn ensure_populated<F, Fut>(&self, dump: F) -> Result<(), crate::error::ClientError>

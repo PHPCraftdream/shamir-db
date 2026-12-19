@@ -60,6 +60,9 @@ pub use shamir_query_types;
 /// `write::field_dictionary`; the old empty `src/dict.rs` is pending
 /// deletion by the orchestrator (layout: src folder limit).
 pub use write::field_dictionary as dict;
+// FK1-D §4: top-level re-export so the SDK (shamir-client) and SDK users
+// reach the delivered-dictionary scope without the `write::` prefix.
+pub use write::dict::repo_scope::{lower_with_touch_retry, DictionaryTouch, RepoDictionaryScope};
 
 pub mod ddl;
 #[macro_use]

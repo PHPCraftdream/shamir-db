@@ -364,6 +364,31 @@ impl Client {
         self.interner_cache().get_or_create(db, repo).id_of(name)
     }
 
+    /// Build a builder-side [`RepoDictionaryScope`] for `(db, repo)` from
+    /// the cache (FK1-D §4). `None` when no dictionary was delivered for
+    /// the repo — the caller must dump via op 60 first (never lower against
+    /// an empty scope). The touch hook for op 61 is
+    /// [`Client::touch_fields`](Self::touch_fields); the builder-side
+    /// one-shot retry is `lower_with_touch_retry`.
+    pub fn repo_scope(
+        &self,
+        db: &str,
+        repo: &str,
+    ) -> Option<shamir_query_builder::RepoDictionaryScope> {
+        let (incarnation, map) = self.dictionary_cache().repo_dictionary(db, repo)?;
+        // The wire codec forbids zero ids; filter defensively so the
+        // bijection-building `from_entries` can never fail here.
+        let entries: Vec<(u64, String)> = map
+            .entries()
+            .into_iter()
+            .filter(|(id, _)| *id != 0)
+            .collect();
+        Some(
+            shamir_query_builder::RepoDictionaryScope::from_entries(repo, incarnation, &entries)
+                .ok()?,
+        )
+    }
+
     /// Reverse lookup: interner id → field name, from the cache.
     pub fn field_name(&self, db: &str, repo: &str, id: u64) -> Option<String> {
         self.interner_cache().get_or_create(db, repo).name_of(id)

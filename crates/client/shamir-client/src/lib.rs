@@ -60,7 +60,7 @@ pub use client::{
 };
 pub mod visibility;
 pub use error::{ClientError, CloseCause};
-pub use interner_cache::{FieldMap, InternerCacheRegistry};
+pub use interner_cache::{DictionaryCache, FieldMap, InternerCacheRegistry};
 pub use receipts::{extract_receipts, reconcile_receipts, AliasReceipt, RepoObservation};
 pub use schema_migration::{
     ApplicationMigrationSet, MigrationError, MigrationStatus, PrefixCoverage, UnknownApply,

@@ -186,6 +186,18 @@ impl Batch {
         self
     }
 
+    /// FK1-D §B.6: attach the dictionary scope table for a builder-side
+    /// [`crate::write::RepoDictionaryScope`] automatically — the caller no
+    /// longer assembles `scopes` by hand. Replaces (never duplicates) any
+    /// prior entry for the same repo; the Inc comes from the cached
+    /// snapshot, never a placeholder.
+    pub fn scope_auto(&mut self, scope: &crate::write::RepoDictionaryScope) -> &mut Self {
+        let repo = scope.repo().to_owned();
+        self.scopes.retain(|table| table.repo != repo);
+        self.scopes.extend(scope.scope_tables());
+        self
+    }
+
     // FK1 §B tombstones: `result_encoding` (Name/Id selector) and
     // `interner_epochs` (ambient delta channel) are retired; the builder
     // always emits the numeric grammar with ID-keyed rows and no ambient
