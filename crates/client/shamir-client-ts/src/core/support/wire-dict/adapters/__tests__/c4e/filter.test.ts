@@ -78,19 +78,19 @@ describe('Filter adapter (round C4e)', () => {
   });
 
   it('representative variants of every remaining shape round trip', () => {
-    // is_null (single member): `81 09 81 00 91 a1 78`; 7 bytes; 14 hex.
+    // is_null (single member): `81 09 81 00 91 01`; 6 bytes; 12 hex.
     expect(roundTrip('810981009101')).toEqual({ variant: 'is_null', field: [1n] });
-    // like (pattern member): `81 06 82 00 91 a1 78 01 a1 70`; 10 bytes; 20 hex.
+    // like (pattern member): `81 06 82 00 91 01 01 a1 70`; 10 bytes; 20 hex.
     expect(roundTrip('81068200910101a170')).toEqual({ variant: 'like', field: [1n], pattern: 'p' });
-    // in (values array): `81 0b 82 00 91 a1 78 01 91 81 02 01`; 12 bytes; 24 hex.
+    // in (values array): `81 0b 82 00 91 01 01 91 81 02 01`; 12 bytes; 24 hex.
     expect(roundTrip('810b820091010191810201')).toEqual({
       variant: 'in', field: [1n], values: [{ variant: 'Int', value: 1 }],
     });
-    // not (Box<Filter> transparent): `81 15 81 00 81 09 81 00 91 a1 78`; 11 bytes; 22 hex.
+    // not (Box<Filter> transparent): `81 15 81 00 81 09 81 00 91 01`; 10 bytes; 20 hex.
     expect(roundTrip('81158100810981009101')).toEqual({
       variant: 'not', filter: { variant: 'is_null', field: [1n] },
     });
-    // or (filters array): `81 14 81 00 91 81 09 81 00 91 a1 78`; 12 bytes; 24 hex.
+    // or (filters array): `81 14 81 00 91 81 09 81 00 91 01`; 11 bytes; 22 hex.
     expect(roundTrip('8114810091810981009101')).toEqual({
       variant: 'or', filters: [{ variant: 'is_null', field: [1n] }],
     });
@@ -103,7 +103,7 @@ describe('Filter adapter (round C4e)', () => {
       right: { variant: 'Int', value: 2 },
     });
     // vector_similarity (Vec<f32> query = fixarray(1) + 0ca 3f 80 00 00;
-    // ef_search/oversample None omitted): `81 19 83 00 91 a1 78 01 91 ca 3f
+    // ef_search/oversample None omitted): `81 19 83 00 91 01 01 91 ca 3f
     // 80 00 00 02 02`. Recount #1: 2 + 1 + 3 + 1 + 6 + 1 + 1 = 15 bytes.
     // Recount #2: 30 hex digits, even.
     expect(roundTrip('8119830091010191ca3f8000000202')).toEqual({
@@ -112,7 +112,7 @@ describe('Filter adapter (round C4e)', () => {
     // fts with the mode ABSENT: the pinned `default_fts_mode()` = "and"
     // (filter_enum.rs lines 406-408) restores it, and the canonical
     // re-encode writes it (no skip predicate on `mode`).
-    // Input `81 18 82 00 91 a1 78 01 a1 71` = 10 bytes; 20 hex.
+    // Input `81 18 82 00 91 01 01 a1 71` = 9 bytes; 18 hex.
     const reader = new StrictReader(bytesOfHex('81188200910101a171'));
     const decoded = FILTER_ADAPTER.read(reader, sliceDepthBudget()) as Record<string, unknown>;
     expect(decoded).toEqual({ variant: 'fts', field: [1n], query: 'q', mode: 'and', limit: null });

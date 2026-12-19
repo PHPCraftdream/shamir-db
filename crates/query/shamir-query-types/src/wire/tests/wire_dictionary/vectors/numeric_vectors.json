@@ -186,7 +186,7 @@
     "type": "FilterValue",
     "kind": "reject",
     "hex": "810882d0000190",
-    "error": "decode"
+    "error": "invalid-identifier"
   },
   {
     "name": "reject-filter-value-query-ref-signed-index",
@@ -349,7 +349,7 @@
     "type": "FilterValue",
     "kind": "reject",
     "hex": "810d81a178",
-    "error": "decode"
+    "error": "invalid-identifier"
   },
   {
     "name": "reject-filter-value-navigation-named-form",
@@ -580,7 +580,7 @@
     "type": "WireFault",
     "kind": "reject",
     "hex": "81a1300a",
-    "error": "decode"
+    "error": "invalid-identifier"
   },
   {
     "name": "wire-fault-signed-key",
@@ -588,7 +588,7 @@
     "type": "WireFault",
     "kind": "reject",
     "hex": "81d0000a",
-    "error": "decode"
+    "error": "invalid-identifier"
   },
   {
     "name": "wire-fault-signed-code",
@@ -3448,35 +3448,35 @@
     "family": "Filter",
     "type": "Filter",
     "kind": "accept",
-    "hex": "8109810091a178"
+    "hex": "810981009101"
   },
   {
     "name": "filter-like",
     "family": "Filter",
     "type": "Filter",
     "kind": "accept",
-    "hex": "8106820091a17801a170"
+    "hex": "81068200910101a170"
   },
   {
     "name": "filter-in",
     "family": "Filter",
     "type": "Filter",
     "kind": "accept",
-    "hex": "810b820091a1780191810201"
+    "hex": "810b820091010191810201"
   },
   {
     "name": "filter-not",
     "family": "Filter",
     "type": "Filter",
     "kind": "accept",
-    "hex": "811581008109810091a178"
+    "hex": "81158100810981009101"
   },
   {
     "name": "filter-or",
     "family": "Filter",
     "type": "Filter",
     "kind": "accept",
-    "hex": "81148100918109810091a178"
+    "hex": "8114810091810981009101"
   },
   {
     "name": "filter-value-compare",
@@ -3490,7 +3490,7 @@
     "family": "Filter",
     "type": "Filter",
     "kind": "accept",
-    "hex": "8119830091a1780191ca3f8000000202"
+    "hex": "8119830091010191ca3f8000000202"
   },
   {
     "name": "filter-value-reject-binary-int-array",
@@ -3529,7 +3529,7 @@
     "family": "read",
     "type": "Filter",
     "kind": "reject",
-    "hex": "8200820091a178018105a17901c0",
+    "hex": "820082009101018105a17901c0",
     "error": "multiple-entries"
   },
   {
@@ -4538,7 +4538,7 @@
   {"name": "pagination-page-zero-max", "family": "Pagination", "type": "Pagination", "kind": "accept", "hex": "810182000001cfffffffffffffffff"},
   {"name": "pagination-page-max-zero", "family": "Pagination", "type": "Pagination", "kind": "accept", "hex": "81018200cfffffffffffffffff0100"},
   {"name": "pagination-after-dval-numeric-map", "family": "Pagination", "type": "Pagination", "kind": "accept", "hex": "810281009181c4011101"},
-  {"name": "reject-pagination-named-key","family":"Pagination","type":"Pagination","kind":"reject","hex":"82a46d6f6465a54166746572a36b65799107","error":"decode"},
+  {"name": "reject-pagination-named-key","family":"Pagination","type":"Pagination","kind":"reject","hex":"82a46d6f6465a54166746572a36b65799107","error":"invalid-identifier"},
   {"name": "reject-pagination-after-executable-key","family":"Pagination","type":"Pagination","kind":"reject","hex":"8102810091c70a01810981008100a34e4f57","error":"decode"},
   {"name": "reject-pagination-after-reflective-key","family":"Pagination","type":"Pagination","kind":"reject","hex":"8102810091c70302920001","error":"decode"},
   {"name": "pagination-after-empty-key", "family": "Pagination", "type": "Pagination", "kind": "accept", "hex": "8102810090"},
