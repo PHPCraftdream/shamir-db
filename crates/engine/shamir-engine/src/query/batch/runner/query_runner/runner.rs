@@ -196,9 +196,8 @@ impl<'a> QueryRunner<'a> {
         let entry = inherited.as_ref();
         // Sub-batch — recurse rather than delegating to AdminExecutor.
         if let BatchOp::Batch(_) = &entry.op {
-            return self
-                .run_sub_batch_arm(alias, entry, resolved_refs, wait)
-                .await;
+            // Heap-pinned: debug-build future size (nested-batch recursion).
+            return Box::pin(self.run_sub_batch_arm(alias, entry, resolved_refs, wait)).await;
         }
 
         // ForEach loop (Epic04/B, #653) — recursive K-times execution,
@@ -206,9 +205,8 @@ impl<'a> QueryRunner<'a> {
         // invoked in a loop instead of once. See
         // `docs/dev-artifacts/design/oql-04-loops-foreach-adr.md`.
         if let BatchOp::ForEach(_) = &entry.op {
-            return self
-                .run_for_each_arm(alias, entry, resolved_refs, wait)
-                .await;
+            // Heap-pinned: debug-build future size (ForEach re-executes sub-batches).
+            return Box::pin(self.run_for_each_arm(alias, entry, resolved_refs, wait)).await;
         }
 
         // Admin ops — delegate to AdminExecutor (no tx).
@@ -218,7 +216,7 @@ impl<'a> QueryRunner<'a> {
                     if entry.op.is_write() {
                         self.protect_independent_effects()?;
                     }
-                    executor.execute_admin(&entry.op).await
+                    Box::pin(executor.execute_admin(&entry.op)).await
                 }
                 None => Err(BatchError::QueryError {
                     alias: alias.to_string(),
@@ -250,7 +248,7 @@ impl<'a> QueryRunner<'a> {
             return match self.invoker {
                 Some(inv) => {
                     self.protect_independent_effects()?;
-                    inv.invoke_call(call_op, &self.actor, resolved_refs).await
+                    Box::pin(inv.invoke_call(call_op, &self.actor, resolved_refs)).await
                 }
                 None => Err(BatchError::QueryError {
                     alias: alias.to_string(),
