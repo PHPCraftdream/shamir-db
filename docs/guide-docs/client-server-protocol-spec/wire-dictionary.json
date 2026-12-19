@@ -12974,10 +12974,13 @@
    "crate": "shamir-query-types",
    "path": "src/admin/types/ddl/interner_ops.rs",
    "kind": "struct",
-   "impl": "derived",
+   "impl": "hand_written",
    "verdict": "indexed",
-   "reason": "plain struct",
+   "reason": "hand-written strict numeric Serialize/Deserialize; numeric map keys are fixed at 0 repo:str, 1 since?:u64, 2 Inc?:BIN16; members 1/2 are skipped when None by Serialize and decode accepts ANY presence combination of them (only member 0 is required); duplicate, unknown or missing member 0, signed/string keys and noncanonical Inc widths are refused",
    "serde": [
+    {
+     "name": "strict_numeric_keys"
+    },
     {
      "name": "deny_unknown_fields"
     }
@@ -12987,17 +12990,26 @@
      "name": "interner_dump",
      "wire": "interner_dump",
      "type": "String",
-     "serde": [
-      {
-       "name": "default",
-       "value": "default_repo"
-      }
-     ]
+     "serde": []
     },
     {
      "name": "since",
      "wire": "since",
      "type": "Option<u64>",
+     "serde": [
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
+     ]
+    },
+    {
+     "name": "incarnation",
+     "wire": "incarnation",
+     "type": "Option<[u8; 16]>",
      "serde": [
       {
        "name": "default"
@@ -13014,10 +13026,13 @@
    "crate": "shamir-query-types",
    "path": "src/admin/types/ddl/interner_ops.rs",
    "kind": "struct",
-   "impl": "derived",
+   "impl": "hand_written",
    "verdict": "indexed",
-   "reason": "plain struct",
+   "reason": "hand-written strict numeric Serialize/Deserialize; numeric map keys are fixed at 0 repo:str, 1 names:[str], 2 Inc:BIN16; ALL members are required (Serialize always emits the three-entry map, decode refuses a missing one); duplicate, unknown or missing members, signed/string keys and noncanonical Inc widths are refused",
    "serde": [
+    {
+     "name": "strict_numeric_keys"
+    },
     {
      "name": "deny_unknown_fields"
     }
@@ -13027,17 +13042,18 @@
      "name": "interner_touch",
      "wire": "interner_touch",
      "type": "String",
-     "serde": [
-      {
-       "name": "default",
-       "value": "default_repo"
-      }
-     ]
+     "serde": []
     },
     {
      "name": "names",
      "wire": "names",
      "type": "Vec<String>",
+     "serde": []
+    },
+    {
+     "name": "incarnation",
+     "wire": "incarnation",
+     "type": "[u8; 16]",
      "serde": []
     }
    ]

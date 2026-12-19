@@ -981,15 +981,17 @@ export const SLICE_STRUCTS = Object.freeze({
   'InternerDumpOp': Object.freeze({
     deny: true,
     fields: Object.freeze([
-      Object.freeze({ index: 0, wire: 'interner_dump', type: 'string', option: false, dv: 'main', serde: [['default', 'default_repo']] }),
+      Object.freeze({ index: 0, wire: 'interner_dump', type: 'string', option: false, serde: [] }),
       Object.freeze({ index: 1, wire: 'since', type: 'u64', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
+      Object.freeze({ index: 2, wire: 'incarnation', type: 'bin16', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
     ]),
   }),
   'InternerTouchOp': Object.freeze({
     deny: true,
     fields: Object.freeze([
-      Object.freeze({ index: 0, wire: 'interner_touch', type: 'string', option: false, dv: 'main', serde: [['default', 'default_repo']] }),
+      Object.freeze({ index: 0, wire: 'interner_touch', type: 'string', option: false, serde: [] }),
       Object.freeze({ index: 1, wire: 'names', type: 'string-array', option: false, serde: [] }),
+      Object.freeze({ index: 2, wire: 'incarnation', type: 'bin16', option: false, serde: [] }),
     ]),
   }),
   'StartMigrationOp': Object.freeze({

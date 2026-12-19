@@ -90,7 +90,7 @@ import {
 } from './nested-seeds.js';
 import { C4K_ADAPTER_MODULE_NAMES, C4K_ADAPTER_ORACLE_SEEDS } from '../c4k-seeds.js';
 import { C4L_SLICE_ADDITIONS, C4L_ADAPTER_MODULE_NAMES, C4L_ADAPTER_ORACLE_SEEDS, C4L_ROOT_ENUM_ADAPTER_NAMES, C4M_ADAPTER_ORACLE_SEEDS, C4M_ADAPTER_IMPL, C4M_ADAPTER_MODULE_NAMES } from '../c4l-seeds.js'; // round C4m: the batch request graph adapter family (seeds + impl requirements + module names live beside the C4l ones)
-import { C4J2_SLICE_ADDITIONS, PINNED_DESERIALIZE_WITH, PINNED_WRITE_SLOT_OPERAND_HELPERS, QUALIFIED_SKIP_VALUES, VEC_VEC_STRING_MEMBER_SEEDS } from './pinned-member-facts.js';
+import { C4J2_SLICE_ADDITIONS, NUMERIC_CODEC_STRUCT_ORACLE_SEEDS, PINNED_DESERIALIZE_WITH, PINNED_WRITE_SLOT_OPERAND_HELPERS, QUALIFIED_SKIP_VALUES, VEC_VEC_STRING_MEMBER_SEEDS, fieldRidesBin16 } from './pinned-member-facts.js';
 import { boxEnumSeedsComplete, fieldRidesOptionalBin } from './pinned-member-facts.js';
 export { ROOT_ADAPTER_PAYLOAD_SEEDS }; // round C4j2: the closure-gate additions set lives in ./pinned-member-facts.js (C4J2_SLICE_ADDITIONS)
 export { ROOT_ENUM_PAYLOAD_SEEDS };
@@ -427,7 +427,7 @@ export function selectSliceTypes(snapshot: Snapshot): ReadonlySet<string> {
         if (entry.impl !== 'derived') {
           const fields = entry.fields ?? [];
           const seedOk =
-            STRUCT_ORACLE_SEEDS.has(name) && fields.length > 0 &&
+            (STRUCT_ORACLE_SEEDS.has(name) || NUMERIC_CODEC_STRUCT_ORACLE_SEEDS.has(name)) && fields.length > 0 &&
             fields.every((field) =>
               (field.serde ?? []).some((fact) => fact.name === 'tombstone') ||
               structMemberAdmissible(field, slice, `${name}.${field.wire}`));
@@ -709,6 +709,10 @@ export function memberTag(field: SnapshotField, slice: ReadonlySet<string>, memb
   if (fixed !== null) {
     return { option, vec: false, tag: 'string-array', len: Number(fixed[1]) };
   }
+  // Round numeric-fkts16d: a seeded bin16 member is a fixed 16-byte
+  // MessagePack BIN16 (`0xc4 0x10`), NEVER the byte-array form — exact
+  // closed seed facts only (`BIN16_MEMBER_SEEDS`, ./pinned-member-facts.ts).
+  if (fieldRidesBin16(field, memberKey)) return { option, vec: false, tag: 'bin16' };
   // Round C4d: a fixed-size BYTE array member is the `byte-array` tag with
   // the pinned length (the `SchemaMigrationPredecessor` checksum, oracle
   // above). The wire form is an ARRAY of N unsigned integers, never a bin.

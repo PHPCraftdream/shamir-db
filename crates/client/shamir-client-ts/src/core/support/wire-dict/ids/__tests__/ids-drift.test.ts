@@ -189,7 +189,7 @@ function sliceSelection(input: Snapshot = snapshot): ReadonlySet<string> {
         if (entry.impl !== 'derived') {
           const fields = entry.fields ?? [];
           const seedOk =
-            STRUCT_ORACLE_SEEDS.has(name) && fields.length > 0 &&
+            (STRUCT_ORACLE_SEEDS.has(name) || NUMERIC_CODEC_STRUCT_ORACLE_SEEDS.has(name)) && fields.length > 0 &&
             fields.every((field) =>
               (field.serde ?? []).some((fact) => fact.name === 'tombstone') ||
               memberAdmissible(field, slice));
@@ -283,6 +283,17 @@ const EXT_ENUM_ORACLE_SEEDS: ReadonlySet<string> = new Set([
 const C4C1_SLICE_ADDITIONS: ReadonlySet<string> = new Set(['ActivityRow', 'ResourceRef', 'SelectExprValue', 'AggregateField', 'NumDto', 'BatchLimits', 'BufferConfigDto', 'SetBufferConfigOp']); // mirror of `C4C1_SLICE_ADDITIONS` in `../generate-nested.ts`
 
 const STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set(['InsertOp', 'ReplicatedEvent', 'ReplicatedRecordChange', 'BufferConfigDto', 'SetBufferConfigOp', 'BatchLimits', 'OrderBy', 'OrderByItem', 'ChgrpOp', 'ChmodOp', 'ChownOp', 'PurgeHistoryOp', 'AlterSubscriptionOp', 'BufferConfigPatch', 'AlterBufferConfigOp', 'InternerDelta', 'SchemaMigrationPredecessor', 'DdlOpStatus', 'ActivityPage', 'OperatorStatus', 'DeleteOp', 'CallOp', 'GroupBy', 'CreateRepoOp', 'AlterRepoOp', 'SchemaMigrationStatusRequest', 'ConstraintsDto', 'CreateIndexOp', 'Select', 'ReadQuery', 'QueryResult', 'ReplRepoInfo', 'BatchResponse', 'SchemaMigrationSubmission', 'SchemaMigrationMetadata', 'SchemaMigrationFunctionDependencies', 'SchemaMigrationOp']); const OPTIONAL_BIN_MEMBER_SEEDS: Readonly<Record<string, { readonly type: string; readonly fact: string }>> = { 'ReplicatedRecordChange.value': { type: 'Option<Vec<u8>>', fact: 'optional_bin' } }; function fieldRidesOptionalBin(field: { readonly type: string; readonly serde?: readonly { readonly name: string; readonly value?: string }[] }, owner?: string): boolean { if (owner === undefined) return false; const seed = OPTIONAL_BIN_MEMBER_SEEDS[owner]; const facts = (field.serde ?? []).filter((fact) => fact.name === 'with'); return seed !== undefined && field.type === seed.type && facts.length === 1 && facts[0]!.value === seed.fact; } // exact optional-bin field allowlist; this does not admit other Option<Vec<u8>> fields (mirror of `../nested-seeds.ts`) | exact owner/field-wire + type + single-`with`-fact matcher (mirror of `fieldRidesOptionalBin` in `../generate-nested.ts`): `undefined`/unseeded owner keys fail closed
+// Round numeric-fkts16d (task #2353, chunk 2): the interner control-op mirrors of
+// `../pinned-member-facts.ts`. `NUMERIC_CODEC_STRUCT_ORACLE_SEEDS` admits the two
+// `hand_written` strict-numeric structs exactly like the fkts5 `STRUCT_ORACLE_SEEDS`
+// rule (both carry `strict_numeric_keys` + exact member facts), pinned byte for byte
+// by crates/query/shamir-query-types/src/wire/codec/tests/derive/converted/batch_side/
+// batch_op/batch_op_tests.rs lines 831–851 (op 60 dump = `81 3c 83 00 a4 "main" 01 05 02
+// c4 10 +Inc`, op 61 touch = `81 3d 83 00 a4 "main" 01 92 ["age","name"] 02 c4 10 +Inc`).
+// `BIN16_MEMBER_SEEDS` pins the Inc members to the `bin16` member tag (a fixed 16-byte
+// MessagePack BIN16, `0xc4 0x10`), NOT the generic `byte-array` grammar; unseeded
+// owner keys fail closed and keep `byte-array`.
+const NUMERIC_CODEC_STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set(['InternerDumpOp', 'InternerTouchOp']); const BIN16_MEMBER_SEEDS: Readonly<Record<string, { readonly type: string }>> = { 'InternerTouchOp.incarnation': { type: '[u8; 16]' }, 'InternerDumpOp.incarnation': { type: 'Option<[u8; 16]>' } }; function fieldRidesBin16(field: { readonly type: string }, memberKey?: string): boolean { const seed = memberKey === undefined ? undefined : BIN16_MEMBER_SEEDS[memberKey]; return seed !== undefined && field.type === seed.type; } // mirror of `NUMERIC_CODEC_STRUCT_ORACLE_SEEDS` / `BIN16_MEMBER_SEEDS` / `fieldRidesBin16` in `../pinned-member-facts.ts`
 const DOUBLE_OPTION_STRUCT_SEEDS: ReadonlySet<string> = new Set(['BufferConfigPatch']); const TUPLE_PAIR_STRUCT_SEEDS: ReadonlySet<string> = new Set(['InternerDelta', 'ReplicatedEvent']); const VEC_VEC_STRING_MEMBER_SEEDS: ReadonlySet<string> = new Set(['CreateIndexOp.fields', 'CreateIndexOp.include']); const PINNED_DESERIALIZE_WITH_FACTS: Readonly<Record<string, string>> = { deserialize_aggregate_input: 'Option<FilterValue>', deserialize_fts_tokenizer: 'Option<String>', deserialize_vector_metric: 'Option<String>', deserialize_vector_quantization: 'Option<String>' }; const PINNED_WRITE_SLOT_OPERAND_HELPERS_FACTS: Readonly<Record<string, readonly [string, string, string]>> = { 'InsertOp.values': ['Vec<QueryValue>', 'serialize_values', 'deserialize_values'], 'UpdateOp.set': ['QueryValue', 'serialize_value', 'deserialize_value'], 'SetOp.key': ['QueryValue', 'serialize_value', 'deserialize_value'], 'SetOp.value': ['QueryValue', 'serialize_value', 'deserialize_value'] }; // continuation C + round C4j2 fact mirrors (of `../nested-seeds.ts`): form-specific seed mirrors — the general STRUCT_ORACLE_SEEDS alone no longer admits these riders; the exact `Vec<Vec<String>>` pair seeds (of `../nested-seeds.ts`): the exact `Vec<Vec<String>>` pair seeds (create_index_op_tests.rs MINIMAL_NUMERIC 92-103, FULL_NUMERIC 139-162) and the closed decode-only validators (select_item_tests.rs 7-12/594-617, create_index_op_tests.rs 204-282); round batch-l O8: the independent write-slot operand helper pair mirror (of `PINNED_WRITE_SLOT_OPERAND_HELPERS` in `../pinned-member-facts.ts`; types.rs 102-103/146-147/186-194, operand.rs 23 + the literal fall-through: literal bytes = the plain member form)
 // Round C4f base58-member mirror (of `../nested-seeds.ts` `BASE58_MEMBER_STRUCT_SEEDS`/`BASE58_WITH_FACTS`; oracles cited there): exact with-fact → exact type; audit-hardened: exactly ONE `with` fact per rider — a valid first fact never masks an unsupported second one (mirror of `fieldRidesBase58Member` in `../generate-nested.ts`).
 const BASE58_MEMBER_STRUCT_SEEDS: ReadonlySet<string> = new Set(['SchemaMigrationTarget', 'DdlOpStatus', 'DropIndexOp', 'RenameIndexOp', 'CorruptRecordRef', 'QueryResult']); const BASE58_WITH_FACTS: Readonly<Record<string, string>> = { 'crate::wire::record_id_string': 'RecordId', id_as_base58_string: 'RecordId', 'crate::wire::record_id_string::option': 'Option<RecordId>', opt_record_id_base58: 'Option<RecordId>' }; // round C4j2: the `Pagination::After` after_id option base58 `with` fact (pagination_tests.rs 25-63, the After goldens); round C4k remainder: +QueryResult (the `op_id` option base58 member, query_result.rs 196-203)
@@ -721,10 +732,18 @@ describe('nested slice tables drift', () => {
           fact.value === undefined ? [fact.name] : [fact.name, fact.value],
         );
         expect(payloadRow.serde, `${name}[${index}].serde`).toEqual(expectedSerde);
-        const fixedLen = /^\[(?:String|u8); (\d+)\]$/.exec(/^Option<(.+)>$/.exec(field.type)?.[1] ?? field.type); // Option preserves the fixed-array length constraint.
-        expect(payloadRow.len, `${name}[${index}].len`).toBe(
-          fixedLen === null ? undefined : Number(fixedLen[1]),
-        );
+        // Round numeric-fkts16d: a seeded bin16 rider emits the `bin16` tag with NO
+        // `len` (the fixed 16 bytes live in the tag rule of `root/common.ts`), mirror
+        // of the `fieldRidesBin16` branch in `memberTag` (`../generate-nested.ts`).
+        if (fieldRidesBin16(field as { readonly type: string }, `${name}.${field.wire}`)) {
+          expect(payloadRow.type, `${name}[${index}].type`).toBe('bin16');
+          expect(payloadRow.len, `${name}[${index}].len`).toBeUndefined();
+        } else {
+          const fixedLen = /^\[(?:String|u8); (\d+)\]$/.exec(/^Option<(.+)>$/.exec(field.type)?.[1] ?? field.type); // Option preserves the fixed-array length constraint.
+          expect(payloadRow.len, `${name}[${index}].len`).toBe(
+            fixedLen === null ? undefined : Number(fixedLen[1]),
+          );
+        }
         const optionStripped = /^Option<(.+)>$/.test(field.type) ? field.type.replace(/^Option<(.+)>$/, '$1') : field.type;
         const vecElem = /^Vec<(.+)>$/.exec(optionStripped);
         expect(payloadRow.vec === true, `${name}[${index}].vec`).toBe(
