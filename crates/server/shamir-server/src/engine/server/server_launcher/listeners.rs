@@ -127,6 +127,7 @@ impl ListenerEnv<'_> {
             l.kdf_override.as_ref().map(kdf_from_config),
             auth_init_timeout,
             self.meta,
+            self.handler_concrete.db(),
             self.conn_tasks.clone(),
         )
     }

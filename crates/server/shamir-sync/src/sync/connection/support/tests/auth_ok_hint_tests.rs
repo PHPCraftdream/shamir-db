@@ -116,6 +116,8 @@ struct ClientAuthOk {
     rotation_in_progress: Option<shamir_connect::common::wire::RotationInProgressWire>,
     #[serde(default)]
     kdf_upgrade_required: Option<bool>,
+    #[serde(default)]
+    pub dictionaries: Vec<shamir_connect::common::wire::RepoDictionarySnapshot>,
 }
 
 #[derive(Serialize)]
@@ -133,6 +135,8 @@ struct LegacyAuthOk<'a> {
     resumption_ticket: &'a [u8],
     resumption_expires_at_ns: u64,
     server_query_version: u8,
+    #[serde(default)]
+    pub dictionaries: Vec<shamir_connect::common::wire::RepoDictionarySnapshot>,
 }
 
 fn auth_ok(
@@ -150,11 +154,12 @@ fn auth_ok(
         server_query_version: 1,
         rotation_in_progress: rotation,
         kdf_upgrade_required: kdf,
+        dictionaries: Vec::new(),
     }
 }
 
 #[test]
-fn no_hints_preserve_legacy_eight_field_encoding() {
+fn no_hints_appends_empty_dictionaries_ninth_field() {
     let value = auth_ok(None, None);
     let encoded = rmp_serde::to_vec(&value).expect("encode auth_ok");
     let legacy = LegacyAuthOk {
@@ -166,9 +171,11 @@ fn no_hints_preserve_legacy_eight_field_encoding() {
         resumption_ticket: &value.resumption_ticket,
         resumption_expires_at_ns: value.resumption_expires_at_ns,
         server_query_version: value.server_query_version,
+        dictionaries: value.dictionaries.clone(),
     };
     let slots: Vec<IgnoredAny> = rmp_serde::from_slice(&encoded).expect("decode array");
-    assert_eq!(slots.len(), 8);
+    assert_eq!(slots.len(), 9);
+    assert!(value.dictionaries.is_empty());
     assert_eq!(encoded, rmp_serde::to_vec(&legacy).expect("encode legacy"));
 }
 
@@ -177,9 +184,10 @@ fn kdf_hint_uses_typed_client_shape_and_preserves_other_fields() {
     let value = auth_ok(None, Some(true));
     let bytes = rmp_serde::to_vec(&value).expect("encode auth_ok");
     let slots: Vec<IgnoredAny> = rmp_serde::from_slice(&bytes).expect("decode array");
-    assert_eq!(slots.len(), 10);
+    assert_eq!(slots.len(), 11);
     let client: ClientAuthOk = rmp_serde::from_slice(&bytes).expect("decode client shape");
     assert!(client.rotation_in_progress.is_none());
+    assert!(client.dictionaries.is_empty());
     assert_eq!(client.kdf_upgrade_required, Some(true));
     assert_eq!(client.server_signature, value.server_signature);
     assert_eq!(client.server_pub_key, value.server_pub_key);
@@ -207,9 +215,10 @@ fn rotation_hint_uses_typed_client_shape_and_has_ten_fields() {
     );
     let bytes = rmp_serde::to_vec(&value).expect("encode auth_ok");
     let slots: Vec<IgnoredAny> = rmp_serde::from_slice(&bytes).expect("decode array");
-    assert_eq!(slots.len(), 10);
+    assert_eq!(slots.len(), 11);
     let client: ClientAuthOk = rmp_serde::from_slice(&bytes).expect("decode client shape");
     let rotation = client.rotation_in_progress.expect("rotation hint");
+    assert!(client.dictionaries.is_empty());
     assert_eq!(rotation.previous_pub, vec![1; 32]);
     assert_eq!(rotation.identity_sig_previous, vec![2; 64]);
     assert_eq!(rotation.transition_until_ns, 9);
