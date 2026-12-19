@@ -31,7 +31,7 @@ import type {
 } from '../../../../types/schema/migration-body.js';
 import { MigrationFloat } from '../model/float.js';
 import { CanonicalEncodeError, Encoder } from './encoder.js';
-import { encodePinnedPath } from './dictionary.js';
+import { encodePinnedPath, type MigrationDictionaries } from './dictionary.js';
 import { encodeDefaultValue } from './values.js';
 
 /** `rules = count || rule*` (authored order preserved). */

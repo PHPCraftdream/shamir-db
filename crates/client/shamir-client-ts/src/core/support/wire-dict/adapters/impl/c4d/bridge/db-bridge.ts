@@ -213,7 +213,7 @@ export function decodeDbReply(
   }
   const slots = expectations === undefined
     ? undefined
-    : ((expectations as Record<symbol, unknown>)[ALIAS_SLOTS] as BodySlots | undefined);
+    : ((expectations as unknown as Record<symbol, unknown>)[ALIAS_SLOTS] as BodySlots | undefined);
   let decoded: Record<string, unknown>;
   if (expectations === undefined || expectations.size === 0) {
     decoded = decodeDbResponse(bytes) as unknown as Record<string, unknown>;
@@ -236,7 +236,7 @@ export function decodeDbReply(
     }
   }
   const projected = projectDbReply(decoded);
-  if (slots === undefined || slots.slotToAlias.size === 0) return projected;
+  if (expectations === undefined || slots === undefined || slots.slotToAlias.size === 0) return projected;
   const inner = projected['response'];
   if (inner === null || typeof inner !== 'object' || Array.isArray(inner)) return projected;
   const batch = inner as Record<string, unknown>;

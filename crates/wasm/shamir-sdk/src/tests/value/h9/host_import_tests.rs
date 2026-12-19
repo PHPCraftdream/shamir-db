@@ -1,9 +1,9 @@
 use crate::error::ErrorKind;
 use crate::host_imports::{with_native_imports, NativeReply};
 use crate::{Db, Value};
-use shamir_query_builder::batch::Batch;
-use shamir_query_builder::dict::{LocalFieldDictionary, SlotLabels};
+use shamir_query_builder::dict::LocalFieldDictionary;
 use shamir_query_builder::shamir_query_types::read::FieldId;
+use shamir_query_builder::write::SlotLabels;
 // shamir-query-types is NOT a declared dependency of this crate; the builder
 // re-exports it (and shamir_collections) so guest code can name these read
 // types without a direct dependency.

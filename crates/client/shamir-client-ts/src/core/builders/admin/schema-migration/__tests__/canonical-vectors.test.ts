@@ -367,7 +367,7 @@ describe('canonicalFieldPathsFailClosed', () => {
       migrationDdl.createIndex('ix', 't', [['a']]),
       migrationDdl.addSchemaRule(
         't',
-        migrationDdl.withBounds(field('a').typeTag('f64').build(), {}),
+        migrationDdl.withBounds(field(['a']).typeTag('f64').build(), {}),
         { repo: 'main' },
       ),
     ],

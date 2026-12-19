@@ -15,6 +15,11 @@ import { MAX_SKIP_DEPTH, type StrictReader } from '../../../primitives/reader.js
 import { type WireWriter } from '../../../primitives/writer.js';
 import { normalizeInt } from '../../../root/common.js';
 
+/** Local decode refusal; never returns so marker narrowing holds. */
+function decodeError(message: string): never {
+  throw new WireStrictError('decode', `DVal: ${message}`);
+}
+
 /** True for a fixmap/map16/32 marker byte (local narrow re-check). */
 function isMapMarkerByte(marker: number | undefined): boolean {
   return marker !== undefined && ((marker >= 0x80 && marker <= 0x8f) || marker === 0xde || marker === 0xdf);

@@ -132,7 +132,10 @@ export function writeWireFault(writer: WireWriter, fault: GrantWireFault, depth:
   }
   const members: { id: number; write: () => void }[] = [];
   members.push({ id: 0, write: () => writer.writeUnsigned(BigInt(fault.code)) });
-  if (fault.repo !== undefined) members.push({ id: 2, write: () => writer.writeUnsigned(fault.repo) });
+  if (fault.repo !== undefined) {
+    const repo = fault.repo;
+    members.push({ id: 2, write: () => writer.writeUnsigned(repo) });
+  }
   if (fault.path !== undefined) {
     members.push({ id: 3, write: () => {
       writer.writeArrayHeader(fault.path!.length);

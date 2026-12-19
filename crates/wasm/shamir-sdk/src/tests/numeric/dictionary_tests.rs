@@ -9,9 +9,7 @@ use crate::dictionary::FieldScope;
 use crate::error::ErrorKind;
 use crate::host_imports::{with_native_imports, NativeReply};
 use shamir_query_builder::batch::Batch;
-use shamir_query_builder::dict::{
-    DictionarySnapshot, FieldResolver, LocalFieldDictionary, SlotLabels,
-};
+use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::query::Query;
 use shamir_query_builder::shamir_collections::{new_map, TMap};
 use shamir_query_builder::shamir_query_types::read::FieldId;
@@ -21,6 +19,7 @@ use shamir_query_builder::shamir_query_types::read::{
 use shamir_query_builder::shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_builder::shamir_query_types::wire::{WireFault, WireFaultCode};
 use shamir_query_builder::shamir_query_types::write::DVal;
+use shamir_query_builder::write::{DictionarySnapshot, SlotLabels};
 use std::rc::Rc;
 
 fn fixture_snapshot(repo: &str) -> DictionarySnapshot {

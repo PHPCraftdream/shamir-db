@@ -19,7 +19,7 @@ import { WireStrictError } from '../../../../primitives/errors.js';
 import { StrictReader, type WireMap, type WireMapEntry } from '../../../../primitives/reader.js';
 import { WireWriter } from '../../../../primitives/writer.js';
 import { QUERY_VALUE_ADAPTER } from '../../c4j/query-value.js';
-import { decodeGrantReader, type SubscribeGrant, type SubscriptionResultValue } from './grant.js';
+import { decodeGrantReader, type GrantWireFault, type SubscribeGrant, type SubscriptionResultValue } from './grant.js';
 import { normalizeSubId, subIdsEqual, type SubId } from './ids.js';
 
 /** The immutable per-alias expectation bound at send time. */
@@ -127,6 +127,21 @@ export function encodeGrantResultSlot(writer: WireWriter, checked: CheckedGrant)
   });
 }
 
+/** One flat numeric `WireFault` as its generic numeric-keyed wire map. */
+function faultWireValue(fault: GrantWireFault): WireMap {
+  const entries: WireMapEntry[] = [{ key: 0, value: fault.code }];
+  if (fault.repo !== undefined) entries.push({ key: 2, value: fault.repo });
+  if (fault.path !== undefined) entries.push({ key: 3, value: fault.path });
+  if (fault.opTrace !== undefined) entries.push({ key: 4, value: fault.opTrace });
+  if (fault.rowIndex !== undefined) entries.push({ key: 5, value: fault.rowIndex });
+  if (fault.column !== undefined) entries.push({ key: 6, value: fault.column });
+  if (fault.iterationIndex !== undefined) entries.push({ key: 7, value: fault.iterationIndex });
+  if (fault.grammarMember !== undefined) entries.push({ key: 8, value: fault.grammarMember });
+  if (fault.numericLimit !== undefined) entries.push({ key: 9, value: fault.numericLimit });
+  if (fault.faults !== undefined) entries.push({ key: 10, value: fault.faults.map(faultWireValue) });
+  return { entries };
+}
+
 /** The grant union as the generic numeric-keyed wire map it encodes to. */
 function grantUnionWireValue(value: SubscriptionResultValue): WireMap {
   if (value.tag === 9) {
@@ -136,7 +151,7 @@ function grantUnionWireValue(value: SubscriptionResultValue): WireMap {
       { key: 1, value: grant.sourcesCount },
     ];
     if (grant.sub !== undefined) entries.push({ key: 2, value: grant.sub });
-    if (grant.error !== undefined) entries.push({ key: 3, value: grant.error });
+    if (grant.error !== undefined) entries.push({ key: 3, value: faultWireValue(grant.error) });
     return { entries };
   }
   return {

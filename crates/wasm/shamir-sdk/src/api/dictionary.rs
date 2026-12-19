@@ -10,11 +10,11 @@
 use crate::error::{Error, Result};
 use crate::host_imports;
 use crate::Value;
-use shamir_query_builder::dict::{
+use shamir_query_builder::shamir_query_types as sqt;
+use shamir_query_builder::write::{
     guest_fault_kind, named_row, DictError, DictionarySnapshot, FieldNames, GuestFaultKind,
     LocalFieldDictionary, SlotLabels,
 };
-use shamir_query_builder::shamir_query_types as sqt;
 use shamir_query_builder::BatchResponse;
 use sqt::read::{OpSlot, QueryRecord, ScopeTable};
 use sqt::wire::codec::wire_decode;
