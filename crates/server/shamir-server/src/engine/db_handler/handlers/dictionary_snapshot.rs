@@ -25,6 +25,7 @@ use std::sync::Arc;
 
 use shamir_connect::common::wire::RepoDictionarySnapshot;
 use shamir_db::access::{Action, Actor, ResourcePath};
+use shamir_db::engine::db_instance::db_instance::DbInstance;
 use shamir_db::ShamirDb;
 use shamir_transport_tcp::MAX_FRAME_SIZE_DEFAULT;
 
@@ -155,7 +156,7 @@ impl DictionarySnapshotService {
     /// the caller omits the repo (client falls back to op 60).
     async fn repo_snapshot(
         &self,
-        db: &shamir_db::engine::db_instance::DbInstance,
+        db: &DbInstance,
         database: &str,
         repo: &str,
     ) -> Option<RepoDictionarySnapshot> {
