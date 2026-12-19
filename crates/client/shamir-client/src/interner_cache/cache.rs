@@ -176,11 +176,11 @@ impl FieldMap {
     /// scope). Off the hot path — a full O(N) lock-free scan; intentionally
     /// avoids `scc` cardinality helpers. Sorted by id for stable output.
     pub fn entries(&self) -> Vec<(u64, String)> {
-        let mut out: Vec<(u64, String)> = self
-            .id_to_name
-            .iter()
-            .map(|(id, name)| (*id, name.clone()))
-            .collect();
+        let mut out: Vec<(u64, String)> = Vec::new();
+        self.id_to_name.iter_sync(|id, name| {
+            out.push((*id, name.clone()));
+            true
+        });
         out.sort_by_key(|(id, _)| *id);
         out
     }

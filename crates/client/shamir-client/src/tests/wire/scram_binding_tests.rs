@@ -398,6 +398,7 @@ where
         server_query_version: SERVER_QUERY_VERSION,
         rotation_in_progress: None,
         kdf_upgrade_required: None,
+        dictionaries: Vec::new(),
     };
     write_frame(
         writer,

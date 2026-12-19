@@ -43,9 +43,9 @@ where
 
 /// Admin/DDL success replies are now `QueryRecord::Result(DVal::Array(values
 /// in declaration order), None)` — keys are dropped on the numeric wire.
-fn admin_dvals(rec: &QueryRecord) -> Option<&[DVal]> {
+fn admin_dvals(rec: &QueryRecord) -> &[DVal] {
     match rec {
-        QueryRecord::Result(DVal::Array(values), None) => Some(values),
+        QueryRecord::Result(DVal::Array(values), None) => values,
         other => panic!("expected admin result array, got {other:?}"),
     }
 }

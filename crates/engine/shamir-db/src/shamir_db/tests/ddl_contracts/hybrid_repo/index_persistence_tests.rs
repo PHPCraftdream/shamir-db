@@ -376,7 +376,7 @@ async fn hybrid_repo_index_stays_usable_across_two_restarts() {
             t["db_name"] == "appdb" && t["repo_name"] == "hyrepo" && t["table_name"] == "items"
         })
         .expect("items catalogue row must survive the second restart");
-    let schema_str = format!("{}", items.get("schema").expect("schema section present"));
+    let schema_str = format!("{:?}", items.get("schema").expect("schema section present"));
     assert_eq!(
         schema_str.matches("name_idx").count(),
         1,

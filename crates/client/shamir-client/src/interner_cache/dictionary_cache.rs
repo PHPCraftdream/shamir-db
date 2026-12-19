@@ -82,7 +82,7 @@ impl DictionaryCache {
             // either the previous dictionary or the complete new one.
             if let Err((_occupied_key, entry)) = self.entries.insert_sync(key.clone(), entry) {
                 self.entries
-                    .update_sync(&key, move |slot: &mut RepoEntry| {
+                    .update_sync(&key, move |_, slot: &mut RepoEntry| {
                         *slot = entry;
                     })
                     .ok();

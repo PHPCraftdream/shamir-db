@@ -68,15 +68,15 @@ fn dval_to_qv(value: &DVal) -> QueryValue {
         DVal::Null => QueryValue::Null,
         DVal::Bool(b) => QueryValue::Bool(*b),
         DVal::Int(i) => QueryValue::Int(*i),
-        DVal::Uint(u) => QueryValue::Uint(*u),
-        DVal::Float(f) => QueryValue::Float(*f),
-        DVal::Binary(b) => QueryValue::Binary(b.clone()),
+        DVal::Uint(u) => QueryValue::Int(i64::try_from(*u).expect("admin reply counters fit i64")),
+        DVal::Float(f) => QueryValue::F64(*f),
+        DVal::Binary(b) => QueryValue::Bin(b.clone()),
         DVal::String(s) => QueryValue::Str(s.clone()),
         DVal::Array(items) => QueryValue::List(items.iter().map(dval_to_qv).collect()),
         DVal::Map(entries) => {
             let mut map = crate::types::common::new_map();
             for (k, v) in entries.iter() {
-                map.insert(k.clone(), dval_to_qv(v));
+                map.insert(k.get().to_string(), dval_to_qv(v));
             }
             QueryValue::Map(map)
         }

@@ -181,7 +181,7 @@ async fn hybrid_repo_config_survives_restart_but_data_is_ephemeral() {
         })
         .expect("items catalogue row must survive restart");
     let schema = items.get("schema").expect("schema section present");
-    let schema_str = format!("{schema}");
+    let schema_str = format!("{schema:?}");
     assert!(
         schema_str.contains("name_idx"),
         "name_idx must survive restart (hybrid mirrors __info__ durably), got: {schema_str}"

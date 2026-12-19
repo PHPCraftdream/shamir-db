@@ -1,5 +1,5 @@
 use serde::de::IgnoredAny;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use crate::connection::wire::AuthOk;
 
@@ -120,25 +120,6 @@ struct ClientAuthOk {
     pub dictionaries: Vec<shamir_connect::common::wire::RepoDictionarySnapshot>,
 }
 
-#[derive(Serialize)]
-struct LegacyAuthOk<'a> {
-    #[serde(with = "serde_bytes")]
-    server_signature: &'a [u8],
-    #[serde(with = "serde_bytes")]
-    server_pub_key: &'a [u8],
-    #[serde(with = "serde_bytes")]
-    identity_sig: &'a [u8],
-    #[serde(with = "serde_bytes")]
-    session_id: &'a [u8],
-    expires_at_ns: u64,
-    #[serde(with = "serde_bytes")]
-    resumption_ticket: &'a [u8],
-    resumption_expires_at_ns: u64,
-    server_query_version: u8,
-    #[serde(default)]
-    pub dictionaries: Vec<shamir_connect::common::wire::RepoDictionarySnapshot>,
-}
-
 fn auth_ok(
     rotation: Option<shamir_connect::common::wire::RotationInProgressWire>,
     kdf: Option<bool>,
@@ -159,24 +140,14 @@ fn auth_ok(
 }
 
 #[test]
-fn no_hints_appends_empty_dictionaries_ninth_field() {
+fn no_hints_emit_nil_hint_slots_and_empty_dictionaries() {
     let value = auth_ok(None, None);
     let encoded = rmp_serde::to_vec(&value).expect("encode auth_ok");
-    let legacy = LegacyAuthOk {
-        server_signature: &value.server_signature,
-        server_pub_key: &value.server_pub_key,
-        identity_sig: &value.identity_sig,
-        session_id: &value.session_id,
-        expires_at_ns: value.expires_at_ns,
-        resumption_ticket: &value.resumption_ticket,
-        resumption_expires_at_ns: value.resumption_expires_at_ns,
-        server_query_version: value.server_query_version,
-        dictionaries: value.dictionaries.clone(),
-    };
     let slots: Vec<IgnoredAny> = rmp_serde::from_slice(&encoded).expect("decode array");
-    assert_eq!(slots.len(), 9);
+    assert_eq!(slots.len(), 11);
     assert!(value.dictionaries.is_empty());
-    assert_eq!(encoded, rmp_serde::to_vec(&legacy).expect("encode legacy"));
+    // nil rotation hint, nil kdf hint, empty dictionaries array.
+    assert_eq!(&encoded[encoded.len() - 3..], &[0xc0, 0xc0, 0x90]);
 }
 
 #[test]
