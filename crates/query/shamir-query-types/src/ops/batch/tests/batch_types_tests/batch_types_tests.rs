@@ -1,6 +1,5 @@
 use shamir_collections::TMap;
 use shamir_types::mpack;
-use shamir_types::types::value::QueryValue;
 
 use crate::admin::{
     AccessTreeOp, AddGroupMemberOp, ChgrpOp, ChmodOp, ChownOp, CommitMigrationOp, CreateGroupOp,
@@ -16,28 +15,26 @@ use crate::read::{BindingSlot, OpSlot, ReadQuery};
 use crate::wire::codec::{wire_decode, wire_encode};
 
 /// Serialize through the numeric wire codec, then decode the raw map into
-/// a `QueryValue` whose integer keys surface as decimal text.
-fn numeric_qv<T: serde::Serialize>(v: &T) -> QueryValue {
+/// an `rmpv::Value` whose integer keys stay integers.
+fn numeric_qv<T: serde::Serialize>(v: &T) -> rmpv::Value {
     let bytes = wire_encode(v).unwrap();
-    rmp_serde::from_slice(&bytes).unwrap()
+    rmpv::decode::read_value(&mut std::io::Cursor::new(&bytes)).unwrap()
 }
 
 /// Look up one numeric map member by its unsigned integer key; numeric
-/// wire maps are never string-keyed `QueryValue`s.
-fn numeric_member(qv: &QueryValue, member: u64) -> Option<&QueryValue> {
+/// wire maps are integer-keyed `rmpv::Value`s.
+fn numeric_member(qv: &rmpv::Value, member: u64) -> Option<&rmpv::Value> {
     match qv {
-        // A numeric wire map decoded into `QueryValue` carries its integer
-        // keys as their decimal text.
-        QueryValue::Map(map) => map
-            .iter()
-            .find_map(|(key, value)| (key.parse::<u64>() == Ok(member)).then_some(value)),
+        rmpv::Value::Map(map) => map.iter().find_map(|(key, value)| {
+            matches!(key, rmpv::Value::Integer(i) if i.as_u64() == Some(member)).then_some(value)
+        }),
         _ => None,
     }
 }
 
 /// Named mode is retired: a named-form `BatchRequest` payload must refuse
 /// to decode (`BatchRequest`'s decoder requires numeric wire mode).
-fn assert_named_batch_request_refused(qv: QueryValue) {
+fn assert_named_batch_request_refused(qv: rmpv::Value) {
     let bytes = rmp_serde::to_vec_named(&qv).unwrap();
     let decoded = rmp_serde::from_slice::<BatchRequest>(&bytes);
     assert!(decoded.is_err(), "named-form BatchRequest must refuse");

@@ -144,9 +144,8 @@ async fn setup() -> Resolver {
         seed.scopes([wire_scope.clone()]);
         seed.build()
     };
-    run(&request, &resolver, &ExecScope::root(&request.limits))
-        .await
-        .unwrap();
+    let scope = ExecScope::root(&request.limits).with_scopes(request.scopes.clone());
+    run(&request, &resolver, &scope).await.unwrap();
     resolver
 }
 
@@ -164,9 +163,8 @@ async fn add_second_row(resolver: &Resolver) {
         seed.scopes([wire_scope.clone()]);
         seed.build()
     };
-    run(&request, resolver, &ExecScope::root(&request.limits))
-        .await
-        .unwrap();
+    let scope = ExecScope::root(&request.limits).with_scopes(request.scopes.clone());
+    run(&request, resolver, &scope).await.unwrap();
 }
 
 fn request(
@@ -223,7 +221,8 @@ async fn three_sinks_stop_at_first_row_and_opt_out_is_unchanged() {
         Query::from("rows").count_total(true),
     ] {
         let request = request(query, 1024, &dict, wire_scope.clone());
-        let scope = ExecScope::root_with_result_size(&request.limits, true);
+        let scope = ExecScope::root_with_result_size(&request.limits, true)
+            .with_scopes(request.scopes.clone());
         assert_eq!(
             run(&request, &resolver, &scope).await.unwrap_err(),
             BatchError::LimitExceeded {
@@ -233,7 +232,7 @@ async fn three_sinks_stop_at_first_row_and_opt_out_is_unchanged() {
             },
         );
         assert_eq!(scope.bytes(), stop_charge);
-        let off = ExecScope::root(&request.limits);
+        let off = ExecScope::root(&request.limits).with_scopes(request.scopes.clone());
         let response = run(&request, &resolver, &off).await.unwrap();
         let records = &response.results[&OpSlot(0)].records;
         assert_eq!(records.len(), 2);
@@ -316,7 +315,8 @@ async fn select_nested_batch_and_foreach_have_exact_composed_totals() {
         (nested_request, "n", OpSlot(0), nested_total),
         (loop_request, "loop", OpSlot(1), loop_total),
     ] {
-        let scope = ExecScope::root_with_result_size(&request.limits, true);
+        let scope = ExecScope::root_with_result_size(&request.limits, true)
+            .with_scopes(request.scopes.clone());
         let response = run(&request, &resolver, &scope).await.unwrap();
         let result = &response.results[&slot];
         if alias == "loop" {
@@ -366,7 +366,8 @@ async fn grouped_raw_input_stops_before_aggregate_materialization() {
         &dict,
         wire_scope.clone(),
     );
-    let scope = ExecScope::root_with_result_size(&request.limits, true);
+    let scope =
+        ExecScope::root_with_result_size(&request.limits, true).with_scopes(request.scopes.clone());
     assert_eq!(
         run(&request, &resolver, &scope).await.unwrap_err(),
         BatchError::LimitExceeded {
