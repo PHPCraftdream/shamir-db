@@ -16,9 +16,8 @@
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 
-import type { ShamirClient } from '../../index.js';
-import { Query, write } from '../../index.js';
-import type { WireValue } from '../../types/write/write.js';
+import type { ShamirClient, WireValue } from '../../index.js';
+import { Batch, Query, write } from '../../index.js';
 import {
   SERVER_BIN,
   SERVER_AVAILABLE,
@@ -63,7 +62,7 @@ describe.skipIf(!SERVER_AVAILABLE)(
       try {
         client = await connectAdmin(HOST, server.port);
       } catch (e) {
-        console.error('[e2e-interner] connection failed. Server logs:'+\n+server.logs());
+        console.error('[e2e-interner] connection failed. Server logs:\n' + server.logs());
         throw e;
       }
     }, 60_000);
@@ -163,7 +162,9 @@ describe.skipIf(!SERVER_AVAILABLE)(
 
       // A subsequent read execute must keep the delivered watermark from
       // regressing (the watermark is the numeric replacement of the epoch).
-      await Query.from('items').execute(client!, db);
+      await Batch.create('read1')
+        .add('q', Query.from('items'))
+        .execute(client!, db);
 
       expect(client!.dictionaries.watermarkOf(db, 'main')).toBeGreaterThanOrEqual(
         watermarkBefore!,
@@ -209,7 +210,8 @@ describe('e2e-interner.test skip reason', () => {
       expect(true).toBe(true);
     } else {
       console.warn(
-        '[e2e-interner.test] SKIPPED — server binary not found at:'+\n  +' + SERVER_BIN + 'Run `cargo build --release -p shamir-server` first.'
+        `[e2e-interner.test] SKIPPED — server binary not found at:\n  ${SERVER_BIN}\n` +
+          'Run `cargo build --release -p shamir-server` first.',
       );
       expect(SERVER_AVAILABLE).toBe(false);
     }

@@ -525,11 +525,11 @@ describe.skipIf(!SERVER_AVAILABLE)(
 
       // At least 'id', 'title', 'score', 'active' should be interned
       for (const name of ['id', 'title', 'score', 'active']) {
-        const fid = fm.getId(name);
+        const fid = fm!.getId(name);
         expect(fid).toBeDefined();
         expect(fid! > 0n).toBe(true);
         // Reverse lookup must match
-        expect(fm.getName(fid!)).toBe(name);
+        expect(fm!.getName(fid!)).toBe(name);
       }
     });
 
