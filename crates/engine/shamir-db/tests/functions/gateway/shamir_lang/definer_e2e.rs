@@ -317,11 +317,11 @@ async fn assert_native_row(db: &ShamirDb, id: i64, label: &str) {
     let rows = &response.results[&OpSlot(0)].records;
     assert_eq!(rows.len(), 1, "native query must find exactly one row");
     assert_eq!(
-        crate::row_field_util::row_get_i64(rows[0], scope.field_id("id")),
+        crate::row_field_util::row_get_i64(&rows[0], scope.field_id("id")),
         Some(id)
     );
     assert_eq!(
-        crate::row_util::row_get_str(rows[0], scope.field_id("label")),
+        crate::row_util::row_get_str(&rows[0], scope.field_id("label")),
         Some(label)
     );
 }

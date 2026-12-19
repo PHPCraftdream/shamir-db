@@ -100,11 +100,11 @@ async fn wasm_function_inserts_and_queries() {
         "independent read should find exactly 1 persisted row"
     );
     assert_eq!(
-        crate::row_field_util::row_get_i64(records[0], scope.field_id("id")),
+        crate::row_field_util::row_get_i64(&records[0], scope.field_id("id")),
         Some(1)
     );
     assert_eq!(
-        crate::row_util::row_get_str(records[0], scope.field_id("name")),
+        crate::row_util::row_get_str(&records[0], scope.field_id("name")),
         Some("neo")
     );
 }
@@ -149,11 +149,11 @@ async fn wasm_function_get_by_key() {
     let records = &resp.results[&OpSlot(0)].records;
     assert_eq!(records.len(), 1);
     assert_eq!(
-        crate::row_field_util::row_get_i64(records[0], scope.field_id("id")),
+        crate::row_field_util::row_get_i64(&records[0], scope.field_id("id")),
         Some(42)
     );
     assert_eq!(
-        crate::row_util::row_get_str(records[0], scope.field_id("name")),
+        crate::row_util::row_get_str(&records[0], scope.field_id("name")),
         Some("trinity")
     );
 }

@@ -155,11 +155,11 @@ async fn unique_violation_rolls_back_prior_transactional_insert() {
     let sink_rows = &response.results[&OpSlot(0)].records;
     assert_eq!(sink_rows.len(), 1, "the pre-existing sink row is unchanged");
     assert_eq!(
-        crate::row_field_util::row_get_i64(sink_rows[0], scope.field_id("id")),
+        crate::row_field_util::row_get_i64(&sink_rows[0], scope.field_id("id")),
         Some(1)
     );
     assert_eq!(
-        crate::row_util::row_get_str(sink_rows[0], scope.field_id("code")),
+        crate::row_util::row_get_str(&sink_rows[0], scope.field_id("code")),
         Some("already-used")
     );
 }
@@ -221,11 +221,11 @@ async fn successful_transactional_execute_commits_every_insert() {
     let sink_rows = &response.results[&OpSlot(0)].records;
     assert_eq!(sink_rows.len(), 1);
     assert_eq!(
-        crate::row_field_util::row_get_i64(sink_rows[0], scope.field_id("id")),
+        crate::row_field_util::row_get_i64(&sink_rows[0], scope.field_id("id")),
         Some(202)
     );
     assert_eq!(
-        crate::row_util::row_get_str(sink_rows[0], scope.field_id("code")),
+        crate::row_util::row_get_str(&sink_rows[0], scope.field_id("code")),
         Some("committed-second")
     );
 }

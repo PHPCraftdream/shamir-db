@@ -164,11 +164,11 @@ async fn all_six_non_null_scalar_reference_kinds_work_through_real_database() {
     let rows = &response.results[&OpSlot(0)].records;
     assert_eq!(rows.len(), 1, "native verification finds the dependent row");
     assert_eq!(
-        crate::row_util::row_get_str(rows[0], verify_scope.field_id("text_value")),
+        crate::row_util::row_get_str(&rows[0], verify_scope.field_id("text_value")),
         Some("scalar-string")
     );
     assert_eq!(
-        crate::row_field_util::row_get_bool(rows[0], verify_scope.field_id("bool_value")),
+        crate::row_field_util::row_get_bool(&rows[0], verify_scope.field_id("bool_value")),
         Some(true)
     );
     assert_eq!(
@@ -180,11 +180,11 @@ async fn all_six_non_null_scalar_reference_kinds_work_through_real_database() {
         Some(&DVal::Float(6.25))
     );
     assert_eq!(
-        crate::row_field_util::row_get_i64(rows[0], verify_scope.field_id("i32_value")),
+        crate::row_field_util::row_get_i64(&rows[0], verify_scope.field_id("i32_value")),
         Some(2_147_483_647)
     );
     assert_eq!(
-        crate::row_field_util::row_get_i64(rows[0], verify_scope.field_id("i64_value")),
+        crate::row_field_util::row_get_i64(&rows[0], verify_scope.field_id("i64_value")),
         Some(9_007_199_254_740_993)
     );
     assert!(native_exists(&db, "sink_rows", 2).await);

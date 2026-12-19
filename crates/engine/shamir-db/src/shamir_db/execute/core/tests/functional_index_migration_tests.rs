@@ -374,7 +374,7 @@ async fn query_computed(
 /// Read a string field from a numeric wire row by field id. `Full` rows
 /// carry a `DVal` map keyed by `FieldId`; other row kinds carry no field
 /// to address.
-fn row_field_str(rec: &QueryRecord, scope: &RepoScope, field: &str) -> Option<&str> {
+fn row_field_str<'a>(rec: &'a QueryRecord, scope: &RepoScope, field: &str) -> Option<&'a str> {
     match rec {
         QueryRecord::Full(DVal::Map(fields), _) => {
             let id = scope.resolver.field(field).ok()?;

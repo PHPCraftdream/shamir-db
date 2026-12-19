@@ -867,12 +867,12 @@ async fn phase2_call_result_as_read_filter_ref() {
         q_result.records
     );
     assert_eq!(
-        crate::row_field_util::row_get_i64(q_result.records[0], scope.field_id("id")),
+        crate::row_field_util::row_get_i64(&q_result.records[0], scope.field_id("id")),
         Some(5),
         "matched row must have id=5"
     );
     assert_eq!(
-        crate::row_util::row_get_str(q_result.records[0], scope.field_id("name")),
+        crate::row_util::row_get_str(&q_result.records[0], scope.field_id("name")),
         Some("delta"),
         "matched row must be 'delta'"
     );
