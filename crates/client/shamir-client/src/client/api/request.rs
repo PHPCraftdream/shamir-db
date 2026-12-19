@@ -355,12 +355,11 @@ impl Client {
 
     /// Execute a [`BatchRequest`] against the named database.
     ///
-    /// Ambient interner epoch-delta sync (Stage 5-wire Part A): before sending,
-    /// the client advertises its per-repo interner epoch for every distinct
-    /// repo the batch targets (so the server can attach a delta); after the
-    /// response, any `interner_delta` entries are merged into the cache
-    /// (`insert_entry` + `set_epoch` CAS-max). This is transparent — a
-    /// backward-compatible server leaves `interner_delta` empty → no-op.
+    /// §B3: the ambient interner epoch-delta channel is tombstoned on the
+    /// numeric wire — the client neither advertises `interner_epochs`
+    /// (BatchRequest.11) nor merges `interner_delta` (BatchResponse.6);
+    /// interner ids reach the cache only through the explicit
+    /// dump/refresh/touch operations.
     pub async fn execute(
         &self,
         db: &str,

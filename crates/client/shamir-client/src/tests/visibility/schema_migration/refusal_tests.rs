@@ -28,7 +28,7 @@ use shamir_query_types::wire::DbResponse;
 async fn scripted_status_peer(
     mut server_writer: impl tokio::io::AsyncWrite + Unpin,
     mut server_reader: impl tokio::io::AsyncRead + Unpin,
-    payload: shamir_types::types::value::QueryValue,
+    payload: shamir_query_types::read::TypedReplyDto,
 ) {
     let (rid, request) = bound(read_request(&mut server_reader))
         .await

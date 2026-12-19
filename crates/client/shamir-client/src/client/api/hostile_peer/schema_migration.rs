@@ -12,7 +12,6 @@
 //! `expected Batch response`.
 
 use shamir_connect::common::envelope::ResponseEnvelope;
-use shamir_query_types::admin::types::schema_migration::SchemaMigrationStatusResult;
 use shamir_query_types::batch::BatchResponse;
 use shamir_query_types::read::{OpSlot, QueryRecord, QueryResult, TypedReplyDto};
 use shamir_query_types::wire::preflight::BodyCodec;
@@ -24,8 +23,8 @@ use crate::client::{AuthKind, LifecycleHooks};
 use crate::error::ClientError;
 use crate::schema_migration::ApplicationMigrationSet;
 use crate::tests::schema_migration::harness::{
-    admin_batch_response, bound, head_value, in_flight_value, is_status, migration_set,
-    read_request, respond, single_admin_op, target, with_in_flight, DB,
+    bound, head_value, in_flight_value, is_status, migration_set, read_request, respond,
+    single_admin_op, target, typed_batch_response, with_in_flight, DB,
 };
 
 const ALIAS: &str = "application_schema_status";
@@ -34,33 +33,8 @@ const HEAD_ID: &str = "mig-a";
 const HOSTILE_CHECKSUM: [u8; 32] = [7; 32];
 
 /// Build the numeric typed status reply that `client_on` negotiates.
-/// Parsing the server-shaped payload through the DTO preserves the same
-/// shape and values that the numeric reply slot carries on the wire.
-fn typed_batch_with(slot: OpSlot, payload: QueryValue) -> DbResponse {
-    let bytes = rmp_serde::to_vec_named(&payload).expect("encode status fixture");
-    let status: SchemaMigrationStatusResult =
-        rmp_serde::from_slice(&bytes).expect("decode status fixture DTO");
-    let mut results = shamir_collections::new_map();
-    results.insert(
-        slot,
-        QueryResult {
-            records: vec![QueryRecord::TypedReply(Box::new(
-                TypedReplyDto::SchemaMigrationStatusResult(status),
-            ))],
-            ..QueryResult::default()
-        },
-    );
-    DbResponse::Batch {
-        response: BatchResponse {
-            id: 0,
-            results,
-            execution_plan: Vec::new(),
-            edge_provenance: shamir_collections::new_map(),
-            execution_time_us: 0,
-            transaction: None,
-            interner_delta: shamir_collections::new_map(),
-        },
-    }
+fn typed_batch_with(slot: OpSlot, reply: TypedReplyDto) -> DbResponse {
+    typed_batch_response(slot, reply)
 }
 
 /// Drives one full `Client::status` exchange against a scripted duplex
@@ -112,6 +86,31 @@ async fn scripted_status_with_codec(
     result
 }
 
+/// A `BatchResponse` in the legacy NAMED admin convention: one generic
+/// `Direct` record under `slot` (the named body decode path re-encodes the
+/// buffered value into the typed DTO).
+fn named_direct_batch(slot: OpSlot, payload: QueryValue) -> DbResponse {
+    let mut results = shamir_collections::new_map();
+    results.insert(
+        slot,
+        QueryResult {
+            records: vec![QueryRecord::Direct(payload)],
+            ..QueryResult::default()
+        },
+    );
+    DbResponse::Batch {
+        response: BatchResponse {
+            id: 0,
+            results,
+            execution_plan: Vec::new(),
+            edge_provenance: shamir_collections::new_map(),
+            execution_time_us: 0,
+            transaction: None,
+            interner_delta: shamir_collections::new_map(),
+        },
+    }
+}
+
 fn single_migration_set() -> ApplicationMigrationSet {
     migration_set(&[HEAD_ID])
 }
@@ -159,7 +158,10 @@ async fn in_flight_reason_surfaces_at_the_caller() {
         .await
         .expect("in-doubt status decodes");
     let flight = status.in_flight.expect("unresolved event must surface");
-    assert_eq!(flight.in_doubt_reason.as_deref(), Some("fence_lost"));
+    // The typed wire carries no prose evidence: the in-doubt marker is the
+    // typed INTERNAL fault, rendered through the shared §15 prose renderer
+    // as its stable code label.
+    assert_eq!(flight.in_doubt_reason.as_deref(), Some("internal"));
     assert_eq!(flight.migration_id, "mig-b");
 }
 
@@ -167,8 +169,8 @@ fn expect_protocol_at_caller(case: &str, err: crate::MigrationError) -> String {
     match err {
         crate::MigrationError::Client(ClientError::Protocol(message)) => {
             assert!(
-                message.starts_with("op slot 0 (") && message.contains(ALIAS),
-                "case={case} refusal must name the op slot and local alias, got: {message}"
+                message.contains(ALIAS),
+                "case={case} refusal must name the local alias, got: {message}"
             );
             message
         }
@@ -198,7 +200,7 @@ async fn missing_alias_is_typed_refusal_carrying_the_alias() {
     let message = expect_protocol_at_caller("missing_alias", err);
     assert_eq!(
         message,
-        "op slot for application_schema_status result missing from batch response"
+        "result for op slot 0 (application_schema_status) missing from batch response"
     );
 }
 
@@ -217,7 +219,7 @@ async fn empty_records_are_typed_refusal() {
     let message = expect_protocol_at_caller("empty_records", err);
     assert_eq!(
         message,
-        "op slot 0 (application_schema_status) result carries no payload record"
+        "application_schema_status result carries no payload record"
     );
 }
 
@@ -245,12 +247,12 @@ async fn non_direct_record_is_typed_refusal() {
 
 #[tokio::test]
 async fn non_map_direct_record_is_typed_refusal() {
+    // The NAMED legacy convention carries a `QueryRecord::Direct` payload;
+    // a non-map payload there must fail the DTO decode CLOSED.
     let set = single_migration_set();
     let err = scripted_status_with_codec(
         &set,
-        DbResponse::Batch {
-            response: admin_batch_response(OpSlot(0), QueryValue::Int(1)),
-        },
+        named_direct_batch(OpSlot(0), QueryValue::Int(1)),
         BodyCodec::Named,
     )
     .await
@@ -264,8 +266,8 @@ async fn non_map_direct_record_is_typed_refusal() {
 
 #[tokio::test]
 async fn wrong_typed_shape_is_typed_refusal_and_repeatable() {
-    // A status record with an invalid field type is encoded at numeric
-    // typed reply ID 7 to exercise the DTO decode failure.
+    // A named direct record with an invalid field type exercises the DTO
+    // decode failure.
     let set = single_migration_set();
     let mut map = shamir_collections::new_map();
     map.insert(
@@ -274,9 +276,7 @@ async fn wrong_typed_shape_is_typed_refusal_and_repeatable() {
     );
     let first = scripted_status_with_codec(
         &set,
-        DbResponse::Batch {
-            response: admin_batch_response(OpSlot(0), QueryValue::Map(map.clone())),
-        },
+        named_direct_batch(OpSlot(0), QueryValue::Map(map.clone())),
         BodyCodec::Named,
     )
     .await
@@ -284,9 +284,7 @@ async fn wrong_typed_shape_is_typed_refusal_and_repeatable() {
     let message = expect_protocol_at_caller("wrong_shape", first);
     let second = scripted_status_with_codec(
         &set,
-        DbResponse::Batch {
-            response: admin_batch_response(OpSlot(0), QueryValue::Map(map)),
-        },
+        named_direct_batch(OpSlot(0), QueryValue::Map(map)),
         BodyCodec::Named,
     )
     .await
@@ -302,10 +300,12 @@ async fn dropped_checksum_entry_decodes_as_none_checksum_at_caller() {
     // (a changed decoded value, not a refusal).
     let set = single_migration_set();
     let mut stripped = head_value(HEAD_ID, 1, set.checksums()[0]);
-    let QueryValue::Map(ref mut map) = stripped else {
-        panic!("fixture is a map")
+    // Stripping the optional member is expressed on the TYPED DTO: an
+    // absent `last_applied_checksum` is exactly the `None` decode.
+    let TypedReplyDto::SchemaMigrationStatusResult(ref mut status) = stripped else {
+        panic!("head fixture is a typed status reply")
     };
-    map.shift_remove("last_applied_checksum");
+    status.last_applied_checksum = None;
     let status = scripted_status(&set, typed_batch_with(OpSlot(0), stripped))
         .await
         .expect("the checksum is optional");
