@@ -63,7 +63,32 @@ pub fn fault_code(code: &str) -> WireFaultCode {
         | "query"
         | "online_backup_follower_read_only"
         | "schema_migration_follower_read_only"
-        | "online_export_invalid_form" => WireFaultCode::InvalidRequest,
+        | "online_export_invalid_form"
+        // Explicit folds for the remaining classified refusals so NO
+        // classified code silently lands on the catch-all: budget / limit /
+        // pagination / timeout families share `Validation` (a caller-shape
+        // refusal); the not-supported family shares
+        // `UnsupportedOperation`. Each keeps its DISTINCT legacy label —
+        // the numeric namespace has no per-limit codes, so the fold is the
+        // namespace's contract, never a silent `Internal`.
+        | "pagination_too_large"
+        | "work_budget_exceeded"
+        | "nesting_too_deep"
+        | "too_many_iterations"
+        | "limits"
+        | "timeout"
+        | "lock_timeout"
+        | "cursor_expired"
+        | "cursor_limit_exceeded"
+        | "cursor_page_too_large"
+        | "invalid_page_size"
+        | "as_of_visibility_timeout" => WireFaultCode::Validation,
+        "tx_cross_repo_not_supported"
+        | "cursor_temporal_not_supported"
+        | "cursor_with_version_not_supported" => WireFaultCode::UnsupportedOperation,
+        // Genuinely unknown classifications stay a visible client refusal
+        // (`InvalidRequest`), never `Internal` — a wrong-shape reply must
+        // not masquerade as a server defect.
         _ => WireFaultCode::InvalidRequest,
     }
 }
@@ -141,11 +166,25 @@ fn decode_member_hint(message: &str) -> Option<u64> {
 /// fault member 8 (`grammar_member`).
 pub fn db_error_response(code: impl Into<String>, message: impl std::fmt::Display) -> DbResponse {
     let message = message.to_string();
+    let legacy_code = code.into();
     let grammar_member = decode_member_hint(&message);
+    let fault_code = fault_code(&legacy_code);
+    // CI-diagnosability without free text on the wire: every refusal logs
+    // its classification, the refused member (when the decoder named one)
+    // and the server-owned cause here, at warn, so a bare
+    // `WireFault { code, .. }` on the client always has a matching line in
+    // the server log.
+    tracing::warn!(
+        code = %legacy_code,
+        fault = fault_code.label(),
+        member = grammar_member,
+        cause = %message,
+        "request refused; classified as a wire fault",
+    );
     DbResponse::Error {
         fault: Box::new(WireFault {
             grammar_member,
-            ..WireFault::code(fault_code(&code.into()))
+            ..WireFault::code(fault_code)
         }),
     }
 }

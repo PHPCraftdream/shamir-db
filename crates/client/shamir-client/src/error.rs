@@ -3,6 +3,7 @@ use std::sync::Arc;
 use serde::de::DeserializeOwned;
 
 use shamir_query_types::wire::preflight::ReplyDecodeError;
+use shamir_query_types::wire::WireFaultCode;
 use thiserror::Error;
 
 /// Maximum scanner depth for generic peer protocols.
@@ -115,10 +116,47 @@ fn scan_repeated(
     Some(offset)
 }
 
+/// One-line prose meaning of each stable fault code. The client-side
+/// rendering never relies on server text, so every code names itself in
+/// words here; the message is NEVER empty even when no structured member
+/// is present.
+fn code_words(code: WireFaultCode) -> &'static str {
+    match code {
+        WireFaultCode::InvalidRequest => "the request was refused as invalid",
+        WireFaultCode::UnknownFieldId => "the request named a field id this database does not know",
+        WireFaultCode::DictionaryMismatch => "the wire dictionary does not match the server's",
+        WireFaultCode::AccessDenied => "the caller is not allowed to perform this operation",
+        WireFaultCode::InternerQuotaExceeded => "the interner quota was exceeded",
+        WireFaultCode::BadSlot => "an operation slot is malformed or out of range",
+        WireFaultCode::Validation => "a limit, timeout or validation rule refused the request",
+        WireFaultCode::UniqueViolation => "a uniqueness constraint was violated",
+        WireFaultCode::FkViolation => "a foreign-key constraint was violated",
+        WireFaultCode::UnsupportedOperation => "the requested operation is not supported here",
+        WireFaultCode::Internal => "an internal server error occurred",
+        WireFaultCode::ConflictingBinding => "a parameter binding conflicts with another",
+        WireFaultCode::MissingBinding => "a required parameter binding is missing",
+        WireFaultCode::AmbiguousOutput => "an output name is ambiguous",
+        WireFaultCode::WalDurability => "the write-ahead log could not confirm durability",
+        WireFaultCode::TxConflict => "the transaction conflicted with concurrent work",
+        WireFaultCode::VersionConflict => "an optimistic version check conflicted",
+        WireFaultCode::WalRequiresReopen => "the repository must be reopened after a WAL event",
+        WireFaultCode::WalOutcomeUnknown => "the commit outcome is unknown; reopen to resolve",
+        WireFaultCode::WalRetentionExceeded => "the WAL retention limit was exceeded",
+        WireFaultCode::CommitAdmissionRefused => "the commit was refused by admission control",
+        WireFaultCode::Cancelled => "the operation was cancelled",
+        WireFaultCode::MigrationFrozen => "the table is frozen by a schema migration",
+        WireFaultCode::CallInTxNotSupported => "this call is not supported inside a transaction",
+        WireFaultCode::UnboundParam => "a parameter was used without a bound value",
+        WireFaultCode::TxExpired => "the transaction expired",
+        WireFaultCode::SkipAborted => "a conditional skip aborted the operation",
+    }
+}
+
 /// Typed `WireFault` rendering (FK1 §15): the SDK renders prose locally
 /// from the structured fault — no persisted server text travels. Returns
 /// the stable `(code, message)` pair the public `ClientError::Db` shape
-/// has always carried; the numeric code value is unchanged.
+/// has always carried; the numeric code value is unchanged. The message
+/// names the code and every present member; it is never empty.
 pub(crate) fn render_fault(fault: &shamir_query_types::wire::WireFault) -> (String, String) {
     let code = fault.code.label();
     let mut detail = String::new();
@@ -155,7 +193,8 @@ pub(crate) fn render_fault(fault: &shamir_query_types::wire::WireFault) -> (Stri
     if let Some(leaves) = &fault.faults {
         detail.push_str(&format!(" leaves={}", leaves.len()));
     }
-    (code.to_owned(), detail)
+    let message = format!("{} ({}){}", code_words(fault.code), code, detail);
+    (code.to_owned(), message)
 }
 
 fn refuse_decode(reason: &str) -> ClientError {

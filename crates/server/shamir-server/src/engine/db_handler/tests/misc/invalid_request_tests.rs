@@ -488,3 +488,80 @@ fn fault_code_maps_evidenced_labels_to_intended_codes() {
     assert_eq!(fault_code("fk_violation"), WireFaultCode::FkViolation);
     assert_eq!(fault_code("internal_error"), WireFaultCode::Internal);
 }
+
+/// Every classified limit / pagination / timeout label lands on
+/// `Validation` — the namespace has no per-limit codes, so the shared
+/// caller-shape refusal is the contract, never a silent `Internal`.
+#[test]
+fn fault_code_maps_limit_and_timeout_labels_to_validation() {
+    let limits = [
+        "pagination_too_large",
+        "work_budget_exceeded",
+        "nesting_too_deep",
+        "too_many_iterations",
+        "limits",
+        "timeout",
+        "lock_timeout",
+        "cursor_expired",
+        "cursor_limit_exceeded",
+        "cursor_page_too_large",
+        "invalid_page_size",
+        "as_of_visibility_timeout",
+    ];
+    for label in limits {
+        assert_eq!(
+            fault_code(label),
+            WireFaultCode::Validation,
+            "limit refusal {label:?} misclassified"
+        );
+    }
+}
+
+/// Every classified not-supported label lands on `UnsupportedOperation`.
+#[test]
+fn fault_code_maps_not_supported_labels() {
+    for label in [
+        "tx_cross_repo_not_supported",
+        "cursor_temporal_not_supported",
+        "cursor_with_version_not_supported",
+    ] {
+        assert_eq!(
+            fault_code(label),
+            WireFaultCode::UnsupportedOperation,
+            "not-supported refusal {label:?} misclassified"
+        );
+    }
+}
+
+/// Unclassified labels keep the SAFE refusal (`InvalidRequest`): a wrong
+/// classification must never masquerade as a server `Internal` defect.
+#[test]
+fn fault_code_unclassified_labels_stay_invalid_request() {
+    for label in ["query", "totally_unknown_future_code", ""] {
+        assert_eq!(
+            fault_code(label),
+            WireFaultCode::InvalidRequest,
+            "unclassified {label:?} drifted off the safe fold"
+        );
+    }
+}
+
+/// The wire response carries ONLY the numeric code (plus the decoder's
+/// member hint when present); the prose stays local so the client renders
+/// from structure, and the classification table picks the intended code.
+#[test]
+fn db_error_response_carries_numeric_code_and_member_hint() {
+    use crate::db_handler::db_error_response;
+    let DbResponse::Error { fault } = db_error_response("validation", "page too large") else {
+        panic!("expected an Error response");
+    };
+    assert_eq!(fault.code, WireFaultCode::Validation);
+    assert_eq!(fault.grammar_member, None);
+    let DbResponse::Error { fault } =
+        db_error_response("invalid_request", "refused: member 13 malformed")
+    else {
+        panic!("expected an Error response");
+    };
+    assert_eq!(fault.code, WireFaultCode::InvalidRequest);
+    assert_eq!(fault.grammar_member, Some(13));
+}
