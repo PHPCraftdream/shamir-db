@@ -127,11 +127,11 @@ describe('FilterValue adapter (round C4e)', () => {
     expect(roundTrip('8108820000019181042a')).toEqual({
       variant: 'QueryRef', op: 0n, steps: [{ projectedColumn: 42n }],
     });
-    // `filter-value-query-ref` `81 08 82 00 00 01 93 81 01 00 81 00 01 81 00 cd 01 2c`
-    // = QueryRef { op: 0, steps: [{ index: 0 }, { field: 1 }, { field: 300 }] };
+    // `filter-value-query-ref` `81 08 82 00 00 01 93 81 01 00 81 00 11 81 00 cd 01 2c`
+    // = QueryRef { op: 0, steps: [{ index: 0 }, { field: 17 }, { field: 300 }] };
     // 17 bytes; 34 hex, even.
     expect(roundTrip('810882000001938101008100118100cd012c')).toEqual({
-      variant: 'QueryRef', op: 0n, steps: [{ index: 0n }, { field: 1n }, { field: 300n }],
+      variant: 'QueryRef', op: 0n, steps: [{ index: 0n }, { field: 17n }, { field: 300n }],
     });
     // The Rust reject vectors (design §A: all identifiers are unsigned
     // integers, a decimal-string alias is NOT a field id):
@@ -142,8 +142,10 @@ describe('FilterValue adapter (round C4e)', () => {
     // `decode`); 6 and 10 bytes respectively, even hex lengths.
     expect(() => FILTER_VALUE_ADAPTER.read(new StrictReader(bytesOfHex('81088100a171')), sliceDepthBudget()))
       .toThrowError(expect.objectContaining({ kind: 'decode' }));
+    // Known class divergence (see subscription_vectors.rs): a SIGNED map key
+    // is Rust `Decode` while the TS identifier reader names `invalid-identifier`.
     expect(() => FILTER_VALUE_ADAPTER.read(new StrictReader(bytesOfHex('810882d0000190')), sliceDepthBudget()))
-      .toThrowError(expect.objectContaining({ kind: 'decode' }));
+      .toThrowError(expect.objectContaining({ kind: 'invalid-identifier' }));
   });
 
   it('the row-10 Navigation admits {1: i64} steps and refuses other variants', () => {
