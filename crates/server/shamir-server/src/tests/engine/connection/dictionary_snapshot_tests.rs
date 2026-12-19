@@ -30,7 +30,7 @@ use crate::db_handler::DictionarySnapshotService;
 /// Generous per-call bound (hang detector; slow Windows runner).
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// Mirrors `AUTH_REPLY_FRAME_BUDGET_BYTES` (transport post-auth frame cap).
+/// The transport post-auth frame cap (the budget the server passes at auth).
 const LARGE_BUDGET: usize = MAX_FRAME_SIZE_DEFAULT;
 
 fn alice() -> Actor {
@@ -77,7 +77,6 @@ async fn intern(shamir: &ShamirDb, names: &[&str]) -> [u8; 16] {
     for name in names {
         let _ = interner.touch_ind(*name);
     }
-    drop(interner);
     drop(mgr);
     fence.incarnation
 }

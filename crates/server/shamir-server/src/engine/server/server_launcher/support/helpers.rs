@@ -179,8 +179,8 @@ pub(super) fn build_ctx(
     let idle_timeout = shamir_tunables::instance_defaults::CONN_IDLE_TIMEOUT;
     // Dictionary delivery at authorization (field-id-dictionary-delivery §5):
     // every listener context carries the production snapshot reader bound by
-    // the post-auth frame budget (the same transport MAX_FRAME_SIZE_DEFAULT
-    // db_handler's AUTH_REPLY_FRAME_BUDGET_BYTES mirrors). The trait is not
+    // the post-auth frame budget (the transport MAX_FRAME_SIZE_DEFAULT). The
+    // trait is not
     // named here — coercion into the ConnectionContext field type applies.
     let dictionary_provider = DictionarySnapshotService::new(db.clone());
     ConnectionContext::new(

@@ -27,12 +27,6 @@ use shamir_connect::common::wire::RepoDictionarySnapshot;
 use shamir_db::access::{Action, Actor, ResourcePath};
 use shamir_db::engine::db_instance::db_instance::DbInstance;
 use shamir_db::ShamirDb;
-use shamir_transport_tcp::MAX_FRAME_SIZE_DEFAULT;
-
-/// Response frame budget the auth reply is bound by: the transport's
-/// post-auth frame cap (spec §8 `MAX_FRAME_SIZE_DATA`). The snapshot set
-/// of a single authorization must fit inside one `auth_ok` frame.
-pub const AUTH_REPLY_FRAME_BUDGET_BYTES: usize = MAX_FRAME_SIZE_DEFAULT;
 
 /// Fixed MessagePack overhead of one snapshot map outside its entry list
 /// (map header, database/repo strings, Inc BIN16, watermark, complete
@@ -169,7 +163,6 @@ impl DictionarySnapshotService {
         let mgr = repo_handle.repo_interner().await.ok()?;
         let interner = mgr.get().await.ok()?;
         let dictionary = interner.dictionary_snapshot(0).ok()?;
-        drop(interner);
         let mut entries: Vec<(u64, String)> = dictionary
             .entries
             .into_iter()
