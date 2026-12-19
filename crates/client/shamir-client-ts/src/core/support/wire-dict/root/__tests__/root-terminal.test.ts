@@ -137,7 +137,8 @@ const SAMPLES: Readonly<Record<string, Record<string, unknown>>> = {
   'dbresponse-superuser-set': { user: 'bob', on: true },
   'dbresponse-replicator-set': { user: 'carol', on: false },
   'dbresponse-api-user-tokens-revoked': { count: 3 },
-  'dbresponse-error': { code: 'not_found', message: 'no row' },
+  // Numeric round: error payload is the Rust `WireFault` map; vector `810e81000a` pins fault code 10 (`internal`) with every other member skipped, so the named form carries the label alone.
+  'dbresponse-error': { code: 'internal' },
   'dbresponse-tx-opened': { tx_handle: 9, snapshot_version: 10, isolation: 'snapshot' },
   'dbresponse-change-password-challenge': {
     server_nonce_cp: new Uint8Array([1, 2, 3, 4]),
@@ -210,10 +211,7 @@ function terminal(base: string): boolean {
 // Round C4m: +the batch request graph adapter family (mirror of `C4M_ADAPTER_ORACLE_SEEDS` in `c4l-seeds.ts`; member bases resolve through the registry, never the slice selection).
 const ADAPTER_SEEDS: ReadonlySet<string> = new Set(['DurabilityOverride', 'TableRef', 'TransactionInfo', 'RecordId', 'FieldRuleDto', 'QueryRecord', 'BatchResponse', 'SchemaMigrationSubmission', 'SchemaMigrationMetadata', 'SchemaMigrationFunctionDependencies', 'SchemaMigrationOp', 'BatchRequest', 'QueryEntry', 'SubBatchOp', 'ForEachOp', 'BatchOp', 'DeliverMode', 'SubscribeOp']);
 
-// Round C4f: the closed BASE58-MEMBER seed — the only slice struct allowed to
-// carry a `crate::wire::record_id_string` `with` on exactly `RecordId` (the
-// `op_id` member of `DdlOpStatus`). A direct base58 `with` on a ROOT payload
-// member gains no admission: it has no closed seed of its own.
+// Round C4f: the closed BASE58-MEMBER seed — the only slice struct allowed to carry a `crate::wire::record_id_string` `with` on exactly `RecordId` (the `op_id` member of `DdlOpStatus`). A direct base58 `with` on a ROOT payload member gains no admission: it has no closed seed of its own.
 const BASE58_MEMBER_SEEDS: ReadonlySet<string> = new Set(['DdlOpStatus']);
 
 /**
@@ -989,8 +987,9 @@ describe('round C2 terminal payload variants: vectors', () => {
   });
 
   it('a string with a lone surrogate is rejected on encode instead of being silently replaced', () => {
-    expect(() => encodeDbResponse({ kind: 'error', code: '\uD800', message: 'x' })).toThrowError(TypeError);
-    expect(() => encodeDbResponse({ kind: 'error', code: 'ok', message: 'a\uDC00b' })).toThrowError(TypeError);
+    // Numeric round: the error payload is the `WireFault` map, so a lone surrogate never reaches `writeStr` — an unknown fault-code label (or the retired `message` member) is refused as invalid-shape, exactly like Rust's `WireFault::validate` on the serialize path.
+    expect(() => encodeDbResponse({ kind: 'error', code: '\uD800' })).toThrowError(expect.objectContaining({ kind: 'invalid-shape' }));
+    expect(() => encodeDbResponse({ kind: 'error', code: 'ok', message: 'a\uDC00b' })).toThrowError(expect.objectContaining({ kind: 'invalid-shape' }));
   });
 
   it('every root accept vector is handled — the outside list is empty after the C4m execute admission', () => {
