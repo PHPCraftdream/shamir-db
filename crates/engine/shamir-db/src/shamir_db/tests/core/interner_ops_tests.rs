@@ -5,11 +5,10 @@
 use shamir_collections::TFxMap;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
+use shamir_query_types::admin::types::DictionaryReceipt;
+use shamir_query_types::read::receipts::TypedReplyDto;
 use shamir_query_types::read::{OpSlot, QueryRecord};
-use shamir_query_types::write::DVal;
-use shamir_storage::types::Repo;
 use shamir_types::core::interner::InternerQuota;
-use shamir_types::types::value::QueryValue;
 
 use crate::engine::repo::repo_types::BoxRepoFactory;
 use crate::engine::repo::RepoConfig;
@@ -58,55 +57,24 @@ async fn setup_shamir_with_quota(quota: InternerQuota) -> ShamirDb {
     shamir
 }
 
-/// Run a single admin op through the real pipeline, returning the first
-/// result record as a keyed map. Admin success rows are now
-/// `QueryRecord::Result(DVal::Array(values in declaration order), None)`
-/// (keys dropped on the numeric wire), so the caller supplies the handler's
-/// declaration-order key list to restore named access.
-fn dval_to_qv(value: &DVal) -> QueryValue {
-    match value {
-        DVal::Null => QueryValue::Null,
-        DVal::Bool(b) => QueryValue::Bool(*b),
-        DVal::Int(i) => QueryValue::Int(*i),
-        DVal::Uint(u) => QueryValue::Int(i64::try_from(*u).expect("admin reply counters fit i64")),
-        DVal::Float(f) => QueryValue::F64(*f),
-        DVal::Binary(b) => QueryValue::Bin(b.clone()),
-        DVal::String(s) => QueryValue::Str(s.clone()),
-        DVal::Array(items) => QueryValue::List(items.iter().map(dval_to_qv).collect()),
-        DVal::Map(entries) => {
-            let mut map = crate::types::common::new_map();
-            for (k, v) in entries.iter() {
-                map.insert(k.get().to_string(), dval_to_qv(v));
-            }
-            QueryValue::Map(map)
-        }
-    }
-}
-
+/// Run a single admin op through the real pipeline, returning its typed
+/// dictionary receipt (reply record 21).
 async fn run_one(
     shamir: &ShamirDb,
     op: impl shamir_query_builder::batch::IntoBatchOp,
-    keys: &[&str],
-) -> QueryValue {
+) -> DictionaryReceipt {
     let mut b = Batch::new();
     b.id(1);
     b.op("r", op);
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = shamir.execute("testdb", &req).await.unwrap();
-    let QueryRecord::Result(DVal::Array(values), None) = &resp.results[&OpSlot(0)].records[0]
-    else {
-        panic!("expected admin result array");
+    let QueryRecord::TypedReply(reply) = &resp.results[&OpSlot(0)].records[0] else {
+        panic!("expected a typed reply record");
     };
-    assert_eq!(
-        values.len(),
-        keys.len(),
-        "payload arity must match declared keys {keys:?}: {values:?}"
-    );
-    let mut map = crate::types::common::new_map();
-    for (key, value) in keys.iter().zip(values.iter()) {
-        map.insert((*key).to_string(), dval_to_qv(value));
+    match reply.as_ref() {
+        TypedReplyDto::DictionaryReceipt(receipt) => receipt.clone(),
+        other => panic!("expected DictionaryReceipt, got {other:?}"),
     }
-    QueryValue::Map(map)
 }
 
 #[tokio::test]
@@ -359,21 +327,14 @@ async fn rv_types_2eb39dfd_touch_quota_persists_prefix_without_rejected_id() {
 async fn touch_assigns_distinct_ids_and_42_is_not_id_42() {
     let shamir = setup_shamir().await;
 
-    let out = run_one(
-        &shamir,
-        ddl::interner_touch(["age", "name", "42"]),
-        &["interner_touch", "epoch", "mappings"],
-    )
-    .await;
+    let DictionaryReceipt::Touch(t) =
+        run_one(&shamir, ddl::interner_touch(["age", "name", "42"])).await
+    else {
+        panic!("expected a touch receipt");
+    };
+    assert_eq!(t.ids.len(), 3, "expected 3 ids, got {:?}", t.ids);
 
-    // mappings is [["age",id],["name",id],["42",id]]
-    let mappings = out.get("mappings").and_then(|v| v.as_array()).unwrap();
-    assert_eq!(mappings.len(), 3, "expected 3 mappings, got {mappings:?}");
-
-    let ids: Vec<u64> = mappings
-        .iter()
-        .map(|m| m.as_array().unwrap().get(1).unwrap().as_u64().unwrap())
-        .collect();
+    let ids: Vec<u64> = t.ids.clone();
     let mut sorted = ids.clone();
     sorted.sort();
     sorted.dedup();
@@ -383,19 +344,22 @@ async fn touch_assigns_distinct_ids_and_42_is_not_id_42() {
         "ids must be 3 distinct values, got {ids:?}"
     );
 
-    // §9.4: "42" is the STRING "42", not raw id 42.
-    let id_of_42 = mappings
+    let DictionaryReceipt::Dump(d) = run_one(&shamir, ddl::interner_dump()).await else {
+        panic!("expected a dump receipt");
+    };
+    let by_name: TFxMap<String, u64> = d
+        .entries
         .iter()
-        .find(|m| {
-            m.as_array()
-                .and_then(|a| a.first())
-                .and_then(|v| v.as_str())
-                == Some("42")
-        })
-        .map(|m| m.as_array().unwrap().get(1).unwrap().as_u64().unwrap())
-        .expect("must have a mapping for \"42\"");
+        .map(|(id, name)| (name.clone(), *id))
+        .collect();
+
+    assert_eq!(t.ids[0], by_name["age"], "ids must be in request order");
+    assert_eq!(t.ids[1], by_name["name"], "ids must be in request order");
+    assert_eq!(t.ids[2], by_name["42"], "ids must be in request order");
+
+    // §9.4: "42" is the STRING "42", not raw id 42.
     assert_ne!(
-        id_of_42, 42,
+        by_name["42"], 42,
         "§9.4: \"42\" must intern to the interner-assigned id, not raw id 42"
     );
 }
@@ -405,120 +369,76 @@ async fn dump_returns_touched_pairs_and_epoch() {
     let shamir = setup_shamir().await;
 
     // Seed three names.
-    let touch_out = run_one(
-        &shamir,
-        ddl::interner_touch(["age", "name", "42"]),
-        &["interner_touch", "epoch", "mappings"],
-    )
-    .await;
-    let touch_map: TFxMap<String, u64> = touch_out
-        .get("mappings")
-        .and_then(|v| v.as_array())
-        .unwrap()
-        .iter()
-        .map(|m| {
-            let pair = m.as_array().unwrap();
-            (
-                pair.first().unwrap().as_str().unwrap().to_string(),
-                pair.get(1).unwrap().as_u64().unwrap(),
-            )
-        })
-        .collect();
+    let DictionaryReceipt::Touch(t) =
+        run_one(&shamir, ddl::interner_touch(["age", "name", "42"])).await
+    else {
+        panic!("expected a touch receipt");
+    };
+    assert_eq!(t.ids.len(), 3, "ids must be in request order");
 
-    let out = run_one(
-        &shamir,
-        ddl::interner_dump(),
-        &["interner_dump", "epoch", "entries"],
-    )
-    .await;
-    assert_eq!(
-        out.get("interner_dump").and_then(|v| v.as_str()).unwrap(),
-        "main"
-    );
-
-    // entries is [[id,"name"],...]
-    let entries = out.get("entries").and_then(|v| v.as_array()).unwrap();
-    let by_id: TFxMap<u64, String> = entries
+    let DictionaryReceipt::Dump(d) = run_one(&shamir, ddl::interner_dump()).await else {
+        panic!("expected a dump receipt");
+    };
+    assert_eq!(d.entries.len(), 3, "dump must list all 3 entries");
+    for pair in d.entries.windows(2) {
+        assert!(
+            pair[0].0 < pair[1].0,
+            "entries must be strictly ascending by id"
+        );
+    }
+    let by_id: TFxMap<u64, String> = d
+        .entries
         .iter()
-        .map(|e| {
-            let pair = e.as_array().unwrap();
-            (
-                pair.first().unwrap().as_u64().unwrap(),
-                pair.get(1).unwrap().as_str().unwrap().to_string(),
-            )
-        })
+        .map(|(id, name)| (*id, name.clone()))
         .collect();
-    for (name, id) in &touch_map {
+    for (i, name) in ["age", "name", "42"].into_iter().enumerate() {
+        let id = t.ids[i];
         assert_eq!(
-            by_id.get(id).map(String::as_str),
-            Some(name.as_str()),
+            by_id.get(&id).map(String::as_str),
+            Some(name),
             "dump must contain id {id} → {name}"
         );
     }
-    assert_eq!(entries.len(), 3, "dump must list all 3 entries");
 
-    // epoch == the max id present (3 here — ids are 1-based and dense).
-    let epoch = out.get("epoch").and_then(|v| v.as_u64()).unwrap();
-    assert_eq!(epoch, 3, "epoch must be the max id present, got {epoch}");
+    // watermark == the max id present (3 here — ids are 1-based and dense).
+    assert_eq!(
+        d.watermark, 3,
+        "watermark must be the max id present, got {}",
+        d.watermark
+    );
+
+    let repo = shamir
+        .get_db("testdb")
+        .and_then(|db| db.get_repo("main"))
+        .unwrap();
+    let permit = repo.write_domain().admit().await.unwrap();
+    let fence = repo.dictionary_incarnation_admitted(&permit).await.unwrap();
+    assert_eq!(
+        d.incarnation, fence.incarnation,
+        "dump must carry the admitted incarnation"
+    );
 }
 
 #[tokio::test]
 async fn retouch_is_idempotent() {
     let shamir = setup_shamir().await;
 
-    let first = run_one(
-        &shamir,
-        ddl::interner_touch(["age", "name", "42"]),
-        &["interner_touch", "epoch", "mappings"],
-    )
-    .await;
-    let id_age_first = first
-        .get("mappings")
-        .and_then(|v| v.as_array())
-        .unwrap()
-        .iter()
-        .find(|m| {
-            m.as_array()
-                .and_then(|a| a.first())
-                .and_then(|v| v.as_str())
-                == Some("age")
-        })
-        .map(|m| m.as_array().unwrap().get(1).unwrap().as_u64().unwrap())
-        .unwrap();
+    let DictionaryReceipt::Touch(t1) =
+        run_one(&shamir, ddl::interner_touch(["age", "name", "42"])).await
+    else {
+        panic!("expected a touch receipt");
+    };
+    let id_age_first = t1.ids[0];
 
     // Re-touch only "age" — must return the SAME id.
-    let second = run_one(
-        &shamir,
-        ddl::interner_touch(["age"]),
-        &["interner_touch", "epoch", "mappings"],
-    )
-    .await;
-    let id_age_second = second
-        .get("mappings")
-        .and_then(|v| v.as_array())
-        .unwrap()
-        .iter()
-        .find(|m| {
-            m.as_array()
-                .and_then(|a| a.first())
-                .and_then(|v| v.as_str())
-                == Some("age")
-        })
-        .map(|m| m.as_array().unwrap().get(1).unwrap().as_u64().unwrap())
-        .unwrap();
+    let DictionaryReceipt::Touch(t2) = run_one(&shamir, ddl::interner_touch(["age"])).await else {
+        panic!("expected a touch receipt");
+    };
 
     assert_eq!(
-        id_age_first, id_age_second,
-        "idempotent re-touch must return the same id"
-    );
-    // No new id was minted.
-    assert_eq!(
-        second
-            .get("mappings")
-            .and_then(|v| v.as_array())
-            .unwrap()
-            .len(),
-        1
+        t2.ids,
+        vec![id_age_first],
+        "idempotent re-touch must return the same id (exactly one id)"
     );
 }
 
@@ -526,63 +446,48 @@ async fn retouch_is_idempotent() {
 async fn dump_since_returns_only_delta() {
     let shamir = setup_shamir().await;
 
-    // Seed 3 names → epoch 3.
-    let seed = run_one(
-        &shamir,
-        ddl::interner_touch(["age", "name", "42"]),
-        &["interner_touch", "epoch", "mappings"],
-    )
-    .await;
-    let prev_epoch = seed.get("epoch").and_then(|v| v.as_u64()).unwrap();
-    assert_eq!(prev_epoch, 3);
+    // Seed 3 names → watermark 3.
+    let DictionaryReceipt::Touch(_) =
+        run_one(&shamir, ddl::interner_touch(["age", "name", "42"])).await
+    else {
+        panic!("expected a touch receipt");
+    };
+    let DictionaryReceipt::Dump(d1) = run_one(&shamir, ddl::interner_dump()).await else {
+        panic!("expected a dump receipt");
+    };
+    assert_eq!(d1.watermark, 3);
+    assert_eq!(d1.entries.len(), 3);
+    let prev = d1.watermark;
 
-    // Add one more → epoch 4.
-    let more = run_one(
-        &shamir,
-        ddl::interner_touch(["city"]),
-        &["interner_touch", "epoch", "mappings"],
-    )
-    .await;
-    assert_eq!(more.get("epoch").and_then(|v| v.as_u64()).unwrap(), 4);
+    // Add one more → watermark 4.
+    let DictionaryReceipt::Touch(_) = run_one(&shamir, ddl::interner_touch(["city"])).await else {
+        panic!("expected a touch receipt");
+    };
 
-    // Delta dump since the previous epoch must list ONLY "city".
-    let out = run_one(
-        &shamir,
-        ddl::interner_dump().since(prev_epoch),
-        &["interner_dump", "epoch", "entries"],
-    )
-    .await;
-    let entries = out.get("entries").and_then(|v| v.as_array()).unwrap();
-    assert_eq!(entries.len(), 1, "delta dump must list only the new entry");
-    let entry_pair = entries[0].as_array().unwrap();
-    assert_eq!(entry_pair.get(1).unwrap().as_str().unwrap(), "city");
+    // Delta dump since the previous watermark must list ONLY "city".
+    let DictionaryReceipt::Dump(d) = run_one(&shamir, ddl::interner_dump().since(prev)).await
+    else {
+        panic!("expected a dump receipt");
+    };
     assert_eq!(
-        entry_pair.first().unwrap().as_u64().unwrap(),
-        4,
-        "delta entry must be id 4"
+        d.entries.len(),
+        1,
+        "delta dump must list only the new entry"
     );
-    // The high-water epoch advanced to 4.
-    assert_eq!(out.get("epoch").and_then(|v| v.as_u64()).unwrap(), 4);
+    let (id, name) = &d.entries[0];
+    assert_eq!(name, "city");
+    assert_eq!(*id, 4, "delta entry must be id 4");
+    // The high-water watermark advanced to 4.
+    assert_eq!(d.watermark, 4);
 }
 
 #[tokio::test]
 async fn dump_on_empty_repo_returns_empty_entries_and_epoch_zero() {
     let shamir = setup_shamir().await;
 
-    let out = run_one(
-        &shamir,
-        ddl::interner_dump(),
-        &["interner_dump", "epoch", "entries"],
-    )
-    .await;
-    assert_eq!(
-        out.get("entries").and_then(|v| v.as_array()).unwrap().len(),
-        0,
-        "fresh repo dump must have no entries"
-    );
-    assert_eq!(
-        out.get("epoch").and_then(|v| v.as_u64()).unwrap(),
-        0,
-        "fresh repo epoch is 0"
-    );
+    let DictionaryReceipt::Dump(d) = run_one(&shamir, ddl::interner_dump()).await else {
+        panic!("expected a dump receipt");
+    };
+    assert!(d.entries.is_empty(), "fresh repo dump must have no entries");
+    assert_eq!(d.watermark, 0, "fresh repo epoch is 0");
 }

@@ -7,26 +7,20 @@
 use crate::access::{Action, ResourcePath};
 use crate::query::batch::{BatchError, BatchOp};
 use crate::query::read::QueryResult;
-use crate::types::value::QueryValue;
-use shamir_engine::meta::repo_identity::DictionaryFence;
+use shamir_query_types::admin::types::{
+    DictionaryDumpReceipt, DictionaryReceipt, DictionaryTouchReceipt,
+};
+use shamir_query_types::read::receipts::TypedReplyDto;
 use shamir_types::core::interner::quota::{
     MAX_REGISTRATION_NAMES_PER_REQUEST, MAX_REGISTRATION_NAME_BYTES, MAX_REPO_REGISTRATION_BYTES,
     MAX_REPO_REGISTRATION_NAMES,
 };
-use shamir_types::core::interner::{DictionarySnapshot, Interner};
-use shamir_types::mpack;
+use shamir_types::core::interner::Interner;
 
 const MAX_REGISTRATION_BYTES_PER_REQUEST: usize = 60 * 1024;
 
-/// Server-side snapshot result keeps the admission-bound identity fence paired
-/// with the single captured dictionary view until wire conversion.
-struct InternerDictionaryResult {
-    fence: DictionaryFence,
-    snapshot: DictionarySnapshot,
-}
-
 use super::admin_dispatch::ShamirAdminExecutor;
-use super::helpers::admin_result;
+use super::helpers::admin_typed_result;
 
 impl ShamirAdminExecutor {
     /// Dump the repo interner dictionary (id → name).
@@ -35,7 +29,7 @@ impl ShamirAdminExecutor {
     /// resource. Without `since` the full dictionary is returned; with
     /// `since` only entries with id > `since` are (delta refresh).
     ///
-    /// The reported `epoch` is the highest gap-free id present in the
+    /// The reported `watermark` is the highest gap-free id present in the
     /// returned snapshot — the `entries_after` high-water mark, or for a
     /// full dump the max id among `all_entries()`. This is deliberately
     /// NOT `interner.len()`: under concurrent `touch_ind` the forward
@@ -100,30 +94,20 @@ impl ShamirAdminExecutor {
                 "interner cursor is ahead of the contiguous dictionary".to_string(),
             )
         })?;
-        let result = InternerDictionaryResult { fence, snapshot };
-        // Retain the admission-bound fence alongside this exact snapshot;
-        // wire mapping is pending lane 1 dictionary record 21, not a legacy
-        // named reply member.
-        let _fence = result.fence;
-        let epoch = result.snapshot.watermark;
-        let entries: Vec<(u64, String)> = result
-            .snapshot
-            .entries
-            .into_iter()
-            .map(|(key, name)| (key.id(), name.as_str().to_owned()))
-            .collect();
-
-        Ok(admin_result(mpack!({
-            "interner_dump": @(QueryValue::Str(op.interner_dump.clone())),
-            "epoch": @(QueryValue::Int(epoch as i64)),
-            "entries": @(QueryValue::List(entries.into_iter().map(|(id, name)| {
-                // Wire format: [id, name] — id first, matching the original wire shape.
-                QueryValue::List(vec![QueryValue::Int(id as i64), QueryValue::Str(name)])
-            }).collect())),
-        })))?
+        Ok(admin_typed_result(TypedReplyDto::DictionaryReceipt(
+            DictionaryReceipt::Dump(DictionaryDumpReceipt {
+                incarnation: fence.incarnation,
+                watermark: snapshot.watermark,
+                entries: snapshot
+                    .entries
+                    .into_iter()
+                    .map(|(key, name)| (key.id(), name.as_str().to_owned()))
+                    .collect(),
+            }),
+        )))?
     }
 
-    /// Register field NAMES, returning the (name → id) mapping.
+    /// Register field NAMES, returning the assigned ids in request order.
     ///
     /// Write-style admin op: authorizes `Action::Write` on the repo Store
     /// resource. Anyone who can write records already interns via the
@@ -193,7 +177,7 @@ impl ShamirAdminExecutor {
             .admit()
             .await
             .map_err(|e| err(e.to_string()))?;
-        let _fence = repo
+        let fence = repo
             .dictionary_incarnation_admitted(&permit)
             .await
             .map_err(|e| err(e.to_string()))?;
@@ -247,12 +231,12 @@ impl ShamirAdminExecutor {
 
         let epoch = interner.max_published_id();
 
-        Ok(admin_result(mpack!({
-            "interner_touch": @(QueryValue::Str(op.interner_touch.clone())),
-            "epoch": @(QueryValue::Int(epoch as i64)),
-            "mappings": @(QueryValue::List(mappings.into_iter().map(|(name, id)| {
-                QueryValue::List(vec![QueryValue::Str(name), QueryValue::Int(id as i64)])
-            }).collect())),
-        })))?
+        Ok(admin_typed_result(TypedReplyDto::DictionaryReceipt(
+            DictionaryReceipt::Touch(DictionaryTouchReceipt {
+                incarnation: fence.incarnation,
+                observed_high: epoch,
+                ids: mappings.into_iter().map(|(_, id)| id).collect(),
+            }),
+        )))?
     }
 }
