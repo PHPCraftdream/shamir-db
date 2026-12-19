@@ -80,6 +80,67 @@ pub(crate) async fn field_scope(
     }
 }
 
+/// Identical contract to [`field_scope`] (resolver + `ScopeTable` for one
+/// repo) but NON-MUTATING: each field is resolved through
+/// `interner.get_ind(field)` and only a name ALREADY registered gets the real
+/// `FieldId`; a name that is NOT yet registered gets a placeholder id
+/// (`u64::MAX - ordinal`, distinct per name) in the returned
+/// `LocalFieldDictionary`. Placeholders are legitimate ONLY for reads the
+/// test expects to be REFUSED before row decoding (absent table /
+/// quarantine): an unregistered placeholder id would otherwise surface as an
+/// admission error or decode wrong. Like [`field_scope`], this still takes
+/// the dictionary fence via `dictionary_incarnation_admitted` (no touch).
+#[cfg(test)]
+pub(crate) async fn field_scope_peek(
+    shamir: &ShamirDb,
+    db_name: &str,
+    repo: &str,
+    fields: &[&str],
+) -> RepoScope {
+    let db = shamir
+        .get_db(db_name)
+        .unwrap_or_else(|| panic!("fixture db {db_name} not found"));
+    let repo_instance = db
+        .get_repo(repo)
+        .unwrap_or_else(|| panic!("fixture repo {db_name}.{repo} not found"));
+    let permit = repo_instance
+        .write_domain()
+        .admit()
+        .await
+        .unwrap_or_else(|e| panic!("fixture write admission: {e}"));
+    let fence = repo_instance
+        .dictionary_incarnation_admitted(&permit)
+        .await
+        .unwrap_or_else(|e| panic!("fixture dictionary fence: {e}"));
+    let mgr = repo_instance
+        .repo_interner()
+        .await
+        .unwrap_or_else(|e| panic!("fixture interner manager: {e}"));
+    let interner = mgr
+        .get()
+        .await
+        .unwrap_or_else(|e| panic!("fixture interner: {e}"));
+    let mut dict = LocalFieldDictionary::new();
+    for (ordinal, field) in fields.iter().enumerate() {
+        let id = match interner.get_ind(field) {
+            Some(key) => FieldId::new(key.id()).expect("fixture interner issued a zero id"),
+            // Placeholder for an unregistered name (see doc above): distinct
+            // per name via the ordinal, never colliding with a real id.
+            None => FieldId::new(u64::MAX - ordinal as u64)
+                .expect("fixture placeholder id must be nonzero"),
+        };
+        dict.touch(field, id)
+            .expect("fixture dictionary touch failed");
+    }
+    RepoScope {
+        resolver: Rc::new(dict),
+        scope: ScopeTable {
+            repo: repo.to_string(),
+            incarnation: fence.incarnation.to_vec(),
+        },
+    }
+}
+
 /// Numeric `Filter::Eq` lowered against a system-store interner handle, for
 /// engine-side `table.read` calls in tests: the field-ID wire carries ids
 /// only, so a test-side textual field goes through the very interner the
