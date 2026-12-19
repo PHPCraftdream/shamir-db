@@ -121,3 +121,37 @@ fn unsupported_protocol_error_remains_classified() {
         "{result:?}",
     );
 }
+
+/// The rendered fault message is NEVER empty: a bare numeric fault (the
+/// shape every opaque CI failure used to print) still names the code in
+/// words plus the stable label.
+#[test]
+fn render_fault_names_bare_code_and_is_never_empty() {
+    let (code, message) = crate::error::render_fault(&WireFault::code(WireFaultCode::Internal));
+    assert_eq!(code, "internal");
+    assert!(
+        message.contains("internal") && message.contains("internal server error"),
+        "bare fault must name its code in words: {message:?}",
+    );
+    let (_, message) = crate::error::render_fault(&WireFault::code(WireFaultCode::AccessDenied));
+    assert!(!message.is_empty(), "every code renders words");
+}
+
+/// Every present structured member appears in the rendered message; the
+/// stable code label is always included.
+#[test]
+fn render_fault_lists_every_present_member() {
+    let mut fault = WireFault::code(WireFaultCode::Validation);
+    fault.repo = Some(7);
+    fault.row_index = Some(3);
+    fault.grammar_member = Some(13);
+    fault.numeric_limit = Some(4096);
+    let (code, message) = crate::error::render_fault(&fault);
+    assert_eq!(code, "validation");
+    for fragment in ["repo=7", "row=3", "member=13", "limit=4096", "validation"] {
+        assert!(
+            message.contains(fragment),
+            "rendered message must carry {fragment:?}: {message:?}",
+        );
+    }
+}
