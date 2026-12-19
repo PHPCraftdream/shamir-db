@@ -17,6 +17,7 @@ use shamir_query_builder::write::{delete, doc, insert, update};
 use shamir_query_types::read::OpSlot;
 use shamir_types::types::value::QueryValue;
 
+use crate::row_util::ScopeFieldIds;
 use crate::scope_util::field_scope;
 
 async fn setup() -> ShamirDb {
@@ -146,10 +147,18 @@ async fn assert_people(db: &ShamirDb, expected: &[(i64, &str, &str)]) {
     for (id, name, cohort) in expected {
         let row = rows
             .iter()
-            .find(|row| row.get_value_i64("id") == Some(*id))
+            .find(|row| crate::row_field_util::row_get_i64(row, scope.field_id("id")) == Some(*id))
             .unwrap_or_else(|| panic!("native read did not find id={id}"));
-        assert_eq!(row.get_value_str("name"), Some(*name), "id={id}");
-        assert_eq!(row.get_value_str("cohort"), Some(*cohort), "id={id}");
+        assert_eq!(
+            crate::row_util::row_get_str(row, scope.field_id("name")),
+            Some(*name),
+            "id={id}"
+        );
+        assert_eq!(
+            crate::row_util::row_get_str(row, scope.field_id("cohort")),
+            Some(*cohort),
+            "id={id}"
+        );
     }
 }
 

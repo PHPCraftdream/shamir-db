@@ -156,11 +156,11 @@ async fn rename_db_rekeys_all_catalogues_and_preserves_data() {
     )
     .await;
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_str("renamed_db"),
+        crate::admin_str::admin_get_str(&resp.results[&OpSlot(0)].records[0], 0),
         Some("testdb")
     );
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_str("to"),
+        crate::admin_str::admin_get_str(&resp.results[&OpSlot(0)].records[0], 1),
         Some("production")
     );
 

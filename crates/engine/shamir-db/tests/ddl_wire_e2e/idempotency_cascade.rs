@@ -89,11 +89,11 @@ async fn create_table_duplicate_without_if_not_exists_fails() {
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("created"),
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 2),
         Some(true)
     );
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 3),
         Some(false)
     );
 
@@ -120,22 +120,22 @@ async fn create_table_with_if_not_exists_idempotent() {
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("created"),
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 2),
         Some(true)
     );
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 3),
         Some(false)
     );
 
     // Second create with if_not_exists -> OK, no error
     let resp = db.execute("testdb", &req).await.unwrap();
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("created"),
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 2),
         Some(false)
     );
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 3),
         Some(true)
     );
 }
@@ -151,22 +151,22 @@ async fn create_db_with_if_not_exists_idempotent() {
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = shamir.execute("bootstrap", &req).await.unwrap();
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("created"),
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 0),
         Some(true)
     );
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
         Some(false)
     );
 
     // Second create with if_not_exists -> OK, existed=true
     let resp = shamir.execute("bootstrap", &req).await.unwrap();
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("created"),
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 0),
         Some(false)
     );
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
         Some(true)
     );
 }
@@ -187,22 +187,22 @@ async fn create_repo_with_if_not_exists_idempotent() {
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = shamir.execute("testdb", &req).await.unwrap();
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("created"),
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
         Some(true)
     );
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 2),
         Some(false)
     );
 
     // Second create -> OK
     let resp = shamir.execute("testdb", &req).await.unwrap();
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("created"),
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 0),
         Some(false)
     );
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
         Some(true)
     );
 }
@@ -251,7 +251,7 @@ async fn drop_db_with_cascade_succeeds() {
     let drop_req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = shamir.execute("bootstrap", &drop_req).await.unwrap();
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
         Some(true)
     );
 
@@ -294,7 +294,7 @@ async fn drop_repo_with_cascade_succeeds() {
     let drop_req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &drop_req).await.unwrap();
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
         Some(true)
     );
 
@@ -352,7 +352,7 @@ async fn drop_table_cleans_validator_bound_in() {
     let drop_req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &drop_req).await.unwrap();
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
         Some(true)
     );
 
@@ -369,7 +369,7 @@ async fn drop_table_cleans_validator_bound_in() {
     let drop_val_req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &drop_val_req).await.unwrap();
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
         Some(true),
         "validator should have existed and been dropped after bound_in cleanup"
     );
@@ -456,7 +456,7 @@ async fn drop_table_cascade_cleans_index_validator_schema() {
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
         Some(true),
     );
 
@@ -481,7 +481,7 @@ async fn drop_table_cascade_cleans_index_validator_schema() {
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
         Some(true),
         "validator should have existed and been droppable after cascade cleanup"
     );
@@ -522,7 +522,7 @@ async fn drop_table_without_cascade_still_works() {
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
         Some(true),
     );
 
@@ -578,7 +578,7 @@ async fn drop_table_if_exists_nonexistent_is_noop() {
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
         Some(false),
     );
 }
@@ -601,7 +601,7 @@ async fn drop_table_without_if_exists_existing_succeeds() {
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
         Some(true),
     );
 }
@@ -623,7 +623,7 @@ async fn drop_index_if_exists_nonexistent_is_noop() {
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
         Some(false),
     );
 }
@@ -645,7 +645,7 @@ async fn drop_index_if_exists_missing_table_is_noop() {
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
         Some(false),
     );
 }
@@ -668,7 +668,7 @@ async fn drop_db_if_exists_nonexistent_is_noop() {
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = shamir.execute("bootstrap", &req).await.unwrap();
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
         Some(false),
     );
 }
@@ -690,7 +690,7 @@ async fn drop_repo_if_exists_nonexistent_is_noop() {
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
         Some(false),
     );
 }
@@ -712,7 +712,7 @@ async fn drop_function_if_exists_nonexistent_is_noop() {
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
         Some(false),
     );
 }
@@ -734,7 +734,7 @@ async fn drop_validator_if_exists_nonexistent_is_noop() {
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
         Some(false),
     );
 }
@@ -796,11 +796,11 @@ async fn create_sorted_index_with_if_not_exists_idempotent() {
         .await
         .expect("IF NOT EXISTS on an existing sorted index must no-op, not error");
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("created"),
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 2),
         Some(false)
     );
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 3),
         Some(true)
     );
 }
@@ -845,11 +845,11 @@ async fn create_fts_index_with_if_not_exists_idempotent() {
         .await
         .expect("IF NOT EXISTS on an existing fts index must no-op, not error");
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("created"),
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 2),
         Some(false)
     );
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 3),
         Some(true)
     );
 }

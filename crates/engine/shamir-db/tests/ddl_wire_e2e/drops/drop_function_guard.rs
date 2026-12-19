@@ -189,7 +189,7 @@ async fn drop_function_succeeds_after_unbind() {
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
         Some(true),
         "drop should succeed with existed:true after unbind"
     );
@@ -272,7 +272,7 @@ async fn drop_function_succeeds_after_drop_validator() {
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
         Some(true)
     );
 
@@ -289,7 +289,7 @@ async fn drop_function_succeeds_after_drop_validator() {
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
         Some(true),
         "function drop should succeed after validator is dropped"
     );
@@ -399,7 +399,7 @@ async fn drop_function_unbound_succeeds() {
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
         Some(true)
     );
 }

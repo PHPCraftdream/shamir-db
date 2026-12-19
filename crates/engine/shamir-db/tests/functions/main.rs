@@ -13,3 +13,9 @@ mod scope_util;
 
 #[path = "../query_dml/changefeeds/support/record_util.rs"]
 mod record_util;
+
+#[path = "../rename_repo_e2e/row_util.rs"]
+mod row_util;
+
+#[path = "../rename_repo_e2e/support/row_field_util.rs"]
+mod row_field_util;

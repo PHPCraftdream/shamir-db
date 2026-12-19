@@ -186,9 +186,9 @@ async fn purge_older_than_age_removes_old_versions() {
 
     // Result shape: { "purge_history": "users", "repo": "main", "purged": N }
     let rec = &resp.results[&OpSlot(0)].records[0];
-    assert_eq!(rec.get_value_str("purge_history"), Some("users"));
-    assert_eq!(rec.get_value_str("repo"), Some("main"));
-    let purged = rec.get_value_u64("purged").expect("purged is u64");
+    assert_eq!(crate::row_util::admin_get_str(rec, 0), Some("users"));
+    assert_eq!(crate::row_util::admin_get_str(rec, 1), Some("main"));
+    let purged = crate::row_util::admin_get_u64(rec, 2).expect("purged is u64");
     // At least 1 version (v1@ts=1_000) must have been purged.
     // If purge_below_ts were broken (e.g., skipped all entries), purged == 0
     // and the test fails.
@@ -269,9 +269,9 @@ async fn purge_older_than_absolute_timestamp() {
         .unwrap();
 
     let rec = &resp.results[&OpSlot(0)].records[0];
-    assert_eq!(rec.get_value_str("purge_history"), Some("users"));
-    assert_eq!(rec.get_value_str("repo"), Some("main"));
-    let purged = rec.get_value_u64("purged").expect("purged is u64");
+    assert_eq!(crate::row_util::admin_get_str(rec, 0), Some("users"));
+    assert_eq!(crate::row_util::admin_get_str(rec, 1), Some("main"));
+    let purged = crate::row_util::admin_get_u64(rec, 2).expect("purged is u64");
     // v1 @ts=1_000 must have been purged.
     // If purge_below_ts's ts-predicate path were broken, purged == 0.
     assert!(

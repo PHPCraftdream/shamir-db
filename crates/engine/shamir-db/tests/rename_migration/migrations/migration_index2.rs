@@ -168,8 +168,7 @@ async fn migration_preserves_fts_index() {
         b.to_request_via_msgpack().expect("batch request encoding"),
     )
     .await;
-    let migration_id = mig.results[&OpSlot(0)].records[0]
-        .get_value_str("migration_id")
+    let migration_id = crate::admin_str::admin_get_str(&mig.results[&OpSlot(0)].records[0], 0)
         .expect("migration_id must be a string")
         .to_string();
 
@@ -329,8 +328,7 @@ async fn migration_preserves_functional_index() {
         b.to_request_via_msgpack().expect("batch request encoding"),
     )
     .await;
-    let migration_id = mig.results[&OpSlot(0)].records[0]
-        .get_value_str("migration_id")
+    let migration_id = crate::admin_str::admin_get_str(&mig.results[&OpSlot(0)].records[0], 0)
         .expect("migration_id must be a string")
         .to_string();
 
@@ -523,8 +521,7 @@ async fn migration_preserves_vector_index() {
         b.to_request_via_msgpack().expect("batch request encoding"),
     )
     .await;
-    let migration_id = mig.results[&OpSlot(0)].records[0]
-        .get_value_str("migration_id")
+    let migration_id = crate::admin_str::admin_get_str(&mig.results[&OpSlot(0)].records[0], 0)
         .expect("migration_id must be a string")
         .to_string();
 
@@ -658,8 +655,7 @@ async fn assert_committed_crash_retry(seed_marker: bool) {
             .expect("batch request encoding"),
     )
     .await;
-    let id = response.results[&OpSlot(0)].records[0]
-        .get_value_str("migration_id")
+    let id = crate::admin_str::admin_get_str(&response.results[&OpSlot(0)].records[0], 0)
         .unwrap()
         .to_string();
     let db = shamir.get_db("testdb").unwrap();

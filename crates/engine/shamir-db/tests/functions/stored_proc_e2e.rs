@@ -42,6 +42,7 @@ use shamir_query_types::read::query_result::QueryResultValue;
 use shamir_query_types::read::OpSlot;
 use shamir_query_types::write::DVal;
 
+use crate::row_util::ScopeFieldIds;
 use crate::scope_util::{field_scope, RepoScope};
 
 /// Resolver + wire scope for the `main.items` fields (FK1 numeric wire).
@@ -866,12 +867,12 @@ async fn phase2_call_result_as_read_filter_ref() {
         q_result.records
     );
     assert_eq!(
-        q_result.records[0].get_value_i64("id"),
+        crate::row_field_util::row_get_i64(q_result.records[0], scope.field_id("id")),
         Some(5),
         "matched row must have id=5"
     );
     assert_eq!(
-        q_result.records[0].get_value_str("name"),
+        crate::row_util::row_get_str(q_result.records[0], scope.field_id("name")),
         Some("delta"),
         "matched row must be 'delta'"
     );

@@ -5,6 +5,11 @@ pub mod row_util;
 #[path = "../rename_repo_e2e/scope_util.rs"]
 pub mod scope_util;
 
+#[path = "../rename_repo_e2e/support/admin_bool.rs"]
+pub mod admin_bool;
+#[path = "../rename_repo_e2e/support/admin_str.rs"]
+pub mod admin_str;
+
 mod migrations;
 mod parity_matrix_gap_tests;
 mod renames;

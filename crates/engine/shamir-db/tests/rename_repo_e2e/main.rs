@@ -26,6 +26,9 @@ use shamir_query_builder::write::Insert;
 use shamir_query_builder::Query;
 use shamir_query_types::read::{OpSlot, ScopeTable};
 
+#[path = "support/admin_str.rs"]
+mod admin_str;
+
 mod row_util;
 mod scope_util;
 
@@ -128,11 +131,11 @@ async fn rename_repo_preserves_table_data_and_index() {
     )
     .await;
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_str("renamed_repo"),
+        admin_str::admin_get_str(&resp.results[&OpSlot(0)].records[0], 0),
         Some("analytics")
     );
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_str("to"),
+        admin_str::admin_get_str(&resp.results[&OpSlot(0)].records[0], 1),
         Some("telemetry")
     );
 

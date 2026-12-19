@@ -14,7 +14,7 @@ use shamir_query_types::read::OpSlot;
 use shamir_types::access::{Actor, ResourceMeta, ResourcePath};
 use std::time::Duration;
 
-use super::super::helpers::{body, checksum, rows};
+use super::super::helpers::{body, checksum, checksum_with, rows};
 use crate::engine::repo::repo_types::BoxRepoFactory;
 use crate::engine::repo::RepoConfig;
 use crate::query::batch::BatchError;
@@ -130,6 +130,25 @@ pub(super) async fn identity(db: &ShamirDb) -> crate::shamir_db::system_store::D
 
 pub(super) fn submission(body: &SchemaMigrationBody) -> SchemaMigrationSubmission {
     SchemaMigrationSubmission::new(body, checksum(body))
+}
+
+/// [`submission`] for a body carrying id-addressed field paths: pre-registers
+/// `fields` (resolved through the fixture's scope dictionary) in the pinned
+/// dictionary of `repo` before hashing (see
+/// `super::super::helpers::dictionaries_with_fields`).
+pub(super) fn submission_with_fields(
+    body: &SchemaMigrationBody,
+    repo: &str,
+    resolver: &dyn shamir_query_builder::dict::FieldResolver,
+    fields: &[&str],
+) -> SchemaMigrationSubmission {
+    SchemaMigrationSubmission::new(
+        body,
+        checksum_with(
+            body,
+            &super::super::helpers::dictionaries_with_fields(body, repo, resolver, fields),
+        ),
+    )
 }
 
 pub(super) fn predecessor(

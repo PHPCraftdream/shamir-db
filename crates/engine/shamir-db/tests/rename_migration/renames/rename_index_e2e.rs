@@ -150,15 +150,15 @@ async fn rename_index_preserves_data_and_lookup() {
     )
     .await;
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_str("renamed_index"),
+        crate::admin_str::admin_get_str(&resp.results[&OpSlot(0)].records[0], 0),
         Some("idx_email")
     );
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_str("to"),
+        crate::admin_str::admin_get_str(&resp.results[&OpSlot(0)].records[0], 1),
         Some("idx_mail")
     );
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
+        crate::admin_bool::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 4),
         Some(true),
         "successful rename should report existed: true"
     );
@@ -325,12 +325,12 @@ async fn rename_index_if_exists_nonexistent_source_is_noop() {
     )
     .await;
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_str("renamed_index"),
+        crate::admin_str::admin_get_str(&resp.results[&OpSlot(0)].records[0], 0),
         Some("ghost"),
         "no-op response echoes the source name"
     );
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
+        crate::admin_bool::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
         Some(false),
         "if_exists on missing source → existed: false"
     );
@@ -356,7 +356,7 @@ async fn rename_index_if_exists_missing_table_is_noop() {
     )
     .await;
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
+        crate::admin_bool::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
         Some(false),
         "if_exists on missing table → existed: false"
     );
@@ -403,15 +403,15 @@ async fn rename_index_if_exists_existing_source_still_renames() {
     )
     .await;
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_str("renamed_index"),
+        crate::admin_str::admin_get_str(&resp.results[&OpSlot(0)].records[0], 0),
         Some("idx_email")
     );
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_str("to"),
+        crate::admin_str::admin_get_str(&resp.results[&OpSlot(0)].records[0], 1),
         Some("idx_mail")
     );
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
+        crate::admin_bool::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 4),
         Some(true),
         "if_exists on existing source → normal rename, existed: true"
     );

@@ -13,15 +13,30 @@ use shamir_query_builder::batch::Batch;
 #[cfg(feature = "fjall")]
 use shamir_query_builder::ddl::drop_replication_profile;
 use shamir_query_builder::ddl::{
-    alter_subscription, drop_subscription, list_subscriptions, repl_scope, replication_profile,
+    alter_subscription, drop_subscription, repl_scope, replication_profile, replication_status,
     subscription,
 };
 use shamir_query_builder::{doc, write::insert, Query};
-use shamir_query_types::admin::{ReplDirection, ReplMode};
+use shamir_query_types::admin::{
+    ReplDirection, ReplMode, SeedStatusRow, SeedSubscriptionLiveStatus,
+};
 use shamir_query_types::batch::{BatchError, BatchResponse};
-use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::{OpSlot, QueryRecord, TypedReplyDto};
 
 use crate::shamir_db::dict_scope::{field_scope, field_scope_peek};
+
+/// Reopen a fjall system store with a bounded retry (fjall releases its lock
+/// shortly after the owning ShamirDb is dropped).
+#[cfg(feature = "fjall")]
+async fn reopen_fjall(sys_path: std::path::PathBuf) -> ShamirDb {
+    for _ in 0..100 {
+        if let Ok(opened) = ShamirDb::init(SystemStoreConfig::Fjall(sys_path.clone())).await {
+            return opened;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("system store still locked after retries");
+}
 
 /// In-memory ShamirDb with db "testdb", repos "main" + "side" (each with a
 /// "users" table).
@@ -163,22 +178,35 @@ async fn t3_describe_and_status_stay_readable() {
     let shamir = setup().await;
     quarantine(&shamir, "sub", "prof", "main").await;
 
+    // Numeric wire: `ReplicationStatus` carries a TYPED reply row
+    // (`TypedReplyDto::SeedRepositoryStatusLive`); `ListSubscriptions` (a
+    // map-valued admin reply) is refused outright on the numeric wire.
     let mut b = Batch::new();
     b.id(3);
-    b.op("ls", list_subscriptions());
+    b.op("rs", replication_status());
     let resp = shamir
         .execute("testdb", &b.to_request_via_msgpack().unwrap())
         .await
         .unwrap();
-    let val = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
-    let subs = val.get("subscriptions").and_then(|v| v.as_array()).unwrap();
-    assert_eq!(subs.len(), 1);
-    let row = &subs[0];
-    assert_eq!(
-        row.get("state").and_then(|v| v.as_str()),
-        Some("resync_required")
-    );
-    assert_eq!(row.get("name").and_then(|v| v.as_str()), Some("sub"));
+    let QueryRecord::TypedReply(dto) = &resp.results[&OpSlot(0)].records[0] else {
+        panic!(
+            "status must be a typed reply row, got {:?}",
+            resp.results[&OpSlot(0)].records[0]
+        )
+    };
+    let TypedReplyDto::SeedRepositoryStatusLive(envelope) = &**dto else {
+        panic!("the typed reply is the status envelope, got {dto:?}")
+    };
+    let SeedSubscriptionLiveStatus { subscriptions } = envelope;
+    assert_eq!(subscriptions.len(), 1);
+    let SeedStatusRow::Repository(row) = &subscriptions[0] else {
+        panic!(
+            "expected an enriched repository row, got {:?}",
+            subscriptions[0]
+        )
+    };
+    assert_eq!(row.subscription_state, "resync_required");
+    assert_eq!(row.name, "sub");
 }
 
 /// Plain `Resume` and PAUSE of a quarantined subscription are refused with
@@ -263,8 +291,7 @@ async fn t5_healthy_and_non_replicated_repos_unaffected() {
 #[tokio::test]
 async fn t6_quarantine_survives_restart() {
     let dir = tempfile::tempdir().unwrap();
-    let sys_path = dir.path().join("meta");
-    let repo_path = dir.path().join("main");
+    let (sys_path, repo_path) = (dir.path().join("meta"), dir.path().join("main"));
 
     {
         let shamir = ShamirDb::init(SystemStoreConfig::Fjall(sys_path.clone()))
@@ -311,19 +338,7 @@ async fn t6_quarantine_survives_restart() {
         assert!(read_users(&shamir, "main").await.is_err());
     }
 
-    // Reopen with a bounded retry (fjall releases its lock shortly after
-    // the owning ShamirDb is dropped).
-    let mut shamir = None;
-    for _ in 0..100 {
-        match ShamirDb::init(SystemStoreConfig::Fjall(sys_path.clone())).await {
-            Ok(opened) => {
-                shamir = Some(opened);
-                break;
-            }
-            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
-        }
-    }
-    let shamir = shamir.expect("system store still locked after retries");
+    let shamir = reopen_fjall(sys_path).await;
 
     // The repo must have been reloaded from the persisted catalogue (the
     // exact CI regression: `get_repo` was None).
@@ -778,7 +793,14 @@ async fn t13_replacement_seed_rebinds_quarantined_row_then_resume() {
     resume_subscription(&shamir, 6, "sub").await.unwrap();
     let resp = read_users(&shamir, "main").await.unwrap();
     assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
-    let served = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
+    // `Full` rows are FieldId-keyed on the numeric wire, so lower the served
+    // row through the fixture dictionary before asserting on names.
+    let rs = field_scope_peek(&shamir, "testdb", "main", &["name", "age"]).await;
+    let served = crate::shamir_db::dict_scope::served_row(
+        &resp.results[&OpSlot(0)].records[0],
+        &*rs.resolver,
+        &["name", "age"],
+    );
     assert_eq!(
         served.get("name").and_then(|v| v.as_str()),
         Some("replacement")
@@ -794,8 +816,7 @@ async fn t13_replacement_seed_rebinds_quarantined_row_then_resume() {
 #[tokio::test]
 async fn t14_bound_destination_stays_refused_after_profile_drop_and_reopen() {
     let dir = tempfile::tempdir().unwrap();
-    let sys_path = dir.path().join("meta");
-    let repo_path = dir.path().join("main");
+    let (sys_path, repo_path) = (dir.path().join("meta"), dir.path().join("main"));
 
     {
         let shamir = ShamirDb::init(SystemStoreConfig::Fjall(sys_path.clone()))
@@ -835,17 +856,7 @@ async fn t14_bound_destination_stays_refused_after_profile_drop_and_reopen() {
     }
 
     // Reopen with the bounded fjall-lock retry (mirrors `durable_repo_tests`).
-    let mut shamir = None;
-    for _ in 0..100 {
-        match ShamirDb::init(SystemStoreConfig::Fjall(sys_path.clone())).await {
-            Ok(opened) => {
-                shamir = Some(opened);
-                break;
-            }
-            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
-        }
-    }
-    let shamir = shamir.expect("system store still locked after retries");
+    let shamir = reopen_fjall(sys_path).await;
 
     // After reopen the cache is rebuilt from the persisted rows' durable
     // bindings — the profile is gone, the refusal is not.
@@ -863,8 +874,7 @@ async fn t14_bound_destination_stays_refused_after_profile_drop_and_reopen() {
 #[tokio::test]
 async fn t15_replacement_rebind_survives_reopen_and_resume_requires_full_recovery() {
     let dir = tempfile::tempdir().unwrap();
-    let sys_path = dir.path().join("meta");
-    let repo_path = dir.path().join("main");
+    let (sys_path, repo_path) = (dir.path().join("meta"), dir.path().join("main"));
 
     {
         let shamir = ShamirDb::init(SystemStoreConfig::Fjall(sys_path.clone()))
@@ -908,8 +918,7 @@ async fn t15_replacement_rebind_survives_reopen_and_resume_requires_full_recover
                 .and_then(|v| v.as_u64())
                 .unwrap_or_else(|| panic!("'{name}' must carry binding_generation"))
         };
-        let sub1_gen_before = gen_before("sub1");
-        let sub2_gen_before = gen_before("sub2");
+        let (sub1_gen_before, sub2_gen_before) = (gen_before("sub1"), gen_before("sub2"));
 
         // Real recovery: install the image ONCE, rebind BOTH rows (same
         // receipt).
@@ -965,17 +974,7 @@ async fn t15_replacement_rebind_survives_reopen_and_resume_requires_full_recover
     }
 
     // Reopen with the bounded fjall-lock retry (mirrors `durable_repo_tests`).
-    let mut shamir = None;
-    for _ in 0..100 {
-        match ShamirDb::init(SystemStoreConfig::Fjall(sys_path.clone())).await {
-            Ok(opened) => {
-                shamir = Some(opened);
-                break;
-            }
-            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
-        }
-    }
-    let shamir = shamir.expect("system store still locked after retries");
+    let shamir = reopen_fjall(sys_path).await;
 
     // The quarantine survives the reopen (cache rebuilt from the persisted
     // durable bindings).

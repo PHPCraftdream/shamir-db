@@ -11,7 +11,7 @@ use shamir_query_types::admin::types::schema_migration::SchemaMigrationBody;
 
 use super::helpers::{
     apply_request, assert_code, empty_predecessor, field, identity, journal_rows,
-    persistent_owner_db, run_apply, str_field, submission,
+    persistent_owner_db, run_apply, str_field, submission, submission_with_fields,
 };
 use crate::shamir_db::system_store::JournalEventKind;
 use crate::ShamirDb;
@@ -44,16 +44,17 @@ async fn apply_runs_a_multi_operation_migration_journals_the_full_sequence_and_c
 {
     let (_dir, db) = persistent_owner_db().await;
     let target = identity(&db).await;
-    let migration = multi_op_body(
-        field_scope(&db, "testdb", "main", &["name"])
-            .await
-            .resolver
-            .as_ref(),
-    );
+    let scope = field_scope(&db, "testdb", "main", &["name"]).await;
+    let migration = multi_op_body(scope.resolver.as_ref());
 
     let value = run_apply(
         &db,
-        apply_request(&target, empty_predecessor(), 0, submission(&migration)),
+        apply_request(
+            &target,
+            empty_predecessor(),
+            0,
+            submission_with_fields(&migration, "main", scope.resolver.as_ref(), &["name"]),
+        ),
     )
     .await
     .expect("the owner's apply of a valid migration is admitted and executes");

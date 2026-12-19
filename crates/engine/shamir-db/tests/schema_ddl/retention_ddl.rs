@@ -81,11 +81,11 @@ async fn create_table_with_retention_applies_policy() {
         .await
         .unwrap();
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_str("created_table"),
+        crate::admin_str::admin_get_str(&resp.results[&OpSlot(0)].records[0], 0),
         Some("events")
     );
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("created"),
+        crate::admin_bool::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 2),
         Some(true)
     );
 
@@ -157,11 +157,11 @@ async fn set_retention_changes_live_table_policy() {
         .await
         .unwrap();
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_str("set_retention"),
+        crate::admin_str::admin_get_str(&resp.results[&OpSlot(0)].records[0], 0),
         Some("users")
     );
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("ok"),
+        crate::admin_bool::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 2),
         Some(true)
     );
 
@@ -222,7 +222,7 @@ async fn set_retention_waits_for_repository_write_admission() {
     drop(permit);
     let response = execution.await.unwrap();
     assert_eq!(
-        response.results[&OpSlot(0)].records[0].get_value_bool("ok"),
+        crate::admin_bool::admin_get_bool(&response.results[&OpSlot(0)].records[0], 2),
         Some(true)
     );
     assert_eq!(

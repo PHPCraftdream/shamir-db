@@ -36,7 +36,8 @@ use shamir_query_types::admin::types::schema_migration::{
 };
 use shamir_query_types::admin::CreateIndexOp;
 use shamir_query_types::batch::BatchOp;
-use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::{OpSlot, QueryRecord};
+use shamir_query_types::write::DVal;
 
 use super::super::admin_dispatch::ShamirAdminExecutor;
 use super::dict_scope::{field_scope, RepoScope};
@@ -370,12 +371,33 @@ async fn query_computed(
         .expect("computed-equality query succeeds")
 }
 
-fn assert_served_by_functional_index(response: &BatchResponse, field: &str, expected: &str) {
+/// Read a string field from a numeric wire row by field id. `Full` rows
+/// carry a `DVal` map keyed by `FieldId`; other row kinds carry no field
+/// to address.
+fn row_field_str(rec: &QueryRecord, scope: &RepoScope, field: &str) -> Option<&str> {
+    match rec {
+        QueryRecord::Full(DVal::Map(fields), _) => {
+            let id = scope.resolver.field(field).ok()?;
+            match fields.get(&id) {
+                Some(DVal::String(value)) => Some(value.as_str()),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn assert_served_by_functional_index(
+    response: &BatchResponse,
+    scope: &RepoScope,
+    field: &str,
+    expected: &str,
+) {
     let result = &response.results[&OpSlot(0)];
     let records = &result.records;
     assert_eq!(records.len(), 1, "expected exactly one row for {field}");
     assert_eq!(
-        records[0].get_value_str(field),
+        row_field_str(&records[0], scope, field),
         Some(expected),
         "exact row data for {field}"
     );
@@ -479,21 +501,25 @@ fn migration_applies_all_four_admitted_ops_and_serves_lookups() {
         // `length` counts UTF-8 bytes: "héllo" is 6 bytes (é = 2), "xyz" 3.
         assert_served_by_functional_index(
             &query_computed(&db, &scope, "lower", "name", "alice@foo.com".into()).await,
+            &scope,
             "name",
             "Alice@FOO.com",
         );
         assert_served_by_functional_index(
             &query_computed(&db, &scope, "upper", "loud", "ÉCOLE".into()).await,
+            &scope,
             "loud",
             "école",
         );
         assert_served_by_functional_index(
             &query_computed(&db, &scope, "trim", "pad", "hi".into()).await,
+            &scope,
             "pad",
             "  hi  ",
         );
         assert_served_by_functional_index(
             &query_computed(&db, &scope, "length", "label", 6_i64.into()).await,
+            &scope,
             "label",
             "héllo",
         );

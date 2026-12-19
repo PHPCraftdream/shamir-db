@@ -23,8 +23,10 @@ use shamir_query_builder::doc;
 use shamir_query_builder::val::{col, func, lit};
 use shamir_query_builder::write::insert;
 use shamir_query_builder::{select, Query};
-use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::{OpSlot, OutputSlot, QueryRecord};
+use shamir_query_types::write::DVal;
 
+use crate::row_util::{row_get_str, ScopeFieldIds};
 use crate::scope_util::{field_scope, RepoScope};
 
 /// The dictionary resolver and wire scope of the seeded `users` table.
@@ -147,8 +149,14 @@ async fn e2e_computed_value_persisted_on_insert() {
     let resp = shamir.execute("testdb", &read).await.unwrap();
     let recs = &resp.results[&OpSlot(0)].records;
     assert_eq!(recs.len(), 1);
-    assert_eq!(recs[0].get_value_str("email"), Some("A@X.COM"));
-    assert_eq!(recs[0].get_value_str("email_norm"), Some("a@x.com"));
+    assert_eq!(
+        row_get_str(&recs[0], scope.field_id("email")),
+        Some("A@X.COM")
+    );
+    assert_eq!(
+        row_get_str(&recs[0], scope.field_id("email_norm")),
+        Some("a@x.com")
+    );
 }
 
 /// 2. Filtering — `WHERE name == strings/lower("ALICE")` selects exactly the
@@ -176,7 +184,11 @@ async fn e2e_filter_with_fn_call() {
     let resp = shamir.execute("testdb", &read).await.unwrap();
     let recs = &resp.results[&OpSlot(0)].records;
     assert_eq!(recs.len(), 1, "only alice matches lower(\"ALICE\")");
-    assert_eq!(recs[0].get_value_str("name"), Some("alice"));
+    assert_eq!(
+        row_get_str(&recs[0], scope.field_id("name")),
+        Some("alice"),
+        "only alice matches lower(\"ALICE\")"
+    );
 }
 
 /// 3. Aggregation — `SELECT city, median(age) GROUP BY city` runs the funclib
@@ -209,11 +221,13 @@ async fn e2e_group_by_library_aggregate() {
     let groups = &resp.results[&OpSlot(0)].records;
     assert_eq!(groups.len(), 2);
 
-    // Groups are emitted in alphabetical key order: LA, then NYC.
-    assert_eq!(groups[0].get_value_str("city"), Some("LA"));
-    assert_eq!(groups[0].get_value_i64("med_age"), Some(25)); // [25, 25]
-    assert_eq!(groups[1].get_value_str("city"), Some("NYC"));
-    assert_eq!(groups[1].get_value_i64("med_age"), Some(30)); // lower-median of [30, 35]
+    // Projection rows are OutputSlot-keyed on the numeric wire: slot 0 =
+    // `city`, slot 1 = the `median(age)` aggregate. Groups are emitted in
+    // alphabetical key order: LA, then NYC.
+    assert_eq!(slot_get_str(&groups[0], 0), Some("LA"));
+    assert_eq!(slot_get_i64(&groups[0], 1), Some(25)); // [25, 25]
+    assert_eq!(slot_get_str(&groups[1], 0), Some("NYC"));
+    assert_eq!(slot_get_i64(&groups[1], 1), Some(30)); // lower-median of [30, 35]
 }
 
 /// 4. Scalar function in the SELECT projection — `SELECT name,
@@ -249,6 +263,37 @@ async fn e2e_select_scalar_function() {
     let resp = shamir.execute("testdb", &read).await.unwrap();
     let recs = &resp.results[&OpSlot(0)].records;
     assert_eq!(recs.len(), 1);
-    assert_eq!(recs[0].get_value_str("name"), Some("alice"));
-    assert_eq!(recs[0].get_value_str("up"), Some("ALICE"));
+    // An explicit SELECT yields Projection rows keyed by the item ordinal:
+    // slot 0 = `name`, slot 1 = `strings/upper(name)`.
+    assert_eq!(slot_get_str(&recs[0], 0), Some("alice"));
+    assert_eq!(slot_get_str(&recs[0], 1), Some("ALICE"));
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// Numeric projection-row accessors (OutputSlot-keyed reads)
+// ═══════════════════════════════════════════════════════════════════════
+
+/// Borrow a value from an output-slot-keyed projection row. Projection rows
+/// carry a `DVal` per SELECT item, keyed by the item's zero-based ordinal.
+fn slot_field(record: &QueryRecord, slot: u64) -> Option<&DVal> {
+    match record {
+        QueryRecord::Projection(values, _) => values.get(&OutputSlot(slot)),
+        _ => None,
+    }
+}
+
+/// Read a string output column from a projection row by slot ordinal.
+fn slot_get_str(record: &QueryRecord, slot: u64) -> Option<&str> {
+    match slot_field(record, slot) {
+        Some(DVal::String(value)) => Some(value.as_str()),
+        _ => None,
+    }
+}
+
+/// Read a signed integer output column from a projection row by slot ordinal.
+fn slot_get_i64(record: &QueryRecord, slot: u64) -> Option<i64> {
+    match slot_field(record, slot) {
+        Some(DVal::Int(value)) => Some(*value),
+        _ => None,
+    }
 }

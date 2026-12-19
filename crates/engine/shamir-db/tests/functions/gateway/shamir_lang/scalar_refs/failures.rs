@@ -5,7 +5,10 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::doc;
 use shamir_query_builder::write::insert;
 use shamir_query_types::read::OpSlot;
+use shamir_query_types::write::DVal;
 use shamir_types::types::value::QueryValue;
+
+use crate::row_util::ScopeFieldIds;
 
 const GUARDED_F64: &str = r#"@entry procedure copy(id: i64) -> i64 {
     let b0 = batch_read(batch(), "source", "source_rows", { id: id });
@@ -157,8 +160,11 @@ async fn fresh_invocation_succeeds_after_a_reference_failure() {
         .await
         .expect("verify persisted float through native builder");
     assert_eq!(
-        response.results[&OpSlot(0)].records[0].get_value("value"),
-        Some(&QueryValue::F64(42.5))
+        crate::row_field_util::row_field(
+            &response.results[&OpSlot(0)].records[0],
+            scope.field_id("value")
+        ),
+        Some(&DVal::Float(42.5))
     );
     assert_eq!(
         super::support::native_text(&db, "independent_rows", 42)

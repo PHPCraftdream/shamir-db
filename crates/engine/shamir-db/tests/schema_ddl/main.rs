@@ -15,3 +15,9 @@ mod record_names;
 
 #[path = "../query_dml/changefeeds/support/record_util.rs"]
 mod record_util;
+
+#[path = "../rename_repo_e2e/support/admin_str.rs"]
+mod admin_str;
+
+#[path = "../rename_repo_e2e/support/admin_bool.rs"]
+mod admin_bool;
