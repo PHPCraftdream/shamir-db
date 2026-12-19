@@ -32,6 +32,7 @@ async fn exec_built(shamir: &ShamirDb, req: BatchRequest) -> BatchResponse {
     shamir.execute("testdb", &req).await.unwrap()
 }
 
+use crate::row_util::{self, ScopeFieldIds};
 use crate::scope_util::{self, field_scope};
 
 /// Resolver + wire scope for the fixture repo (FK1 numeric wire).
@@ -250,7 +251,7 @@ async fn test_create_index_via_query() {
     .await;
     assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
     assert_eq!(
-        scope_util::row_get_str(&resp.results[&OpSlot(0)].records[0], scope.field_id("name")),
+        row_util::row_get_str(&resp.results[&OpSlot(0)].records[0], scope.field_id("name")),
         Some("Alice")
     );
 }
@@ -369,7 +370,7 @@ async fn test_ddl_then_dml_pipeline() {
         .unwrap();
     assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
     assert_eq!(
-        scope_util::row_get_str(&resp.results[&OpSlot(0)].records[0], scope.field_id("name")),
+        row_util::row_get_str(&resp.results[&OpSlot(0)].records[0], scope.field_id("name")),
         Some("Widget")
     );
 }

@@ -15,6 +15,7 @@
 //! land overlay entries in `__history__` before the store copy, the renamed
 //! table would be empty after restart (silent data loss).
 
+use crate::row_util::ScopeFieldIds;
 use shamir_db::shamir_db::SystemStoreConfig;
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
@@ -173,7 +174,7 @@ async fn rename_populated_survives_cold_restart() {
     let names: shamir_collections::TFxSet<_> = records
         .iter()
         .filter_map(|r| {
-            crate::scope_util::row_get_str(r, read_scope.field_id("name")).map(|s| s.to_string())
+            crate::row_util::row_get_str(r, read_scope.field_id("name")).map(|s| s.to_string())
         })
         .collect();
     assert!(names.contains("Alice"), "Alice must survive restart");

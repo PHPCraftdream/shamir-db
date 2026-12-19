@@ -22,6 +22,7 @@ use shamir_query_builder::Query;
 use shamir_query_types::read::OpSlot;
 use shamir_query_types::write::DVal;
 
+use crate::row_util::{self, ScopeFieldIds};
 use crate::scope_util::{self, field_scope};
 
 /// Resolver + wire scope for the `posts` fixture repo (FK1 numeric wire).
@@ -129,7 +130,7 @@ async fn fts_index_and_query() {
     let records = &resp.results[&OpSlot(0)].records;
     assert_eq!(records.len(), 1, "expected 1 record, got {records:?}");
     assert_eq!(
-        scope_util::row_get_str(&records[0], scope.field_id("body")),
+        row_util::row_get_str(&records[0], scope.field_id("body")),
         Some("hello rust world")
     );
     // Verify the FTS index was used (BM25-ranked).
@@ -279,7 +280,7 @@ async fn functional_lower_eq() {
     let records = &resp.results[&OpSlot(0)].records;
     assert_eq!(records.len(), 1);
     assert_eq!(
-        scope_util::row_get_str(&records[0], scope.field_id("name")),
+        row_util::row_get_str(&records[0], scope.field_id("name")),
         Some("alice")
     );
     let stats = resp.results[&OpSlot(0)].stats.as_ref().expect("stats");
@@ -382,7 +383,7 @@ async fn vector_hnsw_similarity() {
     let label_strs: Vec<String> = records
         .iter()
         .map(|r| {
-            scope_util::row_get_str(r, scope.field_id("label"))
+            row_util::row_get_str(r, scope.field_id("label"))
                 .unwrap()
                 .to_string()
         })
@@ -448,7 +449,7 @@ async fn fts_brute_force_fallback() {
     let records = &resp.results[&OpSlot(0)].records;
     assert_eq!(records.len(), 1);
     assert_eq!(
-        scope_util::row_get_str(&records[0], scope.field_id("body")),
+        row_util::row_get_str(&records[0], scope.field_id("body")),
         Some("hello world")
     );
     // No FTS index -> full-scan fallback (not "index2").
@@ -602,7 +603,7 @@ async fn fts_stemmed_en_query() {
         "stemmed query 'running' should match 'running fast'"
     );
     assert_eq!(
-        scope_util::row_get_str(&records[0], scope.field_id("body")),
+        row_util::row_get_str(&records[0], scope.field_id("body")),
         Some("running fast")
     );
 }
@@ -675,7 +676,7 @@ async fn fts_stopwords_filtered() {
         "stopword 'the' should be filtered, match on 'cat'"
     );
     assert_eq!(
-        scope_util::row_get_str(&records[0], scope.field_id("body")),
+        row_util::row_get_str(&records[0], scope.field_id("body")),
         Some("the cat sat")
     );
 }
@@ -771,7 +772,7 @@ async fn fts_ngram_query() {
         "ngram query 'hello' should match only 'hello world', got {records:?}"
     );
     assert_eq!(
-        scope_util::row_get_str(&records[0], scope.field_id("body")),
+        row_util::row_get_str(&records[0], scope.field_id("body")),
         Some("hello world")
     );
 }
@@ -855,7 +856,7 @@ async fn fts_stemmed_fr_query() {
         "French stemmed query 'chats' (plural) should match 'les chats noirs'"
     );
     assert_eq!(
-        scope_util::row_get_str(&records[0], scope.field_id("body")),
+        row_util::row_get_str(&records[0], scope.field_id("body")),
         Some("les chats noirs")
     );
 }

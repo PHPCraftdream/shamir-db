@@ -14,6 +14,7 @@
 //! All batches (read/write AND DDL/migration ops) are constructed with
 //! `shamir_query_builder` and round-tripped through MessagePack.
 
+use crate::row_util::ScopeFieldIds;
 use futures::StreamExt;
 use std::sync::Arc;
 
@@ -495,7 +496,7 @@ async fn migration_preserves_vector_index() {
     let src_label_strs: Vec<String> = src_records
         .iter()
         .map(|r| {
-            crate::scope_util::row_get_str(r, scope.field_id("label"))
+            crate::row_util::row_get_str(r, scope.field_id("label"))
                 .unwrap()
                 .to_string()
         })
@@ -573,7 +574,7 @@ async fn migration_preserves_vector_index() {
     let dst_label_strs: Vec<String> = dst_records
         .iter()
         .map(|r| {
-            crate::scope_util::row_get_str(r, scope_dst.field_id("label"))
+            crate::row_util::row_get_str(r, scope_dst.field_id("label"))
                 .unwrap()
                 .to_string()
         })

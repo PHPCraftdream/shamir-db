@@ -1,5 +1,6 @@
 //! Source-freeze contract regressions (#1220). No timing or private test hooks.
 
+use crate::row_util::ScopeFieldIds;
 use bytes::Bytes;
 use shamir_db::engine::index::write_barrier_flags::INDEX2_CREATE;
 use shamir_db::engine::index2::build_index2_backend;
@@ -192,7 +193,7 @@ async fn r2_pre_start_interactive_transaction_aborts_at_commit() {
     let source = rows(&db, "src").await;
     assert_eq!(source.results[&OpSlot(0)].records.len(), 1);
     assert_eq!(
-        crate::scope_util::row_get_str(
+        crate::row_util::row_get_str(
             &source.results[&OpSlot(0)].records[0],
             body_fid(&db, "src").await,
         ),
@@ -386,7 +387,7 @@ async fn r5_commit_error_after_final_drain_releases_source_freeze() {
     let response = rows(&db, "src").await;
     assert_eq!(response.results[&OpSlot(0)].records.len(), 2);
     assert_eq!(
-        crate::scope_util::row_get_str(
+        crate::row_util::row_get_str(
             &response.results[&OpSlot(0)].records[0],
             body_fid(&db, "src").await,
         ),

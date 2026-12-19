@@ -14,6 +14,7 @@
 //! through MessagePack to mirror the real wire path (same harness as
 //! `query_admin.rs`).
 
+use crate::row_util::ScopeFieldIds;
 use shamir_db::engine::repo::repo_types::BoxRepoFactory;
 use shamir_db::engine::repo::RepoConfig;
 use shamir_db::query::batch::{BatchError, BatchRequest, BatchResponse};
@@ -141,7 +142,7 @@ async fn rename_table_migrates_empty_table() {
     let records = &resp.results[&OpSlot(0)].records;
     assert_eq!(records.len(), 1);
     assert_eq!(
-        crate::scope_util::row_get_str(&records[0], scope.field_id("name")),
+        crate::row_util::row_get_str(&records[0], scope.field_id("name")),
         Some("Dave")
     );
 
@@ -334,7 +335,7 @@ async fn rename_table_migrates_populated() {
     let names: shamir_collections::TFxSet<_> = records
         .iter()
         .filter_map(|r| {
-            crate::scope_util::row_get_str(r, scope.field_id("name")).map(|s| s.to_string())
+            crate::row_util::row_get_str(r, scope.field_id("name")).map(|s| s.to_string())
         })
         .collect();
     assert!(names.contains("Alice"), "Alice must be in renamed table");
@@ -380,7 +381,7 @@ async fn rename_table_migrates_populated() {
     assert!(
         records
             .iter()
-            .any(|r| { crate::scope_util::row_get_str(r, scope.field_id("name")) == Some("Dave") }),
+            .any(|r| { crate::row_util::row_get_str(r, scope.field_id("name")) == Some("Dave") }),
         "appended row must be readable"
     );
 }

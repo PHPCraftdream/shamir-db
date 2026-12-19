@@ -26,9 +26,11 @@ use shamir_query_builder::write::Insert;
 use shamir_query_builder::Query;
 use shamir_query_types::read::{OpSlot, ScopeTable};
 
+mod row_util;
 mod scope_util;
 
-use scope_util::{self, field_scope};
+use row_util::ScopeFieldIds;
+use scope_util::field_scope;
 
 /// Boot an in-memory ShamirDb with an empty `main` repo.
 async fn setup_shamir() -> ShamirDb {
@@ -179,7 +181,7 @@ async fn rename_repo_preserves_table_data_and_index() {
     );
     let names: shamir_collections::TFxSet<_> = records
         .iter()
-        .filter_map(|r| scope_util::row_get_str(r, scope.field_id("name")).map(|s| s.to_string()))
+        .filter_map(|r| row_util::row_get_str(r, scope.field_id("name")).map(|s| s.to_string()))
         .collect();
     assert!(names.contains("Alice"), "Alice must be present");
     assert!(names.contains("Bob"), "Bob must be present");
@@ -249,7 +251,7 @@ async fn rename_repo_preserves_table_data_and_index() {
     assert!(
         records
             .iter()
-            .any(|r| scope_util::row_get_str(r, scope.field_id("name")) == Some("Dave")),
+            .any(|r| row_util::row_get_str(r, scope.field_id("name")) == Some("Dave")),
         "appended row must be readable under the new repo name"
     );
 }

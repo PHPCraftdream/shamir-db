@@ -81,11 +81,11 @@ impl DictionaryCache {
             // concurrent reader never observes a missing repo — it sees
             // either the previous dictionary or the complete new one.
             if let Err((_occupied_key, entry)) = self.entries.insert_sync(key.clone(), entry) {
-                self.entries
+                let _ = self
+                    .entries
                     .update_sync(&key, move |_, slot: &mut RepoEntry| {
                         *slot = entry;
-                    })
-                    .ok();
+                    });
             }
         }
         Ok(())

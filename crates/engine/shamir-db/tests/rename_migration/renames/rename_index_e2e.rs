@@ -10,6 +10,7 @@
 //! through MessagePack to mirror the real wire path (same harness as
 //! `rename_table_e2e.rs`).
 
+use crate::row_util::ScopeFieldIds;
 use shamir_db::engine::repo::repo_types::BoxRepoFactory;
 use shamir_db::engine::repo::RepoConfig;
 use shamir_db::query::batch::{BatchError, BatchRequest, BatchResponse};
@@ -132,7 +133,7 @@ async fn rename_index_preserves_data_and_lookup() {
     let records = &resp.results[&OpSlot(0)].records;
     assert_eq!(records.len(), 1);
     assert_eq!(
-        crate::scope_util::row_get_str(&records[0], scope.field_id("name")),
+        crate::row_util::row_get_str(&records[0], scope.field_id("name")),
         Some("Alice")
     );
 
@@ -191,7 +192,7 @@ async fn rename_index_preserves_data_and_lookup() {
     let records = &resp.results[&OpSlot(0)].records;
     assert_eq!(records.len(), 1);
     assert_eq!(
-        crate::scope_util::row_get_str(&records[0], scope.field_id("name")),
+        crate::row_util::row_get_str(&records[0], scope.field_id("name")),
         Some("Alice")
     );
 
@@ -214,7 +215,7 @@ async fn rename_index_preserves_data_and_lookup() {
     let records = &resp.results[&OpSlot(0)].records;
     assert_eq!(records.len(), 1);
     assert_eq!(
-        crate::scope_util::row_get_str(&records[0], scope.field_id("name")),
+        crate::row_util::row_get_str(&records[0], scope.field_id("name")),
         Some("Bob")
     );
 }
