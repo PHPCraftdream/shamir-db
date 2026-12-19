@@ -5,9 +5,31 @@ import { decodeChangesSince } from '../changes-since.js';
 import { reconcileReceipts } from '../reconcile.js';
 import { encodeDbResponse } from '../../support/wire-dict/root/response.js';
 import type { AliasReceipt } from '../types.js';
+import type { DictionarySnapshot } from '../../support/dictionary/dictionary-cache.js';
 
 const BIG = 9007199254740993n; // 2^53 + 1 — first unsafe-integer u64
 const MAX_U64 = 18446744073709551615n;
+
+/**
+ * FK1-D §4: INSERT rows lower to id-keyed msgpack through the dictionary
+ * delivered at authorization. The resume fixture's fake server has no
+ * delivery channel (a resume NEVER redelivers — resume.ts), so the fixture
+ * seeds exactly the snapshots a real auth_ok would have carried for the
+ * repos these batches write ('main' and 'hot', spelling `id` = FieldId 1).
+ */
+async function fixtureWithDictionaries(requestTimeoutMs?: number) {
+  const f = await fixture(requestTimeoutMs);
+  const inc = new Uint8Array([
+    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+    0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+  ]);
+  const snapshot = (repo: string): DictionarySnapshot => ({
+    database: 'db', repo, incarnation: inc, watermark: 1n, complete: true,
+    entries: [[1n, 'id']],
+  });
+  f.client.dictionaries.applySnapshots([snapshot('main'), snapshot('hot')]);
+  return f;
+}
 
 function pendingReceipt(alias: string, repo: string | null, version: bigint): AliasReceipt {
   return {
@@ -38,7 +60,7 @@ function pendingReceipt(alias: string, repo: string | null, version: bigint): Al
 // to the write alias's own repository; pending never resends.
 describe('implicit batch receipts (VIS-5b)', () => {
   it('extracts one visible and one pending receipt with their own repos', async () => {
-    const f = await fixture();
+    const f = await fixtureWithDictionaries();
     try {
       const batch = f.client
         .db('db')
@@ -89,7 +111,7 @@ describe('implicit batch receipts (VIS-5b)', () => {
   });
 
   it('a suppressed write alias still yields its row-less receipt', async () => {
-    const f = await fixture();
+    const f = await fixtureWithDictionaries();
     try {
       const batch = f.client
         .db('db')
@@ -125,7 +147,7 @@ describe('implicit batch receipts (VIS-5b)', () => {
     { status: 'committed', visibility: undefined },
     { status: 'aborted', reason: 'tx_conflict', visibility: undefined },
   ])('rejects malformed receipt metadata %#', async (receipt) => {
-    const f = await fixture();
+    const f = await fixtureWithDictionaries();
     try {
       const batch = f.client.db('db').batch().add('w1', insert('items', [{ id: 1 }])).build();
       const run = f.client.executeWithReceipts('db', batch);
@@ -142,7 +164,7 @@ describe('implicit batch receipts (VIS-5b)', () => {
 
   it('transport timeout does not trigger a second request', async () => {
     vi.useFakeTimers();
-    const f = await fixture(50);
+    const f = await fixtureWithDictionaries(50);
     try {
       const batch = f.client.db('db').batch().add('w1', insert('items', [{ id: 1 }])).build();
       const run = f.client.executeWithReceipts('db', batch);
@@ -161,7 +183,7 @@ describe('implicit batch receipts (VIS-5b)', () => {
   });
 
   it('surfaces nested sub-batch and for-each receipts with path aliases and no repo', async () => {
-    const f = await fixture();
+    const f = await fixtureWithDictionaries();
     try {
       const batch = f.client
         .db('db')
@@ -222,7 +244,7 @@ describe('implicit batch receipts (VIS-5b)', () => {
   });
 
   it('u64::MAX receipt positions survive the wire losslessly', async () => {
-    const f = await fixture();
+    const f = await fixtureWithDictionaries();
     try {
       const batch = f.client.db('db').batch().add('w1', insert('items', [{ id: 1 }])).build();
       const run = f.client.executeWithReceipts('db', batch);
@@ -253,7 +275,7 @@ describe('implicit batch receipts (VIS-5b)', () => {
   });
 
   it('maps the fail-closed Bounded rejection to its typed error without retrying', async () => {
-    const f = await fixture();
+    const f = await fixtureWithDictionaries();
     try {
       const batch = f.client.db('db').batch().add('w1', insert('items', [{ id: 1 }])).build();
       const run = f.client.executeWithReceipts('db', batch);
@@ -314,7 +336,7 @@ describe('implicit batch receipts (VIS-5b)', () => {
   });
 
   it('nested receipts accept decimal-string positions above 2^53 and i64::MAX', async () => {
-    const f = await fixture();
+    const f = await fixtureWithDictionaries();
     try {
       const batch = f.client
         .db('db')

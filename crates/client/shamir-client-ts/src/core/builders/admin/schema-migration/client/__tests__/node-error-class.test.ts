@@ -83,16 +83,14 @@ function transport(behavior: Behavior): {
       const queries = (
         batch as { queries?: Record<string, unknown> } | undefined
       )?.queries;
-      // Sent batches key queries by zero-based op slot; the alias lives in
-      // the inner `application_schema` variant. Results must be keyed back
-      // by the same slot, never by alias.
+      // Sent batches key queries by zero-based op slot; the ALIAS is the
+      // key this fake transport received — `sendSingle` builds the batch
+      // through the public builder, so the entries are still the NAMED
+      // wire maps (`{application_schema: true, operation, payload}`) and
+      // the operation name rides the entry's own `operation` member.
       const slots = Object.keys(queries ?? {});
       const aliasOf = (slot: string): string =>
-        (
-          queries?.[slot] as {
-            op?: { application_schema?: { variant?: unknown } };
-          }
-        )?.op?.application_schema?.variant as string;
+        (queries?.[slot] as { operation?: unknown })?.operation as string;
       seenAliases.push(...slots.map(aliasOf));
       for (const slot of slots) {
         const outcome = behavior(aliasOf(slot));
