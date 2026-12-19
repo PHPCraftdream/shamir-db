@@ -1,4 +1,4 @@
-import { ShamirDbError } from '../support/errors.js';
+import { ShamirDbError, dbFaultDetail } from '../support/errors.js';
 import { position } from './positions.js';
 
 const codes = new Set(['as_of_visibility_timeout', 'as_of_future_version',
@@ -12,7 +12,12 @@ export class VisibilityError extends ShamirDbError {
   readonly blocking_version?: bigint;
 
   constructor(response: Record<string, unknown>) {
-    super(String(response.code), String(response.message ?? ''));
+    // The numeric WireFault carries NO server text (FK1 §15): render the
+    // prose locally from the code; a structured visibility timeout reply
+    // may still carry its own local message member.
+    super(String(response.code), typeof response.message === 'string'
+      ? response.message
+      : dbFaultDetail(String(response.code)));
     this.name = 'VisibilityError';
     Object.setPrototypeOf(this, VisibilityError.prototype);
     if (response.kind === 'as_of_visibility_timeout') {
@@ -25,8 +30,9 @@ export class VisibilityError extends ShamirDbError {
 
 export function responseError(response: Record<string, unknown>): Error {
   try {
-    return codes.has(String(response.code)) ? new VisibilityError(response)
-      : new ShamirDbError(String(response.code ?? 'unknown'), String(response.message ?? ''));
+    const code = String(response.code ?? 'unknown');
+    return codes.has(code) ? new VisibilityError(response)
+      : new ShamirDbError(code, dbFaultDetail(code));
   } catch (error) {
     return error instanceof Error ? error : new Error(String(error));
   }

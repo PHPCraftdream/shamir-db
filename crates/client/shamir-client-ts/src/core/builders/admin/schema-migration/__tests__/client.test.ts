@@ -45,7 +45,19 @@ function statusRecord(
   identity: string,
   fields: Record<string, unknown>,
 ): Record<string, unknown> {
+/**
+ * Adapter typed-reply envelope of a raw status record (reply kind 7 —
+ * `SchemaMigrationStatusResult`): the numeric producer writes the typed
+ * envelope `{typedReply: 7, ...wire members}` (see c4k/query-record.ts).
+ * The `error` member has no numeric payload writer (unsupportedOption),
+ * so status records ride the in-flight entry + verdict alone.
+ */
+function statusRecord(
+  identity: string,
+  fields: Record<string, unknown>,
+): Record<string, unknown> {
   return {
+    typedReply: 7,
     protocol_version: 1,
     target: { database_identity: identity },
     last_applied_ordinal: 0,
@@ -69,6 +81,20 @@ function appliedEntry(
   checksum: Uint8Array,
 ): Record<string, unknown> {
   return { id, ordinal, checksum };
+}
+
+/** Encode a single-record batch reply as raw numeric DbResponse bytes. */
+function numericRecordReply(record: unknown): Uint8Array {
+  return encodeDbResponse({
+    kind: 'batch',
+    response: {
+      id: 1,
+      // Single-op batch: the numeric wire keys results by slot 0.
+      results: { 0: { records: [record] } },
+      execution_plan: [],
+      execution_time_us: 0,
+    },
+  } as never);
 }
 
 /** The aliases the migration client may put on the wire. */
@@ -186,15 +212,10 @@ async function answer(
   record: unknown,
 ): Promise<void> {
   await f.nextRequest();
-  f.respond({
-    kind: 'batch',
-    response: {
-      id: 1,
-      results: { 0: { records: [record] } },
-      execution_plan: [],
-      execution_time_us: 0,
-    },
-  });
+  // Pre-encode: the typed-reply record must NOT pass through the named
+  // adapter (toAdapterResponse would re-key its members), so the fixture
+  // hands the raw numeric DbResponse bytes straight to the socket.
+  f.respondNumeric(numericRecordReply(record));
 }
 
 // ── shared local fixtures ───────────────────────────────────────────
@@ -321,6 +342,7 @@ describe('application-schema migration client (deterministic fixture)', () => {
       const planPromise = migrations.plan('db');
       await answer(f, emptyJournal(IDENTITY));
       await answer(f, {
+        typedReply: 6,
         protocol_version: 1,
         migration: {
           id: M1,
@@ -329,10 +351,17 @@ describe('application-schema migration client (deterministic fixture)', () => {
           canonical_version: 1,
         },
         checksum: set.entries[0]!.checksum,
-        predecessor: { ordinal: 0, checksum: new Uint8Array(32) },
+        predecessor: { migration_id: null, ordinal: 0, checksum: new Uint8Array(32) },
         operations: [
-          { operation_index: 0, operation_kind: 'create_table', target: 'mig_items' },
+          {
+            operation_index: 0,
+            operation_kind: 'create_table',
+            target: 'mig_items',
+            dependent_functions: [],
+            affected_database_registrations: [],
+          },
         ],
+        warnings: [],
       });
       const plan = await planPromise;
       expect(plan.migration.id).toBe(M1);
@@ -488,29 +517,16 @@ describe('application-schema migration client (deterministic fixture)', () => {
         }
       ).op.application_schema.migration.metadata;
       expect(m2meta.id === M2 && (m2meta.ordinal === 2n || m2meta.ordinal === 2)).toBe(true);
-      f.respond({
-        kind: 'batch',
-        response: {
-          id: 1,
-          // Single-op batch: the numeric wire keys results by slot 0.
-          results: {
-            0: {
-              records: [
-                {
-                  protocol_version: 1,
-                  migration_id: M2,
-                  ordinal: 2,
-                  checksum: set.entries[1]!.checksum,
-                  status: 'applied',
-                  fence_generation: 1,
-                },
-              ],
-            },
-          },
-          execution_plan: [],
-          execution_time_us: 0,
-        },
-      });
+      f.respondNumeric(numericRecordReply({
+        // Adapter typed-reply envelope of the apply result (reply kind 5).
+        typedReply: 5,
+        protocol_version: 1,
+        migration_id: M2,
+        ordinal: 2,
+        checksum: set.entries[1]!.checksum,
+        status: 'applied',
+        fence_generation: 1,
+      }));
       const applied = await okPromise;
       expect(applied.migration_id).toBe(M2);
       expect(applied.ordinal).toBe(2n);
@@ -673,13 +689,15 @@ describe('application-schema migration client (deterministic fixture)', () => {
       expect(noApplySent(f.requests)).toBe(true);
 
       // LIVE old-op fixture: an in-flight `status` answered on the wire
-      // with the old peer's exact error is typed `unsupported_server`.
+      // with the numeric unsupported-operation refusal is typed
+      // `unsupported_server`. On the message-less numeric WireFault the
+      // old peer's prose no longer travels — `unsupported_operation`
+      // (code 9) is the wire discriminator.
       const oldOpPromise = migrations.status('db');
       await f.nextRequest();
       f.respond({
         kind: 'error',
-        code: 'invalid_request',
-        message: 'Unknown operation type',
+        code: 'unsupported_operation',
       });
       let oldOpError: unknown;
       try {
@@ -690,8 +708,8 @@ describe('application-schema migration client (deterministic fixture)', () => {
       expect(oldOpError).toBeInstanceOf(MigrationError);
       const oldOp = oldOpError as MigrationError;
       expect(oldOp.code).toBe('unsupported_server');
-      expect(oldOp.serverCode).toBe('invalid_request');
-      expect(oldOp.message).toBe('Unknown operation type');
+      expect(oldOp.serverCode).toBe('unsupported_operation');
+      expect(oldOp.message).toBe('Unsupported operation');
     } finally {
       await f.client.close();
     }

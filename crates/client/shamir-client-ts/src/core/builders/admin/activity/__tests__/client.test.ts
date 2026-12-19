@@ -99,11 +99,13 @@ describe('ShamirClient.listActivity', () => {
   });
 
   it.each([
-    { code: 'permission_denied', detail: 'Listing all activity requires permission' },
-    { code: 'invalid_request', detail: 'Unknown operation type' },
-    { code: 'token_request_denied', detail: 'Listing activity requires a SCRAM session' },
-  ])('preserves the server error $code and its detail', async ({ code, detail }) => {
-    const pending = roundTrip({ kind: 'error', code, message: detail });
+    // Numeric WireFault codes (FK1 §15): a permission refusal is
+    // access_denied, an unknown operation is invalid_request — both
+    // message-less on the wire; the detail prose renders locally.
+    { code: 'access_denied', detail: 'Access denied' },
+    { code: 'invalid_request', detail: 'Invalid request' },
+  ])('preserves the server error $code with locally rendered detail', async ({ code, detail }) => {
+    const pending = roundTrip({ kind: 'error', code });
     await expect(pending).rejects.toBeInstanceOf(ShamirDbError);
     await expect(pending).rejects.toMatchObject({ code, detail });
   });

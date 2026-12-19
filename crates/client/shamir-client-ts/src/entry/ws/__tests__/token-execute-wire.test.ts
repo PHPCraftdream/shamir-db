@@ -4,11 +4,29 @@ import { Batch } from '../../../core/builders/write/batch.js';
 import { Query } from '../../../core/builders/read/query.js';
 import { encodeTokenPayload } from '../../../core/protocol/token/ws.js';
 import { decodeDbRequest } from '../../../core/support/wire-dict/root/request.js';
-import { encodeDbResponse } from '../../../core/support/wire-dict/root/response.js';
+import { WireWriter } from '../../../core/support/wire-dict/primitives/writer.js';
 import { decodeRequestEnvelope } from '../../../core/support/wire-dict/adapters/impl/c4d/session-envelope.js';
 import { mockSessionEnvelope } from '../../../core/support/wire-dict/__tests__/numeric-envelope.js';
 import { createTokenWsClient } from '../token-ws-client.js';
 import type { TokenSocket, TokenSocketCloseEvent, TokenPlatform } from '../../../platform/token/types.js';
+
+// Numeric batch reply, composed as the RAW keyed value tree the wire
+// carries ({3: {0: BatchResponse}}): records are QueryValue DVal maps and
+// the results map keys are NUMERIC op slots — the named `encodeDbResponse`
+// form cannot express them.
+function bytesOfValue(value: unknown): Uint8Array {
+  const writer = new WireWriter();
+  writer.writeValue(value as never);
+  return writer.finish();
+}
+function numericBatchReply(records: unknown[]): Uint8Array {
+  return bytesOfValue({ entries: [{ key: 3, value: { entries: [{ key: 0, value: { entries: [
+    { key: 0, value: 1 },
+    { key: 1, value: { entries: [{ key: 0, value: { entries: [{ key: 1, value: records }] } }] } },
+    { key: 2, value: [] },
+    { key: 4, value: 1 },
+  ] } }] } }] });
+}
 
 class WireSocket implements TokenSocket {
   readonly frames: Uint8Array[] = [];
@@ -19,7 +37,7 @@ class WireSocket implements TokenSocket {
     this.frames.push(data);
     const outer = decodeRequestEnvelope(data);
     const request = decodeDbRequest(outer.req) as { op?: string };
-    if (request.op === 'execute') this.receive({ rid: outer.requestId, res: encodeDbResponse({ kind: 'batch', response: { id: 1, results: { '0': { records: [{ entries: [{ key: 'name', value: 'ok' }] }] } }, execution_plan: [], execution_time_us: 1 } } as never) });
+    if (request.op === 'execute') this.receive({ rid: outer.requestId, res: numericBatchReply([{ entries: [{ key: 'name', value: 'ok' }] }]) });
   }
   onMessage(handler: (data: Uint8Array) => void): void { this.message = handler; for (const frame of this.early.splice(0)) handler(frame); }
   onClose(_handler: (event: TokenSocketCloseEvent) => void): void {}

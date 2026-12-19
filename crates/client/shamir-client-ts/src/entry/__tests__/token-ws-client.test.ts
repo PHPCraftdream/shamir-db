@@ -178,11 +178,15 @@ describe('token websocket codec and lifecycle', () => {
     const socket = new MemorySocket();
     const lifecycle = await connect(socket);
     const transportFailure = lifecycle.request({ op: 'ping' });
-    socket.receive({ rid: 1, res: numericReply(14, [{ key: 0, value: 'rate_limited' }, { key: 1, value: 'hidden detail' }]) });
-    await expect(transportFailure).rejects.toMatchObject({ code: 'rate_limited' });
+    // Numeric WireFault (FK1 §15): member 0 is the NUMERIC code, member 1
+    // is forbidden — there is no server text. invalid_request (0) is also
+    // a token-transport code, so it maps to the sanitized transport error.
+    socket.receive({ rid: 1, res: numericReply(14, [{ key: 0, value: 0 }]) });
+    await expect(transportFailure).rejects.toMatchObject({ code: 'invalid_request' });
 
     const applicationFailure = lifecycle.request({ op: 'ping' });
-    socket.receive({ rid: 2, res: numericReply(14, [{ key: 0, value: 'tx_conflict' }, { key: 1, value: 'hidden detail' }]) });
+    // tx_conflict is wire code 15: a plain db fault, message-less.
+    socket.receive({ rid: 2, res: numericReply(14, [{ key: 0, value: 15 }]) });
     await expect(applicationFailure).rejects.toBeInstanceOf(ShamirDbError);
     await expect(applicationFailure).rejects.toMatchObject({ code: 'tx_conflict', detail: 'Remote application error' });
     expect(lifecycle.sid).toEqual(sid);

@@ -26,6 +26,7 @@ import { MigrationError } from '../error.js';
 import { ApplicationMigrationSet } from '../../canonical/set.js';
 import { MigrationDictionaries, PinnedFieldDictionary } from '../../canonical/dictionary.js';
 import { schemaMigration, migrationDdl } from '../../model/index.js';
+import { encodeDbResponse } from '../../../../../support/wire-dict/root/response.js';
 
 /** Hash-based deterministic field id — mirrors the Rust test's `ddl_fid`. */
 function ddlFid(name: string): bigint {
@@ -77,12 +78,20 @@ const STATUS_ALIAS = 'application_schema_status';
 const PLAN_ALIAS = 'application_schema_plan';
 const APPLY_ALIAS = 'apply_application_schema_migration';
 
-/** Base of every raw status record: protocol 1, valid verdict. */
+/**
+ * Adapter typed-reply envelope of a raw status record (reply kind 7 —
+ * `SchemaMigrationStatusResult`, see c4k/query-record.ts): the numeric
+ * producer writes `{typedReply: 7, ...wire members}`. The `error` member
+ * has no numeric payload writer (unsupportedOption), so classification
+ * rides the in-flight entry's OWN status alone — exactly what these
+ * tests assert.
+ */
 function statusRecord(
   identity: string,
   fields: Record<string, unknown>,
 ): Record<string, unknown> {
   return {
+    typedReply: 7,
     protocol_version: 1,
     target: { database_identity: identity },
     last_applied_ordinal: 0,
@@ -143,7 +152,9 @@ async function answer(
   record: unknown,
 ): Promise<void> {
   await f.nextRequest();
-  f.respondNumeric({
+  // Pre-encode: the typed-reply record must NOT pass through the named
+  // adapter (toAdapterResponse would re-key its members).
+  f.respondNumeric(encodeDbResponse({
     kind: 'batch',
     response: {
       id: 1,
@@ -152,7 +163,7 @@ async function answer(
       execution_plan: [],
       execution_time_us: 0,
     },
-  });
+  } as never));
 }
 
 // ── shared local fixtures ───────────────────────────────────────────
@@ -244,7 +255,6 @@ describe('unresolved journal classification (in_flight_error split)', () => {
       statusRecord(IDENTITY, {
         last_applied_ordinal: 0,
         fence_generation: 7n,
-        error: 'schema_migration_in_doubt',
         in_flight: flight('started'),
       }),
     );
@@ -270,7 +280,6 @@ describe('unresolved journal classification (in_flight_error split)', () => {
       statusRecord(IDENTITY, {
         last_applied_ordinal: 0,
         fence_generation: 7n,
-        error: 'schema_migration_in_doubt',
         in_flight: flight('failed', {
           operation_index: 2n,
           in_doubt_reason: 'durability window closed',
@@ -305,7 +314,6 @@ describe('unresolved journal classification (in_flight_error split)', () => {
       statusRecord(IDENTITY, {
         last_applied_ordinal: 0,
         fence_generation: 7n,
-        error: 'schema_migration_in_doubt',
         in_flight: flight('started'),
       }),
     );
@@ -328,7 +336,6 @@ describe('unresolved journal classification (in_flight_error split)', () => {
       statusRecord(IDENTITY, {
         last_applied_ordinal: 0,
         fence_generation: 7n,
-        error: 'schema_migration_in_doubt',
         in_flight: flight('in_doubt', {
           ordinal: 1n,
           operation_index: 1n,
@@ -420,7 +427,6 @@ describe('unresolved journal classification (in_flight_error split)', () => {
       statusRecord(IDENTITY, {
         last_applied_ordinal: 0,
         fence_generation: 7n,
-        error: 'schema_migration_in_doubt',
         in_flight: flight('started'),
       }),
     );
@@ -470,7 +476,6 @@ describe('unresolved journal classification (in_flight_error split)', () => {
           { id: M2, ordinal: 2n, checksum: checksum2 },
         ],
         fence_generation: 9n,
-        error: 'schema_migration_in_doubt',
         in_flight: flight('in_doubt', { ordinal: 3n }),
       }),
     );

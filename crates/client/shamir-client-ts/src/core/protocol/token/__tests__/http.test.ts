@@ -49,20 +49,26 @@ describe('token HTTP protocol', () => {
     }
   });
   it.each([400, 403])('sanitizes decoded application errors for HTTP %i', async status => {
-    for (const code of ['known_code', 'unknown_safe_code', 'password']) {
-      const transport = new TokenHttpTransport(base, token, platform(status, { kind: 'error', code, message: 'shk1.secret-secret-secret' }));
+    // Numeric WireFault (FK1 §15): real, message-less codes only — there is
+    // no server text to leak, and the public detail stays the sanitized
+    // local prose. An unknown numeric code cannot be encoded at all (the
+    // codec refuses it), so sanitization is structural.
+    for (const code of ['validation', 'internal']) {
+      const transport = new TokenHttpTransport(base, token, platform(status, { kind: 'error', code }));
       await expect(transport.request({ op: 'ping' })).rejects.toMatchObject({ detail: 'Remote application error' });
-      await expect(transport.request({ op: 'ping' })).rejects.not.toHaveProperty('message', 'shk1.secret-secret-secret');
     }
   });
   it('maps decoded application error codes to typed sanitized errors for HTTP and protocol responses', async () => {
     for (const status of [200, 403]) {
-      const known = new TokenHttpTransport(base, token, platform(status, { kind: 'error', code: 'token_read_only', message: 'secret detail' }));
-      await expect(known.request({ op: 'ping' })).rejects.toBeInstanceOf(TokenTransportError);
-      await expect(known.request({ op: 'ping' })).rejects.toMatchObject({ code: 'token_read_only', message: 'Token HTTP request failed' });
-      const unknown = new TokenHttpTransport(base, token, platform(status, { kind: 'error', code: 'safe_unknown_code', message: 'secret detail' }));
-      await expect(unknown.request({ op: 'ping' })).rejects.toBeInstanceOf(ShamirDbError);
-      await expect(unknown.request({ op: 'ping' })).rejects.toMatchObject({ code: 'safe_unknown_code', detail: 'Remote application error' });
+      // invalid_request is both a WireFault code and a token-transport code:
+      // it maps to the sanitized TokenTransportError.
+      const transportCode = new TokenHttpTransport(base, token, platform(status, { kind: 'error', code: 'invalid_request' }));
+      await expect(transportCode.request({ op: 'ping' })).rejects.toBeInstanceOf(TokenTransportError);
+      await expect(transportCode.request({ op: 'ping' })).rejects.toMatchObject({ code: 'invalid_request', message: 'Token HTTP request failed' });
+      // validation is a plain db fault: sanitized ShamirDbError.
+      const known = new TokenHttpTransport(base, token, platform(status, { kind: 'error', code: 'validation' }));
+      await expect(known.request({ op: 'ping' })).rejects.toBeInstanceOf(ShamirDbError);
+      await expect(known.request({ op: 'ping' })).rejects.toMatchObject({ code: 'validation', detail: 'Remote application error' });
     }
   });
   it('races timeout, explicit abort, and close against a platform that ignores abort', async () => {

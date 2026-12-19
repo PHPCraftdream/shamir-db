@@ -3,7 +3,7 @@ import type { BatchResponse } from '../types/write/batch.js';
 import type { HmacSigner } from '../types/access/admin.js';
 import type { KdfParams } from '../protocol/scram.js';
 import type { ChannelBinding } from '../protocol/session/binding.js';
-import { ShamirTimeoutError, ShamirDbError } from '../support/errors.js';
+import { ShamirTimeoutError, ShamirDbError, dbFaultDetail } from '../support/errors.js';
 import {
   buildAuthMessageCp,
   computeClientProof,
@@ -156,7 +156,9 @@ export async function getDdlOpStatus(
     return (r.status as DdlOpStatus | null) ?? null;
   }
   if (r.kind === 'error') {
-    throw new ShamirDbError(r.code as string, r.message as string);
+    // Numeric WireFault: no server text; render the prose locally.
+    const code = r.code as string;
+    throw new ShamirDbError(code, dbFaultDetail(code));
   }
   throw new Error(`unexpected DbResponse kind for getDdlOpStatus: ${r.kind as string}`);
 }

@@ -294,7 +294,7 @@ describe('ShamirClient rid-demux (unit)', () => {
    * DB-layer error (`kind: "error"` in the inner DbResponse) rejects only
    * the matching request with the db error message.
    */
-  it('db-layer error in inner DbResponse rejects the request with db error message', async () => {
+  it('db-layer error in inner DbResponse rejects only that request with a typed db error', async () => {
     const socket = new FakeSocket();
     const client = buildTestClient(socket);
 
@@ -302,14 +302,14 @@ describe('ShamirClient rid-demux (unit)', () => {
 
     await Promise.resolve();
 
+    // Numeric WireFault (FK1 §15): a real code, message-less on the wire.
     socket.pushFrame(
       serverSuccessFrame(1, {
         kind: 'error',
-        code: 'NotFound',
-        message: 'table does not exist',
+        code: 'unknown_field_id',
       }),
     );
 
-    await expect(p1).rejects.toThrow('db error [NotFound]: table does not exist');
+    await expect(p1).rejects.toThrow('db error [unknown_field_id]: Unknown field id');
   });
 });

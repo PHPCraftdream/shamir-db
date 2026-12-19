@@ -168,8 +168,10 @@ export class TokenWsLifecycle {
 }
 function applicationError(value: unknown): Error {
   if (typeof value === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(value)) return isTokenTransportErrorCode(value) ? new TokenTransportError(value, 'Token request failed') : new ShamirDbError(value, 'Remote application error');
-  if (!record(value) || value.kind !== 'error' || typeof value.code !== 'string' || !/^[a-z][a-z0-9_]{0,63}$/.test(value.code) || typeof value.message !== 'string') return new TokenTransportError('protocol_error', 'Malformed token error response');
-  return appError({ kind: 'error', code: value.code, message: value.message }, 200) ?? new TokenTransportError('protocol_error', 'Malformed token error response');
+  // Numeric WireFault contract (FK1 §15): the wrapped application error is
+  // message-less — only the fault code travels, prose is rendered locally.
+  if (!record(value) || value.kind !== 'error' || typeof value.code !== 'string' || !/^[a-z][a-z0-9_]{0,63}$/.test(value.code)) return new TokenTransportError('protocol_error', 'Malformed token error response');
+  return appError({ kind: 'error', code: value.code }, 200) ?? new TokenTransportError('protocol_error', 'Malformed token error response');
 }
 function closeError(code: number): TokenTransportError { const mapped = code === 4000 ? 'authentication_failed' : code === 4010 ? 'token_sid_mismatch' : code === 4011 ? 'token_revoked' : code === 4012 ? 'token_expired' : code === 4013 ? 'token_channel_denied' : code === 4014 ? 'token_plaintext_write_denied' : code === 1013 ? 'server_busy' : code === 1000 ? 'connection_closed' : [1002,1003,1009].includes(code) ? 'protocol_error' : 'network_error'; return new TokenTransportError(mapped, 'Token WebSocket closed', { phase: 'close' }); }
 /** Map a strictly decoded numeric push root onto the named TokenPush shape. */

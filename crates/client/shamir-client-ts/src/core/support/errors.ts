@@ -13,6 +13,48 @@
  * PLATFORM-AGNOSTIC.
  */
 
+/**
+ * Numeric WireFault contract (FK1 §15): the server error reply carries ONLY
+ * the numeric fault code (0..=26) — the design forbids free text on the wire
+ * (`wire/scalars/wire_fault.rs` has no `message` member). The SDK renders
+ * readable prose LOCALLY from this single code -> text table; no consumer
+ * may rely on server-provided error text.
+ */
+export const FAULT_CODE_TEXT: Readonly<Record<string, string>> = Object.freeze({
+  invalid_request: 'Invalid request',
+  unknown_field_id: 'Unknown field id',
+  dictionary_mismatch: 'Dictionary mismatch',
+  access_denied: 'Access denied',
+  interner_quota_exceeded: 'Interner quota exceeded',
+  bad_slot: 'Bad slot',
+  validation: 'Validation failed',
+  unique_violation: 'Unique violation',
+  fk_violation: 'Foreign key violation',
+  unsupported_operation: 'Unsupported operation',
+  internal: 'Internal error',
+  conflicting_binding: 'Conflicting binding',
+  missing_binding: 'Missing binding',
+  ambiguous_output: 'Ambiguous output',
+  wal_durability: 'WAL durability failure',
+  tx_conflict: 'Transaction conflict',
+  version_conflict: 'Version conflict',
+  wal_requires_reopen: 'WAL requires reopen',
+  wal_outcome_unknown: 'WAL outcome unknown',
+  wal_retention_exceeded: 'WAL retention limit exceeded',
+  commit_admission_refused: 'Commit admission refused',
+  cancelled: 'Cancelled',
+  table_migrating: 'Table is migrating',
+  call_in_tx_not_supported: 'Call inside a transaction is not supported',
+  unbound_param: 'Unbound parameter',
+  tx_expired: 'Transaction expired',
+  skip_aborted: 'Skipped op aborted',
+});
+
+/** Local prose for a wire fault code; unknown labels render verbatim. */
+export function dbFaultDetail(code: string): string {
+  return FAULT_CODE_TEXT[code] ?? code;
+}
+
 export type TokenAdminErrorCode =
   | 'permission_denied'
   | 'token_not_found'
