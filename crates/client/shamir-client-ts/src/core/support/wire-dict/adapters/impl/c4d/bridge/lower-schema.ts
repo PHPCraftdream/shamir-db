@@ -113,7 +113,7 @@ const ADAPTER_OWNED = SLICE_ADAPTERS as unknown as Readonly<Record<string, unkno
 const TERMINAL_TAGS: ReadonlySet<string> = new Set([
   'u8', 'u16', 'u32', 'u64', 'i8', 'i16', 'i32', 'i64', 'f64',
   'bool', 'string', 'bytes', 'string-array', 'byte-array',
-  'record-id-base58', 'u64-string',
+  'record-id-base58', 'u64-string', 'bin16',
 ]);
 
 const INTEGER_TAGS: ReadonlySet<string> = new Set([
@@ -252,6 +252,12 @@ export function checkTerminal(type: string, value: unknown, label: string): unkn
     case 'byte-array':
       if (!Array.isArray(value) && !(value instanceof Uint8Array)) {
         shapeError(`${label}: byte-array member requires an array of bytes`);
+      }
+      return value;
+    case 'bin16':
+      // The `Inc` fence of the interner ops: exactly 16 bytes (a MessagePack BIN16 on the wire).
+      if (!(value instanceof Uint8Array) || value.length !== 16) {
+        shapeError(`${label}: bin16 member requires a 16-byte Uint8Array`);
       }
       return value;
     case 'u64-string':

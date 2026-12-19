@@ -331,9 +331,10 @@ export function sliceSelection(
         if (entry.impl !== 'derived') {
           const fields = entry.fields ?? [];
           const seedOk =
-            STRUCT_ORACLE_SEEDS.has(name) && fields.length > 0 &&
+            (STRUCT_ORACLE_SEEDS.has(name) || NUMERIC_CODEC_STRUCT_ORACLE_SEEDS.has(name)) && fields.length > 0 &&
             fields.every((field) =>
               (field.serde ?? []).some((fact) => fact.name === 'tombstone') ||
+              fieldRidesBin16(field, `${name}.${field.wire}`) ||
               structMemberAdmissible(field, slice, `${name}.${field.wire}`));
           const strictNumeric = entry.impl === 'hand_written' && seedOk &&
             (entry.serde ?? []).some((fact) => fact.name === 'strict_numeric_keys');
@@ -568,6 +569,18 @@ const C4GH_SLICE_ADDITIONS: ReadonlySet<string> = new Set([
   'At', 'OrderByItem', 'DdlOpKind', 'DdlOpState', 'PurgeScope', 'SubAction',
   'OrderBy', 'ChgrpOp', 'ChmodOp', 'ChownOp', 'PurgeHistoryOp', 'AlterSubscriptionOp',
 ]);
+
+// Mirror of `../pinned-member-facts.ts` `NUMERIC_CODEC_STRUCT_ORACLE_SEEDS` /
+// `BIN16_MEMBER_SEEDS` / `fieldRidesBin16`: the two hand-written interner op
+// structs (batch_op_tests.rs 831-851) whose `Inc` members are fixed BIN16.
+const NUMERIC_CODEC_STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set(['InternerDumpOp', 'InternerTouchOp']);
+const BIN16_MEMBER_SEEDS: Readonly<Record<string, string>> = {
+  'InternerTouchOp.incarnation': '[u8; 16]',
+  'InternerDumpOp.incarnation': 'Option<[u8; 16]>',
+};
+function fieldRidesBin16(field: { readonly type: string }, memberKey: string): boolean {
+  return BIN16_MEMBER_SEEDS[memberKey] === field.type;
+}
 
 const STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   // Replicated Pull DTOs: numeric event vectors in the shared Rust oracle

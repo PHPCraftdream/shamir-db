@@ -20,6 +20,7 @@ import { StrictReader } from '../wire-dict/primitives/reader.js';
 import { WireWriter } from '../wire-dict/primitives/writer.js';
 import { readSliceValue, writeSliceValue, sliceDepthBudget } from '../wire-dict/root/nested.js';
 import { wireDictionaryTransport } from '../dictionary/dictionary-execute.js';
+import { lowerDbRequest } from '../wire-dict/adapters/impl/c4d/bridge/db-bridge.js';
 
 /** The all-zero 16-byte incarnation fence of the goldens. */
 const INC = new Uint8Array(16);
@@ -174,11 +175,21 @@ describe('numeric-fkts16d: the interner dump/touch BatchOp payloads', () => {
     const transport = wireDictionaryTransport(async (_db, batch) => {
       const queries = (batch as Record<string, Record<string, Record<string, unknown>>>)['queries'];
       const touchEntry = queries['_dict_touch'];
-      // The payload the transport builds encodes to the op-61 golden bytes.
-      expect(writeSlice('BatchOp', {
-        variant: 'interner_touch',
-        ...touchEntry,
-      })).toBe(hexOf(bytes(TOUCH_GOLDEN)));
+      if (touchEntry !== undefined) {
+        // The payload the transport builds encodes to the op-61 golden bytes.
+        expect(writeSlice('BatchOp', {
+          variant: 'interner_touch',
+          ...touchEntry,
+        })).toBe(hexOf(bytes(TOUCH_GOLDEN)));
+      }
+      const dumpEntry = queries['_dict_dump'];
+      if (dumpEntry !== undefined) {
+        // A full dump carries only the repo: op 60, ONE member (no since, no Inc).
+        expect(writeSlice('BatchOp', {
+          variant: 'interner_dump',
+          ...dumpEntry,
+        })).toBe('813c8100a46d61696e');
+      }
       return {
         results: {
           _dict_touch: { records: [receipt61] },
@@ -192,5 +203,20 @@ describe('numeric-fkts16d: the interner dump/touch BatchOp payloads', () => {
     await expect(transport.dump('db0', 'main')).resolves.toMatchObject({
       database: 'db0', repo: 'main', watermark: 7n, complete: true, entries: [[7n, 'age']],
     });
+  });
+});
+
+describe('the dial bridge lowers the op-61 touch with its Inc fence', () => {
+  const request = (incarnation: unknown) => ({
+    op: 'execute',
+    query_version: 4,
+    db: 'app',
+    batch: { id: 1, queries: { _dict_touch: { interner_touch: 'main', names: ['age'], incarnation } } },
+  });
+
+  it('accepts a 16-byte Inc and refuses any other width', () => {
+    expect(() => lowerDbRequest(request(INC))).not.toThrow();
+    expect(() => lowerDbRequest(request(new Uint8Array(15)))).toThrow(/bin16/);
+    expect(() => lowerDbRequest(request(new Uint8Array(17)))).toThrow(/bin16/);
   });
 });
