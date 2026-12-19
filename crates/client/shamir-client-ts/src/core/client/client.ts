@@ -446,19 +446,17 @@ export class ShamirClient {
               // server's `code` + a `retryable` classification, instead of an
               // opaque interpolated-string Error the caller has to regex.
               //
-              // Finding: a coded error reply MUST carry both `code` and
-              // `message` as strings. `responseError` would silently fall
-              // back to the opaque code `unknown` / an empty message, which
-              // a definitive-rejection classifier may mistake for a
-              // well-formed definitive reply; a malformed peer reply is a
-              // protocol violation instead.
+              // Numeric WireFault contract (FK1 §15): the error reply carries
+              // the numeric fault code ONLY — there is no `message` member on
+              // the wire and the design forbids free text. The prose is
+              // rendered locally from the code -> text table, so a well-formed
+              // error reply is any record with a string `code`.
               const code = dbResponse.code;
-              const message = dbResponse.message;
-              if (typeof code !== 'string' || typeof message !== 'string') {
+              if (typeof code !== 'string') {
                 waiter.reject(
                   new ShamirDbError(
                     'protocol_violation',
-                    'error response is not a record with string `code` and `message`',
+                    'error response is not a record with a string `code`',
                   ),
                 );
               } else {

@@ -370,17 +370,20 @@ describe('ShamirClient.apiTokens', () => {
     const operation = await captureRequest(socket, () => client.apiTokens.list());
     const result = rejection(operation.result);
     pushReply(socket, operation.rid, {
+      // Numeric WireFault (FK1 §15): a duplicate label refusal is the
+      // unique_violation code; message-less on the wire.
       kind: 'error',
-      code: 'token_label_exists',
-      message: 'label already exists',
+      code: 'unique_violation',
     });
     const error = await result;
     expect(error).toBeInstanceOf(ShamirDbError);
     expect(error.cause).toBeUndefined();
-    expect((error as ShamirDbError).code).toBe('token_label_exists');
-    expect(isTokenAdminError(error)).toBe(true);
-    expect(isTokenAdminError(error, 'token_label_exists')).toBe(true);
-    expect(isTokenAdminError(error, 'token_not_found')).toBe(false);
+    expect((error as ShamirDbError).code).toBe('unique_violation');
+    expect((error as ShamirDbError).detail).toBe('Unique violation');
+    // The token-admin vocabulary is a LOCAL code set (checked against
+    // locally-built errors below); a wire fault code is not in it.
+    expect(isTokenAdminError(error)).toBe(false);
+    expect(isTokenAdminError(new ShamirDbError('token_label_exists', 'x'), 'token_label_exists')).toBe(true);
     const expectedCodes: TokenAdminErrorCode[] = [
       'permission_denied', 'token_not_found', 'token_browser_session', 'token_request_denied',
       'token_self_service_disabled', 'read_only_replica', 'hmac_required', 'hmac_mismatch',
@@ -601,13 +604,13 @@ describe('ShamirClient.apiTokens', () => {
     const failed = await captureRequest(socket, () => client.getDdlOpStatus('db', 'main', 't', 'op'));
     const failure = rejection(failed.result);
     pushReply(socket, failed.rid, {
+      // Numeric WireFault (FK1 §15): message-less refusal code.
       kind: 'error',
-      code: 'not_supported',
-      message: 'unsupported',
+      code: 'unsupported_operation',
     });
     const failureError = await failure;
     expect(failureError).toBeInstanceOf(ShamirDbError);
-    expect(failureError.message).toBe('db error [not_supported]: unsupported');
+    expect(failureError.message).toBe('db error [unsupported_operation]: Unsupported operation');
 
     const status = await captureRequest(socket, () => client.getDdlOpStatus('db', 'main', 't', 'op'));
     pushReply(socket, status.rid, {

@@ -374,11 +374,10 @@ describe('ShamirClient — typed DbResponse::Error surface (Finding 2.1)', () =>
 
   it('rejects with a typed ShamirDbError carrying code + retryable=false for a fatal code', async () => {
     const { client, socket } = await resumeV2Client();
-    // Server returns DbResponse::Error { kind:"error", code, message }.
+    // Numeric WireFault on the wire (FK1 §15): code only, NO message member.
     pushDbResponse(socket, 1, {
       kind: 'error',
       code: 'validation',
-      message: 'unknown alias',
     });
 
     const err = await client
@@ -393,16 +392,19 @@ describe('ShamirClient — typed DbResponse::Error surface (Finding 2.1)', () =>
     expect(err).toBeInstanceOf(ShamirDbError);
     expect(err.code).toBe('validation');
     expect(err.retryable).toBe(false);
-    // Message continuity: still carries the [code]: message form.
+    // Message continuity: still carries the [code]: prose form, rendered
+    // LOCALLY from the code -> text table (no server text on the wire).
     expect(err.message).toContain('[validation]');
-    expect(err.message).toContain('unknown alias');
+    expect(err.message).not.toContain('unknown alias');
   });
 
-  it('preserves invalid_request field detail from the DB error envelope', async () => {
+  it('renders invalid_request prose locally from the numeric fault code', async () => {
     const { client, socket } = await resumeV2Client();
-    pushDbResponse(socket, 1, { kind: 'error', code: 'invalid_request', message: "field 'index_visibility': invalid value" });
+    // Message-less WireFault: the SDK renders the detail locally; no server
+    // text exists to preserve.
+    pushDbResponse(socket, 1, { kind: 'error', code: 'invalid_request' });
     const err = await client.execute('mydb', { id: 1, queries: {} }).then(() => null, (e) => e);
-    expect(err).toMatchObject({ code: 'invalid_request', detail: "field 'index_visibility': invalid value" });
+    expect(err).toMatchObject({ code: 'invalid_request', detail: 'Invalid request' });
   });
 
   it('classifies transient codes as retryable=true', async () => {
@@ -410,7 +412,6 @@ describe('ShamirClient — typed DbResponse::Error surface (Finding 2.1)', () =>
     pushDbResponse(socket, 1, {
       kind: 'error',
       code: 'tx_conflict',
-      message: 'write-write conflict',
     });
 
     const err = await client
@@ -450,7 +451,6 @@ describe('ShamirClient — typed DbResponse::Error surface (Finding 2.1)', () =>
     pushDbResponse(socket, 1, {
       kind: 'error',
       code: 'wal_retention_exceeded',
-      message: 'commit refused: retained sealed WAL exceeds limit',
     });
 
     const err = await client
