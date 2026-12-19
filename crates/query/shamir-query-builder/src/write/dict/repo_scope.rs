@@ -28,20 +28,30 @@ pub struct RepoDictionaryScope {
     touch: Option<Rc<dyn DictionaryTouch>>,
 }
 
+impl std::fmt::Debug for RepoDictionaryScope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RepoDictionaryScope")
+            .field("repo", &self.repo)
+            .field("incarnation", &self.incarnation)
+            .field("watermark", &self.dict.watermark())
+            .finish_non_exhaustive()
+    }
+}
+
 impl RepoDictionaryScope {
     /// Build from a delivered snapshot's `(id, spelling)` entries
     /// (FK1-D §4). Invalid ids are refused per [`LocalFieldDictionary`]
     /// semantics — the bijection is preserved.
-    pub fn from_entries(
+    pub fn from_entries<S: AsRef<str>>(
         repo: &str,
         incarnation: [u8; 16],
-        entries: &[(u64, String)],
+        entries: &[(u64, S)],
     ) -> Result<Self, DictError> {
         let mut dict = LocalFieldDictionary::new();
         let mut pairs = Vec::with_capacity(entries.len());
         for (id, name) in entries {
             pairs.push((
-                name.as_str(),
+                name.as_ref(),
                 FieldId::new(*id).ok_or(DictError::InvalidFieldId(0))?,
             ));
         }
@@ -61,8 +71,9 @@ impl RepoDictionaryScope {
         pairs: impl IntoIterator<Item = (String, FieldId)>,
     ) -> Result<Self, DictError> {
         let mut dict = LocalFieldDictionary::new();
+        let owned: Vec<(String, FieldId)> = pairs.into_iter().collect();
         let borrowed: Vec<(&str, FieldId)> =
-            pairs.into_iter().map(|(n, id)| (n.as_str(), id)).collect();
+            owned.iter().map(|(n, id)| (n.as_str(), *id)).collect();
         dict.refresh(borrowed)?;
         Ok(RepoDictionaryScope {
             dict,

@@ -272,9 +272,7 @@ pub(in crate::query::batch) fn plan_abort_fault(error: &BatchError) -> WireFault
         // fault itself carries no free text, FK1 §15).
         code => {
             log::warn!(
-                batch_error_code = code,
-                batch_error = %error,
-                "unregistered batch-error code on a plan-stage abort; mapping to the safe `internal` wire fault"
+                "unregistered batch-error code {code:?} on a plan-stage abort ({error}); mapping to the safe `internal` wire fault"
             );
             WireFaultCode::Internal
         }
