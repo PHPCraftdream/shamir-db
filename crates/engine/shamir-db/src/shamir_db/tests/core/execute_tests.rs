@@ -57,7 +57,7 @@ fn admin_bool(vals: &[DVal], idx: usize) -> Option<bool> {
     }
 }
 
-fn admin_str<'a>(vals: &'a [DVal], idx: usize) -> Option<&'a str> {
+fn admin_str(vals: &[DVal], idx: usize) -> Option<&str> {
     match vals.get(idx) {
         Some(DVal::String(s)) => Some(s),
         other => panic!("expected string at slot {idx}, got {other:?}"),

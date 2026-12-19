@@ -75,8 +75,8 @@ async fn rv_db_55b0a5d9_admin_if_exists_second_drop_reports_false() {
     let [shamir_query_types::write::DVal::Bool(existed)] = values.as_slice() else {
         panic!("drop ack payload should be [existed], got {values:?}");
     };
-    assert_eq!(
-        *existed, true,
+    assert!(
+        *existed,
         "the orphan function existed before the first drop"
     );
 
@@ -113,8 +113,8 @@ async fn rv_db_55b0a5d9_admin_if_exists_second_drop_reports_false() {
     let [shamir_query_types::write::DVal::Bool(existed)] = values.as_slice() else {
         panic!("drop ack payload should be [existed], got {values:?}");
     };
-    assert_eq!(
-        *existed, false,
+    assert!(
+        !*existed,
         "the orphan function no longer existed at the second drop"
     );
 }
