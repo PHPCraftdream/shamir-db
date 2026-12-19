@@ -46,6 +46,7 @@ const REGISTERED_HELPER_TARGETS: &[(&str, &str, &str)] = &[
         "opt_record_id_base58",
         "PaginationInfo",
     ),
+    ("read::clause::limit", "pagination_key", "Pagination"),
     (
         "read::clause::ddl",
         "crate::wire::record_id_string",
@@ -246,10 +247,50 @@ const REGISTERED_HELPER_TARGETS: &[(&str, &str, &str)] = &[
         "reject_wire_name",
         "BatchRequest",
     ),
+    (
+        "ops::batch::req::batch_request",
+        "deserialize_wire_id",
+        "BatchRequest",
+    ),
+    (
+        "ops::batch::req::batch_request",
+        "deserialize_query_slots",
+        "BatchRequest",
+    ),
+    (
+        "ops::batch::req::batch_request",
+        "deserialize_strict_return_only",
+        "BatchRequest",
+    ),
+    (
+        "ops::batch::req::batch_request",
+        "reject_retired_wire_member",
+        "BatchRequest",
+    ),
+    (
+        "ops::batch::req::batch_request",
+        "deserialize_scopes",
+        "BatchRequest",
+    ),
     ("ops::write::types", "serialize_write_dval", "UpdateOp"),
     ("ops::write::types", "deserialize_write_dval", "UpdateOp"),
     ("ops::write::types", "serialize_write_dval", "SetOp"),
     ("ops::write::types", "deserialize_write_dval", "SetOp"),
+    (
+        "ops::write::insert_conflict",
+        "serialize_targets",
+        "InsertConflict",
+    ),
+    (
+        "ops::write::insert_conflict",
+        "deserialize_targets",
+        "InsertConflict",
+    ),
+    (
+        "ops::write::types",
+        "deserialize_returning_fields",
+        "UpdateSelect",
+    ),
     (
         "admin::types::db::schema_ops",
         "crate::ops::write::operand::serialize_literal_dvals",

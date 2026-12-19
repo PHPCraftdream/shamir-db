@@ -267,8 +267,17 @@ pub(in crate::query::batch) fn plan_abort_fault(error: &BatchError) -> WireFault
         Some("unknown_table") | Some("malformed_marker") | Some("validation") => {
             WireFaultCode::Validation
         }
-        // Unregistered private failure: the fixed safe code.
-        _ => WireFaultCode::Internal,
+        // Unregistered private failure: the fixed safe code. The original
+        // batch-error code is recorded so CI logs name the cause (the wire
+        // fault itself carries no free text, FK1 §15).
+        code => {
+            log::warn!(
+                batch_error_code = code,
+                batch_error = %error,
+                "unregistered batch-error code on a plan-stage abort; mapping to the safe `internal` wire fault"
+            );
+            WireFaultCode::Internal
+        }
     };
     WireFault::code(code)
 }
