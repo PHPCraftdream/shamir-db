@@ -428,26 +428,31 @@ describe('round C3 nested slice: transparent newtypes and struct recursion', () 
 
 describe('round C4c-2: the new adapter-riding root vectors', () => {
   it('the dbrequest-get-record vector keeps the oracle bytes and round trips through the root codec', () => {
-    // Hand-derived from `converted/roots_side/request_tests.rs` lines
-    // 315-322 (GetRecord { db: "db0", repo: "main", table: "users",
-    // key: RecordId([7u8; 16]) }): 81 16 (root map {22:}), 84 (the
-    // FOUR-member payload map), 00 a3 "db0", 01 a4 "main", 02 a5 "users",
-    // 03 c4 10 + 07 x16. Recount #1: 2 + 1 + 5 + 6 + 7 + 19 = 40 bytes.
-    // Recount #2: 80 hex digits, even.
+    // Numeric round: the Rust golden (numeric_vectors.json, `dbrequest-get-record`)
+    // carries the FIVE-member payload of db_message.rs `GetRecord`: 81 16
+    // (root map {22:}), 85 (the FIVE-member payload map), 00 a3 "db0",
+    // 01 a4 "main", 02 a5 "users", 03 c4 10 + 07 x16 (the strict bin-8
+    // `record_id_wire` key), 04 91 92 a4 "main" c4 10 + 00..0f (the
+    // mandatory scope fence `scopes: [[repo: str, incarnation: bin16]]`).
     const vector = vectors.find((candidate) => candidate.name === 'dbrequest-get-record');
     expect(vector?.type, 'dbrequest-get-record type').toBe('DbRequest');
     expect(vector?.variant, 'dbrequest-get-record variant').toBe('get_record');
-    expect(vector!.hex).toBe('81168400a364623001a46d61696e02a5757365727303c410' + '07'.repeat(16));
-    expect(vector!.hex.length).toBe(80);
+    expect(vector!.hex).toBe('81168500a364623001a46d61696e02a5757365727303c410' + '07'.repeat(16)
+      + '049192a46d61696ec410000102030405060708090a0b0c0d0e0f');
+    expect(vector!.hex.length).toBe(132);
     const key = new Uint8Array(16).fill(0x07);
+    const incarnation = new Uint8Array([0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f]);
     const decoded = decodeDbRequest(bytesOfHex(vector!.hex));
     expect(decoded['op']).toBe('get_record');
     expect(decoded['db']).toBe('db0');
     expect(decoded['repo']).toBe('main');
     expect(decoded['table']).toBe('users');
     expect(decoded['key']).toEqual(key);
-    expect(hexOf(encodeDbRequest({ op: 'get_record', db: 'db0', repo: 'main', table: 'users', key })))
-      .toBe(vector!.hex);
+    expect(decoded['scopes']).toEqual([{ repo: 'main', incarnation }]);
+    expect(hexOf(encodeDbRequest({
+      op: 'get_record', db: 'db0', repo: 'main', table: 'users', key,
+      scopes: [{ repo: 'main', incarnation }],
+    }))).toBe(vector!.hex);
   });
 
   it('the dbresponse-tx-committed vector keeps the oracle bytes and round trips through the root codec', () => {

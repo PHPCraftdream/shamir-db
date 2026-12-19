@@ -98,7 +98,12 @@ export const FOR_EACH_OP_ADAPTER: WireDictAdapter = {
         throw new TypeError(`ForEachOp named-form value requires "${key}"`);
       }
     }
-    if (typeof record['bind_row'] !== 'number' || !Number.isSafeInteger(record['bind_row']) || record['bind_row'] < 0) {
+    // `BindingSlot(u64)` decodes to the strict reader's `bigint` form; the
+    // JS-number form is accepted too (the writeUnsigned target is shared).
+    const bindRow = record['bind_row'];
+    const bindRowOk = (typeof bindRow === 'number' && Number.isSafeInteger(bindRow) && bindRow >= 0)
+      || (typeof bindRow === 'bigint' && bindRow >= 0n);
+    if (!bindRowOk) {
       throw new TypeError('ForEachOp bind_row requires an unsigned binding slot');
     }
     writer.writeMapHeader(3);
