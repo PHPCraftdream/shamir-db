@@ -269,7 +269,8 @@ async fn expired_interactive_deadline_returns_timeout_and_allows_caller_rollback
         None,
         None,
         &mut tx,
-        &ExecScope::from_duration(&request.limits, Duration::ZERO),
+        &ExecScope::from_duration(&request.limits, Duration::ZERO)
+            .with_scopes(request.scopes.clone()),
     )
     .await
     .expect_err("an expired per-call deadline must reject interactive execution");

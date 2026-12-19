@@ -394,7 +394,8 @@ async fn intermediate_write_is_charged_before_transaction_commit() {
             batch.scopes([wire_scope.clone()]);
             batch.build()
         };
-        let scope = ExecScope::root_with_result_size(&request.limits, true);
+        let scope = ExecScope::root_with_result_size(&request.limits, true)
+            .with_scopes(request.scopes.clone());
         let version = resolver.0.current_commit_version().await.unwrap();
         let error = execute_batch_impl(
             &request,
