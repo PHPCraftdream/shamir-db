@@ -758,3 +758,46 @@ async fn on_conflict_rejects_target_matching_nested_composite_unique_index() {
         "refusal must stage NOTHING"
     );
 }
+
+/// The on_conflict branch is NOT a weaker lane: a pre-encoded record whose
+/// target field value is an executable EXT +1 node is refused by the same
+/// table-layer literal guard, even though the target field is present (the
+/// lens collapses ext to Bin, so the presence check passes).
+#[tokio::test]
+async fn on_conflict_refuses_executable_value_in_preencoded_record() {
+    let tbl = make_table_with_unique_name().await;
+    let scope = scope_of(&tbl).await;
+    tbl.interner()
+        .get()
+        .await
+        .unwrap()
+        .touch_ind("name")
+        .unwrap();
+    let name_id = scope.field("name").unwrap().get();
+    let mut map = shamir_types::types::common::TMap::default();
+    map.insert(
+        shamir_query_types::read::FieldId::new(name_id).unwrap(),
+        shamir_query_types::write::DVal::Executable(
+            shamir_query_types::filter::FilterValue::Param {
+                slot: shamir_query_types::read::BindingSlot(0),
+            },
+        ),
+    );
+    let hostile =
+        shamir_query_types::wire::codec::wire_encode(&shamir_query_types::write::DVal::Map(map))
+            .unwrap();
+    let mut op = write::insert("t")
+        .row(write::doc().set("name", "a").unwrap())
+        .on_conflict_select(&scope, ["name"])
+        .unwrap()
+        .build(&scope)
+        .unwrap();
+    op.records_idmsgpack
+        .push(serde_bytes::ByteBuf::from(hostile));
+    let err = run_insert(&tbl, 90, &op).await.unwrap_err();
+    assert!(
+        matches!(&err, DbError::Validation(m)
+            if m.contains("executable operand") && m.contains(&name_id.to_string())),
+        "expected a typed executable-operand refusal, got {err:?}"
+    );
+}

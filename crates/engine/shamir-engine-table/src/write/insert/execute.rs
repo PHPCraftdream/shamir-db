@@ -107,6 +107,47 @@ fn reject_reserved_marker_keys_in_seq(
     Ok(())
 }
 
+pub(crate) fn reject_nonliteral_values(
+    value: &shamir_query_types::write::DVal,
+    field: Option<shamir_query_types::read::FieldId>,
+    record_index: usize,
+) -> Result<(), shamir_storage::error::DbError> {
+    let offending = |marker: &str| {
+        let at = field
+            .map(|f| format!("field id {}", f.get()))
+            .unwrap_or_else(|| "the record top level".to_owned());
+        shamir_storage::error::DbError::Validation(format!(
+            "execute_insert_tx (id-keyed): record {record_index} {at} carries a {marker}; \
+             pre-encoded records accept literal values only"
+        ))
+    };
+    match value {
+        shamir_query_types::write::DVal::Executable(_) => {
+            Err(offending("executable operand (ext tag +1)"))
+        }
+        shamir_query_types::write::DVal::ReflectiveKey { .. } => {
+            Err(offending("reflective key (ext tag +2)"))
+        }
+        shamir_query_types::write::DVal::Array(values) => values
+            .iter()
+            .try_for_each(|child| reject_nonliteral_values(child, field, record_index)),
+        shamir_query_types::write::DVal::Map(values) => {
+            values.iter().try_for_each(|(key, child)| {
+                if matches!(
+                    child,
+                    shamir_query_types::write::DVal::Executable(_)
+                        | shamir_query_types::write::DVal::ReflectiveKey { .. }
+                ) {
+                    reject_nonliteral_values(child, Some(*key), record_index)
+                } else {
+                    reject_nonliteral_values(child, field, record_index)
+                }
+            })
+        }
+        _ => Ok(()),
+    }
+}
+
 impl TableManager {
     /// FG-2/FG-7 optimistic-concurrency (CAS) check for
     /// `UpdateOp`/`DeleteOp::expected_version`: (1) immediate
@@ -247,6 +288,22 @@ impl TableManager {
                     // decoded to `QueryValue` for this check. First hit rejects the
                     // whole op.
                     reject_reserved_marker_keys(&view, interner, &name_cache, record_index)?;
+                    // fklg (#2345): the table layer admits literal rows
+                    // only — decode through the strict numeric codec and
+                    // refuse any surviving executable/reflective EXT node
+                    // (a caller that bypassed the batch runner's template
+                    // resolution). A storage-walker-valid literal record
+                    // is always `DVal`-decodable (wire §9 admits no other
+                    // EXT tag), so a decode failure here fails closed.
+                    let dval: shamir_query_types::write::DVal =
+                        shamir_query_types::wire::codec::wire_decode(buf.as_ref()).map_err(
+                            |e| {
+                                DbError::Validation(format!(
+                                    "execute_insert_tx (id-keyed): malformed record bytes: {e}"
+                                ))
+                            },
+                        )?;
+                    reject_nonliteral_values(&dval, None, record_index)?;
                     views.push(Some(view));
                     stamped_rows.push(None);
                 }
@@ -269,6 +326,9 @@ impl TableManager {
                              map record nor an admitted non-map value"
                         )));
                     }
+                    // fklg (#2345): a top-level executable/reflective EXT
+                    // row is refused, never staged as data.
+                    reject_nonliteral_values(&value, None, record_index)?;
                     views.push(None);
                     stamped_rows.push(None);
                 }

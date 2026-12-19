@@ -368,6 +368,13 @@ impl TableManager {
                 &name_cache,
                 i,
             )?;
+            let dval: shamir_query_types::write::DVal =
+                shamir_query_types::wire::codec::wire_decode(buf.as_ref()).map_err(|e| {
+                    DbError::Validation(format!(
+                        "on_conflict record {i}: malformed record bytes: {e}"
+                    ))
+                })?;
+            crate::write::insert::execute::reject_nonliteral_values(&dval, None, i)?;
             let probe_bytes = Self::build_probe_bytes(&view, target)?;
             let probe_view = RecordView::new(probe_bytes.as_ref())
                 .map_err(|e| DbError::Codec(format!("on_conflict probe RecordView: {e}")))?;

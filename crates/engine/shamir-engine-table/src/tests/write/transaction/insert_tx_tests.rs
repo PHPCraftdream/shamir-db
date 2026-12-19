@@ -6,6 +6,11 @@ use async_trait::async_trait;
 use shamir_engine_query::query::filter::eval_context::FilterContext;
 use shamir_query_builder::write::field_dictionary::{DictError, FieldResolver};
 use shamir_query_builder::{filter, write};
+use shamir_query_types::filter::FilterValue;
+use shamir_query_types::read::{BindingSlot, FieldId};
+use shamir_query_types::wire::codec::wire_encode;
+use shamir_query_types::write::DVal;
+use shamir_storage::error::DbError;
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::Store;
 use shamir_tx::{IsolationLevel, TxContext, TxId};
@@ -738,5 +743,135 @@ async fn rv_funclib_5fa455f7_tx_batch_dup_canonical_key() {
     assert!(
         tx.write_set.contains_key(&tbl.table_token()),
         "successful NaN batch must stage both rows"
+    );
+}
+
+// ---- fklg (#2345): table-layer literal guard for records_idmsgpack ----
+
+/// Pre-encoded bytes are the documented serde-wire exception: a builder
+/// cannot express an executable operand value, so the hostile record BIN is
+/// hand-assembled and spliced into `records_idmsgpack` exactly the way a
+/// caller that bypasses the batch runner's template resolution would.
+fn executable_value_record_bytes(field_id: u64) -> Vec<u8> {
+    let mut map = shamir_types::types::common::TMap::default();
+    map.insert(
+        FieldId::new(field_id).unwrap(),
+        DVal::Executable(FilterValue::Param {
+            slot: BindingSlot(0),
+        }),
+    );
+    wire_encode(&DVal::Map(map)).unwrap()
+}
+
+fn top_level_executable_record_bytes() -> Vec<u8> {
+    wire_encode(&DVal::Executable(FilterValue::Param {
+        slot: BindingSlot(0),
+    }))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn execute_insert_tx_refuses_executable_value_in_preencoded_record() {
+    let tbl = make_table().await;
+    let scope = scope_of(&tbl).await;
+    tbl.interner()
+        .get()
+        .await
+        .unwrap()
+        .touch_ind("name")
+        .unwrap();
+    let name_id = scope.field("name").unwrap().get();
+
+    // RED-then-green: BEFORE the guard this op staged the EXT +1 payload
+    // verbatim (executable node stored as data). AFTER the guard the whole
+    // op is refused with a typed error naming the field id and the marker.
+    let mut hostile_op = write::insert("t")
+        .rows([write::doc().set("name", "literal").unwrap()])
+        .build(&scope)
+        .unwrap();
+    hostile_op
+        .records_idmsgpack
+        .push(serde_bytes::ByteBuf::from(executable_value_record_bytes(
+            name_id,
+        )));
+    let mut tx = TxContext::new(TxId::new(70), 0, u64::MAX, IsolationLevel::Snapshot);
+    let err = tbl
+        .execute_insert_tx(
+            &hostile_op,
+            &mut tx,
+            true,
+            None,
+            &shamir_types::access::Actor::System,
+            0,
+        )
+        .await
+        .unwrap_err();
+    let message = format!("{err:?}");
+    assert!(
+        matches!(err, DbError::Validation(ref m)
+            if m.contains("executable operand")
+                && m.contains("field id")
+                && m.contains(&name_id.to_string())),
+        "expected a typed executable-operand refusal naming field id {name_id}, got {message}"
+    );
+    // Fail-closed: nothing was staged.
+    assert!(
+        !tx.write_set.contains_key(&tbl.table_token()),
+        "a refused op must stage nothing"
+    );
+
+    // A plain literal record still inserts through the same path.
+    let literal_op = write::insert("t")
+        .rows([write::doc().set("name", "literal").unwrap()])
+        .build(&scope)
+        .unwrap();
+    let mut tx = TxContext::new(TxId::new(71), 0, u64::MAX, IsolationLevel::Snapshot);
+    let result = tbl
+        .execute_insert_tx(
+            &literal_op,
+            &mut tx,
+            true,
+            None,
+            &shamir_types::access::Actor::System,
+            0,
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.affected, 1);
+}
+
+#[tokio::test]
+async fn execute_insert_tx_refuses_top_level_executable_record() {
+    let tbl = make_table().await;
+    let scope = scope_of(&tbl).await;
+    tbl.interner()
+        .get()
+        .await
+        .unwrap()
+        .touch_ind("name")
+        .unwrap();
+    let mut op = write::insert("t")
+        .rows([write::doc().set("name", "literal").unwrap()])
+        .build(&scope)
+        .unwrap();
+    op.records_idmsgpack.push(serde_bytes::ByteBuf::from(
+        top_level_executable_record_bytes(),
+    ));
+    let mut tx = TxContext::new(TxId::new(72), 0, u64::MAX, IsolationLevel::Snapshot);
+    let err = tbl
+        .execute_insert_tx(
+            &op,
+            &mut tx,
+            true,
+            None,
+            &shamir_types::access::Actor::System,
+            0,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, DbError::Validation(ref m)
+            if m.contains("executable operand") && m.contains("record top level")),
+        "expected a typed top-level executable-operand refusal, got {err:?}"
     );
 }
