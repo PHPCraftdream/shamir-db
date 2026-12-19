@@ -77,7 +77,7 @@ describe('bridge: INSERT lowering through the dictionary', () => {
       }),
       { dictionary: deliveredScope() as unknown as BridgeDictionary },
     ) as { batch: { queries: Record<string, { op: Record<string, unknown> }> } };
-    const op = lowered.batch.queries['i']?.op as Record<string, unknown>;
+    const op = lowered.batch.queries['0']?.op as Record<string, unknown>;
     expect(op['variant']).toBe('insert_into');
     // Member `values` is replaced by `records_idmsgpack` (member id 2).
     expect(op['values']).toBeUndefined();
@@ -96,7 +96,7 @@ describe('bridge: INSERT lowering through the dictionary', () => {
       }),
       { dictionary: deliveredScope() as unknown as BridgeDictionary },
     ) as { batch: { queries: Record<string, { op: Record<string, unknown> }> } };
-    const op = lowered.batch.queries['i']?.op as Record<string, unknown>;
+    const op = lowered.batch.queries['0']?.op as Record<string, unknown>;
     const rows = op['records_idmsgpack'] as Uint8Array[];
     // `insertop-returning-address` golden: bin8-framed row, map key 17 as a
     // 1-byte LE bin, nested key 300 as a 2-byte LE bin, literal "Z".
@@ -152,7 +152,7 @@ describe('bridge: INSERT lowering through the dictionary', () => {
     ) as { batch: { queries: Record<string, { op: Record<string, unknown> }> } };
     // Exactly ONE touch, with the missing spelling; the retry resolved it.
     expect(touched).toEqual([['email']]);
-    const rows = (lowered.batch.queries['i']?.op as Record<string, unknown>)['records_idmsgpack'] as Uint8Array[];
+    const rows = (lowered.batch.queries['0']?.op as Record<string, unknown>)['records_idmsgpack'] as Uint8Array[];
     // map2 { bin[0x01]: 7, bin[0x9001 (400 LE)]: "x" }.
     expect(hexOfBytes(rows[0] as Uint8Array)).toBe('82c4010107c4029001a178');
   });
@@ -193,14 +193,24 @@ describe('bridge: INSERT lowering through the dictionary', () => {
   });
 
   it('an_executable_operand_rides_the_ext_type_1_extension', () => {
+    // The operand VALUE rides ext type 1, but its map KEY is still a named
+    // field: the spelling `created_at` interns through the dictionary —
+    // here minted 17 by the one-shot op-61 touch hook — and lowers to the
+    // same bin1(17) key the byte asserts pin.
+    const scope = deliveredScope((names) => {
+      expect(names).toEqual(['created_at']);
+      const minted = new Map<string, bigint>();
+      minted.set('created_at', 17n);
+      return minted;
+    });
     const lowered = lowerDbRequest(
       executeRoot({
         id: 1,
         queries: { i: { insert_into: 'users', values: [{ created_at: { $fn: { variant: 'FnCall', call: 'NOW' } } }] } },
       }),
-      { dictionary: deliveredScope() as unknown as BridgeDictionary },
+      { dictionary: scope as unknown as BridgeDictionary },
     ) as { batch: { queries: Record<string, { op: Record<string, unknown> }> } };
-    const rows = (lowered.batch.queries['i']?.op as Record<string, unknown>)['records_idmsgpack'] as Uint8Array[];
+    const rows = (lowered.batch.queries['0']?.op as Record<string, unknown>)['records_idmsgpack'] as Uint8Array[];
     const row = rows[0] as Uint8Array;
     // map1 { bin[17]: ext type 1 over the numeric FilterValue frame } — the
     // ext payload is the frame, in the writer's canonical shortest header.

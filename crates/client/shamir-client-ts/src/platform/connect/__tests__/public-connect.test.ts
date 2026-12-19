@@ -228,7 +228,9 @@ describe('public connect contract', () => {
     expect(await nodeLive.subs.sub!.next()).toMatchObject({ kind: 'event', seq: 0, data: Uint8Array.of(4, 2) });
     await nodeLive.subs.sub!.unsubscribe(); expect(nodeSocket.sent).toHaveLength(2);
     const nodeUnsub = decodeDbRequest(decodeRequestEnvelope(nodeSocket.sent[1]!).req) as { batch?: { queries?: Record<string, { op?: { variant: string; unsubscribe: number } }> } };
-    expect(nodeUnsub.batch?.queries?._unsub?.op).toEqual({ variant: 'unsubscribe', unsubscribe: 7 }); expect(nodePlatform.requests).toHaveLength(0); await node.close();
+    // The unsubscribe body is a ONE-op batch: its op slot is the
+    // zero-based decimal `0` (field-id-wire §A) — never the alias.
+    expect(nodeUnsub.batch?.queries?.['0']?.op).toEqual({ variant: 'unsubscribe', unsubscribe: 7 }); expect(nodePlatform.requests).toHaveLength(0); await node.close();
     const browserSocket = new FakeSocket(); const browserPlatform = fakePlatform('browser', browserSocket);
     vi.spyOn(BrowserPlatformModule, 'createBrowserTokenPlatform').mockReturnValue(browserPlatform);
     const browser = await connectBrowser({ auth: 'token', url: 'wss://db.example', token });
@@ -237,7 +239,8 @@ describe('public connect contract', () => {
     expect(await browserLive.subs.sub!.next()).toMatchObject({ kind: 'event', seq: 1, data: Uint8Array.of(8, 5) });
     await browserLive.subs.sub!.unsubscribe(); expect(browserSocket.sent).toHaveLength(2);
     const browserUnsub = decodeDbRequest(decodeRequestEnvelope(browserSocket.sent[1]!).req) as { batch?: { queries?: Record<string, { op?: { variant: string; unsubscribe: number } }> } };
-    expect(browserUnsub.batch?.queries?._unsub?.op).toEqual({ variant: 'unsubscribe', unsubscribe: 7 }); expect(browserPlatform.requests).toHaveLength(0); await browser.close();
+    // Same zero-based slot rule on the browser entry.
+    expect(browserUnsub.batch?.queries?.['0']?.op).toEqual({ variant: 'unsubscribe', unsubscribe: 7 }); expect(browserPlatform.requests).toHaveLength(0); await browser.close();
   });
   it('routes two subscriptions and makes repeated unsubscribe idempotent', async () => {
     const socket = new FakeSocket();

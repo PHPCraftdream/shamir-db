@@ -42,6 +42,7 @@ import { subscribe, unsubscribeOp } from '../../core/builders/stream/subscribe.j
 import { Query } from '../../core/builders/read/query.js';
 import { filter } from '../../core/builders/read/filter.js';
 import { insert, update, upsert, del } from '../../core/builders/write/write.js';
+import { DictionaryCache, type DictionarySnapshot } from '../../core/support/dictionary/dictionary-cache.js';
 import { BATCH_OP_DISCRIMINATOR_KEYS, numericRequestForm } from '../../core/support/wire-dict/adapters/impl/c4k/subscription/grant-dial.js';
 import { encodeDbRequest } from '../../core/support/wire-dict/root/request.js';
 
@@ -162,14 +163,32 @@ type ClientCtor = new (
   normalizedUser?: string,
   channelBinding?: unknown,
   trustedPin?: Uint8Array,
+  dictionaries?: DictionaryCache,
 ) => ShamirClient;
 
-function buildClient(socket: FakeSocket): ShamirClient {
+/** The delivered dictionary a real auth_ok would have carried for
+ * ('app','main'): FK1-D §4 — INSERT rows lower to id-keyed msgpack through
+ * it, so an INSERT fixture must seed it (a bare `new ShamirClient` has no
+ * delivery channel). */
+function deliveredDictionaries(entries: readonly [bigint, string][]): DictionaryCache {
+  const cache = new DictionaryCache();
+  const snapshot: DictionarySnapshot = {
+    database: 'app', repo: 'main',
+    incarnation: new Uint8Array(16),
+    watermark: BigInt(entries.length), complete: true,
+    entries: [...entries],
+  };
+  cache.applySnapshots([snapshot]);
+  return cache;
+}
+
+function buildClient(socket: FakeSocket, dictionaries?: DictionaryCache): ShamirClient {
   const framer = new WsFramer(socket);
   const Ctor = ShamirClient as unknown as ClientCtor;
   return new Ctor(
     fakePlatform(), framer, new Uint8Array(32), new Uint8Array(32), BigInt(0),
     undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    dictionaries,
   );
 }
 
@@ -357,7 +376,11 @@ describe('native numeric-only client (public ShamirClient path)', () => {
     expect(live.subs.ok?.subId).toBe(7);
     expect(live.subs.cap).toBeUndefined();
     const capValue = live.response.results.cap?.value as Record<string, unknown>;
-    expect(capValue.error).toBe('subscription limit reached (1 per connection)');
+    // The numeric grant refusal carries the Rust WireFault map (vector
+    // `subresultvalue-grant-cap-refusal` field 3 = `{0:code}`); the
+    // "subscription limit reached" sentence is the named-profile rendering
+    // and never rides the numeric wire.
+    expect(capValue.error).toEqual({ code: 10 });
     expect(capValue.sub).toBeUndefined();
     expect(live.response.results.ok?.value).toEqual({
       subscription_grant: true, sources_count: 1n, sub: 7,
@@ -446,7 +469,9 @@ describe('native numeric-only client (public ShamirClient path)', () => {
   it('two_pending_rids_with_different_expectations_interleave: each rid is checked against its own request', async () => {
     const socket = new FakeSocket();
     const client = buildClient(socket);
-    const first = client.execute('app', { id: 1, queries: { a: { subscribe: [{ table: 'users' }] } } });
+    // `events` is SubscriptionSource member 2 — the Rust serializer writes
+    // it on every source, so the raw literal must carry the builder default.
+    const first = client.execute('app', { id: 1, queries: { a: { subscribe: [{ table: 'users', events: 'all' }] } } });
     const second = client.execute('app', { id: 2, queries: { u: { unsubscribe: 7 } } });
     await Promise.resolve();
     const frames = socket.sent.map((bytes) =>
@@ -609,7 +634,7 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
 
   it('insert_discriminates_on_insert_into', async () => {
     const socket = new FakeSocket();
-    const client = buildClient(socket);
+    const client = buildClient(socket, deliveredDictionaries([[1n, 'a']]));
     const pending = client.execute('app', { id: 1, queries: { i: insert('users', [{ a: 1 }]) } });
     await Promise.resolve();
     const op = decodedOp(sentRequest(socket), '0') as { variant?: unknown };
@@ -734,42 +759,42 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
     await client.close();
   });
 
-  it('a_plain_object_row_encodes_an_ordered_queryvalue_map', async () => {
-    // An ordinary JS row is DATA, never a wrapper: the bridge lowers it into
-    // the QueryValue adapter's ordered `{entries:[{key,value}]}` map, so a
-    // user field literally named `entries` stays a field. The expected frame
-    // comes from the production root encoder fed that map form directly.
+  it('a_plain_object_row_lowers_to_id_keyed_msgpack_rows_through_the_delivered_dictionary', async () => {
+    // FK1-D §8: an ordinary JS row is DATA, never a wrapper — it lowers to
+    // ONE id-keyed msgpack BIN row (`records_idmsgpack`), every map key the
+    // canonical K(F) FieldId bin through the delivered dictionary. A user
+    // field literally named `entries` stays a field (it becomes FieldId 2),
+    // never a wrapper reinterpretation; the values keep their exact shapes
+    // (u64 scalar 1, array [1, 2]). No shared Rust vector pins this exact
+    // row, so the rows are decoded STRICTLY through the generic reader and
+    // asserted field by field — the byte-level goldens live in the
+    // bridge-request insert cases (`insertop-records-idmsgpack`,
+    // `insertop-returning-address`).
     const socket = new FakeSocket();
-    const client = buildClient(socket);
+    const client = buildClient(socket, deliveredDictionaries([[1n, 'a'], [2n, 'entries']]));
     const pending = client.execute('app', {
       id: 1,
       queries: { i: insert('users', [{ a: 1, entries: [1, 2] }]) },
     });
     await Promise.resolve();
-    const { rid, req } = lastRequest(socket);
-    const expected = encodeDbRequest({
-      op: 'execute',
-      query_version: 4,
-      db: 'app',
-      batch: {
-        id: 1,
-        queries: {
-          '0': {
-            op: {
-              variant: 'insert_into',
-              insert_into: { repo: 'main', table: 'users' },
-              values: [{
-                entries: [
-                  { key: 'a', value: 1 },
-                  { key: 'entries', value: [1, 2] },
-                ],
-              }],
-            },
-          },
-        },
-      },
-    });
-    expect(hexOfBytes(req)).toBe(hexOfBytes(expected));
+    const op = decodedOp(sentRequest(socket), '0') as Record<string, unknown>;
+    expect(op.variant).toBe('insert_into');
+    expect(op.insert_into).toEqual({ repo: 'main', table: 'users' });
+    // Member `values` is REPLACED by `records_idmsgpack` — the named row
+    // form must not survive the lowering.
+    expect(op.values).toBeUndefined();
+    const rows = op.records_idmsgpack as Uint8Array[];
+    expect(rows).toHaveLength(1);
+    const decoded = new StrictReader(rows[0] as Uint8Array).readValue() as {
+      entries: { key: unknown; value: unknown }[];
+    };
+    expect(Object.keys(decoded)).toEqual(['entries']);
+    // The generic reader surfaces each K(F) key as its raw BIN bytes: the
+    // canonical little-endian FieldId form (bin1(1), bin1(2)).
+    expect(decoded.entries).toEqual([
+      { key: new Uint8Array([1]), value: 1 },
+      { key: new Uint8Array([2]), value: [1, 2] },
+    ]);
     replyGranted(socket);
     await pending;
     await client.close();
@@ -845,7 +870,8 @@ describe('token WebSocket numeric-only client (public createTokenWsClient path)'
       expect(live.subs.ok?.subId).toBe(7);
       expect(live.subs.cap).toBeUndefined();
       const capValue = live.response.results.cap?.value as Record<string, unknown>;
-      expect(capValue.error).toBe('subscription limit reached (1 per connection)');
+      // Numeric WireFault, not the named sentence (see the native case above).
+      expect(capValue.error).toEqual({ code: 10 });
       await live.subs.ok?.unsubscribe();
     } catch (error) {
       // Name the stage and print every reply body the responder produced
