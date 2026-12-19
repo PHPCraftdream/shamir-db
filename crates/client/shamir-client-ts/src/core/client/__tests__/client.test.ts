@@ -39,6 +39,15 @@ import {
 import type { ResumeOptions } from '../../types/index.js';
 import { CURRENT_QUERY_LANG_VERSION } from '../../protocol/scram.js';
 import type { Socket, Platform } from '../../support/platform.js';
+import { DictionaryCache } from '../../support/dictionary/dictionary-cache.js';
+import {
+  executeWithDictionary,
+  parseDictionaryReceipt,
+  prepareDictionaryRequest,
+  wireDictionaryTransport,
+} from '../../support/dictionary/dictionary-execute.js';
+import { WireWriter } from '../../support/wire-dict/primitives/writer.js';
+import type { BatchResponse } from '../../types/write/batch.js';
 
 // Track opened clients so afterEach can close them — otherwise the persistent
 // readLoop keeps the socket handle alive and vitest hangs on exit.
@@ -652,5 +661,203 @@ describe('ShamirClient numeric subscription demux (unit, fake WS socket)', () =>
       await expect(client.ping()).rejects.toBeInstanceOf(ShamirDbError);
       await client.close().catch(() => undefined);
     }
+  });
+});
+
+// ── FK1-D §4: the numeric dictionary execute path (task #2333) ──────────────
+
+/** `main`'s delivered snapshot: alpha=1, beta=2, Inc 0f-byte pattern. */
+function deliveredCache(): DictionaryCache {
+  const cache = new DictionaryCache();
+  cache.applySnapshots([{
+    database: 'app',
+    repo: 'main',
+    incarnation: new Uint8Array([
+      0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+      0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+    ]),
+    watermark: 2n,
+    complete: true,
+    entries: [[1n, 'alpha'], [2n, 'beta']],
+  }]);
+  return cache;
+}
+
+function incBytes(): Uint8Array {
+  return new Uint8Array([
+    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+    0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+  ]);
+}
+
+/** One id-keyed row: map1 { bin[LE(id)]: 7 }. */
+function idRow(id: bigint): Uint8Array {
+  const writer = new WireWriter();
+  writer.writeMapHeader(1);
+  const width = id <= 0xffn ? 1 : 2;
+  const key = new Uint8Array(width);
+  let value = id;
+  for (let i = width - 1; i >= 0; i--) {
+    key[i] = Number(value & 0xffn);
+    value >>= 8n;
+  }
+  writer.writeBin(key);
+  writer.writeSigned(7n);
+  return writer.finish();
+}
+
+function batchOf(records: Uint8Array[]): BatchResponse {
+  return { id: 1, results: { r: { records } }, execution_plan: [], execution_time_us: 0 };
+}
+
+describe('numeric dictionary execute path (FK1-D §4)', () => {
+  it('prepareDictionaryRequest attaches the scope table and the lowering scope', () => {
+    const cache = deliveredCache();
+    const req = { op: 'execute', query_version: 4, db: 'app', batch: { id: 1, queries: { i: { insert_into: 'main', values: [{ alpha: 7 }] } } } };
+    const prepared = prepareDictionaryRequest(req, cache, (r) => (r as { db?: string }).db);
+    expect((prepared.request as { batch: { scopes?: unknown } }).batch.scopes)
+      .toEqual([['main', incBytes()]]);
+    expect(prepared.ctx?.dictionary?.repo()).toBe('main');
+    expect(prepared.ctx?.dictionary?.incarnation()).toEqual(incBytes());
+    // Idempotent on the caller's object: the original request is untouched.
+    expect((req as { batch: Record<string, unknown> }).batch['scopes']).toBeUndefined();
+  });
+
+  it('prepareDictionaryRequest leaves non-execute roots and explicit scopes alone', () => {
+    const cache = deliveredCache();
+    const ping = { op: 'ping' };
+    expect(prepareDictionaryRequest(ping, cache, () => 'app')).toEqual({ request: ping });
+    const inc = new Uint8Array(16).fill(9);
+    const req = { op: 'execute', db: 'app', batch: { id: 1, scopes: [['main', inc]], queries: { r: { from: 'main' } } } };
+    const prepared = prepareDictionaryRequest(req, cache, (r) => (r as { db?: string }).db);
+    // The explicit override stays; the cache never replaces it.
+    expect((prepared.request as { batch: { scopes: unknown } }).batch.scopes).toEqual([['main', inc]]);
+  });
+
+  it('executeWithDictionary pre-touches missing spellings and de-interns reply rows', async () => {
+    const cache = deliveredCache();
+    const touched: string[][] = [];
+    const transport = {
+      touch: async (_db: string, repo: string, names: readonly string[]) => {
+        touched.push([...names]);
+        expect(repo).toBe('main');
+        return names.map((_, index) => BigInt(100 + index));
+      },
+      dump: async () => { throw new Error('dump must not be needed'); },
+    };
+    const sent: object[] = [];
+    const response = await executeWithDictionary(
+      cache,
+      async (_db, batch) => {
+        sent.push(batch);
+        // gamma = id 100 (the pre-touch minted it); beta = id 2.
+        return batchOf([idRow(100n), idRow(2n)]);
+      },
+      transport,
+      'app',
+      { id: 1, queries: { i: { insert_into: 'main', values: [{ gamma: 1 }] } } },
+    );
+    // Exactly ONE touch with exactly the missing spelling.
+    expect(touched).toEqual([['gamma']]);
+    expect(sent).toHaveLength(1);
+    // Rows map back through the cache to NAMES as keys (public shape) —
+    // one row per id-keyed record.
+    expect(response.results['r']?.records).toEqual([{ gamma: 7 }, { beta: 7 }]);
+    // The touch reply merged into the cache.
+    expect(cache.fieldMap('app', 'main')?.getId('gamma')).toBe(100n);
+  });
+
+  it('an unknown row id triggers ONE op-60 refresh then resolves', async () => {
+    const cache = deliveredCache();
+    let dumps = 0;
+    const transport = {
+      touch: async () => { throw new Error('no touch expected'); },
+      dump: async () => {
+        dumps++;
+        return {
+          database: 'app', repo: 'main', incarnation: incBytes(),
+          watermark: 4n, complete: true, entries: [[3n, 'delta']],
+        };
+      },
+    };
+    const response = await executeWithDictionary(
+      cache,
+      async () => batchOf([idRow(3n)]),
+      transport,
+      'app',
+      { id: 1, queries: { r: { from: 'main' } } },
+    );
+    expect(dumps).toBe(1);
+    expect(response.results['r']?.records).toEqual([{ delta: 7 }]);
+  });
+
+  it('a still-unknown id after the refresh fails closed naming the id', async () => {
+    const cache = deliveredCache();
+    const transport = {
+      touch: async () => { throw new Error('no touch expected'); },
+      dump: async () => ({
+        database: 'app', repo: 'main', incarnation: incBytes(),
+        watermark: 2n, complete: true, entries: [],
+      }),
+    };
+    await expect(executeWithDictionary(
+      cache,
+      async () => batchOf([idRow(77n)]),
+      transport,
+      'app',
+      { id: 1, queries: { r: { from: 'main' } } },
+    )).rejects.toThrow(/field id 77/);
+  });
+
+  it('a write into a repo with NO delivered dictionary fails closed', async () => {
+    const cache = new DictionaryCache();
+    const transport = {
+      touch: async () => { throw new Error('no touch expected'); },
+      dump: async () => { throw new Error('no dump expected'); },
+    };
+    await expect(executeWithDictionary(
+      cache,
+      async () => batchOf([]),
+      transport,
+      'app',
+      { id: 1, queries: { i: { insert_into: 'main', values: [{ alpha: 1 }] } } },
+    )).rejects.toThrow(/alpha/);
+  });
+
+  it('wireDictionaryTransport sends the fenced op-61 touch and parses the ids', async () => {
+    const sent: object[] = [];
+    const transport = wireDictionaryTransport(async (_db, batch) => {
+      sent.push(batch);
+      // Receipt record 21, kind 61 — members pinned by the shared Rust
+      // vector `typed-reply-dictionary-touch-receipt`
+      // (`…vectors/numeric_vectors.json`: {0:61, 1:Inc, 2:303, 3:[5]},
+      // Inc = 00..0f). The typed-reply-21 envelope record rides the result
+      // row; the parser reads the numeric members.
+      return batchOf([
+        [{ typedReply: 21, 0: 61, 1: incBytes(), 2: 303, 3: [5] }],
+      ] as unknown as Uint8Array[]);
+    });
+    const ids = await transport.touch('app', 'main', ['gamma'], incBytes());
+    expect(ids).toEqual([5n]);
+    // The control batch is ONE op carrying the numeric DTO members:
+    // repo, names, Inc fence.
+    const batch = (sent[0] as { queries: Record<string, Record<string, unknown>> }).queries['_dict_touch'];
+    expect(batch['interner_touch']).toBe('main');
+    expect(batch['names']).toEqual(['gamma']);
+    expect(batch['incarnation']).toEqual(incBytes());
+  });
+
+  it('parseDictionaryReceipt validates the kind-60 bijection and refuses junk', () => {
+    const dump = parseDictionaryReceipt({ 0: 60, 1: incBytes(), 2: 2, 3: [[1n, 'alpha'], [2n, 'beta']] }) as { entries: unknown; watermark: bigint };
+    expect(dump.watermark).toBe(2n);
+    expect(dump.entries).toEqual([[1n, 'alpha'], [2n, 'beta']]);
+    expect(() => parseDictionaryReceipt({ 0: 60, 1: incBytes(), 2: 2, 3: [[2n, 'a'], [1n, 'b']] }))
+      .toThrow(/strictly ascending/);
+    expect(() => parseDictionaryReceipt({ 0: 60, 1: incBytes(), 2: 2, 3: [[1n, 'a'], [2n, 'a']] }))
+      .toThrow(/bijection/);
+    expect(() => parseDictionaryReceipt({ 0: 62, 1: incBytes(), 2: 2, 3: [] }))
+      .toThrow(/60 or 61/);
+    expect(() => parseDictionaryReceipt({ 0: 61, 1: incBytes(), 2: 2 }))
+      .toThrow(/member 3/);
   });
 });

@@ -22,12 +22,61 @@ import { applicationSchemaStatus } from '../../../../../../../builders/admin/sch
 import { encodeDbRequest } from '../../../../../root/request.js';
 import { sliceCodec } from '../../../../slice-codec.js';
 import { WireWriter } from '../../../../../primitives/writer.js';
-import { OperandExt } from '../../../c4j/query-value.js';
 import { BATCH_OP_VARIANTS } from '../../../../c4m/batch-op.js';
 import { BATCH_OP_DISCRIMINATOR_KEYS, lowerDbRequest } from '../db-bridge.js';
+import { DictionaryCache, RepoDictionaryScope } from '../../../../../../dictionary/dictionary-cache.js';
+
+import type { BridgeDictionary } from '../lower-schema.js';
 
 const hexOfBytes = (bytes: Uint8Array): string =>
   [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+
+/** Golden bytes: READ-ONLY shared Rust encoder vectors
+ * `crates/query/shamir-query-types/src/wire/tests/wire_dictionary/vectors/
+ * numeric_vectors.json` — never a hand count.
+ * - `insertop-records-idmsgpack` = `8200a575736572730291c40581c4010107`
+ *   (its member-2 row BIN carries `81c4010107` = `{bin1(1): 7}`);
+ * - `insertop-returning-address` row BIN (member 2's element)
+ *   = `81c4011181c4022c01a15a` = `{bin1(17): {bin2(300): "Z"}}`. */
+const GOLDEN_IDMSGPACK_ROW_HEX = '81c4010107';
+const GOLDEN_ADDRESS_ROW_HEX = '81c4011181c4022c01a15a';
+
+/** A delivered dictionary with `n=1, total=9, address=17, city=300`. */
+function deliveredScope(touch?: (names: readonly string[]) => ReadonlyMap<string, bigint>): RepoDictionaryScope {
+  const cache = new DictionaryCache();
+  cache.applySnapshots([
+    {
+      database: 'app',
+      repo: 'main',
+      incarnation: new Uint8Array([
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+        0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+      ]),
+      watermark: 9n,
+      complete: true,
+      entries: [
+        [1n, 'n'],
+        [9n, 'total'],
+        [17n, 'address'],
+        [300n, 'city'],
+      ],
+    },
+  ]);
+  return new RepoDictionaryScope(cache, 'app', 'main', touch);
+}
+
+/** The `records_idmsgpack` rows of one lowered INSERT op (alias `i`). */
+function loweredInsertRows(batch: object, scope?: RepoDictionaryScope): Uint8Array[] {
+  const lowered = lowerDbRequest(
+    executeRoot(batch),
+    scope === undefined ? {} : { dictionary: scope as unknown as BridgeDictionary },
+  ) as { batch: { queries: Record<string, { op: Record<string, unknown> }> } };
+  const op = lowered.batch.queries['i']?.op as Record<string, unknown>;
+  expect(op['variant']).toBe('insert_into');
+  // Member `values` is replaced by `records_idmsgpack` (member id 2).
+  expect(op['values']).toBeUndefined();
+  return op['records_idmsgpack'] as Uint8Array[];
+}
 
 /** Wrap one built batch into the Execute root the clients send. */
 function executeRoot(batch: object): Record<string, unknown> {
@@ -143,10 +192,12 @@ describe('numeric dial bridge: request lowering', () => {
   });
 
   it('write_ops_lower_their_table_ref_filter_and_data_slots', () => {
+    // INSERT is NOT part of this named-form case anymore: its `values` rows
+    // lower to id-keyed msgpack through the delivered dictionary (see the
+    // INSERT cases below); update/set/delete keep their named data slots.
     const queries = loweredQueries(lowerDbRequest(executeRoot({
       id: 1,
       queries: {
-        i: insert('users', [{ a: 1 }]),
         u: update('users').set({ a: 2 }).where(filter.eq('a', 1)).build(),
         s: upsert('users', 1, { a: 3 }),
         d: del('users', filter.ne('a', 9)),
@@ -155,20 +206,13 @@ describe('numeric dial bridge: request lowering', () => {
     expect(queries).toEqual({
       0: {
         op: {
-          variant: 'insert_into',
-          insert_into: { repo: 'main', table: 'users' },
-          values: [{ entries: [{ key: 'a', value: 1 }] }],
-        },
-      },
-      1: {
-        op: {
           variant: 'update',
           update: { repo: 'main', table: 'users' },
           set: { entries: [{ key: 'a', value: 2 }] },
           where: { variant: 'eq', field: ['a'], value: { variant: 'Int', value: 1 } },
         },
       },
-      2: {
+      1: {
         op: {
           variant: 'set',
           set: { repo: 'main', table: 'users' },
@@ -176,7 +220,7 @@ describe('numeric dial bridge: request lowering', () => {
           value: { entries: [{ key: 'a', value: 3 }] },
         },
       },
-      3: {
+      2: {
         op: {
           variant: 'delete_from',
           delete_from: { repo: 'main', table: 'users' },
@@ -184,6 +228,29 @@ describe('numeric dial bridge: request lowering', () => {
         },
       },
     });
+  });
+
+  it('an_insert_row_lowers_to_id_keyed_msgpack_matching_the_golden_vector', () => {
+    // `insertop-records-idmsgpack` golden: one row `{bin1(1): 7}` — the
+    // spelling `n` lowers to FieldId 1 through the delivered dictionary and
+    // the `[repo, Inc]` scope table attaches automatically.
+    const rows = loweredInsertRows(
+      { id: 1, queries: { i: insert('users', [{ n: 7 }]) } },
+      deliveredScope(),
+    );
+    expect(rows).toHaveLength(1);
+    expect(hexOfBytes(rows[0] as Uint8Array)).toBe(GOLDEN_IDMSGPACK_ROW_HEX);
+  });
+
+  it('a_nested_data_row_lowers_to_the_address_golden_vector', () => {
+    // `insertop-returning-address` golden row: nested map keys lower to the
+    // canonical `K(F)` bins (17 = 1-byte LE, 300 = 2-byte LE).
+    const rows = loweredInsertRows(
+      { id: 1, queries: { i: { insert_into: 't', values: [{ address: { city: 'Z' } }] } } },
+      deliveredScope(),
+    );
+    expect(rows).toHaveLength(1);
+    expect(hexOfBytes(rows[0] as Uint8Array)).toBe(GOLDEN_ADDRESS_ROW_HEX);
   });
 
   it('reads_lower_select_group_order_pagination_and_temporal', () => {
@@ -285,41 +352,63 @@ describe('numeric dial bridge: request lowering', () => {
   });
 
   it('an_executable_write_operand_rides_the_numeric_extension', () => {
+    // Inside an id-keyed row, the executable operand rides the ext-type-1
+    // extension over the numeric FilterValue frame; the literal stays a
+    // plain value under its K(F) key.
     const operandWriter = new WireWriter();
     sliceCodec().write(operandWriter, 'FilterValue', { variant: 'FnCall', call: 'NOW' }, 64);
-    const lowered = lowerDbRequest(executeRoot({
+    const frame = operandWriter.finish();
+    // `n` (id 1) carries the operand, `total` (id 9) a literal — both fully
+    // delivered, so no touch is involved.
+    const operandRows = loweredInsertRows({
       id: 1,
-      queries: { i: insert('users', [{ created_at: filter.fn('NOW'), total: 3 }]) },
-    }));
-    const expected = executeRoot({
-      id: 1,
-      queries: {
-        0: {
-          op: {
-            variant: 'insert_into',
-            insert_into: { repo: 'main', table: 'users' },
-            values: [{
-              entries: [
-                { key: 'created_at', value: new OperandExt(operandWriter.finish()) },
-                { key: 'total', value: 3 },
-              ],
-            }],
-          },
-        },
-      },
-    });
-    expect(hexOfBytes(encodeDbRequest(lowered as never))).toBe(hexOfBytes(encodeDbRequest(expected as never)));
+      queries: { i: insert('users', [{ n: filter.fn('NOW'), total: 3 }]) },
+    }, deliveredScope());
+    const row = operandRows[0] as Uint8Array;
+    // map2 { bin[1]: ext type 1 over the numeric FilterValue frame,
+    //        bin[9]: 3 } — the ext payload is the frame, in the writer's
+    // canonical shortest header; the K(F) keys and layout are structural,
+    // never hand-counted hex.
+    expect(row[0]).toBe(0x82);
+    expect(row.subarray(1, 4)).toEqual(new Uint8Array([0xc4, 0x01, 0x01]));
+    expect(row.length).toBeGreaterThan(frame.length + 5);
+    expect(row.subarray(row.length - frame.length)).toEqual(frame);
+    expect(row[row.length - frame.length - 1]).toBe(1); // ext type 1
+    const headerStart = row.length - frame.length - 2;
+    expect([0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xc7, 0xc8, 0xc9]).toContain(row[headerStart]);
   });
 
   it('a_field_ref_alone_stays_data_never_an_operand', () => {
-    // Rust `executable_map`: a `$ref`-only map is NOT executable — it stays a
-    // plain map with a `$ref` key (the planner classifies it later).
-    const lowered = loweredQueries(lowerDbRequest(executeRoot({
+    // Rust `executable_map`: a `$ref`-only map is NOT executable — it stays
+    // a plain data map inside the id-keyed row (its key and the outer key
+    // lower through the dictionary; there is NO ext-type-1 marker).
+    const cache = new DictionaryCache();
+    cache.applySnapshots([{
+      database: 'app',
+      repo: 'main',
+      incarnation: new Uint8Array(16).fill(2),
+      watermark: 2n,
+      complete: true,
+      entries: [[1n, '$ref'], [17n, 'total']],
+    }]);
+    const scope = new RepoDictionaryScope(cache, 'app', 'main');
+    const rows = loweredInsertRows({
       id: 1,
       queries: { i: insert('users', [{ total: filter.ref('price') }]) },
-    })) as Record<string, unknown>);
-    const values = ((lowered['0'] as { op: { values: readonly Record<string, unknown>[] } }).op).values;
-    expect(values[0]).toEqual({ entries: [{ key: 'total', value: { entries: [{ key: '$ref', value: ['price'] }] } }] });
+    }, scope);
+    const row = rows[0] as Uint8Array;
+    // map1 { bin[17]: map1 { bin[1]: ["price"] } } — structural, never
+    // hand-counted hex; the ref array is a plain msgpack array (0x91).
+    expect(row[0]).toBe(0x81);
+    expect(row.subarray(1, 4)).toEqual(new Uint8Array([0xc4, 0x01, 17]));
+    expect(row[4]).toBe(0x81);
+    expect(row.subarray(5, 8)).toEqual(new Uint8Array([0xc4, 0x01, 0x01]));
+    expect(row[8]).toBe(0x91);
+    expect(new TextDecoder().decode(row.subarray(10))).toBe('price');
+    expect(row[9]).toBe(0xa5);
+    // A `$ref`-only map never rides the operand extension.
+    expect([...row]).not.toContain(0xd4);
+    expect([...row]).not.toContain(0xd5);
   });
 
   it('application_schema_status_lowers_to_the_nested_external_enum_shape', () => {

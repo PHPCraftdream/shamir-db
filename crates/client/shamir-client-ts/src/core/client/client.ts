@@ -48,7 +48,13 @@ import { encodeDbRequest } from '../support/wire-dict/root/request.js';
 import { deriveGrantExpectations, decodeDbReply, lowerDbRequest } from '../support/wire-dict/adapters/impl/c4d/bridge/db-bridge.js';
 import type { GrantExpectation } from '../support/wire-dict/adapters/impl/c4k/subscription/grant-slot.js';
 import { SubscriptionRouter } from './subscription-router.js';
-import { InternerCacheRegistry } from '../support/dictionary/field-map.js';
+import { DictionaryCache } from '../support/dictionary/dictionary-cache.js';
+import {
+  executeWithDictionary,
+  prepareDictionaryRequest,
+  wireDictionaryTransport,
+  type DictionaryTransport,
+} from '../support/dictionary/dictionary-execute.js';
 import { apiTokenAdmin, getDdlOpStatus } from './client-internals.js';
 import { openScramSession, openLocalSession, resumeSession, resumeLocalSession } from '../protocol/session/index.js';
 import type { SessionOpened, ChannelBinding } from '../protocol/session/index.js';
@@ -59,9 +65,6 @@ import {
   setReplicator,
   changePassword,
   resolvePrincipal,
-  mergeInternerDelta,
-  touchFields,
-  executeWithTouch,
   type TxOpened,
   type ScramUserCreated,
   type SuperuserSet,
@@ -104,8 +107,10 @@ export class ShamirClient {
   private readonly _resumptionTicket: Uint8Array | undefined;
   private readonly _resumptionExpiresAtNs: bigint | undefined;
   private readonly subscriptionRouter = new SubscriptionRouter();
-  /** Per-`(db, repo)` field-name ↔ id cache (Stage 5-wire interner). */
-  private readonly _internerCache = new InternerCacheRegistry();
+  /** Per-`(db, repo)` dictionaries delivered at authorization (FK1-D §4). */
+  private readonly _dictionaries: DictionaryCache;
+  /** The op-60/61 control transport (dump and touch) over this session. */
+  private readonly _dictionaryTransport: DictionaryTransport;
   /**
    * Max query-language version advertised by the server in auth_ok / resume_ok.
    * 0 = pre-v2 server (no id-keyed write path). Set once at connect/resume.
@@ -164,6 +169,7 @@ export class ShamirClient {
     normalizedUser?: string,
     channelBinding?: ChannelBinding,
     trustedPin: Uint8Array = new Uint8Array(32),
+    dictionaries: DictionaryCache = new DictionaryCache(),
   ) {
     this.platform = platform;
     this.framer = framer;
@@ -177,6 +183,11 @@ export class ShamirClient {
     this._normalizedUser = normalizedUser;
     this._channelBinding = channelBinding;
     this._trustedPin = trustedPin;
+    this._dictionaries = dictionaries;
+    // The op-60/61 control transport rides this session's execute round-trip
+    // (dump and touch — FK1-D §2); the lowering context it feeds is built per
+    // request in `sendDbRequest` via `prepareDictionaryRequest`.
+    this._dictionaryTransport = wireDictionaryTransport((db, batch) => this.execute(db, batch));
 
     // Start the persistent read loop immediately. The loop is the sole consumer
     // of framer.recv(); it routes each incoming frame to the matching pending
@@ -215,7 +226,7 @@ export class ShamirClient {
     return new ShamirClient(
       platform, o.framer, o.sessionId, o.serverPubKey, o.expiresAtNs,
       o.resumptionTicket, o.resumptionExpiresAtNs, o.serverQueryVersion,
-      requestTimeoutMs, o.normalizedUser, o.binding, o.trustedPin,
+      requestTimeoutMs, o.normalizedUser, o.binding, o.trustedPin, o.dictionaries,
     );
   }
 
@@ -535,7 +546,14 @@ export class ShamirClient {
 
       let envelope: Uint8Array;
       try {
-        const loweredRequest = lowerDbRequest(req as { op: string });
+        // FK1-D §4: lower through the authorization-delivered dictionaries —
+        // the `[repo, Inc]` scope table attaches from the cache and INSERT
+        // rows lower to id-keyed msgpack through the delivered map.
+        const prepared = prepareDictionaryRequest(req, this._dictionaries, (r) => {
+          const db = (r as Record<string, unknown>)['db'];
+          return typeof db === 'string' ? db : undefined;
+        });
+        const loweredRequest = lowerDbRequest(prepared.request as { op: string }, prepared.ctx);
         envelope = encodeRequestEnvelope({
           sessionId: this._sessionId,
           requestId: rid,
@@ -587,8 +605,6 @@ export class ShamirClient {
     if (r.kind === 'batch' && r.response !== undefined) {
       const response = r.response as BatchResponse;
       if (response.transaction != null) validateTransactionVisibility(response.transaction);
-      // Merge any interner_delta from the response into the local cache.
-      this.mergeInternerDelta(db, response);
       return response;
     }
     throw new Error(
@@ -597,39 +613,13 @@ export class ShamirClient {
   }
 
   /**
-   * Merge `response.interner_delta` into the per-repo FieldMap caches for
-   * `db`. Called after every successful `execute` response.
-   *
-   * Monotonic: the FieldMap's `applyDelta` rejects stale epochs, so
-   * out-of-order or duplicate deltas are harmless.
+   * The authorization-delivered dictionary cache (FK1-D §4): per-`(db, repo)`
+   * name ↔ id mirrors plus the exact `Inc` per repo. A resume session
+   * carries an EMPTY cache (no redelivery — §B.7); read-only via this
+   * accessor.
    */
-  private mergeInternerDelta(db: string, response: BatchResponse): void {
-    mergeInternerDelta(this._internerCache, db, response);
-  }
-
-  /**
-   * Register field `names` against the server's interner for `(db, repo)`
-   * and merge the returned `(name, id)` mappings into the local cache.
-   *
-   * Returns the resolved `{ name → id }` map in input order. Idempotent:
-   * the server returns existing ids for already-interned names.
-   *
-   * Short-circuits when every name is already cached (no roundtrip).
-   */
-  async touchFields(
-    db: string,
-    repo: string,
-    names: string[],
-  ): Promise<Map<string, bigint>> {
-    return touchFields(this._internerCache, (execDb, execBatch) => this.execute(execDb, execBatch), db, repo, names);
-  }
-
-  /**
-   * Access the interner cache registry. Allows callers to read cached
-   * field name ↔ id mappings without a roundtrip (cache-hit path only).
-   */
-  get internerCache(): InternerCacheRegistry {
-    return this._internerCache;
+  get dictionaries(): DictionaryCache {
+    return this._dictionaries;
   }
 
   /**
@@ -640,24 +630,22 @@ export class ShamirClient {
   }
 
   /**
-   * Execute a batch with automatic client-side field interning (Stage 5-wire).
+   * Execute a batch through the delivered dictionaries (FK1-D §4, the
+   * numeric replacement of the legacy interner bootstrap).
    *
-   * 1. Collects field names from INSERT/SET/UPDATE ops, grouped by repo.
-   * 2. Touches unknown field names per repo (populates the FieldMap cache).
-   * 3. On v2+ servers: encodes fully-literal INSERT records into id-keyed
-   *    msgpack (`records_idmsgpack`); removes them from `values`. Records
-   *    with `$fn` markers stay on `values` (server-side eval). Sets
-   *    `result_encoding = "id"` so the server returns id-keyed rows.
-   * 4. Calls `execute()`.
-   * 5. De-interns any id-keyed result rows back to name-keyed objects.
-   *
-   * Mirrors the Rust `Client::execute_with_touch`.
+   * 1. Collects field spellings from INSERT/SET/UPDATE ops, grouped by repo.
+   * 2. Pre-touches missing spellings per repo (ONE op-61 per distinct set);
+   *    a repo with no delivered dictionary fails closed.
+   * 3. Executes — the send path lowers INSERT rows to id-keyed msgpack and
+   *    auto-attaches the `[repo, Inc]` scope table from the cache.
+   * 4. De-interns id-keyed reply rows through the cache (names as keys); an
+   *    unknown id triggers ONE op-60 refresh and then fails closed.
    */
   async executeWithTouch(db: string, batch: object): Promise<BatchResponse> {
-    return executeWithTouch(
-      this._internerCache,
+    return executeWithDictionary(
+      this._dictionaries,
       (execDb, execBatch) => this.execute(execDb, execBatch),
-      (touchDb, touchRepo, touchNames) => this.touchFields(touchDb, touchRepo, touchNames),
+      this._dictionaryTransport,
       db,
       batch,
     );
