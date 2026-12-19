@@ -172,11 +172,11 @@ async fn all_six_non_null_scalar_reference_kinds_work_through_real_database() {
         Some(true)
     );
     assert_eq!(
-        crate::row_field_util::row_field(rows[0], verify_scope.field_id("bytes_value")),
+        crate::row_field_util::row_field(&rows[0], verify_scope.field_id("bytes_value")),
         Some(&DVal::Binary(vec![0x53, 0x48]))
     );
     assert_eq!(
-        crate::row_field_util::row_field(rows[0], verify_scope.field_id("f64_value")),
+        crate::row_field_util::row_field(&rows[0], verify_scope.field_id("f64_value")),
         Some(&DVal::Float(6.25))
     );
     assert_eq!(
