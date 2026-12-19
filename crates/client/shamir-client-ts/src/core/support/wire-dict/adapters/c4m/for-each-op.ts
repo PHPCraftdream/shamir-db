@@ -103,14 +103,14 @@ export const FOR_EACH_OP_ADAPTER: WireDictAdapter = {
     const bindRow = record['bind_row'];
     const bindRowOk = (typeof bindRow === 'number' && Number.isSafeInteger(bindRow) && bindRow >= 0)
       || (typeof bindRow === 'bigint' && bindRow >= 0n);
-    if (!bindRowOk) {
+    if (!bindRowOk || (typeof bindRow !== 'number' && typeof bindRow !== 'bigint')) {
       throw new TypeError('ForEachOp bind_row requires an unsigned binding slot');
     }
     writer.writeMapHeader(3);
     writer.writeUnsigned(0);
     sliceCodec().write(writer, 'FilterValue', record['over'], budget);
     writer.writeUnsigned(1);
-    writer.writeUnsigned(record['bind_row']);
+    writer.writeUnsigned(bindRow);
     writer.writeUnsigned(2);
     sliceCodec().write(writer, 'BatchRequest', record['batch'], budget - 1);
   },
