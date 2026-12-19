@@ -97,9 +97,17 @@ async fn wire_created_repo_is_durable_across_reopen() {
         b.create_repo("cr", ddl::create_repo("data").tables(["items"]));
         let create = b.to_request_via_msgpack().expect("batch request encoding");
         let resp = shamir.execute("appdb", &create).await.unwrap();
+        // create_repo payload order: created_repo, created, existed
+        let shamir_query_types::read::QueryRecord::Result(
+            shamir_query_types::write::DVal::Array(vals),
+            None,
+        ) = &resp.results[&OpSlot(0)].records[0]
+        else {
+            panic!("expected admin result array");
+        };
         assert_eq!(
-            resp.results[&OpSlot(0)].records[0].get_value_str("created_repo"),
-            Some("data")
+            vals.first(),
+            Some(&shamir_query_types::write::DVal::String("data".to_owned()))
         );
 
         let mut b = Batch::new();

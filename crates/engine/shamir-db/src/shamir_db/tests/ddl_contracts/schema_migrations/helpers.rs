@@ -599,10 +599,14 @@ pub(super) async fn run_admin_op(
     Ok(reply_value(&response.results[&OpSlot(0)].records[0]))
 }
 
-/// Project a reply record into its payload `QueryValue` view. Typed
-/// records serialize through the carrier's named form (the same bytes the
-/// named wire writer emits), so the historical field assertions keep
-/// reading the same projection.
+/// Project a reply record into its payload `QueryValue` view.
+///
+/// Admin success rows are numeric: `Result(DVal, None)` — a scalar payload
+/// decodes directly, a map payload decodes to a `QueryValue::List` of the
+/// declaration-order VALUES (keys are dropped). Typed records serialize
+/// through the carrier's named form (the same bytes the named wire writer
+/// emits), so the historical field assertions keep reading the same
+/// projection. Genuinely `Direct` rows (plain read rows) keep working.
 pub(super) fn reply_value(record: &shamir_query_types::read::QueryRecord) -> QueryValue {
     match record {
         shamir_query_types::read::QueryRecord::Direct(value) => value.clone(),
@@ -610,7 +614,30 @@ pub(super) fn reply_value(record: &shamir_query_types::read::QueryRecord) -> Que
             let bytes = rmp_serde::to_vec_named(reply).expect("typed reply projects to named");
             rmp_serde::from_slice(&bytes).expect("typed reply payload is a map value")
         }
-        other => other.as_value().into_owned(),
+        shamir_query_types::read::QueryRecord::Result(dval, _) => dval_to_query_value(dval),
+        other => panic!(
+            "schema_migrations helpers expect Direct/TypedReply/Result admin reply rows, got {other:?}"
+        ),
+    }
+}
+
+/// Decode an admin reply `DVal` payload into its `QueryValue` view.
+///
+/// Scalars map one-to-one; arrays map to `QueryValue::List`. `Map`,
+/// `Executable` and `ReflectiveKey` never appear in these admin replies —
+/// a hit means the reply shape changed and the assertions must be
+/// re-derived, so fail loudly instead of silently returning `Null`.
+fn dval_to_query_value(dval: &shamir_query_types::write::DVal) -> QueryValue {
+    use shamir_query_types::write::DVal;
+    match dval {
+        DVal::Null => QueryValue::Null,
+        DVal::Bool(v) => QueryValue::Bool(*v),
+        DVal::Int(v) => QueryValue::Int(*v),
+        DVal::Float(v) => QueryValue::F64(*v),
+        DVal::String(v) => QueryValue::Str(v.clone()),
+        DVal::Binary(v) => QueryValue::Bin(v.clone()),
+        DVal::Array(items) => QueryValue::List(items.iter().map(dval_to_query_value).collect()),
+        other => panic!("unexpected DVal in a schema_migrations admin reply: {other:?}"),
     }
 }
 

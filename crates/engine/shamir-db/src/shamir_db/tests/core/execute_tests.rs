@@ -41,6 +41,29 @@ where
     doc().set(k1, v1).unwrap().set(k2, v2).unwrap()
 }
 
+/// Admin/DDL success replies are now `QueryRecord::Result(DVal::Array(values
+/// in declaration order), None)` — keys are dropped on the numeric wire.
+fn admin_dvals(rec: &QueryRecord) -> Option<&[DVal]> {
+    match rec {
+        QueryRecord::Result(DVal::Array(values), None) => Some(values),
+        other => panic!("expected admin result array, got {other:?}"),
+    }
+}
+
+fn admin_bool(vals: &[DVal], idx: usize) -> Option<bool> {
+    match vals.get(idx) {
+        Some(DVal::Bool(b)) => Some(*b),
+        other => panic!("expected bool at slot {idx}, got {other:?}"),
+    }
+}
+
+fn admin_str<'a>(vals: &'a [DVal], idx: usize) -> Option<&'a str> {
+    match vals.get(idx) {
+        Some(DVal::String(s)) => Some(s),
+        other => panic!("expected string at slot {idx}, got {other:?}"),
+    }
+}
+
 fn dval_str(value: &DVal) -> Option<&str> {
     match value {
         DVal::String(s) => Some(s),
@@ -442,10 +465,11 @@ async fn create_repo_via_execute_persists_to_catalogue() {
         );
         let req = b.to_request_via_msgpack().unwrap();
         let resp = shamir.execute("production", &req).await.unwrap();
-        assert_eq!(
-            resp.results[&OpSlot(0)].records[0].get_value_str("created_repo"),
-            Some("events_repo")
-        );
+        // payload order: created_repo, created, existed
+        let vals = admin_dvals(&resp.results[&OpSlot(0)].records[0]);
+        assert_eq!(admin_str(vals, 0), Some("events_repo"));
+        assert_eq!(admin_bool(vals, 1), Some(true));
+        assert_eq!(admin_bool(vals, 2), Some(false));
 
         // Persisted to the catalogue immediately (not just in-memory).
         let repos = shamir.system_store().load_repositories().await.unwrap();
@@ -513,10 +537,10 @@ async fn drop_repo_via_execute_clears_catalogue() {
             .expect("build op");
         let drop_req = b.to_request_via_msgpack().expect("batch request encoding");
         let resp = shamir.execute("production", &drop_req).await.unwrap();
-        assert_eq!(
-            resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
-            Some(true)
-        );
+        // payload order: dropped_repo, existed
+        let vals = admin_dvals(&resp.results[&OpSlot(0)].records[0]);
+        assert_eq!(admin_str(vals, 0), Some("scratch_repo"));
+        assert_eq!(admin_bool(vals, 1), Some(true));
 
         let repos = shamir.system_store().load_repositories().await.unwrap();
         assert!(
@@ -597,10 +621,11 @@ async fn create_repo_accepts_valid_name() {
     b.create_repo("cr", ddl::create_repo("my-repo_01").engine("in_memory"));
     let req = b.to_request_via_msgpack().unwrap();
     let resp = shamir.execute("testdb", &req).await.unwrap();
-    assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_str("created_repo"),
-        Some("my-repo_01")
-    );
+    // payload order: created_repo, created, existed
+    let vals = admin_dvals(&resp.results[&OpSlot(0)].records[0]);
+    assert_eq!(admin_str(vals, 0), Some("my-repo_01"));
+    assert_eq!(admin_bool(vals, 1), Some(true));
+    assert_eq!(admin_bool(vals, 2), Some(false));
 }
 #[tokio::test]
 async fn create_db_rejects_dotdot_name() {
@@ -694,10 +719,13 @@ async fn concurrent_create_db_if_not_exists_is_consistent() {
     let resp1 = r1.expect("first create_db (if_not_exists) must succeed");
     let resp2 = r2.expect("second create_db (if_not_exists) must succeed");
 
-    let created1 = resp1.results[&OpSlot(0)].records[0].get_value_bool("created");
-    let created2 = resp2.results[&OpSlot(0)].records[0].get_value_bool("created");
-    let existed1 = resp1.results[&OpSlot(0)].records[0].get_value_bool("existed");
-    let existed2 = resp2.results[&OpSlot(0)].records[0].get_value_bool("existed");
+    // create_db payload order: created, existed, db
+    let v1 = admin_dvals(&resp1.results[&OpSlot(0)].records[0]);
+    let v2 = admin_dvals(&resp2.results[&OpSlot(0)].records[0]);
+    let created1 = admin_bool(v1, 0);
+    let created2 = admin_bool(v2, 0);
+    let existed1 = admin_bool(v1, 1);
+    let existed2 = admin_bool(v2, 1);
 
     // Exactly one call must have actually created the database; the other
     // must observe it as already-existing. Both racing to "created" (or
@@ -754,10 +782,13 @@ async fn concurrent_create_repo_if_not_exists_is_consistent() {
     let resp1 = r1.expect("first create_repo (if_not_exists) must succeed");
     let resp2 = r2.expect("second create_repo (if_not_exists) must succeed");
 
-    let created1 = resp1.results[&OpSlot(0)].records[0].get_value_bool("created");
-    let created2 = resp2.results[&OpSlot(0)].records[0].get_value_bool("created");
-    let existed1 = resp1.results[&OpSlot(0)].records[0].get_value_bool("existed");
-    let existed2 = resp2.results[&OpSlot(0)].records[0].get_value_bool("existed");
+    // create_repo(if_not_exists) payload order: created, existed, repo
+    let v1 = admin_dvals(&resp1.results[&OpSlot(0)].records[0]);
+    let v2 = admin_dvals(&resp2.results[&OpSlot(0)].records[0]);
+    let created1 = admin_bool(v1, 0);
+    let created2 = admin_bool(v2, 0);
+    let existed1 = admin_bool(v1, 1);
+    let existed2 = admin_bool(v2, 1);
 
     let created_count = [created1, created2]
         .iter()

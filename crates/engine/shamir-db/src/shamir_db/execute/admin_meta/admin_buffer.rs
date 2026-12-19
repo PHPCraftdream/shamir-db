@@ -63,7 +63,7 @@ impl ShamirAdminExecutor {
                 "config": null,
             }),
         };
-        Ok(admin_result(payload))
+        Ok(admin_result(payload))?
     }
 
     pub(super) async fn handle_set_buffer_config(
@@ -112,7 +112,7 @@ impl ShamirAdminExecutor {
             "set_buffer_config": @(QueryValue::Str(op.set_buffer_config.clone())),
             "repo": @(QueryValue::Str(op.repo.clone())),
             "config": @(to_qv(&dto_from_storage(&storage_cfg))?),
-        })))
+        })))?
     }
 
     pub(super) async fn handle_alter_buffer_config(
@@ -161,6 +161,6 @@ impl ShamirAdminExecutor {
             "alter_buffer_config": @(QueryValue::Str(op.alter_buffer_config.clone())),
             "repo": @(QueryValue::Str(op.repo.clone())),
             "config": @(to_qv(&dto_from_storage(&updated))?),
-        })))
+        })))?
     }
 }

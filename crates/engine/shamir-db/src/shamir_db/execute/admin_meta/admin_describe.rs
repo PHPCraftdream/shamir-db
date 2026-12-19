@@ -230,6 +230,6 @@ impl ShamirAdminExecutor {
             "owner": @owner_qv,
             "group": @group_qv,
             "mode": @mode_qv,
-        })))
+        })))?
     }
 }

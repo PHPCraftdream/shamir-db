@@ -5,8 +5,8 @@
 //! and reads the answer with a mirror of the client's documented slot
 //! contract (`crates/client/shamir-client/src/client/api/replication_status_slot.rs`):
 //! a numeric request must be answered by exactly one typed record, a named
-//! request by exactly one Direct row whose strict named decode is the same
-//! envelope. Nothing here re-derives a slot from a key name.
+//! request by exactly one positional result record whose declaration-order
+//! payload mirrors the envelope. Nothing here re-derives a slot from a key name.
 
 use crate::access::Actor;
 use crate::engine::repo::{BoxRepoFactory, RepoConfig};
@@ -15,7 +15,7 @@ use crate::{AdminExecOptions, AdminReplyCodec, ShamirDb, TxExecOptions};
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::write::{doc, insert, FieldResolver};
 use shamir_query_builder::{ddl, Query};
-use shamir_query_types::admin::SeedSubscriptionLiveStatus;
+use shamir_query_types::admin::{SeedSubscriptionLiveStatus, SeedStatusRow};
 use shamir_query_types::batch::ExecPolicy;
 use shamir_query_types::filter::FilterValue;
 use shamir_query_types::read::query_result::QueryResultValue;
@@ -118,13 +118,15 @@ async fn tx_result(
 
 /// The client's expected-slot contract, mirrored: exactly one record; a
 /// numeric body must be the typed live-status envelope (any other typed id
-/// and any Direct row are refused); a named body must strictly decode the
-/// same envelope out of the Direct row.
+/// and any non-typed record are refused); a named body must be the single
+/// positional (declaration-order) payload of the same envelope —
+/// `[subscriptions]`. Returns the subscription count. Nothing here
+/// re-derives a slot from a key name.
 fn read_status_slot(
     result: &QueryResult,
     codec: AdminReplyCodec,
     alias: &str,
-) -> Result<SeedSubscriptionLiveStatus, String> {
+) -> Result<usize, String> {
     let [record] = result.records.as_slice() else {
         return Err(format!(
             "{alias}: {} records, expected exactly one",
@@ -133,19 +135,29 @@ fn read_status_slot(
     };
     match record {
         QueryRecord::TypedReply(dto) => match &**dto {
-            TypedReplyDto::SeedRepositoryStatusLive(envelope) => Ok(envelope.clone()),
+            TypedReplyDto::SeedRepositoryStatusLive(envelope) => {
+                Ok(envelope.subscriptions.len())
+            }
             other => Err(format!("{alias}: unexpected typed reply {other:?}")),
         },
-        QueryRecord::Direct(payload) => {
+        QueryRecord::Result(value, _) => {
             if codec == AdminReplyCodec::Numeric {
                 return Err(format!(
-                    "{alias}: numeric reply carried a Direct record {payload:?}"
+                    "{alias}: numeric reply carried a non-typed result record {value:?}"
                 ));
             }
-            let bytes = rmp_serde::to_vec_named(payload)
-                .map_err(|error| format!("{alias}: payload encode {error}"))?;
-            rmp_serde::from_slice(&bytes)
-                .map_err(|error| format!("{alias}: payload decode {error}"))
+            let shamir_query_types::write::DVal::Array(fields) = value else {
+                return Err(format!(
+                    "{alias}: positional payload is not an array: {value:?}"
+                ));
+            };
+            let [shamir_query_types::write::DVal::Array(subscriptions)] = fields.as_slice()
+            else {
+                return Err(format!(
+                    "{alias}: envelope payload must be [subscriptions], got {fields:?}"
+                ));
+            };
+            Ok(subscriptions.len())
         }
         QueryRecord::Full(value, _) => Err(format!(
             "{alias}: numeric reply carried a row record {value:?}"
@@ -175,14 +187,15 @@ async fn numeric_status_execute_answers_the_typed_id8_slot() {
         AdminReplyCodec::Numeric,
     )
     .await;
-    let envelope =
+    let subscriptions =
         read_status_slot(&result, AdminReplyCodec::Numeric, "status").expect("ID 8 slot");
-    assert!(
-        envelope.subscriptions.is_empty(),
-        "empty catalogue is legitimate, got {:?}",
-        envelope.subscriptions
+    assert_eq!(
+        subscriptions, 0,
+        "empty catalogue is legitimate, got {subscriptions} subscriptions"
     );
-    let dto = TypedReplyDto::SeedRepositoryStatusLive(envelope);
+    let dto = TypedReplyDto::SeedRepositoryStatusLive(SeedSubscriptionLiveStatus {
+        subscriptions: Vec::<SeedStatusRow>::new(),
+    });
     let bytes = wire_encode(&dto).expect("numeric envelope encode");
     let decoded: TypedReplyDto = wire_decode(&bytes).expect("strict reader decode");
     assert_eq!(
@@ -207,14 +220,14 @@ async fn numeric_status_tx_execute_answers_the_typed_id8_slot() {
         AdminReplyCodec::Numeric,
     )
     .await;
-    let envelope =
+    let subscriptions =
         read_status_slot(&result, AdminReplyCodec::Numeric, "status").expect("ID 8 slot in a tx");
-    assert!(envelope.subscriptions.is_empty());
+    assert_eq!(subscriptions, 0);
 }
 
 /// Two aliases in one batch keep their own carriers: the status family is the
-/// slot, the pending list family stays the embedded Direct row — in BOTH
-/// codecs, byte for byte.
+/// typed slot under the numeric codec, the pending list family stays the
+/// non-typed positional result record — in BOTH codecs, byte for byte.
 #[tokio::test]
 async fn multiple_aliases_keep_status_and_list_in_their_own_carriers() {
     let home = home().await;
@@ -232,8 +245,8 @@ async fn multiple_aliases_keep_status_and_list_in_their_own_carriers() {
     let refusal = read_status_slot(&numeric_list, AdminReplyCodec::Numeric, "list")
         .expect_err("the list alias must never answer the status slot");
     assert!(
-        refusal.contains("row record"),
-        "the numeric list reply stays a row carrier, got: {refusal}"
+        refusal.contains("non-typed result record"),
+        "the numeric list reply stays a non-typed result carrier, got: {refusal}"
     );
     let [numeric_record] = numeric_list.records.as_slice() else {
         panic!("one list record, got {}", numeric_list.records.len());
@@ -241,9 +254,9 @@ async fn multiple_aliases_keep_status_and_list_in_their_own_carriers() {
     let [named_record] = named_list.records.as_slice() else {
         panic!("one named list record, got {}", named_list.records.len());
     };
-    // Direct rows retain their named representation in both codecs (the
-    // generic named serializer is the codec-independent carrier byte for
-    // byte; the numeric wire refuses Direct rows by design).
+    // Result records retain their named representation in both codecs (the
+    // positional payload is the codec-independent carrier byte for byte;
+    // only the authorized numeric status arm becomes the typed record).
     assert_eq!(
         rmp_serde::to_vec_named(numeric_record).expect("numeric list encode"),
         rmp_serde::to_vec_named(named_record).expect("named list encode"),
@@ -251,10 +264,10 @@ async fn multiple_aliases_keep_status_and_list_in_their_own_carriers() {
     );
 }
 
-/// The named arm never fabricates a slot: it is the Direct envelope the
-/// legacy reader decodes.
+/// The named arm never fabricates a slot: it is the positional
+/// declaration-order payload the strict reader accepts.
 #[tokio::test]
-async fn named_status_stays_the_direct_envelope() {
+async fn named_status_stays_the_positional_payload() {
     let home = home().await;
     let result = execute_result(
         &home,
@@ -269,9 +282,9 @@ async fn named_status_stays_the_direct_envelope() {
         "the named arm must not emit a typed reply record, got {:?}",
         result.records
     );
-    let envelope =
-        read_status_slot(&result, AdminReplyCodec::Named, "status").expect("named envelope");
-    assert!(envelope.subscriptions.is_empty());
+    let subscriptions =
+        read_status_slot(&result, AdminReplyCodec::Named, "status").expect("named payload");
+    assert_eq!(subscriptions, 0);
 }
 
 /// A user row whose field name matches the service-owned envelope key is row

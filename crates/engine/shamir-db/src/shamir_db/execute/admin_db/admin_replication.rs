@@ -169,7 +169,7 @@ impl ShamirAdminExecutor {
             .map_err(|e| err(e.to_string()))?;
         Ok(admin_result(mpack!({
             "created_replication_profile": @(QueryValue::Str(name)),
-        })))
+        })))?
     }
 
     pub(super) async fn handle_drop_replication_profile(
@@ -205,7 +205,7 @@ impl ShamirAdminExecutor {
         Ok(admin_result(mpack!({
             "dropped_replication_profile": @(QueryValue::Str(name)),
             "existed": @(QueryValue::Bool(result)),
-        })))
+        })))?
     }
 
     // ------------------------- publications ---------------------------
@@ -305,7 +305,7 @@ impl ShamirAdminExecutor {
             .map_err(|e| err(e.to_string()))?;
         Ok(admin_result(mpack!({
             "created_publication": @(QueryValue::Str(name)),
-        })))
+        })))?
     }
 
     pub(super) async fn handle_drop_publication(
@@ -341,7 +341,7 @@ impl ShamirAdminExecutor {
         Ok(admin_result(mpack!({
             "dropped_publication": @(QueryValue::Str(name)),
             "existed": @(QueryValue::Bool(result)),
-        })))
+        })))?
     }
 
     pub(super) async fn handle_list_publications(&self) -> Result<QueryResult, BatchError> {
@@ -359,7 +359,7 @@ impl ShamirAdminExecutor {
             .map_err(|e| err(e.to_string()))?;
         Ok(admin_result(mpack!({
             "publications": @(QueryValue::List(records)),
-        })))
+        })))?
     }
 
     // ------------------------ subscriptions ---------------------------
@@ -465,7 +465,7 @@ impl ShamirAdminExecutor {
             .map_err(db_error_to_batch)?;
         Ok(admin_result(mpack!({
             "created_subscription": @(QueryValue::Str(name)),
-        })))
+        })))?
     }
 
     pub(super) async fn handle_drop_subscription(
@@ -519,7 +519,7 @@ impl ShamirAdminExecutor {
         Ok(admin_result(mpack!({
             "dropped_subscription": @(QueryValue::Str(name)),
             "existed": @(QueryValue::Bool(result)),
-        })))
+        })))?
     }
 
     pub(super) async fn handle_alter_subscription(
@@ -793,7 +793,7 @@ impl ShamirAdminExecutor {
         }
         Ok(admin_result(mpack!({
             "altered_subscription": @(QueryValue::Str(name)),
-        })))
+        })))?
     }
 
     pub(super) async fn handle_list_subscriptions(&self) -> Result<QueryResult, BatchError> {
@@ -811,7 +811,7 @@ impl ShamirAdminExecutor {
             .map_err(|e| err(e.to_string()))?;
         Ok(admin_result(mpack!({
             "subscriptions": @(QueryValue::List(records)),
-        })))
+        })))?
     }
 
     pub(super) async fn handle_replication_status(&self) -> Result<QueryResult, BatchError> {
@@ -836,7 +836,7 @@ impl ShamirAdminExecutor {
             .map_err(|e| err(e.to_string()))?;
         Ok(admin_result(mpack!({
             "subscriptions": @(QueryValue::List(entries)),
-        })))
+        })))?
     }
 
     /// The NUMERIC `replication_status` arm (reply-record ID 8): the same

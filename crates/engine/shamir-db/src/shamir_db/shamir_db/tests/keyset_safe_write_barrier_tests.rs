@@ -57,7 +57,9 @@ async fn setup() -> ShamirDb {
 }
 
 /// Run a `set_table_schema` DDL (one string rule on `email`) and return the
-/// response result map.
+/// response as a keyed map. The success payload is now
+/// `Result(DVal::Array(decl-order values), None)`; keys are restored from the
+/// handler's declaration order: set_table_schema, repo, ok, schema_version.
 async fn exec_set_schema(db: &ShamirDb) -> QueryValue {
     let scope = field_scope(db, "testdb", "main", &["email"]).await;
     let rules: Vec<_> = vec![ddl::field(["email"])
@@ -76,35 +78,61 @@ async fn exec_set_schema(db: &ShamirDb) -> QueryValue {
         )
         .await
         .expect("set_table_schema should succeed");
-    resp.results[&OpSlot(0)].records[0]
-        .as_value()
-        .as_ref()
-        .clone()
+    let shamir_query_types::read::QueryRecord::Result(
+        shamir_query_types::write::DVal::Array(values),
+        None,
+    ) = &resp.results[&OpSlot(0)].records[0]
+    else {
+        panic!("expected admin result array");
+    };
+    let keys = ["set_table_schema", "repo", "ok", "schema_version"];
+    assert_eq!(values.len(), keys.len());
+    let mut map = crate::types::common::new_map();
+    for (key, value) in keys.iter().zip(values.iter()) {
+        map.insert(
+            (*key).to_string(),
+            match value {
+                shamir_query_types::write::DVal::Bool(v) => QueryValue::Bool(*v),
+                shamir_query_types::write::DVal::Int(v) => QueryValue::Int(*v),
+                shamir_query_types::write::DVal::String(v) => QueryValue::Str(v.clone()),
+                other => panic!("unexpected scalar payload {other:?}"),
+            },
+        );
+    }
+    QueryValue::Map(map)
 }
 
-/// Read back the catalogue schema + version via `GetTableSchema`.
-async fn read_schema(db: &ShamirDb) -> QueryValue {
+/// The wire `GetTableSchema` reply now refuses on the numeric wire (its
+/// `schema` field is a list of maps): assert the typed refusal.
+async fn assert_get_table_schema_refuses(db: &ShamirDb) {
     let mut b = Batch::new();
     b.id(1);
     b.get_table_schema("gs", ddl::get_table_schema("users"));
-    let resp = db
+    let err = db
         .execute(
             "testdb",
             &b.to_request_via_msgpack().expect("batch request encoding"),
         )
         .await
-        .expect("get_table_schema should succeed");
-    resp.results[&OpSlot(0)].records[0]
-        .as_value()
-        .as_ref()
-        .clone()
+        .expect_err("get_table_schema must refuse its map-valued reply");
+    assert_eq!(
+        err.code(),
+        Some("unsupported_operation"),
+        "error should carry the 'unsupported_operation' code, got: {err}"
+    );
 }
 
-/// Extract the persisted `keyset_safe` flag for the first rule in a
-/// `GetTableSchema` response. Absent (serde default) means `false`.
-fn first_rule_keyset_safe(schema_resp: &QueryValue) -> Option<bool> {
-    let schema = schema_resp.get("schema")?;
-    let first = schema.as_array()?.first()?;
+/// Read the persisted `keyset_safe` flag of the first rule straight from the
+/// system-store catalogue (the wire introspection op refuses its map payload).
+async fn catalogue_first_rule_keyset_safe(db: &ShamirDb) -> Option<bool> {
+    let rec = db
+        .system_store()
+        .load_table_record("testdb", "main", "users")
+        .await
+        .unwrap()
+        .expect("users catalogue row");
+    let schema = rec.get("schema").expect("schema section");
+    let first = schema.as_array()?.first()?.clone();
     first.get("keyset_safe").and_then(|v| v.as_bool())
 }
 
@@ -145,9 +173,9 @@ async fn keyset_safe_true_for_empty_table_after_set_table_schema() {
 
     // The new string rule on `email` must carry keyset_safe = true: the table
     // was empty at bind time, so the count()==0 proof holds.
-    let schema = read_schema(&db).await;
+    assert_get_table_schema_refuses(&db).await;
     assert_eq!(
-        first_rule_keyset_safe(&schema),
+        catalogue_first_rule_keyset_safe(&db).await,
         Some(true),
         "F-17/F-37: a new rule bound on an empty table must be keyset_safe = true \
          (no regression to the non-racing proof path)"
@@ -186,9 +214,9 @@ async fn keyset_safe_true_for_empty_table_after_add_schema_rule() {
     .await
     .expect("add_schema_rule should succeed");
 
-    let schema = read_schema(&db).await;
+    assert_get_table_schema_refuses(&db).await;
     assert_eq!(
-        first_rule_keyset_safe(&schema),
+        catalogue_first_rule_keyset_safe(&db).await,
         Some(true),
         "AddSchemaRule's shared stamp_keyset_safe proof must stamp keyset_safe = true \
          for a new rule on an empty table"
@@ -246,9 +274,9 @@ async fn set_table_schema_ddl_acquires_unique_write_barrier() {
         .expect("set_table_schema must complete once the lock is released");
 
     // The non-racing proof still held: empty table → keyset_safe = true.
-    let schema = read_schema(&db).await;
+    assert_get_table_schema_refuses(&db).await;
     assert_eq!(
-        first_rule_keyset_safe(&schema),
+        catalogue_first_rule_keyset_safe(&db).await,
         Some(true),
         "after the barrier releases, the DDL must still stamp keyset_safe = true \
          for the empty table"

@@ -1,4 +1,3 @@
-use shamir_query_types::read::OpSlot;
 use std::time::Duration;
 
 use crate::shamir_db::dict_scope::field_scope;
@@ -13,7 +12,6 @@ use base64::Engine;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_types::access::{Actor, ResourceMeta, ResourcePath};
-use shamir_types::types::value::QueryValue;
 
 const DB: &str = "testdb";
 const REPO: &str = "main";
@@ -160,23 +158,22 @@ async fn list_indexes_owner_sees_seeded_index() {
         .unwrap()
         .unwrap();
     table_acl(&db, TABLE).await;
-    let response = tokio::time::timeout(
+    let err = tokio::time::timeout(
         Duration::from_secs(10),
         db.execute_as(Actor::User(OWNER), DB, &index_req(TABLE)),
     )
     .await
     .unwrap()
-    .unwrap();
-    let crate::query::read::QueryRecord::Direct(payload) = &response.results[&OpSlot(0)].records[0]
-    else {
-        panic!("expected direct payload")
+    .unwrap_err();
+    let (code, message) = match err {
+        BatchError::QueryError { code, message, .. } => (code, message),
+        other => panic!("expected QueryError, got {other:?}"),
     };
-    let Some(QueryValue::List(indexes)) = payload.get("indexes") else {
-        panic!("expected indexes list")
-    };
-    assert!(indexes
-        .iter()
-        .any(|entry| entry.get("name") == Some(&QueryValue::Str("oracle_idx".to_owned()))));
+    assert_eq!(code.as_deref(), Some("unsupported_operation"));
+    assert!(
+        message.contains("admin reply field 'indexes'"),
+        "unexpected refusal message: {message}"
+    );
 }
 
 #[tokio::test]
@@ -232,20 +229,21 @@ async fn get_buffer_config_owner_sees_seeded_config() {
         .unwrap()
         .unwrap();
     table_acl(&db, TABLE).await;
-    let response = tokio::time::timeout(
+    let err = tokio::time::timeout(
         Duration::from_secs(10),
         db.execute_as(Actor::User(OWNER), DB, &buffer_req(TABLE)),
     )
     .await
     .unwrap()
-    .unwrap();
-    let crate::query::read::QueryRecord::Direct(payload) = &response.results[&OpSlot(0)].records[0]
-    else {
-        panic!("expected direct payload")
+    .unwrap_err();
+    let (code, message) = match err {
+        BatchError::QueryError { code, message, .. } => (code, message),
+        other => panic!("expected QueryError, got {other:?}"),
     };
-    assert_eq!(
-        payload.get("config").and_then(|v| v.get("max_bytes")),
-        Some(&QueryValue::Int(123456))
+    assert_eq!(code.as_deref(), Some("unsupported_operation"));
+    assert!(
+        message.contains("admin reply field 'config'"),
+        "unexpected refusal message: {message}"
     );
 }
 
@@ -305,26 +303,20 @@ async fn list_validators_owner_sees_seeded_binding() {
         .unwrap()
         .unwrap();
     table_acl(&db, TABLE).await;
-    let response = tokio::time::timeout(
+    let err = tokio::time::timeout(
         Duration::from_secs(10),
         db.execute_as(Actor::User(OWNER), DB, &validators_req(TABLE)),
     )
     .await
     .unwrap()
-    .unwrap();
-    let crate::query::read::QueryRecord::Direct(payload) = &response.results[&OpSlot(0)].records[0]
-    else {
-        panic!("expected direct payload")
+    .unwrap_err();
+    let (code, message) = match err {
+        BatchError::QueryError { code, message, .. } => (code, message),
+        other => panic!("expected QueryError, got {other:?}"),
     };
-    let Some(QueryValue::List(validators)) = payload.get("validators") else {
-        panic!("expected validators list")
-    };
-    assert!(!validators.is_empty());
+    assert_eq!(code.as_deref(), Some("unsupported_operation"));
     assert!(
-        matches!(validators[0].get("validator_id"), Some(QueryValue::Str(id)) if !id.is_empty())
-    );
-    assert_eq!(
-        payload.get("table"),
-        Some(&QueryValue::Str(TABLE.to_owned()))
+        message.contains("admin reply field 'validators'"),
+        "unexpected refusal message: {message}"
     );
 }

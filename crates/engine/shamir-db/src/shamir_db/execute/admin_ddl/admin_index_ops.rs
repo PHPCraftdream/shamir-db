@@ -70,7 +70,7 @@ impl ShamirAdminExecutor {
                 return Ok(admin_result(mpack!({
                     "dropped_index": @(QueryValue::Str(op.drop_index.clone())),
                     "existed": false,
-                })));
+                })))?;
             }
         }
 
@@ -313,7 +313,7 @@ impl ShamirAdminExecutor {
                 return Ok(admin_result(mpack!({
                     "renamed_index": @(QueryValue::Str(op.rename_index.clone())),
                     "existed": false,
-                })));
+                })))?;
             }
         }
 

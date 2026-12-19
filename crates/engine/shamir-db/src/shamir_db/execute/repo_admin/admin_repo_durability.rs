@@ -173,7 +173,7 @@ impl ShamirAdminExecutor {
             "altered_repo": @(QueryValue::Str(op.alter_repo.clone())),
             "altered": @(QueryValue::Bool(true)),
             "durability": @(effective_durability_record(&effective)),
-        })))
+        })))?
     }
 
     /// DESCRIBE REPO — full form: engine, path, EFFECTIVE durability policy
@@ -275,7 +275,7 @@ impl ShamirAdminExecutor {
             "durability_override": @(stored_override),
             "lineage_id": @(lineage_id),
             "history_epoch": @(history_epoch),
-        })))
+        })))?
     }
 }
 

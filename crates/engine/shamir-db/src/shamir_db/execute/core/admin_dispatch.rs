@@ -438,7 +438,7 @@ impl ShamirAdminExecutor {
                 });
             }
         };
-        value.map(admin_result).map_err(error)
+        value.map(admin_result).transpose().map_err(error)
     }
 
     /// S5c-X Round-11 (item 5): ALTER REPO dispatcher, kept OUT of

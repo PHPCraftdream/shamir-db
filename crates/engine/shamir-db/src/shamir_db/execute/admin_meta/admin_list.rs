@@ -34,7 +34,7 @@ impl ShamirAdminExecutor {
                 let dbs = self.shamir.list_dbs();
                 Ok(admin_result(mpack!({
                     "databases": @(QueryValue::List(dbs.into_iter().map(QueryValue::Str).collect())),
-                })))
+                })))?
             }
             ListOp::Repos => {
                 self.shamir
@@ -52,7 +52,7 @@ impl ShamirAdminExecutor {
                 let repos = db.list_repos();
                 Ok(admin_result(mpack!({
                     "repos": @(QueryValue::List(repos.into_iter().map(QueryValue::Str).collect())),
-                })))
+                })))?
             }
             ListOp::Tables { repo } => {
                 self.shamir
@@ -71,7 +71,7 @@ impl ShamirAdminExecutor {
                 Ok(admin_result(mpack!({
                     "tables": @(QueryValue::List(tables.into_iter().map(QueryValue::Str).collect())),
                     "repo": @(QueryValue::Str(repo.clone())),
-                })))
+                })))?
             }
             ListOp::Users => {
                 self.shamir
@@ -108,7 +108,7 @@ impl ShamirAdminExecutor {
                     .collect();
                 Ok(admin_result(mpack!({
                     "users": @(QueryValue::List(users)),
-                })))
+                })))?
             }
             ListOp::Indexes { table, repo } => {
                 self.shamir
@@ -174,7 +174,7 @@ impl ShamirAdminExecutor {
                     "indexes": @(QueryValue::List(indexes)),
                     "table": @(QueryValue::Str(table.clone())),
                     "repo": @(QueryValue::Str(repo.clone())),
-                })))
+                })))?
             }
             ListOp::Functions { folder } => {
                 self.shamir
@@ -205,7 +205,7 @@ impl ShamirAdminExecutor {
                     .collect();
                 Ok(admin_result(mpack!({
                     "functions": @(QueryValue::List(items)),
-                })))
+                })))?
             }
             ListOp::Validators => {
                 self.shamir
@@ -231,7 +231,7 @@ impl ShamirAdminExecutor {
                     .collect();
                 Ok(admin_result(mpack!({
                     "validators": @(QueryValue::List(items)),
-                })))
+                })))?
             }
             ListOp::FunctionFolders { parent } => {
                 self.shamir
@@ -253,7 +253,7 @@ impl ShamirAdminExecutor {
                 }
                 Ok(admin_result(mpack!({
                     "function_folders": @(QueryValue::List(folders.into_iter().map(QueryValue::Str).collect())),
-                })))
+                })))?
             }
         }
     }
