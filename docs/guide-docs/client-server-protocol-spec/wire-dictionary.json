@@ -6400,6 +6400,36 @@
     }
    ]
   },
+  "SchemaMutationReceipt": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/schema_receipt.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "hand-written serde impl (numeric_serde macro over the private numeric mirror): wire mode is the declaration-order numeric map, named mode is the named field map; the double-option members preserve omitted versus explicit nil",
+   "serde": [],
+   "unreachable_reason": "unvisited: the schema mutation receipt travels as a TypedReplyDto payload, not as a typed member reachable from the fixed wire roots"
+  },
+  "DescribeTableReceipt": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/schema_receipt.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "hand-written serde impl (numeric_serde macro over the private numeric mirror): numeric record-25 DESCRIBE TABLE body, members 0 through 10; the five double-option members preserve omitted versus explicit nil",
+   "serde": [],
+   "unreachable_reason": "unvisited: the describe receipt travels as a TypedReplyDto payload, not as a typed member reachable from the fixed wire roots"
+  },
+  "ListIndexesReceipt": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/schema_receipt.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "hand-written serde impl (numeric_serde macro over the private numeric mirror): target is pinned to 3 and decoded only from strict unsigned markers that fit u8; table/repo are recovered from the request",
+   "serde": [],
+   "unreachable_reason": "unvisited: the list-indexes receipt travels as a TypedReplyDto payload, not as a typed member reachable from the fixed wire roots"
+  },
   "UpdateReturnMode": {
    "crate": "shamir-query-types",
    "path": "src/ops/write/types.rs",
@@ -8603,7 +8633,7 @@
   },
   "CorruptRecordRef": {
    "crate": "shamir-query-types",
-   "path": "src/read/core/query_result.rs",
+   "path": "src/read/core/results/query_result.rs",
    "kind": "struct",
    "impl": "derived",
    "verdict": "indexed",
@@ -8631,7 +8661,7 @@
   },
   "QueryResult": {
    "crate": "shamir-query-types",
-   "path": "src/read/core/query_result.rs",
+   "path": "src/read/core/results/query_result.rs",
    "kind": "struct",
    "impl": "derived",
    "verdict": "indexed",
