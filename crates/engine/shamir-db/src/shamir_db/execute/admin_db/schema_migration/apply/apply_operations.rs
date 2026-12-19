@@ -472,7 +472,11 @@ fn preserve_family_denial(
 }
 
 /// Execute exactly one bounded DDL operation by delegating to the existing
-/// admin DDL handler — no DDL is reimplemented here.
+/// admin DDL handler — no DDL is reimplemented here. Each handler future is
+/// `Box::pin`'d (same reason as the other seams in this file): debug builds
+/// inline every awaited child future into this match's state machine, and the
+/// composed future overflowed the 2 MiB debug test-thread stack after the
+/// numeric field-id wire deepened the DDL handlers.
 async fn execute_operation(
     executor: &ShamirAdminExecutor,
     rename: Option<&ValidatorRenameMigration<'_>>,
@@ -481,41 +485,37 @@ async fn execute_operation(
     match operation {
         SchemaMigrationOp::CreateTable(op) => {
             let op: &CreateTableOp = op;
-            executor.handle_create_table(op).await?;
+            Box::pin(executor.handle_create_table(op)).await?;
         }
         SchemaMigrationOp::DropTable(op) => {
             let op: &DropTableOp = op;
-            executor.handle_drop_table(op).await?;
+            Box::pin(executor.handle_drop_table(op)).await?;
         }
         SchemaMigrationOp::RenameTable(op) => {
-            executor
-                .handle_rename_table(&BatchOp::RenameTable((**op).clone()))
-                .await?;
+            Box::pin(executor.handle_rename_table(&BatchOp::RenameTable((**op).clone()))).await?;
         }
         SchemaMigrationOp::CreateIndex(op) => {
             let op: &CreateIndexOp = op;
-            executor.handle_create_index(op).await?;
+            Box::pin(executor.handle_create_index(op)).await?;
         }
         SchemaMigrationOp::DropIndex(op) => {
             let op: &DropIndexOp = op;
-            executor.handle_drop_index(op).await?;
+            Box::pin(executor.handle_drop_index(op)).await?;
         }
         SchemaMigrationOp::RenameIndex(op) => {
-            executor
-                .handle_rename_index(&BatchOp::RenameIndex((**op).clone()))
-                .await?;
+            Box::pin(executor.handle_rename_index(&BatchOp::RenameIndex((**op).clone()))).await?;
         }
         SchemaMigrationOp::SetTableSchema(op) => {
             let op: &SetTableSchemaOp = op;
-            executor.handle_set_table_schema(op).await?;
+            Box::pin(executor.handle_set_table_schema(op)).await?;
         }
         SchemaMigrationOp::AddSchemaRule(op) => {
             let op: &AddSchemaRuleOp = op;
-            executor.handle_add_schema_rule(op).await?;
+            Box::pin(executor.handle_add_schema_rule(op)).await?;
         }
         SchemaMigrationOp::RemoveSchemaRule(op) => {
             let op: &RemoveSchemaRuleOp = op;
-            executor.handle_remove_schema_rule(op).await?;
+            Box::pin(executor.handle_remove_schema_rule(op)).await?;
         }
         _ => {
             // Admission also rejects bind. Keep replay fail-closed even if an
