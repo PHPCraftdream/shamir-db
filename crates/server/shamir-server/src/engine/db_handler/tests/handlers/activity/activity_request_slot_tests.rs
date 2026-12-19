@@ -143,20 +143,59 @@ async fn write_fixture() -> (ShamirDbHandler, Arc<Session>, Arc<SessionStore>) {
     (handler, alice, store)
 }
 
-fn insert_batch() -> shamir_query_builder::BatchRequest {
+/// Resolver + wire scope fence for `app.main`, built the public way (see
+/// `cursor/handler/common.rs::repo_scope`): touch the fixture fields in the
+/// repo interner and mint the write-admission dictionary incarnation.
+async fn repo_scope(
+    shamir: &ShamirDb,
+    fields: &[&str],
+) -> (
+    std::rc::Rc<dyn shamir_query_builder::dict::FieldResolver>,
+    shamir_query_types::read::ScopeTable,
+) {
+    let db = shamir.get_db("app").expect("db exists");
+    let repo = db.get_repo("main").expect("repo exists");
+    let permit = repo.write_domain().admit().await.expect("write admission");
+    let fence = repo
+        .dictionary_incarnation_admitted(&permit)
+        .await
+        .expect("dictionary fence");
+    let mgr = repo.repo_interner().await.expect("repo interner");
+    let interner = mgr.get().await.expect("interner");
+    let mut dict = LocalFieldDictionary::new();
+    for field in fields {
+        let key = interner
+            .touch_ind(field)
+            .unwrap_or_else(|e| panic!("interner touch {field:?}: {e}"))
+            .into_key();
+        let id = FieldId::new(key.id()).expect("zero id");
+        dict.touch(field, id).expect("dictionary touch failed");
+    }
+    let scope = shamir_query_types::read::ScopeTable {
+        repo: "main".to_string(),
+        incarnation: fence.incarnation.to_vec(),
+    };
+    (std::rc::Rc::new(dict), scope)
+}
+
+async fn insert_batch(handler: &ShamirDbHandler) -> shamir_query_builder::BatchRequest {
+    let (resolver, scope) = repo_scope(handler.db(), &["id", "v"]).await;
     let mut b = Batch::new();
+    b.scopes([scope]);
     b.try_insert(
         "i1",
         insert("items").row(doc! { "id" => "k1", "v" => 1_i64 }),
-        &seed_dict(),
+        resolver.as_ref(),
     )
     .expect("op registers");
     b.build()
 }
 
-fn read_batch() -> shamir_query_builder::BatchRequest {
+async fn read_batch(handler: &ShamirDbHandler) -> shamir_query_builder::BatchRequest {
+    let (resolver, scope) = repo_scope(handler.db(), &[]).await;
     let mut b = Batch::new();
-    b.try_query("r1", Query::from("items"))
+    b.scopes([scope]);
+    b.try_query("r1", Query::from("items").with_scope(resolver))
         .expect("query registers");
     b.build()
 }
@@ -415,7 +454,7 @@ fn real_write_is_refused_before_side_effect_when_session_is_saturated() {
                 &alice,
                 CURRENT_QUERY_LANG_VERSION,
                 "app",
-                insert_batch(),
+                insert_batch(&handler).await,
                 &conn,
             )
             .await;
@@ -444,7 +483,7 @@ fn real_write_is_refused_before_side_effect_when_session_is_saturated() {
                 &alice,
                 CURRENT_QUERY_LANG_VERSION,
                 "app",
-                read_batch(),
+                read_batch(&handler).await,
                 &conn,
             )
             .await;
@@ -465,7 +504,7 @@ fn real_write_is_refused_before_side_effect_when_session_is_saturated() {
                 &alice,
                 CURRENT_QUERY_LANG_VERSION,
                 "app",
-                insert_batch(),
+                insert_batch(&handler).await,
                 &conn,
             )
             .await;
@@ -478,7 +517,7 @@ fn real_write_is_refused_before_side_effect_when_session_is_saturated() {
                 &alice,
                 CURRENT_QUERY_LANG_VERSION,
                 "app",
-                read_batch(),
+                read_batch(&handler).await,
                 &conn,
             )
             .await;
@@ -498,16 +537,4 @@ fn real_write_is_refused_before_side_effect_when_session_is_saturated() {
             "completed requests release their entries"
         );
     });
-}
-
-fn seed_dict() -> LocalFieldDictionary {
-    let mut dict = LocalFieldDictionary::new();
-    for (i, field) in ["id", "v", "name", "_id", "n", "payload", "note", "tag"]
-        .iter()
-        .enumerate()
-    {
-        dict.touch(field, FieldId::new(i as u64 + 1).expect("nonzero field id"))
-            .expect("dictionary touch");
-    }
-    dict
 }

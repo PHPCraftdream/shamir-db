@@ -11,8 +11,10 @@ use shamir_query_builder::ddl::create_index;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::response::BatchResponseExt;
 use shamir_query_builder::write::{doc, insert};
+use shamir_query_types::read::{OutputSlot, QueryRecord};
 use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::repl::ReplResponse;
+use shamir_query_types::write::DVal;
 use tokio_util::sync::CancellationToken;
 
 use crate::replication::error::ReplError;
@@ -123,18 +125,6 @@ async fn separate_table_index_occupies_ids_but_named_select_converges() {
         .await
         .unwrap()
         .unwrap();
-    let expected = {
-        let mut map = shamir_db::types::common::new_map();
-        map.insert(
-            "label".to_string(),
-            shamir_db::types::value::QueryValue::from("leader"),
-        );
-        map.insert(
-            "v".to_string(),
-            shamir_db::types::value::QueryValue::from(20_i64),
-        );
-        shamir_db::types::value::QueryValue::Map(map)
-    };
     let mut write = Batch::new();
     write.transactional();
     let (resolver, scope) = field_scope(&leader, "app", "main", &["label", "v"]).await;
@@ -208,6 +198,40 @@ async fn separate_table_index_occupies_ids_but_named_select_converges() {
     let result = response.result(&read_handle).unwrap();
     assert!(result.corrupt_records.is_empty());
     assert_eq!(result.records.len(), 1);
-    assert_eq!(result.records[0].as_value().into_owned(), expected);
+    // The named select arrives as an item-ordinal Projection row under the
+    // numeric field-id wire (the name-keyed `as_value()` accessor only sees
+    // `Direct`/`Inserted` rows and would report `Null` here): slot 0 is
+    // `label`, slot 1 is `v`.
+    match &result.records[0] {
+        QueryRecord::Projection(slots, _) => {
+            assert_eq!(
+                slots.get(&OutputSlot(0)).map(dval_text),
+                Some(Some("leader")),
+                "slot 0 must carry the label value"
+            );
+            assert_eq!(
+                slots.get(&OutputSlot(1)).map(dval_int),
+                Some(Some(20_i64)),
+                "slot 1 must carry the v value"
+            );
+        }
+        other => panic!("expected an output-slot projection row, got {other:?}"),
+    }
     assert_eq!(interner.get_ind("zzz").unwrap().id(), occupied);
+}
+
+/// The string cell of a projection output slot.
+fn dval_text(value: &DVal) -> Option<&str> {
+    match value {
+        DVal::String(text) => Some(text.as_str()),
+        _ => None,
+    }
+}
+
+/// The integer cell of a projection output slot.
+fn dval_int(value: &DVal) -> Option<i64> {
+    match value {
+        DVal::Int(int) => Some(*int),
+        _ => None,
+    }
 }

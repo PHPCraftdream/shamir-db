@@ -13,10 +13,11 @@ use shamir_query_builder::filter::eq;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::response::BatchResponseExt;
 use shamir_query_builder::select::count_all;
-use shamir_query_builder::write::{delete, doc, insert, update};
+use shamir_query_builder::write::{delete, doc, insert, update, Doc};
 use shamir_query_types::admin::{ReplDirection, ReplMode};
-use shamir_query_types::batch::BatchResponse;
-use shamir_query_types::read::{QueryRecord, QueryResult};
+use shamir_query_types::batch::{BatchResponse, TransactionStatus};
+use shamir_query_types::read::{FieldId, OutputSlot, QueryRecord, QueryResult};
+use shamir_query_types::write::DVal;
 use shamir_types::codecs::interned::inner_value_to_query_value;
 use shamir_types::types::common::new_map;
 use shamir_types::types::record_id::RecordId;
@@ -73,7 +74,7 @@ fn row(label: &str, value: i64) -> QueryValue {
     QueryValue::Map(map)
 }
 
-fn row_doc(label: &str, value: i64) -> shamir_query_builder::write::Doc {
+fn row_doc(label: &str, value: i64) -> Doc {
     doc().set("label", label).unwrap().set("v", value).unwrap()
 }
 
@@ -86,18 +87,14 @@ async fn execute(db: &ShamirDb, batch: &Batch) -> BatchResponse {
     if let Some(transaction) = response.transaction() {
         assert_eq!(
             transaction.status,
-            shamir_query_types::batch::TransactionStatus::Committed,
+            TransactionStatus::Committed,
             "{response:?}"
         );
     }
     response
 }
 
-async fn insert_rows(
-    db: &ShamirDb,
-    table: &str,
-    rows: Vec<shamir_query_builder::write::Doc>,
-) -> Vec<RecordId> {
+async fn insert_rows(db: &ShamirDb, table: &str, rows: Vec<Doc>) -> Vec<RecordId> {
     let expected_len = rows.len();
     let mut batch = Batch::new();
     batch.transactional();
@@ -109,8 +106,12 @@ async fn insert_rows(
     let response = execute(db, &batch).await;
     let result = response.result(&handle).expect("insert result");
     assert_eq!(result.records.len(), expected_len);
-    result
-        .records
+    record_ids(&result.records)
+}
+
+/// Ids of id-keyed write-result rows.
+fn record_ids(records: &[QueryRecord]) -> Vec<RecordId> {
+    records
         .iter()
         .map(|record| match record {
             QueryRecord::Full(_, id) => id.expect("inserted record id"),
@@ -176,7 +177,7 @@ async fn read_query(db: &ShamirDb, query: Query) -> QueryResult {
     batch.scopes([scope]);
     let handle = batch
         .try_query("read", query.with_scope(resolver))
-        .expect("read query lowers through the dictionary scope");
+        .expect("read lowers");
     let response = execute(db, &batch).await;
     let result = response.result(&handle).expect("read result");
     assert!(!result.skipped, "{result:?}");
@@ -184,11 +185,22 @@ async fn read_query(db: &ShamirDb, query: Query) -> QueryResult {
     result.clone()
 }
 
-fn assert_rows(result: &QueryResult, expected: &[QueryValue]) {
+/// Compare result rows against expected name-keyed rows (unordered). Wire
+/// rows are ID-keyed `Full(DVal::Map)`/item-ordinal `Projection` rows
+/// translated via this db's dictionary ids before the shape assertion.
+async fn assert_rows(
+    db: &ShamirDb,
+    result: &QueryResult,
+    expected: &[QueryValue],
+    projection_columns: &[&str],
+) {
+    let (resolver, _) = field_scope(db, "app", "main", &["label", "v"]).await;
+    let label = resolver.field("label").expect("label interned");
+    let v = resolver.field("v").expect("v interned");
     let mut actual: Vec<_> = result
         .records
         .iter()
-        .map(|record| record.as_value().into_owned())
+        .map(|record| named_row(record, label, v, projection_columns))
         .collect();
     assert_eq!(actual.len(), expected.len(), "{result:?}");
     for expected in expected {
@@ -199,6 +211,47 @@ fn assert_rows(result: &QueryResult, expected: &[QueryValue]) {
         actual.remove(position);
     }
     assert!(actual.is_empty());
+}
+
+/// Translate one wire row to name-keyed `QueryValue`: body maps via the
+/// dictionary ids, projection rows via item-ordinal output slots.
+fn named_row(
+    record: &QueryRecord,
+    label: FieldId,
+    v: FieldId,
+    projection_columns: &[&str],
+) -> QueryValue {
+    let cell = |name: &str, value: Option<&DVal>| {
+        dval_query_value(value.unwrap_or_else(|| panic!("row is missing the {name:?} field")))
+    };
+    match record {
+        QueryRecord::Full(DVal::Map(map), _) | QueryRecord::Result(DVal::Map(map), _) => {
+            let mut row = new_map();
+            row.insert("label".to_string(), cell("label", map.get(&label)));
+            row.insert("v".to_string(), cell("v", map.get(&v)));
+            QueryValue::Map(row)
+        }
+        QueryRecord::Projection(slots, _) => {
+            let mut row = new_map();
+            for (ordinal, name) in projection_columns.iter().enumerate() {
+                let slot = OutputSlot(u64::try_from(ordinal).expect("small projection"));
+                row.insert((*name).to_string(), cell(name, slots.get(&slot)));
+            }
+            QueryValue::Map(row)
+        }
+        other => panic!("unexpected row shape {other:?}"),
+    }
+}
+
+/// `DVal` cell → `QueryValue` for the scalar shapes these fixtures store.
+fn dval_query_value(value: &DVal) -> QueryValue {
+    match value {
+        DVal::Null => QueryValue::Null,
+        DVal::Bool(flag) => QueryValue::from(*flag),
+        DVal::Int(int) => QueryValue::from(*int),
+        DVal::String(text) => QueryValue::from(text.as_str()),
+        other => panic!("row value not representable in fixtures: {other:?}"),
+    }
 }
 
 async fn assert_read(
@@ -243,7 +296,7 @@ async fn assert_read(
         }
         Read::FullScan => {
             let result = read_query(follower, Query::with_repo("main", table_name)).await;
-            assert_rows(&result, expected);
+            assert_rows(follower, &result, expected, &[]).await;
         }
         Read::Filter => {
             let result = read_query(
@@ -256,13 +309,13 @@ async fn assert_read(
                 .filter(|row| row.get("v") == Some(&QueryValue::Int(20)))
                 .cloned()
                 .collect();
-            assert_rows(&result, &expected);
+            assert_rows(follower, &result, &expected, &[]).await;
             let missing = read_query(
                 follower,
                 Query::with_repo("main", table_name).where_eq("v", -1_i64),
             )
             .await;
-            assert_rows(&missing, &[]);
+            assert_rows(follower, &missing, &[], &[]).await;
         }
         Read::Projection => {
             let result =
@@ -278,18 +331,15 @@ async fn assert_read(
                     QueryValue::Map(map)
                 })
                 .collect();
-            assert_rows(&result, &expected);
+            assert_rows(follower, &result, &expected, &["v"]).await;
         }
         Read::Count => {
-            let result = read_query(
-                follower,
-                Query::with_repo("main", table_name).select([count_all(0)]),
-            )
-            .await;
+            let query = Query::with_repo("main", table_name).select([count_all(0)]);
+            let result = read_query(follower, query).await;
             let count = i64::try_from(expected.len()).expect("small fixture");
             let mut map = new_map();
             map.insert("n".to_string(), QueryValue::from(count));
-            assert_rows(&result, &[QueryValue::Map(map)]);
+            assert_rows(follower, &result, &[QueryValue::Map(map)], &["n"]).await;
             assert_eq!(
                 result
                     .stats
@@ -318,17 +368,8 @@ async fn matrix(write: Write, read: Read) {
         }
         Write::InsertMulti => {
             let expected = vec![row("one", 10), row("two", 20), row("three", 30)];
-            (
-                insert_rows(
-                    &leader,
-                    "items",
-                    vec![row_doc("one", 10), row_doc("two", 20), row_doc("three", 30)],
-                )
-                .await,
-                expected,
-                None,
-                1,
-            )
+            let docs = vec![row_doc("one", 10), row_doc("two", 20), row_doc("three", 30)];
+            (insert_rows(&leader, "items", docs).await, expected, None, 1)
         }
         Write::Update => {
             let ids = insert_rows(
@@ -346,10 +387,7 @@ async fn matrix(write: Write, read: Read) {
                     "write",
                     update("items")
                         .scoped(resolver.clone())
-                        .where_(
-                            eq(resolver.as_ref(), "label", "one")
-                                .expect("filter lowers through the dictionary scope"),
-                        )
+                        .where_(eq(resolver.as_ref(), "label", "one").expect("filter lowers"))
                         .set(doc().set("v", 20).unwrap()),
                 )
                 .expect("build update");
@@ -370,10 +408,8 @@ async fn matrix(write: Write, read: Read) {
             batch
                 .try_delete(
                     "write",
-                    delete("items").where_(
-                        eq(resolver.as_ref(), "label", "one")
-                            .expect("filter lowers through the dictionary scope"),
-                    ),
+                    delete("items")
+                        .where_(eq(resolver.as_ref(), "label", "one").expect("filter lowers")),
                 )
                 .expect("build delete");
             execute(&leader, &batch).await;
@@ -390,36 +426,24 @@ async fn matrix(write: Write, read: Read) {
                     insert("items").rows([row_doc("one", 20)]),
                     resolver.as_ref(),
                 )
-                .expect("items insert lowers");
-            let other_handle = batch
+                .expect("items lowers");
+            let _other_handle = batch
                 .try_insert(
                     "other",
                     insert("other").rows([row_doc("other", 20)]),
                     resolver.as_ref(),
                 )
-                .expect("other insert lowers");
+                .expect("other lowers");
             let response = execute(&leader, &batch).await;
             let journal = journal_version(&leader, 1).await;
             assert!(journal > 0);
-            let ids = response
-                .result(&items_handle)
-                .expect("items insert")
-                .records
-                .iter()
-                .map(|record| match record {
-                    QueryRecord::Full(_, id) => id.expect("id"),
-                    other => panic!("expected an id-keyed write-result row, got {other:?}"),
-                })
-                .collect();
-            let _ = other_handle;
+            let ids = record_ids(&response.result(&items_handle).expect("items").records);
             (ids, vec![row("one", 20)], None, 1)
         }
     };
     assert_read(&leader, "items", Read::PointGet, &ids, &expected, deleted).await;
-    assert_rows(
-        &read_query(&leader, Query::with_repo("main", "items")).await,
-        &expected,
-    );
+    let leader_scan = read_query(&leader, Query::with_repo("main", "items")).await;
+    assert_rows(&leader, &leader_scan, &expected, &[]).await;
     let target = journal_version(&leader, events).await;
     pull_once(&leader, &follower).await;
     assert_eq!(bookmark(&follower).await, target);
@@ -447,10 +471,8 @@ async fn matrix(write: Write, read: Read) {
             .map(|change| RecordId::try_from_bytes(&change.key).expect("record key"))
             .collect();
         assert_eq!(other_ids.len(), 1);
-        assert_rows(
-            &read_query(&leader, Query::with_repo("main", "other")).await,
-            &[row("other", 20)],
-        );
+        let other_scan = read_query(&leader, Query::with_repo("main", "other")).await;
+        assert_rows(&leader, &other_scan, &[row("other", 20)], &[]).await;
         assert_read(
             &follower,
             "other",
@@ -650,14 +672,12 @@ async fn matrix_secondary_index_lookup() {
         let mut batch = Batch::new();
         let (resolver, scope) = field_scope(db, "app", "main", &["v"]).await;
         batch.scopes([scope]);
-        batch.create_index(
-            "index",
-            create_index("by_v", "items")
-                .repo("main")
-                .field("v")
-                .build(&*resolver)
-                .expect("index op"),
-        );
+        let index = create_index("by_v", "items")
+            .repo("main")
+            .field("v")
+            .build(&*resolver)
+            .expect("index");
+        batch.create_index("index", index);
         execute(db, &batch).await;
         let interner = table
             .interner_for_test()

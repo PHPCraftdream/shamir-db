@@ -27,7 +27,9 @@ use shamir_query_builder::write::insert;
 use shamir_query_types::admin::{ReplDirection, ReplMode};
 use shamir_query_types::batch::BatchError;
 use shamir_query_types::read::filter::query_value_to_filter_value;
+use shamir_query_types::read::{FieldId, QueryRecord};
 use shamir_query_types::wire::repl::ReplResponse;
+use shamir_query_types::write::DVal;
 use shamir_tx::changefeed::{encode_gap_marker, gap_marker_key};
 use tokio::runtime::{Builder, Runtime};
 use tokio_util::sync::CancellationToken;
@@ -121,10 +123,37 @@ async fn rows(db: &ShamirDb) -> Vec<QueryValue> {
     let result = response.result(&handle).expect("rows result");
     assert!(!result.skipped);
     assert!(result.corrupt_records.is_empty(), "{result:?}");
+    // Rows arrive ID-keyed under the numeric field-id wire (the name-keyed
+    // `as_value()` accessor only sees `Direct`/`Inserted` rows and would
+    // report `Null` here): translate each body map with this db's
+    // dictionary ids for the seeded `id`/`v` fields.
+    let (resolver, _) = field_scope(db, "app", "main", &["id", "v"]).await;
+    let id = resolver.field("id").expect("id interned");
+    let v = resolver.field("v").expect("v interned");
     let mut rows: Vec<_> = result
         .records
         .iter()
-        .map(|record| record.as_value().into_owned())
+        .map(|record| match record {
+            QueryRecord::Full(DVal::Map(map), _) => {
+                let mut row = shamir_db::types::common::new_map();
+                row.insert(
+                    "id".to_string(),
+                    dval_query_value(
+                        map.get(&id)
+                            .unwrap_or_else(|| panic!("row is missing the id field")),
+                    ),
+                );
+                row.insert(
+                    "v".to_string(),
+                    dval_query_value(
+                        map.get(&v)
+                            .unwrap_or_else(|| panic!("row is missing the v field")),
+                    ),
+                );
+                QueryValue::Map(row)
+            }
+            other => panic!("expected an id-keyed row, got {other:?}"),
+        })
         .collect();
     rows.sort_by(|left, right| {
         left.get("id")
@@ -132,6 +161,17 @@ async fn rows(db: &ShamirDb) -> Vec<QueryValue> {
             .cmp(&right.get("id").and_then(QueryValue::as_str))
     });
     rows
+}
+
+/// `DVal` cell → `QueryValue` for the scalar shapes this fixture stores.
+fn dval_query_value(value: &DVal) -> QueryValue {
+    match value {
+        DVal::Null => QueryValue::Null,
+        DVal::Bool(flag) => QueryValue::from(*flag),
+        DVal::Int(int) => QueryValue::from(*int),
+        DVal::String(text) => QueryValue::from(text.as_str()),
+        other => panic!("row value not representable in fixtures: {other:?}"),
+    }
 }
 
 async fn run(follower: &ShamirDb, leader: &ShamirDb) -> Result<(), ReplError> {

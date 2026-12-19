@@ -52,6 +52,7 @@ use shamir_query_types::hmac::{canonical_batch_op, compute_tag_hex};
 use shamir_query_types::read::{FieldId, OpSlot, QueryRecord, ScopeTable};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{DbRequest, DbResponse, WireFaultCode};
+use shamir_query_types::write::DVal;
 
 use shamir_types::types::record_id::RecordId;
 
@@ -186,6 +187,24 @@ async fn main_inc(handler: &ShamirDbHandler) -> [u8; 16] {
     let mut out = [0u8; 16];
     out.copy_from_slice(&scope.incarnation[..16]);
     out
+}
+
+/// Read the i64 `v` value from an ID-keyed `Full` row body. Rows are
+/// field-ID maps now; the name-keyed `get_value_*` accessors only see
+/// `Direct`/`Inserted` rows and correctly return `None` here.
+async fn full_v(handler: &ShamirDbHandler, record: &QueryRecord) -> Option<i64> {
+    let v = repo_scope(handler.db(), &["v"])
+        .await
+        .0
+        .field("v")
+        .expect("v interned");
+    match record {
+        QueryRecord::Full(DVal::Map(map), _) => match map.get(&v) {
+            Some(DVal::Int(value)) => Some(*value),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 async fn seed_row(handler: &ShamirDbHandler) -> RecordId {
@@ -719,7 +738,7 @@ async fn get_record_refuses_when_the_authorized_table_is_replaced_while_parked()
     .expect("the control read must complete within the 120s bound");
     match control {
         DbResponse::Record { record } => assert_eq!(
-            record.get_value_i64("v"),
+            full_v(&handler, &record).await,
             Some(REPLACEMENT_V),
             "the control must return the replacement's row"
         ),
@@ -858,7 +877,7 @@ async fn get_record_granted_control_returns_the_seeded_row_after_parking() {
     match resp {
         DbResponse::Record { record } => {
             assert_eq!(
-                record.get_value_i64("v"),
+                full_v(&handler, &record).await,
                 Some(SEEDED_V),
                 "the seeded row's payload must come back"
             );

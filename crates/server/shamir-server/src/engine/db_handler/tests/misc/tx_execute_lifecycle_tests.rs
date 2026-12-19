@@ -896,9 +896,11 @@ fn wal_retention_exceeded_query_error_passes_through_to_wire_code() {
 
 fn seed_dict() -> LocalFieldDictionary {
     let mut dict = LocalFieldDictionary::new();
-    for (i, field) in ["id", "v", "name", "_id", "n", "payload", "note", "tag"]
-        .iter()
-        .enumerate()
+    for (i, field) in [
+        "id", "v", "name", "_id", "n", "payload", "note", "tag", "marker",
+    ]
+    .iter()
+    .enumerate()
     {
         dict.touch(field, FieldId::new(i as u64 + 1).expect("nonzero field id"))
             .expect("dictionary touch");

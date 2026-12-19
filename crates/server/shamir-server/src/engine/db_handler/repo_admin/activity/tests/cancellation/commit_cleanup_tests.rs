@@ -562,10 +562,24 @@ async fn pessimistic_writer_proceeds_after_owner_rollback() {
         let DbResponse::Batch { response } = rows else {
             panic!("read after second writer: {rows:?}")
         };
-        assert_eq!(
-            response.results[&shamir_query_types::read::OpSlot(0)].records[0].get_value_i64("n"),
-            Some(-1)
-        );
+        // Numeric rows arrive as ID-keyed `Full` map bodies; the name-keyed
+        // accessor only sees `Direct`/`Inserted` rows and returns `None`.
+        let field_n = repo_scope(db.as_ref())
+            .await
+            .0
+            .field("n")
+            .expect("n interned");
+        let row = &response.results[&shamir_query_types::read::OpSlot(0)].records[0];
+        let got = match row {
+            QueryRecord::Full(shamir_query_types::write::DVal::Map(map), _) => {
+                match map.get(&field_n) {
+                    Some(shamir_query_types::write::DVal::Int(value)) => Some(*value),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        assert_eq!(got, Some(-1));
         wait_for_lock_release(&mvcc, baseline).await;
     })
     .await
