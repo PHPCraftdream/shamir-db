@@ -11,10 +11,10 @@
  */
 
 import { encode as msgpackEncode, decode as msgpackDecode } from '@msgpack/msgpack';
-import { ShamirDbError } from './errors.js';
+import { ShamirDbError } from '../errors.js';
 import type { FieldMap, InternerCacheRegistry } from './field-map.js';
-import type { BatchResponse, QueryResult } from '../types/write/batch.js';
-import type { WireValue } from '../types/write/write.js';
+import type { BatchResponse, QueryResult } from '../../types/write/batch.js';
+import type { WireValue } from '../../types/write/write.js';
 
 /**
  * Conservative nesting-depth ceiling for the hand-written decoder (both the

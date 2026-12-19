@@ -10,8 +10,8 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { InternerCacheRegistry } from '../../field-map.js';
-import { deinternResponse, encodeRecordIdMsgpack } from '../../interner-ops.js';
+import { InternerCacheRegistry } from '../../dictionary/field-map.js';
+import { deinternResponse, encodeRecordIdMsgpack } from '../../dictionary/interner-ops.js';
 import { ShamirDbError } from '../../errors.js';
 import {
   XorShift128,

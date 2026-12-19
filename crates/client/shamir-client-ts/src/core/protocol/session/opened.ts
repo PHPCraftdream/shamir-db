@@ -6,7 +6,7 @@
 
 import type { WsFramer } from '../framing.js';
 import type { ChannelBinding } from './binding.js';
-import type { DictionaryCache } from '../../support/dictionary-cache.js';
+import type { DictionaryCache } from '../../support/dictionary/dictionary-cache.js';
 
 /** Plain data produced by a successful session open/resume; the ShamirClient constructor consumes it. */
 export interface SessionOpened {

@@ -10,8 +10,8 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { FieldMap, InternerCacheRegistry } from '../field-map.js';
-import type { InternerDelta, InternerDump } from '../field-map.js';
+import { FieldMap, InternerCacheRegistry } from '../dictionary/field-map.js';
+import type { InternerDelta, InternerDump } from '../dictionary/field-map.js';
 
 // ── FieldMap unit tests ───────────────────────────────────────────────────────
 

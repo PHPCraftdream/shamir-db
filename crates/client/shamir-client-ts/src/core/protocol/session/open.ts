@@ -21,7 +21,7 @@ import { browserWsBinding, ipcBinding } from './binding.js';
 import type { ChannelBinding } from './binding.js';
 import { BINDING_MODE_TLS_EXPORTER } from '../scram.js';
 import { ServerIdentityChangedError } from '../../support/errors.js';
-import { DictionaryCache } from '../../support/dictionary-cache.js';
+import { DictionaryCache } from '../../support/dictionary/dictionary-cache.js';
 import type {
   SessionEndpoint,
   SessionLink,

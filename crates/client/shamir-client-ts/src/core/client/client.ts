@@ -48,7 +48,7 @@ import { encodeDbRequest } from '../support/wire-dict/root/request.js';
 import { deriveGrantExpectations, decodeDbReply, lowerDbRequest } from '../support/wire-dict/adapters/impl/c4d/bridge/db-bridge.js';
 import type { GrantExpectation } from '../support/wire-dict/adapters/impl/c4k/subscription/grant-slot.js';
 import { SubscriptionRouter } from './subscription-router.js';
-import { InternerCacheRegistry } from '../support/field-map.js';
+import { InternerCacheRegistry } from '../support/dictionary/field-map.js';
 import { apiTokenAdmin, getDdlOpStatus } from './client-internals.js';
 import { openScramSession, openLocalSession, resumeSession, resumeLocalSession } from '../protocol/session/index.js';
 import type { SessionOpened, ChannelBinding } from '../protocol/session/index.js';

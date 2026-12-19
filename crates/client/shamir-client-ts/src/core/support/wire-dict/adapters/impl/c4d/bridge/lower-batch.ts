@@ -37,7 +37,7 @@ import { BATCH_OP_ENUM_PAYLOADS, BATCH_OP_VARIANTS } from '../../../c4m/batch-op
 import { sliceCodec } from '../../../slice-codec.js';
 import { fieldIdToKey } from '../../c4e/dval.js';
 import { OperandExt } from '../../c4j/query-value.js';
-import { DictionaryFieldError } from '../../../../../dictionary-cache.js';
+import { DictionaryFieldError } from '../../../../../dictionary/dictionary-cache.js';
 import {
   BridgeUnsupportedError,
   type BridgeContext,
@@ -671,14 +671,15 @@ function writeRowValue(writer: WireWriter, value: unknown, dictionary: BridgeDic
     for (const item of value) writeRowValue(writer, item, dictionary, lower);
     return;
   }
-  if (isRowOperandMap(value)) {
-    writer.writeExt(1, rowOperandExt(value, lower).data);
+  const record = value as Record<string, unknown>;
+  if (isRowOperandMap(record)) {
+    writer.writeExt(1, rowOperandExt(record, lower).data);
     return;
   }
   // A data map: lower every key through the dictionary; an unresolved
   // spelling fails closed BEFORE any byte is written.
   const entries: [bigint, unknown][] = [];
-  for (const [key, child] of Object.entries(value)) {
+  for (const [key, child] of Object.entries(record)) {
     const id = dictionary.field(key);
     if (id === undefined) {
       throw new DictionaryFieldError(key);
@@ -709,9 +710,10 @@ function collectRowSpellings(value: unknown, out: string[]): void {
     for (const item of value) collectRowSpellings(item, out);
     return;
   }
-  if (isRowOperandMap(value)) return;
-  if ('f64' in value) return; // the boxed float form carries no spellings
-  for (const [key, child] of Object.entries(value)) {
+  const record = value as Record<string, unknown>;
+  if (isRowOperandMap(record)) return;
+  if ('f64' in record) return; // the boxed float form carries no spellings
+  for (const [key, child] of Object.entries(record)) {
     if (!ROW_RESERVED_KEYS.includes(key)) out.push(key);
     collectRowSpellings(child, out);
   }

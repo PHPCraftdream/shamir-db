@@ -22,8 +22,8 @@ import {
 import { browserWsBinding } from './session/binding.js';
 import type { ChannelBinding } from './session/binding.js';
 import { ChallengeLayoutError, HandshakeVersionMismatchError, ServerIdentityChangedError } from '../support/errors.js';
-import { parseAuthDictionaries } from '../support/dictionary-snapshot.js';
-import type { DictionarySnapshot } from '../support/dictionary-cache.js';
+import { parseAuthDictionaries } from '../support/dictionary/dictionary-snapshot.js';
+import type { DictionarySnapshot } from '../support/dictionary/dictionary-cache.js';
 
 /**
  * rmp_serde (the Rust msgpack library) serialises structs as **arrays**

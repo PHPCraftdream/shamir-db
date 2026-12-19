@@ -19,7 +19,7 @@ import { describe, expect, it } from 'vitest';
 import { sliceCodec } from '../../../../slice-codec.js';
 import { WireWriter } from '../../../../../primitives/writer.js';
 import { lowerDbRequest } from '../db-bridge.js';
-import { DictionaryCache, DictionaryFieldError, RepoDictionaryScope } from '../../../../../../dictionary-cache.js';
+import { DictionaryCache, DictionaryFieldError, RepoDictionaryScope } from '../../../../../../dictionary/dictionary-cache.js';
 
 import type { BridgeDictionary } from '../lower-schema.js';
 

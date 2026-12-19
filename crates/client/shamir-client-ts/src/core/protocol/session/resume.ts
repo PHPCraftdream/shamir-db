@@ -24,7 +24,7 @@ import { DEFAULT_CONNECT_TIMEOUT_MS } from '../../types/connection.js';
 import type { ResumeOptions, ResumeLocalOptions } from '../../types/connection.js';
 import { dialEndpoint, endpointFromOptions } from './open.js';
 import { ipcBinding, type ChannelBinding } from './binding.js';
-import { DictionaryCache } from '../../support/dictionary-cache.js';
+import { DictionaryCache } from '../../support/dictionary/dictionary-cache.js';
 import type { SessionOpened } from './opened.js';
 
 /** Domain tag of the resume identity proof; must equal RESUME_PROOF_V1. */

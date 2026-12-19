@@ -15,8 +15,8 @@ import {
   setReplicator as buildSetReplicatorOp,
 } from '../builders/admin/index.js';
 import { listUsers } from '../builders/ddl/index.js';
-import { InternerCacheRegistry } from '../support/field-map.js';
-import type { InternerDelta } from '../support/field-map.js';
+import { InternerCacheRegistry } from '../support/dictionary/field-map.js';
+import type { InternerDelta } from '../support/dictionary/field-map.js';
 import { createApiToken, listApiTokens, revokeApiToken, revokeUserTokens } from '../builders/admin/token-admin.js';
 import type { ApiTokenAdmin, ApiTokenInfo, ApiTokenMode, ApiTokenChannels, CreatedApiToken } from '../types/access/token-admin.js';
 import { ApiToken } from '../../entry/api-token.js';
@@ -24,7 +24,7 @@ import type { DdlOpStatus } from '../types/write/batch.js';
 import {
   collectFieldNames,
   deinternResponse,
-} from '../support/interner-ops.js';
+} from '../support/dictionary/interner-ops.js';
 
 export function apiTokenAdmin(
   sendDbRequest: (req: object) => Promise<Record<string, unknown>>,

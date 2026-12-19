@@ -4,8 +4,8 @@ import {
   DictionaryCache,
   DictionaryFieldError,
   RepoDictionaryScope,
-} from '../dictionary-cache.js';
-import { parseAuthDictionaries } from '../dictionary-snapshot.js';
+} from '../dictionary/dictionary-cache.js';
+import { parseAuthDictionaries } from '../dictionary/dictionary-snapshot.js';
 import { WsFramer, encode } from '../../protocol/framing.js';
 import { runHandshake } from '../../protocol/protocol.js';
 import {
@@ -19,7 +19,7 @@ import { sha512 } from '@noble/hashes/sha512';
 import { sha256 } from '@noble/hashes/sha256';
 
 import type { Socket, Platform, Argon2Params } from '../platform.js';
-import type { DictionarySnapshot } from '../dictionary-cache.js';
+import type { DictionarySnapshot } from '../dictionary/dictionary-cache.js';
 
 function snapshot(overrides: Partial<DictionarySnapshot> = {}): DictionarySnapshot {
   return {
@@ -337,13 +337,13 @@ function tailAuthOk(serverSig: Uint8Array, serverPubKey: Uint8Array, sessionId: 
 }
 
 describe('runHandshake dictionaries-tail selection (exact length rule)', () => {
-  function tailServerSignature(platform: Platform, clientNonce: Uint8Array): Uint8Array {
+  async function tailServerSignature(platform: Platform, clientNonce: Uint8Array): Promise<Uint8Array> {
     const authMessage = buildAuthMessage(AUTH_OK_USERNAME.normalize('NFC'), clientNonce, {
       serverNonce: TAIL_SERVER_NONCE, salt: TAIL_SALT, kdf: TAIL_KDF,
       transportKind: 0x02, bindingMode: BINDING_MODE_TLS_NO_EXPORT,
       tlsExporterOrZeros: new Uint8Array(32), supportedVersion: 2,
     });
-    const salted = platform.argon2id(new TextEncoder().encode(AUTH_OK_PASSWORD), TAIL_SALT, {
+    const salted = await platform.argon2id(new TextEncoder().encode(AUTH_OK_PASSWORD), TAIL_SALT, {
       memoryKb: TAIL_KDF.memoryKb, time: TAIL_KDF.time, parallelism: TAIL_KDF.parallelism,
     } as Argon2Params);
     const serverKey = platform.hmacSha256(salted, new TextEncoder().encode('Server Key'));
@@ -356,7 +356,7 @@ describe('runHandshake dictionaries-tail selection (exact length rule)', () => {
     const framer = new WsFramer(socket);
     const clientNonce = clientPlatform.randomBytes(32);
     const serverPlatform = tailPlatform();
-    const serverSig = tailServerSignature(serverPlatform, clientNonce);
+    const serverSig = await tailServerSignature(serverPlatform, clientNonce);
     const challenge = tailSignedChallenge(clientNonce);
     socket.pushFrame(challenge.body);
     socket.pushFrame(tailAuthOk(serverSig, challenge.publicKey, new Uint8Array(32).fill(0x01), 123n, tail));

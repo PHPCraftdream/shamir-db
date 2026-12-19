@@ -5,13 +5,13 @@
 
 import { describe, it, expect } from 'vitest';
 import { decode as msgpackDecode } from '@msgpack/msgpack';
-import { FieldMap, InternerCacheRegistry } from '../field-map.js';
+import { FieldMap, InternerCacheRegistry } from '../dictionary/field-map.js';
 import {
   encodeRecordIdMsgpack,
   qvHasOperandMarker,
   collectFieldNames,
   deinternResponse,
-} from '../interner-ops.js';
+} from '../dictionary/interner-ops.js';
 import { executeWithTouch } from '../../client/client-internals.js';
 import {
   param,
