@@ -79,7 +79,7 @@ describe('round C4m: the nested batch component', () => {
     expect(FOR_EACH_OP.length).toBe(59);
     expect(BATCH_OP_FOR_EACH.length).toBe(61);
     const each = readSlice(FOR_EACH_OP, 'ForEachOp') as Record<string, unknown>;
-    expect(each['bind_row']).toBe(0);
+    expect(each['bind_row']).toBe(0n);
     expect(each['over']).toEqual({ variant: 'Int', value: 7 });
     expect(writeSlice('ForEachOp', each)).toBe(hexOf(bytes(FOR_EACH_OP)));
     const op = readSlice(BATCH_OP_FOR_EACH, 'BatchOp') as Record<string, unknown>;
@@ -96,7 +96,7 @@ describe('round C4m: the nested batch component', () => {
     expect(frameA.length).toBe(89);
     expect(frameB.length).toBe(90);
     const valueA = readSlice(frameA, 'ForEachOp') as Record<string, unknown>;
-    expect(valueA['bind_row']).toBe(0);
+    expect(valueA['bind_row']).toBe(0n);
     expect(valueA['over']).toEqual({ variant: 'String', value: 'x' });
     expect(writeSlice('ForEachOp', valueA)).toBe(hexOf(bytes(frameA)));
     const valueB = readSlice(frameB, 'ForEachOp') as Record<string, unknown>;

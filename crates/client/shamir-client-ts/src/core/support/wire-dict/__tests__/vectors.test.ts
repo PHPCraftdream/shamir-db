@@ -379,6 +379,12 @@ describe('shared numeric vectors: accept vectors round trip byte for byte', () =
       'schema-migration-metadata-canonical',
       'subscribeop-full',
       'subscribeop-minimal',
+      // Round fkts5: `SubscriptionSource` is the adapter-owned custom numeric
+      // codec (numeric-keyed map 0/2/4), so its JSON accept rows are adapter
+      // vectors (source.rs 74-120; subscription_tests.rs SOURCE_MINIMAL etc.).
+      'subscription-source-events-put',
+      'subscription-source-minimal',
+      'subscription-source-with-filter',
       'table-ref-main',
       'table-ref-pair',
       'transaction-info-committed-pending',

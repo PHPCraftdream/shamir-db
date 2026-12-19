@@ -82,13 +82,11 @@ describe('round C4j2: the SelectItem controls', () => {
     }
   });
 
-  it('ConstraintsDto accepts the unknown member id 18 as the default (constraints_dto_wire_tests.rs 331-341)', () => {
-    // No `deny_unknown_fields`: `{18: nil}` is IGNORED and the struct
-    // decodes to the default (the encoder never emits it). Positional
-    // arrays are `positional-struct` (lines 342-346).
-    const decoded = read('8112c0', 'ConstraintsDto') as Record<string, unknown>;
-    expect(decoded['required']).toBeNull();
-    expect(decoded['auto_now']).toBe(false);
+  it('ConstraintsDto refuses the unknown member id 18 (deny_unknown_fields, constraints_dto_wire_tests.rs)', () => {
+    // The regenerated struct carries `deny_unknown_fields` (the snapshot
+    // serde facts): `{18: nil}` is the `decode` class. Positional
+    // arrays stay `positional-struct`.
+    rejects('8112c0', 'ConstraintsDto', 'decode');
     rejects('92c3c2', 'ConstraintsDto', 'positional-struct');
   });
 

@@ -59,11 +59,11 @@ interface SlotRow {
 }
 
 const snapshotUrl = new URL(
-  '../../../../../../../../../docs/guide-docs/client-server-protocol-spec/wire-dictionary.json',
+  '../../../../../../../../../../docs/guide-docs/client-server-protocol-spec/wire-dictionary.json',
   import.meta.url,
 );
 const manifestUrl = new URL(
-  '../../../../../../../../../crates/query/shamir-query-types/src/wire/tests/wire_dictionary/ledger/wire_dictionary_ledger/removal_register/slot_manifest.txt',
+  '../../../../../../../../crates/query/shamir-query-types/src/wire/tests/wire_dictionary/ledger/wire_dictionary_ledger/removal_register/slot_manifest.txt',
   import.meta.url,
 );
 
@@ -153,7 +153,7 @@ function assertFrozen(rows: readonly SlotRow[]): void {
     // (`manifest.rs::validate_closure`); every other root is the
     // contiguous slab 0..=max.
     const expected = root === 'ReplyRecord'
-      ? [0, 1, 2, 3, 4, 5, 6, 7, 8, 13, 18, 25]
+      ? [0, 1, 2, 3, 4, 5, 6, 7, 8, 13, 18, 21, 25]
       : ids.map((_id, index) => index);
     expect(ids, `root ${root} must be ${root === 'ReplyRecord' ? 'the authorized sparse set' : 'the contiguous slab 0..=max'}`).toEqual(
       expected,
@@ -217,7 +217,7 @@ const rows = parseManifest(manifestText);
 describe('frozen slot/role manifest', () => {
   it('manifest_shape_is_a_unique_contiguous_slab_per_root', () => {
     assertFrozen(rows);
-    expect(rows.length, 'frozen slab size').toBe(106);
+    expect(rows.length, 'frozen slab size').toBe(107);
   });
 
   it('db_roots_agree_with_the_generated_id_tables', () => {
@@ -229,9 +229,9 @@ describe('frozen slot/role manifest', () => {
 
   it('reply_records_keep_the_reserved_id_and_the_live_ids', () => {
     // Ids 0-2 and 4-8 are live receipts, id 3 is the reserved legacy shape;
-    // 13/18/25 are the sparse list-indexes / schema-receipt / describe-table
-    // receipts (`typed_reply_id_decode.rs`).
-    expect(liveIds(rows, 'ReplyRecord')).toEqual([0, 1, 2, 4, 5, 6, 7, 8, 13, 18, 25]);
+    // 13/18/21/25 are the sparse list-indexes / schema-receipt / dictionary
+    // receipt / describe-table receipts (`typed_reply_id_decode.rs`).
+    expect(liveIds(rows, 'ReplyRecord')).toEqual([0, 1, 2, 4, 5, 6, 7, 8, 13, 18, 21, 25]);
     expect(reservedIds(rows, 'ReplyRecord')).toEqual([3]);
     // The grant slot reuses the WHOLE record-only hole as reserved ids.
     expect(reservedIds(rows, 'GrantResult')).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8]);
