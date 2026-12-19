@@ -8,6 +8,7 @@ use crate::types::common::TMap;
 use crate::types::value::QueryValue;
 use shamir_engine::index2::kind::IndexKind;
 use shamir_query_types::read::query_result::QueryResultValue;
+use shamir_query_types::read::receipts::TypedReplyDto;
 use shamir_query_types::read::{NavStep, OpSlot};
 use shamir_query_types::write::DVal;
 use shamir_types::types::record_id::RecordId;
@@ -132,6 +133,30 @@ pub(super) fn admin_result_with_op_id_at(
         corrupt_records: Vec::new(),
         op_id: Some(op_id),
         ddl_status: completed_at.map(|completed_at| DdlOpState::Succeeded { completed_at }),
+    })
+}
+
+/// Construct a `QueryResult` for a successful admin operation whose reply
+/// is an existing typed reply DTO (numeric reply-record slot). Mirrors
+/// [`admin_result`]'s skeleton with the single record being the typed DTO.
+pub(super) fn admin_typed_result(dto: TypedReplyDto) -> Result<QueryResult, BatchError> {
+    Ok(QueryResult {
+        receipt: None,
+        records: vec![QueryRecord::TypedReply(Box::new(dto))],
+        stats: Some(QueryStats {
+            index_used: None,
+            records_scanned: 0,
+            records_returned: 1,
+            execution_time_us: 0,
+        }),
+        pagination: None,
+        value: None,
+        explain: None,
+        skipped: false,
+        versions: None,
+        corrupt_records: Vec::new(),
+        op_id: None,
+        ddl_status: None,
     })
 }
 

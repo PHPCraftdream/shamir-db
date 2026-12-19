@@ -8,7 +8,8 @@ use crate::types::value::QueryValue;
 use shamir_types::mpack;
 
 use super::admin_dispatch::ShamirAdminExecutor;
-use super::helpers::{admin_result, index2_kind};
+use super::helpers::{admin_result, admin_typed_result, index2_kind};
+use shamir_query_types::read::receipts::{ListIndexesReceipt, SchemaIndexEntry, TypedReplyDto};
 
 impl ShamirAdminExecutor {
     pub(super) async fn handle_list(&self, list_op: &ListOp) -> Result<QueryResult, BatchError> {
@@ -135,46 +136,58 @@ impl ShamirAdminExecutor {
                     .await
                     .map_err(|e| err(e.to_string()))?;
 
-                let mut indexes: Vec<QueryValue> = Vec::new();
+                let mut indexes: Vec<SchemaIndexEntry> = Vec::new();
                 for def in tm.index_definitions() {
                     let name = names
                         .get_str(&crate::core::interner::InternerKey::new(def.name_interned))
                         .map(|arc| arc.to_string())
                         .unwrap_or_else(|| def.name_interned.to_string());
-                    indexes.push(mpack!({"name": @(QueryValue::Str(name)), "unique": false}));
+                    indexes.push(SchemaIndexEntry {
+                        name,
+                        unique: false,
+                        // Legacy btree entries carry no kind member.
+                        kind: None,
+                    });
                 }
                 for def in tm.unique_index_definitions() {
                     let name = names
                         .get_str(&crate::core::interner::InternerKey::new(def.name_interned))
                         .map(|arc| arc.to_string())
                         .unwrap_or_else(|| def.name_interned.to_string());
-                    indexes.push(mpack!({"name": @(QueryValue::Str(name)), "unique": true}));
+                    indexes.push(SchemaIndexEntry {
+                        name,
+                        unique: true,
+                        kind: None,
+                    });
                 }
                 for def in tm.sorted_index_definitions() {
                     let name = names
                         .get_str(&crate::core::interner::InternerKey::new(def.name_interned))
                         .map(|arc| arc.to_string())
                         .unwrap_or_else(|| def.name_interned.to_string());
-                    indexes.push(mpack!({
-                        "name": @(QueryValue::Str(name)),
-                        "unique": false,
-                        "kind": @(QueryValue::Str("sorted".to_owned())),
-                    }));
+                    indexes.push(SchemaIndexEntry {
+                        name,
+                        unique: false,
+                        kind: Some("sorted".to_owned()),
+                    });
                 }
                 for desc in tm.index2_descriptors().await {
                     let (kind, unique) = index2_kind(&desc.kind);
-                    indexes.push(mpack!({
-                        "name": @(QueryValue::Str(desc.name)),
-                        "unique": @(QueryValue::Bool(unique)),
-                        "kind": @(kind),
-                    }));
+                    let kind = match kind {
+                        QueryValue::Str(label) => Some(label),
+                        _ => None,
+                    };
+                    indexes.push(SchemaIndexEntry {
+                        name: desc.name,
+                        unique,
+                        kind,
+                    });
                 }
 
-                Ok(admin_result(mpack!({
-                    "indexes": @(QueryValue::List(indexes)),
-                    "table": @(QueryValue::Str(table.clone())),
-                    "repo": @(QueryValue::Str(repo.clone())),
-                })))?
+                admin_typed_result(TypedReplyDto::ListIndexes(ListIndexesReceipt {
+                    target: 3,
+                    indexes,
+                }))
             }
             ListOp::Functions { folder } => {
                 self.shamir

@@ -158,22 +158,24 @@ async fn list_indexes_owner_sees_seeded_index() {
         .unwrap()
         .unwrap();
     table_acl(&db, TABLE).await;
-    let err = tokio::time::timeout(
+    let resp = tokio::time::timeout(
         Duration::from_secs(10),
         db.execute_as(Actor::User(OWNER), DB, &index_req(TABLE)),
     )
     .await
     .unwrap()
-    .unwrap_err();
-    let (code, message) = match err {
-        BatchError::QueryError { code, message, .. } => (code, message),
-        other => panic!("expected QueryError, got {other:?}"),
+    .unwrap();
+    let record = &resp.results[&shamir_query_types::read::OpSlot(0)].records[0];
+    let shamir_query_types::read::QueryRecord::TypedReply(dto) = record else {
+        panic!("list_indexes must be a typed reply row, got {record:?}")
     };
-    assert_eq!(code.as_deref(), Some("unsupported_operation"));
-    assert!(
-        message.contains("admin reply field 'indexes'"),
-        "unexpected refusal message: {message}"
-    );
+    let shamir_query_types::read::TypedReplyDto::ListIndexes(receipt) = &**dto else {
+        panic!("the typed reply is the list-indexes receipt, got {dto:?}")
+    };
+    assert_eq!(receipt.target, 3);
+    assert_eq!(receipt.indexes.len(), 1);
+    assert_eq!(receipt.indexes[0].name, "oracle_idx");
+    assert!(!receipt.indexes[0].unique);
 }
 
 #[tokio::test]
