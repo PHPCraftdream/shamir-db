@@ -46,7 +46,7 @@ function batchRoot(results: Record<string, WireValue>): Uint8Array {
           value: {
             entries: [
               { key: 0, value: 1 },
-              { key: 1, value: { entries: Object.entries(results).map(([alias, item]) => ({ key: alias, value: item })) } },
+              { key: 1, value: { entries: Object.entries(results).map(([alias, item]) => ({ key: /^\d+$/.test(alias) ? Number(alias) : alias, value: item })) } },
               { key: 2, value: [] },
               { key: 4, value: 5 },
             ],
