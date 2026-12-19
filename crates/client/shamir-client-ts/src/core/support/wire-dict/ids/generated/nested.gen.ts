@@ -566,6 +566,15 @@ export const SLICE_STRUCTS = Object.freeze({
       Object.freeze({ index: 0, wire: 'fields', type: 'string-array', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
     ]),
   }),
+  'InsertOp': Object.freeze({
+    deny: true,
+    fields: Object.freeze([
+      Object.freeze({ index: 0, wire: 'insert_into', type: 'TableRef', option: false, serde: [] }),
+      Object.freeze({ index: 2, wire: 'records_idmsgpack', type: 'ByteBuf', option: false, vec: true, dv: [], serde: [['default'], ['skip_serializing_if', 'Vec::is_empty']] }),
+      Object.freeze({ index: 3, wire: 'select', type: 'InsertSelect', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
+      Object.freeze({ index: 4, wire: 'on_conflict', type: 'InsertConflict', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
+    ]),
+  }),
   'UpdateOp': Object.freeze({
     deny: true,
     fields: Object.freeze([

@@ -310,6 +310,11 @@ export const C4GH_SLICE_ADDITIONS: ReadonlySet<string> = new Set([
  * `converted/roots_side/response_tests.rs:236-240`).
  */
 export const STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set([
+  // Strict numeric hand-written/custom codecs (design 16): `InsertOp`
+  // (strict_numeric_keys, tombstone member 1; `execute_oracle_tests.rs`
+  // ENTRY_I_NUMERIC values slot) and `SubscriptionSource` (custom numeric
+  // codec, fixed noncontiguous numeric_id map 0/4/2; source.rs decode hole).
+  'InsertOp', 'SubscriptionSource',
   'ReplicatedEvent', 'ReplicatedRecordChange', // Replicated Pull DTOs: numeric event vectors in the shared Rust oracle.
   'BufferConfigDto',
   'SetBufferConfigOp',
