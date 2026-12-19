@@ -134,13 +134,13 @@ describe('TransactionInfo adapter (round C4c-2 item 4)', () => {
 
   it('pins VALID_INDETERMINATE: attempted version present, no visibility, no reason', () => {
     // Oracle lines 13-15: indeterminate(8, 9, 10) — ids 0,1,4,5,6,7;
-    // error WireFault {0: 6} (Validation).
+    // error WireFault {0: 10} (the golden's id-4 payload is `81 00 0a`).
     const hex = '86000801020481000a0509060a07c2';
     encodeRoundTrip(
       {
         tx_id: 8n,
         status: 'indeterminate',
-        error: { code: 6 },
+        error: { code: 10 },
         snapshot_version: 9n,
         commit_version: 10n,
         materialized: false,
@@ -203,12 +203,26 @@ describe('TransactionInfo adapter (round C4c-2 item 4)', () => {
   });
 
   it('parses unknown numeric ids permissively (oracle lines 141-149), even repeated ones', () => {
-    // {9: nil} decodes to minimal(); a repeated unknown id stays harmless.
-    // Regression (C4c-2 fix): the loop consumes exactly the declared map
-    // entries — an unknown id is one entry, so decoding STOPS at the header
-    // count instead of reading another (absent) entry past the map.
+    // Oracle lines 141-146 EXACTLY: map3 {0:1, 1:1(aborted), 9:nil} decodes
+    // to minimal(); an unknown id is ONE entry, so decoding stops at the
+    // header count instead of reading another (absent) entry past the map.
     expect(
-      decode('8400010109c009c2'),
+      decode('830001010109c0'),
+    ).toEqual({
+      tx_id: 1n,
+      status: 'aborted',
+      reason: null,
+      abort_code: null,
+      error: null,
+      snapshot_version: null,
+      commit_version: null,
+      materialized: true,
+      visibility: null,
+    });
+    // The same rule holds when the SAME unknown id repeats: both entries are
+    // consumed inside the declared map header, never past it.
+    expect(
+      decode('840001010109c009c2'),
     ).toEqual({
       tx_id: 1n,
       status: 'aborted',
@@ -271,7 +285,7 @@ describe('TransactionInfo adapter (round C4c-2 item 4)', () => {
 
   it('decodes the well-formed JSON oracle row transaction-info-minimal byte-identically', () => {
     const vectors = JSON.parse(readFileSync(new URL(
-      '../../../../../../../../../../query/shamir-query-types/src/wire/tests/wire_dictionary/vectors/numeric_vectors.json',
+      '../../../../../../../../../../../../../query/shamir-query-types/src/wire/tests/wire_dictionary/vectors/numeric_vectors.json',
       import.meta.url,
     ), 'utf8')) as readonly { name: string; hex: string }[];
     const row = vectors.find((vector) => vector.name === 'transaction-info-minimal');
@@ -305,7 +319,7 @@ describe('TransactionInfo adapter (round C4c-2 item 4)', () => {
   // authoritative; these rows must be regenerated from the Rust harness.
   it('red_transaction_info_json_vector_rows_match_the_numeric_wire', () => {
     const vectors = JSON.parse(readFileSync(new URL(
-      '../../../../../../../../../../query/shamir-query-types/src/wire/tests/wire_dictionary/vectors/numeric_vectors.json',
+      '../../../../../../../../../../../../../query/shamir-query-types/src/wire/tests/wire_dictionary/vectors/numeric_vectors.json',
       import.meta.url,
     ), 'utf8')) as readonly { name: string; hex: string }[];
     const authoritative = new Map<string, string>([

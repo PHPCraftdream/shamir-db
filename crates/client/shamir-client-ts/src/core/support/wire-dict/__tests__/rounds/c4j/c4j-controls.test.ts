@@ -116,13 +116,9 @@ describe('round C4j: the write-op and data-terminal controls', () => {
     // The Rust decoder expects the keyed member map at every new struct
     // site; a scalar marker is the `decode` class (`readStructPayload`, the
     // same conversion the oracle pins for the SetOp/UpdateOp scalar sites).
-    for (const type of ['SetOp', 'UpdateOp', 'SchemaMigrationStatusRequest', 'UpdateSelect']) {
+    for (const type of ['SetOp', 'UpdateOp', 'SchemaMigrationStatusRequest', 'UpdateSelect', 'InsertOp']) {
       expect(() => read('c0', type), type).toThrowError(expect.objectContaining({ kind: 'decode' }));
     }
-    // InsertOp is not generated yet (owner admission pending): the slice
-    // codec refuses the type name with a TypeError until it joins the
-    // generated tables.
-    expect(() => read('c0', 'InsertOp')).toThrowError(TypeError);
   });
 
   it('UpdateOp omitted select decodes through the pinned defaults and re-encodes canonically', () => {
@@ -144,13 +140,13 @@ describe('round C4j: the write-op and data-terminal controls', () => {
     expect(write('UpdateOp', decoded)).toBe('8300a57573657273 02 81a17601 03 810001'.replace(/ /g, ''));
   });
 
-  it('InsertOp waits for the generator admission (not a slice type yet)', () => {
-    // InsertOp is not generated yet (owner admission pending): the slice
-    // codec refuses the type name, so the skipped-member hole frame
-    // `82 00 a5 "users" 01 90` and its canonical re-encode are pinned by
-    // the Rust oracle (`insert_conflict_tests.rs`) alone until InsertOp
-    // joins `SLICE_STRUCTS`.
-    expect(() => read('8200a575736572730190', 'InsertOp')).toThrowError(TypeError);
+  it('the InsertOp tombstone member 1 is refused with the decode class (owner admission granted)', () => {
+    // InsertOp is now a generated slice struct (round fkts5); the skipped
+    // tombstone hole frame `82 00 a5 "users" 01 90` is refused by
+    // `deny_unknown_fields` (the tombstone member id 1 owns NO row), the
+    // `decode` class.
+    expect(() => read('8200a575736572730190', 'InsertOp'))
+      .toThrowError(expect.objectContaining({ name: 'WireStrictError', kind: 'decode' }));
   });
 
   it('QueryValue rejects the ext and integer-key forms as decode (round C4j2 D1 moved the f32 and UTF-8 bin-key forms to ACCEPT)', () => {

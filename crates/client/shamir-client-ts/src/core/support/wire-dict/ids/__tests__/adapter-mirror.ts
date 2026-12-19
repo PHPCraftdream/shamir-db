@@ -114,7 +114,7 @@ export const C4M_ADAPTER_IMPL_MIRROR: Readonly<Record<string, string>> = {
   BatchOp: 'hand_written',
   DeliverMode: 'derived',
   SubscribeOp: 'derived',
-  SubscriptionSource: 'hand_written',
+  SubscriptionSource: 'custom numeric codec',
 };
 export const C4M_ADAPTER_MODULES_MIRROR: Readonly<Record<string, string>> = {
   BatchRequest: 'batch-request',
@@ -322,7 +322,29 @@ export function sliceSelection(
           changed = true;
         }
       } else if (entry.kind === 'struct') {
-        if (entry.impl !== 'derived') continue;
+        // Round fkts5 mirror (of `../generate-nested.ts`): the STRICT NUMERIC
+        // oracle seeds are NOT derived — `InsertOp` is `hand_written`
+        // (`strict_numeric_keys`, tombstone member 1) and a `custom numeric
+        // codec` struct with fixed `numeric_id` members may join through its
+        // own STRUCT_ORACLE_SEEDS entry. Everything else non-derived fails
+        // closed exactly as before.
+        if (entry.impl !== 'derived') {
+          const fields = entry.fields ?? [];
+          const seedOk =
+            STRUCT_ORACLE_SEEDS.has(name) && fields.length > 0 &&
+            fields.every((field) =>
+              (field.serde ?? []).some((fact) => fact.name === 'tombstone') ||
+              structMemberAdmissible(field, slice, `${name}.${field.wire}`));
+          const strictNumeric = entry.impl === 'hand_written' && seedOk &&
+            (entry.serde ?? []).some((fact) => fact.name === 'strict_numeric_keys');
+          const customNumeric = entry.impl === 'custom numeric codec' && seedOk &&
+            fields.every((field) => typeof (field as { readonly numeric_id?: number }).numeric_id === 'number');
+          if (strictNumeric || customNumeric) {
+            slice.add(name);
+            changed = true;
+          }
+          continue;
+        }
         const fields = entry.fields ?? [];
         if (fields.length === 0) continue;
         const pinnedBytes = fields.every((field) => {
@@ -596,6 +618,10 @@ const STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   // `QueryResult` rides the C4gh addition `DdlOpState` plus the exact
   // `Option<Vec<u64>>` versions form (query_result_tests.rs 44-279).
   'ReadQuery', 'QueryResult',
+  // Round fkts5: `InsertOp` is `hand_written` (`strict_numeric_keys`, the
+  // tombstone member 1); execute_oracle_tests.rs ENTRY_I_NUMERIC pins its
+  // values slot (mirror of `../nested-seeds.ts` STRUCT_ORACLE_SEEDS).
+  'InsertOp',
   // Round C4l mirrors: `ReplRepoInfo` rides the exact `Option<[u8; 16]>`
   // lineage-id member (repl_response_tests.rs Hello goldens); the five
   // adapter-owned C4l types mirror the `../nested-seeds.ts` additions

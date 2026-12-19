@@ -55,13 +55,13 @@ function writeSlice(type: string, value: unknown): string {
 /**
  * Compose one nesting level AROUND `inner` (a BatchRequest subframe): the
  * golden one-level shape `SubBatchOp {batch}` → `BatchOp::Batch` (`81 42`)
- * → `QueryEntry {0, 1}` → alias "q" → `BatchRequest` (the INNER_BATCH
+ * → `QueryEntry {0, 1}` → numeric slot 0 → `BatchRequest` (the INNER_BATCH
  * golden with the inner frame replacing the empty queries map `80`).
  */
 function nestingLevel(inner: readonly number[]): number[] {
   const batchRequest = [
     ...INNER_BATCH.slice(0, 6), // 85 00 00 02 c2 07 — header + entries {0, 2} + key 7
-    0x81, 0xa1, 0x71, // one alias "q"
+    0x81, 0x00, // one numeric OpSlot key 0 (wire queries keys are STRICT u64 slots; batch_request.rs deserialize_query_slots)
     0x82, 0x00, 0x81, 0x42, // QueryEntry {0: BatchOp::Batch = `81 42`}
     0x81, 0x00, // SubBatchOp {0: batch} — the golden one-member struct map
     ...inner, // the nested BatchRequest subframe at the SubBatchOp.batch member
@@ -80,7 +80,7 @@ describe('round C4m: the recursive batch depth boundary', () => {
     const level1 = nestingLevel(INNER_BATCH);
     const batch = readSlice(level1, 'BatchRequest') as Record<string, unknown>;
     const queries = batch['queries'] as Record<string, unknown>;
-    const entry = queries['q'] as Record<string, unknown>;
+    const entry = queries['0'] as Record<string, unknown>;
     expect((entry['op'] as Record<string, unknown>)['variant']).toBe('batch');
     expect(writeSlice('BatchRequest', batch)).toBe(hexOf(bytes(level1)));
   });

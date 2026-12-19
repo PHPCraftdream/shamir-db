@@ -40,24 +40,9 @@ interface VectorRecord {
 }
 
 const vectors = JSON.parse(readFileSync(new URL(
-  '../../../../../../../../../query/shamir-query-types/src/wire/tests/wire_dictionary/vectors/numeric_vectors.json',
+  '../../../../../../../../../../query/shamir-query-types/src/wire/tests/wire_dictionary/vectors/numeric_vectors.json',
   import.meta.url,
 ), 'utf8')) as readonly VectorRecord[];
-
-/** The wire-dictionary.json snapshot rows: the InsertOp reads come from
- * here because InsertOp is not generated yet (owner admission pending). */
-const snapshot = JSON.parse(readFileSync(new URL(
-  '../../../../../../../../../docs/guide-docs/client-server-protocol-spec/wire-dictionary.json',
-  import.meta.url,
-), 'utf8')) as {
-  types: Record<string, {
-    fields?: readonly {
-      wire: string;
-      type: string;
-      serde?: readonly { name: string; value?: string }[];
-    }[];
-  }>;
-};
 
 const STRUCT_TABLES = SLICE_STRUCTS as unknown as Readonly<Record<string, {
   readonly deny: boolean;
@@ -93,11 +78,12 @@ function write(type: string, value: unknown): string {
   return hexOf(writer.finish());
 }
 
-/** The exact Rust-oracle hexes (`insert_conflict_tests.rs` byte tables). */
-const ACCEPT_HEX = '8300a57573657273019181a37174790104820091a46e616d650100';
-const UNKNOWN_ACTION_HEX = '8300a57573657273019181a37174790104820091a46e616d650101';
-const WRONG_SLOT_HEX = '8300a57573657273019181a37174790104820091a46e616d6501c0';
-const TRUNCATED_HEX = '8300a57573657273019181a3717479010482';
+/** The exact Rust-oracle hexes (the regenerated `numeric_vectors.json`
+ * rows; the values member moved to index 2 `records_idmsgpack`). */
+const ACCEPT_HEX = '8200a575736572730482009191010100';
+const UNKNOWN_ACTION_HEX = '8300a575736572730291c40581c40101070482009191010101';
+const WRONG_SLOT_HEX = '8300a575736572730291c40581c401010704820091910101c0';
+const TRUNCATED_HEX = '8300a575736572730291c40581c40101070482';
 
 describe('round 373: the InsertOp.on_conflict generated tables', () => {
   it('the seed-driven round inventory is exactly the two snapshot additions, present in the generated tables', () => {
@@ -111,9 +97,8 @@ describe('round 373: the InsertOp.on_conflict generated tables', () => {
     expect([...C4L_SNAPSHOT_ADDITIONS_MIRROR].sort()).toEqual([...C4L_SNAPSHOT_ADDITIONS].sort());
     expect(SLICE_ENUMS['ConflictAction']).toEqual(['select']);
     expect(SLICE_STRUCTS['InsertConflict']).toBeDefined();
-    // InsertOp is not generated yet (owner admission pending): read the
-    // closure member from the wire-dictionary.json snapshot.
-    expect(snapshot.types['InsertOp']!.fields![4]!.type).toBe('Option<InsertConflict>');
+    // InsertOp is now a generated slice type (owner admission granted).
+    expect(SLICE_STRUCTS['InsertOp']).toBeDefined();
   });
 
   it('pins the closure rows in the seed-driven generated tables', () => {
@@ -125,22 +110,11 @@ describe('round 373: the InsertOp.on_conflict generated tables', () => {
       { index: 0, wire: 'target', type: 'string-array', option: false, serde: [] },
       { index: 1, wire: 'action', type: 'ConflictAction', option: false, serde: [] },
     ]);
-    // InsertOp is not generated yet (owner admission pending): read the
-    // closure member and the wire order from the wire-dictionary.json
-    // snapshot; the expected row is exactly the generated shape.
-    const opFields = snapshot.types['InsertOp']!.fields!;
-    expect(opFields.length).toBe(5);
-    const onConflict = opFields[4]!;
-    expect({
-      index: 4,
-      wire: onConflict.wire,
-      type: onConflict.type === 'Option<InsertConflict>' ? 'InsertConflict' : onConflict.type,
-      option: onConflict.type.startsWith('Option<'),
-      dv: null,
-      serde: (onConflict.serde ?? []).map((fact) =>
-        fact.value === undefined ? [fact.name] : [fact.name, fact.value],
-      ),
-    }).toEqual({
+    // InsertOp is now generated: pin the closure member and the wire order
+    // straight off the generated table.
+    const opFields = STRUCT_TABLES['InsertOp']!.fields;
+    expect(opFields.map((field) => field.index)).toEqual([0, 2, 3, 4]);
+    expect(opFields[3]).toEqual({
       index: 4,
       wire: 'on_conflict',
       type: 'InsertConflict',
@@ -148,9 +122,10 @@ describe('round 373: the InsertOp.on_conflict generated tables', () => {
       dv: null,
       serde: [['default'], ['skip_serializing_if', 'Option::is_none']],
     });
-    // Append-only: keys 0-3 are unchanged.
-    expect(opFields.slice(0, 4).map((field) => field.wire))
-      .toEqual(['insert_into', 'values', 'records_idmsgpack', 'select']);
+    // Append-only: the surviving keys are insert_into (0), records_idmsgpack
+    // (2, the values member serde change) and select (3).
+    expect(opFields.map((field) => field.wire))
+      .toEqual(['insert_into', 'records_idmsgpack', 'select', 'on_conflict']);
   });
 });
 
@@ -186,19 +161,28 @@ describe('round 373: the shared InsertOp.on_conflict vectors', () => {
       .toBe(TRUNCATED_HEX);
   });
 
-  it('the select-form accept vector waits for the generator admission (InsertOp is not a slice type yet)', () => {
-    // InsertOp is not generated yet (owner admission pending): the slice
-    // codec refuses the type name until it joins the generated tables.
-    expect(() => read(ACCEPT_HEX, 'InsertOp')).toThrowError(TypeError);
-    expect(() => write('InsertOp', {})).toThrowError(TypeError);
+  it('every InsertOp accept vector round trips through the slice codec byte for byte', () => {
+    for (const vector of vectors.filter((candidate) => candidate.type === 'InsertOp' && candidate.kind === 'accept')) {
+      expect(read(vector.hex, 'InsertOp'), vector.name).toBeDefined();
+      const value = read(vector.hex, 'InsertOp');
+      expect(write('InsertOp', value), vector.name).toBe(vector.hex);
+    }
+    // The select-form accept round trips exactly (pinned constant).
+    expect(read(ACCEPT_HEX, 'InsertOp')).toBeDefined();
+    expect(write('InsertOp', read(ACCEPT_HEX, 'InsertOp'))).toBe(ACCEPT_HEX);
   });
 
-  it('the typed refusals wait for the generator admission (InsertOp is not a slice type yet)', () => {
-    // InsertOp is not generated yet (owner admission pending): the slice
-    // codec refuses the type name, so the typed decode classes of these
-    // vectors are pinned by the Rust oracle alone for now.
+  it('every InsertOp reject vector throws the recorded decode class through the slice codec', () => {
+    for (const vector of vectors.filter((candidate) => candidate.type === 'InsertOp' && candidate.kind === 'reject')) {
+      expect(vector.error).toBe('decode');
+      expect(() => read(vector.hex, 'InsertOp'), vector.name).toThrowError(
+        expect.objectContaining({ name: 'WireStrictError', kind: 'decode' }),
+      );
+    }
     for (const hex of [UNKNOWN_ACTION_HEX, WRONG_SLOT_HEX, TRUNCATED_HEX]) {
-      expect(() => read(hex, 'InsertOp'), hex).toThrowError(TypeError);
+      expect(() => read(hex, 'InsertOp'), hex).toThrowError(
+        expect.objectContaining({ name: 'WireStrictError', kind: 'decode' }),
+      );
     }
   });
 });

@@ -223,7 +223,8 @@ export const BATCH_REQUEST_ADAPTER: WireDictAdapter = {
     }
     return {
       id: values.get(0),
-      name: values.get(1) ?? null,
+      // Member 1 `name` is the retired tombstone (refused on decode, never
+      // written): it carries NO named-form key (batch_request.rs 168-181).
       transactional: values.get(2) ?? false,
       isolation: values.get(3) ?? null,
       durability: values.get(4) ?? null,
