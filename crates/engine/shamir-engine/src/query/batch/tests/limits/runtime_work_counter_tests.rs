@@ -215,7 +215,7 @@ async fn dynamic_nested_work_limit_and_transactional_rollback() {
         let wire_scope = test_repo_scope(&resolver.repo, "main").await;
         let scope = interned_scope(&resolver.repo).await;
         let request = nested(50, transactional, &scope, wire_scope.clone());
-        let scope = ExecScope::root(&request.limits);
+        let scope = ExecScope::root(&request.limits).with_scopes(request.scopes.clone());
         assert_eq!(
             run(&request, &resolver, &scope).await.unwrap_err(),
             work_error(51, 50),
@@ -240,7 +240,7 @@ async fn dynamic_nested_generous_and_exact_caps_count_122() {
             let wire_scope = test_repo_scope(&resolver.repo, "main").await;
             let scope = interned_scope(&resolver.repo).await;
             let request = nested(cap, transactional, &scope, wire_scope.clone());
-            let scope = ExecScope::root(&request.limits);
+            let scope = ExecScope::root(&request.limits).with_scopes(request.scopes.clone());
             run(&request, &resolver, &scope).await.unwrap();
             assert_eq!(scope.work(), 122);
             assert_eq!(rows(&resolver, "sink").await, 100);
@@ -296,7 +296,7 @@ async fn dynamic_precheck_rejects_before_iteration_zero_without_charging() {
         batch.scopes([wire_scope.clone()]);
         batch.build()
     };
-    let scope = ExecScope::root(&request.limits);
+    let scope = ExecScope::root(&request.limits).with_scopes(request.scopes.clone());
     assert_eq!(
         execute_batch_impl(
             &request,
@@ -366,7 +366,7 @@ async fn exhausted_scope_is_rejected_before_closed_transaction_commit() {
         batch.scopes([wire_scope.clone()]);
         batch.build()
     };
-    let scope = ExecScope::root(&request.limits);
+    let scope = ExecScope::root(&request.limits).with_scopes(request.scopes.clone());
     assert_eq!(scope.charge_work(2).unwrap_err(), work_error(2, 1));
     let mut plan = BatchPlanner::plan(&request.queries, &request.limits).unwrap();
     plan.stages.clear();
@@ -529,7 +529,7 @@ async fn interactive_commit_does_not_charge_or_check_execution_budget() {
         batch.scopes([wire_scope.clone()]);
         batch.build()
     };
-    let scope = ExecScope::root(&request.limits);
+    let scope = ExecScope::root(&request.limits).with_scopes(request.scopes.clone());
     let mut plan = BatchPlanner::plan(&request.queries, &request.limits).unwrap();
     let (mut tx, guard) =
         open_interactive_tx(&resolver.repo.core, shamir_tx::IsolationLevel::Snapshot)
