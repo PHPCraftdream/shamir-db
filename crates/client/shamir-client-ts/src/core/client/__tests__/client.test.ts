@@ -719,10 +719,11 @@ function idRow(id: bigint): Uint8Array {
  */
 function batchOf(
   records: Array<Record<string, WireValue> | Uint8Array>,
+  alias = 'r',
 ): BatchResponse {
   return {
     id: 1,
-    results: { r: { records: records as Record<string, WireValue>[] } },
+    results: { [alias]: { records: records as Record<string, WireValue>[] } },
     execution_plan: [],
     execution_time_us: 0,
   };
@@ -828,19 +829,51 @@ describe('numeric dictionary execute path (FK1-D §4)', () => {
     )).rejects.toThrow(/field id 77/);
   });
 
-  it('a write into a repo with NO delivered dictionary fails closed', async () => {
+  it('a write into a repo with NO delivered dictionary bootstraps it with ONE op-60 dump', async () => {
     const cache = new DictionaryCache();
+    let dumps = 0;
+    const touched: string[][] = [];
     const transport = {
-      touch: async () => { throw new Error('no touch expected'); },
-      dump: async () => { throw new Error('no dump expected'); },
+      touch: async (_db: string, _repo: string, names: readonly string[]) => {
+        touched.push([...names]);
+        return names.map(() => 1n);
+      },
+      dump: async (): Promise<DictionarySnapshot> => {
+        dumps++;
+        const entries: [bigint, string][] = [];
+        return {
+          database: 'app', repo: 'main', incarnation: incBytes(),
+          watermark: 0n, complete: true, entries,
+        };
+      },
     };
-    await expect(executeWithDictionary(
+    let sent = 0;
+    await executeWithDictionary(
       cache,
-      async () => batchOf([]),
+      async () => { sent++; return batchOf([]); },
       transport,
       'app',
       { id: 1, queries: { i: { insert_into: 'main', values: [{ alpha: 1 }] } } },
-    )).rejects.toThrow(/alpha/);
+    );
+    expect(dumps).toBe(1);
+    expect(touched).toEqual([['alpha']]);
+    expect(sent).toBe(1);
+    expect(cache.incarnationOf('app', 'main')).toEqual(incBytes());
+    expect(cache.fieldMap('app', 'main')?.getId('alpha')).toBe(1n);
+  });
+
+  it('a write into a repo with NO delivered dictionary fails closed without a transport or a dump', async () => {
+    const cache = new DictionaryCache();
+    const send = async () => batchOf([]);
+    const batch = { id: 1, queries: { i: { insert_into: 'main', values: [{ alpha: 1 }] } } };
+    await expect(executeWithDictionary(cache, send, undefined, 'app', batch))
+      .rejects.toThrow(/alpha/);
+    const refusing = {
+      touch: async () => { throw new Error('no touch expected'); },
+      dump: async () => { throw new Error('dump refused by the server'); },
+    };
+    await expect(executeWithDictionary(cache, send, refusing, 'app', batch))
+      .rejects.toThrow(/dump refused by the server/);
   });
 
   it('wireDictionaryTransport sends the fenced op-61 touch and parses the ids', async () => {
@@ -852,9 +885,8 @@ describe('numeric dictionary execute path (FK1-D §4)', () => {
       // (`…vectors/numeric_vectors.json`: {0:61, 1:Inc, 2:303, 3:[5]},
       // Inc = 00..0f). The typed-reply-21 envelope record rides the result
       // row; the parser reads the numeric members.
-      return batchOf([
-        [{ typedReply: 21, 0: 61, 1: incBytes(), 2: 303, 3: [5] }],
-      ] as unknown as Uint8Array[]);
+      const receipt = { typedReply: 21, 0: 61, 1: incBytes(), 2: 303, 3: [5] };
+      return batchOf([receipt as unknown as Record<string, WireValue>], '_dict_touch');
     });
     const ids = await transport.touch('app', 'main', ['gamma'], incBytes());
     expect(ids).toEqual([5n]);

@@ -337,7 +337,8 @@ export function prepareDictionaryRequest(
  * 1. Collects field spellings from INSERT/SET/UPDATE ops, grouped by repo.
  * 2. A repo whose spellings are not fully cached pre-touches ONCE via op 61
  *    (through `transport.touch`) and merges the minted ids into the cache;
- *    a repo with NO delivered dictionary fails closed naming the spelling.
+ *    a repo with NO delivered dictionary is first learned by ONE op-60 dump
+ *    and fails closed naming the spelling when none can be obtained.
  * 3. Executes via `execute` — the send path lowers through
  *    `prepareDictionaryRequest`, so INSERT rows lower to id-keyed msgpack
  *    and the scope table attaches from the cache.
@@ -369,10 +370,17 @@ export async function executeWithDictionary(
   for (const [repo, names] of perRepo) {
     const unique = [...new Set(names)].sort();
     if (unique.length === 0) continue;
-    if (cache.incarnationOf(db, repo) === undefined) {
-      throw new DictionaryFieldError(unique[0] as string);
-    }
     if (transport === undefined) throw new DictionaryFieldError(unique[0] as string);
+    if (cache.incarnationOf(db, repo) === undefined) {
+      // A repo with no delivered dictionary (created or granted after the
+      // authorization) is learned by ONE op-60 dump, like a cold client
+      // (field-id-dictionary-delivery §1); a dump that still yields no
+      // dictionary fails closed.
+      cache.applySnapshots([await transport.dump(db, repo)]);
+      if (cache.incarnationOf(db, repo) === undefined) {
+        throw new DictionaryFieldError(unique[0] as string);
+      }
+    }
     const ids = await transport.touch(db, repo, unique, cache.incarnationOf(db, repo) as Uint8Array);
     const map = cache.fieldMap(db, repo) as NonNullable<ReturnType<DictionaryCache['fieldMap']>>;
     for (let i = 0; i < unique.length; i++) {
