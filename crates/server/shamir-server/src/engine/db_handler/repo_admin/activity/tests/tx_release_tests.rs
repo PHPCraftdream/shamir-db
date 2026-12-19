@@ -112,6 +112,9 @@ async fn update_where(
     write::Update::with_repo(REPO, TABLE)
         .where_(filter::eq(resolver.as_ref(), "n", where_n).expect("filter"))
         .set(doc! { "n" => set_n })
+        // The set doc is name-keyed in the builder and must be stamped with
+        // the same live dictionary as the filter (field-id wire contract).
+        .scoped(resolver.clone())
         .build()
         .expect("build fixture update")
 }

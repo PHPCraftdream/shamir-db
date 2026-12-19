@@ -84,6 +84,15 @@ async fn repo_scope(handler: &ShamirDbHandler) -> (Rc<dyn FieldResolver>, ScopeT
     let id = FieldId::new(key.id()).expect("interner issued a zero id");
     let mut dict = LocalFieldDictionary::new();
     dict.touch("name", id).expect("dictionary touch");
+    // The seed rows carry a `payload` field too; intern it so the seed
+    // insert lowers through the repo's live dictionary.
+    let payload_key = interner
+        .touch_ind("payload")
+        .expect("payload interner touch")
+        .into_key();
+    let payload_id = FieldId::new(payload_key.id()).expect("interner issued a zero id");
+    dict.touch("payload", payload_id)
+        .expect("payload dictionary touch");
     (
         Rc::new(dict),
         ScopeTable {

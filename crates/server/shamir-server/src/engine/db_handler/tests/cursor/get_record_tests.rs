@@ -49,6 +49,7 @@ use shamir_query_types::admin::{ReplDirection, ReplMode, ResourceRef};
 use shamir_query_types::read::{FieldId, OpSlot, QueryRecord, ScopeTable};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{CursorId, DbRequest, DbResponse};
+use shamir_query_types::write::DVal;
 
 use shamir_types::types::record_id::RecordId;
 
@@ -100,6 +101,19 @@ async fn repo_scope_named(
             incarnation: fence.incarnation.to_vec(),
         },
     )
+}
+
+/// Read the i64 `field` value from an ID-keyed `Full` row body. Rows are
+/// field-ID maps now; the name-keyed `get_value_*` accessors only see
+/// `Direct`/`Inserted` rows and correctly return `None` here.
+fn full_i64(record: &QueryRecord, field: FieldId) -> Option<i64> {
+    match record {
+        QueryRecord::Full(DVal::Map(map), _) => match map.get(&field) {
+            Some(DVal::Int(value)) => Some(*value),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// The 16-byte dictionary-incarnation fence for `db`/`repo`; zero bytes
@@ -440,8 +454,13 @@ async fn get_record_exact_storage_key_returns_the_row() {
     .await;
     match resp {
         DbResponse::Record { record } => {
+            let v = repo_scope_named(handler.db(), "main", &["v"])
+                .await
+                .0
+                .field("v")
+                .expect("v interned");
             assert_eq!(
-                record.get_value_i64("v"),
+                full_i64(&record, v),
                 Some(1),
                 "the seeded row's payload must come back"
             );

@@ -22,6 +22,7 @@ use shamir_query_builder::write::insert;
 use shamir_query_types::read::{FieldId, OpSlot, QueryRecord, ScopeTable};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{DbRequest, DbResponse, WireFaultCode};
+use shamir_query_types::write::DVal;
 use shamir_types::types::record_id::RecordId;
 
 use crate::byte_budget::ByteBudget;
@@ -139,6 +140,24 @@ async fn get_record_req(handler: &ShamirDbHandler, id: RecordId) -> DbRequest {
     get_record("app", "main", "items", id, main_inc(handler).await)
 }
 
+/// Read the i64 `v` value from an ID-keyed `Full` row body. Rows are
+/// field-ID maps now; the name-keyed `get_value_*` accessors only see
+/// `Direct`/`Inserted` rows and correctly return `None` here.
+async fn full_v(handler: &ShamirDbHandler, record: &QueryRecord) -> Option<i64> {
+    let v = repo_scope(handler.db(), &["v"])
+        .await
+        .0
+        .field("v")
+        .expect("v interned");
+    match record {
+        QueryRecord::Full(DVal::Map(map), _) => match map.get(&v) {
+            Some(DVal::Int(value)) => Some(*value),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 async fn send(handler: &ShamirDbHandler, session: &Session, request: DbRequest) -> DbResponse {
     let bytes = wire_encode(&request).expect("encode request");
     let conn = ConnectionServices::without_push(0);
@@ -209,8 +228,9 @@ async fn get_record_refuses_when_the_table_is_replaced_between_precheck_and_acqu
     .await;
     match replacement_response {
         DbResponse::Record { record } => {
-            assert_eq!(record.get_value_i64("v"), Some(SEEDED_V));
-            assert_ne!(record.get_value_i64("v"), Some(REPLACEMENT_V));
+            let got = full_v(&handler, &record).await;
+            assert_eq!(got, Some(SEEDED_V));
+            assert_ne!(got, Some(REPLACEMENT_V));
         }
         other => panic!("replacement must contain the seeded row, got {other:?}"),
     }
@@ -236,7 +256,7 @@ async fn get_record_identity_pause_positive_control_returns_the_seeded_row() {
     );
     match response {
         DbResponse::Record { record } => {
-            assert_eq!(record.get_value_i64("v"), Some(SEEDED_V));
+            assert_eq!(full_v(&handler, &record).await, Some(SEEDED_V));
         }
         other => panic!("expected seeded Record, got {other:?}"),
     }

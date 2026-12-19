@@ -2,19 +2,40 @@
 //! 256 containers are accepted, 257 refused before recursion, then control works.
 
 use super::*;
+use shamir_query_builder::dict::{DictError, FieldResolver};
+use shamir_query_types::read::FieldId;
 use shamir_query_types::wire::codec::wire_encode;
+
+/// Deterministic pure-wire dictionary: any spelling lowers to a stable
+/// nonzero FieldId (FK1: `.with_scope` is the explicit lowering step).
+/// These bodies are envelope/depth fixtures decoded by the hostile-input
+/// loop, never admitted against a real repo, so no interner is touched.
+struct FixtureDict;
+
+impl FieldResolver for FixtureDict {
+    fn field(&self, name: &str) -> Result<FieldId, DictError> {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in name.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        FieldId::new(hash).ok_or_else(|| DictError::UnknownField(name.to_owned()))
+    }
+}
 
 fn numeric_spliced_execute_request(depth: usize) -> Vec<u8> {
     let mut batch = Batch::new();
     batch
         .try_query(
             "t",
-            Query::from("t").where_eq(
-                "f",
-                shamir_query_types::filter::FilterValue::Array(vec![
-                    shamir_query_types::filter::FilterValue::Null,
-                ]),
-            ),
+            Query::from("t")
+                .with_scope(std::rc::Rc::new(FixtureDict))
+                .where_eq(
+                    "f",
+                    shamir_query_types::filter::FilterValue::Array(vec![
+                        shamir_query_types::filter::FilterValue::Null,
+                    ]),
+                ),
         )
         .expect("hostile query builds");
     let request = batch.try_build().expect("build typed batch");

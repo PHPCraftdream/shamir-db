@@ -21,6 +21,7 @@
 //! await is bounded by [`CALL_TIMEOUT`].
 
 use std::future::Future;
+use std::rc::Rc;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
@@ -38,7 +39,7 @@ use shamir_db::engine::table::TableConfig;
 use shamir_db::ShamirDb;
 
 use shamir_query_builder::batch::Batch;
-use shamir_query_builder::dict::LocalFieldDictionary;
+use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::query::Query;
 use shamir_query_builder::wire::admin::{list_shape_stats, reset_shape_stats};
 use shamir_query_builder::write::{doc, insert};
@@ -47,7 +48,7 @@ use shamir_query_types::admin::activity::{
 };
 use shamir_query_types::admin::shape_stats::{ListShapeStatsReq, ResetShapeStatsReq};
 use shamir_query_types::admin::{ShapeStatsPage, ShapeStatsRow, ShapeStatsTotals};
-use shamir_query_types::read::FieldId;
+use shamir_query_types::read::{FieldId, ScopeTable};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{error_code, DbRequest, DbResponse};
 
@@ -244,18 +245,13 @@ async fn seed_req(handler: &ShamirDbHandler) -> DbRequest {
     let mut b = Batch::new();
     let (resolver, scope) = repo_scope(handler.db()).await;
     b.scopes([scope]);
-    b.try_insert(
-        "seed",
-        insert(TABLE).row(
-            doc()
-                .set(FIELD_NOTE, "seed")
-                .expect("note field")
-                .set(FIELD_TAG, "seedtag")
-                .expect("tag field"),
-        ),
-        resolver.as_ref(),
-    )
-    .expect("seed insert builder");
+    let doc = doc()
+        .set(FIELD_NOTE, "seed")
+        .expect("note field")
+        .set(FIELD_TAG, "seedtag")
+        .expect("tag field");
+    b.try_insert("seed", insert(TABLE).row(doc), resolver.as_ref())
+        .expect("seed insert builder");
     DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: DB.to_owned(),
@@ -264,12 +260,17 @@ async fn seed_req(handler: &ShamirDbHandler) -> DbRequest {
 }
 
 /// Reads that differ ONLY in one string literal: they must fold to ONE shape.
-fn literal_reads(values: &[&str]) -> DbRequest {
+/// Queries lower field names through the repo's live dictionary, so they are
+/// built with the repo scope resolver (field-ID wire).
+async fn literal_reads(handler: &ShamirDbHandler, values: &[&str]) -> DbRequest {
     let mut b = Batch::new();
     for (index, value) in values.iter().enumerate() {
+        let (resolver, _scope) = repo_scope(handler.db()).await;
         b.try_query(
             format!("r{index}"),
-            Query::from(TABLE).where_eq(FIELD_NOTE, *value),
+            Query::from(TABLE)
+                .with_scope(resolver)
+                .where_eq(FIELD_NOTE, *value),
         )
         .expect("literal read query");
     }
@@ -286,13 +287,14 @@ async fn traffic_first(handler: &ShamirDbHandler) -> DbRequest {
     let mut b = Batch::new();
     let (resolver, scope) = repo_scope(handler.db()).await;
     b.scopes([scope]);
-    b.try_query("a1", Query::from(TABLE).where_eq(FIELD_NOTE, "aaa"))
-        .expect("q");
-    b.try_query("a2", Query::from(TABLE).where_eq(FIELD_NOTE, "bbb"))
-        .expect("q");
-    b.try_query("t1", Query::from(TABLE).where_eq(FIELD_TAG, "ttt"))
-        .expect("q");
-    b.try_query("all", Query::from(TABLE)).expect("q");
+    let mut q = |id: &str, query: Query| {
+        b.try_query(id, query.with_scope(Rc::clone(&resolver)))
+            .expect("q");
+    };
+    q("a1", Query::from(TABLE).where_eq(FIELD_NOTE, "aaa"));
+    q("a2", Query::from(TABLE).where_eq(FIELD_NOTE, "bbb"));
+    q("t1", Query::from(TABLE).where_eq(FIELD_TAG, "ttt"));
+    q("all", Query::from(TABLE));
     b.try_insert(
         "i1",
         insert(TABLE).row(doc().set(FIELD_NOTE, "another").expect("note field")),
@@ -480,7 +482,7 @@ fn shape_stats_lifecycle_and_single_reset_audit_record() {
             send(
                 &handler,
                 &alice,
-                &literal_reads(&["alpha", "beta", "gamma"])
+                &literal_reads(&handler, &["alpha", "beta", "gamma"]).await,
             )
             .await,
             DbResponse::Batch { .. }
@@ -955,14 +957,9 @@ fn wiped_reset_refuses_a_late_cancel() {
     });
 }
 
-/// Live dictionary resolver and scope fence for the fixture repo, built
-/// the public write-admission way; touches both fixture field spellings.
-async fn repo_scope(
-    db: &ShamirDb,
-) -> (
-    std::rc::Rc<dyn shamir_query_builder::dict::FieldResolver>,
-    shamir_query_types::read::ScopeTable,
-) {
+/// Live dictionary resolver + scope fence for the fixture repo (touches both
+/// fixture field spellings).
+async fn repo_scope(db: &ShamirDb) -> (Rc<dyn FieldResolver>, ScopeTable) {
     let database = db.get_db(DB).expect("db exists");
     let repo = database.get_repo(REPO).expect("repo exists");
     let permit = repo.write_domain().admit().await.expect("write admission");
@@ -981,9 +978,9 @@ async fn repo_scope(
         let id = FieldId::new(key.id()).expect("nonzero field id");
         dict.touch(field, id).expect("dictionary touch failed");
     }
-    let scope = shamir_query_types::read::ScopeTable {
+    let scope = ScopeTable {
         repo: REPO.to_string(),
         incarnation: fence.incarnation.to_vec(),
     };
-    (std::rc::Rc::new(dict), scope)
+    (Rc::new(dict), scope)
 }

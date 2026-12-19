@@ -95,9 +95,11 @@ fn append_unknown_numeric_map_field(mut body: Vec<u8>, value: &[u8]) -> Option<V
     Some(body)
 }
 
-/// A shallow unknown numeric field in a map-shaped request is ignored;
-/// a separate Ping control confirms normal Ping dispatch remains available.
-/// Ping itself is scalar in the numeric contract and cannot carry map fields.
+/// A shallow unknown numeric field id in the `Execute` struct map is
+/// REFUSED fail-closed by the numeric-only strict decode (no dispatch,
+/// typed `invalid_request` mirror); a separate Ping control confirms normal
+/// Ping dispatch remains available on the same loop. Ping itself is scalar
+/// in the numeric contract and cannot carry map fields.
 #[test]
 fn shallow_unknown_map_field_is_ignored_and_ping_dispatches() {
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -126,16 +128,21 @@ fn shallow_unknown_map_field_is_ignored_and_ping_dispatches() {
         let mut harness = open_loop(&fixture);
         harness.feed(&case, frame).await;
         match harness.wait_reply(&case).await {
-            Some(Reply::Success(success)) => {
-                assert_eq!(success.rid, Some(7), "{case}: rid mismatch");
+            Some(Reply::Error(ErrorMirror { rid, error })) => {
+                assert_eq!(rid, Some(7), "{case}: rid mismatch");
                 assert_eq!(
-                    success.res, b"pong",
-                    "{case}: fixture handler reply mismatch"
+                    error, "invalid_request",
+                    "{case}: unknown numeric field id must fail closed"
                 );
             }
-            other => panic!("{case}: shallow unknown-field Execute was not dispatched: {other:?}"),
+            other => panic!("{case}: shallow unknown-field Execute must be refused: {other:?}"),
         }
         harness.assert_no_more_replies(&case);
+        assert_eq!(
+            fixture.executions() - exec_before,
+            0,
+            "{case}: refusal must not dispatch"
+        );
         harness.feed(&case, ping_envelope(fixture.sid)).await;
         match harness.wait_reply(&case).await {
             Some(Reply::Success(success)) => {
@@ -147,8 +154,8 @@ fn shallow_unknown_map_field_is_ignored_and_ping_dispatches() {
         harness.assert_no_more_replies(&case);
         assert_eq!(
             fixture.executions() - exec_before,
-            2,
-            "{case}: Execute + Ping run once each"
+            1,
+            "{case}: Ping control runs once"
         );
         harness.shutdown(&case).await;
     });
