@@ -115,8 +115,14 @@ export function assignBodySlots(body: unknown): BodySlots {
     return { aliasToSlot, slotToAlias };
   }
   const keys = Object.keys(queries as Record<string, unknown>);
+  const hasNamed = keys.some((key) => !DECIMAL_SLOT.test(key));
   keys.forEach((key, slot) => {
-    if (DECIMAL_SLOT.test(key)) return;
+    if (DECIMAL_SLOT.test(key)) {
+      if (hasNamed) {
+        shapeError(`the op alias "${key}" is itself a decimal slot number and cannot be mixed with named aliases in one body`);
+      }
+      return;
+    }
     const alias = baseAlias(key);
     aliasToSlot.set(alias, String(slot));
     slotToAlias.set(String(slot), alias);
@@ -350,22 +356,27 @@ function lowerSubscribeOp(value: unknown, ctx: BridgeContext, lower: LowerFn): R
 function lowerSubBatchOp(value: unknown, ctx: BridgeContext, lower: LowerFn): Record<string, unknown> {
   if (!isPlainRecord(value)) shapeError('SubBatchOp requires an object');
   if (!('batch' in value)) shapeError('SubBatchOp requires the nested "batch"');
-  const out: Record<string, unknown> = { batch: lower('BatchRequest', value['batch'], ctx) };
   const bind = value['bind'];
-  const bindCtx: BridgeContext = { ...ctx, bindingSlots: new Map() };
+  const childCtx: BridgeContext = { ...ctx, bindingSlots: new Map() };
+  let loweredBind: Record<string, unknown> | undefined;
   if (bind !== undefined && bind !== null) {
     if (!isPlainRecord(bind)) shapeError('SubBatchOp bind must be an object of FilterValue');
     // BindingSlots are zero-based per sub-batch (BindingSlot u64): the bind
-    // declaration order IS the slot order; the nested body's `$param`
-    // resolves through the same map.
-    const slots = bindCtx.bindingSlots as Map<string, string>;
-    const lowered: Record<string, unknown> = {};
+    // declaration order IS the slot order. The bind VALUES evaluate in the
+    // PARENT scope (field-id-wire.md §7); the nested body resolves its
+    // `$param` through the child scope this loop declares.
+    const slots = childCtx.bindingSlots as Map<string, string>;
+    loweredBind = {};
     Object.keys(bind).forEach((name, slot) => {
+      if (DECIMAL_SLOT.test(name)) {
+        shapeError(`SubBatchOp bind alias "${name}" is itself a decimal slot number and cannot name a binding`);
+      }
       slots.set(baseAlias(name), String(slot));
-      lowered[String(slot)] = lower('FilterValue', bind[name], bindCtx);
+      loweredBind![String(slot)] = lower('FilterValue', bind[name], ctx);
     });
-    out['bind'] = lowered;
   }
+  const out: Record<string, unknown> = { batch: lower('BatchRequest', value['batch'], childCtx) };
+  if (loweredBind !== undefined) out['bind'] = loweredBind;
   for (const key of Object.keys(value)) {
     if (key !== 'batch' && key !== 'bind') shapeError(`SubBatchOp has undeclared member "${key}"`);
   }
@@ -388,12 +399,16 @@ function lowerForEachOp(value: unknown, ctx: BridgeContext, lower: LowerFn): Rec
   }
   const bindRow = value['bind_row'];
   if (typeof bindRow !== 'string') shapeError('ForEachOp bind_row must be a string');
-  const slot = DECIMAL_SLOT.test(bindRow) ? bindRow : ctx.bindingSlots?.get(baseAlias(bindRow));
-  if (slot === undefined) shapeError(`ForEachOp bind_row "${bindRow}" has no assigned binding slot`);
+  if (DECIMAL_SLOT.test(bindRow)) {
+    shapeError(`ForEachOp bind_row "${bindRow}" is itself a decimal slot number and cannot name a binding`);
+  }
+  // The for-each ALLOCATES the loop element binding as slot 0 of its own
+  // child scope (field-id-wire.md §7); `over` evaluates in the PARENT scope.
+  const childCtx: BridgeContext = { ...ctx, bindingSlots: new Map([[baseAlias(bindRow), '0']]) };
   return {
     over: lower('FilterValue', value['over'], ctx),
-    bind_row: Number(slot),
-    batch: lower('BatchRequest', value['for_each'], { ...ctx, bindingSlots: new Map([[baseAlias(bindRow), slot]]) }),
+    bind_row: 0,
+    batch: lower('BatchRequest', value['for_each'], childCtx),
   };
 }
 

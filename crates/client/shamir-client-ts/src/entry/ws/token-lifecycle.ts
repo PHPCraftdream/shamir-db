@@ -18,6 +18,8 @@ import {
 } from '../../core/support/wire-dict/adapters/impl/c4d/session-envelope.js';
 import type { SubId } from '../../core/types/stream/subscribe.js';
 import { normalizeSubId } from '../../core/support/wire-dict/adapters/impl/c4k/subscription/ids.js';
+import { WireStrictError, UnsupportedRootVariantError } from '../../core/support/wire-dict/primitives/errors.js';
+import { BridgeUnsupportedError } from '../../core/support/wire-dict/adapters/impl/c4d/bridge/lower-schema.js';
 type TokenWsSocketFactoryInternal = (url: URL, token: TokenWsConnectOptions['token'], signal: AbortSignal, timeoutMs: number) => Promise<TokenSocket>;
 export type TokenWsRequest = TokenHttpRequest | { op: 'create_cursor'; db: string; query: object; page_size: number; query_version?: number } | { op: 'fetch_next'; cursor_id: number | bigint; page_size?: number } | { op: 'cancel_cursor'; cursor_id: number | bigint };
 type Pending = { resolve(value: Record<string, unknown>): void; reject(error: Error): void; timer?: ReturnType<typeof setTimeout>; abort?: () => void; expectedGrants?: ReadonlyMap<string, GrantExpectation> };
@@ -97,9 +99,13 @@ export class TokenWsLifecycle {
       try {
         const loweredRequest = lowerDbRequest(request as { op: string });
         this.socket.send(encodeTokenRequest(this.binding!, id, loweredRequest, encodeDbRequest(loweredRequest as never)));
-      } catch {
+      } catch (error) {
         cleanup();
-        reject(new TokenTransportError('network_error', 'Token request failed'));
+        reject(error instanceof TokenTransportError
+          ? error
+          : error instanceof WireStrictError || error instanceof BridgeUnsupportedError || error instanceof UnsupportedRootVariantError || error instanceof TypeError
+            ? error
+            : new TokenTransportError('network_error', 'Token request failed'));
       }
     });
   }

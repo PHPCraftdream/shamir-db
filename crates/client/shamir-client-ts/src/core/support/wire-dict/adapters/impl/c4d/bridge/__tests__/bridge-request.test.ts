@@ -44,8 +44,11 @@ function loweredQueries(lowered: Record<string, unknown>): Record<string, unknow
 describe('numeric dial bridge: request lowering', () => {
   it('recursive_control_lowers_by_declared_type', () => {
     // forEach: the builder's `for_each` is the adapter's `batch` member, its
-    // `over` a FilterValue; sub-batch `bind` values are FilterValues; an
-    // entry `when` guard is a Filter.
+    // `over` a FilterValue evaluated in the PARENT scope; the loop element
+    // binding `row` is allocated as BindingSlot 0 of the for-each's own
+    // child scope. SubBatchOp: the bind VALUES evaluate in the enclosing
+    // (here: the for-each child) scope and the nested body numbers its own
+    // `$param` slots from 0 in bind declaration order (field-id-wire.md §7).
     const batch = {
       id: 1,
       queries: {
@@ -55,36 +58,88 @@ describe('numeric dial bridge: request lowering', () => {
           // discriminator, never a wrapping key.
           over: filter.queryRef('@g'),
           bind_row: 'row',
-          for_each: { id: 2, queries: { inner: { from: 'users' } } },
+          for_each: {
+            id: 2,
+            queries: {
+              s: {
+                batch: {
+                  id: 3,
+                  queries: { x: { from: 'users', when: filter.eq('a', filter.param('p')) } },
+                },
+                bind: { p: filter.param('row') },
+              },
+            },
+          },
         },
-        s: { batch: { id: 3, queries: { x: { from: 'users' } } }, bind: { p: filter.param('row') } },
         g: { from: 'users', when: filter.eq('a', 1) },
       },
     };
     const lowered = lowerDbRequest(executeRoot(batch)) as Record<string, unknown>;
     expect(loweredQueries(lowered)).toEqual({
-      // Zero-based op slots per body, declaration order (n=0, s=1, g=2);
-      // the child bodies number their own single op from 0.
+      // Zero-based op slots per body, declaration order (n=0, g=1); the
+      // for-each's nested body numbers its own single op from 0.
       0: {
         op: {
           variant: 'for_each',
-          over: { variant: 'QueryRef', op: 2, steps: [] },
+          over: { variant: 'QueryRef', op: 1, steps: [] },
           bind_row: 0,
-          batch: { id: 2, queries: { 0: { op: { variant: 'from', from: { repo: 'main', table: 'users' } } } } },
+          batch: {
+            id: 2,
+            queries: {
+              0: {
+                op: {
+                  variant: 'batch',
+                  // `bind` values lower in the PARENT (for-each child) scope:
+                  // `row` is BindingSlot 0 there.
+                  bind: { 0: { variant: 'Param', slot: 0 } },
+                  // The nested body resolves `$param: "p"` through ITS OWN
+                  // scope: `p` is BindingSlot 0 of the sub-batch.
+                  batch: {
+                    id: 3,
+                    queries: {
+                      0: {
+                        op: { variant: 'from', from: { repo: 'main', table: 'users' } },
+                        when: {
+                          variant: 'eq',
+                          field: ['a'],
+                          value: { variant: 'Param', slot: 0 },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
         },
       },
       1: {
-        op: {
-          variant: 'batch',
-          batch: { id: 3, queries: { 0: { op: { variant: 'from', from: { repo: 'main', table: 'users' } } } } },
-          bind: { 0: { variant: 'Param', slot: 0 } },
-        },
-      },
-      2: {
         op: { variant: 'from', from: { repo: 'main', table: 'users' } },
         when: { variant: 'eq', field: ['a'], value: { variant: 'Int', value: 1 } },
       },
     });
+  });
+
+  it('a_decimal_op_alias_mixed_with_named_aliases_is_refused', () => {
+    // An alias that is itself a decimal number is refused at lowering
+    // (typed, naming the alias): it could collide with a real op slot.
+    const request = executeRoot({
+      id: 1,
+      queries: { '1': { from: 'users' }, g: { from: 'users' } },
+    });
+    expect(() => lowerDbRequest(request)).toThrow(/"1".*decimal/);
+  });
+
+  it('a_decimal_bind_alias_is_refused', () => {
+    // A bind alias that is itself a decimal number cannot name a
+    // BindingSlot: refused with a typed error naming the alias.
+    const request = executeRoot({
+      id: 1,
+      queries: {
+        s: { batch: { id: 3, queries: { x: { from: 'users' } } }, bind: { '0': 1 } },
+      },
+    });
+    expect(() => lowerDbRequest(request)).toThrow(/"0"/);
   });
 
   it('write_ops_lower_their_table_ref_filter_and_data_slots', () => {
@@ -272,7 +327,7 @@ describe('numeric dial bridge: request lowering', () => {
       id: 1,
       queries: { s: applicationSchemaStatus({ database_identity: '1111111111111111' }) },
     });
-    expect(loweredQueries(lowerDbRequest(request) as Record<string, unknown>)['s']).toMatchObject({
+    expect(loweredQueries(lowerDbRequest(request) as Record<string, unknown>)['0']).toMatchObject({
       op: {
         variant: 'application_schema',
         application_schema: {

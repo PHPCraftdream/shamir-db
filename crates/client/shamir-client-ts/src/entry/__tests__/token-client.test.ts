@@ -159,7 +159,7 @@ const request = () => Batch.create().add('read', Query.from('items')).build();
     // `for_each`); the captured request is the decoded numeric wire form.
     expect((wire.batch.queries[loopSlot]?.op as Record<string, unknown>).batch).toBeDefined();
     expect(((wire.batch.queries[loopSlot]?.op as Record<string, unknown>).batch as Record<string, unknown>).queries).toBeDefined();
-    expect((wire.batch.queries[loopSlot]?.op as Record<string, unknown>).bind_row).toBe(0);
+    expect((wire.batch.queries[loopSlot]?.op as Record<string, unknown>).bind_row).toBe(0n);
   });
   it('rejects nested and wire-only token operations with exact errors before sending', async () => {
     const { client, requests } = harness();
