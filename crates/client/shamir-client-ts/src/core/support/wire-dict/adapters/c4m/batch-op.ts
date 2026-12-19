@@ -21,7 +21,7 @@
 
 import { WireStrictError } from '../../primitives/errors.js';
 import { type StrictReader } from '../../primitives/reader.js';
-import { type WireWriter } from '../../primitives/writer.js';
+import { WireWriter } from '../../primitives/writer.js';
 import { normalizeInt } from '../../root/common.js';
 import { sliceCodec } from '../slice-codec.js';
 import type { WireDictAdapter } from '../adapter.js';
@@ -165,6 +165,24 @@ function writePayload(writer: WireWriter, id: number, payloadType: string | unde
       throw new TypeError(`BatchOp variant "${BATCH_OP_VARIANTS[id]![0]}" requires a number or bigint handle`);
     }
     writer.writeUnsigned(raw);
+    return;
+  }
+  // `InsertOp.values` is the CUSTOM serde site (`serialize_values`):
+  // the builder/lowered named form carries the row maps under `values`;
+  // the wire member is `records_idmsgpack`, one numeric QueryValue frame
+  // per row (pinned-member-facts 'InsertOp.values'). Translate here so
+  // BOTH the bridge-lowered form and a hand-written `values` form encode.
+  if (payloadType === 'InsertOp' && typeof raw === 'object' && raw !== null && !Array.isArray(raw)
+    && Array.isArray((raw as Record<string, unknown>)['values'])) {
+    const record = { ...(raw as Record<string, unknown>) };
+    const rows = record['values'] as unknown[];
+    delete record['values'];
+    record['records_idmsgpack'] = rows.map((row) => {
+      const rowWriter = new WireWriter();
+      sliceCodec().write(rowWriter, 'QueryValue', row, budget);
+      return rowWriter.finish();
+    });
+    sliceCodec().write(writer, payloadType, record, budget);
     return;
   }
   sliceCodec().write(writer, payloadType, raw, budget);

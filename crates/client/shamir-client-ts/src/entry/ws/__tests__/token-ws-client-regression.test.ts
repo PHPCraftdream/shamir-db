@@ -47,7 +47,10 @@ function numericReply(kind: number, fields: Array<{ key: number; value: WireValu
   return numericBytes(fields.length === 0 ? kind : { entries: [{ key: kind, value: { entries: fields } }] });
 }
 function numericBatchReply(results: Record<string, WireValue> = {}): Uint8Array {
-  return numericBytes({ entries: [{ key: 3, value: { entries: [{ key: 0, value: { entries: [{ key: 0, value: 1 }, { key: 1, value: { entries: Object.entries(results).map(([key, value]) => ({ key, value })) } }, { key: 2, value: [] }, { key: 4, value: 1 }] } }] } }] });
+  // Results keys are NUMERIC OpSlot u64s on the wire (BatchResponse.results),
+  // so decimal fixture keys are written as unsigned integers, not strings.
+  const slotKey = (key: string): number | string => (/^\d+$/.test(key) ? Number(key) : key);
+  return numericBytes({ entries: [{ key: 3, value: { entries: [{ key: 0, value: { entries: [{ key: 0, value: 1 }, { key: 1, value: { entries: Object.entries(results).map(([key, value]) => ({ key: slotKey(key), value })) } }, { key: 2, value: [] }, { key: 4, value: 1 }] } }] } }] });
 }
 function grantedResult(sub: number): WireValue {
   return { entries: [{ key: 1, value: [] }, { key: 4, value: { entries: [{ key: 9, value: { entries: [{ key: 0, value: true }, { key: 1, value: 1 }, { key: 2, value: sub }] } }] } }] };

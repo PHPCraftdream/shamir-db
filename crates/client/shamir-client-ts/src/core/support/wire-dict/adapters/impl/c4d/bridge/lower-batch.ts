@@ -528,25 +528,63 @@ function lowerQueryEntry(value: unknown, ctx: BridgeContext, lower: LowerFn): Re
   return { ...out, op: lower('BatchOp', opMembers, ctx) };
 }
 
-/** `SubscriptionSource`: the table ref, the optional filter, the event mask. */
+/**
+ * `SubscriptionSource` is ADAPTER-OWNED (a CUSTOM serde impl — source.rs
+ * 74-120), so it must NOT lower through `SLICE_STRUCTS`. Its named form is
+ * the C4m adapter's (`c4m/subscribe/subscription-source.ts`): the member
+ * order `0=table, 2=events, 4=filter`, with the optional filter emitted ONLY
+ * when present (the None hole is never a member).
+ */
 function lowerSubscriptionSource(value: unknown, ctx: BridgeContext, lower: LowerFn): Record<string, unknown> {
-  const table = structTable('SubscriptionSource');
-  if (table === undefined) shapeError('SubscriptionSource has no generated struct table');
   if (!isPlainRecord(value)) shapeError('SubscriptionSource requires an object');
+  for (const key of Object.keys(value)) {
+    if (key !== 'table' && key !== 'events' && key !== 'filter') {
+      shapeError(`SubscriptionSource has undeclared member "${key}"`);
+    }
+  }
+  if (value['table'] === undefined) shapeError('SubscriptionSource requires "table"');
+  if (value['events'] === undefined) shapeError('SubscriptionSource requires "events"');
+  const out: Record<string, unknown> = {
+    table: lowerTableRef(value['table'], 'SubscriptionSource.table'),
+    events: lower('EventMask', value['events'], ctx),
+  };
+  if (value['filter'] !== null && value['filter'] !== undefined) {
+    out['filter'] = lower('Filter', value['filter'], ctx);
+  }
+  return out;
+}
+
+/**
+ * `InsertOp`: the builder's `values` row maps lower as QueryValue operand
+ * maps (each row is an executable-operand slot per `OPERAND_SLOTS`); the
+ * `values` key itself stays in the lowered form — the BatchOp adapter's
+ * write site performs the CUSTOM-serde `values → records_idmsgpack`
+ * translation (one numeric QueryValue frame per row). The remaining
+ * declared members lower through the generated `InsertOp` table.
+ */
+function lowerInsertOp(value: unknown, ctx: BridgeContext, lower: LowerFn): Record<string, unknown> {
+  const table = structTable('InsertOp');
+  if (table === undefined) throw new BridgeUnsupportedError('InsertOp has no generated struct table');
+  if (!isPlainRecord(value)) shapeError('InsertOp requires an object');
   const out: Record<string, unknown> = {};
   for (const [key, raw] of Object.entries(value)) {
     if (raw === undefined) continue;
-    if (key === 'table') {
-      out['table'] = lowerTableRef(raw, 'SubscriptionSource.table');
+    if (key === 'insert_into') {
+      out['insert_into'] = lowerTableRef(raw, 'InsertOp.insert_into');
+      continue;
+    }
+    if (key === 'values') {
+      if (!Array.isArray(raw)) shapeError('InsertOp values requires an array of row maps');
+      out['values'] = raw.map((row) => lower('QueryValue', row, { ...ctx, operandSlot: true }));
       continue;
     }
     const field = table.fields.find((candidate) => candidate.wire === key);
-    if (field === undefined) shapeError(`SubscriptionSource has undeclared member "${key}"`);
+    if (field === undefined) shapeError(`InsertOp has undeclared member "${key}"`);
     if (raw === null && field.option) {
       out[key] = null;
       continue;
     }
-    out[key] = lowerField(field, raw, ctx, lower, 'SubscriptionSource');
+    out[key] = lowerField(field, raw, ctx, lower, 'InsertOp');
   }
   return out;
 }
@@ -561,5 +599,6 @@ export const BATCH_HANDLERS: Readonly<Record<string, TypeLowerer>> = Object.free
   SubscribeOp: (value, ctx, lower) => lowerSubscribeOp(value, ctx, lower),
   DeliverMode: (value, ctx, lower) => lowerDeliverMode(value, ctx, lower),
   SubscriptionSource: (value, ctx, lower) => lowerSubscriptionSource(value, ctx, lower),
+  InsertOp: (value, ctx, lower) => lowerInsertOp(value, ctx, lower),
   TableRef: (value) => lowerTableRef(value, 'TableRef'),
 });
