@@ -133,7 +133,7 @@ describe('implicit batch receipts (VIS-5b)', () => {
       f.respondNumeric({
         kind: 'batch',
         response: { id: 1, execution_plan: [], execution_time_us: 0,
-          results: { w1: { records: [], receipt: { tx_id: 7, ...receipt, materialized: true } } } },
+          results: { 0: { records: [], receipt: { tx_id: 7, ...receipt, materialized: true } } } },
       });
       await expect(run).rejects.toThrow(/malformed (receipt|transaction visibility) metadata/);
       expect(f.requests).toHaveLength(1);
@@ -182,8 +182,9 @@ describe('implicit batch receipts (VIS-5b)', () => {
           execution_time_us: 0,
           results: {
             // Real server shape (query_runner.rs): sub-batch container has
-            // NO own receipt; its `value` is a MAP alias -> QueryResult.
-            outer: {
+            // NO own receipt; its `value` is a MAP op slot -> QueryResult.
+            // Top-level BatchResponse results keys are decimal op slots.
+            0: {
               records: [],
               value: {
                 // Numeric wire: the nested value map is keyed by the child
@@ -200,7 +201,7 @@ describe('implicit batch receipts (VIS-5b)', () => {
               },
             },
             // for-each container: `value` is a LIST of iteration maps.
-            loop: {
+            1: {
               records: [],
               value: [
                 { 0: { records: [], receipt: { tx_id: 4, status: 'committed', commit_version: 5,
@@ -329,7 +330,7 @@ describe('implicit batch receipts (VIS-5b)', () => {
           execution_plan: [],
           execution_time_us: 0,
           results: {
-            outer: {
+            0: {
               records: [],
               value: {
                 0: {
@@ -402,7 +403,7 @@ describe('typed changesSince (VIS-5b)', () => {
       const run = f.client.changesSince('db', 'archive', cursor, 7);
       expect(await f.nextRequest()).toMatchObject({
         op: 'execute',
-        batch: { queries: { changes_since: {
+        batch: { queries: { 0: {
           op: { variant: 'changes_since', changes_since: cursor, repo: 'archive', limit: 7 },
           return_result: true, after: [], abort_on_skip: false,
         } } },
@@ -414,7 +415,7 @@ describe('typed changesSince (VIS-5b)', () => {
           execution_plan: [],
           execution_time_us: 0,
           results: {
-            changes_since: {
+            0: {
               records: [{
                 typedReply: 4,
                 changes_since: cursor,
@@ -467,7 +468,7 @@ describe('typed changesSince (VIS-5b)', () => {
           execution_plan: [],
           execution_time_us: 0,
           results: {
-            changes_since: { records: [{ changes_since: 41, gap_at: 38, events: [] }] },
+            0: { records: [{ changes_since: 41, gap_at: 38, events: [] }] },
           },
         },
       });
@@ -484,7 +485,7 @@ describe('typed changesSince (VIS-5b)', () => {
       f.respondNumeric({
         kind: 'batch',
         response: { id: 1, execution_plan: [], execution_time_us: 0,
-          results: { changes_since: { records: [{ changes_since: 41, events: [] }] } } },
+          results: { 0: { records: [{ changes_since: 41, events: [] }] } } },
       });
       expect((await run).changes_since).toBe(41n);
     } finally { await f.client.close(); }

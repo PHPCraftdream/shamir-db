@@ -87,8 +87,9 @@ describe('ShamirClient.listActivity', () => {
         expect(sent.query_version).toBe(CURRENT_QUERY_LANG_VERSION);
         expect(sent.db).toBe(db);
         const batch = sent.batch as { queries: Record<string, { op: Record<string, unknown> }> };
-        expect(Object.keys(batch.queries)).toEqual(['list_activity']);
-        expect(batch.queries['list_activity']?.op).toStrictEqual({
+        // BatchRequest.queries is keyed by zero-based op slot, not alias.
+        expect(Object.keys(batch.queries)).toEqual(['0']);
+        expect(batch.queries['0']?.op).toStrictEqual({
           variant: 'list_activity', scope: request.scope, kind: request.kind,
           limit: request.limit, continuation: request.continuation,
         });

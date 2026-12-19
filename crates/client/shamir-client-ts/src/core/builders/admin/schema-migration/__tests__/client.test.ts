@@ -109,12 +109,25 @@ function noApplySent(requests: Record<string, unknown>[]): boolean {
   );
 }
 
-/** Count captured requests that carry a given alias in their `queries`. */
+/**
+ * Count captured requests that carry an op with the given alias. The sent
+ * batch keys queries by zero-based op slot, so match the inner
+ * `application_schema` variant rather than the wire key.
+ */
 function countAlias(
   requests: Record<string, unknown>[],
   alias: string,
 ): number {
-  return requests.filter((request) => alias in queriesOf(request)).length;
+  return requests.filter((request) =>
+    Object.values(queriesOf(request)).some((entry) => {
+      const op = (
+        entry as {
+          op?: { application_schema?: { variant?: unknown } };
+        }
+      ).op;
+      return op?.application_schema?.variant === alias;
+    }),
+  ).length;
 }
 
 /**
@@ -147,7 +160,9 @@ function expectSchemaEntry(
   request: Record<string, unknown>,
   alias: string,
 ): void {
-  const entry = queriesOf(request)[alias] as
+  // The sent batch keys queries by op slot `0`; `alias` names the inner
+  // application_schema variant only.
+  const entry = queriesOf(request)['0'] as
     | Record<string, unknown>
     | undefined;
   expect(entry).toBeDefined();
@@ -160,10 +175,14 @@ function expectSchemaEntry(
   }
 }
 
-/** Answer the oldest queued request with a single-record batch reply. */
+/**
+ * Answer the oldest queued request with a single-record batch reply.
+ * The numeric wire keys `BatchResponse.results` by ZERO-BASED op slot;
+ * every batch the client sends here carries ONE op, so the reply is
+ * always keyed by slot `0` (aliases are re-keyed at the public edge).
+ */
 async function answer(
   f: Awaited<ReturnType<typeof fixture>>,
-  alias: string,
   record: unknown,
 ): Promise<void> {
   await f.nextRequest();
@@ -171,7 +190,7 @@ async function answer(
     kind: 'batch',
     response: {
       id: 1,
-      results: { [alias]: { records: [record] } },
+      results: { 0: { records: [record] } },
       execution_plan: [],
       execution_time_us: 0,
     },
@@ -292,7 +311,7 @@ describe('application-schema migration client (deterministic fixture)', () => {
 
       // status: one read-only status send, nothing else.
       const pending = migrations.status('db');
-      await answer(f, STATUS_ALIAS, emptyJournal(IDENTITY));
+      await answer(f, emptyJournal(IDENTITY));
       const view = await pending;
       expect(view.coverage.kind).toBe('empty');
       expect(f.requests).toHaveLength(1);
@@ -300,8 +319,8 @@ describe('application-schema migration client (deterministic fixture)', () => {
 
       // plan: status preflight, then the plan send — never an apply.
       const planPromise = migrations.plan('db');
-      await answer(f, STATUS_ALIAS, emptyJournal(IDENTITY));
-      await answer(f, PLAN_ALIAS, {
+      await answer(f, emptyJournal(IDENTITY));
+      await answer(f, {
         protocol_version: 1,
         migration: {
           id: M1,
@@ -349,7 +368,7 @@ describe('application-schema migration client (deterministic fixture)', () => {
         },
       );
       // The status preflight sees an empty journal; the apply goes out…
-      await answer(f, STATUS_ALIAS, emptyJournal(IDENTITY));
+      await answer(f, emptyJournal(IDENTITY));
       const applyRequest = await f.nextRequest(); // …the apply send…
       expectSchemaEntry(applyRequest, APPLY_ALIAS);
       // …but its reply never arrives: the request deadline fires.
@@ -373,7 +392,7 @@ describe('application-schema migration client (deterministic fixture)', () => {
 
       // The in-flight submission was the exact ordinal-1 body.
       const submission = (
-        queriesOf(applyRequest)[APPLY_ALIAS] as {
+        queriesOf(applyRequest)['0'] as {
           op: {
             application_schema: {
               migration: {
@@ -392,7 +411,6 @@ describe('application-schema migration client (deterministic fixture)', () => {
       const checksum = set.entries[0]!.checksum;
       await answer(
         f,
-        STATUS_ALIAS,
         journalAt(
           IDENTITY,
           1,
@@ -422,7 +440,6 @@ describe('application-schema migration client (deterministic fixture)', () => {
       // …whose preflight status sees head at ordinal 1, fence 12.
       await answer(
         f,
-        STATUS_ALIAS,
         journalAt(
           IDENTITY,
           1,
@@ -435,7 +452,7 @@ describe('application-schema migration client (deterministic fixture)', () => {
       const applyRequest2 = await f.nextRequest();
       expectSchemaEntry(applyRequest2, APPLY_ALIAS);
       const applyPayload2 = (
-        queriesOf(applyRequest2)[APPLY_ALIAS] as {
+        queriesOf(applyRequest2)['0'] as {
           op: {
             application_schema: {
               expected_predecessor: {
@@ -460,7 +477,7 @@ describe('application-schema migration client (deterministic fixture)', () => {
         Array.from(checksum),
       );
       const m2meta = (
-        queriesOf(applyRequest2)[APPLY_ALIAS] as {
+        queriesOf(applyRequest2)['0'] as {
           op: {
             application_schema: {
               migration: {
@@ -475,8 +492,9 @@ describe('application-schema migration client (deterministic fixture)', () => {
         kind: 'batch',
         response: {
           id: 1,
+          // Single-op batch: the numeric wire keys results by slot 0.
           results: {
-            [APPLY_ALIAS]: {
+            0: {
               records: [
                 {
                   protocol_version: 1,
@@ -525,7 +543,6 @@ describe('application-schema migration client (deterministic fixture)', () => {
       const driftPromise = migrations.applyNext('db');
       await answer(
         f,
-        STATUS_ALIAS,
         journalAt(
           IDENTITY,
           2,
@@ -548,7 +565,6 @@ describe('application-schema migration client (deterministic fixture)', () => {
       const gapPromise = migrations.applyNext('db');
       await answer(
         f,
-        STATUS_ALIAS,
         journalAt(
           IDENTITY,
           3,
@@ -638,7 +654,6 @@ describe('application-schema migration client (deterministic fixture)', () => {
       const statusPromise = migrations.status('db');
       await answer(
         f,
-        STATUS_ALIAS,
         statusRecord(IDENTITY, {
           last_applied_id: M1,
           last_applied_ordinal: 1,
@@ -695,15 +710,16 @@ describe('application-schema migration client (deterministic fixture)', () => {
 describe('application-schema migration client over typed numeric replies', () => {
   async function answerNumeric(
     f: Awaited<ReturnType<typeof fixture>>,
-    alias: string,
     record: unknown,
   ): Promise<void> {
+    // Single-op batch: the numeric wire keys results by slot 0 (the
+    // client re-keys results back to aliases at the public edge).
     await f.nextRequest();
     f.respondNumeric(encodeDbResponse({
       kind: 'batch',
       response: {
         id: 1,
-        results: { [alias]: { records: [record] } },
+        results: { 0: { records: [record] } },
         execution_plan: [],
         execution_time_us: 0,
       },
@@ -731,14 +747,14 @@ describe('application-schema migration client over typed numeric replies', () =>
 
       // status: the typed empty-journal record is coverage `empty`.
       const statusPromise = migrations.status('db');
-      await answerNumeric(f, STATUS_ALIAS, typedEmptyJournal(IDENTITY));
+      await answerNumeric(f, typedEmptyJournal(IDENTITY));
       const view = await statusPromise;
       expect(view.coverage.kind).toBe('empty');
 
       // plan: typed status preflight, then a typed plan reply echoing M1.
       const planPromise = migrations.plan('db');
-      await answerNumeric(f, STATUS_ALIAS, typedEmptyJournal(IDENTITY));
-      await answerNumeric(f, PLAN_ALIAS, {
+      await answerNumeric(f, typedEmptyJournal(IDENTITY));
+      await answerNumeric(f, {
         typedReply: 6,
         protocol_version: 1,
         migration: {
@@ -773,7 +789,6 @@ describe('application-schema migration client over typed numeric replies', () =>
       const applyPromise = migrations.applyNext('db');
       await answer(
         f,
-        STATUS_ALIAS,
         journalAt(IDENTITY, 1, [appliedEntry(M1, 1, set.entries[0]!.checksum)], 1, M1, set.entries[0]!.checksum),
       );
       const applyRequest = await f.nextRequest();
@@ -782,8 +797,9 @@ describe('application-schema migration client over typed numeric replies', () =>
         kind: 'batch',
         response: {
           id: 1,
+          // Single-op batch: the numeric wire keys results by slot 0.
           results: {
-            [APPLY_ALIAS]: {
+            0: {
               records: [
                 {
                   typedReply: 5,
@@ -819,7 +835,7 @@ describe('application-schema migration client over typed numeric replies', () =>
       const migrations = runner(f.client, makeSet());
       // A plan record (typedReply 6) answered to the status reader.
       const statusPromise = migrations.status('db');
-      await answerNumeric(f, STATUS_ALIAS, {
+      await answerNumeric(f, {
         typedReply: 6,
         protocol_version: 1,
         migration: { id: M1, ordinal: 1, display_name: '', canonical_version: 1 },
