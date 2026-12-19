@@ -627,7 +627,16 @@ async fn schema_and_native_validator_coexist() {
     .await;
     let resp = db.execute("testdb", &req_young).await;
     assert!(resp.is_err());
-    assert!(resp.unwrap_err().to_string().contains("too_young"));
+    // §15: the native validator's rule kind carries no string label — the
+    // rejection is the numeric Validation fault bound to the `age` field id:
+    // `Validator rejected: 0/[<age_id>]: 6`. Asserting the exact path keeps
+    // this distinct from the schema validator's email fault above.
+    let err_msg = resp.unwrap_err().to_string();
+    let expected = format!("Validator rejected: 0/[{}]: 6", age_id.get());
+    assert!(
+        err_msg.contains(&expected),
+        "native age fault must be numeric code 6 on the age field ({expected}), got: {err_msg}"
+    );
 }
 
 // ═══════════════════════════════════════════════════════════════════════

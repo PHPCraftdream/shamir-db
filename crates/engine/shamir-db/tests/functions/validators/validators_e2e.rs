@@ -446,13 +446,15 @@ async fn single_validator_multi_error() {
 async fn stop_validator_halts_lower_priority() {
     let db = setup_db().await;
 
-    // High-priority validator (priority 1000) returns stop=true + "fatal".
+    // High-priority validator (priority 1000) returns stop=true + a guest
+    // code string (folds to numeric code 6 on decode, §13/§15).
     let stop_wasm = make_wat_returning(&rejection_stop());
     db.create_validator_from_wasm("v_stop", &stop_wasm, false)
         .await
         .unwrap();
 
-    // Low-priority validator (priority 9000) returns "should_not_appear".
+    // Low-priority validator (priority 9000) returns a different guest code
+    // string (would also fold to code 6 — hence the single-entry assert).
     let secondary_wasm = make_wat_returning(&rejection_secondary());
     db.create_validator_from_wasm("v_secondary", &secondary_wasm, false)
         .await
@@ -488,13 +490,19 @@ async fn stop_validator_halts_lower_priority() {
     );
 
     let err_msg = response.unwrap_err().to_string();
+    // §15: guest code strings are unbounded, so they never cross the wire —
+    // "fatal" folds to the fixed numeric Validation code 6. Assert the exact
+    // typed summary: one record-level fault `0: 6` (repo 0, no field path).
+    // Exactly one entry also proves the halt: if the lower-priority validator
+    // had run, its fault would appear as a second `; `-separated entry.
     assert!(
-        err_msg.contains("fatal"),
-        "should contain the stop-validator's code 'fatal', got: {err_msg}"
+        err_msg.contains("Validator rejected: 0: 6"),
+        "stop-validator fault must surface as numeric code 6, got: {err_msg}"
     );
     assert!(
-        !err_msg.contains("should_not_appear"),
-        "the lower-priority validator's code should NOT appear (halted by stop), got: {err_msg}"
+        !err_msg.contains(';'),
+        "exactly one fault entry expected — the lower-priority validator must be \
+         halted by stop, got: {err_msg}"
     );
 }
 
