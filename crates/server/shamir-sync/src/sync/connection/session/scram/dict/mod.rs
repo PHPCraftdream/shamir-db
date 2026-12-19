@@ -4,5 +4,6 @@
 mod provider;
 
 pub(crate) use provider::auth_ok_dictionaries;
-pub use provider::auth_ok_dictionaries_for;
+#[cfg(test)]
+pub(crate) use provider::auth_ok_dictionaries_for;
 pub use provider::DictionaryProvider;

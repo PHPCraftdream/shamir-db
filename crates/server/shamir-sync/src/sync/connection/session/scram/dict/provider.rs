@@ -10,7 +10,7 @@
 use shamir_connect::common::wire::RepoDictionarySnapshot;
 use shamir_db::access::Actor;
 
-use super::ConnectionContext;
+use crate::connection::session::ConnectionContext;
 
 /// Snapshot set for `actor` bound by `frame_budget_bytes` (the provider
 /// applies the complete=false split; delivery §1). ACL filtering is the
@@ -41,6 +41,7 @@ pub(crate) async fn auth_ok_dictionaries(
 
 /// Test seam over the same resolution rule without a full
 /// [`ConnectionContext`].
+#[cfg(test)]
 pub async fn auth_ok_dictionaries_for(
     provider: Option<&dyn DictionaryProvider>,
     frame_budget: usize,
@@ -50,7 +51,7 @@ pub async fn auth_ok_dictionaries_for(
 }
 
 async fn resolve(
-    provider: Option<&(dyn DictionaryProvider + 'static)>,
+    provider: Option<&dyn DictionaryProvider>,
     frame_budget: usize,
     actor: &Actor,
 ) -> Vec<RepoDictionarySnapshot> {
