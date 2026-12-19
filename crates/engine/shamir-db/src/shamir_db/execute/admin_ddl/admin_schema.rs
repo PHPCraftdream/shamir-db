@@ -38,13 +38,15 @@ use crate::shamir_db::shamir_db::schema_management::{
 };
 use crate::shamir_db::ShamirDb;
 use crate::types::value::QueryValue;
-use shamir_types::mpack;
 use shamir_types::types::record_id::RecordId;
 
 use super::admin_dispatch::ShamirAdminExecutor;
-use super::helpers::admin_result;
+use super::helpers::admin_typed_result;
 use super::schema_codec::{
-    checked_catalogue_rules, map_insert, schema_version_of, serialise_rules, serialise_rules_flat,
+    checked_catalogue_rules, map_insert, schema_version_of, serialise_rules,
+};
+use shamir_query_types::read::receipts::{
+    SchemaGetReceipt, SchemaMutationReceipt, SchemaReceiptDto, TypedReplyDto,
 };
 
 #[path = "../repo_admin/admin_schema_admission.rs"]
@@ -560,12 +562,16 @@ impl ShamirAdminExecutor {
             return Err(err_code("internal_error", activation_err.to_string()));
         }
 
-        Ok(admin_result(mpack!({
-            "set_table_schema": @(QueryValue::Str(table.clone())),
-            "repo": @(QueryValue::Str(repo.clone())),
-            "ok": true,
-            "schema_version": @(QueryValue::Int(new_version as i64)),
-        })))?
+        admin_typed_result(TypedReplyDto::SchemaReceipt(SchemaReceiptDto::Mutation {
+            operation_tag: 52,
+            receipt: SchemaMutationReceipt {
+                table: Some(Some(table.clone())),
+                repo: Some(Some(repo.clone())),
+                ok: Some(Some(true)),
+                schema_version: new_version,
+                removed: None,
+            },
+        }))
     }
 
     pub(super) async fn handle_add_schema_rule(
@@ -762,12 +768,16 @@ impl ShamirAdminExecutor {
             return Err(err_code("internal_error", activation_err.to_string()));
         }
 
-        Ok(admin_result(mpack!({
-            "add_schema_rule": @(QueryValue::Str(table.clone())),
-            "repo": @(QueryValue::Str(repo.clone())),
-            "ok": true,
-            "schema_version": @(QueryValue::Int(new_version as i64)),
-        })))?
+        admin_typed_result(TypedReplyDto::SchemaReceipt(SchemaReceiptDto::Mutation {
+            operation_tag: 53,
+            receipt: SchemaMutationReceipt {
+                table: Some(Some(table.clone())),
+                repo: Some(Some(repo.clone())),
+                ok: Some(Some(true)),
+                schema_version: new_version,
+                removed: None,
+            },
+        }))
     }
 
     pub(super) async fn handle_remove_schema_rule(
@@ -817,10 +827,16 @@ impl ShamirAdminExecutor {
         rules.retain(|r| r.path != op.path);
         let removed = rules.len() < before;
         if !removed {
-            return Ok(admin_result(mpack!({
-                "removed": false,
-                "schema_version": @(QueryValue::Int(schema_version_of(&rec) as i64)),
-            })))?;
+            return admin_typed_result(TypedReplyDto::SchemaReceipt(SchemaReceiptDto::Mutation {
+                operation_tag: 54,
+                receipt: SchemaMutationReceipt {
+                    table: None,
+                    repo: None,
+                    ok: None,
+                    schema_version: schema_version_of(&rec),
+                    removed: Some(Some(false)),
+                },
+            }));
         }
 
         // RU8: propagate the typed quota code.
@@ -904,13 +920,16 @@ impl ShamirAdminExecutor {
             return Err(err_code("internal_error", activation_err.to_string()));
         }
 
-        Ok(admin_result(mpack!({
-            "remove_schema_rule": @(QueryValue::Str(table.clone())),
-            "repo": @(QueryValue::Str(repo.clone())),
-            "ok": true,
-            "removed": @QueryValue::Bool(removed),
-            "schema_version": @(QueryValue::Int(new_version as i64)),
-        })))?
+        admin_typed_result(TypedReplyDto::SchemaReceipt(SchemaReceiptDto::Mutation {
+            operation_tag: 54,
+            receipt: SchemaMutationReceipt {
+                table: Some(Some(table.clone())),
+                repo: Some(Some(repo.clone())),
+                ok: Some(Some(true)),
+                schema_version: new_version,
+                removed: Some(Some(removed)),
+            },
+        }))
     }
 
     pub(super) async fn handle_get_table_schema(
@@ -958,14 +977,13 @@ impl ShamirAdminExecutor {
             .and_then(|v| v.as_i64())
             .unwrap_or(0);
 
-        // Serialise the DTO list to a QueryValue List of Maps (flat names).
-        let schema_qv = serialise_rules_flat(&schema_dto, interner);
-
-        Ok(admin_result(mpack!({
-            "get_table_schema": @(QueryValue::Str(table.clone())),
-            "repo": @(QueryValue::Str(repo.clone())),
-            "schema": @schema_qv,
-            "schema_version": @QueryValue::Int(schema_version),
-        })))?
+        admin_typed_result(TypedReplyDto::SchemaReceipt(SchemaReceiptDto::Get(
+            SchemaGetReceipt {
+                table: table.clone(),
+                repo: repo.clone(),
+                schema: schema_dto,
+                schema_version: schema_version as u64,
+            },
+        )))
     }
 }

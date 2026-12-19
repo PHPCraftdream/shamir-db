@@ -147,29 +147,37 @@ async fn hybrid_repo_config_survives_restart_but_data_is_ephemeral() {
     );
 
     // Table config (index + schema/validator) must have survived — checked
-    // via the real DescribeTable DDL introspection surface. DescribeTable's
-    // reply payload carries map-valued sections (indexes/validators), which
-    // the numeric-wire admin converter refuses with a typed error — the
-    // persistence property is asserted below via the catalogue instead.
+    // via the real DescribeTable DDL introspection surface. The reply is the
+    // typed `DescribeTableReceipt` record; the persisted index and schema are
+    // asserted from it directly.
     let mut b = Batch::new();
     b.id(5);
     b.describe_table("desc", ddl::describe_table("items").repo("hyrepo"));
-    let err = shamir
+    let resp = shamir
         .execute(
             "appdb",
             &b.to_request_via_msgpack().expect("batch request encoding"),
         )
         .await
-        .expect_err("describe_table must refuse its map-valued reply on the numeric wire");
-    assert_eq!(
-        err.code(),
-        Some("unsupported_operation"),
-        "error should carry the 'unsupported_operation' code, got: {err}"
-    );
-    let msg = err.to_string();
+        .expect("describe_table must succeed as a typed reply");
+    let record = &resp.results[&OpSlot(0)].records[0];
+    let shamir_query_types::read::QueryRecord::TypedReply(dto) = record else {
+        panic!("describe_table must be a typed reply row, got {record:?}")
+    };
+    let shamir_query_types::read::TypedReplyDto::DescribeTable(receipt) = &**dto else {
+        panic!("the typed reply is the describe receipt, got {dto:?}")
+    };
+    assert_eq!(receipt.table, "items");
+    assert_eq!(receipt.repo, "hyrepo");
     assert!(
-        msg.contains("admin reply field") && (msg.contains("schema") || msg.contains("indexes")),
-        "error should name the refusing payload field, got: {msg}"
+        receipt.indexes.iter().any(|i| i.name == "name_idx"),
+        "name_idx must survive restart in the describe reply, got {:?}",
+        receipt.indexes
+    );
+    assert_eq!(
+        receipt.schema.len(),
+        1,
+        "the 'name' rule must survive restart"
     );
 
     // Persistence supplement: the index survives restart in the catalogue.

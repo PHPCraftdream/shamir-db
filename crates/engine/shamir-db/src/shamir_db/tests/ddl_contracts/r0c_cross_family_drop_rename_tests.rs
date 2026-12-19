@@ -296,23 +296,30 @@ async fn rv_db_9257b8e1_removing_missing_rule_keeps_schema_version() {
     let response = shamir.execute("testdb", &request).await.unwrap();
     let result = &response.results[&OpSlot(0)];
     let record = &result.records[0];
-    let crate::query::read::QueryRecord::Result(value, None) = record else {
-        panic!("DDL result should be a result record, got {record:?}");
+    let crate::query::read::QueryRecord::TypedReply(dto) = record else {
+        panic!("remove_schema_rule payload should be a typed reply row, got {record:?}");
     };
-    let shamir_query_types::write::DVal::Array(values) = value else {
-        panic!("remove_schema_rule payload should be a positional array, got {value:?}");
+    let shamir_query_types::read::TypedReplyDto::SchemaReceipt(receipt) = &**dto else {
+        panic!("the typed reply is the schema receipt, got {dto:?}");
     };
+    let shamir_query_types::read::receipts::SchemaReceiptDto::Mutation {
+        operation_tag,
+        receipt,
+    } = receipt
+    else {
+        panic!("remove_schema_rule is a schema mutation receipt, got {receipt:?}");
+    };
+    assert_eq!(*operation_tag, 54);
     assert_eq!(
-        values.as_slice(),
-        &[
-            shamir_query_types::write::DVal::String("items".to_owned()),
-            shamir_query_types::write::DVal::String("main".to_owned()),
-            shamir_query_types::write::DVal::Bool(true),
-            shamir_query_types::write::DVal::Bool(false),
-            shamir_query_types::write::DVal::Int(0),
-        ],
-        "declaration-order payload (remove_schema_rule, repo, ok, removed, schema_version): \
-         removed must be false and schema_version must be 0"
+        receipt.table, None,
+        "members absent from the reply stay omitted"
+    );
+    assert_eq!(receipt.repo, None);
+    assert_eq!(receipt.ok, None);
+    assert_eq!(receipt.removed, Some(Some(false)));
+    assert_eq!(
+        receipt.schema_version, 0,
+        "removed must be false and schema_version must be 0"
     );
 
     let schema = shamir

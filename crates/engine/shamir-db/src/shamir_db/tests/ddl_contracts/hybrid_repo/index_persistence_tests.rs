@@ -348,23 +348,34 @@ async fn hybrid_repo_index_stays_usable_across_two_restarts() {
     let shamir = reinit_with_retry(sys_path).await;
 
     // DescribeTable: the index definition must still be there — no drift on
-    // the second reattach (e.g. duplication, or silent loss).
+    // the second reattach (e.g. duplication, or silent loss). The reply is
+    // the typed `DescribeTableReceipt` record.
     let mut b = Batch::new();
     b.id(7);
     b.describe_table("desc", ddl::describe_table("items").repo("hyrepo"));
-    let err = shamir
+    let resp = shamir
         .execute(
             "appdb",
             &b.to_request_via_msgpack().expect("batch request encoding"),
         )
         .await
-        .expect_err(
-            "describe_table must refuse its map-valued reply on the numeric wire (2nd restart)",
-        );
+        .expect("describe_table must succeed as a typed reply (2nd restart)");
+    let record = &resp.results[&OpSlot(0)].records[0];
+    let shamir_query_types::read::QueryRecord::TypedReply(dto) = record else {
+        panic!("describe_table must be a typed reply row, got {record:?}")
+    };
+    let shamir_query_types::read::TypedReplyDto::DescribeTable(receipt) = &**dto else {
+        panic!("the typed reply is the describe receipt, got {dto:?}")
+    };
+    let name_idx = receipt
+        .indexes
+        .iter()
+        .filter(|i| i.name == "name_idx")
+        .count();
     assert_eq!(
-        err.code(),
-        Some("unsupported_operation"),
-        "error should carry the 'unsupported_operation' code, got: {err}"
+        name_idx, 1,
+        "name_idx must survive the SECOND restart exactly once, got {:?}",
+        receipt.indexes
     );
 
     // Persistence supplement: the index survives the SECOND restart exactly
