@@ -285,7 +285,7 @@ describe('TransactionInfo adapter (round C4c-2 item 4)', () => {
 
   it('decodes the well-formed JSON oracle row transaction-info-minimal byte-identically', () => {
     const vectors = JSON.parse(readFileSync(new URL(
-      '../../../../../../../../../../../../../query/shamir-query-types/src/wire/tests/wire_dictionary/vectors/numeric_vectors.json',
+      '../../../../../../../../../query/shamir-query-types/src/wire/tests/wire_dictionary/vectors/numeric_vectors.json',
       import.meta.url,
     ), 'utf8')) as readonly { name: string; hex: string }[];
     const row = vectors.find((vector) => vector.name === 'transaction-info-minimal');
@@ -319,7 +319,7 @@ describe('TransactionInfo adapter (round C4c-2 item 4)', () => {
   // authoritative; these rows must be regenerated from the Rust harness.
   it('red_transaction_info_json_vector_rows_match_the_numeric_wire', () => {
     const vectors = JSON.parse(readFileSync(new URL(
-      '../../../../../../../../../../../../../query/shamir-query-types/src/wire/tests/wire_dictionary/vectors/numeric_vectors.json',
+      '../../../../../../../../../query/shamir-query-types/src/wire/tests/wire_dictionary/vectors/numeric_vectors.json',
       import.meta.url,
     ), 'utf8')) as readonly { name: string; hex: string }[];
     const authoritative = new Map<string, string>([

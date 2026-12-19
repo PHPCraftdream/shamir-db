@@ -59,11 +59,11 @@ interface SlotRow {
 }
 
 const snapshotUrl = new URL(
-  '../../../../../../../../../../docs/guide-docs/client-server-protocol-spec/wire-dictionary.json',
+  '../../../../../../../../../docs/guide-docs/client-server-protocol-spec/wire-dictionary.json',
   import.meta.url,
 );
 const manifestUrl = new URL(
-  '../../../../../../../../crates/query/shamir-query-types/src/wire/tests/wire_dictionary/ledger/wire_dictionary_ledger/removal_register/slot_manifest.txt',
+  '../../../../../../../../query/shamir-query-types/src/wire/tests/wire_dictionary/ledger/wire_dictionary_ledger/removal_register/slot_manifest.txt',
   import.meta.url,
 );
 
