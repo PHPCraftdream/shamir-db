@@ -28,7 +28,10 @@ async fn captured_named_fixture_is_refused_with_numeric_error_envelope() {
         assert_eq!(fixture, LEGACY_NAMED_PING);
         let refusal = decode_db_request(fixture)
             .expect_err("numeric-only decoder refuses the captured named Ping");
-        assert_eq!(refusal.to_string(), "numeric-only request body");
+        assert_eq!(
+            refusal.to_string(),
+            "named body refused by the numeric-only grammar: numeric request required"
+        );
 
         let numeric = raw.request(0, NUM_PING).expect("numeric success control");
         assert_eq!(numeric.res, NUM_PONG);
