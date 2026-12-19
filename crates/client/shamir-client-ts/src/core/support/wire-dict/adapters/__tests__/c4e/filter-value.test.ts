@@ -121,6 +121,29 @@ describe('FilterValue adapter (round C4e)', () => {
     // The frame `81 08 82 00 00 01 91 81 01 ff` is 10 bytes; 20 hex.
     expect(() => roundTrip('810882000001918101ff'))
       .toThrowError(expect.objectContaining({ kind: 'decode' }));
+    // Rust oracle vectors, byte-identical both directions:
+    // `filter-value-query-ref-projected-column` `81 08 82 00 00 01 91 81 04 2a`
+    // = QueryRef { op: 0, steps: [{ projectedColumn: 42 }] }; 10 bytes; 20 hex.
+    expect(roundTrip('8108820000019181042a')).toEqual({
+      variant: 'QueryRef', op: 0n, steps: [{ projectedColumn: 42n }],
+    });
+    // `filter-value-query-ref` `81 08 82 00 00 01 93 81 01 00 81 00 01 81 00 cd 01 2c`
+    // = QueryRef { op: 0, steps: [{ index: 0 }, { field: 1 }, { field: 300 }] };
+    // 17 bytes; 34 hex, even.
+    expect(roundTrip('810882000001938101008100118100cd012c')).toEqual({
+      variant: 'QueryRef', op: 0n, steps: [{ index: 0n }, { field: 1n }, { field: 300n }],
+    });
+    // The Rust reject vectors (design §A: all identifiers are unsigned
+    // integers, a decimal-string alias is NOT a field id):
+    // `reject-filter-value-query-ref-named-alias` `81 08 81 00 a1 71` (a
+    // string op slot) and `reject-filter-value-query-ref-signed-op-slot`
+    // `81 08 82 d0 00 01 90` (a signed member-0 value) are both the
+    // `decode` class (`reader.ts` readU64 maps a non-unsigned marker to
+    // `decode`); 6 and 10 bytes respectively, even hex lengths.
+    expect(() => FILTER_VALUE_ADAPTER.read(new StrictReader(bytesOfHex('81088100a171')), sliceDepthBudget()))
+      .toThrowError(expect.objectContaining({ kind: 'decode' }));
+    expect(() => FILTER_VALUE_ADAPTER.read(new StrictReader(bytesOfHex('810882d0000190')), sliceDepthBudget()))
+      .toThrowError(expect.objectContaining({ kind: 'decode' }));
   });
 
   it('the row-10 Navigation admits {1: i64} steps and refuses other variants', () => {

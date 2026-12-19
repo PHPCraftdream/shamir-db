@@ -57,9 +57,12 @@ describe('Filter adapter (round C4e)', () => {
       cmp: 'eq',
       value: { variant: 'String', value: 'y' },
     });
-    // Oracle lines 284-286 (Contains with a Param value). 14 bytes; 28 hex.
-    expect(roundTrip('810d8200910101810c8100a170')).toEqual({
-      variant: 'contains', field: [1n], value: { variant: 'Param', name: 'p' },
+    // Oracle lines 284-286 (Contains with a Param value), NUMERIC form:
+    // `Param` = `{12:{0: BindingSlot}}`, slot 1 = `81 0c 81 00 01`
+    // (`read/filter_value.rs` id 12, vector `filter-contains-param`
+    // `810d8200910101810c810001`). Recount: 2 + 5 + 4 + 5 = 14 bytes; 28 hex.
+    expect(roundTrip('810d8200910101810c810001')).toEqual({
+      variant: 'contains', field: [1n], value: { variant: 'Param', slot: 1n },
     });
     // Oracle lines 295-298 (Fts with the explicit mode, `limit` omitted). 13 bytes; 26 hex.
     expect(roundTrip('81188300910101a17102a3616e64')).toEqual({
@@ -181,6 +184,22 @@ describe('Filter adapter (round C4e)', () => {
     expect(() => FILTER_ADAPTER.write(writer, 'eq', budget)).toThrowError(TypeError);
     expect(() => FILTER_ADAPTER.write(writer, { variant: 'vector_similarity', field: [1n], query: ['s'], k: 2 }, budget))
       .toThrowError(TypeError);
+  });
+
+  it('a string Target segment is REFUSED on write, naming the segment and its position', () => {
+    // The numeric Target path admits ONLY nonzero unsigned field ids
+    // (`read/core/field_path.rs` FieldId — strings exist only on the named
+    // side and there is no wire string spelling), so `BigInt('5')`-style
+    // silent coercion is forbidden: the typed error names the offending
+    // segment and its zero-based position.
+    const writer = new WireWriter();
+    const budget = sliceDepthBudget();
+    expect(() => FILTER_ADAPTER.write(writer, { variant: 'eq', field: ['5'], value: { variant: 'Null' } }, budget))
+      .toThrowError(new TypeError('Filter Target segment at position 0 must be a field-id integer, got "5"'));
+    expect(() => FILTER_ADAPTER.write(writer, { variant: 'eq', field: [1n, 'x'], value: { variant: 'Null' } }, budget))
+      .toThrowError(new TypeError('Filter Target segment at position 1 must be a field-id integer, got "x"'));
+    expect(() => FILTER_ADAPTER.write(writer, { variant: 'eq', field: [1.5], value: { variant: 'Null' } }, budget))
+      .toThrowError(new TypeError('Filter Target segment at position 0 must be a field-id integer, got 1.5'));
   });
 
   it('the depth budget bounds Not-chain recursion (boundary pair)', () => {
