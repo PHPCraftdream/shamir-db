@@ -402,13 +402,27 @@ impl TableManager {
         };
         let fk_cache = BatchFkCache::new();
         if has_validators {
-            for view in views.iter().flatten() {
+            for (record_index, view) in views.iter().enumerate() {
+                let Some(view) = view else { continue };
+                // Validators judge the row that will be STORED: when the
+                // defaults/transforms stamp rewrote it, rebuild the lens over
+                // the stamped bytes so a `required` field with a default is
+                // not rejected as absent.
+                let stamped_view = match stamped_rows[record_index].as_ref() {
+                    Some(bytes) => Some(RecordView::new(bytes.as_ref()).map_err(|_| {
+                        DbError::Validation(format!(
+                            "execute_insert_tx (id-keyed): record {record_index}: stamped row is not a valid id-keyed map"
+                        ))
+                    })?),
+                    None => None,
+                };
+                let validated = stamped_view.as_ref().unwrap_or(view);
                 // ID-backed validation: the ViewFields lens reads the raw
                 // id-keyed bytes directly — no QueryValue re-spelling. Non-map
                 // rows (no lens) are not sent to the map-only validator.
                 self.run_validators_views(
                     WriteOp::Insert,
-                    Some(view),
+                    Some(validated),
                     None,
                     actor,
                     tx,
