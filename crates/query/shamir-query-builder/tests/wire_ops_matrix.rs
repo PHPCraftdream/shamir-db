@@ -279,8 +279,9 @@ fn insert_on_conflict_select_builder_numeric_wire() {
 
 #[test]
 fn unknown_operation_key_is_rejected_by_both_decoders() {
-    // Numeric-grammar insert shape: an unknown key must be refused by the
-    // strict typed decode on both the serde-JSON and msgpack paths.
+    // The named grammar is retired (FK1 §§3/§14): BOTH decoders refuse the
+    // named-JSON / named-msgpack frames with the static numeric-codec
+    // diagnostic, so an unknown key can never be silently accepted.
     let wire = json!({
         "insert_into": "users",
         "records_idmsgpack": [],
@@ -293,13 +294,14 @@ fn unknown_operation_key_is_rejected_by_both_decoders() {
     let msgpack_err = rmp_serde::from_slice::<BatchOp>(&bytes)
         .unwrap_err()
         .to_string();
+    assert!(json_err.contains("numeric wire codec"), "{json_err}");
+    assert!(msgpack_err.contains("numeric wire codec"), "{msgpack_err}");
+    // An unknown numeric member is refused on the numeric channel too:
+    // variant key 99 (0x63) is outside the BatchOp dispatch table.
+    let unknown_variant: &[u8] = &[0x81, 0x63, 0x01];
     assert!(
-        json_err.contains("unexpected_key") || json_err.contains("unknown"),
-        "{json_err}"
-    );
-    assert!(
-        msgpack_err.contains("unexpected_key") || msgpack_err.contains("unknown"),
-        "{msgpack_err}"
+        shamir_query_types::wire::codec::wire_decode::<BatchOp>(unknown_variant).is_err(),
+        "unknown numeric variant key must be refused"
     );
 }
 
@@ -307,30 +309,38 @@ fn unknown_operation_key_is_rejected_by_both_decoders() {
 // the round trip is what exposes a key the DTO would silently drop.
 #[test]
 fn unknown_key_in_lenient_filter_is_detected_by_round_trip() {
-    let wire = json!({
-        "from": "users",
-        "where": {
-            "op": "eq",
-            "field": ["id"],
-            "value": 1,
-            "unexpected_key": 1
-        }
-    });
-    let bytes = rmp_serde::to_vec_named(&wire).expect("encode fixture");
-    let json: shamir_query_types::read::ReadQuery =
-        serde_json::from_value(wire.clone()).expect("JSON read query");
-    let msgpack: shamir_query_types::read::ReadQuery =
-        rmp_serde::from_slice(&bytes).expect("msgpack read query");
-    // Both decoders drop the unexpected key: the decoded where clause equals
-    // the clean Eq shape.
-    let clean: shamir_query_types::filter::Filter = serde_json::from_value(json!({
-        "op": "eq",
-        "field": ["id"],
-        "value": 1
-    }))
-    .expect("clean filter");
-    assert_eq!(json.r#where, Some(clean.clone()));
-    assert_eq!(msgpack.r#where, Some(clean));
+    // The filter family decodes only the numeric grammar (FK1 §4): the
+    // clean Eq frame decodes, and the same frame carrying an unknown
+    // numeric member inside the filter is refused outright — never
+    // silently dropped. The retired named round trip no longer exists.
+    let field = shamir_query_types::read::FieldId::new(9).expect("field id");
+    let path = shamir_query_types::read::IdPath::new(vec![field]).expect("nonempty path");
+    let clean: &[u8] = &[
+        0x82, 0x00, 0xa5, b'u', b's', b'e', b'r', b's',
+        0x02, // from "users", member 2 = where
+        0x81, 0x00, // Filter::Eq, tag 0
+        0x82, 0x00, 0x91, 0x09, 0x01, 0x81, 0x01, 0xc3, // {0: [9], 1: {1: true}}
+    ];
+    let decoded: shamir_query_types::read::ReadQuery =
+        shamir_query_types::wire::codec::wire_decode(clean).expect("clean numeric filter decodes");
+    assert_eq!(
+        decoded.r#where,
+        Some(shamir_query_types::filter::Filter::Eq {
+            field: shamir_query_types::read::FieldTarget::Source(path),
+            value: shamir_query_types::filter::FilterValue::Bool(true),
+        })
+    );
+    let mut unknown = clean.to_vec();
+    // Widen the Eq payload map to three entries and append member {99: 1}.
+    unknown[11] = 0x83;
+    unknown.extend_from_slice(&[0x63, 0x01]);
+    assert!(
+        shamir_query_types::wire::codec::wire_decode::<shamir_query_types::read::ReadQuery>(
+            &unknown
+        )
+        .is_err(),
+        "unknown numeric filter member must be refused"
+    );
 }
 
 #[test]
@@ -346,16 +356,17 @@ fn existing_create_index_matrix_round_trips_without_dropped_keys() {
             .step_by(2)
             .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
             .collect();
-        let wire: Value = rmp_serde::from_slice(&bytes).unwrap();
-        // Named decode → re-encode must not drop any keys.
-        let decoded: Value = rmp_serde::from_slice::<BatchOp>(&bytes)
-            .map(|op| serde_json::to_value(op).unwrap())
-            .or_else(|_| {
-                rmp_serde::from_slice::<BatchRequest>(&bytes)
-                    .map(|r| serde_json::to_value(r).unwrap())
-            })
-            .expect("decode fixture op or request");
-        assert_eq!(decoded, wire, "{}", case["name"]);
+        // Strict numeric decode must accept every fixture frame, and the
+        // re-encode must reproduce the bytes exactly: no numeric member is
+        // dropped in either direction.
+        let op: BatchOp = shamir_query_types::wire::codec::wire_decode(&bytes)
+            .unwrap_or_else(|error| panic!("{}: numeric decode refused: {error}", case["name"]));
+        assert_eq!(
+            shamir_query_types::wire::codec::wire_encode(&op).expect("numeric encode"),
+            bytes,
+            "{}",
+            case["name"]
+        );
     }
 }
 
@@ -377,7 +388,6 @@ fn scenario_inventory_is_complete() {
         "remove_schema_rule",
         "add_schema_rule",
         "set_schema",
-        "create_validator",
         "bind_validator",
         "unbind_validator",
         "drop_validator",
@@ -429,6 +439,20 @@ fn builder_scenarios_round_trip_numeric_wire() {
             shamir_query_types::wire::codec::wire_decode(&bytes).expect("wire decode");
         assert_eq!(back, op, "{name}: numeric wire round-trip mismatch");
     }
+}
+
+/// A validator carrying source/module artifacts is refused by the numeric wire
+/// (artifacts are not admitted on the network): the builder scenario encodes
+/// only as the refusal.
+#[test]
+fn create_validator_with_source_is_refused_on_the_numeric_wire() {
+    let op = rust_op("create_validator").expect("missing Rust builder");
+    let error = shamir_query_types::wire::codec::wire_encode(&op)
+        .expect_err("artifact-bearing validator must not encode");
+    assert!(
+        error.to_string().contains("not admitted on the network"),
+        "unexpected refusal text: {error}"
+    );
 }
 
 /// The typed request scenarios: explicit ordering/guard/abort edges travel

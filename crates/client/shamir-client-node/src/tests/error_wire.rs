@@ -153,10 +153,15 @@ fn builder_id_subscription_batch_request_roundtrips_numeric_at_the_ffi_boundary(
         numeric,
         "numeric FFI normalization is idempotent"
     );
-    // The named serialization of the same request is NOT accepted by the
-    // numeric reader: no codec fallback at the boundary.
-    let named = rmp_serde::to_vec_named(&request).expect("encode the named counterpart");
-    numeric_decode::<core::BatchRequest>(&named)
+    // `BatchRequest` carries no complete named serialization: the request
+    // header serializes numeric-only, and any embedded named op payload is
+    // refused outright — while a legacy string-keyed frame stays refused at
+    // the boundary (no codec fallback).
+    assert!(
+        rmp_serde::to_vec_named(&request).is_err(),
+        "no complete named encoding of the request exists"
+    );
+    numeric_decode::<core::BatchRequest>(LEGACY_NAMED_BATCH_REQUEST)
         .expect_err("named encoding must not decode on the numeric channel");
 }
 
@@ -236,8 +241,9 @@ fn id_slot_batch_response_is_the_local_ffi_buffer_twin() {
 
     let input = wire_encode(&built).expect("encode the numeric response");
     assert_eq!(
-        input[0], 0x87,
-        "fixmap with all seven BatchResponse members"
+        input[0], 0x84,
+        "fixmap with the four emitted BatchResponse members (3 edge_provenance \
+         omitted while empty, 5 transaction omitted, 6 interner_delta tombstoned)"
     );
     assert_eq!(input[1], 0x00, "member 0 is the echoed numeric batch id");
     assert_eq!(input[2], 0x07);

@@ -15,13 +15,13 @@
 //! single source of truth — adding a case there automatically extends both the
 //! Rust and TS test surfaces.
 //!
-//! The wire round-trip test (Part B of the old file — builder bytes → QueryValue
-//! → BatchOp) is preserved here as a separate `#[test]` because it is about
+//! The wire round-trip test (Part B of the old file — builder bytes → strict
+//! numeric decode → BatchOp) is preserved here as a separate `#[test]` because it is about
 //! server decode-path compatibility, not about accept/reject validation.
 
 use shamir_query_builder::ddl::{create_index, CreateIndex, CreateIndexBuildError};
 use shamir_query_types::batch::BatchOp;
-use shamir_types::types::value::QueryValue;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 
 use serde::Deserialize;
 
@@ -184,7 +184,7 @@ fn build_from_input(input: &CaseInput) -> CreateIndex {
 
 /// Helper: serialize a BatchOp to hex.
 fn batch_op_to_hex(op: &BatchOp) -> String {
-    let bytes = rmp_serde::to_vec_named(op).expect("serialize op");
+    let bytes = wire_encode(op).expect("numeric wire encode");
     bytes.iter().map(|b| format!("{:02x}", b)).collect()
 }
 
@@ -354,7 +354,7 @@ fn build_remains_permissive_for_invalid_combos() {
     ));
 }
 
-/// Wire round-trip: builder bytes → QueryValue → BatchOp (server decode path).
+/// Wire round-trip: builder bytes → strict numeric decode → BatchOp (server decode path).
 /// Preserved from the original create_index_try_build_msgpack.rs — proves the
 /// builder's serialized output is server-parseable.
 #[test]
@@ -368,20 +368,12 @@ fn try_build_output_round_trips_through_server_decode_path() {
             .try_build(sc())
             .unwrap_or_else(|e| panic!("case `{name}`: try_build() failed during round-trip: {e}"));
 
-        // 1. Builder → wire bytes.
-        let bytes =
-            rmp_serde::to_vec_named(&op).unwrap_or_else(|e| panic!("serialize {name}: {e}"));
-
-        // 2. Wire bytes → QueryValue (the intermediate map form the server
-        //    buffers in BatchOp::deserialize).
-        let qv: QueryValue = rmp_serde::from_slice(&bytes)
-            .unwrap_or_else(|e| panic!("decode {name} bytes → QueryValue: {e}"));
-
-        // 3. QueryValue → BatchOp via the server's discriminator dispatch.
-        let qv_bytes = rmp_serde::to_vec_named(&qv)
-            .unwrap_or_else(|e| panic!("re-encode {name} QueryValue: {e}"));
-        let decoded: BatchOp = rmp_serde::from_slice(&qv_bytes)
-            .unwrap_or_else(|e| panic!("decode {name} QueryValue → BatchOp: {e}"));
+        // 1. Builder → numeric wire bytes.
+        let bytes = wire_encode(&op).unwrap_or_else(|e| panic!("numeric encode {name}: {e}"));
+        // 2. Strict numeric decode: the server accepts only the numeric
+        //    grammar; the retired QueryValue hop cannot read numeric keys.
+        let decoded: BatchOp =
+            wire_decode(&bytes).unwrap_or_else(|e| panic!("numeric decode {name}: {e}"));
 
         assert_eq!(
             decoded, op,
