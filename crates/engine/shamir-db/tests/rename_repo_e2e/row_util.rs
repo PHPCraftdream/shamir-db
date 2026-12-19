@@ -41,27 +41,3 @@ pub fn row_get_str(record: &QueryRecord, field: FieldId) -> Option<&str> {
     }
 }
 
-/// Read a signed integer field from a numeric reply row by field id.
-pub fn row_get_i64(record: &QueryRecord, field: FieldId) -> Option<i64> {
-    match row_field(record, field) {
-        Some(DVal::Int(value)) => Some(*value),
-        _ => None,
-    }
-}
-
-/// Read an unsigned integer field from a numeric reply row by field id.
-pub fn row_get_u64(record: &QueryRecord, field: FieldId) -> Option<u64> {
-    match row_field(record, field) {
-        Some(DVal::Int(value)) if *value >= 0 => Some(*value as u64),
-        Some(DVal::Uint(value)) => Some(*value),
-        _ => None,
-    }
-}
-
-/// Read a boolean field from a numeric reply row by field id.
-pub fn row_get_bool(record: &QueryRecord, field: FieldId) -> Option<bool> {
-    match row_field(record, field) {
-        Some(DVal::Bool(value)) => Some(*value),
-        _ => None,
-    }
-}

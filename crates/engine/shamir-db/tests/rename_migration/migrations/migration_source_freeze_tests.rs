@@ -217,7 +217,8 @@ async fn r3_update_is_rejected_without_changing_original_data() {
         "write",
         Update::with_repo("src", "docs")
             .set(doc! { "body" => "changed" })
-            .build(body_scope(&db, "src").await.resolver.as_ref())
+            .scoped(body_scope(&db, "src").await.resolver.clone())
+            .build()
             .unwrap(),
     );
     assert_frozen(

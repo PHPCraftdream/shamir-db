@@ -58,10 +58,3 @@ pub fn row_get_u64(record: &QueryRecord, field: FieldId) -> Option<u64> {
     }
 }
 
-/// Read a boolean field from a numeric reply row by field id.
-pub fn row_get_bool(record: &QueryRecord, field: FieldId) -> Option<bool> {
-    match row_field(record, field) {
-        Some(DVal::Bool(value)) => Some(*value),
-        _ => None,
-    }
-}

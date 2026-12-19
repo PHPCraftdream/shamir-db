@@ -27,7 +27,7 @@ use shamir_query_builder::write::insert;
 use shamir_query_types::admin::{ReplDirection, ReplMode};
 use shamir_query_types::batch::BatchError;
 use shamir_query_types::read::filter::query_value_to_filter_value;
-use shamir_query_types::read::{FieldId, QueryRecord};
+use shamir_query_types::read::QueryRecord;
 use shamir_query_types::wire::repl::ReplResponse;
 use shamir_query_types::write::DVal;
 use shamir_tx::changefeed::{encode_gap_marker, gap_marker_key};

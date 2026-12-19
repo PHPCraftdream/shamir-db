@@ -454,7 +454,7 @@ async fn matrix(write: Write, read: Read) {
             Query::with_repo("main", "items").where_eq("v", 10_i64),
         )
         .await;
-        assert_rows(&old_value, &[]);
+        assert_rows(&follower, &old_value, &[], &[]).await;
     }
     if matches!(write, Write::TwoTables) {
         let journal = leader
@@ -642,7 +642,7 @@ async fn matrix_unknown_table_bookmark() {
         .expect("repo");
     assert!(!repo.has_table("unknown"));
     let result = read_query(&follower, Query::with_repo("main", "items")).await;
-    assert_rows(&result, &[]);
+    assert_rows(&follower, &result, &[], &[]).await;
     let journal = follower
         .read_changelog_from_journal("app", "main", 0, 1000)
         .await
@@ -719,10 +719,8 @@ async fn matrix_secondary_index_lookup() {
         .expect("repo");
     let table = repo.get_table("items").await.expect("table");
     assert_eq!(table.get_bytes(ids[0]).await.expect("refused row"), None);
-    assert_rows(
-        &read_query(&follower, Query::with_repo("main", "items")).await,
-        &[],
-    );
+    let refused_read = read_query(&follower, Query::with_repo("main", "items")).await;
+    assert_rows(&follower, &refused_read, &[], &[]).await;
 }
 
 #[tokio::test]
@@ -775,7 +773,7 @@ async fn matrix_preinterned_field_leader_names() {
     )
     .await;
     let result = read_query(&follower, Query::with_repo("main", "items")).await;
-    assert_rows(&result, &[expected]);
+    assert_rows(&follower, &result, &[expected], &[]).await;
     assert_eq!(result.records[0].as_value().get("follower_only"), None);
 }
 
