@@ -19,7 +19,7 @@ class WireSocket implements TokenSocket {
     this.frames.push(data);
     const outer = decodeRequestEnvelope(data);
     const request = decodeDbRequest(outer.req) as { op?: string };
-    if (request.op === 'execute') this.receive({ rid: outer.requestId, res: encodeDbResponse({ kind: 'batch', response: { id: 1, results: { read: { records: [{ entries: [{ key: 'name', value: 'ok' }] }] } }, execution_plan: [], execution_time_us: 1 } } as never) });
+    if (request.op === 'execute') this.receive({ rid: outer.requestId, res: encodeDbResponse({ kind: 'batch', response: { id: 1, results: { '0': { records: [{ entries: [{ key: 'name', value: 'ok' }] }] } }, execution_plan: [], execution_time_us: 1 } } as never) });
   }
   onMessage(handler: (data: Uint8Array) => void): void { this.message = handler; for (const frame of this.early.splice(0)) handler(frame); }
   onClose(_handler: (event: TokenSocketCloseEvent) => void): void {}
@@ -46,8 +46,8 @@ describe('token WebSocket execute wire shape', () => {
     expect(request.op).toBe('execute');
     expect(request.query_version).toBe(4);
     expect(request.db).toBe('db');
-    expect(Object.keys(request.batch.queries)).toEqual(['read']);
-    expect(request.batch.queries.read).toEqual({
+    expect(Object.keys(request.batch.queries)).toEqual(['0']);
+    expect(request.batch.queries['0']).toEqual({
       op: {
         variant: 'from',
         from: { repo: 'main', table: 'items' },

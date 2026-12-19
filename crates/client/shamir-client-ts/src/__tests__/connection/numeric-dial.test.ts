@@ -287,7 +287,7 @@ describe('native numeric-only client (public ShamirClient path)', () => {
     const { rid, req } = lastRequest(socket);
     const decoded = decodeDbRequest(req) as Record<string, unknown>;
     expect(decoded.op).toBe('execute');
-    reply(socket, rid, numericBatchReply({ a: resultSlot(vectorValue('subresultvalue-grant-active')) }));
+    reply(socket, rid, numericBatchReply({ '0': resultSlot(vectorValue('subresultvalue-grant-active')) }));
     const live = await pending;
     expect(live.subs.a?.subId).toBe(7);
     await client.close();
@@ -305,10 +305,10 @@ describe('native numeric-only client (public ShamirClient path)', () => {
     const batch = decoded.batch as { queries: Record<string, Record<string, unknown>> };
     // The C4m QueryEntry named form: the op rides the `op` field, tagged
     // with the BatchOp `variant` discriminator beside its payload.
-    const entry = batch.queries.r as Record<string, unknown> | undefined;
+    const entry = batch.queries['0'] as Record<string, unknown> | undefined;
     const opForm = entry?.op as { variant?: unknown } | undefined;
     expect(opForm?.variant).toBe('from'); // C4m discriminator added
-    reply(socket, rid, numericBatchReply({ r: resultSlot({ entries: [{ key: 'x', value: 1 }] }) }));
+    reply(socket, rid, numericBatchReply({ '0': resultSlot({ entries: [{ key: 'x', value: 1 }] }) }));
     const response = await pending;
     expect(response.results.r).toBeDefined();
     await client.close();
@@ -346,8 +346,8 @@ describe('native numeric-only client (public ShamirClient path)', () => {
     await Promise.resolve();
     const { rid } = lastRequest(socket);
     reply(socket, rid, numericBatchReply({
-      ok: resultSlot(vectorValue('subresultvalue-grant-active')),
-      cap: resultSlot(vectorValue('subresultvalue-grant-cap-refusal')),
+      '0': resultSlot(vectorValue('subresultvalue-grant-active')),
+      '1': resultSlot(vectorValue('subresultvalue-grant-cap-refusal')),
     }));
     const live = await pending;
     expect(live.subs.ok?.subId).toBe(7);
@@ -375,8 +375,8 @@ describe('native numeric-only client (public ShamirClient path)', () => {
     await Promise.resolve();
     const { rid } = lastRequest(socket);
     reply(socket, rid, numericBatchReply({
-      big: resultSlot(grantActive(big)),
-      bye: resultSlot(vectorValue('subresultvalue-unsubscribe-max')),
+      '0': resultSlot(grantActive(big)),
+      '1': resultSlot(vectorValue('subresultvalue-unsubscribe-max')),
     }));
     const live = await pending;
     expect(live.subs.big?.subId).toBe(big);
@@ -390,21 +390,26 @@ describe('native numeric-only client (public ShamirClient path)', () => {
     // OLD behavior: runLive walked ALL results through the named grant
     // reader with the expectation checked only when the alias matched, so
     // a perfect lookalike at an unrelated alias could not be excluded.
+    // The wire keys results by OpSlot now, so the lookalike rides a REAL
+    // op slot (`x` is declared as a plain read) that carries NO grant
+    // expectation — only subscribe slots are grant-checked.
     const socket = new FakeSocket();
     const client = buildClient(socket);
     const db = client.db('app');
-    const batch = db.batch().add('a', subscribe([{ store: 'main', table: 'users' }]));
+    const batch = db.batch()
+      .add('a', subscribe([{ store: 'main', table: 'users' }]))
+      .add('x', Query.from('users'));
     const pending = db.runLive(batch);
     await Promise.resolve();
     const { rid } = lastRequest(socket);
     reply(socket, rid, numericBatchReply({
-      a: resultSlot(vectorValue('subresultvalue-grant-active')),
-      x: resultSlot({ entries: [{ key: 'sub', value: 7 }] }), // row data lookalike
+      '0': resultSlot(vectorValue('subresultvalue-grant-active')),
+      '1': resultSlot({ entries: [{ key: 'sub', value: 7 }] }), // row data lookalike
     }));
     const live = await pending;
     expect(live.subs.a?.subId).toBe(7);
     expect(live.subs.x).toBeUndefined();
-    // The lookalike is ordinary user DATA at a non-designated alias: it is
+    // The lookalike is ordinary user DATA at a non-grant slot: it is
     // projected to the user's own fields, never read as a grant.
     expect(live.response.results.x?.value).toEqual({ sub: 7 });
     await client.close();
@@ -421,8 +426,8 @@ describe('native numeric-only client (public ShamirClient path)', () => {
     await Promise.resolve();
     const { rid } = lastRequest(socket);
     reply(socket, rid, numericBatchReply({
-      a: resultSlot(vectorValue('subresultvalue-grant-active')),
-      n: resultSlot({ entries: [{ key: 'nested', value: 'data' }] }),
+      '0': resultSlot(vectorValue('subresultvalue-grant-active')),
+      '1': resultSlot({ entries: [{ key: 'nested', value: 'data' }] }),
     }));
     const live = await pending;
     expect(live.subs.a?.subId).toBe(7);
@@ -448,8 +453,8 @@ describe('native numeric-only client (public ShamirClient path)', () => {
     const ridUnsub = frames[1]?.requestId as number;
     expect(ridUnsub).not.toBe(ridSubscribe);
     // Reverse completion order: the unsubscribe echo FIRST.
-    reply(socket, ridUnsub, numericBatchReply({ u: resultSlot(vectorValue('subresultvalue-unsubscribe-seven')) }));
-    reply(socket, ridSubscribe, numericBatchReply({ a: resultSlot(vectorValue('subresultvalue-grant-active')) }));
+    reply(socket, ridUnsub, numericBatchReply({ '0': resultSlot(vectorValue('subresultvalue-unsubscribe-seven')) }));
+    reply(socket, ridSubscribe, numericBatchReply({ '0': resultSlot(vectorValue('subresultvalue-grant-active')) }));
     const [subscribed, unsubscribed] = await Promise.all([first, second]);
     expect(subscribed.results.a?.value).toEqual({ subscription_grant: true, sources_count: 1n, sub: 7 });
     expect(unsubscribed.results.u?.value).toEqual({ unsubscribe_grant: true, sub_id: 7 });
@@ -465,7 +470,7 @@ describe('native numeric-only client (public ShamirClient path)', () => {
     const pending = db.runLive(batch);
     await Promise.resolve();
     const { rid } = lastRequest(socket);
-    reply(socket, rid, numericBatchReply({ a: resultSlot(vectorValue('subresultvalue-grant-active')) }));
+    reply(socket, rid, numericBatchReply({ '0': resultSlot(vectorValue('subresultvalue-grant-active')) }));
     await expect(pending).rejects.toThrow(/does not match the executed op|mismatch/i);
     await client.close();
   });
@@ -488,7 +493,7 @@ describe('native numeric-only client (public ShamirClient path)', () => {
     const pending = client.execute('app', batch);
     await Promise.resolve();
     const { rid } = lastRequest(socket);
-    reply(socket, rid, numericBatchReply({ a: resultSlot(vectorValue('subresultvalue-grant-active')) }));
+    reply(socket, rid, numericBatchReply({ '0': resultSlot(vectorValue('subresultvalue-grant-active')) }));
     await pending;
     // toEqual prints ACTUAL (the batch after the send) and EXPECTED (the
     // pre-send snapshot) on failure.
@@ -537,30 +542,31 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
     return decodeDbRequest(lastRequest(socket).req) as Record<string, unknown>;
   }
 
-  /** Answer the first frame's rid with a granted numeric batch reply. */
-  function replyGranted(socket: FakeSocket, alias: string): void {
+  /** Answer the first frame's rid with a granted numeric batch reply.
+   * The harness only answers single-op bodies, so the grant rides slot 0. */
+  function replyGranted(socket: FakeSocket): void {
     reply(socket, lastRequest(socket).rid, numericBatchReply({
-      [alias]: resultSlot({ entries: [{ key: 'x', value: 1 }] }),
+      '0': resultSlot({ entries: [{ key: 'x', value: 1 }] }),
     }));
   }
 
-  /** The tagged op form of one alias in the DECODED numeric request. */
-  function decodedOp(request: Record<string, unknown>, alias: string): Record<string, unknown> {
+  /** The tagged op form of one slot in the DECODED numeric request. */
+  function decodedOp(request: Record<string, unknown>, slot: string): Record<string, unknown> {
     const batch = request.batch as { queries: Record<string, Record<string, unknown>> };
-    return batch.queries[alias]?.op as Record<string, unknown>;
+    return batch.queries[slot]?.op as Record<string, unknown>;
   }
 
   /** The rewritten QueryEntry of one alias from the dial's exported
    * request rewrite. `numericRequestForm` takes the DbRequest the public
    * path sends (`{op: 'execute', query_version, db, batch}` — see
    * client.execute), so the harness wraps the built batch the same way
-   * and reads `batch.queries[alias]` through the documented `unknown` hop. */
-  function formEntry(batch: object, alias: string): Record<string, unknown> {
+   * and reads `batch.queries[slot]` through the documented `unknown` hop. */
+  function formEntry(batch: object, slot: string): Record<string, unknown> {
     const request = { op: 'execute', query_version: 4, db: 'app', batch };
     const rewritten = numericRequestForm(request) as unknown as {
       batch: { queries: Record<string, Record<string, unknown>> };
     };
-    return (rewritten.batch.queries[alias] ?? {}) as Record<string, unknown>;
+    return (rewritten.batch.queries[slot] ?? {}) as Record<string, unknown>;
   }
 
   it('a_paginated_read_encodes_the_limit_offset_variant_beside_the_table_ref', async () => {
@@ -581,7 +587,7 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
       batch: {
         id: 1,
         queries: {
-          r: {
+          '0': {
             op: {
               variant: 'from',
               from: { repo: 'main', table: 'users' },
@@ -592,7 +598,7 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
       },
     });
     expect(hexOfBytes(req)).toBe(hexOfBytes(expected));
-    replyGranted(socket, 'r');
+    replyGranted(socket);
     await pending;
     await client.close();
   });
@@ -602,9 +608,9 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
     const client = buildClient(socket);
     const pending = client.execute('app', { id: 1, queries: { i: insert('users', [{ a: 1 }]) } });
     await Promise.resolve();
-    const op = decodedOp(sentRequest(socket), 'i') as { variant?: unknown };
+    const op = decodedOp(sentRequest(socket), '0') as { variant?: unknown };
     expect(op.variant).toBe('insert_into');
-    replyGranted(socket, 'i');
+    replyGranted(socket);
     await pending;
     await client.close();
   });
@@ -617,7 +623,7 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
     // shamir-types `src/types/value.rs` serialize: a map is string-keyed
     // entries, never a user field renamed).
     const opBuilder = update('users').set({ a: 2 }).where(where).build();
-    const entry = formEntry({ id: 1, queries: { u: opBuilder } }, 'u');
+    const entry = formEntry({ id: 1, queries: { u: opBuilder } }, '0');
     const op = entry.op as { variant?: unknown; update?: unknown; set?: unknown; where?: unknown };
     expect(op.variant).toBe('update'); // NOT 'set': update is the discriminator
     expect(op.update).toEqual({ repo: 'main', table: 'users' }); // the TableRef rewritten
@@ -630,16 +636,16 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
     const client = buildClient(socket);
     const pending = client.execute('app', { id: 1, queries: { s: upsert('users', 1, { a: 1 }) } });
     await Promise.resolve();
-    const op = decodedOp(sentRequest(socket), 's') as { variant?: unknown };
+    const op = decodedOp(sentRequest(socket), '0') as { variant?: unknown };
     expect(op.variant).toBe('set');
-    replyGranted(socket, 's');
+    replyGranted(socket);
     await pending;
     await client.close();
   });
 
   it('delete_discriminates_on_delete_from (direct form call)', () => {
     const where = filter.eq('a', 1);
-    const entry = formEntry({ id: 1, queries: { d: del('users', where) } }, 'd');
+    const entry = formEntry({ id: 1, queries: { d: del('users', where) } }, '0');
     const op = entry.op as { variant?: unknown; delete_from?: unknown; where?: unknown };
     expect(op.variant).toBe('delete_from');
     expect(op.delete_from).toEqual({ repo: 'main', table: 'users' }); // the TableRef rewritten
@@ -668,7 +674,7 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
       batch: {
         id: 1,
         queries: {
-          r: {
+          '0': {
             op: {
               variant: 'from',
               from: { repo: 'main', table: 'users' },
@@ -679,7 +685,7 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
       },
     });
     expect(hexOfBytes(req)).toBe(hexOfBytes(expected));
-    replyGranted(socket, 'r');
+    replyGranted(socket);
     await pending;
     await client.close();
   });
@@ -693,12 +699,12 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
     });
     await Promise.resolve();
     const request = sentRequest(socket);
-    const op = decodedOp(request, 'n') as { variant?: unknown; batch?: Record<string, unknown> };
+    const op = decodedOp(request, '0') as { variant?: unknown; batch?: Record<string, unknown> };
     expect(op.variant).toBe('batch');
     const nestedBatch = op.batch as { queries: Record<string, Record<string, unknown>> };
-    const innerOp = nestedBatch.queries.inner?.op as { variant?: unknown } | undefined;
+    const innerOp = nestedBatch.queries['0']?.op as { variant?: unknown } | undefined;
     expect(innerOp?.variant).toBe('from'); // the recursion retags the nested queries
-    replyGranted(socket, 'n');
+    replyGranted(socket);
     await pending;
     await client.close();
   });
@@ -744,7 +750,7 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
       batch: {
         id: 1,
         queries: {
-          i: {
+          '0': {
             op: {
               variant: 'insert_into',
               insert_into: { repo: 'main', table: 'users' },
@@ -760,7 +766,7 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
       },
     });
     expect(hexOfBytes(req)).toBe(hexOfBytes(expected));
-    replyGranted(socket, 'i');
+    replyGranted(socket);
     await pending;
     await client.close();
   });
@@ -789,7 +795,7 @@ describe('token WebSocket numeric-only client (public createTokenWsClient path)'
   it('every_token_request_uses_numeric_root_encoding_by_construction', async () => {
     const socket = new TokenWireSocket();
     socket.onRespond((rid) => {
-      socket.receive({ rid, res: numericBatchReply({ read: rowSlot([]) }) });
+      socket.receive({ rid, res: numericBatchReply({ '0': rowSlot([]) }) });
     });
     const client = await openTokenClient(socket);
     await client.executeWithTouch('app', Batch.create().add('read', { from: 'users' }).build());
@@ -797,7 +803,7 @@ describe('token WebSocket numeric-only client (public createTokenWsClient path)'
     const req = decodeDbRequest(outer.req) as Record<string, unknown>;
     expect(req.op).toBe('execute');
     const queries = (req.batch as { queries: Record<string, Record<string, unknown>> }).queries;
-    expect((queries.read?.op as { variant?: string }).variant).toBe('from');
+    expect((queries['0']?.op as { variant?: string }).variant).toBe('from');
     await client.close();
   });
 
@@ -816,11 +822,13 @@ describe('token WebSocket numeric-only client (public createTokenWsClient path)'
       // grant-slot body — a numeric grant union at an UNDESIGNATED alias
       // is refused by the generic carrier (the shared QueryValue adapter
       // denies the union's integer map keys).
-      const body = Object.prototype.hasOwnProperty.call(queries, '_unsub')
-        ? numericBatchReply({ _unsub: resultSlot(vectorValue('subresultvalue-unsubscribe-seven')) })
+      const isUnsubEcho = Object.values(queries).some((entry) =>
+        (entry as { op?: { variant?: string } } | undefined)?.op?.variant === 'unsubscribe');
+      const body = isUnsubEcho
+        ? numericBatchReply({ '0': resultSlot(vectorValue('subresultvalue-unsubscribe-seven')) })
         : numericBatchReply({
-          ok: resultSlot(vectorValue('subresultvalue-grant-active')),
-          cap: resultSlot(vectorValue('subresultvalue-grant-cap-refusal')),
+          '0': resultSlot(vectorValue('subresultvalue-grant-active')),
+          '1': resultSlot(vectorValue('subresultvalue-grant-cap-refusal')),
         });
       replies.push(body);
       socket.receive({ rid, res: body });
@@ -873,7 +881,7 @@ describe('token WebSocket numeric-only client (public createTokenWsClient path)'
   it('numeric_token_unsubscribe_echo_keeps_the_exact_u64_id', async () => {
     const socket = new TokenWireSocket();
     socket.onRespond((rid) => {
-      socket.receive({ rid, res: numericBatchReply({ bye: resultSlot(vectorValue('subresultvalue-unsubscribe-max')) }) });
+      socket.receive({ rid, res: numericBatchReply({ '0': resultSlot(vectorValue('subresultvalue-unsubscribe-max')) }) });
     });
     const client = await openTokenClient(socket);
     const db = client.db('app');

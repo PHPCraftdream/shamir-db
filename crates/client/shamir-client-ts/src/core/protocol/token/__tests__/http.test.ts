@@ -149,15 +149,15 @@ describe('token HTTP protocol', () => {
   it('accepts a valid nested batch response', async () => {
     const response = encodeDbResponse({ kind: 'batch', response: {
       id: 1,
-      results: { read: { records: [] } },
-      execution_plan: [['read']],
+      results: { '0': { records: [] } },
+      execution_plan: [['0']],
       execution_time_us: 42,
     } });
     const transport = new TokenHttpTransport(base, token, platformBody(200, response));
     await expect(transport.request({ op: 'ping' })).resolves.toEqual({ kind: 'batch', response: {
       id: 1,
-      results: { read: { records: [] } },
-      execution_plan: [['read']],
+      results: { '0': { records: [] } },
+      execution_plan: [['0']],
       execution_time_us: 42,
     } });
   });
