@@ -40,6 +40,9 @@ import type { ResumeOptions } from '../../types/index.js';
 import { CURRENT_QUERY_LANG_VERSION } from '../../protocol/scram.js';
 import type { Socket, Platform } from '../../support/platform.js';
 import { DictionaryCache } from '../../support/dictionary/dictionary-cache.js';
+import type {
+  DictionarySnapshot,
+} from '../../support/dictionary/dictionary-cache.js';
 import {
   executeWithDictionary,
   parseDictionaryReceipt,
@@ -48,6 +51,7 @@ import {
 } from '../../support/dictionary/dictionary-execute.js';
 import { WireWriter } from '../../support/wire-dict/primitives/writer.js';
 import type { BatchResponse } from '../../types/write/batch.js';
+import type { WireValue } from '../../types/write/write.js';
 
 // Track opened clients so afterEach can close them — otherwise the persistent
 // readLoop keeps the socket handle alive and vitest hangs on exit.
@@ -706,8 +710,22 @@ function idRow(id: bigint): Uint8Array {
   return writer.finish();
 }
 
-function batchOf(records: Uint8Array[]): BatchResponse {
-  return { id: 1, results: { r: { records } }, execution_plan: [], execution_time_us: 0 };
+/**
+ * Builds a one-result `BatchResponse` whose rows are the raw id-keyed
+ * msgpack BINs the de-intern path consumes. The declared `QueryResult`
+ * type is `Record<string, WireValue>[]`, but the runtime contract of the
+ * dictionary path admits `Uint8Array` rows (dictionary-records.ts decodes
+ * them); the parameter type names that runtime shape.
+ */
+function batchOf(
+  records: Array<Record<string, WireValue> | Uint8Array>,
+): BatchResponse {
+  return {
+    id: 1,
+    results: { r: { records: records as Record<string, WireValue>[] } },
+    execution_plan: [],
+    execution_time_us: 0,
+  };
 }
 
 describe('numeric dictionary execute path (FK1-D §4)', () => {
@@ -772,11 +790,12 @@ describe('numeric dictionary execute path (FK1-D §4)', () => {
     let dumps = 0;
     const transport = {
       touch: async () => { throw new Error('no touch expected'); },
-      dump: async () => {
+      dump: async (): Promise<DictionarySnapshot> => {
         dumps++;
+        const entries: [bigint, string][] = [[3n, 'delta']];
         return {
           database: 'app', repo: 'main', incarnation: incBytes(),
-          watermark: 4n, complete: true, entries: [[3n, 'delta']],
+          watermark: 4n, complete: true, entries,
         };
       },
     };
@@ -795,9 +814,9 @@ describe('numeric dictionary execute path (FK1-D §4)', () => {
     const cache = deliveredCache();
     const transport = {
       touch: async () => { throw new Error('no touch expected'); },
-      dump: async () => ({
+      dump: async (): Promise<DictionarySnapshot> => ({
         database: 'app', repo: 'main', incarnation: incBytes(),
-        watermark: 2n, complete: true, entries: [],
+        watermark: 2n, complete: true, entries: [] as [bigint, string][],
       }),
     };
     await expect(executeWithDictionary(

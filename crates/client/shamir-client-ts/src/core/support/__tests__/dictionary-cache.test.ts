@@ -82,7 +82,10 @@ describe('parseAuthDictionaries', () => {
       parseAuthDictionaries([{ 0: 'db', 1: 'r', 2: new Uint8Array(16), 3: 0, 4: true, 5: [[3, 'a'], [2, 'b']] }]),
     ).toThrow(/ascending/);
     expect(() =>
-      parseAuthDictionaries([{ 0: 'db', 1: 'r', 2: new Uint8Array(16), 3: 0, 4: true, 5: [[1, 'a'], [1, 'b']] }]),
+      // Ascending ids with a REPEATED NAME: isolates the bijection check
+      // (the duplicate-id input above already trips the ascending check
+      // first, matching the Rust SnapshotVisitor's check order).
+      parseAuthDictionaries([{ 0: 'db', 1: 'r', 2: new Uint8Array(16), 3: 0, 4: true, 5: [[1, 'a'], [2, 'a']] }]),
     ).toThrow(/bijection/);
   });
 });

@@ -310,18 +310,22 @@ export function prepareDictionaryRequest(
     }
     if (scopes.length > 0) preparedBatch['scopes'] = scopes;
   }
-  const ctx: BridgeContext = {};
   if (repos.size === 1) {
     const repo = [...repos][0] as string;
     if (cache.incarnationOf(db, repo) !== undefined) {
-      ctx.dictionary = new RepoDictionaryScope(cache, db, repo, (names) => {
-        // Fail closed: a spelling that stayed unresolved after the async
-        // pre-touch must never lower to a guess (FK1-D §2).
-        throw new DictionaryFieldError(names[0] as string);
-      });
+      // `BridgeContext.dictionary` is readonly by design: the context is
+      // built whole, never patched after construction.
+      const ctx: BridgeContext = {
+        dictionary: new RepoDictionaryScope(cache, db, repo, (names) => {
+          // Fail closed: a spelling that stayed unresolved after the async
+          // pre-touch must never lower to a guess (FK1-D §2).
+          throw new DictionaryFieldError(names[0] as string);
+        }),
+      };
+      return { request: { ...record, batch: preparedBatch }, ctx };
     }
   }
-  return { request: { ...record, batch: preparedBatch }, ctx };
+  return { request: { ...record, batch: preparedBatch }, ctx: {} };
 }
 
 // ── the orchestration ───────────────────────────────────────────────────────
