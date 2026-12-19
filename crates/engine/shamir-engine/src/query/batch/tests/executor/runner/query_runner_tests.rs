@@ -85,7 +85,8 @@ async fn test_query_runner_none_tx_insert_and_read() {
         db_name: "test",
         depth: 0,
         params: &empty_params,
-        scope: &ExecScope::from_duration(&BatchLimits::default(), std::time::Duration::MAX),
+        scope: &ExecScope::from_duration(&BatchLimits::default(), std::time::Duration::MAX)
+            .with_scopes(insert_req.scopes.clone()),
         pending_shape: None,
     };
     let result = runner
@@ -114,7 +115,8 @@ async fn test_query_runner_none_tx_insert_and_read() {
         db_name: "test",
         depth: 0,
         params: &empty_params2,
-        scope: &ExecScope::from_duration(&BatchLimits::default(), std::time::Duration::MAX),
+        scope: &ExecScope::from_duration(&BatchLimits::default(), std::time::Duration::MAX)
+            .with_scopes(read_req.scopes.clone()),
         pending_shape: None,
     };
     let result = runner
@@ -180,7 +182,8 @@ async fn insert_returning_local_rows_are_inserted_records() {
         db_name: "test",
         depth: 0,
         params: &empty_params,
-        scope: &ExecScope::from_duration(&BatchLimits::default(), std::time::Duration::MAX),
+        scope: &ExecScope::from_duration(&BatchLimits::default(), std::time::Duration::MAX)
+            .with_scopes(insert_req.scopes.clone()),
         pending_shape: None,
     };
     let result_id = runner

@@ -177,10 +177,20 @@ pub(crate) async fn respond_admin_payload<W: AsyncWriteExt + Unpin>(
     let bytes = rmp_serde::to_vec_named(&payload).expect("encode admin fixture payload");
     let reply = match op {
         SchemaMigrationAdminOp::ApplicationSchemaStatus(_) => {
-            TypedReplyDto::SchemaMigrationStatusResult(
-                rmp_serde::from_slice::<SchemaMigrationStatusResult>(&bytes)
-                    .expect("decode status fixture DTO"),
-            )
+            let mut status = rmp_serde::from_slice::<SchemaMigrationStatusResult>(&bytes)
+                .expect("decode status fixture DTO");
+            // Server-faithful evidence marker: the journal's free-form
+            // evidence prose has no typed slot on the numeric wire, so the
+            // server marks an in-doubt/failed unresolved event with the
+            // INTERNAL fault (see the engine's `status_value` encoder).
+            // The fixture's prose label selects only WHETHER the marker is
+            // present, mirroring `event.evidence.is_some()`.
+            if let Some(flight) = status.in_flight.as_mut() {
+                if matches!(flight.status.as_str(), "in_doubt" | "failed") {
+                    flight.in_doubt_reason = Some(WireFault::code(WireFaultCode::Internal));
+                }
+            }
+            TypedReplyDto::SchemaMigrationStatusResult(status)
         }
         SchemaMigrationAdminOp::ApplicationSchemaPlan(_) => {
             TypedReplyDto::SchemaMigrationPlanResult(
@@ -221,44 +231,11 @@ pub(crate) async fn respond_admin_payload<W: AsyncWriteExt + Unpin>(
     .await;
 }
 
-/// Send the named-body legacy response used only by old-server fixtures.
-pub(crate) async fn respond_named_admin_payload<W: AsyncWriteExt + Unpin>(
-    writer: &mut W,
-    rid: Option<u32>,
-    slot: OpSlot,
-    payload: QueryValue,
-) {
-    let mut results = shamir_collections::new_map();
-    results.insert(
-        slot,
-        QueryResult {
-            records: vec![QueryRecord::Direct(payload)],
-            ..QueryResult::default()
-        },
-    );
-    let response = DbResponse::Batch {
-        response: BatchResponse {
-            id: 0,
-            results,
-            execution_plan: Vec::new(),
-            edge_provenance: shamir_collections::new_map(),
-            execution_time_us: 0,
-            transaction: None,
-            interner_delta: shamir_collections::new_map(),
-        },
-    };
-    let payload = rmp_serde::to_vec_named(&response).expect("encode named DbResponse");
-    let envelope = shamir_connect::common::envelope::ResponseEnvelope::ok(rid, payload);
-    write_frame(writer, &envelope.to_msgpack().expect("encode envelope"))
-        .await
-        .expect("write response frame");
-}
-
 // ── Status fixtures: mirror the server's `status_value` encoder exactly ──
 // (head plus the R1c step 3a additive top-level `fence_generation` and the
 // whole `applied` prefix, optional unresolved event, `Bin` checksums,
-// snake_case codes, additive `in_flight.in_doubt_reason`, optional typed
-// `error` code). Old-server fixtures omit BOTH new keys verbatim.
+// snake_case codes, typed `in_flight` INTERNAL evidence marker, optional
+// typed `error` code).
 
 fn target_value() -> QueryValue {
     let mut map = shamir_collections::new_map();
@@ -397,12 +374,6 @@ pub(crate) fn head_value(head_id: &str, head_ordinal: u64, checksum: [u8; 32]) -
     )
 }
 
-/// The explicit OLD-server populated head: all legacy fields, BOTH new
-/// keys absent — the compatibility fixture.
-pub(crate) fn old_head_value(head_id: &str, head_ordinal: u64, checksum: [u8; 32]) -> QueryValue {
-    status_value(Some(head_id), head_ordinal, Some(checksum), "valid", None)
-}
-
 /// Attach the typed `error` code record to a status payload (the stable
 /// §5.3 code string the handler echoes, e.g. `schema_migration_in_doubt`).
 pub(crate) fn with_error(mut status: QueryValue, code: &str) -> QueryValue {
@@ -423,15 +394,18 @@ pub(crate) fn with_in_flight(mut status: QueryValue, flight: QueryValue) -> Quer
 }
 
 /// The additive unresolved-event map: id, ordinal, optional operation
-/// index, fence generation, status and (for in-doubt/failed events) the
-/// server's `in_doubt_reason` — exactly the fields the handler emits.
+/// index, fence generation and status — exactly the fields the handler
+/// emits. The `in_doubt_reason` argument is the fixture's journal-evidence
+/// prose label ONLY: the numeric wire has no prose slot for it, and
+/// `respond_admin_payload` stamps the typed INTERNAL fault marker exactly
+/// where the server does, so no string member is inserted here.
 pub(crate) fn in_flight_value(
     migration_id: &str,
     ordinal: u64,
     operation_index: Option<u32>,
     fence_generation: u64,
     status: &str,
-    in_doubt_reason: Option<&str>,
+    _in_doubt_reason: Option<&str>,
 ) -> QueryValue {
     let mut map = shamir_collections::new_map();
     map.insert(
@@ -450,12 +424,6 @@ pub(crate) fn in_flight_value(
         QueryValue::Int(fence_generation as i64),
     );
     map.insert(String::from("status"), QueryValue::Str(status.into()));
-    if let Some(reason) = in_doubt_reason {
-        map.insert(
-            String::from("in_doubt_reason"),
-            QueryValue::Str(reason.into()),
-        );
-    }
     QueryValue::Map(map)
 }
 
@@ -499,7 +467,12 @@ pub(crate) fn plan_result_value(
     planned.insert(String::from("operation_index"), QueryValue::Int(0));
     planned.insert(
         String::from("operation_kind"),
-        QueryValue::Str(String::from("create_index")),
+        // Numeric wire: the operation kind travels as its stable FK1 §A.11
+        // unsigned code, never the snake_case label.
+        QueryValue::Int(
+            shamir_query_types::admin::types::schema_migration::SchemaMigrationOperationKind::CreateIndex
+                as i64,
+        ),
     );
     planned.insert(String::from("target"), QueryValue::Str(String::from("t")));
     let mut value = shamir_collections::new_map();
@@ -569,25 +542,17 @@ pub(crate) fn migration_set(ids: &[&str]) -> ApplicationMigrationSet {
     .expect("contiguous one-based ordinals with unique ids validate")
 }
 
-/// Spawn the client half on a fresh framed duplex; the caller scripts the
-/// peer halves.
+/// Spawn the client half on a fresh framed duplex (the numeric wire body
+/// codec is the only surface); the caller scripts the peer halves.
 pub(crate) fn client_on(
     reader: impl tokio::io::AsyncRead + Unpin + Send + 'static,
     writer: impl tokio::io::AsyncWrite + Unpin + Send + 'static,
-) -> Client {
-    client_on_codec(reader, writer, BodyCodec::Numeric)
-}
-
-pub(crate) fn client_on_codec(
-    reader: impl tokio::io::AsyncRead + Unpin + Send + 'static,
-    writer: impl tokio::io::AsyncWrite + Unpin + Send + 'static,
-    codec: BodyCodec,
 ) -> Client {
     Client::for_test_with_auth_and_codec(
         reader,
         writer,
         LifecycleHooks::default(),
         crate::client::AuthKind::Scram,
-        codec,
+        BodyCodec::Numeric,
     )
 }

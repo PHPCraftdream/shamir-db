@@ -293,7 +293,10 @@ async fn rust_migration_resolver_reports_in_doubt_with_reason_for_matching_in_fl
         resolution,
         UnknownApplyResolution::InDoubt {
             operation_index: Some(1),
-            reason: Some(String::from("durability flush rejected")),
+            // The numeric wire carries the journal evidence as the typed
+            // INTERNAL fault marker (the server's encoder); the client
+            // renders the stable §15 code label.
+            reason: Some(String::from("internal")),
             journal_status: "in_doubt".into(),
             fence_generation: 3,
         },

@@ -14,10 +14,11 @@ use crate::schema_migration::{MigrationError, MigrationStatus, PrefixCoverage};
 
 use super::harness::{
     body, bound, client_on, empty_journal_value, head_value, in_flight_value, is_status,
-    migration_set, populated_status_value, read_request, respond_admin_payload, respond_db_error,
-    respond_old_server_decoder_refusal, single_admin_op, with_in_flight, DB,
+    migration_set, populated_status_value, read_request, respond, respond_admin_payload,
+    respond_db_error, respond_old_server_decoder_refusal, single_admin_op, with_in_flight, DB,
 };
 use shamir_query_types::admin::types::schema_migration::SchemaMigrationAdminOp;
+use shamir_query_types::wire::DbResponse;
 
 /// The status fixture chain every refusal scenario answers with. After
 /// the answer the peer drops nothing but probes its read half for EOF:
@@ -499,13 +500,15 @@ async fn rust_migration_distinct_typed_fault_codes_render_distinctly() {
     bound(peer).await.expect("peer task");
 }
 
-/// A post-apply `result_too_large` replacement response (the server can
-/// replace an ALREADY-EXECUTED final response with this error) leaves the
-/// apply outcome UNKNOWN: typed UNKNOWN carrying the intact error display,
-/// and the peer's drained buffer proves NO replay was ever sent.
+/// A post-apply REPLACED final response (the server can swap in a
+/// non-definitive frame for an ALREADY-EXECUTED batch) leaves the apply
+/// outcome UNKNOWN: typed UNKNOWN carrying the intact refusal display, and
+/// the peer's drained buffer proves NO replay was ever sent. The numeric
+/// wire has no `result_too_large` fault code, so the replacement is modeled
+/// server-faithfully as a non-batch frame swap (a Pong) — still never a
+/// typed per-op rejection, hence never definitive.
 #[tokio::test]
 async fn rust_migration_result_too_large_after_apply_is_unknown_outcome_without_replay() {
-    use shamir_query_types::wire::WireFaultCode;
     let set = migration_set(&["mig_items"]);
     let checksums: Vec<[u8; 32]> = set.checksums().to_vec();
     let target = super::harness::target();
@@ -530,7 +533,7 @@ async fn rust_migration_result_too_large_after_apply_is_unknown_outcome_without_
             op,
             SchemaMigrationAdminOp::ApplyApplicationSchemaMigration(_)
         ));
-        respond_db_error(&mut server_writer, rid, WireFaultCode::Internal).await;
+        respond(&mut server_writer, rid, DbResponse::Pong).await;
         server_writer
             .shutdown()
             .await
@@ -550,8 +553,8 @@ async fn rust_migration_result_too_large_after_apply_is_unknown_outcome_without_
     assert_eq!(attempt.ordinal(), 1);
     assert_eq!(attempt.checksum(), checksums[0]);
     assert!(
-        detail.contains("result_too_large"),
-        "intact error display: {detail}"
+        detail.contains("expected Batch response"),
+        "intact refusal display: {detail}"
     );
     drop(client);
     let mut server_reader = bound(peer).await.expect("peer task");
