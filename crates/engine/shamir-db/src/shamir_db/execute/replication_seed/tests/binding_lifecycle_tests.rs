@@ -69,7 +69,10 @@ pub(super) async fn seed_row(shamir: &ShamirDb, repo: &str) {
 
 /// Plain SELECT against `{db}/{repo}.users`, returning the served row as a
 /// named `QueryValue` map: numeric wire rows are ID-keyed `Full` DVal maps,
-/// lowered through the fixture dictionary.
+/// lowered through the fixture dictionary. An empty result set is served as
+/// `Null` (e.g. an unseeded repo's empty `users` table serves zero rows and
+/// that is correct); row-level assertions still require the actual seeded
+/// row, so they stay strict.
 async fn read_users(shamir: &ShamirDb, db: &str, repo: &str) -> Result<QueryValue, BatchError> {
     let mut b = Batch::new();
     b.id(9);
@@ -83,7 +86,11 @@ async fn read_users(shamir: &ShamirDb, db: &str, repo: &str) -> Result<QueryValu
     let resp = shamir
         .execute(db, &b.to_request_via_msgpack().unwrap())
         .await?;
-    let rec = &resp.results[&OpSlot(0)].records[0];
+    let Some(rec) = resp.results[&OpSlot(0)].records.first() else {
+        // Zero rows: e.g. an unseeded repo's empty `users` table serves zero
+        // rows and that is correct.
+        return Ok(QueryValue::Null);
+    };
     Ok(dict_scope::served_row(rec, &*rs.resolver, &["name", "age"]))
 }
 

@@ -21,7 +21,7 @@ use shamir_query_types::admin::{ReplDirection, ReplMode};
 use shamir_query_types::batch::{BatchError, BatchResponse};
 use shamir_query_types::read::OpSlot;
 
-use crate::shamir_db::dict_scope::field_scope;
+use crate::shamir_db::dict_scope::{field_scope, field_scope_peek};
 
 /// In-memory ShamirDb with db "testdb", repos "main" + "side" (each with a
 /// "users" table).
@@ -59,7 +59,9 @@ async fn seed_row(shamir: &ShamirDb) {
 async fn read_users(shamir: &ShamirDb, repo: &str) -> Result<BatchResponse, BatchError> {
     let mut b = Batch::new();
     b.id(9);
-    let rs = field_scope(shamir, "testdb", repo, &["name", "age"]).await;
+    // Peek, don't touch: a replacement seed installs fresh staging over this
+    // repo and `SeedImageWriter::begin` refuses a non-empty interner.
+    let rs = field_scope_peek(shamir, "testdb", repo, &["name", "age"]).await;
     b.scopes([rs.scope]);
     let q = Query::with_repo(repo, "users").with_scope(rs.resolver);
     b.query("r", q.unwrap_build());

@@ -15,7 +15,7 @@ use shamir_query_types::batch::BatchError;
 use shamir_query_types::read::OpSlot;
 
 use crate::shamir_db::dict_scope;
-use crate::shamir_db::dict_scope::field_scope;
+use crate::shamir_db::dict_scope::{field_scope, field_scope_peek};
 
 use crate::engine::repo::repo_types::BoxRepoFactory;
 use crate::engine::repo::RepoConfig;
@@ -96,11 +96,17 @@ async fn seed_row(shamir: &ShamirDb, db: &str, repo: &str, name: &str) {
 
 /// Plain SELECT against `{db}/{repo}.users`, returning the served row as a
 /// named `QueryValue` map: numeric wire rows are ID-keyed `Full` DVal maps,
-/// lowered through the fixture dictionary.
+/// lowered through the fixture dictionary. An empty result set (zero records)
+/// is served as `Null` — an empty table legitimately serves zero rows.
 async fn read_users(db_handle: &ShamirDb, db: &str, repo: &str) -> Result<QueryValue, BatchError> {
     let mut b = Batch::new();
     b.id(9);
-    let rs = field_scope(db_handle, db, repo, &["name", "age"]).await;
+    // Peek, don't touch: this helper must not touch the destination repo's
+    // interner — this file's reseed fixtures install a fresh staging image
+    // over `testdb/main` and `SeedImageWriter::begin` refuses a non-empty
+    // interner. Peek returns the real ids once the seed has registered the
+    // names, so post-reseed decoding is unchanged.
+    let rs = field_scope_peek(db_handle, db, repo, &["name", "age"]).await;
     b.scopes([rs.scope]);
     b.try_query(
         "r",
@@ -113,7 +119,11 @@ async fn read_users(db_handle: &ShamirDb, db: &str, repo: &str) -> Result<QueryV
             &b.to_request_via_msgpack().expect("batch request encoding"),
         )
         .await?;
-    let rec = &resp.results[&OpSlot(0)].records[0];
+    let Some(rec) = resp.results[&OpSlot(0)].records.first() else {
+        // The op served no records: an empty table legitimately serves zero
+        // rows.
+        return Ok(QueryValue::Null);
+    };
     Ok(dict_scope::served_row(rec, &*rs.resolver, &["name", "age"]))
 }
 
