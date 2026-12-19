@@ -63,8 +63,11 @@ function executeRoot(batch: object): Record<string, unknown> {
 
 /** Encode one lowered BatchOp payload with the wire dictionary adapters. */
 function encodeInsertOp(lowered: Record<string, unknown>): Uint8Array {
+  // The lowered BatchOp entry carries its `variant` discriminator; the
+  // InsertOp slice type is the payload without it.
+  const { variant: _variant, ...payload } = lowered;
   const writer = new WireWriter();
-  sliceCodec().write(writer, 'InsertOp', lowered, 64);
+  sliceCodec().write(writer, 'InsertOp', payload, 64);
   return writer.finish();
 }
 
@@ -83,7 +86,8 @@ describe('bridge: INSERT lowering through the dictionary', () => {
     expect(op['values']).toBeUndefined();
     const rows = op['records_idmsgpack'] as Uint8Array[];
     expect(rows).toHaveLength(1);
-    expect(hexOfBytes(rows[0] as Uint8Array)).toBe('81c401010107');
+    // Row BIN of the Rust vector `insertop-records-idmsgpack`: {bin1(1): 7}.
+    expect(hexOfBytes(rows[0] as Uint8Array)).toBe('81c4010107');
     // The whole lowered op re-encodes to the Rust vector's exact bytes.
     expect(hexOfBytes(encodeInsertOp(op))).toBe(GOLDEN_INSERT_OP_HEX);
   });
@@ -206,7 +210,7 @@ describe('bridge: INSERT lowering through the dictionary', () => {
     const lowered = lowerDbRequest(
       executeRoot({
         id: 1,
-        queries: { i: { insert_into: 'users', values: [{ created_at: { $fn: { variant: 'FnCall', call: 'NOW' } } }] } },
+        queries: { i: { insert_into: 'users', values: [{ created_at: { $fn: 'NOW' } }] } },
       }),
       { dictionary: scope as unknown as BridgeDictionary },
     ) as { batch: { queries: Record<string, { op: Record<string, unknown> }> } };
@@ -224,7 +228,11 @@ describe('bridge: INSERT lowering through the dictionary', () => {
     expect(row.length).toBeGreaterThan(frame.length + 4);
     expect(row.subarray(row.length - frame.length)).toEqual(frame);
     expect(row[row.length - frame.length - 1]).toBe(1); // ext type 1
-    const headerStart = row.length - frame.length - 2;
+    // Canonical shortest ext header: fixext (marker, type) for 1/2/4/8/16
+    // bytes, else ext8 (c7, len, type) up to 255 bytes, else ext16 (c8, len16, type).
+    const fixed = [1, 2, 4, 8, 16].includes(frame.length);
+    const headerSize = fixed ? 2 : frame.length <= 0xff ? 3 : 4;
+    const headerStart = row.length - frame.length - headerSize;
     expect([0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xc7, 0xc8, 0xc9]).toContain(row[headerStart]);
   });
 });
