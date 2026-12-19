@@ -23,7 +23,7 @@
       "name": "unique",
       "input": { "name": "idx_unique", "table": "users", "fields": [["email"]], "unique": true },
       "expect": "accept",
-      "wire_hex": "810f8600aa6964785f756e6971756501a57573657273029191cf123467b419acbc0703c204c205a46d61696e"
+      "wire_hex": "810f8600aa6964785f756e6971756501a57573657273029191cf123467b419acbc0703c304c205a46d61696e"
     },
     {
       "name": "sorted_include",
@@ -47,13 +47,13 @@
       "name": "vector",
       "input": { "name": "idx_vector", "table": "docs", "fields": [["embedding"]], "index_type": "vector", "vector_dim": 384, "vector_metric": "cosine" },
       "expect": "accept",
-      "wire_hex": "810f8900aa6964785f766563746f7201a4646f6373029191cf4a48353ad6107ed203c204c205a46d61696e06a676563746f720bcd01800ca6636f73696e65"
+      "wire_hex": "810f8900aa6964785f766563746f7201a4646f6373029191cf4a48353ad6107ed203c204c205a46d61696e06a6766563746f720bcd01800ca6636f73696e65"
     },
     {
       "name": "vector_sq8",
       "input": { "name": "idx_vec_sq8", "table": "docs", "fields": [["embedding"]], "index_type": "vector", "vector_dim": 256, "vector_metric": "cosine", "vector_quantization": "sq8" },
       "expect": "accept",
-      "wire_hex": "810f8a00ab6964785f7665635f73713801a4646f6373029191cf4a48353ad6107ed203c204c205a46d61696e06a676563746f720bcd01000ca6636f73696e650da3737138"
+      "wire_hex": "810f8a00ab6964785f7665635f73713801a4646f6373029191cf4a48353ad6107ed203c204c205a46d61696e06a6766563746f720bcd01000ca6636f73696e650da3737138"
     },
     {
       "name": "fts_with_language",
@@ -71,7 +71,7 @@
       "name": "vector_dim_one_accepted",
       "input": { "name": "idx_vec_min", "table": "docs", "fields": [["embedding"]], "index_type": "vector", "vector_dim": 1 },
       "expect": "accept",
-      "wire_hex": "810f8800ab6964785f7665635f6d696e01a4646f6373029191cf4a48353ad6107ed203c204c205a46d61696e06a676563746f720b01"
+      "wire_hex": "810f8800ab6964785f7665635f6d696e01a4646f6373029191cf4a48353ad6107ed203c204c205a46d61696e06a6766563746f720b01"
     },
     {
       "name": "unique_and_sorted_rejected",
