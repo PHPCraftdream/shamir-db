@@ -2086,7 +2086,7 @@
     "family": "TypedReplyDto",
     "type": "TypedReplyDto",
     "kind": "accept",
-    "hex": "811282000137018400a17401a17202900301"
+    "hex": "8112820037018400a17401a17202900301"
   },
   {
     "name": "typed-reply-list-indexes-receipt",
@@ -2121,7 +2121,7 @@
     "family": "TypedReplyDto",
     "type": "TypedReplyDto",
     "kind": "accept",
-    "hex": "8112820036018500a5757365727301a46d61696e02c30304c3"
+    "hex": "8112820036018500a5757365727301a46d61696e02c3030404c3"
   },
   {
     "name": "typed-reply-schema-named-ddl-refused",
@@ -3760,7 +3760,7 @@
     "family": "SubscriptionSource",
     "type": "SubscriptionSource",
     "kind": "accept",
-    "hex": "8300a575736572730200048100820091a178018105a179"
+    "hex": "8300a5757365727302000481008200911101018105a179"
   },
   {
     "name": "delete-op-select-present-version-skipped",
@@ -4815,7 +4815,7 @@
   {"name": "queryrecord-result-scalar-absent-id", "family": "QueryRecord", "type": "QueryRecord", "kind": "accept", "hex": "8118810007"},
   {"name": "queryrecord-result-scalar-present-id", "family": "QueryRecord", "type": "QueryRecord", "kind": "accept", "hex": "811882000701b031313131313131313131313131313131"},
   {"name": "queryrecord-result-nested-reflective-key", "family": "QueryRecord", "type": "QueryRecord", "kind": "accept", "hex": "8118810091c70302920101"},
-  {"name": "queryrecord-result-binary-scalar", "family": "QueryRecord", "type": "QueryRecord", "kind": "accept", "hex": "8118810004c4020102"},
+  {"name": "queryrecord-result-binary-scalar", "family": "QueryRecord", "type": "QueryRecord", "kind": "accept", "hex": "81188100c4020102"},
   {"name": "queryrecord-reject-full-unknown-member", "family": "QueryRecord", "type": "QueryRecord", "kind": "reject", "error": "decode", "hex": "8116820000c40481c4010102c0"},
   {"name": "queryrecord-reject-full-duplicate-member", "family": "QueryRecord", "type": "QueryRecord", "kind": "reject", "error": "decode", "hex": "8116820000c40481c4010100c40481c40101"},
   {"name": "queryrecord-reject-full-named-slot", "family": "QueryRecord", "type": "QueryRecord", "kind": "reject", "error": "decode", "hex": "81168100c40481a17801"},
@@ -4833,7 +4833,7 @@
   {"name": "queryrecord-reject-raw-outer-bin", "family": "QueryRecord", "type": "QueryRecord", "kind": "reject", "error": "decode", "hex": "c40100"},
   {"name": "queryrecord-reject-direct-trailing", "family": "QueryRecord", "type": "QueryRecord", "kind": "reject", "error": "decode", "hex": "0707"},
   {"name": "queryrecord-reject-duplicate-outer-entry", "family": "QueryRecord", "type": "QueryRecord", "kind": "reject", "error": "decode", "hex": "8216801680"},
-  {"name": "queryrecord-reject-full-bin-trailing", "family": "QueryRecord", "type": "QueryRecord", "kind": "reject", "error": "decode", "hex": "81168100c40581c40101c0"},
+  {"name": "queryrecord-reject-full-bin-trailing", "family": "QueryRecord", "type": "QueryRecord", "kind": "reject", "error": "decode", "hex": "81168100c40481c40101c0"},
   {"name": "queryrecord-reject-full-bin-non-map", "family": "QueryRecord", "type": "QueryRecord", "kind": "reject", "error": "decode", "hex": "81168100c40101"},
   {"name": "queryrecord-reject-result-map", "family": "QueryRecord", "type": "QueryRecord", "kind": "reject", "error": "decode", "hex": "81188100810007"},
   {"name": "queryrecord-reject-projection-scalar", "family": "QueryRecord", "type": "QueryRecord", "kind": "reject", "error": "decode", "hex": "8117810007"},
@@ -4854,14 +4854,14 @@
     "family": "SubscriptionResultValue",
     "type": "SubscriptionResultValue",
     "kind": "accept",
-    "hex": "81098300c30101cfffffffffffffffff0207"
+    "hex": "81098300c301cfffffffffffffffff0207"
   },
   {
     "name": "subresultvalue-grant-cap-refusal-max-count",
     "family": "SubscriptionResultValue",
     "type": "SubscriptionResultValue",
     "kind": "accept",
-    "hex": "81098300c30101cfffffffffffffffff0381000a"
+    "hex": "81098300c301cfffffffffffffffff0381000a"
   },
   {"name": "subresultvalue-unsubscribe-seven","family": "SubscriptionResultValue","type": "SubscriptionResultValue","kind": "accept","hex": "810a8200c30107"},
   {"name": "subresultvalue-unsubscribe-max","family": "SubscriptionResultValue","type": "SubscriptionResultValue","kind": "accept","hex": "810a8200c301cfffffffffffffffff"},
@@ -4878,14 +4878,14 @@
     "family": "SubscribeGrant",
     "type": "SubscribeGrant",
     "kind": "accept",
-    "hex": "8300c30101cfffffffffffffffff0207"
+    "hex": "8300c301cfffffffffffffffff0207"
   },
   {
     "name": "subscribe-grant-refusal-max-count",
     "family": "SubscribeGrant",
     "type": "SubscribeGrant",
     "kind": "accept",
-    "hex": "8300c30101cfffffffffffffffff0381000a"
+    "hex": "8300c301cfffffffffffffffff0381000a"
   },
   {"name": "subscribe-grant-active","family": "SubscribeGrant","type": "SubscribeGrant","kind": "accept","hex": "8300c301010207"},
   {
@@ -4931,28 +4931,28 @@
     "family": "SubscriptionData",
     "type": "SubscriptionData",
     "kind": "accept",
-    "hex": "81018500a57573657273010102a16b030900"
+    "hex": "81018500a57573657273010102a16b03090400"
   },
   {
     "name": "subdata-snapshot-records",
     "family": "SubscriptionData",
     "type": "SubscriptionData",
     "kind": "accept",
-    "hex": "81008600a57573657273010002a16b0381a35f6964a16b040000"
+    "hex": "81008600a57573657273010002a16b0381c40101a16b04000500"
   },
   {
     "name": "subdata-snapshot-keys",
     "family": "SubscriptionData",
     "type": "SubscriptionData",
     "kind": "accept",
-    "hex": "81018500a57573657273010002a16b030000"
+    "hex": "81018500a57573657273010002a16b03000400"
   },
   {
     "name": "subdata-live-records-source-ordinal-two",
     "family": "SubscriptionData",
     "type": "SubscriptionData",
     "kind": "accept",
-    "hex": "81008600a57573657273010002a16b032a040702"
+    "hex": "81008600a57573657273010002a16b032a04070502"
   },
   {
     "name": "subdata-record-source-ordinal-required",
@@ -4967,7 +4967,7 @@
     "family": "SubscriptionData",
     "type": "SubscriptionData",
     "kind": "accept",
-    "hex": "81018500a57573657273010102a16b030902"
+    "hex": "81018500a57573657273010102a16b03090402"
   },
   {"name": "subdata-reactive-success-minimal","family": "SubscriptionData","type": "SubscriptionData","kind": "accept","hex": "8102840007018002900405"},
   {
@@ -4989,7 +4989,7 @@
     "family": "SubscriptionKeyRecord",
     "type": "SubscriptionKeyRecord",
     "kind": "accept",
-    "hex": "8500a57573657273010102a16b030900"
+    "hex": "8500a57573657273010102a16b03090400"
   },
   {
     "name": "reactiveerror-x",

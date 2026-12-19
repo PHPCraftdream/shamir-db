@@ -237,7 +237,11 @@ function readBatchBody(
   return checked;
 }
 
-/** The `results` string-keyed map with slot-qualified grant leaves. */
+/**
+ * The `results` map with slot-qualified grant leaves. The wire keys are the
+ * NUMERIC `OpSlot`s (no string slot keys on the numeric wire); the decimal
+ * slot string is the key the demux maps back to the public aliases.
+ */
 function readResultsMap(
   reader: StrictReader,
   expectations: ReadonlyMap<string, GrantExpectation>,
@@ -245,7 +249,8 @@ function readResultsMap(
 ): void {
   const count = reader.readMapHeader();
   for (let i = 0; i < count; i += 1) {
-    const alias = reader.readStr();
+    const slot = reader.readU64();
+    const alias = String(slot);
     const expectation = expectations.get(alias);
     if (expectation !== undefined) {
       checked.set(alias, readGrantResultSlot(reader, expectation));

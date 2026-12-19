@@ -71,14 +71,17 @@ function bytesOfValue(value: WireValue): Uint8Array {
 }
 
 /**
- * Numeric BatchResponse body: id 7, results `{s: grantSlot}`, plan [],
- * time 5. Fields 3/5/6 are the skipped holes of the Rust goldens.
+ * Numeric BatchResponse body: id 7, results `{0: grantSlot}` (results are
+ * keyed by NUMERIC OpSlots — the demux maps slots back to public aliases),
+ * plan [], time 5. Fields 3/5/6 are the skipped holes of the Rust goldens.
  */
+const GRANT_SLOT = 0;
+
 function batchBodyWithGrantSlot(value: WireValue): WireValue {
   return {
     entries: [
       { key: 0, value: 7 },
-      { key: 1, value: { entries: [{ key: 's', value: grantSlotValue(value) }] } },
+      { key: 1, value: { entries: [{ key: GRANT_SLOT, value: grantSlotValue(value) }] } },
       { key: 2, value: [] },
       { key: 4, value: 5 },
     ],
@@ -183,9 +186,9 @@ describe('grant slot reader (context_tests.rs)', () => {
 describe('numeric DB root with designated grant slots (wrapper {3: {0: body}})', () => {
   it('decodes the full wrapped root and returns only the checked grants', () => {
     const root = dbRoot(batchBodyWithGrantSlot(vectorValue('subresultvalue-grant-active')));
-    const checked = decodeBatchGrantRoot(root, new Map([['s', { type: 'subscribe', sourcesCount: 1 }]]));
-    expect(checked.get('s')).toBeDefined();
-    const grant = checked.get('s');
+    const checked = decodeBatchGrantRoot(root, new Map([['0', { type: 'subscribe', sourcesCount: 1 }]]));
+    expect(checked.get('0')).toBeDefined();
+    const grant = checked.get('0');
     if (grant?.kind === 'subscribe') {
       expect(grant.sub).toBe(7);
     }
@@ -194,21 +197,21 @@ describe('numeric DB root with designated grant slots (wrapper {3: {0: body}})',
   it('refuses a count mismatch at the DB-root boundary', () => {
     const root = dbRoot(batchBodyWithGrantSlot(vectorValue('subresultvalue-grant-active')));
     expect(() =>
-      decodeBatchGrantRoot(root, new Map([['s', { type: 'subscribe', sourcesCount: 3 }]])),
+      decodeBatchGrantRoot(root, new Map([['0', { type: 'subscribe', sourcesCount: 3 }]])),
     ).toThrow();
   });
 
   it('refuses the bare batch without the field-0 wrapper', () => {
     const root = bareBatchRoot(batchBodyWithGrantSlot(vectorValue('subresultvalue-grant-active')));
     expect(() =>
-      decodeBatchGrantRoot(root, new Map([['s', { type: 'subscribe', sourcesCount: 1 }]])),
+      decodeBatchGrantRoot(root, new Map([['0', { type: 'subscribe', sourcesCount: 1 }]])),
     ).toThrow(/wrapper/i);
   });
 
   it('refuses an absent (scalar) wrapper payload', () => {
     // `{3: 7}`: the scalar sits where the field-0 wrapper map belongs.
     expect(() =>
-      decodeBatchGrantRoot(bareBatchRoot(7), new Map([['s', { type: 'subscribe' }]])),
+      decodeBatchGrantRoot(bareBatchRoot(7), new Map([['0', { type: 'subscribe' }]])),
     ).toThrow(/wrapper/i);
   });
 
@@ -236,32 +239,34 @@ describe('numeric DB root with designated grant slots (wrapper {3: {0: body}})',
 describe('BatchResponse adapter hook (c4l) — the demux receive path', () => {
   it('a designated alias decodes its value slot through the grant reader', () => {
     const body = bytesOfValue(batchBodyWithGrantSlot(vectorValue('subresultvalue-grant-active')));
-    bindBatchGrantSlots(new Map([['s', { type: 'subscribe', sourcesCount: 1 }]]));
+    bindBatchGrantSlots(new Map([[String(GRANT_SLOT), { type: 'subscribe', sourcesCount: 1 }]]));
     try {
       const reader = new StrictReader(body);
       const decoded = BATCH_RESPONSE_ADAPTER.read(reader, 16) as { results: Record<string, unknown> };
-      const slot = decoded.results['s'] as { kind?: string } | undefined;
+      const slot = decoded.results['0'] as { kind?: string } | undefined;
       expect(slot?.kind).toBe('subscribe');
       reader.finish();
     } finally {
       clearBatchGrantSlots();
     }
     expect(boundBatchGrantSlots().size).toBe(0);
-    // Without the binding the NUMERIC slot takes the generic carrier path,
-    // which REFUSES it: the QueryResult members are integer-keyed, and a
-    // Direct `QueryValue` map denies integer map keys (typed `decode`) —
-    // the numeric grant-slot grammar is the bound hook's business only.
-    const reader = new StrictReader(body);
-    expect(() => BATCH_RESPONSE_ADAPTER.read(reader, 16)).toThrowError(
-      expect.objectContaining({ name: 'WireStrictError' }),
-    );
+    // Without the binding the value slot rides the generic path: the
+    // QueryResult `value` member IS a `QueryValue` (integer-keyed maps
+    // decode as plain data), so the raw grant union decodes uninterpreted —
+    // the grant grammar is the bound hook's business only.
+    const unbound = BATCH_RESPONSE_ADAPTER.read(new StrictReader(body), 16) as { results: Record<string, unknown> };
+    expect(Object.keys(unbound.results)).toEqual(['0']);
   });
 
   it('an unbound lookalike slot stays on the generic path (no format bleed)', () => {
-    const body = bytesOfValue(batchBodyWithGrantSlot(new StrictReader(hex(LOOKALIKE_HEX)).readValue()));
+    // A plain QueryValue at the value slot rides the generic QueryResult
+    // path when unbound and is refused by the grant reader when the slot is
+    // bound (the union tag is not 9/10). The old `{"sub":7}` lookalike is
+    // not a QueryResult at all — Rust refuses it on BOTH paths.
+    const body = bytesOfValue(batchBodyWithGrantSlot(7));
     const reader = new StrictReader(body);
     expect(() => BATCH_RESPONSE_ADAPTER.read(reader, 16)).not.toThrow();
-    bindBatchGrantSlots(new Map([['s', { type: 'subscribe' }]]));
+    bindBatchGrantSlots(new Map([[String(GRANT_SLOT), { type: 'subscribe' }]]));
     try {
       expect(() => BATCH_RESPONSE_ADAPTER.read(new StrictReader(body), 16)).toThrow();
     } finally {
