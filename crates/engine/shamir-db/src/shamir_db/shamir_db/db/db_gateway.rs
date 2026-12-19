@@ -11,6 +11,7 @@ use async_trait::async_trait;
 use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_types::batch::BatchTreeVisitor;
 use shamir_query_types::read::{FieldId, OpSlot, ScopeTable};
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use std::rc::Rc;
 #[cfg(test)]
 use std::sync::Arc;
@@ -482,7 +483,7 @@ impl DbGateway for FacadeDbGateway {
 
     async fn execute(&self, request: &[u8]) -> Result<Vec<u8>, DbGatewayError> {
         let mut req: BatchRequest =
-            rmp_serde::from_slice(request).map_err(|e| DbGatewayError::ExecutionSource {
+            wire_decode(request).map_err(|e| DbGatewayError::ExecutionSource {
                 message: format!("execute: request decode error: {e}"),
                 code: None,
                 source: Box::new(e),
@@ -528,7 +529,7 @@ impl DbGateway for FacadeDbGateway {
             .execute_as(self.actor.clone(), &self.db_name, &req)
             .await
             .map_err(classify_batch_error)?;
-        rmp_serde::to_vec_named(&response).map_err(|e| DbGatewayError::ExecutionSource {
+        wire_encode(&response).map_err(|e| DbGatewayError::ExecutionSource {
             message: format!("execute: response encode error: {e}"),
             code: None,
             source: Box::new(e),

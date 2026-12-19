@@ -12,7 +12,10 @@ fn named_and_numeric_decoder_controls_are_independent() {
 
     let err =
         decode_db_request(captured).expect_err("numeric-only decoder refuses captured named Ping");
-    assert_eq!(err.to_string(), "numeric-only request body");
+    assert_eq!(
+        err.to_string(),
+        "named body refused by the numeric-only grammar: numeric request required"
+    );
 
     let decoded_numeric = decode_db_request(NUM_PING).expect("dual decoder accepts numeric Ping");
     assert_eq!(decoded_numeric.codec, BodyCodec::Numeric);
