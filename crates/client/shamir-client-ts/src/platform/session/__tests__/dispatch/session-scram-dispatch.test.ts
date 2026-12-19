@@ -199,12 +199,18 @@ async function handshakeOutcome(challenge: Uint8Array, final: Uint8Array, label:
     label,
     2000,
   );
+  // Exit each wait loop as soon as the handshake promise has settled (a
+  // rejecting case needs no further frames): the tick deadline (100 × 1ms)
+  // stays the upper bound for live handshakes, but a settled case must not
+  // pay the full tick budget — the sweep oracles are unchanged.
+  const settled = pending.then(() => true, () => true);
+  const tick = (): Promise<boolean> => new Promise((r) => setTimeout(() => r(false), 1));
   for (let t = 0; socket.sent.length < 1 && t < 100; t++) {
-    await new Promise((r) => setTimeout(r, 1));
+    if (await Promise.race([settled, tick()])) break;
   }
   socket.pushFrame(challenge);
   for (let t = 0; socket.sent.length < 2 && t < 100; t++) {
-    await new Promise((r) => setTimeout(r, 1));
+    if (await Promise.race([settled, tick()])) break;
   }
   socket.pushFrame(final);
   const o = await pending;
@@ -233,11 +239,15 @@ describe('SCRAM handshake dispatch under hostile peer frames', () => {
 
   it('every single-byte replacement of the auth_ok frame rejects typed', async () => {
     const authOk = authOkSeed();
+    // The challenge seed is deterministic (fixed identity, stub nonce), so
+    // it is built once — a fresh per-case Ed25519 signing would dominate the
+    // sweep runtime without changing a single input byte.
+    const challenge = challengeSeed();
     const mutants = byteMutants(authOk);
     let cases = 0;
     let accepted = 0;
     for (const m of mutants) {
-      const o = await handshakeOutcome(challengeSeed(), m.bytes, m.name);
+      const o = await handshakeOutcome(challenge, m.bytes, m.name);
       withDiagnostics(m.name, m.bytes, m.offset, m.byte, () => {
         if (o.kind === 'rejected') {
           assertTyped(m.name, m.bytes, o.error, m.offset, m.byte);

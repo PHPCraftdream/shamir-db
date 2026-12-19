@@ -37,7 +37,10 @@ function numericBatchReply(results: Record<string, WireValue> = {}): Uint8Array 
   // DbResponse::Batch is root variant 3 whose single member (index 0) is the
   // BatchResponse map; its fields (id=0, results=1, execution_plan=2,
   // execution_time_us=4) live INSIDE that key-0 value.
-  writer.writeValue({ entries: [{ key: 3, value: { entries: [{ key: 0, value: { entries: [{ key: 0, value: 1 }, { key: 1, value: { entries: Object.entries(results).map(([key, value]) => ({ key, value })) } }, { key: 2, value: [] }, { key: 4, value: 1 }] } }] } }] });
+  // Results keys are NUMERIC OpSlot u64s on the wire (BatchResponse.results),
+  // so decimal fixture keys are written as unsigned integers, not strings.
+  const slotKey = (key: string): number | string => (/^\d+$/.test(key) ? Number(key) : key);
+  writer.writeValue({ entries: [{ key: 3, value: { entries: [{ key: 0, value: { entries: [{ key: 0, value: 1 }, { key: 1, value: { entries: Object.entries(results).map(([key, value]) => ({ key: slotKey(key), value })) } }, { key: 2, value: [] }, { key: 4, value: 1 }] } }] } }] });
   return writer.finish();
 }
 function grantedResult(sub: number): WireValue {

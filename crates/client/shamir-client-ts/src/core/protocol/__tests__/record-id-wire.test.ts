@@ -101,8 +101,8 @@ describe('RecordId in numeric DB payloads', () => {
       batch: {
         id: 1,
         queries: {
-          drop: { op: { variant: 'drop_index', drop_index: 'idx', table: 't', repo: 'main', request_id: OP_ID }, return_result: true },
-          rename: { op: { variant: 'rename_index', rename_index: 'old', to: 'new', table: 't', repo: 'main', request_id: OP_ID }, return_result: true },
+          '0': { op: { variant: 'drop_index', drop_index: 'idx', table: 't', repo: 'main', request_id: OP_ID }, return_result: true },
+          '1': { op: { variant: 'rename_index', rename_index: 'old', to: 'new', table: 't', repo: 'main', request_id: OP_ID }, return_result: true },
         },
       },
     });
@@ -113,10 +113,10 @@ describe('RecordId in numeric DB payloads', () => {
     expect(decoded.db).toBe('db');
     const batch = decoded.batch as { id: unknown; queries: Record<string, { return_result: boolean; op: Record<string, unknown> }> };
     expect(batch.id).toBe(1);
-    expect(batch.queries.drop?.return_result).toBe(true);
-    expect(batch.queries.rename?.return_result).toBe(true);
-    expect(batch.queries.drop?.op).toMatchObject({ variant: 'drop_index', drop_index: 'idx', table: 't', repo: 'main', request_id: OP_ID });
-    expect(batch.queries.rename?.op).toMatchObject({ variant: 'rename_index', rename_index: 'old', to: 'new', table: 't', repo: 'main', request_id: OP_ID });
+    expect(batch.queries['0']?.return_result).toBe(true);
+    expect(batch.queries['1']?.return_result).toBe(true);
+    expect(batch.queries['0']?.op).toMatchObject({ variant: 'drop_index', drop_index: 'idx', table: 't', repo: 'main', request_id: OP_ID });
+    expect(batch.queries['1']?.op).toMatchObject({ variant: 'rename_index', rename_index: 'old', to: 'new', table: 't', repo: 'main', request_id: OP_ID });
     for (const entry of Object.values(batch.queries)) {
       const id = entry.op.request_id;
       expect(typeof id).toBe('string');

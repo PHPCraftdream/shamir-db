@@ -86,12 +86,16 @@ function rowSlot(records: WireValue[]): WireValue {
   return { entries: [{ key: 1, value: records }] };
 }
 
-/** Numeric BatchResponse body: id 1, results, plan [], time 5. */
+/** Numeric BatchResponse body: id 1, results, plan [], time 5.
+ * The results map keys are NUMERIC OpSlot u64s on the wire (Rust
+ * `BatchResponse.results`: `TMap<OpSlot, QueryResult>`), so a decimal
+ * fixture key is written as an unsigned integer, never a string. */
 function batchBody(results: Record<string, WireValue>): WireValue {
+  const slotKey = (key: string): number | string => (/^\d+$/.test(key) ? Number(key) : key);
   return {
     entries: [
       { key: 0, value: 1 },
-      { key: 1, value: { entries: Object.entries(results).map(([k, v]) => ({ key: k, value: v })) } },
+      { key: 1, value: { entries: Object.entries(results).map(([k, v]) => ({ key: slotKey(k), value: v })) } },
       { key: 2, value: [] },
       { key: 4, value: 5 },
     ],
@@ -780,7 +784,7 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
     await Promise.resolve();
     const { rid } = lastRequest(socket);
     reply(socket, rid, numericBatchReply({
-      r: rowSlot([{ entries: [{ key: 'a', value: 1 }, { key: 'name', value: 'x' }] }]),
+      '0': rowSlot([{ entries: [{ key: 'a', value: 1 }, { key: 'name', value: 'x' }] }]),
     }));
     const response = await pending;
     expect(response.results.r?.records[0]).toEqual({ a: 1, name: 'x' });

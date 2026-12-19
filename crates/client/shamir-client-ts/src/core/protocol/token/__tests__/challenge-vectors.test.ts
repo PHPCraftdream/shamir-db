@@ -418,8 +418,13 @@ describe('shared v2 challenge vectors', () => {
     const invalidR = signProof(deadline); invalidR.fill(0, 0, 32); invalidR[0] = 1;
     expect(() => verifyChallengeIdentity(platform, { ...input, rotation: { previousPub, transitionUntilNs: deadline, rotationProof: invalidR } }))
       .toThrow(ServerIdentityChangedError);
+    // Re-read the clock immediately before the window case: the deadline is
+    // only one second past the production cap (7d + 1h, scram.ts maxWindow),
+    // so a now captured before the Ed25519 signings above can go stale on a
+    // slow runner and let a correctly-signed proof be accepted.
+    const excessiveNowNs = BigInt(Date.now()) * 1_000_000n;
     const tooFar = (7n * 24n * 60n * 60n + 60n * 60n + 1n) * 1_000_000_000n;
-    const excessiveDeadline = nowNs + tooFar;
+    const excessiveDeadline = excessiveNowNs + tooFar;
     expect(() => verifyChallengeIdentity(platform, { ...input, rotation: { previousPub, transitionUntilNs: excessiveDeadline, rotationProof: signProof(excessiveDeadline) } }))
       .toThrow(ServerIdentityChangedError);
     expect(() => verifyChallengeIdentity(platform, { ...input, trustedPin: fakeSha256(new Uint8Array(32).fill(0x44)), rotation: {
