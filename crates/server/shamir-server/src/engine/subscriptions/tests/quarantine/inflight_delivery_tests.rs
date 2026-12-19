@@ -55,7 +55,7 @@ async fn event_page_read_before_flip_is_discarded_after_resume() {
                 true,
                 BatchLimits::default(),
                 registry_task,
-                BridgeProfile::with_inner(BodyCodec::Named),
+                BridgeProfile::with_inner(BodyCodec::Numeric),
             ),
         )
         .await;
@@ -97,7 +97,7 @@ async fn bridge_is_revoked_while_event_retries_backpressure() {
         true,
         BatchLimits::default(),
         bridge_registry,
-        BridgeProfile::with_inner(BodyCodec::Named),
+        BridgeProfile::with_inner(BodyCodec::Numeric),
     ));
     assert_eq!(observed.recv().await.unwrap().kind, PushKind::Event);
     assert_eq!(observed.recv().await.unwrap().kind, PushKind::Ready);
@@ -142,7 +142,7 @@ async fn materialized_snapshot_read_cannot_deliver_after_flip() {
                 true,
                 BatchLimits::default(),
                 registry_task,
-                BridgeProfile::with_inner(BodyCodec::Named),
+                BridgeProfile::with_inner(BodyCodec::Numeric),
             ),
         )
         .await;

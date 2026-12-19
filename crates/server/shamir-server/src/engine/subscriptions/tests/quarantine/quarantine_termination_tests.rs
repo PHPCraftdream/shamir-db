@@ -21,7 +21,6 @@ use shamir_connect::server::conn_services::{PushRejected, PushSink};
 use shamir_db::access::{principal64, Actor, ResourceMeta, ResourcePath};
 use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
 use shamir_db::engine::table::TableConfig;
-use shamir_db::types::value::QueryValue;
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::subscribe::SourceBuilder;
 use shamir_query_builder::batch::Batch;
@@ -31,8 +30,11 @@ use shamir_query_builder::write::insert;
 use shamir_query_types::admin::types::repl_ops::{ReplDirection, ReplMode};
 use shamir_query_types::batch::BatchLimits;
 use shamir_query_types::subscribe::deliver_mode::DeliverMode;
-use shamir_query_types::subscription_wire::{decode_push, PushKind, SubscriptionPush};
+use shamir_query_types::subscription_wire::{
+    decode_push, decode_subscription_data, PushKind, SubscriptionData, SubscriptionPush,
+};
 use shamir_query_types::wire::preflight::BodyCodec;
+use shamir_query_types::write::DVal;
 use tokio::sync::mpsc;
 
 use super::super::super::bridge::bridge_task;
@@ -123,23 +125,20 @@ impl PushSink for Sink {
     }
 }
 
-#[derive(Debug, serde::Deserialize)]
-struct Row {
-    #[allow(dead_code)]
-    table: String,
-    #[allow(dead_code)]
-    commit_version: u64,
-    value: Option<QueryValue>,
-}
-
+/// The named body codec is removed on the field-id wire: payloads are the
+/// tagged numeric `SubscriptionData::Records` root, whose wire key IS the
+/// row's `_id` (payload.rs maps the `_id` query value to `DVal::String`).
 fn row_id(frame: &SubscriptionPush) -> String {
     assert_eq!(frame.kind, PushKind::Event);
-    let decoded: Row = rmp_serde::from_slice(frame.data.as_deref().unwrap()).unwrap();
-    let value = decoded.value.expect("Records delivery includes the row");
-    let Some(QueryValue::Str(key)) = value.get("_id") else {
-        panic!("row must contain its string _id");
+    let SubscriptionData::Records(record) =
+        decode_subscription_data(frame.data.as_deref().unwrap()).unwrap()
+    else {
+        panic!("numeric records payload must be the tagged Records variant");
     };
-    key.clone()
+    let DVal::String(id) = &record.key else {
+        panic!("row key must be the row's string _id");
+    };
+    id.clone()
 }
 
 /// Same shape as `bridge_snapshot_cut_tests.rs::database`, but for the
@@ -225,7 +224,7 @@ async fn live_bridge_terminates_on_quarantine_and_stops_delivery() {
         true, // initial: run the snapshot
         BatchLimits::default(),
         registry.clone(),
-        BridgeProfile::with_inner(BodyCodec::Named),
+        BridgeProfile::with_inner(BodyCodec::Numeric),
     ));
 
     // Snapshot seed event, then Ready; the latter must precede the live write.
