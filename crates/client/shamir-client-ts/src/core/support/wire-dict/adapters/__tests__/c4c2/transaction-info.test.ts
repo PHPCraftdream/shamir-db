@@ -11,6 +11,8 @@
  * (115-187). Validated against the actual Rust decode/re-encode in CI.
  */
 
+import { readFileSync } from 'node:fs';
+
 import { describe, expect, it } from 'vitest';
 
 import { TRANSACTION_INFO_ADAPTER } from '../../impl/c4c2/transaction-info.js';
@@ -150,7 +152,7 @@ describe('TransactionInfo adapter (round C4c-2 item 4)', () => {
   it('pins the exact oracle bytes of TransactionInfo::committed(1, 41, 42, true)', () => {
     // The response oracle value (response_tests.rs lines 286-288): map6 —
     // ids 0, 1, 5, 6, 7, 8; id 7 true still serialized; visibility bare 00.
-    const hex = '860001010529062a07c30800';
+    const hex = '86000101000529062a07c30800';
     encodeRoundTrip(
       {
         tx_id: 1n,
@@ -167,7 +169,7 @@ describe('TransactionInfo adapter (round C4c-2 item 4)', () => {
   it('keeps id 8 for visibility and rides the slice codec for Pending (oracle lines 190-245)', () => {
     // Oracle pending_numeric lines 237-240: id 8 = {1: {0:5, 1:6, 2:0}} —
     // Pending variant 1, Timeout unit variant 0 of VisibilityPendingReason.
-    const hex = '840003010107c308810183000501060200';
+    const hex = '840003010007c308810183000501060200';
     encodeRoundTrip(
       {
         tx_id: 3n,
@@ -235,18 +237,19 @@ describe('TransactionInfo adapter (round C4c-2 item 4)', () => {
   it('enforces the post-decode v3 validate() contract with the decode class (oracle lines 160-187)', () => {
     // committed without visibility (id 5 commit_version present per the
     // committed constructor).
-    expectRejected('84000101052907c3', 'decode');
-    // indeterminate with a reason (ids 0,1,2,6).
-    expectRejected('840001010281000a0603', 'decode');
+    expectRejected('8400010100052907c3', 'decode');
+    // indeterminate with a reason: ids 0,1,2 with reason WireFault {0:6}.
+    expectRejected('830001010202810006', 'decode');
     // indeterminate without commit_version.
     expectRejected('8200010102', 'decode');
     // an unknown status id.
     expectRejected('8200010104', 'decode');
-    // committed with a reason (the same `_ => Err` arm covers it).
-    expectRejected('830001010281000a07c3', 'decode');
+    // committed with a reason (the same `_ => Err` arm covers it); the Rust
+    // golden also carries visibility id 8 = Visible and commit_version id 6.
+    expectRejected('85000101000281000607c30800', 'decode');
     // committed with a Pending visibility whose arithmetic is off
     // (blocking_version != visible_through + 1, visibility_state.rs lines 25-40).
-    expectRejected('840001010107c308810183000501070200', 'decode');
+    expectRejected('840001010007c308810183000501070200', 'decode');
   });
 
   it('rejects budget exhaustion and non-object named-form values', () => {
@@ -264,5 +267,64 @@ describe('TransactionInfo adapter (round C4c-2 item 4)', () => {
       .toThrowError(TypeError);
     expect(() => TRANSACTION_INFO_ADAPTER.write(new WireWriter(), { tx_id: 1n, status: 'aborted', materialized: 1 }, 4))
       .toThrowError(TypeError);
+  });
+
+  it('decodes the well-formed JSON oracle row transaction-info-minimal byte-identically', () => {
+    const vectors = JSON.parse(readFileSync(new URL(
+      '../../../../../../../../../../query/shamir-query-types/src/wire/tests/wire_dictionary/vectors/numeric_vectors.json',
+      import.meta.url,
+    ), 'utf8')) as readonly { name: string; hex: string }[];
+    const row = vectors.find((vector) => vector.name === 'transaction-info-minimal');
+    expect(row).toBeDefined();
+    expect(decode(row!.hex)).toEqual({
+      tx_id: 1n,
+      status: 'aborted',
+      reason: null,
+      abort_code: null,
+      error: null,
+      snapshot_version: null,
+      commit_version: null,
+      materialized: true,
+      visibility: null,
+    });
+    const writer = new WireWriter();
+    TRANSACTION_INFO_ADAPTER.write(
+      writer,
+      { tx_id: 1n, status: 'aborted', materialized: true },
+      4,
+    );
+    expect(hexOf(writer.finish())).toBe(row!.hex);
+    expect(row!.hex).toBe('830001010107c3');
+  });
+
+  // RED ORACLE (suspected production defect, kept red on purpose): the
+  // transaction-info rows in the shared numeric_vectors.json are corrupted —
+  // bytes of the status pair (key 01 / value 00) are missing around the
+  // status member. The Rust wire encoder/decoder
+  // (shamir-query-types wire/codec, IndexedKeys numeric-keyed map) is
+  // authoritative; these rows must be regenerated from the Rust harness.
+  it('red_transaction_info_json_vector_rows_match_the_numeric_wire', () => {
+    const vectors = JSON.parse(readFileSync(new URL(
+      '../../../../../../../../../../query/shamir-query-types/src/wire/tests/wire_dictionary/vectors/numeric_vectors.json',
+      import.meta.url,
+    ), 'utf8')) as readonly { name: string; hex: string }[];
+    const authoritative = new Map<string, string>([
+      ['transaction-info-populated', '88000701010281000a0306048100060505060607c2'],
+      ['transaction-info-indeterminate', '86000801020481000a0509060a07c2'],
+      ['transaction-info-committed-visible', '840002010007c30800'],
+      ['transaction-info-committed-pending', '840003010007c308810183000501060200'],
+      // committed status id 0 without visibility: decodes to the validate() reject.
+      ['reject-transaction-info-committed-without-visibility', '8200010100'],
+    ]);
+    const failures: string[] = [];
+    for (const [name, hex] of authoritative) {
+      const row = vectors.find((vector) => vector.name === name);
+      if (row === undefined) {
+        failures.push(`${name}: missing from numeric_vectors.json`);
+      } else if (row.hex !== hex) {
+        failures.push(`${name}: got ${row.hex}, expected ${hex}`);
+      }
+    }
+    expect(failures, 'transaction-info JSON vector rows vs Rust goldens').toEqual([]);
   });
 });
