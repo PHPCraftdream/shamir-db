@@ -41,10 +41,6 @@ import { encodeDbResponse } from '../../../../support/wire-dict/root/response.js
 // ── raw reply helpers (server-shaped result records ONLY) ───────────
 
 /** Base of every raw status record: protocol 1, valid verdict. */
-function statusRecord(
-  identity: string,
-  fields: Record<string, unknown>,
-): Record<string, unknown> {
 /**
  * Adapter typed-reply envelope of a raw status record (reply kind 7 —
  * `SchemaMigrationStatusResult`): the numeric producer writes the typed
