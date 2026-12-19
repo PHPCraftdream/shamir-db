@@ -86,10 +86,12 @@ fn start_request() -> BatchRequest {
 }
 
 async fn start(db: &ShamirDb) -> String {
-    exec(db, start_request()).await.results[&OpSlot(0)].records[0]
-        .get_value_str("migration_id")
-        .unwrap()
-        .to_string()
+    crate::admin_str::admin_get_str(
+        &exec(db, start_request()).await.results[&OpSlot(0)].records[0],
+        0,
+    )
+    .unwrap()
+    .to_string()
 }
 
 async fn commit(db: &ShamirDb, id: &str) {
@@ -109,7 +111,7 @@ async fn commit(db: &ShamirDb, id: &str) {
     )
     .await;
     assert_eq!(
-        response.results[&OpSlot(0)].records[0].get_value_str("phase"),
+        crate::admin_str::admin_get_str(&response.results[&OpSlot(0)].records[0], 1),
         Some("committed"),
     );
 }
@@ -424,7 +426,7 @@ async fn concurrent_commit_waiters_share_serialized_freeze_and_receipt() {
     for result in [second_result, first_result] {
         let response = result.expect("concurrent Commit must not falsely require restart");
         assert_eq!(
-            response.results[&OpSlot(0)].records[0].get_value_str("phase"),
+            crate::admin_str::admin_get_str(&response.results[&OpSlot(0)].records[0], 1),
             Some("committed"),
         );
     }
@@ -465,7 +467,7 @@ async fn cancelled_commit_waiter_does_not_steal_successors_freeze() {
         .await
         .expect("cancelled waiter must leave freeze for successor");
     assert_eq!(
-        response.results[&OpSlot(0)].records[0].get_value_str("phase"),
+        crate::admin_str::admin_get_str(&response.results[&OpSlot(0)].records[0], 1),
         Some("committed"),
     );
     // The cancelled caller can retry and receive the idempotent receipt.

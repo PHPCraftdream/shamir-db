@@ -70,7 +70,10 @@ async fn chmod_then_enforced() {
             .expect("build operation"),
     )
     .await;
-    assert_eq!(result.records[0].get_value_i64("owner"), Some(7));
+    assert_eq!(
+        crate::admin_i64::admin_get_i64(&result.records[0], 1),
+        Some(7)
+    );
 
     // Step 2: chmod the table to 0o700 (owner rwx only) via DDL
     let result = exec_op(
@@ -81,7 +84,10 @@ async fn chmod_then_enforced() {
             .expect("build operation"),
     )
     .await;
-    assert_eq!(result.records[0].get_value_i64("mode"), Some(448));
+    assert_eq!(
+        crate::admin_i64::admin_get_i64(&result.records[0], 1),
+        Some(448)
+    );
 
     // Verify the meta was actually written
     let meta = shamir.resource_meta(&table_path).await.unwrap();
@@ -136,7 +142,7 @@ async fn group_grant_via_ddl() {
             .expect("build operation"),
     )
     .await;
-    let group_id = result.records[0].get_value_u64("group_id").unwrap();
+    let group_id = crate::admin_i64::admin_get_i64(&result.records[0], 1).unwrap() as u64;
 
     // Step 3: add User(8) to the group
     exec_op(
@@ -274,7 +280,7 @@ async fn chgrp_clears_group() {
             .expect("build operation"),
     )
     .await;
-    let gid = result.records[0].get_value_u64("group_id").unwrap();
+    let gid = crate::admin_i64::admin_get_i64(&result.records[0], 1).unwrap() as u64;
 
     exec_op(
         &shamir,
@@ -331,7 +337,7 @@ async fn drop_group_removes_access() {
             .expect("build operation"),
     )
     .await;
-    let gid = result.records[0].get_value_u64("group_id").unwrap();
+    let gid = crate::admin_i64::admin_get_i64(&result.records[0], 1).unwrap() as u64;
 
     exec_op(
         &shamir,
@@ -494,9 +500,8 @@ async fn group_owner_can_manage_own_group_via_wire_without_root_manage() {
         .execute_as(creator.clone(), "testdb", &req)
         .await
         .unwrap();
-    let gid = resp.results[&OpSlot(0)].records[0]
-        .get_value_u64("group_id")
-        .unwrap();
+    let gid =
+        crate::admin_i64::admin_get_i64(&resp.results[&OpSlot(0)].records[0], 1).unwrap() as u64;
 
     // Revoke creator's Manage(Root) — hand Root back to System.
     shamir
@@ -605,7 +610,7 @@ async fn group_owner_can_manage_own_group_via_wire_without_root_manage() {
             .expect("build operation"),
     )
     .await;
-    let gid2 = result.records[0].get_value_u64("group_id").unwrap();
+    let gid2 = crate::admin_i64::admin_get_i64(&result.records[0], 1).unwrap() as u64;
     // Stamp a real owner (not the stranger) directly, simulating a group
     // created by someone else.
     shamir
@@ -694,7 +699,7 @@ async fn add_group_member_rejects_out_of_range_user_id_via_wire() {
             .expect("build operation"),
     )
     .await;
-    let group_id = result.records[0].get_value_u64("group_id").unwrap();
+    let group_id = crate::admin_i64::admin_get_i64(&result.records[0], 1).unwrap() as u64;
     let group_ref = ddl::GroupRef::Id { id: group_id };
 
     let mut b = Batch::new();
@@ -733,7 +738,7 @@ async fn remove_group_member_rejects_out_of_range_user_id_via_wire() {
             .expect("build operation"),
     )
     .await;
-    let group_id = result.records[0].get_value_u64("group_id").unwrap();
+    let group_id = crate::admin_i64::admin_get_i64(&result.records[0], 1).unwrap() as u64;
     let group_ref = ddl::GroupRef::Id { id: group_id };
 
     let mut b = Batch::new();

@@ -4,7 +4,10 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::doc;
 use shamir_query_builder::write::insert;
 use shamir_query_types::read::OpSlot;
+use shamir_query_types::write::DVal;
 use shamir_types::types::value::QueryValue;
+
+use crate::row_util::ScopeFieldIds;
 
 const ALL_SCALARS: &str = r#"@entry procedure copy() -> i64 {
     let b0 = batch_read(batch(), "source", "source_rows", { id: 1 });
@@ -160,16 +163,28 @@ async fn all_six_non_null_scalar_reference_kinds_work_through_real_database() {
         .expect("native builder read of inserted row");
     let rows = &response.results[&OpSlot(0)].records;
     assert_eq!(rows.len(), 1, "native verification finds the dependent row");
-    assert_eq!(rows[0].get_value_str("text_value"), Some("scalar-string"));
-    assert_eq!(rows[0].get_value_bool("bool_value"), Some(true));
     assert_eq!(
-        rows[0].get_value("bytes_value"),
-        Some(&QueryValue::Bin(vec![0x53, 0x48]))
+        crate::row_util::row_get_str(&rows[0], verify_scope.field_id("text_value")),
+        Some("scalar-string")
     );
-    assert_eq!(rows[0].get_value("f64_value"), Some(&QueryValue::F64(6.25)));
-    assert_eq!(rows[0].get_value_i64("i32_value"), Some(2_147_483_647));
     assert_eq!(
-        rows[0].get_value_i64("i64_value"),
+        crate::row_field_util::row_get_bool(&rows[0], verify_scope.field_id("bool_value")),
+        Some(true)
+    );
+    assert_eq!(
+        crate::row_field_util::row_field(&rows[0], verify_scope.field_id("bytes_value")),
+        Some(&DVal::Binary(vec![0x53, 0x48]))
+    );
+    assert_eq!(
+        crate::row_field_util::row_field(&rows[0], verify_scope.field_id("f64_value")),
+        Some(&DVal::Float(6.25))
+    );
+    assert_eq!(
+        crate::row_field_util::row_get_i64(&rows[0], verify_scope.field_id("i32_value")),
+        Some(2_147_483_647)
+    );
+    assert_eq!(
+        crate::row_field_util::row_get_i64(&rows[0], verify_scope.field_id("i64_value")),
         Some(9_007_199_254_740_993)
     );
     assert!(native_exists(&db, "sink_rows", 2).await);

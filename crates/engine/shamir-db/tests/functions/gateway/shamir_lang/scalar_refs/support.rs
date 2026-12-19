@@ -10,6 +10,7 @@ use shamir_query_types::read::OpSlot;
 use shamir_types::access::{Actor, ResourceMeta, ResourcePath};
 use shamir_types::types::value::QueryValue;
 
+use crate::row_util::ScopeFieldIds;
 use crate::scope_util::field_scope;
 
 pub(super) const DB_NAME: &str = "scalar_ref_db";
@@ -165,7 +166,7 @@ pub(super) async fn native_text(db: &ShamirDb, table: &str, id: i64) -> Option<S
         "unique fixture id should have at most one row"
     );
     rows.first()
-        .and_then(|row| row.get_value_str("value"))
+        .and_then(|row| crate::row_util::row_get_str(row, scope.field_id("value")))
         .map(str::to_owned)
 }
 
@@ -194,7 +195,8 @@ pub(super) async fn native_i64(db: &ShamirDb, table: &str, id: i64) -> Option<i6
         rows.len() <= 1,
         "unique fixture id should have at most one row"
     );
-    rows.first().and_then(|row| row.get_value_i64("value"))
+    rows.first()
+        .and_then(|row| crate::row_field_util::row_get_i64(row, scope.field_id("value")))
 }
 
 pub(super) fn assert_reference_failure(result: DbResult<QueryValue>) {

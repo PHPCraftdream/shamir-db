@@ -116,7 +116,7 @@ async fn rename_populated_survives_cold_restart() {
             .await
             .unwrap();
         assert_eq!(
-            resp.results[&OpSlot(0)].records[0].get_value_str("renamed_table"),
+            crate::admin_str::admin_get_str(&resp.results[&OpSlot(0)].records[0], 0),
             Some("users")
         );
 

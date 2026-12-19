@@ -79,11 +79,11 @@ async fn rename_table_migrates_empty_table() {
     )
     .await;
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_str("renamed_table"),
+        crate::admin_str::admin_get_str(&resp.results[&OpSlot(0)].records[0], 0),
         Some("users")
     );
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_str("to"),
+        crate::admin_str::admin_get_str(&resp.results[&OpSlot(0)].records[0], 1),
         Some("people")
     );
 
@@ -286,7 +286,7 @@ async fn rename_table_migrates_populated() {
     )
     .await;
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_str("renamed_table"),
+        crate::admin_str::admin_get_str(&resp.results[&OpSlot(0)].records[0], 0),
         Some("users")
     );
 

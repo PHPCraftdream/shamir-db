@@ -7,7 +7,8 @@ use shamir_db::engine::repo::RepoConfig;
 use shamir_db::engine::table::TableConfig;
 use shamir_db::ShamirDb;
 use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
-use shamir_query_types::read::{FieldId, ScopeTable};
+use shamir_query_types::read::{FieldId, QueryRecord, ScopeTable};
+use shamir_query_types::write::DVal;
 use shamir_types::types::common::new_map;
 use shamir_types::types::value::QueryValue;
 
@@ -177,4 +178,32 @@ pub(super) async fn setup_db() -> ShamirDb {
         RepoConfig::new("main", BoxRepoFactory::in_memory()).add_table(TableConfig::new("users"));
     db.add_repo("testdb", repo_config).await.unwrap();
     db
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// Numeric admin-reply accessors (admin replies are nameless arrays)
+// ═══════════════════════════════════════════════════════════════════════
+
+/// Read a string member of an admin reply array. Admin/DDL success replies
+/// arrive as `Result(DVal::Array)` with values in the reply payload's
+/// declaration order; keys are dropped on the numeric wire.
+pub fn admin_get_str(record: &QueryRecord, index: usize) -> Option<&str> {
+    match record {
+        QueryRecord::Result(DVal::Array(values), _) => match values.get(index) {
+            Some(DVal::String(value)) => Some(value.as_str()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Read a boolean member of an admin reply array.
+pub fn admin_get_bool(record: &QueryRecord, index: usize) -> Option<bool> {
+    match record {
+        QueryRecord::Result(DVal::Array(values), _) => match values.get(index) {
+            Some(DVal::Bool(value)) => Some(*value),
+            _ => None,
+        },
+        _ => None,
+    }
 }

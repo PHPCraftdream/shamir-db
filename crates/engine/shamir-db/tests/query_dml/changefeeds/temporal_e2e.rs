@@ -266,11 +266,11 @@ async fn temporal_lifecycle_e2e() {
         .await
         .unwrap();
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_str("created_table"),
+        crate::row_util::admin_get_str(&resp.results[&OpSlot(0)].records[0], 0),
         Some("users")
     );
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("created"),
+        crate::row_util::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 2),
         Some(true)
     );
     // Fails if CreateTable silently drops the retention knob.
@@ -420,9 +420,9 @@ async fn temporal_lifecycle_e2e() {
         .await
         .unwrap();
     let rec = &resp.results[&OpSlot(0)].records[0];
-    assert_eq!(rec.get_value_str("purge_history"), Some("users"));
-    assert_eq!(rec.get_value_str("repo"), Some("main"));
-    let purged = rec.get_value_u64("purged").expect("purged is u64");
+    assert_eq!(crate::row_util::admin_get_str(rec, 0), Some("users"));
+    assert_eq!(crate::row_util::admin_get_str(rec, 1), Some("main"));
+    let purged = crate::row_util::admin_get_u64(rec, 2).expect("purged is u64");
     // At least one old version (ts < 25_000) must be reclaimed.
     // Fails if purge_below_ts's ts-predicate path is broken (purged == 0).
     assert!(
@@ -496,11 +496,11 @@ async fn temporal_lifecycle_e2e() {
         .await
         .unwrap();
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_str("set_retention"),
+        crate::row_util::admin_get_str(&resp.results[&OpSlot(0)].records[0], 0),
         Some("users")
     );
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("ok"),
+        crate::row_util::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 2),
         Some(true)
     );
     // Fails if SetRetention didn't take effect on the MvccStore.

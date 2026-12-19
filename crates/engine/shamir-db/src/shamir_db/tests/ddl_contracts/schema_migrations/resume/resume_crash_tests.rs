@@ -23,7 +23,7 @@ use super::super::helpers::on_big_stack;
 use super::helpers::{
     apply_request, assert_code, completions_for, empty_predecessor, field, identity, journal_kinds,
     journal_prefix, persistent_owner_db, persistent_owner_db_fjall_repo, reopen_owner_db,
-    run_apply, str_field, submission,
+    run_apply, str_field, submission, submission_with_fields,
 };
 use crate::shamir_db::system_store::JournalEventKind;
 use crate::shamir_db::ShamirDb;
@@ -285,15 +285,11 @@ async fn crash_after_create_effect_before_completion_resumes_without_replaying()
 async fn crash_after_index_effect_before_completion_resumes_without_replaying() {
     let (dir, db) = persistent_owner_db().await;
     create_table(&db, "items_1").await;
+    let scope = field_scope(&db, "testdb", "main", &["name"]).await;
     let migration = SchemaMigration::new("alpha-001", 1, "index migration")
         .op(ddl::create_index("ix_items_name", "items_1")
             .field("name")
-            .build(
-                field_scope(&db, "testdb", "main", &["name"])
-                    .await
-                    .resolver
-                    .as_ref(),
-            )
+            .build(scope.resolver.as_ref())
             .unwrap())
         .expect("typed create-index operation is admitted")
         .build()
@@ -313,7 +309,6 @@ async fn crash_after_index_effect_before_completion_resumes_without_replaying() 
         )],
     )
     .await;
-    let scope = field_scope(&db, "testdb", "main", &["name"]).await;
     let mut effect = Batch::new();
     effect.op(
         "ix",
@@ -338,7 +333,12 @@ async fn crash_after_index_effect_before_completion_resumes_without_replaying() 
     let target = identity(&db).await;
     let value = run_apply(
         &db,
-        apply_request(&target, empty_predecessor(), 0, submission(&migration)),
+        apply_request(
+            &target,
+            empty_predecessor(),
+            0,
+            submission_with_fields(&migration, "main", scope.resolver.as_ref(), &["name"]),
+        ),
     )
     .await
     .expect("absent at intent and present now proves the index create applied");
@@ -451,12 +451,8 @@ async fn crash_after_rename_effect_resumes_and_appends_the_completion_without_re
 #[tokio::test]
 async fn crash_between_operations_resumes_completed_op_without_replay_and_runs_the_next() {
     let (dir, db) = persistent_owner_db().await;
-    let migration = multi_op_body(
-        field_scope(&db, "testdb", "main", &["name"])
-            .await
-            .resolver
-            .as_ref(),
-    );
+    let scope = field_scope(&db, "testdb", "main", &["name"]).await;
+    let migration = multi_op_body(scope.resolver.as_ref());
 
     // Crash built directly in the journal (see `journal_prefix`): the crash
     // point must not depend on how many durable tails a DDL effect spends.
@@ -485,7 +481,12 @@ async fn crash_between_operations_resumes_completed_op_without_replay_and_runs_t
     let target = identity(&db).await;
     let value = run_apply(
         &db,
-        apply_request(&target, empty_predecessor(), 0, submission(&migration)),
+        apply_request(
+            &target,
+            empty_predecessor(),
+            0,
+            submission_with_fields(&migration, "main", scope.resolver.as_ref(), &["name"]),
+        ),
     )
     .await
     .expect("the identical submission resumes between the operations");

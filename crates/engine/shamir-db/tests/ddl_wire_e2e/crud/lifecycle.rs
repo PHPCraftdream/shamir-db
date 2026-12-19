@@ -33,8 +33,11 @@ async fn create_validator_bind_reject_unbind_roundtrip() {
     let create_req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &create_req).await.unwrap();
     let rec = &resp.results[&OpSlot(0)].records[0];
-    assert_eq!(rec.get_value_str("created_validator"), Some("v_reject"));
-    assert!(rec.get_value("id").is_some(), "should return validator id");
+    assert_eq!(crate::helpers::admin_get_str(rec, 0), Some("v_reject"));
+    assert!(
+        crate::helpers::admin_get_str(rec, 1).is_some(),
+        "should return validator id"
+    );
 
     // Step 2: bind_validator over the wire
     let mut b = Batch::new();
@@ -49,7 +52,7 @@ async fn create_validator_bind_reject_unbind_roundtrip() {
     let bind_req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &bind_req).await.unwrap();
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_str("bound_validator"),
+        crate::helpers::admin_get_str(&resp.results[&OpSlot(0)].records[0], 0),
         Some("v_reject")
     );
 
@@ -82,7 +85,7 @@ async fn create_validator_bind_reject_unbind_roundtrip() {
     let unbind_req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &unbind_req).await.unwrap();
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_str("unbound_validator"),
+        crate::helpers::admin_get_str(&resp.results[&OpSlot(0)].records[0], 0),
         Some("v_reject")
     );
 
@@ -125,7 +128,7 @@ async fn create_function_over_wire() {
     let create_req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &create_req).await.unwrap();
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_str("created_function"),
+        crate::helpers::admin_get_str(&resp.results[&OpSlot(0)].records[0], 0),
         Some("test_fn")
     );
 
@@ -173,7 +176,7 @@ async fn create_function_replace_over_wire() {
     let req2 = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &req2).await.unwrap();
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_str("created_function"),
+        crate::helpers::admin_get_str(&resp.results[&OpSlot(0)].records[0], 0),
         Some("replaceable_fn")
     );
 }
@@ -265,7 +268,7 @@ async fn drop_function_over_wire() {
     let drop_req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &drop_req).await.unwrap();
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
         Some(true)
     );
 
@@ -304,11 +307,11 @@ async fn rename_function_over_wire() {
     let rename_req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &rename_req).await.unwrap();
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_str("renamed_function"),
+        crate::helpers::admin_get_str(&resp.results[&OpSlot(0)].records[0], 0),
         Some("fn_old")
     );
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_str("to"),
+        crate::helpers::admin_get_str(&resp.results[&OpSlot(0)].records[0], 1),
         Some("fn_new")
     );
 
@@ -345,11 +348,11 @@ async fn rename_validator_over_wire() {
     let rename_req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &rename_req).await.unwrap();
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_str("renamed_validator"),
+        crate::helpers::admin_get_str(&resp.results[&OpSlot(0)].records[0], 0),
         Some("v_old")
     );
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_str("to"),
+        crate::helpers::admin_get_str(&resp.results[&OpSlot(0)].records[0], 1),
         Some("v_new")
     );
 }

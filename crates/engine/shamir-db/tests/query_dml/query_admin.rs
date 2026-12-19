@@ -128,7 +128,7 @@ async fn test_create_repo() {
         .await
         .unwrap();
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_str("created_repo"),
+        crate::row_util::admin_get_str(&resp.results[&OpSlot(0)].records[0], 0),
         Some("hot_cache")
     );
 
@@ -171,7 +171,7 @@ async fn test_drop_repo() {
         .await
         .unwrap();
     assert_eq!(
-        resp.results[&OpSlot(1)].records[0].get_value_bool("existed"),
+        crate::row_util::admin_get_bool(&resp.results[&OpSlot(1)].records[0], 1),
         Some(true)
     );
 }
@@ -225,11 +225,11 @@ async fn test_create_index_via_query() {
         .await
         .unwrap();
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_str("created_index"),
+        crate::row_util::admin_get_str(&resp.results[&OpSlot(0)].records[0], 0),
         Some("email_idx")
     );
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("unique"),
+        crate::row_util::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 2),
         Some(true)
     );
 
@@ -287,7 +287,7 @@ async fn test_drop_index_via_query() {
         .await
         .unwrap();
     assert_eq!(
-        resp.results[&OpSlot(1)].records[0].get_value_bool("existed"),
+        crate::row_util::admin_get_bool(&resp.results[&OpSlot(1)].records[0], 1),
         Some(true)
     );
 }
@@ -470,7 +470,7 @@ async fn test_create_table_then_use_it() {
         .await
         .unwrap();
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_str("created_table"),
+        crate::row_util::admin_get_str(&resp.results[&OpSlot(0)].records[0], 0),
         Some("products")
     );
 
@@ -547,7 +547,7 @@ async fn test_drop_table() {
         .await
         .unwrap();
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
+        crate::row_util::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
         Some(true)
     );
 
@@ -597,7 +597,7 @@ async fn test_drop_nonexistent_table() {
         .await
         .unwrap();
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
+        crate::row_util::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
         Some(false)
     );
 }

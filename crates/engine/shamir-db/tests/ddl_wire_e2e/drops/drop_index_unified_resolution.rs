@@ -54,7 +54,7 @@ async fn drop_unique_index_via_catalog_resolution() {
         );
         let req = b.to_request_via_msgpack().expect("batch request encoding");
         let resp = db.execute("testdb", &req).await.expect("drop");
-        resp.results[&OpSlot(0)].records[0].get_value_bool("existed")
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1)
     };
     assert_eq!(
         removed,
@@ -109,7 +109,7 @@ async fn drop_regular_index_via_catalog_resolution() {
         );
         let req = b.to_request_via_msgpack().expect("batch request encoding");
         let resp = db.execute("testdb", &req).await.expect("drop");
-        resp.results[&OpSlot(0)].records[0].get_value_bool("existed")
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1)
     };
     assert_eq!(
         removed,
@@ -171,7 +171,7 @@ async fn drop_unique_index_via_catalog_resolution_if_exists() {
             .execute("testdb", &req)
             .await
             .expect("drop with if_exists");
-        resp.results[&OpSlot(0)].records[0].get_value_bool("existed")
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1)
     };
     assert_eq!(removed, Some(true), "IF EXISTS must report existed:true");
 
@@ -228,7 +228,7 @@ async fn drop_regular_index_via_catalog_resolution_if_exists() {
             .execute("testdb", &req)
             .await
             .expect("drop with if_exists");
-        resp.results[&OpSlot(0)].records[0].get_value_bool("existed")
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1)
     };
     assert_eq!(removed, Some(true), "IF EXISTS must report existed:true");
 
@@ -584,7 +584,7 @@ async fn drop_index_missing_with_if_exists_returns_existed_false() {
         .execute("testdb", &req)
         .await
         .expect("DROP INDEX ... IF EXISTS should not error");
-    let existed = resp.results[&OpSlot(0)].records[0].get_value_bool("existed");
+    let existed = crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1);
     assert_eq!(
         existed,
         Some(false),

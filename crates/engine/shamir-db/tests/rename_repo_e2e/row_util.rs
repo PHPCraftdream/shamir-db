@@ -1,6 +1,7 @@
-//! Numeric reply-row accessors (field-id keyed reads) for the integration
-//! tests that read `QueryRecord::Full` rows. A separate module so binaries
-//! that only need `scope_util::field_scope` carry no unused helpers.
+//! Scope field-ids and string reads for numeric reply rows, shared by the
+//! integration tests that read field-id keyed data. Admin reply array
+//! accessors live in sibling `support/admin_*.rs` modules so each binary
+//! binds only the accessors it actually calls.
 
 use shamir_query_builder::dict::FieldResolver;
 use shamir_query_types::read::{FieldId, QueryRecord};
@@ -23,20 +24,15 @@ impl ScopeFieldIds for RepoScope {
     }
 }
 
-/// Borrow a field from a numeric reply row. `Full` rows carry a `DVal` map
-/// keyed by `FieldId`; `Result` rows carry a single non-map value with no
-/// field to address.
-pub fn row_field(record: &QueryRecord, field: FieldId) -> Option<&DVal> {
-    match record {
-        QueryRecord::Full(DVal::Map(map), _) => map.get(&field),
-        _ => None,
-    }
-}
-
-/// Read a string field from a numeric reply row by field id.
+/// Read a string field from a numeric reply row by field id. `Full` rows
+/// carry a `DVal` map keyed by `FieldId`; `Result` rows carry a single
+/// non-map value with no field to address.
 pub fn row_get_str(record: &QueryRecord, field: FieldId) -> Option<&str> {
-    match row_field(record, field) {
-        Some(DVal::String(value)) => Some(value.as_str()),
+    match record {
+        QueryRecord::Full(DVal::Map(map), _) => match map.get(&field) {
+            Some(DVal::String(value)) => Some(value.as_str()),
+            _ => None,
+        },
         _ => None,
     }
 }

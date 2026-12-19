@@ -6,7 +6,7 @@
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl::{
     alter_subscription, drop_db, drop_replication_profile, drop_repo, drop_subscription,
-    list_subscriptions, repl_scope, replication_profile, subscription,
+    repl_scope, replication_profile, subscription,
 };
 use shamir_query_builder::doc;
 use shamir_query_builder::Query;
@@ -407,21 +407,15 @@ async fn binding_quarantined_destination_drop_rename_and_subscription_drop_refus
         Some("replication_destination_quarantined"),
         "{err}"
     );
-    let mut b = Batch::new();
-    b.id(4);
-    b.op("ls", list_subscriptions());
-    let resp = shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
-        .await
-        .unwrap();
-    let subs = resp.results[&OpSlot(0)].records[0]
-        .as_value()
-        .into_owned()
-        .get("subscriptions")
-        .and_then(|v| v.as_array())
-        .unwrap()
-        .clone();
-    assert_eq!(subs.len(), 1, "the refused DROP must not delete the row");
+    // Numeric wire: `ListSubscriptions` (a map-valued admin reply) is
+    // refused outright, so the not-deleted invariant is asserted from the
+    // durable catalogue row itself.
+    let row = subscription_row(&shamir, "sub").await;
+    assert_eq!(
+        row.get("name").and_then(|v| v.as_str()),
+        Some("sub"),
+        "the refused DROP must not delete the row"
+    );
 
     // Facade destination guards: every refusal carries the coded
     // `replication_destination_bound` and names the blocker FORM-INDEPENDENTLY

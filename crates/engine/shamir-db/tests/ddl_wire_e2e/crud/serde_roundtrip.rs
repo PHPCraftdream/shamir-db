@@ -24,8 +24,9 @@ fn msgpack_roundtrip(op: BatchOp) -> BatchOp {
 
 #[test]
 fn create_function_serde_roundtrip() {
+    // Wire-admitted shape: no `source`/`wasm` artifact fields (the wire
+    // refuses raw function source/module artifacts; see CreateFunctionOp).
     let op = ddl::create_function("my_fn")
-        .wasm("AAAA")
         .replace()
         .hmac("test")
         .build()
@@ -34,17 +35,32 @@ fn create_function_serde_roundtrip() {
     assert!(op.table_ref().is_none());
     let op2 = msgpack_roundtrip(op.clone());
     assert_eq!(op, op2);
+    if let BatchOp::CreateFunction(inner) = &op2 {
+        assert!(
+            inner.source.is_none() && inner.wasm.is_none(),
+            "wire-admitted shape carries no source/wasm artifact"
+        );
+    } else {
+        panic!("expected CreateFunction variant");
+    }
 }
 
 #[test]
 fn create_validator_serde_roundtrip() {
-    let op = ddl::create_validator("v_age")
-        .wasm("BBBB")
-        .build()
-        .expect("build op");
+    // Wire-admitted shape: no `source`/`wasm` artifact fields (see
+    // CreateValidatorOp in validator_ops.rs).
+    let op = ddl::create_validator("v_age").build().expect("build op");
     assert!(op.is_admin());
     let op2 = msgpack_roundtrip(op.clone());
     assert_eq!(op, op2);
+    if let BatchOp::CreateValidator(inner) = &op2 {
+        assert!(
+            inner.source.is_none() && inner.wasm.is_none(),
+            "wire-admitted shape carries no source/wasm artifact"
+        );
+    } else {
+        panic!("expected CreateValidator variant");
+    }
 }
 
 #[test]

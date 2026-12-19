@@ -62,9 +62,12 @@ pub(super) fn body(id: &str, ordinal: u64) -> SchemaMigrationBody {
         .expect("test migration body is valid")
 }
 
-/// Empty per-repo pins for every repo the body's DDL ops name: contract
-/// bodies carry no id-addressed field paths, so the canonical form only
-/// needs each dictionary-dependent op's repo to be PINNED.
+/// Per-repo pins carrying the field ids the fixtures' named migration-body
+/// fields map to: the fixture interner assigns id 1 to the first interned
+/// spelling, and every field-path fixture (`apply_execution_tests`,
+/// `resume_crash_tests`, `plan_tests::mini_dict`) names only `name` — so
+/// pinning `1 -> "name"` lets the canonical form resolve each id-addressed
+/// path back to its semantic spelling.
 pub(super) fn dictionaries(body: &SchemaMigrationBody) -> MigrationDictionaries {
     let mut dictionaries = MigrationDictionaries::new();
     let mut repos: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
@@ -74,7 +77,12 @@ pub(super) fn dictionaries(body: &SchemaMigrationBody) -> MigrationDictionaries 
         }
     }
     for repo in repos {
-        dictionaries.pin(repo, PinnedFieldDictionary::new());
+        let pinned = PinnedFieldDictionary::from_pairs([(
+            FieldId::new(1).expect("nonzero fixture field id"),
+            "name",
+        )])
+        .expect("fixture pinned dictionary pairs are valid");
+        dictionaries.pin(repo, pinned);
     }
     dictionaries
 }
@@ -93,6 +101,42 @@ fn migration_op_repo(operation: &SchemaMigrationOp) -> Option<&str> {
 pub(super) fn checksum(body: &SchemaMigrationBody) -> [u8; 32] {
     canonical_body_checksum_with(body, &dictionaries(body))
         .expect("test migration body canonicalizes")
+}
+
+/// [`checksum`] against an explicit dictionary set (see
+/// [`dictionaries_with_fields`]).
+pub(super) fn checksum_with(
+    body: &SchemaMigrationBody,
+    dictionaries: &MigrationDictionaries,
+) -> [u8; 32] {
+    canonical_body_checksum_with(body, dictionaries).expect("test migration body canonicalizes")
+}
+
+/// Like [`dictionaries`], but PRE-REGISTERS the given field spellings
+/// (resolved through the fixture's scope dictionary) in the pinned
+/// dictionary of `repo`: a body built with a named-field DDL op (e.g.
+/// `create_index(..).field("name")`) carries an id-addressed field path,
+/// and the canonical checksum resolves that id through the pinned
+/// dictionary (FK1 §11) — an empty pin refuses with
+/// `field id N is missing from the pinned repository dictionary`.
+pub(super) fn dictionaries_with_fields(
+    body: &SchemaMigrationBody,
+    repo: &str,
+    resolver: &dyn shamir_query_builder::dict::FieldResolver,
+    fields: &[&str],
+) -> MigrationDictionaries {
+    let mut dictionaries = dictionaries(body);
+    let mut pinned = PinnedFieldDictionary::new();
+    for name in fields {
+        let id = resolver
+            .field(name)
+            .expect("fixture field resolves through the scope dictionary");
+        pinned
+            .insert(id, name)
+            .expect("fixture dictionary pin succeeds");
+    }
+    dictionaries.pin(repo, pinned);
+    dictionaries
 }
 
 pub(super) async fn rows(table: &TableManager) -> Vec<(RecordId, QueryValue)> {

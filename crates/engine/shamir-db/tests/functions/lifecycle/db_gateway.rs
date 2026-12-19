@@ -8,6 +8,7 @@ use shamir_query_types::read::OpSlot;
 use shamir_types::types::value::QueryValue;
 
 use super::support::{compile_or_skip, exec_built, setup_db_with_people_table};
+use crate::row_util::ScopeFieldIds;
 
 // ── Slice 8b: DB read/write from WASM functions ──────────────────────
 
@@ -98,8 +99,14 @@ async fn wasm_function_inserts_and_queries() {
         1,
         "independent read should find exactly 1 persisted row"
     );
-    assert_eq!(records[0].get_value_i64("id"), Some(1));
-    assert_eq!(records[0].get_value_str("name"), Some("neo"));
+    assert_eq!(
+        crate::row_field_util::row_get_i64(&records[0], scope.field_id("id")),
+        Some(1)
+    );
+    assert_eq!(
+        crate::row_util::row_get_str(&records[0], scope.field_id("name")),
+        Some("neo")
+    );
 }
 
 /// A WASM function inserts a doc then reads it back by key via `db_get`.
@@ -141,6 +148,12 @@ async fn wasm_function_get_by_key() {
     .await;
     let records = &resp.results[&OpSlot(0)].records;
     assert_eq!(records.len(), 1);
-    assert_eq!(records[0].get_value_i64("id"), Some(42));
-    assert_eq!(records[0].get_value_str("name"), Some("trinity"));
+    assert_eq!(
+        crate::row_field_util::row_get_i64(&records[0], scope.field_id("id")),
+        Some(42)
+    );
+    assert_eq!(
+        crate::row_util::row_get_str(&records[0], scope.field_id("name")),
+        Some("trinity")
+    );
 }

@@ -122,7 +122,7 @@ async fn drop_index2_backend_by_name_via_ddl() {
         );
         let req = b.to_request_via_msgpack().expect("batch request encoding");
         let resp = db.execute("testdb", &req).await.expect("drop index");
-        resp.results[&OpSlot(0)].records[0].get_value_bool("existed")
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1)
     };
     assert_eq!(
         removed,
@@ -225,7 +225,7 @@ async fn drop_sorted_index_by_name_via_ddl() {
         );
         let req = b.to_request_via_msgpack().expect("batch request encoding");
         let resp = db.execute("testdb", &req).await.expect("drop sorted index");
-        resp.results[&OpSlot(0)].records[0].get_value_bool("existed")
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1)
     };
     assert_eq!(
         removed,
@@ -304,7 +304,7 @@ async fn drop_index_if_exists_reports_existed_true_for_index2_and_sorted() {
         );
         let req = b.to_request_via_msgpack().expect("batch request encoding");
         let resp = db.execute("testdb", &req).await.expect("drop index2");
-        resp.results[&OpSlot(0)].records[0].get_value_bool("existed")
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1)
     };
     assert_eq!(
         removed_index2,
@@ -326,7 +326,7 @@ async fn drop_index_if_exists_reports_existed_true_for_index2_and_sorted() {
         );
         let req = b.to_request_via_msgpack().expect("batch request encoding");
         let resp = db.execute("testdb", &req).await.expect("drop sorted");
-        resp.results[&OpSlot(0)].records[0].get_value_bool("existed")
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1)
     };
     assert_eq!(
         removed_sorted,

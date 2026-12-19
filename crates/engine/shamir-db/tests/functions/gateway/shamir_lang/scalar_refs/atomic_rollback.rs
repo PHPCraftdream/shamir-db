@@ -1,6 +1,7 @@
 use super::support::{
     assert_reference_failure, create, invoke, invoke_with_id, native_exists, native_text, setup,
 };
+use crate::row_util::ScopeFieldIds;
 use shamir_db::{DbError, DbResult};
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
@@ -153,8 +154,14 @@ async fn unique_violation_rolls_back_prior_transactional_insert() {
         .expect("native builder verification after unique violation");
     let sink_rows = &response.results[&OpSlot(0)].records;
     assert_eq!(sink_rows.len(), 1, "the pre-existing sink row is unchanged");
-    assert_eq!(sink_rows[0].get_value_i64("id"), Some(1));
-    assert_eq!(sink_rows[0].get_value_str("code"), Some("already-used"));
+    assert_eq!(
+        crate::row_field_util::row_get_i64(&sink_rows[0], scope.field_id("id")),
+        Some(1)
+    );
+    assert_eq!(
+        crate::row_util::row_get_str(&sink_rows[0], scope.field_id("code")),
+        Some("already-used")
+    );
 }
 
 #[tokio::test]
@@ -213,6 +220,12 @@ async fn successful_transactional_execute_commits_every_insert() {
         .expect("native builder verification of committed sink row");
     let sink_rows = &response.results[&OpSlot(0)].records;
     assert_eq!(sink_rows.len(), 1);
-    assert_eq!(sink_rows[0].get_value_i64("id"), Some(202));
-    assert_eq!(sink_rows[0].get_value_str("code"), Some("committed-second"));
+    assert_eq!(
+        crate::row_field_util::row_get_i64(&sink_rows[0], scope.field_id("id")),
+        Some(202)
+    );
+    assert_eq!(
+        crate::row_util::row_get_str(&sink_rows[0], scope.field_id("code")),
+        Some("committed-second")
+    );
 }

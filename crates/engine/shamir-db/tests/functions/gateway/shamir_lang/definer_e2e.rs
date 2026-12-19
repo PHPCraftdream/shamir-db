@@ -12,6 +12,7 @@ use shamir_query_types::read::OpSlot;
 use shamir_types::access::{Action, Actor, ResourceMeta, ResourcePath};
 use shamir_types::types::value::QueryValue;
 
+use crate::row_util::ScopeFieldIds;
 use crate::scope_util::field_scope;
 
 const OWNER_ID: u64 = 1001;
@@ -315,8 +316,14 @@ async fn assert_native_row(db: &ShamirDb, id: i64, label: &str) {
         .expect("native Batch verification query");
     let rows = &response.results[&OpSlot(0)].records;
     assert_eq!(rows.len(), 1, "native query must find exactly one row");
-    assert_eq!(rows[0].get_value_i64("id"), Some(id));
-    assert_eq!(rows[0].get_value_str("label"), Some(label));
+    assert_eq!(
+        crate::row_field_util::row_get_i64(&rows[0], scope.field_id("id")),
+        Some(id)
+    );
+    assert_eq!(
+        crate::row_util::row_get_str(&rows[0], scope.field_id("label")),
+        Some(label)
+    );
 }
 
 fn assert_gateway_denial(result: DbResult<QueryValue>, operation: &str, action: &str) {
