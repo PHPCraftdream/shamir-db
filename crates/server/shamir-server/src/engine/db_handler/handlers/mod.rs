@@ -4,8 +4,11 @@
 //! from `crate::db_handler`.
 
 pub(crate) mod admin;
-pub(crate) mod backup_handlers;
+pub(crate) mod dictionary_snapshot;
+pub(crate) mod guards;
 pub(crate) mod repl_handler;
 pub(crate) mod subscribe_handler;
 pub(crate) mod token_admin;
-pub(crate) mod visibility_handlers;
+
+// Module-name re-exports keep `handlers::backup_handlers` / `handlers::visibility_handlers` resolving.
+pub(crate) use guards::{backup_handlers, visibility_handlers};
