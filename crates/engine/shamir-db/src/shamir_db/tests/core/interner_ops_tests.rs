@@ -73,6 +73,9 @@ fn dval_to_qv(value: &DVal) -> QueryValue {
         DVal::Binary(b) => QueryValue::Bin(b.clone()),
         DVal::String(s) => QueryValue::Str(s.clone()),
         DVal::Array(items) => QueryValue::List(items.iter().map(dval_to_qv).collect()),
+        DVal::Executable(_) | DVal::ReflectiveKey { .. } => {
+            panic!("admin replies carry no executable DVal")
+        }
         DVal::Map(entries) => {
             let mut map = crate::types::common::new_map();
             for (k, v) in entries.iter() {

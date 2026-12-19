@@ -538,7 +538,7 @@ pub(in crate::wire::tests::wire_dictionary) fn registered_helper_target(
         // path matches the same row.
         let pin_scope = file_module_path(&path).join("::");
         let inline_nested = module_scope
-            .strip_prefix(scope.as_str())
+            .strip_prefix(*scope)
             .and_then(|rest| rest.strip_prefix("::"))
             .is_some();
         if pin_scope != *scope || (*scope != module_scope && !inline_nested) {

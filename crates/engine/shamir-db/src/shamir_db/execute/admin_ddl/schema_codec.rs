@@ -85,16 +85,6 @@ fn serialise_one_rule_catalogue(
     Ok(QueryValue::Map(m))
 }
 
-/// Serialise a list of DTO rules into the **flat (de-interned) wire form**
-/// — paths as `List[Str]`, suitable for `GetTableSchema` responses.
-pub(super) fn serialise_rules_flat(rules: &[FieldRuleDto], interner: &Interner) -> QueryValue {
-    let items: Vec<QueryValue> = rules
-        .iter()
-        .map(|r| serialise_one_rule_flat(r, interner))
-        .collect();
-    QueryValue::List(items)
-}
-
 /// Reverse-resolve one published field id to its spelling (flat wire form).
 fn id_str(interner: &Interner, id: u64) -> Option<String> {
     interner
@@ -134,31 +124,6 @@ fn qv_scalar_to_dval(v: &QueryValue) -> Option<DVal> {
         ),
         _ => return None,
     })
-}
-
-/// Serialise one rule into the flat wire form (de-interned string paths).
-fn serialise_one_rule_flat(rule: &FieldRuleDto, interner: &Interner) -> QueryValue {
-    let mut m = new_map();
-
-    let path_strs: Vec<QueryValue> = rule
-        .path
-        .segments()
-        .iter()
-        .filter_map(|seg| id_str(interner, seg.get()))
-        .map(QueryValue::Str)
-        .collect();
-    m.insert("path".to_string(), QueryValue::List(path_strs));
-    m.insert("type".to_string(), QueryValue::Str(rule.r#type.clone()));
-
-    insert_constraint_fields(&mut m, &rule.constraints, interner);
-
-    // F-17 (#810) — include `keyset_safe` when true (same omit-when-false
-    // contract as the catalogue form).
-    if rule.keyset_safe {
-        m.insert("keyset_safe".to_string(), QueryValue::Bool(true));
-    }
-
-    QueryValue::Map(m)
 }
 
 /// Insert the optional constraint fields from a DTO into a catalogue/flat

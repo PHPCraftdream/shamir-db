@@ -4,7 +4,6 @@
 //! tests live in the sibling `*_tests.rs` files in this folder.
 
 use shamir_query_builder::batch::Batch;
-use shamir_query_builder::Query;
 use shamir_query_types::read::OpSlot;
 use shamir_query_types::write::DVal;
 

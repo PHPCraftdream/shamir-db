@@ -383,10 +383,7 @@ impl Client {
             .into_iter()
             .filter(|(id, _)| *id != 0)
             .collect();
-        Some(
-            shamir_query_builder::RepoDictionaryScope::from_entries(repo, incarnation, &entries)
-                .ok()?,
-        )
+        shamir_query_builder::RepoDictionaryScope::from_entries(repo, incarnation, &entries).ok()
     }
 
     /// Reverse lookup: interner id → field name, from the cache.

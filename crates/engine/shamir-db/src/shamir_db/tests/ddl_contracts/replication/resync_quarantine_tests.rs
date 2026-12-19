@@ -4,7 +4,7 @@
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl::{
     alter_subscription, drop_replication_profile, drop_subscription, list_subscriptions,
-    publication, repl_scope, replication_profile, replication_status, subscription,
+    repl_scope, replication_profile, replication_status, subscription,
 };
 use shamir_query_builder::doc;
 use shamir_query_builder::Query;
@@ -19,7 +19,7 @@ use crate::shamir_db::dict_scope;
 use crate::shamir_db::dict_scope::field_scope;
 use crate::types::value::QueryValue;
 
-use super::helpers::{assert_reply_field_refused, setup, sub_field, sub_row};
+use super::helpers::{assert_reply_field_refused, setup, sub_field};
 
 /// RI-10 Part 2: `mark_subscription_resync_required` (called by the
 /// follower-loop supervisor on a terminal `JournalGap`) persists

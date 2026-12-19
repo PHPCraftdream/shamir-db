@@ -3,7 +3,7 @@
 
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl::{
-    drop_replication_profile, publication, repl_scope, replication_profile, subscription,
+    drop_replication_profile, repl_scope, replication_profile, subscription,
 };
 use shamir_query_builder::doc;
 use shamir_query_builder::Query;
@@ -12,7 +12,6 @@ use shamir_query_types::read::OpSlot;
 
 use crate::engine::repo::repo_types::BoxRepoFactory;
 use crate::engine::repo::RepoConfig;
-use crate::shamir_db::dict_scope;
 use crate::shamir_db::dict_scope::field_scope;
 
 use super::helpers::{setup, sub_row};

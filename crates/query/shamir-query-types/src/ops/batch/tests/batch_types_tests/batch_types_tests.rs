@@ -34,7 +34,7 @@ fn numeric_member(qv: &rmpv::Value, member: u64) -> Option<&rmpv::Value> {
 
 /// Named mode is retired: a named-form `BatchRequest` payload must refuse
 /// to decode (`BatchRequest`'s decoder requires numeric wire mode).
-fn assert_named_batch_request_refused(qv: rmpv::Value) {
+fn assert_named_batch_request_refused(qv: impl serde::Serialize) {
     let bytes = rmp_serde::to_vec_named(&qv).unwrap();
     let decoded = rmp_serde::from_slice::<BatchRequest>(&bytes);
     assert!(decoded.is_err(), "named-form BatchRequest must refuse");
