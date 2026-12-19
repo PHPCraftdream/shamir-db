@@ -3,6 +3,7 @@
 
 pub(crate) mod conn_tasks;
 pub(crate) mod connection_context;
+pub(crate) mod dict;
 pub(crate) mod in_flight_guard;
 pub(crate) mod scram;
 pub mod wire;

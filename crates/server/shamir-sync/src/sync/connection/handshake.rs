@@ -22,12 +22,15 @@ use shamir_connect::server::rate_limit::RateDecision;
 use shamir_connect::server::session::{Session, SessionPermissions, MAX_SESSIONS_PER_USER};
 use shamir_connect::server::user_record::UserRecord;
 
+use shamir_db::access::Actor;
+
 use shamir_query_types::wire::CURRENT_QUERY_LANG_VERSION;
 
 use crate::framer::Framer;
 
 use super::request_loop::request_loop;
 use super::session::auth_ok_hints::auth_ok_hints;
+use super::session::dict::auth_ok_dictionaries;
 use super::session::resume::{run_resume, run_resume_proof};
 use super::strict_decode::decode_strict;
 use super::wire;
@@ -488,6 +491,16 @@ async fn run_handshake<F: Framer>(
     // from step 2) and passed to both `Session::new` and `admit`, so the
     // all-active/idle classification uses the true login instant.
     let admit_ns = UnixNanos::try_now().map_err(|_| HandshakeError::BadProof { backoff_ms: 0 })?.as_u64();
+    // Dictionary delivery (task #2333): build the authorization actor exactly
+    // like the production db_handler path (session_actor) — captured BEFORE
+    // `user_state.roles` is moved into `SessionPermissions::new`.
+    let is_superuser = user_state.superuser;
+    let id = shamir_types::access::principal64(user_id);
+    let actor = if is_superuser {
+        Actor::Admin(id)
+    } else {
+        Actor::User(id)
+    };
     let session = Session::new(
         user_id,
         username.as_str().to_string(),
@@ -643,6 +656,7 @@ async fn run_handshake<F: Framer>(
         };
 
     let (rotation_hint, kdf_hint) = auth_ok_hints(&hs, &auth_ok, &snapshot, kdf);
+    let dictionaries = auth_ok_dictionaries(ctx, &actor).await;
     let bytes = match rmp_serde::to_vec(&wire::AuthOk {
         server_signature: auth_ok.server_signature.to_vec(),
         server_pub_key: auth_ok.server_pub_key.to_vec(),
@@ -655,6 +669,7 @@ async fn run_handshake<F: Framer>(
             .map_err(|_| HandshakeError::Io)?,
         rotation_in_progress: rotation_hint.map(|payload| (&payload).into()),
         kdf_upgrade_required: kdf_hint,
+        dictionaries,
     }) {
         Ok(b) => b,
         Err(_) => return Err(HandshakeError::Io),

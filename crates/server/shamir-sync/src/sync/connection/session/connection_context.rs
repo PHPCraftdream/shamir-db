@@ -72,6 +72,12 @@ pub struct ConnectionContext {
     /// outstanding bootstrap token on the first successful login for the
     /// username it was issued to (RI-9 bootstrap-token lifecycle).
     pub meta: Arc<dyn BootstrapMeta>,
+    /// Authorization-time dictionary snapshot provider (delivery §5).
+    /// `None` sends an empty dictionaries set (tests, tools).
+    pub dictionary_provider:
+        Option<std::sync::Arc<dyn crate::sync::connection::session::dict::DictionaryProvider>>,
+    /// Post-auth response frame budget handed to the provider.
+    pub dictionary_frame_budget: usize,
     /// Per-listener task scope and shutdown signals.
     pub tasks: crate::connection::ConnTasks,
 }
@@ -99,6 +105,10 @@ impl ConnectionContext {
         idle_timeout: Duration,
         max_in_flight: usize,
         meta: Arc<M>,
+        dictionary_provider: Option<
+            std::sync::Arc<dyn crate::sync::connection::session::dict::DictionaryProvider>,
+        >,
+        dictionary_frame_budget: usize,
         tasks: crate::connection::ConnTasks,
     ) -> Arc<Self> {
         Arc::new(Self {
@@ -123,6 +133,8 @@ impl ConnectionContext {
             ws_pong_timeout: shamir_tunables::instance_defaults::WS_PONG_TIMEOUT,
             max_in_flight,
             meta,
+            dictionary_provider,
+            dictionary_frame_budget,
             tasks,
         })
     }

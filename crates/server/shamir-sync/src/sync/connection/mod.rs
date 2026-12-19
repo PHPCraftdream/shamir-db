@@ -40,3 +40,7 @@ pub(crate) use session::in_flight_guard;
 pub use session::wire;
 pub use session::ConnTasks;
 pub use session::ConnectionContext;
+// Root re-export path for the dictionary-provider seam (delivery §5):
+// `session` itself is private, so shamir-server names the trait via
+// `shamir_sync::DictionaryProvider` (lib.rs re-exports through here).
+pub(crate) use session::dict;

@@ -334,6 +334,8 @@ impl FixtureCores {
             Duration::from_secs(60),
             4,
             Arc::new(NoBootstrapMeta),
+            None,
+            0,
             ConnTasks::new(tokio_util::sync::CancellationToken::new()),
         )
     }
