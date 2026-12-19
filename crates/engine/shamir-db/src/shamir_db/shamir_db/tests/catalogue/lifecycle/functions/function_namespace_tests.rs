@@ -1,7 +1,7 @@
 //! Function-namespace protection tests (rv_db_bba04407) and catalogue
 //! metadata-recovery registration gating.
 
-use super::helpers::{TEST_WASM, TEST_WASM_REPLACEMENT};
+use super::super::helpers::{TEST_WASM, TEST_WASM_REPLACEMENT};
 use crate::access::{Action, Actor, ResourceMeta, ResourcePath};
 use crate::shamir_db::shamir_db::catalog::with_checked_function_metadata;
 use crate::shamir_db::{FunctionSource, ShamirDb};

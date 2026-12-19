@@ -174,9 +174,8 @@ pub fn lower_with_touch_retry<T>(
         Ok(value) => Ok(value),
         Err(DictError::UnknownField(unknown)) => {
             let mut missing = scope.missing(names.iter().copied());
-            if missing.is_empty() {
-                missing.push(unknown);
-            } else if scope.field(&unknown).is_err() && !missing.contains(&unknown) {
+            if missing.is_empty() || (scope.field(&unknown).is_err() && !missing.contains(&unknown))
+            {
                 missing.push(unknown);
             }
             let pairs = hook.touch(&missing)?;

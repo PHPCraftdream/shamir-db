@@ -15,7 +15,7 @@ use crate::{AdminExecOptions, AdminReplyCodec, ShamirDb, TxExecOptions};
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::write::{doc, insert, FieldResolver};
 use shamir_query_builder::{ddl, Query};
-use shamir_query_types::admin::{SeedSubscriptionLiveStatus, SeedStatusRow};
+use shamir_query_types::admin::{SeedStatusRow, SeedSubscriptionLiveStatus};
 use shamir_query_types::batch::ExecPolicy;
 use shamir_query_types::filter::FilterValue;
 use shamir_query_types::read::query_result::QueryResultValue;
@@ -135,9 +135,7 @@ fn read_status_slot(
     };
     match record {
         QueryRecord::TypedReply(dto) => match &**dto {
-            TypedReplyDto::SeedRepositoryStatusLive(envelope) => {
-                Ok(envelope.subscriptions.len())
-            }
+            TypedReplyDto::SeedRepositoryStatusLive(envelope) => Ok(envelope.subscriptions.len()),
             other => Err(format!("{alias}: unexpected typed reply {other:?}")),
         },
         QueryRecord::Result(value, _) => {
@@ -151,8 +149,7 @@ fn read_status_slot(
                     "{alias}: positional payload is not an array: {value:?}"
                 ));
             };
-            let [shamir_query_types::write::DVal::Array(subscriptions)] = fields.as_slice()
-            else {
+            let [shamir_query_types::write::DVal::Array(subscriptions)] = fields.as_slice() else {
                 return Err(format!(
                     "{alias}: envelope payload must be [subscriptions], got {fields:?}"
                 ));

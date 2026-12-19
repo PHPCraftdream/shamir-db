@@ -54,7 +54,7 @@ fn scope_tables_shape_is_exactly_one_repo_inc() {
     assert_eq!(tables[0].incarnation, INC.to_vec());
     // An empty dictionary still projects its repo table — never a
     // placeholder-free empty set.
-    let empty = RepoDictionaryScope::from_entries("repo", INC, &[]).unwrap();
+    let empty = RepoDictionaryScope::from_entries("repo", INC, &[] as &[(u64, &str)]).unwrap();
     assert_eq!(empty.scope_tables().len(), 1);
 }
 
@@ -113,8 +113,9 @@ fn second_miss_fails_closed_after_one_touch() {
 fn other_errors_propagate_without_touch() {
     let mut s = scope([(1, "a")]);
     let hook = ScriptedTouch::new(vec![vec![("b".to_owned(), fid(2))]]);
-    let err = lower_with_touch_retry(&mut s, &["b"], &hook, |_| Err(DictError::InvalidFieldId(9)))
-        .unwrap_err();
+    let err =
+        lower_with_touch_retry::<()>(&mut s, &["b"], &hook, |_| Err(DictError::InvalidFieldId(9)))
+            .unwrap_err();
     assert_eq!(err, DictError::InvalidFieldId(9));
     assert!(hook.calls.borrow().is_empty());
 }
