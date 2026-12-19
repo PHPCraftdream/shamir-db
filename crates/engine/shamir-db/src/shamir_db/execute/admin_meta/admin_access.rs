@@ -105,7 +105,7 @@ impl ShamirAdminExecutor {
         Ok(admin_result(mpack!({
             "chmod": @(to_qv(&op.chmod)?),
             "mode": @(QueryValue::Int(op.mode as i64)),
-        })))
+        })))?
     }
 
     pub(super) async fn handle_chown(
@@ -211,7 +211,7 @@ impl ShamirAdminExecutor {
         Ok(admin_result(mpack!({
             "chown": @(to_qv(&op.chown)?),
             "owner": @(QueryValue::Int(op.owner as i64)),
-        })))
+        })))?
     }
 
     pub(super) async fn handle_chgrp(
@@ -292,7 +292,7 @@ impl ShamirAdminExecutor {
         Ok(admin_result(mpack!({
             "chgrp": @(to_qv(&op.chgrp)?),
             "group": @(match op.group { Some(g) => QueryValue::Int(g as i64), None => QueryValue::Null }),
-        })))
+        })))?
     }
 
     pub(super) async fn handle_create_group(
@@ -325,7 +325,7 @@ impl ShamirAdminExecutor {
         Ok(admin_result(mpack!({
             "created_group": @(QueryValue::Str(op.create_group.clone())),
             "group_id": @(QueryValue::Int(group_id as i64)),
-        })))
+        })))?
     }
 
     pub(super) async fn handle_drop_group(
@@ -351,7 +351,7 @@ impl ShamirAdminExecutor {
                     return Ok(admin_result(mpack!({
                         "dropped_group_id": @(QueryValue::Null),
                         "existed": false,
-                    })));
+                    })))?;
                 }
                 return Err(err(e.to_string()));
             }
@@ -375,7 +375,7 @@ impl ShamirAdminExecutor {
         Ok(admin_result(mpack!({
             "dropped_group_id": @(QueryValue::Int(group_id as i64)),
             "existed": true,
-        })))
+        })))?
     }
 
     pub(super) async fn handle_rename_group(
@@ -414,7 +414,7 @@ impl ShamirAdminExecutor {
         Ok(admin_result(mpack!({
             "renamed_group": @(QueryValue::Int(group_id as i64)),
             "to": @(QueryValue::Str(op.to.clone())),
-        })))
+        })))?
     }
 
     pub(super) async fn handle_add_group_member(
@@ -504,7 +504,7 @@ impl ShamirAdminExecutor {
         Ok(admin_result(mpack!({
             "added_to_group": @(QueryValue::Int(group_id as i64)),
             "user": @(QueryValue::Int(op.user as i64)),
-        })))
+        })))?
     }
 
     pub(super) async fn handle_remove_group_member(
@@ -561,7 +561,7 @@ impl ShamirAdminExecutor {
         Ok(admin_result(mpack!({
             "removed_from_group": @(QueryValue::Int(group_id as i64)),
             "user": @(QueryValue::Int(op.user as i64)),
-        })))
+        })))?
     }
 
     pub(super) async fn handle_access_tree(
@@ -599,6 +599,6 @@ impl ShamirAdminExecutor {
             .map_err(|e| err(e.to_string()))?;
         Ok(admin_result(
             mpack!({ "access_tree": @(QueryValue::from(tree)) }),
-        ))
+        ))?
     }
 }

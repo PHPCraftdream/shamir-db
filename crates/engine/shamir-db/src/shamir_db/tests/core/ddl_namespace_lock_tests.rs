@@ -6,7 +6,8 @@ use crate::shamir_db::ShamirDb;
 use crate::types::value::QueryValue;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
-use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::{OpSlot, QueryRecord};
+use shamir_query_types::write::DVal;
 
 use crate::shamir_db::dict_scope::field_scope;
 
@@ -148,15 +149,19 @@ async fn concurrent_create_table_serializes_duplicate_and_if_not_exists() {
     .unwrap();
     drop(namespace_guard);
     let ignored = create.await.unwrap();
-    assert_eq!(
-        ignored.results[&OpSlot(0)].records[0].get_value_owned("created"),
-        Some(QueryValue::Bool(false))
-    );
+    // create_table(if_not_exists) payload order: created, existed
+    let QueryRecord::Result(DVal::Array(vals), None) = &ignored.results[&OpSlot(0)].records[0]
+    else {
+        panic!("expected admin result array");
+    };
+    assert_eq!(vals.first(), Some(&DVal::Bool(false)));
     let already_exists = db.execute("testdb", &request).await.unwrap();
-    assert_eq!(
-        already_exists.results[&OpSlot(0)].records[0].get_value_owned("created"),
-        Some(QueryValue::Bool(false))
-    );
+    let QueryRecord::Result(DVal::Array(vals), None) =
+        &already_exists.results[&OpSlot(0)].records[0]
+    else {
+        panic!("expected admin result array");
+    };
+    assert_eq!(vals.first(), Some(&DVal::Bool(false)));
 }
 
 #[tokio::test]

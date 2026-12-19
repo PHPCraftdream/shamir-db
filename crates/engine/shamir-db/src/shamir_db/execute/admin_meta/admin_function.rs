@@ -138,7 +138,7 @@ impl ShamirAdminExecutor {
         }
         Ok(admin_result(mpack!({
             "created_function": @(QueryValue::Str(op.create_function.clone())),
-        })))
+        })))?
     }
 
     pub(super) async fn handle_drop_function(
@@ -193,7 +193,7 @@ impl ShamirAdminExecutor {
             return Ok(admin_result(mpack!({
                 "dropped_function": @(QueryValue::Str(op.drop_function.clone())),
                 "existed": false,
-            })));
+            })))?;
         }
 
         // Phase D.3 — bound-validator drop guard.
@@ -226,7 +226,7 @@ impl ShamirAdminExecutor {
         Ok(admin_result(mpack!({
             "dropped_function": @(QueryValue::Str(op.drop_function.clone())),
             "existed": @(QueryValue::Bool(existed)),
-        })))
+        })))?
     }
 
     pub(super) async fn handle_rename_function(
@@ -262,7 +262,7 @@ impl ShamirAdminExecutor {
         Ok(admin_result(mpack!({
             "renamed_function": @(QueryValue::Str(op.rename_function.clone())),
             "to": @(QueryValue::Str(op.to.clone())),
-        })))
+        })))?
     }
 
     pub(super) async fn handle_create_function_folder(
@@ -322,7 +322,7 @@ impl ShamirAdminExecutor {
             "created": @(QueryValue::List(
                 created.into_iter().map(QueryValue::Str).collect(),
             )),
-        })))
+        })))?
     }
 
     pub(super) async fn handle_rename_function_folder(
@@ -401,6 +401,6 @@ impl ShamirAdminExecutor {
             "to": @(QueryValue::List(
                 op.to.iter().map(|s| QueryValue::Str(s.clone())).collect(),
             )),
-        })))
+        })))?
     }
 }

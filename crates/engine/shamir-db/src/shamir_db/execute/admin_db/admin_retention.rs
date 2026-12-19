@@ -61,7 +61,7 @@ impl ShamirAdminExecutor {
             "set_retention": @(QueryValue::Str(op.set_retention.clone())),
             "repo": @(QueryValue::Str(op.repo.clone())),
             "ok": true,
-        })))
+        })))?
     }
 
     // T4-purge: imperative one-shot history purge by a time
@@ -146,7 +146,7 @@ impl ShamirAdminExecutor {
             "purge_history": @(QueryValue::Str(op.purge_history.clone())),
             "repo": @(QueryValue::Str(op.repo.clone())),
             "purged": @(QueryValue::Int(purged as i64)),
-        })))
+        })))?
     }
 
     // T4-changes-since: one-shot "changes since version V" journal

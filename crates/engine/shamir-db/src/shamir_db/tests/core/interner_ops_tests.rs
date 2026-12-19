@@ -5,7 +5,8 @@
 use shamir_collections::TFxMap;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
-use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::{OpSlot, QueryRecord};
+use shamir_query_types::write::DVal;
 use shamir_storage::types::Repo;
 use shamir_types::core::interner::InternerQuota;
 use shamir_types::types::value::QueryValue;
@@ -58,17 +59,54 @@ async fn setup_shamir_with_quota(quota: InternerQuota) -> ShamirDb {
 }
 
 /// Run a single admin op through the real pipeline, returning the first
-/// result record (the QueryValue the handler wrapped via admin_result).
+/// result record as a keyed map. Admin success rows are now
+/// `QueryRecord::Result(DVal::Array(values in declaration order), None)`
+/// (keys dropped on the numeric wire), so the caller supplies the handler's
+/// declaration-order key list to restore named access.
+fn dval_to_qv(value: &DVal) -> QueryValue {
+    match value {
+        DVal::Null => QueryValue::Null,
+        DVal::Bool(b) => QueryValue::Bool(*b),
+        DVal::Int(i) => QueryValue::Int(*i),
+        DVal::Uint(u) => QueryValue::Uint(*u),
+        DVal::Float(f) => QueryValue::Float(*f),
+        DVal::Binary(b) => QueryValue::Binary(b.clone()),
+        DVal::String(s) => QueryValue::Str(s.clone()),
+        DVal::Array(items) => QueryValue::List(items.iter().map(dval_to_qv).collect()),
+        DVal::Map(entries) => {
+            let mut map = crate::types::common::new_map();
+            for (k, v) in entries.iter() {
+                map.insert(k.clone(), dval_to_qv(v));
+            }
+            QueryValue::Map(map)
+        }
+    }
+}
+
 async fn run_one(
     shamir: &ShamirDb,
     op: impl shamir_query_builder::batch::IntoBatchOp,
+    keys: &[&str],
 ) -> QueryValue {
     let mut b = Batch::new();
     b.id(1);
     b.op("r", op);
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = shamir.execute("testdb", &req).await.unwrap();
-    resp.results[&OpSlot(0)].records[0].as_value().into_owned()
+    let QueryRecord::Result(DVal::Array(values), None) = &resp.results[&OpSlot(0)].records[0]
+    else {
+        panic!("expected admin result array");
+    };
+    assert_eq!(
+        values.len(),
+        keys.len(),
+        "payload arity must match declared keys {keys:?}: {values:?}"
+    );
+    let mut map = crate::types::common::new_map();
+    for (key, value) in keys.iter().zip(values.iter()) {
+        map.insert((*key).to_string(), dval_to_qv(value));
+    }
+    QueryValue::Map(map)
 }
 
 #[tokio::test]
@@ -321,7 +359,12 @@ async fn rv_types_2eb39dfd_touch_quota_persists_prefix_without_rejected_id() {
 async fn touch_assigns_distinct_ids_and_42_is_not_id_42() {
     let shamir = setup_shamir().await;
 
-    let out = run_one(&shamir, ddl::interner_touch(["age", "name", "42"])).await;
+    let out = run_one(
+        &shamir,
+        ddl::interner_touch(["age", "name", "42"]),
+        &["interner_touch", "epoch", "mappings"],
+    )
+    .await;
 
     // mappings is [["age",id],["name",id],["42",id]]
     let mappings = out.get("mappings").and_then(|v| v.as_array()).unwrap();
@@ -362,7 +405,12 @@ async fn dump_returns_touched_pairs_and_epoch() {
     let shamir = setup_shamir().await;
 
     // Seed three names.
-    let touch_out = run_one(&shamir, ddl::interner_touch(["age", "name", "42"])).await;
+    let touch_out = run_one(
+        &shamir,
+        ddl::interner_touch(["age", "name", "42"]),
+        &["interner_touch", "epoch", "mappings"],
+    )
+    .await;
     let touch_map: TFxMap<String, u64> = touch_out
         .get("mappings")
         .and_then(|v| v.as_array())
@@ -377,7 +425,12 @@ async fn dump_returns_touched_pairs_and_epoch() {
         })
         .collect();
 
-    let out = run_one(&shamir, ddl::interner_dump()).await;
+    let out = run_one(
+        &shamir,
+        ddl::interner_dump(),
+        &["interner_dump", "epoch", "entries"],
+    )
+    .await;
     assert_eq!(
         out.get("interner_dump").and_then(|v| v.as_str()).unwrap(),
         "main"
@@ -413,7 +466,12 @@ async fn dump_returns_touched_pairs_and_epoch() {
 async fn retouch_is_idempotent() {
     let shamir = setup_shamir().await;
 
-    let first = run_one(&shamir, ddl::interner_touch(["age", "name", "42"])).await;
+    let first = run_one(
+        &shamir,
+        ddl::interner_touch(["age", "name", "42"]),
+        &["interner_touch", "epoch", "mappings"],
+    )
+    .await;
     let id_age_first = first
         .get("mappings")
         .and_then(|v| v.as_array())
@@ -429,7 +487,12 @@ async fn retouch_is_idempotent() {
         .unwrap();
 
     // Re-touch only "age" — must return the SAME id.
-    let second = run_one(&shamir, ddl::interner_touch(["age"])).await;
+    let second = run_one(
+        &shamir,
+        ddl::interner_touch(["age"]),
+        &["interner_touch", "epoch", "mappings"],
+    )
+    .await;
     let id_age_second = second
         .get("mappings")
         .and_then(|v| v.as_array())
@@ -464,16 +527,31 @@ async fn dump_since_returns_only_delta() {
     let shamir = setup_shamir().await;
 
     // Seed 3 names → epoch 3.
-    let seed = run_one(&shamir, ddl::interner_touch(["age", "name", "42"])).await;
+    let seed = run_one(
+        &shamir,
+        ddl::interner_touch(["age", "name", "42"]),
+        &["interner_touch", "epoch", "mappings"],
+    )
+    .await;
     let prev_epoch = seed.get("epoch").and_then(|v| v.as_u64()).unwrap();
     assert_eq!(prev_epoch, 3);
 
     // Add one more → epoch 4.
-    let more = run_one(&shamir, ddl::interner_touch(["city"])).await;
+    let more = run_one(
+        &shamir,
+        ddl::interner_touch(["city"]),
+        &["interner_touch", "epoch", "mappings"],
+    )
+    .await;
     assert_eq!(more.get("epoch").and_then(|v| v.as_u64()).unwrap(), 4);
 
     // Delta dump since the previous epoch must list ONLY "city".
-    let out = run_one(&shamir, ddl::interner_dump().since(prev_epoch)).await;
+    let out = run_one(
+        &shamir,
+        ddl::interner_dump().since(prev_epoch),
+        &["interner_dump", "epoch", "entries"],
+    )
+    .await;
     let entries = out.get("entries").and_then(|v| v.as_array()).unwrap();
     assert_eq!(entries.len(), 1, "delta dump must list only the new entry");
     let entry_pair = entries[0].as_array().unwrap();
@@ -491,7 +569,12 @@ async fn dump_since_returns_only_delta() {
 async fn dump_on_empty_repo_returns_empty_entries_and_epoch_zero() {
     let shamir = setup_shamir().await;
 
-    let out = run_one(&shamir, ddl::interner_dump()).await;
+    let out = run_one(
+        &shamir,
+        ddl::interner_dump(),
+        &["interner_dump", "epoch", "entries"],
+    )
+    .await;
     assert_eq!(
         out.get("entries").and_then(|v| v.as_array()).unwrap().len(),
         0,

@@ -484,8 +484,22 @@ async fn p1065_idempotent_retry_does_not_reexecute() {
     let result2 = &resp2.results[&OpSlot(0)];
 
     assert_eq!(result2.op_id.unwrap(), client_supplied_id);
-    let existed1 = result1.records[0].get_value_bool("existed");
-    let existed2 = result2.records[0].get_value_bool("existed");
+    // drop_index payload order: dropped_index, existed
+    let admin_existed = |result: &crate::query::read::QueryResult| {
+        let shamir_query_types::read::QueryRecord::Result(
+            shamir_query_types::write::DVal::Array(vals),
+            None,
+        ) = &result.records[0]
+        else {
+            panic!("expected admin result array");
+        };
+        match vals.get(1) {
+            Some(shamir_query_types::write::DVal::Bool(b)) => Some(*b),
+            other => panic!("expected bool at slot 1, got {other:?}"),
+        }
+    };
+    let existed1 = admin_existed(result1);
+    let existed2 = admin_existed(result2);
     assert_eq!(
         existed2, existed1,
         "retried request must report the SAME existed value as the first \

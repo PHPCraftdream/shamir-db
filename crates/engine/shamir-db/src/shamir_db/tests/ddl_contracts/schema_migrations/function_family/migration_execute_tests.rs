@@ -7,7 +7,8 @@
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::write::{doc, insert, Doc};
 use shamir_query_builder::Query;
-use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::{OpSlot, QueryRecord};
+use shamir_query_types::write::DVal;
 
 use crate::engine::repo::repo_types::BoxRepoFactory;
 use crate::engine::repo::RepoConfig;
@@ -19,6 +20,29 @@ use crate::shamir_db::dict_scope::{field_scope, RepoScope};
 /// Resolver + wire scope for the fixture repo (FK1 numeric wire).
 async fn repo_scope(shamir: &ShamirDb) -> RepoScope {
     field_scope(shamir, "testdb", "main", &["name"]).await
+}
+
+/// Numeric admin reply rows are `Result(DVal::Array(values), None)` — read
+/// a member by its declaration index in the handler's `mpack!` order.
+fn reply_str(record: &QueryRecord, index: usize) -> Option<String> {
+    let QueryRecord::Result(DVal::Array(values), _) = record else {
+        panic!("expected a numeric admin reply row, got {record:?}")
+    };
+    match values.get(index) {
+        Some(DVal::String(v)) => Some(v.clone()),
+        other => panic!("reply member {index} is not a string: {other:?}"),
+    }
+}
+
+/// Read an integer member by its declaration index.
+fn reply_i64(record: &QueryRecord, index: usize) -> Option<i64> {
+    let QueryRecord::Result(DVal::Array(values), _) = record else {
+        panic!("expected a numeric admin reply row, got {record:?}")
+    };
+    match values.get(index) {
+        Some(DVal::Int(v)) => Some(*v),
+        other => panic!("reply member {index} is not an integer: {other:?}"),
+    }
 }
 
 async fn setup_shamir() -> ShamirDb {
@@ -135,11 +159,10 @@ async fn test_migration_lifecycle_in_memory() {
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = shamir.execute("testdb", &req).await.unwrap();
     let mig_result = &resp.results[&OpSlot(0)].records[0];
-    assert_eq!(mig_result.get_value_str("phase"), Some("cutover_ready"));
-    let migration_id = mig_result
-        .get_value_str("migration_id")
-        .unwrap()
-        .to_string();
+    // Declaration order: [migration_id, phase, table, src_repo, dst_repo,
+    // dst_engine].
+    assert_eq!(reply_str(mig_result, 1).as_deref(), Some("cutover_ready"));
+    let migration_id = reply_str(mig_result, 0).unwrap();
 
     // Query status
     let mut b = Batch::new();
@@ -149,8 +172,9 @@ async fn test_migration_lifecycle_in_memory() {
     let status_req = b.to_request_via_msgpack().unwrap();
     let status_resp = shamir.execute("testdb", &status_req).await.unwrap();
     let status = &status_resp.results[&OpSlot(0)].records[0];
-    assert_eq!(status.get_value_str("phase"), Some("cutover_ready"));
-    assert_eq!(status.get_value_i64("records_copied"), Some(3));
+    // Declaration order: [..., phase=1, ..., records_copied=8, shadow_lag=9].
+    assert_eq!(reply_str(status, 1).as_deref(), Some("cutover_ready"));
+    assert_eq!(reply_i64(status, 8), Some(3));
 
     // Commit
     let mut b = Batch::new();
@@ -161,9 +185,11 @@ async fn test_migration_lifecycle_in_memory() {
     let commit_req = b.to_request_via_msgpack().expect("batch request encoding");
     let commit_resp = shamir.execute("testdb", &commit_req).await.unwrap();
     let commit = &commit_resp.results[&OpSlot(0)].records[0];
-    assert_eq!(commit.get_value_str("phase"), Some("committed"));
-    assert_eq!(commit.get_value_i64("src_records"), Some(3));
-    assert_eq!(commit.get_value_i64("dst_records"), Some(3));
+    // Declaration order: [migration_id, phase, tail_drained, src_records,
+    // dst_records, records_copied].
+    assert_eq!(reply_str(commit, 1).as_deref(), Some("committed"));
+    assert_eq!(reply_i64(commit, 3), Some(3));
+    assert_eq!(reply_i64(commit, 4), Some(3));
 
     // Read from the destination table
     let mut b = Batch::new();
@@ -213,10 +239,7 @@ async fn test_migration_rollback() {
     .unwrap();
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = shamir.execute("testdb", &req).await.unwrap();
-    let migration_id = resp.results[&OpSlot(0)].records[0]
-        .get_value_str("migration_id")
-        .unwrap()
-        .to_string();
+    let migration_id = reply_str(&resp.results[&OpSlot(0)].records[0], 0).unwrap();
 
     // Rollback
     let mut b = Batch::new();
@@ -227,7 +250,7 @@ async fn test_migration_rollback() {
     let rb_req = b.to_request_via_msgpack().expect("batch request encoding");
     let rb_resp = shamir.execute("testdb", &rb_req).await.unwrap();
     assert_eq!(
-        rb_resp.results[&OpSlot(0)].records[0].get_value_str("phase"),
+        reply_str(&rb_resp.results[&OpSlot(0)].records[0], 1).as_deref(),
         Some("rolled_back")
     );
 
@@ -359,7 +382,7 @@ async fn test_start_migration_succeeds_after_experimental_opt_in() {
         .await
         .expect("StartMigration must succeed after enable_experimental_migration_api()");
     let mig = &resp.results[&OpSlot(0)].records[0];
-    assert_eq!(mig.get_value_str("phase"), Some("cutover_ready"));
+    assert_eq!(reply_str(mig, 1).as_deref(), Some("cutover_ready"));
     assert!(
         shamir
             .active_migrations()

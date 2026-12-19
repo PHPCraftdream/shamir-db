@@ -65,7 +65,7 @@ impl ShamirAdminExecutor {
                         "repo": @(QueryValue::Str(op.repo.clone())),
                         "created": false,
                         "existed": true,
-                    })));
+                    })))?;
                 }
                 return Err(err_code(
                     "exists",
@@ -108,7 +108,7 @@ impl ShamirAdminExecutor {
             "repo": @(QueryValue::Str(op.repo.clone())),
             "created": true,
             "existed": false,
-        })))
+        })))?
     }
 
     pub(super) async fn handle_drop_table(
@@ -166,7 +166,7 @@ impl ShamirAdminExecutor {
                 return Ok(admin_result(mpack!({
                     "dropped_table": @(QueryValue::Str(op.drop_table.clone())),
                     "existed": false,
-                })));
+                })))?;
             }
         }
 
@@ -263,7 +263,7 @@ impl ShamirAdminExecutor {
         Ok(admin_result(mpack!({
             "dropped_table": @(QueryValue::Str(op.drop_table.clone())),
             "existed": @(QueryValue::Bool(removed)),
-        })))
+        })))?
     }
 
     pub(super) async fn handle_rename_table(
@@ -317,7 +317,7 @@ impl ShamirAdminExecutor {
             "renamed_table": @(QueryValue::Str(op.rename_table.clone())),
             "to": @(QueryValue::Str(op.to.clone())),
             "repo": @(QueryValue::Str(op.repo.clone())),
-        })))
+        })))?
     }
 
     pub(super) async fn handle_create_index(
@@ -381,7 +381,7 @@ impl ShamirAdminExecutor {
                     "table": @(QueryValue::Str(op.table.clone())),
                     "created": false,
                     "existed": true,
-                })));
+                })))?;
             }
             return Err(err_code(
                 "exists",
@@ -526,7 +526,7 @@ impl ShamirAdminExecutor {
                 "created_index": @(QueryValue::Str(op.create_index.clone())),
                 "table": @(QueryValue::Str(op.table.clone())),
                 "index_type": @(op.index_type.as_deref().map(|t| QueryValue::Str(t.to_string())).unwrap_or(QueryValue::Null)),
-            })));
+            })))?;
         }
 
         if op.sorted && op.unique {
@@ -562,6 +562,6 @@ impl ShamirAdminExecutor {
             "table": @(QueryValue::Str(op.table.clone())),
             "unique": @(QueryValue::Bool(op.unique)),
             "sorted": @(QueryValue::Bool(op.sorted)),
-        })))
+        })))?
     }
 }

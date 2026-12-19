@@ -1,0 +1,328 @@
+//! `resync_required` quarantine contract tests, split from the former
+//! `replication_ddl_tests.rs` (layout cap).
+
+use shamir_query_builder::batch::Batch;
+use shamir_query_builder::ddl::{
+    alter_subscription, drop_replication_profile, drop_subscription, list_subscriptions,
+    publication, repl_scope, replication_profile, replication_status, subscription,
+};
+use shamir_query_builder::doc;
+use shamir_query_builder::Query;
+use shamir_query_types::admin::{
+    ReplDirection, ReplMode, SeedStatusRow, SeedSubscriptionLiveStatus,
+};
+use shamir_query_types::read::{OpSlot, QueryRecord, TypedReplyDto};
+
+use crate::engine::repo::repo_types::BoxRepoFactory;
+use crate::engine::repo::RepoConfig;
+use crate::shamir_db::dict_scope;
+use crate::shamir_db::dict_scope::field_scope;
+use crate::types::value::QueryValue;
+
+use super::helpers::{assert_reply_field_refused, setup, sub_field, sub_row};
+
+/// RI-10 Part 2: `mark_subscription_resync_required` (called by the
+/// follower-loop supervisor on a terminal `JournalGap`) persists
+/// `state = "resync_required"` on the subscription's row, and that value
+/// round-trips verbatim through BOTH `ListSubscriptions` and
+/// `ReplicationStatus` — the pre-existing admin surface that already echoes
+/// `state` (no new endpoint was added). Every admin action on the
+/// quarantined row is refused (typed `resync_required`), and — S5c-X
+/// PR8b-2 — so is DROP: dropping is not evidence of consistency.
+#[tokio::test]
+async fn resync_required_round_trips_through_status_and_list_then_refuses_recovery() {
+    let shamir = setup().await;
+
+    let mut b = Batch::new();
+    b.id(1);
+    b.op(
+        "crp",
+        replication_profile("profile_a").stream(
+            repl_scope("app").repo("main").build(),
+            ReplDirection::Pull,
+            ReplMode::ReadOnly,
+        ),
+    );
+    b.op(
+        "cs",
+        subscription("sub_a", "tcp://leader:9000", "pub_a", "profile_a"),
+    );
+    shamir
+        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .await
+        .unwrap();
+
+    // Simulate what the supervisor does when `run_follower_loop` returns a
+    // terminal `ReplError::JournalGap`.
+    shamir
+        .mark_subscription_resync_required("sub_a", 100, 42)
+        .await
+        .unwrap();
+    assert_eq!(
+        sub_field(&shamir, "sub_a", "state").await,
+        Some("resync_required".into())
+    );
+
+    // Numeric wire: the `ListSubscriptions` map payload is an array of map
+    // records — refused. The persisted state is asserted from the store above.
+    assert_reply_field_refused(&shamir, 2, list_subscriptions(), "subscriptions").await;
+
+    // `ReplicationStatus` carries a TYPED reply row
+    // (`TypedReplyDto::SeedRepositoryStatusLive`) — it still succeeds and
+    // echoes the row verbatim.
+    let mut b = Batch::new();
+    b.id(3);
+    b.op("rs", replication_status());
+    let resp = shamir
+        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .await
+        .unwrap();
+    let QueryRecord::TypedReply(dto) = &resp.results[&OpSlot(0)].records[0] else {
+        panic!(
+            "status must be a typed reply row, got {:?}",
+            resp.results[&OpSlot(0)].records[0]
+        )
+    };
+    let TypedReplyDto::SeedRepositoryStatusLive(envelope) = &**dto else {
+        panic!("the typed reply is the status envelope, got {dto:?}")
+    };
+    let SeedSubscriptionLiveStatus { subscriptions } = envelope;
+    assert_eq!(subscriptions.len(), 1);
+    let SeedStatusRow::Repository(row) = &subscriptions[0] else {
+        panic!(
+            "expected an enriched repository row, got {:?}",
+            subscriptions[0]
+        )
+    };
+    assert_eq!(row.name, "sub_a");
+    assert_eq!(row.subscription_state, "resync_required");
+
+    // S5c-X PR8b (revised): the quarantine is a durable marker — ANY admin
+    // action on the quarantined row is refused until a replacement seed is
+    // installed: Resume, Pause and SetProfile all fail with the typed code.
+    for (alias, action) in [
+        ("alt_resume", alter_subscription("sub_a").resume()),
+        ("alt_pause", alter_subscription("sub_a").pause()),
+    ] {
+        let mut b = Batch::new();
+        b.id(4);
+        b.try_op(alias, action).unwrap();
+        let error = shamir
+            .execute("testdb", &b.to_request_via_msgpack().unwrap())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), Some("resync_required"), "{error}");
+        assert_eq!(
+            sub_field(&shamir, "sub_a", "state").await,
+            Some("resync_required".into()),
+            "refusal must not mutate the row"
+        );
+    }
+
+    // S5c-X PR8b-2: dropping a quarantined subscription is REFUSED —
+    // dropping is not evidence that its data became consistent; follow the
+    // reseed runbook instead. Round 6, traced: `ensure_drop_allowed` returns
+    // the typed quarantine error and the admin dispatch maps it to the
+    // DEDICATED `replication_destination_quarantined` code — the read-path
+    // `resync_required` above is only for reads and the Resume/Pause gate.
+    // COUNTERFACTUAL: `resync_required` here is the stale round-5 oracle.
+    let mut b = Batch::new();
+    b.id(5);
+    b.op(
+        "drop",
+        drop_subscription("sub_a")
+            .hmac("dummy")
+            .build()
+            .expect("drop subscription builder"),
+    );
+    let error = shamir
+        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.code(),
+        Some("replication_destination_quarantined"),
+        "{error}"
+    );
+    assert_eq!(
+        sub_field(&shamir, "sub_a", "state").await,
+        Some("resync_required".into()),
+        "refused DROP must not mutate the row"
+    );
+}
+
+/// `mark_subscription_resync_required` on a subscription name that does not
+/// exist is a no-op (does not error) — the subscription may have been
+/// dropped concurrently by an admin command racing with gap detection.
+#[tokio::test]
+async fn mark_resync_required_on_missing_subscription_is_a_noop() {
+    let shamir = setup().await;
+    shamir
+        .mark_subscription_resync_required("does_not_exist", 100, 42)
+        .await
+        .expect("missing subscription must not error the caller");
+}
+
+/// S5c-X PR8b-2 binding contract: after a VALID durable binding exists and
+/// the subscription is marked `resync_required`, deleting the replication
+/// profile must not unblock anything — the bound destination stays refused
+/// with the typed `resync_required` code while an unrelated populated repo
+/// still returns its actual data. Coverage comes from the row's durable
+/// binding, never from profile resolution.
+#[tokio::test]
+async fn resync_marking_keeps_bound_destinations_blocked_without_profile() {
+    let shamir = setup().await;
+
+    // testdb/main (the bound destination) + testdb/side (unrelated,
+    // populated): both must exist with a `users` table.
+    let instance = shamir.get_db("testdb").unwrap();
+    for repo in ["main", "side"] {
+        instance
+            .add_repo(
+                RepoConfig::new(repo, BoxRepoFactory::in_memory())
+                    .add_table(crate::engine::table::TableConfig::new("users")),
+            )
+            .await
+            .unwrap();
+    }
+
+    // Valid durable binding via the builder: profile_a is CONCRETE.
+    let mut b = Batch::new();
+    b.id(1);
+    b.op(
+        "crp",
+        replication_profile("profile_a").stream(
+            repl_scope("testdb").repo("main").build(),
+            ReplDirection::Pull,
+            ReplMode::ReadOnly,
+        ),
+    );
+    b.op(
+        "cs",
+        subscription("sub_a", "tcp://leader:9000", "pub_a", "profile_a"),
+    );
+    shamir
+        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .await
+        .unwrap();
+
+    shamir
+        .mark_subscription_resync_required("sub_a", 100, 42)
+        .await
+        .expect("marking must succeed: the row's binding is valid");
+
+    // Persisted state + durable marker were written.
+    assert_eq!(
+        sub_field(&shamir, "sub_a", "state").await,
+        Some("resync_required".into())
+    );
+    let table = shamir.system_store().subscriptions_table().await.unwrap();
+    let interner = table.interner_for_test().get().await.unwrap();
+    let refs = crate::types::common::new_map();
+    let ctx = crate::query::filter::FilterContext::new(interner, &refs);
+    let row = table
+        .read(
+            &crate::query::read::ReadQuery::new("subscriptions").filter(dict_scope::eq_filter(
+                interner,
+                "name",
+                crate::query::filter::FilterValue::String("sub_a".to_string()),
+            )),
+            &ctx,
+        )
+        .await
+        .unwrap()
+        .records
+        .remove(0)
+        .as_value()
+        .into_owned();
+    assert_eq!(row.get("quarantined"), Some(&QueryValue::Bool(true)));
+    assert!(row.get("binding_version").is_some(), "row must be bound");
+
+    // DELETE the profile: the binding, not the profile, is the authority.
+    let mut b = Batch::new();
+    b.id(2);
+    b.op(
+        "drp",
+        drop_replication_profile("profile_a")
+            .hmac("dummy")
+            .build()
+            .expect("drop replication profile builder"),
+    );
+    shamir
+        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .await
+        .unwrap();
+
+    // The bound destination is STILL refused with the typed code.
+    let outcome = shamir.read_changelog_bounded("testdb", "main", 0, 10).await;
+    let error = match outcome {
+        Err(error) => error,
+        Ok(_) => panic!("bound destination must stay quarantined after the profile is deleted"),
+    };
+    assert_eq!(
+        error.code(),
+        Some("resync_required"),
+        "read of testdb/main must be refused with the typed quarantine code"
+    );
+
+    // An unrelated populated repo still returns its actual data.
+    let mut b = Batch::new();
+    b.id(3);
+    let rs = field_scope(&shamir, "testdb", "side", &["name", "age"]).await;
+    b.scopes([rs.scope.clone()]);
+    b.try_insert(
+        "ins",
+        shamir_query_builder::write::Insert::with_repo("side", "users")
+            .row(doc! { "name" => "Bob", "age" => 7 }),
+        &*rs.resolver,
+    )
+    .expect("fixture insert build");
+    shamir
+        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .await
+        .unwrap();
+    let mut b = Batch::new();
+    b.id(4);
+    b.scopes([rs.scope.clone()]);
+    b.try_query(
+        "r",
+        Query::with_repo("side", "users").with_scope(std::rc::Rc::clone(&rs.resolver)),
+    )
+    .expect("fixture query build");
+    let resp = shamir
+        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
+
+    // status/list show the quarantined state.
+    let mut b = Batch::new();
+    b.id(5);
+    b.op("ls", list_subscriptions());
+    b.op("rs", replication_status());
+    let resp = shamir
+        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .await
+        .unwrap();
+    // ls: the named list payload is an array of map records — refused.
+    assert_reply_field_refused(&shamir, 6, list_subscriptions(), "subscriptions").await;
+    // rs: the typed envelope still echoes the quarantined state verbatim.
+    let QueryRecord::TypedReply(dto) = &resp.results[&OpSlot(1)].records[0] else {
+        panic!(
+            "status must be a typed reply row, got {:?}",
+            resp.results[&OpSlot(1)].records[0]
+        )
+    };
+    let TypedReplyDto::SeedRepositoryStatusLive(envelope) = &**dto else {
+        panic!("the typed reply is the status envelope, got {dto:?}")
+    };
+    assert_eq!(envelope.subscriptions.len(), 1);
+    let SeedStatusRow::Repository(row) = &envelope.subscriptions[0] else {
+        panic!(
+            "expected an enriched repository row, got {:?}",
+            envelope.subscriptions[0]
+        )
+    };
+    assert_eq!(row.name, "sub_a");
+    assert_eq!(row.subscription_state, "resync_required");
+}

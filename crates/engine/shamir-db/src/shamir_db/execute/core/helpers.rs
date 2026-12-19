@@ -23,11 +23,54 @@ pub(super) fn index2_kind(kind: &IndexKind) -> (QueryValue, bool) {
     (QueryValue::Str(label.to_owned()), unique)
 }
 
+/// Convert a single admin reply field value to its `DVal` payload form.
+///
+/// Map-valued fields are refused: the numeric wire has no encoding for a
+/// nested map inside a declaration-order admin payload array.
+fn admin_payload_dval(value: &QueryValue, path: &str) -> Result<DVal, BatchError> {
+    let refuse = |message: String| BatchError::QueryError {
+        alias: String::new(),
+        message: format!("admin reply field '{path}': {message}"),
+        code: Some("unsupported_operation".to_string()),
+    };
+    match value {
+        QueryValue::Map(_) => Err(refuse(
+            "is a map; map-valued admin reply fields are not yet supported on the numeric wire"
+                .to_string(),
+        )),
+        other => query_value_to_dval(other).map_err(refuse),
+    }
+}
+
+/// Convert an admin reply payload into the (single) result record.
+///
+/// A map payload becomes a nameless `DVal::Array` in declaration order
+/// (owner-sanctioned); any other payload converts directly. Conversion
+/// failures surface as `BatchError` instead of producing a `Direct` row,
+/// which the numeric wire serializer refuses to encode.
+fn admin_payload_record(data: QueryValue) -> Result<QueryRecord, BatchError> {
+    match data {
+        QueryValue::Map(entries) => {
+            let mut values = Vec::with_capacity(entries.len());
+            for (key, value) in entries.iter() {
+                values.push(admin_payload_dval(value, key)?);
+            }
+            Ok(QueryRecord::Result(DVal::Array(values), None))
+        }
+        other => Ok(QueryRecord::Result(admin_payload_dval(&other, "")?, None)),
+    }
+}
+
 /// Construct a `QueryResult` for a successful admin operation.
-pub(super) fn admin_result(data: QueryValue) -> QueryResult {
-    QueryResult {
+///
+/// The payload is converted to a numeric-wire-encodable result record via
+/// `admin_payload_record`; conversion failures (e.g. map-valued reply
+/// fields) are returned as `BatchError` rather than embedded in the result.
+pub(super) fn admin_result(data: QueryValue) -> Result<QueryResult, BatchError> {
+    let record = admin_payload_record(data)?;
+    Ok(QueryResult {
         receipt: None,
-        records: vec![QueryRecord::Direct(data)],
+        records: vec![record],
         stats: Some(QueryStats {
             index_used: None,
             records_scanned: 0,
@@ -42,7 +85,7 @@ pub(super) fn admin_result(data: QueryValue) -> QueryResult {
         corrupt_records: Vec::new(),
         op_id: None,
         ddl_status: None,
-    }
+    })
 }
 
 /// Construct a `QueryResult` for a successful DDL operation with an operation ID.
@@ -51,6 +94,9 @@ pub(super) fn admin_result(data: QueryValue) -> QueryResult {
 /// The `op_id` is minted at dispatch time for recoverable DDL ops and passed
 /// through the DDL handler chain; this variant of `admin_result` attaches it
 /// to the `QueryResult` that gets returned to the client.
+///
+/// The payload is routed through `admin_payload_record`; conversion errors
+/// propagate to the caller as `BatchError`.
 ///
 /// The `ddl_status` field is populated ONLY for the inline-succeeded common case
 /// (i.e., `Succeeded`). For crash-recovered operations, the client MUST poll
@@ -68,9 +114,10 @@ pub(super) fn admin_result_with_op_id_at(
     now: std::time::SystemTime,
 ) -> Result<QueryResult, BatchError> {
     let completed_at = system_time_to_unix_millis(now).ok();
+    let record = admin_payload_record(data)?;
     Ok(QueryResult {
         receipt: None,
-        records: vec![QueryRecord::Direct(data)],
+        records: vec![record],
         stats: Some(QueryStats {
             index_used: None,
             records_scanned: 0,

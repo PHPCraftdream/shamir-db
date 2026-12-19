@@ -120,7 +120,7 @@ impl ShamirAdminExecutor {
                 // Wire format: [id, name] — id first, matching the original wire shape.
                 QueryValue::List(vec![QueryValue::Int(id as i64), QueryValue::Str(name)])
             }).collect())),
-        })))
+        })))?
     }
 
     /// Register field NAMES, returning the (name → id) mapping.
@@ -253,6 +253,6 @@ impl ShamirAdminExecutor {
             "mappings": @(QueryValue::List(mappings.into_iter().map(|(name, id)| {
                 QueryValue::List(vec![QueryValue::Str(name), QueryValue::Int(id as i64)])
             }).collect())),
-        })))
+        })))?
     }
 }

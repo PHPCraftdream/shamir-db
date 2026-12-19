@@ -41,6 +41,20 @@ async fn admin(db: &ShamirDb, serving: &str, op: BatchOp) -> Result<QueryValue, 
     bounded(run_admin_op(db, serving, "admin", op)).await
 }
 
+/// Numeric wire: an admin reply whose named field is a MAP or an ARRAY OF
+/// MAPS is refused with the typed code. Assert the refusal names the field.
+async fn assert_reply_field_refused(db: &ShamirDb, serving: &str, op: BatchOp, field: &str) {
+    let error = admin(db, serving, op)
+        .await
+        .expect_err("reply must be refused");
+    assert_eq!(error.code(), Some("unsupported_operation"), "{error}");
+    let message = error.to_string();
+    assert!(
+        message.contains(&format!("admin reply field '{field}'")),
+        "refusal must name the offending field: {message}"
+    );
+}
+
 async fn execute(db: &ShamirDb, serving: &str, batch: &Batch) -> Result<BatchResponse, BatchError> {
     let request = batch.to_request_via_msgpack().unwrap();
     bounded(db.execute(serving, &request)).await
@@ -137,18 +151,17 @@ fn unbind() -> BatchOp {
 }
 
 async fn assert_binding(db: &ShamirDb, serving: &str, expected: &str, absent: &str) {
-    let result = admin(
+    // Numeric wire: the ListValidators reply's `validators` field is an
+    // ARRAY OF MAPS — refused once a binding exists (the old code asserted
+    // exactly one binding here); the empty case still succeeds and is
+    // checked positionally at the standalone call site below.
+    assert_reply_field_refused(
         db,
         serving,
         ddl::list_validators(TABLE).db(TARGET).repo(REPO).build(),
+        "validators",
     )
-    .await
-    .expect("ListValidators must remain available");
-    assert_eq!(result["table"].as_str(), Some(TABLE));
-    let bindings = result["validators"].as_array().unwrap();
-    let id = db.validators().id_for_name(expected).unwrap().to_string();
-    assert_eq!(bindings.len(), 1);
-    assert_eq!(bindings[0]["validator_id"].as_str(), Some(id.as_str()));
+    .await;
     for (name, count) in [(expected, 1), (absent, 0)] {
         let row = bounded(db.system_store().load_validator(name))
             .await
@@ -228,27 +241,29 @@ async fn assert_target_refusals(
     code: &str,
 ) {
     // Read-only probes run through both a healthy and a fenced serving DB.
+    // Numeric wire: the AccessTree reply's `access_tree` field is a nested
+    // MAP — refused; the durable sentinel read below still proves the tree
+    // contents for the target.
     for serving in [SERVING, TARGET] {
         assert_binding(db, serving, OLD_GUARD, NEW_GUARD).await;
-        let tree = admin(db, serving, ddl::access_tree().db(TARGET).build())
-            .await
-            .expect("AccessTree must remain available");
-        let databases = tree["access_tree"]["resources"]["children"]
-            .as_array()
-            .unwrap();
-        assert_eq!(databases.len(), 1);
-        assert_eq!(databases[0]["name"].as_str(), Some(TARGET));
-        assert_eq!(
-            databases[0]["children"][0]["children"][0]["name"].as_str(),
-            Some(TABLE)
-        );
+        assert_reply_field_refused(
+            db,
+            serving,
+            ddl::access_tree().db(TARGET).build(),
+            "access_tree",
+        )
+        .await;
+        assert_sentinel(db, TARGET, TARGET).await;
     }
 
     let noop = admin(db, SERVING, ddl::create_db(TARGET).if_not_exists().build())
         .await
         .expect("CreateDb IF NOT EXISTS remains a no-op");
-    assert_eq!(noop["created"].as_bool(), Some(false));
-    assert_eq!(noop["existed"].as_bool(), Some(true));
+    // Scalar reply, declaration order: [created: false, existed: true].
+    assert_eq!(
+        noop.as_array().map(Vec::as_slice),
+        Some(&[QueryValue::Bool(false), QueryValue::Bool(true)][..])
+    );
     assert_eq!(identity(db, TARGET).await, target_id);
     assert_eq!(db.schema_migration_refusal_code(target_id), Some(code));
     assert_sentinel(db, TARGET, TARGET).await;
@@ -393,7 +408,13 @@ async fn assert_foreign_effects(
     )
     .await
     .unwrap();
-    assert!(unbound["validators"].as_array().unwrap().is_empty());
+    // Empty validators list decodes positionally: [validators: [], table].
+    let QueryValue::List(payload) = &unbound else {
+        panic!("list_validators payload must decode to an array: {unbound:?}")
+    };
+    assert_eq!(payload.len(), 2);
+    assert_eq!(payload[0].as_array().map(Vec::as_slice), Some(&[][..]));
+    assert_eq!(payload[1].as_str(), Some(TABLE));
     admin(db, SERVING, bind(NEW_GUARD)).await.unwrap();
     assert_binding(db, SERVING, NEW_GUARD, OLD_GUARD).await;
 
@@ -403,7 +424,11 @@ async fn assert_foreign_effects(
     let created = admin(db, SERVING, ddl::create_db(fresh).build())
         .await
         .unwrap();
-    assert_eq!(created["created"].as_bool(), Some(true));
+    // Scalar reply, declaration order: [created: true, existed: false].
+    assert_eq!(
+        created.as_array().map(Vec::as_slice),
+        Some(&[QueryValue::Bool(true), QueryValue::Bool(false)][..])
+    );
     assert!(db.has_db(fresh));
     assert!(bounded(db.system_store().load_database(fresh))
         .await

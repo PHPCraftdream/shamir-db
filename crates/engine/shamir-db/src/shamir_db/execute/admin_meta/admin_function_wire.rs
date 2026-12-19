@@ -157,7 +157,7 @@ impl ShamirAdminExecutor {
             "optimize": @(QueryValue::Str(optimize_name(d.optimize).to_string())),
             "tier": @tier_qv,
             "state": @state_qv,
-        })))
+        })))?
     }
 
     pub(super) async fn handle_export_function(
@@ -178,7 +178,7 @@ impl ShamirAdminExecutor {
             "wasm": @(QueryValue::Str(STANDARD.encode(&e.bytes))),
             "source": @opt_str(e.source),
             "hash": @(QueryValue::Str(e.hash)),
-        })))
+        })))?
     }
 
     pub(super) async fn handle_check_function(
@@ -254,7 +254,7 @@ impl ShamirAdminExecutor {
             "functions": @(QueryValue::Int(report.function_count as i64)),
             "imports": @(QueryValue::Int(report.import_count as i64)),
             "exports": @(QueryValue::Int(report.export_count as i64)),
-        })))
+        })))?
     }
 
     pub(super) async fn handle_alter_function(
@@ -289,6 +289,6 @@ impl ShamirAdminExecutor {
         Ok(admin_result(mpack!({
             "altered_function": @(QueryValue::Str(op.alter_function.clone())),
             "optimize": @(QueryValue::Str(optimize_name(mode).to_string())),
-        })))
+        })))?
     }
 }

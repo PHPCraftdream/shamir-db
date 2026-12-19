@@ -565,7 +565,7 @@ impl ShamirAdminExecutor {
             "repo": @(QueryValue::Str(repo.clone())),
             "ok": true,
             "schema_version": @(QueryValue::Int(new_version as i64)),
-        })))
+        })))?
     }
 
     pub(super) async fn handle_add_schema_rule(
@@ -767,7 +767,7 @@ impl ShamirAdminExecutor {
             "repo": @(QueryValue::Str(repo.clone())),
             "ok": true,
             "schema_version": @(QueryValue::Int(new_version as i64)),
-        })))
+        })))?
     }
 
     pub(super) async fn handle_remove_schema_rule(
@@ -820,7 +820,7 @@ impl ShamirAdminExecutor {
             return Ok(admin_result(mpack!({
                 "removed": false,
                 "schema_version": @(QueryValue::Int(schema_version_of(&rec) as i64)),
-            })));
+            })))?;
         }
 
         // RU8: propagate the typed quota code.
@@ -910,7 +910,7 @@ impl ShamirAdminExecutor {
             "ok": true,
             "removed": @QueryValue::Bool(removed),
             "schema_version": @(QueryValue::Int(new_version as i64)),
-        })))
+        })))?
     }
 
     pub(super) async fn handle_get_table_schema(
@@ -966,6 +966,6 @@ impl ShamirAdminExecutor {
             "repo": @(QueryValue::Str(repo.clone())),
             "schema": @schema_qv,
             "schema_version": @QueryValue::Int(schema_version),
-        })))
+        })))?
     }
 }

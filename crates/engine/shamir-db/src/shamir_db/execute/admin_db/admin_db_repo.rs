@@ -66,7 +66,7 @@ impl ShamirAdminExecutor {
                     "created": false,
                     "existed": true,
                     "db": @(QueryValue::Str(op.create_db.clone()))
-                })));
+                })))?;
             }
             return Err(err_code(
                 "exists",
@@ -87,7 +87,7 @@ impl ShamirAdminExecutor {
             "created": true,
             "existed": false,
             "db": @(QueryValue::Str(op.create_db.clone()))
-        })))
+        })))?
     }
 
     pub(super) async fn handle_drop_db(
@@ -128,7 +128,7 @@ impl ShamirAdminExecutor {
             return Ok(admin_result(mpack!({
                 "dropped": @(QueryValue::Str(op.drop_db.clone())),
                 "existed": false,
-            })));
+            })))?;
         }
 
         // Preserve the initial fence refusal before checking bindings. This
@@ -241,7 +241,7 @@ impl ShamirAdminExecutor {
         Ok(admin_result(mpack!({
             "dropped": @(QueryValue::Str(op.drop_db.clone())),
             "existed": @(QueryValue::Bool(removed)),
-        })))
+        })))?
     }
 
     pub(super) async fn handle_create_repo(
@@ -325,7 +325,7 @@ impl ShamirAdminExecutor {
                         "created": false,
                         "existed": true,
                         "repo": @(QueryValue::Str(op.create_repo.clone()))
-                    })));
+                    })))?;
                 }
                 return Err(err_code(
                     "exists",
@@ -444,7 +444,7 @@ impl ShamirAdminExecutor {
             "created_repo": @(QueryValue::Str(op.create_repo.clone())),
             "created": true,
             "existed": false,
-        })))
+        })))?
     }
 
     pub(super) async fn handle_drop_repo(
@@ -484,7 +484,7 @@ impl ShamirAdminExecutor {
                 return Ok(admin_result(mpack!({
                     "dropped_repo": @(QueryValue::Str(op.drop_repo.clone())),
                     "existed": false,
-                })));
+                })))?;
             }
         }
 
@@ -580,7 +580,7 @@ impl ShamirAdminExecutor {
         Ok(admin_result(mpack!({
             "dropped_repo": @(QueryValue::Str(op.drop_repo.clone())),
             "existed": @(QueryValue::Bool(removed)),
-        })))
+        })))?
     }
 
     pub(super) async fn handle_rename_repo(
@@ -617,7 +617,7 @@ impl ShamirAdminExecutor {
         Ok(admin_result(mpack!({
             "renamed_repo": @(QueryValue::Str(op.rename_repo.clone())),
             "to": @(QueryValue::Str(op.to.clone())),
-        })))
+        })))?
     }
 
     pub(super) async fn handle_rename_db(
@@ -661,6 +661,6 @@ impl ShamirAdminExecutor {
         Ok(admin_result(mpack!({
             "renamed_db": @(QueryValue::Str(op.rename_db.clone())),
             "to": @(QueryValue::Str(op.to.clone())),
-        })))
+        })))?
     }
 }

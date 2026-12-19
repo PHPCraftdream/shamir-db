@@ -257,7 +257,7 @@ impl ShamirAdminExecutor {
             "src_repo": @(QueryValue::Str(op.repo.clone())),
             "dst_repo": @(QueryValue::Str(op.dst_repo.clone())),
             "dst_engine": @(QueryValue::Str(op.dst_engine.clone())),
-        })))
+        })))?
     }
 
     pub(super) async fn handle_commit_migration(
@@ -564,7 +564,7 @@ impl ShamirAdminExecutor {
             "src_records": @(QueryValue::Int(src_count as i64)),
             "dst_records": @(QueryValue::Int(dst_count as i64)),
             "records_copied": @(QueryValue::Int(state.records_copied as i64)),
-        })))
+        })))?
     }
 
     pub(super) async fn handle_rollback_migration(
@@ -672,7 +672,7 @@ impl ShamirAdminExecutor {
         Ok(admin_result(mpack!({
             "migration_id": @(QueryValue::Str(op.rollback_migration.clone())),
             "phase": "rolled_back",
-        })))
+        })))?
     }
 
     pub(super) async fn handle_migration_status(
@@ -724,6 +724,6 @@ impl ShamirAdminExecutor {
             "last_lsn_applied": @(QueryValue::Int(state.last_lsn_applied as i64)),
             "records_copied": @(QueryValue::Int(state.records_copied as i64)),
             "shadow_lag": @(QueryValue::Int(shadow_lag as i64)),
-        })))
+        })))?
     }
 }
