@@ -83,15 +83,24 @@ function transport(behavior: Behavior): {
       const queries = (
         batch as { queries?: Record<string, unknown> } | undefined
       )?.queries;
-      const aliases = Object.keys(queries ?? {});
-      seenAliases.push(...aliases);
-      for (const alias of aliases) {
-        const outcome = behavior(alias);
+      // Sent batches key queries by zero-based op slot; the alias lives in
+      // the inner `application_schema` variant. Results must be keyed back
+      // by the same slot, never by alias.
+      const slots = Object.keys(queries ?? {});
+      const aliasOf = (slot: string): string =>
+        (
+          queries?.[slot] as {
+            op?: { application_schema?: { variant?: unknown } };
+          }
+        )?.op?.application_schema?.variant as string;
+      seenAliases.push(...slots.map(aliasOf));
+      for (const slot of slots) {
+        const outcome = behavior(aliasOf(slot));
         if (!outcome.ok) throw outcome.error;
         return {
           id: 1,
           results: {
-            [alias]: { records: [outcome.record as Record<string, never>] },
+            [slot]: { records: [outcome.record as Record<string, never>] },
           },
           execution_plan: [],
           execution_time_us: 0,
@@ -498,7 +507,8 @@ async function realApplyOutcome(
     kind: 'batch',
     response: {
       id: 1,
-      results: { [STATUS_ALIAS]: { records: [emptyJournal()] } },
+      // Single-op batch: the numeric wire keys results by slot 0.
+      results: { 0: { records: [emptyJournal()] } },
       execution_plan: [],
       execution_time_us: 0,
     },
@@ -517,14 +527,15 @@ async function realApplyOutcome(
   expect(statusQueries).toBeDefined();
   expect(statusReq['op']).toBe('execute');
   expect(statusReq['db']).toBe('db');
-  expect(Object.keys(statusQueries!)).toEqual([STATUS_ALIAS]);
+  // Single-op batch: the sent queries are keyed by slot 0.
+  expect(Object.keys(statusQueries!)).toEqual(['0']);
   const queries = requestQueries(req);
   expect(queries, `apply frame req shape: ${JSON.stringify(req, (_key, value) =>
     typeof value === 'bigint' ? value.toString() : value,
   )}`).toBeDefined();
   expect(req['op']).toBe('execute');
   expect(req['db']).toBe('db');
-  expect(Object.keys(queries!)).toEqual([APPLY_ALIAS]);
+  expect(Object.keys(queries!)).toEqual(['0']);
   // Answer the exact observed rid with the (possibly malformed) nested reply.
   pushReply(socket, rid, nested);
   // The rejection handler is already attached above; drain the promise so

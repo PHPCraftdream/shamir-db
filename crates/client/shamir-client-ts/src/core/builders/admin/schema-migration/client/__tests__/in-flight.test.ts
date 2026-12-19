@@ -116,18 +116,30 @@ function queriesOf(
     : {};
 }
 
-/** Count captured requests that carry a given alias in their `queries`. */
+/**
+ * Count captured requests that carry an op with the given alias. The sent
+ * batch keys queries by zero-based op slot, so match the inner
+ * `application_schema` variant rather than the wire key.
+ */
 function countAlias(
   requests: Record<string, unknown>[],
   alias: string,
 ): number {
-  return requests.filter((request) => alias in queriesOf(request)).length;
+  return requests.filter((request) =>
+    Object.values(queriesOf(request)).some((entry) => {
+      const op = (
+        entry as {
+          op?: { application_schema?: { variant?: unknown } };
+        }
+      ).op;
+      return op?.application_schema?.variant === alias;
+    }),
+  ).length;
 }
 
 /** Answer the oldest queued request with a single-record batch reply. */
 async function answer(
   f: Awaited<ReturnType<typeof fixture>>,
-  alias: string,
   record: unknown,
 ): Promise<void> {
   await f.nextRequest();
@@ -135,7 +147,8 @@ async function answer(
     kind: 'batch',
     response: {
       id: 1,
-      results: { [alias]: { records: [record] } },
+      // Single-op batch: the numeric wire keys results by slot 0.
+      results: { 0: { records: [record] } },
       execution_plan: [],
       execution_time_us: 0,
     },
@@ -228,7 +241,6 @@ describe('unresolved journal classification (in_flight_error split)', () => {
     );
     await answer(
       f,
-      STATUS_ALIAS,
       statusRecord(IDENTITY, {
         last_applied_ordinal: 0,
         fence_generation: 7n,
@@ -255,7 +267,6 @@ describe('unresolved journal classification (in_flight_error split)', () => {
     );
     await answer(
       f2,
-      STATUS_ALIAS,
       statusRecord(IDENTITY, {
         last_applied_ordinal: 0,
         fence_generation: 7n,
@@ -291,7 +302,6 @@ describe('unresolved journal classification (in_flight_error split)', () => {
     );
     await answer(
       f,
-      STATUS_ALIAS,
       statusRecord(IDENTITY, {
         last_applied_ordinal: 0,
         fence_generation: 7n,
@@ -315,7 +325,6 @@ describe('unresolved journal classification (in_flight_error split)', () => {
     );
     await answer(
       f2,
-      STATUS_ALIAS,
       statusRecord(IDENTITY, {
         last_applied_ordinal: 0,
         fence_generation: 7n,
@@ -350,7 +359,6 @@ describe('unresolved journal classification (in_flight_error split)', () => {
     );
     await answer(
       f,
-      STATUS_ALIAS,
       statusRecord(IDENTITY, {
         last_applied_ordinal: 0,
         fence_generation: 7n,
@@ -374,7 +382,6 @@ describe('unresolved journal classification (in_flight_error split)', () => {
     );
     await answer(
       f2,
-      STATUS_ALIAS,
       statusRecord(IDENTITY, {
         last_applied_ordinal: 0,
         fence_generation: 7n,
@@ -410,7 +417,6 @@ describe('unresolved journal classification (in_flight_error split)', () => {
     );
     await answer(
       f,
-      STATUS_ALIAS,
       statusRecord(IDENTITY, {
         last_applied_ordinal: 0,
         fence_generation: 7n,
@@ -429,7 +435,6 @@ describe('unresolved journal classification (in_flight_error split)', () => {
     const unmatchedPromise = migrations2.resolveUnknownApply(attempt);
     await answer(
       f2,
-      STATUS_ALIAS,
       statusRecord(IDENTITY, {
         last_applied_ordinal: 0,
         fence_generation: 7n,
@@ -456,7 +461,6 @@ describe('unresolved journal classification (in_flight_error split)', () => {
     );
     await answer(
       f3,
-      STATUS_ALIAS,
       statusRecord(IDENTITY, {
         last_applied_ordinal: 2n,
         last_applied_id: M2,
