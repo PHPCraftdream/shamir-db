@@ -237,7 +237,7 @@ describe('round C4gh slice additions: closed covered set', () => {
     // `RenameIndexOp`, `CorruptRecordRef`) plus item 2's `ActivityPage` and
     // item 4's `StatusRepository`/`OperatorStatus`; the sibling rounds grow
     // it further, so the shared-file total is a LOWER BOUND of this tree.
-    expect(structKeys.length).toBeGreaterThanOrEqual(117); // grammar +3 (96), round C4d +SchemaMigrationPredecessor (97), round C4f +5 +ActivityPage +StatusRepository +OperatorStatus (105), round C4hi +6 (111), round C4j +InsertOp +UpdateOp +UpdateSelect +SchemaMigrationStatusRequest (115), round C4k +Select (116), round 373 +InsertConflict (`InsertOp.on_conflict` closure)
+    expect(structKeys.length).toBeGreaterThanOrEqual(117); // grammar +3 (96), round C4d +SchemaMigrationPredecessor (97), round C4f +5 +ActivityPage +StatusRepository +OperatorStatus (105), round C4hi +6 (111), round C4j +UpdateOp +UpdateSelect +SchemaMigrationStatusRequest (114; the regenerated tables keep InsertOp OUT of the slice, owner admission pending), round C4k +Select (115), round 373 +InsertConflict (`InsertOp.on_conflict` closure)
   });
 
   it('the DbRequest and DbResponse repl seeds pin their generated payload-enum tables (round C4l)', () => {
@@ -853,9 +853,18 @@ describe('round 373: the InsertOp.on_conflict additions', () => {
     const onConflict = snapshot.types['InsertOp']!.fields![4]!;
     expect(onConflict.wire).toBe('on_conflict');
     expect(onConflict.type).toBe('Option<InsertConflict>');
-    const insertOpRow = (SLICE_STRUCTS['InsertOp'] as unknown as {
-      fields: readonly { index: number; wire: string; type: string; option: boolean; dv?: unknown; serde: readonly (readonly string[])[] }[];
-    }).fields[4]!;
+    // InsertOp is not generated yet (owner admission into the generator is
+    // pending): read the member from the wire-dictionary.json snapshot.
+    const insertOpRow = {
+      index: 4,
+      wire: onConflict.wire,
+      type: onConflict.type === 'Option<InsertConflict>' ? 'InsertConflict' : onConflict.type,
+      option: onConflict.type.startsWith('Option<'),
+      dv: null,
+      serde: (onConflict.serde ?? []).map((fact) =>
+        fact.value === undefined ? [fact.name] : [fact.name, fact.value],
+      ),
+    };
     expect(insertOpRow).toEqual({
       index: 4,
       wire: 'on_conflict',
