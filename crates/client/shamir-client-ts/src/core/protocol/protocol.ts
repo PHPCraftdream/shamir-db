@@ -22,6 +22,8 @@ import {
 import { browserWsBinding } from './session/binding.js';
 import type { ChannelBinding } from './session/binding.js';
 import { ChallengeLayoutError, HandshakeVersionMismatchError, ServerIdentityChangedError } from '../support/errors.js';
+import { parseAuthDictionaries } from '../support/dictionary-snapshot.js';
+import type { DictionarySnapshot } from '../support/dictionary-cache.js';
 
 /**
  * rmp_serde (the Rust msgpack library) serialises structs as **arrays**
@@ -32,7 +34,8 @@ import { ChallengeLayoutError, HandshakeVersionMismatchError, ServerIdentityChan
  *                server_pub_key, challenge_sig, challenge_rotation]
  *   AuthOk    = [server_signature, server_pub_key, identity_sig, session_id,
  *                expires_at_ns, resumption_ticket?, resumption_expires_at_ns?,
- *                server_query_version?]
+ *                server_query_version?, rotation_in_progress?,
+ *                kdf_upgrade_required?, dictionaries?]
  *   ResumeOk  = [session_id, expires_at_ns, resumption_ticket?,
  *                resumption_expires_at_ns?, server_query_version?]
  */
@@ -43,6 +46,25 @@ const OK_SERVER_PUB = 1;
 const OK_IDENTITY_SIG = 2;
 const OK_SESSION_ID = 3;
 const OK_EXPIRES_AT_NS = 4;
+/**
+ * FK1-D §4 (task #2333): the optional `dictionaries` tail of the AuthOk
+ * array. Per the Rust `WireAuthOk` (`crates/client/shamir-client/src/client/
+ * handshake/wire.rs`, fields in order: server_signature, server_pub_key,
+ * identity_sig, session_id, expires_at_ns, resumption_ticket?,
+ * resumption_expires_at_ns?, server_query_version, rotation_in_progress?,
+ * kdf_upgrade_required?, dictionaries), a NEW server ALWAYS serializes
+ * `dictionaries` — even an empty Vec — so the ONLY hinted-with-dictionaries
+ * form is length 11 and `dictionaries` sits at index 10. A length-9 array is
+ * the plain form with `dictionaries` at index 8. A length-10 array is an OLD
+ * hinted server whose index 8 is the `rotation_in_progress` payload — it
+ * carries NO dictionaries and MUST be skipped (reading index 8 there would
+ * misparse the rotation payload and can fail the handshake). The EXACT-LENGTH
+ * rule below selects the index only for lengths 9 and 11; every other
+ * length yields an empty dictionary list.
+ */
+export const OK_DICTIONARIES = 8;
+export const OK_DICTIONARIES_HINTED = 10;
+export type { DictionarySnapshot };
 
 
 /**
@@ -196,6 +218,12 @@ export interface HandshakeResult {
    * the signed identity input); not needed after.
    */
   authMessage: Uint8Array;
+  /**
+   * FK1-D §4: per-repo dictionary snapshots delivered at EVERY
+   * authorization (the optional LAST auth_ok member; `[]` when the server
+   * predates delivery). Resume NEVER redelivers them.
+   */
+  dictionaries: DictionarySnapshot[];
 }
 
 /**
@@ -339,5 +367,18 @@ export async function runHandshake(
   const serverQueryVersion =
     typeof okRaw[7] === 'number' ? okRaw[7] : 0;
 
-  return { sessionId, serverPubKey, identitySig, expiresAtNs, resumptionTicket, resumptionExpiresAtNs, serverQueryVersion, authMessage };
+  // FK1-D §4: the optional `dictionaries` tail, selected by EXACT array
+  // length (see the OK_DICTIONARIES doc above): length 11 = hinted form with
+  // dictionaries at index 10; length 9 = plain form with dictionaries at
+  // index 8. Length 10 is an OLD hinted server (rotation payload at index 8,
+  // no dictionaries) and is skipped; any other length is a pre-delivery
+  // server — the dictionary list stays empty.
+  const dictionaries =
+    okRaw.length === OK_DICTIONARIES_HINTED + 1
+      ? parseAuthDictionaries(okRaw[OK_DICTIONARIES_HINTED])
+      : okRaw.length === OK_DICTIONARIES + 1
+        ? parseAuthDictionaries(okRaw[OK_DICTIONARIES])
+        : [];
+
+  return { sessionId, serverPubKey, identitySig, expiresAtNs, resumptionTicket, resumptionExpiresAtNs, serverQueryVersion, authMessage, dictionaries };
 }
