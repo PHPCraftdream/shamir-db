@@ -2,10 +2,11 @@
 //! regression tests: a `Client::for_test` on a framed tokio duplex whose
 //! peer reads the REAL outbound request frames (typed envelope decode, no
 //! manual request JSON), asserts on the decoded typed admin operations and
-//! answers with server-faithful typed-reply fixtures for Numeric clients and
-//! named-body direct records only for explicit old-server compatibility
-//! probes (`Bin` checksums, snake_case codes, additive status fields). Every
-//! await is bounded by [`bound`]; there are no sleeps and no racy assertions.
+//! answers with server-faithful TYPED reply fixtures
+//! (`TypedReplyDto` status/plan/apply records) encoded straight through
+//! the numeric wire codec — no direct records, no named round-trip.
+//! Every await is bounded by [`bound`]; there are no sleeps and no racy
+//! assertions.
 
 use std::future::Future;
 use std::time::Duration;
@@ -14,8 +15,11 @@ use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope};
 use shamir_query_builder::ddl;
 use shamir_query_builder::wire::schema_migration::SchemaMigration;
 use shamir_query_types::admin::types::schema_migration::{
-    SchemaMigrationAdminOp, SchemaMigrationApplyResult, SchemaMigrationBody,
-    SchemaMigrationPlanResult, SchemaMigrationStatusResult, SchemaMigrationTarget,
+    SchemaMigrationAdminOp, SchemaMigrationAppliedEntry, SchemaMigrationApplyResult,
+    SchemaMigrationBody, SchemaMigrationChecksumValidation, SchemaMigrationErrorCode,
+    SchemaMigrationInFlight, SchemaMigrationOperationKind, SchemaMigrationPlanResult,
+    SchemaMigrationPlannedOperation, SchemaMigrationPredecessor, SchemaMigrationStatusResult,
+    SchemaMigrationTarget,
 };
 use shamir_query_types::batch::{BatchOp, BatchResponse, QueryEntry};
 use shamir_query_types::read::{OpSlot, QueryRecord, QueryResult, TypedReplyDto};
@@ -24,7 +28,6 @@ use shamir_query_types::wire::preflight::{decode_db_request, BodyCodec};
 use shamir_query_types::wire::{DbRequest, DbResponse, WireFault, WireFaultCode};
 use shamir_transport_tcp::framing::write_frame;
 use shamir_types::types::record_id::RecordId;
-use shamir_types::types::value::QueryValue;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::client::LifecycleHooks;
@@ -145,66 +148,10 @@ pub(crate) async fn respond_db_error<W: AsyncWriteExt + Unpin>(
     .await;
 }
 
-/// A `BatchResponse` in the server's admin convention: one direct record
-/// under `slot`, nothing else.
-pub(crate) fn admin_batch_response(slot: OpSlot, payload: QueryValue) -> BatchResponse {
-    let mut results = shamir_collections::new_map();
-    results.insert(
-        slot,
-        QueryResult {
-            records: vec![QueryRecord::Direct(payload)],
-            ..QueryResult::default()
-        },
-    );
-    BatchResponse {
-        id: 0,
-        results,
-        execution_plan: Vec::new(),
-        edge_provenance: shamir_collections::new_map(),
-        execution_time_us: 0,
-        transaction: None,
-        interner_delta: shamir_collections::new_map(),
-    }
-}
-
-pub(crate) async fn respond_admin_payload<W: AsyncWriteExt + Unpin>(
-    writer: &mut W,
-    rid: Option<u32>,
-    slot: OpSlot,
-    op: &SchemaMigrationAdminOp,
-    payload: QueryValue,
-) {
-    let bytes = rmp_serde::to_vec_named(&payload).expect("encode admin fixture payload");
-    let reply = match op {
-        SchemaMigrationAdminOp::ApplicationSchemaStatus(_) => {
-            let mut status = rmp_serde::from_slice::<SchemaMigrationStatusResult>(&bytes)
-                .expect("decode status fixture DTO");
-            // Server-faithful evidence marker: the journal's free-form
-            // evidence prose has no typed slot on the numeric wire, so the
-            // server marks an in-doubt/failed unresolved event with the
-            // INTERNAL fault (see the engine's `status_value` encoder).
-            // The fixture's prose label selects only WHETHER the marker is
-            // present, mirroring `event.evidence.is_some()`.
-            if let Some(flight) = status.in_flight.as_mut() {
-                if matches!(flight.status.as_str(), "in_doubt" | "failed") {
-                    flight.in_doubt_reason = Some(WireFault::code(WireFaultCode::Internal));
-                }
-            }
-            TypedReplyDto::SchemaMigrationStatusResult(status)
-        }
-        SchemaMigrationAdminOp::ApplicationSchemaPlan(_) => {
-            TypedReplyDto::SchemaMigrationPlanResult(
-                rmp_serde::from_slice::<SchemaMigrationPlanResult>(&bytes)
-                    .expect("decode plan fixture DTO"),
-            )
-        }
-        SchemaMigrationAdminOp::ApplyApplicationSchemaMigration(_) => {
-            TypedReplyDto::SchemaMigrationApplyResult(
-                rmp_serde::from_slice::<SchemaMigrationApplyResult>(&bytes)
-                    .expect("decode apply fixture DTO"),
-            )
-        }
-    };
+/// A `BatchResponse` in the server's admin convention: one TYPED reply
+/// record under `slot`, nothing else (the numeric wire forbids generic
+/// direct records at this slot).
+pub(crate) fn typed_batch_response(slot: OpSlot, reply: TypedReplyDto) -> DbResponse {
     let mut results = shamir_collections::new_map();
     results.insert(
         slot,
@@ -213,151 +160,135 @@ pub(crate) async fn respond_admin_payload<W: AsyncWriteExt + Unpin>(
             ..QueryResult::default()
         },
     );
-    respond(
-        writer,
-        rid,
-        DbResponse::Batch {
-            response: BatchResponse {
-                id: 0,
-                results,
-                execution_plan: Vec::new(),
-                edge_provenance: shamir_collections::new_map(),
-                execution_time_us: 0,
-                transaction: None,
-                interner_delta: shamir_collections::new_map(),
-            },
+    DbResponse::Batch {
+        response: BatchResponse {
+            id: 0,
+            results,
+            execution_plan: Vec::new(),
+            edge_provenance: shamir_collections::new_map(),
+            execution_time_us: 0,
+            transaction: None,
+            interner_delta: shamir_collections::new_map(),
         },
-    )
-    .await;
+    }
 }
 
-// ── Status fixtures: mirror the server's `status_value` encoder exactly ──
-// (head plus the R1c step 3a additive top-level `fence_generation` and the
-// whole `applied` prefix, optional unresolved event, `Bin` checksums,
-// snake_case codes, typed `in_flight` INTERNAL evidence marker, optional
-// typed `error` code).
-
-fn target_value() -> QueryValue {
-    let mut map = shamir_collections::new_map();
-    map.insert(
-        String::from("database_identity"),
-        QueryValue::Str(target().database_identity.to_string()),
+pub(crate) async fn respond_admin_payload<W: AsyncWriteExt + Unpin>(
+    writer: &mut W,
+    rid: Option<u32>,
+    slot: OpSlot,
+    op: &SchemaMigrationAdminOp,
+    reply: TypedReplyDto,
+) {
+    // Family guard: the fixture family must match the operation family the
+    // client actually sent. The frame is always written FIRST — a
+    // mismatched scripted answer can never hang the exchange — and the
+    // assertion afterwards pins the pairing so the mismatch still fails.
+    respond(writer, rid, typed_batch_response(slot, reply.clone())).await;
+    assert!(
+        matches!(
+            (&reply, op),
+            (
+                TypedReplyDto::SchemaMigrationStatusResult(_),
+                SchemaMigrationAdminOp::ApplicationSchemaStatus(_)
+            ) | (
+                TypedReplyDto::SchemaMigrationPlanResult(_),
+                SchemaMigrationAdminOp::ApplicationSchemaPlan(_)
+            ) | (
+                TypedReplyDto::SchemaMigrationApplyResult(_),
+                SchemaMigrationAdminOp::ApplyApplicationSchemaMigration(_)
+            )
+        ),
+        "fixture reply family must match the scripted operation: {op:?} vs {reply:?}"
     );
-    QueryValue::Map(map)
 }
 
-fn metadata_value(body: &SchemaMigrationBody) -> QueryValue {
-    let mut map = shamir_collections::new_map();
-    map.insert(
-        String::from("id"),
-        QueryValue::Str(body.metadata.id.clone()),
-    );
-    map.insert(
-        String::from("ordinal"),
-        QueryValue::Int(body.metadata.ordinal as i64),
-    );
-    map.insert(
-        String::from("display_name"),
-        QueryValue::Str(body.metadata.display_name.clone()),
-    );
-    map.insert(
-        String::from("canonical_version"),
-        QueryValue::Int(body.metadata.canonical_version as i64),
-    );
-    QueryValue::Map(map)
-}
+// ── Status fixtures: mirror the server's typed status encoder ─────────────
+// (head plus the additive top-level `fence_generation` and the whole
+// `applied` prefix, optional unresolved event with the typed INTERNAL
+// evidence marker, typed checksum-validation and error codes).
 
-/// One journal-head status record WITHOUT the R1c step 3a keys — the
-/// explicit OLD-server compatibility fixture (a populated head that is
-/// missing both `fence_generation` and `applied`). `validation` is the
-/// wire string of `SchemaMigrationChecksumValidation`.
-pub(crate) fn status_value(
+fn status_result(
     last_applied_id: Option<&str>,
     last_applied_ordinal: u64,
     last_applied_checksum: Option<[u8; 32]>,
-    validation: &str,
-    in_flight: Option<QueryValue>,
-) -> QueryValue {
-    let mut value = shamir_collections::new_map();
-    value.insert(String::from("protocol_version"), QueryValue::Int(1));
-    value.insert(String::from("target"), target_value());
-    if let Some(id) = last_applied_id {
-        value.insert(String::from("last_applied_id"), QueryValue::Str(id.into()));
+    validation: SchemaMigrationChecksumValidation,
+    in_flight: Option<SchemaMigrationInFlight>,
+    fence_generation: u64,
+    applied: Vec<SchemaMigrationAppliedEntry>,
+) -> SchemaMigrationStatusResult {
+    SchemaMigrationStatusResult {
+        protocol_version: 1,
+        target: target(),
+        last_applied_id: last_applied_id.map(String::from),
+        last_applied_ordinal,
+        last_applied_checksum,
+        checksum_validation: validation,
+        in_flight,
+        error: None,
+        fence_generation,
+        applied,
     }
-    value.insert(
-        String::from("last_applied_ordinal"),
-        QueryValue::Int(last_applied_ordinal as i64),
-    );
-    if let Some(checksum) = last_applied_checksum {
-        // Server convention: checksums travel as MessagePack `bin`.
-        value.insert(
-            String::from("last_applied_checksum"),
-            QueryValue::Bin(checksum.to_vec()),
-        );
-    }
-    value.insert(
-        String::from("checksum_validation"),
-        QueryValue::Str(validation.into()),
-    );
-    if let Some(flight) = in_flight {
-        value.insert(String::from("in_flight"), flight);
-    }
-    QueryValue::Map(value)
 }
 
-/// One `applied` list entry: id, ordinal, checksum as MessagePack `Bin` —
-/// exactly the server's `applied_entries` encoder.
-pub(crate) fn applied_entry_value(id: &str, ordinal: u64, checksum: [u8; 32]) -> QueryValue {
-    let mut map = shamir_collections::new_map();
-    map.insert(String::from("id"), QueryValue::Str(id.into()));
-    map.insert(String::from("ordinal"), QueryValue::Int(ordinal as i64));
-    map.insert(String::from("checksum"), QueryValue::Bin(checksum.to_vec()));
-    QueryValue::Map(map)
+fn validation_code(validation: &str) -> SchemaMigrationChecksumValidation {
+    match validation {
+        "valid" => SchemaMigrationChecksumValidation::Valid,
+        "mismatch" => SchemaMigrationChecksumValidation::Mismatch,
+        "not_checked" => SchemaMigrationChecksumValidation::NotChecked,
+        other => panic!("unknown checksum-validation label: {other}"),
+    }
+}
+
+/// One `applied` list entry: id, ordinal, raw checksum bytes — the typed
+/// `SchemaMigrationAppliedEntry` the wire carries.
+pub(crate) fn applied_entry(
+    id: &str,
+    ordinal: u64,
+    checksum: [u8; 32],
+) -> SchemaMigrationAppliedEntry {
+    SchemaMigrationAppliedEntry {
+        id: String::from(id),
+        ordinal,
+        checksum,
+    }
 }
 
 /// A populated status record the R1c step 3a server emits: the head fields
 /// come from the LAST entry, the top-level `fence_generation` is the
 /// highest journal generation (always present, `0` only for an empty
-/// journal) and the whole `applied` prefix travels in ordinal order (the
-/// key is omitted only when the list is empty). `validation` is the wire
-/// string of `SchemaMigrationChecksumValidation`.
+/// journal) and the whole `applied` prefix travels in ordinal order (empty
+/// list for an empty prefix). `validation` is the wire label of
+/// `SchemaMigrationChecksumValidation`.
 pub(crate) fn populated_status_value(
     entries: &[(&str, u64, [u8; 32])],
     fence_generation: u64,
     validation: &str,
-) -> QueryValue {
+) -> TypedReplyDto {
     let (head_id, head_ordinal, head_checksum) = entries
         .last()
         .map(|(id, ordinal, checksum)| (Some(*id), *ordinal, Some(*checksum)))
         .unwrap_or((None, 0, None));
-    let mut value = status_value(head_id, head_ordinal, head_checksum, validation, None);
-    let QueryValue::Map(ref mut map) = value else {
-        panic!("status fixture is a map")
-    };
-    map.insert(
-        String::from("fence_generation"),
-        QueryValue::Int(fence_generation as i64),
-    );
-    if !entries.is_empty() {
-        map.insert(
-            String::from("applied"),
-            QueryValue::List(
-                entries
-                    .iter()
-                    .map(|(id, ordinal, checksum)| applied_entry_value(id, *ordinal, *checksum))
-                    .collect(),
-            ),
-        );
-    }
-    value
+    TypedReplyDto::SchemaMigrationStatusResult(status_result(
+        head_id,
+        head_ordinal,
+        head_checksum,
+        validation_code(validation),
+        None,
+        fence_generation,
+        entries
+            .iter()
+            .map(|(id, ordinal, checksum)| applied_entry(id, *ordinal, *checksum))
+            .collect(),
+    ))
 }
 
 /// An empty journal (ordinal 0, no history, no unresolved event): the
 /// initial baseline. The new wire always carries the top-level fence
-/// generation (`0`); the `applied` list may be omitted when empty. With no
-/// applied history there is no persisted checksum the server could have
-/// verified, so the wire reports `not_checked`, not `valid`.
-pub(crate) fn empty_journal_value() -> QueryValue {
+/// generation (`0`); the `applied` list is empty. With no applied history
+/// there is no persisted checksum the server could have verified, so the
+/// wire reports `not_checked`, not `valid`.
+pub(crate) fn empty_journal_value() -> TypedReplyDto {
     populated_status_value(&[], 0, "not_checked")
 }
 
@@ -365,7 +296,7 @@ pub(crate) fn empty_journal_value() -> QueryValue {
 /// past the head's acquire — the generation the NEXT fresh apply expects.
 /// Valid for a single-entry journal only (head ordinal 1): for longer
 /// prefixes use [`populated_status_value`] with an entry per ordinal.
-pub(crate) fn head_value(head_id: &str, head_ordinal: u64, checksum: [u8; 32]) -> QueryValue {
+pub(crate) fn head_value(head_id: &str, head_ordinal: u64, checksum: [u8; 32]) -> TypedReplyDto {
     debug_assert_eq!(head_ordinal, 1, "single-entry head fixture only");
     populated_status_value(
         &[(head_id, head_ordinal, checksum)],
@@ -374,31 +305,38 @@ pub(crate) fn head_value(head_id: &str, head_ordinal: u64, checksum: [u8; 32]) -
     )
 }
 
-/// Attach the typed `error` code record to a status payload (the stable
-/// §5.3 code string the handler echoes, e.g. `schema_migration_in_doubt`).
-pub(crate) fn with_error(mut status: QueryValue, code: &str) -> QueryValue {
-    let QueryValue::Map(ref mut map) = status else {
-        panic!("status fixture is a map")
+/// Attach the typed `error` code record to a status fixture (the stable
+/// §5.3 code label the handler echoes, e.g. `schema_migration_in_doubt`).
+pub(crate) fn with_error(reply: TypedReplyDto, code: &str) -> TypedReplyDto {
+    let TypedReplyDto::SchemaMigrationStatusResult(mut status) = reply else {
+        panic!("status fixture is a typed status reply")
     };
-    map.insert(String::from("error"), QueryValue::Str(code.into()));
-    status
+    status.error = Some(match code {
+        "schema_migration_in_doubt" => SchemaMigrationErrorCode::SchemaMigrationInDoubt,
+        other => panic!("unknown schema-migration error label: {other}"),
+    });
+    TypedReplyDto::SchemaMigrationStatusResult(status)
 }
 
-/// Attach the unresolved-event map to a status payload.
-pub(crate) fn with_in_flight(mut status: QueryValue, flight: QueryValue) -> QueryValue {
-    let QueryValue::Map(ref mut map) = status else {
-        panic!("status fixture is a map")
+/// Attach the unresolved event to a status fixture.
+pub(crate) fn with_in_flight(
+    reply: TypedReplyDto,
+    flight: SchemaMigrationInFlight,
+) -> TypedReplyDto {
+    let TypedReplyDto::SchemaMigrationStatusResult(mut status) = reply else {
+        panic!("status fixture is a typed status reply")
     };
-    map.insert(String::from("in_flight"), flight);
-    status
+    status.in_flight = Some(flight);
+    TypedReplyDto::SchemaMigrationStatusResult(status)
 }
 
-/// The additive unresolved-event map: id, ordinal, optional operation
-/// index, fence generation and status — exactly the fields the handler
-/// emits. The `in_doubt_reason` argument is the fixture's journal-evidence
-/// prose label ONLY: the numeric wire has no prose slot for it, and
-/// `respond_admin_payload` stamps the typed INTERNAL fault marker exactly
-/// where the server does, so no string member is inserted here.
+/// The typed unresolved event: id, ordinal, optional operation index, fence
+/// generation and status. The `in_doubt_reason` argument is the fixture's
+/// journal-evidence prose label ONLY: the numeric wire has no prose slot
+/// for it. Exactly where the server's encoder stamps it, an in-doubt or
+/// failed event carries the typed INTERNAL fault marker (the journal's
+/// free-form evidence prose has no typed slot on the numeric wire), so no
+/// string member is emitted here.
 pub(crate) fn in_flight_value(
     migration_id: &str,
     ordinal: u64,
@@ -406,100 +344,83 @@ pub(crate) fn in_flight_value(
     fence_generation: u64,
     status: &str,
     _in_doubt_reason: Option<&str>,
-) -> QueryValue {
-    let mut map = shamir_collections::new_map();
-    map.insert(
-        String::from("migration_id"),
-        QueryValue::Str(migration_id.into()),
-    );
-    map.insert(String::from("ordinal"), QueryValue::Int(ordinal as i64));
-    if let Some(index) = operation_index {
-        map.insert(
-            String::from("operation_index"),
-            QueryValue::Int(index as i64),
-        );
+) -> SchemaMigrationInFlight {
+    let in_doubt_reason = if matches!(status, "in_doubt" | "failed") {
+        Some(WireFault::code(WireFaultCode::Internal))
+    } else {
+        None
+    };
+    SchemaMigrationInFlight {
+        migration_id: String::from(migration_id),
+        ordinal,
+        operation_index,
+        fence_generation,
+        status: String::from(status),
+        in_doubt_reason,
     }
-    map.insert(
-        String::from("fence_generation"),
-        QueryValue::Int(fence_generation as i64),
-    );
-    map.insert(String::from("status"), QueryValue::Str(status.into()));
-    QueryValue::Map(map)
 }
 
-// ── Apply / plan fixtures (typed DTO fields, `Bin` checksums) ─────────────
+// ── Apply / plan fixtures (typed DTOs) ────────────────────────────────────
 
-/// The apply result record the server answers with.
+/// The apply result the server answers with.
 pub(crate) fn apply_result_value(
     migration_id: &str,
     ordinal: u64,
     checksum: [u8; 32],
     status: &str,
     fence_generation: Option<u64>,
-) -> QueryValue {
-    let mut value = shamir_collections::new_map();
-    value.insert(String::from("protocol_version"), QueryValue::Int(1));
-    value.insert(
-        String::from("migration_id"),
-        QueryValue::Str(migration_id.into()),
-    );
-    value.insert(String::from("ordinal"), QueryValue::Int(ordinal as i64));
-    value.insert(String::from("checksum"), QueryValue::Bin(checksum.to_vec()));
-    value.insert(String::from("status"), QueryValue::Str(status.into()));
-    value.insert(String::from("applied_at_unix_micros"), QueryValue::Int(42));
-    if let Some(generation) = fence_generation {
-        value.insert(
-            String::from("fence_generation"),
-            QueryValue::Int(generation as i64),
-        );
-    }
-    QueryValue::Map(value)
+) -> TypedReplyDto {
+    TypedReplyDto::SchemaMigrationApplyResult(SchemaMigrationApplyResult {
+        protocol_version: 1,
+        migration_id: String::from(migration_id),
+        ordinal,
+        checksum,
+        status: String::from(status),
+        applied_at_unix_micros: Some(42),
+        fence_generation,
+        error: None,
+    })
 }
 
-/// A minimal plan result for `body` under `predecessor` (checksum `Bin`,
-/// no warnings, one planned operation).
+/// A minimal plan result for `body` under `predecessor` (no warnings, one
+/// planned create-index operation).
 pub(crate) fn plan_result_value(
     body: &SchemaMigrationBody,
     checksum: [u8; 32],
-    predecessor: QueryValue,
-) -> QueryValue {
-    let mut planned = shamir_collections::new_map();
-    planned.insert(String::from("operation_index"), QueryValue::Int(0));
-    planned.insert(
-        String::from("operation_kind"),
-        // Numeric wire: the operation kind travels as its stable FK1 §A.11
-        // unsigned code, never the snake_case label.
-        QueryValue::Int(
-            shamir_query_types::admin::types::schema_migration::SchemaMigrationOperationKind::CreateIndex
-                as i64,
-        ),
-    );
-    planned.insert(String::from("target"), QueryValue::Str(String::from("t")));
-    let mut value = shamir_collections::new_map();
-    value.insert(String::from("protocol_version"), QueryValue::Int(1));
-    value.insert(String::from("migration"), metadata_value(body));
-    value.insert(String::from("checksum"), QueryValue::Bin(checksum.to_vec()));
-    value.insert(String::from("predecessor"), predecessor);
-    value.insert(
-        String::from("operations"),
-        QueryValue::List(vec![QueryValue::Map(planned)]),
-    );
-    value.insert(String::from("warnings"), QueryValue::List(Vec::new()));
-    QueryValue::Map(value)
+    predecessor: SchemaMigrationPredecessor,
+) -> TypedReplyDto {
+    TypedReplyDto::SchemaMigrationPlanResult(SchemaMigrationPlanResult {
+        protocol_version: 1,
+        migration: body.metadata.clone(),
+        checksum,
+        predecessor,
+        operations: vec![SchemaMigrationPlannedOperation {
+            operation_index: 0,
+            // The operation kind travels as its stable FK1 §A.11 unsigned
+            // code, never the snake_case label.
+            operation_kind: SchemaMigrationOperationKind::CreateIndex,
+            target: String::from("t"),
+            work_bound: None,
+            dependent_functions: Vec::new(),
+            affected_database_registrations: Vec::new(),
+        }],
+        total_work_bound: None,
+        warnings: Vec::new(),
+        recovery_summary: None,
+        requires_server_wide_fence: None,
+    })
 }
 
 pub(crate) fn predecessor_value(
     migration_id: Option<&str>,
     ordinal: u64,
     checksum: [u8; 32],
-) -> QueryValue {
-    let mut map = shamir_collections::new_map();
-    if let Some(id) = migration_id {
-        map.insert(String::from("migration_id"), QueryValue::Str(id.into()));
+) -> SchemaMigrationPredecessor {
+    SchemaMigrationPredecessor {
+        migration_id: migration_id.map(String::from),
+        ordinal,
+        checksum,
     }
-    map.insert(String::from("ordinal"), QueryValue::Int(ordinal as i64));
-    map.insert(String::from("checksum"), QueryValue::Bin(checksum.to_vec()));
-    QueryValue::Map(map)
 }
 
 // ── Local set construction: typed builders only ───────────────────────────

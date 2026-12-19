@@ -391,19 +391,6 @@ impl Client {
         self.interner_cache().get_or_create(db, repo).name_of(id)
     }
 
-    /// Merge a response's `interner_delta` into the per-`(db, repo)` cache.
-    ///
-    /// Cold-v2 requests advertise completeness cursors; response deltas fill maps.
-    pub(crate) fn merge_interner_delta(&self, db: &str, response: &BatchResponse) {
-        for (repo, delta) in &response.interner_delta {
-            let fm = self.interner_cache().get_or_create(db, repo);
-            for (id, name) in &delta.entries {
-                fm.insert_entry(name, *id);
-            }
-            fm.set_complete_epoch(delta.epoch);
-        }
-    }
-
     /// Explicit pre-touch write entry (Stage 5 mode a / S-client).
     ///
     /// Walks `batch`'s insert / set(upsert) / update records, collects the

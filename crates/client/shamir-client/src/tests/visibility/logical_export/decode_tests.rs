@@ -25,9 +25,7 @@ use shamir_query_types::write::DVal;
 use shamir_types::types::value::QueryValue;
 
 use crate::error::ClientError;
-use crate::tests::schema_migration::harness::{
-    admin_batch_response, client_on, read_request, respond, respond_db_error,
-};
+use crate::tests::schema_migration::harness::{client_on, read_request, respond, respond_db_error};
 
 const ENVELOPE_DB: &str = "export-envelope-placeholder";
 
@@ -37,7 +35,23 @@ async fn respond_named_direct<W: tokio::io::AsyncWriteExt + Unpin>(
     slot: OpSlot,
     payload: QueryValue,
 ) {
-    let response = admin_batch_response(slot, payload);
+    let mut results = shamir_collections::new_map();
+    results.insert(
+        slot,
+        QueryResult {
+            records: vec![QueryRecord::Direct(payload)],
+            ..QueryResult::default()
+        },
+    );
+    let response = BatchResponse {
+        id: 0,
+        results,
+        execution_plan: Vec::new(),
+        edge_provenance: shamir_collections::new_map(),
+        execution_time_us: 0,
+        transaction: None,
+        interner_delta: shamir_collections::new_map(),
+    };
     let body =
         rmp_serde::to_vec_named(&DbResponse::Batch { response }).expect("named DbResponse encodes");
     let envelope = ResponseEnvelope::ok(rid, body);
