@@ -40,4 +40,3 @@ pub fn row_get_str(record: &QueryRecord, field: FieldId) -> Option<&str> {
         _ => None,
     }
 }
-

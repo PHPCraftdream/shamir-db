@@ -109,6 +109,23 @@ struct ClientAuthOk {
     dictionaries: Vec<RepoDictionarySnapshot>,
 }
 
+impl ClientAuthOk {
+    /// The head members the fixture sets; reading them keeps the mirrored
+    /// positional reader honest about every slot before `dictionaries`.
+    fn assert_head(&self) {
+        assert_eq!(self.server_signature, vec![1; 32]);
+        assert_eq!(self.server_pub_key, vec![2; 32]);
+        assert_eq!(self.identity_sig, vec![3; 64]);
+        assert_eq!(self.session_id, vec![4; 32]);
+        assert_eq!(self.expires_at_ns, 7);
+        assert!(self.resumption_ticket.is_empty());
+        assert_eq!(self.resumption_expires_at_ns, 0);
+        assert_eq!(self.server_query_version, 1);
+        assert!(self.rotation_in_progress.is_none());
+        assert_eq!(self.kdf_upgrade_required, None);
+    }
+}
+
 #[tokio::test]
 async fn auth_ok_carries_one_snapshot_per_authorized_repo() {
     let provider = MockProvider {
@@ -129,6 +146,7 @@ async fn auth_ok_carries_one_snapshot_per_authorized_repo() {
     assert_eq!(dicts[1].repo, "beta");
     let encoded = rmp_serde::to_vec(&auth_ok(dicts)).expect("encode auth_ok");
     let client: ClientAuthOk = rmp_serde::from_slice(&encoded).expect("decode client shape");
+    client.assert_head();
     assert_eq!(client.dictionaries.len(), 2);
     assert!(client.dictionaries.iter().all(|s| s.complete));
 }
@@ -143,6 +161,7 @@ async fn unauthorized_repo_is_absent_from_the_snapshot_set() {
         auth_ok_dictionaries_for(Some(&provider as &dyn DictionaryProvider), 1 << 20, &ACTOR).await;
     let encoded = rmp_serde::to_vec(&auth_ok(dicts)).expect("encode auth_ok");
     let client: ClientAuthOk = rmp_serde::from_slice(&encoded).expect("decode client shape");
+    client.assert_head();
     assert_eq!(client.dictionaries.len(), 1);
     assert_eq!(client.dictionaries[0].repo, "authorized");
     assert!(!client
@@ -161,6 +180,7 @@ async fn budget_overflow_emits_complete_false_with_accurate_inc_and_watermark() 
     assert_eq!(dicts[0].watermark, 99);
     let encoded = rmp_serde::to_vec(&auth_ok(dicts)).expect("encode auth_ok");
     let client: ClientAuthOk = rmp_serde::from_slice(&encoded).expect("decode client shape");
+    client.assert_head();
     assert!(!client.dictionaries[0].complete);
     assert_eq!(client.dictionaries[0].watermark, 99);
 }
@@ -171,6 +191,7 @@ async fn providerless_context_yields_the_empty_set() {
     assert!(dicts.is_empty());
     let encoded = rmp_serde::to_vec(&auth_ok(Vec::new())).expect("encode auth_ok");
     let client: ClientAuthOk = rmp_serde::from_slice(&encoded).expect("decode client shape");
+    client.assert_head();
     assert!(client.dictionaries.is_empty());
 }
 
@@ -183,6 +204,7 @@ async fn auth_ok_bytes_decode_through_the_lane1_snapshot_reader() {
         auth_ok_dictionaries_for(Some(&provider as &dyn DictionaryProvider), 1 << 20, &ACTOR).await;
     let encoded = rmp_serde::to_vec(&auth_ok(dicts)).expect("encode auth_ok");
     let client: ClientAuthOk = rmp_serde::from_slice(&encoded).expect("decode client shape");
+    client.assert_head();
     let s = &client.dictionaries[0];
     assert_eq!(s.database, "default");
     assert_eq!(s.repo, "alpha");

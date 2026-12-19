@@ -151,6 +151,8 @@ fn make_ctx(max_in_flight: usize) -> Arc<ConnectionContext> {
         shamir_tunables::instance_defaults::CONN_IDLE_TIMEOUT,
         max_in_flight,
         meta,
+        None,
+        0,
         ConnTasks::new(tokio_util::sync::CancellationToken::new()),
     )
 }

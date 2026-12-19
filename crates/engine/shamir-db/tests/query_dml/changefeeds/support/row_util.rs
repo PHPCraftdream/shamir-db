@@ -57,4 +57,3 @@ pub fn row_get_u64(record: &QueryRecord, field: FieldId) -> Option<u64> {
         _ => None,
     }
 }
-

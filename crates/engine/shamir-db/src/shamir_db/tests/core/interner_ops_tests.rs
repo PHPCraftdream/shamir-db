@@ -8,6 +8,7 @@ use shamir_query_builder::ddl;
 use shamir_query_types::admin::types::DictionaryReceipt;
 use shamir_query_types::read::receipts::TypedReplyDto;
 use shamir_query_types::read::{OpSlot, QueryRecord};
+use shamir_storage::types::Repo;
 use shamir_types::core::interner::InternerQuota;
 
 use crate::engine::repo::repo_types::BoxRepoFactory;

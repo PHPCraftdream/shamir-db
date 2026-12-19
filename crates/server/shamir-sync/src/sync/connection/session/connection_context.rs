@@ -75,8 +75,7 @@ pub struct ConnectionContext {
     pub meta: Arc<dyn BootstrapMeta>,
     /// Authorization-time dictionary snapshot provider (delivery §5).
     /// `None` sends an empty dictionaries set (tests, tools).
-    pub dictionary_provider:
-        Option<Arc<dyn DictionaryProvider>>,
+    pub dictionary_provider: Option<Arc<dyn DictionaryProvider>>,
     /// Post-auth response frame budget handed to the provider.
     pub dictionary_frame_budget: usize,
     /// Per-listener task scope and shutdown signals.
