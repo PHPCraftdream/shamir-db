@@ -54,6 +54,7 @@ import {
   BridgeUnsupportedError,
   createTypeLowering,
   lowerField,
+  type BridgeContext,
   type LowerFn,
   type TypeLowerer,
 } from './lower-schema.js';
@@ -83,8 +84,14 @@ function shapeError(message: string): never {
   throw new WireStrictError('invalid-shape', `numeric dial: ${message}`);
 }
 
-/** Lower the payload of one DbRequest root into the numeric adapters' forms. */
-export function lowerDbRequest<T extends object>(req: T): T {
+/**
+ * Lower the payload of one DbRequest root into the numeric adapters' forms.
+ * The optional `ctx` carries the per-repo dictionary scope (FK1-D §4, task
+ * #2333): INSERT row keys lower to FieldIds through it and the batch's
+ * `[repo, Inc]` scope table attaches automatically. Without a scope the
+ * lowering behaves exactly as before — an INSERT `values` payload refuses.
+ */
+export function lowerDbRequest<T extends object>(req: T, ctx: BridgeContext = {}): T {
   const record = req as Record<string, unknown>;
   const op = record['op'];
   if (typeof op !== 'string') shapeError('the request carries no string "op" tag');
@@ -107,7 +114,7 @@ export function lowerDbRequest<T extends object>(req: T): T {
       if (key === 'op') continue;
       members[key] = raw;
     }
-    return { op, ...(lower(payloadEnum, members, {}) as Record<string, unknown>) } as T;
+    return { op, ...(lower(payloadEnum, members, ctx) as Record<string, unknown>) } as T;
   }
   const fields = REQUEST_FIELDS[op];
   if (fields === undefined) {
@@ -124,7 +131,7 @@ export function lowerDbRequest<T extends object>(req: T): T {
       out[key] = null;
       continue;
     }
-    out[key] = lowerField(field, raw, {}, lower, `DbRequest.${op}`);
+    out[key] = lowerField(field, raw, ctx, lower, `DbRequest.${op}`);
   }
   return out as T;
 }

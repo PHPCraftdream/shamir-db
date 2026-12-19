@@ -24,6 +24,7 @@ import { DEFAULT_CONNECT_TIMEOUT_MS } from '../../types/connection.js';
 import type { ResumeOptions, ResumeLocalOptions } from '../../types/connection.js';
 import { dialEndpoint, endpointFromOptions } from './open.js';
 import { ipcBinding, type ChannelBinding } from './binding.js';
+import { DictionaryCache } from '../../support/dictionary-cache.js';
 import type { SessionOpened } from './opened.js';
 
 /** Domain tag of the resume identity proof; must equal RESUME_PROOF_V1. */
@@ -204,6 +205,10 @@ async function resumeOverLink(
     // ticket was sent; the 0x02 browser profile and the 0x00 links have no
     // proof exchange and the pinned key is used as-is.
     trustedPin: platform.sha256(serverPubKey),
+    // FK1-D §4: a resume NEVER redelivers dictionaries — the §B.7
+    // fenced-refresh path is a later lane. The cache stays empty; the cached
+    // Inc from the original authorization is revalidated there.
+    dictionaries: new DictionaryCache(),
   };
 }
 

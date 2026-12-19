@@ -47,18 +47,35 @@ export class BridgeUnsupportedError extends Error {
 }
 
 /**
- * Per-call lowering context. `operandSlot` marks the four QueryValue write
- * slots (`InsertOp.values`, `UpdateOp.set`, `SetOp.key`/`value`) whose
- * executable `$`-operands ride the operand extension (`ops/write/operand.rs`).
- * `aliasSlots` carries the alias-to-OpSlot lowering of one request tree
- * (`lower-batch.ts`): the wire map keys and the `after` / `return_only` /
- * `$query` references are NUMERIC OpSlots (field-id-wire.md §7); the string
- * alias exists only on the public TS side.
+ * The per-repo dictionary lowering scope (FK1-D §4, task #2333): lowers
+ * field spellings to FieldIds through the authorization-delivered
+ * `DictionaryCache` and applies the ONE op-61 touch on a miss. `incarnation`
+ * is the exact server-issued Inc — the scope table `[repo, Inc]` attached to
+ * the batch wire is never a placeholder. Structural: implemented by the
+ * support layer's `RepoDictionaryScope` (test doubles may mirror it).
+ */
+export interface BridgeDictionary {
+  repo(): string;
+  incarnation(): Uint8Array;
+  field(name: string): bigint | undefined;
+  touch(names: readonly string[]): ReadonlyMap<string, bigint>;
+}
+
+/**
+ * Per-call lowering context. `operandSlot` marks the three QueryValue write
+ * slots (`UpdateOp.set`, `SetOp.key`/`value`) whose executable `$`-operands
+ * ride the operand extension (`ops/write/operand.rs`). `aliasSlots` carries
+ * the alias-to-OpSlot lowering of one request tree (`lower-batch.ts`): the
+ * wire map keys and the `after` / `return_only` / `$query` references are
+ * NUMERIC OpSlots (field-id-wire.md §7); the string alias exists only on the
+ * public TS side. `dictionary` carries the per-repo scope that lowers INSERT
+ * row keys to FieldIds and auto-attaches the `[repo, Inc]` scope table.
  */
 export interface BridgeContext {
   readonly operandSlot?: true;
   readonly aliasSlots?: ReadonlyMap<string, string>;
   readonly bindingSlots?: ReadonlyMap<string, string>;
+  readonly dictionary?: BridgeDictionary;
 }
 
 /** Lower one value of the named slice type. */

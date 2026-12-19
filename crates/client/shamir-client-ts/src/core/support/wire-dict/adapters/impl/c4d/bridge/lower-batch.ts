@@ -31,10 +31,17 @@
  */
 
 import { WireStrictError } from '../../../../primitives/errors.js';
+import { SLICE_DEPTH_BUDGET } from '../../../../primitives/reader.js';
+import { WireWriter } from '../../../../primitives/writer.js';
 import { BATCH_OP_ENUM_PAYLOADS, BATCH_OP_VARIANTS } from '../../../c4m/batch-op.js';
+import { sliceCodec } from '../../../slice-codec.js';
+import { fieldIdToKey } from '../../c4e/dval.js';
+import { OperandExt } from '../../c4j/query-value.js';
+import { DictionaryFieldError } from '../../../../../dictionary-cache.js';
 import {
   BridgeUnsupportedError,
   type BridgeContext,
+  type BridgeDictionary,
   type LowerFn,
   type TypeLowerer,
   checkTerminal,
@@ -55,9 +62,10 @@ export const BATCH_OP_DISCRIMINATOR_KEYS: ReadonlySet<string> = new Set(
  */
 const BARE_U64_PAYLOADS: ReadonlySet<string> = new Set(['u64', 'RequestExecId', 'CursorId']);
 
-/** The QueryValue write-operand slots, keyed by BatchOp discriminator. */
+/** The QueryValue write-operand slots, keyed by BatchOp discriminator.
+ * `insert_into` is NOT one anymore: its rows lower to id-keyed msgpack
+ * through the dictionary scope (`lowerInsertOp`, FK1-D §4/§8). */
 const OPERAND_SLOTS: Readonly<Record<string, readonly string[]>> = Object.freeze({
-  insert_into: ['values'],
   update: ['set'],
   set: ['key', 'value'],
 });
@@ -461,9 +469,7 @@ function lowerBatchRequest(value: unknown, ctx: BridgeContext, lower: LowerFn): 
     }
     if (key === 'scopes') {
       // Member 13: the repo scope table, `[repo, Inc]` pairs with a strict
-      // 16-byte BIN incarnation (`batch_request.rs` ScopeWire). An empty or
-      // absent table is the placeholder until the dictionary-at-authorization
-      // lane lands.
+      // 16-byte BIN incarnation (`batch_request.rs` ScopeWire).
       if (raw === undefined || raw === null) continue;
       if (!Array.isArray(raw)) shapeError('BatchRequest scopes must be an array of [repo, Inc] pairs');
       const lowered: [string, Uint8Array][] = [];
@@ -489,6 +495,13 @@ function lowerBatchRequest(value: unknown, ctx: BridgeContext, lower: LowerFn): 
     if (key === 'transactional' || key === 'return_all') {
       out[key] = checkTerminal('bool', raw, `BatchRequest.${key}`);
     }
+  }
+  // FK1-D §B.6 (task #2333): attach the scope table AUTOMATICALLY from the
+  // dictionary scope when the caller did not supply one — always the exact
+  // server-issued `[repo, Inc]`, never a placeholder. An explicit override
+  // stays available (the branch above).
+  if (out['scopes'] === undefined && ctx.dictionary !== undefined) {
+    out['scopes'] = [[ctx.dictionary.repo(), ctx.dictionary.incarnation()]];
   }
   return out;
 }
@@ -555,12 +568,17 @@ function lowerSubscriptionSource(value: unknown, ctx: BridgeContext, lower: Lowe
 }
 
 /**
- * `InsertOp`: the builder's `values` row maps lower as QueryValue operand
- * maps (each row is an executable-operand slot per `OPERAND_SLOTS`); the
- * `values` key itself stays in the lowered form — the BatchOp adapter's
- * write site performs the CUSTOM-serde `values → records_idmsgpack`
- * translation (one numeric QueryValue frame per row). The remaining
- * declared members lower through the generated `InsertOp` table.
+ * `InsertOp` (FK1-D §8, task #2333): the builder's `values` row maps lower
+ * to id-keyed msgpack rows — the wire member `records_idmsgpack`
+ * (`Vec<ByteBuf>`, member id 2), one BIN per row. Every map key becomes the
+ * canonical `K(F)` field-key BIN (smallest 1/2/4/8-byte little-endian form
+ * of the FieldId) through the dictionary scope; values are literal `DVal`
+ * scalars/arrays/maps, and executable `$`-operands ride the operand
+ * extension (ext type 1 over the numeric `FilterValue` frame), exactly as
+ * the shared Rust encoder/vectors pin. Legacy `FieldMap`/interner-ops
+ * bootstrap paths are replaced: a lowering miss touches via op 61 through
+ * the scope ONCE, retries ONCE, then fails closed with a
+ * `DictionaryFieldError` naming the spelling — zero data frames on failure.
  */
 function lowerInsertOp(value: unknown, ctx: BridgeContext, lower: LowerFn): Record<string, unknown> {
   const table = structTable('InsertOp');
@@ -574,8 +592,12 @@ function lowerInsertOp(value: unknown, ctx: BridgeContext, lower: LowerFn): Reco
       continue;
     }
     if (key === 'values') {
-      if (!Array.isArray(raw)) shapeError('InsertOp values requires an array of row maps');
-      out['values'] = raw.map((row) => lower('QueryValue', row, { ...ctx, operandSlot: true }));
+      if (!Array.isArray(raw)) shapeError('InsertOp values requires an array of rows');
+      const dictionary = ctx.dictionary;
+      if (dictionary === undefined) {
+        shapeError('InsertOp values requires a dictionary scope: field names are lowered to FieldIds, never a placeholder');
+      }
+      out['records_idmsgpack'] = raw.map((row) => lowerInsertRowWithTouch(row, dictionary as BridgeDictionary, lower));
       continue;
     }
     const field = table.fields.find((candidate) => candidate.wire === key);
@@ -587,6 +609,140 @@ function lowerInsertOp(value: unknown, ctx: BridgeContext, lower: LowerFn): Reco
     out[key] = lowerField(field, raw, ctx, lower, 'InsertOp');
   }
   return out;
+}
+
+// ── id-keyed insert-row encoding (the Rust DValRef contract) ────────────────
+
+/** The five keys that make a map an EXECUTABLE operand (`operand.rs`). */
+const ROW_EXECUTABLE_KEYS: readonly string[] = ['$fn', '$param', '$query', '$cond', '$expr'];
+/** The six reserved keys (`operand.rs` `RESERVED_KEYS`). */
+const ROW_RESERVED_KEYS: readonly string[] = ['$ref', ...ROW_EXECUTABLE_KEYS];
+
+/** True when a map inside a row is an executable operand (the `$ref`-only
+ * map stays data — `executable_map` decides, mirror of lower-value.ts). */
+function isRowOperandMap(record: Record<string, unknown>): boolean {
+  const keys = Object.keys(record);
+  const reserved = keys.filter((key) => ROW_RESERVED_KEYS.includes(key));
+  const executable = keys.filter((key) => ROW_EXECUTABLE_KEYS.includes(key));
+  return reserved.length > 0 && !(keys.includes('$ref') && executable.length === 0);
+}
+
+/** Encode one operand map as the ext-type-1 payload (numeric FilterValue). */
+function rowOperandExt(record: Record<string, unknown>, lower: LowerFn): OperandExt {
+  const executable = Object.keys(record).filter((key) => ROW_EXECUTABLE_KEYS.includes(key));
+  if (executable.length !== 1) {
+    shapeError(`a reserved operand map must carry exactly one of ${ROW_EXECUTABLE_KEYS.join(', ')} (got ${executable.length})`);
+  }
+  const operand = lower('FilterValue', record, {});
+  const frameWriter = new WireWriter();
+  sliceCodec().write(frameWriter, 'FilterValue', operand, SLICE_DEPTH_BUDGET);
+  return new OperandExt(frameWriter.finish());
+}
+
+/** Write one literal `DVal` value; data map keys are lowered to `K(F)` BINs,
+ * an executable operand map becomes the ext-type-1 extension. */
+function writeRowValue(writer: WireWriter, value: unknown, dictionary: BridgeDictionary, lower: LowerFn): void {
+  if (value === null || value === undefined) {
+    writer.writeNil();
+    return;
+  }
+  if (typeof value === 'boolean') {
+    writer.writeBool(value);
+    return;
+  }
+  if (typeof value === 'number' || typeof value === 'bigint') {
+    writer.writeSigned(typeof value === 'number' ? BigInt(value) : value);
+    return;
+  }
+  if (typeof value === 'object' && value !== null && 'f64' in (value as Record<string, unknown>)) {
+    writer.writeF64((value as { f64: number }).f64);
+    return;
+  }
+  if (value instanceof Uint8Array) {
+    writer.writeBin(value);
+    return;
+  }
+  if (typeof value === 'string') {
+    writer.writeStr(value);
+    return;
+  }
+  if (Array.isArray(value)) {
+    writer.writeArrayHeader(value.length);
+    for (const item of value) writeRowValue(writer, item, dictionary, lower);
+    return;
+  }
+  if (isRowOperandMap(value)) {
+    writer.writeExt(1, rowOperandExt(value, lower).data);
+    return;
+  }
+  // A data map: lower every key through the dictionary; an unresolved
+  // spelling fails closed BEFORE any byte is written.
+  const entries: [bigint, unknown][] = [];
+  for (const [key, child] of Object.entries(value)) {
+    const id = dictionary.field(key);
+    if (id === undefined) {
+      throw new DictionaryFieldError(key);
+    }
+    entries.push([id, child === undefined ? null : child]);
+  }
+  writer.writeMapHeader(entries.length);
+  for (const [id, child] of entries) {
+    writer.writeBin(fieldIdToKey(id));
+    writeRowValue(writer, child, dictionary, lower);
+  }
+}
+
+/** Encode one row into its id-keyed msgpack BIN (`records_idmsgpack` item). */
+function encodeInsertRow(row: unknown, dictionary: BridgeDictionary, lower: LowerFn): Uint8Array {
+  const writer = new WireWriter();
+  writeRowValue(writer, row === undefined ? null : row, dictionary, lower);
+  return writer.finish();
+}
+
+/** Collect the data-map key spellings of one row (skipping operand subtrees,
+ * whose names are function/parameter names, not dictionary spellings). */
+function collectRowSpellings(value: unknown, out: string[]): void {
+  if (value === null || value === undefined || !Array.isArray(value) && (typeof value !== 'object' || value instanceof Uint8Array)) {
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectRowSpellings(item, out);
+    return;
+  }
+  if (isRowOperandMap(value)) return;
+  if ('f64' in value) return; // the boxed float form carries no spellings
+  for (const [key, child] of Object.entries(value)) {
+    if (!ROW_RESERVED_KEYS.includes(key)) out.push(key);
+    collectRowSpellings(child, out);
+  }
+}
+
+/**
+ * Lower one row with the FK1-D §2 fail-closed rule: encode; on a
+ * `DictionaryFieldError` collect the row's missing spellings, apply ONE
+ * op-61 touch through the scope, retry the encoding ONCE; a second miss (or
+ * a touch-less scope) raises `DictionaryFieldError` naming the spelling.
+ */
+function lowerInsertRowWithTouch(row: unknown, dictionary: BridgeDictionary, lower: LowerFn): Uint8Array {
+  try {
+    return encodeInsertRow(row, dictionary, lower);
+  } catch (error) {
+    if (!(error instanceof DictionaryFieldError)) throw error;
+    const spellings: string[] = [];
+    collectRowSpellings(row, spellings);
+    const seen = new Set<string>();
+    const candidates = spellings.filter((name) => {
+      if (seen.has(name)) return false;
+      seen.add(name);
+      return dictionary.field(name) === undefined;
+    });
+    if (!candidates.includes(error.field) && dictionary.field(error.field) === undefined) {
+      candidates.push(error.field);
+    }
+    dictionary.touch(candidates);
+    // Exactly one retry; a second miss fails closed.
+    return encodeInsertRow(row, dictionary, lower);
+  }
 }
 
 /** The numeric dial's handler map for the batch graph. */
