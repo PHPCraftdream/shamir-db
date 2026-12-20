@@ -27,7 +27,7 @@ use shamir_query_builder::write::insert;
 use shamir_query_types::admin::{ReplDirection, ReplMode, SeedStatusRow};
 use shamir_query_types::batch::BatchError;
 use shamir_query_types::read::filter::query_value_to_filter_value;
-use shamir_query_types::read::QueryRecord;
+use shamir_query_types::read::{QueryRecord, TypedReplyDto};
 use shamir_query_types::wire::repl::ReplResponse;
 use shamir_query_types::write::DVal;
 use shamir_tx::changefeed::{encode_gap_marker, gap_marker_key};
@@ -205,16 +205,34 @@ async fn create_subscription(follower: &ShamirDb) {
 }
 
 async fn assert_admin_state(follower: &ShamirDb, expected_state: &str) {
-    // The map-valued `list_subscriptions` admin reply is refused on the
-    // numeric wire; `replication_status` is the surviving typed service
-    // reply (reply-record 8) and reports the same subscription name/state.
+    // `list_subscriptions` answers with its own typed reply record 11
+    // (`ListSubscriptionsReceipt`, reply id 11); the persisted catalogue
+    // state is echoed verbatim on the subscription row.
     let mut list = Batch::new();
-    list.op("list", list_subscriptions());
-    let error = follower
+    let handle = list.op("list", list_subscriptions());
+    let response = follower
         .execute("app", &list.build())
         .await
-        .expect_err("list_subscriptions must be refused on the numeric wire");
-    assert_eq!(error.code(), Some("unsupported_operation"), "{error:?}");
+        .expect("list_subscriptions returns its typed id-11 receipt");
+    let result = response.result(&handle).expect("list_subscriptions result");
+    let [record] = result.records.as_slice() else {
+        panic!("expected exactly one list_subscriptions record, got {result:?}");
+    };
+    let QueryRecord::TypedReply(reply) = record else {
+        panic!("list_subscriptions must be a typed reply row, got {record:?}");
+    };
+    let TypedReplyDto::ListSubscriptions(receipt) = reply.as_ref() else {
+        panic!("list_subscriptions must carry the id-11 receipt, got {reply:?}");
+    };
+    assert_eq!(
+        receipt.subscriptions.len(),
+        1,
+        "one subscription row expected: {:?}",
+        receipt.subscriptions
+    );
+    let listed = &receipt.subscriptions[0];
+    assert_eq!(listed.name, "sub");
+    assert_eq!(listed.state, expected_state);
 
     let rows = status_rows(follower, "app").await;
     assert_eq!(rows.len(), 1);

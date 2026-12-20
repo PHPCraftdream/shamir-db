@@ -291,9 +291,13 @@ async fn raise_reply(
 
     let mut results: TMap<String, QueryValue> = new_map();
     for (slot, result) in &response.results {
-        let alias = aliases
-            .get(slot.0 as usize)
-            .ok_or_else(|| DbGatewayError::Execution("reply op has no guest alias".to_owned()))?;
+        // A reply can carry results for op slots the guest did not declare
+        // (a canned or longer-lived peer answer): the named guest reply
+        // exposes only the guest request aliases, so an unrequested slot has
+        // no guest spelling and is not projected.
+        let Some(alias) = aliases.get(slot.0 as usize) else {
+            continue;
+        };
         let records = raise_records(gateway, repo, dictionary, result, &slot_labels).await?;
         let mut entry: TMap<String, QueryValue> = new_map();
         entry.insert("records".to_owned(), QueryValue::List(records));

@@ -1,13 +1,19 @@
 //! Strict shared request/reply body boundary tests.
 
+use std::collections::BTreeMap;
 use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use shamir_collections::TMap;
+use shamir_query_types::batch::BatchResponse;
+use shamir_query_types::read::query_result::QueryResultValue;
+use shamir_query_types::read::{OpSlot, QueryResult};
 use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::preflight::raw_cursor::{RawCursorError, MAX_RAW_WIRE_DEPTH};
 use shamir_query_types::wire::preflight::{decode_db_request, BodyCodec};
 use shamir_query_types::wire::{DbRequest, DbResponse};
+use shamir_query_types::write::DVal;
 
 use crate::builder::batch::Batch;
 use crate::builder::Query;
@@ -17,15 +23,44 @@ use crate::{ClientError, CURRENT_QUERY_LANG_VERSION};
 const CHILD_SENTINEL: &str = "SHAMIR_REPLY_DEPTH_CHILD";
 const CHILD_CODEC: &str = "SHAMIR_REPLY_DEPTH_CODEC";
 
-fn deep_record(depth: usize) -> DbResponse {
-    // Numeric rows refuse generic `Direct` payloads on the wire; the depth
-    // fixture uses a tag-24 scalar row whose nested `DVal` arrays provide
-    // the same nesting shape under both codecs.
-    let value = (0..depth).fold(shamir_query_types::write::DVal::Null, |value, _| {
-        shamir_query_types::write::DVal::Array(vec![value])
-    });
-    DbResponse::Record {
-        record: shamir_query_types::read::QueryRecord::Result(value, None),
+/// Numeric depth-bound reply: one batch result whose `value` is `levels`
+/// nested `QueryResultValue::Loop` layers above a leaf `Call` `DVal`
+/// carrying `leaf_arrays` nested arrays. Every `QueryResult` map also
+/// carries an empty `records` array sibling; the exact bound is asserted
+/// at the call site.
+fn deep_loop_reply(levels: usize, leaf_arrays: usize) -> DbResponse {
+    let mut value = QueryResultValue::Call(
+        (0..leaf_arrays).fold(DVal::Null, |value, _| DVal::Array(vec![value])),
+    );
+    for _ in 0..levels {
+        let mut slots = BTreeMap::new();
+        slots.insert(
+            OpSlot(0),
+            QueryResult {
+                value: Some(value),
+                ..Default::default()
+            },
+        );
+        value = QueryResultValue::Loop(vec![slots]);
+    }
+    let mut results: TMap<OpSlot, QueryResult> = TMap::default();
+    results.insert(
+        OpSlot(0),
+        QueryResult {
+            value: Some(value),
+            ..Default::default()
+        },
+    );
+    DbResponse::Batch {
+        response: BatchResponse {
+            id: 1,
+            results,
+            execution_plan: Vec::new(),
+            edge_provenance: TMap::default(),
+            execution_time_us: 0,
+            transaction: None,
+            interner_delta: TMap::default(),
+        },
     }
 }
 
@@ -157,19 +192,32 @@ fn reply_consumption_depth_and_kind_refusals_are_typed() {
     expect_decode_refusal(decode_db_response(&numeric_trailing));
 
     // The named depth arms are gone with the named surface (§14): the
-    // depth ceiling is pinned on the numeric frames only. A DbResponse::Record
-    // numeric frame carries four enclosing containers (the variant map, its
-    // payload map, the tag-24 row map and the row payload map), so the DVal
-    // array nesting budget is MAX_RAW_WIRE_DEPTH - 4.
-    const RECORD_FRAME_CONTAINERS: usize = 4;
+    // depth ceiling is pinned on the numeric frames only. A numeric
+    // DbResponse::Batch frame carries five enclosing containers (the
+    // variant map, its payload map, the BatchResponse map, the results map
+    // and the outer QueryResult map). Each additional QueryResultValue::Loop
+    // layer contributes three more containers (the value array, its slot
+    // map and the child QueryResult map), and the leaf Call DVal carries
+    // `LEAF_ARRAYS` nested arrays. DVal itself refuses nesting beyond 64
+    // levels, so the depth must come from the loop envelope, not from one
+    // deep DVal.
+    const BATCH_FRAME_CONTAINERS: usize = 5;
+    const LOOP_LAYER_CONTAINERS: usize = 3;
+    const LEAF_ARRAYS: usize = 2;
     let limit = MAX_RAW_WIRE_DEPTH;
+    let levels = (limit - BATCH_FRAME_CONTAINERS - LEAF_ARRAYS) / LOOP_LAYER_CONTAINERS + 1;
+    let deepest = BATCH_FRAME_CONTAINERS + LOOP_LAYER_CONTAINERS * (levels - 1) + LEAF_ARRAYS;
+    assert_eq!(
+        deepest, limit,
+        "fixture must encode exactly at the depth bound"
+    );
     let numeric_ok =
-        wire_encode(&deep_record(limit - RECORD_FRAME_CONTAINERS)).expect("numeric depth limit");
+        wire_encode(&deep_loop_reply(levels, LEAF_ARRAYS)).expect("numeric depth limit");
     let (numeric, codec) = decode_db_response(&numeric_ok).expect("numeric depth limit passes");
-    assert!(matches!(numeric, DbResponse::Record { .. }));
+    assert!(matches!(numeric, DbResponse::Batch { .. }));
     assert_eq!(codec, BodyCodec::Numeric);
     let numeric_over =
-        wire_encode(&deep_record(limit - RECORD_FRAME_CONTAINERS + 1)).expect("numeric depth 257");
+        wire_encode(&deep_loop_reply(levels, LEAF_ARRAYS + 1)).expect("numeric depth 257");
     expect_depth_refusal(decode_db_response(&numeric_over));
 
     let numeric_kind = [0x81, 0xa4, b'k', b'i', b'n', b'd', 0x00];
