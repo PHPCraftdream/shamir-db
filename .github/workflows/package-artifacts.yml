@@ -356,7 +356,7 @@ jobs:
           try {
             await connect(null);
           } catch (error) {
-            if (!(error instanceof Error) || error.message !== 'Invalid connection options') throw error;
+            if (!(error instanceof Error) || error.detail !== 'Invalid connection options') throw error;
             rejected = true;
           }
           if (!rejected) throw new Error('connect(null) was not rejected');
@@ -371,9 +371,9 @@ jobs:
           # .mts: the package is ESM-only, so the consumer file must be an ES module.
           cat > pkg/check.mts <<'TS'
           import { connect } from '@shamir/client';
-          import { login } from '@shamir/client/browser';
+          import { connect as browserConnect } from '@shamir/client/browser';
           const node: Promise<unknown> = connect(null as never);
-          const browser: Promise<unknown> = login({} as never);
+          const browser: Promise<unknown> = browserConnect({} as never);
           void node;
           void browser;
           TS

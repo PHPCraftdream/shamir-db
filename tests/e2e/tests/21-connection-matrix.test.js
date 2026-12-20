@@ -1,8 +1,8 @@
 /**
  * Connection matrix — every napi connection variant against ONE server that
  * exposes TCP+TLS, WS+TLS, the browser-profile WS+TLS listener, plain loopback
- * TCP, HTTPS, plain HTTP (both with password login) and a local IPC listener
- * — seven listeners in all (see helpers/matrix-server.js).
+ * TCP and a local IPC listener — five listeners in all
+ * (see helpers/matrix-server.js).
  *
  * The matrix server is started lazily by the first test and stopped by the
  * last one; the shared `server`/`client` of the orchestrator are not used.
@@ -12,7 +12,8 @@
 
 const process = require('process');
 const { Query, filter, write } = require('@shamir/client');
-const { ShamirClient, ShamirTokenHttpClient, ShamirDbError, login } = require('shamir-client');
+const shamirClient = require('shamir-client');
+const { ShamirClient } = shamirClient;
 const { startMatrixServer } = require('../helpers/matrix-server');
 
 module.exports = async function ({ test, assert, assertEq, assertThrows, fixtures }) {
@@ -20,7 +21,6 @@ module.exports = async function ({ test, assert, assertEq, assertThrows, fixture
   const SESSION_TIMEOUTS = { connectTimeoutMs: 10000, handshakeTimeoutMs: 30000, requestTimeoutMs: 30000 };
   const RESUME_TIMEOUTS = { handshakeTimeoutMs: 30000, requestTimeoutMs: 30000 };
   const LOCAL_TIMEOUTS = { connectTimeoutMs: 10000, requestTimeoutMs: 30000 };
-  const TOKEN_TIMEOUTS = { connectTimeoutMs: 10000, requestTimeoutMs: 30000 };
   const RESUME_LOCAL_TIMEOUTS = { connectTimeoutMs: 10000, handshakeTimeoutMs: 30000, requestTimeoutMs: 30000 };
 
   let matrixPromise = null;
@@ -67,12 +67,6 @@ module.exports = async function ({ test, assert, assertEq, assertThrows, fixture
     return sharedAdminPromise;
   }
 
-  async function withAdmin(fn) {
-    const m = await matrix();
-    const admin = await sharedAdmin(m);
-    return fn(admin, m);
-  }
-
   // A fresh table with one seeded row, built with the shared fixtures.
   async function freshDb(admin, label) {
     const db = await fixtures.setupDb(admin, label, ['t']);
@@ -93,31 +87,6 @@ module.exports = async function ({ test, assert, assertEq, assertThrows, fixture
       id: 'w',
       queries: { w: write.upsert('t', { id }, { id, qty }) },
     });
-  }
-
-  async function newToken(admin, { channels = 'both', mode = 'read_write', label } = {}) {
-    return admin.createApiToken({
-      label: label || unique('matrix-tok'),
-      ttlSecs: 3600,
-      mode,
-      channels,
-    });
-  }
-
-  function tokenHttpOpts(m, token) {
-    return { host: m.host, port: m.ports.httpTls, serverName: 'localhost', caPem: m.caPem, token, ...TOKEN_TIMEOUTS };
-  }
-
-  function tokenWsOpts(m, token) {
-    return {
-      host: m.host,
-      port: m.ports.httpTls,
-      serverName: 'localhost',
-      caPem: m.caPem,
-      token,
-      ...TOKEN_TIMEOUTS,
-      handshakeTimeoutMs: 30000,
-    };
   }
 
   function browserSessionOpts(m, user) {
@@ -187,11 +156,12 @@ function leaks(message, bufs) {
     });
   }
 
-  test('matrix server starts with seven listeners', async () => {
+  test('matrix server starts with five listeners', async () => {
     const m = await matrix();
     assert(m.caPem.includes('BEGIN CERTIFICATE'), 'caPem must be a PEM certificate');
     assert(m.ipcAddr.length > 0, 'ipc address must be set');
     assertEq(m.browserOrigin, 'https://shamir.test');
+    assertEq(Object.keys(m.ports).sort().join(','), 'browser,plain,tcp,ws');
   });
 
   // ─── connectWs ─────────────────────────────────────────────────────────
@@ -208,8 +178,10 @@ function leaks(message, bufs) {
       ...SESSION_TIMEOUTS,
     });
     try {
-      assertEq(c.authKind(), 'scram');
       assertEq(c.sessionId().length, 32);
+      const pin = c.serverPubKeyPin();
+      assertEq(pin.length, 32);
+      assert(pin.some((b) => b !== 0), 'SCRAM session carries a real server pin');
       await c.ping();
       const db = await freshDb(c, 'mx_ws');
       const rows = await readRows(c, db, 'a');
@@ -232,7 +204,10 @@ function leaks(message, bufs) {
       ...SESSION_TIMEOUTS,
     });
     try {
-      assertEq(c.authKind(), 'scram');
+      assertEq(c.sessionId().length, 32);
+      const pin = c.serverPubKeyPin();
+      assertEq(pin.length, 32);
+      assert(pin.some((b) => b !== 0), 'SCRAM session carries a real server pin');
       await c.ping();
     } finally {
       await closeQuietly(c);
@@ -357,7 +332,10 @@ function leaks(message, bufs) {
     const m = await matrix();
     const c = await ShamirClient.connectWsBrowser(browserSessionOpts(m, { name: m.user, password: m.password }));
     try {
-      assertEq(c.authKind(), 'scram');
+      assertEq(c.sessionId().length, 32);
+      const pin = c.serverPubKeyPin();
+      assertEq(pin.length, 32);
+      assert(pin.some((b) => b !== 0), 'SCRAM session carries a real server pin');
       await c.ping();
       const db = await freshDb(c, 'mx_browser');
       await writeRow(c, db, 'b', 7);
@@ -701,283 +679,13 @@ function leaks(message, bufs) {
     }
   });
 
-  // ─── API tokens over REST ──────────────────────────────────────────────
+  // ─── retired token surface ─────────────────────────────────────────────
 
-  test('createApiToken: admin gets a shk1 token with the requested scope', async () => {
-    await withAdmin(async (admin) => {
-      const label = unique('matrix-scope');
-      const t = await newToken(admin, { label });
-      assert(typeof t.token === 'string' && t.token.startsWith('shk1.'), 'token must start with shk1.');
-      assertEq(t.label, label);
-      assertEq(t.mode, 'read_write');
-      assertEq(t.channels, 'both');
-    });
-  });
-
-  test('token over HTTPS: ping, write then read', async () => {
-    await withAdmin(async (admin, m) => {
-      const db = await freshDb(admin, 'mx_tokhttps');
-      const t = await newToken(admin);
-      const http = await ShamirTokenHttpClient.connect(tokenHttpOpts(m, t.token));
-      try {
-        await http.ping();
-        await writeRow(http, db, 'b', 2);
-        const rows = await readRows(http, db, 'b');
-        assertEq(rows.length, 1);
-      } finally {
-        await closeQuietly(http);
-      }
-    });
-  });
-
-  test('token over plain loopback HTTP: ping', async () => {
-    await withAdmin(async (admin, m) => {
-      const t = await newToken(admin, { channels: 'rest' });
-      const http = await ShamirTokenHttpClient.connect({
-        host: m.host,
-        port: m.ports.httpPlain,
-        plainLoopback: true,
-        token: t.token,
-        ...TOKEN_TIMEOUTS,
-      });
-      try {
-        await http.ping();
-      } finally {
-        await closeQuietly(http);
-      }
-    });
-  });
-
-  test('read_only token rejects a write', async () => {
-    await withAdmin(async (admin, m) => {
-      const db = await freshDb(admin, 'mx_readonly');
-      const t = await newToken(admin, { mode: 'read_only', channels: 'rest' });
-      const http = await ShamirTokenHttpClient.connect(tokenHttpOpts(m, t.token));
-      try {
-        // A read_only token can still read.
-        const rows = await readRows(http, db, 'a');
-        assertEq(rows.length, 1);
-        await assertThrows(
-          () => writeRow(http, db, 'denied', 9),
-          (e) => e instanceof ShamirDbError,
-          'read_only token must not write'
-        );
-        // The denied row must not exist.
-        assertEq((await readRows(admin, db, 'denied')).length, 0);
-      } finally {
-        await closeQuietly(http);
-      }
-    });
-  });
-
-  // ─── API tokens over WebSocket ─────────────────────────────────────────
-
-  test('connectTokenWs: token session reads, refuses admin calls', async () => {
-    await withAdmin(async (admin, m) => {
-      const db = await freshDb(admin, 'mx_tokws');
-      const t = await newToken(admin, { channels: 'ws' });
-      const c = await ShamirClient.connectTokenWs(tokenWsOpts(m, t.token));
-      try {
-        assertEq(c.authKind(), 'token');
-        await c.ping();
-        assertEq((await readRows(c, db, 'a')).length, 1);
-
-        const denied = (e) => e instanceof ShamirDbError && e.code === 'token_request_denied';
-        await assertThrows(
-          () => c.createScramUser(unique('matrix-denied'), 'pw-denied-Zx9', []),
-          denied,
-          'token session must not create users'
-        );
-        await assertThrows(
-          () => c.createApiToken({ label: unique('matrix-denied-tok') }),
-          denied,
-          'token session must not mint tokens'
-        );
-
-        const pin = c.serverPubKeyPin();
-        assertEq(pin.length, 32);
-        assert(
-          pin.every((b) => b === 0),
-          'token session has no server pin (32 zero bytes)'
-        );
-      } finally {
-        await closeQuietly(c);
-      }
-    });
-  });
-
-  test('connectTokenWs: token with channels both is accepted', async () => {
-    await withAdmin(async (admin, m) => {
-      const t = await newToken(admin, { channels: 'both' });
-      const c = await ShamirClient.connectTokenWs(tokenWsOpts(m, t.token));
-      try {
-        assertEq(c.authKind(), 'token');
-        await c.ping();
-      } finally {
-        await closeQuietly(c);
-      }
-    });
-  });
-
-  test('connectTokenWs: rest-only token is refused', async () => {
-    await withAdmin(async (admin, m) => {
-      const t = await newToken(admin, { channels: 'rest' });
-      await assertThrows(
-        () => ShamirClient.connectTokenWs(tokenWsOpts(m, t.token)),
-        // A connect-time refusal surfaces as a plain Error carrying the server code in its message.
-        (e) => /token_channel_denied/.test(String(e.message)),
-        'rest-only token must be channel-denied over WS'
-      );
-    });
-  });
-
-  // ─── password login ────────────────────────────────────────────────────
-
-  function assertIssued(issued, user) {
-    assert(typeof issued.token === 'string' && issued.token.startsWith('shk1.'), 'token must start with shk1.');
-    assert(Buffer.isBuffer(issued.id), 'id must be a Buffer');
-    assertEq(issued.id.length, 16);
-    assertEq(issued.owner, user);
-  }
-
-  test('login over HTTPS: read_only rest token usable with ShamirTokenHttpClient', async () => {
-    await withAdmin(async (admin, m) => {
-      const u = await ordinaryUser(admin);
-      const issued = await login({
-        host: m.host,
-        port: m.ports.httpTls,
-        serverName: 'localhost',
-        caPem: m.caPem,
-        username: u.name,
-        password: u.password,
-        label: unique('matrix-login'),
-        mode: 'read_only',
-        channels: 'rest',
-        ...TOKEN_TIMEOUTS,
-      });
-      assertIssued(issued, u.name);
-      const http = await ShamirTokenHttpClient.connect(tokenHttpOpts(m, issued.token));
-      try {
-        await http.ping();
-      } finally {
-        await closeQuietly(http);
-      }
-    });
-  });
-
-  test('login over plain loopback HTTP: read_only rest token usable', async () => {
-    await withAdmin(async (admin, m) => {
-      const u = await ordinaryUser(admin);
-      const issued = await login({
-        host: m.host,
-        port: m.ports.httpPlain,
-        plainLoopback: true,
-        username: u.name,
-        password: u.password,
-        label: unique('matrix-login-plain'),
-        mode: 'read_only',
-        channels: 'rest',
-        ...TOKEN_TIMEOUTS,
-      });
-      assertIssued(issued, u.name);
-      const http = await ShamirTokenHttpClient.connect({
-        host: m.host,
-        port: m.ports.httpPlain,
-        plainLoopback: true,
-        token: issued.token,
-        ...TOKEN_TIMEOUTS,
-      });
-      try {
-        await http.ping();
-      } finally {
-        await closeQuietly(http);
-      }
-    });
-  });
-
-  test('login with channels both: token works over connectTokenWs', async () => {
-    await withAdmin(async (admin, m) => {
-      const u = await ordinaryUser(admin);
-      const issued = await login({
-        host: m.host,
-        port: m.ports.httpTls,
-        serverName: 'localhost',
-        caPem: m.caPem,
-        username: u.name,
-        password: u.password,
-        label: unique('matrix-login-both'),
-        mode: 'read_only',
-        channels: 'both',
-        ...TOKEN_TIMEOUTS,
-      });
-      assertIssued(issued, u.name);
-      const c = await ShamirClient.connectTokenWs(tokenWsOpts(m, issued.token));
-      try {
-        assertEq(c.authKind(), 'token');
-        await c.ping();
-      } finally {
-        await closeQuietly(c);
-      }
-    });
-  });
-
-  test('login: wrong password rejects without echoing the password', async () => {
-    await withAdmin(async (admin, m) => {
-      const u = await ordinaryUser(admin);
-      const wrong = `wrong-${unique('pw')}-Qq7`;
-      const err = await assertThrows(() =>
-        login({
-          host: m.host,
-          port: m.ports.httpTls,
-          serverName: 'localhost',
-          caPem: m.caPem,
-          username: u.name,
-          password: wrong,
-          mode: 'read_only',
-          channels: 'rest',
-          ...TOKEN_TIMEOUTS,
-        })
-      );
-      assert(!err.message.includes(wrong), 'error must not echo the supplied password');
-      assert(!err.message.includes(u.password), 'error must not echo the real password');
-    });
-  });
-
-  test('login: superuser account is denied', async () => {
-    const m = await matrix();
-    await assertThrows(
-      () =>
-        login({
-          host: m.host,
-          port: m.ports.httpTls,
-          serverName: 'localhost',
-          caPem: m.caPem,
-          username: m.user,
-          password: m.password,
-          mode: 'read_only',
-          channels: 'rest',
-          ...TOKEN_TIMEOUTS,
-        }),
-      (e) => /login_account_denied/.test(e.message),
-      'superuser login must be denied'
-    );
-  });
-
-  // ─── secret hygiene ────────────────────────────────────────────────────
-
-  test('ShamirTokenHttpClient.connect: malformed token rejects without echo', async () => {
-    const m = await matrix();
-    const bogus = 'not-a-token-SECRETMARKER-12345';
-    const err = await assertThrows(() =>
-      ShamirTokenHttpClient.connect({
-        host: m.host,
-        port: m.ports.httpPlain,
-        plainLoopback: true,
-        token: bogus,
-        ...TOKEN_TIMEOUTS,
-      })
-    );
-    assert(!String(err.message).includes(bogus), 'error must not echo the supplied token');
+  test('retired token APIs are not exported', () => {
+    assertEq(shamirClient.ShamirTokenHttpClient, undefined);
+    assertEq(shamirClient.login, undefined);
+    assertEq(ShamirClient.connectTokenWs, undefined);
+    assertEq(ShamirClient.prototype.createApiToken, undefined);
   });
 
   test('matrix server teardown', async () => {

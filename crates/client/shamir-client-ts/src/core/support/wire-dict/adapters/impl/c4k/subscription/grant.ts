@@ -72,12 +72,19 @@ export interface GrantWireFault {
 }
 
 const MAX_WIRE_FAULT_CODE = 33;
+// `MAX_LEAF_FAULTS` (wire/scalars/wire_fault.rs 195): member 10 carries
+// 1..=32 leaf faults, no more.
+const MAX_LEAF_FAULTS = 32;
 const MAX_FAULT_DEPTH = 1;
 
 /** Decode one numeric `WireFault` map (`0 code`, `2 repo`, `3 path`,
  * `4 op_trace`, `5 row_index`, `6 column`, `7 iteration_index`,
  * `8 grammar_member`, `9 numeric_limit`, `10 faults`; id 1 is skipped
- * by the Rust serializer and refused here). */
+ * by the Rust serializer and refused here). Path and leaf-count rules
+ * (`FieldId::new`/`IdPath::new`, read/core/field_path.rs 65 and 120-121;
+ * `MAX_LEAF_FAULTS`, wire/scalars/wire_fault.rs 195) and the
+ * `WireFault::validate` post-checks (wire/scalars/wire_fault.rs 411-437)
+ * mirror the Rust decoder exactly, leaf visitor included. */
 export function readWireFault(reader: StrictReader, depth: number): GrantWireFault {
   const count = reader.readMapHeader();
   const seen = new Map<number, unknown>();
@@ -97,19 +104,45 @@ export function readWireFault(reader: StrictReader, depth: number): GrantWireFau
       seen.set(id, readU64Field(reader, `WireFault field ${id}`));
     } else if (id === 3 || id === 4) {
       const length = reader.readArrayHeader();
+      if (id === 3 && length === 0) {
+        // `IdPath::new` refuses an empty path (read/core/field_path.rs 120-121).
+        throw decodeError('fault path must not be empty');
+      }
       const items: bigint[] = [];
-      for (let e = 0; e < length; e += 1) items.push(readU64Field(reader, `WireFault field ${id}`));
+      for (let e = 0; e < length; e += 1) {
+        const item = readU64Field(reader, `WireFault field ${id}`);
+        if (id === 3 && item === 0n) {
+          // `FieldId::new` refuses zero (read/core/field_path.rs 65).
+          throw decodeError('WireFault path field id must be nonzero');
+        }
+        items.push(item);
+      }
       seen.set(id, items);
     } else {
       if (depth >= MAX_FAULT_DEPTH) throw decodeError('WireFault nesting exceeds one level');
       const length = reader.readArrayHeader();
       if (length === 0) throw decodeError('leaf WireFault list must not be empty');
+      if (length > MAX_LEAF_FAULTS) throw decodeError('invalid leaf fault count');
       const leaves: GrantWireFault[] = [];
       for (let e = 0; e < length; e += 1) leaves.push(readWireFault(reader, depth + 1));
       seen.set(id, leaves);
     }
   }
   if (!seen.has(0)) throw decodeError('WireFault requires field 0 (code)');
+  // Rust `WireFault::validate` (wire/scalars/wire_fault.rs 411-437): every
+  // violation below is the `decode` class, root and leaf faults alike
+  // (the Rust leaf visitor validates too, wire_fault.rs 333).
+  if (seen.has(3) && !seen.has(2)) throw decodeError('fault path requires repo scope');
+  const faultCode = seen.get(0) as number;
+  const hasTrace = seen.has(4);
+  const hasColumn = seen.has(6);
+  if (faultCode === 13 && (!hasTrace || !hasColumn)) {
+    throw decodeError('ambiguous output requires op trace and column');
+  }
+  if (faultCode !== 13 && (hasTrace || hasColumn)) {
+    throw decodeError('op trace and column are only valid for ambiguous output');
+  }
+  if (faultCode === 13 && seen.has(3)) throw decodeError('ambiguous output has no field path');
   return {
     code: seen.get(0) as number,
     ...(seen.has(2) ? { repo: seen.get(2) as bigint } : {}),
@@ -124,11 +157,34 @@ export function readWireFault(reader: StrictReader, depth: number): GrantWireFau
   };
 }
 
-/** Encode one numeric `WireFault` map (canonical order, absent members skipped). */
+/** Encode one numeric `WireFault` map (canonical order, absent members
+ * skipped; validates like Rust `Serialize for WireFault`,
+ * wire/scalars/wire_fault.rs 440-442). */
 export function writeWireFault(writer: WireWriter, fault: GrantWireFault, depth: number): void {
   if (typeof fault !== 'object' || fault === null || typeof fault.code !== 'number'
     || !Number.isInteger(fault.code) || fault.code < 0 || fault.code > MAX_WIRE_FAULT_CODE) {
     throw new TypeError('GrantWireFault requires a numeric code 0..=33');
+  }
+  // `WireFault::validate` (wire/scalars/wire_fault.rs 411-437) plus the
+  // path rules (`FieldId::new`/`IdPath::new`, read/core/field_path.rs 65
+  // and 120-121), before anything is emitted.
+  if (fault.path !== undefined) {
+    if (!Array.isArray(fault.path) || fault.path.length === 0) {
+      throw new TypeError('fault path must not be empty');
+    }
+    if (fault.path.some((segment) => typeof segment !== 'bigint' || segment <= 0n)) {
+      throw new TypeError('WireFault path field id must be nonzero');
+    }
+    if (fault.repo === undefined) throw new TypeError('fault path requires repo scope');
+  }
+  if (fault.code === 13 && (fault.opTrace === undefined || fault.column === undefined)) {
+    throw new TypeError('ambiguous output requires op trace and column');
+  }
+  if (fault.code !== 13 && (fault.opTrace !== undefined || fault.column !== undefined)) {
+    throw new TypeError('op trace and column are only valid for ambiguous output');
+  }
+  if (fault.code === 13 && fault.path !== undefined) {
+    throw new TypeError('ambiguous output has no field path');
   }
   const members: { id: number; write: () => void }[] = [];
   members.push({ id: 0, write: () => writer.writeUnsigned(BigInt(fault.code)) });
@@ -156,6 +212,8 @@ export function writeWireFault(writer: WireWriter, fault: GrantWireFault, depth:
   if (fault.faults !== undefined) {
     if (depth >= MAX_FAULT_DEPTH) throw new TypeError('WireFault nesting exceeds one level');
     if (!Array.isArray(fault.faults) || fault.faults.length === 0) throw new TypeError('leaf WireFault list must not be empty');
+    // `MAX_LEAF_FAULTS` (wire/scalars/wire_fault.rs 195, validate 412-419).
+    if (fault.faults.length > MAX_LEAF_FAULTS) throw new TypeError('invalid leaf fault count');
     members.push({ id: 10, write: () => {
       writer.writeArrayHeader(fault.faults!.length);
       for (const leaf of fault.faults!) writeWireFault(writer, leaf, depth + 1);
