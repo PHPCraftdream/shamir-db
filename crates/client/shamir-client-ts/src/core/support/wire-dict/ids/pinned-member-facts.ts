@@ -53,6 +53,11 @@ export const PINNED_WRITE_SLOT_OPERAND_HELPERS: Readonly<Record<string, readonly
   'UpdateOp.set': ['QueryValue', 'serialize_value', 'deserialize_value'],
   'SetOp.key': ['QueryValue', 'serialize_value', 'deserialize_value'],
   'SetOp.value': ['QueryValue', 'serialize_value', 'deserialize_value'],
+  // Round numeric-fkts20: the `CreateIndexOp.functional_args` literal-dval
+  // operand pair (index_ops.rs serialize_with 195-199, deserialize_with 260):
+  // the member is the `Option<Vec<DVal>>` literal-dval operand slot, admitted
+  // on its exact member key and raw type only.
+  'CreateIndexOp.functional_args': ['Option<Vec<QueryValue>>', 'crate::ops::write::operand::serialize_literal_dvals', 'deserialize_nonnull_literal_dvals'],
 };
 
 /**
@@ -169,5 +174,25 @@ export function fieldRidesBin16(field: SnapshotField, memberKey?: string): boole
 export const NUMERIC_CODEC_STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   'InternerDumpOp',
   'InternerTouchOp',
+]);
+
+/**
+ * Round numeric-fkts20: the CLOSED `hand_written` admission of the ONE
+ * `deny_unknown_fields` (no `strict_numeric_keys`) hand-written DDL op this
+ * round's snapshot retyped to the numeric `Vec<IdPath>` member form
+ * (`CreateIndexOp`, `fields`/`include` -> `Vec<IdPath>`, index_ops.rs; each
+ * IdPath is a NONEMPTY array of NONZERO u64 field ids,
+ * `read/core/field_path.rs` — strings/bytes/zero refused). It is pinned byte
+ * for byte by its converted exact-byte oracle
+ * crates/query/shamir-query-types/src/wire/codec/tests/derive/converted/ddl_side/create_index_op_tests.rs
+ * (MINIMAL_NUMERIC 30-45, FULL_NUMERIC 49-83). The set is deliberately
+ * ONE member (NOT the wider fkts17 three-member set): an unseeded
+ * `hand_written` deny_unknown_fields rider fails closed exactly like the
+ * `NUMERIC_CODEC_STRUCT_ORACLE_SEEDS` rule above, and the `Vec<IdPath>`
+ * member form admits NO other snapshot type (no other snapshot member rides
+ * `Vec<IdPath>` or a bare `IdPath`).
+ */
+export const HAND_WRITTEN_DENY_UNKNOWN_STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set([
+  'CreateIndexOp',
 ]);
 

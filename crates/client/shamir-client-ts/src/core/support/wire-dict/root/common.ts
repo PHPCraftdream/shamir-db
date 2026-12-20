@@ -35,6 +35,12 @@ export type TerminalFieldType =
   | 'string'
   | 'bytes'
   | 'string-array'
+  // Round numeric-fkts20: the numeric `IdPath` member form (`read/core/
+  // field_path.rs`) — a NONEMPTY array of NONZERO unsigned `u64` field ids;
+  // also the element form of the exact `Vec<IdPath>` member (`CreateIndexOp`
+  // fields/include, `vec: true`). The strictness (nonempty, nonzero) lives
+  // HERE in the shared terminal reader, not in the generated table tag.
+  | 'u64-array'
   // Round C4d: the fixed-length BYTE array member (`[u8; N]`, pinned `len`):
   // a msgpack ARRAY of N unsigned 0..255 integers, NOT a bin frame (the
   // `SchemaMigrationPredecessor` checksum goldens,
@@ -321,6 +327,25 @@ export function readTerminalValue(reader: StrictReader, field: RootStructField):
     }
     return items;
   }
+  if (field.type === 'u64-array') {
+    // Round numeric-fkts20: the `IdPath` grammar (field_path.rs): a NONEMPTY
+    // array of NONZERO unsigned field ids. A string/bytes element is refused
+    // by `readU64` (the `decode` class), an empty array and a zero segment by
+    // the exact checks below.
+    const count = reader.readArrayHeader();
+    if (count === 0) {
+      throw new WireStrictError('decode', `field "${field.wire}": field path must not be empty`);
+    }
+    const items: Array<number | bigint> = [];
+    for (let i = 0; i < count; i += 1) {
+      const segment = reader.readU64();
+      if (segment === 0n) {
+        throw new WireStrictError('decode', `field "${field.wire}": field id must be nonzero`);
+      }
+      items.push(normalizeInt(segment));
+    }
+    return items;
+  }
   if (field.type === 'u64-string') {
     // Round grammar: the pinned `Vec<(u64, String)>` tuple-pair element
     // (`converted/batch_side/small_ops/interner_delta_tests.rs` ONE_ENTRY
@@ -436,6 +461,24 @@ export function writeTerminalValue(writer: WireWriter, field: RootStructField, r
       for (const item of raw) {
         requireWellFormedString(item, field.wire);
         writer.writeStr(item);
+      }
+      return;
+    }
+    case 'u64-array': {
+      // Round numeric-fkts20: the write half of the `IdPath` grammar
+      // (field_path.rs) — a NONEMPTY array of NONZERO unsigned field ids.
+      if (!Array.isArray(raw) || raw.length === 0) {
+        throw new TypeError(`struct field "${field.wire}" requires a nonempty array of unsigned field ids`);
+      }
+      writer.writeArrayHeader(raw.length);
+      for (const item of raw) {
+        if (typeof item !== 'number' && typeof item !== 'bigint') {
+          throw new TypeError(`struct field "${field.wire}" requires unsigned field-id integers`);
+        }
+        if (item <= 0) {
+          throw new WireStrictError('decode', `struct field "${field.wire}": field id must be nonzero`);
+        }
+        writeScalar(writer, 'u64', item);
       }
       return;
     }

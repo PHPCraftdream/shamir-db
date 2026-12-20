@@ -12598,9 +12598,9 @@
    "crate": "shamir-query-types",
    "path": "src/admin/types/ddl/index_ops.rs",
    "kind": "struct",
-   "impl": "derived",
+   "impl": "hand_written",
    "verdict": "indexed",
-   "reason": "plain struct",
+   "reason": "hand-written mode-aware serde pair (index_ops.rs): the numeric wire path writes/reads the 16-field Wire struct flat by declaration index (create_index=0 .. if_not_exists=15) with deny_unknown_fields; non-wire encoding is refused",
    "serde": [
     {
      "name": "deny_unknown_fields"
@@ -12622,7 +12622,7 @@
     {
      "name": "fields",
      "wire": "fields",
-     "type": "Vec<Vec<String>>",
+     "type": "Vec<IdPath>",
      "serde": []
     },
     {
@@ -12727,6 +12727,14 @@
       {
        "name": "skip_serializing_if",
        "value": "Option::is_none"
+      },
+      {
+       "name": "serialize_with",
+       "value": "crate::ops::write::operand::serialize_literal_dvals"
+      },
+      {
+       "name": "deserialize_with",
+       "value": "deserialize_nonnull_literal_dvals"
       }
      ]
     },
@@ -12783,7 +12791,7 @@
     {
      "name": "include",
      "wire": "include",
-     "type": "Vec<Vec<String>>",
+     "type": "Vec<IdPath>",
      "serde": [
       {
        "name": "default"

@@ -99,18 +99,19 @@ describe('hostile: byte substitutions 00/ff/7f/80 at every offset', () => {
     // 213 reject); the replication merge appends 3 `ReplicatedEvent` accepts
     // + 1 reject = 688 total / 474 accept / 214 reject (CI: vectors 681→688,
     // rejects 213→214 — NOT the stale 471/214 claim, which summed to 685);
-    // the numeric-fk merge brings the corpus to its current 884 vectors
-    // (515 accept / 369 reject; the fkts5 adapter merge adds the three
-    // subscription-source accept rows, one over the earlier 883).
+    // the numeric-fk merge brings the corpus to its current 891 vectors
+    // (522 accept / 369 reject; the fkts5 adapter merge adds the three
+    // subscription-source accept rows, one over the earlier 883; round
+    // numeric-fkts20 appends the 7 CreateIndexOp accepts over 884/515).
     expect(
       corpusSize,
-      `corpus size mismatch: expected 884 vectors, got ${corpusSize}; ` +
+      `corpus size mismatch: expected 891 vectors, got ${corpusSize}; ` +
         `${diagnostic(meta, input)}`,
-    ).toBe(884);
+    ).toBe(891);
     expect(
       accepts.length,
-      `accept seed count mismatch: expected 515, got ${accepts.length}; ` +
+      `accept seed count mismatch: expected 522, got ${accepts.length}; ` +
         `${diagnostic(meta, input)}`,
-    ).toBe(515);
+    ).toBe(522);
   });
 });
