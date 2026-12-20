@@ -48,10 +48,10 @@
 //! ## Item L4-RV-CLIENT-1C219006 (interner pre-touch version gate)
 //! `execute_with_receipts` used to pass `Some(self.interner_cache())`
 //! unconditionally, so even a LEGACY peer (server_query_version < 2) got
-//! `get_or_create` cache entries for every distinct repo. The gate now
-//! mirrors `Client::execute`'s `should_advertise_interner_epochs` check; the
-//! third oracle fails on the old code because the registry gains entries for
-//! `(db, repo)` even with the v0 peer.
+//! `get_or_create` cache entries for every distinct repo. The ambient
+//! interner epoch channel is tombstoned (§B), so the third oracle fails on
+//! the old code because the registry gains entries for `(db, repo)` even
+//! with the v0 peer.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;

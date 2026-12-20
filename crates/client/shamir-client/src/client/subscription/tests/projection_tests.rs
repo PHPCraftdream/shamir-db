@@ -71,7 +71,7 @@ fn typed_inner_decoder_decodes_the_section2_vectors() {
     };
     assert!(matches!(record.value, Some(DVal::Null)), "present nil kept");
 
-    let data = decode_subscription_data(&hex_bytes("81018500a57573657273010102a16b030900"))
+    let data = decode_subscription_data(&hex_bytes("81018500a57573657273010102a16b03090400"))
         .expect("keys delete");
     let SubscriptionData::Keys(record) = data else {
         panic!("expected keys");
@@ -79,6 +79,7 @@ fn typed_inner_decoder_decodes_the_section2_vectors() {
     assert_eq!(record.table, "users");
     assert_eq!(record.op, SubscriptionDataOp::Delete);
     assert_eq!(record.commit_version, 9);
+    assert_eq!(record.source_ordinal, 0);
 }
 
 /// The additive decoder stays strict: empty bin, trailing bytes, unknown

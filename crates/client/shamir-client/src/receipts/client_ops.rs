@@ -4,7 +4,6 @@
 //! one attempt, and response decoding are identical to production).
 
 use std::future::Future;
-use std::sync::Arc;
 
 use shamir_query_types::admin::ChangesSinceResponse;
 use shamir_query_types::batch::{BatchRequest, BatchResponse, VisibilityState, VisibilityWait};
@@ -16,7 +15,7 @@ use super::alias_receipt::AliasReceipt;
 use super::extract::extract_receipts;
 use crate::error::client_batch_error;
 use crate::interner_cache::InternerCacheRegistry;
-use crate::{client::should_advertise_interner_epochs, Client, ClientError};
+use crate::{Client, ClientError};
 
 /// Presentation alias (diagnostics only — never travels, never keys results;
 /// results are keyed by the builder-assigned numeric [`OpSlot`]).
@@ -25,32 +24,18 @@ const CHANGES_SINCE_ALIAS: &str = "changes_since";
 impl Client {
     /// Execute a NON-transactional batch and extract per-alias implicit
     /// commit receipts (pending is a committed result — never an error,
-    /// never resent; `batch.transactional` is never touched). Interner
-    /// epoch advertisement and delta merging behave exactly like
-    /// [`Client::execute`].
+    /// never resent; `batch.transactional` is never touched). The ambient
+    /// interner epoch/delta channel is tombstoned (§B), so nothing is
+    /// advertised or merged here.
     pub async fn execute_with_receipts(
         &self,
         db: &str,
         batch: BatchRequest,
         visibility_wait: Option<VisibilityWait>,
     ) -> Result<(BatchResponse, Vec<AliasReceipt>), ClientError> {
-        // L4-RV-CLIENT-1C219006: gate the interner registry exactly like
-        // `Client::execute` (api.rs) — a legacy peer (server_query_version
-        // < 2) never negotiates interner epochs, so it must not get
-        // pre-touched cache entries either. Passing `None` also disables the
-        // post-response merge, which is correct: a legacy peer never sends
-        // deltas.
-        let interner = if should_advertise_interner_epochs(
-            self.server_query_version(),
-            !batch.interner_epochs.is_empty(),
-        ) {
-            Some(self.interner_cache())
-        } else {
-            None
-        };
         execute_with_receipts_via(
             |req| async move { self.roundtrip(&req).await },
-            interner.map(Arc::as_ref),
+            None,
             db,
             batch,
             visibility_wait,
@@ -80,18 +65,18 @@ impl Client {
 }
 
 /// Production core for [`Client::execute_with_receipts`]: the WHOLE entry
-/// point minus the transport call. With `interner = Some(..)` it performs
-/// the same interner-epoch advertisement `Client::execute` does before
-/// building the wire request and merges the response's `interner_delta`
-/// afterwards (mirroring [`crate::interner_cache::ops`] `merge_interner_delta`
-/// call for call). It sets the visibility wait, sends the exact
-/// `DbRequest::Execute` through `send` exactly once (the transport owns
-/// deadlines; a transport failure is never retried or replayed), and
-/// extracts the receipts. Tests pass a fresh registry to exercise the
-/// interner sections, or `None` to opt out.
+/// point minus the transport call. The ambient interner epoch/delta channel
+/// is tombstoned (§B: `BatchRequest.11 interner_epochs` and
+/// `BatchResponse.6 interner_delta`), so the client neither advertises
+/// epochs before sending nor merges a response delta afterwards — ids reach
+/// the cache only through the explicit dump/refresh/touch ops. The
+/// `_interner` seam remains so tests can prove a response delta is ignored.
+/// It sets the visibility wait, sends the exact `DbRequest::Execute` through
+/// `send` exactly once (the transport owns deadlines; a transport failure
+/// is never retried or replayed), and extracts the receipts.
 pub(crate) async fn execute_with_receipts_via<F, Fut>(
     send: F,
-    interner: Option<&InternerCacheRegistry>,
+    _interner: Option<&InternerCacheRegistry>,
     db: &str,
     mut batch: BatchRequest,
     visibility_wait: Option<VisibilityWait>,
@@ -100,14 +85,6 @@ where
     F: FnOnce(DbRequest) -> Fut,
     Fut: Future<Output = Result<DbResponse, ClientError>>,
 {
-    if let Some(cache) = interner {
-        if batch.interner_epochs.is_empty() {
-            for repo in shamir_query_types::batch::distinct_repos(&batch.queries) {
-                let epoch = cache.get_or_create(db, &repo).epoch();
-                batch.interner_epochs.insert(repo, epoch);
-            }
-        }
-    }
     batch.visibility_wait = visibility_wait;
     let request = batch.clone();
     let response = send(DbRequest::Execute {
@@ -116,7 +93,7 @@ where
         batch,
     })
     .await?;
-    let out = match response {
+    match response {
         DbResponse::Batch { response } => {
             let receipts = extract_receipts(&request, &response)?;
             Ok((response, receipts))
@@ -124,18 +101,7 @@ where
         other => Err(ClientError::Protocol(format!(
             "expected Batch, got {other:?}"
         ))),
-    };
-    if let (Some(cache), Ok((response, _))) = (interner, &out) {
-        // Mirror of `Client::merge_interner_delta` (identical calls).
-        for (repo, delta) in &response.interner_delta {
-            let fm = cache.get_or_create(db, repo);
-            for (id, name) in &delta.entries {
-                fm.insert_entry(name, *id);
-            }
-            fm.set_epoch(delta.epoch);
-        }
     }
-    out
 }
 
 /// Production core for [`Client::changes_since`]: builds the request with

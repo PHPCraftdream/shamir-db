@@ -37,13 +37,13 @@ fn expect_decode_refusal(result: Result<(DbResponse, BodyCodec), ClientError>) {
 }
 
 fn expect_depth_refusal(result: Result<(DbResponse, BodyCodec), ClientError>) {
+    let expected = format!(
+        "strict decode refused: messagepack nesting exceeds the depth bound ({MAX_RAW_WIRE_DEPTH})"
+    );
     match result {
-        Err(ClientError::Decode(error)) => assert!(
-            error
-                .to_string()
-                .contains("messagepack container nesting exceeds raw wire depth bound"),
-            "expected typed depth refusal, got {error}"
-        ),
+        Err(ClientError::Decode(error)) => {
+            assert_eq!(error.to_string(), expected, "expected typed depth refusal")
+        }
         other => panic!("expected typed depth refusal, got {other:?}"),
     }
 }
@@ -157,13 +157,19 @@ fn reply_consumption_depth_and_kind_refusals_are_typed() {
     expect_decode_refusal(decode_db_response(&numeric_trailing));
 
     // The named depth arms are gone with the named surface (§14): the
-    // depth ceiling is pinned on the numeric frames only.
+    // depth ceiling is pinned on the numeric frames only. A DbResponse::Record
+    // numeric frame carries four enclosing containers (the variant map, its
+    // payload map, the tag-24 row map and the row payload map), so the DVal
+    // array nesting budget is MAX_RAW_WIRE_DEPTH - 4.
+    const RECORD_FRAME_CONTAINERS: usize = 4;
     let limit = MAX_RAW_WIRE_DEPTH;
-    let numeric_ok = wire_encode(&deep_record(limit - 2)).expect("numeric depth limit");
+    let numeric_ok =
+        wire_encode(&deep_record(limit - RECORD_FRAME_CONTAINERS)).expect("numeric depth limit");
     let (numeric, codec) = decode_db_response(&numeric_ok).expect("numeric depth limit passes");
     assert!(matches!(numeric, DbResponse::Record { .. }));
     assert_eq!(codec, BodyCodec::Numeric);
-    let numeric_over = wire_encode(&deep_record(limit - 1)).expect("numeric depth 257");
+    let numeric_over =
+        wire_encode(&deep_record(limit - RECORD_FRAME_CONTAINERS + 1)).expect("numeric depth 257");
     expect_depth_refusal(decode_db_response(&numeric_over));
 
     let numeric_kind = [0x81, 0xa4, b'k', b'i', b'n', b'd', 0x00];
@@ -190,11 +196,18 @@ fn realistic_builder_request_bodies_pass_shared_preflight() {
     };
 
     // The named request surface is removed (§14): a named frame carrying a
-    // BatchOp must be refused by the shared preflight.
-    let named = rmp_serde::to_vec_named(&request).expect("named request body");
-    match decode_db_request(&named) {
-        Err(_) => {}
-        other => panic!("named builder request must be refused, got {other:?}"),
+    // BatchOp cannot even be encoded, and the refusal is the exact typed
+    // `BatchOp` named-surface error.
+    let named = rmp_serde::to_vec_named(&request)
+        .expect_err("named builder request must be refused at encode");
+    match named {
+        rmp_serde::encode::Error::Syntax(message) => assert_eq!(
+            message,
+            "BatchOp requires the numeric wire codec; the named surface is removed"
+        ),
+        other => {
+            panic!("named builder request must be refused with the typed error, got {other:?}")
+        }
     }
 
     let numeric = wire_encode(&request).expect("numeric request body");

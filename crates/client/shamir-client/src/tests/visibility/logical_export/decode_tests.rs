@@ -19,7 +19,6 @@ use shamir_query_builder::ddl::migration;
 use shamir_query_types::admin::{ExportPhase, ExportStartReceipt, ExportStatusReceipt};
 use shamir_query_types::batch::{BatchOp, BatchResponse, QueryEntry};
 use shamir_query_types::read::{OpSlot, QueryRecord, QueryResult, TypedReplyDto};
-use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::{DbRequest, DbResponse, WireFaultCode};
 use shamir_query_types::write::DVal;
 use shamir_types::types::value::QueryValue;
@@ -338,7 +337,7 @@ async fn db_error_preserves_typed_code_and_message() {
     match error {
         ClientError::Db { code, message } => {
             assert_eq!(code, "internal");
-            assert_eq!(message, "");
+            assert_eq!(message, "an internal server error occurred (internal)");
         }
         other => panic!("expected the preserved Db error, got {other:?}"),
     }
@@ -450,12 +449,10 @@ async fn non_direct_record_fails_closed() {
     bound(peer).await.expect("peer task");
 }
 
-/// A named client receiving an unknown field inside an otherwise-valid done
-/// receipt fails CLOSED during direct-map receipt decoding. The fixture
-/// carries every mandatory field plus the artifact, so the only fault is
-/// the extra field — the oracle is not vacuous. No path, secret or future
-/// field is silently ignored, and the static failure message does not echo
-/// the peer value.
+/// A numeric client receiving the retired NAMED direct receipt map (here
+/// carrying an extra `path` field) fails CLOSED at the strict numeric reply
+/// boundary: the named surface is removed, so the payload is never decoded
+/// and the static refusal never echoes the peer value.
 #[tokio::test]
 async fn unknown_receipt_field_fails_closed_without_echo() {
     let mut payload = valid_done_status_payload();
@@ -465,12 +462,7 @@ async fn unknown_receipt_field_fails_closed_without_echo() {
     fields.insert("path".into(), str_value("/srv/private/out"));
     let (client_to_server, server_reader) = tokio::io::duplex(64 * 1024);
     let (server_writer, client_reader) = tokio::io::duplex(64 * 1024);
-    let client = crate::Client::for_test_with_codec(
-        client_reader,
-        client_to_server,
-        crate::client::LifecycleHooks::default(),
-        BodyCodec::Named,
-    );
+    let client = client_on(client_reader, client_to_server);
     let peer = tokio::spawn(async move {
         let mut writer = server_writer;
         let mut reader = server_reader;
@@ -482,9 +474,9 @@ async fn unknown_receipt_field_fails_closed_without_echo() {
     let error = bound(client.export_status(ENVELOPE_DB))
         .await
         .expect_err("fail closed");
-    assert!(
-        matches!(&error, ClientError::Protocol(message) if message == "export_status payload decode failed"),
-        "unknown direct map fails closed at named receipt decode without echo: {error:?}"
+    assert_eq!(
+        error.to_string(),
+        "decode: strict decode refused: DbResponse `kind` tag must be a string (numeric variant index is out of contract)"
     );
     assert!(!format!("{error:?}").contains("/srv/private/out"));
     bound(peer).await.expect("peer task");
@@ -725,28 +717,30 @@ async fn numeric_export_refuses_a_numeric_row_record() {
     bound(peer).await.expect("peer task");
 }
 
+/// The historical name records the RETIRED contract: the legacy NAMED
+/// direct receipt map is removed (FK1 flag day), so a numeric client that
+/// receives it must refuse it closed at the strict numeric reply boundary
+/// instead of decoding a receipt.
 #[tokio::test]
 async fn named_export_still_accepts_legacy_direct_receipt_map() {
     let (client_to_server, server_reader) = tokio::io::duplex(64 * 1024);
     let (server_writer, client_reader) = tokio::io::duplex(64 * 1024);
-    let client = crate::Client::for_test_with_codec(
-        client_reader,
-        client_to_server,
-        crate::client::LifecycleHooks::default(),
-        shamir_query_types::wire::preflight::BodyCodec::Named,
-    );
+    let client = client_on(client_reader, client_to_server);
     let peer = tokio::spawn(async move {
         let mut writer = server_writer;
         let mut reader = server_reader;
         let (rid, request) = bound(read_request(&mut reader))
             .await
-            .expect("read named status request");
+            .expect("read numeric status request");
         let (_, slot, _) = export_op(&request);
         respond_named_direct(&mut writer, rid, slot, valid_done_status_payload()).await;
     });
-    let receipt = bound(client.export_status(ENVELOPE_DB))
+    let error = bound(client.export_status(ENVELOPE_DB))
         .await
-        .expect("named map remains valid");
-    assert_eq!(receipt.phase, ExportPhase::Done);
+        .expect_err("the retired named direct receipt map must be refused");
+    assert_eq!(
+        error.to_string(),
+        "decode: strict decode refused: DbResponse `kind` tag must be a string (numeric variant index is out of contract)"
+    );
     bound(peer).await.expect("peer task");
 }

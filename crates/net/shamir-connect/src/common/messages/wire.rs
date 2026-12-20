@@ -14,6 +14,7 @@ use crate::common::bootstrap_message::build_bootstrap_input;
 use crate::common::crypto::Ed25519Keypair;
 use crate::common::error::Error;
 use crate::common::kdf_params::KdfParams;
+use crate::common::msgpack_extent;
 use crate::common::time::UnixNanos;
 use crate::common::types::{limits, TransportKind};
 use crate::common::username::NormalizedUsername;
@@ -396,6 +397,30 @@ pub struct RepoDictionarySnapshot {
     /// `[F, name]` pairs, strictly ascending by `F`; empty when
     /// `complete == false`.
     pub entries: Vec<(u64, String)>,
+}
+
+impl RepoDictionarySnapshot {
+    /// Decode one complete snapshot value: exactly one MessagePack map with
+    /// no trailing bytes (field-id-wire §A closed DTOs), bounded by the
+    /// shared wire input and nesting caps. Member-level checks (closed keys
+    /// 0..=5, BIN16 `Inc`, sorted unique entries) run in the `Deserialize`
+    /// impl.
+    pub fn from_msgpack(bytes: &[u8]) -> crate::common::error::Result<Self> {
+        let Some(len) = msgpack_extent::scan_depth(bytes) else {
+            return Err(Error::Encoding(
+                "dictionary snapshot decode: malformed, truncated, oversized or over-deep msgpack"
+                    .to_owned(),
+            ));
+        };
+        if len != bytes.len() {
+            return Err(Error::Encoding(format!(
+                "dictionary snapshot decode: trailing bytes after {len} of {} bytes",
+                bytes.len()
+            )));
+        }
+        rmp_serde::from_slice(bytes)
+            .map_err(|error| Error::Encoding(format!("dictionary snapshot decode: {error}")))
+    }
 }
 
 /// MessagePack BIN wrapper (serde has no byte-array serializer for

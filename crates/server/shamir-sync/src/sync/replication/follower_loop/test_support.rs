@@ -1,4 +1,12 @@
+use shamir_db::access::Actor;
 use shamir_db::engine::tx::ReplicatedEvent;
+use shamir_db::{AdminExecOptions, AdminReplyCodec, ShamirDb};
+use shamir_query_builder::batch::Batch;
+use shamir_query_builder::ddl::replication_status;
+use shamir_query_builder::response::BatchResponseExt;
+use shamir_query_types::admin::SeedStatusRow;
+use shamir_query_types::batch::ExecPolicy;
+use shamir_query_types::read::{QueryRecord, TypedReplyDto};
 use shamir_query_types::wire::replicated::{
     ReplicatedChangeOp as WireChangeOp, ReplicatedEvent as WireReplicatedEvent,
     ReplicatedRecordChange as WireChange,
@@ -92,4 +100,38 @@ pub(crate) async fn field_scope(
             incarnation: fence.incarnation.to_vec(),
         },
     )
+}
+
+/// Run the numeric `replication_status` admin op and return its typed
+/// live-status rows. The retired map-shaped admin reply is refused on the
+/// numeric wire; the status envelope is the typed reply record (`id 8`),
+/// selected by the numeric admin reply codec.
+pub(crate) async fn status_rows(db: &ShamirDb, db_name: &str) -> Vec<SeedStatusRow> {
+    let mut batch = Batch::new();
+    let handle = batch.op("status", replication_status());
+    let response = db
+        .execute_with_admin_options(
+            Actor::System,
+            db_name,
+            &batch.build(),
+            AdminExecOptions {
+                policy: ExecPolicy::EMBEDDED,
+                repo_admin_observer: None,
+                cancel: None,
+                admin_codec: AdminReplyCodec::Numeric,
+            },
+        )
+        .await
+        .expect("numeric replication_status executes");
+    let result = response.result(&handle).expect("status result");
+    let [record] = result.records.as_slice() else {
+        panic!("expected exactly one status record, got {result:?}");
+    };
+    let QueryRecord::TypedReply(reply) = record else {
+        panic!("numeric status must be a typed reply row, got {record:?}");
+    };
+    let TypedReplyDto::SeedRepositoryStatusLive(envelope) = reply.as_ref() else {
+        panic!("numeric status must carry the seed-status envelope, got {reply:?}");
+    };
+    envelope.subscriptions.clone()
 }
