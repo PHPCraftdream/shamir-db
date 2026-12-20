@@ -44,8 +44,6 @@ console.log(resp.results.r.records);
 await client.close();
 ```
 
-`client.authKind()` возвращает `'scram'`.
-
 ## WebSocket, plain loopback, IPC
 
 Параметры похожи на `connect` (`host`, `port`, `username`, `password`, `acceptNewHost`, таймауты), но не одинаковы: у `connectPlain` нет `serverName` (TLS нет), а `connectLocal` вместо `host`/`port` принимает `addr` и не имеет `handshakeTimeoutMs`. Точные имена опций — в `js/wrapper.d.ts`.

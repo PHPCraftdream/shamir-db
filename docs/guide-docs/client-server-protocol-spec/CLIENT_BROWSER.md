@@ -208,7 +208,6 @@ Strict CSP без `unsafe-inline`, БЕЗ `wasm-unsafe-eval`. WASM грузит�
 **НИКОГДА не использовать:**
 - `localStorage` / `sessionStorage` — для **любых** secrets (session_id, ticket, password, ключи)
 - `IndexedDB` без encryption (too complex для v1)
-- Cookies (см. ADMIN_UI_HOSTING §3)
 
 **Использовать:**
 - Memory-only state в JS variable closure-scope админ приложения
