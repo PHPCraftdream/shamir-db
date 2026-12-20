@@ -82,6 +82,12 @@ export function fieldKeyToId(bytes: Uint8Array, what: string): bigint {
   if (id === 0n) decodeError(`${what}: field key bin must encode a nonzero field id`);
   const expected = bytes.length === 1 || bytes.length === 2 || bytes.length === 4 || bytes.length === 8;
   if (!expected) decodeError(`${what}: field key bin must be 1, 2, 4 or 8 bytes`);
+  // Rust parity (ops/write/operand.rs decode_field_key): the bin must be
+  // the smallest width — `field_key(field) != key` is the "not canonically
+  // encoded" refusal (the `decode` class).
+  if (fieldIdToKey(id).length !== bytes.length) {
+    decodeError(`${what}: field key bin is not canonically encoded`);
+  }
   return id;
 }
 

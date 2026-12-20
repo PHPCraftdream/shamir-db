@@ -81,6 +81,7 @@ import { type WireWriter } from '../../../primitives/writer.js';
 import { normalizeInt } from '../../../root/common.js';
 import { sliceCodec } from '../../slice-codec.js';
 import { readDVal, writeDVal } from './dval.js';
+import { validatedFnCall } from './fn-call-arguments.js';
 import type { WireDictAdapter } from '../../adapter.js';
 
 /** The i64 bounds of the `Int` payload (an out-of-range unsigned is `decode`). */
@@ -378,9 +379,7 @@ export function readFnCall(reader: StrictReader, budget: number, what: string): 
       },
     },
   ];
-  const decoded = readExternalEnum(reader, variants, what);
-  const payload = decoded.value;
-  return typeof payload === 'string' ? payload : (payload as Record<string, unknown>);
+  return validatedFnCall(readExternalEnum(reader, variants, what).value as FnCallNamed);
 }
 
 /** The `FilterExpr` grammar (`82 00 <op id> 01 <args array>`, oracle line 65). */
