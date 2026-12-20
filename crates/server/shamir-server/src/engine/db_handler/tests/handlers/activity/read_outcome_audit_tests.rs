@@ -511,14 +511,8 @@ async fn get_record_refusal_emits_one_security_audit_record() {
     assert_eq!(
         responses,
         vec![
-            (
-                "unknown_table".to_owned(),
-                "table is unavailable".to_owned()
-            ),
-            (
-                "unknown_table".to_owned(),
-                "table is unavailable".to_owned()
-            ),
+            ("invalid_request".to_owned(), "invalid_request".to_owned()),
+            ("invalid_request".to_owned(), "invalid_request".to_owned()),
         ],
         "both unavailable-table refusals must be indistinguishable"
     );
@@ -614,7 +608,7 @@ async fn create_cursor_refusal_emits_security_event() {
     assert_refused_event(
         &captured_entries(&captured),
         "create_cursor",
-        "unsupported_query_version",
+        "invalid_request",
     );
 }
 

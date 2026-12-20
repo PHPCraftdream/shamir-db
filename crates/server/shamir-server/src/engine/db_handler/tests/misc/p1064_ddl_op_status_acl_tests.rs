@@ -269,7 +269,9 @@ async fn close_items_table(handler: &ShamirDbHandler) {
 /// PAIR: an INVALID `op_id` against an existing-but-CLOSED table and against
 /// an ABSENT table must produce the SAME fixed refusal. Availability is
 /// decided BEFORE the id is parsed, so `validation` can never distinguish the
-/// two; the parent survives, so the code is `unknown_table`.
+/// two; the parent survives, so the refusal is the fixed `unknown_table`
+/// refusal, which the numeric fault namespace folds onto
+/// `WireFaultCode::InvalidRequest`.
 #[tokio::test]
 async fn invalid_op_id_refusal_is_identical_for_closed_and_absent_tables() {
     let (handler, _) = build_handler_with_dropped_index().await;
@@ -300,28 +302,27 @@ async fn invalid_op_id_refusal_is_identical_for_closed_and_absent_tables() {
     )
     .await;
 
-    let (closed_code, closed_message) = match closed {
-        DbResponse::Error { fault } => {
-            let (code, message) = crate::db_handler::db_fault_parts(&fault);
-            (code, message)
-        }
+    let closed_fault = match closed {
+        DbResponse::Error { fault } => *fault,
         other => panic!("expected the fixed refusal for the closed table, got {other:?}"),
     };
-    let (absent_code, absent_message) = match absent {
-        DbResponse::Error { fault } => {
-            let (code, message) = crate::db_handler::db_fault_parts(&fault);
-            (code, message)
-        }
+    let absent_fault = match absent {
+        DbResponse::Error { fault } => *fault,
         other => panic!("expected the fixed refusal for the absent table, got {other:?}"),
     };
 
     assert_eq!(
-        (closed_code.clone(), closed_message.clone()),
-        (absent_code.clone(), absent_message.clone()),
+        closed_fault, absent_fault,
         "an invalid op_id must not reveal whether the table exists"
     );
-    assert_eq!(closed_code, "invalid_request");
-    assert_eq!(closed_message, "table is unavailable");
+    assert_eq!(
+        closed_fault.code,
+        shamir_query_types::wire::WireFaultCode::InvalidRequest
+    );
+    assert_eq!(
+        crate::db_handler::db_fault_label(&closed_fault),
+        "invalid_request"
+    );
 }
 
 /// Regression guard: the actual owner (authorized) can still poll DDL

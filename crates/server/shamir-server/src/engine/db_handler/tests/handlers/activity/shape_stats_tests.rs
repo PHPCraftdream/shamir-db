@@ -50,7 +50,7 @@ use shamir_query_types::admin::shape_stats::{ListShapeStatsReq, ResetShapeStatsR
 use shamir_query_types::admin::{ShapeStatsPage, ShapeStatsRow, ShapeStatsTotals};
 use shamir_query_types::read::{FieldId, ScopeTable};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
-use shamir_query_types::wire::{error_code, DbRequest, DbResponse};
+use shamir_query_types::wire::{error_code, DbRequest, DbResponse, WireFaultCode};
 
 use shamir_types::access::{ResourceMeta, ResourcePath};
 use shamir_types::types::common::new_map;
@@ -71,12 +71,6 @@ const FIELD_TAG: &str = "tag";
 /// Hard per-call bound: every await is bounded, never an unbounded engine
 /// await.
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
-
-/// The exact fixed refusal text of the shape handlers (asserted verbatim:
-/// a drift here is a wire-visible change).
-const MANAGE_REQUIRED: &str =
-    "shape statistics aggregate every user's workload; ActivityView manage permission is \
-     required";
 
 fn alice_session() -> Session {
     let mut s = Session::new(
@@ -259,18 +253,24 @@ async fn seed_req(handler: &ShamirDbHandler) -> DbRequest {
     }
 }
 
+/// Field-filtered read query lowered through the repo's live dictionary.
+fn filtered_query(resolver: &Rc<dyn FieldResolver>, field: &str, value: &str) -> Query {
+    Query::from(TABLE)
+        .with_scope(Rc::clone(resolver))
+        .where_eq(field, value)
+}
+
 /// Reads that differ ONLY in one string literal: they must fold to ONE shape.
 /// Queries lower field names through the repo's live dictionary, so they are
 /// built with the repo scope resolver (field-ID wire).
 async fn literal_reads(handler: &ShamirDbHandler, values: &[&str]) -> DbRequest {
     let mut b = Batch::new();
+    let (resolver, scope) = repo_scope(handler.db()).await;
+    b.scopes([scope]);
     for (index, value) in values.iter().enumerate() {
-        let (resolver, _scope) = repo_scope(handler.db()).await;
         b.try_query(
             format!("r{index}"),
-            Query::from(TABLE)
-                .with_scope(resolver)
-                .where_eq(FIELD_NOTE, *value),
+            filtered_query(&resolver, FIELD_NOTE, *value),
         )
         .expect("literal read query");
     }
@@ -287,14 +287,14 @@ async fn traffic_first(handler: &ShamirDbHandler) -> DbRequest {
     let mut b = Batch::new();
     let (resolver, scope) = repo_scope(handler.db()).await;
     b.scopes([scope]);
-    let mut q = |id: &str, query: Query| {
-        b.try_query(id, query.with_scope(Rc::clone(&resolver)))
+    let mut q = |id: &str, field: &str, value: &str| {
+        b.try_query(id, filtered_query(&resolver, field, value))
             .expect("q");
     };
-    q("a1", Query::from(TABLE).where_eq(FIELD_NOTE, "aaa"));
-    q("a2", Query::from(TABLE).where_eq(FIELD_NOTE, "bbb"));
-    q("t1", Query::from(TABLE).where_eq(FIELD_TAG, "ttt"));
-    q("all", Query::from(TABLE));
+    q("a1", FIELD_NOTE, "aaa");
+    q("a2", FIELD_NOTE, "bbb");
+    q("t1", FIELD_TAG, "ttt");
+    b.try_query("all", Query::from(TABLE)).expect("q");
     b.try_insert(
         "i1",
         insert(TABLE).row(doc().set(FIELD_NOTE, "another").expect("note field")),
@@ -310,9 +310,11 @@ async fn traffic_first(handler: &ShamirDbHandler) -> DbRequest {
 
 /// Second traffic batch: one more execution of the literal-only shape and
 /// one more of the filter-less shape. Final counts: 3 / 1 / 2 / 1.
-fn traffic_second() -> DbRequest {
+async fn traffic_second(handler: &ShamirDbHandler) -> DbRequest {
     let mut b = Batch::new();
-    b.try_query("a3", Query::from(TABLE).where_eq(FIELD_NOTE, "ccc"))
+    let (resolver, scope) = repo_scope(handler.db()).await;
+    b.scopes([scope]);
+    b.try_query("a3", filtered_query(&resolver, FIELD_NOTE, "ccc"))
         .expect("q");
     b.try_query("all2", Query::from(TABLE)).expect("q");
     DbRequest::Execute {
@@ -406,9 +408,10 @@ fn permission_denial_shapes() {
         ] {
             match send(&handler, &alice, &req).await {
                 DbResponse::Error { fault } => {
+                    assert_eq!(fault.code, WireFaultCode::AccessDenied);
                     let (code, message) = crate::db_handler::db_fault_parts(&fault);
                     assert_eq!(code, "access_denied");
-                    assert_eq!(message, MANAGE_REQUIRED);
+                    assert_eq!(message, "access_denied");
                     assert_refusal_not_path_like(&message);
                     let _ = ["no-such-repo", "no-such-db", REPO, TABLE];
                 }
@@ -593,7 +596,7 @@ fn shape_stats_limits_order_and_typed_refusals() {
             DbResponse::Batch { .. }
         ));
         assert!(matches!(
-            send(&handler, &alice, &traffic_second()).await,
+            send(&handler, &alice, &traffic_second(&handler).await).await,
             DbResponse::Batch { .. }
         ));
 
@@ -629,17 +632,19 @@ fn shape_stats_limits_order_and_typed_refusals() {
             DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(fault) == "invalid_request"
         ));
 
-        // Unknown repository / database keep the existing stable codes.
-        for (req, expected) in [
-            (list_req(DB, "no-such-repo", None), "unknown_repo"),
-            (reset_req(DB, "no-such-repo"), "unknown_repo"),
-            (list_req("no-such-db", REPO, None), "unknown_db"),
-            (reset_req("no-such-db", REPO), "unknown_db"),
+        // Unknown repository / database fold onto the safe InvalidRequest
+        // code (the fault namespace has no per-cause not-found variant).
+        for req in [
+            list_req(DB, "no-such-repo", None),
+            reset_req(DB, "no-such-repo"),
+            list_req("no-such-db", REPO, None),
+            reset_req("no-such-db", REPO),
         ] {
             match send(&handler, &manager, &req).await {
                 DbResponse::Error { fault } => {
+                    assert_eq!(fault.code, WireFaultCode::InvalidRequest);
                     let (code, message) = crate::db_handler::db_fault_parts(&fault);
-                    assert_eq!(code, expected);
+                    assert_eq!(code, "invalid_request");
                     assert_refusal_not_path_like(&message);
                 }
                 _ => panic!("expected the stable typed unknown-db/unknown-repo refusal"),
@@ -873,8 +878,11 @@ fn cancelled_reset_does_not_wipe() {
         parked_pause.unpark();
         match join_parked_reset(parked, reply_rx).await {
             DbResponse::Error { fault } => {
+                // The cancelled classification keeps its dedicated numeric
+                // code 21 and its stable `cancelled` label.
+                assert_eq!(fault.code, WireFaultCode::Cancelled);
                 let (code, _message) = crate::db_handler::db_fault_parts(&fault);
-                assert_eq!(code, error_code::CANCELLED)
+                assert_eq!(code, error_code::CANCELLED);
             }
             _ => panic!("a cancelled reset must answer the typed `cancelled` error"),
         }

@@ -7,7 +7,7 @@ use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::dispatch::RequestHandler;
 use shamir_query_builder::write::{doc, insert};
 use shamir_query_types::batch::{BatchLimits, BatchRequest, VisibilityWait};
-use shamir_query_types::read::{FieldId, OpSlot};
+use shamir_query_types::read::{FieldId, OpSlot, ScopeTable};
 use shamir_query_types::wire::DbRequest;
 
 use shamir_connect::common::types::{BindingMode, TransportKind};
@@ -510,7 +510,7 @@ fn tx_execute_quarantine_masks_absent_and_closed_table_equally() {
         let open_quarantined = execute(&handler, &session, handle, read("items")).await;
         assert!(matches!(
             open_quarantined,
-            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
+            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::ResyncRequired
         ));
 
         let mut close = Batch::new();
@@ -533,30 +533,21 @@ fn tx_execute_quarantine_masks_absent_and_closed_table_equally() {
             .expect("close quarantined table");
         let existing = execute(&handler, &session, handle, read("items")).await;
         let absent = execute(&handler, &session, handle, read("missing")).await;
-        let existing_error = match existing {
-            DbResponse::Error { fault } => {
-                let (code, message) = crate::db_handler::db_fault_parts(&fault);
-                (code, message)
-            }
+        let existing_fault = match existing {
+            DbResponse::Error { fault } => *fault,
             other => panic!("expected closed-table quarantine refusal, got {other:?}"),
         };
-        let absent_error = match absent {
-            DbResponse::Error { fault } => {
-                let (code, message) = crate::db_handler::db_fault_parts(&fault);
-                (code, message)
-            }
+        let absent_fault = match absent {
+            DbResponse::Error { fault } => *fault,
             other => panic!("expected absent-table quarantine refusal, got {other:?}"),
         };
         assert_eq!(
-            existing_error, absent_error,
+            existing_fault, absent_fault,
             "quarantine refusal must not disclose existence"
         );
         assert_eq!(
-            existing_error,
-            (
-                "unknown_table".into(),
-                "Query '' failed [unknown_table]: table is unavailable".into(),
-            )
+            existing_fault.code,
+            shamir_query_types::wire::WireFaultCode::InvalidRequest
         );
         handler.tx_rollback(&session, "app", handle).await;
     });
@@ -595,30 +586,21 @@ fn tx_execute_invalid_pagination_masks_absent_and_closed_and_preserves_handle() 
             .await
             .expect("close existing table");
         let closed = execute(&handler, &session, handle, invalid_read("items")).await;
-        let absent_error = match absent {
-            DbResponse::Error { fault } => {
-                let (code, message) = crate::db_handler::db_fault_parts(&fault);
-                (code, message)
-            }
+        let absent_fault = match absent {
+            DbResponse::Error { fault } => *fault,
             other => panic!("expected absent-table pagination refusal, got {other:?}"),
         };
-        let closed_error = match closed {
-            DbResponse::Error { fault } => {
-                let (code, message) = crate::db_handler::db_fault_parts(&fault);
-                (code, message)
-            }
+        let closed_fault = match closed {
+            DbResponse::Error { fault } => *fault,
             other => panic!("expected closed-table pagination refusal, got {other:?}"),
         };
         assert_eq!(
-            absent_error, closed_error,
+            absent_fault, closed_fault,
             "invalid pagination must not disclose table existence"
         );
         assert_eq!(
-            absent_error,
-            (
-                "unknown_table".into(),
-                "Query '' failed [unknown_table]: table is unavailable".into(),
-            )
+            absent_fault.code,
+            shamir_query_types::wire::WireFaultCode::InvalidRequest
         );
 
         let mut reopen = Batch::new();
@@ -689,12 +671,14 @@ fn vis1_legacy_requests_reject_before_writes_and_commit_consumption() {
     on_big_stack(|| async {
         let (handler, session, handle) = fixture(Duration::from_secs(300)).await;
         let conn = ConnectionServices::without_push(0);
+        let (dict, scope) = repo_scope_and_dict(&handler, &["marker"]).await;
         let mut write = Batch::new();
+        write.scopes([scope]);
         write
             .try_insert(
                 "insert",
                 insert("items").row(doc().set("marker", "vis1").unwrap()),
-                &seed_dict(),
+                &dict,
             )
             .expect("insert registers");
         for query_version in [0, 1, 2, 99] {
@@ -892,6 +876,49 @@ fn wal_retention_exceeded_query_error_passes_through_to_wire_code() {
         }
         other => panic!("expected wire Error, got {other:?}"),
     }
+}
+
+/// Dictionary and live wire scope fence for `app/main`, built the public way
+/// (see `cursor/get_record_tests.rs::repo_scope_named`): touch every field
+/// spelling the batch lowers in the live repo interner and mint the
+/// write-admission dictionary incarnation.
+async fn repo_scope_and_dict(
+    handler: &ShamirDbHandler,
+    fields: &[&str],
+) -> (LocalFieldDictionary, ScopeTable) {
+    let instance = handler
+        .db()
+        .get_db("app")
+        .expect("db exists")
+        .get_repo("main")
+        .expect("repo exists");
+    let permit = instance
+        .write_domain()
+        .admit()
+        .await
+        .expect("write admission");
+    let fence = instance
+        .dictionary_incarnation_admitted(&permit)
+        .await
+        .expect("dictionary fence");
+    let mgr = instance.repo_interner().await.expect("repo interner");
+    let interner = mgr.get().await.expect("interner");
+    let mut dict = LocalFieldDictionary::new();
+    for field in fields {
+        let key = interner
+            .touch_ind(field)
+            .unwrap_or_else(|e| panic!("interner touch {field:?}: {e}"))
+            .into_key();
+        let id = FieldId::new(key.id()).expect("interner issued a zero id");
+        dict.touch(field, id).expect("dictionary touch failed");
+    }
+    (
+        dict,
+        ScopeTable {
+            repo: "main".to_string(),
+            incarnation: fence.incarnation.to_vec(),
+        },
+    )
 }
 
 fn seed_dict() -> LocalFieldDictionary {

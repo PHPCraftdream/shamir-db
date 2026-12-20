@@ -93,7 +93,7 @@ async fn visibility_wire_authorization_overrides_and_legacy_gate() {
             wait_for_visibility("app", "main", 1, status),
         )
         .await,
-        DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest,
+        DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::VisibilityFutureVersion,
     ));
     let handler = handler.with_transactions(TransactionsConfig {
         max_visibility_wait_ms: 0,
@@ -111,7 +111,7 @@ async fn visibility_wire_authorization_overrides_and_legacy_gate() {
                 wait_for_visibility("app", "main", 0, wait),
             )
             .await,
-            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::Validation,
+            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::VisibilityWaitInvalid,
         ));
     }
     assert!(handler.tx_registry.is_empty());

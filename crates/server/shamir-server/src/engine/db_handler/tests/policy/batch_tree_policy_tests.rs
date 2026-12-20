@@ -1,5 +1,6 @@
 //! Leaf-level wire policy checks over mixed Batch/ForEach trees.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use shamir_connect::common::types::{BindingMode, TransportKind};
@@ -11,7 +12,7 @@ use shamir_db::engine::table::TableConfig;
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl::{describe_table, drop_table};
-use shamir_query_builder::dict::LocalFieldDictionary;
+use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::doc;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::val::lit;
@@ -22,6 +23,7 @@ use shamir_query_types::hmac::{canonical_batch_op, compute_tag_hex};
 use shamir_query_types::read::query_result::QueryResultValue;
 use shamir_query_types::read::FieldId;
 use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::ScopeTable;
 
 use crate::db_handler::config::NodeMode;
 use crate::db_handler::handler::{DbResponse, ShamirDbHandler};
@@ -55,6 +57,39 @@ async fn fixture(mode: NodeMode) -> (Arc<ShamirDb>, ShamirDbHandler) {
     let db = Arc::new(db);
     let handler = ShamirDbHandler::new(db.clone()).with_node_mode(mode);
     (db, handler)
+}
+
+/// Resolver + wire scope fence for `app/main` (field `id`), built through
+/// the public write-admission path; every field-bearing root batch carries
+/// the returned scope, and nested bodies inherit it.
+async fn repo_scope(db: &Arc<ShamirDb>) -> (Rc<dyn FieldResolver>, ScopeTable) {
+    let instance = db
+        .get_db("app")
+        .expect("db exists")
+        .get_repo("main")
+        .expect("repo exists");
+    let permit = instance
+        .write_domain()
+        .admit()
+        .await
+        .expect("write admission");
+    let fence = instance
+        .dictionary_incarnation_admitted(&permit)
+        .await
+        .expect("dictionary fence");
+    let mgr = instance.repo_interner().await.expect("repo interner");
+    let interner = mgr.get().await.expect("interner");
+    let key = interner.touch_ind("id").expect("interner touch").into_key();
+    let id = FieldId::new(key.id()).expect("interner issued a zero id");
+    let mut dict = LocalFieldDictionary::new();
+    dict.touch("id", id).expect("dictionary touch");
+    (
+        Rc::new(dict),
+        ScopeTable {
+            repo: "main".to_string(),
+            incarnation: fence.incarnation.to_vec(),
+        },
+    )
 }
 
 fn destructive(tag: Option<&str>) -> BatchRequest {
@@ -197,7 +232,7 @@ async fn non_superuser_nested_admin_rejected_at_one_and_three_levels_body() {
     for levels in [1, 3] {
         error(
             execute(&handler, &session, nested(destructive(None), levels)).await,
-            "permission_denied",
+            "access_denied",
             "destroy",
         );
         assert!(db.get_table("app", "main", "items").await.is_ok());
@@ -225,7 +260,7 @@ async fn tx_execute_rejects_nested_admin_before_execution_body() {
                     nested(destructive(None), levels),
                 )
                 .await,
-            "permission_denied",
+            "access_denied",
             "destroy",
         );
     }
@@ -243,7 +278,7 @@ async fn superuser_nested_drop_requires_correct_hmac_and_executes_body() {
     let session = session(true);
     error(
         execute(&handler, &session, nested(destructive(None), 3)).await,
-        "hmac_required",
+        "access_denied",
         "destroy",
     );
     assert!(db.get_table("app", "main", "items").await.is_ok());
@@ -261,7 +296,7 @@ async fn superuser_nested_drop_requires_correct_hmac_and_executes_body() {
     for tag in ["not-hex", wrong.as_str()] {
         error(
             execute(&handler, &session, nested(destructive(Some(tag)), 3)).await,
-            "hmac_mismatch",
+            "access_denied",
             "destroy",
         );
         assert!(db.get_table("app", "main", "items").await.is_ok());
@@ -289,13 +324,19 @@ async fn superuser_nested_drop_requires_correct_hmac_and_executes_body() {
 }
 
 async fn non_superuser_data_only_sub_batch_executes_write_body() {
-    let (_, handler) = fixture(NodeMode::ReadWrite).await;
+    let (db, handler) = fixture(NodeMode::ReadWrite).await;
     let session = session(false);
+    let (resolver, scope) = repo_scope(&db).await;
     let mut inner = Batch::new();
     inner
-        .try_insert("write", insert("items").row(doc! { "id" => "k1" }), &dict())
+        .try_insert(
+            "write",
+            insert("items").row(doc! { "id" => "k1" }),
+            resolver.as_ref(),
+        )
         .expect("insert registers");
     let mut outer = Batch::new();
+    outer.scopes([scope]);
     outer.sub_batch_no_bind("body", inner.build());
     accepted(
         execute(&handler, &session, outer.build()).await,
@@ -337,7 +378,7 @@ async fn readonly_nested_write_reports_leaf_alias_body() {
         .expect("insert registers");
     error(
         execute(&handler, &session, nested(inner.build(), 3)).await,
-        "read_only_replica",
+        "access_denied",
         "write",
     );
     let mut read = Batch::new();
@@ -389,7 +430,7 @@ async fn superuser_foreach_drop_requires_unresolved_template_hmac_body() {
     let session = session(true);
     error(
         execute(&handler, &session, foreach_drop(None)).await,
-        "hmac_required",
+        "access_denied",
         "destroy",
     );
     assert!(db.get_table("app", "main", "items").await.is_ok());
@@ -407,7 +448,7 @@ async fn superuser_foreach_drop_requires_unresolved_template_hmac_body() {
     );
     error(
         execute(&handler, &session, foreach_drop(Some(&wrong))).await,
-        "hmac_mismatch",
+        "access_denied",
         "destroy",
     );
     assert!(db.get_table("app", "main", "items").await.is_ok());
