@@ -164,7 +164,7 @@ describe('grant slot reader (context_tests.rs)', () => {
   it('data lookalike at a designated slot is refused, never registered', () => {
     expect(() =>
       readGrantResultSlot(
-        new StrictReader(bytesOfValue(grantSlotValue(vectorValue('subresultvalue-named-substitute')))),
+        new StrictReader(bytesOfValue(grantSlotValue(vectorValue('subresultvalue-reject-named-substitute')))),
         { type: 'subscribe' },
       ),
     ).toThrow();

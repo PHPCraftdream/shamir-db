@@ -89,6 +89,21 @@ describe('subscription grant union (tags 9/10)', () => {
     expect(() => decodeGrant(hex('81098300c3010000c3'))).toThrow(); // duplicate field 0
     const trailing = new Uint8Array([...hex(UNSUBSCRIBE_GRANT_HEX), 0x00]);
     expect(() => decodeGrant(trailing)).toThrow(/trailing/i);
+    // The grant `error` member runs the same Rust WireFault decoder, so
+    // `WireFault::validate` (wire/scalars/wire_fault.rs 411-437) refuses at
+    // the grant site too.
+    expect(() => decodeGrant(hex('81098300c301010382000a039101'))).toThrow(); // grant error: path without repo (wire_fault.rs validate)
+    expect(() => decodeGrant(hex('81098300c301010381000d'))).toThrow(); // grant error: ambiguous output 13 without op_trace and column
+    // `too many leaf WireFaults` (wire_fault.rs 346/369; MAX_LEAF_FAULTS = 32
+    // at 195): tag-9 union wrapper + {0: 10, 10: [33 × {0: 10}]} built
+    // programmatically, same shape as the data.test.ts refusal.
+    const faultBytes = hex('82000a0adc0021');
+    const leaf = hex('81000a');
+    const leaves = new Uint8Array(faultBytes.length + 33 * leaf.length);
+    leaves.set(faultBytes, 0);
+    for (let i = 0; i < 33; i += 1) leaves.set(leaf, faultBytes.length + i * leaf.length);
+    const grantError = new Uint8Array([...hex('81098300c3010103'), ...leaves]);
+    expect(() => decodeGrant(grantError)).toThrow(); // grant error: more than 32 leaf faults (wire_fault.rs MAX_LEAF_FAULTS)
   });
 
   // refusal_tests.rs signed_and_imprecise_ids_are_refused
