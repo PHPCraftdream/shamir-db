@@ -27,6 +27,47 @@ function resultCarrier(records: WireValue[], value: WireValue): WireValue {
   return { entries: [{ key: 1, value: records }, { key: 4, value }] };
 }
 
+/** The numeric wire has no bare data-map rows: a record is a TAGGED row
+ * envelope. This builds one tag-22 FULL row whose BIN payload is the DVal
+ * map `{<field-id>: <value>…}` (keys are the canonical little-endian K(F)
+ * field-id bins; values are literal DVals — nil/bool/int/bin/str/array or
+ * a nested field-id-keyed map). */
+function fullRow(fields: { id: number; value: unknown }[]): WireValue {
+  const writeDVal = (writer: WireWriter, value: unknown): void => {
+    if (value === null) { writer.writeNil(); return; }
+    if (typeof value === 'boolean') { writer.writeBool(value); return; }
+    if (typeof value === 'number' || typeof value === 'bigint') { writer.writeSigned(value); return; }
+    if (value instanceof Uint8Array) { writer.writeBin(value); return; }
+    if (typeof value === 'string') { writer.writeStr(value); return; }
+    if (Array.isArray(value)) {
+      writer.writeArrayHeader(value.length);
+      for (const item of value) writeDVal(writer, item);
+      return;
+    }
+    const record = value as { entries: { key: number; value: unknown }[] };
+    writer.writeMapHeader(record.entries.length);
+    for (const entry of record.entries) {
+      const width = entry.key <= 0xff ? 1 : entry.key <= 0xffff ? 2 : entry.key <= 0xffff_ffff ? 4 : 8;
+      const bytes = new Uint8Array(width);
+      let rest = entry.key;
+      for (let i = 0; i < width; i += 1) { bytes[i] = rest & 0xff; rest >>>= 8; }
+      writer.writeBin(bytes);
+      writeDVal(writer, entry.value);
+    }
+  };
+  const inner = new WireWriter();
+  inner.writeMapHeader(fields.length);
+  for (const field of fields) {
+    const width = field.id <= 0xff ? 1 : field.id <= 0xffff ? 2 : field.id <= 0xffff_ffff ? 4 : 8;
+    const bytes = new Uint8Array(width);
+    let rest = field.id;
+    for (let i = 0; i < width; i += 1) { bytes[i] = rest & 0xff; rest >>>= 8; }
+    inner.writeBin(bytes);
+    writeDVal(inner, field.value);
+  }
+  return { entries: [{ key: 22, value: { entries: [{ key: 0, value: inner.finish() }] } }] };
+}
+
 /** The numeric DB batch root `{3:{0:<BatchResponse>}}` around one result map. */
 /**
  * The expectations of one public batch body: attaches the shared zero-based
@@ -74,38 +115,45 @@ describe('numeric dial bridge: reply projection', () => {
   it('records_and_value_project_to_public_data', () => {
     const reply = batchRoot({
       0: resultCarrier(
-        [{ entries: [{ key: 'a', value: 1 }, { key: 'name', value: 'x' }] }],
+        [fullRow([{ id: 1, value: 1 }, { id: 2, value: 'x' }])],
         { entries: [{ key: 'total', value: 7 }] },
       ),
     });
     const decoded = decodeDbReply(reply, expectationsOf({ r: {} }));
     const results = (decoded['response'] as { results: Record<string, Record<string, unknown>> }).results;
-    // A row is the user's OWN fields; a value map is not `{entries:[…]}`.
-    expect(results['r']?.['records']).toEqual([{ a: 1, name: 'x' }]);
+    // A full row decodes to the typed row record — the DVal map keys are
+    // the bigint field ids; a value map is not `{entries:[…]}`.
+    expect(results['r']?.['records']).toEqual([
+      { rowKind: 'full', value: { entries: [{ key: 1n, value: 1 }, { key: 2n, value: 'x' }] } },
+    ]);
     expect(results['r']?.['value']).toEqual({ total: 7 });
   });
 
-  it('a_user_field_named_entries_and_types_bin_nil_and_big_survive', () => {
+  it('a_row_value_bin_nil_and_big_survive_the_numeric_row_decode', () => {
     const reply = batchRoot({
-      0: resultCarrier([{
-        entries: [
-          { key: 'entries', value: [{ entries: [{ key: 'variant', value: 'op' }] }] },
-          { key: 'blob', value: new Uint8Array([1, 2]) },
-          { key: 'gone', value: null },
-          { key: 'big', value: '18446744073709551615' },
-        ],
-      }], { entries: [] }),
+      0: resultCarrier([fullRow([
+        // A nested DVal map keyed by the field-id bins.
+        { id: 1, value: { entries: [{ key: 3, value: 'op' }] } },
+        { id: 2, value: new Uint8Array([1, 2]) },
+        { id: 3, value: null },
+        { id: 4, value: '18446744073709551615' },
+      ])], { entries: [] }),
     });
     const results = (decodeDbReply(reply, expectationsOf({ r: {} }))['response'] as {
       results: Record<string, { records: readonly Record<string, unknown>[] }>;
     }).results;
-    const row = results['r']?.records[0];
-    // The wrapper is never confused with data: a field literally named
-    // `entries` keeps its own array, and the inner map is projected.
-    expect(row?.['entries']).toEqual([{ variant: 'op' }]);
-    expect(row?.['blob']).toBeInstanceOf(Uint8Array);
-    expect(row?.['gone']).toBeNull(); // an explicit user nil stays null
-    expect(row?.['big']).toBe('18446744073709551615'); // Rust `Value::Big` text
+    const row = results['r']?.records[0] as {
+      rowKind: string; value: { entries: { key: bigint; value: unknown }[] };
+    };
+    expect(row?.rowKind).toBe('full');
+    const field = (id: bigint): unknown =>
+      row.value.entries.find((entry) => entry.key === id)?.value;
+    // The wrapper is never confused with data: the nested field-id-keyed
+    // DVal map decodes as the `{entries}` record.
+    expect(field(1n)).toEqual({ entries: [{ key: 3n, value: 'op' }] });
+    expect(field(2n)).toBeInstanceOf(Uint8Array);
+    expect(field(3n)).toBeNull(); // an explicit nil stays null
+    expect(field(4n)).toBe('18446744073709551615'); // Rust `Value::Big` text
   });
 
   it('an_absent_result_member_is_absent_not_null', () => {
