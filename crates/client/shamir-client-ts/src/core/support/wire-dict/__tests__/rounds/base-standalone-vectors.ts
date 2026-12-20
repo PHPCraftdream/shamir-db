@@ -75,43 +75,69 @@ export const NESTED_BASE_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
       new_stored_key: new Uint8Array([1, 2]),
       new_server_key: new Uint8Array([1, 2]),
     } },
+  // Round numeric-fkts27: the canonical Rust golden `810080` — member 0 is
+  // the EMPTY `CheckFunctionSpec` map (every member omitted), and the absent
+  // `Option` members decode as `null` in the named form (they re-encode as
+  // omitted). The artifact members are admitted only absent.
   { name: 'check-function-op-canonical', type: 'CheckFunctionOp', expected: {
       check_function: {
-        lang: 'db0',
-        wasm: 'db0',
-        source: 'db0',
-        optimize: 'db0',
+        lang: null,
+        wasm: null,
+        source: null,
+        optimize: null,
+      },
+    } },
+  { name: 'check-function-op-metadata-only', type: 'CheckFunctionOp', expected: {
+      check_function: {
+        lang: null,
+        wasm: null,
+        source: null,
+        optimize: null,
       },
     } },
   { name: 'check-function-spec-canonical', type: 'CheckFunctionSpec', expected: {
-      lang: 'db0',
-      wasm: 'db0',
-      source: 'db0',
-      optimize: 'db0',
+      lang: null,
+      wasm: null,
+      source: null,
+      optimize: null,
+    } },
+  { name: 'check-function-spec-metadata-only', type: 'CheckFunctionSpec', expected: {
+      lang: null,
+      wasm: null,
+      source: null,
+      optimize: null,
     } },
   { name: 'compare-dto-canonical', type: 'CompareDto', expected: {
       other: ['db0'],
       op: 'db0',
     } },
+  // Round numeric-fkts27: the canonical Rust golden `8200a16603c2` — the
+  // declaration-order members with every `skip_serializing_if` member
+  // omitted: only member 0 (`create_function`) and member 3 (`replace`, a
+  // `default` bool with NO skip predicate, written as `false`) ride the
+  // frame. The artifact members are admitted only absent.
   { name: 'create-function-op-canonical', type: 'CreateFunctionOp', expected: {
-      create_function: 'db0',
-      source: 'db0',
-      wasm: 'db0',
-      replace: true,
-      visibility: 'db0',
-      security: 'db0',
-      secret_grants: ['db0'],
-      net_grants: ['db0'],
-      lang: 'db0',
-      optimize: 'db0',
-      hmac: 'db0',
+      create_function: 'f',
+      source: null,
+      wasm: null,
+      replace: false,
+      visibility: null,
+      security: null,
+      secret_grants: [],
+      net_grants: [],
+      lang: null,
+      optimize: null,
+      hmac: null,
     } },
+  // Round numeric-fkts27: the canonical Rust golden `8200a17603c2` — member
+  // 0 (`create_validator`) and member 3 (`replace`, always written `false`);
+  // every skip-listed member omitted, the artifact members only absent.
   { name: 'create-validator-op-canonical', type: 'CreateValidatorOp', expected: {
-      create_validator: 'db0',
-      source: 'db0',
-      wasm: 'db0',
-      replace: true,
-      hmac: 'db0',
+      create_validator: 'v',
+      source: null,
+      wasm: null,
+      replace: false,
+      hmac: null,
     } },
   { name: 'created-api-token-canonical', type: 'CreatedApiToken', expected: {
       id: 'db0',
