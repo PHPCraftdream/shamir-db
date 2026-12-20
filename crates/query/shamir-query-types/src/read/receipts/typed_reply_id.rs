@@ -32,7 +32,7 @@ pub enum ReplyTypeId {
     TableIndexDdlReceipt = 14,
     /// Repo/DB receipts (DescribeRepo and the durability ALTER).
     RepoReceipt = 15,
-    /// Access-control tree.
+    /// Access-control receipt family (tree plus chmod/chown/chgrp acks).
     AccessTree = 16,
     /// Function/validator receipts (DescribeFunction and ListValidators).
     FunctionValidatorReceipt = 17,
@@ -48,6 +48,8 @@ pub enum ReplyTypeId {
     DescribeTable = 25,
     /// List directory family (Users/Functions/Validators/FunctionFolders).
     ListDirectory = 26,
+    /// Node-local online-backup receipts (Start, Status, Cancel).
+    BackupReceipt = 27,
 }
 
 impl ReplyTypeId {

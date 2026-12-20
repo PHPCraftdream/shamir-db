@@ -3,7 +3,7 @@ use std::fmt;
 use serde::de::{self, IgnoredAny, Visitor};
 use serde::{Deserialize, Deserializer};
 
-use crate::read::receipts::{ReplyTypeId, TypedReplyDto};
+use crate::read::receipts::{AccessAckReceipt, AccessReceiptDto, ReplyTypeId, TypedReplyDto};
 use crate::wire::codec::external_enum::{
     EXTERNAL_ENUM_INVALID_IDENTIFIER, EXTERNAL_ENUM_INVALID_SHAPE, EXTERNAL_ENUM_MULTIPLE_ENTRIES,
 };
@@ -57,7 +57,21 @@ impl<'de> Visitor<'de> for TypedReplyDtoVisitor {
             ReplyTypeId::ListPublications => TypedReplyDto::ListPublications(map.next_value()?),
             ReplyTypeId::ListIndexes => TypedReplyDto::ListIndexes(map.next_value()?),
             ReplyTypeId::RepoReceipt => TypedReplyDto::RepoReceipt(map.next_value()?),
-            ReplyTypeId::AccessTree => TypedReplyDto::AccessTree(map.next_value()?),
+            ReplyTypeId::AccessTree => {
+                let receipt: AccessReceiptDto = map.next_value()?;
+                match receipt {
+                    AccessReceiptDto::AccessTree(value) => TypedReplyDto::AccessTree(value),
+                    AccessReceiptDto::Chmod(value) => {
+                        TypedReplyDto::AccessAck(AccessAckReceipt::Chmod(value))
+                    }
+                    AccessReceiptDto::Chown(value) => {
+                        TypedReplyDto::AccessAck(AccessAckReceipt::Chown(value))
+                    }
+                    AccessReceiptDto::Chgrp(value) => {
+                        TypedReplyDto::AccessAck(AccessAckReceipt::Chgrp(value))
+                    }
+                }
+            }
             ReplyTypeId::FunctionValidatorReceipt => {
                 TypedReplyDto::FunctionValidatorReceipt(map.next_value()?)
             }
@@ -65,6 +79,7 @@ impl<'de> Visitor<'de> for TypedReplyDtoVisitor {
             ReplyTypeId::BufferConfig => TypedReplyDto::BufferConfig(map.next_value()?),
             ReplyTypeId::DescribeTable => TypedReplyDto::DescribeTable(map.next_value()?),
             ReplyTypeId::ListDirectory => TypedReplyDto::ListDirectory(map.next_value()?),
+            ReplyTypeId::BackupReceipt => TypedReplyDto::BackupReceipt(map.next_value()?),
             ReplyTypeId::DictionaryReceipt => TypedReplyDto::DictionaryReceipt(map.next_value()?),
             ReplyTypeId::SeedRepositoryStatusLive => {
                 TypedReplyDto::SeedRepositoryStatusLive(map.next_value()?)

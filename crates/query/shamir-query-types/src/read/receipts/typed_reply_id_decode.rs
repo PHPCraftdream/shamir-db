@@ -134,6 +134,7 @@ impl ReplyTypeIdVisitor {
             21 => ReplyTypeId::DictionaryReceipt,
             25 => ReplyTypeId::DescribeTable,
             26 => ReplyTypeId::ListDirectory,
+            27 => ReplyTypeId::BackupReceipt,
             _ => return Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER)),
         };
         Ok(reply_id)

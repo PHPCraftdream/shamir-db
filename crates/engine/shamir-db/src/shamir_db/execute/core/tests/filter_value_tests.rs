@@ -53,14 +53,14 @@ fn malformed_foreign_key_actions_do_not_round_trip() {
 #[test]
 fn literal_int_resolves_unchanged() {
     let refs = TMap::default();
-    let qv = filter_value_to_query_value(&FilterValue::Int(7), &refs);
+    let qv = filter_value_to_query_value(&FilterValue::Int(7), &refs, &|_| None);
     assert_eq!(qv, QueryValue::Int(7));
 }
 
 #[test]
 fn literal_string_resolves_unchanged() {
     let refs = TMap::default();
-    let qv = filter_value_to_query_value(&FilterValue::String("hi".into()), &refs);
+    let qv = filter_value_to_query_value(&FilterValue::String("hi".into()), &refs, &|_| None);
     assert_eq!(qv, QueryValue::Str("hi".into()));
 }
 
@@ -69,7 +69,7 @@ fn array_of_literals_resolves_elementwise() {
     // Arrays recurse through the resolver — literals pass through untouched.
     let arr = FilterValue::Array(vec![FilterValue::Int(1), FilterValue::Int(2)]);
     let refs = TMap::default();
-    let qv = filter_value_to_query_value(&arr, &refs);
+    let qv = filter_value_to_query_value(&arr, &refs, &|_| None);
     assert_eq!(
         qv,
         QueryValue::List(vec![QueryValue::Int(1), QueryValue::Int(2)])
@@ -87,7 +87,7 @@ fn query_ref_resolves_value_from_resolved_refs() {
         QueryResult::with_value(QueryResultValue::Call(DVal::Int(42))),
     );
 
-    let qv = filter_value_to_query_value(&FilterValue::query_ref(OpSlot(1)), &refs);
+    let qv = filter_value_to_query_value(&FilterValue::query_ref(OpSlot(1)), &refs, &|_| None);
     assert_eq!(qv, QueryValue::Int(42));
 }
 
@@ -95,7 +95,7 @@ fn query_ref_resolves_value_from_resolved_refs() {
 fn query_ref_missing_alias_collapses_to_null() {
     // No entry under the op slot → Null (pre-existing behavior, unchanged).
     let refs: TMap<OpSlot, QueryResult> = TMap::default();
-    let qv = filter_value_to_query_value(&FilterValue::query_ref(OpSlot(9)), &refs);
+    let qv = filter_value_to_query_value(&FilterValue::query_ref(OpSlot(9)), &refs, &|_| None);
     assert_eq!(qv, QueryValue::Null);
 }
 
@@ -120,7 +120,10 @@ fn test_field_target_constructs() {
 fn field_ref_collapses_to_null() {
     // $ref — no record context to resolve a field path against here.
     let refs = TMap::default();
-    let qv = filter_value_to_query_value(&FilterValue::field_ref(test_field_target()), &refs);
+    let qv =
+        filter_value_to_query_value(&FilterValue::field_ref(test_field_target()), &refs, &|_| {
+            None
+        });
     assert_eq!(qv, QueryValue::Null);
 }
 
@@ -131,7 +134,7 @@ fn fn_call_collapses_to_null() {
     let fv = FilterValue::FnCall {
         call: FnCall::simple("NOW"),
     };
-    let qv = filter_value_to_query_value(&fv, &refs);
+    let qv = filter_value_to_query_value(&fv, &refs, &|_| None);
     assert_eq!(qv, QueryValue::Null);
 }
 
@@ -144,7 +147,7 @@ fn array_with_nested_dynamic_marker_collapses_element_to_null() {
         FilterValue::field_ref(test_field_target()),
     ]);
     let refs = TMap::default();
-    let qv = filter_value_to_query_value(&arr, &refs);
+    let qv = filter_value_to_query_value(&arr, &refs, &|_| None);
     assert_eq!(
         qv,
         QueryValue::List(vec![QueryValue::Int(1), QueryValue::Null])

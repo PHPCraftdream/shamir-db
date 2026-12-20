@@ -19472,6 +19472,123 @@
    "verdict": "indexed",
    "reason": "validators directory entry; members 0-3 id, name, kind, bound_in",
    "serde": []
+  },
+  "AccessAckReceipt": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/service/access_tree.rs",
+   "kind": "enum",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "reply id 16 access acknowledgements: op-kind 1 Chmod, 2 Chown, 3 Chgrp",
+   "serde": []
+  },
+  "ChmodAckReceipt": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/service/access_tree.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "reply id 16 op-kind 1: members 0-1 resource, mode",
+   "serde": []
+  },
+  "ChownAckReceipt": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/service/access_tree.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "reply id 16 op-kind 2: members 0-1 resource, owner",
+   "serde": []
+  },
+  "ChgrpAckReceipt": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/service/access_tree.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "reply id 16 op-kind 3: members 0-1 resource, group",
+   "serde": []
+  },
+  "BackupReceiptDto": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/base/backup_receipt.rs",
+   "kind": "enum",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "reply id 27: {0: op_kind, 1: payload} with op-kind 0 Start, 1 Status, 2 Cancel",
+   "serde": []
+  },
+  "StartBackupReceipt": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/base/backup_receipt.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "reply id 27 op-kind 0: members 0-1 backup_id, destination",
+   "serde": []
+  },
+  "StatusBackupReceipt": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/base/backup_receipt.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "reply id 27 op-kind 1: members 0-12 backup status snapshot with nested progress and optional schedule",
+   "serde": []
+  },
+  "CancelBackupReceipt": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/base/backup_receipt.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "reply id 27 op-kind 2: member 0 cancelled",
+   "serde": []
+  },
+  "BackupProgress": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/base/backup_receipt.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "backup progress; members 0-4 stage, failed_stage, started_at_unix_ns, per_repo, last_error",
+   "serde": []
+  },
+  "BackupRepoProgress": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/base/backup_receipt.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "backup per-repo progress; members 0-2 repo, bytes_hashed, files_hashed",
+   "serde": []
+  },
+  "BackupSchedule": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/base/backup_receipt.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "backup schedule snapshot; members 0-7 enabled, interval_seconds, window, keep_last, run_on_start, next_run_unix_ns, last_run, runs",
+   "serde": []
+  },
+  "BackupScheduleLastRun": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/base/backup_receipt.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "backup schedule last run; members 0-3 started_at_unix_ns, result, stage, reason",
+   "serde": []
+  },
+  "BackupScheduleRuns": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/base/backup_receipt.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "backup schedule counters; members 0-7 scheduled_started, scheduled_skipped_busy, scheduled_skipped_window, scheduled_failed, scheduled_completed, failure_streak, retention_deleted, retention_failed",
+   "serde": []
   }
  }
 }

@@ -2,9 +2,8 @@
 //! tests that read `QueryRecord::Full` rows. A separate module so binaries
 //! that only need `scope_util::field_scope` carry no unused helpers.
 
-use shamir_db::query::batch::BatchError;
 use shamir_query_builder::dict::FieldResolver;
-use shamir_query_types::read::receipts::{ListIndexesReceipt, TypedReplyDto};
+use shamir_query_types::read::receipts::{BufferConfigReceipt, ListIndexesReceipt, TypedReplyDto};
 use shamir_query_types::read::{FieldId, QueryRecord};
 use shamir_query_types::write::DVal;
 
@@ -124,14 +123,15 @@ pub fn typed_list_indexes(record: &QueryRecord) -> Option<ListIndexesReceipt> {
     }
 }
 
-/// Whether a batch error is the typed numeric-wire refusal for a
-/// map-valued admin reply field (`unsupported_operation`, field named).
-pub fn is_admin_wire_refusal(error: &BatchError, field: &str) -> bool {
-    match error {
-        BatchError::QueryError { message, code, .. } => {
-            code.as_deref() == Some("unsupported_operation")
-                && message.contains(&format!("admin reply field '{field}'"))
-        }
-        _ => false,
+/// Unwrap the typed `BufferConfigReceipt` reply (buffer GET/SET/ALTER,
+/// reply id 20). The former map-valued refusal is gone: every buffer-config
+/// op answers with its own typed record.
+pub fn typed_buffer_config(record: &QueryRecord) -> Option<BufferConfigReceipt> {
+    match record {
+        QueryRecord::TypedReply(dto) => match &**dto {
+            TypedReplyDto::BufferConfig(receipt) => Some(receipt.clone()),
+            _ => None,
+        },
+        _ => None,
     }
 }

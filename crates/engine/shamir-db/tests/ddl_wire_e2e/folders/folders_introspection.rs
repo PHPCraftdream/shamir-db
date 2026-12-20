@@ -213,14 +213,23 @@ async fn list_functions_over_wire() {
     b.id(3);
     b.list_functions("op", ddl::list_functions());
     let list_req = b.to_request_via_msgpack().expect("batch request encoding");
-    // The LIST FUNCTIONS reply carries map-valued {name, kind} entries
-    // inside the `functions` list, which the numeric wire refuses
-    // (execute/core/helpers.rs). The batch fails with a typed refusal and
-    // the per-entry assertions are unobservable on this wire.
-    let err = db.execute("testdb", &list_req).await.unwrap_err();
+    // The LIST FUNCTIONS reply is the typed list-directory receipt: both
+    // created entries decode with their kinds.
+    let resp = db.execute("testdb", &list_req).await.unwrap();
+    let shamir_query_types::read::receipts::ListDirectoryReceipt::Functions(entries) =
+        crate::helpers::list_directory_receipt(&resp)
+    else {
+        panic!("list_functions carries the Functions directory variant")
+    };
+    let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
     assert!(
-        crate::helpers::is_admin_wire_refusal(&err, "functions"),
-        "expected typed refusal for map-valued function entries, got: {err}"
+        names.contains(&"fn_alpha"),
+        "fn_alpha listed, got {names:?}"
+    );
+    assert!(names.contains(&"fn_beta"), "fn_beta listed, got {names:?}");
+    assert!(
+        entries.iter().all(|e| !e.kind.is_empty()),
+        "every entry carries its kind"
     );
 }
 
@@ -247,15 +256,17 @@ async fn list_functions_filtered_by_folder() {
     b.id(3);
     b.list_functions("op", ddl::list_functions().folder("math"));
     let list_req = b.to_request_via_msgpack().expect("batch request encoding");
-    // The filtered LIST FUNCTIONS reply is refused for the same reason
-    // (map-valued entries inside the `functions` list). The per-entry
-    // assertions (exactly math/add + math/sub) are unobservable on this
-    // wire, so the refusal itself is the assertion.
-    let err = db.execute("testdb", &list_req).await.unwrap_err();
-    assert!(
-        crate::helpers::is_admin_wire_refusal(&err, "functions"),
-        "expected typed refusal for map-valued function entries, got: {err}"
-    );
+    // The filtered reply is the typed list-directory receipt carrying
+    // exactly the math/ entries.
+    let resp = db.execute("testdb", &list_req).await.unwrap();
+    let shamir_query_types::read::receipts::ListDirectoryReceipt::Functions(entries) =
+        crate::helpers::list_directory_receipt(&resp)
+    else {
+        panic!("list_functions carries the Functions directory variant")
+    };
+    let mut names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, vec!["math/add", "math/sub"]);
 }
 
 #[tokio::test]
@@ -292,14 +303,20 @@ async fn list_validators_all_over_wire() {
     b.id(6);
     b.list_all_validators("op", ddl::list_all_validators());
     let list_req = b.to_request_via_msgpack().expect("batch request encoding");
-    // The LIST ALL VALIDATORS reply carries map-valued {id, name, kind,
-    // bound_in} entries inside the `validators` list, which the numeric
-    // wire refuses (execute/core/helpers.rs). The per-entry assertions are
-    // unobservable on this wire; the typed refusal is the assertion.
-    let err = db.execute("testdb", &list_req).await.unwrap_err();
+    // The LIST ALL VALIDATORS reply is the typed list-directory receipt:
+    // the entry decodes with id, name, kind and its bound_in table.
+    let resp = db.execute("testdb", &list_req).await.unwrap();
+    let shamir_query_types::read::receipts::ListDirectoryReceipt::Validators(entries) =
+        crate::helpers::list_directory_receipt(&resp)
+    else {
+        panic!("list_all_validators carries the Validators directory variant")
+    };
+    assert_eq!(entries.len(), 1, "one registered validator");
+    assert_eq!(entries[0].name, "v_list_all");
     assert!(
-        crate::helpers::is_admin_wire_refusal(&err, "validators"),
-        "expected typed refusal for map-valued validator entries, got: {err}"
+        entries[0].bound_in.iter().any(|t| t == "users"),
+        "bound_in names the bound table, got {:?}",
+        entries[0].bound_in
     );
 }
 
@@ -319,8 +336,11 @@ async fn list_function_folders_over_wire() {
     b.list_function_folders("op", ddl::list_function_folders());
     let list_req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &list_req).await.unwrap();
-    let rec = &resp.results[&OpSlot(0)].records[0];
-    let folders = crate::helpers::admin_str_list(rec, 0);
+    let shamir_query_types::read::receipts::ListDirectoryReceipt::FunctionFolders(folders) =
+        crate::helpers::list_directory_receipt(&resp)
+    else {
+        panic!("list_function_folders carries the FunctionFolders directory variant")
+    };
     assert!(
         folders.iter().any(|v| v == "reports"),
         "should contain 'reports'"
@@ -353,8 +373,11 @@ async fn list_function_folders_filtered_by_parent() {
     b.list_function_folders("op", ddl::list_function_folders().parent("alpha"));
     let list_req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &list_req).await.unwrap();
-    let rec = &resp.results[&OpSlot(0)].records[0];
-    let folders = crate::helpers::admin_str_list(rec, 0);
+    let shamir_query_types::read::receipts::ListDirectoryReceipt::FunctionFolders(folders) =
+        crate::helpers::list_directory_receipt(&resp)
+    else {
+        panic!("list_function_folders carries the FunctionFolders directory variant")
+    };
     assert_eq!(
         folders.len(),
         1,

@@ -108,6 +108,7 @@ ReplyRecord	20	BufferConfig	live
 ReplyRecord	21	DictionaryReceipt	live
 ReplyRecord	25	DescribeTable	live
 ReplyRecord	26	ListDirectory	live
+ReplyRecord	27	BackupReceipt	live
 SubscribeGrant	0	subscription_grant	live
 SubscribeGrant	1	sources_count	live
 SubscribeGrant	2	sub	live

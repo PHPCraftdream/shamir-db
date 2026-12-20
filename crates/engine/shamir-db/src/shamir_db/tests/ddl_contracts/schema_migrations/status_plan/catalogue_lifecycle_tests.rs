@@ -4,6 +4,9 @@ use shamir_query_types::read::OpSlot;
 use std::{future::Future, path::Path, time::Duration};
 
 use shamir_query_builder::{batch::Batch, ddl, write, Query};
+use shamir_query_types::read::receipts::{
+    FunctionValidatorReceiptDto, ListValidatorsReceipt, TypedReplyDto,
+};
 use shamir_query_types::read::ScopeTable;
 use shamir_query_types::{batch::BatchOp, WriteOp};
 use shamir_test_diag::FlakeGuard;
@@ -41,18 +44,21 @@ async fn admin(db: &ShamirDb, serving: &str, op: BatchOp) -> Result<QueryValue, 
     bounded(run_admin_op(db, serving, "admin", op)).await
 }
 
-/// Numeric wire: an admin reply whose named field is a MAP or an ARRAY OF
-/// MAPS is refused with the typed code. Assert the refusal names the field.
-async fn assert_reply_field_refused(db: &ShamirDb, serving: &str, op: BatchOp, field: &str) {
-    let error = admin(db, serving, op)
+/// Run one admin op and decode its typed reply record (ids 16/17): the
+/// formerly map-refused ListValidators / AccessTree families now answer as
+/// typed receipts, and the same healthy-vs-fenced invariants are asserted
+/// against the decoded payloads.
+async fn admin_typed(db: &ShamirDb, serving: &str, op: BatchOp) -> TypedReplyDto {
+    let mut b = Batch::new();
+    b.op("admin", op);
+    let request = b.to_request_via_msgpack().unwrap();
+    let response = bounded(db.execute(serving, &request))
         .await
-        .expect_err("reply must be refused");
-    assert_eq!(error.code(), Some("unsupported_operation"), "{error}");
-    let message = error.to_string();
-    assert!(
-        message.contains(&format!("admin reply field '{field}'")),
-        "refusal must name the offending field: {message}"
-    );
+        .unwrap_or_else(|e| panic!("typed admin op must succeed: {e}"));
+    match &response.results[&OpSlot(0)].records[0] {
+        shamir_query_types::read::QueryRecord::TypedReply(dto) => (**dto).clone(),
+        other => panic!("expected a typed admin reply record, got {other:?}"),
+    }
 }
 
 async fn execute(db: &ShamirDb, serving: &str, batch: &Batch) -> Result<BatchResponse, BatchError> {
@@ -155,17 +161,25 @@ fn unbind() -> BatchOp {
 }
 
 async fn assert_binding(db: &ShamirDb, serving: &str, expected: &str, absent: &str) {
-    // Numeric wire: the ListValidators reply's `validators` field is an
-    // ARRAY OF MAPS — refused once a binding exists (the old code asserted
-    // exactly one binding here); the empty case still succeeds and is
-    // checked positionally at the standalone call site below.
-    assert_reply_field_refused(
+    // The typed id-17 receipt carries exactly ONE binding: `expected` is
+    // bound, `absent` is not. The durable store read below still proves the
+    // same binding facts from the catalogue rows.
+    let receipt = admin_typed(
         db,
         serving,
         ddl::list_validators(TABLE).db(TARGET).repo(REPO).build(),
-        "validators",
     )
     .await;
+    let TypedReplyDto::FunctionValidatorReceipt(FunctionValidatorReceiptDto::ListValidators(
+        ListValidatorsReceipt { validators, table },
+    )) = receipt
+    else {
+        panic!("list_validators must decode to the id-17 receipt, got {receipt:?}")
+    };
+    assert_eq!(table, TABLE);
+    assert_eq!(validators.len(), 1, "exactly one binding is listed");
+    assert_eq!(validators[0].validator_id, expected);
+    assert_ne!(validators[0].validator_id, absent);
     for (name, count) in [(expected, 1), (absent, 0)] {
         let row = bounded(db.system_store().load_validator(name))
             .await
@@ -245,18 +259,27 @@ async fn assert_target_refusals(
     code: &str,
 ) {
     // Read-only probes run through both a healthy and a fenced serving DB.
-    // Numeric wire: the AccessTree reply's `access_tree` field is a nested
-    // MAP — refused; the durable sentinel read below still proves the tree
-    // contents for the target.
+    // The AccessTree reply is now the typed id-16 receipt: BOTH servicers
+    // see the SAME tree over the target (the durable sentinel read below
+    // still proves the tree contents for the target).
     for serving in [SERVING, TARGET] {
         assert_binding(db, serving, OLD_GUARD, NEW_GUARD).await;
-        assert_reply_field_refused(
-            db,
-            serving,
-            ddl::access_tree().db(TARGET).build(),
-            "access_tree",
-        )
-        .await;
+        let receipt = admin_typed(db, serving, ddl::access_tree().db(TARGET).build()).await;
+        let TypedReplyDto::AccessTree(tree) = receipt else {
+            panic!("access_tree must decode to the id-16 receipt, got {receipt:?}")
+        };
+        assert_eq!(tree.resources.kind, "root");
+        let dbs = tree
+            .resources
+            .children
+            .as_ref()
+            .and_then(|c| c.as_ref())
+            .unwrap_or_else(|| panic!("the filtered tree carries database nodes"));
+        let node = dbs
+            .iter()
+            .find(|c| c.name == TARGET)
+            .unwrap_or_else(|| panic!("the target db '{TARGET}' must appear in the tree"));
+        assert_eq!(node.kind, "database");
         assert_sentinel(db, TARGET, TARGET).await;
     }
 
@@ -411,20 +434,21 @@ async fn assert_foreign_effects(
 
     // A standalone bind and unbind prove each foreign route is admitted.
     admin(db, SERVING, unbind()).await.unwrap();
-    let unbound = admin(
+    let receipt = admin_typed(
         db,
         SERVING,
         ddl::list_validators(TABLE).db(TARGET).repo(REPO).build(),
     )
-    .await
-    .unwrap();
-    // Empty validators list decodes positionally: [validators: [], table].
-    let QueryValue::List(payload) = &unbound else {
-        panic!("list_validators payload must decode to an array: {unbound:?}")
+    .await;
+    // Empty validators list in the typed id-17 receipt.
+    let TypedReplyDto::FunctionValidatorReceipt(FunctionValidatorReceiptDto::ListValidators(
+        ListValidatorsReceipt { validators, table },
+    )) = receipt
+    else {
+        panic!("list_validators must decode to the id-17 receipt")
     };
-    assert_eq!(payload.len(), 2);
-    assert_eq!(payload[0].as_array().map(Vec::as_slice), Some(&[][..]));
-    assert_eq!(payload[1].as_str(), Some(TABLE));
+    assert!(validators.is_empty(), "no binding after the unbind");
+    assert_eq!(table, TABLE);
     admin(db, SERVING, bind(NEW_GUARD)).await.unwrap();
     assert_binding(db, SERVING, NEW_GUARD, OLD_GUARD).await;
 

@@ -63,7 +63,8 @@ use shamir_types::types::value::QueryValue;
 // ============================================================================
 
 /// Returns an object: `{ "sum": a + b }` where a = params["0"], b = params["1"]
-/// (refused on the numeric wire — the object-return test asserts the refusal).
+/// (map returns encode to `DVal::Map` keyed by the producing repo's
+/// registered field ids — see `call_returns_object`).
 struct AddProc;
 
 #[async_trait]
@@ -165,6 +166,9 @@ impl ShamirFunction for TableReader {
 async fn setup_shamir() -> ShamirDb {
     let shamir = ShamirDb::init_memory().await.unwrap();
     shamir.create_db("testdb").await.expect("create_db");
+    // The invoker resolves every guest map return against the producing
+    // repo's dictionary (lookup-only), so every Call needs its repo live.
+    add_main_repo(&shamir).await;
     shamir
 }
 
@@ -236,9 +240,28 @@ async fn register_native_fn_owned(
 // Tests: four result forms (object, array, scalar, null)
 // ============================================================================
 
+/// The field id the repo's dictionary registered for `name` (lookup-only,
+/// same path the invoker uses).
+async fn registered_field_id(shamir: &ShamirDb, repo: &str, name: &str) -> u64 {
+    let repo_instance = shamir
+        .get_db("testdb")
+        .unwrap()
+        .get_repo(repo)
+        .unwrap_or_else(|| panic!("fixture repo {repo} not found"));
+    let mgr = repo_instance.repo_interner().await.unwrap();
+    let interner = mgr.get().await.unwrap();
+    interner
+        .get_ind(name)
+        .unwrap_or_else(|| panic!("field {name:?} not registered in {repo}"))
+        .id()
+}
+
 #[tokio::test]
 async fn call_returns_object() {
     let shamir = setup_shamir().await;
+    // Register `sum` in the producing repo's dictionary BEFORE the call: the
+    // map return keys resolve against that dictionary lookup-only.
+    let _scope = field_scope(&shamir, "testdb", "main", &["sum"]).await;
     register_native_fn(&shamir, "add", Arc::new(AddProc)).await;
 
     let mut b = Batch::new();
@@ -249,28 +272,61 @@ async fn call_returns_object() {
         "add",
         [FilterValue::from(10_i64), FilterValue::from(32_i64)],
     );
-    let _resp = shamir
+    let resp = shamir
         .execute(
             "testdb",
             &b.to_request_via_msgpack().expect("batch request encoding"),
         )
         .await
-        .unwrap();
+        .unwrap_or_else(|e| panic!("a registered map return must decode, got {e}"));
 
-    // Map call results have NO field-id-keyed DVal form (numeric wire FK1):
-    // the object return is refused fail-closed instead of being encoded.
+    // The map result encodes to `DVal::Map` keyed by the registered field
+    // ids (K(F) keys on the wire): `sum` -> 42.
+    let qr = &resp.results[&OpSlot(0)];
+    let value = qr.value.as_ref().expect("value must be Some");
+    let sum_id = registered_field_id(&shamir, "main", "sum").await;
+    let sum_field = shamir_query_types::read::FieldId::new(sum_id).expect("non-zero id");
+    let QueryResultValue::Call(DVal::Map(entries)) = value else {
+        panic!("the object return decodes to a field-id-keyed map, got {value:?}");
+    };
+    assert_eq!(
+        entries.get(&sum_field),
+        Some(&DVal::Int(42)),
+        "the `sum` key is keyed by its registered field id"
+    );
+    assert_eq!(entries.len(), 1, "no phantom entries");
+}
+
+/// A map-return key that is NOT a registered field of the producing repo is
+/// a coded `unknown_field_id` refusal (lookup-only resolution, no minting).
+#[tokio::test]
+async fn call_map_unregistered_key_refused_with_unknown_field_id() {
+    let shamir = setup_shamir().await;
+    // No field_scope here: `sum` is deliberately unregistered.
+    register_native_fn(&shamir, "add", Arc::new(AddProc)).await;
+
+    let mut b = Batch::new();
+    b.id(0);
+    b.call(
+        "result",
+        "add",
+        [FilterValue::from(10_i64), FilterValue::from(32_i64)],
+    );
     let error = shamir
         .execute(
             "testdb",
             &b.to_request_via_msgpack().expect("batch request encoding"),
         )
         .await
-        .expect_err("a map call result must be refused on the numeric wire");
+        .expect_err("an unregistered map key must be refused");
+    assert_eq!(
+        error.code(),
+        Some("unknown_field_id"),
+        "expected the coded unknown_field_id refusal, got: {error}"
+    );
     assert!(
-        error
-            .to_string()
-            .contains("call result map has no field-id-keyed DVal form"),
-        "expected the map-call-result refusal, got: {error}"
+        error.to_string().contains("not a registered field"),
+        "the refusal names the offending key, got: {error}"
     );
 }
 
@@ -720,7 +776,6 @@ async fn phase2_params_from_read_ref() {
 #[tokio::test]
 async fn phase2_params_from_call_ref() {
     let shamir = setup_shamir().await;
-    add_main_repo(&shamir).await;
     register_native_fn(&shamir, "const_obj", Arc::new(ConstObjectProc)).await;
     register_native_fn(&shamir, "echo_first", Arc::new(EchoFirstParamProc)).await;
 
@@ -883,7 +938,6 @@ async fn phase2_call_result_as_read_filter_ref() {
 #[tokio::test]
 async fn phase2_unknown_alias_in_call_params() {
     let shamir = setup_shamir().await;
-    add_main_repo(&shamir).await;
     register_native_fn(&shamir, "echo_first", Arc::new(EchoFirstParamProc)).await;
 
     // "x" must resolve client-side so the unknown alias is the SERVER refusal.

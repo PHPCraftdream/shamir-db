@@ -8,13 +8,16 @@ mod typed_reply_id;
 mod typed_reply_id_decode;
 
 pub use base::{
-    DescribeTableReceipt, ListIndexesReceipt, SchemaGetReceipt, SchemaIndexEntry,
-    SchemaMutationReceipt, SchemaReceiptDto, ValidatorBindingDto, VisibilityDependencyCode,
+    BackupProgress, BackupReceiptDto, BackupRepoProgress, BackupSchedule, BackupScheduleLastRun,
+    BackupScheduleRuns, CancelBackupReceipt, DescribeTableReceipt, ListIndexesReceipt,
+    SchemaGetReceipt, SchemaIndexEntry, SchemaMutationReceipt, SchemaReceiptDto,
+    StartBackupReceipt, StatusBackupReceipt, ValidatorBindingDto, VisibilityDependencyCode,
     VisibilityDependencyPending,
 };
 pub use service::{
-    AccessGroup, AccessPrincipal, AccessPrincipals, AccessTreeNode, AccessTreeReceipt,
-    AlterRepoDurabilityReceipt, BindingDestination, BufferConfigOpKind, BufferConfigReceipt,
+    AccessAckReceipt, AccessGroup, AccessPrincipal, AccessPrincipals, AccessReceiptDto,
+    AccessTreeNode, AccessTreeReceipt, AlterRepoDurabilityReceipt, BindingDestination,
+    BufferConfigOpKind, BufferConfigReceipt, ChgrpAckReceipt, ChmodAckReceipt, ChownAckReceipt,
     DescribeFunctionReceipt, DescribeFunctionState, DescribeFunctionTier, DescribeRepoReceipt,
     FunctionDirectoryEntry, FunctionTierKind, FunctionTierMode, FunctionUpgradeState,
     FunctionValidatorReceiptDto, ListDirectoryReceipt, ListPublicationsReceipt,

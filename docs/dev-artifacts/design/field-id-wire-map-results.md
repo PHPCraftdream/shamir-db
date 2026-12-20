@@ -94,7 +94,9 @@ Dropped from the earlier draft (not replies): `repo_admin/quarantine_helpers/adm
 DTOs. The ids, member indexes and tag values below are frozen; reader and
 producer lanes implement them verbatim. Backward compatibility is deliberately
 broken (owner decision). All new DTOs live under
-`crates/query/shamir-query-types/src/read/receipts/service/` and use the
+`crates/query/shamir-query-types/src/read/receipts/service/` (the fresh id 27
+backup family lives in `read/receipts/base/backup_receipt.rs` because
+`receipts/service/` is at the seven-entry layout limit) and use the
 `numeric_serde_fields!` / `numeric_u8_enum!` helpers in
 `read/receipts/base/numeric_wire.rs`; named mode is refused, unknown/duplicate
 members, trailing bytes and wrong-role payloads are refused, and absent members
@@ -108,15 +110,17 @@ remain distinct from explicit nil (`Option<Option<T>>` double options).
 | 12 | `ListPublications` | `ListPublications` | `ListPublicationsReceipt` `{0: [PublicationCatalogueRow]}` |
 | 14 | `TableIndexDdlReceipt` | **reserved** for A3 table/index DDL receipts; refused on decode | none yet |
 | 15 | `RepoReceipt` | `DescribeRepo` and the durability `AlterRepo` | `RepoReceiptDto` `{0: op_kind, 1: payload}` (0 DescribeRepo, 1 AlterRepoDurability) |
-| 16 | `AccessTree` | `AccessTree` | `AccessTreeReceipt` |
+| 16 | `AccessTree` | `AccessTree`, `Chmod`, `Chown`, `Chgrp` | `AccessReceiptDto` `{0: op_kind, 1: payload}` (0 AccessTree, 1 Chmod, 2 Chown, 3 Chgrp) |
 | 17 | `FunctionValidatorReceipt` | `DescribeFunction` and `ListValidators` | `FunctionValidatorReceiptDto` `{0: op_kind, 1: payload}` (0 DescribeFunction, 1 ListValidators) |
 | 19 | `RetentionReceipt` | **reserved** for A3 retention receipts; refused on decode | none yet |
 | 20 | `BufferConfig` | `Get`/`Set`/`AlterBufferConfig` | `BufferConfigReceipt` |
 | 26 | `ListDirectory` | List directory Users/Functions/Validators/FunctionFolders | `ListDirectoryReceipt` `{0: target, 1: [entry]}` |
+| 27 | `BackupReceipt` | `StartBackup`, `BackupStatus`, `CancelBackup` | `BackupReceiptDto` `{0: op_kind, 1: payload}` (0 Start, 1 Status, 2 Cancel) |
 
-Existing ids stay unchanged: 0–2, 4–8, 13, 18, 21, 25. Id 3 stays a refused
-reserved tombstone. **22–24 are row tags, never reply ids.** No fresh id 27 was
-needed.
+Existing ids stay unchanged: 0-2, 4-8, 13, 18, 21, 25. Id 3 stays a refused
+reserved tombstone. **22-24 are row tags, never reply ids.** Id 27 is the
+fresh backup receipt (lane mapack); ids 14 and 19 remain reserved and
+decode-refused.
 
 ### Frozen member tables
 
@@ -146,9 +150,20 @@ needed.
   * Tag mappings: `RepoWalCommit` 0 buffered / 1 synced;
     `RepoRetentionOverflow` 0 refuse_writes / 1 declare_gap;
     `RepoReplicationServe` 0 durable / 1 completed_reseed.
-* **16 `AccessTreeReceipt`**
-  * 0 `resources` (`AccessTreeNode`), 1 `functions` (`[AccessTreeNode]`),
-    2 `principals` (`AccessPrincipals {0 users, 1 groups}`).
+* **16 `AccessReceiptDto`** `{0: op_kind, 1: payload}` (lane mapack turns
+  the id-16 payload into an op-kind-keyed receipt like ids 15 and 17; the
+  existing AccessTree vectors, decoders and goldens are migrated to op-kind 0
+  in one consistent change).
+  * op-kind 0 `AccessTreeReceipt` (`AccessTree`): 0 `resources`
+    (`AccessTreeNode`), 1 `functions` (`[AccessTreeNode]`), 2 `principals`
+    (`AccessPrincipals {0 users, 1 groups}`).
+  * op-kind 1 `ChmodAckReceipt` (`{0: resource, 1: mode}`), op-kind 2
+    `ChownAckReceipt` (`{0: resource, 1: owner}`), op-kind 3
+    `ChgrpAckReceipt` (`{0: resource, 1: group}`; explicit nil when cleared).
+    `resource` is the typed `ResourceRef` member; `mode` is `u16`, `owner` is
+    `u64`. The three access handlers build the DTO from the same in-memory
+    values they used for the mutation so the reply cannot fail after the
+    commit.
   * `AccessTreeNode` (recursive): 0 `name`, 1 `kind`, 2 `owner`,
     3 `owner_name?`, 4 `group?`, 5 `group_name?`, 6 `mode`, 7 `setuid`,
     8 `children?` (`[AccessTreeNode]`), 9 `builtin?`. `db`/`repo`/`table`/role
@@ -184,6 +199,28 @@ needed.
     7 FunctionFolders (entries are strings).
   * The entry role is chosen by target; a mismatched entry shape or an unknown
     target is refused.
+* **27 `BackupReceiptDto`** `{0: op_kind, 1: payload}`
+  * op-kind 0 `StartBackupReceipt`: 0 `backup_id`, 1 `destination`.
+  * op-kind 1 `StatusBackupReceipt` (held boxed in the Rust enum to keep the
+    variant size small): 0 `backup_id`, 1 `destination`,
+    2 `dest_dir?`, 3 `started_at_unix_ns`, 4 `running`, 5 `cancel_requested`,
+    6 `stage`, 7 `progress`, 8 `excluded_repos`, 9 `repos_in_snapshot`,
+    10 `repos_created_during`, 11 `last_error?`, 12 `schedule?`. Optional
+    members are double options (absent omitted, `Some(None)` explicit nil).
+  * `BackupProgress`: 0 `stage`, 1 `failed_stage?`, 2 `started_at_unix_ns`,
+    3 `per_repo` (`[BackupRepoProgress {0 repo, 1 bytes_hashed, 2 files_hashed}]`),
+    4 `last_error?`.
+  * `BackupSchedule`: 0 `enabled`, 1 `interval_seconds`, 2 `window?`,
+    3 `keep_last`, 4 `run_on_start`, 5 `next_run_unix_ns?`, 6 `last_run?`
+    (`BackupScheduleLastRun {0 started_at_unix_ns, 1 result, 2 stage, 3 reason?}`),
+    7 `runs` (`BackupScheduleRuns {0..7: scheduled_started,
+    scheduled_skipped_busy, scheduled_skipped_window, scheduled_failed,
+    scheduled_completed, failure_streak, retention_deleted, retention_failed}`).
+  * op-kind 2 `CancelBackupReceipt`: 0 `cancelled`.
+  * The backup handler builds this record from the port's result; carrier.rs
+    classifies the backup trio as `TypedRecord(ReplyTypeId::BackupReceipt)` and
+    refuses non-System/non-Admin actors with a typed `access_denied` error
+    before resolving the port.
 
 ### Flip points (the six open questions closed by defaults)
 
@@ -209,5 +246,6 @@ needed.
   (per new id: accept, duplicate member, unknown member, trailing bytes, wrong
   role).
 * Snapshot: `docs/guide-docs/client-server-protocol-spec/wire-dictionary.json`.
-* Slot manifest: `crates/query/shamir-query-types/src/wire/tests/wire_dictionary/ledger/wire_dictionary_ledger/removal_register/slot_manifest.txt`.
+* Slot manifest: `crates/query/shamir-query-types/src/wire/tests/wire_dictionary/ledger/wire_dictionary_ledger/removal_register/slot_manifest.txt`
+  (id 27 raises the pinned slot count from 112 to 113).
 * Goldens: `crates/query/shamir-query-types/src/read/tests/receipts/service_receipt_tests.rs`.
