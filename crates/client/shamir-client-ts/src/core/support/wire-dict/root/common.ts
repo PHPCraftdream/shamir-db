@@ -701,7 +701,7 @@ export function validateQueryResultValueTree(value: WireValue): void {
     return;
   }
   if (typeof value !== 'object' || value === null || value instanceof Uint8Array) return;
-  const record = value as Record<string, unknown>;
+  const record = value as unknown as Record<string, unknown>;
   if ('extType' in record) {
     const extType = record['extType'] as number;
     if (extType === 1) {

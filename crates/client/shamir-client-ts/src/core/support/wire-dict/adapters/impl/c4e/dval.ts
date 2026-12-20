@@ -11,8 +11,8 @@
  */
 
 import { WireStrictError } from '../../../primitives/errors.js';
-import { MAX_SKIP_DEPTH, SLICE_DEPTH_BUDGET, type StrictReader } from '../../../primitives/reader.js';
-import { type WireWriter } from '../../../primitives/writer.js';
+import { MAX_SKIP_DEPTH, SLICE_DEPTH_BUDGET, StrictReader } from '../../../primitives/reader.js';
+import { WireWriter } from '../../../primitives/writer.js';
 import { normalizeInt } from '../../../root/common.js';
 import { OperandExt } from '../c4j/query-value.js';
 import { sliceCodec } from '../../slice-codec.js';
