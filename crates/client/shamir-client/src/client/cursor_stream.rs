@@ -69,6 +69,8 @@ enum State<'a> {
     },
     Buffered {
         client: &'a Client,
+        db: String,
+        repo: String,
         cursor_id: CursorId,
         page_size: u32,
         remaining: std::vec::IntoIter<QueryRecord>,
@@ -152,7 +154,8 @@ async fn step<'a>(
                         State::Exhausted,
                     ));
                 };
-                let req = create_cursor(db, *query, page_size, &fence.repo, incarnation);
+                let repo = fence.repo.clone();
+                let req = create_cursor(db.as_str(), *query, page_size, &repo, incarnation);
                 match client.roundtrip(&req).await {
                     Ok(DbResponse::CursorPage {
                         cursor_id,
@@ -160,8 +163,18 @@ async fn step<'a>(
                         has_more,
                     }) => {
                         let _ = cursor_cell.set(cursor_id);
+                        let mut page = page;
+                        if let Err(e) =
+                            crate::interner_cache::ops::deintern_page(client, &db, &repo, &mut page)
+                                .await
+                        {
+                            best_effort_cancel(client, cursor_id).await;
+                            return Some((Err(e), State::Exhausted));
+                        }
                         State::Buffered {
                             client,
+                            db,
+                            repo,
                             cursor_id,
                             page_size,
                             remaining: page.records.into_iter(),
@@ -181,6 +194,8 @@ async fn step<'a>(
             }
             State::Buffered {
                 client,
+                db,
+                repo,
                 cursor_id,
                 page_size,
                 mut remaining,
@@ -191,6 +206,8 @@ async fn step<'a>(
                         Ok(rec),
                         State::Buffered {
                             client,
+                            db,
+                            repo,
                             cursor_id,
                             page_size,
                             remaining,
@@ -203,13 +220,25 @@ async fn step<'a>(
                 }
                 let req = fetch_next(cursor_id, Some(page_size));
                 match client.roundtrip(&req).await {
-                    Ok(DbResponse::CursorPage { page, has_more, .. }) => State::Buffered {
-                        client,
-                        cursor_id,
-                        page_size,
-                        remaining: page.records.into_iter(),
-                        has_more,
-                    },
+                    Ok(DbResponse::CursorPage { page, has_more, .. }) => {
+                        let mut page = page;
+                        if let Err(e) =
+                            crate::interner_cache::ops::deintern_page(client, &db, &repo, &mut page)
+                                .await
+                        {
+                            best_effort_cancel(client, cursor_id).await;
+                            return Some((Err(e), State::Exhausted));
+                        }
+                        State::Buffered {
+                            client,
+                            db,
+                            repo,
+                            cursor_id,
+                            page_size,
+                            remaining: page.records.into_iter(),
+                            has_more,
+                        }
+                    }
                     Ok(other) => {
                         best_effort_cancel(client, cursor_id).await;
                         return Some((

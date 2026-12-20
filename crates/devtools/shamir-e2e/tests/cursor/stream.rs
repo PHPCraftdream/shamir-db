@@ -181,7 +181,7 @@ async fn stream_cursor_paginates_all_rows_in_order() {
     for (i, r) in results.iter().enumerate() {
         let rec = r.as_ref().unwrap_or_else(|e| panic!("row {i}: {e}"));
         assert_eq!(
-            crate::util::row_i64(rec, dict.as_ref(), "qty"),
+            rec.get_value_i64("qty"),
             Some(i as i64),
             "row {i} out of order"
         );
