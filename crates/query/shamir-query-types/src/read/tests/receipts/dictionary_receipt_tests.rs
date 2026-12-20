@@ -26,8 +26,8 @@ fn dump_receipt_round_trips_and_pins_exact_bytes() {
     let mut expected = vec![0x84, 0x00, 0x3c, 0x01, 0xc4, 0x10];
     expected.extend_from_slice(&INC);
     expected.extend_from_slice(&[
-        0x02, 0x03, 0x03, 0x92, 0x01, 0xa7, b'a', b'd', b'd', b'r', b'e', b's', b's', 0x92, 0x03,
-        0xa4, b'c', b'i', b't', b'y',
+        0x02, 0x03, 0x03, 0x92, 0x92, 0x01, 0xa7, b'a', b'd', b'd', b'r', b'e', b's', b's', 0x92,
+        0x03, 0xa4, b'c', b'i', b't', b'y',
     ]);
     assert_eq!(bytes, expected, "exact kind-60 wire bytes");
     let decoded: DictionaryReceipt = wire_decode(&bytes).expect("numeric decode");

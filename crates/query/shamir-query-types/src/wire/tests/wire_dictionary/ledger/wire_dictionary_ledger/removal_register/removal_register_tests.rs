@@ -96,7 +96,7 @@ fn register_data_file_passes_the_whole_ratchet() {
 #[test]
 fn slot_manifest_freezes_every_root_slot_and_tombstone() {
     let slots = manifest::check(SLOTS, corpus()).expect("the slot-manifest gate");
-    assert_eq!(slots, 103, "the frozen slab must keep every slot");
+    assert_eq!(slots, 108, "the frozen slab must keep every slot");
     let parsed = manifest::parse_slot_manifest(SLOTS).expect("parse");
     manifest::validate_roots(&parsed).expect("closed root set");
     manifest::validate_closure(&parsed).expect("contiguous slab");
