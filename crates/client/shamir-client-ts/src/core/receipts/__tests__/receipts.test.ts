@@ -492,7 +492,7 @@ describe('typed changesSince (VIS-5b)', () => {
     try {
       const run = f.client.changesSince('db', 'main', 41);
       await f.nextRequest();
-      f.respondNumeric({
+      f.respondNumeric(encodeDbResponse({
         kind: 'batch',
         response: {
           id: 1,
@@ -505,7 +505,7 @@ describe('typed changesSince (VIS-5b)', () => {
             0: { records: [{ typedReply: 4, changes_since: 41, gap_at: 38, events: [] }] },
           },
         },
-      });
+      }));
       const result = await run;
       expect(result).toEqual({ changes_since: 41n, events: [], gap_at: 38n, visible_through: null });
     } finally { await f.client.close(); }
@@ -516,11 +516,11 @@ describe('typed changesSince (VIS-5b)', () => {
     try {
       const run = f.client.changesSince('db', 'main', 41);
       await f.nextRequest();
-      f.respondNumeric({
+      f.respondNumeric(encodeDbResponse({
         kind: 'batch',
         response: { id: 1, execution_plan: [], execution_time_us: 0,
           results: { 0: { records: [{ typedReply: 4, changes_since: 41, events: [] }] } } },
-      });
+      }));
       expect((await run).changes_since).toBe(41n);
     } finally { await f.client.close(); }
   });
