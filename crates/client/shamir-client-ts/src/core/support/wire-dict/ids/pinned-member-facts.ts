@@ -50,14 +50,25 @@ export const C4J2_SLICE_ADDITIONS: ReadonlySet<string> = new Set(['Pagination', 
  */
 export const PINNED_WRITE_SLOT_OPERAND_HELPERS: Readonly<Record<string, readonly [string, string, string]>> = {
   'InsertOp.values': ['Vec<QueryValue>', 'serialize_values', 'deserialize_values'],
-  'UpdateOp.set': ['QueryValue', 'serialize_value', 'deserialize_value'],
-  'SetOp.key': ['QueryValue', 'serialize_value', 'deserialize_value'],
-  'SetOp.value': ['QueryValue', 'serialize_value', 'deserialize_value'],
+  // Round numeric-fktsgen (task #2331): the write-slot members retyped to DVal
+  // (types.rs UpdateOp.set / SetOp.key / SetOp.value: serialize_write_dval /
+  // deserialize_write_dval, operand.rs 292-306; the hooks validate only, the
+  // wire bytes are the plain DVal tree).
+  'UpdateOp.set': ['crate::write::DVal', 'serialize_write_dval', 'deserialize_write_dval'],
+  'SetOp.key': ['crate::write::DVal', 'serialize_write_dval', 'deserialize_write_dval'],
+  'SetOp.value': ['crate::write::DVal', 'serialize_write_dval', 'deserialize_write_dval'],
   // Round numeric-fkts20: the `CreateIndexOp.functional_args` literal-dval
   // operand pair (index_ops.rs serialize_with 195-199, deserialize_with 260):
-  // the member is the `Option<Vec<DVal>>` literal-dval operand slot, admitted
+  // the member is the `Option<Vec<QueryValue>>` literal-dval operand slot, admitted
   // on its exact member key and raw type only.
   'CreateIndexOp.functional_args': ['Option<Vec<QueryValue>>', 'crate::ops::write::operand::serialize_literal_dvals', 'deserialize_nonnull_literal_dvals'],
+  // Round numeric-fktsgen: `ConstraintsDto.one_of` is `Option<Vec<DVal>>`
+  // with the operand literal-dval pair (schema_ops.rs 86/253, operand.rs 255)
+  // and `InsertConflict.target` is `Vec<IdPath>` with the validation-only
+  // serialize_targets / deserialize_targets pair (insert_conflict.rs 19-22);
+  // both hooks are wire-neutral on their exact raw member type.
+  'ConstraintsDto.one_of': ['Option<Vec<DVal>>', 'crate::ops::write::operand::serialize_literal_dvals', 'crate::ops::write::operand::deserialize_literal_dvals'],
+  'InsertConflict.target': ['Vec<IdPath>', 'serialize_targets', 'deserialize_targets'],
 };
 
 /**
@@ -219,3 +230,35 @@ export const ARTIFACT_REFUSAL_MEMBER_KEYS: ReadonlySet<string> = new Set([
   'CreateValidatorOp.wasm',
 ]);
 
+/** Round numeric-fktsgen (task #2331): the CLOSED hand-written ext-enum seeds
+ * whose numeric wire grammar is the plain externally tagged table grammar
+ * (the refreshed snapshot marks them hand_written because the Rust impl checks
+ * numeric mode explicitly; their variants/members still follow the slice
+ * table rules). */
+export const HAND_WRITTEN_EXT_ENUM_SEEDS: ReadonlySet<string> = new Set([
+  'SelectItem', 'SelectExpr', 'AggregateField',
+]);
+
+/** Round numeric-fktsgen (task #2331): the CLOSED hand-written plain-struct
+ * seeds walked by the generic slice codec (hand-written numeric Rust impls
+ * with the exact indexed member-map plain-struct grammar). */
+export const PLAIN_HAND_WRITTEN_STRUCT_SEEDS: ReadonlySet<string> = new Set([
+  'UpdateSelect', 'DeleteSelect', 'InsertSelect', 'ReadQuery', 'Select',
+  'GroupBy', 'OrderBy', 'OrderByItem', 'ForeignKeyDto', 'CompareDto',
+]);
+
+/** Round numeric-fktsgen (task #2331): the closed `with` fact allowlist for
+ * wire-neutral validation hooks on their exact raw member type
+ * (`Pagination::After.key` carries `Vec<DVal>` with `pagination_key`,
+ * limit.rs 171-210). */
+export const PINNED_WITH_FACTS: Readonly<Record<string, string>> = {
+  pagination_key: 'Vec<DVal>',
+};
+
+/** Round numeric-fktsgen (task #2331): the closed hand-written custom numeric codec seeds joining `SLICE_ADAPTERS` (bespoke byte rules, never table grammar). */
+export const CUSTOM_ADAPTER_ORACLE_SEEDS: ReadonlySet<string> = new Set(['DVal', 'WireFault']);
+export const CUSTOM_ADAPTER_MODULE_NAMES: Readonly<Record<string, string>> = { DVal: 'dval', WireFault: 'wire-fault' };
+/** Round numeric-fktsgen (task #2331): refreshed-snapshot `impl` overrides of the C4l/C4m adapter seeds (Rust promoted them to hand_written numeric codecs). */
+export const ADAPTER_IMPL_OVERRIDES: Readonly<Record<string, string>> = { BatchResponse: 'hand_written', BatchRequest: 'hand_written', SubBatchOp: 'hand_written' };
+/** Round numeric-fktsgen (task #2331): closed opaque hand-written member types whose field wire is owned by the root codec override (`QueryResult.value` raw QueryResultValue, root/nested.ts), not a generated table or adapter. */
+export const OPAQUE_HANDWRITTEN_MEMBER_TYPES: ReadonlySet<string> = new Set(['QueryResultValue']);
