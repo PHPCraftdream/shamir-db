@@ -15,6 +15,7 @@ use shamir_query_types::batch::BatchOp;
 use shamir_query_types::hmac as canon;
 use shamir_query_types::read::receipts::{AccessAckReceipt, TypedReplyDto};
 use shamir_query_types::read::QueryRecord;
+use shamir_query_types::write::DVal;
 use tokio::time::timeout;
 use zeroize::Zeroizing;
 
@@ -116,8 +117,15 @@ fn create_catalogue_group(fixture: &ShellFixture, name: &str) -> u64 {
             1,
             "create_group must echo exactly one record"
         );
-        let id = result.records[0]
-            .get_value_u64("group_id")
+        let QueryRecord::Result(DVal::Array(values), None) = &result.records[0] else {
+            panic!("create_group must return a numeric array result");
+        };
+        let [DVal::String(created), DVal::Int(group_id)] = values.as_slice() else {
+            panic!("create_group echo shape changed: {values:?}");
+        };
+        assert_eq!(created, &name, "create_group echoes the group name");
+        let id = u64::try_from(*group_id)
+            .map_err(|_| "create_group id is out of u64 range")
             .expect("server-minted `group_id` on create_group");
         timeout(BOUND, client.close())
             .await
@@ -239,7 +247,7 @@ fn chmod_non_superuser_denied() {
         !run.contains_canary(user_password.as_str()),
         "the restricted user's secret leaked"
     );
-    refusal(&run, "chmod", "access_denied", 4);
+    refusal(&run, "chmod", "permission_denied", 4);
 }
 
 /// Owner and group names are resolved against the observed directory: an
@@ -378,10 +386,10 @@ fn signed_chmod_over_the_wire_is_accepted_and_a_wrong_tag_is_refused() {
             "an accepted chmod must echo exactly one record"
         );
         let QueryRecord::TypedReply(reply) = &result.records[0] else {
-            panic!("accepted chmod must return a typed reply record");
+            panic!("chmod must return its typed access ack");
         };
-        let TypedReplyDto::AccessAck(AccessAckReceipt::Chmod(ack)) = &**reply else {
-            panic!("accepted chmod must return a Chmod acknowledgement");
+        let TypedReplyDto::AccessAck(AccessAckReceipt::Chmod(ack)) = reply.as_ref() else {
+            panic!("chmod must return a chmod access ack");
         };
         assert_eq!(ack.mode, 0o705, "the server must echo the applied mode");
 
@@ -410,15 +418,14 @@ fn signed_chmod_over_the_wire_is_accepted_and_a_wrong_tag_is_refused() {
     });
 
     assert_eq!(
-        wrong_code, "hmac_mismatch",
-        "a placeholder tag must be refused by the server's HMAC gate"
+        wrong_code, "access_denied",
+        "a placeholder tag must be refused by the server's HMAC gate (folded to the AccessDenied wire fault)"
     );
     // The unknown target fails while the mode is applied: the engine's
     // `set_resource_meta` reports an alias-less `NotFound` QueryError, which
-    // the server classifies as `unknown_db` (its OWN typed code, distinct
-    // from both `hmac_mismatch` and `access_denied`).
+    // the numeric wire folds onto the fixed `InvalidRequest` refusal.
     assert_eq!(
-        unknown_code, "unknown_db",
+        unknown_code, "invalid_request",
         "an unknown target must be refused by the server, not by the client"
     );
 
@@ -586,24 +593,24 @@ fn signed_chown_and_chgrp_are_required_and_unknown_targets_are_refused() {
 
     let (chown_missing, chown_wrong, chown_unknown, chgrp_missing, chgrp_wrong) = codes;
     assert_eq!(
-        chown_missing, "hmac_required",
-        "a chown without a tag must be refused by the server"
+        chown_missing, "access_denied",
+        "a chown without a tag must be refused by the server (folded to the AccessDenied wire fault)"
     );
     assert_eq!(
-        chown_wrong, "hmac_mismatch",
-        "a wrongly tagged chown must be refused by the server"
+        chown_wrong, "access_denied",
+        "a wrongly tagged chown must be refused by the server (folded to the AccessDenied wire fault)"
     );
     assert_eq!(
-        chown_unknown, "unknown_db",
+        chown_unknown, "invalid_request",
         "a signed chown for an unknown target must be refused by the server"
     );
     assert_eq!(
-        chgrp_missing, "hmac_required",
-        "a chgrp without a tag must be refused by the server"
+        chgrp_missing, "access_denied",
+        "a chgrp without a tag must be refused by the server (folded to the AccessDenied wire fault)"
     );
     assert_eq!(
-        chgrp_wrong, "hmac_mismatch",
-        "a wrongly tagged chgrp must be refused by the server"
+        chgrp_wrong, "access_denied",
+        "a wrongly tagged chgrp must be refused by the server (folded to the AccessDenied wire fault)"
     );
 
     // The two accepted requests applied (owner and group are the signed

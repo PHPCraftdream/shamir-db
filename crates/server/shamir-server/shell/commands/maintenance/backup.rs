@@ -1,8 +1,10 @@
 //! Projections for the online-copy trio (`backup start|status|cancel`).
 
 use serde_json::json;
-use shamir_collections::new_map;
-use shamir_query_types::read::receipts::{BackupProgress, BackupReceiptDto, StatusBackupReceipt};
+use shamir_query_types::read::receipts::{
+    BackupProgress, BackupReceiptDto, BackupRepoProgress, BackupSchedule, BackupScheduleLastRun,
+    BackupScheduleRuns, CancelBackupReceipt, StartBackupReceipt, StatusBackupReceipt,
+};
 use shamir_types::types::value::QueryValue;
 
 use crate::shell::output::{self, ShellError};
@@ -20,148 +22,6 @@ pub(in crate::shell) const DESTINATION_NOTE: &str = "the destination is the serv
 /// Fixed note: a server failure's text is never reproduced.
 pub(in crate::shell) const FAILURE_NOTE: &str =
     "the server reported a failure; its message text is never reproduced";
-
-/// Convert a typed backup receipt to the plain map shape the projection
-/// functions consume (`project_start` / `project_status` / `project_cancel`).
-pub(super) fn receipt_value(receipt: &BackupReceiptDto) -> QueryValue {
-    match receipt {
-        BackupReceiptDto::Start(receipt) => {
-            let mut fields = new_map();
-            fields.insert(
-                String::from("backup_id"),
-                QueryValue::Str(receipt.backup_id.clone()),
-            );
-            fields.insert(
-                String::from("destination"),
-                QueryValue::Str(receipt.destination.clone()),
-            );
-            QueryValue::Map(fields)
-        }
-        BackupReceiptDto::Cancel(receipt) => {
-            let mut fields = new_map();
-            fields.insert(
-                String::from("cancelled"),
-                QueryValue::Bool(receipt.cancelled),
-            );
-            QueryValue::Map(fields)
-        }
-        BackupReceiptDto::Status(status) => status_value(status),
-    }
-}
-
-/// Convert a typed `BackupStatus` receipt to the plain status map shape.
-fn status_value(status: &StatusBackupReceipt) -> QueryValue {
-    let mut fields = new_map();
-    fields.insert(
-        String::from("backup_id"),
-        QueryValue::Str(status.backup_id.clone()),
-    );
-    fields.insert(
-        String::from("destination"),
-        QueryValue::Str(status.destination.clone()),
-    );
-    if let Some(dest_dir) = &status.dest_dir {
-        let value = match dest_dir {
-            Some(dest_dir) => QueryValue::Str(dest_dir.clone()),
-            None => QueryValue::Null,
-        };
-        fields.insert(String::from("dest_dir"), value);
-    }
-    fields.insert(
-        String::from("started_at_unix_ns"),
-        QueryValue::Str(status.started_at_unix_ns.clone()),
-    );
-    fields.insert(String::from("running"), QueryValue::Bool(status.running));
-    fields.insert(
-        String::from("cancel_requested"),
-        QueryValue::Bool(status.cancel_requested),
-    );
-    fields.insert(String::from("stage"), QueryValue::Str(status.stage.clone()));
-    fields.insert(String::from("progress"), progress_value(&status.progress));
-    fields.insert(
-        String::from("excluded_repos"),
-        QueryValue::List(
-            status
-                .excluded_repos
-                .iter()
-                .map(|repo| QueryValue::Str(repo.clone()))
-                .collect::<Vec<_>>(),
-        ),
-    );
-    fields.insert(
-        String::from("repos_in_snapshot"),
-        QueryValue::Int(status.repos_in_snapshot as i64),
-    );
-    fields.insert(
-        String::from("repos_created_during"),
-        QueryValue::Int(status.repos_created_during as i64),
-    );
-    if let Some(last_error) = &status.last_error {
-        let value = match last_error {
-            Some(last_error) => QueryValue::Str(last_error.clone()),
-            None => QueryValue::Null,
-        };
-        fields.insert(String::from("last_error"), value);
-    }
-    if let Some(schedule) = &status.schedule {
-        let value = match schedule {
-            Some(_) => QueryValue::Map(new_map()),
-            None => QueryValue::Null,
-        };
-        fields.insert(String::from("schedule"), value);
-    }
-    QueryValue::Map(fields)
-}
-
-/// Convert the typed progress section to the plain progress map shape.
-fn progress_value(progress: &BackupProgress) -> QueryValue {
-    let mut fields = new_map();
-    fields.insert(
-        String::from("stage"),
-        QueryValue::Str(progress.stage.clone()),
-    );
-    if let Some(failed_stage) = &progress.failed_stage {
-        let value = match failed_stage {
-            Some(failed_stage) => QueryValue::Str(failed_stage.clone()),
-            None => QueryValue::Null,
-        };
-        fields.insert(String::from("failed_stage"), value);
-    }
-    fields.insert(
-        String::from("started_at_unix_ns"),
-        QueryValue::Str(progress.started_at_unix_ns.clone()),
-    );
-    fields.insert(
-        String::from("per_repo"),
-        QueryValue::List(
-            progress
-                .per_repo
-                .iter()
-                .map(|repo| {
-                    let mut repo_fields = new_map();
-                    repo_fields.insert(String::from("repo"), QueryValue::Str(repo.repo.clone()));
-                    repo_fields.insert(
-                        String::from("bytes_hashed"),
-                        QueryValue::Int(repo.bytes_hashed as i64),
-                    );
-                    repo_fields.insert(
-                        String::from("files_hashed"),
-                        QueryValue::Int(repo.files_hashed as i64),
-                    );
-                    QueryValue::Map(repo_fields)
-                })
-                .collect::<Vec<_>>(),
-        ),
-    );
-    if let Some(last_error) = &progress.last_error {
-        let value = match last_error {
-            Some(last_error) => QueryValue::Str(last_error.clone()),
-            None => QueryValue::Null,
-        };
-        fields.insert(String::from("last_error"), value);
-    }
-    QueryValue::Map(fields)
-}
 
 /// Project `backup start`: a map with exactly `backup_id` and `destination`.
 pub(in crate::shell) fn project_start(v: &QueryValue) -> Result<serde_json::Value, ShellError> {
@@ -368,4 +228,185 @@ fn boolean(item: &QueryValue) -> Result<bool, ShellError> {
         QueryValue::Bool(value) => Ok(*value),
         _ => Err(ShellError::Server),
     }
+}
+
+/// Convert the typed online-backup receipt into the named payload map the
+/// strict `project_start` / `project_status` / `project_cancel` projections
+/// read.
+pub(in crate::shell) fn receipt_value(
+    receipt: &BackupReceiptDto,
+) -> Result<QueryValue, ShellError> {
+    match receipt {
+        BackupReceiptDto::Start(receipt) => Ok(start_value(receipt)),
+        BackupReceiptDto::Status(receipt) => status_value(receipt),
+        BackupReceiptDto::Cancel(receipt) => Ok(cancel_value(receipt)),
+    }
+}
+
+fn u64_int(value: u64) -> Result<QueryValue, ShellError> {
+    i64::try_from(value)
+        .map(QueryValue::Int)
+        .map_err(|_| ShellError::Server)
+}
+
+fn optional_field(
+    target: &mut shamir_collections::TMap<String, QueryValue>,
+    key: &str,
+    value: &Option<Option<String>>,
+) {
+    if let Some(Some(text)) = value {
+        target.insert(key.to_string(), QueryValue::Str(text.clone()));
+    }
+}
+
+fn start_value(receipt: &StartBackupReceipt) -> QueryValue {
+    let mut fields = shamir_collections::new_map();
+    fields.insert(
+        "backup_id".to_string(),
+        QueryValue::Str(receipt.backup_id.clone()),
+    );
+    fields.insert(
+        "destination".to_string(),
+        QueryValue::Str(receipt.destination.clone()),
+    );
+    QueryValue::Map(fields)
+}
+
+fn cancel_value(receipt: &CancelBackupReceipt) -> QueryValue {
+    let mut fields = shamir_collections::new_map();
+    fields.insert("cancelled".to_string(), QueryValue::Bool(receipt.cancelled));
+    QueryValue::Map(fields)
+}
+
+fn progress_value(progress: &BackupProgress) -> Result<QueryValue, ShellError> {
+    let mut fields = shamir_collections::new_map();
+    fields.insert("stage".to_string(), QueryValue::Str(progress.stage.clone()));
+    optional_field(&mut fields, "failed_stage", &progress.failed_stage);
+    fields.insert(
+        "started_at_unix_ns".to_string(),
+        QueryValue::Str(progress.started_at_unix_ns.clone()),
+    );
+    let mut repos = Vec::with_capacity(progress.per_repo.len());
+    for entry in &progress.per_repo {
+        repos.push(repo_progress_value(entry)?);
+    }
+    fields.insert("per_repo".to_string(), QueryValue::List(repos));
+    optional_field(&mut fields, "last_error", &progress.last_error);
+    Ok(QueryValue::Map(fields))
+}
+
+fn repo_progress_value(entry: &BackupRepoProgress) -> Result<QueryValue, ShellError> {
+    let mut fields = shamir_collections::new_map();
+    fields.insert("repo".to_string(), QueryValue::Str(entry.repo.clone()));
+    fields.insert("bytes_hashed".to_string(), u64_int(entry.bytes_hashed)?);
+    fields.insert("files_hashed".to_string(), u64_int(entry.files_hashed)?);
+    Ok(QueryValue::Map(fields))
+}
+
+fn schedule_runs_value(runs: &BackupScheduleRuns) -> Result<QueryValue, ShellError> {
+    let mut fields = shamir_collections::new_map();
+    for (key, value) in [
+        ("scheduled_started", runs.scheduled_started),
+        ("scheduled_skipped_busy", runs.scheduled_skipped_busy),
+        ("scheduled_skipped_window", runs.scheduled_skipped_window),
+        ("scheduled_failed", runs.scheduled_failed),
+        ("scheduled_completed", runs.scheduled_completed),
+        ("failure_streak", runs.failure_streak),
+        ("retention_deleted", runs.retention_deleted),
+        ("retention_failed", runs.retention_failed),
+    ] {
+        fields.insert(key.to_string(), u64_int(value)?);
+    }
+    Ok(QueryValue::Map(fields))
+}
+
+fn schedule_last_run_value(run: &BackupScheduleLastRun) -> QueryValue {
+    let mut fields = shamir_collections::new_map();
+    fields.insert(
+        "started_at_unix_ns".to_string(),
+        QueryValue::Str(run.started_at_unix_ns.clone()),
+    );
+    fields.insert("result".to_string(), QueryValue::Str(run.result.clone()));
+    fields.insert("stage".to_string(), QueryValue::Str(run.stage.clone()));
+    if let Some(Some(reason)) = &run.reason {
+        fields.insert("reason".to_string(), QueryValue::Str(reason.clone()));
+    }
+    QueryValue::Map(fields)
+}
+
+/// Convert one schedule section into the named map `jobs::project_schedule`
+/// validates (also reachable through the status payload map).
+fn schedule_value(schedule: &BackupSchedule) -> Result<QueryValue, ShellError> {
+    let mut fields = shamir_collections::new_map();
+    fields.insert("enabled".to_string(), QueryValue::Bool(schedule.enabled));
+    fields.insert(
+        "interval_seconds".to_string(),
+        u64_int(schedule.interval_seconds)?,
+    );
+    if let Some(Some(window)) = &schedule.window {
+        fields.insert("window".to_string(), QueryValue::Str(window.clone()));
+    }
+    fields.insert("keep_last".to_string(), u64_int(schedule.keep_last)?);
+    fields.insert(
+        "run_on_start".to_string(),
+        QueryValue::Bool(schedule.run_on_start),
+    );
+    if let Some(Some(next)) = &schedule.next_run_unix_ns {
+        fields.insert(
+            "next_run_unix_ns".to_string(),
+            QueryValue::Str(next.clone()),
+        );
+    }
+    if let Some(Some(run)) = &schedule.last_run {
+        fields.insert("last_run".to_string(), schedule_last_run_value(run));
+    }
+    fields.insert("runs".to_string(), schedule_runs_value(&schedule.runs)?);
+    Ok(QueryValue::Map(fields))
+}
+
+fn status_value(receipt: &StatusBackupReceipt) -> Result<QueryValue, ShellError> {
+    let mut fields = shamir_collections::new_map();
+    fields.insert(
+        "backup_id".to_string(),
+        QueryValue::Str(receipt.backup_id.clone()),
+    );
+    fields.insert(
+        "destination".to_string(),
+        QueryValue::Str(receipt.destination.clone()),
+    );
+    optional_field(&mut fields, "dest_dir", &receipt.dest_dir);
+    fields.insert(
+        "started_at_unix_ns".to_string(),
+        QueryValue::Str(receipt.started_at_unix_ns.clone()),
+    );
+    fields.insert("running".to_string(), QueryValue::Bool(receipt.running));
+    fields.insert(
+        "cancel_requested".to_string(),
+        QueryValue::Bool(receipt.cancel_requested),
+    );
+    fields.insert("stage".to_string(), QueryValue::Str(receipt.stage.clone()));
+    fields.insert("progress".to_string(), progress_value(&receipt.progress)?);
+    fields.insert(
+        "excluded_repos".to_string(),
+        QueryValue::List(
+            receipt
+                .excluded_repos
+                .iter()
+                .map(|repo| QueryValue::Str(repo.clone()))
+                .collect(),
+        ),
+    );
+    fields.insert(
+        "repos_in_snapshot".to_string(),
+        u64_int(receipt.repos_in_snapshot)?,
+    );
+    fields.insert(
+        "repos_created_during".to_string(),
+        u64_int(receipt.repos_created_during)?,
+    );
+    optional_field(&mut fields, "last_error", &receipt.last_error);
+    if let Some(Some(schedule)) = &receipt.schedule {
+        fields.insert("schedule".to_string(), schedule_value(schedule)?);
+    }
+    Ok(QueryValue::Map(fields))
 }

@@ -1,53 +1,124 @@
-//! Seed-time WASM payload and the deterministic stub dictionary for the
-//! shell harness (split out of `harness.rs` for the 1000-line file limit).
+//! Dictionary seeding helper for the shell harness: pulls the live repo
+//! dictionary through the client's public op-60/op-61 API so seed batches
+//! lower textual field spellings against real interned ids and carry the
+//! server-issued dictionary incarnation fence.
 
-use base64::Engine as _;
+use shamir_client::Client;
+use shamir_query_builder::dict::LocalFieldDictionary;
+use shamir_query_types::batch::BatchRequest;
+use shamir_query_types::read::receipts::{SchemaReceiptDto, TypedReplyDto};
+use shamir_query_types::read::{FieldId, QueryRecord, QueryResult, ScopeTable};
+use shamir_query_types::write::DVal;
 
-/// Identity-echo WASM (slice-2 ABI) — same no-toolchain shape as
-/// `create_function_gating.rs`.
-/// Identity-echo WASM (slice-2 ABI) — same no-toolchain shape as
-/// `create_function_gating.rs`.
-const FN_ECHO_WAT: &str = r#"
-(module
-  (memory (export "memory") 2)
-  (global $bump (mut i32) (i32.const 1024))
-  (func (export "shamir_alloc") (param $len i32) (result i32)
-    (local $ptr i32)
-    (local.set $ptr (global.get $bump))
-    (global.set $bump (i32.add (global.get $bump) (local.get $len)))
-    (local.get $ptr))
-  (func (export "shamir_call") (param $ptr i32) (param $len i32) (result i64)
-    (i64.or
-      (i64.shl (i64.extend_i32_u (local.get $ptr)) (i64.const 32))
-      (i64.extend_i32_u (local.get $len)))))
-"#;
+/// Live dictionary snapshot for one repo: the resolver the write builders
+/// lower spellings through, plus the B.6 scope table carrying the
+/// server-issued incarnation fence. Both halves are `Send`, so the snapshot
+/// can cross the shell-test runtime boundary (`RepoDictionaryScope` carries
+/// an `Rc` touch hook and cannot).
+pub(crate) struct SeedScope {
+    pub(crate) dict: LocalFieldDictionary,
+    pub(crate) tables: Vec<ScopeTable>,
+}
 
-/// OWNER NEED (FK field-id wire follow-up): the shell harness drives a REAL
-/// server over TLS, and no public wire API yet exposes the repo dictionary
-/// or its incarnation to a client (the BatchOp-61 touch reply carries no
-/// incarnation token). Until that follow-up lands, the seed steps that
-/// lower textual field spellings (schema rules, index fields) resolve
-/// through this deterministic stub; the affected seed steps must be
-/// revisited together with the wire-side dictionary exposure.
-pub(crate) struct SeedStubDict;
-
-impl shamir_query_builder::dict::FieldResolver for SeedStubDict {
-    fn field(
-        &self,
-        name: &str,
-    ) -> Result<shamir_query_types::read::FieldId, shamir_query_builder::dict::DictError> {
-        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-        for byte in name.bytes() {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-        shamir_query_types::read::FieldId::new(hash).ok_or(
-            shamir_query_builder::dict::DictError::UnknownField(name.to_string()),
-        )
+/// Dump the repo dictionary, touch `fields`, and build the live dictionary
+/// snapshot and B.6 scope table from the delivered dictionary cache.
+pub(crate) async fn dictionary_scope(
+    client: &Client,
+    db: &str,
+    repo: &str,
+    fields: &[&str],
+) -> SeedScope {
+    client
+        .dump_repo(db, repo)
+        .await
+        .expect("seed: dictionary dump");
+    client
+        .touch_fields(db, repo, fields)
+        .await
+        .expect("seed: dictionary touch");
+    let (incarnation, map) = client
+        .repo_dictionary(db, repo)
+        .expect("seed: repository dictionary snapshot");
+    let mut dict = LocalFieldDictionary::new();
+    for (id, name) in map.entries() {
+        let field_id = FieldId::new(id).expect("dictionary field id is nonzero");
+        dict.touch(name.as_str(), field_id)
+            .expect("seed: dictionary touch");
+    }
+    SeedScope {
+        dict,
+        tables: vec![ScopeTable {
+            repo: repo.to_string(),
+            incarnation: incarnation.to_vec(),
+        }],
     }
 }
 
-pub(crate) fn echo_wasm_b64() -> String {
-    let wasm = wat::parse_str(FN_ECHO_WAT).expect("echo WAT parses");
-    base64::engine::general_purpose::STANDARD.encode(&wasm)
+/// One bounded seed round-trip: execute `batch` on `db`, then require the
+/// registered result to be exactly one numeric `DVal::Array` echo of
+/// `expected` in declaration order.
+pub(crate) async fn seed_expect(
+    client: &Client,
+    db: &str,
+    _alias: &str,
+    batch: BatchRequest,
+    expected: &[DVal],
+) {
+    let response = client
+        .execute(db, batch)
+        .await
+        .expect("seed batch executes");
+    let result = response
+        .results
+        .get(&shamir_query_types::read::OpSlot(0))
+        .expect("seed response carries the registered alias");
+    assert_eq!(
+        result.records.len(),
+        1,
+        "seed op must return exactly one record echoing the created item",
+    );
+    let QueryRecord::Result(DVal::Array(values), None) = &result.records[0] else {
+        panic!(
+            "seed op must return exactly one numeric array record, got {:?}",
+            result.records[0]
+        );
+    };
+    assert_eq!(
+        values.as_slice(),
+        expected,
+        "seed op must return exactly one record echoing the created item",
+    );
+}
+
+/// Require the typed `SetTableSchema` receipt 52 for `table` in `repo`.
+pub(crate) fn assert_schema_mutation(
+    result: &QueryResult,
+    table: &str,
+    repo: &str,
+    schema_version: u64,
+) {
+    assert_eq!(
+        result.records.len(),
+        1,
+        "set_table_schema returns one record"
+    );
+    let QueryRecord::TypedReply(reply) = &result.records[0] else {
+        panic!(
+            "set_table_schema must return its typed receipt, got {:?}",
+            result.records[0]
+        );
+    };
+    let TypedReplyDto::SchemaReceipt(SchemaReceiptDto::Mutation {
+        operation_tag,
+        receipt,
+    }) = reply.as_ref()
+    else {
+        panic!("set_table_schema must return a schema mutation receipt");
+    };
+    assert_eq!(*operation_tag, 52);
+    assert_eq!(receipt.table, Some(Some(table.to_string())));
+    assert_eq!(receipt.repo, Some(Some(repo.to_string())));
+    assert_eq!(receipt.ok, Some(Some(true)));
+    assert_eq!(receipt.schema_version, schema_version);
+    assert_eq!(receipt.removed, None);
 }

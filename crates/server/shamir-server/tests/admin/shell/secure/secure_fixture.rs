@@ -291,12 +291,12 @@ pub(in crate::shell_tests) fn set_acl_mode_timeout(
             .expect("chmod result alias");
         assert_eq!(result.records.len(), 1, "chmod returned one record");
         let QueryRecord::TypedReply(reply) = &result.records[0] else {
-            panic!("chmod must return a typed reply record");
+            panic!("chmod must return its typed access ack");
         };
-        let TypedReplyDto::AccessAck(AccessAckReceipt::Chmod(ack)) = &**reply else {
-            panic!("chmod must return a Chmod acknowledgement");
+        let TypedReplyDto::AccessAck(AccessAckReceipt::Chmod(ack)) = reply.as_ref() else {
+            panic!("chmod must return a chmod access ack");
         };
-        assert_eq!(ack.mode, mode);
+        assert_eq!(ack.mode, mode, "the server must echo the applied mode");
         client.close().await;
     }));
 }

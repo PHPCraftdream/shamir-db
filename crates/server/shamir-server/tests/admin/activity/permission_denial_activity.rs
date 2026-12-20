@@ -205,7 +205,7 @@ async fn run(guard: FlakeGuard, root: &std::path::Path) {
         .await,
         DbResponse::TxBatch { .. }
     ));
-    let cursor_id = match send(&handler, &alice1, &create_cursor_req()).await {
+    let cursor_id = match send(&handler, &alice1, &create_cursor_req(handler.db()).await).await {
         DbResponse::CursorPage {
             cursor_id,
             has_more: true,
@@ -405,7 +405,7 @@ async fn run(guard: FlakeGuard, root: &std::path::Path) {
         "the owner's use of a grant-cancelled handle: {gone:?}"
     );
 
-    let cursor_id = match send(&handler, &alice1, &create_cursor_req()).await {
+    let cursor_id = match send(&handler, &alice1, &create_cursor_req(handler.db()).await).await {
         DbResponse::CursorPage {
             cursor_id,
             has_more: true,

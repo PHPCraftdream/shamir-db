@@ -18,11 +18,14 @@
 
 use serde_json::{json, Value};
 use shamir_query_types::admin::ResourceRef;
+use shamir_query_types::read::QueryResult;
 use shamir_types::types::value::QueryValue;
 
 use super::super::super::output::{self, ShellError};
 use super::super::selector::{normalized_path, parse_selector, Selector};
-use super::{field, principal_lists, raw_name, run_tree, run_users};
+use super::{
+    field, principal_lists, raw_name, run_tree, run_users, single_direct_value, tree_value,
+};
 use crate::shell::connect::SessionClient;
 
 /// Longest accepted owner / group NAME token, in bytes.
@@ -99,8 +102,10 @@ pub(super) async fn execute(
         Mutation::Chgrp { path, group } => {
             let selector = parse_selector(path)?;
             let resource = mutation_resource(&selector)?;
-            let qv = run_tree(client, db, None).await?;
-            let group_id = group_id(&qv, group)?;
+            let result = run_tree(client, db, None).await?;
+            let value = single_direct_value(&result)?;
+            let qv = tree_value(&value)?;
+            let group_id = group_id(qv, group)?;
             client.chgrp(db, resource, Some(group_id)).await?;
             Ok(json!({
                 "path": output::sanitize(&normalized_path(&selector)),
@@ -167,8 +172,9 @@ fn valid_principal(text: &str) -> bool {
 /// Resolve one exact principal NAME to its numeric `principal64` id from the
 /// `user list` result. An unknown name is `UnknownPrincipal`; a malformed
 /// result is the typed `Server` refusal.
-fn user_id(result: &QueryValue, name: &str) -> Result<u64, ShellError> {
-    let QueryValue::Map(fields) = result else {
+fn user_id(result: &QueryResult, name: &str) -> Result<u64, ShellError> {
+    let value = single_direct_value(result)?;
+    let QueryValue::Map(fields) = &value else {
         return Err(ShellError::Server);
     };
     if fields.len() != 1 {

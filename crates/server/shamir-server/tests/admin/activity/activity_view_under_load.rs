@@ -208,7 +208,7 @@ async fn run(guard: FlakeGuard) {
                 .await,
                 DbResponse::TxBatch { .. }
             ));
-            let cursor_id = match call(&handler, &session, &create_cursor_req()).await {
+            let cursor_id = match call(&handler, &session, &create_cursor_req(handler.db()).await).await {
                 DbResponse::CursorPage {
                     cursor_id,
                     has_more: true,

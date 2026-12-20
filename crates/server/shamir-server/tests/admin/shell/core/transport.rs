@@ -25,8 +25,8 @@ use crate::shell::terminal::secret::Terminal;
 use super::harness::{
     boot, overwrite_profile, profile_env, profile_text, run_shell, run_shell_ok, seed_catalogue,
     seed_shell_user, write_profile, write_profile_with_pin, ShellFixture, ShellRun, DB_NAME,
-    FN_NAME, INDEXED_TABLE, INDEX_NAME, INDEX_ODD_NAME, PLAIN_TABLE, PROFILE_NAME, REPO_NAME,
-    SCHEMA_TABLE, SHELL_USER,
+    INDEXED_TABLE, INDEX_NAME, INDEX_ODD_NAME, PLAIN_TABLE, PROFILE_NAME, REPO_NAME, SCHEMA_TABLE,
+    SHELL_USER,
 };
 
 /// `shell/output.rs` `sanitize` (upper hex `{:04X}`) of [`super::harness::INDEX_ODD_NAME`]: the DECODED record string the projection emits — backslash-u literals, the exact expected text.
@@ -223,9 +223,9 @@ fn run_catalogue_matrix(fixture: &ShellFixture) {
         .expect("functions array");
     let seeded = functions
         .iter()
-        .find(|entry| entry.get("name").and_then(Value::as_str) == Some(FN_NAME))
-        .expect("function list must contain the seeded function");
-    // WASM artifact; the server's `ArtifactKind::Wasm.as_str()` is "wasm".
+        .find(|entry| entry.get("name").and_then(Value::as_str) == Some("argon2id"))
+        .expect("function list must contain the server's builtin function");
+    // Builtin without a catalogue row defaults to the `wasm` kind label.
     assert_eq!(seeded.get("kind").and_then(Value::as_str), Some("wasm"));
     for entry in functions {
         let entry = entry.as_object().expect("function entries are objects");
@@ -457,7 +457,7 @@ fn shell_transport_typed_refusals() {
     let text = pinned("tls-tcp", "nosuchroute");
     overwrite_profile(&fixture, &text);
     seed_catalogue(&fixture);
-    expect_refusal(&fixture, &["db", "list"], "db list", "unknown_db", 5);
+    expect_refusal(&fixture, &["db", "list"], "db list", "server_error", 5);
     ping_ok(&fixture);
 }
 
@@ -791,9 +791,9 @@ fn shell_transport_hygiene_and_reflection() {
         &run,
         &record,
         "table describe",
-        "unknown_table",
+        "server_error",
         5,
-        Some("table is unavailable"),
+        Some("the operation failed on the server"),
     );
 
     assert_profile_clean(&fixture, &path);

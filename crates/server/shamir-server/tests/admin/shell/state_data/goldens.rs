@@ -11,8 +11,8 @@ use super::harness::{
 };
 use super::secure_fixture::{boot_secure, run_with_secret};
 use super::state_data_common::{
-    data, insert_distinct_pair, insert_doc, insert_rows, leaf_u64, mentions_lag, refusal,
-    scram_profile, STAMP_OUTCOMES, STATUS_FIELDS,
+    data, dictionary_incarnation, insert_distinct_pair, insert_doc, insert_rows, leaf_u64,
+    mentions_lag, refusal, scram_profile, STAMP_OUTCOMES, STATUS_FIELDS,
 };
 
 // ── Tests ────────────────────────────────────────────────────────────
@@ -253,15 +253,16 @@ fn replication_subscriptions_empty_fixture() {
 /// rows, plus the typed refusals at their intended codes and §5 exits:
 /// `data get` with a malformed KEY is `invalid_record_id` (exit 1,
 /// PRE-NETWORK — the profile points at a dead endpoint, so a dial would
-/// surface `connection_failed` instead), a missing table is
-/// `unknown_table` (exit 5), and the typed point-read miss is
-/// `not_found` (exit 5).
+/// surface `connection_failed` instead), and a missing table or a
+/// point-read miss folds onto the fixed `InvalidRequest` wire fault
+/// surfaced by the shell as `server_error` (exit 5).
 #[test]
 fn data_count_head_get_goldens_and_refusals() {
     let secure = boot_secure("data_count_head_get_goldens_and_refusals");
     let fixture = &secure.shell;
     seed_catalogue(fixture);
     let ids = insert_rows(fixture, 7);
+    let scope = dictionary_incarnation(fixture);
     overwrite_profile(
         fixture,
         &scram_profile(fixture, "tls-tcp", &fixture.tls_addr.to_string()),
@@ -368,7 +369,15 @@ fn data_count_head_get_goldens_and_refusals() {
     let (first_id, _second_id) = insert_distinct_pair(fixture);
     let get_run = run_shell(
         fixture,
-        &["data", "get", DB_NAME, REPO_NAME, PLAIN_TABLE, &first_id],
+        &[
+            "data",
+            "get",
+            DB_NAME,
+            REPO_NAME,
+            PLAIN_TABLE,
+            &first_id,
+            &scope,
+        ],
     );
     assert!(!get_run.contains_canary(fixture.canary.as_str()));
     let got = data(&get_run, "get");
@@ -414,7 +423,15 @@ fn data_count_head_get_goldens_and_refusals() {
     let hostile_id = insert_doc(fixture, "note", "\u{0007}bell\u{001b}[31m");
     let hostile_run = run_shell(
         fixture,
-        &["data", "get", DB_NAME, REPO_NAME, PLAIN_TABLE, &hostile_id],
+        &[
+            "data",
+            "get",
+            DB_NAME,
+            REPO_NAME,
+            PLAIN_TABLE,
+            &hostile_id,
+            &scope,
+        ],
     );
     assert!(!hostile_run.contains_canary(fixture.canary.as_str()));
     assert_eq!(
@@ -431,31 +448,48 @@ fn data_count_head_get_goldens_and_refusals() {
         "the sanitizer did not escape the hostile control bytes"
     );
 
-    // not_found (typed P2 miss, exit 5): a REAL id addressed in ANOTHER
-    // table (valid format, absent key — the schema table is empty here).
+    // Point-read miss (exit 5): a REAL id addressed in ANOTHER table
+    // (valid format, absent key — the schema table is empty here). The
+    // numeric namespace has no not-found code, so the miss folds onto
+    // InvalidRequest and surfaces as the fixed server refusal.
     let wrong_table_run = run_shell(
         fixture,
-        &["data", "get", DB_NAME, REPO_NAME, SCHEMA_TABLE, real_id],
+        &[
+            "data",
+            "get",
+            DB_NAME,
+            REPO_NAME,
+            SCHEMA_TABLE,
+            real_id,
+            &scope,
+        ],
     );
     assert!(!wrong_table_run.contains_canary(fixture.canary.as_str()));
-    refusal(&wrong_table_run, "get", "not_found", 5);
+    refusal(&wrong_table_run, "get", "server_error", 5);
 
-    // A missing table: the typed `unknown_table` refusal with exit 5 on
-    // EVERY read path — the P2 point read and the batch `count` path both
-    // carry it now (read-refusal parity: the batch read no longer answers a
-    // generic server error, so the two paths cannot be told apart).
+    // A missing table folds onto the fixed InvalidRequest refusal with
+    // exit 5 on EVERY read path — the P2 point read and the batch `count`
+    // path both answer the same server refusal.
     let get_missing = run_shell(
         fixture,
-        &["data", "get", DB_NAME, REPO_NAME, "no_such_table", real_id],
+        &[
+            "data",
+            "get",
+            DB_NAME,
+            REPO_NAME,
+            "no_such_table",
+            real_id,
+            &scope,
+        ],
     );
     assert!(!get_missing.contains_canary(fixture.canary.as_str()));
-    refusal(&get_missing, "data", "invalid_request", 5);
+    refusal(&get_missing, "data", "server_error", 5);
     let count_missing = run_shell(
         fixture,
         &["data", "count", DB_NAME, REPO_NAME, "no_such_table"],
     );
     assert!(!count_missing.contains_canary(fixture.canary.as_str()));
-    refusal(&count_missing, "data", "invalid_request", 5);
+    refusal(&count_missing, "data", "server_error", 5);
 
     // malformed KEY: typed `invalid_record_id` (exit 1), PRE-NETWORK. The
     // profile points at a bound-then-dropped port; a dial would fail with
@@ -479,6 +513,7 @@ fn data_count_head_get_goldens_and_refusals() {
             REPO_NAME,
             PLAIN_TABLE,
             "definitely!!not~base58",
+            scope.as_str(),
         ],
     );
     assert!(!malformed.contains_canary(fixture.canary.as_str()));
@@ -494,6 +529,7 @@ fn no_role_user_permission_denied() {
     let fixture = &secure.shell;
     seed_catalogue(fixture);
     let ids = insert_rows(fixture, 1);
+    let scope = dictionary_incarnation(fixture);
     let user_password = seed_shell_user(fixture);
     let text = super::ktav_edit::set_string(
         &scram_profile(fixture, "tls-tcp", &fixture.tls_addr.to_string()),
@@ -513,6 +549,7 @@ fn no_role_user_permission_denied() {
             REPO_NAME,
             PLAIN_TABLE,
             ids[0].as_str(),
+            scope.as_str(),
         ],
         vec!["replication", "subscriptions"],
     ] {
@@ -531,7 +568,7 @@ fn no_role_user_permission_denied() {
             "data" => "data",
             _ => "status",
         };
-        let value = refusal(&run, command_part, "access_denied", 4);
+        let value = refusal(&run, command_part, "permission_denied", 4);
         // A typed refusal must not echo the probed record id.
         let text = serde_json::to_string(&value).expect("refusal serializes");
         assert!(
