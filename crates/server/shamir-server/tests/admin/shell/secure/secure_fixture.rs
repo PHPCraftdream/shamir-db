@@ -1,4 +1,4 @@
-//! Secure-listener extension, typed ACL/token setup, and shared child runner.
+//! Secure-listener extension, typed ACL setup, and shared child runner.
 
 use std::net::SocketAddr;
 use std::path::Path;
@@ -258,7 +258,7 @@ pub(in crate::shell_tests) fn set_acl_mode_timeout(
     mode: u16,
     timeout: std::time::Duration,
 ) {
-    fixture.guard.mark("seed: token catalogue ACL");
+    fixture.guard.mark("seed: resource ACL");
     let addr = fixture.tls_addr;
     let pin = fixture.pin;
     let password = Zeroizing::new(fixture.canary.as_bytes().to_vec());
@@ -296,9 +296,9 @@ pub(in crate::shell_tests) fn set_acl_mode_timeout(
     }));
 }
 
-/// The meaningful suffix of a secret: the token's bearer tail after the
-/// final dot, else the last 8 bytes (a leaked prefix alone still shows the
-/// secret shape; the tail is the high-entropy part an echo would carry).
+/// The meaningful suffix of a secret: the tail after the final dot, else
+/// the last 8 bytes (a leaked prefix alone still shows the secret shape;
+/// the tail is the high-entropy part an echo would carry).
 pub(in crate::shell_tests) fn secret_suffix(secret: &str) -> &str {
     if let Some((_, tail)) = secret.rsplit_once('.') {
         if !tail.is_empty() {

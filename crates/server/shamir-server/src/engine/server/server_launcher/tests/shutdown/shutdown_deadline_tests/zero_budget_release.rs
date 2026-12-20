@@ -126,16 +126,14 @@ fn zero_budget_store_release_reports_unknown_without_claiming_a_probe_ran() {
                 // Park the ONLY blocking thread: whatever the release stage
                 // decides, its probe can never run — the UNKNOWN verdict must
                 // come from the zero-budget branch, not from a starved probe.
-                // Parked only AFTER the join-entry acknowledgement, which fires
-                // after the token-GC stage: that stage awaits the collector's
-                // first storage pass (a blocking job) under a deadline on the
-                // PAUSED clock, and this test advances the clock only after the
-                // acknowledgement. A pool parked earlier leaves that pass queued
-                // behind the parked job whenever the launch is slow enough for
-                // the pass to still be pending, and the shutdown then waits for
-                // a clock the test has not yet advanced (observed: no progress
-                // past the token-GC stage until the runner kill). No await
-                // separates the acknowledgement from the advance below.
+                // Parked only AFTER the join-entry acknowledgement: a teardown
+                // stage before it may await a blocking job under a deadline on
+                // the PAUSED clock, and this test advances the clock only after
+                // the acknowledgement. A pool parked earlier leaves such a job
+                // queued behind the parked job whenever the launch is slow
+                // enough for it to still be pending, and the shutdown then waits
+                // for a clock the test has not yet advanced. No await separates
+                // the acknowledgement from the advance below.
                 let occupant = BlockingPoolOccupant::park();
                 occupant.await_started();
                 guard.mark("blocking pool occupied after the join-entry acknowledgement");

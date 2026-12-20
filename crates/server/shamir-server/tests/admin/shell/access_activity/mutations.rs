@@ -3,7 +3,7 @@
 //! server-side authorization decision. The signing seam is proven over the
 //! real wire (a `sign()`ed op is accepted, a wrong tag and an unknown target
 //! are refused by the server itself), and the zero-dial claims (unconfirmed
-//! mutations, the §3.3 token refusal, locally invalid selectors) use the
+//! mutations, locally invalid selectors) use the
 //! counting relay. Drives the shared helpers of [`super::state_data_common`].
 
 use serde_json::Value;

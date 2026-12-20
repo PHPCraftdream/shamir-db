@@ -51,7 +51,7 @@ pub(crate) enum ShellError {
     Unsupported,
     Plaintext,
     /// `data get` KEY that is not a well-formed Base58 `RecordId` (typed,
-    /// refused pre-connect after the token gate).
+    /// refused pre-connect after the auth-kind gate).
     InvalidRecordId,
     /// `data head` local monotonic projection budget expired after the
     /// request was sent: outcome unknown, never a partial success.
@@ -222,7 +222,7 @@ impl ShellError {
             ShellError::HeadWallTime => {
                 "the read exceeded its local wall-time budget after send; its outcome is unknown and no result is reported"
             }
-            ShellError::Deferred => "browser profile and HTTP login are deferred",
+            ShellError::Deferred => "browser profile is deferred",
             ShellError::Resume => "session resume is never used by the admin shell; log in fresh",
             ShellError::MissingPin => {
                 "SCRAM server identity pin is required; configure a verified pin in the profile"

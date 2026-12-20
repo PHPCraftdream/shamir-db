@@ -4,8 +4,8 @@
 //!
 //! These pin the online-copy command surface against the REAL server: the
 //! typed status projection, the confirmation refusal before dispatch, the
-//! server-side destination validation of an unmodified relative path, the
-//! follower refusal, and the token refusal.
+//! server-side destination validation of an unmodified relative path, and
+//! the follower refusal.
 
 use std::path::Path;
 

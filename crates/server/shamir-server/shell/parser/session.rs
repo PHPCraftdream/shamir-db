@@ -137,7 +137,7 @@ pub(super) fn establish_profile(
                     .map_err(connect::request_error)
             }))?
         }
-        AuthKind::Browser | AuthKind::HttpLogin => return Err(ShellError::Deferred),
+        AuthKind::Browser => return Err(ShellError::Deferred),
         AuthKind::Resume => return Err(ShellError::Resume),
     };
     Ok((profile, client))
@@ -212,7 +212,7 @@ pub(super) async fn interruptible<T>(
 }
 
 /// The handshake-phase budget (TLS + authentication) is owned entirely by
-/// the connectors in [`crate::shell::connect::token`]; per-command requests use the
+/// the SCRAM connector (`shell/connect/scram.rs`); per-command requests use the
 /// 60 s request deadline below. Expiry of that budget is a CONNECTION
 /// failure: a locally elapsed budget proves nothing about dispatch, and §5
 /// exit 7 (timeout after send / unknown outcome) is reserved for an actual
