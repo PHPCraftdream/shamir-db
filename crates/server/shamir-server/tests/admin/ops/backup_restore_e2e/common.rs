@@ -62,6 +62,8 @@ pub(crate) struct WireAuthOk {
     pub(crate) _rotation_in_progress: Option<shamir_connect::common::wire::RotationInProgressWire>,
     #[serde(default)]
     pub(crate) _kdf_upgrade_required: Option<bool>,
+    #[serde(default)]
+    pub(crate) _dictionaries: Vec<shamir_connect::common::wire::RepoDictionarySnapshot>,
 }
 
 pub(crate) fn fast_kdf() -> KdfConfig {

@@ -72,6 +72,8 @@ struct WireAuthOk {
     rotation_in_progress: Option<shamir_connect::common::wire::RotationInProgressWire>,
     #[serde(default)]
     kdf_upgrade_required: Option<bool>,
+    #[serde(default)]
+    dictionaries: Vec<shamir_connect::common::wire::RepoDictionarySnapshot>,
 }
 async fn write_frame<W: AsyncWrite + Unpin>(writer: &mut W, payload: &[u8]) -> std::io::Result<()> {
     let len = u32::try_from(payload.len())
@@ -207,6 +209,7 @@ pub async fn v2_scram_exchange<S>(
         auth_ok.server_query_version,
         &auth_ok.rotation_in_progress,
         auth_ok.kdf_upgrade_required,
+        &auth_ok.dictionaries,
     );
     let server_signature: [u8; 32] = auth_ok
         .server_signature

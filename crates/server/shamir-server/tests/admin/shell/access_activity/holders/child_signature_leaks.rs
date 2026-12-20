@@ -65,6 +65,8 @@ struct AuthOkWire {
     _rotation_in_progress: Option<shamir_connect::common::wire::RotationInProgressWire>,
     #[serde(default)]
     _kdf_upgrade_required: Option<bool>,
+    #[serde(default)]
+    _dictionaries: Vec<shamir_connect::common::wire::RepoDictionarySnapshot>,
 }
 
 /// Real IPC server + one shell child; the relay's positive tag witness ensures

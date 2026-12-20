@@ -381,11 +381,11 @@ fn decode_auth_ok(bytes: &[u8]) -> Result<(ServerAuthOk, Vec<u8>), String> {
     let resumption_ticket = c.read_bin()?;
     let _resumption_expires_at_ns = c.read_uint()?;
     let _server_query_version = c.read_uint()? as u8;
-    // Optional rotation / KDF-upgrade hints (never present on a fresh
-    // non-rotating session); the handshake verify treats their absence
-    // as "no hints".
-    for _ in 8..fields.min(10) {
-        c.skip_value()?;
+    // Optional rotation / KDF-upgrade hints and the `dictionaries` tail
+    // member (field-id-dictionary-delivery §1: the wire frame is a fixed
+    // 11-slot positional array; every slot past 8 is skipped whole).
+    for _ in 8..fields {
+        c.skip_value(SKIP_DEPTH_FLOOR)?;
     }
     c.expect_end()?;
     Ok((
@@ -402,6 +402,19 @@ fn decode_auth_ok(bytes: &[u8]) -> Result<(ServerAuthOk, Vec<u8>), String> {
         },
         resumption_ticket,
     ))
+}
+
+/// Depth floor handed to [`Cursor::skip_value`] when draining `auth_ok`
+/// tail slots. Generous enough for the deepest frame the server can
+/// emit (snapshot maps × entry pairs); the walker still refuses
+/// runaway nesting.
+const SKIP_DEPTH_FLOOR: usize = 16;
+
+/// Decode-point wrapper for the raw walker unit test in
+/// `wire_matrix::walker`: parses a full `auth_ok` frame end-to-end
+/// (empty tail allowed, nothing trailing).
+pub(crate) fn decode_auth_ok_frame(bytes: &[u8]) -> Result<(), String> {
+    decode_auth_ok(bytes).map(|_| ())
 }
 
 /// `wire_decode`-shaped reply: the named `{rid, res}` envelope produced
@@ -685,10 +698,23 @@ impl<'a> Cursor<'a> {
         }
     }
 
-    fn skip_value(&mut self) -> Result<(), String> {
+    fn skip_value(&mut self, depth: usize) -> Result<(), String> {
+        if depth == 0 {
+            return Err("msgpack skip depth bound exceeded".to_string());
+        }
         let b = self.byte()?;
         match b {
             0x00..=0x7f | 0xe0..=0xff | 0xc0 | 0xc2 | 0xc3 => Ok(()),
+            // float 32 / float 64
+            0xca | 0xcb => {
+                self.take(if b == 0xca { 4 } else { 8 })?;
+                Ok(())
+            }
+            // uint 8/16/32/64 and int 8/16/32/64: 1 << (marker & 3) bytes
+            0xcc..=0xcf | 0xd0..=0xd3 => {
+                self.take(1 << (b & 0x03))?;
+                Ok(())
+            }
             0xa0..=0xbf | 0xd9 | 0xda | 0xdb | 0xc4 | 0xc5 | 0xc6 => {
                 let len = match b {
                     0xa0..=0xbf => (b & 0x1f) as usize,
@@ -701,13 +727,53 @@ impl<'a> Cursor<'a> {
                 self.take(len)?;
                 Ok(())
             }
+            // fixext 1/2/4/8/16 and ext 8/16/32: type byte + payload
+            0xd4..=0xd8 | 0xc7 | 0xc8 | 0xc9 => {
+                let len = match b {
+                    0xd4 => 1,
+                    0xd5 => 2,
+                    0xd6 => 4,
+                    0xd7 => 8,
+                    0xd8 => 16,
+                    0xc7 => u32::from(self.byte()?) as usize,
+                    0xc8 => u16::from_be_bytes(self.take(2)?.try_into().unwrap()) as usize,
+                    _ => u32::from_be_bytes(self.take(4)?.try_into().unwrap()) as usize,
+                };
+                self.byte()?;
+                self.take(len)?;
+                Ok(())
+            }
             0x90..=0x9f => {
                 for _ in 0..(b & 0x0f) {
-                    self.skip_value()?;
+                    self.skip_value(depth - 1)?;
                 }
                 Ok(())
             }
-            0xdc..=0xdf => Err(format!("wide container 0x{b:02x} not expected")),
+            0xdc | 0xdd => {
+                let len = if b == 0xdc {
+                    u16::from_be_bytes(self.take(2)?.try_into().unwrap()) as usize
+                } else {
+                    u32::from_be_bytes(self.take(4)?.try_into().unwrap()) as usize
+                };
+                for _ in 0..len {
+                    self.skip_value(depth - 1)?;
+                }
+                Ok(())
+            }
+            // fixmap / map16 / map32 — the `RepoDictionarySnapshot`
+            // dictionaries tail arrives as a list of 6-entry fixmaps.
+            0x80..=0x8f | 0xde | 0xdf => {
+                let len = match b {
+                    0x80..=0x8f => (b & 0x0f) as usize,
+                    0xde => u16::from_be_bytes(self.take(2)?.try_into().unwrap()) as usize,
+                    _ => u32::from_be_bytes(self.take(4)?.try_into().unwrap()) as usize,
+                };
+                for _ in 0..len {
+                    self.skip_value(depth - 1)?; // key
+                    self.skip_value(depth - 1)?; // value
+                }
+                Ok(())
+            }
             _ => Err(format!("unsupported msgpack byte 0x{b:02x}")),
         }
     }
