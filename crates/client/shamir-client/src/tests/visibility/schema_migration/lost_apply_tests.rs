@@ -295,8 +295,11 @@ async fn rust_migration_resolver_reports_in_doubt_with_reason_for_matching_in_fl
             operation_index: Some(1),
             // The numeric wire carries the journal evidence as the typed
             // INTERNAL fault marker (the server's encoder); the client
-            // renders the stable §15 code label.
-            reason: Some(String::from("internal")),
+            // renders it through the shared §15 prose renderer as the
+            // `code:message` pair.
+            reason: Some(String::from(
+                "internal:an internal server error occurred (internal)",
+            )),
             journal_status: "in_doubt".into(),
             fence_generation: 3,
         },

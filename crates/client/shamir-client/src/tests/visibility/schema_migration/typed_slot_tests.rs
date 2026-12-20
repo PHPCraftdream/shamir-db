@@ -144,7 +144,9 @@ async fn numeric_status_reads_the_typed_record_with_in_doubt_evidence() {
     let flight = status.in_flight.expect("in-flight entry is kept");
     assert_eq!(
         flight.in_doubt_reason.as_deref(),
-        Some("dictionary_mismatch"),
+        Some(
+            "dictionary_mismatch:the wire dictionary does not match the server's (dictionary_mismatch)"
+        ),
         "the typed fault renders through the shared §15 prose renderer"
     );
     assert_eq!(flight.operation_index, Some(2));
@@ -240,9 +242,10 @@ async fn numeric_status_refuses_a_wrong_typed_reply_id() {
 /// ADVERSARIAL (FK1 row 7): the server answers with a PERFECT typed status
 /// record — but at the WRONG op slot (one past the slot the client's builder
 /// assigned to the single-op batch), leaving the assigned slot empty. The
-/// client must look the result up by the exact assigned slot and refuse the
-/// misplaced record — never accept it by position or by empty-response
-/// leniency.
+/// dial-level op-slot check is the fail-closed first line of defence (§A.7:
+/// results are keyed by op slot; unknown/out-of-scope slots fail) and refuses
+/// the reply by naming the out-of-scope slot; the record is never accepted
+/// by position or by empty-response leniency.
 #[tokio::test]
 async fn numeric_status_refuses_a_result_at_a_wrong_op_slot() {
     let (client_to_server, server_reader) = tokio::io::duplex(64 * 1024);
@@ -272,10 +275,14 @@ async fn numeric_status_refuses_a_result_at_a_wrong_op_slot() {
     let error = drain(client.status(DB, status_result(None).target, &set))
         .await
         .expect_err("a result at the wrong op slot must be refused");
-    let expected = "result for op slot 0 (application_schema_status)";
-    assert!(
-        error.to_string().contains(expected),
-        "refusal must name the assigned op slot exactly, got {error}"
-    );
+    match error {
+        crate::MigrationError::Client(crate::error::ClientError::Protocol(message)) => {
+            assert_eq!(
+                message,
+                "numeric dial: the reply results carry an unexpected operation slot 1 but the request has 1 operations"
+            );
+        }
+        other => panic!("expected MigrationError::Client(Protocol), got {other}"),
+    }
     drain(peer).await.expect("peer task");
 }

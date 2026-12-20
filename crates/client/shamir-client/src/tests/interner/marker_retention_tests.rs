@@ -375,10 +375,13 @@ async fn rv_client_6f13e5aa_expr_marker_stays_executable() {
         panic!("expected a map record, got {decoded:?}")
     };
     match fields.get(&FieldId::new(2).unwrap()) {
-        Some(DVal::Executable(FilterValue::Expr { expr })) => {
-            assert_eq!(expr.args.len(), 2, "expr operand list survives the wire");
-        }
-        other => panic!("$expr marker must stay an executable operand node, got {other:?}"),
+        Some(DVal::Array(items)) => match items.as_slice() {
+            [DVal::Executable(FilterValue::Expr { expr })] => {
+                assert_eq!(expr.args.len(), 2, "expr operand list survives the wire");
+            }
+            other => panic!("$expr marker must stay an executable operand node, got {other:?}"),
+        },
+        other => panic!("expected the list wrapper, got {other:?}"),
     }
 }
 
@@ -591,7 +594,7 @@ async fn unknown_field_spelling_is_a_typed_build_refusal() {
 /// the test now guards that the ref-bearing batch still lowers intact.)
 #[tokio::test]
 async fn rv_client_1c94bb52_refbearing_batch_is_sent_executable() {
-    let harness = harness(&[("sku", 1)]).await;
+    let harness = harness(&[("sku", 1), ("pick", 2)]).await;
     let fm = harness.client.interner_cache().get_or_create(DB, REPO);
     let scope = DictScope(Arc::clone(&fm));
 

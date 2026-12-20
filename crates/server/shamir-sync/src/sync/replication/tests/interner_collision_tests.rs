@@ -187,8 +187,8 @@ async fn separate_table_index_occupies_ids_but_named_select_converges() {
         .try_query(
             "read",
             Query::with_repo("main", "items")
-                .select(["label", "v"])
-                .with_scope(read_resolver),
+                .with_scope(read_resolver)
+                .select(["label", "v"]),
         )
         .expect("read query lowers through the dictionary scope");
     let response = follower

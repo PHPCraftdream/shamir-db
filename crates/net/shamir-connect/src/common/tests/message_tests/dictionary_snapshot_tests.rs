@@ -2,8 +2,8 @@
 //! and hostile/short/oversize payloads with member-id decode errors
 //! (field-id-dictionary-delivery §1).
 
+use crate::common::msgpack_extent;
 use crate::common::wire::{dictionary_caps, RepoDictionarySnapshot};
-use rmp_serde::from_slice;
 
 /// Opaque 16-byte dictionary incarnation token used across the tests.
 const INC: [u8; 16] = [
@@ -30,7 +30,7 @@ fn snapshot_round_trips_in_both_completeness_modes() {
     for complete in [true, false] {
         let value = snapshot(complete);
         let bytes = rmp_serde::to_vec(&value).expect("numeric encode");
-        let decoded: RepoDictionarySnapshot = from_slice(&bytes).expect("numeric decode");
+        let decoded = RepoDictionarySnapshot::from_msgpack(&bytes).expect("numeric decode");
         assert_eq!(decoded, value);
     }
 }
@@ -40,13 +40,18 @@ fn complete_snapshot_pins_exact_wire_bytes() {
     let bytes = rmp_serde::to_vec(&snapshot(true)).expect("numeric encode");
     // {0:"db", 1:"main", 2:BIN16(Inc), 3:2, 4:true,
     //  5:[[1,"address"],[2,"city"]]}
+    // Layout: 86 fixmap(6); 00 a2 "db"; 01 a4 "main"; 02 c4 10 <16-byte
+    // Inc> (bin8 header is the shortest binary form for 16 bytes);
+    // 03 02 (watermark 2, positive fixint); 04 c3 (true); 05 92
+    // (fixarray(2)) then the two fixarray(2) entries 92 01 a7 "address"
+    // and 92 02 a4 "city".
     let mut expected = vec![
         0x86, 0x00, 0xa2, b'd', b'b', 0x01, 0xa4, b'm', b'a', b'i', b'n', 0x02, 0xc4, 0x10,
     ];
     expected.extend_from_slice(&INC);
     expected.extend_from_slice(&[
-        0x03, 0x02, 0x04, 0xc3, 0x05, 0x92, 0x01, 0xa7, b'a', b'd', b'd', b'r', b'e', b's', b's',
-        0x02, 0xa4, b'c', b'i', b't', b'y',
+        0x03, 0x02, 0x04, 0xc3, 0x05, 0x92, 0x92, 0x01, 0xa7, b'a', b'd', b'd', b'r', b'e', b's',
+        b's', 0x92, 0x02, 0xa4, b'c', b'i', b't', b'y',
     ]);
     assert_eq!(bytes, expected, "exact complete-snapshot wire bytes");
 }
@@ -57,7 +62,7 @@ fn incomplete_snapshot_carries_no_entries() {
     let bytes = rmp_serde::to_vec(&value).expect("numeric encode");
     // member 5 is an empty array
     assert!(bytes.ends_with(&[0xc2, 0x05, 0x90]), "member 4:false, 5:[]");
-    let decoded: RepoDictionarySnapshot = from_slice(&bytes).expect("numeric decode");
+    let decoded = RepoDictionarySnapshot::from_msgpack(&bytes).expect("numeric decode");
     assert!(!decoded.complete);
     assert!(decoded.entries.is_empty());
     assert_eq!(decoded.watermark, 2);
@@ -114,7 +119,7 @@ fn decode_refuses_hostile_members_with_member_errors() {
         ("duplicate member", duplicate_member),
         ("descending ids", descending),
     ] {
-        let error = from_slice::<RepoDictionarySnapshot>(&bytes).unwrap_err();
+        let error = RepoDictionarySnapshot::from_msgpack(&bytes).unwrap_err();
         let message = error.to_string();
         assert!(
             message.contains("member"),
@@ -159,7 +164,7 @@ fn decode_refuses_missing_members_and_bad_entries() {
         ("empty name", empty_name),
     ] {
         assert!(
-            from_slice::<RepoDictionarySnapshot>(&bytes).is_err(),
+            RepoDictionarySnapshot::from_msgpack(&bytes).is_err(),
             "{label}: decode must be refused"
         );
     }
@@ -179,11 +184,23 @@ fn encode_refuses_incomplete_snapshot_with_entries_and_cap_overflow() {
 #[test]
 fn snapshot_serde_impls_reject_hostile_trailing_bytes_and_bare_scalars() {
     let complete = rmp_serde::to_vec(&snapshot(true)).expect("encode");
+    assert_eq!(
+        RepoDictionarySnapshot::from_msgpack(&complete).expect("strict decode"),
+        snapshot(true)
+    );
     let mut trailing = complete.clone();
     trailing.push(0xff);
-    assert!(from_slice::<RepoDictionarySnapshot>(&trailing).is_err());
+    assert!(RepoDictionarySnapshot::from_msgpack(&trailing).is_err());
+    let mut trailing_value = complete.clone();
+    trailing_value.extend_from_slice(&complete);
+    assert!(RepoDictionarySnapshot::from_msgpack(&trailing_value).is_err());
+    let truncated = &complete[..complete.len() - 1];
+    assert!(RepoDictionarySnapshot::from_msgpack(truncated).is_err());
     let bare_scalar = [0xc0u8];
-    assert!(from_slice::<RepoDictionarySnapshot>(&bare_scalar).is_err());
+    assert!(RepoDictionarySnapshot::from_msgpack(&bare_scalar).is_err());
     let positional = [0x90u8];
-    assert!(from_slice::<RepoDictionarySnapshot>(&positional).is_err());
+    assert!(RepoDictionarySnapshot::from_msgpack(&positional).is_err());
+    let mut over_deep = vec![0x91u8; msgpack_extent::DEFAULT_MAX_DEPTH + 2];
+    over_deep.push(0x90);
+    assert!(RepoDictionarySnapshot::from_msgpack(&over_deep).is_err());
 }

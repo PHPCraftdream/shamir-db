@@ -27,7 +27,6 @@ pub use session::{
 
 #[cfg(test)]
 pub(crate) use api::encode_named_into;
-pub(crate) use api::should_advertise_interner_epochs;
 #[cfg(test)]
 pub(crate) use api::{decode_db_response, encode_request_into};
 #[cfg(test)]

@@ -71,8 +71,12 @@ fn changes_since_cursor_survives_the_wire_losslessly() {
 }
 
 fn payload(response: &ChangesSinceResponse) -> QueryValue {
-    let bytes = wire_encode(response).unwrap();
-    wire_decode(&bytes).unwrap()
+    // A Direct carrier is the legacy named payload shape: build it through
+    // the named MessagePack path so its struct fields stay string-keyed
+    // (the typed numeric codec emits numeric struct member ids that the
+    // generic QueryValue decode refuses).
+    let bytes = rmp_serde::to_vec_named(response).unwrap();
+    rmp_serde::from_slice(&bytes).unwrap()
 }
 
 fn typed_batch_response(typed: &ChangesSinceResponse) -> shamir_query_types::batch::BatchResponse {
@@ -214,10 +218,16 @@ fn fail_closed_bounded_rejections_map_to_their_typed_variants() {
         shamir_query_types::wire::WireFaultCode::AccessDenied,
         shamir_query_types::wire::WireFaultCode::Internal,
     ] {
-        let expected = match fault_code {
-            shamir_query_types::wire::WireFaultCode::Validation => "validation",
-            shamir_query_types::wire::WireFaultCode::AccessDenied => "access_denied",
-            _ => "internal",
+        let (expected, expected_message) = match fault_code {
+            shamir_query_types::wire::WireFaultCode::Validation => (
+                "validation",
+                "a limit, timeout or validation rule refused the request (validation)",
+            ),
+            shamir_query_types::wire::WireFaultCode::AccessDenied => (
+                "access_denied",
+                "the caller is not allowed to perform this operation (access_denied)",
+            ),
+            _ => ("internal", "an internal server error occurred (internal)"),
         };
         let mapped = crate::visibility::map_response(DbResponse::Error {
             fault: Box::new(shamir_query_types::wire::WireFault::code(fault_code)),
@@ -225,7 +235,7 @@ fn fail_closed_bounded_rejections_map_to_their_typed_variants() {
         match mapped {
             Err(ClientError::Db { code, message }) => {
                 assert_eq!(code, expected);
-                assert_eq!(message, "");
+                assert_eq!(message, expected_message);
             }
             other => panic!("unexpected mapping for {expected}: {other:?}"),
         }
