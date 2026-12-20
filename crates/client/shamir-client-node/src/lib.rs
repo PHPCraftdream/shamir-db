@@ -243,6 +243,13 @@ fn fault_code(code: &str) -> Option<WireFaultCode> {
         "unbound_param" => WireFaultCode::UnboundParam,
         "tx_expired" => WireFaultCode::TxExpired,
         "skip_aborted" => WireFaultCode::SkipAborted,
+        "as_of_future_version" => WireFaultCode::AsOfFutureVersion,
+        "as_of_reopen_required" => WireFaultCode::AsOfReopenRequired,
+        "visibility_future_version" => WireFaultCode::VisibilityFutureVersion,
+        "visibility_wait_invalid" => WireFaultCode::VisibilityWaitInvalid,
+        "write_committed_visibility_pending" => WireFaultCode::WriteCommittedVisibilityPending,
+        "resync_required" => WireFaultCode::ResyncRequired,
+        "as_of_visibility_timeout" => WireFaultCode::AsOfVisibilityTimeout,
         _ => return None,
     })
 }

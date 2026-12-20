@@ -38,6 +38,13 @@ pub enum WireFaultCode {
     UnboundParam = 24,
     TxExpired = 25,
     SkipAborted = 26,
+    AsOfFutureVersion = 27,
+    AsOfReopenRequired = 28,
+    VisibilityFutureVersion = 29,
+    VisibilityWaitInvalid = 30,
+    WriteCommittedVisibilityPending = 31,
+    ResyncRequired = 32,
+    AsOfVisibilityTimeout = 33,
 }
 
 impl WireFaultCode {
@@ -71,6 +78,13 @@ impl WireFaultCode {
             24 => Some(Self::UnboundParam),
             25 => Some(Self::TxExpired),
             26 => Some(Self::SkipAborted),
+            27 => Some(Self::AsOfFutureVersion),
+            28 => Some(Self::AsOfReopenRequired),
+            29 => Some(Self::VisibilityFutureVersion),
+            30 => Some(Self::VisibilityWaitInvalid),
+            31 => Some(Self::WriteCommittedVisibilityPending),
+            32 => Some(Self::ResyncRequired),
+            33 => Some(Self::AsOfVisibilityTimeout),
             _ => None,
         }
     }
@@ -105,6 +119,13 @@ impl WireFaultCode {
             Self::UnboundParam => "unbound_param",
             Self::TxExpired => "tx_expired",
             Self::SkipAborted => "skip_aborted",
+            Self::AsOfFutureVersion => "as_of_future_version",
+            Self::AsOfReopenRequired => "as_of_reopen_required",
+            Self::VisibilityFutureVersion => "visibility_future_version",
+            Self::VisibilityWaitInvalid => "visibility_wait_invalid",
+            Self::WriteCommittedVisibilityPending => "write_committed_visibility_pending",
+            Self::ResyncRequired => "resync_required",
+            Self::AsOfVisibilityTimeout => "as_of_visibility_timeout",
         }
     }
 }
@@ -120,7 +141,7 @@ impl<'de> Deserialize<'de> for WireFaultCode {
         impl<'de> Visitor<'de> for V {
             type Value = WireFaultCode;
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("fault code 0..=26")
+                f.write_str("fault code 0..=33")
             }
             fn visit_u64<E: de::Error>(self, n: u64) -> Result<Self::Value, E> {
                 match n {
@@ -151,6 +172,13 @@ impl<'de> Deserialize<'de> for WireFaultCode {
                     24 => Ok(WireFaultCode::UnboundParam),
                     25 => Ok(WireFaultCode::TxExpired),
                     26 => Ok(WireFaultCode::SkipAborted),
+                    27 => Ok(WireFaultCode::AsOfFutureVersion),
+                    28 => Ok(WireFaultCode::AsOfReopenRequired),
+                    29 => Ok(WireFaultCode::VisibilityFutureVersion),
+                    30 => Ok(WireFaultCode::VisibilityWaitInvalid),
+                    31 => Ok(WireFaultCode::WriteCommittedVisibilityPending),
+                    32 => Ok(WireFaultCode::ResyncRequired),
+                    33 => Ok(WireFaultCode::AsOfVisibilityTimeout),
                     _ => Err(E::custom("unknown fault code")),
                 }
             }

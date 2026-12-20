@@ -155,3 +155,94 @@ fn render_fault_lists_every_present_member() {
         );
     }
 }
+
+/// Table pinning number <-> label <-> rendered public variant for ALL
+/// codes, including the new visibility family (FK1 §15: stable one-to-one
+/// mapping; never renumber).
+#[test]
+fn fault_code_table_pins_numbers_labels_and_rendering() {
+    const TABLE: &[(u64, &str, WireFaultCode)] = &[
+        (0, "invalid_request", WireFaultCode::InvalidRequest),
+        (1, "unknown_field_id", WireFaultCode::UnknownFieldId),
+        (2, "dictionary_mismatch", WireFaultCode::DictionaryMismatch),
+        (3, "access_denied", WireFaultCode::AccessDenied),
+        (
+            4,
+            "interner_quota_exceeded",
+            WireFaultCode::InternerQuotaExceeded,
+        ),
+        (5, "bad_slot", WireFaultCode::BadSlot),
+        (6, "validation", WireFaultCode::Validation),
+        (7, "unique_violation", WireFaultCode::UniqueViolation),
+        (8, "fk_violation", WireFaultCode::FkViolation),
+        (
+            9,
+            "unsupported_operation",
+            WireFaultCode::UnsupportedOperation,
+        ),
+        (10, "internal", WireFaultCode::Internal),
+        (11, "conflicting_binding", WireFaultCode::ConflictingBinding),
+        (12, "missing_binding", WireFaultCode::MissingBinding),
+        (13, "ambiguous_output", WireFaultCode::AmbiguousOutput),
+        (14, "wal_durability", WireFaultCode::WalDurability),
+        (15, "tx_conflict", WireFaultCode::TxConflict),
+        (16, "version_conflict", WireFaultCode::VersionConflict),
+        (17, "wal_requires_reopen", WireFaultCode::WalRequiresReopen),
+        (18, "wal_outcome_unknown", WireFaultCode::WalOutcomeUnknown),
+        (
+            19,
+            "wal_retention_exceeded",
+            WireFaultCode::WalRetentionExceeded,
+        ),
+        (
+            20,
+            "commit_admission_refused",
+            WireFaultCode::CommitAdmissionRefused,
+        ),
+        (21, "cancelled", WireFaultCode::Cancelled),
+        (22, "table_migrating", WireFaultCode::MigrationFrozen),
+        (
+            23,
+            "call_in_tx_not_supported",
+            WireFaultCode::CallInTxNotSupported,
+        ),
+        (24, "unbound_param", WireFaultCode::UnboundParam),
+        (25, "tx_expired", WireFaultCode::TxExpired),
+        (26, "skip_aborted", WireFaultCode::SkipAborted),
+        (27, "as_of_future_version", WireFaultCode::AsOfFutureVersion),
+        (
+            28,
+            "as_of_reopen_required",
+            WireFaultCode::AsOfReopenRequired,
+        ),
+        (
+            29,
+            "visibility_future_version",
+            WireFaultCode::VisibilityFutureVersion,
+        ),
+        (
+            30,
+            "visibility_wait_invalid",
+            WireFaultCode::VisibilityWaitInvalid,
+        ),
+        (
+            31,
+            "write_committed_visibility_pending",
+            WireFaultCode::WriteCommittedVisibilityPending,
+        ),
+        (32, "resync_required", WireFaultCode::ResyncRequired),
+        (
+            33,
+            "as_of_visibility_timeout",
+            WireFaultCode::AsOfVisibilityTimeout,
+        ),
+    ];
+    for &(n, label, variant) in TABLE {
+        assert_eq!(variant as u64, n, "code {label}");
+        let fault = WireFault::code(variant);
+        let (code, message) = crate::error::render_fault(&fault);
+        assert_eq!(code, label);
+        assert!(message.contains(label), "{message:?} must name {label}");
+        assert!(!message.is_empty());
+    }
+}

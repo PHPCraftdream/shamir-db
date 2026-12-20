@@ -149,6 +149,19 @@ fn code_words(code: WireFaultCode) -> &'static str {
         WireFaultCode::UnboundParam => "a parameter was used without a bound value",
         WireFaultCode::TxExpired => "the transaction expired",
         WireFaultCode::SkipAborted => "a conditional skip aborted the operation",
+        WireFaultCode::AsOfFutureVersion => {
+            "the requested as-of version is ahead of the repository's history"
+        }
+        WireFaultCode::AsOfReopenRequired => "the as-of read requires reopening the repository",
+        WireFaultCode::VisibilityFutureVersion => {
+            "the visibility target version is ahead of the commit history"
+        }
+        WireFaultCode::VisibilityWaitInvalid => "the visibility wait request was invalid",
+        WireFaultCode::WriteCommittedVisibilityPending => {
+            "the write committed; visibility is still pending and the write must never be resent"
+        }
+        WireFaultCode::ResyncRequired => "the repository is quarantined and requires a resync",
+        WireFaultCode::AsOfVisibilityTimeout => "the bounded as-of visibility wait timed out",
     }
 }
 
