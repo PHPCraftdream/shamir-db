@@ -92,18 +92,30 @@ impl RequestLowerer {
     }
 
     // OWNER QUESTION #2327 STILL OPEN: this function is the only place a
-    // guest request can mint new field ids. To flip to fail-closed, return
-    // the `Execution` error here WITHOUT calling `touch_fields`.
-    // Recommendation: keep allowing (the gateway itself still enforces
-    // principal permissions, as `host_db_touch_fields` does).
-    /// Mint an id for a spelling the snapshot does not carry yet, via the
-    /// gateway's `touch_fields`; sparse merge, no watermark change.
-    async fn resolve_field(&mut self, name: &str) -> Result<FieldId, DbGatewayError> {
-        if let Ok(id) = self.dictionary.field(name) {
-            return Ok(id);
+    // guest request can mint new field ids. Flip to fail-closed by
+    // returning the refusal here WITHOUT calling `touch_fields`.
+    // Recommendation: keep allowing (the gateway itself enforces principal
+    // permissions and quota, as `host_db_touch_fields` does).
+    /// Mint ids for every spelling the snapshot does not carry yet in one
+    /// `touch_fields` call; sparse merge, no watermark change.
+    async fn resolve_fields(&mut self, names: &BTreeSet<String>) -> Result<(), DbGatewayError> {
+        let missing: Vec<String> = names
+            .iter()
+            .filter(|name| self.dictionary.field(name).is_err())
+            .cloned()
+            .collect();
+        if missing.is_empty() {
+            return Ok(());
         }
-        let blob = QueryValue::List(vec![QueryValue::Str(name.to_owned())]).to_bytes();
-        let payload = self.gateway.touch_fields(&self.repo, &blob).await?;
+        let blob = QueryValue::List(
+            missing
+                .iter()
+                .map(|name| QueryValue::Str(name.clone()))
+                .collect(),
+        )
+        .to_bytes()
+        .map_err(|e| DbGatewayError::Execution(format!("field touch names encode error: {e}")))?;
+        let payload = self.gateway.touch_fields(&self.repo, blob.as_ref()).await?;
         let snapshot =
             shamir_query_builder::write::dict::DictionarySnapshot::decode(&self.repo, &payload)
                 .map_err(|e| {
@@ -119,9 +131,14 @@ impl RequestLowerer {
                 })?;
             }
         }
-        self.dictionary.field(name).map_err(|_| {
-            DbGatewayError::Execution(format!("field registration refused for {name:?}"))
-        })
+        for name in &missing {
+            if self.dictionary.field(name).is_err() {
+                return Err(DbGatewayError::Execution(format!(
+                    "field registration refused for {name:?}"
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// Mint every field spelling the request uses, then build the numeric
@@ -134,9 +151,7 @@ impl RequestLowerer {
         for entry in &named.entries {
             collect_entry_names(entry, &mut names);
         }
-        for name in names {
-            self.resolve_field(&name).await?;
-        }
+        self.resolve_fields(&names).await?;
 
         // Op slots are assigned in declaration order; pre-compute the
         // alias → slot map so forward `$query` references resolve.

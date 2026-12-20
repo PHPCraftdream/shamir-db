@@ -145,32 +145,99 @@ impl FacadeDbGateway {
             .ok_or_else(|| format!("Repository '{}.{}' not found", self.db_name, repo))
     }
 
-    /// Build a [`FieldResolver`] scope for the given textual spellings by
-    /// looking them up in the repo's published dictionary (the repo
-    /// interner). Lookup-only: an unknown spelling is a refusal — the
-    /// gateway never mints field ids on guest-supplied names.
+    /// Build a [`FieldResolver`] scope for the given textual spellings from
+    /// the repo's published dictionary (the repo interner). A spelling not
+    /// yet in the dictionary is registered through the same touch path,
+    /// quotas and durability ordinary clients use (FK1 §B.4/B.5; owner
+    /// question #2327: request inputs may mint) — `register_missing_spellings`
+    /// is the single flip point for forbidding guest registration. A
+    /// read-only actor is refused the registration (the touch path checks
+    /// Write on the repo), never silently served.
     async fn field_resolver(
         &self,
         repo: &str,
         fields: &[String],
-    ) -> Result<Rc<dyn FieldResolver>, String> {
-        let repo_instance = self.repo_instance(repo).await?;
-        let mgr = repo_instance
-            .repo_interner()
-            .await
-            .map_err(|e| e.to_string())?;
-        let interner = mgr.get().await.map_err(|e| e.to_string())?;
+    ) -> Result<Rc<dyn FieldResolver>, DbGatewayError> {
         let mut dict = LocalFieldDictionary::new();
+        let mut missing: Vec<String> = Vec::new();
+        {
+            let instance = self
+                .repo_instance(repo)
+                .await
+                .map_err(DbGatewayError::Execution)?;
+            let mgr = instance
+                .repo_interner()
+                .await
+                .map_err(|e| DbGatewayError::Execution(e.to_string()))?;
+            let interner = mgr
+                .get()
+                .await
+                .map_err(|e| DbGatewayError::Execution(e.to_string()))?;
+            for field in fields {
+                match interner.get_ind(field.as_str()) {
+                    Some(key) => {
+                        let id = FieldId::new(key.id()).ok_or_else(|| {
+                            DbGatewayError::Execution(format!("interned id for {field:?} is zero"))
+                        })?;
+                        dict.touch(field, id).map_err(|e| {
+                            DbGatewayError::Execution(format!(
+                                "field dictionary touch failed for {field:?}: {e}"
+                            ))
+                        })?;
+                    }
+                    None => missing.push(field.clone()),
+                }
+            }
+        }
+        if !missing.is_empty() {
+            for (id, name) in self.register_missing_spellings(repo, &missing).await? {
+                let id = FieldId::new(id).ok_or_else(|| {
+                    DbGatewayError::Execution(format!("interned id for {name:?} is zero"))
+                })?;
+                dict.touch(&name, id).map_err(|e| {
+                    DbGatewayError::Execution(format!(
+                        "field dictionary touch failed for {name:?}: {e}"
+                    ))
+                })?;
+            }
+        }
         for field in fields {
-            let key = interner
-                .get_ind(field)
-                .ok_or_else(|| format!("unknown field spelling {field:?}"))?;
-            let id = FieldId::new(key.id())
-                .ok_or_else(|| format!("interned id for {field:?} is zero"))?;
-            dict.touch(field, id)
-                .map_err(|e| format!("field dictionary touch failed for {field:?}: {e}"))?;
+            if dict.field(field.as_str()).is_err() {
+                return Err(DbGatewayError::Execution(format!(
+                    "unknown field spelling {field:?}"
+                )));
+            }
         }
         Ok(Rc::new(dict))
+    }
+
+    // OWNER QUESTION #2327 STILL OPEN: this is the only place a direct
+    // intrinsic (`db_get`/`db_query` filter) can mint new field ids. Flip
+    // to fail-closed by returning the refusal here WITHOUT calling
+    // `touch_fields_payload`. Recommendation: keep allowing (the touch
+    // path enforces Write on the repo, registration limits and quota).
+    /// Register the missing request spellings through the ordinary touch
+    /// path and return the `(id, name)` pairs it assigned.
+    async fn register_missing_spellings(
+        &self,
+        repo: &str,
+        missing: &[String],
+    ) -> Result<Vec<(u64, String)>, DbGatewayError> {
+        let blob = QueryValue::List(
+            missing
+                .iter()
+                .map(|name| QueryValue::Str(name.clone()))
+                .collect(),
+        )
+        .to_bytes()
+        .map_err(|e| DbGatewayError::Execution(format!("field touch names encode error: {e}")))?;
+        let payload = self.touch_fields_payload(repo, blob.as_ref()).await?;
+        let snapshot = DictionarySnapshot::decode(repo, &payload).map_err(|e| {
+            DbGatewayError::Execution(format!(
+                "field touch reply for repo {repo:?} failed to decode: {e}"
+            ))
+        })?;
+        Ok(snapshot.pairs)
     }
 
     /// One record's id-keyed storage MessagePack BIN for a guest insert
@@ -673,8 +740,7 @@ impl DbGateway for FacadeDbGateway {
         let filter = {
             let scope = self
                 .field_resolver(repo, &Self::filter_fields(&key))
-                .await
-                .map_err(DbGatewayError::Execution)?;
+                .await?;
             Self::key_to_filter(&scope, &key).map_err(DbGatewayError::Execution)?
         };
         let query = Self::read_query(repo, table, filter).map_err(DbGatewayError::Execution)?;
@@ -688,16 +754,12 @@ impl DbGateway for FacadeDbGateway {
             .await
             .map_err(classify_batch_error)?;
         let names = self.reply_names(repo).await?;
-        Ok(
-            match response
-                .results
-                .get(&OpSlot(0))
-                .and_then(|r| r.records.first())
-            {
-                Some(record) => Some(Self::named_reply_row(record, &names)?),
-                None => None,
-            },
-        )
+        Ok(response
+            .results
+            .get(&OpSlot(0))
+            .and_then(|r| r.records.first())
+            .map(|record| Self::named_reply_row(record, &names))
+            .transpose()?)
     }
 
     async fn insert(
@@ -753,8 +815,7 @@ impl DbGateway for FacadeDbGateway {
                     repo,
                     &filter.as_ref().map(Self::filter_fields).unwrap_or_default(),
                 )
-                .await
-                .map_err(DbGatewayError::Execution)?;
+                .await?;
             filter
                 .as_ref()
                 .map(|key| Self::key_to_filter(&scope, key))

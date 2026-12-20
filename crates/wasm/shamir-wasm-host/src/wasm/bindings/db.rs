@@ -316,7 +316,10 @@ async fn raise_reply(
         root.insert("transaction".to_owned(), raise_transaction(transaction));
     }
 
-    Ok(QueryValue::Map(root).to_bytes())
+    QueryValue::Map(root)
+        .to_bytes()
+        .map(|bytes| bytes.to_vec())
+        .map_err(|e| DbGatewayError::Execution(format!("reply encode error: {e}")))
 }
 
 /// Convert one result's rows to name-keyed values; an unknown response
