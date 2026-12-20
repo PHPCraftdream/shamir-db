@@ -4,7 +4,8 @@ use std::sync::atomic::Ordering;
 
 use shamir_query_builder::write::field_dictionary::LocalFieldDictionary;
 use shamir_query_builder::{select, Query};
-use shamir_query_types::read::FieldId;
+use shamir_query_types::read::{FieldId, OutputSlot, QueryRecord};
+use shamir_query_types::write::DVal;
 use shamir_tx::{IsolationLevel, TxContext};
 use shamir_types::core::interner::TouchInd;
 use shamir_types::types::common::new_map;
@@ -27,7 +28,17 @@ async fn scores(table: &TableManager, query: &ReadQuery, tx: &TxContext) -> Vec<
     let mut values: Vec<_> = result
         .records
         .iter()
-        .map(|record| record.get_value_i64("score").unwrap())
+        .map(|record| match record {
+            QueryRecord::Projection(values, _) => match values.get(&OutputSlot(0)) {
+                Some(DVal::Int(v)) => *v,
+                other => panic!("score output slot must be an integer, got {other:?}"),
+            },
+            QueryRecord::Direct(value) => match value.get("score") {
+                Some(shamir_types::types::value::QueryValue::Int(v)) => *v,
+                other => panic!("score field must be an integer, got {other:?}"),
+            },
+            other => panic!("expected a row carrying the score field, got {other:?}"),
+        })
         .collect();
     // Scan order is not part of the snapshot contract.
     values.sort_unstable();
@@ -63,7 +74,13 @@ async fn observe(
     let context = FilterContext::new(interner, &refs);
     let count = table.read_tx(&count, &context, Some(tx)).await.unwrap();
     assert_eq!(count.records.len(), 1);
-    let count = count.records[0].get_value_i64("count").unwrap();
+    let count = match &count.records[0] {
+        QueryRecord::Projection(values, _) => match values.get(&OutputSlot(0)) {
+            Some(DVal::Int(v)) => *v,
+            other => panic!("count output slot must be an integer, got {other:?}"),
+        },
+        other => panic!("expected a slot-keyed Projection row, got {other:?}"),
+    };
     assert_eq!(usize::try_from(count).unwrap(), rows.len());
     (point, rows, count)
 }

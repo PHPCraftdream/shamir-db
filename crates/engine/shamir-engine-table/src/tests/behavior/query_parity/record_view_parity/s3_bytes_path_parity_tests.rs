@@ -17,7 +17,8 @@ use shamir_engine_query::query::read::{QueryRecord, QueryResult};
 use shamir_funclib::scalar_resolver::ScalarResolver;
 use shamir_query_types::filter::{Filter, FilterValue};
 use shamir_query_types::read::select::Select;
-use shamir_query_types::read::{OrderBy, Pagination, ReadQuery};
+use shamir_query_types::read::{OrderBy, OutputSlot, Pagination, ReadQuery};
+use shamir_query_types::write::DVal;
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::Store;
 use shamir_types::types::common::new_map;
@@ -258,15 +259,16 @@ async fn s3_parity_distinct() {
     // result directly (like the pagination / order_by cases): exactly the
     // 3 distinct cities {LA, NYC, SF}.
     assert_eq!(live.records.len(), 3);
+    let slot = OutputSlot(0);
     let mut cities: Vec<String> = live
         .records
         .iter()
-        .filter_map(|r| {
-            let qv = r.as_value();
-            match &qv["city"] {
-                shamir_types::types::value::QueryValue::Str(s) => Some(s.clone()),
-                _ => None,
-            }
+        .map(|r| match r {
+            QueryRecord::Projection(slots, _) => match slots.get(&slot) {
+                Some(DVal::String(s)) => s.clone(),
+                other => panic!("city at output slot {slot:?} must be a string, got {other:?}"),
+            },
+            other => panic!("expected a slot-keyed Projection row, got {other:?}"),
         })
         .collect();
     cities.sort();
