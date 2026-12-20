@@ -74,11 +74,12 @@ macro_rules! numeric_u8_enum {
                 let tag = <u8 as serde::Deserialize<'de>>::deserialize(deserializer)?;
                 match tag {
                     $( $tag => Ok($ty::$variant), )+
-                    _ => Err(serde::de::Error::custom(concat!(
-                        "unknown ",
+                    _ => Err(crate::wire::codec::entry::context_member_error(
                         stringify!($ty),
-                        " tag"
-                    ))),
+                        u64::from(tag),
+                        None,
+                        concat!("unknown ", stringify!($ty), " tag"),
+                    )),
                 }
             }
         }
@@ -118,21 +119,21 @@ impl<'de> Deserialize<'de> for StrictU8 {
             }
 
             fn visit_u16<E: de::Error>(self, value: u16) -> Result<Self::Value, E> {
-                u8::try_from(value)
-                    .map(StrictU8)
-                    .map_err(|_| E::custom("unsigned marker out of u8 range"))
+                u8::try_from(value).map(StrictU8).map_err(|_| {
+                    E::custom(format!("unsigned member marker {value} out of u8 range"))
+                })
             }
 
             fn visit_u32<E: de::Error>(self, value: u32) -> Result<Self::Value, E> {
-                u8::try_from(value)
-                    .map(StrictU8)
-                    .map_err(|_| E::custom("unsigned marker out of u8 range"))
+                u8::try_from(value).map(StrictU8).map_err(|_| {
+                    E::custom(format!("unsigned member marker {value} out of u8 range"))
+                })
             }
 
             fn visit_u64<E: de::Error>(self, value: u64) -> Result<Self::Value, E> {
-                u8::try_from(value)
-                    .map(StrictU8)
-                    .map_err(|_| E::custom("unsigned marker out of u8 range"))
+                u8::try_from(value).map(StrictU8).map_err(|_| {
+                    E::custom(format!("unsigned member marker {value} out of u8 range"))
+                })
             }
 
             fn visit_i8<E: de::Error>(self, _: i8) -> Result<Self::Value, E> {

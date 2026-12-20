@@ -2,7 +2,7 @@
 //! ids 0 to 4 with the gaps of omitted optionals, and typed rejections.
 
 use crate::batch::{BatchOp, QueryEntry};
-use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode};
+use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode, StrictIdsError};
 
 /// A legacy named ReadQuery `{"from":"x","select":{"items":[{"type":"field",
 /// "path":["address"],"alias":0}],"distinct":false}}`: the item map carries
@@ -48,19 +48,13 @@ fn query_entry_refuses_named_only_nested_read_encoding() {
     let mut legacy_nested = vec![0x82u8, 0x00, 0x81, 0x00];
     legacy_nested.extend_from_slice(READ_NAMED);
     legacy_nested.extend_from_slice(&[0x01, 0xc3]);
-    // The refusal must fire at the NESTED text-key path, not at the outer
-    // numeric envelope: READ_NAMED is a valid legacy named ReadQuery shape
-    // (fixmap3 SelectItem with type/path/alias, lowercase "from"/"select"),
-    // so the only refusal condition on the wire path is its string field
-    // keys — asserted as the exact InvalidIdentifier class, never a generic
-    // Decode.
     let error = wire_decode::<QueryEntry>(&legacy_nested)
         .expect_err("named ReadQuery with a text field path must not decode numerically");
-    // The refusal must fire at the NESTED text-key path — the diagnostic
-    // quotes the nested named key `from` — never at the outer numeric
-    // envelope and never as a generic shape error.
+    // The refusal must fire at the NESTED text-key path, never at the outer
+    // numeric envelope and never as a generic shape error. The class stays
+    // `InvalidIdentifier` and the diagnostic never echoes the attacker text.
     assert!(
-        error.to_string().contains("from"),
+        matches!(error, StrictIdsError::InvalidIdentifier),
         "refusal must come from the nested named text keys, got {error:?}"
     );
     assert!(

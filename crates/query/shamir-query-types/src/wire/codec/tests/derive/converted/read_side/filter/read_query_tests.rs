@@ -205,7 +205,7 @@ fn read_query_typed_refusals_reject_unknown_and_positional_inputs() {
         StrictIdsError::Decode(rmp_serde::decode::Error::Syntax(message)) => {
             assert_eq!(
                 message,
-                "invalid value: integer `10`, expected field index 0 <= i < 10"
+                "ReadQuery member 10 at [10]: invalid value: integer `10`, expected field index 0 <= i < 10"
             );
         }
         other => panic!("{other:?}"),
