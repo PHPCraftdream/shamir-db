@@ -41,20 +41,33 @@ fn scope() -> Rc<dyn crate::dict::FieldResolver> {
 // Function DDL
 // ============================================================================
 
+/// The numeric wire refuses artifact-bearing create-function ops by design
+/// (`docs/dev-artifacts/design/field-id-wire.md`): the production serializer
+/// returns a typed refusal instead of encoding the op. The builder-level
+/// fields are still asserted on the in-memory op.
 #[test]
 fn create_function_from_source_wire() {
     let op = ddl::create_function("my_fn")
         .source("pub fn main() {}")
         .build()
         .unwrap();
-    let f = expect_variant!(roundtrip(&op), CreateFunction);
+    let f = expect_variant!(&op, CreateFunction);
     assert_eq!(f.create_function, "my_fn");
     assert_eq!(f.source.as_deref(), Some("pub fn main() {}"));
     assert_eq!(f.wasm, None);
     assert!(!f.replace);
     assert!(op.is_admin());
+    let error = shamir_query_types::wire::codec::wire_encode(&op)
+        .expect_err("artifact-bearing create_function must not encode on the numeric wire");
+    assert_eq!(
+        error.to_string(),
+        "function source and module artifacts are not admitted on the network"
+    );
 }
 
+/// The numeric wire refuses artifact-bearing create-function ops by design;
+/// builder-level fields are asserted on the in-memory op, and the typed
+/// wire refusal is asserted exactly.
 #[test]
 fn create_function_from_wasm_with_replace() {
     let op = ddl::create_function("my_fn")
@@ -63,11 +76,17 @@ fn create_function_from_wasm_with_replace() {
         .hmac("abc")
         .build()
         .unwrap();
-    let f = expect_variant!(roundtrip(&op), CreateFunction);
+    let f = expect_variant!(&op, CreateFunction);
     assert_eq!(f.create_function, "my_fn");
     assert_eq!(f.wasm.as_deref(), Some("AQIDBA=="));
     assert!(f.replace);
     assert_eq!(f.source, None);
+    let error = shamir_query_types::wire::codec::wire_encode(&op)
+        .expect_err("artifact-bearing create_function must not encode on the numeric wire");
+    assert_eq!(
+        error.to_string(),
+        "function source and module artifacts are not admitted on the network"
+    );
 }
 
 #[test]
@@ -93,20 +112,32 @@ fn rename_function_wire() {
 // Validator DDL
 // ============================================================================
 
+/// The numeric wire refuses artifact-bearing create-validator ops by design;
+/// builder-level fields are asserted on the in-memory op, and the typed
+/// wire refusal is asserted exactly.
 #[test]
 fn create_validator_from_source_wire() {
     let op = ddl::create_validator("v_age")
         .source("pub fn validate() {}")
         .build()
         .unwrap();
-    let v = expect_variant!(roundtrip(&op), CreateValidator);
+    let v = expect_variant!(&op, CreateValidator);
     assert_eq!(v.create_validator, "v_age");
     assert_eq!(v.source.as_deref(), Some("pub fn validate() {}"));
     assert_eq!(v.wasm, None);
     assert!(!v.replace);
     assert!(op.is_admin());
+    let error = shamir_query_types::wire::codec::wire_encode(&op)
+        .expect_err("artifact-bearing create_validator must not encode on the numeric wire");
+    assert_eq!(
+        error.to_string(),
+        "validator source and module artifacts are not admitted on the network"
+    );
 }
 
+/// The numeric wire refuses artifact-bearing create-validator ops by design;
+/// builder-level fields are asserted on the in-memory op, and the typed
+/// wire refusal is asserted exactly.
 #[test]
 fn create_validator_from_wasm_replace() {
     let op = ddl::create_validator("v_age")
@@ -115,10 +146,16 @@ fn create_validator_from_wasm_replace() {
         .hmac("abc")
         .build()
         .unwrap();
-    let v = expect_variant!(roundtrip(&op), CreateValidator);
+    let v = expect_variant!(&op, CreateValidator);
     assert_eq!(v.create_validator, "v_age");
     assert_eq!(v.wasm.as_deref(), Some("AQIDBA=="));
     assert!(v.replace);
+    let error = shamir_query_types::wire::codec::wire_encode(&op)
+        .expect_err("artifact-bearing create_validator must not encode on the numeric wire");
+    assert_eq!(
+        error.to_string(),
+        "validator source and module artifacts are not admitted on the network"
+    );
 }
 
 #[test]

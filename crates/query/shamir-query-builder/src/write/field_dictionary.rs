@@ -31,7 +31,8 @@ pub enum DictError {
     /// The same ID is already bound to a different spelling (FK1 §A: `F`
     /// is one side of a bijection).
     DuplicateId(u64),
-    /// The same spelling appears twice in one snapshot with different IDs.
+    /// The same spelling is bound to two different IDs, inside one snapshot
+    /// or against a spelling the dictionary already holds.
     ConflictingMapping(String),
     /// A returned row key has no spelling in the dictionary.
     UnknownFieldId(u64),
@@ -109,9 +110,10 @@ impl LocalFieldDictionary {
         Ok(dict)
     }
 
-    /// Apply a full or delta dump: replace/insert every pair. Explicit
-    /// refresh step — never called by a builder internally. Bijection is
-    /// enforced: an ID bound to two spellings is refused.
+    /// Apply a full or delta dump: insert every pair. Explicit refresh step
+    /// — never called by a builder internally. Bijection is enforced: an ID
+    /// bound to two spellings, or a held spelling re-bound to another ID, is
+    /// refused.
     pub fn refresh<'a>(
         &mut self,
         pairs: impl IntoIterator<Item = (&'a str, FieldId)>,
@@ -141,9 +143,9 @@ impl LocalFieldDictionary {
                 return Err(DictError::DuplicateId(id.get()));
             }
         }
-        if let Some(old) = self.name_to_id.get(name) {
-            if *old != id {
-                self.id_to_name.remove(old);
+        if let Some(existing) = self.name_to_id.get(name) {
+            if *existing != id {
+                return Err(DictError::ConflictingMapping(name.to_owned()));
             }
         }
         self.name_to_id.insert(name.to_owned(), id);
@@ -188,11 +190,17 @@ impl LocalFieldDictionary {
             }
         }
         let mut seen_ids = BTreeMap::<FieldId, &str>::new();
+        let mut seen_names = BTreeMap::<&str, FieldId>::new();
         for (id, name) in &snapshot.pairs {
             let id = FieldId::new(*id).ok_or(DictError::InvalidFieldId(0))?;
             if let Some(existing) = seen_ids.get(&id) {
                 if *existing != name.as_str() {
                     return Err(DictError::DuplicateId(id.get()));
+                }
+            }
+            if let Some(existing) = seen_names.get(name.as_str()) {
+                if *existing != id {
+                    return Err(DictError::ConflictingMapping(name.clone()));
                 }
             }
             if let Some(existing) = self.name_to_id.get(name.as_str()) {
@@ -201,6 +209,7 @@ impl LocalFieldDictionary {
                 }
             }
             seen_ids.insert(id, name.as_str());
+            seen_names.insert(name.as_str(), id);
         }
         for (id, name) in &snapshot.pairs {
             let id = FieldId::new(*id).ok_or(DictError::InvalidFieldId(0))?;
