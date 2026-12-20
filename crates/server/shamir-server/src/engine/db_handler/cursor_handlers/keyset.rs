@@ -10,7 +10,7 @@ use shamir_db::query::read::{
     At, OrderDirection, Pagination, QueryRecord, QueryResult, ReadQuery, Temporal,
 };
 use shamir_query_types::filter::query_value_to_filter_value;
-use shamir_query_types::read::{FieldTarget, IdPath, OutputSlot, SelectItem};
+use shamir_query_types::read::{FieldTarget, IdPath, SelectItem};
 use shamir_query_types::write::DVal;
 use shamir_types::core::interner::InternerKey;
 use shamir_types::types::common::TMap;
