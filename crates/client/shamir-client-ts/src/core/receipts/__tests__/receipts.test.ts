@@ -218,10 +218,11 @@ describe('implicit batch receipts (VIS-5b)', () => {
                 0: {
                   records: [],
                   // Nested receipts travel INSIDE `value` — the data
-                  // position. The numeric TransactionInfo named form: the
-                  // unit variant is the bare wire name string.
+                  // position — so they keep the QueryValue named form: the
+                  // `state` tag and decimal-string `Big` positions (the
+                  // strict named-form shapes `extract.ts` reads).
                   receipt: { tx_id: 3, status: 'committed', commit_version: 2, materialized: true,
-                    visibility: 'visible' },
+                    visibility: { state: 'visible' } },
                 },
               },
             },
@@ -230,7 +231,7 @@ describe('implicit batch receipts (VIS-5b)', () => {
               records: [],
               value: [
                 { 0: { records: [], receipt: { tx_id: 4, status: 'committed', commit_version: 5,
-                  materialized: true, visibility: 'visible' } } },
+                  materialized: true, visibility: { state: 'visible' } } } },
               ],
             },
           },
@@ -362,15 +363,13 @@ describe('implicit batch receipts (VIS-5b)', () => {
               value: {
                 0: {
                   records: [],
-                  // Numeric TransactionInfo: the u64 positions travel as
-                  // msgpack unsigned ints (the decoder surfaces bigints
-                  // above 2^53 losslessly — no decimal-string Big form on
-                  // this struct).
+                  // Nested receipts are QueryValue data: Big positions travel
+                  // as DECIMAL STRINGS (a data Int carries at most i64::MAX).
                   receipt: { tx_id: 7, status: 'committed',
-                    commit_version: 18446744073709551615n, snapshot_version: 9007199254740993n,
+                    commit_version: '18446744073709551615', snapshot_version: '9007199254740993',
                     materialized: true,
-                    visibility: { variant: 'pending', visible_through: 18446744073709551614n,
-                      blocking_version: 18446744073709551615n, reason: 'timeout' } },
+                    visibility: { state: 'pending', visible_through: '18446744073709551614',
+                      blocking_version: '18446744073709551615', reason: 'timeout' } },
                 },
               },
             },
@@ -381,8 +380,7 @@ describe('implicit batch receipts (VIS-5b)', () => {
       expect(receipts[0].alias).toBe('outer.w');
       expect(receipts[0].repo).toBeNull();
       expect(receipts[0].transaction.commit_version).toBe(MAX_U64);
-      // The numeric decoder surfaces the u64 tx_id as a bigint.
-      expect(receipts[0].transaction.tx_id).toBe(7n);
+      expect(receipts[0].transaction.tx_id).toBe(7);
       expect(receipts[0].visibility).toEqual({ state: 'pending',
         visible_through: MAX_U64 - 1n, blocking_version: MAX_U64, reason: 'timeout' });
     } finally { await f.client.close(); }
