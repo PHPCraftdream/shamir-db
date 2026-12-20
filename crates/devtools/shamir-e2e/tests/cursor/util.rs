@@ -49,30 +49,3 @@ pub fn scope_table(client: &Client, db: &str, repo: &str) -> shamir_query_types:
         incarnation: incarnation.to_vec(),
     }
 }
-
-/// Read a named integer field from a cursor-page row. Cursor pages carry the
-/// numeric id-keyed tag-22 row (`QueryRecord::Full`), which the client cursor
-/// stream does not de-intern; resolve the spelling through the repo scope
-/// dictionary to the exact field id.
-pub fn row_i64(
-    record: &shamir_query_types::read::QueryRecord,
-    dict: &dyn FieldResolver,
-    field: &str,
-) -> Option<i64> {
-    match record {
-        shamir_query_types::read::QueryRecord::Direct(value) => {
-            value.get(field).and_then(|v| v.as_i64())
-        }
-        shamir_query_types::read::QueryRecord::Full(
-            shamir_query_types::write::DVal::Map(fields),
-            _,
-        ) => {
-            let id = dict.field(field).ok()?;
-            match fields.get(&id)? {
-                shamir_query_types::write::DVal::Int(value) => Some(*value),
-                _ => None,
-            }
-        }
-        _ => None,
-    }
-}

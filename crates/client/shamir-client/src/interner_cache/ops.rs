@@ -18,6 +18,7 @@
 //! names the client SENT in exact request order (count mismatch refused) and
 //! caches them sparsely without advancing the completeness watermark `W`.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -725,9 +726,43 @@ async fn deintern_response(
     Ok(response)
 }
 
-/// De-intern all `QueryRecord::IdBytes` rows in `result` in place; a
-/// numeric tag-22 row (id-keyed `DVal` map) is resolved through the repo's
-/// `FieldMap` into a name-keyed `Direct` row in place.
+/// De-intern one cursor page result against the repo dictionary: unknown
+/// field ids trigger at most one dictionary refresh for the page, then a
+/// still-unknown id is a typed protocol error.
+pub(crate) async fn deintern_page(
+    client: &Client,
+    db: &str,
+    repo: &str,
+    result: &mut QueryResult,
+) -> Result<(), ClientError> {
+    let field_map = client.interner_cache().get_or_create(db, repo);
+    let mut refreshed: TFxMap<String, ()> = TFxMap::default();
+    deintern_query_result(client, db, repo, result, &field_map, &mut refreshed).await
+}
+
+/// Bound on the distinct unknown field ids collected from one result before
+/// the single per-repo refresh; a hostile row cannot grow this without bound.
+const MAX_COLLECTED_UNKNOWN_IDS: usize = 8;
+
+/// Outcome of de-interning one id-keyed row: either the resolved name-keyed
+/// value or the first field id missing from the cache.
+enum RowDeintern {
+    Resolved(QueryValue),
+    Missing(u64),
+}
+
+fn push_unknown(unknown: &mut Vec<u64>, id: u64) {
+    if unknown.len() < MAX_COLLECTED_UNKNOWN_IDS && !unknown.contains(&id) {
+        unknown.push(id);
+    }
+}
+
+/// De-intern every id-keyed row in `result` in place: `QueryRecord::IdBytes`
+/// rows decode against the repo `FieldMap`, and numeric tag-22 rows
+/// (`QueryRecord::Full` with a `DVal` map) resolve their field keys into
+/// name-keyed `Direct` rows. Unknown field ids trigger one dictionary refresh
+/// per repo (bounded by `refreshed`), then the naming retries; a still-unknown
+/// id after that refresh is a typed protocol error naming it.
 async fn deintern_query_result(
     client: &Client,
     db: &str,
@@ -736,49 +771,71 @@ async fn deintern_query_result(
     field_map: &Arc<crate::interner_cache::FieldMap>,
     refreshed: &mut TFxMap<String, ()>,
 ) -> Result<(), ClientError> {
+    // Pass 1: bounded scan collecting the unknown field ids of the result.
+    let mut unknown: Vec<u64> = Vec::new();
+    for record in &result.records {
+        if let QueryRecord::IdBytes(ref bytes) = *record {
+            if let RowDeintern::Missing(id) = deintern_id_bytes_row(bytes.as_ref(), field_map)? {
+                push_unknown(&mut unknown, id);
+            }
+        } else if let QueryRecord::Full(DVal::Map(fields), _) = &*record {
+            if let Err(id) = dval_row_map(fields, field_map) {
+                push_unknown(&mut unknown, id);
+            }
+        }
+    }
+    // One refresh per repo per response: a malicious id cannot drive more.
+    if !unknown.is_empty() && !refreshed.contains_key(repo) {
+        client.refresh_repo(db, repo).await?;
+        refreshed.insert(repo.to_string(), ());
+    }
+    // Pass 2: translate in place; a still-unknown id fails closed naming it.
     for record in &mut result.records {
         if let QueryRecord::IdBytes(ref bytes) = *record {
-            let mut value = try_deintern_map(bytes.as_ref(), field_map)?;
-            if value.is_none() && !refreshed.contains_key(repo) {
-                client.refresh_repo(db, repo).await?;
-                refreshed.insert(repo.to_string(), ());
-                value = try_deintern_map(bytes.as_ref(), field_map)?;
-            }
-            let qv = value.ok_or_else(|| {
+            let value = match deintern_id_bytes_row(bytes.as_ref(), field_map)? {
+                RowDeintern::Resolved(value) => value,
+                RowDeintern::Missing(id) => {
+                    return Err(ClientError::Protocol(format!(
+                        "de-intern: field id {id} is not in the dictionary of repo '{repo}' after one refresh (db={db})"
+                    )));
+                }
+            };
+            *record = QueryRecord::Direct(value);
+        } else if let QueryRecord::Full(DVal::Map(fields), _) = &*record {
+            let value = dval_row_map(fields, field_map).map_err(|id| {
                 ClientError::Protocol(format!(
-                    "de-intern: id-keyed row could not be resolved after refresh_repo (db={db})"
+                    "de-intern: field id {id} is not in the dictionary of repo '{repo}' after one refresh (db={db})"
                 ))
             })?;
-            *record = QueryRecord::Direct(qv);
-        } else if let QueryRecord::Full(DVal::Map(fields), _) = &*record {
-            *record = QueryRecord::Direct(dval_row_map(fields, field_map));
+            *record = QueryRecord::Direct(value);
         }
     }
     Ok(())
 }
 
 /// Resolve a numeric tag-22 row's id-keyed `DVal` map into a name-keyed
-/// `QueryValue` map. Ids missing from `field_map` fall back to their
-/// decimal spelling rather than being silently dropped.
+/// `QueryValue` map. Returns the first field id missing from `field_map` as
+/// `Err(id)` so the caller can refresh and retry.
 fn dval_row_map(
     fields: &TMap<FieldId, DVal>,
     field_map: &crate::interner_cache::FieldMap,
-) -> QueryValue {
+) -> Result<QueryValue, u64> {
     let mut map = shamir_collections::new_map();
     for (id, value) in fields {
-        let key = field_map
-            .name_of(id.get())
-            .unwrap_or_else(|| id.get().to_string());
-        map.insert(key, dval_to_value(value));
+        let key = field_map.name_of(id.get()).ok_or(id.get())?;
+        map.insert(key, dval_to_value(value, field_map)?);
     }
-    QueryValue::Map(map)
+    Ok(QueryValue::Map(map))
 }
 
-/// Convert a `DVal` operand tree into its `QueryValue` view. Executable
-/// operand nodes and reflective keys carry no literal value here and
-/// resolve to `Null` (row payloads are literal data).
-fn dval_to_value(dval: &DVal) -> QueryValue {
-    match dval {
+/// Convert a `DVal` operand tree into its `QueryValue` view, resolving every
+/// nested map key through `field_map`. Executable operand nodes and
+/// reflective keys carry no literal value here and resolve to `Null`.
+fn dval_to_value(
+    dval: &DVal,
+    field_map: &crate::interner_cache::FieldMap,
+) -> Result<QueryValue, u64> {
+    Ok(match dval {
         DVal::Null => QueryValue::Null,
         DVal::Bool(v) => QueryValue::Bool(*v),
         DVal::Int(v) => QueryValue::Int(*v),
@@ -788,22 +845,53 @@ fn dval_to_value(dval: &DVal) -> QueryValue {
         DVal::Float(v) => QueryValue::F64(*v),
         DVal::Binary(v) => QueryValue::Bin(v.clone()),
         DVal::String(v) => QueryValue::Str(v.clone()),
-        DVal::Array(items) => QueryValue::List(items.iter().map(dval_to_value).collect()),
+        DVal::Array(items) => QueryValue::List(
+            items
+                .iter()
+                .map(|item| dval_to_value(item, field_map))
+                .collect::<Result<Vec<QueryValue>, u64>>()?,
+        ),
         DVal::Map(fields) => {
             let mut map = shamir_collections::new_map();
             for (id, value) in fields {
-                map.insert(id.get().to_string(), dval_to_value(value));
+                let key = field_map.name_of(id.get()).ok_or(id.get())?;
+                map.insert(key, dval_to_value(value, field_map)?);
             }
             QueryValue::Map(map)
         }
         DVal::Executable(_) | DVal::ReflectiveKey { .. } => QueryValue::Null,
+    })
+}
+
+/// De-intern one id-keyed row, reporting the first unknown field id instead
+/// of failing so the caller can refresh the dictionary once and retry.
+fn deintern_id_bytes_row(
+    bytes: &[u8],
+    field_map: &crate::interner_cache::FieldMap,
+) -> Result<RowDeintern, ClientError> {
+    let view = validated_row_view(bytes)?;
+    let missing = Cell::new(None);
+    let resolver = |id: u64| match field_map.name_of(id) {
+        Some(name) => Some(name),
+        None => {
+            if missing.get().is_none() {
+                missing.set(Some(id));
+            }
+            None
+        }
+    };
+    match record_view_deintern_with(&view, &resolver) {
+        Ok(value) => Ok(RowDeintern::Resolved(value)),
+        Err(_) => match missing.get() {
+            Some(id) => Ok(RowDeintern::Missing(id)),
+            None => Err(ClientError::Protocol(
+                "de-intern: id-keyed row could not be resolved".into(),
+            )),
+        },
     }
 }
 
-fn try_deintern_map(
-    bytes: &[u8],
-    field_map: &crate::interner_cache::FieldMap,
-) -> Result<Option<QueryValue>, ClientError> {
+fn validated_row_view(bytes: &[u8]) -> Result<RecordView<'_>, ClientError> {
     let invalid = || ClientError::Protocol("de-intern: malformed id-keyed row".into());
     let mut decoder = rmp_serde::Deserializer::new(std::io::Cursor::new(bytes));
     decoder.set_max_depth(128);
@@ -815,8 +903,18 @@ fn try_deintern_map(
     if !complete_map(&view) {
         return Err(invalid());
     }
-    let resolver = |id: u64| field_map.name_of(id);
-    Ok(record_view_deintern_with(&view, &resolver).ok())
+    Ok(view)
+}
+
+#[cfg(test)]
+fn try_deintern_map(
+    bytes: &[u8],
+    field_map: &crate::interner_cache::FieldMap,
+) -> Result<Option<QueryValue>, ClientError> {
+    match deintern_id_bytes_row(bytes, field_map)? {
+        RowDeintern::Resolved(value) => Ok(Some(value)),
+        RowDeintern::Missing(_) => Ok(None),
+    }
 }
 
 fn complete_map(view: &RecordView<'_>) -> bool {
