@@ -99,20 +99,20 @@ describe('hostile: byte substitutions 00/ff/7f/80 at every offset', () => {
     // 213 reject); the replication merge appends 3 `ReplicatedEvent` accepts
     // + 1 reject = 688 total / 474 accept / 214 reject (CI: vectors 681→688,
     // rejects 213→214 — NOT the stale 471/214 claim, which summed to 685);
-    // the numeric-fk merge brings the corpus to its current 899 vectors
-    // (530 accept / 369 reject; the fkts5 adapter merge adds the three
+    // the numeric-fk merge brings the corpus to its current 934 vectors
+    // (535 accept / 399 reject; the fkts5 adapter merge adds the three
     // subscription-source accept rows, one over the earlier 883; round
     // numeric-fkts20 appends the 7 CreateIndexOp accepts and the wire-fault
     // rows follow, recomputed from the shared Rust JSON).
     expect(
       corpusSize,
-      `corpus size mismatch: expected 899 vectors, got ${corpusSize}; ` +
+      `corpus size mismatch: expected 934 vectors, got ${corpusSize}; ` +
         `${diagnostic(meta, input)}`,
-    ).toBe(899);
+    ).toBe(934);
     expect(
       accepts.length,
-      `accept seed count mismatch: expected 530, got ${accepts.length}; ` +
+      `accept seed count mismatch: expected 535, got ${accepts.length}; ` +
         `${diagnostic(meta, input)}`,
-    ).toBe(530);
+    ).toBe(535);
   });
 });

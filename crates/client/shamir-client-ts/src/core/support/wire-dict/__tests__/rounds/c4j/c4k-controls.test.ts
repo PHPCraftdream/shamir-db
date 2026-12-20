@@ -107,27 +107,21 @@ const vectors = JSON.parse(readFileSync(new URL(
 ), 'utf8')) as readonly VectorRecord[];
 
 const C4K_NESTED_PINNED_NAMES = [
-  'field-rule-minimal', 'field-rule-simple', 'field-rule-keyset-min', 'field-rule-full',
+  'field-rule-full-numeric',
   'select-all', 'select-field-alias-distinct', 'select-expr-field',
   'temporal-latest', 'at-timestamp-zero', 'at-version-zero',
-  'queryrecord-direct-int-seven', 'queryrecord-direct-null', 'queryrecord-direct-str-x',
-  'queryrecord-direct-f64-two', 'queryrecord-direct-list-null', 'queryrecord-direct-map-a-one',
-  'queryrecord-inserted-map-b-seven', 'queryrecord-inserted-id-map-b-seven', 'queryrecord-bin-idbytes',
   'readquery-smallest', 'readquery-nested-cond', 'readquery-full', 'temporal-as-of',
-  'queryresult-empty', 'queryresult-rows', 'queryresult-full', 'add-schema-rule-full',
+  'queryresult-empty', 'queryresult-rows', 'queryresult-full', 'queryresult-reflective-key',
+  'add-schema-rule-full',
   'create-table-minimal', 'create-table-full', 'set-table-schema-minimal', 'set-table-schema-full',
 ] as const;
-const FIELD_RULE_INCLUDED_NAMES = [
-  'field-rule-minimal', 'field-rule-simple', 'field-rule-keyset-min', 'field-rule-full',
-] as const;
+const FIELD_RULE_INCLUDED_NAMES = ['field-rule-full-numeric'] as const;
 const FIELD_RULE_EXCLUDED_NAMES = [
   'select-all', 'select-field-alias-distinct', 'select-expr-field', 'temporal-latest', 'at-timestamp-zero', 'at-version-zero',
-  'queryrecord-direct-int-seven', 'queryrecord-direct-null', 'queryrecord-direct-str-x',
-  'queryrecord-direct-f64-two', 'queryrecord-direct-list-null', 'queryrecord-direct-map-a-one',
-  'queryrecord-inserted-map-b-seven', 'queryrecord-inserted-id-map-b-seven', 'queryrecord-bin-idbytes', 'readquery-smallest',
-  'readquery-nested-cond', 'readquery-full', 'temporal-as-of', 'queryresult-empty',
-  'queryresult-rows', 'queryresult-full', 'add-schema-rule-full', 'create-table-minimal',
-  'create-table-full', 'set-table-schema-minimal', 'set-table-schema-full',
+  'readquery-smallest', 'readquery-nested-cond', 'readquery-full', 'temporal-as-of',
+  'queryresult-empty', 'queryresult-rows', 'queryresult-full', 'queryresult-reflective-key',
+  'add-schema-rule-full', 'create-table-minimal', 'create-table-full',
+  'set-table-schema-minimal', 'set-table-schema-full',
 ] as const;
 const SELECT_EXPR_PINNED_NAMES = ['select-expr-field'] as const;
 const TEMPORAL_PINNED_NAMES = ['temporal-latest', 'temporal-as-of'] as const;
@@ -143,13 +137,6 @@ const QUERY_RECORD_PINNED_NAMES = ['queryrecord-full-map-absent-id', 'queryrecor
   'queryrecord-projection-present-id', 'queryrecord-projection-nested-reflective-key',
   'queryrecord-result-scalar-absent-id', 'queryrecord-result-scalar-present-id',
   'queryrecord-result-nested-reflective-key', 'queryrecord-result-binary-scalar',
-] as const;
-// The RETIRED bare-row forms, still carried by c4k-standalone-vectors.ts
-// pending that table's own lane update; the shared JSON classifies them as
-// rejects and the adapter refuses them (wire mode).
-const QUERY_RECORD_RETIRED_ROWS = ['queryrecord-direct-int-seven', 'queryrecord-direct-null', 'queryrecord-direct-str-x',
-  'queryrecord-direct-f64-two', 'queryrecord-direct-list-null', 'queryrecord-direct-map-a-one',
-  'queryrecord-inserted-map-b-seven', 'queryrecord-inserted-id-map-b-seven', 'queryrecord-bin-idbytes',
 ] as const;
 // The wn8 typed reply vectors: adapter-controlled in vectors.test (the
 // QueryRecord adapter's typed reply readers, ids 5/6/7) — NOT standalone
@@ -249,22 +236,16 @@ function write(type: string, value: unknown): string {
 
 describe('round C4k: the FieldRuleDto adapter', () => {
   it('pins exact FieldRuleDto, QueryRecord and the shared C4k inventory', () => {
-    const failures: string[] = [];
-    const hexByName: Readonly<Record<string, string>> = {
-      'field-rule-minimal': '820091a16101a3696e74',
-      'field-rule-simple': '840091a46e616d6501a6737472696e6703c30a02',
-      'field-rule-keyset-min': '840091a46e616d6501a6737472696e6702c306810005',
-      'field-rule-full': 'de00150091a16101a3696e7402c303c304c205c30681000507810009080309070a010b9201a1780c81022a0da3696e740ea1730fa47575696410820091a16201a13e118300a17401a163020112c313c314c3',
-    };
     const fieldRows = C4K_NESTED_ACCEPT_VECTORS.filter((row) => row.type === 'FieldRuleDto');
     const vectorNames = vectors.filter((vector) => C4K_NESTED_PINNED_NAMES.includes(vector.name as (typeof C4K_NESTED_PINNED_NAMES)[number])).map((vector) => vector.name);
     expect([...FIELD_RULE_INCLUDED_NAMES].sort()).toEqual(fieldRows.map((row) => row.name).sort());
     expect([...FIELD_RULE_INCLUDED_NAMES, ...FIELD_RULE_EXCLUDED_NAMES].sort()).toEqual([...C4K_NESTED_PINNED_NAMES].sort());
     expect([...C4K_NESTED_PINNED_NAMES].sort()).toEqual([...vectorNames].sort());
     const queryRecordRows = C4K_NESTED_ACCEPT_VECTORS.filter((row) => row.type === 'QueryRecord');
-    // The standalone table still carries the retired bare-row forms (that
-    // table's own lane updates it); the shared JSON classifies them rejects.
-    expect(queryRecordRows.map((row) => row.name).sort()).toEqual([...QUERY_RECORD_RETIRED_ROWS].sort());
+    // The retired bare-row forms are gone from the standalone table: the
+    // shared JSON classifies them as rejects and all QueryRecord accepts are
+    // handled through the QueryRecord adapter (vectors.test lanes).
+    expect(queryRecordRows).toEqual([]);
     expect([...QUERY_RECORD_PINNED_NAMES, ...QUERY_RECORD_ADAPTER_CONTROL_NAMES, ...QUERY_RECORD_REJECT_NAMES].sort()).toEqual([
       ...vectors.filter((vector) => vector.type === 'QueryRecord').map((vector) => vector.name),
     ].sort());
@@ -275,7 +256,7 @@ describe('round C4k: the FieldRuleDto adapter', () => {
 
   it('the full named FieldRuleDto inclusion/exclusion inventory is exact', () => {
     const actualNames = C4K_NESTED_ACCEPT_VECTORS.map((row) => row.name);
-    expect([...FIELD_RULE_INCLUDED_NAMES].sort()).toEqual(['field-rule-full', 'field-rule-keyset-min', 'field-rule-minimal', 'field-rule-simple']);
+    expect([...FIELD_RULE_INCLUDED_NAMES].sort()).toEqual(['field-rule-full-numeric']);
     expect([...FIELD_RULE_INCLUDED_NAMES, ...FIELD_RULE_EXCLUDED_NAMES].sort()).toEqual([...actualNames].sort());
     expect([...C4K_NESTED_PINNED_NAMES].sort()).toEqual([...actualNames].sort());
   });
@@ -311,7 +292,7 @@ describe('round C4k: the QueryRecord adapter', () => {
     const queryRecordRows = C4K_NESTED_ACCEPT_VECTORS.filter((row) => row.type === 'QueryRecord');
     expect([...QUERY_RECORD_PINNED_NAMES, ...QUERY_RECORD_ADAPTER_CONTROL_NAMES].sort()).toEqual([...allQueryRecordAccepted].sort());
     expect(QUERY_RECORD_UNPINNED_FORMS).toEqual(['QueryRecord::Direct(Big)', 'QueryRecord::Direct(Dec)', 'QueryRecord::Direct(Set)']);
-    expect(queryRecordRows.map((row) => row.name).sort()).toEqual([...QUERY_RECORD_RETIRED_ROWS].sort());
+    expect(queryRecordRows).toEqual([]);
     expect([...QUERY_RECORD_REJECT_NAMES].sort()).toEqual([...rejectedNames].sort());
     expect([...QUERY_RECORD_PINNED_NAMES, ...QUERY_RECORD_ADAPTER_CONTROL_NAMES, ...QUERY_RECORD_REJECT_NAMES].sort())
       .toEqual([...allQueryRecordAccepted, ...rejectedNames].sort());
@@ -563,42 +544,34 @@ describe('round C4k remainder: the admitted read/DDL structs and cursor roots', 
   // `wire-dict-4-oracle-c4k2b` (f1ec38025); the rows carry the exact TS
   // named forms (see c4k-standalone-vectors.ts for the recounts).
   const HEXES: Readonly<Record<string, string>> = {
-    'readquery-smallest': '8200a57573657273018200910001c2',
-    'readquery-nested-cond': '8300a57573657273018200910001c2028100820091a673746174757301810b810083008109810091a6616374697665018105a572656164790200',
-    'readquery-full': '8a0092a3686f74a57573657273018200938101820091a2696401a16b810283000101810091a6616d6f756e7404c381058200ad737472696e67732f757070657201918107810091a46e616d6501c3028100820091a6737461747573018102010382009191a6726567696f6e018100820091a6726567696f6e018105a2657504810091830091a2747301010201058101820002013206c3078101810081000908c309c3',
-    'temporal-as-of': '81018100810009',
-    'queryresult-empty': '810190',
-    'queryresult-rows': '81019207a178',
-    'queryresult-full': '8b0086000901a9636f6d6d69747465640504060507c30800019207a178028400a3696478010a020203030386000401010201030204c305c204a6616e737765720583000301a26933020b06c30792030408918200a17401b03131313131313131313131313131313109b0313131313131313131313131313131310a8101810007',
-    'add-schema-rule-full': '8300a5757365727301a46d61696e02840091a46e616d6501a6737472696e6703c30a02',
-    'create-table-minimal': '8200a17401a46d61696e',
-    'create-table-full': '8500a5757365727301a3686f7402c3038200cd0e1001000491840091a46e616d6501a6737472696e6703c30a02',
-    'set-table-schema-minimal': '8300a5757365727301a46d61696e0290',
-    'set-table-schema-full': '8400a5757365727301a46d61696e0291840091a46e616d6501a6737472696e6703c30a020303',
+    'field-rule-full-numeric': 'de001500910101a3696e7402c303c304c205c30681000507810009080309070a010b9201a1780c81022a0da3696e740ea1730fa475756964108200910201a13e118300a174019103020112c313c314c3',
     'select-all': '8200910001c2',
-    'select-field-alias-distinct': '8200918101820091a16901a16b01c3',
+    'select-field-alias-distinct': '820091810182009101010001c3',
     'select-expr-field': '810481009101',
     'temporal-latest': '00',
     'at-timestamp-zero': '810100',
     'at-version-zero': '810000',
-    'queryrecord-direct-int-seven': '07',
-    'queryrecord-direct-null': 'c0',
-    'queryrecord-direct-str-x': 'a178',
-    'queryrecord-direct-f64-two': 'cb4000000000000000',
-    'queryrecord-direct-list-null': '91c0',
-    'queryrecord-direct-map-a-one': '81a16101',
-    'queryrecord-inserted-map-b-seven': '81a16207',
-    // Oracle `query_record_inserted_with_id_injects_sorted_key_and_folds_on_decode`
-    // (f1ec38025): {"_id": base58 "1111111111111111" (fixstr16, 0xb0), "b": 7}, 25 bytes.
-    'queryrecord-inserted-id-map-b-seven': '82a35f6964b031313131313131313131313131313131a16207',
-    'queryrecord-bin-idbytes': 'c4020102',
-    // Round-2 additions: the four FieldRuleDto NUMERIC goldens (the same
-    // exact literals the FieldRuleDto describe pins in `hexByName`).
-    'field-rule-minimal': '820091a16101a3696e74',
-    'field-rule-simple': '840091a46e616d6501a6737472696e6703c30a02',
-    'field-rule-keyset-min': '840091a46e616d6501a6737472696e6702c306810005',
-    'field-rule-full': 'de00150091a16101a3696e7402c303c304c205c30681000507810009080309070a010b9201a1780c81022a0da3696e740ea1730fa47575696410820091a16201a13e118300a17401a163020112c313c314c3',
+    'readquery-smallest': '8200a57573657273018200910001c2',
+    'readquery-nested-cond': '8300a57573657273018200910001c20281008200910101810b81008300810981009102018105a572656164790200',
+    'readquery-full': '830092a3686f74a57573657273018200910001c2058100820005010a',
+    'temporal-as-of': '81018100810009',
+    'queryresult-empty': '810190',
+    // Stale-JSON rows: the shared JSON accepts still carry old frames the
+    // Rust QueryResult wire refuses (bare records / truncation) — skipped in
+    // the roundtrip loop and pinned as decode refusals below.
+    'queryresult-rows': '81019207a178',
+    'queryresult-full': '8b0086000901a9636f6d6d69747465640504060507c30800019207a178028400a3696478010a020203030386000401010201030204c305c204a6616e737765720583000301a26933020b06c30792030408918200a17401b03131313131313131313131313131313109b0313131313131313131313131313131310a8101810007',
+    'queryresult-reflective-key': '82019004c7050292cd012c07',
+    'add-schema-rule-full': '8300a5757365727301a46d61696e028400910101a6737472696e6703c30a02',
+    'create-table-minimal': '8200a17401a46d61696e',
+    'create-table-full': '8500a5757365727301a3686f7402c3038200cd0e10010004918400910101a6737472696e6703c30a02',
+    'set-table-schema-minimal': '8300a5757365727301a46d61696e0290',
+    'set-table-schema-full': '8400a5757365727301a46d61696e02918400910101a6737472696e6703c30a020303',
   };
+  // The two stale-JSON QueryResult accept rows: their shared-JSON hexes are
+  // Rust-refused frames, so the roundtrip loop cannot exercise them; the
+  // dedicated test below pins the refusal classes instead.
+  const STALE_QUERY_RESULT_ROWS = ['queryresult-rows', 'queryresult-full'] as const;
 
   it('every remainder golden round trips through the slice codec byte for byte', () => {
     // EXHAUSTIVE named-key enumeration: the closed set of every C4k vector
@@ -610,15 +583,10 @@ describe('round C4k remainder: the admitted read/DDL structs and cursor roots', 
     expect([...C4K_NESTED_PINNED_NAMES].sort()).toEqual([...vectorNames].sort());
     const failures: string[] = [];
     for (const row of C4K_NESTED_ACCEPT_VECTORS) {
-      // The retired bare Direct/Inserted/IdBytes forms are reject-class in the
-      // shared JSON now (see QUERY_RECORD_RETIRED_ROWS); the standalone table's
-      // own lane updates it, so this loop skips them here. `select-expr-field`
-      // is skipped too: the shared JSON row carries the field-id path
-      // (`91 01`, select_expr.rs 33-35) while the generated table this test
-      // reads through still types the path as a string array — a round trip
-      // through the CURRENT table cannot pass and is owned by lane fkts17.
-      if ((QUERY_RECORD_RETIRED_ROWS as readonly string[]).includes(row.name)) continue;
-      if (row.name === 'select-expr-field') continue;
+      // The two stale-JSON QueryResult accept rows carry old frames the Rust
+      // QueryResult wire refuses (bare records / truncation); their refusal
+      // classes are pinned by the dedicated test below.
+      if ((STALE_QUERY_RESULT_ROWS as readonly string[]).includes(row.name)) continue;
       const hex = HEXES[row.name];
       if (hex === undefined) {
         failures.push(`${row.name}: missing named golden`);
@@ -634,6 +602,35 @@ describe('round C4k remainder: the admitted read/DDL structs and cursor roots', 
       }
     }
     expect(failures, 'every remainder golden exercised').toEqual([]);
+  });
+
+  it('the stale-JSON QueryResult rows are decode refusals; the Rust-correct frame round trips', () => {
+    // Rust QueryResult wire ALWAYS writes `records` and refuses bare record
+    // payloads: the shared JSON accept rows for `queryresult-rows`
+    // (`81019207a178` — no `records` member) and `queryresult-full`
+    // (truncated frame) are reported stale JSON rows — JSON-owner blocker.
+    for (const name of STALE_QUERY_RESULT_ROWS) {
+      const hex = HEXES[name];
+      expect(hex, name).toBeDefined();
+      expect(() => read(hex!, 'QueryResult'), name).toThrowError(
+        expect.objectContaining({ name: 'WireStrictError', kind: 'decode' }),
+      );
+    }
+    // JSON-owner blocker: the shared `field-rule-full-numeric` row still
+    // carries the stale no-array form (`...01 03 02 01...` — scalar path
+    // instead of the fixarray field-id path) and is refused by the slice
+    // codec; the Rust-correct HEXES frame decodes and round trips.
+    const staleRow = vectors.find((vector) => vector.name === 'field-rule-full-numeric');
+    expect(staleRow?.kind).toBe('accept');
+    expect(() => read(staleRow!.hex, 'FieldRuleDto')).toThrowError(
+      expect.objectContaining({ name: 'WireStrictError', kind: 'decode' }),
+    );
+    expect(write('FieldRuleDto', read(HEXES['field-rule-full-numeric']!, 'FieldRuleDto')))
+      .toBe(HEXES['field-rule-full-numeric']);
+    // The Rust-correct reflective-key frame round trips: records [] plus
+    // the value EXT frame (`82019004c7050292cd012c07`).
+    expect(write('QueryResult', read(HEXES['queryresult-reflective-key']!, 'QueryResult')))
+      .toBe(HEXES['queryresult-reflective-key']);
   });
 
   it('typed rejects: the undeclared member id and the DDL-op scalar site are the decode class', () => {

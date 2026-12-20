@@ -14,6 +14,7 @@ import { WireStrictError } from '../../../primitives/errors.js';
 import { MAX_SKIP_DEPTH, type StrictReader } from '../../../primitives/reader.js';
 import { type WireWriter } from '../../../primitives/writer.js';
 import { normalizeInt } from '../../../root/common.js';
+import { OperandExt } from '../c4j/query-value.js';
 
 /** Local decode refusal; never returns so marker narrowing holds. */
 function decodeError(message: string): never {
@@ -30,6 +31,15 @@ const DVAL_MAX_DECODE_DEPTH = 64;
 
 /** Decode one literal `DVal` value (executable/reflective EXT is refused). */
 export function readDVal(reader: StrictReader, what: string, depth = 0): unknown {
+  return readDValImpl(reader, what, depth, false);
+}
+
+/** Decode one write-slot `DVal` (executable EXT allowed, reflective refused). */
+export function readWriteDVal(reader: StrictReader, what: string, depth = 0): unknown {
+  return readDValImpl(reader, what, depth, true);
+}
+
+function readDValImpl(reader: StrictReader, what: string, depth: number, writeSlot: boolean): unknown {
   if (depth > DVAL_MAX_DECODE_DEPTH) decodeError(`${what}: nesting exceeds maximum decode depth`);
   const marker = reader.peekByte();
   if (marker === undefined) decodeError(`${what}: MessagePack input ended early`);
@@ -44,7 +54,8 @@ export function readDVal(reader: StrictReader, what: string, depth = 0): unknown
     const signed = reader.readI64();
     return normalizeInt(signed);
   }
-  if (marker === 0xca || marker === 0xcb) return { f64: reader.readF64() };
+  if (marker === 0xca) return { f64: reader.readF32() };
+  if (marker === 0xcb) return { f64: reader.readF64() };
   if (marker === 0xc4 || marker === 0xc5 || marker === 0xc6) {
     return reader.readBin();
   }
@@ -54,7 +65,7 @@ export function readDVal(reader: StrictReader, what: string, depth = 0): unknown
   if (marker >= 0x90 && marker <= 0x9f || marker === 0xdc || marker === 0xdd) {
     const count = reader.readArrayHeader();
     const items: unknown[] = [];
-    for (let i = 0; i < count; i += 1) items.push(readDVal(reader, what, depth + 1));
+    for (let i = 0; i < count; i += 1) items.push(readDValImpl(reader, what, depth + 1, writeSlot));
     return items;
   }
   if (isMapMarkerByte(marker)) {
@@ -66,13 +77,29 @@ export function readDVal(reader: StrictReader, what: string, depth = 0): unknown
         decodeError(`${what}: document map key must be a K(F) field-key bin`);
       }
       const keyBytes = reader.readBin();
-      entries.push({ key: fieldKeyToId(keyBytes, what), value: readDVal(reader, what, depth + 1) });
+      entries.push({ key: fieldKeyToId(keyBytes, what), value: readDValImpl(reader, what, depth + 1, writeSlot) });
     }
     return { entries };
   }
-  // EXT markers (executable / reflective key) are not literal documents.
-  reader.skipValue(MAX_SKIP_DEPTH, what);
-  decodeError(`${what}: literal document refuses executable and reflective nodes`);
+  // EXT markers: executable (tag 1) / reflective (tag 2). Literal slots
+  // refuse both; write-value slots allow the executable node only.
+  if (!writeSlot) {
+    reader.skipValue(MAX_SKIP_DEPTH, what);
+    decodeError(`${what}: literal document refuses executable and reflective nodes`);
+  }
+  let ext: { extType: number; data: Uint8Array };
+  try {
+    ext = reader.readExt(new Set([1, 2]));
+  } catch (error) {
+    if (error instanceof WireStrictError && error.kind === 'invalid-shape') {
+      decodeError(`${what}: unexpected DVal extension tag`);
+    }
+    throw error;
+  }
+  if (ext.extType === 2) {
+    decodeError(`${what}: reflective keys are not valid in write-value slots`);
+  }
+  return { extType: 1, data: ext.data };
 }
 
 /** The canonical `K(F)` storage key: the smallest 1/2/4/8-byte LE bin. */
@@ -93,6 +120,19 @@ export function fieldKeyToId(bytes: Uint8Array, what: string): bigint {
 
 /** Write one literal `DVal` value (canonical scalar forms, `K(F)` map keys). */
 export function writeDVal(writer: WireWriter, value: unknown, what: string): void {
+  writeDValImpl(writer, value, what, false);
+}
+
+/** Write one write-slot `DVal` (executable EXT allowed, reflective refused). */
+export function writeWriteDVal(writer: WireWriter, value: unknown, what: string): void {
+  writeDValImpl(writer, value, what, true);
+}
+
+function writeDValImpl(writer: WireWriter, value: unknown, what: string, writeSlot: boolean): void {
+  if (writeSlot && value instanceof OperandExt) {
+    writer.writeExt(1, value.data);
+    return;
+  }
   if (value === null || value === undefined) {
     writer.writeNil();
     return;
@@ -120,10 +160,17 @@ export function writeDVal(writer: WireWriter, value: unknown, what: string): voi
   }
   if (Array.isArray(value)) {
     writer.writeArrayHeader(value.length);
-    for (const item of value) writeDVal(writer, item, what);
+    for (const item of value) writeDValImpl(writer, item, what, writeSlot);
     return;
   }
   const record = value as Record<string, unknown>;
+  if (writeSlot && typeof record['extType'] === 'number' && record['data'] instanceof Uint8Array) {
+    if (record['extType'] !== 1) {
+      throw new TypeError(`${what}: reflective keys are not valid in write-value slots`);
+    }
+    writer.writeExt(1, record['data'] as Uint8Array);
+    return;
+  }
   if (Array.isArray(record['entries'])) {
     const entries = record['entries'] as { key: unknown; value: unknown }[];
     writer.writeMapHeader(entries.length);
@@ -131,7 +178,7 @@ export function writeDVal(writer: WireWriter, value: unknown, what: string): voi
       const id = typeof entry.key === 'bigint' ? entry.key : BigInt(entry.key as number);
       if (id <= 0n) throw new TypeError(`${what}: document map keys must be nonzero field ids`);
       writer.writeBin(fieldIdToKey(id));
-      writeDVal(writer, entry.value, what);
+      writeDValImpl(writer, entry.value, what, writeSlot);
     }
     return;
   }

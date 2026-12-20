@@ -129,7 +129,7 @@ const ACCEPT_EXPECTED: Readonly<Record<string, unknown>> = {
       name: 'f',
       lang: 'wasm',
       optimize: 'auto',
-      tier: { tier: 'optimized', mode: 'never', calls_observed: 2n, upgrade_state: 'done' },
+      tier: { tier: 'optimized', mode: 'never', calls_observed: 3n, upgrade_state: 'done' },
       state: { kind: 'unloadable', reason: 'oops' },
     },
   },

@@ -122,22 +122,23 @@ describe('round C4j: the write-op and data-terminal controls', () => {
   });
 
   it('UpdateOp omitted select decodes through the pinned defaults and re-encodes canonically', () => {
-    // The oracle frame (`update_op_tests.rs` lines 246-276): the `select`
-    // member present but EMPTY — `return_mode` has `#[serde(default)]`
+    // The oracle frame (`update_op_tests.rs` lines 246-276): the `set`
+    // member is the scalar DVal String "v" and the `select` member is
+    // present but EMPTY — `return_mode` has `#[serde(default)]`
     // (default `changed`, ops/write/types.rs lines 17-25) and `fields` is
-    // skip-None. INPUT `83 00 a5 "users" 02 81 a1 "v" 01 03 80` = 15 bytes
-    // (second recount: 30 hex digits, even); the canonical re-encode ALWAYS
-    // writes the defaulted `changed(1)`: `83 00 a5 "users" 02 81 a1 "v" 01
-    // 03 81 00 01` = 17 bytes (second recount: 34 hex digits, even).
-    const decoded = read('8300a5757365727302 81a17601 0380'.replace(/ /g, ''), 'UpdateOp') as Record<string, unknown>;
+    // skip-None. INPUT `83 00 a5 "users" 02 a1 "v" 03 80` = 14 bytes
+    // (second recount: 28 hex digits, even); the canonical re-encode ALWAYS
+    // writes the defaulted `changed(1)`: `83 00 a5 "users" 02 a1 "v" 03
+    // 81 00 01` = 16 bytes (second recount: 32 hex digits, even).
+    const decoded = read('8300a5757365727302a1760380', 'UpdateOp') as Record<string, unknown>;
     expect(decoded).toEqual({
       update: { repo: 'main', table: 'users' },
       where: null,
-      set: { entries: [{ key: 'v', value: 1 }] },
+      set: 'v',
       select: { return_mode: 'changed', fields: null },
       expected_version: null,
     });
-    expect(write('UpdateOp', decoded)).toBe('8300a57573657273 02 81a17601 03 810001'.replace(/ /g, ''));
+    expect(write('UpdateOp', decoded)).toBe('8300a5757365727302a17603810001');
   });
 
   it('the InsertOp tombstone member 1 is refused with the decode class (owner admission granted)', () => {
