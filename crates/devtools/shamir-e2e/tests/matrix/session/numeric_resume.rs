@@ -82,12 +82,14 @@ fn local_resume_options(matrix: &crate::common::Matrix, client: &Client) -> Resu
 /// [`full_row`]/[`expected_full_row`]); the named default control on the
 /// same server is unaffected.
 async fn numeric_vs_named_rows(numeric: &Client, named: &Client, guard: &FlakeGuard) {
-    let numeric_resp = tokio::time::timeout(AWAIT, numeric.execute("num", roundtrip_batch()))
+    let numeric_batch = roundtrip_batch(numeric, "num").await;
+    let numeric_resp = tokio::time::timeout(AWAIT, numeric.execute("num", numeric_batch))
         .await
         .expect("numeric batch timeout")
         .expect("numeric round-trip batch");
     guard.mark("numeric batch done");
-    let named_resp = tokio::time::timeout(AWAIT, named.execute("named", roundtrip_batch()))
+    let named_batch = roundtrip_batch(named, "named").await;
+    let named_resp = tokio::time::timeout(AWAIT, named.execute("named", named_batch))
         .await
         .expect("named batch timeout")
         .expect("named round-trip batch");
@@ -240,7 +242,8 @@ async fn browser_ws_default_codec_ping_and_batch_matches_expected_row() {
         .await
         .expect("browser ddl timeout");
 
-    let response = tokio::time::timeout(AWAIT, browser.execute("num", roundtrip_batch()))
+    let browser_batch = roundtrip_batch(&browser, "num").await;
+    let response = tokio::time::timeout(AWAIT, browser.execute("num", browser_batch))
         .await
         .expect("browser round-trip batch timeout")
         .expect("browser round-trip batch");

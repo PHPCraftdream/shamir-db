@@ -103,6 +103,12 @@ async fn run() -> Result<(), String> {
 /// the server.
 async fn field_dict(client: &Client) -> Result<Rc<dyn FieldResolver>, String> {
     const FIELDS: [&str; 4] = ["k", "n", "vec", "note"];
+    // A touch is fenced on the cached dictionary Inc, and a cold client
+    // learns it only from a dump (op 60) — dump BEFORE touching.
+    client
+        .dump_repo(DB, REPO)
+        .await
+        .map_err(|e| format!("interner dump failed: {e}"))?;
     client
         .touch_fields(DB, REPO, &FIELDS)
         .await

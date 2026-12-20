@@ -886,7 +886,8 @@ async fn phase2_unknown_alias_in_call_params() {
     add_main_repo(&shamir).await;
     register_native_fn(&shamir, "echo_first", Arc::new(EchoFirstParamProc)).await;
 
-    let scope = items_scope(&shamir).await;
+    // "x" must resolve client-side so the unknown alias is the SERVER refusal.
+    let scope = field_scope(&shamir, "testdb", "main", &["id", "name", "x"]).await;
     let mut b = Batch::new();
     b.id(12);
     b.scopes([scope.scope.clone()]);

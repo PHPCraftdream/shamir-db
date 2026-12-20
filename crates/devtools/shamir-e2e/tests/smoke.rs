@@ -10,6 +10,7 @@
 //! the production code path.
 
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Duration;
 
 use tempfile::TempDir;
@@ -17,11 +18,12 @@ use zeroize::Zeroizing;
 
 use shamir_client::builder::batch::Batch;
 use shamir_client::builder::ddl;
+use shamir_client::builder::dict::LocalFieldDictionary;
 use shamir_client::builder::doc;
 use shamir_client::builder::write::upsert;
 use shamir_client::builder::Query;
 use shamir_client::{Client, ConnectOptions};
-use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::{FieldId, OpSlot};
 
 use shamir_server::config::{
     Config, KdfConfig, ListenerConfig, ListenerKind, LoggingConfig, ProfileKind, TlsConfig,
@@ -144,6 +146,34 @@ async fn sdk_full_lifecycle() {
     assert!(resp.results.contains_key(&OpSlot(0)));
     assert!(resp.results.contains_key(&OpSlot(1)));
 
+    // 4. register the write spellings against the repo dictionary BEFORE
+    // building any op: dump (learns the Inc), touch the names the dump did
+    // not deliver (fenced on that Inc), then lower through the resolved
+    // local dictionary.
+    client
+        .dump_repo("prod", "main")
+        .await
+        .expect("interner dump");
+    let missing: Vec<&str> = ["sku", "qty"]
+        .into_iter()
+        .filter(|name| client.resolve_field("prod", "main", name).is_none())
+        .collect();
+    if !missing.is_empty() {
+        client
+            .touch_fields("prod", "main", &missing)
+            .await
+            .expect("interner touch");
+    }
+    let mut local = LocalFieldDictionary::new();
+    for name in ["sku", "qty"] {
+        let raw = client
+            .resolve_field("prod", "main", name)
+            .unwrap_or_else(|| panic!("field {name:?} missing from the prod.main dictionary"));
+        let id = FieldId::new(raw).expect("interner issued a zero id");
+        local.touch(name, id).expect("dictionary touch");
+    }
+    let dict = Rc::new(local);
+
     // 4. write + read in one batch
     let mut batch = Batch::new();
     batch.id(3);
@@ -151,6 +181,7 @@ async fn sdk_full_lifecycle() {
         .try_upsert(
             "ins",
             upsert("items")
+                .scoped(dict)
                 .key(doc! { "sku" => "X1" })
                 .value(doc! { "sku" => "X1", "qty" => 42_i64 }),
         )

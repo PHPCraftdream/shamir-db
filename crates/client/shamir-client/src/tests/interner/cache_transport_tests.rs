@@ -179,7 +179,7 @@ async fn rv_client_4beb304c_real_dump_retry_after_protocol_error() {
 }
 
 #[tokio::test]
-async fn rv_client_2b10814d_real_touch_rejects_omitted_name() {
+async fn rv_client_2b10814d_real_touch_count_mismatch_caches_nothing() {
     let (c2s_client, mut c2s_server) = duplex(64 * 1024);
     let (mut s2c_server, c2s_client_reader) = duplex(64 * 1024);
     let (client_reader, _server_write) = split(c2s_client_reader);
@@ -212,18 +212,48 @@ async fn rv_client_2b10814d_real_touch_rejects_omitted_name() {
             .unwrap();
         write_frame(&mut s2c_server, &bytes).await.unwrap();
     });
+    // Pre-cache an unrelated name: the refused touch must leave it intact
+    // (real assertion: "other" is present before AND after).
+    client
+        .interner_cache()
+        .get_or_create("ic", "main")
+        .insert_sparse_entry("other", 3);
     let result = client.touch_fields("ic", "main", &["wanted"]).await;
     assert!(matches!(
         result,
         Err(crate::error::ClientError::Protocol(message))
             if message.contains("requested names")
     ));
-    assert!(client.resolve_field("ic", "main", "other").is_none());
+    assert_eq!(client.resolve_field("ic", "main", "other"), Some(3));
     assert!(client.resolve_field("ic", "main", "wanted").is_none());
     drop(client);
     drop(_client_read);
     drop(_server_write);
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn touch_without_cached_incarnation_is_typed_protocol_error() {
+    let (c2s_client, _c2s_server) = duplex(64 * 1024);
+    let (_s2c_server, c2s_client_reader) = duplex(64 * 1024);
+    let (client_reader, _server_write) = split(c2s_client_reader);
+    let (_client_read, client_writer) = split(c2s_client);
+    let client = Client::for_test(client_reader, client_writer, LifecycleHooks::default());
+    // No dump and no auth snapshot: the cache knows no Inc to fence on, so
+    // the touch is refused BEFORE any request is sent.
+    let result = client.touch_fields("ic", "main", &["wanted"]).await;
+    assert!(
+        matches!(
+            &result,
+            Err(crate::error::ClientError::Protocol(message))
+                if message.contains("no dictionary incarnation known")
+        ),
+        "{result:?}"
+    );
+    assert!(client.resolve_field("ic", "main", "wanted").is_none());
+    drop(client);
+    drop(_client_read);
+    drop(_server_write);
 }
 
 #[tokio::test]
@@ -289,6 +319,16 @@ async fn rv_client_3594376f_real_sparse_touch_does_not_advance_refresh_cursor() 
     let fm = client.interner_cache().get_or_create("ic", "main");
     assert_eq!(fm.epoch(), 0);
     assert_eq!(fm.observed_epoch(), 8);
+    // touch_fields must update the DictionaryCache mirror behind
+    // repo_scope immediately (no wait for the next dump).
+    let scope = client
+        .repo_scope("ic", "main")
+        .expect("dictionary scope stays available");
+    assert_eq!(
+        scope.inner().field("sparse").ok().map(|id| id.get()),
+        Some(8),
+        "touched name is visible to the builder scope before any dump"
+    );
     client.refresh_repo("ic", "main").await.unwrap();
     assert_eq!(fm.epoch(), 8);
     assert_eq!(client.resolve_field("ic", "main", "older"), Some(1));

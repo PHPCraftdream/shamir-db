@@ -141,6 +141,29 @@ impl DictionaryCache {
         }
     }
 
+    /// Merge sparse op-61 touch mappings into the cached dictionary for
+    /// `(database, repo)` without moving the completeness watermark: the
+    /// mirror behind `Client::repo_scope` must see touched names immediately,
+    /// or lowering would miss them until the next full dump. A no-op when no
+    /// dictionary was recorded for the repo (touch is refused earlier then).
+    pub fn merge_touch(
+        &self,
+        database: &str,
+        repo: &str,
+        entries: &[(u64, String)],
+        observed_high: u64,
+    ) {
+        let key = self.key(database, repo);
+        let _ = self
+            .entries
+            .update_sync(&key, move |_, slot: &mut RepoEntry| {
+                for (id, name) in entries {
+                    slot.map.insert_sparse_entry(name, *id);
+                }
+                slot.map.set_observed_epoch(observed_high);
+            });
+    }
+
     fn key(&self, database: &str, repo: &str) -> (String, String) {
         (database.to_string(), repo.to_string())
     }

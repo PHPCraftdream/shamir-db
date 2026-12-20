@@ -67,15 +67,93 @@ fn decode_dictionary_receipt(
     };
     let QueryRecord::TypedReply(reply) = record else {
         return Err(ClientError::Protocol(format!(
-            "{ctx}: expected reply record 21 (DictionaryReceipt) at {label}, got a different record kind"
+            "{ctx}: expected reply record 21 (DictionaryReceipt) at {label}, got record kind {}",
+            record_kind_name(record)
         )));
     };
     match reply.as_ref() {
         TypedReplyDto::DictionaryReceipt(receipt) => Ok(receipt.clone()),
-        _ => Err(ClientError::Protocol(format!(
-            "{ctx}: expected reply record 21 (DictionaryReceipt) at {label}, got another typed reply"
+        other => Err(ClientError::Protocol(format!(
+            "{ctx}: expected reply record 21 (DictionaryReceipt) at {label}, got typed reply {}",
+            typed_reply_tag(other)
         ))),
     }
+}
+
+/// Name the non-dictionary [`QueryRecord`] variant that arrived in a
+/// dictionary reply slot (the error must say WHAT showed up, not only that
+/// it was "a different kind").
+fn record_kind_name(record: &QueryRecord) -> &'static str {
+    match record {
+        QueryRecord::Direct(_) => "Direct (projected row)",
+        QueryRecord::Inserted(_) => "Inserted (write-result row)",
+        QueryRecord::IdBytes(_) => "IdBytes (id-keyed row bytes)",
+        QueryRecord::TypedReply(_) => "TypedReply",
+        QueryRecord::Full(..) => "Full (numeric tag-22 row)",
+        QueryRecord::Projection(..) => "Projection (numeric projection row)",
+        QueryRecord::Result(..) => "Result (numeric non-map row)",
+    }
+}
+
+/// Name the non-dictionary [`TypedReplyDto`] tag that arrived in a
+/// dictionary reply slot.
+fn typed_reply_tag(reply: &TypedReplyDto) -> &'static str {
+    match reply {
+        TypedReplyDto::ExportStartReceipt(_) => "ExportStartReceipt",
+        TypedReplyDto::ExportStatusReceipt(_) => "ExportStatusReceipt",
+        TypedReplyDto::ExportCancelReceipt(_) => "ExportCancelReceipt",
+        TypedReplyDto::ChangesSinceResponse(_) => "ChangesSinceResponse",
+        TypedReplyDto::SchemaMigrationApplyResult(_) => "SchemaMigrationApplyResult",
+        TypedReplyDto::SchemaMigrationPlanResult(_) => "SchemaMigrationPlanResult",
+        TypedReplyDto::SchemaMigrationStatusResult(_) => "SchemaMigrationStatusResult",
+        TypedReplyDto::ListIndexes(_) => "ListIndexes",
+        TypedReplyDto::SchemaReceipt(_) => "SchemaReceipt",
+        TypedReplyDto::SeedRepositoryStatusLive(_) => "SeedRepositoryStatusLive",
+        TypedReplyDto::DescribeTable(_) => "DescribeTable",
+        TypedReplyDto::DictionaryReceipt(_) => "DictionaryReceipt",
+    }
+}
+
+/// Validate that merging `entries` into `fm` keeps the name↔id mapping a
+/// BIJECTION before anything is applied. Two failures are typed protocol
+/// errors naming both sides: a name already bound to a different id, or an
+/// id already bound to a different name — checked against the cache AND
+/// within the batch itself so a conflicting batch is refused whole (merge
+/// is atomic: validate the whole batch first, then apply).
+fn validate_bijection(
+    fm: &crate::interner_cache::FieldMap,
+    entries: &[(u64, String)],
+) -> Result<(), ClientError> {
+    let mut batch_name: TFxMap<&str, u64> = TFxMap::default();
+    let mut batch_id: TFxMap<u64, &str> = TFxMap::default();
+    for (id, name) in entries {
+        let bound_to_name = fm
+            .id_of(name)
+            .or_else(|| batch_name.get(name.as_str()).copied());
+        if let Some(bound) = bound_to_name {
+            if bound != *id {
+                return Err(ClientError::Protocol(format!(
+                    "interner: name {name:?} is already bound to id {bound}; reply binds it to id {id}"
+                )));
+            }
+        }
+        if let Some(bound) = fm.name_of(*id) {
+            if bound != *name {
+                return Err(ClientError::Protocol(format!(
+                    "interner: id {id} is already bound to name {bound:?}; reply binds it to name {name:?}"
+                )));
+            }
+        } else if let Some(bound) = batch_id.get(id) {
+            if *bound != name.as_str() {
+                return Err(ClientError::Protocol(format!(
+                    "interner: id {id} is bound to name {bound:?} and to name {name:?} in one reply"
+                )));
+            }
+        }
+        batch_name.insert(name.as_str(), *id);
+        batch_id.insert(*id, name.as_str());
+    }
+    Ok(())
 }
 
 /// Expect a kind-60 dump receipt; anything else is a typed protocol error
@@ -120,6 +198,7 @@ fn apply_dump_to_field_map(
             }
         }
     }
+    validate_bijection(fm, &receipt.entries)?;
     for (id, name) in &receipt.entries {
         fm.insert_entry(name, *id);
     }
@@ -294,11 +373,23 @@ impl Client {
                 unknown.len()
             )));
         }
+        // Validate the whole reply keeps the mapping a bijection before
+        // anything is cached (atomic merge: validate first, apply after).
+        let pairs: Vec<(u64, String)> = unknown
+            .iter()
+            .zip(&touch.ids)
+            .map(|(name, id)| (*id, name.clone()))
+            .collect();
+        validate_bijection(&fm, &pairs)?;
         // Cache all received pairs without moving the completeness watermark.
-        for (name, id) in unknown.iter().zip(&touch.ids) {
+        for (id, name) in &pairs {
             fm.insert_sparse_entry(name, *id);
         }
         fm.set_observed_epoch(touch.observed_high);
+        // Keep the delivered-dictionary mirror (`repo_scope`) in step with
+        // the touched names so the builder sees them without another dump.
+        self.dictionary_cache()
+            .merge_touch(db, repo, &pairs, touch.observed_high);
         // Return the full input set's resolved mappings (touches + already-known).
         Ok(names
             .iter()
