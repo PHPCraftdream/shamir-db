@@ -315,8 +315,7 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
     // function — and are listed only to keep the match exhaustive.
     let offline = match cli.command {
         Some(
-            Subcmd::Token { .. }
-            | Subcmd::Restore { .. }
+            Subcmd::Restore { .. }
             | Subcmd::Backup { .. }
             | Subcmd::LogicalExport(_)
             | Subcmd::LogicalImport(_)
@@ -493,10 +492,6 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
                     shamir_server::service::status()?;
                 }
             }
-            return Ok((0, false));
-        }
-        Some(Subcmd::Token { action }) => {
-            shamir_server::tokens::cli::run(&config, action).await?;
             return Ok((0, false));
         }
         Some(Subcmd::Doctor {

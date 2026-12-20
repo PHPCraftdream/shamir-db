@@ -18,8 +18,7 @@ async fn malformed_second_head_waits_for_first_response_flush_and_then_is_canned
     ] {
         for split in 0..=invalid.len() {
             let (client, server) = duplex(8192);
-            let (tx, rx) = tokio::sync::mpsc::channel(1);
-            let mut guard = GuardedIo::new(server, 8192, 64, false, false, rx);
+            let mut guard = GuardedIo::new(server, 8192, 64, false, false);
             let first = b"GET /shamir/v1/ping HTTP/1.1\r\nHost: x\r\n\r\n";
             let prefix = invalid[..split].to_vec();
             let suffix = invalid[split..].to_vec();
@@ -68,10 +67,9 @@ async fn malformed_second_head_waits_for_first_response_flush_and_then_is_canned
             );
             assert_eq!(
                 response.strip_prefix("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").unwrap(),
-                "HTTP/1.1 400 Bad Request\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Type: application/msgpack\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+                "HTTP/1.1 400 Bad Request\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
                 "split {split}: {response}"
             );
-            drop(tx);
         }
     }
 }
@@ -80,8 +78,7 @@ async fn malformed_second_head_waits_for_first_response_flush_and_then_is_canned
 async fn oversized_second_head_gets_431_and_closes_after_first_response() {
     for split in 0..=b"GET /this-path-is-too-long HTTP/1.1\r\n\r\n".len() {
         let (client, server) = duplex(4096);
-        let (_tx, rx) = tokio::sync::mpsc::channel(1);
-        let mut guard = GuardedIo::new(server, 32, 64, false, false, rx);
+        let mut guard = GuardedIo::new(server, 32, 64, false, false);
         let prefix = b"GET /this-path-is-too-long HTTP/1.1\r\n\r\n"[..split].to_vec();
         let suffix = b"GET /this-path-is-too-long HTTP/1.1\r\n\r\n"[split..].to_vec();
         let client_task = tokio::spawn(async move {
@@ -110,7 +107,7 @@ async fn oversized_second_head_gets_431_and_closes_after_first_response() {
         assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "split {split}");
         assert_eq!(
             response.split_once("HTTP/1.1 431 Request Header Fields Too Large\r\n").unwrap().1,
-            "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Type: application/msgpack\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+            "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
             "split {split}"
         );
     }
@@ -128,8 +125,7 @@ async fn fixed_and_chunked_bodies_do_not_scan_payload_as_next_head() {
     ] {
         for split in 0..=head.len() {
             let (mut client, server) = duplex(4096);
-            let (_tx, rx) = tokio::sync::mpsc::channel(1);
-            let mut guard = GuardedIo::new(server, 8192, 64, false, false, rx);
+            let mut guard = GuardedIo::new(server, 8192, 64, false, false);
             client.write_all(&head[..split]).await.unwrap();
             let rest = head[split..].to_vec();
             let body_and_next = [body, b"GET /next HTTP/1.1\r\n\r\n".as_slice()].concat();
@@ -169,37 +165,4 @@ async fn fixed_and_chunked_bodies_do_not_scan_payload_as_next_head() {
             drop(client);
         }
     }
-}
-
-#[tokio::test]
-async fn hold_survives_body_eof_until_final_flush() {
-    let (client, server) = duplex(4096);
-    let (hold_tx, rx) = tokio::sync::mpsc::channel::<Box<dyn Send + Sync>>(1);
-    let mut guard = GuardedIo::new(server, 8192, 64, false, false, rx);
-    let dropped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    struct Flag(std::sync::Arc<std::sync::atomic::AtomicBool>);
-    impl Drop for Flag {
-        fn drop(&mut self) {
-            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
-        }
-    }
-    let hold = Box::new(Flag(dropped.clone())) as Box<dyn Send + Sync>;
-    hold_tx.send(hold).await.unwrap();
-    let mut peer = client;
-    peer.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
-        .await
-        .unwrap();
-    let mut request = [0; 64];
-    let n = guard.read(&mut request).await.unwrap();
-    assert_eq!(&request[..n], b"GET / HTTP/1.1\r\nHost: x\r\n\r\n");
-    guard
-        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
-        .await
-        .unwrap();
-    assert!(!dropped.load(std::sync::atomic::Ordering::SeqCst));
-    let mut response = [0; 128];
-    let n = peer.read(&mut response).await.unwrap();
-    assert!(n > 0);
-    guard.flush().await.unwrap();
-    assert!(dropped.load(std::sync::atomic::Ordering::SeqCst));
 }

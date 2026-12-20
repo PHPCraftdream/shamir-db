@@ -26,7 +26,7 @@ fn user_record(derived: DerivedKeys, salt: [u8; 16], kdf: KdfParams) -> UserReco
 /// Derive a SCRAM `UserRecord` (Argon2id) from a plaintext password under
 /// the given KDF params, *without* taking an `Argon2Semaphore` permit.
 /// Intentionally ungated and used only for bootstrap credential rotation,
-/// including a successful first token login (which may happen at a point
+/// including a successful first session login (which may happen at a point
 /// where the gate already exists); all other callers must use
 /// `derive_scram_record_gated`. CPU-bound work is delegated to
 /// `spawn_blocking`; derivation or join failures are returned as

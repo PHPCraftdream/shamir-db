@@ -6,13 +6,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use shamir_transport_http::BodyBudget;
-
 use crate::db_handler::ShamirDbHandler;
-use crate::http_rest::RestGate;
-use crate::http_ws::{PreAuthAdmission, TokenWsCancelRegistry};
-use crate::tokens::TokenService;
-
 use shamir_connect::common::kdf_params::KdfParams;
 use shamir_connect::common::types::{BindingMode, TransportKind};
 use shamir_connect::server::argon2_semaphore::Argon2Semaphore;
@@ -37,8 +31,8 @@ use tokio::task::JoinHandle;
 
 use crate::server::server_handle::HttpListenerOutcome;
 
-/// A listener task without login routes proves nothing and reports the
-/// settled outcome; the HTTP tasks produce their own typed outcome.
+/// A plain listener task always proves settled; a future typed-outcome
+/// listener would report its own outcome instead.
 fn spawn_settled<F>(fut: F) -> JoinHandle<HttpListenerOutcome>
 where
     F: std::future::Future<Output = ()> + Send + 'static,
@@ -64,7 +58,6 @@ use super::accept_loops::{
     accept_loop_ws_native, WsAcceptParams,
 };
 use super::helpers::{browser_origin_policy_from, build_ctx, kdf_from_config, AcceptPath};
-use super::http::{start_http_listener, LoginResources};
 
 /// Everything a listener needs to build its per-connection context, borrowed
 /// from the launcher's locals.
@@ -82,9 +75,6 @@ pub(super) struct ListenerEnv<'a> {
     pub(super) resume_config: &'a Arc<ResumeConfig>,
     pub(super) handler: &'a Arc<dyn RequestHandler>,
     pub(super) meta: &'a Arc<ServerMetaStore>,
-    pub(super) token_service: &'a Arc<TokenService>,
-    pub(super) token_ws_cancel_registry: &'a Arc<TokenWsCancelRegistry>,
-    pub(super) pre_auth_admission: &'a Arc<PreAuthAdmission>,
     pub(super) handler_concrete: &'a Arc<ShamirDbHandler>,
     pub(super) conn_tasks: &'a ConnTasks,
     pub(super) read_only: bool,
@@ -96,7 +86,6 @@ pub(super) struct SpawnedListeners {
     pub(super) bound_addrs: Vec<Option<SocketAddr>>,
     pub(super) bound_ipc_paths: Vec<Option<String>>,
     pub(super) listener_tasks: Vec<JoinHandle<HttpListenerOutcome>>,
-    pub(super) http_gates: Vec<Arc<RestGate>>,
 }
 
 impl ListenerEnv<'_> {
@@ -189,43 +178,8 @@ pub(super) async fn spawn_listeners(
     // fraction of the global cap (audit §2a / top-5 #4). `0` = off.
     let per_ip_limiter =
         PerIpLimiter::new(config.security.connection.max_active_connections_per_ip);
-    let body_budget = Arc::new(BodyBudget::new(
-        config
-            .listeners
-            .iter()
-            .filter(|l| l.kind == ListenerKind::Http)
-            .map(|l| l.http.max_request_body_bytes)
-            .max()
-            .unwrap_or(0)
-            .saturating_mul(16),
-    ));
-    let mut http_gates = Vec::new();
-
-    let login_resources = config
-        .listeners
-        .iter()
-        .any(|listener| listener.kind == ListenerKind::Http && listener.http.login.enabled)
-        .then(LoginResources::new);
-
     let result = async {
         for l in &config.listeners {
-            if l.kind == ListenerKind::Http {
-                let (address, task, gate) = start_http_listener(
-                    env,
-                    l,
-                    &conn_limiter,
-                    &per_ip_limiter,
-                    Arc::clone(&body_budget),
-                    login_resources.as_ref(),
-                    shutdown_token,
-                )
-                .await?;
-                bound_addrs.push(Some(address));
-                bound_ipc_paths.push(None);
-                listener_tasks.push(task);
-                http_gates.push(gate);
-                continue;
-            }
             // Local IPC (`kind: unix`) addresses a filesystem path / pipe
             // name, not a `SocketAddr` — handled entirely on its own path,
             // separate from the TCP/WS SocketAddr-based dispatch below
@@ -282,7 +236,6 @@ pub(super) async fn spawn_listeners(
                         AcceptPath::WsBrowser(policy),
                     )
                 }
-                (ListenerKind::Http, _) => unreachable!("HTTP handled at loop entry"),
                 (kind, profile) => {
                     tracing::warn!(
                         addr = %addr,
@@ -405,7 +358,7 @@ pub(super) async fn spawn_listeners(
             // drain below waits out its whole bound for every spawned listener.
             shutdown_token.cancel();
             let (connections_settled, listeners_settled) =
-                drain_listener_producers(listener_tasks, env.conn_tasks, http_gates).await;
+                drain_listener_producers(listener_tasks, env.conn_tasks).await;
             Err((error, connections_settled, listeners_settled))
         }
         Ok(()) => Ok(SpawnedListeners {
@@ -413,7 +366,6 @@ pub(super) async fn spawn_listeners(
             bound_addrs,
             bound_ipc_paths,
             listener_tasks,
-            http_gates,
         }),
     }
 }
@@ -422,7 +374,6 @@ pub(super) async fn spawn_listeners(
 pub(super) async fn drain_listener_producers(
     listener_tasks: Vec<JoinHandle<HttpListenerOutcome>>,
     conn_tasks: &ConnTasks,
-    http_gates: Vec<Arc<RestGate>>,
 ) -> (bool, bool) {
     let listeners_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     let mut listeners_settled = true;
@@ -467,9 +418,6 @@ pub(super) async fn drain_listener_producers(
         };
     if !connections_settled {
         tracing::error!("connection tasks did not quiesce after launch rollback abort");
-    }
-    for gate in http_gates {
-        gate.shutdown().await;
     }
     (connections_settled, listeners_settled)
 }

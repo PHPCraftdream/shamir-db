@@ -1,12 +1,10 @@
-use super::routes::ws::{
-    HeadOk, UpgradeHead, UpgradedIo, WsAdmission, WsReject, WsRoute, WsUpgrade,
-};
+use super::routes::ws::{HeadOk, UpgradedIo, WsAdmission, WsReject, WsRoute, WsUpgrade};
 use super::service::{handle, peer, Context};
-use crate::server::routes::{LoginRoutes, NoLogin, RouteServices};
+use crate::server::routes::route_services::RouteServices;
 use crate::{
     config::HttpServerConfig,
     framing::guarded_io::GuardedIo,
-    gate::{ConnAdmission, RestExecutor, TokenGate},
+    gate::{ConnAdmission, TokenGate},
 };
 use http::StatusCode;
 use hyper::{server::conn::http1, service::service_fn};
@@ -52,79 +50,40 @@ pub fn tls13_config(
     Ok(Arc::new(tls))
 }
 
-/// Serves HTTP/1.1 connections with disabled login and WebSocket hooks.
-pub async fn serve<G, E, A>(
+/// Serves HTTP/1.1 connections with a disabled WebSocket hook.
+pub async fn serve<G, A>(
     listener: TcpListener,
     cfg: Arc<HttpServerConfig>,
     gate: Arc<G>,
-    exec: Arc<E>,
     admission: Arc<A>,
     shutdown: CancellationToken,
 ) -> Result<(), ServeError>
 where
     G: TokenGate,
-    E: RestExecutor<G::Grant>,
     A: ConnAdmission,
 {
     serve_inner(
         listener,
         cfg,
         gate,
-        exec,
         admission,
         shutdown,
-        RouteServices {
-            login: Arc::new(NoLogin),
-            ws: Arc::new(NoWs),
-        },
-    )
-    .await
-}
-
-/// Serves HTTP/1.1 connections with an application-provided login hook.
-pub async fn serve_with_login<G, E, A, L>(
-    listener: TcpListener,
-    cfg: Arc<HttpServerConfig>,
-    gate: Arc<G>,
-    exec: Arc<E>,
-    admission: Arc<A>,
-    login: Arc<L>,
-    shutdown: CancellationToken,
-) -> Result<(), ServeError>
-where
-    G: TokenGate,
-    E: RestExecutor<G::Grant>,
-    A: ConnAdmission,
-    L: LoginRoutes,
-{
-    serve_inner(
-        listener,
-        cfg,
-        gate,
-        exec,
-        admission,
-        shutdown,
-        RouteServices {
-            login,
-            ws: Arc::new(NoWs),
-        },
+        RouteServices { ws: Arc::new(NoWs) },
     )
     .await
 }
 
 /// Serves HTTP/1.1 connections and tracked WebSocket sessions until shutdown.
-pub async fn serve_with_ws<G, E, A, W>(
+pub async fn serve_with_ws<G, A, W>(
     listener: TcpListener,
     cfg: Arc<HttpServerConfig>,
     gate: Arc<G>,
-    exec: Arc<E>,
     admission: Arc<A>,
     shutdown: CancellationToken,
     ws: Arc<W>,
 ) -> Result<(), ServeError>
 where
     G: TokenGate,
-    E: RestExecutor<G::Grant>,
     A: ConnAdmission,
     W: WsUpgrade<G::Grant>,
 {
@@ -132,35 +91,28 @@ where
         listener,
         cfg,
         gate,
-        exec,
         admission,
         shutdown,
-        RouteServices {
-            login: Arc::new(NoLogin),
-            ws,
-        },
+        RouteServices { ws },
     )
     .await
 }
 
-/// Serves HTTP/1.1 connections with login and WebSocket routes together.
-pub async fn serve_with_routes<G, E, A, L, W>(
+/// Serves HTTP/1.1 connections with an application-provided WebSocket route bundle.
+pub async fn serve_with_routes<G, A, W>(
     listener: TcpListener,
     cfg: Arc<HttpServerConfig>,
     gate: Arc<G>,
-    exec: Arc<E>,
     admission: Arc<A>,
     shutdown: CancellationToken,
-    routes: RouteServices<L, W>,
+    routes: RouteServices<W>,
 ) -> Result<(), ServeError>
 where
     G: TokenGate,
-    E: RestExecutor<G::Grant>,
     A: ConnAdmission,
-    L: LoginRoutes,
     W: WsUpgrade<G::Grant>,
 {
-    serve_inner(listener, cfg, gate, exec, admission, shutdown, routes).await
+    serve_inner(listener, cfg, gate, admission, shutdown, routes).await
 }
 
 pub(crate) struct NoWs;
@@ -172,7 +124,7 @@ impl<G: Send + 'static> WsUpgrade<G> for NoWs {
     fn check_head(
         &self,
         _route: WsRoute,
-        _head: UpgradeHead<'_>,
+        _head: crate::server::routes::ws::UpgradeHead<'_>,
         _peer: crate::gate::PeerInfo,
     ) -> Result<HeadOk<Self::HeadState>, WsReject> {
         Err(WsReject {
@@ -199,20 +151,17 @@ impl<G: Send + 'static> WsUpgrade<G> for NoWs {
     async fn run(&self, _session: Self::Session, _io: UpgradedIo, _shutdown: CancellationToken) {}
 }
 
-async fn serve_inner<G, E, A, L, W>(
+async fn serve_inner<G, A, W>(
     listener: TcpListener,
     cfg: Arc<HttpServerConfig>,
     gate: Arc<G>,
-    exec: Arc<E>,
     admission: Arc<A>,
     shutdown: CancellationToken,
-    routes: RouteServices<L, W>,
+    routes: RouteServices<W>,
 ) -> Result<(), ServeError>
 where
     G: TokenGate,
-    E: RestExecutor<G::Grant>,
     A: ConnAdmission,
-    L: LoginRoutes,
     W: WsUpgrade<G::Grant>,
 {
     let tls_config = cfg
@@ -250,9 +199,7 @@ where
                 };
                 let cfg = cfg.clone();
                 let gate = gate.clone();
-                let exec = exec.clone();
                 let ws = routes.ws.clone();
-                let login = routes.login.clone();
                 let token = shutdown.clone();
                 let tls_config = tls_config.clone();
                 tasks.spawn(async move {
@@ -260,7 +207,6 @@ where
                     if token.is_cancelled() {
                         return;
                     }
-                    let (hold_tx, hold_rx) = tokio::sync::mpsc::channel::<Box<dyn Send + Sync>>(1);
                     let tls = tls_config.is_some();
                     let peer_info = peer(addr, tls, &http::HeaderMap::new());
                     let stream: BoxedIo = if let Some(tls_cfg) = tls_config {
@@ -274,28 +220,13 @@ where
                     } else {
                         Box::new(stream)
                     };
-                    let write_timeout_override = Arc::new(std::sync::atomic::AtomicU64::new(0));
-                    let login_refusal = login.clone();
                     let guarded = GuardedIo::new(
                         stream,
                         cfg.limits.max_head_bytes,
                         cfg.limits.max_headers,
                         tls,
                         cfg.hsts,
-                        hold_rx,
                     )
-                    .with_login_errors(login.enabled())
-                    .with_refusal_hook(Arc::new(move |route, status| {
-                        if login_refusal.enabled()
-                            && (route == b"/shamir/v1/auth/begin"
-                                || route == b"/shamir/v1/auth/finish")
-                        {
-                            if let Ok(status) = StatusCode::from_u16(status) {
-                                login_refusal.refused(route, status);
-                            }
-                        }
-                    }))
-                    .with_write_timeout_override(write_timeout_override.clone())
                     .with_timeouts(
                         cfg.limits.head_timeout,
                         cfg.limits.request_timeout,
@@ -307,13 +238,9 @@ where
                     let service_context = Arc::new(Context {
                         cfg: cfg.clone(),
                         gate,
-                        exec,
                         peer: peer_info,
-                        holds: hold_tx,
                         ws,
                         upgrade: tokio::sync::Mutex::new(Some(upgrade_tx)),
-                        login,
-                        write_timeout_override,
                     });
                     let service = service_fn(move |request| handle(request, service_context.clone()));
                     let mut builder = http1::Builder::new();
@@ -345,9 +272,6 @@ where
                         let connection = *std::pin::Pin::into_inner(connection);
                         if let Some(parts) = connection.into_parts() {
                             let mut guarded = parts.io.into_inner();
-                            // A dead connection must not hold the login slot for up to the
-                            // linger deadline; drop any pending or active hold now.
-                            guarded.release_holds();
                             if let (Err(failure), false) = (&outcome, token.is_cancelled()) {
                                 let timed_out = failure.is_timeout();
                                 let drain = tokio::time::timeout(

@@ -9,10 +9,8 @@ use tokio::io::ReadBuf;
 /// A validated route name understood by the application.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WsRoute {
-    /// Native bearer-token WebSocket route.
+    /// Native session WebSocket route.
     Native,
-    /// Browser first-frame bearer-token route.
-    Browser,
 }
 
 /// Borrowed view of an HTTP/1 upgrade request head.
@@ -96,7 +94,7 @@ pub type WsAdmission<S> = (S, Vec<(http::HeaderName, http::HeaderValue)>);
 
 /// Application-supplied WebSocket admission and session lifecycle.
 ///
-/// This is an internal-workspace extension point, intentionally generic over the bearer grant.
+/// This is an internal-workspace extension point, generic over the session grant.
 pub trait WsUpgrade<G>: Send + Sync + 'static {
     /// State produced by secret-free request-head validation.
     type HeadState: Send + 'static;
@@ -111,7 +109,7 @@ pub trait WsUpgrade<G>: Send + Sync + 'static {
         peer: PeerInfo,
     ) -> Result<HeadOk<Self::HeadState>, WsReject>;
 
-    /// Admits a validated upgrade, optionally with a native bearer grant.
+    /// Admits a validated upgrade, optionally with a session grant.
     fn admit(
         &self,
         route: WsRoute,

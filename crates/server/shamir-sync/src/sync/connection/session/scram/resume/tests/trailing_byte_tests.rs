@@ -515,7 +515,7 @@ fn strict_helper_accepts_unmodified_producer_frames() {
 
 /// Regression for the `ResumeInit` SNIFF itself, through the exact
 /// production decision helper `is_resume_init_frame`
-/// (`token_ws/strict_decode.rs`) that `handshake.rs:828` now calls: the
+/// (`support/strict_decode.rs`) that `handshake.rs` now calls: the
 /// canonical producer resume frame must still classify as resume, and the
 /// same frame with ONE appended byte must NOT. MUTATION SENSITIVITY: if
 /// the helper alone is reverted to a lenient `rmp_serde::from_slice`

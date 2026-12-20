@@ -79,22 +79,6 @@ fn control_initialised_store_decodes() {
     assert!(audit.is_ok(), "clean audit key must decode");
     let (ticket, _) = ticket_keys.expect("clean ticket keys must decode");
     assert_ne!(ticket, [0u8; 32], "ticket key must be real material");
-    // Checksum-free Ok-differs oracle on a raw fixed-width row: a
-    // mutated 32-byte token_key row decodes to a DIFFERENT key. This
-    // row is RAW BYTES, not rmp-encoded seed output, so it is kept
-    // SEPARATE from the encoded-field mutation corpus below.
-    let control_key = store.token_key().expect("clean token key");
-    let mut mutated = *control_key.as_bytes();
-    mutated[0] ^= 0xff;
-    store.set_token_key_for_test(&mutated);
-    let diag = *control_key.as_bytes();
-    let reopened = run_case("control_token_key", &diag, move || store.token_key());
-    let reopened = reopened.expect("mutated 32B row must decode");
-    assert_ne!(
-        reopened.as_bytes(),
-        control_key.as_bytes(),
-        "changed key row must decode to a different key (byte not ignored)"
-    );
 }
 
 /// Empty input and every proper prefix of the captured secrets row:
@@ -422,7 +406,7 @@ fn allocation_bound() {
 
 /// Reopen after a damaged row: opening the same data directory again must
 /// not panic, must not re-initialise over the damaged row (needs_init is
-/// false), and the damaged row still refuses while the token key sibling
+/// false), and the damaged row still refuses while the audit-chain sibling
 /// keeps working (last good state preserved).
 #[test]
 fn reopen_after_damaged_row_keeps_store_usable() {
@@ -432,19 +416,19 @@ fn reopen_after_damaged_row_keeps_store_usable() {
     store.set_raw_row_for_test(KEY_SECRETS, b"damaged");
     drop(store);
     let path = dir.path().to_path_buf();
-    let (reopened, secrets, token) = run_case("reopen", b"damaged", move || {
+    let (reopened, secrets, audit) = run_case("reopen", b"damaged", move || {
         let reopened = ServerMetaStore::open_or_init(path).expect("reopen damaged store");
         let secrets = reopened.server_secrets();
-        let token = reopened.token_key();
-        (reopened, secrets, token)
+        let audit = reopened.audit_chain_key();
+        (reopened, secrets, audit)
     });
     match secrets {
         Err(error) => fail_case("reopen", b"damaged", error),
         Ok(_) => fail("reopen", b"damaged", "damaged row accepted after reopen"),
     }
     assert!(
-        token.is_ok(),
-        "token key sibling must keep working after reopen"
+        audit.is_ok(),
+        "audit-chain sibling must keep working after reopen"
     );
     reopened.set_raw_row_for_test(KEY_SECRETS, &seed);
     assert!(

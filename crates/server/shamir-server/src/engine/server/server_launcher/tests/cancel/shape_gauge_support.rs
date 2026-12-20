@@ -62,7 +62,6 @@ pub(super) fn boot_config(data_dir: std::path::PathBuf) -> Config {
         },
         durability: Default::default(),
         transactions: Default::default(),
-        tokens: Default::default(),
         kdf_defaults: KdfConfig {
             memory_kb: 19_456,
             time: 2,
@@ -71,13 +70,9 @@ pub(super) fn boot_config(data_dir: std::path::PathBuf) -> Config {
         },
         argon2_concurrent_max: 4,
         listeners: vec![ListenerConfig {
-            kind: ListenerKind::Http,
+            kind: ListenerKind::Tcp,
             addr: "127.0.0.1:0".into(),
-            profile: None,
-            http: crate::boot::config::HttpListenerSettings {
-                tls: Some(false),
-                ..Default::default()
-            },
+            profile: Some(ProfileKind::TlsExporter),
             path: None,
             kdf_override: None,
             browser_origin_allowlist: Vec::new(),

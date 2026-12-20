@@ -1,8 +1,7 @@
 use super::hook::{UpgradeHead, WsReject, WsRoute, WsUpgrade};
 use crate::config::Endpoint;
-use crate::gate::{GateDecision, RestExecutor, TokenGate};
+use crate::gate::{GateDecision, TokenGate};
 use crate::server::response::{canned, response};
-use crate::server::routes::LoginRoutes;
 use crate::server::service::{
     auth_header, gate_denial_response, peer, retry, unauthorized_body, Context,
 };
@@ -12,17 +11,15 @@ use http_body_util::{combinators::BoxBody, BodyExt};
 use hyper::body::Incoming;
 use std::sync::Arc;
 
-/// Handles a WebSocket route before the ordinary REST bearer path.
-pub(crate) async fn handle_ws<G, E, W, L>(
+/// Handles the native session WebSocket upgrade.
+pub(crate) async fn handle_ws<G, W>(
     mut request: Request<Incoming>,
-    context: Arc<Context<G, E, W, L>>,
+    context: Arc<Context<G, W>>,
     route: WsRoute,
 ) -> Result<Response<BoxBody<Bytes, std::convert::Infallible>>, std::convert::Infallible>
 where
     G: TokenGate,
-    E: RestExecutor<G::Grant>,
     W: WsUpgrade<G::Grant>,
-    L: LoginRoutes,
 {
     if request.method() != Method::GET {
         let mut response = canned(
@@ -45,63 +42,54 @@ where
         Ok(head) => head,
         Err(reject) => return Ok(ws_rejection(reject, context.peer.tls, context.cfg.hsts)),
     };
-    let grant = if route == WsRoute::Native {
-        let auth = auth_header(request.headers());
-        match tokio::time::timeout_at(
-            tokio::time::Instant::now() + context.cfg.limits.request_timeout,
-            context.gate.authenticate(auth, Endpoint::Ws, peer.clone()),
-        )
-        .await
-        {
-            Ok(GateDecision::Allow(grant)) => Some(grant),
-            Ok(GateDecision::Unauthorized) => {
-                let mut response = response(
-                    StatusCode::UNAUTHORIZED,
-                    unauthorized_body(),
-                    context.peer.tls,
-                    context.cfg.hsts,
-                    true,
-                );
-                response.headers_mut().insert(
-                    header::WWW_AUTHENTICATE,
-                    http::HeaderValue::from_static("Bearer"),
-                );
-                return Ok(response);
-            }
-            Err(_) => {
-                return Ok(canned(
-                    StatusCode::REQUEST_TIMEOUT,
-                    context.peer.tls,
-                    context.cfg.hsts,
-                ));
-            }
-            Ok(GateDecision::Forbidden(code)) => {
-                let refusal = (context.cfg.forbidden_body)(&code, Default::default());
-                return Ok(gate_denial_response(
-                    refusal,
-                    context.peer.tls,
-                    context.cfg.hsts,
-                ));
-            }
-            Ok(GateDecision::RateLimited { retry_after_secs }) => {
-                return Ok(retry(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    retry_after_secs,
-                    context.peer.tls,
-                    context.cfg.hsts,
-                ))
-            }
-            Ok(GateDecision::Unavailable { retry_after_secs }) => {
-                return Ok(retry(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    retry_after_secs,
-                    context.peer.tls,
-                    context.cfg.hsts,
-                ))
-            }
+    let auth = auth_header(request.headers());
+    let grant = match tokio::time::timeout_at(
+        tokio::time::Instant::now() + context.cfg.limits.request_timeout,
+        context.gate.authenticate(auth, Endpoint::Ws, peer.clone()),
+    )
+    .await
+    {
+        Ok(GateDecision::Allow(grant)) => Some(grant),
+        Ok(GateDecision::Unauthorized) => {
+            return Ok(response(
+                StatusCode::UNAUTHORIZED,
+                unauthorized_body(),
+                context.peer.tls,
+                context.cfg.hsts,
+                true,
+            ));
         }
-    } else {
-        None
+        Err(_) => {
+            return Ok(canned(
+                StatusCode::REQUEST_TIMEOUT,
+                context.peer.tls,
+                context.cfg.hsts,
+            ));
+        }
+        Ok(GateDecision::Forbidden(code)) => {
+            let refusal = (context.cfg.forbidden_body)(&code, Default::default());
+            return Ok(gate_denial_response(
+                refusal,
+                context.peer.tls,
+                context.cfg.hsts,
+            ));
+        }
+        Ok(GateDecision::RateLimited { retry_after_secs }) => {
+            return Ok(retry(
+                StatusCode::TOO_MANY_REQUESTS,
+                retry_after_secs,
+                context.peer.tls,
+                context.cfg.hsts,
+            ))
+        }
+        Ok(GateDecision::Unavailable { retry_after_secs }) => {
+            return Ok(retry(
+                StatusCode::SERVICE_UNAVAILABLE,
+                retry_after_secs,
+                context.peer.tls,
+                context.cfg.hsts,
+            ))
+        }
     };
     let (session, headers) = match context.ws.admit(route, validated, grant, peer) {
         Ok(admitted) => admitted,
@@ -156,18 +144,13 @@ fn ws_rejection(
     hsts: bool,
 ) -> Response<BoxBody<Bytes, std::convert::Infallible>> {
     if rejection.status == StatusCode::UNAUTHORIZED {
-        let mut response = response(
+        return response(
             StatusCode::UNAUTHORIZED,
             unauthorized_body(),
             tls,
             hsts,
             true,
         );
-        response.headers_mut().insert(
-            header::WWW_AUTHENTICATE,
-            http::HeaderValue::from_static("Bearer"),
-        );
-        return response;
     }
     let mut response = canned(rejection.status, tls, hsts);
     if rejection.close {

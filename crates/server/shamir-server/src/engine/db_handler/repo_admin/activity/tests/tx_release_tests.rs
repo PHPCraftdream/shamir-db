@@ -38,8 +38,15 @@ use tokio::sync::Notify;
 use tokio_util::task::AbortOnDropHandle;
 
 use crate::db_handler::handler::ShamirDbHandler;
-use crate::security::http_rest::NativeDbHandler;
 use crate::version::CURRENT_QUERY_LANG_VERSION;
+
+/// Session-close cleanup previously provided by the removed
+/// `security::http_rest::NativeDbHandler` trait: drop the session's tx and
+/// cursors directly through the registries.
+fn cleanup_session(handler: &ShamirDbHandler, sid: &[u8; 32]) {
+    drop(handler.tx_registry().remove_for_session(sid));
+    drop(handler.cursor_registry().remove_all_for_session(sid));
+}
 
 const TIMEOUT: Duration = Duration::from_secs(120);
 const DB: &str = "app";
@@ -423,7 +430,7 @@ async fn session_close_releases_record_locks() {
             guard.mark("interactive tx holds the row lock");
             let pending = spawn_waiter(&handler, session(2, 2, true), 1);
             tokio::task::yield_now().await;
-            NativeDbHandler::cleanup_session(&*handler, &writer.session_id);
+            cleanup_session(&*handler, &writer.session_id);
             assert!(
                 handler.tx_registry().is_empty(),
                 "session close removes the handle"
@@ -514,7 +521,7 @@ async fn request_in_flight_when_the_session_closes_still_releases() {
             // last owner of the transaction when the session closes.
             drop(parked);
             guard.mark("a request is in flight inside the transaction");
-            NativeDbHandler::cleanup_session(&*handler, &writer.session_id);
+            cleanup_session(&*handler, &writer.session_id);
             assert!(
                 handler.tx_registry().is_empty(),
                 "session close removes the handle"

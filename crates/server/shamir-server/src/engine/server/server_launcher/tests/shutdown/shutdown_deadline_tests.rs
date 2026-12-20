@@ -36,7 +36,6 @@ use tokio::sync::Semaphore;
 use tokio::time::timeout;
 
 use crate::boot::config::diagnostics::backup_online::schedule::runner::spawn_for_test;
-use crate::boot::config::HttpListenerSettings;
 use crate::config::{
     Config, KdfConfig, ListenerConfig, ListenerKind, LoggingConfig, ObservabilityConfig, TlsConfig,
 };
@@ -822,7 +821,6 @@ fn bind_config(data_dir: PathBuf, listener: String, observability: String) -> Co
         },
         durability: Default::default(),
         transactions: Default::default(),
-        tokens: Default::default(),
         kdf_defaults: KdfConfig {
             memory_kb: 19_456,
             time: 2,
@@ -872,13 +870,9 @@ fn finish_config(
 
 fn listener_config(addr: String) -> ListenerConfig {
     ListenerConfig {
-        kind: ListenerKind::Http,
+        kind: ListenerKind::Tcp,
         addr,
-        profile: None,
-        http: HttpListenerSettings {
-            tls: Some(false),
-            ..Default::default()
-        },
+        profile: Some(ProfileKind::TlsExporter),
         path: None,
         kdf_override: None,
         browser_origin_allowlist: Vec::new(),

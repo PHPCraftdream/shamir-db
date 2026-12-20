@@ -1,5 +1,4 @@
 use crate::budget::BodyBudget;
-use bytes::Bytes;
 use rustls::ServerConfig;
 use std::sync::Arc;
 use std::time::Duration;
@@ -7,17 +6,13 @@ use std::time::Duration;
 /// HTTP endpoint type presented to the authentication gate.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Endpoint {
-    /// REST request endpoint.
-    Rest,
-    /// Reserved WebSocket endpoint.
+    /// WebSocket endpoint.
     Ws,
 }
 
 /// Routes enabled by this listener.
 #[derive(Clone, Copy, Debug)]
 pub struct EndpointSet {
-    /// Whether REST routes are enabled.
-    pub rest: bool,
     /// Whether the WebSocket route is enabled.
     pub ws: bool,
 }
@@ -89,6 +84,4 @@ pub struct HttpServerConfig {
     pub hsts: bool,
     /// Application-defined body/status for gate denials carrying an application code.
     pub forbidden_body: ForbiddenBodyFn,
-    /// MessagePack Ping request passed to the REST executor.
-    pub ping_body: Bytes,
 }

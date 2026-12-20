@@ -4,7 +4,6 @@ use super::super::config::SlowQueryConfig;
 use super::core::ShamirDbHandler;
 use super::export_activity::ExportActivityProjection;
 use crate::boot::config::diagnostics::logical::export_online::OnlineExport;
-use crate::security::tokens::TokenService;
 use shamir_db::engine::db_instance::logical_export::MaintenanceGate;
 
 /// Boot metadata captured at server launch (see `with_operator_boot`).
@@ -65,17 +64,6 @@ impl ShamirDbHandler {
             format_stamp,
             node_id,
         });
-        self
-    }
-
-    /// Attach the shared token service and configure self-service creation.
-    pub fn with_token_service(
-        mut self,
-        service: Arc<TokenService>,
-        allow_self_service: bool,
-    ) -> Self {
-        self.token_service = Some(service);
-        self.allow_self_service = allow_self_service;
         self
     }
 

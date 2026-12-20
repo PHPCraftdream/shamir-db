@@ -49,7 +49,7 @@ use axum::{
     routing::get,
     Router,
 };
-use metrics_exporter_prometheus::PrometheusHandle;
+use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
 use metrics_process::Collector;
 use serde::Serialize;
 use tokio::net::TcpListener;
@@ -63,7 +63,6 @@ mod durability_export;
 mod export;
 #[path = "logging/lifecycle/mod.rs"]
 mod lifecycle;
-mod login_histogram;
 mod visibility_export;
 
 #[cfg(test)]
@@ -394,7 +393,7 @@ pub async fn spawn_with_byte_budget(
         if let Some(existing) = INSTALLED_PROM_HANDLE.get() {
             Some(existing.clone())
         } else {
-            let builder = login_histogram::builder_with_login_buckets()?;
+            let builder = PrometheusBuilder::new();
             match builder.install_recorder() {
                 Ok(h) => {
                     let _ = INSTALLED_PROM_HANDLE.set(h.clone());

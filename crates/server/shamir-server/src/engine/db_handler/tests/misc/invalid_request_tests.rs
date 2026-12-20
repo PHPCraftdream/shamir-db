@@ -252,6 +252,56 @@ async fn handler_rejects_unknown_batch_key_as_invalid_request() {
     assert_eq!(handler.decoded_request_count(), 0);
 }
 
+/// API tokens were removed (session-only auth). The token-admin wire
+/// variants stay until the generated tables go; every dispatch arm must
+/// refuse them with the typed `not_supported` fault.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn token_admin_wire_ops_refused_as_not_supported() {
+    let requests = [
+        DbRequest::CreateApiToken {
+            label: "l".into(),
+            ttl_secs: Some(3600),
+            mode: None,
+            channels: None,
+            databases: None,
+            for_user: None,
+            hmac: None,
+        },
+        DbRequest::ListApiTokens {
+            for_user: None,
+            hmac: None,
+        },
+        DbRequest::RevokeApiToken {
+            id: "t".into(),
+            hmac: None,
+        },
+        DbRequest::RevokeUserTokens {
+            user: None,
+            hmac: None,
+        },
+    ];
+    for request in requests {
+        let db = ShamirDb::init_memory().await.expect("init shamir");
+        let handler = ShamirDbHandler::new(Arc::new(db));
+        let bytes = wire_encode(&request).expect("encode token-admin request");
+        let response = handler
+            .handle(&session(), &bytes, &ConnectionServices::without_push(0))
+            .await
+            .expect("refusal returns DbResponse::Error");
+        let decoded: DbResponse = wire_decode(&response).expect("decode refusal");
+        assert!(
+            matches!(
+                &decoded,
+                DbResponse::Error { ref fault }
+                    if fault.code == WireFaultCode::UnsupportedOperation
+                        && db_fault_label(fault) == "not_supported"
+            ),
+            "token-admin op must refuse as not_supported, got {decoded:?}"
+        );
+        assert_eq!(handler.decoded_request_count(), 1);
+    }
+}
+
 /// Control: the same envelope WITHOUT the mutation decodes fine and gets a
 /// real DB-layer response (here: unknown_db, because `prod` was never
 /// created) — proving the rejections above come from decode strictness,
@@ -436,13 +486,6 @@ fn fault_code_maps_evidenced_labels_to_intended_codes() {
         "hmac_mismatch",
         "tx_forbidden",
         "read_only_replica",
-        "token_database_denied",
-        "token_read_only",
-        "token_plaintext_write_denied",
-        "token_request_denied",
-        "token_channel_denied",
-        "token_browser_session",
-        "token_self_service_disabled",
     ];
     for label in denials {
         assert_eq!(
@@ -462,10 +505,6 @@ fn fault_code_maps_evidenced_labels_to_intended_codes() {
     // The namespace has no not-found, conflict or capacity variant: these
     // keep the fixed safe-code fold.
     let safe = [
-        "token_not_found",
-        "token_ttl_invalid",
-        "token_label_exists",
-        "token_limit_reached",
         "tx_not_found",
         "tx_expired",
         "server_busy",

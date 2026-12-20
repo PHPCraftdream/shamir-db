@@ -1,4 +1,3 @@
-use super::canned_login::canned_error_body;
 use super::scanner::{Framing, Scanner, Verdict};
 use std::future::Future;
 use std::io;
@@ -17,9 +16,6 @@ enum State {
 }
 
 /// Validates a whole request head before exposing it, then limits reads to its body envelope.
-/// Receives the route and status of a refusal made by the framing layer.
-pub(crate) type RefusalHook = std::sync::Arc<dyn Fn(&[u8], u16) + Send + Sync>;
-
 pub(crate) struct GuardedIo<T> {
     inner: T,
     head: Vec<u8>,
@@ -36,18 +32,7 @@ pub(crate) struct GuardedIo<T> {
     tls: bool,
     hsts: bool,
     response_head: Vec<u8>,
-    login_errors: bool,
-    refusal_hook: Option<RefusalHook>,
-    request_route: Vec<u8>,
-    refusal_reported: bool,
-    write_timeout_override_ms: std::sync::Arc<std::sync::atomic::AtomicU64>,
-    response_started: bool,
-    response_remaining: Option<u64>,
-    response_interim: bool,
-    response_active: bool,
-    reader: Option<std::task::Waker>,
-    holds: Option<tokio::sync::mpsc::Receiver<Box<dyn Send + Sync>>>,
-    active_hold: Option<Box<dyn Send + Sync>>,
+    write_timeout: Option<std::time::Duration>,
     head_timeout: Option<std::time::Duration>,
     request_timeout: Option<std::time::Duration>,
     write_timeout: Option<std::time::Duration>,
@@ -65,7 +50,6 @@ impl<T: AsyncRead + AsyncWrite + Unpin> GuardedIo<T> {
         max_headers: usize,
         tls: bool,
         hsts: bool,
-        holds: tokio::sync::mpsc::Receiver<Box<dyn Send + Sync>>,
     ) -> Self {
         Self {
             inner,
@@ -83,18 +67,11 @@ impl<T: AsyncRead + AsyncWrite + Unpin> GuardedIo<T> {
             tls,
             hsts,
             response_head: Vec::new(),
-            login_errors: false,
-            refusal_hook: None,
-            request_route: Vec::new(),
-            refusal_reported: false,
-            write_timeout_override_ms: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             response_started: false,
             response_remaining: None,
             response_interim: false,
             response_active: false,
             reader: None,
-            holds: Some(holds),
-            active_hold: None,
             head_timeout: None,
             request_timeout: None,
             write_timeout: None,
@@ -106,31 +83,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> GuardedIo<T> {
             request_active: false,
         }
     }
-    pub(crate) fn with_login_errors(mut self, enabled: bool) -> Self {
-        self.login_errors = enabled;
-        self
-    }
-    pub(crate) fn with_refusal_hook(mut self, hook: RefusalHook) -> Self {
-        self.refusal_hook = Some(hook);
-        self
-    }
-    pub(crate) fn with_write_timeout_override(
-        mut self,
-        value: std::sync::Arc<std::sync::atomic::AtomicU64>,
-    ) -> Self {
-        self.write_timeout_override_ms = value;
-        self
-    }
-    fn effective_write_timeout(&self) -> Option<std::time::Duration> {
-        let override_ms = self
-            .write_timeout_override_ms
-            .load(std::sync::atomic::Ordering::Acquire);
-        if override_ms != 0 {
-            return Some(std::time::Duration::from_millis(override_ms));
-        }
-        self.write_timeout
-    }
-    pub(crate) fn with_timeouts(
+    fn poll_deadlines(
         mut self,
         head: std::time::Duration,
         request: std::time::Duration,
@@ -140,16 +93,6 @@ impl<T: AsyncRead + AsyncWrite + Unpin> GuardedIo<T> {
         self.request_timeout = Some(request);
         self.write_timeout = Some(write);
         self
-    }
-    /// Drops any pending or active response hold (login slot or REST byte budget) without
-    /// waiting for the connection to end, so a dead connection cannot keep it through the
-    /// linger window.
-    pub(crate) fn release_holds(&mut self) {
-        self.holds = None;
-        self.active_hold = None;
-        if let Some(waker) = self.reader.take() {
-            waker.wake();
-        }
     }
     fn poll_deadlines(
         &mut self,
@@ -187,12 +130,6 @@ impl<T: AsyncRead + AsyncWrite + Unpin> GuardedIo<T> {
             }
         }
         if expired {
-            if reading_head {
-                // Head timeout with a fully or partially seen route line is reported;
-                // the accept hook matches exact full paths, so a truncated route
-                // fails closed and drops the metric rather than mislabeling it.
-                self.report_refusal(408);
-            }
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 "HTTP deadline expired",
@@ -200,43 +137,14 @@ impl<T: AsyncRead + AsyncWrite + Unpin> GuardedIo<T> {
         }
         Ok(())
     }
-    fn report_refusal(&mut self, status: u16) {
-        if !self.login_errors || self.refusal_reported {
-            return;
-        }
-        self.refusal_reported = true;
-        if let Some(hook) = &self.refusal_hook {
-            // The scanner holds the (possibly partial) target until a verdict stores it.
-            let route = if self.request_route.is_empty() {
-                self.scanner.path().to_vec()
-            } else {
-                self.request_route.clone()
-            };
-            hook(&route, status);
-        }
-    }
     fn reject(&mut self, status: u16) {
-        if self.state == State::Head && !self.response_active {
-            self.report_refusal(status);
-        }
-        // The hook reports only whole-request-head refusals; body-phase rejections
-        // stay in the route handler, so a stalled body never double-counts here.
         self.request_deadline = None;
         self.request_active = false;
         self.head_deadline = None;
         self.write_deadline = None;
-        let canned_timeout = if self.login_errors
-            && self
-                .write_timeout_override_ms
-                .load(std::sync::atomic::Ordering::Acquire)
-                == 0
-        {
-            Some(std::time::Duration::from_secs(5))
-        } else {
-            self.effective_write_timeout()
-        };
-        self.canned_deadline =
-            canned_timeout.map(|duration| Box::pin(tokio::time::sleep(duration)));
+        self.canned_deadline = self
+            .write_timeout
+            .map(|duration| Box::pin(tokio::time::sleep(duration)));
         if self.canned.is_some() {
             return;
         }
@@ -251,18 +159,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> GuardedIo<T> {
         } else {
             ""
         };
-        let body: &[u8] = if self.login_errors {
-            canned_error_body(status)
-        } else {
-            b""
-        };
-        let pragma = if self.login_errors {
-            "Pragma: no-cache\r\n"
-        } else {
-            ""
-        };
-        let mut canned = format!("HTTP/1.1 {reason} {phrase}\r\nCache-Control: no-store\r\n{pragma}X-Content-Type-Options: nosniff\r\nContent-Type: application/msgpack\r\n{hsts}Connection: close\r\nContent-Length: {}\r\n\r\n", body.len()).into_bytes();
-        canned.extend_from_slice(body);
+        let canned = format!("HTTP/1.1 {reason} {phrase}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n{hsts}Connection: close\r\nContent-Length: 0\r\n\r\n").into_bytes();
         self.canned = Some(canned);
         self.canned_offset = 0;
         self.state = State::Closed;
@@ -355,7 +252,6 @@ impl<T: AsyncRead + AsyncWrite + Unpin> GuardedIo<T> {
                     if self.state == State::Head {
                         self.scanner = Scanner::new();
                         self.response_active = true;
-                        self.request_route.clear();
                     }
                 }
                 State::ChunkData(left) => {
@@ -475,8 +371,6 @@ impl<T: AsyncRead + AsyncWrite + Unpin> GuardedIo<T> {
                         self.canned_deadline = None;
                         self.request_active = false;
                         self.response_active = false;
-                        self.active_hold = None;
-                        self.holds = None;
                         if let Some(waker) = self.reader.take() {
                             waker.wake();
                         }
@@ -563,13 +457,6 @@ impl<T: AsyncRead + AsyncWrite + Unpin> AsyncRead for GuardedIo<T> {
                 return self.finish_canned(cx);
             }
             if self.state == State::Head && self.response_active {
-                if let Some(receiver) = self.holds.as_mut() {
-                    match receiver.poll_recv(cx) {
-                        std::task::Poll::Ready(Some(hold)) => self.active_hold = Some(hold),
-                        std::task::Poll::Ready(None) => self.holds = None,
-                        std::task::Poll::Pending => {}
-                    }
-                }
                 self.reader = Some(cx.waker().clone());
                 return std::task::Poll::Pending;
             }
@@ -597,8 +484,6 @@ impl<T: AsyncRead + AsyncWrite + Unpin> AsyncRead for GuardedIo<T> {
                     if is_head {
                         if !self.request_active {
                             self.request_active = true;
-                            self.request_route.clear();
-                            self.refusal_reported = false;
                             self.request_deadline = self
                                 .request_timeout
                                 .map(|duration| Box::pin(tokio::time::sleep(duration)));
@@ -610,12 +495,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin> AsyncRead for GuardedIo<T> {
                         match verdict {
                             Verdict::NeedMore => continue,
                             Verdict::BadRequest => {
-                                self.request_route = self.scanner.path().to_vec();
                                 self.reject(400);
                                 continue;
                             }
                             Verdict::TooLarge | Verdict::TooManyHeaders => {
-                                self.request_route = self.scanner.path().to_vec();
                                 self.reject(431);
                                 continue;
                             }
@@ -629,7 +512,6 @@ impl<T: AsyncRead + AsyncWrite + Unpin> AsyncRead for GuardedIo<T> {
                                         .map(|duration| Box::pin(tokio::time::sleep(duration)));
                                 }
                                 self.pending = std::mem::take(&mut self.head);
-                                self.request_route = self.scanner.path().to_vec();
                                 self.response_active = true;
                                 self.response_started = false;
                                 self.response_interim = false;
@@ -691,7 +573,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> AsyncWrite for GuardedIo<T> {
         }
         if self.write_deadline.is_none() {
             self.write_deadline = self
-                .effective_write_timeout()
+                .write_timeout
                 .map(|duration| Box::pin(tokio::time::sleep(duration)));
         }
         if self.poll_deadlines(cx, false).is_err() {
@@ -714,13 +596,6 @@ impl<T: AsyncRead + AsyncWrite + Unpin> AsyncWrite for GuardedIo<T> {
         }
         if bytes.is_empty() {
             return std::task::Poll::Ready(Ok(0));
-        }
-        if self.active_hold.is_none() {
-            if let Some(receiver) = self.holds.as_mut() {
-                if let Ok(hold) = receiver.try_recv() {
-                    self.active_hold = Some(hold);
-                }
-            }
         }
         let result = std::pin::Pin::new(&mut self.inner).poll_write(cx, bytes);
         if let std::task::Poll::Ready(Ok(n)) = result {
@@ -748,7 +623,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> AsyncWrite for GuardedIo<T> {
         }
         if self.response_started && self.write_deadline.is_none() {
             self.write_deadline = self
-                .effective_write_timeout()
+                .write_timeout
                 .map(|duration| Box::pin(tokio::time::sleep(duration)));
         }
         let reading_head = self.state == State::Head && !self.response_active;
@@ -779,10 +654,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> AsyncWrite for GuardedIo<T> {
                         self.response_started = false;
                         self.write_deadline = None;
                         self.request_deadline = None;
-                        self.request_route.clear();
-                        self.refusal_reported = false;
                         self.request_active = false;
-                        self.active_hold = None;
                         if let Some(waker) = self.reader.take() {
                             waker.wake();
                         }

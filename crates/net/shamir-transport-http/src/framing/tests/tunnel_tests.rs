@@ -5,8 +5,7 @@ use tokio::io::{duplex, AsyncReadExt, AsyncWriteExt};
 #[tokio::test]
 async fn tunnel_passes_arbitrary_binary_bytes_both_directions_after_101() {
     let (mut client, server) = duplex(1024);
-    let (_hold_tx, holds) = tokio::sync::mpsc::channel(1);
-    let mut guarded = GuardedIo::new(server, 8192, 64, false, false, holds);
+    let mut guarded = GuardedIo::new(server, 8192, 64, false, false);
     let task = tokio::spawn(async move {
         let request = b"GET / HTTP/1.1\r\nHost: x\r\n\r\n";
         let mut head = vec![0_u8; request.len()];
@@ -55,8 +54,7 @@ async fn tunnel_passes_arbitrary_binary_bytes_both_directions_after_101() {
 #[tokio::test]
 async fn bytes_before_101_remain_inside_the_http_scanner() {
     let (mut client, server) = duplex(1024);
-    let (_hold_tx, holds) = tokio::sync::mpsc::channel(1);
-    let mut guarded = GuardedIo::new(server, 8192, 64, false, false, holds);
+    let mut guarded = GuardedIo::new(server, 8192, 64, false, false);
     let task = tokio::spawn(async move {
         let mut head = [0_u8; 27];
         guarded.read_exact(&mut head).await.expect("read HTTP head");
@@ -78,8 +76,7 @@ async fn bytes_before_101_remain_inside_the_http_scanner() {
 #[tokio::test(start_paused = true)]
 async fn idle_tunnel_never_rearms_http_deadlines() {
     let (mut client, server) = duplex(1024);
-    let (_hold_tx, holds) = tokio::sync::mpsc::channel(1);
-    let mut guarded = GuardedIo::new(server, 8192, 64, false, false, holds).with_timeouts(
+    let mut guarded = GuardedIo::new(server, 8192, 64, false, false).with_timeouts(
         Duration::from_secs(1),
         Duration::from_secs(1),
         Duration::from_secs(1),

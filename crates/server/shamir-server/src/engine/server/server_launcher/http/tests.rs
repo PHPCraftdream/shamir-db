@@ -1,4 +1,1 @@
-//! Proxy adapter tests.
-
-#[path = "tests/mod.rs"]
-mod proxy_suite;
+// Removed with the API-token surface (session-only auth); pending deletion.

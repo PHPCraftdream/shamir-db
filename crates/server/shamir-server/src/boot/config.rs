@@ -80,7 +80,7 @@ pub use shamir_sync::config_error::ConfigError;
 
 pub use crate::durability::DurabilityConfig;
 pub use crate::transactions_config::TransactionsConfig;
-pub use shamir_server_security::config::{LoggingConfig, TokensConfig};
+pub use shamir_server_security::config::LoggingConfig;
 
 #[path = "config/diagnostics/backup_online/schedule/config.rs"]
 mod backup_schedule;
@@ -88,21 +88,13 @@ mod backup_schedule;
 #[path = "config/tests/backup_schedule_tests.rs"]
 mod backup_schedule_tests;
 pub mod diagnostics;
-mod http_listener;
-mod http_mapping;
-mod http_validation;
 mod limits;
-mod login_listener;
 #[cfg(test)]
 mod tests;
 
 pub use backup_schedule::{
     BackupRetentionConfig, BackupScheduleConfig, DailyWindow, ResolvedSchedule,
 };
-
-pub use http_listener::HttpListenerSettings;
-pub use http_mapping::to_http_server_config;
-pub use login_listener::LoginListenerSettings;
 
 pub use limits::{CursorLimitsConfig, QueryLimitsConfig, TxLimitsConfig};
 
@@ -120,9 +112,6 @@ pub struct Config {
     pub durability: DurabilityConfig,
     #[serde(default)]
     pub transactions: TransactionsConfig,
-    /// API-token lifetime and session caps.
-    #[serde(default)]
-    pub tokens: TokensConfig,
     /// Tracing / logging configuration.
     #[serde(default)]
     pub logging: LoggingConfig,
@@ -189,10 +178,6 @@ impl Default for ObservabilityConfig {
     }
 }
 
-fn default_login_enumeration_hardening() -> bool {
-    true
-}
-
 fn default_observability_addr() -> String {
     "127.0.0.1:9090".to_string()
 }
@@ -251,9 +236,6 @@ pub struct SecurityConfig {
     /// second. Default 10. Must be in `1..=100_000`.
     #[serde(default = "default_auth_init_rate_per_second")]
     pub auth_init_rate_per_second: u32,
-    /// Enables KDF tuple equality for HTTP login enumeration hardening.
-    #[serde(default = "default_login_enumeration_hardening")]
-    pub login_enumeration_hardening: bool,
     /// Opt into the experimental online storage-migration API
     /// (`StartMigration`/`CommitMigration`/`RollbackMigration`/
     /// `MigrationStatus`). DISABLED BY DEFAULT — this feature has several
@@ -285,7 +267,6 @@ impl Default for SecurityConfig {
             cursors: Default::default(),
             auth_init_rate_per_second: default_auth_init_rate_per_second(),
             enable_experimental_migration_api: false,
-            login_enumeration_hardening: default_login_enumeration_hardening(),
             export_root: None,
         }
     }
@@ -355,10 +336,10 @@ pub struct KdfConfig {
     pub argon2_version: u8,
 }
 
-/// One listener (TCP, WebSocket, HTTP, or local IPC) the server should expose.
+/// One listener (TCP, WebSocket, or local IPC) the server should expose.
 #[derive(Debug, Clone, Deserialize)]
 pub struct ListenerConfig {
-    /// Wire protocol: native TCP, WebSocket, HTTP, or local IPC.
+    /// Wire protocol: native TCP, WebSocket, or local IPC.
     pub kind: ListenerKind,
     /// Socket address, e.g. `0.0.0.0:7331` or `127.0.0.1:7334`. Validated
     /// at [`Config::validate`] time, not at deserialization.
@@ -366,9 +347,6 @@ pub struct ListenerConfig {
     /// TLS is configured by the HTTP policy; TCP/WebSocket use the profile.
     #[serde(default)]
     pub profile: Option<ProfileKind>,
-    /// HTTP/HTTPS listener policy, parsed from flat listener keys.
-    #[serde(flatten)]
-    pub http: HttpListenerSettings,
     /// HTTP path for `ws` listeners. Required for `ws`, ignored for `tcp`.
     #[serde(default)]
     pub path: Option<String>,
@@ -390,8 +368,6 @@ pub enum ListenerKind {
     Tcp,
     /// WebSocket-over-TLS (`wss://`).
     Ws,
-    /// HTTP/HTTPS bearer-token listener.
-    Http,
     /// Local IPC — Unix domain socket (POSIX) or Windows Named Pipe,
     /// behind `shamir-transport-ipc`'s unified `IpcListener` (spec
     /// TRANSPORT_UNIX.md). `addr` is a filesystem path (Unix) or pipe name
@@ -486,9 +462,6 @@ impl Config {
         }
         self.durability.resolve_policy()?;
         self.transactions.validate()?;
-        self.tokens
-            .validate()
-            .map_err(|message| ConfigError::Validation(format!("tokens: {message}")))?;
         // KDF: defaults first, then any per-listener override.
         validate_kdf(&self.kdf_defaults)
             .map_err(|m| ConfigError::Validation(format!("kdf_defaults: {m}")))?;
@@ -630,24 +603,8 @@ impl Config {
             ));
         }
 
-        let mut listener_ids = Vec::new();
         for (idx, l) in self.listeners.iter().enumerate() {
-            validate_listener(idx, l, self.security.connection.auth_init_timeout_ms)?;
-            if l.kind == ListenerKind::Http && l.http.login.enabled {
-                if let Some(id) = &l.http.login.listener_id {
-                    let decoded = login_listener::parse_listener_id(id).map_err(|message| {
-                        ConfigError::Validation(format!(
-                            "listeners[{idx}].login.listener_id: {message}"
-                        ))
-                    })?;
-                    if listener_ids.contains(&decoded) {
-                        return Err(ConfigError::Validation(format!(
-                            "listeners[{idx}].login.listener_id duplicates another enabled listener"
-                        )));
-                    }
-                    listener_ids.push(decoded);
-                }
-            }
+            validate_listener(idx, l)?;
             if let Some(kdf) = &l.kdf_override {
                 validate_kdf(kdf).map_err(|m| {
                     ConfigError::Validation(format!("listeners[{idx}].kdf_override: {m}"))
@@ -660,12 +617,7 @@ impl Config {
 }
 
 /// Validate a single [`ListenerConfig`] against its listener-kind invariants.
-fn validate_listener(
-    idx: usize,
-    l: &ListenerConfig,
-    auth_init_timeout_ms: u64,
-) -> Result<(), ConfigError> {
-    http_validation::validate_listener_http_fields(idx, &l.http, l)?;
+fn validate_listener(idx: usize, l: &ListenerConfig) -> Result<(), ConfigError> {
     if l.kind == ListenerKind::Unix {
         if l.addr.trim().is_empty() {
             return Err(ConfigError::Validation(format!(
@@ -692,10 +644,6 @@ fn validate_listener(
         ))
     })?;
 
-    if l.kind == ListenerKind::Http {
-        http_validation::validate_http_settings(idx, &l.http, l, auth_init_timeout_ms)?;
-        return Ok(());
-    }
     let Some(profile) = l.profile else {
         return Err(ConfigError::Validation(format!(
             "listeners[{idx}] kind={:?} requires profile",
@@ -703,7 +651,6 @@ fn validate_listener(
         )));
     };
     match l.kind {
-        ListenerKind::Http => unreachable!("HTTP settings validated above"),
         ListenerKind::Ws => {
             let path = l.path.as_deref().ok_or_else(|| {
                 ConfigError::Validation(format!(

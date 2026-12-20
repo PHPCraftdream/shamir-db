@@ -50,7 +50,6 @@ fn boot_config(data_dir: PathBuf) -> Config {
         },
         durability: Default::default(),
         transactions: Default::default(),
-        tokens: Default::default(),
         kdf_defaults: KdfConfig {
             memory_kb: 19_456,
             time: 2,
@@ -62,8 +61,7 @@ fn boot_config(data_dir: PathBuf) -> Config {
             kind: ListenerKind::Tcp,
             addr: "127.0.0.1:0".into(),
             profile: Some(ProfileKind::Plain),
-            http: Default::default(),
-            path: None,
+                path: None,
             kdf_override: None,
             browser_origin_allowlist: Vec::new(),
         }],

@@ -1,6 +1,6 @@
 use bytes::Bytes;
 use http::{header, HeaderValue, Response, StatusCode};
-use http_body_util::{combinators::BoxBody, BodyExt, Full};
+use http_body_util::{combinators::BoxBody, Full};
 
 pub(crate) fn response(
     status: StatusCode,
@@ -9,23 +9,7 @@ pub(crate) fn response(
     hsts: bool,
     close: bool,
 ) -> Response<BoxBody<Bytes, std::convert::Infallible>> {
-    response_held(
-        status,
-        Full::new(body).map_err(|never| match never {}).boxed(),
-        tls,
-        hsts,
-        close,
-    )
-}
-
-pub(crate) fn response_held(
-    status: StatusCode,
-    body: BoxBody<Bytes, std::convert::Infallible>,
-    tls: bool,
-    hsts: bool,
-    close: bool,
-) -> Response<BoxBody<Bytes, std::convert::Infallible>> {
-    let mut response = Response::new(body);
+    let mut response = Response::new(Full::new(body).map_err(|never| match never {}).boxed());
     *response.status_mut() = status;
     let headers = response.headers_mut();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));

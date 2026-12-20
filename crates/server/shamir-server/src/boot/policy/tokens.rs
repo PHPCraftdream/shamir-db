@@ -1,2 +1,1 @@
-pub use super::token_cli as cli;
-pub use shamir_server_security::tokens::*;
+// Removed with the API-token surface (session-only auth); pending deletion.
