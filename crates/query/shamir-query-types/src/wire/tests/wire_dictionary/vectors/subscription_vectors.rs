@@ -189,4 +189,5 @@ pub(in crate::wire::tests::wire_dictionary) const REJECT_TABLE: &[(&str, Observe
         "SubscriptionResultValue",
         observe_reject::<SubscriptionResultValue>,
     ),
+    ("SubscribeGrant", observe_reject::<SubscribeGrant>),
 ];

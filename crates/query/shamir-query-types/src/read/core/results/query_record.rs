@@ -482,7 +482,9 @@ impl<'de> Visitor<'de> for QueryRecordVisitor {
             };
             return match tag {
                 22..=24 => numeric_record(tag, map),
-                0..=8 | 13 | 18 | 21 | 25 => typed_reply_record(tag, map),
+                0..=8 | 11 | 12 | 13 | 15 | 16 | 17 | 18 | 20 | 21 | 25 | 26 => {
+                    typed_reply_record(tag, map)
+                }
                 _ => Err(de::Error::custom(
                     crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_IDENTIFIER,
                 )),
@@ -498,7 +500,11 @@ impl<'de> Visitor<'de> for QueryRecordVisitor {
                 numeric_record(id, map)
             }
             QueryRecordMapKey::ReplyType(id)
-                if self.wire_mode && matches!(id, 0..=8 | 13 | 18 | 21 | 25) =>
+                if self.wire_mode
+                    && matches!(
+                        id,
+                        0..=8 | 11 | 12 | 13 | 15 | 16 | 17 | 18 | 20 | 21 | 25 | 26
+                    ) =>
             {
                 typed_reply_record(id, map)
             }
@@ -887,7 +893,7 @@ pub enum ProducerRole {
     Scalar,
     /// Tag 22 row interpreted as a DML output (ID-keyed `DVal` map).
     Dml,
-    /// Typed reply envelope (tags 0..=8, 13, 18, 21, 25).
+    /// Typed reply envelope (tags 0..=8, 11, 12, 13, 15..=18, 20, 21, 25, 26).
     TypedReply,
 }
 

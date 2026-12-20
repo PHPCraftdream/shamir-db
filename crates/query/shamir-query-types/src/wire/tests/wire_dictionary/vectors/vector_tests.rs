@@ -743,6 +743,15 @@ const REJECT_TABLE: &[(&str, ObserveFn)] = &[
         "SeedCatalogueLiveStatus",
         observe_reject::<crate::admin::SeedCatalogueLiveStatus>,
     ),
+    // Task #2329 completeness: the remaining reject-capable families drive the
+    // same public `wire_decode` entry point as their accept twins.
+    ("Select", observe_reject::<crate::read::Select>),
+    ("ReadQuery", observe_reject::<crate::read::ReadQuery>),
+    ("CheckFunctionOp", observe_reject::<CheckFunctionOp>),
+    ("CheckFunctionSpec", observe_reject::<CheckFunctionSpec>),
+    ("CreateFunctionOp", observe_reject::<CreateFunctionOp>),
+    ("CreateValidatorOp", observe_reject::<CreateValidatorOp>),
+    ("ReplResponse", observe_reject::<ReplResponse>),
 ];
 
 /// Round SW6a (#459): the subscription families join the exhaustive
