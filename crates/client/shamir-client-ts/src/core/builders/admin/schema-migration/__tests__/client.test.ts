@@ -658,31 +658,13 @@ describe('application-schema migration client (deterministic fixture)', () => {
     expect(fallback.code).toBe('server');
     expect(fallback.serverCode).toBe('boom_code');
 
-    // Old server, live path: a nonempty journal WITHOUT the additive
-    // R1c 3a fields is typed unsupported-server before anything is sent.
+    // Old-server detection by MISSING additive journal members cannot occur on
+    // the numeric wire: the typed status reply (kind 7) has a fixed member set,
+    // so an old peer is detected only by its `unsupported_operation` refusal
+    // (covered below).
     const f = await fixture();
     try {
       const migrations = runner(f.client, makeSet());
-      const statusPromise = migrations.status('db');
-      await answer(
-        f,
-        statusRecord(IDENTITY, {
-          last_applied_id: M1,
-          last_applied_ordinal: 1,
-          last_applied_checksum: new Uint8Array(32),
-        }),
-      );
-      let unsupportedError: unknown;
-      try {
-        await statusPromise;
-      } catch (e) {
-        unsupportedError = e;
-      }
-      expect(unsupportedError).toBeInstanceOf(MigrationError);
-      expect((unsupportedError as MigrationError).code).toBe(
-        'unsupported_server',
-      );
-      expect(noApplySent(f.requests)).toBe(true);
 
       // LIVE old-op fixture: an in-flight `status` answered on the wire
       // with the numeric unsupported-operation refusal is typed
