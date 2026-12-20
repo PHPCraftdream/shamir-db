@@ -234,7 +234,15 @@ const SCHEMA_TAG_LEGACY_GET = 1;
 const LEGACY_GET_PAYLOAD_MEMBER = 55;
 
 function readSchemaReceipt(reader: StrictReader, depth: number): Record<string, unknown> {
-  const count = reader.readStructHeader();
+  let count: number;
+  try {
+    count = reader.readStructHeader();
+  } catch (error) {
+    if (error instanceof WireStrictError && (error.kind === 'invalid-shape' || error.kind === 'positional-struct')) {
+      throw decodeError('schema receipt must be a keyed map');
+    }
+    throw error;
+  }
   if (count !== 2) {
     throw decodeError(`schema receipt must hold exactly members 0 and 1, got ${count}`);
   }
@@ -802,6 +810,10 @@ function readTypedReply(reader: StrictReader, id: number | bigint, envelopeCount
       return { typedReply: id, ...payload };
     }
   }
+}
+
+export function readTypedReplyPayload(reader: StrictReader, id: number | bigint, budget: number): Record<string, unknown> {
+  return readTypedReply(reader, id, 1, budget);
 }
 
 function writeTypedReply(writer: WireWriter, value: Record<string, unknown>, depth: number): void {

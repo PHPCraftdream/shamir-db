@@ -195,6 +195,9 @@ function terminal(base: string): boolean {
   return (
     base === 'bool' ||
     base === 'String' ||
+    // Snapshot `DdlOpState::Failed { fault: WireFault }`: the hand-written
+    // wire struct is a member-grammar terminal for the local selector.
+    base === 'WireFault' ||
     base === 'Vec<u8>' ||
     base === 'Vec<String>' ||
     // Round C4d/C4l: a fixed `[u8; N]` member is a MEMBER-grammar terminal (mirror of `ids-drift.test.ts` `baseIsTerminal`).
@@ -445,7 +448,7 @@ function sliceSelectionOf(snap: typeof snapshot): ReadonlySet<string> {
         if (C4F_UNSEEDED_SCHEMA_MIGRATION_REQUESTS.has(name)) continue;
         if (C4J_ORACLE_SEEDS.has(name)) {
           // Round C4j: joins WITHOUT its `SchemaMigrationTarget` base selected.
-          if (entry.impl === 'derived' && (entry.fields ?? []).length > 0) {
+          if ((entry.impl === 'derived' || entry.impl === 'hand_written') && (entry.fields ?? []).length > 0) {
             slice.add(name);
             changed = true;
           }
@@ -645,15 +648,10 @@ describe('round C2 terminal payload variants: vectors', () => {
         }
         return payload;
       }
-      // Round C4f: a nested slice STRUCT member (e.g. the root variant
-      // `status`'s `Option<DdlOpStatus>`) takes a valid named-form value:
-      // the C4f fixed base58 id as `op_id` (a `record-id-base58` member),
-      // the ext-style `DdlOpKind` struct variant `other` (discriminated
-      // object per the generated table) and the unit `DdlOpState`
-      // `in_progress` wire name — the same construction the round's
-      // `ddl-op-status` vector pins. A numeric default would be invalid here.
+      // Rust `DdlOpKind::Other` is a UNIT variant: the named form is the
+      // bare wire string (the ext table no longer models a struct variant).
       if (field.type === 'DdlOpStatus') {
-        return { op_id: C4F_FIXED_ID, kind: { variant: 'other', description: 'x' }, state: 'in_progress' };
+        return { op_id: C4F_FIXED_ID, kind: 'other', state: 'in_progress' };
       }
       switch (field.type) {
         case 'string':
@@ -934,15 +932,15 @@ describe('round C2 terminal payload variants: vectors', () => {
     expect(sliceSelectionOf(snapshot).has('DdlOpKind')).toBe(true);
     expect(sliceSelectionOf(snapshot).has('DdlOpState')).toBe(true);
     expect(selectedPayloadVariantsOf('DbResponse', snapshot)).toContain('ddl_op_status');
-    // MUTATION: the plain `String` `description` of the `other` variant becomes
-    // `Option<Box<DdlOpKind>>` (neither terminal, slice, nor adapter seed). The
-    // structural check fails `DdlOpKind` closed; `DdlOpStatus` loses its `kind`
-    // base and leaves; `ddl_op_status` drops; `DdlOpState` stays in.
+    // MUTATION: the plain `String` `index_name` of the `drop_hash_index` variant
+    // becomes `Option<Box<DdlOpKind>>` (neither terminal, slice, nor adapter
+    // seed). The structural check fails `DdlOpKind` closed; `DdlOpStatus` loses
+    // its `kind` base and leaves; `ddl_op_status` drops; `DdlOpState` stays in.
     const mutated = JSON.parse(JSON.stringify(snapshot)) as typeof snapshot;
-    const other = mutated.types.DdlOpKind!.variants!.find((variant) => variant.wire === 'other')!;
-    const description = other.fields!.find((field) => field.wire === 'description')! as { type: string };
-    expect(description.type).toBe('String');
-    description.type = 'Option<Box<DdlOpKind>>';
+    const dropHashIndex = mutated.types.DdlOpKind!.variants!.find((variant) => variant.wire === 'drop_hash_index')!;
+    const indexName = dropHashIndex.fields!.find((field) => field.wire === 'index_name')! as { type: string };
+    expect(indexName.type).toBe('String');
+    indexName.type = 'Option<Box<DdlOpKind>>';
     const mutatedSlice = sliceSelectionOf(mutated);
     expect(mutatedSlice.has('DdlOpKind')).toBe(false);
     expect(mutatedSlice.has('DdlOpState')).toBe(true);

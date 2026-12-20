@@ -88,11 +88,11 @@ export const C4F_ACCEPT_FRAMES: readonly C4FAcceptFrame[] = [
   // entries (12) + 05 b5 + 21 chars (23). Recount #1: 1 + 12 + 23 = 36.
   // Recount #2: 72 hex digits, even.
   { name: 'rename-index-op-present-request-id', type: 'RenameIndexOp', hex: '8500a16901a16a02a17403a17205b5384466626a584c7468374150767433715150677466' },
-  // ddl-op-status (33 bytes): map(3) — 00 b5 + 21 chars (23), 01 + the
-  // DdlOpKind::Other frame `81 0a 81 00 a1 78` (6; variant id 10, one-entry
-  // map {0: "x"}), 02 00 (the bare unit id of in_progress). Recount #1:
-  // 1 + 1 + 1 + 21 + 1 + 6 + 1 + 1 = 33. Recount #2: 66 hex digits, even.
-  { name: 'ddl-op-status', type: 'DdlOpStatus', hex: '8300b5384466626a584c746837415076743371515067746601810a8100a1780200' },
+  // ddl-op-status (28 bytes): map(3) — 00 b5 + 21 chars (23), 01 + the bare
+  // unit id `0a` of DdlOpKind::Other (oracle ddl_op_kind_tests.rs bare id
+  // 0x0a), 02 00 (the bare unit id of in_progress). Recount #1:
+  // 1 + 1 + 1 + 21 + 1 + 1 + 1 + 1 = 28. Recount #2: 56 hex digits, even.
+  { name: 'ddl-op-status', type: 'DdlOpStatus', hex: '8300b5384466626a584c7468374150767433715150677466010a0200' },
   // ── Round C4f item 2: the slice-level `ActivityPage` accept frames (the
   // standalone goldens; their JSON rows join in item 5). Derivation: the
   // indexed member map {0: rows} with `continuation: None` SKIPPED
@@ -109,27 +109,27 @@ export const C4F_ACCEPT_FRAMES: readonly C4FAcceptFrame[] = [
   // frame is the EXACT numeric literal of the converted oracle
   // `converted/read_side/tagged/select_expr_tests.rs` (the Add/Sub/Mul/Div
   // goldens at lines 49-113 share the body `82 00 <Field x> 01 <Field y>`
-  // with `Field x` = `81 04 81 00 91 a1 78`, `Field y` = `... 79`; the
+  // with `Field x` = `81 04 81 00 91 01`, `Field y` = `... 02`; the
   // Literal goldens at lines 137-223 ride the already-slice
   // `SelectExprValue`). The `nested` frame is the same pinned composition
   // rule one level deeper (inner Add over the two pinned Field frames).
-  // select-expr-add-fields (19 bytes): 81 00 | 82 00 [a7 7] 01 [a7 7].
-  // Recount #1: 2 + 1 + 1 + 7 + 1 + 7 = 19. Recount #2: 38 hex digits, even.
-  { name: 'select-expr-add-fields', type: 'SelectExpr', hex: '810082008104810091a178018104810091a179' },
-  // select-expr-sub-fields (19 bytes): the Add golden with id 01 (oracle
-  // lines 72-85). Recount #1: 2 + 1 + 1 + 7 + 1 + 7 = 19. Recount #2: 38 hex
+  // select-expr-add-fields (17 bytes): 81 00 | 82 00 [Field 1] 01 [Field 2].
+  // Recount #1: 2 + 1 + 1 + 6 + 1 + 6 = 17. Recount #2: 34 hex digits, even.
+  { name: 'select-expr-add-fields', type: 'SelectExpr', hex: '8100820081048100910101810481009102' },
+  // select-expr-sub-fields (17 bytes): the Add golden with id 01 (oracle
+  // lines 72-85). Recount #1: 2 + 1 + 1 + 6 + 1 + 6 = 17. Recount #2: 34 hex
   // digits, even.
-  { name: 'select-expr-sub-fields', type: 'SelectExpr', hex: '810182008104810091a178018104810091a179' },
-  // select-expr-mul-fields (19 bytes): id 02 (oracle lines 86-99). Recount
-  // #1: 2 + 1 + 1 + 7 + 1 + 7 = 19. Recount #2: 38 hex digits, even.
-  { name: 'select-expr-mul-fields', type: 'SelectExpr', hex: '810282008104810091a178018104810091a179' },
-  // select-expr-div-fields (19 bytes): id 03 (oracle lines 100-113).
-  // Recount #1: 2 + 1 + 1 + 7 + 1 + 7 = 19. Recount #2: 38 hex digits, even.
-  { name: 'select-expr-div-fields', type: 'SelectExpr', hex: '810382008104810091a178018104810091a179' },
-  // select-expr-field (7 bytes): the Field golden (oracle lines 114-121:
-  // `81 04 81 00 91 a1 78`). Recount #1: 7. Recount #2: 14 hex digits,
+  { name: 'select-expr-sub-fields', type: 'SelectExpr', hex: '8101820081048100910101810481009102' },
+  // select-expr-mul-fields (17 bytes): id 02 (oracle lines 86-99). Recount
+  // #1: 2 + 1 + 1 + 6 + 1 + 6 = 17. Recount #2: 34 hex digits, even.
+  { name: 'select-expr-mul-fields', type: 'SelectExpr', hex: '8102820081048100910101810481009102' },
+  // select-expr-div-fields (17 bytes): id 03 (oracle lines 100-113).
+  // Recount #1: 2 + 1 + 1 + 6 + 1 + 6 = 17. Recount #2: 34 hex digits, even.
+  { name: 'select-expr-div-fields', type: 'SelectExpr', hex: '8103820081048100910101810481009102' },
+  // select-expr-field (6 bytes): the Field golden (oracle lines 114-121:
+  // `81 04 81 00 91 01`). Recount #1: 6. Recount #2: 12 hex digits,
   // even.
-  { name: 'select-expr-field', type: 'SelectExpr', hex: '8104810091a178' },
+  { name: 'select-expr-field', type: 'SelectExpr', hex: '810481009101' },
   // select-expr-literal-null (5 bytes): `81 05 81 00 00` (oracle lines
   // 139-150). Recount #1: 5. Recount #2: 10 hex digits, even.
   { name: 'select-expr-literal-null', type: 'SelectExpr', hex: '8105810000' },
@@ -148,14 +148,14 @@ export const C4F_ACCEPT_FRAMES: readonly C4FAcceptFrame[] = [
   // (oracle lines 195-206). Recount #1: 8. Recount #2: 16 hex digits,
   // even.
   { name: 'select-expr-literal-string-x', type: 'SelectExpr', hex: '810581008104a178' },
-  // select-expr-nested (31 bytes): Add(Field x, Sub(Field y, Field x)) —
+  // select-expr-nested (28 bytes): Add(Field 1, Sub(Field 2, Field 1)) —
   // the pinned composition of the Add frame shape with the inner Sub frame
   // (inner variant id `01`); the recursion is bounded by the generated
   // graph's own SLICE_DEPTH_BUDGET (`root/nested.ts`), never by input.
   // Recount #1: 2 (outer Add enum prefix) + 1 (payload map header) + 1 (left
-  // key) + 7 (Field x) + 1 (right key) + 19 (inner Sub) = 31. Recount #2:
-  // 62 hex digits, even.
-  { name: 'select-expr-nested', type: 'SelectExpr', hex: '810082008104810091a17801810182008104810091a179018104810091a178' },
+  // key) + 6 (Field 1) + 1 (right key) + 17 (inner Sub) = 28. Recount #2:
+  // 56 hex digits, even.
+  { name: 'select-expr-nested', type: 'SelectExpr', hex: '81008200810481009101018101820081048100910201810481009101' },
 ];
 
 
@@ -323,17 +323,18 @@ export const C4F_ROOT_FRAMES: readonly C4FRootFrame[] = [
       kind: 'activity_page',
       page: { rows: [C4F_SESSION_ROW_VALUE], continuation: null },
     } },
-  // ddl-op-status-some (37 bytes): 81 18 = root map {24 (ddl_op_status)},
+  // ddl-op-status-some (32 bytes): 81 18 = root map {24 (ddl_op_status)},
   // 81 00 = payload map {0: Some(...)}, then the item-1 oracle-pinned
-  // 33-byte `DdlOpStatus` slice frame (op_id = C4F_FIXED_ID base58 text,
-  // kind = DdlOpKind::Other "x", state = in_progress; record_id_string_
+  // 28-byte `DdlOpStatus` slice frame (op_id = C4F_FIXED_ID base58 text,
+  // kind = DdlOpKind::Other (the bare unit id 0x0a of oracle
+  // ddl_op_kind_tests.rs), state = in_progress; record_id_string_
   // tests.rs lines 76-104 pin the member values against the REAL encoder).
-  // Recount #1: 2 + 2 + 33 = 37. Recount #2: 8 + 66 = 74 hex digits, even.
+  // Recount #1: 2 + 2 + 28 = 32. Recount #2: 8 + 56 = 64 hex digits, even.
   { name: 'dbresponse-ddl-op-status-some',
-    hex: '811881008300b5384466626a584c746837415076743371515067746601810a8100a1780200',
+    hex: '811881008300b5384466626a584c7468374150767433715150677466010a0200',
     expected: {
       kind: 'ddl_op_status',
-      status: { op_id: C4F_FIXED_ID, kind: { variant: 'other', description: 'x' }, state: 'in_progress' },
+      status: { op_id: C4F_FIXED_ID, kind: 'other', state: 'in_progress' },
     } },
   // ddl-op-status-none (5 bytes): 81 18 | 81 00 c0 — the Option member has
   // NO skip predicate, so `None` is WRITTEN as nil. Recount #1:
@@ -412,10 +413,10 @@ export const C4F_NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
   { name: 'rename-index-op-present-request-id', type: 'RenameIndexOp', expected: {
       rename_index: 'i', to: 'j', table: 't', repo: 'r', if_exists: false, request_id: C4F_FIXED_ID,
     } },
-  // ddl-op-status — 33 bytes, 66 hex digits, even.
+  // ddl-op-status — 28 bytes, 56 hex digits, even.
   { name: 'ddl-op-status', type: 'DdlOpStatus', expected: {
       op_id: C4F_FIXED_ID,
-      kind: { variant: 'other', description: 'x' },
+      kind: 'other',
       state: 'in_progress',
     } },
   // activity-page-empty — 3 bytes, 6 hex digits, even.
@@ -428,29 +429,29 @@ export const C4F_NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
       rows: [C4F_SESSION_ROW_VALUE],
       continuation: null,
     } },
-  // select-expr-add-fields — 19 bytes, 38 hex digits, even.
+  // select-expr-add-fields — 17 bytes, 34 hex digits, even.
   { name: 'select-expr-add-fields', type: 'SelectExpr', expected: {
       variant: 'add',
-      left: { variant: 'field', path: ['x'] },
-      right: { variant: 'field', path: ['y'] },
+      left: { variant: 'field', path: [1] },
+      right: { variant: 'field', path: [2] },
     } },
-  // select-expr-sub-fields — 19 bytes, 38 hex digits, even.
+  // select-expr-sub-fields — 17 bytes, 34 hex digits, even.
   { name: 'select-expr-sub-fields', type: 'SelectExpr', expected: {
       variant: 'sub',
-      left: { variant: 'field', path: ['x'] },
-      right: { variant: 'field', path: ['y'] },
+      left: { variant: 'field', path: [1] },
+      right: { variant: 'field', path: [2] },
     } },
-  // select-expr-mul-fields — 19 bytes, 38 hex digits, even.
+  // select-expr-mul-fields — 17 bytes, 34 hex digits, even.
   { name: 'select-expr-mul-fields', type: 'SelectExpr', expected: {
       variant: 'mul',
-      left: { variant: 'field', path: ['x'] },
-      right: { variant: 'field', path: ['y'] },
+      left: { variant: 'field', path: [1] },
+      right: { variant: 'field', path: [2] },
     } },
-  // select-expr-div-fields — 19 bytes, 38 hex digits, even.
+  // select-expr-div-fields — 17 bytes, 34 hex digits, even.
   { name: 'select-expr-div-fields', type: 'SelectExpr', expected: {
       variant: 'div',
-      left: { variant: 'field', path: ['x'] },
-      right: { variant: 'field', path: ['y'] },
+      left: { variant: 'field', path: [1] },
+      right: { variant: 'field', path: [2] },
     } },
   // select-expr-field is owned ONCE, by the C4k table
   // (c4j/c4k-standalone-vectors.ts) — the combined standalone table must
@@ -481,11 +482,11 @@ export const C4F_NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
       variant: 'literal',
       value: { variant: 'String', '0': 'x' },
     } },
-  // select-expr-nested — 31 bytes, 62 hex digits, even.
+  // select-expr-nested — 28 bytes, 56 hex digits, even.
   { name: 'select-expr-nested', type: 'SelectExpr', expected: {
       variant: 'add',
-      left: { variant: 'field', path: ['x'] },
-      right: { variant: 'sub', left: { variant: 'field', path: ['y'] }, right: { variant: 'field', path: ['x'] } },
+      left: { variant: 'field', path: [1] },
+      right: { variant: 'sub', left: { variant: 'field', path: [2] }, right: { variant: 'field', path: [1] } },
     } },
   // status-repository-sample — 40 bytes, 80 hex digits, even.
   { name: 'status-repository-sample', type: 'StatusRepository', expected: C4F_STATUS_REPOSITORY_VALUE },

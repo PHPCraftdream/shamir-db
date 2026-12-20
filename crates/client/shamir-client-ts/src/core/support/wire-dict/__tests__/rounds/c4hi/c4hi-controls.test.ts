@@ -238,19 +238,19 @@ describe('round C4hi: omission defaults and canonical re-encodes', () => {
   });
 
   it('GroupBy with an omitted having decodes null and re-encodes canonically', () => {
-    const value = { fields: [['team']], having: null };
+    const value = { fields: [[1]], having: null, output_slots: [0] };
     const writer = new WireWriter();
     writeSliceValue(writer, 'GroupBy', value, DEPTH);
-    expect(hexOf(writer.finish())).toBe('81009191a47465616d'); // 9 bytes; recount #2: 18 hex digits, even
-    const decoded = readSliceValue(new StrictReader(bytesOfHex('81009191a47465616d')), 'GroupBy', DEPTH) as Record<string, unknown>;
-    expect(decoded).toEqual({ fields: [['team']], having: null });
-    // The canonical re-encode of the team + having frame is the 21-byte
-    // oracle golden GROUP_TEAM_HAVING_EQ (group_by_tests.rs lines 26-29;
-    // round fkts5: Filter Target segments are FIELD-ID integers).
-    const withHaving: Record<string, unknown> = { fields: [['team']], having: { variant: 'eq', field: [1], value: { variant: 'String', value: 'y' } } };
+    expect(hexOf(writer.finish())).toBe('8200919101029100'); // recount #2: 16 hex digits, even
+    const decoded = readSliceValue(new StrictReader(bytesOfHex('8200919101029100')), 'GroupBy', DEPTH) as Record<string, unknown>;
+    expect(decoded).toEqual({ fields: [[1]], having: null, output_slots: [0] });
+    // The canonical re-encode of the field-1 + having frame is the oracle
+    // golden (group_by_tests.rs; round numeric-fktsvec: Filter Target
+    // segments are FIELD-ID integers and output_slots are required).
+    const withHaving: Record<string, unknown> = { fields: [[1]], having: { variant: 'eq', field: [1], value: { variant: 'String', value: 'y' } }, output_slots: [0] };
     const writer2 = new WireWriter();
     writeSliceValue(writer2, 'GroupBy', withHaving, DEPTH);
-    expect(hexOf(writer2.finish())).toBe('82009191a47465616d01810082009101018105a179'); // 21 bytes; recount #2: 42 hex digits, even
+    expect(hexOf(writer2.finish())).toBe('830091910101810082009101018105a179029100'); // recount #2: 40 hex digits, even
   });
 
   it('CreateRepoOp with every defaulted member omitted re-encodes CREATE_MINIMAL', () => {

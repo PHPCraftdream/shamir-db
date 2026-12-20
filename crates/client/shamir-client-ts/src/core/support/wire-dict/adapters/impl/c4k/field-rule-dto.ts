@@ -115,11 +115,39 @@ function requireBool(value: unknown, wire: string): boolean {
   return value;
 }
 
-function requireStringArray(value: unknown, wire: string): readonly string[] {
-  if (!Array.isArray(value) || value.some((item) => typeof item !== 'string')) {
-    throw new TypeError(`FieldRuleDto: member "${wire}" requires an array of strings`);
+/** Read the numeric `IdPath` grammar: nonempty, nonzero u64 segments. */
+function readIdPath(reader: StrictReader, what: string): Array<number | bigint> {
+  const count = reader.readArrayHeader();
+  if (count === 0) {
+    throw decodeError(`${what}: field path must not be empty`);
   }
-  return value;
+  const segments: Array<number | bigint> = [];
+  for (let i = 0; i < count; i += 1) {
+    const seg = reader.readU64();
+    if (seg === 0n) {
+      throw decodeError(`${what}: field id must be nonzero`);
+    }
+    segments.push(normalizeInt(seg));
+  }
+  return segments;
+}
+
+/** Write the numeric `IdPath` grammar: nonempty, nonzero u64 segments. */
+function writeIdPath(writer: WireWriter, value: unknown, what: string): void {
+  if (!Array.isArray(value) || value.length === 0) {
+    throw new TypeError(`FieldRuleDto: member "${what}" requires a nonempty array of field ids`);
+  }
+  writer.writeArrayHeader(value.length);
+  for (const seg of value) {
+    if (typeof seg !== 'number' && typeof seg !== 'bigint') {
+      throw new TypeError(`FieldRuleDto: member "${what}" requires unsigned field-id integers`);
+    }
+    const id = typeof seg === 'number' ? BigInt(seg) : seg;
+    if (id <= 0n || id > 0xffffffffffffffffn) {
+      throw new TypeError(`FieldRuleDto: member "${what}" requires nonzero unsigned 64-bit field ids`);
+    }
+    writer.writeUnsigned(id);
+  }
 }
 
 /** Read one option-slot value, or `null` at the numeric nil. */
@@ -135,9 +163,7 @@ function readOption(reader: StrictReader, readPresent: () => unknown): unknown {
 function writeMember(writer: WireWriter, id: number, value: unknown, budget: number): void {
   switch (id) {
     case PATH: {
-      const items = requireStringArray(value, 'path');
-      writer.writeArrayHeader(items.length);
-      for (const item of items) writer.writeStr(item);
+      writeIdPath(writer, value, 'path');
       return;
     }
     case TYPE:
@@ -212,10 +238,7 @@ export const FIELD_RULE_DTO_ADAPTER: WireDictAdapter = {
       seen.add(key);
       switch (key) {
         case PATH: {
-          const n = reader.readArrayHeader();
-          const items: string[] = [];
-          for (let j = 0; j < n; j += 1) items.push(reader.readStr());
-          values.set(key, items);
+          values.set(key, readIdPath(reader, 'FieldRuleDto.path'));
           break;
         }
         case TYPE:

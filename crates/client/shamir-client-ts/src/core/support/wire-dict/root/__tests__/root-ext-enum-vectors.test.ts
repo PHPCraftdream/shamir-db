@@ -250,15 +250,16 @@ describe('round C4a: exhaustiveness control', () => {
     });
     expect(outside.map((vector) => vector.name)).toEqual([]);
     expect(failures).toEqual([]);
-    // The shared fixture carries 59 root accept vectors (the restored
-    // `dbrequest-execute-frame-a` golden adds the 59th); the six
+    // The shared fixture carries 58 root accept vectors (the execute root
+    // accepted row is the no-variant `worked-select-address-city-place-order-slot`);
+    // the six
     // unit-variant frames are `entry.unit` in-slice and every payload
     // variant now has a generated table (C4l adds `batch`/`tx_batch` via
     // the BatchResponse adapter and `repl` via `DB_RESPONSE_PAYLOAD_ENUMS`;
     // C4m adds `execute`/`tx_execute` via the BatchRequest adapter), and
     // the no-variant `worked-select-address-city-place-order-slot` carries
     // the strict round-trip assertion above, so ALL are handled.
-    expect(rootAccepts.length - outside.length).toBe(59);
+    expect(rootAccepts.length - outside.length).toBe(58);
   });
 
   it('every new root reject vector keeps its named class through the root codec', () => {
@@ -276,11 +277,11 @@ describe('round C4a: exhaustiveness control', () => {
     }
   });
 
-  it('the former outside-list execute frame is now handled: it round trips byte for byte', () => {
-    // Round C4m: `execute` joined the slice over the BatchRequest adapter, so
-    // the golden FRAME A bytes decode and re-encode exactly through the root
-    // codec (the detailed field probes live in `c4m/execute-roots.test.ts`).
-    const frame = vectorByName('dbrequest-execute-frame-a');
+  it('the no-variant worked-select root row round trips byte for byte', () => {
+    // The single no-variant accept row decodes and re-encodes exactly
+    // through the root codec (the detailed probes live in the dedicated
+    // execute-roots tests).
+    const frame = vectorByName('worked-select-address-city-place-order-slot');
     const decoded = decodeDbRequest(bytesOfHex(frame.hex));
     expect(decoded['op']).toBe('execute');
     expect(hexOf(encodeDbRequest(decoded))).toBe(frame.hex);

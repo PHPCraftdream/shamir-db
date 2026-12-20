@@ -16,7 +16,7 @@ import type { NestedAcceptRow } from '../../../ids/__tests__/standalone-c4-vecto
 /** The shared `Filter::Eq` named form whose bytes are the oracle's 12-byte
  * golden `81 00 82 00 91 a1 78 01 81 05 a1 79` (delete_op_tests.rs lines
  * 10-12; the same bytes as the C4e `filter-eq-string` vector). */
-const FILTER_EQ = { variant: 'eq', field: ['x'], value: { variant: 'String', value: 'y' } };
+const FILTER_EQ = { variant: 'eq', field: [17], value: { variant: 'String', value: 'y' } };
 
 /**
  * The round C4hi accept vectors, in shared-fixture order. Every `expected`
@@ -35,7 +35,7 @@ export const C4HI_NESTED_ACCEPT_VECTORS: readonly NestedAcceptRow[] = [
   { name: 'delete-op-canonical', type: 'DeleteOp', expected: {
       delete_from: { repo: 'main', table: 'users' },
       where: FILTER_EQ,
-      select: { fields: ['a'] },
+      select: { fields: [[1]] },
       expected_version: 7,
     } },
   // call-op-canonical (16 bytes): CALL_FULL (call_op_tests.rs lines 12-14):
@@ -49,7 +49,7 @@ export const C4HI_NESTED_ACCEPT_VECTORS: readonly NestedAcceptRow[] = [
   // group-by-empty (3 bytes): GROUP_EMPTY (group_by_tests.rs line 17):
   // fixmap(1) {0: fixarray(0)}; `having` absent decodes null.
   // Recount #1: 1 + 1 + 1 = 3. Recount #2: 6 hex digits, even.
-  { name: 'group-by-empty', type: 'GroupBy', expected: { fields: [], having: null } },
+  { name: 'group-by-empty', type: 'GroupBy', expected: { fields: [], having: null, output_slots: [] } },
   // create-repo-op-minimal (4 bytes): CREATE_MINIMAL (repo_ops_tests.rs
   // line 36): fixmap(1) {0: "r"}; every defaulted member decodes through
   // its pinned `dv`. Recount #1: 1 + 3 = 4. Recount #2: 8 hex digits, even.
@@ -111,16 +111,20 @@ export const C4HI_NESTED_ACCEPT_VECTORS: readonly NestedAcceptRow[] = [
   { name: 'call-op-repo-explicit', type: 'CallOp', expected: {
       call: 'fn', params: [], repo: 'archive',
     } },
-  // group-by-team (9 bytes): GROUP_TEAM (group_by_tests.rs line 21):
-  // fixmap(1) {0: fixarray(1){fixarray(1){fixstr "team"}}} — the
-  // `Vec<FieldPath>` widening form. Recount #1: 1 + 1 + 1 + 1 + 5 = 9.
-  // Recount #2: 18 hex digits, even.
-  { name: 'group-by-team', type: 'GroupBy', expected: { fields: [['team']], having: null } },
-  // group-by-team-having-eq (22 bytes): GROUP_TEAM_HAVING_EQ
-  // (group_by_tests.rs lines 26-29): 9 (prefix+fields) + 1 (having key) +
-  // 12 (the Filter::Eq golden). Recount #1: 22. Recount #2: 44 hex digits, even.
-  { name: 'group-by-team-having-eq', type: 'GroupBy', expected: {
-      fields: [['team']], having: FILTER_EQ,
+  // group-by-field-id-1 (7 bytes): the numeric field-path form
+  // fixmap(2) {0: fixarray(1){fixarray(1){01}}, 2: fixarray(1){00}}.
+  { name: 'group-by-field-id-1', type: 'GroupBy', expected: {
+      fields: [[1]], having: null, output_slots: [0],
+    } },
+  { name: 'group-by-field-id-1-having-eq', type: 'GroupBy', expected: {
+      fields: [[1]],
+      having: { variant: 'eq', field: [1], value: { variant: 'String', value: 'y' } },
+      output_slots: [0],
+    } },
+  { name: 'group-by-having-output-slot', type: 'GroupBy', expected: {
+      fields: [[1]],
+      having: { variant: 'eq', field: { output: 0 }, value: { variant: 'Bool', value: true } },
+      output_slots: [0],
     } },
   // create-repo-op-tables (8 bytes): CREATE_TABLES (repo_ops_tests.rs
   // line 38): fixmap(2) {0: "r", 3: ["t"]}. Recount #1: 1 + 3 + 4 = 8.
@@ -182,7 +186,7 @@ export const C4HI_NESTED_ACCEPT_VECTORS: readonly NestedAcceptRow[] = [
   // 01 + the Filter::Eq golden (13), 02 81 00 91 a1 61 (6).
   // Recount #1: 1 + 7 + 13 + 6 = 27. Recount #2: 54 hex digits, even.
   { name: 'delete-op-select-present-version-skipped', type: 'DeleteOp', expected: {
-      delete_from: { repo: 'main', table: 'users' }, where: FILTER_EQ, select: { fields: ['a'] }, expected_version: null,
+      delete_from: { repo: 'main', table: 'users' }, where: FILTER_EQ, select: { fields: [[1]] }, expected_version: null,
     } },
   // create-repo-op-if-not-exists (6 bytes): CREATE_IF_NOT_EXISTS
   // (repo_ops_tests.rs lines 39-40, pinned by the decode test at lines

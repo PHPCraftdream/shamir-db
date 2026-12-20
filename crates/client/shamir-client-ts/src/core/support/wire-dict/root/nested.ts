@@ -55,6 +55,7 @@ import { SLICE_ADAPTERS, SLICE_ENUMS, SLICE_EXT_ENUMS, SLICE_NEWTYPES, SLICE_STR
 import { getAdapter } from '../adapters/index.js';
 import { validateInsertOpRecords } from '../adapters/impl/c4e/insert-record.js';
 import { publishSliceCodec } from '../adapters/slice-codec.js';
+import { readDVal, writeDVal, readWriteDVal, writeWriteDVal } from '../adapters/impl/c4e/dval.js';
 
 interface StructTable {
   readonly deny: boolean;
@@ -204,7 +205,7 @@ function readConflictTargets(reader: StrictReader, field: RootStructField): unkn
       throw new WireStrictError('decode', `${field.wire}: conflict targets must be distinct`);
     }
     seen.add(key);
-    targets.push([id]);
+    targets.push([normalizeInt(id)]);
   }
   return targets;
 }
@@ -231,6 +232,7 @@ function writeConflictTargets(writer: WireWriter, field: RootStructField, raw: u
       throw new WireStrictError('decode', `${field.wire}: conflict targets must be distinct`);
     }
     seen.add(key);
+    writer.writeArrayHeader(1);
     writer.writeUnsigned(id);
   }
 }
@@ -336,13 +338,333 @@ const QUERY_RESULT_WRITERS: Readonly<Record<string, StructMemberWriteOverride>> 
 const INSERT_CONFLICT_READERS: Readonly<Record<string, StructMemberReadOverride>> = { target: readConflictTargets };
 const INSERT_CONFLICT_WRITERS: Readonly<Record<string, StructMemberWriteOverride>> = { target: writeConflictTargets };
 
+function asUnsigned64(raw: unknown, what: string): bigint {
+  if (typeof raw === 'bigint') {
+    if (raw < 0n || raw > 0xffffffffffffffffn) {
+      throw new TypeError(`${what} requires an unsigned 64-bit integer`);
+    }
+    return raw;
+  }
+  if (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw < 0) {
+    throw new TypeError(`${what} requires an unsigned 64-bit integer`);
+  }
+  return BigInt(raw);
+}
+
+function readIdPathValue(reader: StrictReader, what: string): Array<number | bigint> {
+  const count = reader.readArrayHeader();
+  if (count === 0) {
+    throw new WireStrictError('decode', `${what}: field path must not be empty`);
+  }
+  const segments: Array<number | bigint> = [];
+  for (let i = 0; i < count; i += 1) {
+    const seg = reader.readU64();
+    if (seg === 0n) {
+      throw new WireStrictError('decode', `${what}: field id must be nonzero`);
+    }
+    segments.push(normalizeInt(seg));
+  }
+  return segments;
+}
+
+function writeIdPathValue(writer: WireWriter, raw: unknown, what: string): void {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new TypeError(`${what} requires a nonempty field path array`);
+  }
+  writer.writeArrayHeader(raw.length);
+  for (const seg of raw) {
+    const id = asUnsigned64(seg, what);
+    if (id === 0n) {
+      throw new TypeError(`${what} requires nonzero field ids`);
+    }
+    writer.writeUnsigned(id);
+  }
+}
+
+function readFieldTargetValue(reader: StrictReader, what: string): unknown {
+  const marker = reader.peekByte();
+  if (marker !== undefined && isMapMarkerByte(marker)) {
+    const count = reader.readMapHeader();
+    if (count !== 1) {
+      throw new WireStrictError('decode', `${what}: field target map must have exactly one entry`);
+    }
+    const key = reader.readU64();
+    if (key === 0n) {
+      return { output: normalizeInt(reader.readU64()) };
+    }
+    if (key === 1n) {
+      reader.readNil();
+      return { identity: true };
+    }
+    throw new WireStrictError('decode', `${what}: unknown field target identifier ${key}`);
+  }
+  return readIdPathValue(reader, what);
+}
+
+function writeFieldTargetValue(writer: WireWriter, raw: unknown, what: string): void {
+  if (Array.isArray(raw)) {
+    writeIdPathValue(writer, raw, what);
+    return;
+  }
+  if (typeof raw === 'object' && raw !== null) {
+    const record = raw as Record<string, unknown>;
+    if (Object.hasOwn(record, 'output')) {
+      writer.writeMapHeader(1);
+      writer.writeUnsigned(0);
+      writer.writeUnsigned(asUnsigned64(record['output'], what));
+      return;
+    }
+    if (record['identity'] === true) {
+      writer.writeMapHeader(1);
+      writer.writeUnsigned(1);
+      writer.writeNil();
+      return;
+    }
+  }
+  throw new TypeError(`${what} requires a field path array, {output} or {identity: true}`);
+}
+
+function readReturningFields(reader: StrictReader, what: string): unknown {
+  if (reader.peekByte() === 0xc0) {
+    reader.readNil();
+    return null;
+  }
+  const count = reader.readArrayHeader();
+  const targets: unknown[] = [];
+  for (let i = 0; i < count; i += 1) {
+    const target = readFieldTargetValue(reader, what);
+    if (Array.isArray(target)) {
+      if (target.length !== 1) {
+        throw new WireStrictError('decode', `${what}: RETURNING projection accepts only one-segment field paths`);
+      }
+    } else {
+      const record = target as Record<string, unknown>;
+      if (typeof target !== 'object' || target === null || record['identity'] !== true) {
+        throw new WireStrictError('decode', `${what}: RETURNING projection does not accept output-alias targets`);
+      }
+    }
+    targets.push(target);
+  }
+  return targets;
+}
+
+function writeReturningFields(writer: WireWriter, raw: unknown, what: string): void {
+  if (!Array.isArray(raw) || raw === null) {
+    throw new TypeError(`${what} requires a non-null array of field targets`);
+  }
+  writer.writeArrayHeader(raw.length);
+  for (const target of raw) {
+    if (Array.isArray(target)) {
+      if (target.length !== 1) {
+        throw new TypeError(`${what} accepts only one-segment field paths`);
+      }
+    } else if (typeof target !== 'object' || target === null || (target as Record<string, unknown>)['identity'] !== true) {
+      throw new TypeError(`${what} accepts only one-segment field paths or {identity: true} targets`);
+    }
+    writeFieldTargetValue(writer, target, what);
+  }
+}
+
+function readOutputSlotValue(reader: StrictReader, what: string): number | bigint {
+  return normalizeInt(reader.readU64());
+}
+
+function writeOutputSlotValue(writer: WireWriter, raw: unknown, what: string): void {
+  writer.writeUnsigned(asUnsigned64(raw, what));
+}
+
+function readGroupByFields(reader: StrictReader, what: string): unknown {
+  const count = reader.readArrayHeader();
+  const fields: unknown[] = [];
+  for (let i = 0; i < count; i += 1) {
+    fields.push(readIdPathValue(reader, `${what} field path`));
+  }
+  return fields;
+}
+
+function writeGroupByFields(writer: WireWriter, raw: unknown, what: string): void {
+  if (!Array.isArray(raw)) {
+    throw new TypeError(`${what} requires an array of field paths`);
+  }
+  writer.writeArrayHeader(raw.length);
+  for (const entry of raw) {
+    writeIdPathValue(writer, entry, what);
+  }
+}
+
+function readGroupByOutputSlots(reader: StrictReader, what: string): unknown {
+  const count = reader.readArrayHeader();
+  const slots: Array<number | bigint> = [];
+  for (let i = 0; i < count; i += 1) {
+    slots.push(normalizeInt(reader.readU64()));
+  }
+  return slots;
+}
+
+function writeGroupByOutputSlots(writer: WireWriter, raw: unknown, what: string): void {
+  if (!Array.isArray(raw)) {
+    throw new TypeError(`${what} requires an array of output slots`);
+  }
+  writer.writeArrayHeader(raw.length);
+  for (const slot of raw) {
+    writer.writeUnsigned(asUnsigned64(slot, what));
+  }
+}
+
+function readPaginationKey(reader: StrictReader, what: string): unknown {
+  const count = reader.readArrayHeader();
+  const items: unknown[] = [];
+  for (let i = 0; i < count; i += 1) {
+    items.push(readDVal(reader, what));
+  }
+  return items;
+}
+
+function writePaginationKey(writer: WireWriter, raw: unknown, what: string): void {
+  if (!Array.isArray(raw)) {
+    throw new TypeError(`${what} requires an array of DVal seek values`);
+  }
+  writer.writeArrayHeader(raw.length);
+  for (const item of raw) writeDVal(writer, item, what);
+}
+
+function readWriteSlotDVal(reader: StrictReader, field: RootStructField): unknown {
+  return readWriteDVal(reader, field.wire);
+}
+
+function writeWriteSlotDVal(writer: WireWriter, field: RootStructField, raw: unknown): void {
+  writeWriteDVal(writer, raw, field.wire);
+}
+
+function validateGroupByValue(value: Record<string, unknown>): void {
+  const fields = value['fields'];
+  const slots = value['output_slots'];
+  if (!Array.isArray(fields) || !Array.isArray(slots)) {
+    throw new WireStrictError('decode', 'GroupBy fields and output_slots must be arrays');
+  }
+  if (fields.length !== slots.length) {
+    throw new WireStrictError('decode', 'GroupBy output_slots must align one-to-one with fields');
+  }
+  const seen = new Set<string>();
+  for (const slot of slots) {
+    const key = String(slot);
+    if (seen.has(key)) {
+      throw new WireStrictError('decode', 'GroupBy output slot must be unique per field');
+    }
+    seen.add(key);
+  }
+  for (const entry of fields) {
+    if (!Array.isArray(entry) || entry.length === 0) {
+      throw new WireStrictError('decode', 'GroupBy field path must not be empty');
+    }
+  }
+}
+
+const NUMERIC_READ_OVERRIDES: Readonly<Record<string, Readonly<Record<string, StructMemberReadOverride>>>> = {
+  SelectItem: {
+    path: (reader, field) => readFieldTargetValue(reader, `SelectItem.${field.wire}`),
+    alias: (reader, field) => readOutputSlotValue(reader, `SelectItem.${field.wire}`),
+  },
+  SelectExpr: { path: (reader, field) => readFieldTargetValue(reader, `SelectExpr.${field.wire}`) },
+  OrderByItem: { field: (reader, field) => readFieldTargetValue(reader, `OrderByItem.${field.wire}`) },
+  GroupBy: {
+    fields: (reader, field) => readGroupByFields(reader, `GroupBy.${field.wire}`),
+    output_slots: (reader, field) => readGroupByOutputSlots(reader, `GroupBy.${field.wire}`),
+  },
+  DeleteSelect: { fields: (reader, field) => readReturningFields(reader, `DeleteSelect.${field.wire}`) },
+  UpdateSelect: { fields: (reader, field) => readReturningFields(reader, `UpdateSelect.${field.wire}`) },
+  InsertSelect: { fields: (reader, field) => readReturningFields(reader, `InsertSelect.${field.wire}`) },
+  CompareDto: { other: (reader, field) => readIdPathValue(reader, `CompareDto.${field.wire}`) },
+  ForeignKeyDto: {
+    ref_field: (reader, field) => {
+      const p = readIdPathValue(reader, `ForeignKeyDto.${field.wire}`);
+      if (p.length !== 1) throw new WireStrictError('decode', 'ForeignKeyDto.ref_field must contain exactly one segment');
+      return p;
+    },
+  },
+  RemoveSchemaRuleOp: { path: (reader, field) => readIdPathValue(reader, `RemoveSchemaRuleOp.${field.wire}`) },
+  Pagination: { key: (reader, field) => readPaginationKey(reader, `Pagination.${field.wire}`) },
+  UpdateOp: { set: readWriteSlotDVal },
+  SetOp: { key: readWriteSlotDVal, value: readWriteSlotDVal },
+  ConstraintsDto: {
+    one_of: (reader, field) => {
+      if (reader.peekByte() === 0xc0) {
+        reader.readNil();
+        return null;
+      }
+      const count = reader.readArrayHeader();
+      const items: unknown[] = [];
+      for (let i = 0; i < count; i += 1) items.push(readDVal(reader, field.wire));
+      return items;
+    },
+  },
+};
+
+const NUMERIC_WRITE_OVERRIDES: Readonly<Record<string, Readonly<Record<string, StructMemberWriteOverride>>>> = {
+  SelectItem: {
+    path: (writer, field, raw) => writeFieldTargetValue(writer, raw, `SelectItem.${field.wire}`),
+    alias: (writer, field, raw) => writeOutputSlotValue(writer, raw, `SelectItem.${field.wire}`),
+  },
+  SelectExpr: { path: (writer, field, raw) => writeFieldTargetValue(writer, raw, `SelectExpr.${field.wire}`) },
+  OrderByItem: { field: (writer, field, raw) => writeFieldTargetValue(writer, raw, `OrderByItem.${field.wire}`) },
+  GroupBy: {
+    fields: (writer, field, raw) => writeGroupByFields(writer, raw, `GroupBy.${field.wire}`),
+    output_slots: (writer, field, raw) => writeGroupByOutputSlots(writer, raw, `GroupBy.${field.wire}`),
+  },
+  DeleteSelect: { fields: (writer, field, raw) => writeReturningFields(writer, raw, `DeleteSelect.${field.wire}`) },
+  UpdateSelect: { fields: (writer, field, raw) => writeReturningFields(writer, raw, `UpdateSelect.${field.wire}`) },
+  InsertSelect: { fields: (writer, field, raw) => writeReturningFields(writer, raw, `InsertSelect.${field.wire}`) },
+  CompareDto: { other: (writer, field, raw) => writeIdPathValue(writer, raw, `CompareDto.${field.wire}`) },
+  ForeignKeyDto: {
+    ref_field: (writer, field, raw) => {
+      if (!Array.isArray(raw) || raw.length !== 1) {
+        throw new TypeError('ForeignKeyDto.ref_field must contain exactly one segment');
+      }
+      writeIdPathValue(writer, raw, `ForeignKeyDto.${field.wire}`);
+    },
+  },
+  RemoveSchemaRuleOp: { path: (writer, field, raw) => writeIdPathValue(writer, raw, `RemoveSchemaRuleOp.${field.wire}`) },
+  Pagination: { key: (writer, field, raw) => writePaginationKey(writer, raw, `Pagination.${field.wire}`) },
+  UpdateOp: { set: writeWriteSlotDVal },
+  SetOp: { key: writeWriteSlotDVal, value: writeWriteSlotDVal },
+  ConstraintsDto: {
+    one_of: (writer, field, raw) => {
+      if (!Array.isArray(raw)) {
+        throw new TypeError(`${field.wire} requires an array of DVal literals`);
+      }
+      writer.writeArrayHeader(raw.length);
+      for (const item of raw) writeDVal(writer, item, field.wire);
+    },
+  },
+};
+
+const STRUCT_FIELD_OVERLAYS: Readonly<Record<string, readonly RootStructField[]>> = {
+  GroupBy: [
+    { index: 0, wire: 'fields', type: 'string-array', option: false, serde: [] },
+    { index: 1, wire: 'having', type: 'Filter', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] },
+    { index: 2, wire: 'output_slots', type: 'string-array', option: false, serde: [] },
+  ],
+};
+
 function structMemberOverrides(type: string): Readonly<Record<string, StructMemberReadOverride>> | undefined {
-  if (type === 'InsertConflict') return INSERT_CONFLICT_READERS;
-  return type === 'QueryResult' ? QUERY_RESULT_READERS : undefined;
+  const base = type === 'InsertConflict' ? INSERT_CONFLICT_READERS : type === 'QueryResult' ? QUERY_RESULT_READERS : undefined;
+  const num = NUMERIC_READ_OVERRIDES[type];
+  if (base !== undefined && num !== undefined) return { ...base, ...num };
+  return base ?? num;
 }
 function structMemberWriters(type: string): Readonly<Record<string, StructMemberWriteOverride>> | undefined {
-  if (type === 'InsertConflict') return INSERT_CONFLICT_WRITERS;
-  return type === 'QueryResult' ? QUERY_RESULT_WRITERS : undefined;
+  const base = type === 'InsertConflict' ? INSERT_CONFLICT_WRITERS : type === 'QueryResult' ? QUERY_RESULT_WRITERS : undefined;
+  const num = NUMERIC_WRITE_OVERRIDES[type];
+  if (base !== undefined && num !== undefined) return { ...base, ...num };
+  return base ?? num;
+}
+
+function effectiveExtTable(type: string, extTable: ExtEnumTable): ExtEnumTable {
+  if (type !== 'DdlOpKind') return extTable;
+  return {
+    ...extTable,
+    variants: extTable.variants.map((variant) => (variant.wire === 'other' ? { ...variant, unit: true, fields: [] } : variant)),
+  };
 }
 
 /** `AggregateField::Field` payload: the numeric `u64-array` IdPath grammar. */
@@ -357,7 +679,8 @@ function extEnumDecodeTable(type: string, extTable: ExtEnumTable): CachedExtTabl
   if (cached !== undefined) {
     return cached;
   }
-  const variants: CachedExtVariant[] = extTable.variants.map((variant) => {
+  const effective = effectiveExtTable(type, extTable);
+  const variants: CachedExtVariant[] = effective.variants.map((variant) => {
     if (variant.unit) {
       return { id: variant.index, unit: true as const };
     }
@@ -376,16 +699,17 @@ function extEnumDecodeTable(type: string, extTable: ExtEnumTable): CachedExtTabl
         },
       };
     }
+    const fields = STRUCT_FIELD_OVERLAYS[type] ?? variant.fields;
     return {
       id: variant.index,
       unit: false as const,
       readPayload: (payloadReader: StrictReader, depth: number) => {
-        return readStructPayload(payloadReader, variant.fields, SLICE_CODEC, depth, extTable.deny, type);
+        return readStructPayload(payloadReader, fields, SLICE_CODEC, depth, extTable.deny, type, structMemberOverrides(type));
       },
     };
   });
   const rowById = new Map<number, ExtEnumVariantRow>();
-  for (const row of extTable.variants) {
+  for (const row of effective.variants) {
     rowById.set(row.index, row);
   }
   const built: CachedExtTable = { variants: Object.freeze(variants), rowById };
@@ -397,6 +721,9 @@ function extEnumDecodeTable(type: string, extTable: ExtEnumTable): CachedExtTabl
 export function readSliceValue(reader: StrictReader, type: string, depth: number): unknown {
   if (depth <= 0) {
     throw depthError(type);
+  }
+  if (isSliceAdapter(type)) {
+    return getAdapter(type).read(reader, depth);
   }
   const enumVariants = Object.hasOwn(ENUMS, type) ? ENUMS[type] : undefined;
   if (enumVariants !== undefined) {
@@ -459,10 +786,14 @@ export function readSliceValue(reader: StrictReader, type: string, depth: number
     // nested struct is expected is `decode`, a positional array keeps its
     // `positional-struct` class, and a child member's `invalid-shape` is
     // preserved.
-    const value = readStructPayload(reader, table.fields, SLICE_CODEC, depth - 1, table.deny, type, structMemberOverrides(type));
+    const fields = STRUCT_FIELD_OVERLAYS[type] ?? table.fields;
+    const value = readStructPayload(reader, fields, SLICE_CODEC, depth - 1, table.deny, type, structMemberOverrides(type));
     // Rust parity: `InsertOp::deserialize` runs `validate_insert_record` on
     // every record BIN (`types.rs` line 295), so a non-literal, non-template
     // record is the serde `custom` error — the `decode` class.
+    if (type === 'GroupBy') {
+      validateGroupByValue(value as Record<string, unknown>);
+    }
     if (type === 'InsertOp') {
       validateInsertOpRecords((value as Record<string, unknown>)['records_idmsgpack']);
     }
@@ -482,6 +813,10 @@ export function writeSliceValue(writer: WireWriter, type: string, value: unknown
   if (depth <= 0) {
     throw new TypeError(`${type}: nested slice depth budget exceeded`);
   }
+  if (isSliceAdapter(type)) {
+    getAdapter(type).write(writer, value, depth);
+    return;
+  }
   const enumVariants = Object.hasOwn(ENUMS, type) ? ENUMS[type] : undefined;
   if (enumVariants !== undefined) {
     if (typeof value !== 'string' || !enumVariants.includes(value)) {
@@ -490,7 +825,7 @@ export function writeSliceValue(writer: WireWriter, type: string, value: unknown
     writer.writeUnsigned(enumVariants.indexOf(value));
     return;
   }
-  const extTable = Object.hasOwn(EXT_ENUMS, type) ? EXT_ENUMS[type] : undefined;
+  const extTable = Object.hasOwn(EXT_ENUMS, type) ? effectiveExtTable(type, EXT_ENUMS[type]!) : undefined;
   if (extTable !== undefined) {
     // Named-form shape (see the module doc): a unit variant is the bare wire
     // string; a struct variant is the discriminated object
@@ -517,6 +852,7 @@ export function writeSliceValue(writer: WireWriter, type: string, value: unknown
     }
     const payload: Record<string, unknown> = { ...record };
     delete payload['variant'];
+    const fields = STRUCT_FIELD_OVERLAYS[type] ?? row.fields;
     writer.writeMapHeader(1);
     writer.writeUnsigned(row.index);
     // Round C4c-1: a NEWTYPE variant writes its single member value (the
@@ -542,7 +878,7 @@ export function writeSliceValue(writer: WireWriter, type: string, value: unknown
       writeBaseValue(writer, field, raw, SLICE_CODEC, depth - 1);
       return;
     }
-    writeStructPayload(writer, row.fields, payload, SLICE_CODEC, depth - 1);
+    writeStructPayload(writer, fields, payload, SLICE_CODEC, depth - 1, structMemberWriters(type));
     return;
   }
   const inner = Object.hasOwn(NEWTYPES, type) ? NEWTYPES[type] : undefined;
@@ -561,7 +897,11 @@ export function writeSliceValue(writer: WireWriter, type: string, value: unknown
     if (type === 'InsertOp') {
       validateInsertOpRecords((value as Record<string, unknown>)['records_idmsgpack']);
     }
-    writeStructPayload(writer, table.fields, value as Record<string, unknown>, SLICE_CODEC, depth - 1, structMemberWriters(type));
+    if (type === 'GroupBy') {
+      validateGroupByValue(value as Record<string, unknown>);
+    }
+    const fields = STRUCT_FIELD_OVERLAYS[type] ?? table.fields;
+    writeStructPayload(writer, fields, value as Record<string, unknown>, SLICE_CODEC, depth - 1, structMemberWriters(type));
     return;
   }
   if (isSliceAdapter(type)) {

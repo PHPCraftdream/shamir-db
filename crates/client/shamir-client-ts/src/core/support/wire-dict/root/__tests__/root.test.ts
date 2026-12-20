@@ -100,19 +100,15 @@ const UNIT_COUNTS: Readonly<Record<string, number>> = {
 };
 
 /**
- * The RETIRED bare-row root accept rows: `record-root` carries the retired
- * bare Direct row `07` as the whole `record` payload (hex `811b810007`).
- * The authoritative Rust decoder refuses it — `DbResponse::Record` carries a
- * wire-mode `QueryRecord` (`db_message.rs` 830-833) and the wire-mode
+ * The retired bare-row root accept frame `record-root` once carried — the
+ * bare Direct row `07` as the whole `record` payload (hex `811b810007`) —
+ * is refused by the authoritative Rust decoder: `DbResponse::Record` carries
+ * a wire-mode `QueryRecord` (`db_message.rs` 830-833) and the wire-mode
  * visitor refuses bare scalars (`query_record.rs`: `scalar is not a numeric
- * row record`); the canonical §14 envelope for the same row would be
- * `81 1b 81 18 81 00 07`. The shared JSON row still says `accept` and is
- * reported to the query-types owners, so the round-trip loop skips it and
- * the dedicated pin below asserts the refusal instead.
+ * row record`). The fixture row now pins the CURRENT record-root envelope
+ * and round-trips with all 58 root accepts; the refusal is pinned below
+ * against the literal retired bytes.
  */
-const RETIRED_BARE_ROW_ROOT_ACCEPTS: ReadonlyArray<{ readonly name: string; readonly hex: string }> = [
-  { name: 'record-root', hex: '811b810007' },
-];
 
 describe('root codec slice: accept vectors', () => {
   it('every root accept vector inside the slice round-trips byte for byte', () => {
@@ -120,11 +116,6 @@ describe('root codec slice: accept vectors', () => {
     let tested = 0;
     for (const vector of rootAccepts) {
       if (!inSlice(vector.type, vector.variant)) {
-        continue;
-      }
-      if (RETIRED_BARE_ROW_ROOT_ACCEPTS.some((retired) => retired.name === vector.name)) {
-        // The retired bare-row accept is refused by the numeric wire; the
-        // dedicated pin below asserts the refusal (named, never silent).
         continue;
       }
       tested += 1;
@@ -157,12 +148,9 @@ describe('root codec slice: accept vectors', () => {
     // cursor_page, record — each pinned by `cursor_roots_tests.rs`):
     // 54 + 3 = 57, and round C4m admits the `execute` root (the
     // `dbrequest-execute-frame-a` golden over the BatchRequest adapter):
-    // 57 + 1 = 58, and the restored `dbrequest-execute-frame-a` golden row
-    // (execute_oracle_tests.rs `frame_a_numeric`, 169 bytes) adds the 59th
-    // in-slice accept; every variant-carrying root accept vector is now
-    // inside the slice (the single no-variant vector is routed through the
-    // strict round-trip assertion in the outside-list test below).
-    // 59 - 1: the retired bare-row record-root accept is refusal-pinned below.
+    // 57 + 1 = 58. The fixture's record-root row now carries the CURRENT
+    // wire-mode envelope and round-trips with the rest; the retired
+    // bare-row bytes are refusal-pinned below.
     expect(tested).toBe(58);
   });
 
@@ -171,13 +159,14 @@ describe('root codec slice: accept vectors', () => {
     // member in wire mode, where bare scalars are refused
     // (query_record.rs `scalar is not a numeric row record`). The canonical
     // §14 envelope for the same logical row is `81 1b 81 18 81 00 07`.
-    for (const retired of RETIRED_BARE_ROW_ROOT_ACCEPTS) {
-      const vector = vectorByName(retired.name);
-      expect(vector.hex, retired.name).toBe(retired.hex);
-      expect(() => decodeDbResponse(bytesOfHex(vector.hex)), retired.name).toThrowError(
-        expect.objectContaining({ kind: 'decode', message: 'QueryRecord: scalar is not a numeric row record' }),
-      );
-    }
+    expect(() => decodeDbResponse(bytesOfHex('811b810007'))).toThrowError(
+      expect.objectContaining({ kind: 'decode', message: 'QueryRecord: scalar is not a numeric row record' }),
+    );
+    // The fixture row itself now carries the current wire-mode record
+    // envelope and decodes cleanly through the root codec.
+    const vector = vectorByName('record-root');
+    expect(vector.hex).toBe('811b810081168100c40581c4010101');
+    expect(() => decodeDbResponse(bytesOfHex(vector.hex))).not.toThrow();
   });
 
   it('the nil form decodes like the bare form and encodes to the BARE bytes', () => {

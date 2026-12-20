@@ -32,13 +32,6 @@
 
 import type { NestedAcceptRow } from '../../../ids/__tests__/standalone-c4-vectors.js';
 
-/** One normalized QueryValue map (the adapter's named form). */
-function qvMap(entries: ReadonlyArray<readonly [string, unknown]>): unknown {
-  return {
-    entries: entries.map(([key, value]) => ({ key, value })),
-  };
-}
-
 const U64_MAX = 18446744073709551615n;
 
 /** The 60 round-C4j2 standalone frames (round numeric-fkts20: the 7 round-C4j2 CreateIndexOp rows are RETAINED, retyped to the numeric IdPath bytes, beside the 2 shared numeric rows). */
@@ -87,43 +80,46 @@ export const C4J2_NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
   // pagination-after-queryvalue-variety (24 bytes): 81 02 81 00 94 cb 40 00^7
   // c4 02 01 02 91 c0 81 a1 61 01. Recount: 2+3+1+9+4+2+4 = 24. Second
   // recount: 48 hex digits, even.
-  { name: 'pagination-after-queryvalue-variety', type: 'Pagination', expected: {
-      variant: 'After', key: [{ f64: 2 }, Uint8Array.of(1, 2), [null], qvMap([['a', 1]])],
+  { name: 'pagination-after-dval-numeric-map', type: 'Pagination', expected: {
+      variant: 'After', key: [{ entries: [{ key: 17n, value: 1 }] }],
+      limit: null, after_id: null } },
+  { name: 'pagination-after-dval-variety', type: 'Pagination', expected: {
+      variant: 'After', key: [{ f64: 2 }, Uint8Array.of(1, 2), [null], { entries: [{ key: 1n, value: 1 }] }],
       limit: null, after_id: null } },
   // select-item-all (1 byte): the bare unit id 00. Second recount: 2 digits.
   { name: 'select-item-all', type: 'SelectItem', expected: 'all' },
   // select-item-field (20 bytes): 81 01 81 00 92 a7 "catalog" a6 "orders".
   // Recount: 2 + 2 + 1 + 8 + 7 = 20. Second recount: 40 hex digits, even.
   { name: 'select-item-field', type: 'SelectItem', expected: {
-      variant: 'field', path: ['catalog', 'orders'], alias: null } },
+      variant: 'field', path: [2, 3], alias: 0 } },
   // select-item-field-alias (33 bytes): 81 01 82 00 <path 17> 01 ab "label".
   // Recount: 2 + 1 + 1 + 16 + 1 + 12 = 33. Second recount: 66 digits, even.
   { name: 'select-item-field-alias', type: 'SelectItem', expected: {
-      variant: 'field', path: ['catalog', 'orders'], alias: 'order_label' } },
+      variant: 'field', path: [2, 3], alias: 2 } },
   // select-item-expression-literal-int5 (11 bytes): 81 06 81 00 81 05 81 00
   // 81 02 05. Recount: 2 + 3 + 6 = 11. Second recount: 22 hex digits, even.
   { name: 'select-item-expression-literal-int5', type: 'SelectItem', expected: {
-      variant: 'expr', expr: { variant: 'literal', value: { variant: 'Int', '0': 5 } }, alias: null } },
+      variant: 'expr', expr: { variant: 'literal', value: { variant: 'Int', '0': 5 } }, alias: 0 } },
   // select-item-expression-field-x (11 bytes): 81 06 81 00 81 04 81 00 91 a1 78.
   // Recount: 2 + 3 + 6 = 11. Second recount: 22 hex digits, even.
-  { name: 'select-item-expression-field-x', type: 'SelectItem', expected: {
-      variant: 'expr', expr: { variant: 'field', path: ['x'] }, alias: null } },
+  { name: 'select-item-expression-field-id-1', type: 'SelectItem', expected: {
+      variant: 'expr', expr: { variant: 'field', path: [1] }, alias: 0 } },
   // select-item-expression-field-x-alias-lbl (16 bytes): 81 06 82 00 <field
   // 11> 01 a3 "lbl". Recount: 2 + 1 + 1 + 8 + 4 = 16. Second recount: 32
   // hex digits, even.
-  { name: 'select-item-expression-field-x-alias-lbl', type: 'SelectItem', expected: {
-      variant: 'expr', expr: { variant: 'field', path: ['x'] }, alias: 'lbl' } },
+  { name: 'select-item-expression-field-id-1-alias', type: 'SelectItem', expected: {
+      variant: 'expr', expr: { variant: 'field', path: [1] }, alias: 1 } },
   // select-item-count-all (3 bytes): 81 03 80. Recount: 2 + 1 = 3.
   { name: 'select-item-count-all', type: 'SelectItem', expected: {
-      variant: 'count_all', alias: null } },
+      variant: 'count_all', alias: 0 } },
   // select-item-count-all-alias (15 bytes): 81 03 81 00 aa "total_rows".
   // Recount: 2 + 1 + 1 + 1 + 10 = 15. Second recount: 30 hex digits, even.
   { name: 'select-item-count-all-alias', type: 'SelectItem', expected: {
-      variant: 'count_all', alias: 'total_rows' } },
+      variant: 'count_all', alias: 1 } },
   // select-item-aggregate-minimal (9 bytes): 81 02 83 00 00 01 01 04 c2.
   // Recount: 2 + 1 + 2 + 2 + 2 = 9. Second recount: 18 hex digits, even.
   { name: 'select-item-aggregate-minimal', type: 'SelectItem', expected: {
-      variant: 'aggregate', func: 'count', field: 'All', input: null, alias: null, distinct: false } },
+      variant: 'aggregate', func: 'count', field: 'All', input: null, alias: 0, distinct: false } },
   // select-item-aggregate-input-int7 (13 bytes): 81 02 84 00 00 01 01 02 81
   // 02 07 04 c2. Recount: 2 + 1 + 2 + 2 + 5 + 2 = 14?? — recount: 81 02 (2)
   // + 84 (1) + [00 00 = 2] + [01 01 = 2] + [02 81 02 07 = 5] + [04 c2 = 2]
@@ -134,63 +130,59 @@ export const C4J2_NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
   // Second recount: 26 hex digits, even.
   { name: 'select-item-aggregate-input-int7', type: 'SelectItem', expected: {
       variant: 'aggregate', func: 'count', field: 'All', input: { variant: 'Int', value: 7 },
-      alias: null, distinct: false } },
+      alias: 0, distinct: false } },
   // select-item-aggregate-field-x (13 bytes): 81 02 83 00 01 01 81 00 91 a1
   // 78 04 c2. Recount: 2 + 1 + 2 + 2 + 6... FINAL: 81 02 (2) + 83 (1) +
   // [00 01 = 2] + [01 81 00 91 a1 78 = 6] + [04 c2 = 2] = 13. Second
   // recount: 26 hex digits, even.
-  { name: 'select-item-aggregate-field-x', type: 'SelectItem', expected: {
-      variant: 'aggregate', func: 'sum', field: { variant: 'Field', '0': ['x'] },
-      input: null, alias: null, distinct: false } },
+  { name: 'select-item-aggregate-field-id-1', type: 'SelectItem', expected: {
+      variant: 'aggregate', func: 'sum', field: { variant: 'Field', '0': [1] },
+      input: null, alias: 0, distinct: false } },
   // select-item-aggregatefn-minimal (12 bytes): 81 04 84 00 a1 66 01 01 03
   // 90 05 c2. Recount: 2 + 1 + 3 + 2 + 2 + 2 = 12. Second recount: 24 hex
   // digits, even.
   { name: 'select-item-aggregatefn-minimal', type: 'SelectItem', expected: {
       variant: 'aggregate_fn', name: 'f', field: 'All', input: null, args: [],
-      alias: null, distinct: false } },
+      alias: 0, distinct: false } },
   // select-item-aggregatefn-input-null (14 bytes): 81 04 85 00 a1 66 01 01
   // 02 00 03 90 05 c2. Recount: 2 + 1 + 3 + 2 + 2 + 2 + 2 = 14. Second
   // recount: 28 hex digits, even.
   { name: 'select-item-aggregatefn-input-null', type: 'SelectItem', expected: {
       variant: 'aggregate_fn', name: 'f', field: 'All', input: { variant: 'Null' },
-      args: [], alias: null, distinct: false } },
+      args: [], alias: 0, distinct: false } },
   // select-item-function-minimal (8 bytes): 81 05 82 00 a1 66 01 90.
   // Recount: 2 + 1 + 3 + 2 = 8. Second recount: 16 hex digits, even.
   { name: 'select-item-function-minimal', type: 'SelectItem', expected: {
-      variant: 'function', name: 'f', args: [], alias: null } },
+      variant: 'function', name: 'f', args: [], alias: 0 } },
   // select-item-function-args (24 bytes): 81 05 82 00 a1 66 01 93 81 02 07
   // 81 07 81 00 91 a1 78 81 08 81 00 a1 71. Recount: 2 + 1 + 3 + 1 + 17 =
   // 24. Second recount: 48 hex digits, even.
   { name: 'select-item-function-args', type: 'SelectItem', expected: {
       variant: 'function', name: 'f',
-      args: [
-        { variant: 'Int', value: 7 },
-        { variant: 'FieldRef', path: ['x'] },
-        { variant: 'QueryRef', alias: 'q', path: null },
-      ],
-      alias: null } },
+      args: [{ variant: 'Int', value: 7 }, { variant: 'FieldRef', path: [1] }],
+      alias: 0 } },
   // select-item-aggregate-alias-t (12 bytes): 81 02 84 00 00 01 01 03 a1 74
   // 04 c2. Recount: 2 + 1 + 2 + 2 + 3 + 2 = 12. Second recount: 24 digits.
-  { name: 'select-item-aggregate-alias-t', type: 'SelectItem', expected: {
-      variant: 'aggregate', func: 'count', field: 'All', input: null, alias: 't', distinct: false } },
+  { name: 'select-item-aggregate-alias', type: 'SelectItem', expected: {
+      variant: 'aggregate', func: 'count', field: 'All', input: null, alias: 1, distinct: false } },
   // select-item-aggregatefn-args-ref (22 bytes): 81 04 84 00 a1 66 01 01 03
   // 92 81 02 07 81 07 81 00 91 a1 78 05 c2. Recount: 2+1+3+2+1+12+2 = 22
   // (FINAL: 81 04 (2) + 84 (1) + [00 a1 66 = 3] + [01 01 = 2] + [03 92 +
   // 3 + 8 = 12] + [05 c2 = 2]). Second recount: 44 hex digits, even.
   { name: 'select-item-aggregatefn-args-ref', type: 'SelectItem', expected: {
       variant: 'aggregate_fn', name: 'f', field: 'All', input: null,
-      args: [{ variant: 'Int', value: 7 }, { variant: 'FieldRef', path: ['x'] }],
-      alias: null, distinct: false } },
+      args: [{ variant: 'Int', value: 7 }, { variant: 'FieldRef', path: [1] }],
+      alias: 0, distinct: false } },
   // select-item-aggregatefn-alias-t (15 bytes): 81 04 85 00 a1 66 01 01 03
   // 90 04 a1 74 05 c2. Recount: 2 + 1 + 3 + 2 + 2 + 3 + 2 = 15. Second
   // recount: 30 hex digits, even.
-  { name: 'select-item-aggregatefn-alias-t', type: 'SelectItem', expected: {
+  { name: 'select-item-aggregatefn-alias', type: 'SelectItem', expected: {
       variant: 'aggregate_fn', name: 'f', field: 'All', input: null, args: [],
-      alias: 't', distinct: false } },
+      alias: 1, distinct: false } },
   // select-item-function-alias-t (11 bytes): 81 05 83 00 a1 66 01 90 02 a1
   // 74. Recount: 2 + 1 + 3 + 2 + 3 = 11. Second recount: 22 hex digits.
-  { name: 'select-item-function-alias-t', type: 'SelectItem', expected: {
-      variant: 'function', name: 'f', args: [], alias: 't' } },
+  { name: 'select-item-function-alias', type: 'SelectItem', expected: {
+      variant: 'function', name: 'f', args: [], alias: 1 } },
   // constraints-dto-default (1 byte): 80, every member skipped. Recount: 1.
   { name: 'constraints-dto-default', type: 'ConstraintsDto', expected: {
       required: null, nullable: null, unsigned: null, min: null, max: null, len: null,
@@ -251,6 +243,11 @@ export const C4J2_NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
       max_len: null, min_len: null, one_of: [null], default: null, array_of: null,
       scalar: null, format: null, compare: null, foreign_key: null, unique: null,
       auto_now: false, auto_now_add: false } },
+  { name: 'constraints-dto-one-of-map-f17-int1', type: 'ConstraintsDto', expected: {
+      required: null, nullable: null, unsigned: null, min: null, max: null, len: null,
+      max_len: null, min_len: null, one_of: [{ entries: [{ key: 17n, value: 1 }] }],
+      default: null, array_of: null, scalar: null, format: null, compare: null,
+      foreign_key: null, unique: null, auto_now: false, auto_now_add: false } },
   // constraints-dto-default-int42 (5 bytes): 81 09 81 02 2a. Recount: 1 + 4 = 5.
   { name: 'constraints-dto-default-int42', type: 'ConstraintsDto', expected: {
       required: null, nullable: null, unsigned: null, min: null, max: null, len: null,
@@ -280,7 +277,7 @@ export const C4J2_NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
   { name: 'constraints-dto-compare', type: 'ConstraintsDto', expected: {
       required: null, nullable: null, unsigned: null, min: null, max: null, len: null,
       max_len: null, min_len: null, one_of: null, default: null, array_of: null,
-      scalar: null, format: null, compare: { other: ['b'], op: '>' },
+      scalar: null, format: null, compare: { other: [1], op: '>' },
       foreign_key: null, unique: null, auto_now: false, auto_now_add: false } },
   // constraints-dto-foreign-key (11 bytes): 81 0e 83 00 a1 74 01 a1 63 02 01.
   // Recount: 1 + 10 = 11 (on_delete Restrict = 1; on_update NoAction skipped).
@@ -289,7 +286,7 @@ export const C4J2_NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
       required: null, nullable: null, unsigned: null, min: null, max: null, len: null,
       max_len: null, min_len: null, one_of: null, default: null, array_of: null,
       scalar: null, format: null, compare: null,
-      foreign_key: { ref_table: 't', ref_field: 'c', on_delete: 'restrict', on_update: 'no_action' },
+      foreign_key: { ref_table: 't', ref_field: [3], on_delete: 'restrict', on_update: 'no_action' },
       unique: null, auto_now: false, auto_now_add: false } },
   // constraints-dto-unique (3 bytes): 81 0f c3. Recount: 1 + 2 = 3.
   { name: 'constraints-dto-unique', type: 'ConstraintsDto', expected: {
@@ -315,8 +312,8 @@ export const C4J2_NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
       required: true, nullable: false, unsigned: true, min: { variant: 'Int', '0': 5 },
       max: { variant: 'Int', '0': 9 }, len: 3, max_len: 7, min_len: 1,
       one_of: [1, 'x'], default: { variant: 'Int', value: 42 }, array_of: 'int',
-      scalar: 's', format: 'uuid', compare: { other: ['b'], op: '>' },
-      foreign_key: { ref_table: 't', ref_field: 'c', on_delete: 'restrict', on_update: 'no_action' },
+      scalar: 's', format: 'uuid', compare: { other: [1], op: '>' },
+      foreign_key: { ref_table: 't', ref_field: [3], on_delete: 'restrict', on_update: 'no_action' },
       unique: true, auto_now: true, auto_now_add: true } },
   // Round numeric-fkts20 retypes: the table's CreateIndexOp rows are now the
   // TWO shared CreateIndexOp accept vectors (family == type, so the

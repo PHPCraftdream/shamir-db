@@ -107,9 +107,9 @@ export const NESTED_BASE_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
       source: null,
       optimize: null,
     } },
-  { name: 'compare-dto-canonical', type: 'CompareDto', expected: {
-      other: ['db0'],
-      op: 'db0',
+  { name: 'compare-dto-numeric-path', type: 'CompareDto', expected: {
+      other: [1],
+      op: '>',
     } },
   // Round numeric-fkts27: the canonical Rust golden `8200a16603c2` — the
   // declaration-order members with every `skip_serializing_if` member
@@ -167,16 +167,16 @@ export const NESTED_BASE_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
       if_exists: true,
       hmac: 'db0',
     } },
-  { name: 'foreign-key-dto-canonical', type: 'ForeignKeyDto', expected: {
-      ref_table: 'db0',
-      ref_field: 'db0',
-      on_delete: 'cascade',
-      on_update: 'cascade',
+  { name: 'foreign-key-dto-numeric-ref-field', type: 'ForeignKeyDto', expected: {
+      ref_table: 't',
+      ref_field: [3],
+      on_delete: 'restrict',
+      on_update: 'no_action',
     } },
-  { name: 'remove-schema-rule-op-canonical', type: 'RemoveSchemaRuleOp', expected: {
-      remove_schema_rule: 'db0',
-      repo: 'db0',
-      path: ['db0'],
+  { name: 'remove-schema-rule-numeric-path', type: 'RemoveSchemaRuleOp', expected: {
+      remove_schema_rule: 't',
+      repo: 'main',
+      path: [1],
     } },
   { name: 'rename-function-op-canonical', type: 'RenameFunctionOp', expected: {
       rename_function: 'db0',
@@ -414,14 +414,9 @@ export const NESTED_BASE_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
   // `converted/roots_side/execute_oracle_tests.rs` lines 200-220 (BatchLimits).
   // Recount (5 bytes): 81 00 = {variant id 0 (Field)}, 91 = fixarray(1),
   // a1 78 = "x". 2 + 1 + 2 = 5.
-  { name: 'aggregate-field-x', type: 'AggregateField', expected: {
+  { name: 'aggregate-field-path-one', type: 'AggregateField', expected: {
       variant: 'Field',
-      '0': ['x'],
-    } },
-  // Recount (3 bytes): 81 00 {Field}, 90 = fixarray(0). 2 + 1 = 3.
-  { name: 'aggregate-field-empty', type: 'AggregateField', expected: {
-      variant: 'Field',
-      '0': [],
+      '0': [1],
     } },
   // Recount (1 byte): the bare unit id 01 (All).
   { name: 'aggregate-field-all', type: 'AggregateField', expected: 'All' },
@@ -546,6 +541,25 @@ export const NESTED_BASE_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
   { name: 'resource-ref-function-namespace', type: 'ResourceRef', expected: {
       variant: 'FunctionNamespace',
       function_namespace: true,
+    } },
+  { name: 'delete-select-source-and-record-identity', type: 'DeleteSelect', expected: {
+      fields: [[17], { identity: true }],
+    } },
+  { name: 'insert-select-source-and-record-identity', type: 'InsertSelect', expected: {
+      fields: [[17], { identity: true }],
+    } },
+  { name: 'insertconflict-select', type: 'InsertConflict', expected: {
+      target: [[1]],
+      action: 'select',
+    } },
+  { name: 'batch-response-minimal', type: 'BatchResponse', expected: {
+      id: 7,
+      results: {},
+      execution_plan: [],
+      edge_provenance: {},
+      execution_time_us: 5,
+      transaction: null,
+      interner_delta: {},
     } },
 ];
 
