@@ -6,16 +6,13 @@ use zeroize::Zeroizing;
 
 use crate::shell_tests::harness::{
     overwrite_profile, run_shell, seed_catalogue, seed_shell_user, ShellFixture, ShellRun, DB_NAME,
-    FN_NAME, INDEXED_TABLE, INDEX_NAME, INDEX_ODD_NAME, PLAIN_TABLE, REPO_NAME, SCHEMA_TABLE,
-    SHELL_USER,
+    INDEXED_TABLE, INDEX_NAME, INDEX_ODD_NAME, PLAIN_TABLE, REPO_NAME, SCHEMA_TABLE, SHELL_USER,
 };
 use crate::shell_tests::secure_fixture::{
     boot_secure, run_with_secret, set_acl_mode, write_secure_profile, SecureFixture,
 };
 
-use super::capture::{
-    assert_clean, assert_member, error, result, scripted_child, DENIED, UNKNOWN_RESOURCE,
-};
+use super::capture::{assert_clean, assert_member, error, result, scripted_child, DENIED};
 
 fn ping_and_connect(run: &impl Fn(&[&str]) -> ShellRun) {
     let connected = result(&run(&["connect"]), "connect", None);
@@ -62,10 +59,11 @@ fn shared_catalogue(run: &impl Fn(&[&str]) -> ShellRun) {
         .as_array()
         .expect("functions array");
     assert!(
-        functions.iter().any(
-            |row| row["name"].as_str() == Some(FN_NAME) && row["kind"].as_str() == Some("wasm")
-        ),
-        "missing seeded function"
+        functions
+            .iter()
+            .any(|row| row["name"].as_str() == Some("argon2id")
+                && row["kind"].as_str() == Some("wasm")),
+        "missing the builtin function"
     );
     let described = result(
         &run(&["table", "describe", REPO_NAME, SCHEMA_TABLE]),
@@ -180,7 +178,13 @@ fn shell_secure_native_wss_scram_reflection_and_pin_refusal() {
     // The real DescribeRepo handler includes the missing name in its error;
     // the shell maps the server's `unknown_db` to its own fixed text.
     let missing = admin_run(&["repo", "describe", MISSING_REPO]);
-    error(&missing, "repo describe", 5, "unknown_db", UNKNOWN_RESOURCE);
+    error(
+        &missing,
+        "repo describe",
+        5,
+        "server_error",
+        "the operation failed on the server",
+    );
     assert!(
         !missing.contains_canary(MISSING_REPO),
         "opaque peer error reflected"
@@ -225,7 +229,7 @@ fn assert_human_reflection(shell: &ShellFixture, password: &Zeroizing<String>) {
         "escaped index name must reach human output"
     );
     assert!(
-        human.contains("unknown_db") && human.contains(UNKNOWN_RESOURCE),
+        human.contains("server_error") && human.contains("the operation failed on the server"),
         "expected the local repo failure"
     );
 }

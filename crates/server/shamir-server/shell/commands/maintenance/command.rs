@@ -14,7 +14,7 @@
 use serde_json::Value;
 use shamir_query_builder::batch::Batch;
 use shamir_query_types::batch::BatchOp;
-use shamir_query_types::read::{OpSlot, QueryRecord};
+use shamir_query_types::read::{OpSlot, QueryRecord, TypedReplyDto};
 use shamir_types::types::value::QueryValue;
 
 use super::explain::Explained;
@@ -236,11 +236,17 @@ async fn run_op(
     let [record] = result.records.as_slice() else {
         return Err(ShellError::Server);
     };
-    let value = match record {
-        QueryRecord::Direct(value) => value,
+    let payload = match record {
+        QueryRecord::Direct(value) => project(value)?,
+        QueryRecord::TypedReply(reply) => {
+            let TypedReplyDto::BackupReceipt(receipt) = reply.as_ref() else {
+                return Err(ShellError::Server);
+            };
+            let value = backup::receipt_value(receipt)?;
+            project(&value)?
+        }
         _ => return Err(ShellError::Server),
     };
-    let payload = project(value)?;
     client.check_catalogue_output(&payload)?;
     Ok(payload)
 }

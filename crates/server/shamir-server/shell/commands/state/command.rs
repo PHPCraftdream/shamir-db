@@ -39,6 +39,7 @@ use shamir_query_types::read::{OpSlot, QueryRecord, QueryResult};
 use shamir_query_types::wire::db_message::{
     OperatorStatus, StatusRepository, StatusRole, StatusStampOutcome, StatusWal,
 };
+use shamir_query_types::write::DVal;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
 
@@ -240,9 +241,12 @@ impl StateCommand {
                 // `head_wall_time`), and the SAME deadline bounds the local
                 // CPU work in `project_head`.
                 let deadline = tokio::time::Instant::now() + HEAD_WALL;
-                let result = tokio::time::timeout_at(deadline, self.run_read(client, db, query))
-                    .await
-                    .map_err(|_| ShellError::HeadWallTime)?;
+                let result = tokio::time::timeout_at(
+                    deadline,
+                    self.run_read_deinterned(client, db, repo, query),
+                )
+                .await
+                .map_err(|_| ShellError::HeadWallTime)?;
                 let result = result?;
                 // The credential-reflection scan is part of the SAME
                 // head deadline (projection + guard, one budget, no
@@ -273,7 +277,11 @@ impl StateCommand {
                 let record = client.get_record(db, repo, table, id, incarnation).await?;
                 let payload = match record {
                     QueryRecord::Direct(qv) => value(&qv)?,
-                    QueryRecord::Full(dval, _) => crate::shell::output::dval_value(&dval)?,
+                    QueryRecord::Full(dval, _) => {
+                        client.dump_repo(db, repo).await?;
+                        let qv = dval_to_named(client, db, repo, &dval)?;
+                        value(&qv)?
+                    }
                     _ => return Err(ShellError::Server),
                 };
                 client.check_catalogue_output(&payload)?;
@@ -315,6 +323,26 @@ impl StateCommand {
         let response = client.execute(db, request).await.map_err(request_error)?;
         take_result(response, handle.slot())
     }
+
+    /// Send one single-query batch with the repo dictionary cached and the
+    /// id-keyed rows de-interned into name-keyed `Direct` maps.
+    async fn run_read_deinterned(
+        &self,
+        client: &SessionClient,
+        db: &str,
+        repo: &str,
+        query: shamir_query_types::read::ReadQuery,
+    ) -> Result<QueryResult, ShellError> {
+        client.dump_repo(db, repo).await?;
+        let mut batch = Batch::new();
+        let handle = batch.query(RESULT_ALIAS, query);
+        let request = batch.try_build().map_err(|_| ShellError::Usage)?;
+        let response = client
+            .execute_deinterned(db, request)
+            .await
+            .map_err(request_error)?;
+        take_result(response, handle.slot())
+    }
 }
 
 /// Extract the one-op batch result as an owned, unprojected
@@ -330,13 +358,52 @@ fn take_result(response: BatchResponse, slot: u64) -> Result<QueryResult, ShellE
 }
 
 /// The single direct record of a one-alias batch, as a typed `QueryValue`.
-pub(super) fn single_direct_value(result: &QueryResult) -> Result<&QueryValue, ShellError> {
+pub(super) fn single_direct_value(result: &QueryResult) -> Result<QueryValue, ShellError> {
     let [record] = result.records.as_slice() else {
         return Err(ShellError::Server);
     };
     match record {
-        QueryRecord::Direct(qv) => Ok(qv),
+        QueryRecord::Direct(qv) => Ok(qv.clone()),
         _ => Err(ShellError::Server),
+    }
+}
+
+/// Convert a row `DVal` into the named `QueryValue` shape using the cached
+/// repo dictionary for map keys.
+fn dval_to_named(
+    client: &SessionClient,
+    db: &str,
+    repo: &str,
+    dval: &DVal,
+) -> Result<QueryValue, ShellError> {
+    match dval {
+        DVal::Null => Ok(QueryValue::Null),
+        DVal::Bool(flag) => Ok(QueryValue::Bool(*flag)),
+        DVal::Int(number) => Ok(QueryValue::Int(*number)),
+        DVal::Uint(number) => i64::try_from(*number)
+            .map(QueryValue::Int)
+            .map_err(|_| ShellError::Server),
+        DVal::Float(number) => Ok(QueryValue::F64(*number)),
+        DVal::String(text) => Ok(QueryValue::Str(text.clone())),
+        DVal::Binary(bytes) => Ok(QueryValue::Bin(bytes.clone())),
+        DVal::Array(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(dval_to_named(client, db, repo, item)?);
+            }
+            Ok(QueryValue::List(out))
+        }
+        DVal::Map(fields) => {
+            let mut out = shamir_collections::new_map();
+            for (key, value) in fields {
+                let name = client
+                    .field_name(db, repo, key.get())
+                    .ok_or(ShellError::Server)?;
+                out.insert(name, dval_to_named(client, db, repo, value)?);
+            }
+            Ok(QueryValue::Map(out))
+        }
+        DVal::Executable(_) | DVal::ReflectiveKey { .. } => Err(ShellError::Server),
     }
 }
 
@@ -493,19 +560,29 @@ pub(in crate::shell) fn head_tail_with_now<R>(
 /// `CountAll` path); anything else stays `unknown` and carries the fixed
 /// caveat — the shell never invents a scan marker.
 pub(in crate::shell) fn project_count(result: &QueryResult) -> Result<Value, ShellError> {
-    let qv = single_direct_value(result)?;
-    let QueryValue::Map(fields) = qv else {
-        return Err(ShellError::Server);
+    let count: i64 = match result.records.as_slice() {
+        [QueryRecord::Projection(slots, _)] if slots.len() == 1 => match slots.values().next() {
+            Some(DVal::Int(count)) if *count >= 0 => *count,
+            _ => return Err(ShellError::Server),
+        },
+        [QueryRecord::Result(DVal::Int(count), _)] if *count >= 0 => *count,
+        _ => {
+            let qv = single_direct_value(result)?;
+            let QueryValue::Map(fields) = &qv else {
+                return Err(ShellError::Server);
+            };
+            if fields.len() != 1 {
+                return Err(ShellError::Server);
+            }
+            let QueryValue::Int(count) = fields.get("count").ok_or(ShellError::Server)? else {
+                return Err(ShellError::Server);
+            };
+            if *count < 0 {
+                return Err(ShellError::Server);
+            }
+            *count
+        }
     };
-    if fields.len() != 1 {
-        return Err(ShellError::Server);
-    }
-    let QueryValue::Int(count) = fields.get("count").ok_or(ShellError::Server)? else {
-        return Err(ShellError::Server);
-    };
-    if *count < 0 {
-        return Err(ShellError::Server);
-    }
     let count_path = match &result.stats {
         Some(stats) if stats.index_used.as_deref() == Some("__record_counter__") => "counter",
         Some(stats) if stats.records_scanned > 0 => "scan",

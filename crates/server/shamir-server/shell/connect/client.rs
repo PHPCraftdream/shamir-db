@@ -44,6 +44,28 @@ impl SessionClient {
         self.client.execute(db, batch).await
     }
 
+    /// Execute and de-intern id-keyed rows through the cached repo dictionary
+    /// (tag-22 `Full` maps become name-keyed `Direct` rows). Call
+    /// [`Self::dump_repo`] first for the target repo.
+    pub(in crate::shell) async fn execute_deinterned(
+        &self,
+        db: &str,
+        batch: BatchRequest,
+    ) -> Result<BatchResponse, ClientError> {
+        self.client.execute_with_touch(db, batch).await
+    }
+
+    /// Populate the client's per-repo dictionary cache (op 60 dump).
+    pub(in crate::shell) async fn dump_repo(&self, db: &str, repo: &str) -> Result<(), ShellError> {
+        self.client.dump_repo(db, repo).await.map_err(request_error)
+    }
+
+    /// Resolve one interned field id to its spelling from the cached
+    /// dictionary.
+    pub(in crate::shell) fn field_name(&self, db: &str, repo: &str, id: u64) -> Option<String> {
+        self.client.field_name(db, repo, id)
+    }
+
     /// Read-only operator status observation (admin-shell PR3, P1; design
     /// §4.2). cancel-safe: NO — a cancelled request may remain in flight.
     pub(in crate::shell) async fn status(

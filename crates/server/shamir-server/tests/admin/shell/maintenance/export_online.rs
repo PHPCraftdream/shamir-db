@@ -11,33 +11,6 @@ use std::time::Duration;
 use serde_json::Value;
 use shamir_query_builder::{batch::Batch, ddl};
 
-/// OWNER NEED (FK field-id wire follow-up): this test drives a REAL server
-/// and no public wire API exposes the repo dictionary or its dictionary
-/// incarnation to a client (the BatchOp-61 touch reply carries no
-/// incarnation token). Textual keys therefore lower through this
-/// deterministic stub and the batch carries an empty incarnation; the seed
-/// steps must be revisited with the wire-side dictionary exposure.
-fn stub_dict(fields: &[&str]) -> shamir_query_builder::dict::LocalFieldDictionary {
-    let mut dict = shamir_query_builder::dict::LocalFieldDictionary::new();
-    for field in fields {
-        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-        for byte in field.bytes() {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-        let id = shamir_query_types::read::FieldId::new(hash).expect("nonzero stub field id");
-        dict.touch(field, id).expect("stub field touch");
-    }
-    dict
-}
-
-fn stub_scope() -> shamir_query_types::read::ScopeTable {
-    shamir_query_types::read::ScopeTable {
-        repo: "main".to_string(),
-        incarnation: Vec::new(),
-    }
-}
-
 use zeroize::Zeroizing;
 
 use super::harness::{
@@ -216,10 +189,10 @@ fn assert_export_guide_examples(fixture: &ShellFixture) {
     assert!(!guide.contains(&profile_home));
     assert!(!guide.contains(&data_dir));
     let walkthrough = guide
-        .split_once("### 11. Онлайн-экспорт")
+        .split_once("### Online export job: экспорт на живом сервере")
         .expect("export guide section")
         .1
-        .split_once("### 12. Токен-сессии")
+        .split_once("## 9. Capacity planning")
         .expect("end export guide section")
         .0;
     let client_block = guide
@@ -477,7 +450,8 @@ fn seed_export_database(fixture: &ShellFixture, db: &'static str) {
                 .execute(db, mk_table.build())
                 .await
                 .expect("create the export table");
-            let dict = stub_dict(&["id", "marker"]);
+            let scope =
+                super::seed_wasm::dictionary_scope(&client, db, "main", &["id", "marker"]).await;
             let mut rows = Batch::new();
             for index in 0..3 {
                 rows.try_insert(
@@ -486,11 +460,11 @@ fn seed_export_database(fixture: &ShellFixture, db: &'static str) {
                         "id" => format!("row-{index}"),
                         "marker" => "export-life",
                     }),
-                    &dict,
+                    &scope.dict,
                 )
                 .expect("export seed insert registers");
             }
-            rows.scopes([stub_scope()]);
+            rows.scopes(scope.tables.clone());
             client
                 .execute(db, rows.build())
                 .await
@@ -711,7 +685,7 @@ fn export_start_non_superuser_is_refused_by_the_privilege_preflight() {
         &["--", "export", "online", "start", DB_NAME, "--yes"],
     );
     assert_safe_output(&fixture, &run);
-    let record = refusal(&run, "export online start", "access_denied", 4);
+    let record = refusal(&run, "export online start", "permission_denied", 4);
     assert_eq!(record["op"], "StartExport");
     assert_eq!(record["message"], "permission denied by the server");
 }

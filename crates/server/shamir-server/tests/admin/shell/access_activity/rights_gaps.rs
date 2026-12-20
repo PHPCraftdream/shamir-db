@@ -9,6 +9,8 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_query_types::admin::GroupRef;
 use shamir_query_types::hmac as canon;
+use shamir_query_types::read::QueryRecord;
+use shamir_query_types::write::DVal;
 use tokio::time::timeout;
 use zeroize::Zeroizing;
 
@@ -84,10 +86,17 @@ fn create_database(fixture: &ShellFixture, name: &str) {
             1,
             "create_db must echo exactly one record"
         );
+        let QueryRecord::Result(DVal::Array(values), None) = &result.records[0] else {
+            panic!("create_db must return a numeric array result");
+        };
         assert_eq!(
-            result.records[0].get_value_str("db"),
-            Some(name.as_str()),
-            "create_db must echo the created database name"
+            values.as_slice(),
+            &[
+                DVal::Bool(true),
+                DVal::Bool(false),
+                DVal::String(name.clone())
+            ][..],
+            "create_db must echo created, existed and the created database name"
         );
         timeout(BOUND, async move { client.close().await })
             .await
@@ -138,8 +147,15 @@ fn create_catalogue_group(fixture: &ShellFixture, name: &str) -> u64 {
             1,
             "create_group must echo exactly one record"
         );
-        let id = result.records[0]
-            .get_value_u64("group_id")
+        let QueryRecord::Result(DVal::Array(values), None) = &result.records[0] else {
+            panic!("create_group must return a numeric array result");
+        };
+        let [DVal::String(created), DVal::Int(group_id)] = values.as_slice() else {
+            panic!("create_group echo shape changed: {values:?}");
+        };
+        assert_eq!(created, &name, "create_group echoes the group name");
+        let id = u64::try_from(*group_id)
+            .map_err(|_| "create_group id is out of u64 range")
             .expect("server-minted `group_id` on create_group");
         timeout(BOUND, async move { client.close().await })
             .await
@@ -191,15 +207,16 @@ fn add_catalogue_member(fixture: &ShellFixture, group_id: u64, user: u64) {
             "add_group_member must echo exactly one record"
         );
         let record = &result.records[0];
+        let QueryRecord::Result(DVal::Array(values), None) = record else {
+            panic!("add_group_member must return a numeric array result");
+        };
         assert_eq!(
-            record.get_value_u64("added_to_group"),
-            Some(group_id),
-            "add_group_member must echo the target group id"
-        );
-        assert_eq!(
-            record.get_value_u64("user"),
-            Some(user),
-            "add_group_member must echo the added principal id"
+            values.as_slice(),
+            &[
+                DVal::Int(i64::try_from(group_id).expect("group id fits the numeric wire")),
+                DVal::Int(i64::try_from(user).expect("principal id fits the numeric wire")),
+            ][..],
+            "add_group_member echoes the target group id and added principal id"
         );
         timeout(BOUND, async move { client.close().await })
             .await
@@ -287,7 +304,7 @@ fn ordinary_user_is_denied_every_rights_view() {
             !run.contains_canary(user_password.as_str()),
             "the restricted user's secret leaked"
         );
-        refusal(&run, command_part, "access_denied", 4);
+        refusal(&run, command_part, "permission_denied", 4);
     }
 
     use_admin_profile(fixture);

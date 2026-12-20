@@ -16,26 +16,6 @@ use crate::shell_tests::access_activity_holders::raw_session::{
 };
 use serde_json::Value;
 
-/// FK1 stub: empty dictionary scope (compile-time shape only; the real
-/// per-repo resolver must come from the server dictionary dump).
-/// OWNER NEED (FK field-id wire follow-up): this test drives a REAL server
-/// over the shell and no public wire API exposes the repo dictionary or its
-/// incarnation; textual keys lower through this deterministic stub.
-fn fk_stub_dict() -> shamir_query_builder::dict::LocalFieldDictionary {
-    let mut dict = shamir_query_builder::dict::LocalFieldDictionary::new();
-    dict.touch("n", stub_field_id("n"))
-        .expect("stub field touch");
-    dict
-}
-
-fn stub_field_id(name: &str) -> shamir_query_types::read::FieldId {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in name.bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    shamir_query_types::read::FieldId::new(hash).expect("nonzero stub field id")
-}
 use shamir_query_builder::batch::{Batch, Isolation};
 use shamir_query_builder::{ddl, doc, filter, write};
 use shamir_query_types::admin::ResourceRef;
@@ -51,6 +31,22 @@ const TOTAL_BOUND: Duration = Duration::from_secs(175);
 const CLEANUP_RESERVE: Duration = Duration::from_secs(30);
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 const FOREIGN_USER: &str = "parked_cancel_foreign";
+
+/// Live dictionary snapshot for the fixture repo, pulled through the public
+/// client op-60/op-61 API.
+fn dictionary_scope(fixture: &ShellFixture) -> super::seed_wasm::SeedScope {
+    let addr = fixture.tls_addr;
+    let pin = fixture.pin;
+    let password = Zeroizing::new(fixture.canary.as_bytes().to_vec());
+    fixture.rt.run(async move {
+        let client = super::harness::connect_tls_owned(addr, pin, password)
+            .await
+            .expect("parked fixture dictionary connect");
+        let scope = super::seed_wasm::dictionary_scope(&client, DB_NAME, REPO_NAME, &["n"]).await;
+        client.close().await;
+        scope
+    })
+}
 fn active_deadline(start: Instant) -> Instant {
     start + (TOTAL_BOUND - CLEANUP_RESERVE).min(STEP_BOUND)
 }
@@ -93,15 +89,20 @@ fn grant_write_access(fixture: &ShellFixture, deadline: Instant) {
         remaining(deadline).min(STEP_BOUND),
     );
 }
-fn insert_target_row(fixture: &ShellFixture, session: RawSession) -> RawSession {
+fn insert_target_row(
+    fixture: &ShellFixture,
+    session: RawSession,
+    scope: &super::seed_wasm::SeedScope,
+) -> RawSession {
     let mut batch = Batch::new();
     batch
         .try_insert(
             "row",
             write::Insert::with_repo(REPO_NAME, PLAIN_TABLE).rows([doc! { "n" => 1_i64 }]),
-            &fk_stub_dict(),
+            &scope.dict,
         )
         .expect("insert registers");
+    batch.scopes(scope.tables.clone());
     let request = DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: DB_NAME.into(),
@@ -120,9 +121,9 @@ fn insert_target_row(fixture: &ShellFixture, session: RawSession) -> RawSession 
     );
     session
 }
-fn update_n(from: i64, to: i64) -> UpdateOp {
+fn update_n(from: i64, to: i64, scope: &super::seed_wasm::SeedScope) -> UpdateOp {
     write::Update::with_repo(REPO_NAME, PLAIN_TABLE)
-        .where_(filter::eq(&fk_stub_dict(), "n", from).expect("fixture update filter"))
+        .where_(filter::eq(&scope.dict, "n", from).expect("fixture update filter"))
         .set(doc! { "n" => to })
         .build()
         .expect("fixture update")
@@ -144,9 +145,15 @@ fn begin_pessimistic_tx(fixture: &ShellFixture, session: RawSession) -> (RawSess
         _ => panic!("session A begins its interactive transaction: unexpected reply shape"),
     }
 }
-fn stage_write(fixture: &ShellFixture, session: RawSession, tx_handle: u64) -> RawSession {
+fn stage_write(
+    fixture: &ShellFixture,
+    session: RawSession,
+    tx_handle: u64,
+    scope: &super::seed_wasm::SeedScope,
+) -> RawSession {
     let mut batch = Batch::new();
-    batch.update("staged", update_n(1, -1));
+    batch.update("staged", update_n(1, -1, scope));
+    batch.scopes(scope.tables.clone());
     let request = DbRequest::TxExecute {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: DB_NAME.into(),
@@ -172,10 +179,12 @@ fn stage_write(fixture: &ShellFixture, session: RawSession, tx_handle: u64) -> R
 fn spawn_parked_request(
     fixture: &ShellFixture,
     session: RawSession,
+    scope: &super::seed_wasm::SeedScope,
 ) -> tokio::task::JoinHandle<DbResponse> {
     let mut batch = Batch::new();
     batch.transactional().isolation(Isolation::Pessimistic);
-    batch.update("blocked", update_n(1, 2));
+    batch.update("blocked", update_n(1, 2, scope));
+    batch.scopes(scope.tables.clone());
     let request = DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: DB_NAME.into(),
@@ -610,17 +619,18 @@ fn parked_request_is_cancelled_through_the_shell() {
         tag_hex,
     ];
     scanner_positive_control();
+    let scope = dictionary_scope(fixture);
     fixture.guard.mark("park: seed the target row");
-    let conn1 = insert_target_row(fixture, conn1);
+    let conn1 = insert_target_row(fixture, conn1, &scope);
     fixture
         .guard
         .mark("park: A opens a pessimistic transaction and stages a write");
     let (conn1, tx_handle) = begin_pessimistic_tx(fixture, conn1);
     cleanup.holder = Some(conn1.clone());
     cleanup.tx_handle = Some(tx_handle);
-    let conn1 = stage_write(fixture, conn1, tx_handle);
+    let conn1 = stage_write(fixture, conn1, tx_handle, &scope);
     fixture.guard.mark("park: A issues the conflicting write");
-    let parked = spawn_parked_request(fixture, conn2);
+    let parked = spawn_parked_request(fixture, conn2, &scope);
     cleanup.victim = Some(parked);
     let parked = cleanup.victim.as_mut().expect("victim guard installed");
     fixture
@@ -835,7 +845,7 @@ fn parked_request_is_cancelled_through_the_shell() {
         deadline,
         "after foreign cancel",
     );
-    refusal(&foreign_cancel, "cancel", "access_denied", 4);
+    refusal(&foreign_cancel, "cancel", "permission_denied", 4);
     assert!(!parked.is_finished(), "unauthorized cancel woke the victim");
     use_admin_profile(fixture);
     let still_parked = await_parked_row(
@@ -906,7 +916,7 @@ fn parked_request_is_cancelled_through_the_shell() {
         DbResponse::Error { fault } => {
             let (code, _message) = shamir_server::db_handler::db_fault_parts(&fault);
             assert_eq!(
-                code, "invalid_request",
+                code, "cancelled",
                 "the parked request must fail with the typed `cancelled` code"
             )
         }

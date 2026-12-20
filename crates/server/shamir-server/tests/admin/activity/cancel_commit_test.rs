@@ -17,7 +17,8 @@ use shamir_server::db_handler::DbResponse;
 
 use super::cancel_fixture::{acceptance, acceptance_multi_thread, Fixture};
 use super::common::{
-    execute, tx_begin_req, tx_commit_req, tx_insert_req, tx_rollback_req, DB, REPO, TABLE,
+    execute, field_id, row_i64, tx_begin_req, tx_commit_req, tx_insert_req, tx_rollback_req, DB,
+    REPO, TABLE,
 };
 
 const STATUS_PACE: Duration = Duration::from_millis(20);
@@ -66,10 +67,11 @@ async fn read_values(fixture: &Fixture, session: &Session) -> Vec<i64> {
     let DbResponse::Batch { response } = response else {
         panic!("read rows: {response:?}");
     };
+    let field = field_id(fixture.handler.db(), "n").await;
     response.results[&shamir_query_types::read::OpSlot(0)]
         .records
         .iter()
-        .map(|record| record.get_value_i64("n").expect("seed value"))
+        .map(|record| row_i64(record, field, "seed value"))
         .collect()
 }
 
@@ -128,7 +130,7 @@ fn cancel_wakes_as_of_visibility_wait() {
                 .await;
             let response = pending.await.expect("target connection joined");
             assert!(
-                matches!(&response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest),
+                matches!(&response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::Cancelled),
                 "expected cancelled wire error, got {response:?}"
             );
             assert_eq!(

@@ -20,13 +20,12 @@ use shamir_server::tx_registry::InteractiveTx;
 use shamir_server::version::CURRENT_QUERY_LANG_VERSION;
 use shamir_test_diag::FlakeGuard;
 use shamir_tx::{LockMode, MvccStore, RepoTxGate};
-use shamir_types::types::record_id::RecordId;
 use tokio::sync::Notify;
 
 use super::cancel_fixture::{acceptance, Fixture};
 use super::common::{
-    create_cursor_req, execute, insert_req, tx_begin_req, tx_commit_req, tx_insert_req,
-    tx_rollback_req, DB, REPO, TABLE,
+    create_cursor_req, execute, field_id, insert_req, row_i64, row_record_id, tx_begin_req,
+    tx_commit_req, tx_insert_req, tx_rollback_req, DB, REPO, TABLE,
 };
 
 /// Pessimistic BEGIN, so the interactive transaction's staged write keeps
@@ -61,10 +60,11 @@ async fn read_values(fixture: &Fixture, session: &Session) -> Vec<i64> {
     let DbResponse::Batch { response } = response else {
         panic!("read rows: {response:?}");
     };
+    let field = field_id(fixture.handler.db(), "n").await;
     let mut values: Vec<_> = response.results[&shamir_query_types::read::OpSlot(0)]
         .records
         .iter()
-        .map(|record| record.get_value_i64("n").expect("seed value"))
+        .map(|record| row_i64(record, field, "seed value"))
         .collect();
     values.sort_unstable();
     values
@@ -86,11 +86,7 @@ async fn seed(fixture: &Fixture, n: i64) -> RecordKey {
         panic!("seed existing record: {response:?}");
     };
     let record = &response.results[&shamir_query_types::read::OpSlot(0)].records[0];
-    let id: RecordId = record
-        .get_value_str("_id")
-        .expect("inserted id")
-        .parse()
-        .expect("RecordId");
+    let id = row_record_id(record);
     RecordKey::from_slice(id.as_bytes())
 }
 
@@ -137,7 +133,7 @@ async fn blocked_update(fixture: &Fixture, n: i64, iterate: bool) -> DbRequest {
 
 fn assert_cancelled(response: DbResponse) {
     assert!(
-        matches!(&response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest),
+        matches!(&response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::Cancelled),
         "expected top-level cancelled wire error, got {response:?}"
     );
 }
@@ -275,10 +271,11 @@ fn cancel_releases_all_under_concurrency() {
             let DbResponse::Batch { response } = response else {
                 panic!("read after rollback: {response:?}");
             };
+            let field = field_id(fixture.handler.db(), "n").await;
             let mut values: Vec<_> = response.results[&shamir_query_types::read::OpSlot(0)]
                 .records
                 .iter()
-                .map(|record| record.get_value_i64("n").expect("seed value"))
+                .map(|record| row_i64(record, field, "seed value"))
                 .collect();
             values.sort_unstable();
             assert_eq!(
@@ -560,7 +557,10 @@ fn cancel_cursor_admin_releases_pinned_snapshot() {
             assert_eq!(fixture.handler.cursor_registry().len(), 0);
 
             let owner = fixture.user("cursor_owner", 1);
-            let cursor_id = match fixture.send(&owner, &create_cursor_req()).await {
+            let cursor_id = match fixture
+                .send(&owner, &create_cursor_req(fixture.handler.db()).await)
+                .await
+            {
                 DbResponse::CursorPage {
                     cursor_id,
                     has_more: true,
@@ -636,7 +636,10 @@ fn cancel_cursor_admin_own_session_cursor_is_allowed() {
             );
             assert_ne!(carol1.session_id, carol2.session_id);
 
-            let cursor_id = match fixture.send(&carol1, &create_cursor_req()).await {
+            let cursor_id = match fixture
+                .send(&carol1, &create_cursor_req(fixture.handler.db()).await)
+                .await
+            {
                 DbResponse::CursorPage {
                     cursor_id,
                     has_more: true,
