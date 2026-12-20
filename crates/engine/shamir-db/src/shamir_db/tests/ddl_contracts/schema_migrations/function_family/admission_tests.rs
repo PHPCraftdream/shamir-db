@@ -166,7 +166,22 @@ async fn plan_shows_declared_dependents_and_apply_refuses_unresolved_endpoint() 
     .unwrap()
     .unwrap();
     let plan = run_plan(&db, target, &migration).await.unwrap();
-    let summary = plan["recovery_summary"].as_str().unwrap();
+    let QueryValue::List(recovery_summary) = &plan["recovery_summary"] else {
+        panic!(
+            "expected numeric recovery summary codes, got {:?}",
+            plan["recovery_summary"]
+        )
+    };
+    assert!(
+        recovery_summary.contains(&QueryValue::Int(3)),
+        "unresolved dependencies code missing: {:?}",
+        recovery_summary
+    );
+    assert!(
+        recovery_summary.contains(&QueryValue::Int(4)),
+        "review declared dependencies code missing: {:?}",
+        recovery_summary
+    );
     let QueryValue::List(operations) = &plan["operations"] else {
         panic!("expected planned operations")
     };
@@ -175,8 +190,6 @@ async fn plan_shows_declared_dependents_and_apply_refuses_unresolved_endpoint() 
         operations[0]["dependent_functions"],
         QueryValue::List(vec![QueryValue::Str("greeter".into())])
     );
-    assert!(summary.contains("apply is blocked by unresolved function dependencies"));
-    assert!(summary.contains(r#""greeter" depends on ["missing_callee"]"#));
     let error = run_apply(&db, apply_request(target, None, 0, &migration))
         .await
         .expect_err("unresolved dependency must block apply");
@@ -233,7 +246,7 @@ async fn bind_on_a_populated_table_is_deferred_without_binding_or_history_change
         )
         .unwrap();
     let inserted = run_batch(&db, batch).await.unwrap();
-    assert_eq!(inserted.results[&OpSlot(2)].records.len(), 1);
+    assert_eq!(inserted.results[&OpSlot(0)].records.len(), 1);
     assert!(bounded(
         "verify validator bindings remain absent",
         db.list_validator_bindings(DB, REPO, "items")

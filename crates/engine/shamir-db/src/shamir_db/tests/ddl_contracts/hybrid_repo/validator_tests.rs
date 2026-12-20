@@ -115,9 +115,14 @@ async fn hybrid_repo_validator_genuinely_enforces_post_restart() {
         "insert missing the required field must be rejected post-restart"
     );
     let err = bad_result.unwrap_err().to_string();
+    let name_id = scope
+        .resolver
+        .field("name")
+        .expect("name is in the fixture scope")
+        .get();
     assert!(
-        err.contains("missing_required"),
-        "error should mention missing_required, got: {err}"
+        err.contains(&format!("Validator rejected: 0/[{name_id}]: 6")),
+        "error should carry the numeric typed fault (repo 0, field path, code 6), got: {err}"
     );
 
     // A write that SATISFIES the schema must succeed, proving the validator
@@ -141,7 +146,7 @@ async fn hybrid_repo_validator_genuinely_enforces_post_restart() {
         .await
         .unwrap();
     assert_eq!(
-        resp.results[&OpSlot(1)].records.len(),
+        resp.results[&OpSlot(0)].records.len(),
         1,
         "insert satisfying the schema must succeed post-restart"
     );

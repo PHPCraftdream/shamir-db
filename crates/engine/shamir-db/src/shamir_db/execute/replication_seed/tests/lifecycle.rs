@@ -11,14 +11,15 @@ use shamir_query_builder::ddl::{
     list_subscriptions, paused_subscription, repl_scope, replication_profile, replication_status,
 };
 use shamir_query_types::admin::{
-    ReplDirection, ReplMode, ReplScope, ReplStream, SeedRepositoryLiveStatus, SeedStatusRow,
-    SeedSubscriptionLiveStatus, SubAction,
+    ReplDirection, ReplMode, ReplScope, ReplStream, SeedInstallationState,
+    SeedRepositoryLiveStatus, SeedStatusRow, SeedSubscriptionLiveStatus, SubAction,
 };
 use shamir_query_types::batch::{BatchOp, ExecPolicy};
 use shamir_query_types::read::query_record::QueryRecord;
 use shamir_query_types::read::{OpSlot, TypedReplyDto};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::repl::ReplResponse;
+use shamir_query_types::write::DVal;
 use shamir_types::types::value::QueryValue;
 
 use super::super::catalogue::rows;
@@ -315,117 +316,19 @@ async fn incomplete_install_refuses_creation_without_subscription_mutation() {
     assert_eq!(rows(&home, "subscriptions").await.unwrap()[0], record);
 }
 
-// ── Replication status named capture (#2072/#2073) ────────────────────
+// ── Replication status admin replies (#2072/#2073) ────────────────────
 //
-// The named bytes of `replication_status` are frozen here as LITERALS with
-// provenance, never re-derived by a new serializer: the producer under test
-// is the real dispatch path (`handle_replication_status` →
-// `seed_status_entries`, `execute/admin_db/admin_replication.rs` and
-// `execute/replication_seed/status.rs`), driven through the query builder
-// op `ddl::replication_status()`, and each byte oracle compares the
-// production `QueryValue` named encoding of the returned direct record
-// (`rmp_serde::to_vec_named` — the same encoder the admin wire path applies
-// to `records[0]`, `read/core/query_record.rs`) against a frozen hex
-// literal. Storage-derived leaves (fence identity, bookmark domain,
-// consistent version, certified gap) are NOT frozen: they are spliced from
-// INDEPENDENT reads of the same repository state, encoded through the same
-// production `to_qv` helper the producer itself uses, so the oracle stays
-// byte-exact without depending on random lineage ids or unstable storage
-// values. Any structural drift in the producer breaks the literals.
-
-/// Frozen named-MessagePack prefix of every `replication_status` /
-/// `list_subscriptions` result record: fixmap 0x81, fixstr key
-/// "subscriptions" (0xad + 13 ASCII bytes), then the array marker.
-/// Provenance: `admin_result(mpack!({"subscriptions": ...}))` (admin
-/// dispatch) re-encoded by the production `QueryValue` named serializer;
-/// the empty-catalogue form ends in `90` (empty array).
-const STATUS_ENVELOPE_HEX: &str = "81ad737562736372697074696f6e73";
-
-/// The CI-observed producer bytes for the head fields (fork PR 331, the
-/// input of `status_named_bytes_repository_row_side_by_side_with_list`):
-/// the 23-entry map16 header, then the `db`/`repo`/`name` KEY headers —
-/// the caller appends the `name` VALUE.
-const REPO_ROW_HEAD_HEX: &str = "de0017a26462a3617070a47265706fa46d61696ea46e616d65";
-
-/// The CI-observed producer bytes from `state` through
-/// `last_terminal_reason` (same input): the paused row keeps present-nil
-/// `status_message` and `last_terminal_reason`.
-const REPO_ROW_STATES_HEX: &str = "a57374617465a6706175736564b2737562736372697074696f6e5f7374617465a6706175736564ae7374617475735f6d657373616765c0b46c6173745f7465726d696e616c5f726561736f6ec0";
-
-/// The CI-observed producer bytes of the two identity KEY headers
-/// (`b1` fixstr "recorded_identity" / "observed_identity"); the VALUES
-/// stay spliced from independent reads.
-const IDENTITY_KEYS_HEX: &str =
-    "b17265636f726465645f6964656e74697479b16f627365727665645f6964656e74697479";
-
-/// The CI-observed producer bytes of the version-domain KEY headers,
-/// one per field (fork PR 331, same input): the fixstr headers only —
-/// each value stays spliced from independent reads, interleaved
-/// key-then-value exactly as the producer writes them.
-const BOOKMARK_KEY_HEX: &str = "b1757073747265616d5f626f6f6b6d61726b";
-const NEXT_KEY_HEX: &str = "b16e6578745f70756c6c5f76657273696f6e";
-const CONSISTENT_KEY_HEX: &str = "b86c6f63616c5f636f6e73697374656e745f76657273696f6e";
-const GAP_FIRST_KEY_HEX: &str = "b36365727469666965645f6761705f6669727374";
-const GAP_THROUGH_KEY_HEX: &str = "b56365727469666965645f6761705f7468726f756768";
-
-/// The CI-observed producer bytes of the receipt-bearing tail (fork PR
-/// 331, same input): status.rs:85–141 for
-/// a COMPLETE seed install with the fixed test receipt of
-/// [`super::validation::receipt`]): `artifact_digest` "a"×64 (`d940` str8 +
-/// 64 ASCII 'a'), source db/repo, the 16-byte lineage array `dc0010` +
-/// sixteen `01` bytes, history epoch 2, source version 10, local baseline
-/// 1, `schema_digest` "b"×64, `installation_state` "complete".
-const COMPLETE_RECEIPT_TAIL_HEX: &str = concat!(
-    "af61727469666163745f646967657374",
-    "d940",
-    "6161616161616161616161616161616161616161616161616161616161616161",
-    "6161616161616161616161616161616161616161616161616161616161616161",
-    "a9736f757263655f6462a3617070",       // "source_db": "app"
-    "ab736f757263655f7265706fa46d61696e", // "source_repo": "main"
-    "b1736f757263655f6c696e656167655f6964dc0010",
-    "01010101010101010101010101010101", // lineage [1;16]
-    "b4736f757263655f686973746f72795f65706f636802", // epoch 2
-    "b3736565645f736f757263655f76657273696f6e0a", // source_version 10
-    "b66c6f63616c5f626173656c696e655f76657273696f6e01", // baseline 1
-    "ad736368656d615f646967657374",
-    "d940",
-    "6262626262626262626262626262626262626262626262626262626262626262",
-    "6262626262626262626262626262626262626262626262626262626262626262",
-    "b2696e7374616c6c6174696f6e5f7374617465a8636f6d706c657465", // "complete"
-);
-
-/// The CI-observed producer bytes for the controlled fallback record of
-/// `status_fallback_freezes_read_back_record_bytes` (fork PR 331), minus
-/// the envelope/list prefix: fixmap `8a` (ten entries), then the record
-/// exactly as read back — key order, present-nil `status_message`, absent
-/// `last_terminal_reason`, binding destinations and the extra
-/// `operator_note` field all retained verbatim.
-const FALLBACK_ROW_HEX: &str = concat!(
-    "8a",
-    "a46e616d65a473756232",                     // "name": "sub2"
-    "a8757073747265616da470656572",             // "upstream": "peer"
-    "ab7075626c69636174696f6ea3707562",         // "publication": "pub"
-    "a770726f66696c65a76d697373696e67",         // "profile": "missing"
-    "ae7374617475735f6d657373616765c0",         // "status_message": nil
-    "af62696e64696e675f76657273696f6e01",       // "binding_version": 1
-    "b262696e64696e675f67656e65726174696f6e01", // "binding_generation": 1
-    "b462696e64696e675f64657374696e6174696f6e7391",
-    "82a26462a3617070a47265706fa46d61696e", // {"db":"app","repo":"main"}
-    "a57374617465a6706175736564",           // "state": "paused"
-    "ad6f70657261746f725f6e6f7465a57761746368", // "operator_note": "watch"
-);
-
-/// `upstream_bookmark` window of the overflow oracle: fixstr key + the
-/// bookmark encoded in the Big domain — a 20-character DECIMAL MessagePack
-/// string (`b4` + "18446744073709551615"), never `cf` or a float —
-/// followed by `next_pull_version` nil (u64::MAX + 1 overflows). This
-/// pins the named byte rule of `to_qv` + `QueryValue::Big` at
-/// `status.rs:58–68` independent of the spliced leaves.
-const OVERFLOW_BOOKMARK_WINDOW_HEX: &str = concat!(
-    "b1757073747265616d5f626f6f6b6d61726b",
-    "b43138343436373434303733373039353531363135",
-    "b16e6578745f70756c6c5f76657273696f6ec0",
-);
+// Successful admin replies are `QueryRecord::Result(DVal::Array(values),
+// None)` positional records (`admin_result` → `admin_payload_record`,
+// `execute/core/helpers.rs`); map-valued reply fields — a non-empty
+// `subscriptions` list of catalogue maps — are REFUSED on the named wire
+// (interim contract). The numeric `replication_status` arm carries the
+// typed slot record instead (`SeedSubscriptionLiveStatus`), driven through
+// the query builder op `ddl::replication_status()`. Storage-derived leaves
+// (fence identity, bookmark domain, consistent version, certified gap) are
+// spliced from INDEPENDENT reads of the same repository state
+// (`status_leaves`), so the oracles stay exact without depending on random
+// lineage ids or unstable storage values.
 
 /// Lowercase hex of `bytes`.
 fn to_hex(bytes: &[u8]) -> String {
@@ -438,15 +341,9 @@ fn to_hex(bytes: &[u8]) -> String {
     hex
 }
 
-/// Production named-MessagePack bytes of a produced value: the exact
-/// serialization the admin wire path applies to a `Direct` record.
-fn named_hex(value: &QueryValue) -> String {
-    to_hex(&rmp_serde::to_vec_named(value).expect("named msgpack encode"))
-}
-
-/// The single direct record of a one-alias builder batch against the
+/// The single positional record of a one-alias builder batch against the
 /// routing database, cloned out of the real `BatchResponse`.
-async fn builder_result_value(home: &ShamirDb, alias: &str, op: BatchOp) -> QueryValue {
+async fn builder_result_record(home: &ShamirDb, alias: &str, op: BatchOp) -> QueryRecord {
     let mut batch = Batch::new();
     batch.op(alias, op);
     let response = home
@@ -466,19 +363,17 @@ async fn builder_result_value(home: &ShamirDb, alias: &str, op: BatchOp) -> Quer
     let [record] = result.records.as_slice() else {
         panic!("expected exactly one record for alias {alias}");
     };
-    match record {
-        shamir_query_types::read::query_record::QueryRecord::Direct(value) => value.clone(),
-        _ => panic!("expected a direct record for alias {alias}"),
-    }
+    record.clone()
 }
 
-/// The `subscriptions` list of a status/list result record.
+/// The `subscriptions` list of a status/list result record: the Result
+/// payload is the one-member declaration-order array `[subscriptions]`.
 fn subscription_entries(root: &QueryValue) -> Vec<QueryValue> {
-    let QueryValue::Map(fields) = root else {
-        panic!("status root must be a map");
+    let QueryValue::List(fields) = root else {
+        panic!("status root must be the positional payload array, got {root:?}");
     };
-    let QueryValue::List(entries) = fields.get("subscriptions").expect("subscriptions list") else {
-        panic!("subscriptions must be a list");
+    let [QueryValue::List(entries)] = fields.as_slice() else {
+        panic!("the payload must be exactly [subscriptions], got {fields:?}");
     };
     entries.clone()
 }
@@ -527,53 +422,33 @@ async fn status_leaves(repo: &shamir_engine::repo::RepoInstance) -> Vec<QueryVal
     ]
 }
 
-/// Full byte oracle of ONE repository row for the given spliced leaves and
-/// frozen receipt tail: row head + `name` value + states + the two
-/// identity keys each followed by its spliced value + the five
-/// version-domain keys each followed by its spliced value + the receipt
-/// tail. The caller wraps it with the frozen envelope and the list
-/// marker (`format!("{STATUS_ENVELOPE_HEX}91{row}")`).
-fn repository_row_hex(name_value_hex: &str, leaves: &[QueryValue], tail_hex: &str) -> String {
-    let mut hex = String::from(REPO_ROW_HEAD_HEX);
-    hex.push_str(name_value_hex);
-    hex.push_str(REPO_ROW_STATES_HEX);
-    for (key, leaf) in [
-        (&IDENTITY_KEYS_HEX[..36], &leaves[0]),
-        (&IDENTITY_KEYS_HEX[36..], &leaves[1]),
-        (BOOKMARK_KEY_HEX, &leaves[2]),
-        (NEXT_KEY_HEX, &leaves[3]),
-        (CONSISTENT_KEY_HEX, &leaves[4]),
-        (GAP_FIRST_KEY_HEX, &leaves[5]),
-        (GAP_THROUGH_KEY_HEX, &leaves[6]),
-    ] {
-        hex.push_str(key);
-        hex.push_str(&named_hex(leaf));
-    }
-    hex.push_str(tail_hex);
-    hex
-}
-
-/// Status named capture, EMPTY catalogue: both the status and the list
-/// producer return the same `{ subscriptions: [] }` direct record, whose
-/// named bytes are exactly the frozen envelope `81 ad "subscriptions" 90`
-/// — one record, `value` unused, one reported returned record even for the
-/// empty list (`execute/core/helpers.rs`).
+/// Status vs list on an EMPTY catalogue: both producers return the same
+/// positional empty-payload Result record — the codec-independent
+/// declaration-order carrier `Result(DVal::Array([Array([])]), None)` —
+/// and one of them round-trips through the strict reader decoder.
 #[tokio::test]
 async fn status_named_bytes_empty_match_list_and_freeze_the_envelope() {
     let home = home(false).await;
-    let status = builder_result_value(&home, "status", replication_status()).await;
-    let list = builder_result_value(&home, "list", list_subscriptions()).await;
-    let frozen = format!("{STATUS_ENVELOPE_HEX}90");
-    assert_eq!(named_hex(&status), frozen, "status empty-catalogue bytes");
-    assert_eq!(named_hex(&list), frozen, "list empty-catalogue bytes");
+    let status = builder_result_record(&home, "status", replication_status()).await;
+    let list = builder_result_record(&home, "list", list_subscriptions()).await;
+    let expected = QueryRecord::Result(DVal::Array(vec![DVal::Array(Vec::new())]), None);
+    assert_eq!(status, expected, "status empty-catalogue record");
+    assert_eq!(list, expected, "list empty-catalogue record");
+    let bytes = wire_encode(&status).expect("wire encode");
+    let decoded: QueryRecord = wire_decode(&bytes).expect("strict reader decode");
+    assert_eq!(decoded, status, "producer bytes decode through the reader");
+    let entries = subscription_entries(&dval_to_query_value(match &status {
+        QueryRecord::Result(payload, _) => payload,
+        other => panic!("positional record expected, got {other:?}"),
+    }));
+    assert_eq!(entries.len(), 0, "the empty catalogue is the empty list");
 }
 
 /// Status vs list side by side on a RESOLVED repository row (repository
-/// producer branch): status expands the catalogue record into the ordered
-/// 23-field row — byte-oracled against the frozen head/tail literals plus
-/// the independently-read identity/version leaves — while
-/// `list_subscriptions` returns the ORIGINAL record unexpanded, byte-equal
-/// to the catalogue read-back. Both branch on the same outer key.
+/// producer branch): the numeric status expands the catalogue record into
+/// the typed repository row — receipt leaves pinned against independent
+/// reads — while both NAMED arms now REFUSE the non-empty map-bearing
+/// `subscriptions` reply field (interim contract).
 #[tokio::test]
 async fn status_named_bytes_repository_row_side_by_side_with_list() {
     let home = home(true).await;
@@ -586,31 +461,66 @@ async fn status_named_bytes_repository_row_side_by_side_with_list() {
     assert_eq!(leaves[2], QueryValue::Int(10), "upstream_bookmark");
     assert_eq!(leaves[3], QueryValue::Int(11), "next_pull_version");
     assert_eq!(leaves[4], QueryValue::Int(1), "local_consistent_version");
-    let status = builder_result_value(&home, "status", replication_status()).await;
-    let entries = subscription_entries(&status);
-    assert_eq!(entries.len(), 1, "one stream with a concrete repo");
-    let expected = repository_row_hex("a3737562", &leaves, COMPLETE_RECEIPT_TAIL_HEX);
-    assert_eq!(named_hex(&entries[0]), expected, "repository row bytes");
-    let list = builder_result_value(&home, "list", list_subscriptions()).await;
-    let list_entries = subscription_entries(&list);
-    assert_eq!(list_entries.len(), 1, "list returns the original record");
-    let original = rows(&home, "subscriptions").await.unwrap().remove(0);
-    assert_eq!(named_hex(&list_entries[0]), named_hex(&original));
-    assert_ne!(
-        named_hex(&entries[0]),
-        named_hex(&list_entries[0]),
-        "status expanded, list did not"
+    let envelope = numeric_status(&home).await;
+    let [row] = envelope.subscriptions.as_slice() else {
+        panic!("one stream with a concrete repo");
+    };
+    let SeedStatusRow::Repository(typed) = row else {
+        panic!("a resolved repo expands to the repository row variant");
+    };
+    assert_eq!(typed.db, "app");
+    assert_eq!(typed.repo, "main");
+    assert_eq!(typed.name, "sub");
+    assert_eq!(typed.state, "paused");
+    assert_eq!(typed.subscription_state, "paused");
+    assert_eq!(typed.seed_source_version, Some(10), "fixed receipt");
+    assert_eq!(typed.local_baseline_version, Some(1), "fixed receipt");
+    assert_eq!(typed.installation_state, SeedInstallationState::Complete);
+    // The NAMED arms refuse the non-empty map-bearing reply field.
+    let mut batch = Batch::new();
+    batch.id(7);
+    batch.op("list", list_subscriptions());
+    let list_error = home
+        .execute(
+            "app",
+            &batch
+                .to_request_via_msgpack()
+                .expect("batch request encoding"),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        list_error
+            .to_string()
+            .contains("admin reply field 'subscriptions'"),
+        "the named list arm refuses the map-valued reply field, got: {list_error}"
     );
-    assert_eq!(entries[0]["name"].as_str(), Some("sub"));
-    assert_eq!(list_entries[0]["name"].as_str(), Some("sub"));
+    let mut batch = Batch::new();
+    batch.id(8);
+    batch.op("status", replication_status());
+    let status_error = home
+        .execute(
+            "app",
+            &batch
+                .to_request_via_msgpack()
+                .expect("batch request encoding"),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        status_error
+            .to_string()
+            .contains("admin reply field 'subscriptions'"),
+        "the named status arm refuses the map-valued reply field, got: {status_error}"
+    );
 }
 
 /// FALLBACK branch (missing profile): the producer cannot resolve any
-/// stream and returns the catalogue record UNCHANGED — the full outer
-/// bytes are frozen for this exact input, proving retained order, the
-/// present-nil `status_message`, the ABSENT `last_terminal_reason`, the
-/// extra `operator_note` field and the binding destinations; the list
-/// producer returns byte-identical output for the same row.
+/// stream; the numeric arm keeps the record as the typed catalogue
+/// variant, fields intact — retained key order, the present-nil
+/// `status_message`, the ABSENT `last_terminal_reason`, the binding
+/// destinations and the extra `operator_note` field all retained
+/// verbatim — while the named list arm refuses the non-empty reply field.
 #[tokio::test]
 async fn status_fallback_freezes_read_back_record_bytes() {
     let home = home(false).await;
@@ -632,41 +542,54 @@ async fn status_fallback_freezes_read_back_record_bytes() {
     fields.insert("state".into(), QueryValue::Str("paused".into()));
     fields.insert("operator_note".into(), QueryValue::Str("watch".into()));
     let record = QueryValue::Map(fields);
-    super::super::catalogue::persist(&home, record)
+    super::super::catalogue::persist(&home, record.clone())
         .await
         .unwrap();
-    let status = builder_result_value(&home, "status", replication_status()).await;
-    let list = builder_result_value(&home, "list", list_subscriptions()).await;
-    let frozen = FALLBACK_ROW_HEX;
-    let envelope = format!("{STATUS_ENVELOPE_HEX}91{frozen}");
-    assert_eq!(named_hex(&status), envelope, "fallback row bytes");
-    assert_eq!(named_hex(&list), envelope, "fallback row bytes in list");
-    let entries = subscription_entries(&status);
-    assert_eq!(entries.len(), 1);
+    let envelope = numeric_status(&home).await;
+    let SeedStatusRow::Catalogue(fallback) = &envelope.subscriptions[0] else {
+        panic!("a fallback row keeps the catalogue variant");
+    };
+    assert_eq!(fallback.fields(), &record, "fields intact");
     assert_eq!(
-        entries[0].get("status_message"),
+        fallback.get("status_message"),
         Some(&QueryValue::Null),
         "present nil is retained verbatim"
     );
     assert_eq!(
-        entries[0].get("last_terminal_reason"),
+        fallback.get("last_terminal_reason"),
         None,
         "absent stays absent (never synthesized nil)"
     );
+    let mut batch = Batch::new();
+    batch.id(7);
+    batch.op("list", list_subscriptions());
+    let list_error = home
+        .execute(
+            "app",
+            &batch
+                .to_request_via_msgpack()
+                .expect("batch request encoding"),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        list_error
+            .to_string()
+            .contains("admin reply field 'subscriptions'"),
+        "the named list arm refuses the map-valued reply field, got: {list_error}"
+    );
 }
 
-/// Multi-stream profile: one row PER resolving stream, in profile stream
-/// order, with the same subscription name on both rows. The home is fresh
-/// and UNSEEDED on purpose: `bind_seed_creation` refuses a multi-stream
-/// profile over a repo that already carries a seed receipt
+/// Multi-stream profile: one typed repository row PER resolving stream, in
+/// profile stream order, with the same subscription name on both rows. The
+/// home is fresh and UNSEEDED on purpose: `bind_seed_creation` refuses a
+/// multi-stream profile over a repo that already carries a seed receipt
 /// (`matches_scope` demands exactly one stream — CI fork PR 331 observed
-/// `seed_wrong_scope`), so both streams must resolve ordinary repos. The
-/// byte oracle waits for CI evidence (rule: literals only from decoded
-/// actual bytes); the leaves are pinned exactly instead — every fresh
-/// in-memory repo reports bookmark 0, next pull 1, consistent version 0,
-/// nil identities and gap, all eight receipt keys present nil and
-/// `installation_state` "ordinary" (`status.rs:28–96`, absent fence /
-/// receipt / v3 bookmark project to defaults).
+/// `seed_wrong_scope`), so both streams must resolve ordinary repos. Every
+/// fresh in-memory repo reports bookmark 0, next pull 1, consistent
+/// version 0, nil identities and gap, all receipt fields None and
+/// `installation_state` `Ordinary` (absent fence / receipt / v3 bookmark
+/// project to defaults).
 #[tokio::test]
 async fn status_multi_stream_emits_one_row_per_resolving_stream() {
     let home = ShamirDb::init_memory().await.unwrap();
@@ -709,37 +632,47 @@ async fn status_multi_stream_emits_one_row_per_resolving_stream() {
     )
     .await
     .unwrap();
-    let status = builder_result_value(&home, "status", replication_status()).await;
-    let entries = subscription_entries(&status);
-    assert_eq!(entries.len(), 2, "one row per resolving stream");
-    assert_eq!(entries[0]["repo"].as_str(), Some("main"));
-    assert_eq!(entries[1]["repo"].as_str(), Some("main2"));
-    assert_eq!(entries[0]["db"].as_str(), Some("app"));
-    assert_eq!(entries[1]["db"].as_str(), Some("app"));
-    assert_eq!(entries[0]["name"].as_str(), Some("subm"));
-    assert_eq!(entries[1]["name"].as_str(), Some("subm"));
-    for entry in &entries {
-        assert_eq!(entry["state"].as_str(), Some("paused"));
-        assert_eq!(entry["subscription_state"].as_str(), Some("paused"));
-        assert_eq!(entry["installation_state"].as_str(), Some("ordinary"));
-        assert_eq!(entry.get("recorded_identity"), Some(&QueryValue::Null));
-        assert_eq!(entry.get("observed_identity"), Some(&QueryValue::Null));
-        assert_eq!(entry["upstream_bookmark"], QueryValue::Int(0));
-        assert_eq!(entry["next_pull_version"], QueryValue::Int(1));
-        assert_eq!(entry["local_consistent_version"], QueryValue::Int(0));
-        assert_eq!(entry["certified_gap_first"], QueryValue::Null);
-        assert_eq!(entry["certified_gap_through"], QueryValue::Null);
-        for key in [
-            "artifact_digest",
-            "source_db",
-            "source_repo",
-            "source_lineage_id",
-            "source_history_epoch",
-            "seed_source_version",
-            "local_baseline_version",
-            "schema_digest",
+    let envelope = numeric_status(&home).await;
+    let [first, second] = envelope.subscriptions.as_slice() else {
+        panic!(
+            "one row per resolving stream, got {}",
+            envelope.subscriptions.len()
+        );
+    };
+    let SeedStatusRow::Repository(row0) = first else {
+        panic!("a resolved repo expands to the repository row variant");
+    };
+    let SeedStatusRow::Repository(row1) = second else {
+        panic!("a resolved repo expands to the repository row variant");
+    };
+    assert_eq!(row0.repo, "main");
+    assert_eq!(row1.repo, "main2");
+    assert_eq!(row0.db, "app");
+    assert_eq!(row1.db, "app");
+    assert_eq!(row0.name, "subm");
+    assert_eq!(row1.name, "subm");
+    for row in [row0, row1] {
+        assert_eq!(row.state, "paused");
+        assert_eq!(row.subscription_state, "paused");
+        assert_eq!(row.installation_state, SeedInstallationState::Ordinary);
+        assert_eq!(row.recorded_identity, None);
+        assert_eq!(row.observed_identity, None);
+        assert_eq!(row.upstream_bookmark, Some(0));
+        assert_eq!(row.next_pull_version, Some(1));
+        assert_eq!(row.local_consistent_version, Some(0));
+        assert_eq!(row.certified_gap_first, None);
+        assert_eq!(row.certified_gap_through, None);
+        for (label, value) in [
+            ("artifact_digest", &row.artifact_digest),
+            ("source_db", &row.source_db),
+            ("source_repo", &row.source_repo),
+            ("source_lineage_id", &row.source_lineage_id),
+            ("source_history_epoch", &row.source_history_epoch),
+            ("seed_source_version", &row.seed_source_version),
+            ("local_baseline_version", &row.local_baseline_version),
+            ("schema_digest", &row.schema_digest),
         ] {
-            assert_eq!(entry.get(key), Some(&QueryValue::Null), "{key} present nil");
+            assert_eq!(value.as_ref(), None, "{label} present nil");
         }
     }
 }
@@ -762,25 +695,20 @@ async fn status_bookmark_overflow_pins_big_decimal_and_nil_next() {
     .await
     .unwrap();
     let leaves = status_leaves(&repo).await;
-    let status = builder_result_value(&home, "status", replication_status()).await;
-    let entries = subscription_entries(&status);
-    assert_eq!(entries.len(), 1);
-    // Two levels, both pinned: the in-memory value leaf is Big (the
-    // decoded unsigned leaf above i64::MAX), and the SERIALIZED leaf is a
-    // decimal MessagePack string — asserted by the frozen window below.
+    // The bookmark leaf reads back above `i64::MAX`, in the Big domain.
     assert!(
-        matches!(entries[0]["upstream_bookmark"], QueryValue::Big(_)),
-        "u64::MAX must decode to a Big leaf, got {:?}",
-        entries[0]["upstream_bookmark"]
+        matches!(leaves[2], QueryValue::Big(_)),
+        "u64::MAX must read back as a Big leaf, got {:?}",
+        leaves[2]
     );
-    assert_eq!(entries[0]["next_pull_version"], QueryValue::Null);
-    let expected = repository_row_hex("a3737562", &leaves, COMPLETE_RECEIPT_TAIL_HEX);
-    let actual = named_hex(&entries[0]);
-    assert_eq!(actual, expected, "overflow row bytes");
-    assert!(
-        actual.contains(OVERFLOW_BOOKMARK_WINDOW_HEX),
-        "frozen Big-domain bookmark window must appear verbatim"
-    );
+    let envelope = numeric_status(&home).await;
+    let SeedStatusRow::Repository(typed) = &envelope.subscriptions[0] else {
+        panic!("repository row variant");
+    };
+    // Two levels, both pinned on the typed row: the exact u64::MAX value
+    // and `next_pull_version` collapsing to nil (checked-add overflow).
+    assert_eq!(typed.upstream_bookmark, Some(u64::MAX));
+    assert_eq!(typed.next_pull_version, None);
 }
 
 // ── S8 producer side: the NUMERIC (reply-record ID 8) status arm. Every
@@ -844,7 +772,8 @@ async fn numeric_status(home: &ShamirDb) -> SeedSubscriptionLiveStatus {
 /// The NUMERIC arm emits the typed slot record: the empty envelope
 /// re-encodes to exactly the pinned shared vector bytes and round-trips
 /// through the reader's strict decoder; `list_subscriptions` under the
-/// same codec keeps its NAMED Direct record (the slot is status-only).
+/// same codec keeps the NON-TYPED positional result record (the slot is
+/// status-only).
 #[tokio::test]
 async fn numeric_status_emits_typed_id8_and_delegates_other_ops() {
     let home = home(false).await;
@@ -871,21 +800,22 @@ async fn numeric_status_emits_typed_id8_and_delegates_other_ops() {
     .await
     .expect("numeric list executes");
     assert!(
-        matches!(list, QueryRecord::Direct(_)),
-        "list_subscriptions keeps its named direct record"
+        matches!(list, QueryRecord::Result(DVal::Array(_), None)),
+        "list_subscriptions keeps the non-typed positional result record, got {list:?}"
+    );
+    assert!(
+        !matches!(list, QueryRecord::TypedReply(_)),
+        "list_subscriptions never emits a typed reply record"
     );
 }
 
-/// Producer → reader agreement: the NUMERIC row equals the strict NAMED
-/// decode of the named Direct record (the slot reader's named decode
-/// path), leaf for leaf, identities included.
+/// Producer → reader agreement: the NUMERIC row equals the expected typed
+/// row built from the fixed test receipt, leaf for leaf, identities
+/// included.
 #[tokio::test]
 async fn numeric_rows_equal_the_named_rows_reader_decode() {
     let home = home(true).await;
     create(&home).await;
-    let status = builder_result_value(&home, "status", replication_status()).await;
-    let entries = subscription_entries(&status);
-    assert_eq!(entries.len(), 1, "one stream with a concrete repo");
     let envelope = numeric_status(&home).await;
     let [row] = envelope.subscriptions.as_slice() else {
         panic!("one status row");
@@ -893,18 +823,42 @@ async fn numeric_rows_equal_the_named_rows_reader_decode() {
     let SeedStatusRow::Repository(typed) = row else {
         panic!("a resolved repo expands to the repository row variant");
     };
-    let bytes = rmp_serde::to_vec_named(&entries[0]).expect("named row encode");
-    let named_decode: SeedRepositoryLiveStatus = rmp_serde::from_slice(&bytes).expect("decode");
+    let expected_receipt = receipt();
+    let expected = SeedRepositoryLiveStatus {
+        db: "app".into(),
+        repo: "main".into(),
+        name: "sub".into(),
+        state: "paused".into(),
+        subscription_state: "paused".into(),
+        status_message: None,
+        last_terminal_reason: None,
+        recorded_identity: Some(shamir_query_types::admin::SeedLineageIdentity {
+            lineage_id: expected_receipt.source_identity.lineage_id,
+            history_epoch: expected_receipt.source_identity.history_epoch,
+        }),
+        observed_identity: None,
+        upstream_bookmark: Some(10),
+        next_pull_version: Some(11),
+        local_consistent_version: Some(1),
+        certified_gap_first: None,
+        certified_gap_through: None,
+        artifact_digest: Some(expected_receipt.artifact_digest.clone()),
+        source_db: Some(expected_receipt.source_db.clone()),
+        source_repo: Some(expected_receipt.source_repo.clone()),
+        source_lineage_id: Some(expected_receipt.source_identity.lineage_id),
+        source_history_epoch: Some(expected_receipt.source_identity.history_epoch),
+        seed_source_version: Some(expected_receipt.source_version),
+        local_baseline_version: Some(expected_receipt.local_baseline),
+        schema_digest: Some(expected_receipt.schema_digest.clone()),
+        installation_state: SeedInstallationState::Complete,
+    };
     assert_eq!(
-        **typed, named_decode,
-        "the numeric row equals the reader's named decode of the named row"
+        **typed, expected,
+        "the numeric row equals the fixed receipt"
     );
     assert_eq!(typed.seed_source_version, Some(10), "fixed receipt");
     assert_eq!(typed.local_baseline_version, Some(1), "fixed receipt");
-    assert_eq!(
-        typed.installation_state,
-        shamir_query_types::admin::SeedInstallationState::Complete
-    );
+    assert_eq!(typed.installation_state, SeedInstallationState::Complete);
 }
 
 /// The overflow window on the NUMERIC side: `u64::MAX` rides the typed row
@@ -936,10 +890,11 @@ async fn numeric_status_keeps_u64_max_bookmark_exact() {
 }
 
 /// The catalogue fallback on the numeric side: a MODELLABLE record is the
-/// `{1: fields}` variant carrying the original record unchanged, and an
-/// UNMODELLED key (the frozen named fallback's `operator_note`) is an
-/// EXPLICIT refusal — a named protocol map is never hidden in the numeric
-/// variant, while the named arm keeps serving the record unchanged.
+/// catalogue variant carrying the original record unchanged, and an
+/// UNMODELLED key (the fallback's `operator_note`) is an EXPLICIT numeric
+/// refusal — a named protocol map is never hidden in the numeric variant,
+/// and per the interim contract the NAMED status now REFUSES the
+/// map-bearing reply field instead of serving it.
 #[tokio::test]
 async fn numeric_fallback_classifies_rows_and_refuses_unmodelled_records() {
     let make_record = |extra_note: bool| {
@@ -995,6 +950,48 @@ async fn numeric_fallback_classifies_rows_and_refuses_unmodelled_records() {
             .contains("not representable in the numeric form"),
         "the refusal names the numeric projection, got: {error}"
     );
-    let named = builder_result_value(&home, "status", replication_status()).await;
-    assert_eq!(subscription_entries(&named).len(), 1, "named arm serves it");
+    let named_error = home
+        .execute("app", &{
+            let mut batch = Batch::new();
+            batch.id(9);
+            batch.op("status", replication_status());
+            batch
+                .to_request_via_msgpack()
+                .expect("batch request encoding")
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        named_error
+            .to_string()
+            .contains("admin reply field 'subscriptions'"),
+        "the named status arm refuses the map-valued reply field, got: {named_error}"
+    );
+}
+
+/// The codec-independent `QueryValue` projection of a Result payload:
+/// scalars map 1:1, arrays map to lists. A nested map cannot appear — the
+/// admin payload conversion refuses map-valued reply fields — and a
+/// `DVal::Uint` (only produced above `i64::MAX`) cannot appear in these
+/// admin replies either; both panic to keep the projection total over
+/// exactly the shapes the producer emits.
+fn dval_to_query_value(value: &DVal) -> QueryValue {
+    match value {
+        DVal::Null => QueryValue::Null,
+        DVal::Bool(inner) => QueryValue::Bool(*inner),
+        DVal::Int(inner) => QueryValue::Int(*inner),
+        DVal::Uint(_) => {
+            panic!("DVal::Uint cannot occur in these admin reply payloads")
+        }
+        DVal::Float(inner) => QueryValue::F64(*inner),
+        DVal::Binary(inner) => QueryValue::Bin(inner.clone()),
+        DVal::String(inner) => QueryValue::Str(inner.clone()),
+        DVal::Array(items) => QueryValue::List(items.iter().map(dval_to_query_value).collect()),
+        DVal::Map(_) => {
+            panic!("map-valued admin reply fields are refused; a map cannot be projected")
+        }
+        DVal::Executable(_) | DVal::ReflectiveKey { .. } => {
+            panic!("executable/key operands cannot occur in admin reply payloads")
+        }
+    }
 }

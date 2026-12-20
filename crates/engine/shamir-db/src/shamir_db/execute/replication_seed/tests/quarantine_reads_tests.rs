@@ -20,10 +20,12 @@ use shamir_query_builder::{doc, write::insert, Query};
 use shamir_query_types::admin::{
     ReplDirection, ReplMode, SeedStatusRow, SeedSubscriptionLiveStatus,
 };
-use shamir_query_types::batch::{BatchError, BatchResponse};
+use shamir_query_types::batch::{BatchError, BatchResponse, ExecPolicy};
 use shamir_query_types::read::{OpSlot, QueryRecord, TypedReplyDto};
 
+use crate::access::Actor;
 use crate::shamir_db::dict_scope::{field_scope, field_scope_peek};
+use crate::{AdminExecOptions, AdminReplyCodec};
 
 /// Reopen a fjall system store with a bounded retry (fjall releases its lock
 /// shortly after the owning ShamirDb is dropped).
@@ -179,13 +181,25 @@ async fn t3_describe_and_status_stay_readable() {
     quarantine(&shamir, "sub", "prof", "main").await;
 
     // Numeric wire: `ReplicationStatus` carries a TYPED reply row
-    // (`TypedReplyDto::SeedRepositoryStatusLive`); `ListSubscriptions` (a
-    // map-valued admin reply) is refused outright on the numeric wire.
+    // (`TypedReplyDto::SeedRepositoryStatusLive`) under
+    // `AdminReplyCodec::Numeric` (the named status arm refuses non-empty
+    // row lists); `ListSubscriptions` (a map-valued admin reply) is
+    // refused outright on the numeric wire.
     let mut b = Batch::new();
     b.id(3);
     b.op("rs", replication_status());
     let resp = shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute_with_admin_options(
+            Actor::System,
+            "testdb",
+            &b.to_request_via_msgpack().unwrap(),
+            AdminExecOptions {
+                policy: ExecPolicy::EMBEDDED,
+                repo_admin_observer: None,
+                cancel: None,
+                admin_codec: AdminReplyCodec::Numeric,
+            },
+        )
         .await
         .unwrap();
     let QueryRecord::TypedReply(dto) = &resp.results[&OpSlot(0)].records[0] else {

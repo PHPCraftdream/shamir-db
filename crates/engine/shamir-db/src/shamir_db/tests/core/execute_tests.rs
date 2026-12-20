@@ -782,13 +782,13 @@ async fn concurrent_create_repo_if_not_exists_is_consistent() {
     let resp1 = r1.expect("first create_repo (if_not_exists) must succeed");
     let resp2 = r2.expect("second create_repo (if_not_exists) must succeed");
 
-    // create_repo(if_not_exists) payload order: created, existed, repo
+    // create_repo(if_not_exists) payload order: created_repo, created, existed
     let v1 = admin_dvals(&resp1.results[&OpSlot(0)].records[0]);
     let v2 = admin_dvals(&resp2.results[&OpSlot(0)].records[0]);
-    let created1 = admin_bool(v1, 0);
-    let created2 = admin_bool(v2, 0);
-    let existed1 = admin_bool(v1, 1);
-    let existed2 = admin_bool(v2, 1);
+    let created1 = admin_bool(v1, 1);
+    let created2 = admin_bool(v2, 1);
+    let existed1 = admin_bool(v1, 2);
+    let existed2 = admin_bool(v2, 2);
 
     let created_count = [created1, created2]
         .iter()
