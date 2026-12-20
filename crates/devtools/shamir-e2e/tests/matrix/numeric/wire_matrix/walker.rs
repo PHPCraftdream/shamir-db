@@ -85,9 +85,7 @@ fn walker_skips_wide_array_map_bin_and_ext_tail_slots() {
 #[test]
 fn walker_refuses_depth_beyond_bound() {
     let mut bytes = auth_ok_head();
-    for _ in 0..20 {
-        bytes.push(0x91); // fixarray(1)
-    }
+    bytes.extend(std::iter::repeat_n(0x91, 20)); // 20 nested fixarray(1)
     bytes.push(0xc0); // nil innermost
     let error =
         decode_auth_ok_frame(&bytes).expect_err("20-deep nesting must trip the walker depth bound");

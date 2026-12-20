@@ -711,7 +711,7 @@ impl<'a> Cursor<'a> {
                 Ok(())
             }
             // uint 8/16/32/64 and int 8/16/32/64: 1 << (marker & 3) bytes
-            0xcc..=0xcf | 0xd0..=0xd3 => {
+            0xcc..=0xd3 => {
                 self.take(1 << (b & 0x03))?;
                 Ok(())
             }
