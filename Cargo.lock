@@ -3762,6 +3762,7 @@ dependencies = [
 name = "shamir-lang"
 version = "0.1.0-alpha.1"
 dependencies = [
+ "shamir-query-types",
  "shamir-wasm-admission",
  "thiserror 2.0.21",
  "wasm-encoder",
