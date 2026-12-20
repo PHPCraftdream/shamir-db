@@ -83,7 +83,7 @@ pub struct WireAuthOk {
 /// Decode the server's `auth_ok` frame with the shared [`WireAuthOk`]
 /// shape (the strict positional decoder used by every scram-test-support
 /// consumer).
-pub fn decode_auth_ok(bytes: &[u8]) -> Result<WireAuthOk, rmp_serde::DecodeError> {
+pub fn decode_auth_ok(bytes: &[u8]) -> Result<WireAuthOk, rmp_serde::decode::Error> {
     rmp_serde::from_slice(bytes)
 }
 
