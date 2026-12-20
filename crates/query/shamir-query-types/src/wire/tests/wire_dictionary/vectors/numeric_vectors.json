@@ -3555,7 +3555,7 @@
     "type": "FilterValue",
     "kind": "reject",
     "hex": "810dc0",
-    "error": "invalid-identifier"
+    "error": "decode"
   },
   {
     "name": "filter-reject-signed-identifier",

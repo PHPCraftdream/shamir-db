@@ -329,6 +329,62 @@ function isMapMarkerByte(marker: number | undefined): boolean {
   return marker !== undefined && (marker >= 0x80 && marker <= 0x8f || marker === 0xde || marker === 0xdf);
 }
 
+/**
+ * Row-10 closed argument shapes (fn_call.rs lines 68-95): pick/omit/object
+ * take exactly one array of literal keys, has_key exactly one literal key,
+ * value_nav/exists one navigation operand, get_path a key array or one
+ * navigation operand. A refusal is a serde `custom` error at
+ * filter_value.rs:149-156, i.e. the `decode` class (entry.rs
+ * map_decode_error reclassifies only the EXTERNAL_ENUM/StrictIds texts).
+ */
+function isLiteralKeyArg(value: unknown): boolean {
+  return typeof value === 'object' && value !== null && (value as Record<string, unknown>)['variant'] === 'LiteralKey';
+}
+
+function isKeyArrayArg(value: unknown): boolean {
+  return typeof value === 'object' && value !== null
+    && (value as Record<string, unknown>)['variant'] === 'Array'
+    && Array.isArray((value as Record<string, unknown>)['value'])
+    && ((value as Record<string, unknown>)['value'] as unknown[]).every(isLiteralKeyArg);
+}
+
+function isNavigationArg(value: unknown): boolean {
+  return typeof value === 'object' && value !== null && (value as Record<string, unknown>)['variant'] === 'Navigation';
+}
+
+function validateFnCallArguments(call: unknown): void {
+  let name: unknown;
+  let args: unknown;
+  if (typeof call === 'string') {
+    name = call;
+    args = [];
+  } else if (typeof call === 'object' && call !== null) {
+    name = (call as Record<string, unknown>)['name'];
+    args = (call as Record<string, unknown>)['args'];
+  } else {
+    decodeError('FnCall payload must be a name string or a Complex object');
+  }
+  const list = Array.isArray(args) ? args : [];
+  const lower = String(name).toLowerCase();
+  if (lower === 'pick' || lower === 'omit' || lower === 'object') {
+    if (list.length !== 1 || !isKeyArrayArg(list[0]!)) {
+      decodeError('function requires one array of literal keys');
+    }
+  } else if (lower === 'has_key') {
+    if (list.length !== 1 || !isLiteralKeyArg(list[0]!)) {
+      decodeError('function requires exactly one literal key');
+    }
+  } else if (lower === 'value_nav' || lower === 'exists') {
+    if (list.length !== 1 || !isNavigationArg(list[0]!)) {
+      decodeError('function requires one navigation operand');
+    }
+  } else if (lower === 'get_path') {
+    if (list.length !== 1 || !(isKeyArrayArg(list[0]!) || isNavigationArg(list[0]!))) {
+      decodeError('function requires a key array or one navigation operand');
+    }
+  }
+}
+
 /** The `FnCall` grammar (fn_call_tests.rs lines 24-27, 40-66): id-dispatched. */
 export function readFnCall(reader: StrictReader, budget: number, what: string): FnCallNamed {
   const variants: ExternalEnumVariant<unknown>[] = [
@@ -374,13 +430,23 @@ export function readFnCall(reader: StrictReader, budget: number, what: string): 
         if (name === undefined) {
           decodeError('FnCall payload is missing member id 0 (name)');
         }
-        return { variant: 'Complex', name, args: args ?? [] };
+        // filter_value.rs:149-156: every decoded FnCall is argument-checked
+        // with a serde `custom` refusal -> the `decode` class.
+        const call: FnCallNamed = { variant: 'Complex', name, args: args ?? [] };
+        validateFnCallArguments(call);
+        return call;
       },
     },
   ];
   const decoded = readExternalEnum(reader, variants, what);
   const payload = decoded.value;
-  return typeof payload === 'string' ? payload : (payload as Record<string, unknown>);
+  const call: FnCallNamed = typeof payload === 'string'
+    ? payload
+    : (payload as Record<string, unknown>);
+  // The Simple arm is validated too (fn_call.rs:71 matches both variants;
+  // e.g. a Simple `pick` has zero args -> serde `custom` -> `decode`).
+  validateFnCallArguments(call);
+  return call;
 }
 
 /** The `FilterExpr` grammar (`82 00 <op id> 01 <args array>`, oracle line 65). */
