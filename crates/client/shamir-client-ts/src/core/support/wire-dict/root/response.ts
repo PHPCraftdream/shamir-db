@@ -41,7 +41,10 @@ const FAULT_CODE_LABELS: readonly string[] = Object.freeze([
   'version_conflict', 'wal_requires_reopen', 'wal_outcome_unknown',
   'wal_retention_exceeded', 'commit_admission_refused', 'cancelled',
   'table_migrating', 'call_in_tx_not_supported', 'unbound_param', 'tx_expired',
-  'skip_aborted',
+  'skip_aborted', 'as_of_future_version', 'as_of_reopen_required',
+  'visibility_future_version', 'visibility_wait_invalid',
+  'write_committed_visibility_pending', 'resync_required',
+  'as_of_visibility_timeout',
 ]);
 
 const MAX_LEAF_FAULTS = 32;

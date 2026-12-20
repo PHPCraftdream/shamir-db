@@ -501,16 +501,18 @@ async function realApplyOutcome(
     },
   );
   // Valid preflight status reply for the first request (rid 1).
-  pushReply(socket, 1, {
+  // The status record rides the numeric typed-reply envelope (reply kind 7),
+  // pre-encoded: the named adapter would re-key its members.
+  pushReply(socket, 1, encodeDbResponse({
     kind: 'batch',
     response: {
       id: 1,
       // Single-op batch: the numeric wire keys results by slot 0.
-      results: { 0: { records: [emptyJournal()] } },
+      results: { 0: { records: [{ typedReply: 7, ...emptyJournal() }] } },
       execution_plan: [],
       execution_time_us: 0,
     },
-  });
+  } as never));
   // Wait until at least baseline + 2 request frames are actually on the
   // wire (status + apply), bounded so a stalled client fails fast.
   for (let spins = 0; socket.sent.length < baseline + 2; spins++) {
@@ -570,16 +572,18 @@ describe('real ShamirClient transport: malformed framed replies after the apply 
     }
   }, 120000);
 
-  it('control: a valid coded error reply still maps to server with code+message preserved', async () => {
+  it('control: a valid coded error reply still maps to server with the code preserved', async () => {
+    // The numeric wire carries a message-less WireFault from a closed code
+    // namespace: the code survives verbatim, the prose is rendered locally.
     const caught = await realApplyOutcome({
       kind: 'error',
-      code: 'some_future_code',
-      message: 'refused',
+      code: 'internal',
     });
     expect(caught).toBeInstanceOf(MigrationError);
     expect(caught?.code).toBe('server');
-    expect(caught?.serverCode).toBe('some_future_code');
-    expect(caught?.message).toBe('refused');
+    expect(caught?.serverCode).toBe('internal');
+    expect(typeof caught?.message).toBe('string');
+    expect(caught?.message.length).toBeGreaterThan(0);
     expect(caught?.attempt).toBeUndefined();
   }, 120000);
 });
