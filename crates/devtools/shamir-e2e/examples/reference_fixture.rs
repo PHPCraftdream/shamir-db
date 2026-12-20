@@ -27,7 +27,7 @@ use zeroize::Zeroizing;
 
 use shamir_client::builder::batch::Batch;
 use shamir_client::builder::ddl::{self, GroupRef};
-use shamir_client::builder::dict::{FieldResolver, LocalFieldDictionary};
+use shamir_client::builder::dict::FieldResolver;
 use shamir_client::builder::val::lit;
 use shamir_client::builder::write::{doc, insert};
 use shamir_client::builder::Query;
@@ -37,7 +37,7 @@ use shamir_query_types::admin::{AddGroupMemberOp, ChmodOp, ChownOp, CreateGroupO
 use shamir_query_types::batch::BatchOp;
 use shamir_query_types::hmac;
 use shamir_query_types::read::query_result::QueryResultValue;
-use shamir_query_types::read::{FieldId, OpSlot};
+use shamir_query_types::read::OpSlot;
 use shamir_query_types::write::DVal;
 use shamir_types::access::principal64;
 use shamir_types::types::value::QueryValue;
@@ -109,20 +109,27 @@ async fn field_dict(client: &Client) -> Result<Rc<dyn FieldResolver>, String> {
         .dump_repo(DB, REPO)
         .await
         .map_err(|e| format!("interner dump failed: {e}"))?;
-    client
-        .touch_fields(DB, REPO, &FIELDS)
-        .await
-        .map_err(|e| format!("interner touch failed: {e}"))?;
-    let mut dict = LocalFieldDictionary::new();
-    for name in FIELDS {
-        let raw = client
-            .resolve_field(DB, REPO, name)
-            .ok_or_else(|| format!("field {name:?} missing from the {DB}.{REPO} dictionary"))?;
-        let id =
-            FieldId::new(raw).ok_or_else(|| format!("interner issued a zero id for {name:?}"))?;
-        dict.touch(name, id).map_err(|e| e.to_string())?;
+    let missing: Vec<&str> = FIELDS
+        .into_iter()
+        .filter(|name| client.resolve_field(DB, REPO, name).is_none())
+        .collect();
+    if !missing.is_empty() {
+        client
+            .touch_fields(DB, REPO, &missing)
+            .await
+            .map_err(|e| format!("interner touch failed: {e}"))?;
     }
-    Ok(Rc::new(dict))
+    for name in FIELDS {
+        if client.resolve_field(DB, REPO, name).is_none() {
+            return Err(format!(
+                "field {name:?} missing from the {DB}.{REPO} dictionary"
+            ));
+        }
+    }
+    let scope = client
+        .repo_scope(DB, REPO)
+        .ok_or_else(|| format!("dictionary scope missing for {DB}.{REPO}"))?;
+    Ok(Rc::new(scope))
 }
 
 /// The compatibility test reads `ref_schema_basic` as `ref_user`; prove
@@ -131,12 +138,14 @@ async fn verify_ref_user(addr: SocketAddr, dict: &Rc<dyn FieldResolver>) -> Resu
     let client = connect_ref_user(addr).await?;
     let mut batch = Batch::new();
     batch.id(1);
-    let query = Query::from(BASIC_TABLE)
-        .with_scope(dict.clone())
-        .order_by_asc("n")
-        .build()
+    batch
+        .try_query(
+            "read-basic",
+            Query::from(BASIC_TABLE)
+                .with_scope(dict.clone())
+                .order_by_asc("n"),
+        )
         .map_err(|e| format!("ref_user query build failed: {e}"))?;
-    batch.query("read-basic", query);
     let resp = client
         .execute(DB, batch.build())
         .await
@@ -613,22 +622,23 @@ const BASIC_ROWS: [(&str, i64, [f64; 4]); 3] = [
 async fn verify(client: &Client, dict: &Rc<dyn FieldResolver>) -> Result<(), String> {
     let mut batch = Batch::new();
     batch.id(2);
-    batch.query(
-        "read-basic",
-        Query::from(BASIC_TABLE)
-            .with_scope(dict.clone())
-            .order_by_asc("n")
-            .build()
-            .map_err(|e| format!("read-basic query build failed: {e}"))?,
-    );
-    batch.query(
-        "read-versioned",
-        Query::from(VERSIONED_TABLE)
-            .with_scope(dict.clone())
-            .order_by_asc("n")
-            .build()
-            .map_err(|e| format!("read-versioned query build failed: {e}"))?,
-    );
+    batch.scope_auto(dict.as_ref());
+    batch
+        .try_query(
+            "read-basic",
+            Query::from(BASIC_TABLE)
+                .with_scope(dict.clone())
+                .order_by_asc("n"),
+        )
+        .map_err(|e| format!("read-basic query build failed: {e}"))?;
+    batch
+        .try_query(
+            "read-versioned",
+            Query::from(VERSIONED_TABLE)
+                .with_scope(dict.clone())
+                .order_by_asc("n"),
+        )
+        .map_err(|e| format!("read-versioned query build failed: {e}"))?;
     batch.call("call-lang-fn", LANG_FN, [lit(41i64)]);
     batch.describe_table(
         "describe-basic",
@@ -641,7 +651,7 @@ async fn verify(client: &Client, dict: &Rc<dyn FieldResolver>) -> Result<(), Str
     batch.list_functions("list-functions", ddl::list_functions());
 
     let resp = client
-        .execute(DB, batch.build())
+        .execute_with_touch(DB, batch.build())
         .await
         .map_err(|e| format!("verification batch failed: {e}"))?;
 

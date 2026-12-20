@@ -6,7 +6,6 @@ use std::time::Duration;
 use shamir_client::builder::batch::subscribe::Subscribe;
 use shamir_client::builder::batch::Batch;
 use shamir_client::builder::dict::FieldResolver;
-use shamir_client::builder::dict::LocalFieldDictionary;
 use shamir_client::builder::doc;
 use shamir_client::builder::write::insert;
 use shamir_client::builder::Query;
@@ -76,14 +75,16 @@ fn unsubscribe_batch(alias: &str, sub_id: u64) -> BatchRequest {
 /// A batch inserting one row whose `k` and `marker` carry `marker`.
 /// The fluent insert's textual keys are lowered through the repo's local
 /// field dictionary (numeric field-ID wire §B).
-fn insert_batch(marker: &str, dict: &LocalFieldDictionary) -> BatchRequest {
+fn insert_batch(marker: &str, dict: &dyn FieldResolver) -> BatchRequest {
     let mut batch = Batch::new();
     batch.id(3);
-    let op = insert("items")
-        .rows([doc! { "k" => marker, "marker" => marker }])
-        .build(dict)
+    batch
+        .try_insert(
+            "ins",
+            insert("items").rows([doc! { "k" => marker, "marker" => marker }]),
+            dict,
+        )
         .expect("insert build");
-    batch.insert("ins", op);
     batch.build()
 }
 
@@ -364,21 +365,28 @@ async fn numeric_public_client_subscription_lifecycle_and_lookalike_alias() {
     // value slot — never interpreted as a grant.
     let mut batch = Batch::new();
     batch.id(4);
-    let look_op = insert("items")
-        .rows([doc! {
-            "k" => "lookalike",
-            "subscription_grant" => true,
-            "sources_count" => 1,
-            "sub" => 7,
-        }])
-        .build(dict.as_ref())
+    batch
+        .try_insert(
+            "ins",
+            insert("items").rows([doc! {
+                "k" => "lookalike",
+                "subscription_grant" => true,
+                "sources_count" => 1,
+                "sub" => 7,
+            }]),
+            dict.as_ref(),
+        )
         .expect("insert build");
-    batch.insert("ins", look_op);
-    batch.query("sub", Query::from("items").build().expect("query build"));
-    let resp = tokio::time::timeout(AWAIT, client.execute("sub_public", batch.build()))
-        .await
-        .expect("lookalike timeout")
-        .expect("lookalike batch");
+    batch
+        .try_query("sub", Query::from("items").with_scope(dict.clone()))
+        .expect("query build");
+    let resp = tokio::time::timeout(
+        AWAIT,
+        client.execute_with_touch("sub_public", batch.build()),
+    )
+    .await
+    .expect("lookalike timeout")
+    .expect("lookalike batch");
     let look = resp.results.get(&OpSlot(1)).expect("lookalike result");
     assert!(look.value.is_none(), "a records result has no value slot");
     assert!(

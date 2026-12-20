@@ -201,19 +201,20 @@ async fn stream_cursor_idle_timeout_evicts_and_surfaces_cursor_expired() {
     // cursor is still open (has_more) when we let it idle out.
     let dict = seed_rows(&client, 10).await;
 
+    let scope = crate::util::scope_table(&client, "prod", "main");
     let query = Query::from("items")
         .with_scope(dict.clone())
         .order_by_asc("qty")
         .build()
         .expect("query build");
-    let mut stream = client.stream_cursor("prod", query, 2, Vec::new());
+    let mut stream = client.stream_cursor("prod", query, 2, vec![scope]);
 
     let first = stream
         .next()
         .await
         .expect("at least one row")
         .expect("first row must not error");
-    assert_eq!(first.get_value_i64("qty"), Some(0));
+    assert_eq!(crate::util::row_i64(&first, dict.as_ref(), "qty"), Some(0));
 
     // Second item of the first page — still buffered client-side, no
     // network round-trip, so this does not reset the server-side idle
@@ -223,7 +224,7 @@ async fn stream_cursor_idle_timeout_evicts_and_surfaces_cursor_expired() {
         .await
         .expect("second row")
         .expect("second row must not error");
-    assert_eq!(second.get_value_i64("qty"), Some(1));
+    assert_eq!(crate::util::row_i64(&second, dict.as_ref(), "qty"), Some(1));
 
     // Idle window (1s) + one full reaper sweep (hardcoded 5s) + slack.
     tokio::time::sleep(Duration::from_secs(7)).await;
@@ -266,6 +267,7 @@ async fn stream_cursor_per_session_cap_rejects_third_cursor_but_not_other_sessio
 
     seed_rows(&client, 10).await;
     let dict = crate::util::field_dict(&client, "prod", "main", &["sku", "qty"]).await;
+    let scope = crate::util::scope_table(&client, "prod", "main");
 
     let query = || {
         Query::from("items")
@@ -277,26 +279,26 @@ async fn stream_cursor_per_session_cap_rejects_third_cursor_but_not_other_sessio
 
     // Cursor 1: open + poll once, keep alive (do not drop/close) so it
     // stays counted against the session's cap.
-    let mut stream1 = client.stream_cursor("prod", query(), 2, Vec::new());
+    let mut stream1 = client.stream_cursor("prod", query(), 2, vec![scope.clone()]);
     let item1 = stream1
         .next()
         .await
         .expect("cursor 1 must yield an item")
         .expect("cursor 1 first item must not error");
-    assert_eq!(item1.get_value_i64("qty"), Some(0));
+    assert_eq!(crate::util::row_i64(&item1, dict.as_ref(), "qty"), Some(0));
 
     // Cursor 2: same.
-    let mut stream2 = client.stream_cursor("prod", query(), 2, Vec::new());
+    let mut stream2 = client.stream_cursor("prod", query(), 2, vec![scope.clone()]);
     let item2 = stream2
         .next()
         .await
         .expect("cursor 2 must yield an item")
         .expect("cursor 2 first item must not error");
-    assert_eq!(item2.get_value_i64("qty"), Some(0));
+    assert_eq!(crate::util::row_i64(&item2, dict.as_ref(), "qty"), Some(0));
 
     // Cursor 3: over the cap of 2 -> first polled item must be the
     // cursor_limit_exceeded error.
-    let mut stream3 = client.stream_cursor("prod", query(), 2, Vec::new());
+    let mut stream3 = client.stream_cursor("prod", query(), 2, vec![scope.clone()]);
     let item3 = stream3
         .next()
         .await
@@ -314,13 +316,16 @@ async fn stream_cursor_per_session_cap_rejects_third_cursor_but_not_other_sessio
     // by the first session's cap — it can open its own cursor successfully.
     let addr = handle.first_tls_exporter_addr().expect("bound");
     let other_client = connect_client(addr, b"correct horse battery staple").await;
-    let mut other_stream = other_client.stream_cursor("prod", query(), 2, Vec::new());
+    let mut other_stream = other_client.stream_cursor("prod", query(), 2, vec![scope.clone()]);
     let other_item = other_stream
         .next()
         .await
         .expect("other session's cursor must yield an item")
         .expect("other session's first item must not error");
-    assert_eq!(other_item.get_value_i64("qty"), Some(0));
+    assert_eq!(
+        crate::util::row_i64(&other_item, dict.as_ref(), "qty"),
+        Some(0)
+    );
 
     drop(stream1);
     drop(stream2);
@@ -344,9 +349,10 @@ async fn stream_cursor_per_session_cap_rejects_third_cursor_but_not_other_sessio
 /// Poll `stream` once and return the first item's `qty`, or the error code.
 async fn first_item_code_or_qty(
     stream: &mut shamir_client::CursorStream<'_>,
+    dict: &dyn FieldResolver,
 ) -> Result<i64, String> {
     match stream.next().await.expect("stream yields an item") {
-        Ok(row) => Ok(row.get_value_i64("qty").expect("qty")),
+        Ok(row) => Ok(crate::util::row_i64(&row, dict, "qty").expect("qty")),
         Err(ClientError::Db { code, .. }) => Err(code),
         Err(other) => panic!("unexpected client error: {other:?}"),
     }
@@ -365,6 +371,7 @@ async fn close_mid_stream_releases_the_cursor_slot() {
     // 10 rows / page_size 2 -> 5 pages: the cursor is still open server-side
     // after the first row.
     let dict = seed_rows(&client, 10).await;
+    let scope = crate::util::scope_table(&client, "prod", "main");
     let query = || {
         Query::from("items")
             .with_scope(dict.clone())
@@ -373,13 +380,16 @@ async fn close_mid_stream_releases_the_cursor_slot() {
             .expect("query build")
     };
 
-    let mut first = client.stream_cursor("prod", query(), 2, Vec::new());
-    assert_eq!(first_item_code_or_qty(&mut first).await, Ok(0));
+    let mut first = client.stream_cursor("prod", query(), 2, vec![scope.clone()]);
+    assert_eq!(
+        first_item_code_or_qty(&mut first, dict.as_ref()).await,
+        Ok(0)
+    );
 
     // The slot is taken: a second cursor of the same session is rejected.
-    let mut rejected = client.stream_cursor("prod", query(), 2, Vec::new());
+    let mut rejected = client.stream_cursor("prod", query(), 2, vec![scope.clone()]);
     assert_eq!(
-        first_item_code_or_qty(&mut rejected).await,
+        first_item_code_or_qty(&mut rejected, dict.as_ref()).await,
         Err("cursor_limit_exceeded".to_string()),
         "the open cursor must occupy the only slot"
     );
@@ -388,9 +398,9 @@ async fn close_mid_stream_releases_the_cursor_slot() {
     first.close().await.expect("close must reach the server");
 
     // After close() the slot is free again.
-    let mut third = client.stream_cursor("prod", query(), 2, Vec::new());
+    let mut third = client.stream_cursor("prod", query(), 2, vec![scope.clone()]);
     assert_eq!(
-        first_item_code_or_qty(&mut third).await,
+        first_item_code_or_qty(&mut third, dict.as_ref()).await,
         Ok(0),
         "close() must have released the cursor slot server-side"
     );
@@ -436,6 +446,7 @@ async fn mid_pagination_error_best_effort_cancels_the_cursor() {
         .await
         .expect("seed probe row");
 
+    let scope = crate::util::scope_table(&client, "prod", "main");
     let mut stream = client.stream_cursor(
         "prod",
         Query::from("items")
@@ -444,9 +455,12 @@ async fn mid_pagination_error_best_effort_cancels_the_cursor() {
             .build()
             .expect("query build"),
         2,
-        Vec::new(),
+        vec![scope.clone()],
     );
-    assert_eq!(first_item_code_or_qty(&mut stream).await, Ok(0));
+    assert_eq!(
+        first_item_code_or_qty(&mut stream, dict.as_ref()).await,
+        Ok(0)
+    );
 
     // Drop the table out from under the still-open cursor. `drop_table` is a
     // destructive op and needs a confirmation HMAC computed from the client's
@@ -498,10 +512,10 @@ async fn mid_pagination_error_best_effort_cancels_the_cursor() {
             .build()
             .expect("query build"),
         2,
-        Vec::new(),
+        vec![scope],
     );
     assert_eq!(
-        first_item_code_or_qty(&mut probe).await,
+        first_item_code_or_qty(&mut probe, dict.as_ref()).await,
         Ok(0),
         "the mid-pagination error must have released the cursor slot"
     );

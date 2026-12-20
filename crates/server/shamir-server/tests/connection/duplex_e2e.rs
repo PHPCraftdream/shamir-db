@@ -104,6 +104,7 @@ async fn concurrent_executes_return_correct_results() {
         .expect("create table");
 
     // Fire 4 concurrent upserts for SKUs "A", "B", "C", "D".
+    let dict = common::repo_field_dict(&client, "default", "main", &["sku", "qty"]).await;
     let skus = ["A", "B", "C", "D"];
     let futures: Vec<_> = skus
         .iter()
@@ -113,6 +114,7 @@ async fn concurrent_executes_return_correct_results() {
             b.try_upsert(
                 "w",
                 shamir_query_builder::write::upsert("items_e2e")
+                    .scoped(dict.clone())
                     .key(shamir_query_builder::doc! { "sku" => *sku })
                     .value(shamir_query_builder::doc! {
                         "sku" => *sku,
@@ -139,7 +141,7 @@ async fn concurrent_executes_return_correct_results() {
             .expect("query build"),
     );
     let resp = client
-        .execute("default", read_b.build())
+        .execute_with_touch("default", read_b.build())
         .await
         .expect("read");
     let rows = &resp.results[&OpSlot(0)].records;

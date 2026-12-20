@@ -14,7 +14,7 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use shamir_query_types::read::{FieldId, FieldTarget, IdPath};
+use shamir_query_types::read::{FieldId, FieldTarget, IdPath, ScopeTable};
 
 use super::dict::{snapshot::DictionarySnapshot, FieldNames};
 use crate::val::IntoFieldPath;
@@ -247,6 +247,16 @@ impl LocalFieldDictionary {
 pub trait FieldResolver {
     /// Resolve one spelling.
     fn field(&self, name: &str) -> Result<FieldId, DictError>;
+
+    /// Repo scope table entries owned by this dictionary scope (FK1 §B.6).
+    ///
+    /// A plain local dictionary carries no repo identity or incarnation, so
+    /// the default is empty; a repo-delivered [`crate::write::RepoDictionaryScope`]
+    /// returns its exact `[repo, Inc]` entry, which the batch attaches
+    /// automatically when an op built through this scope is registered.
+    fn scope_tables(&self) -> Vec<ScopeTable> {
+        Vec::new()
+    }
 }
 
 /// Plain delegation: lets an `Rc<dyn FieldResolver>` scope be used anywhere a
@@ -255,6 +265,10 @@ pub trait FieldResolver {
 impl FieldResolver for Rc<dyn FieldResolver> {
     fn field(&self, name: &str) -> Result<FieldId, DictError> {
         (**self).field(name)
+    }
+
+    fn scope_tables(&self) -> Vec<ScopeTable> {
+        (**self).scope_tables()
     }
 }
 

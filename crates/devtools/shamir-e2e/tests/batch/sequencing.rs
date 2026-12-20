@@ -231,7 +231,7 @@ async fn batch_mixed_after_and_query_edges_report_expected_provenance() {
         .unwrap();
 
     let resp = client
-        .execute("seqdb", b.build())
+        .execute_with_touch("seqdb", b.build())
         .await
         .expect("mixed chain batch");
 
@@ -345,7 +345,7 @@ async fn pure_after_dependency_does_not_open_data_flow_over_real_wire() {
         .unwrap();
 
     let resp = client
-        .execute("seqdb", b.build())
+        .execute_with_touch("seqdb", b.build())
         .await
         .expect("after-only batch");
 
@@ -418,13 +418,16 @@ async fn batch_with_after_query_cycle_returns_circular_dependency_over_wire() {
         .unwrap();
     b2.after(&a2, &b2h);
 
-    let resp = client.execute("seqdb", b2.build()).await;
+    let resp = client.execute_with_touch("seqdb", b2.build()).await;
     match resp {
         Err(ClientError::Db { code, message }) => {
             assert_eq!(code, "validation", "unexpected error code: {message}");
+            // FK1 §15: the numeric wire carries the stable classification
+            // only (free-text messages are not transmitted); the cycle is
+            // refused under the planner "validation" classification.
             assert!(
-                message.contains("Circular") || message.contains("circular"),
-                "expected a circular-dependency message, got: {message}"
+                message.contains("validation"),
+                "expected the validation classification for the cycle, got: {message}"
             );
         }
         other => panic!(

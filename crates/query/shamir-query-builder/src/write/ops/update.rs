@@ -1,6 +1,6 @@
 //! [`Update`] builder for [`UpdateOp`].
 
-use shamir_query_types::read::FieldTarget;
+use shamir_query_types::read::{FieldTarget, ScopeTable};
 use shamir_query_types::write::{UpdateOp, UpdateReturnMode, UpdateSelect};
 use shamir_query_types::TableRef;
 
@@ -106,6 +106,13 @@ impl Update {
     pub fn scoped(mut self, scope: Rc<dyn FieldResolver>) -> Self {
         self.scope = scope;
         self
+    }
+
+    /// Repo scope table entries of the bound dictionary scope (FK1 §B.6),
+    /// attached automatically when this builder is registered through
+    /// `Batch::try_update` / `try_update_after`.
+    pub(crate) fn scope_tables(&self) -> Vec<ScopeTable> {
+        self.scope.scope_tables()
     }
 
     pub fn build(self) -> Result<UpdateOp, BuilderError> {

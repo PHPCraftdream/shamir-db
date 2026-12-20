@@ -382,12 +382,30 @@ async fn mvp_full_pipeline_tls_scram_batch_query() {
     }
 
     // --- Step C: write a record, read it back ---
+    // Register the write/read spellings through a dictionary client against
+    // the same server so the batch carries the real `[repo, Inc]` scope table
+    // and the numeric rows can be checked by field name.
+    let dict_client = shamir_client::Client::connect(shamir_client::ConnectOptions {
+        addr: server_addr,
+        server_name: "localhost".to_string(),
+        username: "admin".to_string(),
+        password: zeroize::Zeroizing::new(password.clone()),
+        accept_new_host: true,
+        trusted_pin: None,
+        connect_timeout: None,
+        handshake_timeout: None,
+        request_timeout: None,
+    })
+    .await
+    .expect("dictionary client connect");
+    let dict = common::repo_field_dict(&dict_client, "prod", "main", &["sku", "qty"]).await;
     let mut rw_batch = shamir_query_builder::batch::Batch::new();
     rw_batch.id(3);
     rw_batch
         .try_upsert(
             "ins",
             shamir_query_builder::write::upsert("items")
+                .scoped(dict.clone())
                 .key(shamir_query_builder::doc! { "sku" => "X1" })
                 .value(shamir_query_builder::doc! { "sku" => "X1", "qty" => 42 }),
         )
@@ -408,11 +426,19 @@ async fn mvp_full_pipeline_tls_scram_batch_query() {
         DbResponse::Batch { response } => {
             let rd = response.results.get(&OpSlot(1)).expect("rd alias");
             assert_eq!(rd.records.len(), 1, "one record present");
-            assert_eq!(rd.records[0].get_value_str("sku"), Some("X1"));
-            assert_eq!(rd.records[0].get_value_i64("qty"), Some(42));
+            assert_eq!(
+                common::record_str(&rd.records[0], dict.as_ref(), "sku"),
+                Some("X1")
+            );
+            assert_eq!(
+                common::record_i64(&rd.records[0], dict.as_ref(), "qty"),
+                Some(42)
+            );
         }
         other => panic!("step C expected Batch, got {:?}", other),
     }
+
+    dict_client.close().await;
 
     // Clean shutdown.
     let _ = w.shutdown().await;

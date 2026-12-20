@@ -5,6 +5,7 @@
 
 use std::rc::Rc;
 
+use shamir_query_types::read::ScopeTable;
 use shamir_query_types::write::DVal;
 use shamir_query_types::write::SetOp;
 use shamir_query_types::TableRef;
@@ -84,6 +85,13 @@ impl Upsert {
     pub fn scoped(mut self, scope: Rc<dyn FieldResolver>) -> Self {
         self.scope = scope;
         self
+    }
+
+    /// Repo scope table entries of the bound dictionary scope (FK1 §B.6),
+    /// attached automatically when this builder is registered through
+    /// `Batch::try_upsert` / `try_upsert_after`.
+    pub(crate) fn scope_tables(&self) -> Vec<ScopeTable> {
+        self.scope.scope_tables()
     }
 
     pub fn build(self) -> Result<SetOp, BuilderError> {

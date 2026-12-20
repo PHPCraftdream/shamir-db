@@ -477,7 +477,7 @@ async fn repl_hello_and_pull_with_events() {
         wb.try_upsert(
             "ins",
             shamir_query_builder::write::upsert(table)
-                .scoped(wire_stub_scope())
+                .scoped(wire_stub_scope(repo))
                 .key(shamir_query_builder::doc! { "sku" => sku.clone() })
                 .value(shamir_query_builder::doc! { "sku" => sku, "qty" => i as i64 }),
         )
@@ -723,7 +723,7 @@ async fn repl_long_poll_empty_tail_does_not_hang() {
     wb.try_upsert(
         "ins",
         shamir_query_builder::write::upsert(table)
-            .scoped(wire_stub_scope())
+            .scoped(wire_stub_scope(repo))
             .key(shamir_query_builder::doc! { "sku" => "S1" })
             .value(shamir_query_builder::doc! { "sku" => "S1", "qty" => 1i64 }),
     )
@@ -848,25 +848,29 @@ async fn repl_long_poll_empty_tail_does_not_hang() {
     handle.shutdown().await;
 }
 
-/// Deterministic stub dictionary for wire-driven batches: the test client
-/// drives a real server over TLS+SCRAM and has no in-process handle to the
-/// repo interner, so textual keys are lowered against a local FNV stub. The
-/// server-side fence for these batches remains an open owner question.
-struct WireStubDict;
-
-impl shamir_query_builder::dict::FieldResolver for WireStubDict {
-    fn field(&self, name: &str) -> Result<FieldId, shamir_query_builder::dict::DictError> {
-        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-        for byte in name.bytes() {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-        FieldId::new(hash).ok_or(shamir_query_builder::dict::DictError::UnknownField(
-            name.to_string(),
-        ))
-    }
+/// Deterministic stub dictionary + repo scope for wire-driven batches: the
+/// test client drives a real server over TLS+SCRAM and has no in-process
+/// handle to the repo interner, so textual keys are lowered against a local
+/// FNV stub. The repo scope entry is attached automatically by the scoped
+/// builder (the write arm resolves the repo's scope slot by name); these
+/// batches never read rows back by field name, so the ids need not match
+/// the server interner.
+fn wire_stub_scope(repo: &str) -> std::rc::Rc<dyn shamir_query_builder::dict::FieldResolver> {
+    let pairs = ["sku", "qty"]
+        .into_iter()
+        .map(|name| (name.to_string(), stub_fid(name)))
+        .collect::<Vec<_>>();
+    std::rc::Rc::new(
+        shamir_query_builder::RepoDictionaryScope::from_pairs(repo, [0u8; 16], pairs)
+            .expect("stub repo scope builds"),
+    )
 }
 
-fn wire_stub_scope() -> std::rc::Rc<dyn shamir_query_builder::dict::FieldResolver> {
-    std::rc::Rc::new(WireStubDict)
+fn stub_fid(name: &str) -> FieldId {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in name.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    FieldId::new(hash).expect("FNV-1a hash is nonzero")
 }

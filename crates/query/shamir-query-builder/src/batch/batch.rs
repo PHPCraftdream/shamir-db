@@ -19,6 +19,7 @@ use super::into_batch_op::IntoBatchOp;
 use super::isolation::Isolation;
 use super::try_into_batch_op::TryIntoBatchOp;
 use super::BuildError;
+use crate::dict::FieldResolver;
 use crate::write::BuilderError;
 
 #[path = "op/ddl_entries.rs"]
@@ -45,6 +46,9 @@ pub struct Batch {
     return_only: Option<Vec<String>>,
     limits: BatchLimits,
     scopes: Vec<ScopeTable>,
+    /// Repos whose scope-table entry was set explicitly (`scopes` or
+    /// `scope_auto`); automatic attachment never overrides them.
+    explicit_scope_repos: Vec<String>,
     /// Deferred registration errors (duplicate aliases, unknown handles passed
     /// to `after`/`when`) — recorded at the call site and surfaced by
     /// [`Batch::try_build`] so a bad registration can never be silently lost.
@@ -73,6 +77,7 @@ impl Batch {
             return_only: None,
             limits: BatchLimits::default(),
             scopes: Vec::new(),
+            explicit_scope_repos: Vec::new(),
             deferred_errors: Vec::new(),
         }
     }
@@ -183,19 +188,38 @@ impl Batch {
     /// dictionary-incarnation token.
     pub fn scopes(&mut self, scopes: impl IntoIterator<Item = ScopeTable>) -> &mut Self {
         self.scopes = scopes.into_iter().collect();
+        self.explicit_scope_repos = self.scopes.iter().map(|table| table.repo.clone()).collect();
         self
     }
 
     /// FK1-D §B.6: attach the dictionary scope table for a builder-side
-    /// [`crate::write::RepoDictionaryScope`] automatically — the caller no
-    /// longer assembles `scopes` by hand. Replaces (never duplicates) any
-    /// prior entry for the same repo; the Inc comes from the cached
-    /// snapshot, never a placeholder.
-    pub fn scope_auto(&mut self, scope: &crate::write::RepoDictionaryScope) -> &mut Self {
-        let repo = scope.repo().to_owned();
-        self.scopes.retain(|table| table.repo != repo);
-        self.scopes.extend(scope.scope_tables());
+    /// [`FieldResolver`] automatically — the caller no longer assembles
+    /// `scopes` by hand. Replaces (never duplicates) any prior entry for the
+    /// same repo; the Inc comes from the cached snapshot, never a placeholder.
+    pub fn scope_auto(&mut self, scope: &dyn FieldResolver) -> &mut Self {
+        for table in scope.scope_tables() {
+            let repo = table.repo.clone();
+            self.scopes.retain(|existing| existing.repo != repo);
+            if !self.explicit_scope_repos.contains(&repo) {
+                self.explicit_scope_repos.push(repo);
+            }
+            self.scopes.push(table);
+        }
         self
+    }
+
+    /// Attach a dictionary scope's repo table entries (FK1 §B.6): one
+    /// `[repo, Inc]` entry per repo, replacing any previous *automatic*
+    /// entry for that repo. An explicit [`Batch::scopes`] / [`Batch::scope_auto`]
+    /// entry always wins and is never replaced here.
+    pub(crate) fn attach_scope_tables(&mut self, tables: impl IntoIterator<Item = ScopeTable>) {
+        for table in tables {
+            if self.explicit_scope_repos.contains(&table.repo) {
+                continue;
+            }
+            self.scopes.retain(|existing| existing.repo != table.repo);
+            self.scopes.push(table);
+        }
     }
 
     // FK1 §B tombstones: `result_encoding` (Name/Id selector) and
@@ -227,7 +251,11 @@ impl Batch {
         alias: impl Into<String>,
         q: crate::query::Query,
     ) -> Result<Handle, crate::query::QueryBuildError> {
-        Ok(self.add_entry(alias, BatchOp::Read(q.build()?), true))
+        let scopes = q.scope().scope_tables();
+        let op = BatchOp::Read(q.build()?);
+        let handle = self.add_entry(alias, op, true);
+        self.attach_scope_tables(scopes);
+        Ok(handle)
     }
 
     /// Add a read query (silent — not returned in the response).
@@ -241,7 +269,11 @@ impl Batch {
         alias: impl Into<String>,
         q: crate::query::Query,
     ) -> Result<Handle, crate::query::QueryBuildError> {
-        Ok(self.add_entry(alias, BatchOp::Read(q.build()?), false))
+        let scopes = q.scope().scope_tables();
+        let op = BatchOp::Read(q.build()?);
+        let handle = self.add_entry(alias, op, false);
+        self.attach_scope_tables(scopes);
+        Ok(handle)
     }
 
     /// Add a read query with explicit ordering dependencies, in one call.
@@ -268,7 +300,11 @@ impl Batch {
         q: crate::query::Query,
         after: &[&Handle],
     ) -> Result<Handle, crate::query::QueryBuildError> {
-        Ok(self.add_entry_after(alias, BatchOp::Read(q.build()?), true, after))
+        let scopes = q.scope().scope_tables();
+        let op = BatchOp::Read(q.build()?);
+        let handle = self.add_entry_after(alias, op, true, after);
+        self.attach_scope_tables(scopes);
+        Ok(handle)
     }
 
     /// Add an insert operation.
@@ -294,7 +330,11 @@ impl Batch {
         op: crate::write::Insert,
         scope: &dyn crate::dict::FieldResolver,
     ) -> Result<Handle, BuilderError> {
-        Ok(self.add_entry(alias, BatchOp::Insert(op.build(scope)?), true))
+        let scopes = scope.scope_tables();
+        let built = BatchOp::Insert(op.build(scope)?);
+        let handle = self.add_entry(alias, built, true);
+        self.attach_scope_tables(scopes);
+        Ok(handle)
     }
 
     /// Fallible, explicitly scoped mirror of [`Batch::insert_after`].
@@ -305,7 +345,11 @@ impl Batch {
         scope: &dyn crate::dict::FieldResolver,
         after: &[&Handle],
     ) -> Result<Handle, BuilderError> {
-        Ok(self.add_entry_after(alias, BatchOp::Insert(op.build(scope)?), true, after))
+        let scopes = scope.scope_tables();
+        let built = BatchOp::Insert(op.build(scope)?);
+        let handle = self.add_entry_after(alias, built, true, after);
+        self.attach_scope_tables(scopes);
+        Ok(handle)
     }
 
     /// Add an insert operation with explicit ordering dependencies.
@@ -385,7 +429,11 @@ impl Batch {
         alias: impl Into<String>,
         op: crate::write::Update,
     ) -> Result<Handle, BuilderError> {
-        Ok(self.add_entry(alias, BatchOp::Update(op.build()?), true))
+        let scopes = op.scope_tables();
+        let built = BatchOp::Update(op.build()?);
+        let handle = self.add_entry(alias, built, true);
+        self.attach_scope_tables(scopes);
+        Ok(handle)
     }
 
     /// Fallible mirror of [`Batch::update_after`].
@@ -395,7 +443,11 @@ impl Batch {
         op: crate::write::Update,
         after: &[&Handle],
     ) -> Result<Handle, BuilderError> {
-        Ok(self.add_entry_after(alias, BatchOp::Update(op.build()?), true, after))
+        let scopes = op.scope_tables();
+        let built = BatchOp::Update(op.build()?);
+        let handle = self.add_entry_after(alias, built, true, after);
+        self.attach_scope_tables(scopes);
+        Ok(handle)
     }
 
     /// Fallible mirror of [`Batch::upsert`]: build `op` and add it, returning a
@@ -406,7 +458,11 @@ impl Batch {
         alias: impl Into<String>,
         op: crate::write::Upsert,
     ) -> Result<Handle, BuilderError> {
-        Ok(self.add_entry(alias, BatchOp::Set(op.build()?), true))
+        let scopes = op.scope_tables();
+        let built = BatchOp::Set(op.build()?);
+        let handle = self.add_entry(alias, built, true);
+        self.attach_scope_tables(scopes);
+        Ok(handle)
     }
 
     /// Fallible mirror of [`Batch::upsert_after`].
@@ -416,7 +472,11 @@ impl Batch {
         op: crate::write::Upsert,
         after: &[&Handle],
     ) -> Result<Handle, BuilderError> {
-        Ok(self.add_entry_after(alias, BatchOp::Set(op.build()?), true, after))
+        let scopes = op.scope_tables();
+        let built = BatchOp::Set(op.build()?);
+        let handle = self.add_entry_after(alias, built, true, after);
+        self.attach_scope_tables(scopes);
+        Ok(handle)
     }
 
     /// Fallible mirror of [`Batch::delete`]: build `op` and add it, returning a
@@ -426,7 +486,11 @@ impl Batch {
         alias: impl Into<String>,
         op: crate::write::Delete,
     ) -> Result<Handle, BuilderError> {
-        Ok(self.add_entry(alias, BatchOp::Delete(op.build()?), true))
+        let scopes = op.scope_tables();
+        let built = BatchOp::Delete(op.build()?);
+        let handle = self.add_entry(alias, built, true);
+        self.attach_scope_tables(scopes);
+        Ok(handle)
     }
 
     /// Fallible mirror of [`Batch::delete_after`].
@@ -436,7 +500,11 @@ impl Batch {
         op: crate::write::Delete,
         after: &[&Handle],
     ) -> Result<Handle, BuilderError> {
-        Ok(self.add_entry_after(alias, BatchOp::Delete(op.build()?), true, after))
+        let scopes = op.scope_tables();
+        let built = BatchOp::Delete(op.build()?);
+        let handle = self.add_entry_after(alias, built, true, after);
+        self.attach_scope_tables(scopes);
+        Ok(handle)
     }
 
     // ── stored procedure call ────────────────────────────────────
@@ -489,10 +557,12 @@ impl Batch {
         inner: impl Into<BatchRequest>,
         bind: TMap<BindingSlot, FilterValue>,
     ) -> Handle {
-        let op = SubBatchOp {
-            batch: inner.into(),
-            bind,
-        };
+        let mut inner = inner.into();
+        // Nested batches must not re-declare scopes (§B.6): lift the inner
+        // body's repo tables into this outer root and clear them on the wire.
+        let lifted = std::mem::take(&mut inner.scopes);
+        self.attach_scope_tables(lifted);
+        let op = SubBatchOp { batch: inner, bind };
         self.add_entry(alias, BatchOp::Batch(op), true)
     }
 
@@ -530,10 +600,15 @@ impl Batch {
         bind_row: u64,
         inner: impl Into<BatchRequest>,
     ) -> Handle {
+        let mut inner = inner.into();
+        // Nested bodies must not re-declare scopes (§B.6): lift the loop
+        // body's repo tables into this outer root and clear them on the wire.
+        let lifted = std::mem::take(&mut inner.scopes);
+        self.attach_scope_tables(lifted);
         let op = ForEachOp {
             over: over.into(),
             bind_row: BindingSlot(bind_row),
-            batch: inner.into(),
+            batch: inner,
         };
         self.add_entry(alias, BatchOp::ForEach(op), true)
     }

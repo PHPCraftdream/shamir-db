@@ -345,7 +345,10 @@ async fn for_each_over_query_column_ref_inserts_one_audit_row_per_order_over_rea
         dict.as_ref(),
     )
     .expect("seed o4");
-    client.execute(db, seed.build()).await.expect("seed");
+    client
+        .execute_with_touch(db, seed.build())
+        .await
+        .expect("seed");
 
     // Transactional batch: read alice's orders -> for_each-insert one
     // audit_log row per order id.
@@ -367,7 +370,10 @@ async fn for_each_over_query_column_ref_inserts_one_audit_row_per_order_over_rea
     let inner = audit_insert_body(dict.as_ref());
     let loop_op = b.for_each("loop", over_ref, 0, inner);
 
-    let resp = client.execute(db, b.build()).await.expect("txn-basic");
+    let resp = client
+        .execute_with_touch(db, b.build())
+        .await
+        .expect("txn-basic");
 
     let loop_result = resp
         .results
@@ -386,7 +392,10 @@ async fn for_each_over_query_column_ref_inserts_one_audit_row_per_order_over_rea
     q.scopes([scope.clone()]);
     q.try_query("audit_rows", Query::from("audit_log"))
         .expect("audit read registers");
-    let vresp = client.execute(db, q.build()).await.expect("verify read");
+    let vresp = client
+        .execute_with_touch(db, q.build())
+        .await
+        .expect("verify read");
     let rows = &vresp
         .results
         .get(&OpSlot(0))
@@ -450,7 +459,10 @@ async fn rv_client_2d08f353_smart_for_each_over_query_ref() {
         )
         .expect("seed order");
     }
-    client.execute(db, seed.build()).await.expect("seed");
+    client
+        .execute_with_touch(db, seed.build())
+        .await
+        .expect("seed");
     let mut b = Batch::new();
     b.id(2);
     b.scopes([scope.clone()]);
@@ -550,7 +562,10 @@ async fn for_each_zero_matching_orders_produces_empty_list_and_no_audit_rows_ove
         dict.as_ref(),
     )
     .expect("seed o1");
-    client.execute(db, seed.build()).await.expect("seed");
+    client
+        .execute_with_touch(db, seed.build())
+        .await
+        .expect("seed");
 
     let mut b = Batch::new();
     b.id(2);
@@ -570,7 +585,10 @@ async fn for_each_zero_matching_orders_produces_empty_list_and_no_audit_rows_ove
     let inner = audit_insert_body(dict.as_ref());
     let loop_op = b.for_each("loop", over_ref, 0, inner);
 
-    let resp = client.execute(db, b.build()).await.expect("txn-zero");
+    let resp = client
+        .execute_with_touch(db, b.build())
+        .await
+        .expect("txn-zero");
 
     let loop_result = resp
         .results
@@ -588,7 +606,10 @@ async fn for_each_zero_matching_orders_produces_empty_list_and_no_audit_rows_ove
     q.scopes([scope.clone()]);
     q.try_query("audit_rows", Query::from("audit_log"))
         .expect("audit read registers");
-    let vresp = client.execute(db, q.build()).await.expect("verify read");
+    let vresp = client
+        .execute_with_touch(db, q.build())
+        .await
+        .expect("verify read");
     let rows = &vresp
         .results
         .get(&OpSlot(0))
@@ -637,7 +658,10 @@ async fn for_each_over_literal_array_inserts_one_audit_row_per_literal_over_real
     let inner = audit_insert_body(dict.as_ref());
     let loop_op = b.for_each("loop", over_literal, 0, inner);
 
-    let resp = client.execute(db, b.build()).await.expect("txn-literal");
+    let resp = client
+        .execute_with_touch(db, b.build())
+        .await
+        .expect("txn-literal");
 
     let loop_result = resp
         .results
@@ -655,7 +679,10 @@ async fn for_each_over_literal_array_inserts_one_audit_row_per_literal_over_real
     q.scopes([scope.clone()]);
     q.try_query("audit_rows", Query::from("audit_log"))
         .expect("audit read registers");
-    let vresp = client.execute(db, q.build()).await.expect("verify read");
+    let vresp = client
+        .execute_with_touch(db, q.build())
+        .await
+        .expect("verify read");
     let rows = &vresp
         .results
         .get(&OpSlot(0))
@@ -708,7 +735,7 @@ async fn for_each_iteration_error_mid_loop_rolls_back_whole_tx_over_real_wire() 
         &client,
         db,
         "main",
-        &["order_id", "customer_id", "amount", "note"],
+        &["order_id", "customer_id", "amount", "note", "guard"],
     )
     .await;
 
@@ -738,7 +765,7 @@ async fn for_each_iteration_error_mid_loop_rolls_back_whole_tx_over_real_wire() 
     let inner = audit_insert_body_with_div_guard(dict.as_ref());
     b.for_each("loop", over_literal, 0, inner);
 
-    let resp = client.execute(db, b.build()).await;
+    let resp = client.execute_with_touch(db, b.build()).await;
     // Depending on how the client surfaces a mid-batch failure inside a
     // transactional batch, either `execute` itself errors, or it succeeds
     // with a TransactionInfo reporting `Aborted`. Handle both shapes.
@@ -762,7 +789,10 @@ async fn for_each_iteration_error_mid_loop_rolls_back_whole_tx_over_real_wire() 
         .expect("orders read registers");
     q.try_query("audit_rows", Query::from("audit_log"))
         .expect("audit read registers");
-    let vresp = client.execute(db, q.build()).await.expect("verify read");
+    let vresp = client
+        .execute_with_touch(db, q.build())
+        .await
+        .expect("verify read");
     let order_rows = &vresp
         .results
         .get(&OpSlot(0))
