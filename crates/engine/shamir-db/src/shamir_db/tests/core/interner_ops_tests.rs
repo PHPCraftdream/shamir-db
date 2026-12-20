@@ -179,11 +179,22 @@ async fn repo_registration_limits_are_load_bearing() {
     let byte_names: Vec<String> = (0..256)
         .map(|n| format!("{n:03}{}", "x".repeat(253)))
         .collect();
+    // The per-request byte cap admits 240 names × 256 bytes = 61440
+    // exactly (the cap is 61440); the repo clamp then refuses the
+    // remaining 16 names through the repo-quota branch.
     let mut batch = Batch::new();
     batch.id(1);
     batch.op(
         "touch",
-        ddl::interner_touch(byte_names.iter().map(String::as_str)),
+        ddl::interner_touch(byte_names[..240].iter().map(String::as_str)),
+    );
+    let request = batch.to_request_via_msgpack().unwrap();
+    shamir.execute("testdb", &request).await.unwrap();
+    let mut batch = Batch::new();
+    batch.id(2);
+    batch.op(
+        "touch",
+        ddl::interner_touch(byte_names[240..].iter().map(String::as_str)),
     );
     let request = batch.to_request_via_msgpack().unwrap();
     let error = shamir.execute("testdb", &request).await.unwrap_err();
@@ -196,9 +207,11 @@ async fn repo_registration_limits_are_load_bearing() {
     let interner = manager.get().await.unwrap();
     assert_eq!(interner.quota_usage().1, 60 * 1024);
 
+    // The interner itself clamps `max_names` to 1_000_000, so the count
+    // clamp must be driven by an explicit repo quota.
     let names: Vec<String> = (0..1_025).map(|n| format!("n{n}")).collect();
     let count_shamir = setup_shamir_with_quota(InternerQuota {
-        max_names: u64::MAX,
+        max_names: 1_024,
         max_bytes: u64::MAX,
     })
     .await;

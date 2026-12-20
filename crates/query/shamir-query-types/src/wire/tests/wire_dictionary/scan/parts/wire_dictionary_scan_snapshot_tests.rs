@@ -195,8 +195,8 @@ fn subscription_member_ids_pin_the_report_451_allocation() {
     }
     // The tag-9 slot stays a grant slot, not a record id: the union reader
     // accepts tag 9 and refuses the reserved hole at the same boundary.
-    assert!(decode_grant(&hex("81098200c30101")).is_ok());
-    assert!(decode_grant(&hex("81088200c30101")).is_err());
+    assert!(decode_grant(&hex("81098300c301010200")).is_ok());
+    assert!(decode_grant(&hex("81088300c301010200")).is_err());
 }
 
 /// The BIN adapter and the grant slot are registered ONLY at their expected
@@ -223,7 +223,7 @@ fn bin_and_grant_edges_are_registered_only_at_the_expected_paths() {
         .iter()
         .find(|f| f.name == "value")
         .expect("QueryResult value field");
-    assert_eq!(value_field.ty, "Option<QueryValue>");
+    assert_eq!(value_field.ty, "Option<QueryResultValue>");
     // The push struct reaches ONLY its own kind enum plus its OWN scalar
     // leaves (`sub`/`seq`/`gap_at: u64`, the `Vec<u8>` bin element `u8`):
     // the traversal classifies these as ordinary scalar edges of the push

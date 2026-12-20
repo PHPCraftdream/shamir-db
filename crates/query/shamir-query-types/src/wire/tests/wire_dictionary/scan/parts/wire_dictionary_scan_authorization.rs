@@ -6,8 +6,6 @@ use syn::ext::IdentExt;
 use syn::visit::Visit;
 use syn::Item;
 
-use super::wire_dictionary_scan_source::collect_rs_files;
-
 /// (module scope, helper target, pinned snapshot owner).
 const REGISTERED_HELPER_TARGETS: &[(&str, &str, &str)] = &[
     ("wire::replicated::repl", "serde_bytes", "ReplRequest"),
@@ -429,74 +427,6 @@ pub(in crate::wire::tests::wire_dictionary) fn snapshot_json(
     }
 }
 
-pub(in crate::wire::tests::wire_dictionary) fn pinned_path(
-    type_name: &str,
-) -> Result<PathBuf, String> {
-    let snapshot = snapshot_file()?;
-    let json = snapshot_json()?;
-    let pin = json
-        .get("types")
-        .and_then(|types| types.get(type_name))
-        .and_then(|ty| ty.get("path"))
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| {
-            format!(
-                "type {type_name} has no snapshot path pin in {}; update the snapshot path pin",
-                snapshot.display()
-            )
-        })?;
-    Ok(Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("src")
-        .join(pin.strip_prefix("src/").unwrap_or(pin)))
-}
-pub(in crate::wire::tests::wire_dictionary) fn batchop_macro_path() -> Result<PathBuf, String> {
-    let pin = pinned_path("BatchOp").map_err(|error| {
-        format!("BatchOp macro resolution: {error}; update the snapshot path pin")
-    })?;
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    if !pin.starts_with(&root) {
-        return Err(format!(
-            "BatchOp snapshot path pin `{}` is outside source root; update the snapshot path pin",
-            pin.display()
-        ));
-    }
-    let mut files = Vec::new();
-    collect_rs_files(&root, &mut files)?;
-    let mut matches = Vec::new();
-    for file in files {
-        let source = std::fs::read_to_string(&file)
-            .map_err(|error| format!("cannot read {}: {error}", file.display()))?;
-        let ast = syn::parse_file(&source)
-            .map_err(|error| format!("cannot parse {}: {error}", file.display()))?;
-        let mut finder = DefineOpKindsFinder::default();
-        finder.visit_file(&ast);
-        if finder.found {
-            matches.push(file);
-        }
-    }
-    if matches.len() != 1 {
-        return Err(format!(
-            "expected one define_op_kinds! source for BatchOp; pin {}, found {}; update the snapshot path pin",
-            pin.display(),
-            matches.len()
-        ));
-    }
-    Ok(matches.remove(0))
-}
-
-#[derive(Default)]
-struct DefineOpKindsFinder {
-    found: bool,
-}
-
-impl<'ast> Visit<'ast> for DefineOpKindsFinder {
-    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
-        if mac.path.is_ident("define_op_kinds") {
-            self.found = true;
-        }
-        syn::visit::visit_macro(self, mac);
-    }
-}
 fn registration_file(file: &Path) -> String {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     file.strip_prefix(&src)

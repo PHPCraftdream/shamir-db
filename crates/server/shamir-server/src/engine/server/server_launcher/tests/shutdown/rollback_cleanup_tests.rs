@@ -306,7 +306,7 @@ fn rollback_boot_config(data_dir: PathBuf, port: u16) -> Config {
 }
 
 /// A REAL failed launch whose failure fires AFTER the stores were opened: the
-/// HTTP listener cannot bind because the test already holds its port, so
+/// tcp listener cannot bind because the test already holds its port, so
 /// `launch()` rolls back through the shared audit teardown and
 /// `log_rollback_cleanup("listener bind", ..)` with the REAL cleanup report
 /// object. A teardown failure after the stores opened is not deterministically
@@ -360,7 +360,7 @@ fn a_clean_failed_launch_after_the_stores_open_releases_lock_for_retry() {
     let original_message = error.to_string();
     assert!(
         original_message.contains("listener bind")
-            && original_message.contains("HTTP bind")
+            && original_message.contains("tcp bind")
             && original_message.contains(&port.to_string()),
         "the original listener-bind boot error must be preserved: {original_message}"
     );
@@ -413,7 +413,7 @@ fn failed_launch_keeps_instance_lock_when_final_store_barrier_is_not_released() 
         .block_on(tokio::net::TcpListener::bind(addr))
         .expect_err("the retained blocker owns this address");
     let expected_error =
-        crate::server::BootError::Bind(format!("HTTP bind {addr}: {expected_bind_error}"));
+        crate::server::BootError::Bind(format!("tcp {addr}: tcp bind: {expected_bind_error}"));
     let expected_error_text = expected_error.to_string();
     let temp = tempfile::tempdir().expect("test root");
     let data_dir = temp.path().join("data");
@@ -565,7 +565,7 @@ fn a_real_failed_launch_after_the_stores_open_reports_real_cleanup_and_retry_is_
     let original_message = error.to_string();
     assert!(
         original_message.contains("listener bind")
-            && original_message.contains("HTTP bind")
+            && original_message.contains("tcp bind")
             && original_message.contains(&port.to_string()),
         "the original listener-bind boot error must be preserved: {original_message}"
     );

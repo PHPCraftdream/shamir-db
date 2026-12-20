@@ -14,11 +14,11 @@ use shamir_query_builder::{select, val, write, Query};
 use shamir_query_types::batch::{BatchLimits, BatchPlanner};
 use shamir_query_types::filter::FilterValue;
 use shamir_query_types::read::query_result::{QueryResultValue, QueryResultValueKind};
-use shamir_query_types::read::{FieldId, OpSlot, PlanType, QueryRecord, SelectItem};
+use shamir_query_types::read::{FieldId, OpSlot, OutputSlot, PlanType, QueryRecord, SelectItem};
+use shamir_query_types::write::DVal;
 use shamir_storage::error::{DbError, DbResult};
 use shamir_types::access::Actor;
 use shamir_types::types::common::new_map;
-use shamir_types::types::value::QueryValue;
 
 use crate::db_instance::db_instance::DbInstance;
 use crate::query::batch::tests::executor::common::default_repo_scope;
@@ -78,20 +78,31 @@ fn qref_row0_output(slot: u64, scope: &dyn FieldResolver) -> FilterValue {
     .expect("field must resolve in the interner-backed scope")
 }
 
-/// Aggregate / computed SELECT items are not selectable field projections,
-/// so their local result rows are the engine's name-keyed
-/// [`QueryRecord::Direct`] values (design §C: in-process results stay local
-/// `Direct` rows; the row BIN is only chosen at the final wire projection —
-/// there is no selectable named wire encoding) and the named getters below
-/// are valid. An `IdBytes` row here would mean the wire envelope leaked
-/// into the in-process result map.
-fn name_row(record: &QueryRecord) -> &QueryRecord {
+/// Read the value at output-slot `slot` on a slot-keyed projection row.
+///
+/// Design §C (`field-id-wire.md`) keeps slot-valued projections in the
+/// execution frame until the final wire projection; §14 carries them as
+/// tag-23 `Projection` rows keyed by output slot. §6 assigns every
+/// aggregate/function select item its select-item ordinal as output slot,
+/// and the default labels (`sum`, `avg`, …) are client-side display only. A
+/// named `Direct` map here would mean the local map shape leaked instead of
+/// the slot-keyed projection.
+fn slot_value(record: &QueryRecord, slot: u64) -> Option<&DVal> {
     match record {
-        record @ QueryRecord::Direct(_) => record,
+        QueryRecord::Projection(values, _) => values.get(&OutputSlot(slot)),
         other => panic!(
-            "aggregate/function output rows must be local Direct values, \
+            "aggregate/function output rows must be slot-keyed Projection rows, \
              got {other:?}"
         ),
+    }
+}
+
+/// Integer view of output slot `slot`; refuses any non-`DVal::Int` value.
+fn slot_i64(record: &QueryRecord, slot: u64) -> Option<i64> {
+    match slot_value(record, slot) {
+        Some(DVal::Int(value)) => Some(*value),
+        Some(other) => panic!("output slot {slot} is not an i64, got {other:?}"),
+        None => None,
     }
 }
 
@@ -195,7 +206,7 @@ async fn sum_input_query_ref_is_ordered_and_resolved_grouped_and_ungrouped() {
                 .unwrap();
         assert_eq!(response.results[&OpSlot(q2.slot())].records.len(), 1);
         assert_eq!(
-            name_row(&response.results[&OpSlot(q2.slot())].records[0]).get_value_i64("sum"),
+            slot_i64(&response.results[&OpSlot(q2.slot())].records[0], 0),
             Some(21),
         );
     }
@@ -288,18 +299,17 @@ async fn grouped_expression_sums_accumulate_multiple_rows_without_group_leakage(
     // setup's original row is the NULL-key group; neither named group may absorb it.
     assert_eq!(records.len(), 3);
     for (group, total, count) in [
-        (QueryValue::Str("a".into()), 18, 2),
-        (QueryValue::Str("b".into()), 24, 2),
-        (QueryValue::Null, 21, 0),
+        (DVal::String("a".into()), 18, 2),
+        (DVal::String("b".into()), 24, 2),
+        (DVal::Null, 21, 0),
     ] {
         let matching = records
             .iter()
-            .map(name_row)
-            .filter(|record| record.get_value_owned("g") == Some(group.clone()))
+            .filter(|record| slot_value(record, 0) == Some(&group))
             .collect::<Vec<_>>();
         assert_eq!(matching.len(), 1);
-        assert_eq!(matching[0].get_value_i64("sum"), Some(total));
-        assert_eq!(matching[0].get_value_i64("count"), Some(count));
+        assert_eq!(slot_i64(matching[0], 1), Some(total));
+        assert_eq!(slot_i64(matching[0], 2), Some(count));
     }
 }
 
@@ -345,18 +355,14 @@ async fn foreach_avg_input_uses_current_multiplier() {
         panic!("expected iteration list");
     };
     assert_eq!(iterations.len(), 2);
-    for (iteration, expected) in iterations
-        .iter()
-        .zip([QueryValue::F64(3.0), QueryValue::F64(6.0)])
-    {
+    for (iteration, expected) in iterations.iter().zip([DVal::Float(3.0), DVal::Float(6.0)]) {
         let mean_result = iteration
             .get(&OpSlot(mean.slot()))
             .expect("each iteration must carry the body op's result");
         assert_eq!(mean_result.records.len(), 1);
-        let average = name_row(&mean_result.records[0])
-            .get_value_owned("avg")
-            .expect("aggregate row must carry the average");
-        assert_eq!(average, expected, "per-iteration average must be exact");
+        let average = slot_value(&mean_result.records[0], 0)
+            .expect("aggregate row must carry the average at OutputSlot(0)");
+        assert_eq!(average, &expected, "per-iteration average must be exact");
     }
 }
 
@@ -400,8 +406,8 @@ async fn funclib_input_is_separate_from_factory_args() {
     .unwrap();
     assert_eq!(response.results[&OpSlot(q2.slot())].records.len(), 1);
     assert_eq!(
-        name_row(&response.results[&OpSlot(q2.slot())].records[0]).get_value_owned("percentile"),
-        Some(QueryValue::Int(21)),
+        slot_i64(&response.results[&OpSlot(q2.slot())].records[0], 0),
+        Some(21),
     );
 }
 
@@ -410,6 +416,8 @@ async fn funclib_input_is_separate_from_factory_args() {
 /// v = [3, 8, 5], -2 * v = [-6, -16, -10], so MIN = -16 and MAX = -6.
 /// Without the four input guards execution returns 3/8 and EXPLAIN advertises
 /// MinMaxIndex. The field-only controls ensure the shortcut is really eligible.
+/// The single select item is read at OutputSlot(0) (§6/§14; labels are
+/// client-side only).
 #[tokio::test]
 async fn min_max_expression_overrides_indexed_field_and_explain_shortcut() {
     let (resolver, scope) = setup().await;
@@ -444,17 +452,14 @@ async fn min_max_expression_overrides_indexed_field_and_explain_shortcut() {
     let refs = new_map();
     let ctx = FilterContext::new(interner, &refs);
 
-    for (mut item, label, field_extreme, expression_extreme) in [
-        (select::min(&*scope, "v", 0).unwrap(), "min_v", 3, -16),
-        (select::max(&*scope, "v", 0).unwrap(), "max_v", 8, -6),
+    for (mut item, field_extreme, expression_extreme) in [
+        (select::min(&*scope, "v", 0).unwrap(), 3, -16),
+        (select::max(&*scope, "v", 0).unwrap(), 8, -6),
     ] {
         let field_query = q("rows", &scope).select([item.clone()]).build().unwrap();
         let field_result = table.read(&field_query, &ctx).await.unwrap();
         assert_eq!(field_result.records.len(), 1);
-        assert_eq!(
-            field_result.records[0].get_value_i64(label),
-            Some(field_extreme),
-        );
+        assert_eq!(slot_i64(&field_result.records[0], 0), Some(field_extreme));
         let field_explain = q("rows", &scope)
             .select([item.clone()])
             .explain()
@@ -473,10 +478,7 @@ async fn min_max_expression_overrides_indexed_field_and_explain_shortcut() {
         let expression_query = q("rows", &scope).select([item.clone()]).build().unwrap();
         let result = table.read(&expression_query, &ctx).await.unwrap();
         assert_eq!(result.records.len(), 1);
-        assert_eq!(
-            result.records[0].get_value_i64(label),
-            Some(expression_extreme),
-        );
+        assert_eq!(slot_i64(&result.records[0], 0), Some(expression_extreme));
         let expression_explain = q("rows", &scope).select([item]).explain().build().unwrap();
         let explained = table.read(&expression_explain, &ctx).await.unwrap();
         assert!(explained.records.is_empty());

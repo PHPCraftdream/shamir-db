@@ -16,7 +16,8 @@ use shamir_query_builder::dict::{DictError, FieldResolver};
 use shamir_query_builder::write::doc;
 use shamir_query_builder::{write, Query};
 use shamir_query_types::batch::VisibilityWait;
-use shamir_query_types::read::{OpSlot, ScopeTable};
+use shamir_query_types::read::{FieldId, OpSlot, QueryRecord, ScopeTable};
+use shamir_query_types::write::DVal;
 use shamir_storage::error::DbResult;
 use shamir_types::access::Actor;
 use shamir_types::types::record_id::RecordId;
@@ -154,6 +155,12 @@ async fn commit(
 }
 
 async fn rows(repo: &RepoInstance) -> Vec<String> {
+    let table = repo.get_table(TABLE).await.unwrap();
+    let interner = table.interner().get().await.unwrap();
+    let name_id = interner
+        .get_ind("name")
+        .and_then(|key| FieldId::new(key.id()))
+        .expect("name field id registered");
     let resolver = Resolver(repo.clone());
     let mut batch = Batch::new();
     batch.scopes([wire_scope(repo).await]);
@@ -170,7 +177,13 @@ async fn rows(repo: &RepoInstance) -> Vec<String> {
         .unwrap()
         .records
         .iter()
-        .map(|row| row.get_value_str("name").unwrap().to_owned())
+        .map(|row| match row {
+            QueryRecord::Full(DVal::Map(fields), _) => match fields.get(&name_id) {
+                Some(DVal::String(name)) => name.clone(),
+                other => panic!("expected string `name` field, got {other:?}"),
+            },
+            other => panic!("expected QueryRecord::Full row, got {other:?}"),
+        })
         .collect();
     names.sort_unstable();
     names

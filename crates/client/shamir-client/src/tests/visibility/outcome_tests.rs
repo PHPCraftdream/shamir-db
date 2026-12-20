@@ -110,7 +110,7 @@ fn typed_errors_use_wire_fields_not_message_parsing() {
     assert!(matches!(
         mapped,
         ClientError::Db { code, message }
-            if code == "internal" && message.is_empty()
+            if code == "internal" && message == "an internal server error occurred (internal)"
     ));
 
     for (fault, expected_code) in [

@@ -52,11 +52,14 @@ impl TableManager {
         let table_token = self.table_token();
         let interner = self.interner().get().await?;
 
-        // Decode the ID-keyed `DVal` set operand into the name-keyed adapter
+        // Decode the ID-keyed `DVal` set operand (resolving inline executable
+        // operands against its literal siblings) into the name-keyed adapter
         // view (ids must already be registered — never minted here).
-        // Executable write operands (EXT +1) are refused on this local path.
+        let resolved_set_dval =
+            crate::write::write_helpers::resolve_computed_dval(&op.set, interner)
+                .map_err(shamir_storage::error::DbError::Validation)?;
         let mut resolved_set: std::borrow::Cow<'_, QueryValue> = std::borrow::Cow::Owned(
-            crate::write::write_helpers::dval_to_query_value_named(&op.set, interner)
+            crate::write::write_helpers::dval_to_query_value_named(&resolved_set_dval, interner)
                 .map_err(shamir_storage::error::DbError::Validation)?,
         );
         // ③.2d UPDATE-path transforms (is_insert=false: only AutoNow runs,

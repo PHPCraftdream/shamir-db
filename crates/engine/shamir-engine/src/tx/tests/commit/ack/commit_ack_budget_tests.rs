@@ -349,7 +349,7 @@ async fn published_warning_preserves_pending_and_abort_classification() {
     assert!(info.is_committed());
     assert_eq!(
         info.error.as_ref().map(|fault| fault.code),
-        Some(WireFaultCode::Internal)
+        Some(WireFaultCode::WalDurability)
     );
     assert_eq!(
         info.visibility,

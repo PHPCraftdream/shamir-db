@@ -18,43 +18,6 @@ use crate::query::batch::{
 use super::super::common::TxTestResolver;
 use crate::query::batch::tests::executor::common::test_repo_scope;
 
-/// Field dictionary bound to the REAL interner IDs the inserted table rows
-/// carry: the fixture needs the scope before the seed inserts run, so each
-/// spelling is interned up front via `touch_ind` against the `users` table's
-/// interner (idempotent, so any seed-interned mapping is preserved) and
-/// persisted; the scoped builder then lowers to exactly the `InternerKey`
-/// ids the stored rows use.
-/// String read of `field` on an in-process ID-keyed [`QueryRecord::Full`]
-/// row (design §C: rows stay ID-native in-process; `scope` resolves the
-/// published [`FieldId`] for the spelling).
-fn full_str(record: &QueryRecord, scope: &dyn FieldResolver, field: &str) -> Option<String> {
-    let id = scope
-        .field(field)
-        .unwrap_or_else(|_| panic!("field '{field}' must resolve in the test scope"));
-    match record {
-        QueryRecord::Full(DVal::Map(map), _) => match map.get(&id) {
-            Some(DVal::String(v)) => Some(v.clone()),
-            other => panic!("field '{field}' is not a string, got {other:?}"),
-        },
-        other => panic!("expected an ID-keyed Full row, got {other:?}"),
-    }
-}
-
-/// Integer read of `field` on an in-process ID-keyed [`QueryRecord::Full`]
-/// row.
-fn full_i64(record: &QueryRecord, scope: &dyn FieldResolver, field: &str) -> Option<i64> {
-    let id = scope
-        .field(field)
-        .unwrap_or_else(|_| panic!("field '{field}' must resolve in the test scope"));
-    match record {
-        QueryRecord::Full(DVal::Map(map), _) => match map.get(&id) {
-            Some(DVal::Int(v)) => Some(*v),
-            other => panic!("field '{field}' is not an i64, got {other:?}"),
-        },
-        other => panic!("expected an ID-keyed Full row, got {other:?}"),
-    }
-}
-
 /// Integer read of output slot `slot` on an in-process slot-keyed
 /// [`QueryRecord::Projection`] row (grouped/aggregate rows).
 fn proj_i64(record: &QueryRecord, slot: u64) -> Option<i64> {
@@ -285,10 +248,12 @@ async fn interactive_overlay_having_then_projection_filter_and_totals() {
     let mut projected_rows = projected
         .iter()
         .map(|r| {
+            // Non-star selects project to slot-keyed rows: `name` slot 0,
+            // `qty` slot 1, `overlay_group` slot 2 (select-item ordinal, §6/§14).
             (
-                full_str(r, &*scope, "name").unwrap(),
-                full_i64(r, &*scope, "qty").unwrap(),
-                full_str(r, &*scope, "overlay_group").unwrap(),
+                proj_str(r, 0).unwrap(),
+                proj_i64(r, 1).unwrap(),
+                proj_str(r, 2).unwrap(),
             )
         })
         .collect::<Vec<_>>();
@@ -306,10 +271,8 @@ async fn interactive_overlay_having_then_projection_filter_and_totals() {
     let mut filtered_rows = filtered
         .iter()
         .map(|r| {
-            (
-                full_str(r, &*scope, "name").unwrap(),
-                full_i64(r, &*scope, "qty").unwrap(),
-            )
+            // `name` slot 0, `qty` slot 1 by select-item ordinal.
+            (proj_str(r, 0).unwrap(), proj_i64(r, 1).unwrap())
         })
         .collect::<Vec<_>>();
     filtered_rows.sort_unstable();

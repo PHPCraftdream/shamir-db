@@ -305,7 +305,7 @@ pub(super) async fn run_status(
     );
     let request = b.to_request_via_msgpack().unwrap();
     let response = db.execute_as(OWNER, "testdb", &request).await.unwrap();
-    super::super::helpers::reply_value(&response.results[&OpSlot(1)].records[0])
+    super::super::helpers::reply_value(&response.results[&OpSlot(0)].records[0])
 }
 
 /// Leave the journal exactly as a crash after the given steps would: the

@@ -113,7 +113,7 @@ fn nested_duplicate_discriminator_is_refused() {
     ];
     let error = wire_decode::<BatchOp>(input_bytes).unwrap_err();
     assert!(
-        error.to_string().contains("numeric"),
+        matches!(error, crate::wire::codec::StrictIdsError::InvalidIdentifier),
         "unexpected error: {error}"
     );
 }
@@ -140,7 +140,7 @@ fn nested_duplicate_cancel_discriminator_is_refused() {
     ];
     let error = wire_decode::<BatchOp>(input_bytes).unwrap_err();
     assert!(
-        error.to_string().contains("numeric"),
+        matches!(error, crate::wire::codec::StrictIdsError::InvalidIdentifier),
         "unexpected error: {error}"
     );
 }
@@ -281,8 +281,8 @@ fn user_data_and_entry_metadata_remain_open() {
     ]
     .concat();
     let entry2: Vec<u8> = [
-        // QueryEntry {0: BatchOp::Read({0: "t"}), 1: return_result=true}
-        0x82, 0x00, 0x81, 0x00, 0xa1, b't', 0x01, 0xc3,
+        // QueryEntry {0: BatchOp::Read(ReadQuery {0: "t"}), 1: return_result=true}
+        0x82, 0x00, 0x81, 0x00, 0x81, 0x00, 0xa1, b't', 0x01, 0xc3,
     ]
     .to_vec();
     let entry3: Vec<u8> = [

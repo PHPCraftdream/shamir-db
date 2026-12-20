@@ -377,8 +377,8 @@ fn pinned_profile(
     )
 }
 
-/// The §3.2 typed deferral for browser/http-login auth (fixed local message).
-const DEFERRAL_MESSAGE: &str = "browser profile and HTTP login are deferred";
+/// The §3.2 typed deferral for browser auth (fixed local message).
+const DEFERRAL_MESSAGE: &str = "browser profile is deferred";
 
 /// The typed resume refusal (fixed local message).
 const RESUME_MESSAGE: &str = "session resume is never used by the admin shell; log in fresh";
@@ -463,15 +463,19 @@ fn shell_transport_typed_refusals() {
 
 // ── `connect --auth` routing and `--resume` (design §3.2/§4.1) ───────
 
-/// Production auth-kind routing as `parser.rs` dispatches it: browser/http-login defer; resume routes are the typed refusal (exit 6) BEFORE any dial (server never contacted).
+/// Production auth-kind routing as `parser.rs` dispatches it: browser
+/// defers; the removed `http-login` spelling is an unknown --auth value
+/// (pre-parse usage refusal, exit 1, stderr-only); resume routes are the
+/// typed refusal (exit 6) BEFORE any dial (server never contacted).
 #[test]
 fn shell_transport_connect_auth_and_resume_routing() {
     let fixture = boot("shell_transport_connect_auth_and_resume_routing");
     // The good profile is written first (valid, but never dialed here).
     write_profile(&fixture);
 
-    // `connect --auth browser` / `--auth http-login`: the typed deferral.
-    for auth in ["browser", "http-login"] {
+    // `connect --auth browser`: the typed deferral.
+    {
+        let auth = "browser";
         let run = run_shell(&fixture, &["connect", "--auth", auth]);
         assert_no_leak(&fixture, &run);
         let record = parse_one_record(&run);
@@ -484,6 +488,17 @@ fn shell_transport_connect_auth_and_resume_routing() {
             Some(DEFERRAL_MESSAGE),
         );
     }
+
+    // `connect --auth http-login` no longer parses (HTTP login was removed):
+    // the pre-parse typed usage refusal - stderr-only fixed line, exit 1,
+    // no stdout record, no argv echo.
+    let run = run_shell(&fixture, &["connect", "--auth", "http-login"]);
+    assert_no_leak(&fixture, &run);
+    assert!(run.stdout.is_empty(), "no record for a pre-parse refusal");
+    assert_eq!(run.exit_code, 1, "wrong exit for the unknown --auth value");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("error: usage invalid command usage"));
+    assert!(!stderr.contains("http-login"), "argv echoed in the refusal");
 
     // `connect --auth resume` (connect command shape) and top-level
     // `--resume -- ping` (after the batch command parse): the typed resume

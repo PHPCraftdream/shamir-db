@@ -13,11 +13,13 @@ use shamir_query_types::admin::{
 };
 use shamir_query_types::read::{OpSlot, QueryRecord, TypedReplyDto};
 
+use crate::access::Actor;
 use crate::engine::repo::repo_types::BoxRepoFactory;
 use crate::engine::repo::RepoConfig;
 use crate::shamir_db::dict_scope;
 use crate::shamir_db::dict_scope::field_scope;
 use crate::types::value::QueryValue;
+use crate::{AdminExecOptions, AdminReplyCodec};
 
 use super::helpers::{assert_reply_field_refused, setup, sub_field};
 
@@ -68,13 +70,25 @@ async fn resync_required_round_trips_through_status_and_list_then_refuses_recove
     assert_reply_field_refused(&shamir, 2, list_subscriptions(), "subscriptions").await;
 
     // `ReplicationStatus` carries a TYPED reply row
-    // (`TypedReplyDto::SeedRepositoryStatusLive`) — it still succeeds and
-    // echoes the row verbatim.
+    // (`TypedReplyDto::SeedRepositoryStatusLive`) under
+    // `AdminReplyCodec::Numeric` — it still succeeds and echoes the row
+    // verbatim. The fixture has no `app` db, so the profile resolves no
+    // stream and the row is the catalogue fallback variant.
     let mut b = Batch::new();
     b.id(3);
     b.op("rs", replication_status());
     let resp = shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute_with_admin_options(
+            Actor::System,
+            "testdb",
+            &b.to_request_via_msgpack().unwrap(),
+            AdminExecOptions {
+                policy: shamir_query_types::batch::ExecPolicy::EMBEDDED,
+                repo_admin_observer: None,
+                cancel: None,
+                admin_codec: AdminReplyCodec::Numeric,
+            },
+        )
         .await
         .unwrap();
     let QueryRecord::TypedReply(dto) = &resp.results[&OpSlot(0)].records[0] else {
@@ -88,14 +102,17 @@ async fn resync_required_round_trips_through_status_and_list_then_refuses_recove
     };
     let SeedSubscriptionLiveStatus { subscriptions } = envelope;
     assert_eq!(subscriptions.len(), 1);
-    let SeedStatusRow::Repository(row) = &subscriptions[0] else {
+    let SeedStatusRow::Catalogue(row) = &subscriptions[0] else {
         panic!(
-            "expected an enriched repository row, got {:?}",
+            "expected a catalogue fallback row, got {:?}",
             subscriptions[0]
         )
     };
-    assert_eq!(row.name, "sub_a");
-    assert_eq!(row.subscription_state, "resync_required");
+    assert_eq!(row.get("name").and_then(|v| v.as_str()), Some("sub_a"));
+    assert_eq!(
+        row.get("state").and_then(|v| v.as_str()),
+        Some("resync_required")
+    );
 
     // S5c-X PR8b (revised): the quarantine is a durable marker — ANY admin
     // action on the quarantined row is refused until a replacement seed is
@@ -295,22 +312,33 @@ async fn resync_marking_keeps_bound_destinations_blocked_without_profile() {
         .unwrap();
     assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
 
-    // status/list show the quarantined state.
+    // status/list show the quarantined state: the list refusal is already
+    // pinned separately below; the status-only batch runs under the
+    // NUMERIC codec and echoes the quarantined state verbatim.
     let mut b = Batch::new();
     b.id(5);
-    b.op("ls", list_subscriptions());
     b.op("rs", replication_status());
     let resp = shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute_with_admin_options(
+            Actor::System,
+            "testdb",
+            &b.to_request_via_msgpack().unwrap(),
+            AdminExecOptions {
+                policy: shamir_query_types::batch::ExecPolicy::EMBEDDED,
+                repo_admin_observer: None,
+                cancel: None,
+                admin_codec: AdminReplyCodec::Numeric,
+            },
+        )
         .await
         .unwrap();
     // ls: the named list payload is an array of map records — refused.
     assert_reply_field_refused(&shamir, 6, list_subscriptions(), "subscriptions").await;
     // rs: the typed envelope still echoes the quarantined state verbatim.
-    let QueryRecord::TypedReply(dto) = &resp.results[&OpSlot(1)].records[0] else {
+    let QueryRecord::TypedReply(dto) = &resp.results[&OpSlot(0)].records[0] else {
         panic!(
             "status must be a typed reply row, got {:?}",
-            resp.results[&OpSlot(1)].records[0]
+            resp.results[&OpSlot(0)].records[0]
         )
     };
     let TypedReplyDto::SeedRepositoryStatusLive(envelope) = &**dto else {

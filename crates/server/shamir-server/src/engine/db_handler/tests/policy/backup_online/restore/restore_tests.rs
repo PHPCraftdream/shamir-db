@@ -44,12 +44,15 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use shamir_db::engine::db_instance::replay_to::{ReplayScopeError, ReplayToError};
 use shamir_db::{DbError, ShamirDb, SystemStoreConfig};
 use shamir_query_builder::batch::Batch;
+use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::Query;
-use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::{FieldId, OpSlot, QueryRecord, ScopeTable};
+use shamir_query_types::write::DVal;
 use shamir_test_diag::FlakeGuard;
 
 use super::fixture::{on_big_stack, Fixture};
@@ -76,6 +79,42 @@ fn run_restore(fixture: &Fixture) -> Result<RestoreReport, RestoreError> {
     })
 }
 
+/// Resolver + wire scope fence for the restored `app/main` (field `name`),
+/// built through the public write-admission path; the probe read lowers
+/// through this dictionary and carries this live incarnation.
+async fn restored_probe_scope(db: &ShamirDb) -> (Rc<dyn FieldResolver>, ScopeTable) {
+    let instance = db
+        .get_db("app")
+        .expect("restored app database")
+        .get_repo("main")
+        .expect("restored repo");
+    let permit = instance
+        .write_domain()
+        .admit()
+        .await
+        .expect("write admission");
+    let fence = instance
+        .dictionary_incarnation_admitted(&permit)
+        .await
+        .expect("dictionary fence");
+    let manager = instance.repo_interner().await.expect("repo interner");
+    let interner = manager.get().await.expect("interner");
+    let key = interner
+        .touch_ind("name")
+        .expect("interner touch")
+        .into_key();
+    let id = FieldId::new(key.id()).expect("interner issued a zero id");
+    let mut dict = LocalFieldDictionary::new();
+    dict.touch("name", id).expect("dictionary touch");
+    (
+        Rc::new(dict),
+        ScopeTable {
+            repo: "main".to_string(),
+            incarnation: fence.incarnation.to_vec(),
+        },
+    )
+}
+
 /// Boot the restored `data` directory the way the next boot performs (the
 /// same init the fixture used) and return the sorted probe set.
 fn boot_probe_rows(fixture: &Fixture) -> Vec<String> {
@@ -87,23 +126,35 @@ fn boot_probe_rows(fixture: &Fixture) -> Vec<String> {
             ShamirDb::init(SystemStoreConfig::Fjall(target.join(SYSTEM_DIR))),
         ))
         .expect("boot restored engine");
-    let mut batch = Batch::new();
-    batch
-        .try_query("probe", Query::with_repo("main", "rows"))
-        .expect("probe query registers");
-    let response = fixture
+    fixture
         .runtime
         .block_on(super::fixture::bounded("restored probe read", async {
-            db.execute("app", &batch.build()).await
+            let (resolver, scope) = restored_probe_scope(&db).await;
+            let query = Query::with_repo("main", "rows").with_scope(Rc::clone(&resolver));
+            let mut batch = Batch::new();
+            batch.scopes([scope]);
+            batch
+                .try_query("probe", query)
+                .expect("probe query registers");
+            let response = db
+                .execute("app", &batch.build())
+                .await
+                .expect("restored probe batch");
+            let name_id = resolver.field("name").expect("name field resolves");
+            let mut names: Vec<String> = response.results[&OpSlot(0)]
+                .records
+                .iter()
+                .map(|row| match row {
+                    QueryRecord::Full(DVal::Map(fields), _) => match fields.get(&name_id) {
+                        Some(DVal::String(name)) => name.clone(),
+                        other => panic!("restored row lacks the name field: {other:?}"),
+                    },
+                    other => panic!("expected an id-keyed numeric row record, got: {other:?}"),
+                })
+                .collect();
+            names.sort_unstable();
+            names
         }))
-        .expect("restored probe batch");
-    let mut names: Vec<String> = response.results[&OpSlot(0)]
-        .records
-        .iter()
-        .map(|row| row.get_value_str("name").unwrap().to_owned())
-        .collect();
-    names.sort_unstable();
-    names
 }
 
 /// The registered repos of `app` on the restored boot (sorted).

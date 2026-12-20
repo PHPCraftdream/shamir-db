@@ -300,7 +300,7 @@ fn follower_allows_unsigned_cancel_request() {
         ));
         assert!(matches!(
             target.await,
-            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
+            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::Cancelled
         ));
         assert!(alice.try_acquire_request_slot(1).is_some());
         drop(reservation);

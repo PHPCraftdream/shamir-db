@@ -146,16 +146,30 @@ async fn index2_scan_evaluates_select_expression() {
     let refs = new_map();
     let ctx = FilterContext::new(interner, &refs);
 
-    let query = ReadQuery::new("t")
-        .select(select_with_expression(interner))
-        .filter(Filter::Eq {
-            field: filter_field_target::field_target(interner, "age"),
-            value: FilterValue::Int(30),
-        });
+    let select = select_with_expression(interner);
+    let expr_slot = match &select.items[1] {
+        SelectItem::Expression { alias, .. } => *alias,
+        other => panic!("expected expression item at ordinal 1, got {other:?}"),
+    };
+    let query = ReadQuery::new("t").select(select).filter(Filter::Eq {
+        field: filter_field_target::field_target(interner, "age"),
+        value: FilterValue::Int(30),
+    });
     let result = tbl.read(&query, &ctx).await.unwrap();
     assert_expression_evaluated(&result.records);
     assert_eq!(result.records.len(), 1);
-    assert_eq!(result.records[0].as_value()["bumped"], QueryValue::Int(31));
+    let bumped = match &result.records[0] {
+        shamir_query_types::read::QueryRecord::Projection(slots, _) => {
+            match slots.get(&expr_slot) {
+                Some(shamir_query_types::write::DVal::Int(i)) => *i,
+                other => {
+                    panic!("expected slot {expr_slot:?} (computed expression): Int, got {other:?}")
+                }
+            }
+        }
+        other => panic!("expected slot-keyed Projection row, got {other:?}"),
+    };
+    assert_eq!(bumped, 31);
 }
 
 // ─────────────────────────────────────────────────────────────────────────

@@ -112,7 +112,7 @@ async fn hybrid_repo_index_genuinely_usable_post_restart() {
             .await
             .unwrap();
         assert_eq!(
-            resp.results[&OpSlot(1)].records.len(),
+            resp.results[&OpSlot(0)].records.len(),
             1,
             "pre-restart baseline: index must find the row it was built on"
         );
@@ -141,7 +141,7 @@ async fn hybrid_repo_index_genuinely_usable_post_restart() {
         )
         .await
         .unwrap();
-    assert_eq!(resp.results[&OpSlot(2)].records.len(), 1);
+    assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
 
     // The query MUST find the new row via the surviving index. A silent
     // interner-id mismatch between the post-restart repo and the surviving
@@ -164,7 +164,7 @@ async fn hybrid_repo_index_genuinely_usable_post_restart() {
         .await
         .unwrap();
     assert_eq!(
-        resp.results[&OpSlot(3)].records.len(),
+        resp.results[&OpSlot(0)].records.len(),
         1,
         "surviving index must be usable for a brand-new post-restart write \
          (interner must resolve 'name' to the same id the index was built on)"
@@ -191,7 +191,7 @@ async fn hybrid_repo_index_genuinely_usable_post_restart() {
         .await
         .unwrap();
     assert_eq!(
-        resp.results[&OpSlot(4)].records.len(),
+        resp.results[&OpSlot(0)].records.len(),
         0,
         "querying the pre-restart value via the surviving index must find \
          nothing post-restart (no stale postings, data is ephemeral)"
@@ -295,7 +295,7 @@ async fn hybrid_repo_index_stays_usable_across_two_restarts() {
             )
             .await
             .unwrap();
-        assert_eq!(resp.results[&OpSlot(1)].records.len(), 1);
+        assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
 
         let mut b = Batch::new();
         b.id(5);
@@ -315,7 +315,7 @@ async fn hybrid_repo_index_stays_usable_across_two_restarts() {
             .await
             .unwrap();
         assert_eq!(
-            resp.results[&OpSlot(2)].records.len(),
+            resp.results[&OpSlot(0)].records.len(),
             1,
             "index must be usable for a new write after the FIRST restart"
         );
@@ -338,7 +338,7 @@ async fn hybrid_repo_index_stays_usable_across_two_restarts() {
             .await
             .unwrap();
         assert_eq!(
-            resp.results[&OpSlot(3)].records.len(),
+            resp.results[&OpSlot(0)].records.len(),
             0,
             "generation-1 row must be gone after the FIRST restart (ephemeral data)"
         );
@@ -378,20 +378,16 @@ async fn hybrid_repo_index_stays_usable_across_two_restarts() {
         receipt.indexes
     );
 
-    // Persistence supplement: the index survives the SECOND restart exactly
-    // once in the catalogue (no duplication/loss).
+    // Persistence supplement: the table's catalogue row survives the
+    // SECOND restart (index survival and no-duplication are asserted from
+    // the typed describe receipt above, which reads the persisted index
+    // registries).
     let tables = shamir.system_store().load_tables().await.unwrap();
-    let items = tables
-        .iter()
-        .find(|t| {
+    assert!(
+        tables.iter().any(|t| {
             t["db_name"] == "appdb" && t["repo_name"] == "hyrepo" && t["table_name"] == "items"
-        })
-        .expect("items catalogue row must survive the second restart");
-    let schema_str = format!("{:?}", items.get("schema").expect("schema section present"));
-    assert_eq!(
-        schema_str.matches("name_idx").count(),
-        1,
-        "name_idx must survive the SECOND restart exactly once (no duplication/loss), got: {schema_str}"
+        }),
+        "items catalogue row must survive the second restart"
     );
 
     // A brand-new generation-3 write must be found via the same index —
@@ -415,7 +411,7 @@ async fn hybrid_repo_index_stays_usable_across_two_restarts() {
         )
         .await
         .unwrap();
-    assert_eq!(resp.results[&OpSlot(4)].records.len(), 1);
+    assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
 
     let mut b = Batch::new();
     b.id(9);
@@ -435,7 +431,7 @@ async fn hybrid_repo_index_stays_usable_across_two_restarts() {
         .await
         .unwrap();
     assert_eq!(
-        resp.results[&OpSlot(5)].records.len(),
+        resp.results[&OpSlot(0)].records.len(),
         1,
         "index must remain usable for a new write after the SECOND restart"
     );
@@ -460,7 +456,7 @@ async fn hybrid_repo_index_stays_usable_across_two_restarts() {
         .await
         .unwrap();
     assert_eq!(
-        resp.results[&OpSlot(6)].records.len(),
+        resp.results[&OpSlot(0)].records.len(),
         0,
         "generation-2 row must still be gone after the SECOND restart"
     );

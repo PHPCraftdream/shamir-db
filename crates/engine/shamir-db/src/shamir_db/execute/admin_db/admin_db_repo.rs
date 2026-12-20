@@ -322,9 +322,9 @@ impl ShamirAdminExecutor {
             if db.has_repo(&op.create_repo) {
                 if op.if_not_exists {
                     return Ok(admin_result(mpack!({
+                        "created_repo": @(QueryValue::Str(op.create_repo.clone())),
                         "created": false,
                         "existed": true,
-                        "repo": @(QueryValue::Str(op.create_repo.clone()))
                     })))?;
                 }
                 return Err(err_code(

@@ -1,7 +1,6 @@
 //! R5 PR4 shell rights tests: the principal directory, the access tree and
-//! the `rights show` selector, plus the SCRAM-only token refusal for the
-//! rights commands. Drives the REAL production shell through the shared
-//! helpers of [`super::state_data_common`].
+//! the `rights show` selector. Drives the REAL production shell through the
+//! shared helpers of [`super::state_data_common`].
 
 use serde_json::Value;
 

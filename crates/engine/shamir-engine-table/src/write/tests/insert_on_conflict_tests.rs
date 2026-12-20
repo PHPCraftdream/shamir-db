@@ -467,11 +467,18 @@ async fn on_conflict_unknown_candidate_field_is_reflected_and_leaves_no_interner
 #[tokio::test]
 async fn on_conflict_select_returns_overlay_field_from_prior_staged_row() {
     let tbl = make_table_with_unique_name().await;
+    // FK1 §A/§C: record field ids are published repo dictionary ids, never a
+    // transaction-private overlay id. Register `notes` in the table's base
+    // dictionary before either op is built so the staged bytes carry a
+    // resolvable id.
+    {
+        let interner = tbl.interner().get().await.unwrap();
+        interner.touch_ind("notes").unwrap();
+        tbl.interner().persist().await.unwrap();
+    }
     let mut tx = TxContext::new(TxId::new(12), 0, u64::MAX, IsolationLevel::Snapshot);
 
-    // Op 1 introduces `notes` through this transaction's interner overlay:
-    // the builder resolves spellings through the tx-layered scope (never
-    // touches the base dictionary implicitly).
+    // Op 1 stages a row carrying the registered `notes` field.
     let op1 = {
         let interner = tbl.interner().get().await.unwrap();
         let tx_scope = TxScope {
@@ -502,13 +509,26 @@ async fn on_conflict_select_returns_overlay_field_from_prior_staged_row() {
         other => panic!("inserted row must be a map, got {other:?}"),
     };
     assert_eq!(first_fields.get("notes"), Some(&mpack!("staged value")));
-    let notes_id = tx
-        .interner_overlay
-        .read_sync("notes", |_, id| *id)
-        .expect("op 1 interned notes into overlay");
+    let notes_id = {
+        let interner = tbl.interner().get().await.unwrap();
+        interner
+            .get_ind("notes")
+            .expect("notes registered in the base dictionary")
+            .id()
+    };
+    assert!(
+        notes_id < shamir_tx::OVERLAY_ID_BASE,
+        "notes must resolve to a published base id, got {notes_id}"
+    );
+    assert!(
+        tx.interner_overlay
+            .read_sync("notes", |_, id| *id)
+            .is_none(),
+        "registered field resolves from the base dictionary, not a tx overlay id"
+    );
 
-    // Op 2 resolves the duplicate through the staged row bytes. The returned
-    // value proves decoding consults the overlay instead of the base interner.
+    // Op 2 resolves the duplicate through the prior staged row's bytes and
+    // returns that row's registered `notes` field (id-selected RETURNING).
     let op2 = {
         let interner = tbl.interner().get().await.unwrap();
         let tx_scope = TxScope {
@@ -537,7 +557,6 @@ async fn on_conflict_select_returns_overlay_field_from_prior_staged_row() {
         other => panic!("projected row must be a map, got {other:?}"),
     };
     assert_eq!(fields.get("notes"), Some(&mpack!("staged value")));
-    assert!(notes_id >= shamir_tx::OVERLAY_ID_BASE);
 }
 
 #[tokio::test]

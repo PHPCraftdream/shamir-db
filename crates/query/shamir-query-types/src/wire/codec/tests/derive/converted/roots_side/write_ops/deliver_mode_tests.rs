@@ -250,13 +250,12 @@ fn deliver_mode_call_numeric_bytes_and_named_refusal() {
         wire_decode::<DeliverMode>(&named_bytes).is_err(),
         "named DeliverMode bytes must not decode on the numeric wire"
     );
-    // Proper named bytes: `FilterValue::Int(7)` names serialize as the bare
-    // fixint 07 (newtype payload, no array wrapper), matching the named
-    // SubAction/SetProfile precedent.
+    // Proper named bytes: `params` is a one-element array `[7]`; the
+    // `FilterValue::Int(7)` element names serialize as the bare fixint 07.
     const CALL_PARAMS_NAMED: &[u8] = &[
         0x81, 0xa4, b'c', b'a', b'l', b'l', 0x83, 0xa4, b'c', b'a', b'l', b'l', 0xa2, b'f', b'n',
-        0xa6, b'p', b'a', b'r', b'a', b'm', b's', 0x07, 0xa4, b'r', b'e', b'p', b'o', 0xa4, b'm',
-        b'a', b'i', b'n',
+        0xa6, b'p', b'a', b'r', b'a', b'm', b's', 0x91, 0x07, 0xa4, b'r', b'e', b'p', b'o', 0xa4,
+        b'm', b'a', b'i', b'n',
     ];
     // The named codec still decodes its own plain-enum bytes to the same
     // value; only the numeric wire refuses them.

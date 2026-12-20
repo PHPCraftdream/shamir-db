@@ -142,6 +142,7 @@ async fn parent_update_and_delete_succeed_while_child_rename_in_doubt() {
         // resolve the fenced child through `resolve_unfenced` and succeed.
         let mut b = Batch::new();
         b.id(4);
+        b.scopes([rs.scope.clone()]);
         b.try_update(
             "upd_dept",
             write::update("departments")
@@ -165,6 +166,7 @@ async fn parent_update_and_delete_succeed_while_child_rename_in_doubt() {
         repo.fk_reverse_cache().invalidate();
         let mut b = Batch::new();
         b.id(5);
+        b.scopes([rs.scope.clone()]);
         b.try_delete(
             "del_dept",
             write::delete("departments")

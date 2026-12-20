@@ -32,6 +32,18 @@ pub fn admin_payload(resp: &crate::query::batch::BatchResponse, slot: u64) -> DV
     }
 }
 
+/// Decode the declaration-order payload members of a numeric admin reply
+/// row (`Result(DVal::Array(values), None)`).
+pub(super) fn admin_payload_values<'a>(
+    resp: &'a crate::query::batch::BatchResponse,
+    slot: u64,
+) -> &'a [DVal] {
+    match &resp.results[&OpSlot(slot)].records[0] {
+        shamir_query_types::read::QueryRecord::Result(DVal::Array(values), None) => values,
+        other => panic!("expected a result array, got {other:?}"),
+    }
+}
+
 /// Run a one-op batch and assert the typed admin-payload refusal for a
 /// map-valued reply field.
 pub async fn assert_reply_field_refused(

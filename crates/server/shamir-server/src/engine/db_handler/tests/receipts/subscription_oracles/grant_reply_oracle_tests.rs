@@ -14,7 +14,9 @@ use shamir_query_types::read::query_result::QueryResultValue;
 use shamir_query_types::read::OpSlot;
 use shamir_query_types::read::QueryResult;
 use shamir_query_types::subscribe::{DeliverMode, SubscribeOp, SubscriptionSource, UnsubscribeOp};
-use shamir_query_types::subscription_wire::ExpectedGrant;
+use shamir_query_types::subscription_wire::{
+    ExpectedGrant, SubscribeGrant, SubscriptionResultValue, UnsubscribeGrant,
+};
 use shamir_query_types::wire::preflight::{encode_reply, BodyCodec};
 use shamir_query_types::wire::DbResponse;
 use shamir_query_types::write::DVal;
@@ -26,16 +28,14 @@ use crate::db_handler::subscribe_handler::{
     ActivationRequest, CohortSelector,
 };
 use crate::db_handler::tests::handlers::subscribe_handler_tests::sub_db_with_cap;
-use crate::engine::subscriptions::core::payload::dval_from_query_value;
 use crate::subscriptions::SubscriptionRegistry;
 
 use super::projected_reply_walk::{
-    alias_result, projected_envelope_body, raw_map_entries, read_slot, remap_slots, results_field,
+    projected_envelope_body, raw_map_entries, read_slot, remap_slots, results_field, slot_result,
     value_len, value_slot,
 };
 
 use shamir_collections::TMap;
-use shamir_db::types::common::new_map;
 
 fn subscribe_op() -> SubscribeOp {
     SubscribeOp {
@@ -84,17 +84,16 @@ fn batch_with_ops(ops: Vec<(&str, BatchOp)>) -> BatchRequest {
     }
 }
 
-fn legacy_grant_marker() -> QueryValue {
-    let mut map = new_map();
-    map.insert("subscription_grant".to_string(), QueryValue::Bool(true));
-    map.insert("sources_count".to_string(), QueryValue::Int(1));
-    QueryValue::Map(map)
+fn grant_placeholder() -> QueryResultValue {
+    QueryResultValue::Grant(SubscriptionResultValue::Subscribe(SubscribeGrant::granted(
+        1, 0,
+    )))
 }
 
-fn legacy_unsub_marker() -> QueryValue {
-    let mut map = new_map();
-    map.insert("unsubscribe_grant".to_string(), QueryValue::Bool(true));
-    QueryValue::Map(map)
+fn unsub_placeholder() -> QueryResultValue {
+    QueryResultValue::Grant(SubscriptionResultValue::Unsubscribe(UnsubscribeGrant::new(
+        0,
+    )))
 }
 
 fn response_with_results(entries: Vec<(&str, Option<QueryResultValue>)>) -> BatchResponse {
@@ -198,25 +197,12 @@ async fn projected_reply_decodes_to_its_full_extent_with_checked_slots() {
         ("u", BatchOp::Unsubscribe(UnsubscribeOp { unsubscribe: 1 })),
     ]);
     let mut response = response_with_results(vec![
-        (
-            "s",
-            Some(QueryResultValue::Call(dval_from_query_value(
-                &legacy_grant_marker(),
-                None,
-            ))),
-        ),
-        (
-            "u",
-            Some(QueryResultValue::Call(dval_from_query_value(
-                &legacy_unsub_marker(),
-                None,
-            ))),
-        ),
+        ("s", Some(grant_placeholder())),
+        ("u", Some(unsub_placeholder())),
         (
             "o",
-            Some(QueryResultValue::Call(dval_from_query_value(
-                &QueryValue::Str("ordinary content".into()),
-                None,
+            Some(QueryResultValue::Call(DVal::String(
+                "ordinary content".into(),
             ))),
         ),
     ]);
@@ -272,7 +258,7 @@ async fn projected_reply_decodes_to_its_full_extent_with_checked_slots() {
     let results = results_field(body).expect("the batch body carries the results map");
     // Ordinary alias with distinct content: unchanged, still a plain
     // string value at its slot.
-    let ordinary = alias_result(results, "o").expect("the ordinary alias is present");
+    let ordinary = slot_result(results, 2).expect("the ordinary alias is present");
     let ordinary_slot = value_slot(ordinary).expect("the ordinary alias keeps a value slot");
     let ordinary_value: QueryValue =
         rmp_serde::from_slice(ordinary_slot).expect("the ordinary value decodes");
@@ -282,7 +268,7 @@ async fn projected_reply_decodes_to_its_full_extent_with_checked_slots() {
         "the ordinary alias content is unchanged"
     );
     // Granted subscribe slot: the typed union with the real id.
-    let granted = alias_result(results, "s").expect("the granted alias is present");
+    let granted = slot_result(results, 0).expect("the granted alias is present");
     let granted_slot = value_slot(granted).expect("the granted alias has a typed value slot");
     let checked = read_slot(
         "s",
@@ -296,7 +282,7 @@ async fn projected_reply_decodes_to_its_full_extent_with_checked_slots() {
         "the wire slot carries the real registered id"
     );
     // Unsubscribe slot: the typed union echoing the ORIGINAL unsigned id.
-    let unsub = alias_result(results, "u").expect("the unsubscribed alias is present");
+    let unsub = slot_result(results, 1).expect("the unsubscribed alias is present");
     let unsub_slot = value_slot(unsub).expect("the unsubscribed alias has a typed value slot");
     let checked = read_slot("u", unsub_slot, ExpectedGrant::Unsubscribe { sub_id: 1 })
         .expect("the unsubscribe slot is the expected typed grant");

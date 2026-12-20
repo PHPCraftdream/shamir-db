@@ -22,7 +22,6 @@ pub(super) type Outcome = (&'static str, Option<&'static str>, Result<Json, Shel
 pub(super) enum AuthKind {
     Scram,
     Browser,
-    HttpLogin,
     Resume,
 }
 
@@ -30,7 +29,7 @@ impl AuthKind {
     pub(super) fn check(self) -> Result<(), ShellError> {
         match self {
             Self::Scram => Ok(()),
-            Self::Browser | Self::HttpLogin => Err(ShellError::Deferred),
+            Self::Browser => Err(ShellError::Deferred),
             Self::Resume => Err(ShellError::Resume),
         }
     }

@@ -277,8 +277,8 @@ fn rv_wal_3b29232e_unknown_outcome_is_indeterminate_not_aborted() {
     assert_eq!(info.visibility, None);
     assert_eq!(
         info.error,
-        Some(WireFault::code(WireFaultCode::Internal)),
-        "indeterminate outcome must carry the constructor wire fault error"
+        Some(WireFault::code(WireFaultCode::WalOutcomeUnknown)),
+        "indeterminate outcome must carry the typed wal_outcome_unknown fault"
     );
     assert_eq!(info.validate(), Ok(()));
     assert!(!info.is_committed());

@@ -171,13 +171,21 @@ async fn bookmark(db: &ShamirDb) -> u64 {
         .expect("bookmark")
 }
 
-async fn read_query(db: &ShamirDb, query: Query) -> QueryResult {
+/// Run a read query whose textual field paths lower through the fixture
+/// dictionary scope. The scope is supplied to the builder BEFORE the closure
+/// resolves any `select`/`where_eq`: those lower eagerly at call time, and
+/// `Query::with_scope` starts a fresh condition accumulator.
+async fn read_query(
+    db: &ShamirDb,
+    repo: &str,
+    table: &str,
+    refine: impl FnOnce(Query) -> Query,
+) -> QueryResult {
     let mut batch = Batch::new();
     let (resolver, scope) = field_scope(db, "app", "main", &["label", "v"]).await;
     batch.scopes([scope]);
-    let handle = batch
-        .try_query("read", query.with_scope(resolver))
-        .expect("read lowers");
+    let query = refine(Query::with_repo(repo, table).with_scope(resolver));
+    let handle = batch.try_query("read", query).expect("read lowers");
     let response = execute(db, &batch).await;
     let result = response.result(&handle).expect("read result");
     assert!(!result.skipped, "{result:?}");
@@ -295,31 +303,24 @@ async fn assert_read(
             );
         }
         Read::FullScan => {
-            let result = read_query(follower, Query::with_repo("main", table_name)).await;
+            let result = read_query(follower, "main", table_name, |q| q).await;
             assert_rows(follower, &result, expected, &[]).await;
         }
         Read::Filter => {
-            let result = read_query(
-                follower,
-                Query::with_repo("main", table_name).where_eq("v", 20_i64),
-            )
-            .await;
+            let result =
+                read_query(follower, "main", table_name, |q| q.where_eq("v", 20_i64)).await;
             let expected: Vec<_> = expected
                 .iter()
                 .filter(|row| row.get("v") == Some(&QueryValue::Int(20)))
                 .cloned()
                 .collect();
             assert_rows(follower, &result, &expected, &[]).await;
-            let missing = read_query(
-                follower,
-                Query::with_repo("main", table_name).where_eq("v", -1_i64),
-            )
-            .await;
+            let missing =
+                read_query(follower, "main", table_name, |q| q.where_eq("v", -1_i64)).await;
             assert_rows(follower, &missing, &[], &[]).await;
         }
         Read::Projection => {
-            let result =
-                read_query(follower, Query::with_repo("main", table_name).select(["v"])).await;
+            let result = read_query(follower, "main", table_name, |q| q.select(["v"])).await;
             let expected: Vec<_> = expected
                 .iter()
                 .map(|row| {
@@ -334,8 +335,8 @@ async fn assert_read(
             assert_rows(follower, &result, &expected, &["v"]).await;
         }
         Read::Count => {
-            let query = Query::with_repo("main", table_name).select([count_all(0)]);
-            let result = read_query(follower, query).await;
+            let result =
+                read_query(follower, "main", table_name, |q| q.select([count_all(0)])).await;
             let count = i64::try_from(expected.len()).expect("small fixture");
             let mut map = new_map();
             map.insert("n".to_string(), QueryValue::from(count));
@@ -442,18 +443,14 @@ async fn matrix(write: Write, read: Read) {
         }
     };
     assert_read(&leader, "items", Read::PointGet, &ids, &expected, deleted).await;
-    let leader_scan = read_query(&leader, Query::with_repo("main", "items")).await;
+    let leader_scan = read_query(&leader, "main", "items", |q| q).await;
     assert_rows(&leader, &leader_scan, &expected, &[]).await;
     let target = journal_version(&leader, events).await;
     pull_once(&leader, &follower).await;
     assert_eq!(bookmark(&follower).await, target);
     assert_read(&follower, "items", read, &ids, &expected, deleted).await;
     if matches!(read, Read::Filter) && matches!(write, Write::Update | Write::Delete) {
-        let old_value = read_query(
-            &follower,
-            Query::with_repo("main", "items").where_eq("v", 10_i64),
-        )
-        .await;
+        let old_value = read_query(&follower, "main", "items", |q| q.where_eq("v", 10_i64)).await;
         assert_rows(&follower, &old_value, &[], &[]).await;
     }
     if matches!(write, Write::TwoTables) {
@@ -471,7 +468,7 @@ async fn matrix(write: Write, read: Read) {
             .map(|change| RecordId::try_from_bytes(&change.key).expect("record key"))
             .collect();
         assert_eq!(other_ids.len(), 1);
-        let other_scan = read_query(&leader, Query::with_repo("main", "other")).await;
+        let other_scan = read_query(&leader, "main", "other", |q| q).await;
         assert_rows(&leader, &other_scan, &[row("other", 20)], &[]).await;
         assert_read(
             &follower,
@@ -641,7 +638,7 @@ async fn matrix_unknown_table_bookmark() {
         .get_repo("main")
         .expect("repo");
     assert!(!repo.has_table("unknown"));
-    let result = read_query(&follower, Query::with_repo("main", "items")).await;
+    let result = read_query(&follower, "main", "items", |q| q).await;
     assert_rows(&follower, &result, &[], &[]).await;
     let journal = follower
         .read_changelog_from_journal("app", "main", 0, 1000)
@@ -719,7 +716,7 @@ async fn matrix_secondary_index_lookup() {
         .expect("repo");
     let table = repo.get_table("items").await.expect("table");
     assert_eq!(table.get_bytes(ids[0]).await.expect("refused row"), None);
-    let refused_read = read_query(&follower, Query::with_repo("main", "items")).await;
+    let refused_read = read_query(&follower, "main", "items", |q| q).await;
     assert_rows(&follower, &refused_read, &[], &[]).await;
 }
 
@@ -772,7 +769,7 @@ async fn matrix_preinterned_field_leader_names() {
         None,
     )
     .await;
-    let result = read_query(&follower, Query::with_repo("main", "items")).await;
+    let result = read_query(&follower, "main", "items", |q| q).await;
     assert_rows(&follower, &result, &[expected], &[]).await;
     assert_eq!(result.records[0].as_value().get("follower_only"), None);
 }

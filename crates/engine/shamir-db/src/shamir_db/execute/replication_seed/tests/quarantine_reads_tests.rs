@@ -2,7 +2,7 @@
 //! replication destination fail closed; status/DESCRIBE stay readable;
 //! healthy and non-replicated repos are unaffected.
 
-use super::validation::assert_absent_quarantined;
+use super::validation::{assert_absent_quarantined, numeric_status_response};
 use crate::engine::repo::repo_types::BoxRepoFactory;
 use crate::engine::repo::RepoConfig;
 use crate::shamir_db::execute::SKIP_READ_QUARANTINE_FOR_TEST;
@@ -13,8 +13,7 @@ use shamir_query_builder::batch::Batch;
 #[cfg(feature = "fjall")]
 use shamir_query_builder::ddl::drop_replication_profile;
 use shamir_query_builder::ddl::{
-    alter_subscription, drop_subscription, repl_scope, replication_profile, replication_status,
-    subscription,
+    alter_subscription, drop_subscription, repl_scope, replication_profile, subscription,
 };
 use shamir_query_builder::{doc, write::insert, Query};
 use shamir_query_types::admin::{
@@ -178,16 +177,9 @@ async fn t3_describe_and_status_stay_readable() {
     let shamir = setup().await;
     quarantine(&shamir, "sub", "prof", "main").await;
 
-    // Numeric wire: `ReplicationStatus` carries a TYPED reply row
-    // (`TypedReplyDto::SeedRepositoryStatusLive`); `ListSubscriptions` (a
-    // map-valued admin reply) is refused outright on the numeric wire.
-    let mut b = Batch::new();
-    b.id(3);
-    b.op("rs", replication_status());
-    let resp = shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
-        .await
-        .unwrap();
+    // Numeric wire: `ReplicationStatus` carries the typed ID 8 row under
+    // the numeric codec; `ListSubscriptions` refuses its map-valued reply.
+    let resp = numeric_status_response(&shamir, "testdb", 3).await;
     let QueryRecord::TypedReply(dto) = &resp.results[&OpSlot(0)].records[0] else {
         panic!(
             "status must be a typed reply row, got {:?}",

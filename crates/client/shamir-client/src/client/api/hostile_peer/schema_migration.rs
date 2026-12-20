@@ -11,19 +11,19 @@
 //! with the documented message; a Pong reply refuses with
 //! `expected Batch response`.
 
-use shamir_connect::common::envelope::ResponseEnvelope;
+use shamir_query_types::admin::types::schema_migration::{
+    SchemaMigrationChecksumValidation, SchemaMigrationStatusResult,
+};
 use shamir_query_types::batch::BatchResponse;
-use shamir_query_types::read::{OpSlot, QueryRecord, QueryResult, TypedReplyDto};
+use shamir_query_types::read::{OpSlot, QueryRecord, TypedReplyDto};
 use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::DbResponse;
-use shamir_transport_tcp::framing::write_frame;
-use shamir_types::types::value::QueryValue;
 
 use crate::client::LifecycleHooks;
 use crate::error::ClientError;
 use crate::schema_migration::ApplicationMigrationSet;
 use crate::tests::schema_migration::harness::{
-    bound, head_value, in_flight_value, is_status, migration_set, read_request, respond,
+    bound, client_on, head_value, in_flight_value, is_status, migration_set, read_request, respond,
     single_admin_op, target, typed_batch_response, with_in_flight, DB,
 };
 
@@ -44,22 +44,9 @@ async fn scripted_status(
     set: &ApplicationMigrationSet,
     peer_reply: DbResponse,
 ) -> Result<crate::MigrationStatus, crate::MigrationError> {
-    scripted_status_with_codec(set, peer_reply, BodyCodec::Numeric).await
-}
-
-async fn scripted_status_with_codec(
-    set: &ApplicationMigrationSet,
-    peer_reply: DbResponse,
-    codec: BodyCodec,
-) -> Result<crate::MigrationStatus, crate::MigrationError> {
     let (to_server, mut server_reader) = tokio::io::duplex(64 * 1024);
     let (mut server_writer, client_reader) = tokio::io::duplex(64 * 1024);
-    let client = crate::Client::for_test_with_codec(
-        client_reader,
-        to_server,
-        LifecycleHooks::default(),
-        codec,
-    );
+    let client = client_on(client_reader, to_server);
     let (result, ()) = tokio::join!(bound(client.status(DB, target(), set)), async {
         let Some((rid, request)) = bound(read_request(&mut server_reader)).await else {
             panic!("peer hit EOF before the status request arrived");
@@ -67,47 +54,9 @@ async fn scripted_status_with_codec(
         let (slot, op) = single_admin_op(&request);
         assert_eq!(slot, OpSlot(0), "the single op is assigned slot 0");
         assert!(is_status(&op), "expected the typed status op, got {op:?}");
-        match codec {
-            BodyCodec::Numeric => respond(&mut server_writer, rid, peer_reply).await,
-            BodyCodec::Named => {
-                let payload =
-                    rmp_serde::to_vec_named(&peer_reply).expect("named peer reply encodes");
-                let envelope = ResponseEnvelope::ok(rid, payload);
-                write_frame(
-                    &mut server_writer,
-                    &envelope.to_msgpack().expect("response envelope encodes"),
-                )
-                .await
-                .expect("write named peer response");
-            }
-        }
+        respond(&mut server_writer, rid, peer_reply).await;
     });
     result
-}
-
-/// A `BatchResponse` in the legacy NAMED admin convention: one generic
-/// `Direct` record under `slot` (the named body decode path re-encodes the
-/// buffered value into the typed DTO).
-fn named_direct_batch(slot: OpSlot, payload: QueryValue) -> DbResponse {
-    let mut results = shamir_collections::new_map();
-    results.insert(
-        slot,
-        QueryResult {
-            records: vec![QueryRecord::Direct(payload)],
-            ..QueryResult::default()
-        },
-    );
-    DbResponse::Batch {
-        response: BatchResponse {
-            id: 0,
-            results,
-            execution_plan: Vec::new(),
-            edge_provenance: shamir_collections::new_map(),
-            execution_time_us: 0,
-            transaction: None,
-            interner_delta: shamir_collections::new_map(),
-        },
-    }
 }
 
 fn single_migration_set() -> ApplicationMigrationSet {
@@ -120,6 +69,26 @@ fn accepted_head_reply(set: &ApplicationMigrationSet) -> DbResponse {
     // prefix verification can prove the prefix.
     let checksum = set.checksums()[0];
     typed_batch_with(OpSlot(0), head_value(HEAD_ID, 1, checksum))
+}
+
+/// A typed status reply whose protocol version is outside the supported
+/// contract: valid closed numeric envelope, wrong shape at the caller.
+fn status_with_protocol_version(version: u16) -> DbResponse {
+    typed_batch_with(
+        OpSlot(0),
+        TypedReplyDto::SchemaMigrationStatusResult(SchemaMigrationStatusResult {
+            protocol_version: version,
+            target: target(),
+            last_applied_id: None,
+            last_applied_ordinal: 0,
+            last_applied_checksum: None,
+            checksum_validation: SchemaMigrationChecksumValidation::NotChecked,
+            in_flight: None,
+            error: None,
+            fence_generation: 0,
+            applied: Vec::new(),
+        }),
+    )
 }
 
 #[tokio::test]
@@ -159,8 +128,11 @@ async fn in_flight_reason_surfaces_at_the_caller() {
     let flight = status.in_flight.expect("unresolved event must surface");
     // The typed wire carries no prose evidence: the in-doubt marker is the
     // typed INTERNAL fault, rendered through the shared §15 prose renderer
-    // as its stable code label.
-    assert_eq!(flight.in_doubt_reason.as_deref(), Some("internal"));
+    // (the rendered `code:message` pair).
+    assert_eq!(
+        flight.in_doubt_reason.as_deref(),
+        Some("internal:an internal server error occurred (internal)")
+    );
     assert_eq!(flight.migration_id, "mig-b");
 }
 
@@ -222,8 +194,24 @@ async fn empty_records_are_typed_refusal() {
     );
 }
 
+fn expect_shape_mismatch(case: &str, err: crate::MigrationError) -> String {
+    match err {
+        crate::MigrationError::ShapeMismatch { message } => {
+            assert_eq!(
+                message, "status protocol_version 9 is not the supported 1",
+                "case={case}"
+            );
+            message
+        }
+        other => panic!("case={case} expected MigrationError::ShapeMismatch, got {other}"),
+    }
+}
+
 #[tokio::test]
 async fn non_direct_record_is_typed_refusal() {
+    // A numeric reply carries a wire-legal generic row (tag 24 scalar) at
+    // the assigned slot instead of the typed status reply record: the
+    // numeric consumer refuses it with the exact static refusal.
     let set = single_migration_set();
     let mut reply = accepted_head_reply(&set);
     let DbResponse::Batch { response } = &mut reply else {
@@ -233,62 +221,63 @@ async fn non_direct_record_is_typed_refusal() {
         .results
         .get_mut(&OpSlot(0))
         .expect("seeded result")
-        .records[0] = QueryRecord::IdBytes(serde_bytes::ByteBuf::from(Vec::new()));
-    let err = scripted_status_with_codec(&set, reply, BodyCodec::Named)
+        .records[0] = QueryRecord::Result(shamir_query_types::write::DVal::Int(1), None);
+    let err = scripted_status(&set, reply)
         .await
-        .expect_err("an id-keyed record must refuse");
-    let message = expect_protocol_at_caller("non_direct", err);
-    assert_eq!(
-        message,
-        "op slot 0 (application_schema_status) payload is not a direct record"
-    );
+        .expect_err("a generic numeric row record must refuse");
+    match err {
+        crate::MigrationError::Client(ClientError::Protocol(message)) => {
+            assert_eq!(
+                message,
+                "status numeric payload is not the expected typed reply record"
+            );
+        }
+        other => panic!("expected MigrationError::Client(Protocol), got {other}"),
+    }
 }
 
 #[tokio::test]
 async fn non_map_direct_record_is_typed_refusal() {
-    // The NAMED legacy convention carries a `QueryRecord::Direct` payload;
-    // a non-map payload there must fail the DTO decode CLOSED.
+    // The legacy NAMED direct-record surface is removed (FK1 flag day):
+    // a status batch under BodyCodec::Named is refused at encode BEFORE
+    // any frame is written, and the peer observes clean EOF.
     let set = single_migration_set();
-    let err = scripted_status_with_codec(
-        &set,
-        named_direct_batch(OpSlot(0), QueryValue::Int(1)),
+    let (client_to_server, mut server_reader) = tokio::io::duplex(64 * 1024);
+    let (_server_writer, client_reader) = tokio::io::duplex(64 * 1024);
+    let client = crate::Client::for_test_with_codec(
+        client_reader,
+        client_to_server,
+        LifecycleHooks::default(),
         BodyCodec::Named,
-    )
-    .await
-    .expect_err("a non-map payload must refuse");
-    let message = expect_protocol_at_caller("non_map", err);
+    );
+    let err = bound(client.status(DB, target(), &set))
+        .await
+        .expect_err("the named wire surface must refuse before send");
+    drop(client);
     assert_eq!(
-        message,
-        "application_schema_status payload decode: invalid type: integer `1`, expected struct SchemaMigrationStatusResult"
+        err.to_string(),
+        "encode: BatchOp requires the numeric wire codec; the named surface is removed"
+    );
+    assert!(
+        bound(read_request(&mut server_reader)).await.is_none(),
+        "no request frame may be written on the removed named surface"
     );
 }
 
 #[tokio::test]
 async fn wrong_typed_shape_is_typed_refusal_and_repeatable() {
-    // A named direct record with an invalid field type exercises the DTO
-    // decode failure.
+    // A closed typed status reply whose protocol_version is outside the
+    // supported contract exercises the caller-level shape refusal; the
+    // replay must refuse identically.
     let set = single_migration_set();
-    let mut map = shamir_collections::new_map();
-    map.insert(
-        String::from("protocol_version"),
-        QueryValue::Str(String::from("v9")),
-    );
-    let first = scripted_status_with_codec(
-        &set,
-        named_direct_batch(OpSlot(0), QueryValue::Map(map.clone())),
-        BodyCodec::Named,
-    )
-    .await
-    .expect_err("a wrong shape must refuse");
-    let message = expect_protocol_at_caller("wrong_shape", first);
-    let second = scripted_status_with_codec(
-        &set,
-        named_direct_batch(OpSlot(0), QueryValue::Map(map)),
-        BodyCodec::Named,
-    )
-    .await
-    .expect_err("a replay must refuse identically");
-    let replay = expect_protocol_at_caller("wrong_shape_replay", second);
+    let first = scripted_status(&set, status_with_protocol_version(9))
+        .await
+        .expect_err("a wrong shape must refuse");
+    let message = expect_shape_mismatch("wrong_shape", first);
+    let second = scripted_status(&set, status_with_protocol_version(9))
+        .await
+        .expect_err("a replay must refuse identically");
+    let replay = expect_shape_mismatch("wrong_shape_replay", second);
     assert_eq!(message, replay, "the decode is deterministic");
 }
 

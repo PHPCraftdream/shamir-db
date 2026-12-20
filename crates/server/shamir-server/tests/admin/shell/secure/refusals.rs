@@ -6,7 +6,7 @@ use super::harness::{overwrite_profile, profile_text, run_shell, ShellFixture, S
 use super::secure_fixture::boot_secure;
 
 const PLAINTEXT: &str = "refusing plaintext admin connection; use TLS TCP, WSS, or local IPC";
-const DEFERRED: &str = "browser profile and HTTP login are deferred";
+const DEFERRED: &str = "browser profile is deferred";
 const RESUME: &str = "session resume is never used by the admin shell; log in fresh";
 const MISSING_PIN: &str =
     "SCRAM server identity pin is required; configure a verified pin in the profile";
@@ -116,7 +116,8 @@ fn shell_secure_transport_refusals() {
     }
 
     write("tls-tcp", &loopback);
-    for auth in ["browser", "http-login"] {
+    {
+        let auth = "browser";
         let expected = ("deferred", DEFERRED);
         policy_probe(
             fixture,
@@ -139,6 +140,31 @@ fn shell_secure_transport_refusals() {
             None,
             expected,
         );
+    }
+    // `--auth http-login` is no longer a grammar value (HTTP login was
+    // removed): every spelling is the pre-parse typed usage refusal -
+    // stderr-only fixed line, exit 1, no stdout record, no argv echo.
+    for args in [
+        &["--auth", "http-login", "--", "ping"] as &[&str],
+        &["--auth", "http-login", "--", "connect"] as &[&str],
+        &["connect", "--auth", "http-login"] as &[&str],
+    ] {
+        let run = run_shell(fixture, args);
+        assert!(
+            !run.contains_canary(fixture.canary.as_str()),
+            "shell secret leaked"
+        );
+        assert!(
+            run.stdout.is_empty(),
+            "no stdout record for a pre-parse refusal"
+        );
+        assert_eq!(run.exit_code, 1, "wrong exit for the unknown --auth value");
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(
+            stderr.contains("error: usage invalid command usage"),
+            "wrong usage refusal text"
+        );
+        assert!(!stderr.contains("http-login"), "argv echoed in the refusal");
     }
     let expected = ("resume_refused", RESUME);
     policy_probe(fixture, &["--resume", "--", "ping"], "ping", None, expected);

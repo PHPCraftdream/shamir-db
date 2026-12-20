@@ -318,10 +318,11 @@ impl TableManager {
             };
 
             if let Some(ref order_by) = query.order_by {
-                exec::apply_order_by_qv(
+                shamir_engine_query::query::read::order::apply_order_by_qv_with_overlay(
                     &mut result_qv,
                     order_by,
                     interner,
+                    ctx.interner_overlay_reverse(),
                     &select_slot_keys(&query.select, interner, ctx.interner_overlay_reverse())?,
                 );
             }
@@ -418,10 +419,11 @@ impl TableManager {
             )?;
 
             if let Some(ref order_by) = query.order_by {
-                exec::apply_order_by_qv(
+                shamir_engine_query::query::read::order::apply_order_by_qv_with_overlay(
                     &mut result_qv,
                     order_by,
                     interner,
+                    ctx.interner_overlay_reverse(),
                     &select_slot_keys(&query.select, interner, ctx.interner_overlay_reverse())?,
                 );
             }
@@ -679,32 +681,18 @@ impl TableManager {
         // do not also count matched here (same rows, would double-count).
         let records_returned = result_qv.len() as u64;
 
-        // Task #537: surface each row's stable identity so a client can echo
-        // it back as the `after_id` tie-breaker on the next page request.
-        // We inject `_id` via the existing `InsertedRecord` wire pattern —
-        // strictly additive: the `_id` key appears in the row map alongside
-        // the projected fields; clients that ignore it are unaffected. This
-        // is the ONLY read path that emits `_id`, and only because keyset
-        // pagination is precisely where a per-row cursor is needed.
-        // `result_qv` is in the same order as `matched`, so zip is aligned.
-        let result: Vec<QueryRecord> = matched
-            .iter()
-            .map(|(id, _)| *id)
-            .zip(result_qv)
-            .map(|(id, fields)| match contract {
-                // Local keyset rows keep the historical `InsertedRecord`
-                // shape: name-keyed fields + the record id in the carrier
-                // (the `_id` tie-breaker channel #537 relies on).
-                RowContract::LocalDirect => Ok(QueryRecord::Inserted(
-                    shamir_query_types::write::InsertedRecord {
-                        id: Some(id),
-                        fields,
-                    },
-                )),
-                // Numeric rows are typed field-id `Full` rows, id in carrier.
-                RowContract::Numeric(_) => crate::read::numeric_row::keyed_row(&fields, id, ctx),
-            })
-            .collect::<shamir_storage::error::DbResult<Vec<_>>>()?;
+        let result: Vec<QueryRecord> = {
+            let ids: Vec<RecordId> = matched.iter().map(|(id, _)| *id).collect();
+            crate::read::numeric_row::records_from_qvs(
+                result_qv,
+                contract,
+                &query.select,
+                query.group_by.as_ref(),
+                &ids,
+                interner,
+                ctx,
+            )?
+        };
 
         Ok(QueryResult::with_stats(
             result,
@@ -829,10 +817,11 @@ impl TableManager {
                 result_qv = exec::apply_distinct_qv(result_qv);
             }
             if let Some(ref order_by) = query.order_by {
-                exec::apply_order_by_qv(
+                shamir_engine_query::query::read::order::apply_order_by_qv_with_overlay(
                     &mut result_qv,
                     order_by,
                     interner,
+                    ctx.interner_overlay_reverse(),
                     &select_slot_keys(&query.select, interner, ctx.interner_overlay_reverse())?,
                 );
             }
@@ -940,10 +929,11 @@ impl TableManager {
                 result_qv = exec::apply_distinct_qv(result_qv);
             }
             if let Some(ref order_by) = query.order_by {
-                exec::apply_order_by_qv(
+                shamir_engine_query::query::read::order::apply_order_by_qv_with_overlay(
                     &mut result_qv,
                     order_by,
                     interner,
+                    ctx.interner_overlay_reverse(),
                     &select_slot_keys(&query.select, interner, ctx.interner_overlay_reverse())?,
                 );
             }

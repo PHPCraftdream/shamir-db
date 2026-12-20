@@ -53,12 +53,14 @@ impl TableManager {
         let batch_size = 1000;
         let interner = self.interner().get().await?;
 
-        // Decode the ID-keyed `DVal` value into the name-keyed overlay shape
-        // (local adapter — ids must already be registered; unregistered ids
-        // are a validation error, never minted). Inline executable operands
-        // are refused here (scoped evaluation lane, see write_helpers).
+        // Decode the ID-keyed `DVal` value (resolving inline executable
+        // operands against its literal siblings) into the name-keyed overlay
+        // shape (local adapter — ids must already be registered; unregistered
+        // ids are a validation error, never minted).
+        let resolved_dval = crate::write::write_helpers::resolve_computed_dval(&op.value, interner)
+            .map_err(shamir_storage::error::DbError::Validation)?;
         let mut resolved_value: std::borrow::Cow<'_, QueryValue> = std::borrow::Cow::Owned(
-            crate::write::write_helpers::dval_to_query_value_named(&op.value, interner)
+            crate::write::write_helpers::dval_to_query_value_named(&resolved_dval, interner)
                 .map_err(shamir_storage::error::DbError::Validation)?,
         );
         // Derive the scalar key fields from `op.key` and run the existing-record

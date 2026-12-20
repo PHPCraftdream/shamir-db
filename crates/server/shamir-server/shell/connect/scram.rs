@@ -85,8 +85,8 @@ pub(in crate::shell) struct Connection {
 impl Connection {
     /// Validate a profile into a dial target **before any secret or dial**:
     /// the transport is classified first (§3.2 R5a refusals), then the pin
-    /// and the transport-specific address/fields. Incompatible fields (token
-    /// CA path on a SCRAM transport, SNI on IPC) are rejected, never ignored.
+    /// and the transport-specific address/fields. Incompatible fields (SNI
+    /// on IPC) are rejected, never ignored.
     pub(in crate::shell) fn prepare(profile: &Profile) -> Result<Connection, ShellError> {
         let transport = match profile.transport_kind()? {
             ProfileTransport::TlsTcp => Transport::TlsTcp,

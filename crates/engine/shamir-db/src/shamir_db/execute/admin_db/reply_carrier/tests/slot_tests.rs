@@ -251,13 +251,29 @@ async fn multiple_aliases_keep_status_and_list_in_their_own_carriers() {
     let [named_record] = named_list.records.as_slice() else {
         panic!("one named list record, got {}", named_list.records.len());
     };
-    // Result records retain their named representation in both codecs (the
-    // positional payload is the codec-independent carrier byte for byte;
-    // only the authorized numeric status arm becomes the typed record).
+    // Result records retain their positional payload in both codecs (the
+    // positional Result payload is codec-independent; only the authorized
+    // numeric status arm becomes the typed record).
+    let QueryRecord::Result(shamir_query_types::write::DVal::Array(numeric_values), None) =
+        numeric_record
+    else {
+        panic!("the numeric list record stays a positional result, got {numeric_record:?}");
+    };
+    let QueryRecord::Result(shamir_query_types::write::DVal::Array(named_values), None) =
+        named_record
+    else {
+        panic!("the named list record stays a positional result, got {named_record:?}");
+    };
     assert_eq!(
-        rmp_serde::to_vec_named(numeric_record).expect("numeric list encode"),
-        rmp_serde::to_vec_named(named_record).expect("named list encode"),
+        numeric_values, named_values,
         "a pending carrier must be codec-independent"
+    );
+    assert!(
+        !matches!(
+            numeric_list.records.as_slice(),
+            [QueryRecord::TypedReply(_)]
+        ),
+        "the pending list carrier stays non-typed"
     );
 }
 

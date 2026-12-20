@@ -160,18 +160,17 @@ async fn activate_subscriptions_injects_sub_id_into_response() {
         "activation must grant the subscription"
     );
 
-    let qr = response
-        .results
-        .get(&OpSlot(0))
-        .expect("my_sub result missing");
-    let value = qr.value.as_ref().expect("value missing");
-    let sub_id = match value {
-        QueryResultValue::Grant(SubscriptionResultValue::Subscribe(grant)) => {
-            grant.sub.expect("granted sub id")
-        }
-        other => panic!("expected subscribe grant, got {:?}", other),
+    let grants = activation.grants();
+    assert_eq!(grants.len(), 1, "one subscribe grant produced");
+    let SubscriptionResultValue::Subscribe(grant) = &grants[0].1 else {
+        panic!("expected subscribe grant, got {:?}", grants[0].1);
     };
-    assert_eq!(sub_id, 1, "first subscription should get sub_id = 1");
+    assert_eq!(grants[0].0, OpSlot(0));
+    assert_eq!(
+        grant.sub,
+        Some(1),
+        "first subscription should get sub_id = 1"
+    );
     assert_eq!(registry.count(), 1);
 }
 
@@ -282,21 +281,20 @@ async fn activate_subscriptions_enforces_per_connection_cap() {
     assert_eq!(registry.count(), 2, "cap must bound active subscriptions");
 
     // Count how many aliases carry a `sub` id vs an `error`.
-    let mut granted = 0usize;
-    let mut rejected = 0usize;
-    for index in 0..3u64 {
-        let qr = response.results.get(&OpSlot(index)).unwrap();
-        if let Some(QueryResultValue::Grant(SubscriptionResultValue::Subscribe(grant))) =
-            qr.value.as_ref()
-        {
-            if grant.sub.is_some() {
-                granted += 1;
-            }
-            if grant.error.is_some() {
-                rejected += 1;
-            }
-        }
-    }
+    let grants = activation.grants();
+    assert_eq!(grants.len(), 3, "one grant per subscribe alias");
+    let granted = grants
+        .iter()
+        .filter(
+            |(_, value)| matches!(value, SubscriptionResultValue::Subscribe(g) if g.sub.is_some()),
+        )
+        .count();
+    let rejected = grants
+        .iter()
+        .filter(|(_, value)| {
+            matches!(value, SubscriptionResultValue::Subscribe(g) if g.error.is_some())
+        })
+        .count();
     assert_eq!(granted, 2, "two subscriptions granted");
     assert_eq!(rejected, 1, "one subscription rejected at the cap");
 }

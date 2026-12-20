@@ -21,19 +21,20 @@ use crate::query::batch::BatchError;
 use crate::shamir_db::system_store::JournalEvent;
 use crate::types::value::QueryValue;
 use crate::ShamirDb;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 
 /// Append one metadata drift to a stored `JournalEvent` payload: the record
 /// stays well-formed and admitted — only the body's metadata no longer
 /// matches its envelope (the canonical checksum is verified at the
 /// migration boundary over the pinned dictionaries, not per row).
 fn append_extra_operation(payload: &[u8]) -> Vec<u8> {
-    let mut event: JournalEvent = rmp_serde::from_slice(payload).unwrap();
+    let mut event: JournalEvent = wire_decode(payload).unwrap();
     let body = event
         .body
         .as_mut()
         .expect("started event stores its migration body");
     body.metadata.ordinal = body.metadata.ordinal.wrapping_add(1);
-    rmp_serde::to_vec_named(&event).unwrap()
+    wire_encode(&event).unwrap()
 }
 
 /// Corrupt ONLY the stored body of the first journal event: the reader must

@@ -255,7 +255,7 @@ pub(in crate::wire::tests::wire_dictionary) fn validate_closure(
         // complete authorized set rather than treating unassigned numbers as
         // slots or skipping closure validation.
         if root == "ReplyRecord" {
-            let expected = vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 13, 18, 25];
+            let expected = vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 13, 18, 21, 25];
             if ids != expected {
                 failures.push(format!(
                     "root `{root}` ids are {ids:?}, expected the authorized sparse set {expected:?}"

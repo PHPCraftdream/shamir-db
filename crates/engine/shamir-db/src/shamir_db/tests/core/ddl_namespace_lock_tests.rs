@@ -149,19 +149,37 @@ async fn concurrent_create_table_serializes_duplicate_and_if_not_exists() {
     .unwrap();
     drop(namespace_guard);
     let ignored = create.await.unwrap();
-    // create_table(if_not_exists) payload order: created, existed
+    // create_table(if_not_exists) payload order: created_table, repo, created, existed
     let QueryRecord::Result(DVal::Array(vals), None) = &ignored.results[&OpSlot(0)].records[0]
     else {
         panic!("expected admin result array");
     };
-    assert_eq!(vals.first(), Some(&DVal::Bool(false)));
+    assert_eq!(
+        vals.as_slice(),
+        &[
+            DVal::String("dupe_ignore".to_string()),
+            DVal::String("main".to_string()),
+            DVal::Bool(false),
+            DVal::Bool(true)
+        ],
+        "if_not_exists create must report created=false (index 2), existed=true (index 3)"
+    );
     let already_exists = db.execute("testdb", &request).await.unwrap();
     let QueryRecord::Result(DVal::Array(vals), None) =
         &already_exists.results[&OpSlot(0)].records[0]
     else {
         panic!("expected admin result array");
     };
-    assert_eq!(vals.first(), Some(&DVal::Bool(false)));
+    assert_eq!(
+        vals.as_slice(),
+        &[
+            DVal::String("dupe_ignore".to_string()),
+            DVal::String("main".to_string()),
+            DVal::Bool(false),
+            DVal::Bool(true)
+        ],
+        "duplicate if_not_exists create must report created=false (index 2), existed=true (index 3)"
+    );
 }
 
 #[tokio::test]

@@ -206,13 +206,13 @@ impl ServerLauncher {
         let lockout_sink: Arc<dyn LockoutSnapshotSink> =
             Arc::new(MetaLockoutSink::new(meta.clone()));
         let lockout_observer: Arc<PairStoreObserver> = Arc::new(|occupied, reason| {
-            metrics::gauge!("shamir_login_http_pair_slots").set(occupied as f64);
+            metrics::gauge!("shamir_auth_pair_slots").set(occupied as f64);
             match reason {
                 Some(PairDropReason::PairQuota) => {
-                    metrics::counter!("shamir_login_http_accounting_dropped", "reason" => "pair_quota").increment(1);
+                    metrics::counter!("shamir_auth_pair_accounting_dropped", "reason" => "pair_quota").increment(1);
                 }
                 Some(PairDropReason::TableFull) => {
-                    metrics::counter!("shamir_login_http_accounting_dropped", "reason" => "pair_table_full").increment(1);
+                    metrics::counter!("shamir_auth_pair_accounting_dropped", "reason" => "pair_table_full").increment(1);
                 }
                 None => {}
             }

@@ -384,7 +384,10 @@ async fn rust_migration_old_server_unknown_operation_maps_to_unsupported_server(
         panic!("definitive typed server rejection, got {error:?}")
     };
     assert_eq!(code, "invalid_request");
-    assert_eq!(message, "");
+    assert_eq!(
+        message,
+        "the request was refused as invalid (invalid_request)"
+    );
     drop(client);
     bound(peer).await.expect("peer task");
 
@@ -410,7 +413,10 @@ async fn rust_migration_old_server_unknown_operation_maps_to_unsupported_server(
         panic!("definitive typed server rejection, got {error:?}")
     };
     assert_eq!(code, "invalid_request");
-    assert_eq!(message, "");
+    assert_eq!(
+        message,
+        "the request was refused as invalid (invalid_request)"
+    );
     drop(client);
     bound(peer).await.expect("peer task");
 }
@@ -442,7 +448,10 @@ async fn rust_migration_typed_fault_maps_to_definitive_server_rejection() {
         panic!("definitive typed server rejection, got {error:?}")
     };
     assert_eq!(code, "validation");
-    assert_eq!(message, "");
+    assert_eq!(
+        message,
+        "a limit, timeout or validation rule refused the request (validation)"
+    );
     drop(client);
     bound(peer).await.expect("peer task");
 }
@@ -473,7 +482,10 @@ async fn rust_migration_distinct_typed_fault_codes_render_distinctly() {
         panic!("definitive typed server rejection, got {error:?}")
     };
     assert_eq!(code, "access_denied");
-    assert_eq!(message, "");
+    assert_eq!(
+        message,
+        "the caller is not allowed to perform this operation (access_denied)"
+    );
     drop(client);
     bound(peer).await.expect("peer task");
 
@@ -495,7 +507,10 @@ async fn rust_migration_distinct_typed_fault_codes_render_distinctly() {
         panic!("definitive typed server rejection, got {error:?}")
     };
     assert_eq!(code, "unsupported_operation");
-    assert_eq!(message, "");
+    assert_eq!(
+        message,
+        "the requested operation is not supported here (unsupported_operation)"
+    );
     drop(client);
     bound(peer).await.expect("peer task");
 }
