@@ -306,7 +306,7 @@ export function lowerBatchOp(value: unknown, ctx: BridgeContext, lower: LowerFn)
     return { variant: wire, [wire]: { variant: operation, ...payload } };
   }
   const operandSlot = OPERAND_SLOTS[wire] !== undefined;
-  const lowered = lower(payloadType, members, operandSlot ? { operandSlot: true } : ctx);
+  const lowered = lower(payloadType, members, operandSlot ? { ...ctx, operandSlot: true } : ctx);
   if (BATCH_OP_ENUM_PAYLOADS.has(payloadType)) {
     // An enum payload remains nested under the BatchOp discriminator.
     return { variant: wire, [wire]: lowered };
