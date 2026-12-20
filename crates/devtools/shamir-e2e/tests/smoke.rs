@@ -18,12 +18,12 @@ use zeroize::Zeroizing;
 
 use shamir_client::builder::batch::Batch;
 use shamir_client::builder::ddl;
-use shamir_client::builder::dict::LocalFieldDictionary;
+use shamir_client::builder::dict::FieldResolver;
 use shamir_client::builder::doc;
 use shamir_client::builder::write::upsert;
 use shamir_client::builder::Query;
 use shamir_client::{Client, ConnectOptions};
-use shamir_query_types::read::{FieldId, OpSlot};
+use shamir_query_types::read::OpSlot;
 
 use shamir_server::config::{
     Config, KdfConfig, ListenerConfig, ListenerKind, LoggingConfig, ProfileKind, TlsConfig,
@@ -162,15 +162,10 @@ async fn sdk_full_lifecycle() {
             .await
             .expect("interner touch");
     }
-    let mut local = LocalFieldDictionary::new();
-    for name in ["sku", "qty"] {
-        let raw = client
-            .resolve_field("prod", "main", name)
-            .unwrap_or_else(|| panic!("field {name:?} missing from the prod.main dictionary"));
-        let id = FieldId::new(raw).expect("interner issued a zero id");
-        local.touch(name, id).expect("dictionary touch");
-    }
-    let dict = Rc::new(local);
+    let scope = client
+        .repo_scope("prod", "main")
+        .expect("dictionary scope after dump/touch");
+    let dict: Rc<dyn FieldResolver> = Rc::new(scope);
 
     // 4. write + read in one batch
     let mut batch = Batch::new();
@@ -179,14 +174,16 @@ async fn sdk_full_lifecycle() {
         .try_upsert(
             "ins",
             upsert("items")
-                .scoped(dict)
+                .scoped(dict.clone())
                 .key(doc! { "sku" => "X1" })
                 .value(doc! { "sku" => "X1", "qty" => 42_i64 }),
         )
         .unwrap();
-    batch.query("rd", Query::from("items").build().expect("query build"));
+    batch
+        .try_query("rd", Query::from("items").with_scope(dict.clone()))
+        .expect("query build");
     let work = batch.build();
-    let resp = client.execute("prod", work).await.expect("rw");
+    let resp = client.execute_with_touch("prod", work).await.expect("rw");
     let rd = resp.results.get(&OpSlot(1)).expect("rd result");
     assert_eq!(rd.records.len(), 1);
     assert_eq!(rd.records[0].get_value_str("sku"), Some("X1"));

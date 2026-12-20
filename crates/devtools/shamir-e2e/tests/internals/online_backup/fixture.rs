@@ -8,16 +8,16 @@
 //! shapes mirror `examples/reference_fixture.rs`.
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use zeroize::Zeroizing;
 
 use shamir_client::builder::batch::Batch;
 use shamir_client::builder::ddl::{self, RepoEngine};
-use shamir_client::builder::dict::LocalFieldDictionary;
+use shamir_client::builder::dict::FieldResolver;
 use shamir_client::{Client, ClientError, ConnectOptions};
 use shamir_query_types::batch::{BatchRequest, BatchResponse};
-use shamir_query_types::read::FieldId;
 
 use shamir_server::config::{
     Config, KdfConfig, ListenerConfig, ListenerKind, LoggingConfig, ProfileKind, SecurityConfig,
@@ -221,7 +221,8 @@ pub(super) async fn paced_execute(
         stamp = Instant::now();
         // Complete wire attempt under the deadline; dropping the future
         // at expiry cancels the client's pending-response wait.
-        match tokio::time::timeout_at(deadline, client.execute(db, batch.clone())).await {
+        match tokio::time::timeout_at(deadline, client.execute_with_touch(db, batch.clone())).await
+        {
             Ok(Ok(response)) => return (stamp, Ok(response)),
             Ok(Err(e))
                 if matches!(&e, ClientError::Db { code, .. } if code == "rate_limited")
@@ -268,21 +269,26 @@ pub async fn field_dict(
     db: &str,
     repo: &str,
     names: &[&str],
-) -> LocalFieldDictionary {
+) -> Rc<dyn FieldResolver> {
     client
         .dump_repo(db, repo)
         .await
         .expect("interner bootstrap dump must succeed");
-    let pairs = client
-        .touch_fields(db, repo, names)
-        .await
-        .expect("field touch deadline");
-    let mut dict = LocalFieldDictionary::new();
-    for (name, id) in pairs {
-        let id = FieldId::new(id).expect("interner issued a zero id");
-        dict.touch(&name, id).expect("dictionary touch");
+    let missing: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|name| client.resolve_field(db, repo, name).is_none())
+        .collect();
+    if !missing.is_empty() {
+        client
+            .touch_fields(db, repo, &missing)
+            .await
+            .expect("field touch deadline");
     }
-    dict
+    let scope = client
+        .repo_scope(db, repo)
+        .expect("dump must deliver the dictionary scope and incarnation");
+    Rc::new(scope)
 }
 
 pub async fn setup(client: &Client) {

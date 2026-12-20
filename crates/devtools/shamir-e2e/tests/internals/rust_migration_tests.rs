@@ -593,8 +593,11 @@ async fn run_online_export_not_configured_scenario() {
     fn expect_export_not_configured(error: ClientError) {
         match error {
             ClientError::Db { code, message } => {
-                assert_eq!(code, "online_export_not_configured");
-                assert_eq!(message, "online export is not configured on this server");
+                assert_eq!(code, "unsupported_operation");
+                assert_eq!(
+                    message,
+                    "the requested operation is not supported here (unsupported_operation)"
+                );
             }
             other => panic!("expected ClientError::Db(not_configured), got {other:?}"),
         }
@@ -659,8 +662,8 @@ async fn run_online_export_not_configured_scenario() {
     .await
     .expect("ordinary start_export deadline")
     {
-        Err(ClientError::Db { code, .. }) => assert_eq!(code, "permission_denied"),
-        other => panic!("expected permission_denied, got {other:?}"),
+        Err(ClientError::Db { code, .. }) => assert_eq!(code, "access_denied"),
+        other => panic!("expected access_denied, got {other:?}"),
     }
 
     // No output / no temp state, asserted through real fixture access: the

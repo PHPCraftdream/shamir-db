@@ -158,9 +158,10 @@ async fn cold_set_of_maps_insert_and_read() {
         assert!(client.resolve_field("ic", "main", "cold_nested").is_some());
         let mut read = Batch::new();
         read.id(1);
-        read.query("rows", Query::from("items").build().expect("query build"));
+        read.try_query("rows", Query::from("items").with_scope(dict.clone()))
+            .expect("read query build");
         let response = client
-            .execute("ic", read.build())
+            .execute_with_touch("ic", read.build())
             .await
             .expect("read inserted row");
         let row = response.results[&OpSlot(0)].records[0].as_value();

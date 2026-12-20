@@ -40,20 +40,19 @@ async fn connect_admin(addr: std::net::SocketAddr, admin_pw: &[u8]) -> Client {
 /// Read the current `versions[0]` for the single row matching `id`.
 async fn read_version(
     client: &Client,
-    dict: &std::rc::Rc<shamir_query_builder::dict::LocalFieldDictionary>,
+    dict: &std::rc::Rc<dyn shamir_query_builder::dict::FieldResolver>,
     id: &str,
 ) -> u64 {
     let mut b = Batch::new();
     b.id(1);
-    b.query(
+    b.try_query(
         "g",
         Query::from("kv")
             .with_scope(dict.clone())
             .where_eq("id", id)
-            .with_version()
-            .build()
-            .expect("query build"),
-    );
+            .with_version(),
+    )
+    .expect("query build");
     let resp = client.execute("default", b.build()).await.expect("read");
     let result = &resp.results[&OpSlot(0)];
     assert_eq!(result.records.len(), 1, "exactly one row for {id}");
@@ -88,6 +87,7 @@ async fn with_version_read_and_expected_version_write_e2e() {
         .try_upsert(
             "p",
             upsert("kv")
+                .scoped(dict.clone())
                 .key(doc! { "id" => "row1" })
                 .value(doc! { "id" => "row1", "val" => 1 }),
         )
@@ -103,6 +103,7 @@ async fn with_version_read_and_expected_version_write_e2e() {
     up_b.try_update(
         "u1",
         update("kv")
+            .scoped(dict.clone())
             .where_(filter::eq(dict.as_ref(), "id", "row1").expect("filter"))
             .set(doc! { "val" => 2 })
             .expected_version(v0),
@@ -124,6 +125,7 @@ async fn with_version_read_and_expected_version_write_e2e() {
         .try_update(
             "u2",
             update("kv")
+                .scoped(dict.clone())
                 .where_(filter::eq(dict.as_ref(), "id", "row1").expect("filter"))
                 .set(doc! { "val" => 999 })
                 .expected_version(v0),
@@ -149,7 +151,7 @@ async fn with_version_read_and_expected_version_write_e2e() {
             .unwrap_build(),
     );
     let resp = client
-        .execute("default", check_b.build())
+        .execute_with_touch("default", check_b.build())
         .await
         .expect("read after rejected CAS");
     let rows = &resp.results[&OpSlot(0)].records;
@@ -213,6 +215,7 @@ async fn concurrent_cas_via_real_server_exactly_one_wins() {
         .try_upsert(
             "p",
             upsert("kv")
+                .scoped(dict.clone())
                 .key(doc! { "id" => "counter" })
                 .value(doc! { "id" => "counter", "val" => 0 }),
         )
@@ -231,35 +234,40 @@ async fn concurrent_cas_via_real_server_exactly_one_wins() {
     let client_a = setup_client.clone();
     let client_b = setup_client.clone();
 
+    // Batches are built OUTSIDE the spawned tasks: the Rc-backed field
+    // dictionary is not Send and must not be captured by tokio::spawn; the
+    // built BatchRequest is Send and carries the auto-attached scope table.
     let filter_a = counter_filter.clone();
-    let task_a = tokio::spawn(async move {
-        let mut b = Batch::new();
-        b.id(3);
-        b.try_update(
+    let mut batch_a = Batch::new();
+    batch_a.id(3);
+    batch_a
+        .try_update(
             "ua",
             update("kv")
+                .scoped(dict.clone())
                 .where_(filter_a)
                 .set(doc! { "val" => 100 })
                 .expected_version(v0),
         )
         .unwrap();
-        b.transactional().isolation(Isolation::Serializable);
-        client_a.execute("default", b.build()).await
-    });
-    let task_b = tokio::spawn(async move {
-        let mut b = Batch::new();
-        b.id(4);
-        b.try_update(
+    batch_a.transactional().isolation(Isolation::Serializable);
+    let req_a = batch_a.build();
+    let task_a = tokio::spawn(async move { client_a.execute("default", req_a).await });
+    let mut batch_b = Batch::new();
+    batch_b.id(4);
+    batch_b
+        .try_update(
             "ub",
             update("kv")
+                .scoped(dict.clone())
                 .where_(counter_filter)
                 .set(doc! { "val" => 200 })
                 .expected_version(v0),
         )
         .unwrap();
-        b.transactional().isolation(Isolation::Serializable);
-        client_b.execute("default", b.build()).await
-    });
+    batch_b.transactional().isolation(Isolation::Serializable);
+    let req_b = batch_b.build();
+    let task_b = tokio::spawn(async move { client_b.execute("default", req_b).await });
 
     let (res_a, res_b) = tokio::join!(task_a, task_b);
     let res_a = res_a.expect("task_a join");
@@ -335,6 +343,7 @@ async fn concurrent_cas_via_real_server_exactly_one_wins() {
         .try_update(
             "ur",
             update("kv")
+                .scoped(dict.clone())
                 .where_(filter::eq(dict.as_ref(), "id", "counter").expect("filter"))
                 .set(doc! { "val" => 999 })
                 .expected_version(v1),
@@ -360,33 +369,35 @@ async fn concurrent_cas_via_real_server_exactly_one_wins() {
     let client_d = setup_client.clone();
 
     let filter_c = plain_filter.clone();
-    let task_c = tokio::spawn(async move {
-        let mut b = Batch::new();
-        b.id(6);
-        b.try_update(
+    let mut batch_c = Batch::new();
+    batch_c.id(6);
+    batch_c
+        .try_update(
             "uc",
             update("kv")
+                .scoped(dict.clone())
                 .where_(filter_c)
                 .set(doc! { "val" => 300 })
                 .expected_version(v2),
         )
         .unwrap();
-        // No `.transactional()` at all — plain non-tx batch.
-        client_c.execute("default", b.build()).await
-    });
-    let task_d = tokio::spawn(async move {
-        let mut b = Batch::new();
-        b.id(7);
-        b.try_update(
+    // No `.transactional()` at all — plain non-tx batch.
+    let req_c = batch_c.build();
+    let task_c = tokio::spawn(async move { client_c.execute("default", req_c).await });
+    let mut batch_d = Batch::new();
+    batch_d.id(7);
+    batch_d
+        .try_update(
             "ud",
             update("kv")
+                .scoped(dict.clone())
                 .where_(plain_filter)
                 .set(doc! { "val" => 400 })
                 .expected_version(v2),
         )
         .unwrap();
-        client_d.execute("default", b.build()).await
-    });
+    let req_d = batch_d.build();
+    let task_d = tokio::spawn(async move { client_d.execute("default", req_d).await });
 
     let (res_c, res_d) = tokio::join!(task_c, task_d);
     let res_c = res_c.expect("task_c join");

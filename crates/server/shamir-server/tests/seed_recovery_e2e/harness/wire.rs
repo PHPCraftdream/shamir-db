@@ -299,6 +299,7 @@ pub async fn delete_row(admin: &Client, table: &str, id: &str) {
         .try_delete(
             "del",
             write::Delete::with_repo(REPO, table)
+                .scoped(dict.clone())
                 .where_(eq(dict.as_ref(), "id", id).expect("where filter")),
         )
         .expect("delete op builds");
@@ -314,7 +315,7 @@ pub async fn read_rows(client: &Client, table: &str) -> Vec<QueryValue> {
         Query::with_repo(REPO, table).build().expect("read query"),
     );
     let response = client
-        .execute(DB, batch.build())
+        .execute_with_touch(DB, batch.build())
         .await
         .expect("leader read");
     assert!(

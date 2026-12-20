@@ -51,13 +51,13 @@ async fn close(client: Client, guard: &FlakeGuard, phase: &str) {
 /// expected typed row.
 async fn batch_equality(numeric: &Client, named: &Client, guard: &FlakeGuard, db: (&str, &str)) {
     let numeric_batch = roundtrip_batch(numeric, db.0).await;
-    let numeric_resp = tokio::time::timeout(AWAIT, numeric.execute(db.0, numeric_batch))
+    let numeric_resp = tokio::time::timeout(AWAIT, numeric.execute_with_touch(db.0, numeric_batch))
         .await
         .expect("numeric batch timeout")
         .expect("numeric round-trip batch");
     guard.mark("numeric batch done");
     let named_batch = roundtrip_batch(named, db.1).await;
-    let named_resp = tokio::time::timeout(AWAIT, named.execute(db.1, named_batch))
+    let named_resp = tokio::time::timeout(AWAIT, named.execute_with_touch(db.1, named_batch))
         .await
         .expect("named batch timeout")
         .expect("named round-trip batch");

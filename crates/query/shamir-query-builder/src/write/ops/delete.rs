@@ -4,9 +4,11 @@
 //! [`Delete::build`]).
 
 use shamir_query_types::filter::Filter;
-use shamir_query_types::read::FieldTarget;
+use shamir_query_types::read::{FieldTarget, ScopeTable};
 use shamir_query_types::write::{DeleteOp, DeleteSelect};
 use shamir_query_types::TableRef;
+
+use std::rc::Rc;
 
 use crate::dict::{self, FieldResolver};
 use crate::write::builder_error::BuilderError;
@@ -22,6 +24,11 @@ pub struct Delete {
     where_clause: Option<Filter>,
     select: Option<DeleteSelect>,
     expected_version: Option<u64>,
+    /// Optional dictionary scope for scope-table auto-attachment via
+    /// `Batch::try_delete` / `try_delete_after` (FK1 §B.6). A Delete's
+    /// filter is already lowered by the caller, so this carries no lowering
+    /// role — only the repo/incarnation table entry.
+    scope: Option<Rc<dyn FieldResolver>>,
 }
 
 /// Create a [`Delete`] builder targeting the given table (default repo).
@@ -37,6 +44,7 @@ impl Delete {
             where_clause: None,
             select: None,
             expected_version: None,
+            scope: None,
         }
     }
 
@@ -85,6 +93,21 @@ impl Delete {
     pub fn expected_version(mut self, version: u64) -> Self {
         self.expected_version = Some(version);
         self
+    }
+
+    /// Bind the dictionary scope whose repo/incarnation entry is attached
+    /// automatically when this builder is registered through `Batch::try_delete`.
+    pub fn scoped(mut self, scope: Rc<dyn FieldResolver>) -> Self {
+        self.scope = Some(scope);
+        self
+    }
+
+    /// Repo scope table entries of the bound dictionary scope (FK1 §B.6).
+    pub(crate) fn scope_tables(&self) -> Vec<ScopeTable> {
+        self.scope
+            .as_ref()
+            .map(|scope| scope.scope_tables())
+            .unwrap_or_default()
     }
 
     /// Consume the builder and produce the wire DTO.

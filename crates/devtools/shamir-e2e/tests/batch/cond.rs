@@ -189,7 +189,10 @@ async fn switch_case_where_filter_classifies_records_over_real_wire() {
         &dict,
     )
     .unwrap();
-    client.execute("conddb", b.build()).await.expect("seed");
+    client
+        .execute_with_touch("conddb", b.build())
+        .await
+        .expect("seed");
 
     // WHERE tier == switch_case(score >= 100 -> vip, score >= 50 -> regular,
     // else newbie): the record's OWN `tier` field must match the tier
@@ -204,7 +207,10 @@ async fn switch_case_where_filter_classifies_records_over_real_wire() {
                 .where_eq("tier", tier_switch_case(&dict)),
         )
         .unwrap();
-    let resp = client.execute("conddb", q.build()).await.expect("read");
+    let resp = client
+        .execute_with_touch("conddb", q.build())
+        .await
+        .expect("read");
 
     let rd = resp
         .results
@@ -258,7 +264,10 @@ async fn nested_three_level_cond_evaluates_correctly_over_real_wire() {
         &dict,
     )
     .unwrap();
-    client.execute("conddb", b.build()).await.expect("seed");
+    client
+        .execute_with_touch("conddb", b.build())
+        .await
+        .expect("seed");
 
     // Hand-nested 3-level $cond, structurally identical to switch_case's
     // output but built via cond(cond(cond(...))) directly, to prove the
@@ -288,7 +297,10 @@ async fn nested_three_level_cond_evaluates_correctly_over_real_wire() {
                 .where_eq("tier", nested),
         )
         .unwrap();
-    let resp = client.execute("conddb", q.build()).await.expect("read");
+    let resp = client
+        .execute_with_touch("conddb", q.build())
+        .await
+        .expect("read");
 
     let rd = resp
         .results
@@ -346,7 +358,10 @@ async fn cond_branch_referencing_prior_query_result_over_real_wire() {
         &dict,
     )
     .unwrap();
-    client.execute("conddb", b.build()).await.expect("seed");
+    client
+        .execute_with_touch("conddb", b.build())
+        .await
+        .expect("seed");
 
     // Batch: first query fetches heidi's tier value ("vip"). Second query's
     // WHERE-filter uses a $cond whose `then` branch is a $query reference to
@@ -391,7 +406,10 @@ async fn cond_branch_referencing_prior_query_result_over_real_wire() {
         .unwrap();
     let _ = &rd_handle;
 
-    let resp = client.execute("conddb", q.build()).await.expect("cross");
+    let resp = client
+        .execute_with_touch("conddb", q.build())
+        .await
+        .expect("cross");
 
     let rd = resp
         .results

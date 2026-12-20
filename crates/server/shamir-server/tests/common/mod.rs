@@ -350,31 +350,93 @@ pub async fn spawn_with_random_token(temp: &TempDir, addr: &str) -> (ServerHandl
     (handle, token)
 }
 
-/// FK1 — build a query-builder field dictionary for `(db, repo)` from the
+/// FK1 — build a repo-identified dictionary scope for `(db, repo)` from the
 /// client's interner cache: dump the repo's published `(name, id)`
-/// dictionary once, then lower the requested spellings into a
-/// [`shamir_query_builder::dict::LocalFieldDictionary`] for the builders'
-/// explicit dictionary scopes. Field ids come only from the server.
+/// dictionary once, touch any requested spelling that is not yet interned,
+/// and return the [`shamir_query_builder::RepoDictionaryScope`] whose
+/// `[repo, Inc]` table the batch builder attaches automatically (§B.6).
+/// Field ids come only from the server.
 pub async fn repo_field_dict(
     client: &shamir_client::Client,
     db: &str,
     repo: &str,
     names: &[&str],
-) -> std::rc::Rc<shamir_query_builder::dict::LocalFieldDictionary> {
-    use shamir_query_builder::dict::LocalFieldDictionary;
-    use shamir_query_types::read::FieldId;
-
+) -> std::rc::Rc<dyn shamir_query_builder::dict::FieldResolver> {
     client
         .dump_repo(db, repo)
         .await
         .expect("interner dump must succeed");
-    let mut dict = LocalFieldDictionary::new();
-    for name in names {
-        let raw = client
-            .resolve_field(db, repo, name)
-            .unwrap_or_else(|| panic!("field {name:?} missing from the {db}.{repo} dictionary"));
-        let id = FieldId::new(raw).expect("interner issued a zero id");
-        dict.touch(name, id).expect("dictionary touch failed");
+    let missing: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|name| client.resolve_field(db, repo, name).is_none())
+        .collect();
+    if !missing.is_empty() {
+        client
+            .touch_fields(db, repo, &missing)
+            .await
+            .expect("interner touch must succeed");
     }
-    std::rc::Rc::new(dict)
+    for name in names {
+        assert!(
+            client.resolve_field(db, repo, name).is_some(),
+            "field {name:?} missing from the {db}.{repo} dictionary"
+        );
+    }
+    let scope = client
+        .repo_scope(db, repo)
+        .expect("dump must deliver the dictionary scope and incarnation");
+    std::rc::Rc::new(scope)
+}
+
+/// Read a named string field from a response row. Numeric wire rows arrive
+/// as the id-keyed tag-22 `shamir_query_types::read::QueryRecord::Full`; resolve the spelling through
+/// the repo dictionary scope to the exact field id. De-interned `Direct`
+/// rows are accepted too.
+pub fn record_str<'a>(
+    record: &'a shamir_query_types::read::QueryRecord,
+    dict: &dyn shamir_query_builder::dict::FieldResolver,
+    field: &str,
+) -> Option<&'a str> {
+    match record {
+        shamir_query_types::read::QueryRecord::Direct(value) => {
+            value.get(field).and_then(|v| v.as_str())
+        }
+        shamir_query_types::read::QueryRecord::Full(
+            shamir_query_types::write::DVal::Map(fields),
+            _,
+        ) => {
+            let id = shamir_query_builder::dict::FieldResolver::field(dict, field).ok()?;
+            match fields.get(&id)? {
+                shamir_query_types::write::DVal::String(value) => Some(value.as_str()),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Read a named signed-integer field from a response row (`Direct` or the
+/// numeric id-keyed tag-22 `shamir_query_types::read::QueryRecord::Full`).
+pub fn record_i64(
+    record: &shamir_query_types::read::QueryRecord,
+    dict: &dyn shamir_query_builder::dict::FieldResolver,
+    field: &str,
+) -> Option<i64> {
+    match record {
+        shamir_query_types::read::QueryRecord::Direct(value) => {
+            value.get(field).and_then(|v| v.as_i64())
+        }
+        shamir_query_types::read::QueryRecord::Full(
+            shamir_query_types::write::DVal::Map(fields),
+            _,
+        ) => {
+            let id = shamir_query_builder::dict::FieldResolver::field(dict, field).ok()?;
+            match fields.get(&id)? {
+                shamir_query_types::write::DVal::Int(value) => Some(*value),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }

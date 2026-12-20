@@ -189,6 +189,7 @@ async fn interactive_tx_happy_path_wire() {
     wb.try_upsert(
         "s1",
         upsert("items")
+            .scoped(dict.clone())
             .key(doc! { "id" => "a" })
             .value(doc! { "id" => "a", "qty" => 3 }),
     )
@@ -196,6 +197,7 @@ async fn interactive_tx_happy_path_wire() {
     wb.try_upsert(
         "s2",
         upsert("items")
+            .scoped(dict.clone())
             .key(doc! { "id" => "b" })
             .value(doc! { "id" => "b", "qty" => 5 }),
     )
@@ -308,7 +310,7 @@ async fn interactive_tx_happy_path_wire() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn interactive_tx_rollback_discards_writes() {
     let shamir = make_db_with_table("app", "main", "items").await;
-    let (_dict, scope) = repo_scope(&shamir, "app", "main", &["id", "qty"]).await;
+    let (dict, scope) = repo_scope(&shamir, "app", "main", &["id", "qty"]).await;
     let handler = ShamirDbHandler::new(shamir);
     let s = user_session_a();
 
@@ -333,6 +335,7 @@ async fn interactive_tx_rollback_discards_writes() {
     wb.try_upsert(
         "s1",
         upsert("items")
+            .scoped(dict.clone())
             .key(doc! { "id" => "x" })
             .value(doc! { "id" => "x", "qty" => 9 }),
     )
@@ -395,7 +398,7 @@ async fn interactive_tx_rollback_discards_writes() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn interactive_tx_foreign_session_rejected_wire() {
     let shamir = make_db_with_table("app", "main", "items").await;
-    let (_dict, scope) = repo_scope(&shamir, "app", "main", &["id", "qty"]).await;
+    let (dict, scope) = repo_scope(&shamir, "app", "main", &["id", "qty"]).await;
     let handler = ShamirDbHandler::new(shamir);
     let sa = user_session_a();
     let sb = user_session_b();
@@ -423,6 +426,7 @@ async fn interactive_tx_foreign_session_rejected_wire() {
     wb.try_upsert(
         "s",
         upsert("items")
+            .scoped(dict.clone())
             .key(doc! { "id" => "a" })
             .value(doc! { "id" => "a", "qty" => 1 }),
     )

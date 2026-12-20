@@ -5,6 +5,7 @@
 //! `--full` (integration/e2e scope) since they require a live server.
 
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Duration;
 
 use shamir_types::types::value::QueryValue;
@@ -16,9 +17,9 @@ use shamir_query_builder::ddl;
 use shamir_query_builder::doc;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::write::insert;
-use shamir_query_types::read::{FieldId, OpSlot};
+use shamir_query_types::read::OpSlot;
 
-use shamir_client::builder::dict::LocalFieldDictionary;
+use shamir_client::builder::dict::FieldResolver;
 use shamir_client::{Client, ConnectOptions};
 
 use shamir_server::config::{
@@ -131,21 +132,26 @@ async fn provision_db_table(client: &Client, db: &str) {
 /// interner cache (explicit touch via BatchOp 61; ids come only from the
 /// server). A cold client bootstraps with the op-60 dump FIRST — the
 /// op-61 touch is fenced on the Inc the dump delivered (§B.2/§B.4).
-async fn field_dict(client: &Client, db: &str, names: &[&str]) -> LocalFieldDictionary {
+async fn field_dict(client: &Client, db: &str, names: &[&str]) -> Rc<dyn FieldResolver> {
     client
         .dump_repo(db, "main")
         .await
         .expect("interner bootstrap dump must succeed");
-    let pairs = client
-        .touch_fields(db, "main", names)
-        .await
-        .expect("field touch");
-    let mut dict = LocalFieldDictionary::new();
-    for (name, id) in pairs {
-        let id = FieldId::new(id).expect("interner issued a zero id");
-        dict.touch(&name, id).expect("dictionary touch");
+    let missing: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|name| client.resolve_field(db, "main", name).is_none())
+        .collect();
+    if !missing.is_empty() {
+        client
+            .touch_fields(db, "main", &missing)
+            .await
+            .expect("field touch");
     }
-    dict
+    let scope = client
+        .repo_scope(db, "main")
+        .expect("dump must deliver the dictionary scope and incarnation");
+    Rc::new(scope)
 }
 
 /// Boot a server + connect a single client. The closure receives an owned

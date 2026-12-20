@@ -40,7 +40,6 @@
 //! (`db_handler/tests/policy/backup_online/restore/
 //! repo_created_after_capture_is_excluded_and_not_registered_on_boot`).
 
-use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -521,7 +520,7 @@ async fn churn_scenario(guard: FlakeGuard) {
     scan.try_query(
         "churn-scan",
         Query::with_repo(REPO, TABLE)
-            .with_scope(Rc::new(scan_dict))
+            .with_scope(scan_dict)
             .select(["writer", "seq", "value"]),
     )
     .expect("restored scan build");
@@ -557,9 +556,10 @@ async fn churn_scenario(guard: FlakeGuard) {
             .expect("ghost query build"),
     );
     match tokio::time::timeout(REQUEST_TIMEOUT, restored_client.execute(DB, ghost.build())).await {
-        Ok(Err(shamir_client::ClientError::Db { message, .. })) => assert!(
-            message.contains("not found"),
-            "ghost churn repo query must fail as not-found, got: {message}"
+        Ok(Err(shamir_client::ClientError::Db { code, .. })) => assert_eq!(
+            code, "invalid_request",
+            "ghost churn repo query must be refused (the numeric wire folds the \
+             missing-repo/table classification onto invalid_request)"
         ),
         Ok(Err(other)) => {
             panic!("ghost churn repo query failed with an unexpected error kind: {other}")

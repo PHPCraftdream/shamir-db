@@ -168,19 +168,20 @@ async fn stream_cursor_paginates_all_rows_in_order() {
     // 7 rows / page_size 2 -> 4 pages (2,2,2,1).
     let dict = seed_rows(&client, 7).await;
 
+    let scope = crate::util::scope_table(&client, "prod", "main");
     let query = Query::from("items")
         .with_scope(dict.clone())
         .order_by_asc("qty")
         .build()
         .expect("query build");
-    let stream = client.stream_cursor("prod", query, 2, Vec::new());
+    let stream = client.stream_cursor("prod", query, 2, vec![scope]);
     let results: Vec<_> = stream.collect().await;
 
     assert_eq!(results.len(), 7, "must yield exactly the seeded row count");
     for (i, r) in results.iter().enumerate() {
         let rec = r.as_ref().unwrap_or_else(|e| panic!("row {i}: {e}"));
         assert_eq!(
-            rec.get_value_i64("qty"),
+            crate::util::row_i64(rec, dict.as_ref(), "qty"),
             Some(i as i64),
             "row {i} out of order"
         );
@@ -210,7 +211,8 @@ async fn stream_cursor_surfaces_asof_rejection_as_db_error() {
         .expect("query build");
     query.temporal = Temporal::AsOf { at: At::Version(1) };
 
-    let mut stream = client.stream_cursor("prod", query, 2, Vec::new());
+    let scope = crate::util::scope_table(&client, "prod", "main");
+    let mut stream = client.stream_cursor("prod", query, 2, vec![scope]);
     let first = stream
         .next()
         .await
@@ -241,6 +243,7 @@ async fn stream_cursor_empty_result_set_yields_no_items() {
 
     let dict = seed_rows(&client, 3).await;
 
+    let scope = crate::util::scope_table(&client, "prod", "main");
     let query = Query::from("items")
         .with_scope(dict.clone())
         .where_gt("qty", 1000_i64)
@@ -248,7 +251,7 @@ async fn stream_cursor_empty_result_set_yields_no_items() {
         .build()
         .expect("query build");
 
-    let stream = client.stream_cursor("prod", query, 2, Vec::new());
+    let stream = client.stream_cursor("prod", query, 2, vec![scope]);
     let results: Vec<_> = stream.collect().await;
     assert!(
         results.is_empty(),

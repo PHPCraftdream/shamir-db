@@ -1,12 +1,12 @@
 //! Client-side field dictionary for the field-id wire: mirrors the repo's
-//! published field ids into a `LocalFieldDictionary` so textual field
-//! spellings lower to the numeric ids the engine expects.
+//! published field ids into a repo-identified scope so textual field
+//! spellings lower to the numeric ids the engine expects and the batch
+//! auto-attaches that repo's `[repo, Inc]` scope table (FK1 §B.6).
 
 use std::rc::Rc;
 
-use shamir_client::builder::dict::{FieldResolver, LocalFieldDictionary};
+use shamir_client::builder::dict::FieldResolver;
 use shamir_client::Client;
-use shamir_query_types::read::FieldId;
 
 pub async fn field_dict(
     client: &Client,
@@ -15,19 +15,64 @@ pub async fn field_dict(
     names: &[&str],
 ) -> Rc<dyn FieldResolver> {
     // Cold bootstrap: op-60 dump first delivers the Inc the op-61 touch is
-    // fenced on (field-id-wire §B.2/§B.4).
+    // fenced on (field-id-wire §B.2).
     client
         .dump_repo(db, repo)
         .await
         .expect("interner bootstrap dump must succeed");
-    let mappings = client
-        .touch_fields(db, repo, names)
-        .await
-        .expect("interner touch must succeed");
-    let mut dict = LocalFieldDictionary::new();
-    for (name, raw) in mappings {
-        let id = FieldId::new(raw).expect("interner issued a zero id");
-        dict.touch(&name, id).expect("dictionary touch");
+    let missing: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|name| client.resolve_field(db, repo, name).is_none())
+        .collect();
+    if !missing.is_empty() {
+        client
+            .touch_fields(db, repo, &missing)
+            .await
+            .expect("interner touch must succeed");
     }
-    Rc::new(dict)
+    let scope = client
+        .repo_scope(db, repo)
+        .expect("dump must deliver the dictionary scope and incarnation");
+    Rc::new(scope)
+}
+
+/// The live `[repo, Inc]` scope table for `(db, repo)` from the client's
+/// cached repository dictionary (FK1 §B.6) — the mandatory cursor scope
+/// fence.
+pub fn scope_table(client: &Client, db: &str, repo: &str) -> shamir_query_types::read::ScopeTable {
+    let (incarnation, _) = client
+        .repo_dictionary(db, repo)
+        .expect("dictionary delivered for repo");
+    shamir_query_types::read::ScopeTable {
+        repo: repo.to_string(),
+        incarnation: incarnation.to_vec(),
+    }
+}
+
+/// Read a named integer field from a cursor-page row. Cursor pages carry the
+/// numeric id-keyed tag-22 row (`QueryRecord::Full`), which the client cursor
+/// stream does not de-intern; resolve the spelling through the repo scope
+/// dictionary to the exact field id.
+pub fn row_i64(
+    record: &shamir_query_types::read::QueryRecord,
+    dict: &dyn FieldResolver,
+    field: &str,
+) -> Option<i64> {
+    match record {
+        shamir_query_types::read::QueryRecord::Direct(value) => {
+            value.get(field).and_then(|v| v.as_i64())
+        }
+        shamir_query_types::read::QueryRecord::Full(
+            shamir_query_types::write::DVal::Map(fields),
+            _,
+        ) => {
+            let id = dict.field(field).ok()?;
+            match fields.get(&id)? {
+                shamir_query_types::write::DVal::Int(value) => Some(*value),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }

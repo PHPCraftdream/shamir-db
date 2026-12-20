@@ -299,12 +299,29 @@ async fn mvp_full_pipeline_ws_native_tls_scram_batch_query() {
     // the read sees the insert from the same stage when we have only one
     // table involved — but to be deterministic we issue them in two
     // separate batches as well). -----
+    // A dictionary client against the same WS listener registers the
+    // spellings and yields the repo scope for the builder and the row check.
+    let dict_client = shamir_client::Client::connect_ws(shamir_client::ConnectOptions {
+        addr: server_addr,
+        server_name: "localhost".to_string(),
+        username: "admin".to_string(),
+        password: Zeroizing::new(password.clone()),
+        accept_new_host: true,
+        trusted_pin: None,
+        connect_timeout: None,
+        handshake_timeout: None,
+        request_timeout: None,
+    })
+    .await
+    .expect("dictionary client connect over WS");
+    let dict = crate::common::repo_field_dict(&dict_client, "default", "main", &["id", "n"]).await;
     let mut ins_batch = shamir_query_builder::batch::Batch::new();
     ins_batch.id(2);
     ins_batch
         .try_upsert(
             "ins",
             shamir_query_builder::write::upsert("ws_items")
+                .scoped(dict.clone())
                 .key(shamir_query_builder::doc! { "id" => "a" })
                 .value(shamir_query_builder::doc! { "id" => "a", "n" => 7 }),
         )
@@ -368,11 +385,18 @@ async fn mvp_full_pipeline_ws_native_tls_scram_batch_query() {
         DbResponse::Batch { response } => {
             let rd = response.results.get(&OpSlot(0)).expect("rd alias");
             assert_eq!(rd.records.len(), 1, "exactly one record");
-            assert_eq!(rd.records[0].get_value_str("id"), Some("a"));
-            assert_eq!(rd.records[0].get_value_i64("n"), Some(7));
+            assert_eq!(
+                crate::common::record_str(&rd.records[0], dict.as_ref(), "id"),
+                Some("a")
+            );
+            assert_eq!(
+                crate::common::record_i64(&rd.records[0], dict.as_ref(), "n"),
+                Some(7)
+            );
         }
         other => panic!("expected Batch, got {:?}", other),
     }
+    dict_client.close().await;
 
     // Graceful close.
     let _ = ws.close(None).await;

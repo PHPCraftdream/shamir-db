@@ -11,7 +11,7 @@ use zeroize::Zeroizing;
 
 use shamir_client::builder::batch::Batch;
 use shamir_client::builder::ddl;
-use shamir_client::builder::dict::LocalFieldDictionary;
+use shamir_client::builder::dict::FieldResolver;
 use shamir_client::builder::doc;
 use shamir_client::builder::write::upsert;
 use shamir_client::builder::Query;
@@ -19,7 +19,7 @@ use shamir_client::{
     BatchRequest, BatchResponse, BrowserResumeOptions, BrowserWsOptions, Client, ConnectOptions,
     ResumeOptions, WssTrust,
 };
-use shamir_query_types::read::{FieldId, OpSlot};
+use shamir_query_types::read::OpSlot;
 
 use shamir_server::config::{
     Config, KdfConfig, ListenerConfig, ListenerKind, LoggingConfig, ProfileKind, SecurityConfig,
@@ -304,9 +304,12 @@ pub async fn exercise(client: &Client, db: &str) {
         )
         .unwrap();
     batch
-        .try_query("rd", Query::from("items"))
+        .try_query("rd", Query::from("items").with_scope(dict.clone()))
         .expect("query build");
-    let resp = client.execute(db, batch.build()).await.expect("rw");
+    let resp = client
+        .execute_with_touch(db, batch.build())
+        .await
+        .expect("rw");
     let rd = resp.results.get(&OpSlot(1)).expect("rd result");
     assert_eq!(rd.records.len(), 1);
     assert_eq!(rd.records[0].get_value_str("sku"), Some("X1"));
@@ -392,13 +395,13 @@ pub async fn roundtrip_batch(client: &Client, db: &str) -> BatchRequest {
         .try_upsert(
             "up",
             upsert("items")
-                .scoped(dict)
+                .scoped(dict.clone())
                 .key(doc! { "k" => "e2e" })
                 .value(doc! { "k" => "e2e", "marker" => "numeric-roundtrip", "n" => 7 }),
         )
         .expect("upsert op builds");
     batch
-        .try_query("rd", Query::from("items"))
+        .try_query("rd", Query::from("items").with_scope(dict))
         .expect("query build");
     batch.build()
 }
@@ -465,7 +468,7 @@ pub async fn repo_field_dict(
     db: &str,
     repo: &str,
     names: &[&str],
-) -> Rc<LocalFieldDictionary> {
+) -> Rc<dyn FieldResolver> {
     client
         .dump_repo(db, repo)
         .await
@@ -481,13 +484,14 @@ pub async fn repo_field_dict(
             .await
             .expect("interner touch must register the novel names");
     }
-    let mut dict = LocalFieldDictionary::new();
     for name in names {
-        let raw = client
-            .resolve_field(db, repo, name)
-            .unwrap_or_else(|| panic!("field {name:?} missing from the {db}.{repo} dictionary"));
-        let id = FieldId::new(raw).expect("interner issued a zero id");
-        dict.touch(name, id).expect("dictionary touch failed");
+        assert!(
+            client.resolve_field(db, repo, name).is_some(),
+            "field {name:?} missing from the {db}.{repo} dictionary"
+        );
     }
-    Rc::new(dict)
+    let scope = client
+        .repo_scope(db, repo)
+        .expect("dump must deliver the dictionary scope and incarnation");
+    Rc::new(scope)
 }

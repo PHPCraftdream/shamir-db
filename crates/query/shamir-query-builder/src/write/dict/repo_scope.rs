@@ -153,6 +153,10 @@ impl FieldResolver for RepoDictionaryScope {
     fn field(&self, name: &str) -> Result<FieldId, DictError> {
         self.dict.field(name)
     }
+
+    fn scope_tables(&self) -> Vec<ScopeTable> {
+        RepoDictionaryScope::scope_tables(self)
+    }
 }
 
 /// FK1-D §2: lower once; on [`DictError::UnknownField`] collect the missing

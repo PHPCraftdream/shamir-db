@@ -272,12 +272,18 @@ fn create_table_req(name: &str) -> DbRequest {
     }
 }
 
-fn write_req(table: &str, sku: &str, qty: i64) -> DbRequest {
+fn write_req(
+    table: &str,
+    sku: &str,
+    qty: i64,
+    dict: &std::rc::Rc<dyn shamir_query_builder::dict::FieldResolver>,
+) -> DbRequest {
     let mut b = shamir_query_builder::batch::Batch::new();
     b.id(2);
     b.try_upsert(
         "ins",
         shamir_query_builder::write::upsert(table)
+            .scoped(dict.clone())
             .key(shamir_query_builder::doc! { "sku" => sku })
             .value(shamir_query_builder::doc! { "sku" => sku, "qty" => qty }),
     )
@@ -331,7 +337,30 @@ async fn data_written_via_wire_survives_restart() {
             other => panic!("create_table failed: {:?}", other),
         }
 
-        let written = roundtrip(&write_req("widgets", "X1", 42), sid, 2, &mut w, &mut r).await;
+        let dict_client = shamir_client::Client::connect(shamir_client::ConnectOptions {
+            addr,
+            server_name: "localhost".to_string(),
+            username: "admin".to_string(),
+            password: Zeroizing::new(password.to_vec()),
+            accept_new_host: true,
+            trusted_pin: None,
+            connect_timeout: None,
+            handshake_timeout: None,
+            request_timeout: None,
+        })
+        .await
+        .expect("dictionary client connect");
+        let dict =
+            crate::common::repo_field_dict(&dict_client, "default", "main", &["sku", "qty"]).await;
+
+        let written = roundtrip(
+            &write_req("widgets", "X1", 42, &dict),
+            sid,
+            2,
+            &mut w,
+            &mut r,
+        )
+        .await;
         match &written {
             DbResponse::Batch { response } => {
                 assert!(response.results.contains_key(&OpSlot(0)));
@@ -345,11 +374,18 @@ async fn data_written_via_wire_survives_restart() {
             DbResponse::Batch { response } => {
                 let rd = response.results.get(&OpSlot(0)).expect("rd alias");
                 assert_eq!(rd.records.len(), 1);
-                assert_eq!(rd.records[0].get_value_str("sku"), Some("X1"));
-                assert_eq!(rd.records[0].get_value_i64("qty"), Some(42));
+                assert_eq!(
+                    crate::common::record_str(&rd.records[0], dict.as_ref(), "sku"),
+                    Some("X1")
+                );
+                assert_eq!(
+                    crate::common::record_i64(&rd.records[0], dict.as_ref(), "qty"),
+                    Some(42)
+                );
             }
             other => panic!("read failed inside boot #1: {:?}", other),
         }
+        dict_client.close().await;
 
         let _ = w.shutdown().await;
         let mut tmp = [0u8; 1];
@@ -367,6 +403,21 @@ async fn data_written_via_wire_survives_restart() {
     assert_eq!(addr.port(), port, "second boot must reuse the same port");
 
     let (mut r, mut w, sid) = login(addr, password).await;
+    let dict_client = shamir_client::Client::connect(shamir_client::ConnectOptions {
+        addr,
+        server_name: "localhost".to_string(),
+        username: "admin".to_string(),
+        password: Zeroizing::new(password.to_vec()),
+        accept_new_host: true,
+        trusted_pin: None,
+        connect_timeout: None,
+        handshake_timeout: None,
+        request_timeout: None,
+    })
+    .await
+    .expect("post-restart dictionary client connect");
+    let dict =
+        crate::common::repo_field_dict(&dict_client, "default", "main", &["sku", "qty"]).await;
     let read = roundtrip(&read_req("widgets"), sid, 1, &mut w, &mut r).await;
     match &read {
         DbResponse::Batch { response } => {
@@ -381,12 +432,12 @@ async fn data_written_via_wire_survives_restart() {
                 rd.records.len()
             );
             assert_eq!(
-                rd.records[0].get_value_str("sku"),
+                crate::common::record_str(&rd.records[0], dict.as_ref(), "sku"),
                 Some("X1"),
                 "sku must match what was written in boot #1"
             );
             assert_eq!(
-                rd.records[0].get_value_i64("qty"),
+                crate::common::record_i64(&rd.records[0], dict.as_ref(), "qty"),
                 Some(42),
                 "qty must match what was written in boot #1"
             );
@@ -398,6 +449,7 @@ async fn data_written_via_wire_survives_restart() {
         other => panic!("expected Batch on second boot read, got {:?}", other),
     }
 
+    dict_client.close().await;
     let _ = w.shutdown().await;
     let mut tmp = [0u8; 1];
     let _ = r.read(&mut tmp).await;

@@ -46,12 +46,14 @@ async fn quickstart_kv_in_default_store() {
     assert!(resp.results.contains_key(&OpSlot(0)), "create_table ok");
 
     // Step 4a — PUT.
+    let dict = common::repo_field_dict(&client, "default", "main", &["id", "name", "score"]).await;
     let mut put_b = shamir_query_builder::batch::Batch::new();
     put_b.id(2);
     put_b
         .try_upsert(
             "p",
             shamir_query_builder::write::upsert("kv")
+                .scoped(dict.clone())
                 .key(shamir_query_builder::doc! { "id" => "user:42" })
                 .value(shamir_query_builder::doc! {
                     "id" => "user:42",
@@ -64,17 +66,19 @@ async fn quickstart_kv_in_default_store() {
 
     // Step 4b — GET by key.
     let mut get_b = shamir_query_builder::batch::Batch::new();
-    let dict = common::repo_field_dict(&client, "default", "main", &["id", "name", "score"]).await;
     get_b.id(3);
-    get_b.query(
-        "g",
-        shamir_query_builder::Query::from("kv")
-            .with_scope(dict.clone())
-            .where_eq("id", "user:42")
-            .build()
-            .expect("query build"),
-    );
-    let resp = client.execute("default", get_b.build()).await.expect("get");
+    get_b
+        .try_query(
+            "g",
+            shamir_query_builder::Query::from("kv")
+                .with_scope(dict.clone())
+                .where_eq("id", "user:42"),
+        )
+        .expect("query build");
+    let resp = client
+        .execute_with_touch("default", get_b.build())
+        .await
+        .expect("get");
     let rows = &resp.results[&OpSlot(0)].records;
     assert_eq!(rows.len(), 1, "one row for user:42");
     assert_eq!(rows[0].get_value_str("name"), Some("Alice"));
