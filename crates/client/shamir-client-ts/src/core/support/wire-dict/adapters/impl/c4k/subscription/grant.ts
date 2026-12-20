@@ -61,7 +61,7 @@ function readU64Field(reader: StrictReader, what: string): bigint {
 export interface GrantWireFault {
   readonly code: number;
   readonly repo?: bigint;
-  readonly path?: bigint[];
+  readonly path?: readonly (number | bigint)[];
   readonly opTrace?: bigint[];
   readonly rowIndex?: bigint;
   readonly column?: bigint;
@@ -172,7 +172,10 @@ export function writeWireFault(writer: WireWriter, fault: GrantWireFault, depth:
     if (!Array.isArray(fault.path) || fault.path.length === 0) {
       throw new TypeError('fault path must not be empty');
     }
-    if (fault.path.some((segment) => typeof segment !== 'bigint' || segment <= 0n)) {
+    if (fault.path.some((segment) => {
+      if (typeof segment === 'bigint') return segment <= 0n;
+      return typeof segment !== 'number' || !Number.isSafeInteger(segment) || segment <= 0;
+    })) {
       throw new TypeError('WireFault path field id must be nonzero');
     }
     if (fault.repo === undefined) throw new TypeError('fault path requires repo scope');

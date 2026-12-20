@@ -39,8 +39,8 @@
  */
 
 import { WireStrictError } from '../primitives/errors.js';
-import { type RootStructField, readTerminalValue, writeTerminalValue } from './common.js';
-import { type StrictReader, readExternalEnum, SLICE_DEPTH_BUDGET, type ExternalEnumVariant } from '../primitives/reader.js';
+import { type RootStructField, normalizeInt, readTerminalValue, writeTerminalValue } from './common.js';
+import { type StrictReader, type WireKey, type WireValue, readExternalEnum, MAX_SKIP_DEPTH, SLICE_DEPTH_BUDGET, type ExternalEnumVariant } from '../primitives/reader.js';
 import { type WireWriter } from '../primitives/writer.js';
 import {
   type SliceCodec,
@@ -235,14 +235,114 @@ function writeConflictTargets(writer: WireWriter, field: RootStructField, raw: u
   }
 }
 
+/**
+ * Round numeric-fktsraw (task #2342 residual): Rust `QueryResult.value` is
+ * `Option<QueryResultValue>` — a RAW `rmpv::Value` parsed by
+ * `RawQueryResultValueVisitor` (`read/core/results/query_result.rs` 419-424,
+ * `raw_value.rs`), NOT a string-keyed `QueryValue`. The generated nested row
+ * still spells `QueryValue`; the numeric override lives here.
+ * - read: the generic `WireValue` tree with integer map keys preserved;
+ *   a signed-integer map-key marker is the `decode` class (`raw_value.rs`
+ *   `in_key` / `reject_signed_marker`: "map keys must use unsigned integer
+ *   MessagePack markers"), while value positions keep signed integers.
+ * - write: `writer.writeValue`, the exact raw tree.
+ */
+function isSignedIntegerMarker(marker: number): boolean {
+  return marker >= 0xe0 || marker === 0xd0 || marker === 0xd1 || marker === 0xd2 || marker === 0xd3;
+}
+
+function isMapMarkerByte(marker: number): boolean {
+  return (marker >= 0x80 && marker <= 0x8f) || marker === 0xde || marker === 0xdf;
+}
+
+function isArrayMarkerByte(marker: number): boolean {
+  return (marker >= 0x90 && marker <= 0x9f) || marker === 0xdc || marker === 0xdd;
+}
+
+/** Read one generic map key under the raw QueryResultValue key rule:
+ * unsigned integers, strings and BINs only; signed-integer markers refused. */
+function readRawKeyStrict(reader: StrictReader): WireKey {
+  const marker = reader.peekByte();
+  if (marker === undefined) {
+    throw new WireStrictError('decode', 'MessagePack input ended early');
+  }
+  if (marker <= 0x7f || marker === 0xcc || marker === 0xcd || marker === 0xce || marker === 0xcf) {
+    return normalizeInt(reader.readI64());
+  }
+  if (isSignedIntegerMarker(marker)) {
+    throw new WireStrictError('decode', 'map keys must use unsigned integer MessagePack markers');
+  }
+  if ((marker >= 0xa0 && marker <= 0xbf) || marker === 0xd9 || marker === 0xda || marker === 0xdb) {
+    return reader.readStr();
+  }
+  if (marker === 0xc4 || marker === 0xc5 || marker === 0xc6) {
+    return reader.readBin();
+  }
+  throw new WireStrictError('decode', 'unsupported MessagePack map key marker');
+}
+
+function readRawWireValue(reader: StrictReader, depth: number, inKey: boolean): WireValue {
+  const marker = reader.peekByte();
+  if (marker === undefined) {
+    throw new WireStrictError('decode', 'MessagePack input ended early');
+  }
+  if (marker === 0xc1) {
+    throw new WireStrictError('decode', 'reserved MessagePack marker 0xc1');
+  }
+  if (marker <= 0x7f || isSignedIntegerMarker(marker) || marker === 0xcc || marker === 0xcd || marker === 0xce || marker === 0xcf) {
+    if (inKey && isSignedIntegerMarker(marker)) {
+      throw new WireStrictError('decode', 'map keys must use unsigned integer MessagePack markers');
+    }
+    return normalizeInt(reader.readI64());
+  }
+  if (isMapMarkerByte(marker)) {
+    if (depth > MAX_SKIP_DEPTH) {
+      throw new WireStrictError('decode', 'generic value: nested depth budget exceeded');
+    }
+    const count = reader.readMapHeader();
+    const entries: { readonly key: WireKey; readonly value: WireValue }[] = [];
+    for (let i = 0; i < count; i += 1) {
+      const key = readRawKeyStrict(reader);
+      const value = readRawWireValue(reader, depth + 1, false);
+      entries.push({ key, value });
+    }
+    return { entries };
+  }
+  if (isArrayMarkerByte(marker)) {
+    if (depth > MAX_SKIP_DEPTH) {
+      throw new WireStrictError('decode', 'generic value: nested depth budget exceeded');
+    }
+    const count = reader.readArrayHeader();
+    const items: WireValue[] = [];
+    for (let i = 0; i < count; i += 1) {
+      items.push(readRawWireValue(reader, depth + 1, inKey));
+    }
+    return items;
+  }
+  return reader.readValue(depth);
+}
+
+function readQueryResultValue(reader: StrictReader): unknown {
+  return readRawWireValue(reader, 1, false);
+}
+
+function writeQueryResultValue(writer: WireWriter, raw: unknown): void {
+  writer.writeValue(raw as WireValue);
+}
+
+const QUERY_RESULT_READERS: Readonly<Record<string, StructMemberReadOverride>> = { value: readQueryResultValue };
+const QUERY_RESULT_WRITERS: Readonly<Record<string, StructMemberWriteOverride>> = { value: writeQueryResultValue };
+
 const INSERT_CONFLICT_READERS: Readonly<Record<string, StructMemberReadOverride>> = { target: readConflictTargets };
 const INSERT_CONFLICT_WRITERS: Readonly<Record<string, StructMemberWriteOverride>> = { target: writeConflictTargets };
 
 function structMemberOverrides(type: string): Readonly<Record<string, StructMemberReadOverride>> | undefined {
-  return type === 'InsertConflict' ? INSERT_CONFLICT_READERS : undefined;
+  if (type === 'InsertConflict') return INSERT_CONFLICT_READERS;
+  return type === 'QueryResult' ? QUERY_RESULT_READERS : undefined;
 }
 function structMemberWriters(type: string): Readonly<Record<string, StructMemberWriteOverride>> | undefined {
-  return type === 'InsertConflict' ? INSERT_CONFLICT_WRITERS : undefined;
+  if (type === 'InsertConflict') return INSERT_CONFLICT_WRITERS;
+  return type === 'QueryResult' ? QUERY_RESULT_WRITERS : undefined;
 }
 
 /** `AggregateField::Field` payload: the numeric `u64-array` IdPath grammar. */

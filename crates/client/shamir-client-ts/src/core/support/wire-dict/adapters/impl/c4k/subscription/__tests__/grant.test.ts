@@ -8,11 +8,15 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import { StrictReader } from '../../../../../primitives/reader.js';
+import { WireWriter } from '../../../../../primitives/writer.js';
 import {
   UNSUBSCRIBE_GRANT_TAG,
   decodeGrant,
   encodeGrant,
   namedGrantFromValue,
+  readWireFault,
+  writeWireFault,
 } from '../grant.js';
 
 const hex = (s: string): Uint8Array =>
@@ -174,5 +178,25 @@ describe('named legacy grant projection (namedGrantFromValue)', () => {
     expect(namedGrantFromValue(null)).toBeUndefined();
     expect(namedGrantFromValue(new Uint8Array([1]))).toBeUndefined();
     expect(namedGrantFromValue('users')).toBeUndefined();
+  });
+});
+
+describe('WireFault writer path segments', () => {
+  it('accepts number field-id segments like the other unsigned writers and keeps the Rust rules', () => {
+    // WireFault {0: 7, 2: 3, 3: [5, 200]}:
+    // 83 | 00 07 | 02 03 | 03 92 05 cc c8 = 11 bytes (uint8 200 = cc c8).
+    const writer = new WireWriter();
+    writeWireFault(writer, { code: 7, repo: 3n, path: [5, 200] }, 0);
+    const bytes = writer.finish();
+    expect(Array.from(bytes).map((byte) => byte.toString(16).padStart(2, '0')).join('')).toBe('8300070203039205ccc8');
+    const reader = new StrictReader(bytes);
+    expect(readWireFault(reader, 0)).toEqual({ code: 7, repo: 3n, path: [5n, 200n] });
+    reader.finish();
+    // Rust rules stay: IdPath is nonempty and every FieldId is nonzero
+    // (field_path.rs 65, 120-121); non-integers are refused too.
+    expect(() => writeWireFault(new WireWriter(), { code: 7, repo: 3n, path: [] }, 0)).toThrow(TypeError);
+    expect(() => writeWireFault(new WireWriter(), { code: 7, repo: 3n, path: [0] }, 0)).toThrow(TypeError);
+    expect(() => writeWireFault(new WireWriter(), { code: 7, repo: 3n, path: [-1] }, 0)).toThrow(TypeError);
+    expect(() => writeWireFault(new WireWriter(), { code: 7, repo: 3n, path: [1.5] }, 0)).toThrow(TypeError);
   });
 });
