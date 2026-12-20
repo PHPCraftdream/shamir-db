@@ -171,13 +171,16 @@ fn expect_dump_receipt(
 }
 
 /// Apply a dump receipt to the per-`(db, repo)` [`FieldMap`]
-/// (field-id-wire §B.2–§B.3): validate the requested interval, merge,
-/// advance the completeness watermark `W` to the receipt's value.
+/// (field-id-wire §B.2–§B.3): validate the requested interval and its
+/// coverage up to `W`, merge, advance the completeness watermark `W` to the
+/// receipt's value.
 ///
 /// For a delta refresh (`since` requested) the reply must not regress below
 /// the requested base and every entry must lie inside the requested
-/// interval; sparse entries above holes never lower `W` (a monotonic
-/// CAS-max in `set_complete_epoch`).
+/// interval; sparse entries above a hole never lower `W` (a monotonic
+/// CAS-max in `set_complete_epoch`). The delivered ids must cover every id
+/// in `(since, W]` (or `(0, W]` for a full dump): a reply claiming a
+/// watermark beyond its delivered entries is refused whole before any merge.
 fn apply_dump_to_field_map(
     fm: &crate::interner_cache::FieldMap,
     receipt: &DictionaryDumpReceipt,
@@ -199,11 +202,82 @@ fn apply_dump_to_field_map(
         }
     }
     validate_bijection(fm, &receipt.entries)?;
+    validate_interval_coverage(since.unwrap_or(0), receipt.watermark, &receipt.entries)?;
     for (id, name) in &receipt.entries {
         fm.insert_entry(name, *id);
     }
     fm.set_complete_epoch(receipt.watermark);
     Ok(())
+}
+
+/// §B.3 interval coverage: a dump/refresh claiming completeness watermark `W`
+/// must deliver every id in `(base, W]` — `base` is the requested `since` for
+/// a delta refresh and 0 for a full dump. Sparse entries above `W` (above a
+/// hole) are legal and do not advance `W`; any hole at or below `W` is
+/// refused before the merge so completeness never runs ahead of the
+/// delivered dictionary.
+fn validate_interval_coverage(
+    base: u64,
+    watermark: u64,
+    entries: &[(u64, String)],
+) -> Result<(), ClientError> {
+    let span = watermark.saturating_sub(base);
+    if span == 0 {
+        return Ok(());
+    }
+    let mut covered: BTreeSet<u64> = BTreeSet::new();
+    for (id, _) in entries {
+        if *id > base && *id <= watermark {
+            covered.insert(*id);
+        }
+    }
+    if covered.len() as u64 == span {
+        return Ok(());
+    }
+    // Bounded scan: each visited id is either covered (at most
+    // `entries.len()` distinct ids) or missing (at most 3 collected), so a
+    // refusal never iterates across a claimed future watermark.
+    let mut missing = Vec::new();
+    let mut cursor = base + 1;
+    for _ in 0..=entries.len() {
+        if cursor > watermark || missing.len() == 3 {
+            break;
+        }
+        if !covered.contains(&cursor) {
+            missing.push(cursor);
+        }
+        if cursor == watermark {
+            break;
+        }
+        cursor += 1;
+    }
+    Err(ClientError::Protocol(format!(
+        "interner dump: reply ids do not cover the interval ({base}, watermark {watermark}]: missing ids {missing:?}"
+    )))
+}
+
+/// Apply a validated op-61 touch reply to both caches under the cached
+/// dictionary entry's incarnation fence (§B.7): the delivered-dictionary
+/// mirror and the registry [`FieldMap`](crate::interner_cache::FieldMap) are
+/// updated in the same atomic entry step, so a replacement (dump, refresh or
+/// fresh authorization with a new Inc) that raced the roundtrip is never
+/// populated by the stale reply. On a moved fence nothing is cached and the
+/// touch is refused.
+fn apply_touched_pairs(
+    fm: &crate::interner_cache::FieldMap,
+    dictionary_cache: &crate::interner_cache::DictionaryCache,
+    db: &str,
+    repo: &str,
+    fence: [u8; 16],
+    pairs: &[(u64, String)],
+    observed_high: u64,
+) -> Result<(), ClientError> {
+    if dictionary_cache.merge_touch(db, repo, fence, pairs, observed_high, fm) {
+        return Ok(());
+    }
+    Err(ClientError::Protocol(format!(
+        "interner_touch: cached dictionary incarnation moved off fence {fence:?} during the touch; reply not cached"
+    )))
 }
 
 impl Client {
@@ -238,25 +312,26 @@ impl Client {
                     "interner_dump",
                 )?;
                 // §B.7: a dictionary-incarnation change discards both
-                // directions (and the watermark) before the fresh merge.
-                if self
-                    .dictionary_cache()
-                    .incarnation_of(&db, &repo)
-                    .is_some_and(|fence| fence != dump.incarnation)
-                {
-                    fm.clear();
-                }
-                apply_dump_to_field_map(&fm, &dump, None)?;
-                // Record the delivered Inc so later touches and delta
-                // refreshes fence on it (§B.2: the dump reply carries the
+                // directions (and the watermark) before the fresh merge;
+                // the clear, the merge and the entry replacement run in one
+                // atomic entry step so a concurrent fenced touch can neither
+                // observe the cleared map nor populate the replaced entry.
+                // Recording the delivered Inc also fences later touches and
+                // delta refreshes on it (§B.2: the dump reply carries the
                 // Inc of the dumped snapshot).
                 self.dictionary_cache().record_dump(
                     &db,
                     &repo,
                     dump.incarnation,
                     dump.watermark,
-                    &fm.entries(),
-                );
+                    &fm,
+                    |legacy, incarnation_changed| {
+                        if incarnation_changed {
+                            legacy.clear();
+                        }
+                        apply_dump_to_field_map(legacy, &dump, None)
+                    },
+                )?;
                 Ok(())
             }
         })
@@ -296,15 +371,22 @@ impl Client {
                 )));
             }
         }
-        apply_dump_to_field_map(&fm, &dump, since)?;
         self.dictionary_cache().record_dump(
             db,
             repo,
             dump.incarnation,
             dump.watermark,
-            &fm.entries(),
-        );
-        Ok(())
+            &fm,
+            |legacy, incarnation_changed| {
+                if incarnation_changed {
+                    return Err(ClientError::Protocol(format!(
+                        "interner refresh: cached dictionary incarnation moved off the reply fence {:?} during the refresh; reply not cached",
+                        dump.incarnation
+                    )));
+                }
+                apply_dump_to_field_map(legacy, &dump, since)
+            },
+        )
     }
 
     /// Register `names` against the server's interner for `(db, repo)` and
@@ -381,15 +463,19 @@ impl Client {
             .map(|(name, id)| (*id, name.clone()))
             .collect();
         validate_bijection(&fm, &pairs)?;
-        // Cache all received pairs without moving the completeness watermark.
-        for (id, name) in &pairs {
-            fm.insert_sparse_entry(name, *id);
-        }
-        fm.set_observed_epoch(touch.observed_high);
-        // Keep the delivered-dictionary mirror (`repo_scope`) in step with
-        // the touched names so the builder sees them without another dump.
-        self.dictionary_cache()
-            .merge_touch(db, repo, &pairs, touch.observed_high);
+        // Cache all received pairs without moving the completeness
+        // watermark, under the cached dictionary entry's incarnation fence:
+        // the mirror (`repo_scope`) and the registry `FieldMap` move in one
+        // atomic step so a replaced entry is never populated (§B.7).
+        apply_touched_pairs(
+            &fm,
+            self.dictionary_cache(),
+            db,
+            repo,
+            fence,
+            &pairs,
+            touch.observed_high,
+        )?;
         // Return the full input set's resolved mappings (touches + already-known).
         Ok(names
             .iter()

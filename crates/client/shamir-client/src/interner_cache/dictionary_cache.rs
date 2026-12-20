@@ -23,6 +23,19 @@ struct RepoEntry {
     map: Arc<FieldMap>,
 }
 
+/// Build the delivered-dictionary mirror for a recorded dump/refresh: the
+/// receipt's entries at completeness watermark `watermark`, populated.
+fn snapshot_map(watermark: u64, entries: &[(u64, String)]) -> FieldMap {
+    let map = FieldMap::new();
+    for (id, name) in entries {
+        map.insert_entry(name, *id);
+    }
+    map.set_complete_epoch(watermark);
+    map.set_observed_epoch(watermark);
+    map.mark_populated();
+    map
+}
+
 /// Lock-free registry of dictionaries delivered at authorization, keyed
 /// `(database, repo)`.
 ///
@@ -107,31 +120,59 @@ impl DictionaryCache {
     }
 
     /// Record a dump/refresh receipt (control op 60, reply record 21
-    /// kind 60) for `(database, repo)`: the delivered incarnation and its
-    /// complete name↔id mirror replace any previous entry wholesale. This
-    /// is how a cold client (no auth-delivered snapshot) learns the Inc it
-    /// must fence subsequent touches and delta refreshes on (field-id-wire
-    /// §B.2: the dump reply carries the Inc of the dumped snapshot).
+    /// kind 60) for `(database, repo)` under the entry's own atomic step:
+    /// `apply` merges the receipt into the legacy [`FieldMap`] (receiving
+    /// whether the recorded incarnation changed, so a new Inc discards the
+    /// old map first), then the delivered incarnation and its complete
+    /// name↔id mirror replace any previous entry wholesale. Running the
+    /// legacy merge and the replacement together keeps a concurrent fenced
+    /// `merge_touch` from observing a cleared map or populating the
+    /// replaced entry (§B.7); on an `apply` error nothing is replaced.
     ///
-    /// `entries` is the full merged mirror (including sparse entries above
-    /// holes); `watermark` is the receipt's contiguous prefix `W`.
-    pub fn record_dump(
+    /// `watermark` is the receipt's contiguous prefix `W`.
+    pub fn record_dump<F>(
         &self,
         database: &str,
         repo: &str,
         incarnation: [u8; 16],
         watermark: u64,
-        entries: &[(u64, String)],
-    ) {
-        let map = Arc::new(FieldMap::new());
-        for (id, name) in entries {
-            map.insert_entry(name, *id);
-        }
-        map.set_complete_epoch(watermark);
-        map.set_observed_epoch(watermark);
-        map.mark_populated();
+        legacy: &FieldMap,
+        apply: F,
+    ) -> Result<(), ClientError>
+    where
+        F: FnOnce(&FieldMap, bool) -> Result<(), ClientError>,
+    {
         let key = self.key(database, repo);
-        let entry = RepoEntry { incarnation, map };
+        let mut apply = Some(apply);
+        let mut error: Option<ClientError> = None;
+        let updated = self
+            .entries
+            .update_sync(&key, |_, slot: &mut RepoEntry| {
+                let apply = apply.take().expect("updater runs at most once");
+                let incarnation_changed = slot.incarnation != incarnation;
+                if let Err(err) = apply(legacy, incarnation_changed) {
+                    error = Some(err);
+                    return false;
+                }
+                slot.incarnation = incarnation;
+                slot.map = Arc::new(snapshot_map(watermark, &legacy.entries()));
+                true
+            })
+            .unwrap_or(false);
+        if let Some(err) = error {
+            return Err(err);
+        }
+        if updated {
+            return Ok(());
+        }
+        // No entry existed (cold dump): apply to the legacy map and insert
+        // the fresh snapshot, replacing any racing insert unconditionally.
+        let apply = apply.take().expect("absent entry skips the updater");
+        apply(legacy, false)?;
+        let entry = RepoEntry {
+            incarnation,
+            map: Arc::new(snapshot_map(watermark, &legacy.entries())),
+        };
         if let Err((_occupied_key, entry)) = self.entries.insert_sync(key.clone(), entry) {
             let _ = self
                 .entries
@@ -139,29 +180,46 @@ impl DictionaryCache {
                     *slot = entry;
                 });
         }
+        Ok(())
     }
 
     /// Merge sparse op-61 touch mappings into the cached dictionary for
     /// `(database, repo)` without moving the completeness watermark: the
     /// mirror behind `Client::repo_scope` must see touched names immediately,
-    /// or lowering would miss them until the next full dump. A no-op when no
-    /// dictionary was recorded for the repo (touch is refused earlier then).
+    /// or lowering would miss them until the next full dump.
+    ///
+    /// Fenced on `fence` under the entry's own atomic update: the check,
+    /// the mirror merge and the `legacy` [`FieldMap`] merge are one step,
+    /// so a concurrent `record_dump`/`apply_snapshots` that replaced the
+    /// entry (new incarnation) is never populated by a stale touch reply
+    /// (§B.7). Returns `true` only when the fence matched and both maps
+    /// were updated; otherwise nothing is applied.
     pub fn merge_touch(
         &self,
         database: &str,
         repo: &str,
+        fence: [u8; 16],
         entries: &[(u64, String)],
         observed_high: u64,
-    ) {
+        legacy: &FieldMap,
+    ) -> bool {
         let key = self.key(database, repo);
-        let _ = self
-            .entries
-            .update_sync(&key, move |_, slot: &mut RepoEntry| {
+        self.entries
+            .update_sync(&key, |_, slot: &mut RepoEntry| {
+                if slot.incarnation != fence {
+                    return false;
+                }
                 for (id, name) in entries {
                     slot.map.insert_sparse_entry(name, *id);
                 }
                 slot.map.set_observed_epoch(observed_high);
-            });
+                for (id, name) in entries {
+                    legacy.insert_sparse_entry(name, *id);
+                }
+                legacy.set_observed_epoch(observed_high);
+                true
+            })
+            .unwrap_or(false)
     }
 
     fn key(&self, database: &str, repo: &str) -> (String, String) {
