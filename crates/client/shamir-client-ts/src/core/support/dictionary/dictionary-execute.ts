@@ -26,7 +26,7 @@ import type { DictionarySnapshot } from './dictionary-cache.js';
 import { deinternRecords } from './dictionary-records.js';
 import type { BatchResponse, QueryResult } from '../../types/write/batch.js';
 import type { WireValue } from '../../types/write/write.js';
-import type { BridgeContext } from '../wire-dict/adapters/impl/c4d/bridge/lower-schema.js';
+import type { BridgeContext, BridgeDictionary } from '../wire-dict/adapters/impl/c4d/bridge/lower-schema.js';
 
 /** One `execute` round-trip over a batch (the session layer's send). */
 export type ExecuteBatch = (db: string, batch: object) => Promise<BatchResponse>;
@@ -231,9 +231,13 @@ function hasExecutableOperandKey(obj: Record<string, unknown>): boolean {
   return ['$fn', '$param', '$query', '$cond', '$expr'].some((key) => key in obj);
 }
 
-/** Extract the repo string from a table-ref wire value (bare = "main"). */
+/** The repo string from a table-ref wire value (bare string = "main"). */
 function tableRefToRepo(tableRef: unknown): string {
   if (Array.isArray(tableRef) && tableRef.length >= 1) return String(tableRef[0]);
+  if (typeof tableRef === 'object' && tableRef !== null && !Array.isArray(tableRef)) {
+    const repo = (tableRef as Record<string, unknown>)['repo'];
+    if (typeof repo === 'string') return repo;
+  }
   return 'main';
 }
 
@@ -252,10 +256,69 @@ function extractRepoOf(entry: Record<string, unknown>): string | undefined {
   return undefined;
 }
 
-/** Every repo referenced by any data op of the batch (read + write). */
-function collectRepos(queries: Record<string, Record<string, unknown>>): Set<string> {
-  const repos = new Set<string>();
+/** A plain record: an object that is neither an array nor a binary buffer. */
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) && !(value instanceof Uint8Array);
+}
+
+/**
+ * The `queries` map of the NESTED body one entry carries, or `undefined`:
+ * a SubBatchOp builder form carries `{batch: {id, queries}}` and a
+ * ForEachOp builder form carries `{over, bind_row, for_each: {id, queries}}`
+ * — the entry's `for_each` VALUE IS the nested body (field-id-wire.md §A:
+ * nested bodies are their own bodies but inherit the outermost scope
+ * table).
+ */
+function nestedQueriesOf(
+  entry: Record<string, unknown>,
+): Record<string, Record<string, unknown>> | undefined {
+  const batch = entry['batch'];
+  if (isPlainRecord(batch)) {
+    const queries = batch['queries'];
+    if (isPlainRecord(queries)) return queries as Record<string, Record<string, unknown>>;
+  }
+  const forEach = entry['for_each'];
+  if (isPlainRecord(forEach)) {
+    const queries = forEach['queries'];
+    if (isPlainRecord(queries)) return queries as Record<string, Record<string, unknown>>;
+  }
+  return undefined;
+}
+
+/**
+ * EVERY data-op entry of the batch at ANY depth, in first-encounter order
+ * (top-level `queries` first, then each nested `batch` / `for_each` body in
+ * entry order). The insertion order of the resulting repo set IS the scope
+ * table order (the Rust encoder serializes the Vec in client order).
+ */
+function* walkEntries(
+  queries: Record<string, Record<string, unknown>>,
+): Generator<Record<string, unknown>> {
   for (const entry of Object.values(queries)) {
+    if (!isPlainRecord(entry)) continue;
+    yield entry;
+    const nested = nestedQueriesOf(entry);
+    if (nested !== undefined) yield* walkEntries(nested);
+  }
+}
+
+/**
+ * Every repo referenced by any data op of the batch at ANY depth (read +
+ * write + subscribe-source table refs) — first-encounter order preserved.
+ */
+function collectReposDeep(
+  queries: Record<string, Record<string, unknown>>,
+): Set<string> {
+  const repos = new Set<string>();
+  for (const entry of walkEntries(queries)) {
+    const subscribe = entry['subscribe'];
+    if (Array.isArray(subscribe)) {
+      for (const source of subscribe) {
+        if (isPlainRecord(source) && 'table' in source) {
+          repos.add(tableRefToRepo(source['table']));
+        }
+      }
+    }
     const repo = extractRepoOf(entry);
     if (repo !== undefined) repos.add(repo);
   }
@@ -274,17 +337,25 @@ export interface PreparedDictionaryRequest {
 /**
  * Prepare one `DbRequest` for the numeric lowering against `cache`:
  * - the `[repo, Inc]` scope table attaches automatically from the delivered
- *   caches of every referenced repo (never a placeholder — repos without a
+ *   caches of every referenced repo AT ANY DEPTH (nested `batch` /
+ *   `for_each` bodies included; field-id-wire.md §A member 13 — the table
+ *   attaches at the OUTERMOST batch only and covers every field/row-bearing
+ *   repo, in first-encounter order; never a placeholder — repos without a
  *   delivered dictionary contribute nothing and a lowering miss fails
  *   closed);
- * - a single-repo batch additionally gets the `RepoDictionaryScope` as
+ * - a single-repo batch gets the `RepoDictionaryScope` as
  *   `BridgeContext.dictionary` so INSERT rows lower to id-keyed msgpack
- *   through the delivered map.
+ *   through the delivered map; a multi-repo batch additionally gets
+ *   `dictionaries` (repo → scope for every delivered repo, in scope order)
+ *   with `dictionary` kept at the FIRST repo's scope as a safe default —
+ *   nested bodies inherit the outermost table, and an op lowers through the
+ *   scope of the repo its own table reference addresses (§B.6).
  *
  * Never mutates its argument. The synchronous touch hook of the scope
  * fails closed: the actual op-61 round-trip happens BEFORE the send
  * (`executeWithDictionary`), so a still-missing spelling at lowering time
- * is a typed refusal naming the spelling.
+ * is a typed refusal naming the spelling. This function NEVER bootstraps
+ * (it is synchronous) — cold repos are learned by the caller's pre-touch.
  */
 export function prepareDictionaryRequest(
   req: object,
@@ -300,7 +371,7 @@ export function prepareDictionaryRequest(
   const queries = (batch as Record<string, unknown>)['queries'];
   if (queries === null || typeof queries !== 'object' || Array.isArray(queries)) return { request: req };
 
-  const repos = collectRepos(queries as Record<string, Record<string, unknown>>);
+  const repos = collectReposDeep(queries as Record<string, Record<string, unknown>>);
   const preparedBatch: Record<string, unknown> = { ...(batch as Record<string, unknown>) };
   if (preparedBatch['scopes'] === undefined && repos.size > 0) {
     const scopes: [string, Uint8Array][] = [];
@@ -310,17 +381,37 @@ export function prepareDictionaryRequest(
     }
     if (scopes.length > 0) preparedBatch['scopes'] = scopes;
   }
+  const failClosedTouch = (names: readonly string[]): never => {
+    // Fail closed: a spelling that stayed unresolved after the async
+    // pre-touch must never lower to a guess (FK1-D §2).
+    throw new DictionaryFieldError(names[0] as string);
+  };
   if (repos.size === 1) {
     const repo = [...repos][0] as string;
     if (cache.incarnationOf(db, repo) !== undefined) {
       // `BridgeContext.dictionary` is readonly by design: the context is
       // built whole, never patched after construction.
       const ctx: BridgeContext = {
-        dictionary: new RepoDictionaryScope(cache, db, repo, (names) => {
-          // Fail closed: a spelling that stayed unresolved after the async
-          // pre-touch must never lower to a guess (FK1-D §2).
-          throw new DictionaryFieldError(names[0] as string);
-        }),
+        dictionary: new RepoDictionaryScope(cache, db, repo, failClosedTouch),
+      };
+      return { request: { ...record, batch: preparedBatch }, ctx };
+    }
+  }
+  if (repos.size > 1) {
+    // Multi-repo batch (§B.6): the per-repo scopes of every DELIVERED repo
+    // in scope order; `dictionary` stays the first repo's scope when that
+    // repo was delivered (a safe default for ops without a table ref). No
+    // bootstrapping here — this function is synchronous.
+    const dictionaries = new Map<string, BridgeDictionary>();
+    for (const repo of repos) {
+      if (cache.incarnationOf(db, repo) === undefined) continue;
+      dictionaries.set(repo, new RepoDictionaryScope(cache, db, repo, failClosedTouch));
+    }
+    if (dictionaries.size > 0) {
+      const first = [...repos].find((repo) => dictionaries.has(repo));
+      const ctx: BridgeContext = {
+        dictionary: first === undefined ? undefined : dictionaries.get(first),
+        dictionaries,
       };
       return { request: { ...record, batch: preparedBatch }, ctx };
     }
@@ -360,9 +451,10 @@ export async function executeWithDictionary(
     return execute(db, batch);
   }
 
-  // Collect field spellings per repo (write ops only).
+  // Collect field spellings per repo (write ops at ANY depth, including
+  // nested `batch` / `for_each` bodies).
   const perRepo = new Map<string, string[]>();
-  for (const entry of Object.values(queries)) {
+  for (const entry of walkEntries(queries)) {
     collectFieldNames(entry, perRepo);
   }
 
@@ -393,7 +485,10 @@ export async function executeWithDictionary(
   }
 
   const response = await execute(db, batch);
-  const repos = [...collectRepos(queries)];
+  // The deep repo set (same order as the attached scope table) drives the
+  // de-interning: id-keyed reply rows come back for every field-bearing
+  // repo, nested bodies included.
+  const repos = [...collectReposDeep(queries)];
   return deinternRecords(cache, db, response, repos, transport === undefined ? undefined : async (refreshDb, refreshRepo) => {
     // FK1-D §3: the refresh replaces the repo's cache entry wholesale —
     // both directions die with the replaced map.
