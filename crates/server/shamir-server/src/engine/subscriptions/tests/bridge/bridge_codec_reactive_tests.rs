@@ -243,10 +243,16 @@ async fn reactive_batch_success_payloads_stay_per_codec() {
             .get(&shamir_query_types::read::OpSlot(0))
             .expect("reactive result");
         assert!(
-            result
-                .records
-                .iter()
-                .any(|record| record.as_value().get("_id") == Some(&QueryValue::Str("live".into()))),
+            result.records.iter().any(|record| match record {
+                // Numeric rows arrive as tag-22 `Full` carriers (`DVal` map
+                // keyed by `FieldId`); `as_value` is `Null` for them. The
+                // fixture interns `_id` first, so it is canonical `FieldId` 1.
+                shamir_query_types::read::QueryRecord::Full(dval, _) => {
+                    super::bridge_snapshot_cut_tests::dval_to_qv(dval).get("_id")
+                        == Some(&QueryValue::Str("live".into()))
+                }
+                _ => false,
+            }),
             "reactive batch must route the live row"
         );
         drop(bridge);
@@ -366,13 +372,14 @@ async fn reactive_batch_failure_is_visible_and_per_codec() {
             }
             BodyCodec::Numeric => match decode_subscription_data(bytes).unwrap() {
                 SubscriptionData::ReactiveError(ReactiveError { error }) => {
-                    assert!(
-                        matches!(
-                            error.code,
-                            shamir_query_types::wire::WireFaultCode::UnsupportedOperation
-                        ),
-                        "the numeric failure must carry a typed fault code: {:?}",
-                        error.code
+                    // The numeric failure payload carries ONLY the typed fault
+                    // code (report 451 §2 / §15): reactive engine failures have
+                    // no public classification here, so they use the fixed
+                    // safe code `Internal` — the prose stays off the wire.
+                    assert_eq!(
+                        error.code,
+                        shamir_query_types::wire::WireFaultCode::Internal,
+                        "the numeric failure must carry the typed safe fault code"
                     );
                 }
                 other => {
