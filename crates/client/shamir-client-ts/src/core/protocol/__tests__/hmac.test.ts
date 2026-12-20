@@ -71,25 +71,24 @@ const vectorCanonical = (v: (typeof vectorFixture.vectors)[number]): Uint8Array 
     case 'set_superuser': return canonicalDbRequest({ op: 'set_superuser', user: str(f, 'user'), on: flag(f, 'on') });
     case 'set_replicator': return canonicalDbRequest({ op: 'set_replicator', user: str(f, 'user'), on: flag(f, 'on') });
     case 'create_scram_user': return canonicalDbRequest({ op: 'create_scram_user', name: str(f, 'name'), roles: list(f, 'roles') });
-    case 'create_api_token': return canonicalDbRequest({ op: 'create_api_token', label: str(f, 'label'), ttl_secs: optU64(f, 'ttl_secs'), mode: f.mode === null ? null : f.mode as 'read_only' | 'read_write', channels: f.channels === null ? null : f.channels as 'rest' | 'ws' | 'both', databases: f.databases === null ? null : [...list(f, 'databases')], for_user: optStr(f, 'for_user') });
-    case 'list_api_tokens': return canonicalDbRequest({ op: 'list_api_tokens', for_user: optStr(f, 'for_user') });
-    case 'revoke_api_token': return canonicalDbRequest({ op: 'revoke_api_token', id: str(f, 'id') });
-    case 'revoke_user_tokens': return canonicalDbRequest({ op: 'revoke_user_tokens', user: optStr(f, 'user') });
-    default: throw new Error(`unknown vector op: ${v.op}`);
+                default: throw new Error(`unknown vector op: ${v.op}`);
   }
 };
 
 describe('canonical v2 encoder', () => {
   it('rv_query_types_c7aec31f_matches_known_answer_vectors_for_every_tag', () => {
-    expect(vectorFixture.vectors).toHaveLength(35);
+    // The token-admin ops (tags 32-35) were removed from the client with the
+    // token-admin surface; their fixture vectors no longer apply to this encoder.
+    const vectors = vectorFixture.vectors.filter(v => !['create_api_token', 'list_api_tokens', 'revoke_api_token', 'revoke_user_tokens'].includes(v.op));
+    expect(vectors).toHaveLength(31);
     const tags = new Set<number>();
     const sessionId = fromHex(vectorFixture.session_id_hex);
     const key = createHash('sha256').update('shamir-db hmac key v1\0').update(sessionId).digest();
     const prefix = fromHex('7368616d69722d646220686d61632063616e6f6e6963616c20763200');
-    for (const vector of vectorFixture.vectors) {
+    for (const vector of vectors) {
       const tag = Number.parseInt(vector.op_tag, 16);
       expect(tag).toBeGreaterThanOrEqual(1);
-      expect(tag).toBeLessThanOrEqual(35);
+      expect(tag).toBeLessThanOrEqual(31);
       expect(tags.has(tag)).toBe(false);
       tags.add(tag);
       const canonical = fromHex(vector.canonical_hex);
@@ -104,15 +103,10 @@ describe('canonical v2 encoder', () => {
       expect(expectedTag).toBe(vector.tag_hex);
       expect(signCanonical(NodePlatform, sessionId, canonical)).toBe(vector.tag_hex);
     }
-    expect([...tags].sort((a, b) => a - b)).toEqual(Array.from({ length: 35 }, (_, i) => i + 1));
+    expect([...tags].sort((a, b) => a - b)).toEqual(Array.from({ length: 31 }, (_, i) => i + 1));
   });
 
-  it('distinguishes absent token databases from an empty list and rejects unknown operations', () => {
-    const absent = canonicalDbRequest({ op: 'create_api_token', label: 'x' });
-    const nullValue = canonicalDbRequest({ op: 'create_api_token', label: 'x', databases: null });
-    const empty = canonicalDbRequest({ op: 'create_api_token', label: 'x', databases: [] });
-    expect(bytes(absent)).toEqual(bytes(nullValue));
-    expect(bytes(absent)).not.toEqual(bytes(empty));
+  it('rejects unknown canonical operations', () => {
     expect(() => canonicalDbRequest({ op: 'unknown' } as never)).toThrow(TypeError);
   });
 

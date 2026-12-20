@@ -23,7 +23,6 @@ export async function resume(opts: ResumeOptions): Promise<ShamirClient> {
   return ShamirClient.resume(BrowserPlatform, opts);
 }
 
-export { ApiToken } from './entry/api-token.js';
 export type { SubscriptionEvent } from './core/client/subscription-router.js';
 export { VisibilityError } from './core/visibility/errors.js';
 export type { TransactionResult, TransactionOptions } from './core/visibility/types.js';
@@ -50,10 +49,7 @@ export {
   isRetryableCode,
   isVersionConflict,
   RETRYABLE_ERROR_CODES,
-  TOKEN_ADMIN_ERROR_CODES,
-  isTokenAdminError,
 } from './core/support/errors.js';
-export type { TokenAdminErrorCode } from './core/support/errors.js';
 export type { TxOpened, ScramUserCreated } from './core/client/client.js';
 export type { Db, Tx } from './core/client/db.js';
 export * from './core/builders/index.js';
