@@ -197,6 +197,10 @@ fn unknown_batch_key_fails_decode_and_names_the_field() {
         err.contains("14"),
         "serde detail must name offending numeric field id, got {err:?}"
     );
+    assert!(
+        err.contains("BatchRequest member 14 at [2, 2, 14]"),
+        "serde detail must name type, member id and path, got {err:?}"
+    );
 }
 
 #[test]
@@ -208,6 +212,10 @@ fn typo_durability_value_fails_decode_and_names_the_field() {
     assert!(
         err.contains("durability"),
         "the refused field should be named: {err:?}"
+    );
+    assert!(
+        err.contains("BatchRequest member 4 (durability) at [2, 2, 4]"),
+        "the refusal must name type, member id and path: {err:?}"
     );
     assert!(
         !err.contains("syncedd"),
@@ -224,6 +232,10 @@ fn typo_isolation_value_fails_decode_and_names_the_field() {
     assert!(
         err.contains("isolation"),
         "the refused field should be named: {err:?}"
+    );
+    assert!(
+        err.contains("BatchRequest member 3 (isolation) at [2, 2, 3]"),
+        "the refusal must name type, member id and path: {err:?}"
     );
     assert!(
         !err.contains("snapshots"),

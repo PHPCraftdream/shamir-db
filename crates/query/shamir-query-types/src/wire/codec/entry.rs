@@ -1,16 +1,13 @@
 use std::cell::Cell;
+use std::fmt;
 use std::io::Cursor;
 
-use serde::{de::DeserializeOwned, Serialize};
+use serde::{de, de::DeserializeOwned, Serialize};
 
-use super::{
-    external_enum::{
-        EXTERNAL_ENUM_INVALID_IDENTIFIER, EXTERNAL_ENUM_INVALID_SHAPE,
-        EXTERNAL_ENUM_MULTIPLE_ENTRIES,
-    },
-    indexed_keys::IndexedKeys,
-    strict_ids::StrictIdsError,
+use super::external_enum::{
+    EXTERNAL_ENUM_INVALID_IDENTIFIER, EXTERNAL_ENUM_INVALID_SHAPE, EXTERNAL_ENUM_MULTIPLE_ENTRIES,
 };
+use super::{indexed_keys::IndexedKeys, strict_ids::StrictIdsError};
 
 thread_local! {
     static WIRE_MODE: Cell<bool> = const { Cell::new(false) };
@@ -76,6 +73,7 @@ pub fn wire_decode<T: DeserializeOwned>(
     bytes: &[u8],
 ) -> Result<T, StrictIdsError<rmp_serde::decode::Error>> {
     let _guard = WireModeGuard::install();
+    reset_decode_context();
     // Deterministic depth classification: rmp-serde 1.3.1 starts every decode
     // with a 1024-slot nesting budget and refuses with `DepthLimitExceeded`
     // when it is exhausted, but a typed decode can refuse EARLIER for an
@@ -228,37 +226,259 @@ fn take_len(bytes: &[u8], pos: &mut usize, width: usize) -> Option<usize> {
     Some(n)
 }
 
+// --- Strict decode context chain (task #2334) ------------------------------
+//
+// Member and variant refusals travel up the decode stack through a bounded
+// thread-local stack of `(type name, member id, static member name)` frames
+// recorded only on the error path. The top-level `map_decode_error` renders
+// the innermost type, the member id and the root-to-leaf member-id path; the
+// refusal object itself is returned unchanged, so its class (the rmp-serde
+// decode variant and the mapped strict-ids classes) stays the same.
+
+const MAX_CONTEXT_FRAMES: usize = 8;
+
+const CONTEXT_HASH_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+const CONTEXT_HASH_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+const READ_QUERY_REPR_FIELDS: &[&str] = &[
+    "from",
+    "select",
+    "where",
+    "group_by",
+    "order_by",
+    "pagination",
+    "count_total",
+    "temporal",
+    "with_version",
+    "explain",
+];
+const SELECT_REPR_FIELDS: &[&str] = &["items", "distinct"];
+
+#[derive(Clone, Copy)]
+struct ContextFrame {
+    type_name: &'static str,
+    member: u64,
+    member_name: Option<&'static str>,
+}
+
+const EMPTY_CONTEXT_FRAME: ContextFrame = ContextFrame {
+    type_name: "",
+    member: 0,
+    member_name: None,
+};
+
+#[derive(Clone, Copy)]
+struct ContextStack {
+    frames: [ContextFrame; MAX_CONTEXT_FRAMES],
+    len: usize,
+    dropped: usize,
+    message_hash: u64,
+}
+
+impl ContextStack {
+    const EMPTY: Self = Self {
+        frames: [EMPTY_CONTEXT_FRAME; MAX_CONTEXT_FRAMES],
+        len: 0,
+        dropped: 0,
+        message_hash: 0,
+    };
+}
+
+thread_local! {
+    static DECODE_CONTEXT: Cell<ContextStack> = const { Cell::new(ContextStack::EMPTY) };
+}
+
+fn hash_bytes(bytes: &[u8]) -> u64 {
+    let mut hash = CONTEXT_HASH_OFFSET;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(CONTEXT_HASH_PRIME);
+    }
+    hash
+}
+
+fn message_hash<E: fmt::Display>(error: &E) -> u64 {
+    hash_bytes(error.to_string().as_bytes())
+}
+
+fn push_context(
+    type_name: &'static str,
+    member: u64,
+    member_name: Option<&'static str>,
+    message_hash: u64,
+) {
+    DECODE_CONTEXT.with(|cell| {
+        let mut stack = cell.get();
+        // A swallowed inner error can be replaced by an outer custom message
+        // before the next wrapper sees it: the message hash mismatch discards
+        // the stale inner chain so the replacement error names its own scope.
+        if stack.len == 0 || stack.message_hash != message_hash {
+            stack = ContextStack::EMPTY;
+            stack.message_hash = message_hash;
+        }
+        if stack.len < MAX_CONTEXT_FRAMES {
+            stack.frames[stack.len] = ContextFrame {
+                type_name,
+                member,
+                member_name,
+            };
+            stack.len += 1;
+        } else {
+            stack.dropped = stack.dropped.saturating_add(1);
+        }
+        cell.set(stack);
+    });
+}
+
+fn reset_decode_context() {
+    DECODE_CONTEXT.with(|cell| cell.set(ContextStack::EMPTY));
+}
+
+pub(super) fn struct_display_name(
+    name: &'static str,
+    fields: &'static [&'static str],
+) -> &'static str {
+    match name {
+        "BatchRequestWire" => "BatchRequest",
+        "WireEntryOwned" => "QueryEntry",
+        "FieldRuleWire" => "FieldRuleDto",
+        "Repr" if fields == READ_QUERY_REPR_FIELDS => "ReadQuery",
+        "Repr" if fields == SELECT_REPR_FIELDS => "Select",
+        _ => name,
+    }
+}
+
+fn display_type_name(name: &str) -> String {
+    if let Some(rest) = name.strip_prefix("__WireCodec") {
+        if let Some(stem) = rest.strip_suffix("Payload") {
+            return stem.to_owned();
+        }
+    }
+    name.to_owned()
+}
+
+pub(super) fn field_display_name(
+    fields: &'static [&'static str],
+    member: u64,
+) -> Option<&'static str> {
+    usize::try_from(member)
+        .ok()
+        .and_then(|index| fields.get(index).copied())
+}
+
+pub(super) fn variant_display_name(
+    variants: &'static [&'static str],
+    member: u64,
+) -> Option<&'static str> {
+    usize::try_from(member)
+        .ok()
+        .and_then(|index| variants.get(index).copied())
+}
+
+/// Record a struct-member or enum-variant refusal frame without changing the
+/// refusal object. Runs only on the error path; a successful decode never
+/// calls this and performs no context allocation.
+pub fn context_member<E: de::Error>(
+    type_name: &'static str,
+    member: u64,
+    member_name: Option<&'static str>,
+    error: E,
+) -> E {
+    push_context(type_name, member, member_name, message_hash(&error));
+    error
+}
+
+/// Record a refusal frame for a static cause and build the refusal object.
+/// Runs only on the error path.
+pub fn context_member_error<E: de::Error>(
+    type_name: &'static str,
+    member: u64,
+    member_name: Option<&'static str>,
+    cause: &'static str,
+) -> E {
+    push_context(type_name, member, member_name, hash_bytes(cause.as_bytes()));
+    E::custom(cause)
+}
+
+fn render_context(stack: &ContextStack, cause: &str) -> Option<String> {
+    if stack.len == 0 || stack.message_hash != hash_bytes(cause.as_bytes()) {
+        return None;
+    }
+    let inner = stack.frames[0];
+    let type_name = display_type_name(inner.type_name);
+    let mut path = String::from("[");
+    if stack.dropped > 0 {
+        path.push_str("..., ");
+    }
+    for (position, frame) in stack.frames[..stack.len].iter().rev().enumerate() {
+        if position > 0 {
+            path.push_str(", ");
+        }
+        path.push_str(&frame.member.to_string());
+    }
+    path.push(']');
+    let name_suffix = inner
+        .member_name
+        .map_or_else(String::new, |name| format!(" ({name})"));
+    Some(format!(
+        "{type_name} member {}{name_suffix} at {path}: {cause}",
+        inner.member
+    ))
+}
+
+fn classify_syntax_message<E>(message: &str) -> Option<StrictIdsError<E>> {
+    match message {
+        EXTERNAL_ENUM_INVALID_IDENTIFIER
+        | "StrictIds: identifier rejected: signed marker"
+        | "StrictIds: identifier rejected: string"
+        | "StrictIds: identifier rejected: bytes"
+        | "StrictIds: identifier rejected: string enum tag" => {
+            Some(StrictIdsError::InvalidIdentifier)
+        }
+        "StrictIds: positional struct rejected"
+        | "StrictIds: positional struct variant rejected" => Some(StrictIdsError::PositionalStruct),
+        EXTERNAL_ENUM_MULTIPLE_ENTRIES => Some(StrictIdsError::MultipleEntries),
+        EXTERNAL_ENUM_INVALID_SHAPE => Some(StrictIdsError::InvalidShape),
+        _ => None,
+    }
+}
+
+pub(super) fn infer_static_member(
+    fields: &'static [&'static str],
+    cause: &str,
+) -> Option<(u64, &'static str)> {
+    for prefix in ["missing field `", "duplicate field `"] {
+        if let Some(rest) = cause.strip_prefix(prefix) {
+            if let Some(end) = rest.find('`') {
+                let name = &rest[..end];
+                if let Some(index) = fields.iter().position(|field| *field == name) {
+                    return Some((index as u64, fields[index]));
+                }
+            }
+        }
+    }
+    None
+}
+
 fn map_decode_error(
     error: StrictIdsError<rmp_serde::decode::Error>,
 ) -> StrictIdsError<rmp_serde::decode::Error> {
+    let stack = DECODE_CONTEXT.with(|cell| {
+        let stack = cell.get();
+        cell.set(ContextStack::EMPTY);
+        stack
+    });
     match error {
-        StrictIdsError::Decode(rmp_serde::decode::Error::Syntax(message))
-            if message == EXTERNAL_ENUM_INVALID_IDENTIFIER
-                || matches!(
-                    message.as_str(),
-                    "StrictIds: identifier rejected: signed marker"
-                        | "StrictIds: identifier rejected: string"
-                        | "StrictIds: identifier rejected: bytes"
-                        | "StrictIds: identifier rejected: string enum tag"
-                ) =>
-        {
-            StrictIdsError::InvalidIdentifier
-        }
-        StrictIdsError::Decode(rmp_serde::decode::Error::Syntax(message))
-            if message == "StrictIds: positional struct rejected"
-                || message == "StrictIds: positional struct variant rejected" =>
-        {
-            StrictIdsError::PositionalStruct
-        }
-        StrictIdsError::Decode(rmp_serde::decode::Error::Syntax(message))
-            if message == EXTERNAL_ENUM_MULTIPLE_ENTRIES =>
-        {
-            StrictIdsError::MultipleEntries
-        }
-        StrictIdsError::Decode(rmp_serde::decode::Error::Syntax(message))
-            if message == EXTERNAL_ENUM_INVALID_SHAPE =>
-        {
-            StrictIdsError::InvalidShape
+        StrictIdsError::Decode(rmp_serde::decode::Error::Syntax(message)) => {
+            if let Some(class) = classify_syntax_message(&message) {
+                return class;
+            }
+            match render_context(&stack, &message) {
+                Some(rendered) => {
+                    StrictIdsError::Decode(rmp_serde::decode::Error::Syntax(rendered))
+                }
+                None => StrictIdsError::Decode(rmp_serde::decode::Error::Syntax(message)),
+            }
         }
         error => error,
     }

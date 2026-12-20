@@ -470,7 +470,7 @@ fn field_rule_struct_specific_typed_error_cases() {
             &unknown_id,
             Outcome::TypedWithMessage(
                 Expected::Decode,
-                "invalid value: integer `21`, expected field index 0 <= i < 21",
+                "FieldRuleDto member 21 at [21]: invalid value: integer `21`, expected field index 0 <= i < 21",
             ),
         ),
         (
@@ -483,7 +483,10 @@ fn field_rule_struct_specific_typed_error_cases() {
         (
             "duplicate field id 3",
             &duplicate_id,
-            Outcome::TypedWithMessage(Expected::Decode, "duplicate field `required`"),
+            Outcome::TypedWithMessage(
+                Expected::Decode,
+                "FieldRuleDto member 3 (required) at [3]: duplicate field `required`",
+            ),
         ),
         (
             "trailing byte",
@@ -535,7 +538,7 @@ fn field_rule_struct_specific_typed_error_cases() {
     match wire_decode::<FieldRuleDto>(&unknown_id) {
         Ok(_) => failures.push("unknown id 21 (explicit): unexpectedly decoded".to_string()),
         Err(StrictIdsError::Decode(rmp_serde::decode::Error::Syntax(message))) => {
-            let exact = "invalid value: integer `21`, expected field index 0 <= i < 21";
+            let exact = "FieldRuleDto member 21 at [21]: invalid value: integer `21`, expected field index 0 <= i < 21";
             if message != exact {
                 failures.push(format!(
                     "unknown id 21 (explicit): message {message:?} != {exact:?}"

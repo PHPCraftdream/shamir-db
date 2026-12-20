@@ -31,6 +31,7 @@ fn expand(model: analyze::Model) -> proc_macro2::TokenStream {
     let crate_path = &model.crate_path;
     let remote = format_ident!("__WireCodecRemote{}", name);
     let remote_name = syn::LitStr::new(&name.to_string(), name.span());
+    let name_lit = syn::LitStr::new(&name.to_string(), name.span());
     let remote_attrs = &model.remote_attrs;
     // The hidden remote enum keeps only serde and doc attributes of a variant: another attribute,
     // such as the `#[default]` of a `derive(Default)`, is valid on the original item only.
@@ -147,17 +148,26 @@ fn expand(model: analyze::Model) -> proc_macro2::TokenStream {
     });
     let decode_arms = model.variants.iter().enumerate().map(|(id, variant)| {
         let variant_name = &variant.ident;
+        let variant_lit = syn::LitStr::new(&variant_name.to_string(), variant_name.span());
         let id = id as u64;
+        let wrap = quote! {
+            .map_err(|error| #crate_path::wire::codec::entry::context_member(
+                #name_lit,
+                #id,
+                ::core::option::Option::Some(#variant_lit),
+                error,
+            ))
+        };
         match &variant.fields {
-            Fields::Unit => quote!(#id => map.next_value::<()>().map(|()| #name::#variant_name)),
+            Fields::Unit => quote!(#id => map.next_value::<()>().map(|()| #name::#variant_name)#wrap),
             Fields::Unnamed(fields) if fields.unnamed.len() == 1 => {
                 let payload_type = &fields.unnamed[0].ty;
-                quote!(#id => map.next_value::<#payload_type>().map(#name::#variant_name))
+                quote!(#id => map.next_value::<#payload_type>().map(#name::#variant_name)#wrap)
             }
             Fields::Named(fields) => {
                 let payload = format_ident!("__WireCodec{}{}Payload", name, variant_name);
                 let names: Vec<_> = fields.named.iter().map(|field| field.ident.as_ref().expect("named field")).collect();
-                quote!(#id => map.next_value::<#payload>().map(|payload| #name::#variant_name { #(#names: payload.#names),* }))
+                quote!(#id => map.next_value::<#payload>().map(|payload| #name::#variant_name { #(#names: payload.#names),* })#wrap)
             }
             Fields::Unnamed(_) => unreachable!("tuple variants rejected by analysis"),
         }
@@ -175,7 +185,7 @@ fn expand(model: analyze::Model) -> proc_macro2::TokenStream {
                 None
             }
         });
-    let payload_ids = model
+    let payload_id_arms: Vec<_> = model
         .variants
         .iter()
         .enumerate()
@@ -183,10 +193,20 @@ fn expand(model: analyze::Model) -> proc_macro2::TokenStream {
             if matches!(variant.fields, Fields::Unit) {
                 None
             } else {
+                let variant_name = &variant.ident;
+                let variant_lit = syn::LitStr::new(&variant_name.to_string(), variant_name.span());
                 let id = id as u64;
-                Some(quote!(#id))
+                Some(quote! {
+                    #id => Err(#crate_path::wire::codec::entry::context_member_error(
+                        #name_lit,
+                        #id,
+                        ::core::option::Option::Some(#variant_lit),
+                        #crate_path::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_SHAPE,
+                    )),
+                })
             }
-        });
+        })
+        .collect();
 
     quote! {
         #remote_definition
@@ -225,8 +245,13 @@ fn expand(model: analyze::Model) -> proc_macro2::TokenStream {
                     fn visit_u32<E: ::serde::de::Error>(self,id:u32)->Result<Self::Value,E>{self.visit_u64(u64::from(id))}
                     fn visit_u64<E: ::serde::de::Error>(self,id:u64)->Result<Self::Value,E>{match id{
                         #(#unit_arms)*
-                        #(#payload_ids => Err(E::custom(#crate_path::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_SHAPE)),)*
-                        _=>Err(E::custom(#crate_path::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_IDENTIFIER))
+                        #(#payload_id_arms)*
+                        _=>Err(#crate_path::wire::codec::entry::context_member_error(
+                            #name_lit,
+                            id,
+                            ::core::option::Option::None,
+                            #crate_path::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_IDENTIFIER,
+                        ))
                     }}
                     fn visit_i8<E: ::serde::de::Error>(self,_:i8)->Result<Self::Value,E>{Err(E::custom(#crate_path::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_IDENTIFIER))}
                     fn visit_i16<E: ::serde::de::Error>(self,_:i16)->Result<Self::Value,E>{Err(E::custom(#crate_path::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_IDENTIFIER))}
@@ -235,8 +260,18 @@ fn expand(model: analyze::Model) -> proc_macro2::TokenStream {
                     fn visit_i128<E: ::serde::de::Error>(self,_:i128)->Result<Self::Value,E>{Err(E::custom(#crate_path::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_IDENTIFIER))}
                     fn visit_map<A: ::serde::de::MapAccess<'de>>(self,mut map:A)->Result<Self::Value,A::Error>{
                         let id=map.next_key::<Id>()?.ok_or_else(||::serde::de::Error::custom(#crate_path::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_SHAPE))?.0;
-                        let value=match id{#(#decode_arms,)* _=>Err(::serde::de::Error::custom(#crate_path::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_IDENTIFIER))}?;
-                        if map.next_key::<::serde::de::IgnoredAny>()?.is_some(){return Err(::serde::de::Error::custom(#crate_path::wire::codec::external_enum::EXTERNAL_ENUM_MULTIPLE_ENTRIES));} Ok(value)
+                        let value=match id{#(#decode_arms,)* _=>Err(#crate_path::wire::codec::entry::context_member_error(
+                            #name_lit,
+                            id,
+                            ::core::option::Option::None,
+                            #crate_path::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_IDENTIFIER,
+                        ))}?;
+                        if map.next_key::<::serde::de::IgnoredAny>()?.is_some(){return Err(#crate_path::wire::codec::entry::context_member_error(
+                            #name_lit,
+                            id,
+                            ::core::option::Option::None,
+                            #crate_path::wire::codec::external_enum::EXTERNAL_ENUM_MULTIPLE_ENTRIES,
+                        ));} Ok(value)
                     }
                     fn visit_seq<A: ::serde::de::SeqAccess<'de>>(self,_:A)->Result<Self::Value,A::Error>{Err(::serde::de::Error::custom(#crate_path::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_SHAPE))}
                     fn visit_bool<E: ::serde::de::Error>(self,_:bool)->Result<Self::Value,E>{Err(E::custom(#crate_path::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_SHAPE))}

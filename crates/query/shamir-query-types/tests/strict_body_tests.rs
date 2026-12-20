@@ -15,7 +15,7 @@ use shamir_collections::TMap;
 use shamir_query_types::batch::BatchResponse;
 use shamir_query_types::read::query_result::QueryResultValue;
 use shamir_query_types::read::{OpSlot, QueryResult};
-use shamir_query_types::wire::codec::{wire_encode, StrictIdsError};
+use shamir_query_types::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 use shamir_query_types::wire::preflight::numeric_caps::{AliasCollection, NumericPreflightError};
 use shamir_query_types::wire::preflight::raw_cursor::{RawCursorError, MAX_RAW_WIRE_DEPTH};
 use shamir_query_types::wire::preflight::{
@@ -346,4 +346,85 @@ fn numeric_strict_identifier_failures_keep_their_typed_layer() {
             StrictIdsError::InvalidIdentifier
         ))
     ));
+}
+
+/// Full `Execute` prefix through the batch scope table: root `{2: Execute}`,
+/// Execute payload `{0: 5, 1: "main", 2: batch}` and a batch body appended by
+/// each test.
+fn execute_with_batch(batch: &[u8]) -> Vec<u8> {
+    let mut bytes = vec![
+        0x81, 0x02, // DbRequest::Execute (variant id 2)
+        0x83, 0x00, 0x05, 0x01, 0xa4, b'm', b'a', b'i', b'n', 0x02,
+    ];
+    bytes.extend_from_slice(batch);
+    bytes
+}
+
+/// Batch body `{0: 0, 7: {0: {0: op}}}`: id 0, one query at slot 0 whose
+/// `QueryEntry` member 0 is the operation bytes appended by the test.
+fn batch_with_op(op: &[u8]) -> Vec<u8> {
+    let mut bytes = vec![
+        0x82, 0x00, 0x00, 0x07, // BatchRequest {0: id 0, 7: queries}
+        0x81, 0x00, // queries {slot 0: QueryEntry}
+        0x81, 0x00, // QueryEntry {0: op}
+    ];
+    bytes.extend_from_slice(op);
+    bytes
+}
+
+#[test]
+fn nested_write_op_member_error_names_type_member_and_path() {
+    // BatchOp::Update (variant id 2) wrapping UpdateOp `{0: "t", 5: true}`.
+    let update = [0x81, 0x02, 0x82, 0x00, 0xa1, b't', 0x05, 0xc3];
+    let batch = batch_with_op(&update);
+    let bytes = execute_with_batch(&batch);
+    let error = wire_decode::<DbRequest>(&bytes).expect_err("unknown UpdateOp member 5");
+    assert!(matches!(error, StrictIdsError::Decode(_)), "{error:?}");
+    let message = error.to_string();
+    assert!(
+        message.contains("UpdateOp member 5 at [2, 2, 7, 0, 2, 5]"),
+        "write-op refusal must name type, member id and path: {message}"
+    );
+    assert!(
+        message.contains("invalid value: integer `5`, expected field index 0 <= i < 5"),
+        "refusal cause must be preserved: {message}"
+    );
+}
+
+#[test]
+fn nested_read_query_member_error_names_type_member_and_path() {
+    // BatchOp::Read (variant id 0) wrapping the legacy ReadQuery `Repr`
+    // `{0: "t", 10: nil}`: member 10 is undeclared.
+    let read = [0x81, 0x00, 0x82, 0x00, 0xa1, b't', 0x0a, 0xc0];
+    let batch = batch_with_op(&read);
+    let bytes = execute_with_batch(&batch);
+    let error = wire_decode::<DbRequest>(&bytes).expect_err("unknown ReadQuery member 10");
+    assert!(matches!(error, StrictIdsError::Decode(_)), "{error:?}");
+    let message = error.to_string();
+    assert!(
+        message.contains("ReadQuery member 10 at [2, 2, 7, 0, 0, 10]"),
+        "read-query refusal must name type, member id and path: {message}"
+    );
+    assert!(
+        message.contains("invalid value: integer `10`, expected field index 0 <= i < 10"),
+        "refusal cause must be preserved: {message}"
+    );
+}
+
+#[test]
+fn nested_batch_member_error_names_type_member_and_path() {
+    // BatchRequest with the required id/queries plus undeclared member 14.
+    let batch = [0x83, 0x00, 0x00, 0x07, 0x80, 0x0e, 0xc3];
+    let bytes = execute_with_batch(&batch);
+    let error = wire_decode::<DbRequest>(&bytes).expect_err("unknown BatchRequest member 14");
+    assert!(matches!(error, StrictIdsError::Decode(_)), "{error:?}");
+    let message = error.to_string();
+    assert!(
+        message.contains("BatchRequest member 14 at [2, 2, 14]"),
+        "batch refusal must name type, member id and path: {message}"
+    );
+    assert!(
+        message.contains("invalid value: integer `14`, expected field index 0 <= i < 14"),
+        "refusal cause must be preserved: {message}"
+    );
 }
