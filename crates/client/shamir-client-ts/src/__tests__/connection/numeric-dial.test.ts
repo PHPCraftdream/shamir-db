@@ -26,17 +26,11 @@ import { StrictReader, type WireValue } from '../../core/support/wire-dict/primi
 import { WireWriter } from '../../core/support/wire-dict/primitives/writer.js';
 import { decodeDbRequest } from '../../core/support/wire-dict/root/request.js';
 import { decodeDbResponse } from '../../core/support/wire-dict/root/response.js';
-import { ApiToken } from '../../entry/api-token.js';
-import { encodeTokenPayload } from '../../core/protocol/token/ws.js';
 import { decodeRequestEnvelope } from '../../core/support/wire-dict/adapters/impl/c4d/session-envelope.js';
 import {
   mockSessionEnvelope,
   numericResponseEnvelope,
 } from '../../core/support/wire-dict/__tests__/numeric-envelope.js';
-import { createTokenWsClient } from '../../entry/ws/token-ws-client.js';
-import { TokenTransportError } from '../../core/protocol/token/errors.js';
-import type { TokenSocket, TokenSocketCloseEvent, TokenPlatform } from '../../platform/token/types.js';
-import type { TokenLiveResult } from '../../entry/token-db.js';
 import { Batch } from '../../core/builders/write/batch.js';
 import { subscribe, unsubscribeOp } from '../../core/builders/stream/subscribe.js';
 import { Query } from '../../core/builders/read/query.js';
@@ -247,47 +241,6 @@ function debugReply(bytes: Uint8Array): string {
   } catch {
     return `0x${hexOfBytes(bytes)}`;
   }
-}
-
-// ─── token WS fake socket (public createTokenWsClient path) ─────────────────
-
-class TokenWireSocket implements TokenSocket {
-  readonly frames: Uint8Array[] = [];
-  private message: ((data: Uint8Array) => void) | undefined;
-  private readonly early: Uint8Array[] = [];
-  private responder: ((rid: number, req: Uint8Array) => void) | undefined;
-  async close(): Promise<void> {}
-  send(data: Uint8Array): void {
-    this.frames.push(data);
-    const outer = decodeRequestEnvelope(data);
-    if (outer.requestId === undefined) throw new Error('token request envelope has no rid');
-    if (this.responder) this.responder(outer.requestId, outer.req);
-  }
-  onMessage(handler: (data: Uint8Array) => void): void { this.message = handler; for (const frame of this.early.splice(0)) handler(frame); }
-  onClose(_handler: (event: TokenSocketCloseEvent) => void): void {}
-  onRespond(responder: (rid: number, req: Uint8Array) => void): void { this.responder = responder; }
-  receive(value: unknown): void {
-    const data = mockSessionEnvelope(value) ?? encodeTokenPayload(value);
-    if (this.message) this.message(data); else this.early.push(data);
-  }
-}
-
-async function openTokenClient(socket: TokenWireSocket) {
-  const token = ApiToken.from(`shk1.${'A'.repeat(21)}A.${'A'.repeat(42)}A`);
-  const platform: TokenPlatform = {
-    runtime: 'node',
-    requestHttp: async () => { throw new Error('HTTP must not be used'); },
-    async openTokenSocket() { return socket; },
-    async close() {},
-  };
-  return createTokenWsClient(
-    { auth: 'token', channel: 'ws', token, url: 'wss://example.test' },
-    () => platform,
-    async () => {
-      socket.receive({ ok: true, sid: new Uint8Array(32).fill(1), expires_at_ns: 1n });
-      return socket;
-    },
-  );
 }
 
 /** A subscribe batch with one source, added under `alias`. */
@@ -813,114 +766,4 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
     await client.close();
   });
 
-});
-
-// ─── token WS tests ──────────────────────────────────────────────────────────
-
-describe('token WebSocket numeric-only client (public createTokenWsClient path)', () => {
-  it('every_token_request_uses_numeric_root_encoding_by_construction', async () => {
-    const socket = new TokenWireSocket();
-    socket.onRespond((rid) => {
-      socket.receive({ rid, res: numericBatchReply({ '0': rowSlot([]) }) });
-    });
-    const client = await openTokenClient(socket);
-    await client.executeWithTouch('app', Batch.create().add('read', { from: 'users' }).build());
-    const outer = decodeRequestEnvelope(socket.frames[0] as Uint8Array);
-    const req = decodeDbRequest(outer.req) as Record<string, unknown>;
-    expect(req.op).toBe('execute');
-    const queries = (req.batch as { queries: Record<string, Record<string, unknown>> }).queries;
-    expect((queries['0']?.op as { variant?: string }).variant).toBe('from');
-    await client.close();
-  });
-
-  it('numeric_token_runLive_granted_and_cap_refused_in_one_reply', async () => {
-    // OLD behavior: the token WS had no codec option at all; its runLive
-    // iterated every result value through the named grant reader with no
-    // request alias/count filter.
-    const socket = new TokenWireSocket();
-    const replies: Uint8Array[] = [];
-    socket.onRespond((rid, req) => {
-      const request = decodeDbRequest(req) as Record<string, unknown>;
-      expect(request.op).toBe('execute'); // numeric round-trip of the body
-      const queries = (request.batch as { queries: Record<string, unknown> }).queries;
-      // Each request gets ITS OWN reply: the handle's later `_unsub`
-      // execute is answered with the unsubscribe echo, never with a
-      // grant-slot body — a numeric grant union at an UNDESIGNATED alias
-      // is refused by the generic carrier (the shared QueryValue adapter
-      // denies the union's integer map keys).
-      const isUnsubEcho = Object.values(queries).some((entry) =>
-        (entry as { op?: { variant?: string } } | undefined)?.op?.variant === 'unsubscribe');
-      const body = isUnsubEcho
-        ? numericBatchReply({ '0': resultSlot(vectorValue('subresultvalue-unsubscribe-seven')) })
-        : numericBatchReply({
-          '0': resultSlot(vectorValue('subresultvalue-grant-active')),
-          '1': resultSlot(vectorValue('subresultvalue-grant-cap-refusal')),
-        });
-      replies.push(body);
-      socket.receive({ rid, res: body });
-    });
-    const client = await openTokenClient(socket);
-    const db = client.db('app');
-    const batch = db.batch().add('ok', subscribe([{ store: 'main', table: 'users' }])).add('cap', subscribe([{ store: 'main', table: 'users' }]));
-    try {
-      const live: TokenLiveResult = await db.runLive(batch);
-      expect(live.subs.ok?.subId).toBe(7);
-      expect(live.subs.cap).toBeUndefined();
-      const capValue = live.response.results.cap?.value as Record<string, unknown>;
-      // Numeric WireFault, not the named sentence (see the native case above).
-      expect(capValue.error).toEqual({ code: 10 });
-      await live.subs.ok?.unsubscribe();
-    } catch (error) {
-      // Name the stage and print every reply body the responder produced
-      // (bigint-safe), so the next regression is diagnosable from the log.
-      throw new Error(
-        `token numeric dial rejected (receive decode / grant projection / normalizeNamedShape / validator): ${String(error)}; replies: [${replies.map(debugReply).join(', ')}]`,
-      );
-    }
-    await client.close();
-  });
-
-  it('numeric_token_runLive_refuses_a_legacy_named_grant_fail_closed', async () => {
-    const socket = new TokenWireSocket();
-    socket.onRespond((rid) => {
-      socket.receive({ rid, res: encodeTokenPayload({
-        kind: 'batch',
-        response: {
-          id: 1,
-          results: { ok: { records: [], value: { subscription_grant: true, sources_count: 1, sub: 7 } } },
-          execution_plan: [],
-          execution_time_us: 1,
-        },
-      }) });
-    });
-    const client = await openTokenClient(socket);
-    const db = client.db('app');
-    const pending = db.runLive(db.batch().add('ok', subscribe([{ store: 'main', table: 'users' }])));
-    // The token client deliberately masks reply-decode failure detail
-    // behind the shared protocol-error terminator (a security property):
-    // the typed CLASS and code are the contract, not the refusal message.
-    const rejection = expect(pending).rejects.toBeInstanceOf(TokenTransportError);
-    await rejection;
-    await expect(pending).rejects.toMatchObject({ code: 'protocol_error' });
-    await client.close();
-  });
-
-  it('numeric_token_unsubscribe_echo_keeps_the_exact_u64_id', async () => {
-    const socket = new TokenWireSocket();
-    socket.onRespond((rid) => {
-      socket.receive({ rid, res: numericBatchReply({ '0': resultSlot(vectorValue('subresultvalue-unsubscribe-max')) }) });
-    });
-    const client = await openTokenClient(socket);
-    const db = client.db('app');
-    let live: TokenLiveResult;
-    try {
-      live = await db.runLive(db.batch().add('bye', unsubscribeOp(0xffff_ffff_ffff_ffffn)));
-    } catch (error) {
-      throw new Error(`token validator rejected the projected numeric reply (unsubscribe echo): ${String(error)}`);
-    }
-    const bye = live.response.results.bye?.value as Record<string, unknown>;
-    expect(bye).toEqual({ unsubscribe_grant: true, sub_id: 0xffff_ffff_ffff_ffffn });
-    expect(live.subs.bye).toBeUndefined();
-    await client.close();
-  });
 });

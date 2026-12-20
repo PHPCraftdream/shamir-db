@@ -27,7 +27,7 @@ import {
   seed,
 } from '../../e2e-harness.js';
 import type { MultiServerHandle } from '../../e2e-harness.js';
-import { FailureRecorder, withFailureDiagnostics } from '../token/support/failure-diagnostics.js';
+import { FailureRecorder, withFailureDiagnostics } from '../support/failure-diagnostics.js';
 
 describe.skipIf(!SERVER_AVAILABLE)(
   'e2e plain TCP + IPC session and resume (requires release binary)',
