@@ -690,7 +690,7 @@ fn golden_hex(name: &str) -> Vec<u8> {
     let rest = &NUMERIC_VECTORS[hex_at..];
     let end = rest.find('"').expect("hex string terminator");
     let nibble = |byte: u8| (byte as char).to_digit(16).expect("hex digit") as u8;
-    let hex = rest[..end].as_bytes();
+    let hex = &rest.as_bytes()[..end];
     assert_eq!(hex.len() % 2, 0, "hex length must be even");
     hex.chunks(2)
         .map(|pair| nibble(pair[0]) << 4 | nibble(pair[1]))
