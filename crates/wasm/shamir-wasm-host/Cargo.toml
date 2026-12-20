@@ -10,6 +10,10 @@ shamir-types = { path = "../../foundation/shamir-types" }
 shamir-collections = { path = "../../foundation/shamir-collections" }
 shamir-funclib = { path = "../../query/shamir-funclib" }
 shamir-lang = { path = "../shamir-lang" }
+# Same package as the dev-dependency below (features unify; Cargo.lock is
+# unchanged): the db_execute wire adapter lowers the guest's named request
+# through the typed builder.
+shamir-query-builder = { path = "../../query/shamir-query-builder" }
 shamir-proc-tree = { path = "../../foundation/shamir-proc-tree" }
 shamir-wasm-admission = { path = "../shamir-wasm-admission" }
 shamir-metrics = { path = "../../foundation/shamir-metrics" }
