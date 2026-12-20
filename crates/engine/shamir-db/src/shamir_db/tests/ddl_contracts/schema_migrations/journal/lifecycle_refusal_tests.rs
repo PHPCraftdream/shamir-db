@@ -270,7 +270,22 @@ fn rename_and_drop_are_refused_under_a_live_gate_then_admitted_after_release() {
                 run_admin_op(&db, "beta", "rn", ddl::rename_db("alpha", "alpha2").build())
                     .await
                     .expect("the rename is admitted once the gate is released");
-            assert_eq!(str_field(&renamed, "renamed_db"), "alpha");
+            assert_eq!(
+                renamed
+                    .as_array()
+                    .expect("the rename-db reply is a declaration-order array")[0]
+                    .as_str(),
+                Some("alpha"),
+                "the reply names the renamed database"
+            );
+            assert_eq!(
+                renamed
+                    .as_array()
+                    .expect("the rename-db reply is a declaration-order array")[1]
+                    .as_str(),
+                Some("alpha2"),
+                "the reply carries the new name"
+            );
             assert!(!db.has_db("alpha"), "the old name is gone after the rename");
             assert_alpha_target_intact(&db, &alpha, "alpha2", "after the admitted rename").await;
 
@@ -457,12 +472,16 @@ fn rename_and_drop_of_an_in_doubt_database_are_refused_and_identity_and_journal_
             )
             .await
             .expect("create-if-not-exists for the existing name is a no-op");
+            let created_fields = created
+                .as_array()
+                .expect("the create-db reply is a declaration-order array");
             assert_eq!(
-                field(&created, "created").as_bool(),
+                created_fields[0].as_bool(),
                 Some(false),
                 "nothing was created for the existing name"
             );
-            assert_eq!(field(&created, "existed").as_bool(), Some(true));
+            assert_eq!(created_fields[1].as_bool(), Some(true), "the name existed");
+            assert_eq!(created_fields[2].as_str(), Some("alpha"));
             assert_alpha_intact(&db, &alpha, "after the no-op create-if-not-exists").await;
 
             // Plain CREATE DATABASE alpha: returns the typed `exists` error

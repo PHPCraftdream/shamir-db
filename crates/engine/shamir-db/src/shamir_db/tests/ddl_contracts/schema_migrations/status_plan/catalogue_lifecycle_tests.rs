@@ -263,10 +263,16 @@ async fn assert_target_refusals(
     let noop = admin(db, SERVING, ddl::create_db(TARGET).if_not_exists().build())
         .await
         .expect("CreateDb IF NOT EXISTS remains a no-op");
-    // Scalar reply, declaration order: [created: false, existed: true].
+    // Scalar reply, declaration order: [created: false, existed: true, db: TARGET].
     assert_eq!(
         noop.as_array().map(Vec::as_slice),
-        Some(&[QueryValue::Bool(false), QueryValue::Bool(true)][..])
+        Some(
+            &[
+                QueryValue::Bool(false),
+                QueryValue::Bool(true),
+                QueryValue::Str(TARGET.into()),
+            ][..]
+        )
     );
     assert_eq!(identity(db, TARGET).await, target_id);
     assert_eq!(db.schema_migration_refusal_code(target_id), Some(code));
@@ -428,10 +434,16 @@ async fn assert_foreign_effects(
     let created = admin(db, SERVING, ddl::create_db(fresh).build())
         .await
         .unwrap();
-    // Scalar reply, declaration order: [created: true, existed: false].
+    // Scalar reply, declaration order: [created: true, existed: false, db: fresh].
     assert_eq!(
         created.as_array().map(Vec::as_slice),
-        Some(&[QueryValue::Bool(true), QueryValue::Bool(false)][..])
+        Some(
+            &[
+                QueryValue::Bool(true),
+                QueryValue::Bool(false),
+                QueryValue::Str(fresh.into()),
+            ][..]
+        )
     );
     assert!(db.has_db(fresh));
     assert!(bounded(db.system_store().load_database(fresh))

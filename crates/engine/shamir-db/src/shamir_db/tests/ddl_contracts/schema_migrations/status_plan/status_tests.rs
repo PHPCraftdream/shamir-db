@@ -19,6 +19,7 @@ use crate::shamir_db::system_store::{
 };
 use crate::types::value::QueryValue;
 use crate::ShamirDb;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 
 /// Stage a fully applied migration through the 2a journal API and release
 /// its fence, returning (identity, checksum).
@@ -274,15 +275,14 @@ async fn status_refuses_a_journal_whose_stored_body_no_longer_matches_its_checks
         Some(QueryValue::Bin(bytes)) => bytes.clone(),
         _ => panic!("started event payload is binary"),
     };
-    let mut event: crate::shamir_db::system_store::JournalEvent =
-        rmp_serde::from_slice(&payload).unwrap();
+    let mut event: crate::shamir_db::system_store::JournalEvent = wire_decode(&payload).unwrap();
     if let Some(body) = event.body.as_mut() {
         body.metadata.ordinal = body.metadata.ordinal.wrapping_add(1);
     }
     if let QueryValue::Map(fields) = &mut envelope {
         fields.insert(
             "event".into(),
-            QueryValue::Bin(rmp_serde::to_vec_named(&event).unwrap()),
+            QueryValue::Bin(wire_encode(&event).unwrap()),
         );
     }
     super::helpers::overwrite_row(&table, event_id, envelope).await;

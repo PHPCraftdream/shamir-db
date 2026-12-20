@@ -600,7 +600,7 @@ pub(super) async fn run_plan(
     );
     let request = b.to_request_via_msgpack().unwrap();
     let response = db.execute(database, &request).await?;
-    Ok(reply_value(&response.results[&OpSlot(1)].records[0]))
+    Ok(reply_value(&response.results[&OpSlot(0)].records[0]))
 }
 
 pub(super) async fn run_apply(
@@ -624,7 +624,7 @@ pub(super) async fn run_apply(
     );
     let request = b.to_request_via_msgpack().unwrap();
     let response = db.execute_as(OWNER, database, &request).await?;
-    Ok(reply_value(&response.results[&OpSlot(2)].records[0]))
+    Ok(reply_value(&response.results[&OpSlot(0)].records[0]))
 }
 
 /// Run a single database-level admin op (create/rename/drop db) through the
