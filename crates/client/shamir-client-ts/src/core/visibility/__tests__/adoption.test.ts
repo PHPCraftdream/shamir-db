@@ -128,8 +128,8 @@ describe('visibility wire adoption', () => {
       const result = f.client.waitForVisibility('db', 'main', 1n, { mode: 'bounded', timeout_ms: 0 });
       const rejected = expect(result).rejects.toBeInstanceOf(VisibilityError);
       await f.nextRequest();
-      f.respondNumeric({ kind: code === 'as_of_visibility_timeout' ? code : 'error', code, message: 'detail',
-        ...(code === 'as_of_visibility_timeout' ? { requested: 9007199254740993n, visible_through: 1, blocking_version: 2 } : {}) });
+      f.respondNumeric({ kind: code === 'as_of_visibility_timeout' ? code : 'error', code,
+        ...(code === 'as_of_visibility_timeout' ? { message: 'detail', requested: 9007199254740993n, visible_through: 1, blocking_version: 2 } : {}) });
       await rejected;
       const error = await result.catch((e: unknown) => e);
       expect(error).toMatchObject({ code, retryable: false });
@@ -143,7 +143,7 @@ describe('visibility wire adoption', () => {
       const result = f.client.waitForVisibility('db', 'main', 1n, { mode: 'bounded', timeout_ms: 0 });
       const rejected = expect(result).rejects.toBeInstanceOf(VisibilityError);
       await f.nextRequest();
-      f.respondNumeric({ kind: 'error', code: 'resync_required', message: 'detail' });
+      f.respondNumeric({ kind: 'error', code: 'resync_required' });
       await rejected;
       const error = await result.catch((e: unknown) => e);
       expect(error).toMatchObject({ code: 'resync_required', retryable: false });
