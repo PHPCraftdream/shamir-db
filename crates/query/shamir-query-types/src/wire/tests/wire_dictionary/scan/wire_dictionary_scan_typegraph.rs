@@ -595,24 +595,40 @@ pub(in super::super) fn validate_snapshot_path_pin(
     Err(format!("wire type {name} exact path pin `{pinned}` does not match definitions {paths:?}; update the snapshot path pin for {name}"))
 }
 
+/// Exact match, or a retired flat-file pin (`<module>.rs`) matching a file
+/// under the folder module `<module>/` that replaced it.
+fn pin_matches_definition(pin_norm: &str, def_norm: &str) -> bool {
+    def_norm == pin_norm
+        || (pin_norm.ends_with(".rs")
+            && def_norm
+                .strip_prefix(pin_norm.trim_end_matches(".rs"))
+                .is_some_and(|rest| rest.starts_with('/') || rest.starts_with('\\')))
+}
+
+/// Normalized crate-relative form (`src/...` slash-separated) of a scanned
+/// definition path, absolute or already relative.
+fn definition_norm(def: &Path, crate_src: &Path) -> Option<String> {
+    let relative = if def.is_absolute() {
+        def.strip_prefix(crate_src).ok()?
+    } else {
+        def.strip_prefix("src").unwrap_or(def)
+    };
+    Some(
+        Path::new("src")
+            .join(relative)
+            .to_string_lossy()
+            .replace('\\', "/"),
+    )
+}
+
 fn snapshot_pinned_path_from_value(snapshot_path: &str, paths: &[PathBuf]) -> bool {
     let normalized = snapshot_path.replace('\\', "/");
     let crate_src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let matches = paths
         .iter()
         .filter(|def| {
-            let relative = if def.is_absolute() {
-                def.strip_prefix(&crate_src).ok()
-            } else {
-                Some(def.strip_prefix("src").unwrap_or(def.as_path()))
-            };
-            relative.is_some_and(|relative| {
-                Path::new("src")
-                    .join(relative)
-                    .to_string_lossy()
-                    .replace('\\', "/")
-                    == normalized
-            })
+            definition_norm(def, &crate_src)
+                .is_some_and(|def_norm| pin_matches_definition(&normalized, &def_norm))
         })
         .count();
     matches == 1
@@ -625,21 +641,8 @@ pub(in super::super) fn snapshot_pinned_path<'a>(
     let snapshot_path = t.path.as_deref()?.replace('\\', "/");
     let crate_src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut matching = paths.iter().filter(|definition| {
-        let relative = if definition.is_absolute() {
-            let Ok(relative) = definition.strip_prefix(&crate_src) else {
-                return false;
-            };
-            relative
-        } else {
-            definition
-                .strip_prefix("src")
-                .unwrap_or(definition.as_path())
-        };
-        Path::new("src")
-            .join(relative)
-            .to_string_lossy()
-            .replace('\\', "/")
-            == snapshot_path
+        definition_norm(definition, &crate_src)
+            .is_some_and(|def_norm| pin_matches_definition(&snapshot_path, &def_norm))
     });
     let selected = matching.next()?;
     matching.next().is_none().then_some(selected)

@@ -1,3 +1,4 @@
+use crate::read::{OpSlot, OutputSlot};
 use crate::wire::codec::{wire_decode, wire_encode};
 use crate::wire::scalars::wire_fault::{field_fault, WireFault, WireFaultCode};
 
@@ -38,7 +39,8 @@ fn member_ten_and_fault_maps_refuse_invalid_forms() {
         &[0x82, 0x00, 0x0a, 0x00, 0x0e, 0xc0][..],
         &[0x82, 0x00, 0x0a, 0x00, 0x00, 0x06][..],
         &[0x81, 0x00, 0x0a, 0x00][..],
-        &[0x81, 0x00, 0x0e][..],
+        // unknown fault code 34 (FK1 §15 pins 0..=33)
+        &[0x81, 0x00, 0x22][..],
         &[0x82, 0x00, 0x0a, 0x0a, 0x90][..],
     ] {
         assert!(wire_decode::<WireFault>(bytes).is_err(), "{bytes:02x?}");
@@ -145,9 +147,19 @@ fn every_code_round_trips_number_label_and_serde() {
         assert_eq!(code as u64, n, "code {label}");
         assert_eq!(code.label(), label);
         assert_eq!(WireFaultCode::from_number(n), Some(code));
-        let fault = WireFault::code(code);
+        // AmbiguousOutput must carry op trace + column (validated on both
+        // directions); every other bare code encodes as the one-entry map.
+        let (fault, expected) = if code == WireFaultCode::AmbiguousOutput {
+            let mut fault = WireFault::code(code);
+            fault.op_trace = Some(vec![OpSlot(0)]);
+            fault.column = Some(OutputSlot(0));
+            let bytes = vec![0x83, 0x00, 0x0d, 0x04, 0x91, 0x00, 0x06, 0x00];
+            (fault, bytes)
+        } else {
+            (WireFault::code(code), vec![0x81, 0x00, n as u8])
+        };
         let bytes = wire_encode(&fault).unwrap();
-        assert_eq!(bytes, [0x81, 0x00, n as u8], "encoding {label}");
+        assert_eq!(bytes, expected, "encoding {label}");
         assert_eq!(wire_decode::<WireFault>(&bytes).unwrap(), fault);
     }
     assert_eq!(WireFaultCode::from_number(34), None);

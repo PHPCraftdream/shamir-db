@@ -4169,7 +4169,7 @@
     "type": "DbResponse",
     "kind": "accept",
     "variant": "ddl_op_status",
-    "hex": "811881008300b5384466626a584c746837415076743371515067746601810a8100a1780200"
+    "hex": "811881008300b5384466626a584c7468374150767433715150677466010a0200"
   },
   {
     "name": "dbresponse-ddl-op-status-none",

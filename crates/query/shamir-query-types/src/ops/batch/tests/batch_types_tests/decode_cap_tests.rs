@@ -229,7 +229,16 @@ fn rv_collections_da7d2cd3_stream_preflight_counts_nested_duplicate_aliases() {
         wire_encode(&DuplicateRequest(count)).expect("numeric duplicate request must encode")
     }
     let good = wire(BatchLimits::CEILING.max_queries);
-    decode_db_request(&good).expect("nested at-cap aliases must pass numeric request preflight");
+    // The raw preflight counts occurrences (duplicates included), so the
+    // at-cap duplicate frame passes the walk — but OpSlot uniqueness is
+    // normative (field-id-wire.md §A), so the strict typed decode behind the
+    // preflight refuses the duplicates by name instead of collapsing them.
+    let duplicate =
+        decode_db_request(&good).expect_err("at-cap duplicate operation slots must not decode");
+    assert!(
+        duplicate.to_string().contains("duplicate operation slot"),
+        "the typed refusal must name the duplicate operation slot: {duplicate:?}"
+    );
     let bytes = wire(BatchLimits::CEILING.max_queries + 1);
     assert_preflight_cap(
         &bytes,
@@ -479,12 +488,17 @@ fn rv_collections_da7d2cd3_duplicate_keys_over_cap_rejected() {
     .unwrap();
     assert_preflight_cap(&bytes, AliasCollection::Queries, "1001 duplicate keys");
 
-    // Documented typed behavior (decode_caps.rs): the typed strict decoder has
-    // no `queries` cap visitor and duplicate keys collapse, so the typed value
-    // is accepted with the duplicates folded into one entry. This is exactly
-    // why the preflight is the network boundary.
-    let batch = decode_batch(&bytes).expect("typed decode collapses duplicate keys");
-    assert_eq!(batch.queries.len(), 1);
+    // Typed agreement: OpSlot uniqueness is normative (field-id-wire.md §A:
+    // refuse duplicate decoded keys), so the typed strict decoder refuses the
+    // duplicates too — `BatchRequest.queries` insert_strict names the
+    // duplicate operation slot (batch_request.rs) — instead of collapsing
+    // them. The retired last-value-wins collapse is asserted nowhere.
+    let error =
+        decode_batch(&bytes).expect_err("typed decode must refuse duplicate operation slots");
+    assert!(
+        error.to_string().contains("duplicate operation slot"),
+        "the typed refusal must name the duplicate operation slot: {error:?}"
+    );
 }
 
 #[test]

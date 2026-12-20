@@ -9868,12 +9868,7 @@
      ]
     }
    ],
-   "decode_helpers": [
-    {
-     "name": "StringOrSeq",
-     "file": "src/read/filter/filter_enum.rs"
-    }
-   ]
+   "decode_helpers": []
   },
   "ValueCompareOp": {
    "crate": "shamir-query-types",
