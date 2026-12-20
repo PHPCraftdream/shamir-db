@@ -3,7 +3,7 @@
  * record terminal (`src/ops/write/inserted_record.rs`).
  *
  * Wire rule: `InsertedRecord` requires the NAMED serde encoding — both
- * `Serialize` (lines 39-44) and `Deserialize` (lines 89-95) return
+ * `Serialize` (lines 32-36) and `Deserialize` (lines 89-95) return
  * `Err(custom("InsertedRecord requires numeric wire encoding"))` whenever
  * `is_wire_mode()` is true. The numeric wire therefore has NO
  * `InsertedRecord` form: every read and write is the `decode` class

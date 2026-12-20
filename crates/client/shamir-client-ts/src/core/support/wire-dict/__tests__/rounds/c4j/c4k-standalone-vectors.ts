@@ -25,11 +25,10 @@ function rule(overrides: Readonly<Record<string, unknown>>): Readonly<Record<str
   /** Standalone FieldRuleDto frames plus pinned ReadQuery/QueryResult,
    * DDL, Temporal/At and QueryRecord forms, all backed by exact oracle bytes. */
 export const C4K_NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
-  // field-rule-full-numeric (96 bytes): map16 de 00 15, all 21 ids with
+  // field-rule-full-numeric (80 bytes): map16 de 00 15, all 21 ids with
   // NUMERIC paths (fixarray field ids) — the single Rust-authoritative
   // FieldRuleDto accept row (the old minimal/simple/keyset-min rows are
-  // retired; the shared JSON still carries a stale no-array form, refused
-  // in c4k-controls.test.ts).
+  // retired; the shared JSON row IS the production frame).
   { name: 'field-rule-full-numeric', type: 'FieldRuleDto', expected: rule({
       path: [1], type: 'int', keyset_safe: true, required: true, nullable: false,
       unsigned: true, min: { variant: 'Int', '0': 5 }, max: { variant: 'Int', '0': 9 },
@@ -82,13 +81,12 @@ export const C4K_NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
   // queryresult-empty (3 bytes): fixmap(1) {1: []} — `records` is ALWAYS
   // written, every other member is skipped (query_result_tests.rs 44-52).
   { name: 'queryresult-empty', type: 'QueryResult', expected: result({}) },
-  // queryresult-rows (6 bytes): {1: [7, "x"]} (query_result_tests.rs 68-84).
   // queryresult-rows (14 bytes): {1: [tag-24 rows]} — the numeric row
   // records decode through the QueryRecord adapter (`{rowKind, value}`).
   { name: 'queryresult-rows', type: 'QueryResult', expected: result({
       records: [{ rowKind: 'result', value: 7 }, { rowKind: 'result', value: 'x' }] }) },
-  // queryresult-full (128 bytes): all eleven members (query_result_tests.rs
-  // FULL_NUMERIC lines 165-214). Second recount: 256 hex digits, even.
+  // queryresult-full (127 bytes): all eleven members (query_result_tests.rs
+  // FULL_NUMERIC lines 165-214). Second recount: 254 hex digits, even.
   { name: 'queryresult-full', type: 'QueryResult', expected: result({
       receipt: { tx_id: 9n, status: 'committed', reason: null, abort_code: null, error: null,
         snapshot_version: 4n, commit_version: 5n, materialized: true, visibility: 'visible' },
@@ -101,9 +99,10 @@ export const C4K_NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
       corrupt_records: [{ table: 't', id: '1111111111111111' }],
       op_id: '1111111111111111',
       ddl_status: { variant: 'succeeded', completed_at: 7 } }) },
-  // queryresult-reflective-key: the Rust-correct frame `82019004c7050292cd012c07`
-  // pins records [] (always written) plus the value EXT frame; the shared
-  // JSON row is truncated to `8104...` and is a reported stale row.
+  // queryresult-reflective-key (12 bytes): the production frame
+  // `82019004c7050292cd012c07` pins records [] (always written) plus the
+  // value EXT frame (the reflective-key `(u64, FieldId)` tuple) — the
+  // shared JSON row carries exactly these bytes.
   { name: 'queryresult-reflective-key', type: 'QueryResult', expected: result({
       value: { extType: 2, data: new Uint8Array([0x92, 0xcd, 0x01, 0x2c, 0x07]) } }) },
   // add-schema-rule-full (35 bytes): fixmap(3) over the pinned SIMPLE

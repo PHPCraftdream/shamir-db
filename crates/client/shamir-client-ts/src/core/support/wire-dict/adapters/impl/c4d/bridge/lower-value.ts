@@ -32,6 +32,7 @@ import { WireWriter } from '../../../../primitives/writer.js';
 import { OperandExt } from '../../c4j/query-value.js';
 import { sliceCodec } from '../../../slice-codec.js';
 import { isPlainRecord, type BridgeContext, type LowerFn, type TypeLowerer } from './lower-schema.js';
+import { DictionaryFieldError } from '../../../../../dictionary/dictionary-cache.js';
 
 const I64_MAX = 0x7fff_ffff_ffff_ffffn;
 const I64_MIN = -0x8000_0000_0000_0000n;
@@ -115,7 +116,7 @@ function lowerOperandMap(
   const reserved = keys.filter((key) => RESERVED_KEYS.includes(key));
   const executable = keys.filter((key) => EXECUTABLE_KEYS.includes(key));
   const isOperand = reserved.length > 0 && !(keys.includes('$ref') && executable.length === 0);
-  if (!isOperand) return lowerEntries(raw, ctx, lower);
+  if (!isOperand) return lowerWriteSlotEntries(raw, ctx, lower);
   if (executable.length !== 1) {
     shapeError(`a reserved operand map must carry exactly one of ${EXECUTABLE_KEYS.join(', ')} (got ${executable.length})`);
   }
@@ -129,6 +130,34 @@ function lowerEntries(raw: Record<string, unknown>, ctx: BridgeContext, lower: L
   const entries: { key: string; value: unknown }[] = [];
   for (const [key, value] of Object.entries(raw)) {
     entries.push({ key, value: value === undefined ? null : lowerQueryValue(value, ctx, lower) });
+  }
+  return { entries };
+}
+
+/**
+ * One DATA map inside a write slot (`UpdateOp.set`, `SetOp.key`/`value`):
+ * the Rust write-slot `DVal` serializes map keys as the canonical `K(F)`
+ * field-key BINs (`ops/write/operand.rs` `serialize_write_dval` +
+ * `field_key`), so the spellings lower through the delivered dictionary
+ * exactly like the INSERT row lane (FK1-D SS4) — a missing spelling fails
+ * closed with a `DictionaryFieldError` naming it, before any byte is
+ * written. Without a delivered scope (the harness `numericRequestForm`
+ * lowering, which carries no context) the string-keyed data form is kept
+ * and the ENCODER refuses it at the write slot (`writeWriteDVal`) —
+ * nothing is sent, the same fail-closed boundary the filter lane pins.
+ */
+function lowerWriteSlotEntries(
+  raw: Record<string, unknown>,
+  ctx: BridgeContext,
+  lower: LowerFn,
+): unknown {
+  const dictionary = ctx.dictionary;
+  if (dictionary === undefined) return lowerEntries(raw, ctx, lower);
+  const entries: { key: bigint; value: unknown }[] = [];
+  for (const [key, value] of Object.entries(raw)) {
+    const id = dictionary.field(key);
+    if (id === undefined) throw new DictionaryFieldError(key);
+    entries.push({ key: id, value: value === undefined ? null : lowerQueryValue(value, ctx, lower) });
   }
   return { entries };
 }

@@ -101,7 +101,7 @@ describe('round C4j: the QueryValue data-terminal adapter', () => {
 });
 
 describe('round C4j: the InsertedRecord data-terminal adapter', () => {
-  // Rust `ops/write/inserted_record.rs`: BOTH `Serialize` (lines 39-44) and
+  // Rust `ops/write/inserted_record.rs`: BOTH `Serialize` (lines 32-36) and
   // `Deserialize` (lines 89-95) return `Err(custom("InsertedRecord requires
   // numeric wire encoding"))` whenever `is_wire_mode()` — the numeric wire
   // has NO InsertedRecord form, so every read AND write is the `decode`

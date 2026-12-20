@@ -192,7 +192,7 @@ describe('round C4j: the write-op and data-terminal controls', () => {
   });
 
   it('InsertedRecord is refused in wire mode in both directions', () => {
-    // Rust `ops/write/inserted_record.rs`: `Serialize` (lines 39-44) and
+    // Rust `ops/write/inserted_record.rs`: `Serialize` (lines 32-36) and
     // `Deserialize` (lines 89-95) return the custom error "InsertedRecord
     // requires numeric wire encoding" whenever `is_wire_mode()` — the
     // numeric wire has NO InsertedRecord form (`wire/codec/entry.rs` maps
