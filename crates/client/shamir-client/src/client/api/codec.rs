@@ -265,6 +265,7 @@ pub(crate) fn typed_reply_tag(reply: &TypedReplyDto) -> &'static str {
         TypedReplyDto::ListIndexes(_) => "ListIndexes",
         TypedReplyDto::RepoReceipt(_) => "RepoReceipt",
         TypedReplyDto::AccessTree(_) => "AccessTree",
+        TypedReplyDto::AccessAck(_) => "AccessAck",
         TypedReplyDto::FunctionValidatorReceipt(_) => "FunctionValidatorReceipt",
         TypedReplyDto::SchemaReceipt(_) => "SchemaReceipt",
         TypedReplyDto::BufferConfig(_) => "BufferConfig",
@@ -272,5 +273,6 @@ pub(crate) fn typed_reply_tag(reply: &TypedReplyDto) -> &'static str {
         TypedReplyDto::DescribeTable(_) => "DescribeTable",
         TypedReplyDto::ListDirectory(_) => "ListDirectory",
         TypedReplyDto::DictionaryReceipt(_) => "DictionaryReceipt",
+        TypedReplyDto::BackupReceipt(_) => "BackupReceipt",
     }
 }

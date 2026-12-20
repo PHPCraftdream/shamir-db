@@ -217,7 +217,7 @@ const rows = parseManifest(manifestText);
 describe('frozen slot/role manifest', () => {
   it('manifest_shape_is_a_unique_contiguous_slab_per_root', () => {
     assertFrozen(rows);
-    expect(rows.length, 'frozen slab size').toBe(117);
+    expect(rows.length, 'frozen slab size').toBe(118);
   });
 
   it('db_roots_agree_with_the_generated_id_tables', () => {
@@ -229,9 +229,9 @@ describe('frozen slot/role manifest', () => {
 
   it('reply_records_keep_the_reserved_id_and_the_live_ids', () => {
     // Ids 0-2 and 4-8 are live receipts; 3, 14 and 19 are the reserved holes;
-    // 11/12/13/15/16/17/18/20/21/25/26 are the sparse service receipts
+    // 11/12/13/15/16/17/18/20/21/25/26/27 are the sparse service receipts
     // (`typed_reply_id_decode.rs`, slot_manifest.txt).
-    expect(liveIds(rows, 'ReplyRecord')).toEqual([0, 1, 2, 4, 5, 6, 7, 8, 11, 12, 13, 15, 16, 17, 18, 20, 21, 25, 26]);
+    expect(liveIds(rows, 'ReplyRecord')).toEqual([0, 1, 2, 4, 5, 6, 7, 8, 11, 12, 13, 15, 16, 17, 18, 20, 21, 25, 26, 27]);
     expect(reservedIds(rows, 'ReplyRecord')).toEqual([3, 14, 19]);
     // The grant slot reuses the WHOLE record-only hole as reserved ids.
     expect(reservedIds(rows, 'GrantResult')).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8]);
