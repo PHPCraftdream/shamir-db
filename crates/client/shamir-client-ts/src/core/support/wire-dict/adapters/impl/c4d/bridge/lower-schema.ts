@@ -70,11 +70,19 @@ export interface BridgeDictionary {
  * NUMERIC OpSlots (field-id-wire.md §7); the string alias exists only on the
  * public TS side. `dictionary` carries the per-repo scope that lowers INSERT
  * row keys to FieldIds and auto-attaches the `[repo, Inc]` scope table.
+ * `dictionaries` carries the per-repo scopes of a MULTI-repo batch
+ * (field-id-wire.md §A member 13 / §B.6): an op lowers through the scope of
+ * the repo its own table reference addresses, and the outermost batch
+ * attaches every pair in scope order. `nestedBatch` marks a NESTED body
+ * (SubBatchOp / ForEachOp): it inherits the outermost scope table, so the
+ * auto-attach never emits `scopes` on it.
  */
 export interface BridgeContext {
   readonly operandSlot?: true;
   readonly aliasSlots?: ReadonlyMap<string, string>;
   readonly bindingSlots?: ReadonlyMap<string, string>;
+  readonly nestedBatch?: true;
+  readonly dictionaries?: ReadonlyMap<string, BridgeDictionary>;
   readonly dictionary?: BridgeDictionary;
 }
 

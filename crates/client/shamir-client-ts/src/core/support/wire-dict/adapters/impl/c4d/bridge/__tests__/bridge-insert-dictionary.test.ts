@@ -185,6 +185,35 @@ describe('bridge: INSERT lowering through the dictionary', () => {
     expect((raised as DictionaryFieldError).field).toBe('email');
   });
 
+  it('a_nested_body_inherits_the_scope_table_and_emits_none', () => {
+    // §A member 13 / §B.6: the `[repo, Inc]` table attaches at the
+    // OUTERMOST batch only; the SubBatchOp's nested body emits NO `scopes`
+    // and its ops still lower through the inherited single scope.
+    const inc = new Uint8Array([
+      0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+      0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+    ]);
+    const lowered = lowerDbRequest(
+      executeRoot({
+        id: 1,
+        queries: {
+          s: {
+            batch: { id: 2, queries: { inner: { insert_into: 'users', values: [{ n: 7 }] } } },
+          },
+        },
+      }),
+      { dictionary: deliveredScope() as unknown as BridgeDictionary },
+    ) as { batch: { scopes?: unknown; queries: Record<string, { op: Record<string, unknown> }> } };
+    expect(lowered.batch.scopes).toEqual([['main', inc]]);
+    const sub = lowered.batch.queries['0']?.op as Record<string, unknown>;
+    expect(sub['variant']).toBe('batch');
+    const nested = sub['batch'] as { scopes?: unknown; queries: Record<string, { op: Record<string, unknown> }> };
+    expect(nested.scopes).toBeUndefined();
+    // The nested insert still lowers through the inherited scope.
+    const rows = nested.queries['0']?.op['records_idmsgpack'] as Uint8Array[];
+    expect(hexOfBytes(rows[0] as Uint8Array)).toBe('81c4010107');
+  });
+
   it('values_without_a_dictionary_scope_refuse_never_a_placeholder', () => {
     expect(() =>
       lowerDbRequest(

@@ -365,7 +365,9 @@ function lowerSubBatchOp(value: unknown, ctx: BridgeContext, lower: LowerFn): Re
   if (!isPlainRecord(value)) shapeError('SubBatchOp requires an object');
   if (!('batch' in value)) shapeError('SubBatchOp requires the nested "batch"');
   const bind = value['bind'];
-  const childCtx: BridgeContext = { ...ctx, bindingSlots: new Map() };
+  // §B.6: a nested body INHERITS the outermost scope table — the child
+  // lowering auto-attaches nothing; the parent request carries the table.
+  const childCtx: BridgeContext = { ...ctx, nestedBatch: true, bindingSlots: new Map() };
   let loweredBind: Record<string, unknown> | undefined;
   if (bind !== undefined && bind !== null) {
     if (!isPlainRecord(bind)) shapeError('SubBatchOp bind must be an object of FilterValue');
@@ -412,7 +414,8 @@ function lowerForEachOp(value: unknown, ctx: BridgeContext, lower: LowerFn): Rec
   }
   // The for-each ALLOCATES the loop element binding as slot 0 of its own
   // child scope (field-id-wire.md §7); `over` evaluates in the PARENT scope.
-  const childCtx: BridgeContext = { ...ctx, bindingSlots: new Map([[baseAlias(bindRow), '0']]) };
+  // §B.6: the nested body inherits the outermost scope table.
+  const childCtx: BridgeContext = { ...ctx, nestedBatch: true, bindingSlots: new Map([[baseAlias(bindRow), '0']]) };
   return {
     over: lower('FilterValue', value['over'], ctx),
     bind_row: 0,
@@ -497,11 +500,18 @@ function lowerBatchRequest(value: unknown, ctx: BridgeContext, lower: LowerFn): 
     }
   }
   // FK1-D §B.6 (task #2333): attach the scope table AUTOMATICALLY from the
-  // dictionary scope when the caller did not supply one — always the exact
-  // server-issued `[repo, Inc]`, never a placeholder. An explicit override
-  // stays available (the branch above).
-  if (out['scopes'] === undefined && ctx.dictionary !== undefined) {
-    out['scopes'] = [[ctx.dictionary.repo(), ctx.dictionary.incarnation()]];
+  // dictionary scope(s) when the caller did not supply one — always the
+  // exact server-issued `[repo, Inc]`, never a placeholder. An explicit
+  // override stays available (the branch above). §A member 13: the table
+  // attaches at the OUTERMOST batch only — a nested body inherits and emits
+  // nothing — and a multi-repo context contributes ALL its pairs in scope
+  // order (the Rust encoder serializes the Vec in client order).
+  if (out['scopes'] === undefined && !ctx.nestedBatch && ctx.dictionary !== undefined) {
+    if (ctx.dictionaries !== undefined && ctx.dictionaries.size > 0) {
+      out['scopes'] = [...ctx.dictionaries].map(([repo, scope]) => [repo, scope.incarnation()]);
+    } else {
+      out['scopes'] = [[ctx.dictionary.repo(), ctx.dictionary.incarnation()]];
+    }
   }
   return out;
 }
@@ -568,6 +578,17 @@ function lowerSubscriptionSource(value: unknown, ctx: BridgeContext, lower: Lowe
 }
 
 /**
+ * §B.6: the dictionary scope of ONE repo — the per-repo map of a multi-repo
+ * batch first, then the single default scope when it matches the repo.
+ */
+function dictionaryFor(ctx: BridgeContext, repo: string): BridgeDictionary | undefined {
+  const mapped = ctx.dictionaries?.get(repo);
+  if (mapped !== undefined) return mapped;
+  if (ctx.dictionary !== undefined && ctx.dictionary.repo() === repo) return ctx.dictionary;
+  return undefined;
+}
+
+/**
  * `InsertOp` (FK1-D §8, task #2333): the builder's `values` row maps lower
  * to id-keyed msgpack rows — the wire member `records_idmsgpack`
  * (`Vec<ByteBuf>`, member id 2), one BIN per row. Every map key becomes the
@@ -584,6 +605,14 @@ function lowerInsertOp(value: unknown, ctx: BridgeContext, lower: LowerFn): Reco
   const table = structTable('InsertOp');
   if (table === undefined) throw new BridgeUnsupportedError('InsertOp has no generated struct table');
   if (!isPlainRecord(value)) shapeError('InsertOp requires an object');
+  // §B.6: the row spellings lower through the scope of the repo the op's
+  // OWN table reference addresses (`[repo, table]` pair, bare = "main") —
+  // the per-repo map of a multi-repo batch first, then the single scope
+  // when it matches; failing that, the existing fail-closed refusal.
+  const target = 'insert_into' in value
+    ? lowerTableRef(value['insert_into'], 'InsertOp.insert_into').repo
+    : 'main';
+  const rowDictionary = dictionaryFor(ctx, target);
   const out: Record<string, unknown> = {};
   for (const [key, raw] of Object.entries(value)) {
     if (raw === undefined) continue;
@@ -593,7 +622,7 @@ function lowerInsertOp(value: unknown, ctx: BridgeContext, lower: LowerFn): Reco
     }
     if (key === 'values') {
       if (!Array.isArray(raw)) shapeError('InsertOp values requires an array of rows');
-      const dictionary = ctx.dictionary;
+      const dictionary = rowDictionary;
       if (dictionary === undefined) {
         shapeError('InsertOp values requires a dictionary scope: field names are lowered to FieldIds, never a placeholder');
       }
@@ -777,12 +806,15 @@ function lowerFieldIdPath(path: unknown, dictionary: BridgeDictionary, what: str
 }
 
 /** `CreateIndexOp`: names through the dictionary scope, every other member
- * by its declared table type. */
+ * by its declared table type. The generated table declares `table` and
+ * `repo` as STRING members (no TableRef), so the path spellings lower
+ * through the scope of `repo` (absent = the `main` default, §B.6). */
 function lowerCreateIndexOp(value: unknown, ctx: BridgeContext, lower: LowerFn): Record<string, unknown> {
   const table = structTable('CreateIndexOp');
   if (table === undefined) throw new BridgeUnsupportedError('CreateIndexOp has no generated struct table');
   if (!isPlainRecord(value)) shapeError('CreateIndexOp requires an object');
-  const dictionary = ctx.dictionary;
+  const indexRepo = typeof value['repo'] === 'string' ? value['repo'] : 'main';
+  const dictionary = dictionaryFor(ctx, indexRepo);
   if (dictionary === undefined) {
     shapeError('CreateIndexOp requires a dictionary scope: field paths are lowered to numeric FieldIds, never a placeholder');
   }
