@@ -45,7 +45,7 @@ import { type WireWriter } from '../primitives/writer.js';
 import { type SliceCodec, readFieldValue, readStructPayload, writeBaseValue, writeStructPayload } from './payload.js';
 import { SLICE_ADAPTERS, SLICE_ENUMS, SLICE_EXT_ENUMS, SLICE_NEWTYPES, SLICE_STRUCTS } from '../ids/generated/nested.gen.js';
 import { getAdapter } from '../adapters/index.js';
-import { validateInsertOpRecords } from './insert-record.js';
+import { validateInsertOpRecords } from '../adapters/impl/c4e/insert-record.js';
 import { publishSliceCodec } from '../adapters/slice-codec.js';
 
 interface StructTable {

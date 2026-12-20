@@ -24,9 +24,9 @@
  * error mapped by the wire entry mapping — the `decode` class.
  */
 
-import { WireStrictError } from '../primitives/errors.js';
-import { SLICE_DEPTH_BUDGET, StrictReader } from '../primitives/reader.js';
-import { getAdapter } from '../adapters/index.js';
+import { WireStrictError } from '../../../primitives/errors.js';
+import { SLICE_DEPTH_BUDGET, StrictReader } from '../../../primitives/reader.js';
+import { getAdapter } from '../../index.js';
 
 /** The physical raw-walk depth bound (`raw_cursor/cursor.rs` line 14). */
 const MAX_RAW_WIRE_DEPTH = 256;
