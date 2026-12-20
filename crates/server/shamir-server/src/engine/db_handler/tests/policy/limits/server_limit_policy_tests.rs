@@ -162,11 +162,18 @@ fn server_policy_rejects_total_queries_in_execute_and_tx_execute() {
     on_big_stack(server_policy_rejects_total_queries_body);
 }
 
+/// Limit / pagination / work-budget refusals fold onto the shared caller-shape
+/// `Validation` fault (FK1 §15: no per-limit codes exist in the namespace).
+/// `expected` names the legacy classification only for diagnostics.
 fn assert_code(response: DbResponse, expected: &str) {
     match response {
         DbResponse::Error { fault } => {
-            let (code, _) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, expected)
+            let (code, message) = crate::db_handler::db_fault_parts(&fault);
+            assert_eq!(
+                fault.code,
+                shamir_query_types::wire::WireFaultCode::Validation,
+                "{expected} must fold onto Validation; got {code}: {message}"
+            );
         }
         other => panic!("expected {expected}, got {other:?}"),
     }

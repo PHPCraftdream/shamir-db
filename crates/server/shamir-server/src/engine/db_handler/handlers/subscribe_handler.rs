@@ -795,14 +795,16 @@ impl Serialize for GrantProjectedBatch<'_> {
         // emitting a pair), so a constant length over a skipped optional
         // member would be a malformed map — exactly what the derived
         // serializer computes for the same value.
-        let fields: [(&'static str, bool); 7] = [
+        // Member 6 `interner_delta` is a tombstone on `BatchResponse`:
+        // never emitted, so the projected body writes exactly the six
+        // live members (ids 0..=5), matching the shared encoder.
+        let fields: [(&'static str, bool); 6] = [
             ("id", true),
             ("results", true),
             ("execution_plan", true),
             ("edge_provenance", !self.response.edge_provenance.is_empty()),
             ("execution_time_us", true),
             ("transaction", self.response.transaction.is_some()),
-            ("interner_delta", !self.response.interner_delta.is_empty()),
         ];
         let response = self.response;
         serialize_indexed_struct(
@@ -829,7 +831,6 @@ impl Serialize for GrantProjectedBatch<'_> {
                         )
                     })?,
                 ),
-                6 => state.serialize_field("interner_delta", &response.interner_delta),
                 _ => Err(<S::Error as serde::ser::Error>::custom(
                     "indexed body wrote an unexpected field",
                 )),

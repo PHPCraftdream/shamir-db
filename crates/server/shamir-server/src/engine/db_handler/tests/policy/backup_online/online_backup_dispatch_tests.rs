@@ -11,7 +11,6 @@
 //! lives in the read-only-replica gate (`online_backup_follower_read_only`);
 //! `BackupStatus` is allowed anywhere.
 
-use std::path::Path;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -26,6 +25,7 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl::{backup_status, cancel_backup, start_backup};
 use shamir_query_types::read::OpSlot;
 use shamir_query_types::read::QueryRecord;
+use shamir_query_types::write::DVal;
 use shamir_types::types::common::new_map;
 use shamir_types::types::value::QueryValue;
 
@@ -126,8 +126,11 @@ fn single_op_batch(
     b.build()
 }
 
-/// Pull the single direct record out of a successful single-alias response.
-fn first_record(resp: DbResponse, _alias: &str) -> QueryValue {
+/// Pull the single numeric admin result record out of a successful
+/// single-alias response. Map payloads are encoded as a nameless
+/// declaration-order `DVal::Array` (FK1 §12 / allocation rule); the `Direct`
+/// surface is retired on the wire.
+fn first_record(resp: DbResponse, _alias: &str) -> Vec<DVal> {
     match resp {
         DbResponse::Batch { mut response } => {
             let mut result = response
@@ -135,8 +138,8 @@ fn first_record(resp: DbResponse, _alias: &str) -> QueryValue {
                 .shift_remove(&OpSlot(0))
                 .expect("alias present");
             match result.records.pop() {
-                Some(QueryRecord::Direct(value)) => value,
-                other => panic!("expected one direct record, got: {other:?}"),
+                Some(QueryRecord::Result(DVal::Array(values), None)) => values,
+                other => panic!("expected one numeric admin result record, got: {other:?}"),
             }
         }
         other => panic!("expected success, got: {other:?}"),
@@ -147,10 +150,7 @@ fn first_record(resp: DbResponse, _alias: &str) -> QueryValue {
 async fn start_backup_round_trips_to_registry_boundary() {
     let (handler, stub) = build_handler().await;
     let conn = ConnectionServices::without_push(0);
-    let batch = single_op_batch(
-        "start",
-        start_backup(Path::new("D:/backup-root").display().to_string()),
-    );
+    let batch = single_op_batch("start", start_backup("backup-root".to_string()));
 
     let resp = handler
         .execute(
@@ -162,21 +162,17 @@ async fn start_backup_round_trips_to_registry_boundary() {
         )
         .await;
 
-    let value = first_record(resp, "start");
+    let values = first_record(resp, "start");
     assert_eq!(
         stub.calls.lock().expect("stub lock").as_slice(),
-        [Call::Start("D:/backup-root".to_string())]
-    );
-    let QueryValue::Map(map) = value else {
-        panic!("start must return a map record");
-    };
-    assert_eq!(
-        map.get("backup_id"),
-        Some(&QueryValue::Str("ob-1".to_string()))
+        [Call::Start("backup-root".to_string())]
     );
     assert_eq!(
-        map.get("destination"),
-        Some(&QueryValue::Str("D:/backup-root".to_string()))
+        values,
+        vec![
+            DVal::String("ob-1".to_string()),
+            DVal::String("backup-root".to_string()),
+        ]
     );
 }
 
@@ -196,16 +192,12 @@ async fn backup_status_round_trips_to_registry_boundary() {
         )
         .await;
 
-    let value = first_record(resp, "status");
+    let values = first_record(resp, "status");
     assert_eq!(
         stub.calls.lock().expect("stub lock").as_slice(),
         [Call::Status]
     );
-    let QueryValue::Map(map) = value else {
-        panic!("status must return a map record");
-    };
-    assert!(map.contains_key("backup_id"));
-    assert_eq!(map.get("running"), Some(&QueryValue::Bool(false)));
+    assert_eq!(values, vec![DVal::String(String::new()), DVal::Bool(false)]);
 }
 
 #[tokio::test]
@@ -224,15 +216,12 @@ async fn cancel_backup_round_trips_to_registry_boundary() {
         )
         .await;
 
-    let value = first_record(resp, "cancel");
+    let values = first_record(resp, "cancel");
     assert_eq!(
         stub.calls.lock().expect("stub lock").as_slice(),
         [Call::Cancel]
     );
-    let QueryValue::Map(map) = value else {
-        panic!("cancel must return a map record");
-    };
-    assert_eq!(map.get("cancelled"), Some(&QueryValue::Bool(false)));
+    assert_eq!(values, vec![DVal::Bool(false)]);
 }
 
 /// The superuser bridge covers all three ops: a non-superuser session is
@@ -287,7 +276,7 @@ async fn follower_allows_status_but_refuses_start_and_cancel() {
     );
 
     for (alias, op) in [
-        ("start", start_backup("D:/backup-root")),
+        ("start", start_backup("backup-root")),
         ("cancel", cancel_backup()),
     ] {
         let resp = follower

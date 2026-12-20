@@ -14,14 +14,8 @@ use shamir_query_types::wire::{DbResponse, WireFault, WireFaultCode};
 /// `InvalidRequest` (0) — a client-visible refusal without detail.
 pub fn fault_code(code: &str) -> WireFaultCode {
     match code {
-        "access_denied"
-        | "permission_denied"
-        | "auth_failed"
-        | "denied_repo"
-        | "hmac_required"
-        | "hmac_mismatch"
-        | "tx_forbidden"
-        | "read_only_replica" => WireFaultCode::AccessDenied,
+        "access_denied" | "permission_denied" | "auth_failed" | "denied_repo" | "hmac_required"
+        | "hmac_mismatch" | "tx_forbidden" | "read_only_replica" => WireFaultCode::AccessDenied,
         "validation" => WireFaultCode::Validation,
         // Visibility-family classifications each keep their OWN numeric
         // code (FK1 §15: stable one-to-one mapping for every public error
@@ -35,12 +29,23 @@ pub fn fault_code(code: &str) -> WireFaultCode {
         "resync_required" => WireFaultCode::ResyncRequired,
         "unique_violation" => WireFaultCode::UniqueViolation,
         "fk_violation" => WireFaultCode::FkViolation,
+        // Numeric-namespace labels whose codes have no historical string
+        // classification; the documented round trip requires them.
+        "unknown_field_id" => WireFaultCode::UnknownFieldId,
+        "dictionary_mismatch" => WireFaultCode::DictionaryMismatch,
+        "interner_quota_exceeded" => WireFaultCode::InternerQuotaExceeded,
+        "bad_slot" => WireFaultCode::BadSlot,
+        "conflicting_binding" => WireFaultCode::ConflictingBinding,
+        "missing_binding" => WireFaultCode::MissingBinding,
+        "ambiguous_output" => WireFaultCode::AmbiguousOutput,
+        // Legacy CANCELLED classification has its dedicated numeric code (21), not the catch-all.
+        "cancelled" => WireFaultCode::Cancelled,
         "not_supported" | "online_export_not_configured" => WireFaultCode::UnsupportedOperation,
         "internal_error" | "internal" | "encode_error" => WireFaultCode::Internal,
         // Explicit safe-code folds: the namespace has no not-found, conflict
         // or capacity variant, so state misses and malformed input share the
         // fixed `InvalidRequest` refusal.
-        | "tx_not_found"
+        "tx_not_found"
         | "tx_wrong_db"
         | "tx_wrong_repo"
         | "tx_expired"
@@ -61,7 +66,7 @@ pub fn fault_code(code: &str) -> WireFaultCode {
         | "query"
         | "online_backup_follower_read_only"
         | "schema_migration_follower_read_only"
-        | "online_export_invalid_form"
+        | "online_export_invalid_form" => WireFaultCode::InvalidRequest,
         // Explicit folds for the remaining classified refusals so NO
         // classified code silently lands on the catch-all: budget / limit /
         // pagination / timeout families share `Validation` (a caller-shape
@@ -69,7 +74,7 @@ pub fn fault_code(code: &str) -> WireFaultCode {
         // `UnsupportedOperation`. Each keeps its DISTINCT legacy label —
         // the numeric namespace has no per-limit codes, so the fold is the
         // namespace's contract, never a silent `Internal`.
-        | "pagination_too_large"
+        "pagination_too_large"
         | "work_budget_exceeded"
         | "nesting_too_deep"
         | "too_many_iterations"

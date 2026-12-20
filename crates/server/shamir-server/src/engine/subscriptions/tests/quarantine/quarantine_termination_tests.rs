@@ -125,9 +125,9 @@ impl PushSink for Sink {
     }
 }
 
-/// The named body codec is removed on the field-id wire: payloads are the
-/// tagged numeric `SubscriptionData::Records` root, whose wire key IS the
-/// row's `_id` (payload.rs maps the `_id` query value to `DVal::String`).
+/// The event's wire key is always the row's `_id` as a literal string:
+/// snapshot rows carry the record `_id`, journal rows the exact hex of the
+/// record's 16-byte RecordId (the raw storage key the changefeed stages).
 fn row_id(frame: &SubscriptionPush) -> String {
     assert_eq!(frame.kind, PushKind::Event);
     let SubscriptionData::Records(record) =
@@ -169,7 +169,9 @@ pub(super) async fn bridge_database() -> Arc<ShamirDb> {
     db
 }
 
-pub(super) async fn write_user(db: &Arc<ShamirDb>, key: &str) {
+/// Insert one `_id`-keyed user row and return the hex of the record's
+/// 16-byte RecordId — the journal payload key form for that row.
+pub(super) async fn write_user(db: &Arc<ShamirDb>, key: &str) -> String {
     let database = db.get_db("app").expect("db exists");
     let repo = database.get_repo("main").expect("repo exists");
     let permit = repo.write_domain().admit().await.expect("write admission");
@@ -196,9 +198,32 @@ pub(super) async fn write_user(db: &Arc<ShamirDb>, key: &str) {
     b.scopes([scope]);
     b.try_insert("u", insert("users").row(doc! { "_id" => key }), &dict)
         .expect("insert builder");
-    db.execute_as(Actor::System, "app", &b.build())
+    let response = db
+        .execute_as(Actor::System, "app", &b.build())
         .await
         .unwrap();
+    let record = response.results[&shamir_query_types::read::OpSlot(0)]
+        .records
+        .first()
+        .expect("insert returned a row")
+        .clone();
+    match record {
+        // Numeric DML rows arrive as tag-22 map rows carrying the id; the
+        // in-memory producer may still carry `Inserted`.
+        shamir_query_types::read::QueryRecord::Full(_, Some(id)) => {
+            crate::subscriptions::payload::hex_encode(id.as_bytes())
+        }
+        shamir_query_types::read::QueryRecord::Inserted(inserted) => {
+            crate::subscriptions::payload::hex_encode(
+                inserted
+                    .id
+                    .as_ref()
+                    .expect("inserted row carries its id")
+                    .as_bytes(),
+            )
+        }
+        other => panic!("insert must report its record id: {other:?}"),
+    }
 }
 
 /// The original implementation only probed at event entry: this test also
@@ -246,7 +271,7 @@ async fn live_bridge_terminates_on_quarantine_and_stops_delivery() {
 
     // Create the active subscription and wait for the Ready handshake before
     // writing live data, so the test observes a genuinely live event.
-    write_user(&db, "live").await;
+    let live_hex = write_user(&db, "live").await;
 
     // Exactly ONE live event (the "live" row) — the bridge is now attached.
     let live = tokio::time::timeout(std::time::Duration::from_secs(5), observed.recv())
@@ -254,7 +279,10 @@ async fn live_bridge_terminates_on_quarantine_and_stops_delivery() {
         .expect("live event must arrive")
         .expect("sender alive");
     assert_eq!(live.kind, PushKind::Event);
-    assert_eq!(row_id(&live), "live");
+    // Snapshot rows carry the record `_id`; JOURNAL rows carry the exact hex
+    // of the record's 16-byte RecordId (the raw storage key the changefeed
+    // stages for data tables).
+    assert_eq!(row_id(&live), live_hex);
 
     // Quarantine through the real persisted path (profile + subscription
     // creation batch as Actor::System, then mark resync_required).
