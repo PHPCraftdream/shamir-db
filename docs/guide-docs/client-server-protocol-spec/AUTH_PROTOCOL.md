@@ -403,7 +403,7 @@ typed server error.
 Источник:
 - (a) URI param: `shamir+tcp://alice@host?pin=base64url(SHA256(pub))` (recommended for prod, native клиенты)
 - (b) `~/.shamir/known_hosts` запись от предыдущего подключения (TOFU, native клиенты)
-- (c) **Embedded constant в JS bundle** (browser admin UI only — см. CLIENT_BROWSER §4.2; известные limitations browser path docs там же + SECURITY_MODEL §4.9)
+- (c) **Embedded constant в JS bundle** (только browser-клиент — см. CLIENT_BROWSER §4.2; известные limitations browser path docs там же + SECURITY_MODEL §4.9)
 
 Для (a) и (b): если ни тот, ни другой not set И `--accept-new-host` не задан → клиент refuses подключение.
 
@@ -1056,6 +1056,6 @@ v1 transcript vectors are not an active handshake compatibility path.
 - **IMPLEMENTATION_GUIDE.md** — operational details (storage, observability, audit log, log redaction, dependencies, recovery runbooks, admin command schemas)
 - **SESSION_RESUMPTION.md** — fast reconnect через ticket
 - **TRANSPORT_TCP.md, TRANSPORT_WS.md** — конкретные transport bindings
-- **ADMIN_UI_HOSTING.md** — static admin UI delivery (sessions only)
+- **ADMIN_UI_HOSTING.md** — removal notice (no HTTP admin UI)
 - **CLIENT_BROWSER.md** — browser SDK guidelines
 - **../roadmap/ROADMAP.md** — v1.1+ planned features

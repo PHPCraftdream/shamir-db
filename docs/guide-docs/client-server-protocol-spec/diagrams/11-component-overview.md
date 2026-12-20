@@ -12,7 +12,7 @@ flowchart LR
     end
     
     subgraph "Browser"
-        SPA["Admin UI SPA<br/>+ argon2-browser WASM<br/>+ noble-ed25519"]
+        SPA["Browser client<br/>+ argon2-browser WASM<br/>+ noble-ed25519"]
     end
     
     subgraph "Server: ShamirDB"
@@ -20,7 +20,6 @@ flowchart LR
         L2[":7332 WSS native<br/>profile=tls<br/>endpoint=/shamir/v1<br/>binding_mode=0x01"]
         L3[":7333 WSS browser<br/>profile=tls_browser<br/>endpoint=/shamir/v1/browser<br/>binding_mode=0x02"]
         L4[":7334 TCP plain<br/>profile=plain<br/>binding_mode=0x00<br/>LOOPBACK ONLY"]
-        AdminUI[":7335 HTTPS admin UI<br/>static"]
         
         AuthEngine["Auth Engine<br/>SCRAM + Ed25519<br/>+ HKDF anti-enum<br/>+ constant-time discipline"]
         
@@ -29,7 +28,6 @@ flowchart LR
         L3 --> AuthEngine
         L4 --> AuthEngine
         
-        AdminUI -->|serves bundle| SPA
     end
     
     CLI -->|out-of-band pin| L1

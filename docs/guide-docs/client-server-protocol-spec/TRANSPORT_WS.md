@@ -9,7 +9,7 @@
 | `ws+tls` (native) | `shamir+ws://...` over `wss://` | `0x01` (tls_exporter) | `/shamir/v1` |
 | `ws+tls_browser` | `shamir+ws://...` over `wss://` | `0x02` (tls_no_export) | `/shamir/v1/browser` |
 
-Server **two listeners на разных endpoints/портах**: native клиенты подключаются к `/shamir/v1`, browser admin UI — к `/shamir/v1/browser`. Endpoint определяет policy `binding_mode`. **Никакого UA-detection.**
+Server **two listeners на разных endpoints/портах**: native клиенты подключаются к `/shamir/v1`, browser-клиент — к `/shamir/v1/browser`. Endpoint определяет policy `binding_mode`. **Никакого UA-detection.**
 
 Native клиент пытающийся `/shamir/v1/browser` → допустим (но downgrade), browser пытающийся `/shamir/v1` → fail на handshake (нет TLS exporter API).
 
@@ -112,7 +112,7 @@ The server sends a Ping with an opaque 8-byte payload every 30 seconds. A Pong c
 
 **`/shamir/v1` (native endpoint):**
 - `Origin` optional.
-- Если присутствует — match с `allowed_origins` (admin UI deployment может share origin).
+- Если присутствует — match с `allowed_origins` (deployment браузерного клиента может share origin).
 - Если отсутствует — допустим (native client).
 
 Никакого `--no-origin-check` flag.
