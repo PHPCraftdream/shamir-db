@@ -23,9 +23,12 @@ use shamir_db::ShamirDb;
 use shamir_db::{OnlineBackupAdminError, OnlineBackupAdminPort};
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl::{backup_status, cancel_backup, start_backup};
+use shamir_query_types::read::receipts::{
+    BackupProgress, BackupReceiptDto, CancelBackupReceipt, StartBackupReceipt, StatusBackupReceipt,
+    TypedReplyDto,
+};
 use shamir_query_types::read::OpSlot;
 use shamir_query_types::read::QueryRecord;
-use shamir_query_types::write::DVal;
 use shamir_types::types::common::new_map;
 use shamir_types::types::value::QueryValue;
 
@@ -67,8 +70,29 @@ impl OnlineBackupAdminPort for StubPort {
     async fn status(&self) -> Result<QueryValue, OnlineBackupAdminError> {
         self.record(Call::Status);
         let mut value = new_map();
-        value.insert("backup_id".to_string(), QueryValue::Str(String::new()));
+        value.insert("backup_id".to_string(), QueryValue::Str("ob-1".into()));
+        value.insert(
+            "destination".to_string(),
+            QueryValue::Str("/backups".into()),
+        );
+        value.insert(
+            "started_at_unix_ns".to_string(),
+            QueryValue::Str("123".into()),
+        );
         value.insert("running".to_string(), QueryValue::Bool(false));
+        value.insert("cancel_requested".to_string(), QueryValue::Bool(false));
+        value.insert("stage".to_string(), QueryValue::Str("Idle".into()));
+        let mut progress = new_map();
+        progress.insert("stage".to_string(), QueryValue::Str("Idle".into()));
+        progress.insert(
+            "started_at_unix_ns".to_string(),
+            QueryValue::Str("0".into()),
+        );
+        progress.insert("per_repo".to_string(), QueryValue::List(Vec::new()));
+        value.insert("progress".to_string(), QueryValue::Map(progress));
+        value.insert("excluded_repos".to_string(), QueryValue::List(Vec::new()));
+        value.insert("repos_in_snapshot".to_string(), QueryValue::Int(0));
+        value.insert("repos_created_during".to_string(), QueryValue::Int(0));
         Ok(QueryValue::Map(value))
     }
 
@@ -126,11 +150,9 @@ fn single_op_batch(
     b.build()
 }
 
-/// Pull the single numeric admin result record out of a successful
-/// single-alias response. Map payloads are encoded as a nameless
-/// declaration-order `DVal::Array` (FK1 §12 / allocation rule); the `Direct`
-/// surface is retired on the wire.
-fn first_record(resp: DbResponse, _alias: &str) -> Vec<DVal> {
+/// Pull the single typed reply record out of a successful single-alias
+/// response.
+fn typed_reply(resp: DbResponse) -> TypedReplyDto {
     match resp {
         DbResponse::Batch { mut response } => {
             let mut result = response
@@ -138,8 +160,8 @@ fn first_record(resp: DbResponse, _alias: &str) -> Vec<DVal> {
                 .shift_remove(&OpSlot(0))
                 .expect("alias present");
             match result.records.pop() {
-                Some(QueryRecord::Result(DVal::Array(values), None)) => values,
-                other => panic!("expected one numeric admin result record, got: {other:?}"),
+                Some(QueryRecord::TypedReply(reply)) => *reply,
+                other => panic!("expected one typed reply record, got: {other:?}"),
             }
         }
         other => panic!("expected success, got: {other:?}"),
@@ -162,17 +184,17 @@ async fn start_backup_round_trips_to_registry_boundary() {
         )
         .await;
 
-    let values = first_record(resp, "start");
+    let reply = typed_reply(resp);
     assert_eq!(
         stub.calls.lock().expect("stub lock").as_slice(),
         [Call::Start("backup-root".to_string())]
     );
     assert_eq!(
-        values,
-        vec![
-            DVal::String("ob-1".to_string()),
-            DVal::String("backup-root".to_string()),
-        ]
+        reply,
+        TypedReplyDto::BackupReceipt(BackupReceiptDto::Start(StartBackupReceipt {
+            backup_id: "ob-1".into(),
+            destination: "backup-root".into()
+        }))
     );
 }
 
@@ -192,12 +214,35 @@ async fn backup_status_round_trips_to_registry_boundary() {
         )
         .await;
 
-    let values = first_record(resp, "status");
+    let reply = typed_reply(resp);
     assert_eq!(
         stub.calls.lock().expect("stub lock").as_slice(),
         [Call::Status]
     );
-    assert_eq!(values, vec![DVal::String(String::new()), DVal::Bool(false)]);
+    assert_eq!(
+        reply,
+        TypedReplyDto::BackupReceipt(BackupReceiptDto::Status(Box::new(StatusBackupReceipt {
+            backup_id: "ob-1".into(),
+            destination: "/backups".into(),
+            dest_dir: None,
+            started_at_unix_ns: "123".into(),
+            running: false,
+            cancel_requested: false,
+            stage: "Idle".into(),
+            progress: BackupProgress {
+                stage: "Idle".into(),
+                failed_stage: None,
+                started_at_unix_ns: "0".into(),
+                per_repo: Vec::new(),
+                last_error: None
+            },
+            excluded_repos: Vec::new(),
+            repos_in_snapshot: 0,
+            repos_created_during: 0,
+            last_error: None,
+            schedule: None
+        })))
+    );
 }
 
 #[tokio::test]
@@ -216,12 +261,17 @@ async fn cancel_backup_round_trips_to_registry_boundary() {
         )
         .await;
 
-    let values = first_record(resp, "cancel");
+    let reply = typed_reply(resp);
     assert_eq!(
         stub.calls.lock().expect("stub lock").as_slice(),
         [Call::Cancel]
     );
-    assert_eq!(values, vec![DVal::Bool(false)]);
+    assert_eq!(
+        reply,
+        TypedReplyDto::BackupReceipt(BackupReceiptDto::Cancel(CancelBackupReceipt {
+            cancelled: false
+        }))
+    );
 }
 
 /// The superuser bridge covers all three ops: a non-superuser session is

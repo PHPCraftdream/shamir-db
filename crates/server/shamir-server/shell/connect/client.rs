@@ -127,7 +127,7 @@ impl SessionClient {
         db: &str,
         resource: ResourceRef,
         mode: u16,
-    ) -> Result<BatchResponse, ShellError> {
+    ) -> Result<shamir_client::ChmodAckReceipt, ShellError> {
         self.client
             .chmod(db, resource, mode)
             .await
@@ -141,7 +141,7 @@ impl SessionClient {
         db: &str,
         resource: ResourceRef,
         owner: u64,
-    ) -> Result<BatchResponse, ShellError> {
+    ) -> Result<shamir_client::ChownAckReceipt, ShellError> {
         self.client
             .chown(db, resource, owner)
             .await
@@ -155,7 +155,7 @@ impl SessionClient {
         db: &str,
         resource: ResourceRef,
         group: Option<u64>,
-    ) -> Result<BatchResponse, ShellError> {
+    ) -> Result<shamir_client::ChgrpAckReceipt, ShellError> {
         self.client
             .chgrp(db, resource, group)
             .await

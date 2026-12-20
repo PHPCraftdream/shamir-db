@@ -40,9 +40,11 @@ use shamir_client::builder::ddl;
 use shamir_client::builder::query::Query;
 use shamir_query_types::batch::BatchResponse;
 use shamir_query_types::read::query_record::QueryRecord;
+use shamir_query_types::read::receipts::{
+    BackupReceiptDto, StartBackupReceipt, StatusBackupReceipt, TypedReplyDto,
+};
 use shamir_query_types::read::OpSlot;
 use shamir_test_diag::FlakeGuard;
-use shamir_types::types::value::QueryValue;
 use tempfile::TempDir;
 use tokio::task::JoinSet;
 
@@ -224,13 +226,19 @@ fn row_triple(record: &QueryRecord, what: &'static str) -> (i64, i64, i64) {
 /// [`fixture::paced_execute`]; returns the send `Instant` (after the
 /// pacing sleep, before the SUCCESSFUL wire request, post-retry) and the
 /// record.
-async fn poll_backup_status(client: &shamir_client::Client) -> (Instant, QueryRecord) {
+async fn poll_backup_status(client: &shamir_client::Client) -> (Instant, StatusBackupReceipt) {
     let mut batch = Batch::new();
     batch.id(0);
     batch.op("backup-status", ddl::backup_status());
     let (sent_at, result) = paced_execute(client, "default", batch.build(), STATUS_PACE).await;
     let response = result.unwrap_or_else(|e| panic!("backup status: execute failed: {e}"));
-    (sent_at, single_record(response, OpSlot(0), "backup status"))
+    (
+        sent_at,
+        expect_status_reply(
+            single_record(response, OpSlot(0), "backup status"),
+            "backup status",
+        ),
+    )
 }
 
 /// Poll `BackupStatus` until `running == false`; returns the final status
@@ -241,7 +249,7 @@ async fn await_backup_done(
     backup_id: &str,
     guard: &FlakeGuard,
     deadline: Instant,
-) -> (QueryRecord, StatusObservation) {
+) -> (StatusBackupReceipt, StatusObservation) {
     let mut observation = StatusObservation {
         first: None,
         last: None,
@@ -257,18 +265,15 @@ async fn await_backup_done(
         // (post-retry); the response `Instant` is set after receipt.
         let (sent_at, status) = poll_backup_status(client).await;
         let received_at = Instant::now();
-        let stage = status
-            .get_value_str("stage")
-            .unwrap_or_else(|| panic!("backup status: record missing 'stage'"))
-            .to_owned();
+        let stage = status.stage.clone();
         assert!(
             stage != "Failed",
             "online backup reported stage Failed; status record: {status:?}"
         );
         assert!(
-            status.get_value("last_error").is_none(),
+            status.last_error.is_none(),
             "online backup reported last_error: {:?}",
-            status.get_value_str("last_error")
+            status.last_error
         );
         // ONLY an active `Copying` pass of THIS backup counts as a live
         // observation: the per-repo seal holds (no new commits, by
@@ -293,10 +298,7 @@ async fn await_backup_done(
                 progress,
             });
         }
-        let running = status
-            .get_value("running")
-            .and_then(QueryValue::as_bool)
-            .unwrap_or_else(|| panic!("backup status: 'running' must be a bool"));
+        let running = status.running;
         if !running {
             assert_eq!(
                 stage, "Done",
@@ -308,6 +310,35 @@ async fn await_backup_done(
         last_stage = stage;
         tokio::task::yield_now().await;
     }
+}
+
+/// Decode a typed reply record as THIS run's `BackupStatus` status
+/// receipt.
+///
+/// # Panics
+/// When the record is not a typed reply or not a backup status receipt.
+pub(super) fn expect_status_reply(record: QueryRecord, what: &'static str) -> StatusBackupReceipt {
+    let QueryRecord::TypedReply(reply) = record else {
+        panic!("{what}: expected a typed reply record")
+    };
+    let TypedReplyDto::BackupReceipt(BackupReceiptDto::Status(status)) = *reply else {
+        panic!("{what}: expected a BackupReceipt status")
+    };
+    *status
+}
+
+/// Decode a typed reply record as THIS run's `StartBackup` start receipt.
+///
+/// # Panics
+/// When the record is not a typed reply or not a backup start receipt.
+pub(super) fn expect_start_reply(record: QueryRecord, what: &'static str) -> StartBackupReceipt {
+    let QueryRecord::TypedReply(reply) = record else {
+        panic!("{what}: expected a typed reply record")
+    };
+    let TypedReplyDto::BackupReceipt(BackupReceiptDto::Start(start)) = *reply else {
+        panic!("{what}: expected a BackupReceipt start")
+    };
+    start
 }
 
 /// Per-writer contiguity + derivation + R3 gap check over the ack ledger.
@@ -579,10 +610,8 @@ async fn gate_scenario(guard: FlakeGuard) {
         paced_execute(&admin, "default", start.build(), STATUS_PACE).await;
     let response = start_result.unwrap_or_else(|e| panic!("start backup: execute failed: {e}"));
     let started_record = single_record(response, OpSlot(0), "start backup");
-    let backup_id = started_record
-        .get_value_str("backup_id")
-        .unwrap_or_else(|| panic!("start backup: record missing 'backup_id'"))
-        .to_owned();
+    let started = expect_start_reply(started_record, "start backup");
+    let backup_id = started.backup_id;
     assert!(
         !backup_id.is_empty(),
         "start backup: 'backup_id' must be non-empty"
@@ -603,19 +632,18 @@ async fn gate_scenario(guard: FlakeGuard) {
 
     // The final `dest_dir` is ONLY reported in the BackupStatus response.
     let dest_dir_str = final_status
-        .get_value_str("dest_dir")
+        .dest_dir
+        .as_ref()
+        .and_then(|dir| dir.as_ref())
         .unwrap_or_else(|| panic!("final status: record missing 'dest_dir'"))
         .to_owned();
     let dest_dir = std::path::PathBuf::from(&dest_dir_str);
     assert_eq!(
-        final_status
-            .get_value_str("backup_id")
-            .unwrap_or_else(|| panic!("final status: record missing 'backup_id'")),
-        backup_id,
+        final_status.backup_id, backup_id,
         "final BackupStatus must report the started backup's id"
     );
     assert!(
-        final_status.get_value("last_error").is_none(),
+        final_status.last_error.is_none(),
         "successful backup status must omit last_error"
     );
 

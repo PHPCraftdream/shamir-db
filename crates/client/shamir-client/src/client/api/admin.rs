@@ -1,7 +1,14 @@
 use zeroize::Zeroizing;
 
+use shamir_query_builder::ddl;
+use shamir_query_types::batch::BatchResponse;
+use shamir_query_types::read::receipts::{
+    BackupReceiptDto, CancelBackupReceipt, StartBackupReceipt, StatusBackupReceipt, TypedReplyDto,
+};
+use shamir_query_types::read::OpSlot;
 use shamir_query_types::wire::{DbRequest, DbResponse};
 
+use crate::client::api::codec::{typed_reply_record, typed_reply_tag};
 use crate::client::Client;
 use crate::error::ClientError;
 
@@ -112,66 +119,76 @@ impl Client {
 }
 
 impl Client {
-    /// Change mode bits on a securable resource (admin-shell R5 PR4).
-    /// SCRAM sessions only; the request is signed with the session HMAC key
-    /// for `db`, and the server remains authoritative (superuser + `Manage`
-    /// on the target + tag verification). The tag is never returned or logged.
-    pub async fn chmod(
+    /// Start a node-local online backup (reply id 27, op-kind 0). `to` is
+    /// the backup destination path; the server remains authoritative for
+    /// authorization and path validation.
+    pub async fn start_backup(
         &self,
         db: &str,
-        resource: shamir_query_types::admin::ResourceRef,
-        mode: u16,
-    ) -> Result<shamir_query_types::batch::BatchResponse, ClientError> {
-        let key = shamir_connect::common::crypto::derive_session_hmac_key(&self.session_id);
-        let op = shamir_query_builder::ddl::chmod(resource, mode)
-            .sign(&key, db)
-            .map_err(|_| ClientError::Protocol("chmod signing failed".into()))?;
-        let mut batch = shamir_query_builder::batch::Batch::new();
-        batch.op("chmod", op);
-        let batch = batch
-            .try_build()
-            .map_err(crate::error::client_batch_error)?;
-        self.execute(db, batch).await
+        to: &str,
+    ) -> Result<StartBackupReceipt, ClientError> {
+        let (response, slot) = self
+            .execute_single_typed_op(db, "start_backup", ddl::start_backup(to))
+            .await?;
+        match decode_backup_receipt(&response, slot)? {
+            BackupReceiptDto::Start(receipt) => Ok(receipt),
+            other => Err(ClientError::Protocol(format!(
+                "start_backup: expected Start receipt (op-kind 0), got {}",
+                backup_receipt_kind(&other)
+            ))),
+        }
     }
 
-    /// Change owner on a securable resource (admin-shell R5 PR4); see
-    /// [`Self::chmod`] for the signing and authorization contract.
-    pub async fn chown(
-        &self,
-        db: &str,
-        resource: shamir_query_types::admin::ResourceRef,
-        owner: u64,
-    ) -> Result<shamir_query_types::batch::BatchResponse, ClientError> {
-        let key = shamir_connect::common::crypto::derive_session_hmac_key(&self.session_id);
-        let op = shamir_query_builder::ddl::chown(resource, owner)
-            .sign(&key, db)
-            .map_err(|_| ClientError::Protocol("chown signing failed".into()))?;
-        let mut batch = shamir_query_builder::batch::Batch::new();
-        batch.op("chown", op);
-        let batch = batch
-            .try_build()
-            .map_err(crate::error::client_batch_error)?;
-        self.execute(db, batch).await
+    /// Snapshot the running or last finished backup run (reply id 27,
+    /// op-kind 1).
+    pub async fn backup_status(&self, db: &str) -> Result<StatusBackupReceipt, ClientError> {
+        let (response, slot) = self
+            .execute_single_typed_op(db, "backup_status", ddl::backup_status())
+            .await?;
+        match decode_backup_receipt(&response, slot)? {
+            BackupReceiptDto::Status(receipt) => Ok(*receipt),
+            other => Err(ClientError::Protocol(format!(
+                "backup_status: expected Status receipt (op-kind 1), got {}",
+                backup_receipt_kind(&other)
+            ))),
+        }
     }
 
-    /// Change group on a securable resource, or clear it with `None`
-    /// (admin-shell R5 PR4); see [`Self::chmod`] for the signing and
-    /// authorization contract.
-    pub async fn chgrp(
-        &self,
-        db: &str,
-        resource: shamir_query_types::admin::ResourceRef,
-        group: Option<u64>,
-    ) -> Result<shamir_query_types::batch::BatchResponse, ClientError> {
-        let key = shamir_connect::common::crypto::derive_session_hmac_key(&self.session_id);
-        let op = shamir_query_builder::ddl::chgrp(resource, group)
-            .sign(&key, db)
-            .map_err(|_| ClientError::Protocol("chgrp signing failed".into()))?;
-        let mut batch = shamir_query_builder::batch::Batch::new();
-        batch.op("chgrp", op);
-        let batch = batch
-            .try_build()
-            .map_err(crate::error::client_batch_error)?;
-        self.execute(db, batch).await
+    /// Request cancellation of the running backup (reply id 27, op-kind 2).
+    pub async fn cancel_backup(&self, db: &str) -> Result<CancelBackupReceipt, ClientError> {
+        let (response, slot) = self
+            .execute_single_typed_op(db, "cancel_backup", ddl::cancel_backup())
+            .await?;
+        match decode_backup_receipt(&response, slot)? {
+            BackupReceiptDto::Cancel(receipt) => Ok(receipt),
+            other => Err(ClientError::Protocol(format!(
+                "cancel_backup: expected Cancel receipt (op-kind 2), got {}",
+                backup_receipt_kind(&other)
+            ))),
+        }
+    }
+}
+
+/// Decode the reply id 27 typed record at `slot`.
+fn decode_backup_receipt(
+    response: &BatchResponse,
+    slot: OpSlot,
+    alias: &str,
+) -> Result<BackupReceiptDto, ClientError> {
+    match typed_reply_record(response, slot, alias)? {
+        TypedReplyDto::BackupReceipt(receipt) => Ok(receipt.clone()),
+        other => Err(ClientError::Protocol(format!(
+            "{alias}: expected reply record 27 (BackupReceipt), got typed reply {}",
+            typed_reply_tag(other)
+        ))),
+    }
+}
+
+/// Name the backup op-kind that arrived (diagnostics for refusals).
+fn backup_receipt_kind(receipt: &BackupReceiptDto) -> &'static str {
+    match receipt {
+        BackupReceiptDto::Start(_) => "Start (op-kind 0)",
+        BackupReceiptDto::Status(_) => "Status (op-kind 1)",
+        BackupReceiptDto::Cancel(_) => "Cancel (op-kind 2)",
     }
 }

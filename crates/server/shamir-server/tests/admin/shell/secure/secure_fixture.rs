@@ -11,6 +11,8 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_query_types::admin::ResourceRef;
 use shamir_query_types::hmac as canon;
+use shamir_query_types::read::receipts::{AccessAckReceipt, TypedReplyDto};
+use shamir_query_types::read::QueryRecord;
 use shamir_server::config::ListenerConfig;
 use shamir_server::config::ListenerKind;
 use shamir_server::config::ProfileKind;
@@ -288,10 +290,13 @@ pub(in crate::shell_tests) fn set_acl_mode_timeout(
             .get(&shamir_query_types::read::OpSlot(0))
             .expect("chmod result alias");
         assert_eq!(result.records.len(), 1, "chmod returned one record");
-        assert_eq!(
-            result.records[0].get_value_i64("mode"),
-            Some(i64::from(mode))
-        );
+        let QueryRecord::TypedReply(reply) = &result.records[0] else {
+            panic!("chmod must return a typed reply record");
+        };
+        let TypedReplyDto::AccessAck(AccessAckReceipt::Chmod(ack)) = &**reply else {
+            panic!("chmod must return a Chmod acknowledgement");
+        };
+        assert_eq!(ack.mode, mode);
         client.close().await;
     }));
 }

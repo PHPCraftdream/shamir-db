@@ -13,7 +13,9 @@ use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_query_types::hmac as canon;
+use shamir_query_types::read::receipts::{AccessAckReceipt, TypedReplyDto};
 use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::QueryRecord;
 use shamir_server::db_handler::ShamirDbHandler;
 
 /// Build a fresh in-memory ShamirDb for HMAC-gate rejection tests. Task
@@ -277,7 +279,13 @@ async fn chmod_with_correct_hmac_accepted() {
     );
     let resp = expect_batch_ok(res);
     let rec = &resp.results[&OpSlot(0)].records[0];
-    assert_eq!(rec.get_value_i64("mode"), Some(0o700));
+    let QueryRecord::TypedReply(reply) = rec else {
+        panic!("accepted chmod must return a typed reply record");
+    };
+    let TypedReplyDto::AccessAck(AccessAckReceipt::Chmod(ack)) = &**reply else {
+        panic!("accepted chmod must return a Chmod acknowledgement");
+    };
+    assert_eq!(ack.mode, 0o700);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

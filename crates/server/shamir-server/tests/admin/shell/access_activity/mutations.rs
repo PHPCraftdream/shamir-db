@@ -13,6 +13,8 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_query_types::batch::BatchOp;
 use shamir_query_types::hmac as canon;
+use shamir_query_types::read::receipts::{AccessAckReceipt, TypedReplyDto};
+use shamir_query_types::read::QueryRecord;
 use tokio::time::timeout;
 use zeroize::Zeroizing;
 
@@ -375,11 +377,13 @@ fn signed_chmod_over_the_wire_is_accepted_and_a_wrong_tag_is_refused() {
             1,
             "an accepted chmod must echo exactly one record"
         );
-        assert_eq!(
-            result.records[0].get_value_i64("mode"),
-            Some(i64::from(0o705)),
-            "the server must echo the applied mode"
-        );
+        let QueryRecord::TypedReply(reply) = &result.records[0] else {
+            panic!("accepted chmod must return a typed reply record");
+        };
+        let TypedReplyDto::AccessAck(AccessAckReceipt::Chmod(ack)) = &**reply else {
+            panic!("accepted chmod must return a Chmod acknowledgement");
+        };
+        assert_eq!(ack.mode, 0o705, "the server must echo the applied mode");
 
         // 2. deliberately wrong tag: refused with `hmac_mismatch`.
         let wrong = ddl::chmod(resource, 0o707)

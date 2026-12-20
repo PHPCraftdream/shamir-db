@@ -1,4 +1,4 @@
-//! Typed service reply projections (reply ids 11, 12, 15, 16, 17, 20, 26)
+//! Typed service reply projections (reply ids 11, 12, 15, 16, 17, 20, 26, 27)
 //! over a fake framed transport: one test per family plus the strict
 //! refusals (wrong family, non-typed record, wrong directory/op-kind
 //! target, reserved reply ids 14/19 and row tags 22-24).
@@ -7,18 +7,20 @@ use std::future::Future;
 use std::time::Duration;
 
 use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope};
-use shamir_query_types::admin::{BufferConfigDto, BufferConfigPatch, ListOp};
+use shamir_query_types::admin::{BufferConfigDto, BufferConfigPatch, ListOp, ResourceRef};
 use shamir_query_types::batch::{BatchOp, BatchResponse};
 use shamir_query_types::read::receipts::{
-    AccessGroup, AccessPrincipal, AccessPrincipals, AccessTreeNode, AccessTreeReceipt,
-    AlterRepoDurabilityReceipt, BindingDestination, BufferConfigOpKind, BufferConfigReceipt,
-    DescribeFunctionReceipt, DescribeFunctionState, DescribeFunctionTier, DescribeRepoReceipt,
-    FunctionDirectoryEntry, FunctionTierKind, FunctionTierMode, FunctionUpgradeState,
-    FunctionValidatorReceiptDto, ListDirectoryReceipt, ListPublicationsReceipt,
-    ListSubscriptionsReceipt, ListValidatorsReceipt, PublicationCatalogueRow, PublicationScope,
-    RepoDurability, RepoReceiptDto, RepoReplicationServe, RepoRetentionOverflow, RepoWalCommit,
-    SubscriptionCatalogueRow, TypedReplyDto, UserDirectoryEntry, ValidatorBindingRow,
-    ValidatorDirectoryEntry,
+    AccessAckReceipt, AccessGroup, AccessPrincipal, AccessPrincipals, AccessTreeNode,
+    AccessTreeReceipt, AlterRepoDurabilityReceipt, BackupReceiptDto, BindingDestination,
+    BufferConfigOpKind, BufferConfigReceipt, CancelBackupReceipt, ChgrpAckReceipt, ChmodAckReceipt,
+    ChownAckReceipt, DescribeFunctionReceipt, DescribeFunctionState, DescribeFunctionTier,
+    DescribeRepoReceipt, FunctionDirectoryEntry, FunctionTierKind, FunctionTierMode,
+    FunctionUpgradeState, FunctionValidatorReceiptDto, ListDirectoryReceipt,
+    ListPublicationsReceipt, ListSubscriptionsReceipt, ListValidatorsReceipt,
+    PublicationCatalogueRow, PublicationScope, RepoDurability, RepoReceiptDto,
+    RepoReplicationServe, RepoRetentionOverflow, RepoWalCommit, StartBackupReceipt,
+    StatusBackupReceipt, SubscriptionCatalogueRow, TypedReplyDto, UserDirectoryEntry,
+    ValidatorBindingRow, ValidatorDirectoryEntry,
 };
 use shamir_query_types::read::{OpSlot, QueryRecord, QueryResult};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
@@ -662,4 +664,326 @@ fn reserved_reply_ids_and_row_tags_are_refused() {
             "reply id byte {id:#x} must be refused"
         );
     }
+}
+
+// Golden numeric vectors live in the shared wire dictionary; from this
+// file's directory (`crates/client/shamir-client/src/tests/wire/map_replies`)
+// six `..` segments reach `crates/`.
+const NUMERIC_VECTORS: &str = include_str!(
+    "../../../../../../query/shamir-query-types/src/wire/tests/wire_dictionary/vectors/numeric_vectors.json"
+);
+
+/// Locate `"<name>"` in the shared vector JSON, then the following
+/// `"hex":"..."` string, and hex-decode it (no serde_json dependency).
+fn golden_hex(name: &str) -> Vec<u8> {
+    let name_marker = format!("\"name\":\"{name}\"");
+    let name_at = NUMERIC_VECTORS
+        .find(&name_marker)
+        .unwrap_or_else(|| panic!("vector {name} missing from the shared dictionary"));
+    let hex_marker = "\"hex\":\"";
+    let hex_marker_len = hex_marker.len();
+    let hex_at = NUMERIC_VECTORS[name_at..]
+        .find(hex_marker)
+        .expect("vector row carries a hex member")
+        + name_at
+        + hex_marker_len;
+    let rest = &NUMERIC_VECTORS[hex_at..];
+    let end = rest.find('"').expect("hex string terminator");
+    let nibble = |byte: u8| (byte as char).to_digit(16).expect("hex digit") as u8;
+    let hex = rest[..end].as_bytes();
+    assert_eq!(hex.len() % 2, 0, "hex length must be even");
+    hex.chunks(2)
+        .map(|pair| nibble(pair[0]) << 4 | nibble(pair[1]))
+        .collect()
+}
+
+/// Decode one canonical golden row into a typed reply.
+fn golden_reply(name: &str) -> TypedReplyDto {
+    wire_decode::<TypedReplyDto>(&golden_hex(name)).expect("golden reply decodes")
+}
+
+#[tokio::test]
+async fn chmod_ack_projects_reply_16_op_kind_1() {
+    let reply = golden_reply("typed-reply-access-chmod-ack-accept");
+    let response = typed_batch_response(OpSlot(0), reply.clone());
+    let decoded = exchange(
+        |op| assert!(matches!(op, BatchOp::Chmod(_))),
+        response,
+        |client| async move {
+            client
+                .chmod(
+                    "db",
+                    ResourceRef::Table {
+                        table: ["db".into(), "main".into(), "users".into()],
+                    },
+                    0o750,
+                )
+                .await
+        },
+    )
+    .await
+    .expect("chmod ack decodes");
+    let expected: ChmodAckReceipt = match reply {
+        TypedReplyDto::AccessAck(AccessAckReceipt::Chmod(receipt)) => receipt,
+        other => panic!("golden row must be a Chmod ack, got {other:?}"),
+    };
+    assert_eq!(decoded, expected);
+    assert_eq!(decoded.mode, 0o750);
+}
+
+#[tokio::test]
+async fn chown_ack_projects_reply_16_op_kind_2() {
+    let reply = golden_reply("typed-reply-access-chown-ack-accept");
+    let response = typed_batch_response(OpSlot(0), reply.clone());
+    let decoded = exchange(
+        |op| assert!(matches!(op, BatchOp::Chown(_))),
+        response,
+        |client| async move {
+            client
+                .chown(
+                    "db",
+                    ResourceRef::Database {
+                        database: "db".into(),
+                    },
+                    42,
+                )
+                .await
+        },
+    )
+    .await
+    .expect("chown ack decodes");
+    let expected = match reply {
+        TypedReplyDto::AccessAck(AccessAckReceipt::Chown(receipt)) => receipt,
+        other => panic!("golden row must be a Chown ack, got {other:?}"),
+    };
+    assert_eq!(decoded, expected);
+    assert_eq!(decoded.owner, 42);
+}
+
+#[tokio::test]
+async fn chgrp_ack_projects_reply_16_op_kind_3() {
+    let reply = golden_reply("typed-reply-access-chgrp-ack-accept");
+    let response = typed_batch_response(OpSlot(0), reply.clone());
+    let decoded = exchange(
+        |op| assert!(matches!(op, BatchOp::Chgrp(_))),
+        response,
+        |client| async move {
+            client
+                .chgrp(
+                    "db",
+                    ResourceRef::Function {
+                        function: "f".into(),
+                    },
+                    Some(3),
+                )
+                .await
+        },
+    )
+    .await
+    .expect("chgrp ack decodes");
+    let expected = match reply {
+        TypedReplyDto::AccessAck(AccessAckReceipt::Chgrp(receipt)) => receipt,
+        other => panic!("golden row must be a Chgrp ack, got {other:?}"),
+    };
+    assert_eq!(decoded, expected);
+    assert_eq!(decoded.group, Some(3));
+}
+
+#[tokio::test]
+async fn chgrp_ack_clear_decodes_explicit_nil() {
+    let reply = golden_reply("typed-reply-access-chgrp-ack-clear");
+    let response = typed_batch_response(OpSlot(0), reply.clone());
+    let decoded = exchange(
+        |op| assert!(matches!(op, BatchOp::Chgrp(_))),
+        response,
+        |client| async move {
+            client
+                .chgrp(
+                    "db",
+                    ResourceRef::Function {
+                        function: "f".into(),
+                    },
+                    None,
+                )
+                .await
+        },
+    )
+    .await
+    .expect("chgrp clear ack decodes");
+    let expected: ChgrpAckReceipt = match reply {
+        TypedReplyDto::AccessAck(AccessAckReceipt::Chgrp(receipt)) => receipt,
+        other => panic!("golden row must be a Chgrp ack, got {other:?}"),
+    };
+    assert_eq!(decoded, expected);
+    assert_eq!(decoded.group, None);
+}
+
+#[tokio::test]
+async fn backup_start_projects_reply_27_op_kind_0() {
+    let reply = golden_reply("typed-reply-backup-start-accept");
+    let response = typed_batch_response(OpSlot(0), reply);
+    let decoded = exchange(
+        |op| assert!(matches!(op, BatchOp::StartBackup(_))),
+        response,
+        |client| async move { client.start_backup("db", "/backups").await },
+    )
+    .await
+    .expect("backup start decodes");
+    assert_eq!(
+        decoded,
+        StartBackupReceipt {
+            backup_id: "ob-1".into(),
+            destination: "/backups".into(),
+        }
+    );
+}
+
+#[tokio::test]
+async fn backup_status_projects_reply_27_op_kind_1() {
+    let reply = golden_reply("typed-reply-backup-status-accept");
+    let response = typed_batch_response(OpSlot(0), reply.clone());
+    let decoded = exchange(
+        |op| assert!(matches!(op, BatchOp::BackupStatus(_))),
+        response,
+        |client| async move { client.backup_status("db").await },
+    )
+    .await
+    .expect("backup status decodes");
+    let expected: StatusBackupReceipt = match reply {
+        TypedReplyDto::BackupReceipt(BackupReceiptDto::Status(receipt)) => *receipt,
+        other => panic!("golden row must be a Status receipt, got {other:?}"),
+    };
+    assert_eq!(decoded, expected);
+    assert_eq!(decoded.backup_id, "ob-1");
+    assert_eq!(decoded.destination, "/backups");
+    assert_eq!(decoded.dest_dir, Some(Some("/backups/d".into())));
+    assert_eq!(decoded.started_at_unix_ns, "123");
+    assert!(decoded.running);
+    assert!(!decoded.cancel_requested);
+    assert_eq!(decoded.stage, "Hash");
+    assert_eq!(decoded.progress.stage, "Hash");
+    assert_eq!(decoded.excluded_repos.as_slice(), ["tmp"]);
+    assert_eq!(decoded.repos_in_snapshot, 3);
+    assert_eq!(decoded.repos_created_during, 1);
+    assert_eq!(decoded.last_error, Some(None));
+    assert_eq!(decoded.schedule, None);
+}
+
+#[tokio::test]
+async fn backup_cancel_projects_reply_27_op_kind_2() {
+    let reply = golden_reply("typed-reply-backup-cancel-accept");
+    let response = typed_batch_response(OpSlot(0), reply);
+    let decoded = exchange(
+        |op| assert!(matches!(op, BatchOp::CancelBackup(_))),
+        response,
+        |client| async move { client.cancel_backup("db").await },
+    )
+    .await
+    .expect("backup cancel decodes");
+    assert_eq!(decoded, CancelBackupReceipt { cancelled: true });
+}
+
+#[tokio::test]
+async fn access_ack_refuses_wrong_family_and_op_kind() {
+    let response = typed_batch_response(OpSlot(0), golden_reply("typed-reply-backup-start-accept"));
+    let error = exchange(
+        |op| assert!(matches!(op, BatchOp::Chmod(_))),
+        response,
+        |client| async move {
+            client
+                .chmod(
+                    "db",
+                    ResourceRef::Table {
+                        table: ["db".into(), "main".into(), "users".into()],
+                    },
+                    0o750,
+                )
+                .await
+        },
+    )
+    .await
+    .expect_err("wrong family must refuse");
+    assert!(error
+        .to_string()
+        .contains("expected reply record 16 (AccessAck)"));
+
+    let wrong_kind = TypedReplyDto::AccessAck(AccessAckReceipt::Chown(ChownAckReceipt {
+        resource: ResourceRef::Database {
+            database: "db".into(),
+        },
+        owner: 42,
+    }));
+    let response = typed_batch_response(OpSlot(0), wrong_kind);
+    let error = exchange(
+        |op| assert!(matches!(op, BatchOp::Chmod(_))),
+        response,
+        |client| async move {
+            client
+                .chmod(
+                    "db",
+                    ResourceRef::Table {
+                        table: ["db".into(), "main".into(), "users".into()],
+                    },
+                    0o750,
+                )
+                .await
+        },
+    )
+    .await
+    .expect_err("wrong op-kind must refuse");
+    assert!(error
+        .to_string()
+        .contains("expected ChmodAck receipt (op-kind 1)"));
+}
+
+#[tokio::test]
+async fn backup_receipt_refuses_wrong_family_and_op_kind() {
+    let response = typed_batch_response(
+        OpSlot(0),
+        TypedReplyDto::AccessTree(AccessTreeReceipt {
+            resources: AccessTreeNode {
+                name: "root".into(),
+                kind: "root".into(),
+                owner: 0,
+                owner_name: None,
+                group: None,
+                group_name: None,
+                mode: 0,
+                setuid: false,
+                children: None,
+                builtin: None,
+            },
+            functions: Vec::new(),
+            principals: AccessPrincipals {
+                users: Vec::new(),
+                groups: Vec::new(),
+            },
+        }),
+    );
+    let error = exchange(
+        |op| assert!(matches!(op, BatchOp::BackupStatus(_))),
+        response,
+        |client| async move { client.backup_status("db").await },
+    )
+    .await
+    .expect_err("wrong family must refuse");
+    assert!(error
+        .to_string()
+        .contains("expected reply record 27 (BackupReceipt)"));
+
+    let start = TypedReplyDto::BackupReceipt(BackupReceiptDto::Start(StartBackupReceipt {
+        backup_id: "ob-1".into(),
+        destination: "/backups".into(),
+    }));
+    let response = typed_batch_response(OpSlot(0), start);
+    let error = exchange(
+        |op| assert!(matches!(op, BatchOp::BackupStatus(_))),
+        response,
+        |client| async move { client.backup_status("db").await },
+    )
+    .await
+    .expect_err("wrong op-kind must refuse");
+    assert!(error
+        .to_string()
+        .contains("expected Status receipt (op-kind 1)"));
 }
