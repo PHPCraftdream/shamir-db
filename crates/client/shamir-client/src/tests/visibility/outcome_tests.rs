@@ -1,5 +1,6 @@
-use shamir_query_types::batch::TransactionStatus;
+use shamir_query_types::batch::{TransactionAbortReason, TransactionStatus};
 use shamir_query_types::read::QueryRecord;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{
     DbResponse, OperatorStatus, StatusRole, StatusStampOutcome, WireFault, WireFaultCode,
 };
@@ -194,4 +195,26 @@ fn status_and_record_pass_through() {
         ),
         "record must pass through unchanged: {mapped:?}"
     );
+}
+
+#[test]
+fn aborted_outcome_surfaces_the_typed_abort_reason_in_client_error() {
+    for reason in [
+        TransactionAbortReason::Validation,
+        TransactionAbortReason::TxConflict,
+        TransactionAbortReason::CallInTxNotSupported,
+        TransactionAbortReason::WalDurability,
+        TransactionAbortReason::SkipAborted,
+    ] {
+        let info = TransactionInfo::aborted_reason(9, reason);
+        let decoded: TransactionInfo = wire_decode(&wire_encode(&info).unwrap()).unwrap();
+        let result = CommitResult::from_transaction(decoded);
+        let Err(ClientError::TransactionOutcome(outcome)) = result else {
+            panic!("expected noncommitted outcome: {result:?}");
+        };
+        assert_eq!(outcome.abort_reason(), Some(reason));
+        let err = ClientError::TransactionOutcome(outcome);
+        assert_eq!(err.abort_reason(), Some(reason));
+        assert_eq!(err.abort_reason_code(), Some(reason.code()));
+    }
 }

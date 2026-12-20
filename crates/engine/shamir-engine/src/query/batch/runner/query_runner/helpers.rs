@@ -1,7 +1,10 @@
 use shamir_funclib::scalar_resolver::ScalarResolver;
-use shamir_query_types::batch::{BatchLimits, TransactionStatus};
+use shamir_query_types::batch::{
+    BatchLimits, TransactionAbortReason, TransactionInfo, TransactionStatus,
+};
 use shamir_query_types::read::OpSlot;
-use shamir_query_types::wire::{WireFault, WireFaultCode};
+use shamir_query_types::wire::WireFault;
+use shamir_storage::error::DbError;
 use shamir_types::types::common::{new_map_wc, TMap};
 use shamir_types::types::value::{InnerValue, QueryValue};
 
@@ -46,11 +49,14 @@ pub(in crate::query::batch) fn transactional_body_outcome_error(
                 .reason
                 .as_ref()
                 .map(fault_text)
+                .or_else(|| {
+                    info.abort_reason()
+                        .map(|r| format!("fault {} ({})", r.code().label(), r.as_u64()))
+                })
                 .unwrap_or_else(|| "transactional body aborted".to_owned());
             let code = info
-                .abort_code
-                .and_then(WireFaultCode::from_number)
-                .map(|c| c.label())
+                .abort_reason()
+                .map(|reason| reason.code().label())
                 .unwrap_or("transaction_aborted")
                 .to_owned();
             match committed_iterations {
@@ -88,14 +94,18 @@ pub(in crate::query::batch) fn transactional_body_outcome_error(
                     .unwrap_or_else(|| "transactional body commit outcome is unknown".to_owned()),
             ),
         }),
-        TransactionStatus::Committed if info.error.is_some() => Some(BatchError::query_coded(
-            alias,
-            "wal_durability",
-            info.error
-                .as_ref()
-                .map(fault_text)
-                .unwrap_or_else(|| "synced flush failed after commit".to_owned()),
-        )),
+        TransactionStatus::Committed if info.error.is_some() => {
+            let fault = info.error.as_ref();
+            Some(BatchError::query_coded(
+                alias,
+                fault
+                    .map(|fault| fault.code.label())
+                    .unwrap_or("wal_durability"),
+                fault
+                    .map(fault_text)
+                    .unwrap_or_else(|| "synced flush failed after commit".to_owned()),
+            ))
+        }
         TransactionStatus::Committed => None,
     }
 }
@@ -245,48 +255,163 @@ pub(in crate::query::batch) fn skip_or_abort(
     Ok(skipped)
 }
 
-/// Typed fault for a plan-stage abort: each stable batch-error code keeps a
-/// one-to-one numeric `WireFaultCode`; unregistered failures use the fixed
-/// safe `Internal` code (FK1 §15).
-pub(in crate::query::batch) fn plan_abort_fault(error: &BatchError) -> WireFault {
-    let code = match error.code() {
-        Some("skip_aborted") => WireFaultCode::SkipAborted,
-        Some("fk_restrict") => WireFaultCode::FkViolation,
-        Some("call_in_tx_not_supported") | Some("nested_tx_not_supported") => {
-            WireFaultCode::CallInTxNotSupported
+/// Closed numeric classification of a plan-stage abort: every stable
+/// batch-error code keeps its one-to-one abort reason (FK1 §15); only an
+/// unregistered private failure falls back to the fixed safe `Internal`.
+pub(in crate::query::batch) fn plan_abort_reason(error: &BatchError) -> TransactionAbortReason {
+    match error {
+        BatchError::Cancelled => TransactionAbortReason::Cancelled,
+        BatchError::WalOutcomeUnknown { .. } => TransactionAbortReason::WalOutcomeUnknown,
+        BatchError::AsOfVisibilityTimeout { .. } => TransactionAbortReason::AsOfVisibilityTimeout,
+        BatchError::ResyncRequired { .. } => TransactionAbortReason::ResyncRequired,
+        BatchError::CrossRepoNotSupported { .. } => TransactionAbortReason::UnsupportedOperation,
+        BatchError::LimitExceeded { .. }
+        | BatchError::TooManyQueries { .. }
+        | BatchError::CircularDependency { .. }
+        | BatchError::TooDeep { .. }
+        | BatchError::UnknownAlias { .. }
+        | BatchError::Timeout { .. }
+        | BatchError::LockTimeout { .. }
+        | BatchError::NestingTooDeep { .. }
+        | BatchError::TooManyIterations { .. }
+        | BatchError::InvalidWhenFilter { .. }
+        | BatchError::InvalidCondCondition { .. }
+        | BatchError::ExecutionTimedOut { .. }
+        | BatchError::CursorNotFound { .. }
+        | BatchError::CursorExpired { .. }
+        | BatchError::CursorLimitExceeded { .. }
+        | BatchError::CursorTemporalNotSupported
+        | BatchError::CursorWithVersionNotSupported
+        | BatchError::InvalidPageSize { .. }
+        | BatchError::CursorPageTooLarge { .. } => TransactionAbortReason::Validation,
+        BatchError::QueryError { code, .. } => {
+            let Some(code) = code.as_deref() else {
+                log::warn!(
+                    "uncoded batch query error on a plan-stage abort ({error}); mapping to the safe `internal` wire fault"
+                );
+                return TransactionAbortReason::Internal;
+            };
+            let mapped = match code {
+                "skip_aborted" => Some(TransactionAbortReason::SkipAborted),
+                "fk_restrict" | "fk_actions" | "fk_on_update" | "fk_violation" => {
+                    Some(TransactionAbortReason::FkViolation)
+                }
+                "call_in_tx_not_supported" | "nested_tx_not_supported" => {
+                    Some(TransactionAbortReason::CallInTxNotSupported)
+                }
+                "unique_violation" => Some(TransactionAbortReason::UniqueViolation),
+                "unbound_param" => Some(TransactionAbortReason::UnboundParam),
+                "access_denied" => Some(TransactionAbortReason::AccessDenied),
+                "wal_durability" => Some(TransactionAbortReason::WalDurability),
+                "wal_requires_reopen" | "repo_requires_reopen" => {
+                    Some(TransactionAbortReason::WalRequiresReopen)
+                }
+                "wal_outcome_unknown" => Some(TransactionAbortReason::WalOutcomeUnknown),
+                "wal_retention_exceeded" => Some(TransactionAbortReason::WalRetentionExceeded),
+                "commit_admission_refused" => Some(TransactionAbortReason::CommitAdmissionRefused),
+                "version_conflict" => Some(TransactionAbortReason::VersionConflict),
+                "tx_conflict" => Some(TransactionAbortReason::TxConflict),
+                "cancelled" => Some(TransactionAbortReason::Cancelled),
+                "table_migrating" => Some(TransactionAbortReason::MigrationFrozen),
+                "tx_expired" => Some(TransactionAbortReason::TxExpired),
+                "as_of_future_version" => Some(TransactionAbortReason::AsOfFutureVersion),
+                "as_of_reopen_required" => Some(TransactionAbortReason::AsOfReopenRequired),
+                "visibility_future_version" => {
+                    Some(TransactionAbortReason::VisibilityFutureVersion)
+                }
+                "visibility_wait_invalid" => Some(TransactionAbortReason::VisibilityWaitInvalid),
+                "write_committed_visibility_pending" => {
+                    Some(TransactionAbortReason::WriteCommittedVisibilityPending)
+                }
+                "resync_required" => Some(TransactionAbortReason::ResyncRequired),
+                "as_of_visibility_timeout" => Some(TransactionAbortReason::AsOfVisibilityTimeout),
+                "invalid_request" => Some(TransactionAbortReason::InvalidRequest),
+                "unknown_field_id" => Some(TransactionAbortReason::UnknownFieldId),
+                "dictionary_mismatch" => Some(TransactionAbortReason::DictionaryMismatch),
+                "interner_quota_exceeded" => Some(TransactionAbortReason::InternerQuotaExceeded),
+                "bad_slot" => Some(TransactionAbortReason::BadSlot),
+                "conflicting_binding" => Some(TransactionAbortReason::ConflictingBinding),
+                "missing_binding" => Some(TransactionAbortReason::MissingBinding),
+                "ambiguous_output" => Some(TransactionAbortReason::AmbiguousOutput),
+                "unsupported_operation" => Some(TransactionAbortReason::UnsupportedOperation),
+                "unknown_table" | "malformed_marker" | "validation" => {
+                    Some(TransactionAbortReason::Validation)
+                }
+                _ => None,
+            };
+            match mapped {
+                Some(reason) => reason,
+                None => {
+                    log::warn!(
+                        "unregistered batch-error code {code:?} on a plan-stage abort ({error}); mapping to the safe `internal` wire fault"
+                    );
+                    TransactionAbortReason::Internal
+                }
+            }
         }
-        Some("unique_violation") => WireFaultCode::UniqueViolation,
-        Some("unbound_param") => WireFaultCode::UnboundParam,
-        Some("access_denied") => WireFaultCode::AccessDenied,
-        Some("wal_durability") => WireFaultCode::WalDurability,
-        Some("wal_requires_reopen") => WireFaultCode::WalRequiresReopen,
-        Some("wal_outcome_unknown") => WireFaultCode::WalOutcomeUnknown,
-        Some("version_conflict") => WireFaultCode::VersionConflict,
-        Some("tx_conflict") => WireFaultCode::TxConflict,
-        // Visibility / as-of / resync classifications keep their dedicated
-        // numeric codes (27..=33) instead of collapsing into `Internal`.
-        Some("as_of_future_version") => WireFaultCode::AsOfFutureVersion,
-        Some("as_of_reopen_required") => WireFaultCode::AsOfReopenRequired,
-        Some("visibility_future_version") => WireFaultCode::VisibilityFutureVersion,
-        Some("visibility_wait_invalid") => WireFaultCode::VisibilityWaitInvalid,
-        Some("write_committed_visibility_pending") => {
-            WireFaultCode::WriteCommittedVisibilityPending
+    }
+}
+
+/// Typed abort reason for a failed `DbError` at a write/commit boundary.
+fn db_error_abort_reason(error: &shamir_storage::error::DbError) -> Option<TransactionAbortReason> {
+    match error {
+        DbError::Validation(_) | DbError::ValidatorRejected(_) | DbError::ValidatorInvalid(_) => {
+            Some(TransactionAbortReason::Validation)
         }
-        Some("resync_required") => WireFaultCode::ResyncRequired,
-        Some("as_of_visibility_timeout") => WireFaultCode::AsOfVisibilityTimeout,
-        // Stable request-shape refusals with no dedicated numeric code.
-        Some("unknown_table") | Some("malformed_marker") | Some("validation") => {
-            WireFaultCode::Validation
+        DbError::DuplicateKey(_) => Some(TransactionAbortReason::UniqueViolation),
+        DbError::Conflict(_) => Some(TransactionAbortReason::TxConflict),
+        DbError::VersionConflict(_) => Some(TransactionAbortReason::VersionConflict),
+        DbError::Storage(_) | DbError::Io(_) => Some(TransactionAbortReason::WalDurability),
+        DbError::RepoRequiresReopen(_) => Some(TransactionAbortReason::WalRequiresReopen),
+        DbError::MigrationFrozen { .. } => Some(TransactionAbortReason::MigrationFrozen),
+        DbError::InternerQuotaExceeded { .. } => {
+            Some(TransactionAbortReason::InternerQuotaExceeded)
         }
-        // Unregistered private failure: the fixed safe code. The original
-        // batch-error code is recorded so CI logs name the cause (the wire
-        // fault itself carries no free text, FK1 §15).
-        code => {
-            log::warn!(
-                "unregistered batch-error code {code:?} on a plan-stage abort ({error}); mapping to the safe `internal` wire fault"
-            );
-            WireFaultCode::Internal
+        DbError::AsOfFutureVersion { .. } => Some(TransactionAbortReason::AsOfFutureVersion),
+        DbError::AsOfReopenRequired { .. } => Some(TransactionAbortReason::AsOfReopenRequired),
+        DbError::VisibilityFutureVersion { .. } => {
+            Some(TransactionAbortReason::VisibilityFutureVersion)
         }
+        DbError::VisibilityWaitInvalid { .. } => {
+            Some(TransactionAbortReason::VisibilityWaitInvalid)
+        }
+        DbError::WriteCommittedVisibilityPending { .. } => {
+            Some(TransactionAbortReason::WriteCommittedVisibilityPending)
+        }
+        DbError::AsOfVisibilityTimeout { .. } => {
+            Some(TransactionAbortReason::AsOfVisibilityTimeout)
+        }
+        DbError::ResyncRequired { .. } => Some(TransactionAbortReason::ResyncRequired),
+        _ => None,
+    }
+}
+
+/// Stable wire code string for a `DbError` mapped at a write/commit boundary.
+pub(in crate::query::batch) fn db_error_code(
+    error: &shamir_storage::error::DbError,
+) -> Option<String> {
+    match db_error_abort_reason(error) {
+        Some(reason) => Some(reason.code().label().to_owned()),
+        None => error.code().map(str::to_owned),
+    }
+}
+
+/// Convert a failed commit into `TransactionInfo`, upgrading storage
+/// classifications (`DbError::Storage`/`Io`, left uncoded by
+/// `DbError::code()`) to their closed numeric abort reasons instead of
+/// collapsing a disk/WAL write failure into `Internal`.
+pub(in crate::query::batch) fn commit_error_transaction_info(
+    error: crate::tx::CommitError,
+    tx_id: u64,
+    snapshot_version: u64,
+) -> TransactionInfo {
+    let storage_reason = match &error {
+        crate::tx::CommitError::Storage(db) => db_error_abort_reason(db),
+        _ => None,
     };
-    WireFault::code(code)
+    let info = error.into_transaction_info(tx_id, snapshot_version);
+    match storage_reason {
+        Some(reason) if !info.is_committed() => TransactionInfo::aborted_reason(tx_id, reason),
+        _ => info,
+    }
 }

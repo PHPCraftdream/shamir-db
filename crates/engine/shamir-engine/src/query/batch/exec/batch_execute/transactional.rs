@@ -5,8 +5,8 @@ use crate::query::batch::execution_deadline::warn_if_op_slow;
 use crate::query::batch::executor_traits::{AdminExecutor, BatchResolver, FunctionInvoker};
 use crate::query::batch::op_watchdog::register_op_watchdog;
 use crate::query::batch::query_runner::{
-    build_resolved_refs, plan_abort_fault, resolve_skip, skip_or_abort, skipped_query_result,
-    QueryRunner,
+    build_resolved_refs, commit_error_transaction_info, plan_abort_reason, resolve_skip,
+    skip_or_abort, skipped_query_result, QueryRunner,
 };
 use crate::query::batch::result_size::ResultSize;
 use crate::query::batch::{BatchError, BatchOp, BatchPlan, BatchRequest, QueryEntry};
@@ -292,9 +292,9 @@ pub(in crate::query::batch) async fn execute_transactional_impl(
                 return Err(plan_err);
             }
 
-            let info = shamir_query_types::batch::TransactionInfo::aborted(
+            let info = shamir_query_types::batch::TransactionInfo::aborted_reason(
                 tx_id,
-                plan_abort_fault(&plan_err),
+                plan_abort_reason(&plan_err),
             );
             Ok((new_map(), Some(info)))
         }
@@ -347,7 +347,7 @@ pub(in crate::query::batch) async fn execute_transactional_impl(
                     // (abort `reason` + its stable `abort_code`, or the
                     // `indeterminate` status for a possibly-written WAL frame);
                     // this arm must not narrow or re-interpret that.
-                    let info = commit_err.into_transaction_info(tx_id, snapshot_version);
+                    let info = commit_error_transaction_info(commit_err, tx_id, snapshot_version);
                     if info.is_committed() {
                         Ok((results, Some(info)))
                     } else {

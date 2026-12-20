@@ -476,11 +476,18 @@ async fn foreach_committed_prefix_survives_a_later_iteration_abort() {
         "test",
     )
     .await;
-    assert!(
-        result.is_err(),
-        "the later (element=0) iteration's abort must fail the outer ForEach op, got: {:?}",
-        result
-    );
+    let err =
+        result.expect_err("the later (element=0) iteration's abort must fail the outer ForEach op");
+    assert_eq!(err.code(), Some("transaction_aborted"), "got: {err:?}");
+    match &err {
+        crate::query::batch::BatchError::QueryError { message, .. } => {
+            assert!(
+                message.contains("1 earlier iteration(s) committed and are not rolled back"),
+                "the reply must name the committed prefix, got: {message}"
+            );
+        }
+        other => panic!("expected a coded query error, got: {other:?}"),
+    }
 
     // Fresh read of `users`: exactly ONE record — the committed prefix
     // (iteration element=1) survived the later abort.

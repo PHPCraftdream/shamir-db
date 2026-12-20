@@ -236,7 +236,7 @@ async fn flush_if_synced_durability(
         return Err(BatchError::QueryError {
             alias: String::new(),
             message: format!("synced flush {db_name}: injected failure"),
-            code: None,
+            code: Some("wal_durability".to_string()),
         });
     }
     let repos = if depth == 0 {
@@ -259,7 +259,7 @@ async fn flush_if_synced_durability(
             .map_err(|e| BatchError::QueryError {
                 alias: String::new(),
                 message: format!("synced flush {}/{}: {}", db_name, repo_name, e),
-                code: None,
+                code: Some("wal_durability".to_string()),
             })?;
         // Belt-and-suspenders: also fsync the file WAL spine so the
         // committed entries reach level 3 (the WAL is the source of
@@ -273,7 +273,7 @@ async fn flush_if_synced_durability(
         repo.sync_wal().await.map_err(|e| BatchError::QueryError {
             alias: String::new(),
             message: format!("synced wal {}/{}: {}", db_name, repo_name, e),
-            code: None,
+            code: Some("wal_durability".to_string()),
         })?;
     }
     Ok(())
