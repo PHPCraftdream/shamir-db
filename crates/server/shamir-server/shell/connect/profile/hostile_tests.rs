@@ -113,7 +113,6 @@ fn seed_text() -> String {
      username: admin\n\
      pin: d4f1e2c3a5b60718\n\
      sni: db.example.internal\n\
-     ca_path: /etc/shamir/ca.pem\n\
      database: ops\n"
         .to_string()
 }
@@ -123,18 +122,13 @@ fn short_seed() -> String {
 }
 
 /// Decoded profile as comparable values (Profile itself has no PartialEq).
-fn tuple(profile: &Profile) -> (String, String, String, String, String, String, String) {
+fn tuple(profile: &Profile) -> (String, String, String, String, String, String) {
     (
         profile.address.clone(),
         profile.transport.clone(),
         profile.username.clone().unwrap_or_default(),
         profile.pin.clone().unwrap_or_default(),
         profile.sni.clone().unwrap_or_default(),
-        profile
-            .ca_path
-            .as_ref()
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_default(),
         profile.database.clone().unwrap_or_default(),
     )
 }
@@ -159,7 +153,6 @@ fn accepted_seed_control_decodes_stably() {
             "admin".into(),
             "d4f1e2c3a5b60718".into(),
             "db.example.internal".into(),
-            "/etc/shamir/ca.pem".into(),
             "ops".into()
         )
     );
@@ -322,14 +315,10 @@ fn random_mutations_refuse_or_change_value() {
 /// the valid-length control decoded on the same instance in one closure.
 #[test]
 fn inflated_field_lengths_refuse_with_valid_control() {
-    // The path value is built programmatically so it genuinely exceeds
-    // `MAX_PATH_LEN` (1024): "/" + 1020 x 'a' + ".pem" = 1025 chars.
-    let inflated_path = format!("ca_path: /{}.pem", "a".repeat(1020));
-    let cases: [(&str, String, &str); 5] = [
+    let cases: [(&str, String, &str); 4] = [
         ("username: admin", "username: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(), "user-65"),
         ("address: 127.0.0.1:7331", "address: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:7331".into(), "addr-256"),
         ("sni: db.example.internal", "sni: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(), "sni-256"),
-        ("ca_path: /etc/shamir/ca.pem", inflated_path, "path-1025"),
         ("database: ops", "database: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(), "db-65"),
     ];
     for (from, to, tag) in cases {

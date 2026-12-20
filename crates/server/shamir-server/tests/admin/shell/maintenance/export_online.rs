@@ -9,8 +9,7 @@
 use std::time::Duration;
 
 use serde_json::Value;
-use shamir_query_builder::{batch::Batch, ddl, token_admin};
-use shamir_query_types::wire::token_admin::{ApiTokenChannels, ApiTokenMode};
+use shamir_query_builder::{batch::Batch, ddl};
 
 /// OWNER NEED (FK field-id wire follow-up): this test drives a REAL server
 /// and no public wire API exposes the repo dictionary or its dictionary
@@ -46,10 +45,8 @@ use super::harness::{
     DB_NAME, PROFILE_NAME, SHELL_USER,
 };
 use super::interactive::{assert_human_field, human_field_value, InteractiveChild};
-use super::secure_fixture::{
-    boot_secure, provision_token, run_token_shell, run_with_secret, write_secure_profile,
-};
-use super::state_data_common::{scram_profile, Relay, TOKEN_SUBSET};
+use super::secure_fixture::run_with_secret;
+use super::state_data_common::{scram_profile, Relay};
 
 /// Batch `start` waits on the SAME session for the terminal status and prints
 /// ONE record; its process bound exceeds the shell's own 55-second wait.
@@ -65,7 +62,6 @@ fn export_online_lifecycle_completes_with_opaque_receipt() {
     let run = super::harness::secure_fixture::run_secret_process_timeout(
         &fixture,
         Some(fixture.canary.clone()),
-        false,
         None,
         &[],
         &["--", "export", "online", "start", EXPORT_LIFE_DB, "--yes"],
@@ -698,51 +694,6 @@ fn batch_status_cancel_are_session_only_refusals() {
     }
 }
 
-/// SCRAM-only policy denies token sessions before dialing; a relay proves
-/// every export command results in ZERO server requests.
-#[test]
-fn token_export_refusal_sends_zero_requests() {
-    let secure = boot_secure("token_export_refusal_sends_zero_requests");
-    let fixture = &secure.shell;
-    seed_shell_user(fixture);
-    let token = provision_token(
-        fixture,
-        token_admin::create_api_token("https")
-            .for_user(SHELL_USER)
-            .databases([DB_NAME])
-            .mode(ApiTokenMode::ReadOnly)
-            .channels(ApiTokenChannels::Both),
-    );
-    let relay = Relay::start(fixture, secure.http_addr);
-    write_secure_profile(fixture, "https", relay.addr, DB_NAME, Some(&secure.ca_path));
-    for args in [
-        &["export", "online", "start", DB_NAME, "--yes"][..],
-        &["export", "online", "status"][..],
-        &["export", "online", "cancel", "--yes"][..],
-    ] {
-        fixture
-            .guard
-            .mark(format!("token export: {}", args.join(" ")));
-        let run = run_token_shell(fixture, &token, args);
-        assert_safe_output(fixture, &run);
-        let command = match args[2] {
-            "start" => "export online start",
-            "status" => "export online status",
-            _ => "export online cancel",
-        };
-        let record = refusal(&run, command, "token_request_denied", 4);
-        assert_eq!(record["command"], command);
-        assert_eq!(record["kind"], "error");
-        assert_eq!(record["code"], "token_request_denied");
-        assert_eq!(record["op"], Value::Null);
-        assert_eq!(record["node"], Value::Null);
-        assert_eq!(record["data"], Value::Null);
-        assert_eq!(record["message"], TOKEN_SUBSET);
-        assert_eq!(record.as_object().expect("token error envelope").len(), 8);
-    }
-    assert_eq!(relay.finish(fixture), 0, "token refusals must not dial");
-}
-
 /// The ordinary non-superuser is refused by the privilege preflight. Scope
 /// denial beyond that preflight is owned by the server's R3 tests.
 #[test]
@@ -762,7 +713,6 @@ fn export_start_non_superuser_is_refused_by_the_privilege_preflight() {
     let run = run_with_secret(
         &fixture,
         restricted_password,
-        false,
         &["--", "export", "online", "start", DB_NAME, "--yes"],
     );
     assert_safe_output(&fixture, &run);

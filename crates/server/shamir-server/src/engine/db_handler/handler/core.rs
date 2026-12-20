@@ -751,12 +751,10 @@ impl ShamirDbHandler {
             DbRequest::CreateApiToken { .. }
             | DbRequest::ListApiTokens { .. }
             | DbRequest::RevokeApiToken { .. }
-            | DbRequest::RevokeUserTokens { .. } => {
-                crate::db_handler::db_error_response(
-                    "not_supported",
-                    "API token operations are no longer supported",
-                )
-            }
+            | DbRequest::RevokeUserTokens { .. } => crate::db_handler::db_error_response(
+                "not_supported",
+                "API token operations are no longer supported",
+            ),
             // --- FG-5b: server-side result cursors ---
             // See `crate::cursor_registry` and `db_handler::cursor_handlers`
             // for the registry + snapshot-pinning + keyset-pagination

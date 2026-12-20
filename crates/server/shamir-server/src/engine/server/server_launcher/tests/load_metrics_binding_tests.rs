@@ -61,7 +61,7 @@ fn boot_config(data_dir: PathBuf) -> Config {
             kind: ListenerKind::Tcp,
             addr: "127.0.0.1:0".into(),
             profile: Some(ProfileKind::Plain),
-                path: None,
+            path: None,
             kdf_override: None,
             browser_origin_allowlist: Vec::new(),
         }],

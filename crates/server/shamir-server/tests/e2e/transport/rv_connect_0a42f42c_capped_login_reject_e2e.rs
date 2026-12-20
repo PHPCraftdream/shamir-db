@@ -92,7 +92,6 @@ fn make_test_config(temp: &TempDir) -> Config {
     Config {
         durability: Default::default(),
         transactions: Default::default(),
-        tokens: Default::default(),
         data_dir: data_dir_clone,
         logging: LoggingConfig {
             level: "warn".into(),
@@ -109,7 +108,6 @@ fn make_test_config(temp: &TempDir) -> Config {
             path: None,
             kdf_override: None,
             browser_origin_allowlist: vec![],
-            http: Default::default(),
         }],
         tls: TlsConfig {
             cert_path: data_dir.join("cert.pem"),
@@ -119,7 +117,6 @@ fn make_test_config(temp: &TempDir) -> Config {
         // 10/s auth_init bucket would close some before the challenge.
         security: SecurityConfig {
             auth_init_rate_per_second: 1000,
-            login_enumeration_hardening: true,
             ..Default::default()
         },
         audit: Default::default(),

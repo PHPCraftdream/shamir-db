@@ -1,5 +1,7 @@
 use shamir_query_types::wire::preflight::raw_cursor::MAX_RAW_WIRE_DEPTH;
-use shamir_query_types::wire::preflight::{decode_db_request, sniff_root, BodyCodec, DecodedRequest};
+use shamir_query_types::wire::preflight::{
+    decode_db_request, sniff_root, BodyCodec, DecodedRequest,
+};
 
 /// Database request bodies are gated at `MAX_RAW_WIRE_DEPTH` before numeric
 /// validation or decoding.

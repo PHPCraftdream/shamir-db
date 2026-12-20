@@ -11,10 +11,8 @@ use shamir_client::Client;
 use shamir_client::ClientError as Wire;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
-use shamir_query_builder::token_admin;
 use shamir_query_types::batch::BatchOp;
 use shamir_query_types::hmac as canon;
-use shamir_query_types::wire::token_admin::{ApiTokenChannels, ApiTokenMode};
 use tokio::time::timeout;
 use zeroize::Zeroizing;
 
@@ -22,12 +20,8 @@ use super::harness::{
     connect_tls_owned, overwrite_profile, run_shell, seed_catalogue, seed_shell_user, ShellFixture,
     DB_NAME, PLAIN_TABLE, REPO_NAME, SHELL_USER,
 };
-use super::secure_fixture::{
-    boot_secure, provision_token, run_token_shell, run_with_secret, write_secure_profile,
-};
-use super::state_data_common::{
-    data, leaf_u64, refusal, scram_profile, Relay, BOUND, TOKEN_SUBSET,
-};
+use super::secure_fixture::{boot_secure, run_with_secret};
+use super::state_data_common::{data, leaf_u64, refusal, scram_profile, Relay, BOUND};
 
 /// Routing database every admin batch rides on (same value as the harness
 /// seeding batches).
@@ -237,7 +231,6 @@ fn chmod_non_superuser_denied() {
     let run = run_with_secret(
         fixture,
         user_password.clone(),
-        false,
         &["chmod", path.as_str(), "0750", "--yes"],
     );
     assert!(
@@ -675,62 +668,6 @@ fn unconfirmed_mutations_open_no_connection() {
     );
 }
 
-/// §3.3 for the mutation commands: a token session refuses each of them with
-/// the fixed subset message and exit 4, and the profile points at an address
-/// NOTHING listens on, so any dial would surface as `connection_failed`
-/// (exit 2) instead. Mutant: a command that re-entered the token allowlist
-/// would exit 2.
-///
-/// The four read-only rights views are repeated here at the same dead
-/// address (their relay-backed coverage lives in
-/// `access.rs::token_session_refuses_rights_commands`) so the whole §3.3
-/// rights set is pinned against a dial in one place.
-#[test]
-fn token_session_refuses_mutations_without_dialing() {
-    let secure = boot_secure("token_session_refuses_mutations_without_dialing");
-    let fixture = &secure.shell;
-    seed_catalogue(fixture);
-    seed_shell_user(fixture);
-    let token = provision_token(
-        fixture,
-        token_admin::create_api_token("https")
-            .for_user(SHELL_USER)
-            .databases([DB_NAME])
-            .mode(ApiTokenMode::ReadOnly)
-            .channels(ApiTokenChannels::Both),
-    );
-    // The counting relay sits in front of the HTTPS listener: the token
-    // gate must refuse all seven commands without accepting a single
-    // downstream connection (the relay reports `1` for a real dial — see
-    // `state_data::token_subset::token_subset_zero_dial_proven_by_relay_counter`).
-    let relay = Relay::start(fixture, secure.http_addr);
-    write_secure_profile(fixture, "https", relay.addr, DB_NAME, Some(&secure.ca_path));
-    let path = table_path();
-
-    for (args, command_part) in [
-        (&["user", "list"][..], "user"),
-        (&["group", "tree"][..], "group"),
-        (&["group", "members"][..], "group"),
-        (&["rights", "show", DB_NAME][..], "rights"),
-        (&["chmod", path.as_str(), "0750", "--yes"][..], "chmod"),
-        (&["chown", path.as_str(), SHELL_USER, "--yes"][..], "chown"),
-        (&["chgrp", path.as_str(), GROUP_NAME, "--yes"][..], "chgrp"),
-    ] {
-        fixture.guard.mark(format!("token: {}", args.join(" ")));
-        let run = run_token_shell(fixture, &token, args);
-        let value = refusal(&run, command_part, "token_request_denied", 4);
-        assert!(
-            value["message"].as_str() == Some(TOKEN_SUBSET),
-            "wrong fixed token-subset message for `{command_part}`"
-        );
-    }
-    assert_eq!(
-        relay.finish(fixture),
-        0,
-        "a refused mutation must not open a downstream connection"
-    );
-}
-
 // ── Wire helpers ─────────────────────────────────────────────────────
 
 /// The server's typed refusal code of one batch that is expected to fail.
@@ -776,7 +713,5 @@ fn client_error_code(error: &shamir_client::ClientError) -> String {
         Wire::ConnectTimeout(_) => String::from("connect_timeout"),
         Wire::RequestTimeout(_) => String::from("request_timeout"),
         Wire::HandshakeTimeout(..) => String::from("handshake_timeout"),
-        Wire::Http { .. } => String::from("http"),
-        Wire::InvalidToken => String::from("invalid_token"),
     }
 }

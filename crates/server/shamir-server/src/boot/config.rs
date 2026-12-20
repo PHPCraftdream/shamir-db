@@ -30,12 +30,6 @@
 //!         profile: tls_exporter
 //!     }
 //!     {
-//!         kind: http
-//!         addr: 127.0.0.1:7340
-//!         tls: false
-//!         max_request_body_bytes: 16777216
-//!     }
-//!     {
 //!         kind: ws
 //!         addr: 0.0.0.0:7333
 //!         profile: tls_no_export
@@ -55,8 +49,7 @@
 //! # Validation rules (per spec §3.7.2, §8, §9, TRANSPORT_TCP §2.2)
 //!
 //! - Listener `addr` must parse as a valid `SocketAddr`.
-//! - `kind: http` requires flat HTTP keys including an explicit `tls`; `tls` is forbidden for tcp/ws/unix.
-//! - HTTP plaintext policy, deadlines, body caps, and trusted proxy CIDRs are checked before startup.
+//! - `kind: http` was removed with the API-token surface and is rejected at parse time.
 //! - `kind: ws` requires `path` starting with `/`.
 //! - `profile: plain` may only bind loopback (127.0.0.0/8 or ::1).
 //! - `kind: ws` + `profile: tls_no_export` (browser binding_mode = 0x02)

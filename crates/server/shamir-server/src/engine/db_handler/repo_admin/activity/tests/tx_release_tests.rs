@@ -41,7 +41,7 @@ use crate::db_handler::handler::ShamirDbHandler;
 use crate::version::CURRENT_QUERY_LANG_VERSION;
 
 /// Session-close cleanup previously provided by the removed
-/// `security::http_rest::NativeDbHandler` trait: drop the session's tx and
+/// removed `NativeDbHandler` trait: drop the session's tx and
 /// cursors directly through the registries.
 fn cleanup_session(handler: &ShamirDbHandler, sid: &[u8; 32]) {
     drop(handler.tx_registry().remove_for_session(sid));

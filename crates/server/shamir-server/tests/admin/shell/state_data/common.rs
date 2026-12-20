@@ -1,5 +1,5 @@
 //! Shared fixtures, helpers and the counting relay for the R5 PR3
-//! state/data shell tests (the sibling `goldens`, `token_subset` and
+//! state/data shell tests (the sibling `goldens`,
 //! `subscriptions` modules). One primary item per file is kept there;
 //! THIS file owns the shared helpers only.
 //!
@@ -26,16 +26,11 @@ use super::harness::{profile_text, ShellFixture, ShellRun, DB_NAME, PLAIN_TABLE,
 pub(super) const BOUND: Duration = Duration::from_secs(120);
 
 /// Wall-clock lifetime of ONE counting relay. It must outlive every SERIAL
-/// child it fronts — the token-refusal probes run seven commands, each with its
+/// child it fronts — the pre-dial refusal probes run each command with its
 /// own [`BOUND`] — while [`BOUND`] still bounds each individual step. A relay
 /// that shared a single [`BOUND`] would fail its own join on a slow runner
 /// even though every child stayed inside its bound.
 pub(super) const RELAY_LIFETIME: Duration = Duration::from_secs(900);
-
-/// The fixed token-subset refusal message (§3.3; identical to the PR2
-/// `refusals` suite — the message is fixed, not per-command).
-pub(super) const TOKEN_SUBSET: &str =
-    "token sessions expose only the read-only shell subset; log in with SCRAM for this command";
 
 /// Top-level fields of the `status` payload (`data` object of
 /// `shell/commands/state.rs::project_status`) — the §4.2 contract.

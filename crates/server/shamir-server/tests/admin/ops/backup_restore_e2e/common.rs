@@ -77,7 +77,6 @@ pub(crate) fn make_config(data_dir: PathBuf, port: u16) -> Config {
     Config {
         durability: Default::default(),
         transactions: Default::default(),
-        tokens: Default::default(),
         data_dir: data_dir.clone(),
         logging: LoggingConfig {
             level: "warn".into(),
@@ -94,7 +93,6 @@ pub(crate) fn make_config(data_dir: PathBuf, port: u16) -> Config {
             path: None,
             kdf_override: None,
             browser_origin_allowlist: vec![],
-            http: Default::default(),
         }],
         tls: TlsConfig {
             cert_path: data_dir.join("cert.pem"),

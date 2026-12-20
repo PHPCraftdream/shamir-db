@@ -96,15 +96,7 @@ pub(super) fn with_session<'a>(
             live: None,
             job_database: None,
         });
-        let live = establish_profile(
-            shell,
-            mode,
-            (auth, None),
-            runtime,
-            require_database,
-            false,
-            ctx,
-        )?;
+        let live = establish_profile(shell, mode, (auth, None), runtime, require_database, ctx)?;
         *session = Some(Session {
             auth,
             live: Some(live),
@@ -125,7 +117,6 @@ pub(super) fn establish_profile(
     (auth, name): (AuthKind, Option<&str>),
     runtime: &tokio::runtime::Runtime,
     require_database: bool,
-    explicit_auth: bool,
     ctx: &mut Ctx<'_>,
 ) -> Result<(Profile, SessionClient), ShellError> {
     auth.check()?;
@@ -142,14 +133,9 @@ pub(super) fn establish_profile(
                 connection
                     .connect(secret)
                     .await
-                    .map(SessionClient::Scram)
+                    .map(SessionClient::new)
                     .map_err(connect::request_error)
             }))?
-        }
-        AuthKind::Token => {
-            let connection = connect::prepare_token(&profile)?;
-            let secret = read_secret(shell, mode, auth, ctx)?;
-            runtime.block_on(interruptible(connection.connect(secret, explicit_auth)))?
         }
         AuthKind::Browser | AuthKind::HttpLogin => return Err(ShellError::Deferred),
         AuthKind::Resume => return Err(ShellError::Resume),
@@ -191,7 +177,6 @@ fn secret_source(
     if let Some(name) = shell.secret_env.as_deref() {
         return match (auth, name) {
             (AuthKind::Scram, "SHAMIR_SHELL_PASSWORD") => Ok(SecretSource::Env),
-            (AuthKind::Token, "SHAMIR_SHELL_TOKEN") => Ok(SecretSource::EnvToken),
             _ => Err(ShellError::Usage),
         };
     }

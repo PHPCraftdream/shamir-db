@@ -50,9 +50,6 @@ pub(crate) enum ShellError {
     ProjectionLimit,
     Unsupported,
     Plaintext,
-    /// Token auth on a transport that does not support it.
-    Token,
-    TokenRequestDenied,
     /// `data get` KEY that is not a well-formed Base58 `RecordId` (typed,
     /// refused pre-connect after the token gate).
     InvalidRecordId,
@@ -152,8 +149,6 @@ impl ShellError {
             ShellError::ProjectionLimit => "projection_limit",
             ShellError::Unsupported => "unsupported",
             ShellError::Plaintext => "plaintext_refused",
-            ShellError::Token => "token_transport_refused",
-            ShellError::TokenRequestDenied => "token_request_denied",
             ShellError::InvalidRecordId => "invalid_record_id",
             ShellError::HeadWallTime => "head_wall_time",
             ShellError::Deferred => "deferred",
@@ -221,19 +216,13 @@ impl ShellError {
             ShellError::Plaintext => {
                 "refusing plaintext admin connection; use TLS TCP, WSS, or local IPC"
             }
-            ShellError::Token => "API tokens require HTTPS REST or the native token WSS listener",
-            ShellError::TokenRequestDenied => {
-                "token sessions expose only the read-only shell subset; log in with SCRAM for this command"
-            }
             ShellError::InvalidRecordId => {
                 "the KEY is not a valid Base58 record id"
             }
             ShellError::HeadWallTime => {
                 "the read exceeded its local wall-time budget after send; its outcome is unknown and no result is reported"
             }
-            ShellError::Deferred => {
-                "browser profile and HTTP password login are deferred; HTTP login mints a reusable API token, not a session"
-            }
+            ShellError::Deferred => "browser profile and HTTP login are deferred",
             ShellError::Resume => "session resume is never used by the admin shell; log in fresh",
             ShellError::MissingPin => {
                 "SCRAM server identity pin is required; configure a verified pin in the profile"
@@ -332,7 +321,7 @@ impl ShellError {
             ShellError::ExportSessionOnly => 1,
             ShellError::Connection => 2,
             ShellError::Authentication | ShellError::ChallengeLayout => 3,
-            ShellError::Denied | ShellError::TokenRequestDenied => 4,
+            ShellError::Denied => 4,
             ShellError::Server
             | ShellError::ProjectionLimit
             | ShellError::NotFound
@@ -358,7 +347,6 @@ impl ShellError {
             | ShellError::ExportNotFound => 5,
             ShellError::Unsupported
             | ShellError::Plaintext
-            | ShellError::Token
             | ShellError::Deferred
             | ShellError::Resume
             | ShellError::MissingPin

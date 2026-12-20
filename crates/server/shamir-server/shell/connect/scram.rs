@@ -29,9 +29,7 @@ use std::time::Duration;
 
 use zeroize::Zeroizing;
 
-use shamir_client::{
-    BodyCodec, Client, ClientError, CloseCause, ConnectLocalOptions, ConnectOptions,
-};
+use shamir_client::{BodyCodec, Client, ClientError, ConnectLocalOptions, ConnectOptions};
 use shamir_connect::Error as ConnectError;
 use shamir_transport_ipc::validate_endpoint;
 use shamir_transport_tcp::framing::FrameError;
@@ -95,9 +93,6 @@ impl Connection {
             ProfileTransport::Ipc => Transport::Ipc,
             ProfileTransport::NativeWss => Transport::NativeWss,
             ProfileTransport::Plaintext => return Err(ShellError::Plaintext),
-            ProfileTransport::TokenRest | ProfileTransport::TokenWss => {
-                return Err(ShellError::Unsupported);
-            }
         };
 
         // Verified pin only (§3.2, §6): missing pin is a hard refusal and
@@ -106,12 +101,6 @@ impl Connection {
             None => return Err(ShellError::MissingPin),
             Some(pin) => decode_pin(pin).ok_or(ShellError::InvalidProfile)?,
         };
-
-        // The CA path is a token-transport field (§3.2 token TLS): on a
-        // SCRAM transport it is a profile error, never an ignored option.
-        if profile.ca_path.is_some() {
-            return Err(ShellError::InvalidProfile);
-        }
 
         let username = profile.username.clone().ok_or(ShellError::InvalidProfile)?;
         match transport {
@@ -290,9 +279,6 @@ pub(in crate::shell) fn request_error(error: ClientError) -> ShellError {
         ClientError::ConnectTimeout(_) | ClientError::HandshakeTimeout(..) => {
             ShellError::Connection
         }
-        ClientError::ConnectionClosed(CloseCause::PeerClosed {
-            code: 4010..=4012, ..
-        }) => ShellError::Authentication,
         // Transport/TLS framing failures, typed and local.
         ClientError::Io(_)
         | ClientError::Tls { .. }
@@ -323,16 +309,6 @@ pub(in crate::shell) fn request_error(error: ClientError) -> ShellError {
         | ClientError::VisibilityWaitInvalid { .. }
         | ClientError::WriteCommittedVisibilityPending { .. }
         | ClientError::IdEncodingWithRefs { .. } => ShellError::Server,
-        // REST and token upgrade errors use status for generic auth/policy
-        // failures. Structured 400/403 denials reach the Db arm above.
-        ClientError::InvalidToken | ClientError::Http { status: 401, .. } => {
-            ShellError::Authentication
-        }
-        ClientError::Http { status: 403, .. } => ShellError::Denied,
-        // REST server answered 408 AFTER the request was dispatched:
-        // post-send timeout, outcome unknown (§6) — not generic exit 5.
-        ClientError::Http { status: 408, .. } => ShellError::Timeout,
-        ClientError::Http { .. } => ShellError::Server,
     }
 }
 
@@ -373,12 +349,7 @@ fn handshake_source(source: Option<Box<dyn std::error::Error + Send + Sync>>) ->
 /// generic server error — the arbitrary code string is never reproduced.
 fn server_code(code: &str) -> ShellError {
     match code {
-        "permission_denied" | "access_denied" | "token_database_denied" | "token_read_only"
-        // REST-only token used on the token WSS upgrade: the server's
-        // typed 403 `token_channel_denied` decoded by the SDK as `Db`
-        // (transport/token/status.rs) — permission refusal (§5 exit 4).
-        | "token_channel_denied" => ShellError::Denied,
-        "token_request_denied" => ShellError::TokenRequestDenied,
+        "permission_denied" | "access_denied" => ShellError::Denied,
         // Typed P2 point-read miss (`DbResponse::Error` code `not_found`).
         "not_found" => ShellError::NotFound,
         // Unsupported-operation refusals render as the canonical numeric
@@ -395,9 +366,7 @@ fn server_code(code: &str) -> ShellError {
         "unknown_db" => ShellError::UnknownDb,
         // Session-level invalidation after a successful connect: the
         // authenticated session is gone; re-login required.
-        "session_expired" | "session_invalidated" | "token_revoked" | "token_expired" => {
-            ShellError::Authentication
-        }
+        "session_expired" | "session_invalidated" => ShellError::Authentication,
         // Typed bounded server conditions (§5 server-error class, exit 5,
         // each with its own stable code and fixed local message; the
         // arbitrary server text is never echoed):
@@ -420,9 +389,14 @@ fn server_code(code: &str) -> ShellError {
         "export_scope_denied" => ShellError::Denied,
         // Invalid form/scope, unsupported scope, unavailable scope, and the
         // internal codec error deliberately use the fixed generic server outcome.
-        "online_export_invalid_scope" | "online_export_unsupported" | "online_export_scope_unavailable"
-        | "online_export_invalid_form" | "internal_error" => ShellError::Server,
-        "online_export_unavailable" | "online_export_not_configured" => ShellError::ExportUnavailable,
+        "online_export_invalid_scope"
+        | "online_export_unsupported"
+        | "online_export_scope_unavailable"
+        | "online_export_invalid_form"
+        | "internal_error" => ShellError::Server,
+        "online_export_unavailable" | "online_export_not_configured" => {
+            ShellError::ExportUnavailable
+        }
         "online_export_not_found" => ShellError::ExportNotFound,
 
         "schema_migration_follower_read_only" => ShellError::SchemaMigrationFollowerReadOnly,

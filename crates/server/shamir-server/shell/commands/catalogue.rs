@@ -9,7 +9,7 @@
 //! - `repo list`    → `ListOp::Repos`        — `admin_list.rs:39-55`
 //!   (`List(Database)`; key `repos`, `List` of `Str`).
 //! - `repo describe` → `DescribeRepo` — `admin_repo_durability.rs:182-278`
-//!   (superuser + `Read(repo)`; token refused before dispatch by the parser).
+//!   (superuser + `Read(repo)`).
 //! - `table list`   → `ListOp::Tables`       — `admin_list.rs:57-75`
 //!   (`List(Store)`; keys `tables` (`List` of `Str`), `repo` (`Str`)).
 //! - `index list`   → `ListOp::Indexes`      — `admin_list.rs:113-177`
