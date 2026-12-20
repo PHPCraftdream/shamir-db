@@ -1,4 +1,4 @@
-//! Per-command dispatch (design §§4.1, §5): the §3.3 token-subset policy,
+//! Per-command dispatch (design §§4.1, §5): the auth-kind gate,
 //! session gating, and the outcome of each parsed command (connect, ping,
 //! local profile commands, catalogue commands). No argv handling here.
 
@@ -401,7 +401,7 @@ pub(super) fn dispatch(
 }
 
 /// State and narrow-data commands (design §§4.2, §4.4), delegated to the
-/// state worker (`shell/commands/state.rs`). The §3.3 token gate has already
+/// state worker (`shell/commands/state.rs`). The auth-kind gate has already
 /// run above; the worker's `validate` (the Base58 KEY check) runs HERE,
 /// before any dial or secret read. Only `replication subscriptions` carries
 /// the profile routing-database floor; `data *` name their database
@@ -429,7 +429,7 @@ fn state_outcome(
 }
 
 /// Rights commands (design §4.3), delegated to the access worker
-/// (`shell/commands/access.rs`). The §3.3 token gate has already run above;
+/// (`shell/commands/access.rs`). The auth-kind gate has already run above;
 /// the worker's `validate` (the selector parse, MODE and principal-token
 /// checks) runs HERE, before any dial or secret read. For the three rights
 /// mutations, the `--yes` answer in `yes` is confirmed HERE as well, so an
@@ -465,7 +465,7 @@ fn access_outcome(
 }
 
 /// Activity commands (design §4.5), delegated to the activity worker
-/// (`shell/commands/activity.rs`). The §3.3 token gate has already run
+/// (`shell/commands/activity.rs`). The auth-kind gate has already run
 /// above; the activity commands are SCRAM only. The worker's `validate`
 /// (the `--limit` and request-id checks) runs HERE, before any dial, and so
 /// does the `activity cancel` confirmation: a batch-mode refusal without

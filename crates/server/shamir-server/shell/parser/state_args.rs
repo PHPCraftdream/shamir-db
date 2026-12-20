@@ -3,7 +3,7 @@
 //! clap subcommand enums projected by [`super::grammar`] onto the state
 //! worker's plain [`crate::shell::commands::StateCommand`]. Grammar only:
 //! no I/O, no session state, and no key decoding — Base58 validation of a
-//! `data get` KEY happens after the §3.3 token gate, in the worker's
+//! `data get` KEY happens after the auth-kind gate, in the worker's
 //! `validate`, before any connect or write.
 
 #[derive(clap::Subcommand)]
@@ -40,7 +40,7 @@ pub(super) enum DataCommand {
         rows: u64,
     },
     /// Exact-key point read; KEY is Base58 (validated in the state worker,
-    /// after the §3.3 token gate and before any connect). SCOPE is the
+    /// after the auth-kind gate and before any connect). SCOPE is the
     /// caller-supplied 32-hex-digit dictionary-incarnation fence (§B.6).
     Get {
         database: String,
