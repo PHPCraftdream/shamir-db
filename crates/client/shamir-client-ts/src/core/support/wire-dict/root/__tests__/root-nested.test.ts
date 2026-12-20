@@ -287,7 +287,10 @@ describe('round C3 nested slice: transparent newtypes and struct recursion', () 
     const trueRound = new StrictReader(trueBytes);
     expect(readSliceValue(trueRound, 'CreateDbOp', 4)).toEqual(trueForm);
     // FkAction::is_no_action: 'no_action' omitted, 'cascade' written.
-    const noAction: Record<string, unknown> = { ref_table: 'users', ref_field: 'id', on_delete: 'no_action', on_update: 'no_action' };
+    // Rust `ForeignKeyDto.ref_field: IdPath` (admin/types/db/schema_ops.rs 337,
+    // serialize check 382-384, deserialize check 424-426): the numeric one-
+    // segment field-id path, never a string.
+    const noAction: Record<string, unknown> = { ref_table: 'users', ref_field: [1], on_delete: 'no_action', on_update: 'no_action' };
     const cascade: Record<string, unknown> = { ...noAction, on_update: 'cascade' };
     const noActionBytes = (() => {
       const writer = new WireWriter();

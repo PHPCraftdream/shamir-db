@@ -116,24 +116,32 @@ describe('root skip depth budget', () => {
 
     const expressionBudget = SLICE_DEPTH_BUDGET - 3;
     expect(expressionBudget).toBe(3);
-    const leaf = new Uint8Array([0x81, 0x04, 0x81, 0x00, 0x91, 0xa1, 0x78]);
+    // SelectExpr field leaf with the NUMERIC field-id path `[1]`
+    // (select_expr_tests.rs: the `path` member is the IdPath grammar).
+    const leaf = new Uint8Array([0x81, 0x04, 0x81, 0x00, 0x91, 0x01]);
     const wrapAdd = (inner: Uint8Array): Uint8Array => bytes([0x81, 0x00, 0x82, 0x00], inner, [0x01], leaf);
     const expressionAtDepth = (frames: number): Uint8Array => {
       let expression: Uint8Array = leaf;
       for (let i = 1; i < frames; i += 1) expression = wrapAdd(expression);
       return expression;
     };
-    const expressionItem = (expression: Uint8Array): Uint8Array => bytes([0x81, 0x06, 0x81, 0x00], expression);
+    // The SelectItem Expression payload carries the required alias member 1
+    // (read/core/select.rs `validate_select_items`: alias == ordinal).
+    const expressionItem = (expression: Uint8Array): Uint8Array => bytes([0x81, 0x06, 0x82, 0x00], expression, [0x01, 0x00]);
     const selectValue = (expression: Uint8Array): Uint8Array => bytes([0x82, 0x00, 0x91], expressionItem(expression), [0x01, 0xc2]);
     const queryStruct = (expression: Uint8Array): Uint8Array => payloadMap(
       [0, new Uint8Array([0xa5, 0x75, 0x73, 0x65, 0x72, 0x73])],
       [1, selectValue(expression)],
     );
+    // Member 4 `scopes` is mandatory at v5 (db_message.rs CreateCursor; the
+    // SS B.6 scope table `[[repo, bin16]]`).
+    const scopesValue = bytes([0x91, 0x92, 0xa4, 0x6d, 0x61, 0x69, 0x6e, 0xc4, 0x10], new Uint8Array(16));
     const rootFrame = (expression: Uint8Array): Uint8Array => rootPayload(request.id, payloadMap(
       [0, new Uint8Array([4])],
       [1, new Uint8Array([0xa3, 0x64, 0x62, 0x30])],
       [2, queryStruct(expression)],
       [3, new Uint8Array([50])],
+      [4, scopesValue],
     ));
 
     const deepestAccepted = decodeDbRequest(rootFrame(expressionAtDepth(expressionBudget)));

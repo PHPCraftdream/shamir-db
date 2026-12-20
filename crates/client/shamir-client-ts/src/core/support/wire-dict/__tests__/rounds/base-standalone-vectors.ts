@@ -35,7 +35,7 @@ export const NESTED_BASE_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
   { name: 'fk-action-canonical', type: 'FkAction', expected: 'cascade' },
   { name: 'isolation-level-canonical', type: 'IsolationLevel', expected: 'snapshot' },
   { name: 'order-direction-canonical', type: 'OrderDirection', expected: 'asc' },
-  { name: 'result-encoding-canonical', type: 'ResultEncoding', expected: 'name' },
+  { name: 'result-encoding-canonical', type: 'ResultEncoding', expected: 'id' },
   { name: 'value-compare-op-canonical', type: 'ValueCompareOp', expected: 'eq' },
   { name: 'visibility-pending-reason-canonical', type: 'VisibilityPendingReason', expected: 'timeout' },
   { name: 'write-op-canonical', type: 'WriteOp', expected: 'insert' },

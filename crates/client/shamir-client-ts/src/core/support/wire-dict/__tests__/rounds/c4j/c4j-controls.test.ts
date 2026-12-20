@@ -191,18 +191,20 @@ describe('round C4j: the write-op and data-terminal controls', () => {
     );
   });
 
-  it('InsertedRecord sorts the top-level map keys on encode', () => {
-    // The serializer sorts the field pairs (inserted_record.rs line 33:
-    // `pairs.sort_unstable_by_key`), so the named form with unsorted keys
-    // encodes SORTED (`_id` = 5f sorts before `a` = 61). The decode of
-    // `82 a1 "b" 02 a1 "a" 01` (7 bytes) keeps wire order; the re-encode is
-    // the sorted oracle frame `82 a1 "a" 01 a1 "b" 02` (7 bytes;
-    // inserted_record_tests.rs line 28). The QueryValue adapter does NOT
-    // sort (IndexMap insertion order) — the second assertion pins that
-    // difference.
-    const decoded = read('82a16202a16101', 'InsertedRecord') as { entries: { key: string; value: unknown }[] };
-    expect(decoded.entries.map((entry) => entry.key)).toEqual(['b', 'a']);
-    expect(write('InsertedRecord', decoded)).toBe('82a16101a16202');
-    expect(write('QueryValue', decoded)).toBe('82a16202a16101');
+  it('InsertedRecord is refused in wire mode in both directions', () => {
+    // Rust `ops/write/inserted_record.rs`: `Serialize` (lines 39-44) and
+    // `Deserialize` (lines 89-95) return the custom error "InsertedRecord
+    // requires numeric wire encoding" whenever `is_wire_mode()` — the
+    // numeric wire has NO InsertedRecord form (`wire/codec/entry.rs` maps
+    // the custom error to `Decode`). The named-form encode refuses too.
+    expect(() => read('82a16202a16101', 'InsertedRecord')).toThrowError(
+      expect.objectContaining({ name: 'WireStrictError', kind: 'decode' }),
+    );
+    expect(() => write('InsertedRecord', { entries: [{ key: 'b', value: 2 }, { key: 'a', value: 1 }] }))
+      .toThrowError(expect.objectContaining({ name: 'WireStrictError', kind: 'decode' }));
+    // The QueryValue adapter keeps the unsorted wire order (IndexMap
+    // insertion order) — the second assertion pins that difference.
+    expect(write('QueryValue', { entries: [{ key: 'b', value: 2 }, { key: 'a', value: 1 }] }))
+      .toBe('82a16202a16101');
   });
 });

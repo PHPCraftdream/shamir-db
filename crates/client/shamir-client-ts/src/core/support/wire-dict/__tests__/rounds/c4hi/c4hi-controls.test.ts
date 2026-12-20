@@ -191,10 +191,14 @@ describe('round C4hi slice additions: closed covered set and generated tables', 
 
   it('the ByteBuf adapter row joins the closed family and the registry', () => {
     const keys = Object.keys(SLICE_ADAPTERS);
-    expect(keys[keys.length - 1]).toBe('ByteBuf'); // snapshot key order: ByteBuf is the LAST adapter type
+    // Snapshot key order: ByteBuf is followed by the numeric-round `DVal`
+    // and `WireFault` adapter rows (the generated family tail).
+    expect(keys.slice(-3)).toEqual(['ByteBuf', 'DVal', 'WireFault']);
     expect(SLICE_ADAPTERS['ByteBuf']).toEqual({ adapter: 'byte-buf', members: 1 });
     expect(Object.keys(ADAPTERS).sort()).toEqual(Object.keys(SLICE_ADAPTERS).sort());
     expect(getAdapter('ByteBuf')).toBe(BYTE_BUF_ADAPTER);
+    expect(getAdapter('DVal').typeName).toBe('DVal');
+    expect(getAdapter('WireFault').typeName).toBe('WireFault');
   });
 
   it('an unseeded adapter-riding struct still stays out (mutated snapshot)', () => {

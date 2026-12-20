@@ -65,8 +65,8 @@ export const C4K_NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
   // wrapping the FilterValue id 11 `Cond{if, then, else}`).
   { name: 'readquery-nested-cond', type: 'ReadQuery', expected: query({
       from: { repo: 'main', table: 'users' }, select: { items: ['all'], distinct: false },
-      where: { variant: 'eq', field: [1], value: { variant: 'Cond', cond: {
-        if: { variant: 'is_null', field: [2] },
+      where: { variant: 'eq', field: [1n], value: { variant: 'Cond', cond: {
+        if: { variant: 'is_null', field: [2n] },
         then: { variant: 'String', value: 'ready' },
         else: { variant: 'Null' } } } } }) },
   // readquery-full: repo table ref, all-select and LimitOffset pagination
@@ -83,13 +83,16 @@ export const C4K_NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
   // written, every other member is skipped (query_result_tests.rs 44-52).
   { name: 'queryresult-empty', type: 'QueryResult', expected: result({}) },
   // queryresult-rows (6 bytes): {1: [7, "x"]} (query_result_tests.rs 68-84).
-  { name: 'queryresult-rows', type: 'QueryResult', expected: result({ records: [7, 'x'] }) },
+  // queryresult-rows (14 bytes): {1: [tag-24 rows]} — the numeric row
+  // records decode through the QueryRecord adapter (`{rowKind, value}`).
+  { name: 'queryresult-rows', type: 'QueryResult', expected: result({
+      records: [{ rowKind: 'result', value: 7 }, { rowKind: 'result', value: 'x' }] }) },
   // queryresult-full (128 bytes): all eleven members (query_result_tests.rs
   // FULL_NUMERIC lines 165-214). Second recount: 256 hex digits, even.
   { name: 'queryresult-full', type: 'QueryResult', expected: result({
       receipt: { tx_id: 9n, status: 'committed', reason: null, abort_code: null, error: null,
         snapshot_version: 4n, commit_version: 5n, materialized: true, visibility: 'visible' },
-      records: [7, 'x'],
+      records: [{ rowKind: 'result', value: 7 }, { rowKind: 'result', value: 'x' }],
       stats: { index_used: 'idx', records_scanned: 10, records_returned: 2, execution_time_us: 3 },
       pagination: { total_count: 4, total_pages: 1, current_page: 1, page_size: 2, has_next: true, has_prev: false },
       value: 'answer',

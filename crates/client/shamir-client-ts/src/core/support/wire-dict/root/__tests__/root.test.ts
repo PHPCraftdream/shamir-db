@@ -402,13 +402,17 @@ describe('root codec slice: struct payload members (Rust parity)', () => {
   });
 
   it('a pinned object default is fresh per decode', () => {
-    // map3 {1: "db0", 2: ReadQuery{0: TableRef "users"}, 3: 50}: `from` is a
-    // REQUIRED member and `select` is OMITTED (the pinned `default_select`).
+    // map4 {1: "db0", 2: ReadQuery{0: TableRef "users"}, 3: 50, 4: scopes}:
+    // `from` is a REQUIRED member, `select` is OMITTED (the pinned
+    // `default_select`) and member 4 `scopes` is mandatory at v5
+    // (db_message.rs CreateCursor; the SS B.6 scope table `[[repo, bin16]]`).
     const omittedSelect = new Uint8Array([
       0x81, (REQUEST_TABLE.create_cursor as RootVariantEntry).id,
-      0x83, 0x01, 0xa3, 0x64, 0x62, 0x30,
+      0x84, 0x01, 0xa3, 0x64, 0x62, 0x30,
       0x02, 0x81, 0x00, 0xa5, 0x75, 0x73, 0x65, 0x72, 0x73,
       0x03, 0x32,
+      0x04, 0x91, 0x92, 0xa4, 0x6d, 0x61, 0x69, 0x6e, 0xc4, 0x10,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     ]);
     const first = decodeDbRequest(omittedSelect);
     const second = decodeDbRequest(omittedSelect);
