@@ -15,10 +15,10 @@ use shamir_query_builder::filter::{
     and, value_eq, value_gt, value_gte, value_lt, value_lte, value_ne,
 };
 use shamir_query_builder::query::Query;
-use shamir_query_builder::val::{func, qref, NavStepInput};
 use shamir_query_builder::shamir_query_types::filter::{Filter, FilterValue};
 use shamir_query_builder::shamir_query_types::read::FieldId;
 use shamir_query_builder::shamir_query_types::write::DVal;
+use shamir_query_builder::val::{func, qref, NavStepInput};
 use shamir_query_builder::write::{delete, doc, insert, update, Delete, Doc, Insert, Update};
 use shamir_types::types::common::{new_map, TMap};
 use shamir_types::types::value::QueryValue;

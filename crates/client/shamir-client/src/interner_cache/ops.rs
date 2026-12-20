@@ -238,18 +238,13 @@ fn validate_interval_coverage(
     // `entries.len()` distinct ids) or missing (at most 3 collected), so a
     // refusal never iterates across a claimed future watermark.
     let mut missing = Vec::new();
-    let mut cursor = base + 1;
-    for _ in 0..=entries.len() {
-        if cursor > watermark || missing.len() == 3 {
+    for cursor in (base + 1)..=watermark {
+        if missing.len() == 3 {
             break;
         }
         if !covered.contains(&cursor) {
             missing.push(cursor);
         }
-        if cursor == watermark {
-            break;
-        }
-        cursor += 1;
     }
     Err(ClientError::Protocol(format!(
         "interner dump: reply ids do not cover the interval ({base}, watermark {watermark}]: missing ids {missing:?}"
