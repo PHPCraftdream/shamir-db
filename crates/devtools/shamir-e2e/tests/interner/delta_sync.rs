@@ -144,6 +144,12 @@ where
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ambient_delta_client_b_learns_without_dump() {
     with_two_clients(|client_a: Client, client_b: Client| async move {
+        // Cold bootstrap (§B.2): A's op-60 dump delivers the Inc its
+        // op-61 touch is fenced on.
+        client_a
+            .dump_repo("ic", "main")
+            .await
+            .expect("A bootstrap dump");
         // Client A touches "alpha" on repo "main" — server mints id.
         let mappings_a = client_a
             .touch_fields("ic", "main", &["alpha"])
@@ -200,6 +206,11 @@ async fn ambient_delta_client_b_learns_without_dump() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ambient_delta_empty_when_up_to_date() {
     with_two_clients(|client_a: Client, client_b: Client| async move {
+        // Cold bootstrap (§B.2) before the fenced touch.
+        client_a
+            .dump_repo("ic", "main")
+            .await
+            .expect("A bootstrap dump");
         // A touches two fields.
         client_a
             .touch_fields("ic", "main", &["beta", "gamma"])
@@ -258,6 +269,11 @@ async fn ambient_delta_empty_when_up_to_date() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ambient_delta_epoch_advances_cas_max() {
     with_two_clients(|client_a: Client, client_b: Client| async move {
+        // Cold bootstrap (§B.2) before the fenced touches.
+        client_a
+            .dump_repo("ic", "main")
+            .await
+            .expect("A bootstrap dump");
         // A touches delta_epoch_advances_cas_max_1.
         client_a
             .touch_fields("ic", "main", &["deac_1"])

@@ -499,7 +499,11 @@ pub fn expected_full_row() -> QueryValue {
 }
 
 /// Local field dictionary for a repo's published fields, resolved through
-/// the client's interner cache (numeric field-ID wire §B).
+/// the client's interner cache (numeric field-ID wire §B). Names absent
+/// from the dumped dictionary are minted first through the client's op-61
+/// touch (an explicit control batch), exactly the way a real caller
+/// registers novel spellings before building any op (field-id-wire §B.2
+/// and §B.4: the builder lowers only against pinned, registered names).
 pub async fn repo_field_dict(
     client: &Client,
     db: &str,
@@ -510,6 +514,17 @@ pub async fn repo_field_dict(
         .dump_repo(db, repo)
         .await
         .expect("interner dump must succeed");
+    let missing: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|name| client.resolve_field(db, repo, name).is_none())
+        .collect();
+    if !missing.is_empty() {
+        client
+            .touch_fields(db, repo, &missing)
+            .await
+            .expect("interner touch must register the novel names");
+    }
     let mut dict = LocalFieldDictionary::new();
     for name in names {
         let raw = client

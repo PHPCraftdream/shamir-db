@@ -14,6 +14,12 @@ pub async fn field_dict(
     repo: &str,
     names: &[&str],
 ) -> Rc<dyn FieldResolver> {
+    // Cold bootstrap: op-60 dump first delivers the Inc the op-61 touch is
+    // fenced on (field-id-wire §B.2/§B.4).
+    client
+        .dump_repo(db, repo)
+        .await
+        .expect("interner bootstrap dump must succeed");
     let mappings = client
         .touch_fields(db, repo, names)
         .await

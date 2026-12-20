@@ -178,6 +178,12 @@ async fn rv_client_2d0142dd_denied_tofu_rejects_unpinned_connect() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn touch_fields_registers_numeric_string_name() {
     with_client(|client: Client| async move {
+        // Cold bootstrap (§B.2): dump first delivers the Inc the touch
+        // is fenced on.
+        client
+            .dump_repo("ic", "main")
+            .await
+            .expect("bootstrap dump");
         let mappings = client
             .touch_fields("ic", "main", &["age", "name", "42"])
             .await
@@ -218,7 +224,12 @@ async fn touch_fields_registers_numeric_string_name() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn dump_repo_populates_and_round_trips() {
     with_client(|client: Client| async move {
-        // First touch some fields so the interner has content.
+        // First bootstrap (§B.2), then touch some fields so the interner
+        // has content.
+        client
+            .dump_repo("ic", "main")
+            .await
+            .expect("bootstrap dump");
         client
             .touch_fields("ic", "main", &["color", "size"])
             .await
@@ -258,6 +269,12 @@ async fn dump_repo_populates_and_round_trips() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn touch_is_idempotent() {
     with_client(|client: Client| async move {
+        // Cold bootstrap (§B.2): dump first delivers the Inc the touches
+        // are fenced on.
+        client
+            .dump_repo("ic", "main")
+            .await
+            .expect("bootstrap dump");
         let first = client
             .touch_fields("ic", "main", &["email"])
             .await
@@ -292,6 +309,12 @@ async fn touch_is_idempotent() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn refresh_repo_merges_delta() {
     with_client(|client: Client| async move {
+        // Cold bootstrap (§B.2): dump first delivers the Inc the touch is
+        // fenced on.
+        client
+            .dump_repo("ic", "main")
+            .await
+            .expect("bootstrap dump");
         // Seed the interner with two fields.
         client
             .touch_fields("ic", "main", &["alpha", "beta"])
