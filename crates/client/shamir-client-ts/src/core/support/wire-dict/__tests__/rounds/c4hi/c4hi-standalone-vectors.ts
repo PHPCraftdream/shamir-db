@@ -16,7 +16,7 @@ import type { NestedAcceptRow } from '../../../ids/__tests__/standalone-c4-vecto
 /** The shared `Filter::Eq` named form whose bytes are the oracle's 12-byte
  * golden `81 00 82 00 91 a1 78 01 81 05 a1 79` (delete_op_tests.rs lines
  * 10-12; the same bytes as the C4e `filter-eq-string` vector). */
-const FILTER_EQ = { variant: 'eq', field: [17], value: { variant: 'String', value: 'y' } };
+const FILTER_EQ = { variant: 'eq', field: [17n], value: { variant: 'String', value: 'y' } };
 
 /**
  * The round C4hi accept vectors, in shared-fixture order. Every `expected`
@@ -118,12 +118,12 @@ export const C4HI_NESTED_ACCEPT_VECTORS: readonly NestedAcceptRow[] = [
     } },
   { name: 'group-by-field-id-1-having-eq', type: 'GroupBy', expected: {
       fields: [[1]],
-      having: { variant: 'eq', field: [1], value: { variant: 'String', value: 'y' } },
+      having: { variant: 'eq', field: [1n], value: { variant: 'String', value: 'y' } },
       output_slots: [0],
     } },
   { name: 'group-by-having-output-slot', type: 'GroupBy', expected: {
       fields: [[1]],
-      having: { variant: 'eq', field: { output: 0 }, value: { variant: 'Bool', value: true } },
+      having: { variant: 'eq', field: { 0: 0n }, value: { variant: 'Bool', value: true } },
       output_slots: [0],
     } },
   // create-repo-op-tables (8 bytes): CREATE_TABLES (repo_ops_tests.rs

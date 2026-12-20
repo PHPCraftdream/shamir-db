@@ -17,6 +17,10 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import { QUERY_RECORD_ADAPTER } from '../wire-dict/adapters/impl/c4k/query-record.js';
+// Side-effect import: the typed reply id 16 payload reads its `ResourceRef`
+// member through the published slice codec (`adapters/slice-codec.ts`), so
+// the wire dictionary root must be loaded before the adapter runs.
+import '../wire-dict/root/request.js';
 import { WireStrictError } from '../wire-dict/primitives/errors.js';
 import { StrictReader } from '../wire-dict/primitives/reader.js';
 import { WireWriter } from '../wire-dict/primitives/writer.js';

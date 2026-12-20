@@ -159,7 +159,7 @@ export const C4J2_NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
   // 24. Second recount: 48 hex digits, even.
   { name: 'select-item-function-args', type: 'SelectItem', expected: {
       variant: 'function', name: 'f',
-      args: [{ variant: 'Int', value: 7 }, { variant: 'FieldRef', path: [1] }],
+      args: [{ variant: 'Int', value: 7 }, { variant: 'FieldRef', path: [1n] }],
       alias: 0 } },
   // select-item-aggregate-alias-t (12 bytes): 81 02 84 00 00 01 01 03 a1 74
   // 04 c2. Recount: 2 + 1 + 2 + 2 + 3 + 2 = 12. Second recount: 24 digits.
@@ -171,7 +171,7 @@ export const C4J2_NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
   // 3 + 8 = 12] + [05 c2 = 2]). Second recount: 44 hex digits, even.
   { name: 'select-item-aggregatefn-args-ref', type: 'SelectItem', expected: {
       variant: 'aggregate_fn', name: 'f', field: 'All', input: null,
-      args: [{ variant: 'Int', value: 7 }, { variant: 'FieldRef', path: [1] }],
+      args: [{ variant: 'Int', value: 7 }, { variant: 'FieldRef', path: [1n] }],
       alias: 0, distinct: false } },
   // select-item-aggregatefn-alias-t (15 bytes): 81 04 85 00 a1 66 01 01 03
   // 90 04 a1 74 05 c2. Recount: 2 + 1 + 3 + 2 + 2 + 3 + 2 = 15. Second

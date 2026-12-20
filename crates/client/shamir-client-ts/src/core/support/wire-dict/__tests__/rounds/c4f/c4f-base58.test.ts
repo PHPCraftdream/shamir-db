@@ -407,17 +407,21 @@ describe('round C4f item 3: the SelectExpr accept frames', () => {
 
 describe('round C4f item 3: the oracle-pinned SelectExpr reject classes', () => {
   it('every converted-oracle reject decodes to the cited kind (select_expr_tests.rs lines 247-269)', () => {
+    // Classes are the shared JSON rows (the Rust oracle
+    // `select_expr_tests.rs` 134-188: SelectExpr is a hand-written map-only
+    // visitor — nil/array/scalar/empty-map/unknown-id/multi-entry are the
+    // serde `decode` class; a signed or string KEY is `invalid-identifier`).
     const cases: readonly { hex: string; kind: string; line: number }[] = [
-      { hex: '8163c0', kind: 'invalid-identifier', line: 247 }, // unknown unsigned variant id 99
-      { hex: '80', kind: 'invalid-shape', line: 248 }, // empty map at the enum site
-      { hex: 'c0', kind: 'invalid-shape', line: 249 }, // nil at the enum site
-      { hex: '90', kind: 'invalid-shape', line: 250 }, // positional array at the enum site
-      { hex: '820481009005c0', kind: 'multiple-entries', line: 251 }, // two entries in the enum map
-      { hex: '81048100c0', kind: 'decode', line: 255 }, // Field path not a numeric id array
-      { hex: 'd000', kind: 'invalid-identifier', line: 257 }, // signed marker at the id position
-      { hex: '81a178c0', kind: 'invalid-identifier', line: 258 }, // string key at the id position
-      { hex: '00', kind: 'invalid-shape', line: 259 }, // bare payload id at the enum site
-      { hex: '810482009001c0', kind: 'decode', line: 262 }, // Field unknown member id 1 (deny_unknown_fields)
+      { hex: '8163c0', kind: 'decode', line: 146 }, // unknown unsigned variant id 99
+      { hex: '80', kind: 'decode', line: 139 }, // empty map at the enum site
+      { hex: 'c0', kind: 'decode', line: 140 }, // nil at the enum site
+      { hex: '90', kind: 'decode', line: 141 }, // positional array at the enum site
+      { hex: '820481009005c0', kind: 'decode', line: 156 }, // two entries in the enum map
+      { hex: '81048100c0', kind: 'decode', line: 165 }, // Field path not a numeric id array
+      { hex: '81d000c0', kind: 'invalid-identifier', line: 143 }, // signed map key (reject-select-expr-signed-id)
+      { hex: '81a178c0', kind: 'invalid-identifier', line: 144 }, // string key at the id position
+      { hex: '00', kind: 'decode', line: 147 }, // bare payload id at the enum site
+      { hex: '810482009001c0', kind: 'decode', line: 168 }, // Field unknown member id 1 (deny_unknown_fields)
     ];
     for (const testCase of cases) {
       try {

@@ -106,8 +106,12 @@ describe('round 373: the InsertOp.on_conflict generated tables', () => {
     const conflict = STRUCT_TABLES['InsertConflict'];
     expect(conflict).toBeDefined();
     expect(conflict!.deny).toBe(true);
+    // Rust `InsertConflict.target: Vec<IdPath>` (ops/write/insert_conflict.rs
+    // `deserialize_targets`/`serialize_targets`; the numeric field-id path
+    // grammar, validated one-segment by `validate_targets`): the generated
+    // row carries the `u64-array` tag with the serde helper pair.
     expect(conflict!.fields).toEqual([
-      { index: 0, wire: 'target', type: 'string-array', option: false, serde: [] },
+      { index: 0, wire: 'target', type: 'u64-array', option: false, vec: true, serde: [['deserialize_with', 'deserialize_targets'], ['serialize_with', 'serialize_targets']] },
       { index: 1, wire: 'action', type: 'ConflictAction', option: false, serde: [] },
     ]);
     // InsertOp is now generated: pin the closure member and the wire order

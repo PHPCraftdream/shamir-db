@@ -117,10 +117,12 @@ describe('FilterValue adapter (round C4e)', () => {
       variant: 'QueryRef', op: 0n, steps: [{ index: 0n }],
     });
     // A signed (IndexFromEnd) step is REFUSED in the reference context
-    // (`query_ref.rs` StrictRefSteps): step {1: -1} = `81 01 ff`.
+    // (`query_ref.rs` StrictRefStepVisitor: tag 1 maps through the strict
+    // `Unsigned` visitor, lines 394-435 — a signed marker is
+    // INVALID_IDENTIFIER): step {1: -1} = `81 01 ff`.
     // The frame `81 08 82 00 00 01 91 81 01 ff` is 10 bytes; 20 hex.
     expect(() => roundTrip('810882000001918101ff'))
-      .toThrowError(expect.objectContaining({ kind: 'decode' }));
+      .toThrowError(expect.objectContaining({ kind: 'invalid-identifier' }));
     // Rust oracle vectors, byte-identical both directions:
     // `filter-value-query-ref-projected-column` `81 08 82 00 00 01 91 81 04 2a`
     // = QueryRef { op: 0, steps: [{ projectedColumn: 42 }] }; 10 bytes; 20 hex.
@@ -136,15 +138,17 @@ describe('FilterValue adapter (round C4e)', () => {
     // The Rust reject vectors (design §A: all identifiers are unsigned
     // integers, a decimal-string alias is NOT a field id):
     // `reject-filter-value-query-ref-named-alias` `81 08 81 00 a1 71` (a
-    // string op slot) and `reject-filter-value-query-ref-signed-op-slot`
-    // `81 08 82 d0 00 01 90` (a signed member-0 value) are both the
-    // `decode` class (`reader.ts` readU64 maps a non-unsigned marker to
-    // `decode`); 6 and 10 bytes respectively, even hex lengths.
+    // string op slot; the RefStep `Unsigned` visitor, query_ref.rs 437-508,
+    // refuses a string with INVALID_IDENTIFIER) and
+    // `reject-filter-value-query-ref-signed-op-slot` `81 08 82 d0 00 01 90`
+    // (a signed member-0 key) are both the `invalid-identifier` class; 6 and
+    // 10 bytes respectively, even hex lengths.
     expect(() => FILTER_VALUE_ADAPTER.read(new StrictReader(bytesOfHex('81088100a171')), sliceDepthBudget()))
-      .toThrowError(expect.objectContaining({ kind: 'decode' }));
-    // Known class divergence (see subscription_vectors.rs): a SIGNED map key
-    // is Rust `Decode` while the TS identifier reader names `invalid-identifier`.
-    expect(() => FILTER_VALUE_ADAPTER.read(new StrictReader(bytesOfHex('810882d0000190')), sliceDepthBudget()))
+      .toThrowError(expect.objectContaining({ kind: 'invalid-identifier' }));
+    // `reject-filter-value-query-ref-signed-index` `81 08 82 00 00 01 91 81
+    // 01 d0 05` (a signed step index; StrictRefStep tag 1 maps through the
+    // strict `Unsigned` visitor) is `invalid-identifier` too.
+    expect(() => FILTER_VALUE_ADAPTER.read(new StrictReader(bytesOfHex('810882000001918101d005')), sliceDepthBudget()))
       .toThrowError(expect.objectContaining({ kind: 'invalid-identifier' }));
   });
 

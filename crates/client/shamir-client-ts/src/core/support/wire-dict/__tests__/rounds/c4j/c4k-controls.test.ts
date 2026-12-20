@@ -193,7 +193,7 @@ const QUERY_RECORD_REJECT_HEX: Readonly<Record<(typeof QUERY_RECORD_REJECT_NAMES
   'queryrecord-reject-result-unknown-member': '811882000702c0',
   'queryrecord-reject-result-duplicate-member': '81188200070008',
   'queryrecord-reject-result-trailing': '811881000707',
-  'queryrecord-reject-tag24-binary-map-row': '81188100c40481c40101',
+  'queryrecord-reject-tag24-binary-map-row': '8118810081c4010101',
   'queryrecord-reject-tag22-raw-bin-value': '81168100c4020102',
   'queryrecord-reject-tag23-bin-value': '81178100c4020102',
   'queryrecord-reject-named-tag22': '81a232328100c40481c40101',
@@ -446,21 +446,29 @@ describe('round C4k remainder: the admitted read/DDL structs and cursor roots', 
     const exprDepth = rootDepth - 3;
     expect(rootDepth).toBe(6);
     expect(exprDepth).toBe(3);
-    const leaf = new Uint8Array([0x81, 0x04, 0x81, 0x00, 0x91, 0xa1, 0x78]);
+    // SelectExpr field leaf with the NUMERIC field-id path `[1]`
+    // (select_expr_tests.rs: the `path` member is the IdPath grammar).
+    const leaf = new Uint8Array([0x81, 0x04, 0x81, 0x00, 0x91, 0x01]);
     const wrapAdd = (inner: Uint8Array): Uint8Array => bytes([0x81, 0x00, 0x82, 0x00], inner, [0x01], leaf);
     const exprValue = (extraFrames: number): Uint8Array => {
       let wire: Uint8Array = leaf;
       for (let level = 0; level < extraFrames; level += 1) wire = wrapAdd(wire);
       return wire;
     };
-    const selectItemValue = (wire: Uint8Array): Uint8Array => bytes([0x81, 0x06, 0x81, 0x00], wire);
+    // The SelectItem Expression payload carries the required alias member 1
+    // (read/core/select.rs `validate_select_items`: alias == ordinal).
+    const selectItemValue = (wire: Uint8Array): Uint8Array => bytes([0x81, 0x06, 0x82, 0x00], wire, [0x01, 0x00]);
     const selectValue = (wire: Uint8Array): Uint8Array => bytes([0x82, 0x00, 0x91], selectItemValue(wire), [0x01, 0xc2]);
     const readQueryValue = (wire: Uint8Array): Uint8Array => payloadMap(
       [0, new Uint8Array([0xa5, 0x75, 0x73, 0x65, 0x72, 0x73])], [1, selectValue(wire)],
     );
+    // Member 4 `scopes` is mandatory at v5 (db_message.rs CreateCursor; the
+    // SS B.6 scope table `[[repo, bin16]]`).
+    const scopesValue = bytes([0x91, 0x92, 0xa4, 0x6d, 0x61, 0x69, 0x6e, 0xc4, 0x10], new Uint8Array(16));
     const frame = (wire: Uint8Array): Uint8Array => rootPayload(request.id, payloadMap(
       [0, new Uint8Array([4])], [1, new Uint8Array([0xa3, 0x64, 0x62, 0x30])],
       [2, readQueryValue(wire)], [3, new Uint8Array([50])],
+      [4, scopesValue],
     ));
 
     const accepted = decodeDbRequest(frame(exprValue(exprDepth - 1)));
@@ -489,7 +497,7 @@ describe('round C4k remainder: the admitted read/DDL structs and cursor roots', 
     // left 0 / right 1) consumes one level per generated-graph frame; the
     // leaf is variant 4 `field` with the string array. Every frame is one
     // depth level of `readSliceValue`.
-    const leaf = '8104810091a178';
+    const leaf = '810481009101'; // the numeric field-id path `[1]`
     const expr = (inner: string): string => `81008200${inner}01${leaf}`;
     const atLimit = expr(expr(expr(expr(expr(leaf)))));
     expect(() => read(atLimit, 'SelectExpr')).not.toThrow();
@@ -502,15 +510,17 @@ describe('round C4k remainder: the admitted read/DDL structs and cursor roots', 
     // admitted `ReadQuery`: Select (map2 {0: items, 1: distinct}) ->
     // SelectItem variant 6 `expr` -> three nested `add` SelectExpr frames
     // -> the `field` leaf = 6 frames exactly (one past: four nested frames).
-    const leaf = '8104810091a178';
+    const leaf = '810481009101'; // the numeric field-id path `[1]`
     const expr1 = `81008200${leaf}01${leaf}`;
     const expr2 = `81008200${expr1}01${leaf}`;
     const expr3 = `81008200${expr2}01${leaf}`;
-    const selItem = `81068100${expr3}`;
+    // The SelectItem Expression payload carries the required alias member 1
+    // (read/core/select.rs `validate_select_items`: alias == ordinal 0).
+    const selItem = `81068200${expr3}0100`;
     const atLimit = `820091${selItem}01c2`;
     expect(() => read(atLimit, 'Select')).not.toThrow();
     const expr4 = `81008200${expr3}01${leaf}`;
-    const onePast = `82009181068100${expr4}01c2`;
+    const onePast = `82009181068200${expr4}010001c2`;
     expect(() => read(onePast, 'Select')).toThrowError(expect.objectContaining({ kind: 'decode' }));
   });
 
@@ -556,11 +566,10 @@ describe('round C4k remainder: the admitted read/DDL structs and cursor roots', 
     'readquery-full': '830092a3686f74a57573657273018200910001c2058100820005010a',
     'temporal-as-of': '81018100810009',
     'queryresult-empty': '810190',
-    // Stale-JSON rows: the shared JSON accepts still carry old frames the
-    // Rust QueryResult wire refuses (bare records / truncation) — skipped in
-    // the roundtrip loop and pinned as decode refusals below.
-    'queryresult-rows': '81019207a178',
-    'queryresult-full': '8b0086000901a9636f6d6d69747465640504060507c30800019207a178028400a3696478010a020203030386000401010201030204c305c204a6616e737765720583000301a26933020b06c30792030408918200a17401b03131313131313131313131313131313109b0313131313131313131313131313131310a8101810007',
+    // The qtm5 rewrite refreshed the QueryResult rows to the production
+    // bytes (tag-24 numeric row records; `query_result_tests.rs`).
+    'queryresult-rows': '810192811881000781188100a178',
+    'queryresult-full': '8b0086000901000504060507c308000192811881000781188100a178028400a3696478010a020203030386000401010201030204c305c204a6616e737765720583000301a26933020b06c30792030408918200a17401b03131313131313131313131313131313109b0313131313131313131313131313131310a8101810007',
     'queryresult-reflective-key': '82019004c7050292cd012c07',
     'add-schema-rule-full': '8300a5757365727301a46d61696e028400910101a6737472696e6703c30a02',
     'create-table-minimal': '8200a17401a46d61696e',
@@ -568,10 +577,6 @@ describe('round C4k remainder: the admitted read/DDL structs and cursor roots', 
     'set-table-schema-minimal': '8300a5757365727301a46d61696e0290',
     'set-table-schema-full': '8400a5757365727301a46d61696e02918400910101a6737472696e6703c30a020303',
   };
-  // The two stale-JSON QueryResult accept rows: their shared-JSON hexes are
-  // Rust-refused frames, so the roundtrip loop cannot exercise them; the
-  // dedicated test below pins the refusal classes instead.
-  const STALE_QUERY_RESULT_ROWS = ['queryresult-rows', 'queryresult-full'] as const;
 
   it('every remainder golden round trips through the slice codec byte for byte', () => {
     // EXHAUSTIVE named-key enumeration: the closed set of every C4k vector
@@ -583,10 +588,6 @@ describe('round C4k remainder: the admitted read/DDL structs and cursor roots', 
     expect([...C4K_NESTED_PINNED_NAMES].sort()).toEqual([...vectorNames].sort());
     const failures: string[] = [];
     for (const row of C4K_NESTED_ACCEPT_VECTORS) {
-      // The two stale-JSON QueryResult accept rows carry old frames the Rust
-      // QueryResult wire refuses (bare records / truncation); their refusal
-      // classes are pinned by the dedicated test below.
-      if ((STALE_QUERY_RESULT_ROWS as readonly string[]).includes(row.name)) continue;
       const hex = HEXES[row.name];
       if (hex === undefined) {
         failures.push(`${row.name}: missing named golden`);
@@ -604,33 +605,20 @@ describe('round C4k remainder: the admitted read/DDL structs and cursor roots', 
     expect(failures, 'every remainder golden exercised').toEqual([]);
   });
 
-  it('the stale-JSON QueryResult rows are decode refusals; the Rust-correct frame round trips', () => {
-    // Rust QueryResult wire ALWAYS writes `records` and refuses bare record
-    // payloads: the shared JSON accept rows for `queryresult-rows`
-    // (`81019207a178` — no `records` member) and `queryresult-full`
-    // (truncated frame) are reported stale JSON rows — JSON-owner blocker.
-    for (const name of STALE_QUERY_RESULT_ROWS) {
-      const hex = HEXES[name];
-      expect(hex, name).toBeDefined();
-      expect(() => read(hex!, 'QueryResult'), name).toThrowError(
-        expect.objectContaining({ name: 'WireStrictError', kind: 'decode' }),
-      );
+  it('the shared QueryResult and FieldRuleDto accept rows decode and round trip byte for byte', () => {
+    // The qtm5 rewrite refreshed the shared rows to the production bytes:
+    // `queryresult-rows` / `queryresult-full` carry the tag-24 numeric row
+    // records (`read/core/results/query_record.rs` numeric_record) and
+    // `field-rule-full-numeric` the numeric IdPath members
+    // (`admin/types/db/schema_ops.rs` FULL_NUMERIC). Every row decodes
+    // through the slice codec and re-encodes byte for byte; the Rust-correct
+    // reflective-key frame keeps its exact round trip.
+    for (const name of ['queryresult-rows', 'queryresult-full', 'queryresult-reflective-key', 'field-rule-full-numeric']) {
+      const row = vectors.find((vector) => vector.name === name);
+      expect(row?.kind, name).toBe('accept');
+      const type = name === 'field-rule-full-numeric' ? 'FieldRuleDto' : 'QueryResult';
+      expect(write(type, read(row!.hex, type)), name).toBe(row!.hex);
     }
-    // JSON-owner blocker: the shared `field-rule-full-numeric` row still
-    // carries the stale no-array form (`...01 03 02 01...` — scalar path
-    // instead of the fixarray field-id path) and is refused by the slice
-    // codec; the Rust-correct HEXES frame decodes and round trips.
-    const staleRow = vectors.find((vector) => vector.name === 'field-rule-full-numeric');
-    expect(staleRow?.kind).toBe('accept');
-    expect(() => read(staleRow!.hex, 'FieldRuleDto')).toThrowError(
-      expect.objectContaining({ name: 'WireStrictError', kind: 'decode' }),
-    );
-    expect(write('FieldRuleDto', read(HEXES['field-rule-full-numeric']!, 'FieldRuleDto')))
-      .toBe(HEXES['field-rule-full-numeric']);
-    // The Rust-correct reflective-key frame round trips: records [] plus
-    // the value EXT frame (`82019004c7050292cd012c07`).
-    expect(write('QueryResult', read(HEXES['queryresult-reflective-key']!, 'QueryResult')))
-      .toBe(HEXES['queryresult-reflective-key']);
   });
 
   it('typed rejects: the undeclared member id and the DDL-op scalar site are the decode class', () => {
@@ -650,14 +638,18 @@ describe('round C4k remainder: the admitted read/DDL structs and cursor roots', 
   });
 
   it('the create_cursor root round trips its exact golden bytes', () => {
-    // cursor_roots_tests.rs CREATE_CURSOR_NUMERIC (28 bytes): root map1
-    // {17: {0: query_version 4, 1: "db0", 2: smallest ReadQuery, 3: 50}}.
-    const hex = '811184000401a3646230028200a57573657273018200910001c20332';
-    const value = { op: 'create_cursor', query_version: 4, db: 'db0',
+    // The CURRENT shared-JSON row `create-cursor-root` (the v5 scope fence):
+    // root map1 {17: {0: query_version 5, 1: "app", 2: smallest ReadQuery,
+    // 3: 50, 4: [["main", bin16 zeros]]}} (cursor_roots_tests.rs
+    // CREATE_CURSOR_NUMERIC; `scopes` is mandatory at v5,
+    // db_message.rs 309-326 + 497-600).
+    const hex = '811185000501a3617070028200a57573657273018200910001c20332049192a46d61696ec4100000000000000000000000000000000000';
+    const value = { op: 'create_cursor', query_version: 5, db: 'app',
       query: { from: { repo: 'main', table: 'users' }, select: { items: ['all'], distinct: false },
         where: null, group_by: null, order_by: null, pagination: 'None', count_total: false,
         temporal: 'latest', with_version: false, explain: false },
-      page_size: 50 };
+      page_size: 50,
+      scopes: [{ repo: 'main', incarnation: new Uint8Array(16) }] };
     const decoded = decodeDbRequest(bytesOfHex(hex));
     expect(decoded).toEqual(value);
     expect(hexOf(encodeDbRequest(value as { op: string }))).toBe(hex);
@@ -693,7 +685,10 @@ describe('round C4k remainder: the admitted read/DDL structs and cursor roots', 
     // cursor_roots_tests.rs cursor_roots_reject_unknown_tag_and_wrong_member_count:
     // a clean CreateCursor first entry followed by a second {0: nil} entry is
     // MultipleEntries; Record id 27 with a nil payload is Decode.
-    const twoEntries = '821184000401a3646230028200a57573657273018200910001c2033200c0';
+    // The CURRENT shared-JSON row `reject-create-cursor-two-entry-root`:
+    // a clean v5 CreateCursor first entry (with member 4 scopes) followed by
+    // a second {nil: nil} entry is MultipleEntries.
+    const twoEntries = '821185000501a3617070028200a57573657273018200910001c20332049192a46d61696ec4100000000000000000000000000000000000c0';
     expect(() => decodeDbRequest(bytesOfHex(twoEntries)))
       .toThrowError(expect.objectContaining({ kind: 'multiple-entries' }));
     expect(() => decodeDbResponse(bytesOfHex('811bc0')))

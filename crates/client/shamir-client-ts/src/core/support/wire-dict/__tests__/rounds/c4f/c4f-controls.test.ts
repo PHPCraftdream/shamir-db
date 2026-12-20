@@ -487,8 +487,10 @@ describe('round C4f item 4 controls: the status-side admission', () => {
     // cursor/DDL-closure structs `AddSchemaRuleOp`/`CreateTableOp`/
     // `SetTableSchemaOp`/`ReadQuery`/`QueryResult` (oracle f1ec38025 pins
     // their full reached shapes; `QueryResult` rides the cursor roots —
-    // 16 seeds in total (`SubscriptionSource` left for the C4m ADAPTER
-    // family: the custom numeric codec is not an adapter-membership parent).
+    // Round numeric-fktsgen adds `ReactiveError` (it rides the adapter-owned
+    // `WireFault` member) — 17 seeds in total (`SubscriptionSource` left for
+    // the C4m ADAPTER family: the custom numeric codec is not an
+    // adapter-membership parent).
     expect([...ADAPTER_MEMBER_STRUCT_SEEDS].sort()).toEqual([
       'AddSchemaRuleOp',
       'AlterRepoOp',
@@ -501,6 +503,7 @@ describe('round C4f item 4 controls: the status-side admission', () => {
       'GroupBy',
       'InsertOp',
       'QueryResult',
+      'ReactiveError',
       'ReadQuery',
       'SetOp',
       'SetTableSchemaOp',
