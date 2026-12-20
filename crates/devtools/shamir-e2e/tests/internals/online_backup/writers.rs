@@ -224,8 +224,10 @@ pub async fn run_writer(
         (1..=WRITER_COUNT as u64).contains(&writer),
         "writer id out of 1..=4"
     );
-    let dict =
-        super::fixture::field_dict(&client, DB, REPO, &[COL_WRITER, COL_SEQ, COL_VALUE]).await;
+    // Bootstrap the client's dictionary cache once. The scope handle is `Rc`
+    // (not `Send`) and this future runs on a spawned task, so it is taken
+    // again per request inside a block that ends before every await.
+    drop(super::fixture::field_dict(&client, DB, REPO, &[COL_WRITER, COL_SEQ, COL_VALUE]).await);
     let mut seq: u64 = 1;
     loop {
         // Stop is checked after every awaited request (and up front), so
@@ -251,16 +253,22 @@ pub async fn run_writer(
         // can never be attributed to the wrong write. Ids are unique per
         // (writer, seq): `writer` is bounded by `WRITER_COUNT` and `seq`
         // is contiguous per writer.
-        let mut batch = Batch::new();
-        batch.id(writer * WRITER_ROW_LIMIT + seq);
-        batch.transactional();
-        batch.durability(Durability::Synced);
-        batch
-            .try_insert("write", write::insert(TABLE).row(doc), &dict)
-            .map_err(|e| WriterError::Request {
-                seq,
-                source: format!("insert build: {e}"),
-            })?;
+        let batch = {
+            let dict = client
+                .repo_scope(DB, REPO)
+                .expect("the bootstrap delivered the dictionary scope");
+            let mut batch = Batch::new();
+            batch.id(writer * WRITER_ROW_LIMIT + seq);
+            batch.transactional();
+            batch.durability(Durability::Synced);
+            batch
+                .try_insert("write", write::insert(TABLE).row(doc), &dict)
+                .map_err(|e| WriterError::Request {
+                    seq,
+                    source: format!("insert build: {e}"),
+                })?;
+            batch
+        };
 
         // Paced, retry-once-per-`rate_limited` execution bounded by the
         // fixture's 120 s request deadline. The returned `Instant` is the

@@ -460,16 +460,6 @@ fn foreign_key_dto_from_qv(v: &QueryValue, interner: &Interner) -> Option<Foreig
     })
 }
 
-/// Convert a catalogue [`QueryValue`] back to a [`FilterValue`].
-///
-/// Strategy (READ path):
-/// 1. Literal variants (Null/Bool/Int/F64/Str/Bin/List) → direct match via
-///    [`qv_to_fv_literal`] (no msgpack, zero-copy for common case).
-/// 2. `Map` (expression defaults such as `{"$fn": ...}`) → msgpack round-trip,
-///    which preserves the untagged-serde shape that encodes expression variants.
-/// 3. Other exotic types (Dec/Big/Set) → msgpack round-trip as last resort.
-/// 4. Genuine failure → `log::warn!` with context (caller + field name) and
-///    `None` (default is dropped, boot-resilience preserved — no panic).
 /// Decode a persisted `$param` (or legacy `Param`) catalogue default into its
 /// numeric binding slot.
 fn param_filter_value_from_catalogue(qv: &QueryValue) -> Option<FilterValue> {
@@ -488,6 +478,16 @@ fn param_filter_value_from_catalogue(qv: &QueryValue) -> Option<FilterValue> {
     })
 }
 
+/// Convert a catalogue [`QueryValue`] back to a [`FilterValue`].
+///
+/// Strategy (READ path):
+/// 1. Literal variants (Null/Bool/Int/F64/Str/Bin/List) → direct match via
+///    [`qv_to_fv_literal`] (no msgpack, zero-copy for common case).
+/// 2. `Map` (expression defaults such as `{"$fn": ...}`) → msgpack round-trip,
+///    which preserves the untagged-serde shape that encodes expression variants.
+/// 3. Other exotic types (Dec/Big/Set) → msgpack round-trip as last resort.
+/// 4. Genuine failure → `log::warn!` with context (caller + field name) and
+///    `None` (default is dropped, boot-resilience preserved — no panic).
 fn catalogue_qv_to_filter_value(qv: &QueryValue, caller: &str, field: &str) -> Option<FilterValue> {
     // Tier 1: direct literal match.
     if let Some(fv) = qv_to_fv_literal(qv) {
