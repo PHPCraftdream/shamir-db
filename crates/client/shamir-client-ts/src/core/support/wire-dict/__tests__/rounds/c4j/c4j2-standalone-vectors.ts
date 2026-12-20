@@ -3,8 +3,9 @@
  * `Pagination` (all four variants over the `QueryValue` and base58
  * `after_id` members), `SelectItem` (`All`/`Field`/`Aggregate`/`CountAll`/
  * `AggregateFn`/`Function`/`Expression`), `ConstraintsDto` (the default,
- * every member alone, all members) and `CreateIndexOp` (the minimal op, the
- * full map16 op and the accepted FTS tokenizer forms), DATA ONLY.
+ * every member alone, all members) and `CreateIndexOp` (round numeric-fkts20:
+ * the TWO shared numeric accept vectors — the numeric `fields`/`include`
+ * IdPath members and the literal-dval `functional_args` slot), DATA ONLY.
  *
  * Every hex is the exact Rust oracle literal, recounted twice in the
  * comment next to each row:
@@ -40,7 +41,7 @@ function qvMap(entries: ReadonlyArray<readonly [string, unknown]>): unknown {
 
 const U64_MAX = 18446744073709551615n;
 
-/** The 58 round-C4j2 standalone frames. */
+/** The 60 round-C4j2 standalone frames (round numeric-fkts20: the 7 round-C4j2 CreateIndexOp rows are RETAINED, retyped to the numeric IdPath bytes, beside the 2 shared numeric rows). */
 export const C4J2_NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
   // pagination-none (1 byte): the bare unit id 03. Second recount: 2 digits.
   { name: 'pagination-none', type: 'Pagination', expected: 'None' },
@@ -317,53 +318,82 @@ export const C4J2_NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
       scalar: 's', format: 'uuid', compare: { other: ['b'], op: '>' },
       foreign_key: { ref_table: 't', ref_field: 'c', on_delete: 'restrict', on_update: 'no_action' },
       unique: true, auto_now: true, auto_now_add: true } },
+  // Round numeric-fkts20 retypes: the table's CreateIndexOp rows are now the
+  // TWO shared CreateIndexOp accept vectors (family == type, so the
+  // standalone partition requires exactly these names):
+  // - `create-index-op-fields-includes-numeric` (26 bytes): fixmap7 87 + the
+  //   seven written members {00 "ix", 01 "t", 02 [[1]] numeric, 03 false,
+  //   04 false, 05 "main", 0e [[2]] numeric}; the false `if_not_exists` is
+  //   skipped (`is_false`) and absent. Recount: 1 + (1+3) + (1+2) + (1+3) +
+  //   (1+1) + (1+1) + (1+5) + (1+3) = 26. Second recount: 52 hex digits, even.
+  { name: 'create-index-op-fields-includes-numeric', type: 'CreateIndexOp', expected: {
+      create_index: 'ix', table: 't', fields: [[1]], unique: false, sorted: false,
+      repo: 'main', index_type: null, fts_tokenizer: null, fts_language: null,
+      functional_op: null, functional_args: null, vector_dim: null, vector_metric: null,
+      vector_quantization: null, include: [[2]], if_not_exists: false } },
+  // - `create-index-op-functional-args-map-f17-int1` (29 bytes): fixmap7 87 +
+  //   the six minimal members + {0a [ {K(F) bin 0x11: 1} ]} — the literal-dval
+  //   slot rides the `DVal` reader, so the map key is the FIELD ID 17n (the
+  //   smallest 1-byte LE bin `c4 01 11`), never a string. Recount:
+  //   1 + (1+3) + (1+2) + (1+3) + (1+1) + (1+1) + (1+5) + (1+6) = 29.
+  //   Second recount: 58 hex digits, even.
+  { name: 'create-index-op-functional-args-map-f17-int1', type: 'CreateIndexOp', expected: {
+      create_index: 'ix', table: 't', fields: [[1]], unique: false, sorted: false,
+      repo: 'main', index_type: null, fts_tokenizer: null, fts_language: null,
+      functional_op: null, functional_args: [{ entries: [{ key: 17n, value: 1 }] }],
+      vector_dim: null, vector_metric: null, vector_quantization: null,
+      include: [], if_not_exists: false } },
+  // Round numeric-fkts20 retypes the seven round-C4j2 rows to the NUMERIC
+  // golden bytes (fields `[[1]]` / include `[[2]]` u64 IdPath members —
+  // `create_index_op_tests.rs` MINIMAL_NUMERIC 30-45 / FULL_NUMERIC 62-83 /
+  // the FTS oracle frames 186-230, whose BYTES are numeric `02 91 91 01`).
   // create-index-op-minimal (23 bytes): fixmap6 86 + the six written members
-  // (unique/sorted/repo always written). Recount lines 92-94 of the oracle.
-  // Second recount: 46 hex digits, even.
+  // (unique/sorted/repo always written). Recount: 1 + (1+3) + (1+2) + (1+3)
+  // + (1+1) + (1+1) + (1+5) = 23. Second recount: 46 hex digits, even.
   { name: 'create-index-op-minimal', type: 'CreateIndexOp', expected: {
-      create_index: 'ix', table: 't', fields: [['a']], unique: false, sorted: false,
+      create_index: 'ix', table: 't', fields: [[1]], unique: false, sorted: false,
       repo: 'main', index_type: null, fts_tokenizer: null, fts_language: null,
       functional_op: null, functional_args: null, vector_dim: null, vector_metric: null,
       vector_quantization: null, include: [], if_not_exists: false } },
   // create-index-op-full (74 bytes): map16 de 00 10 + all 16 members (oracle
   // recount lines 139-143). Second recount: 148 hex digits, even.
   { name: 'create-index-op-full', type: 'CreateIndexOp', expected: {
-      create_index: 'ix', table: 't', fields: [['a']], unique: true, sorted: true,
+      create_index: 'ix', table: 't', fields: [[1]], unique: true, sorted: true,
       repo: 'main', index_type: 'fts', fts_tokenizer: 'whitespace', fts_language: 'en',
       functional_op: 'lower', functional_args: [3], vector_dim: 8, vector_metric: 'l2',
-      vector_quantization: 'sq8', include: [['b']], if_not_exists: true } },
+      vector_quantization: 'sq8', include: [[2]], if_not_exists: true } },
   // create-index-op-fts-whitespace (35 bytes): fixmap7 87 + minimal members
   // + [07 aa "whitespace"]. Recount: 23 + 12 = 35. Second recount: 70 digits.
   { name: 'create-index-op-fts-whitespace', type: 'CreateIndexOp', expected: {
-      create_index: 'ix', table: 't', fields: [['a']], unique: false, sorted: false,
+      create_index: 'ix', table: 't', fields: [[1]], unique: false, sorted: false,
       repo: 'main', index_type: null, fts_tokenizer: 'whitespace', fts_language: null,
       functional_op: null, functional_args: null, vector_dim: null, vector_metric: null,
       vector_quantization: null, include: [], if_not_exists: false } },
   // create-index-op-fts-unicode (32 bytes): + [07 a7 "unicode"]. Recount:
   // 23 + 9 = 32. Second recount: 64 hex digits, even.
   { name: 'create-index-op-fts-unicode', type: 'CreateIndexOp', expected: {
-      create_index: 'ix', table: 't', fields: [['a']], unique: false, sorted: false,
+      create_index: 'ix', table: 't', fields: [[1]], unique: false, sorted: false,
       repo: 'main', index_type: null, fts_tokenizer: 'unicode', fts_language: null,
       functional_op: null, functional_args: null, vector_dim: null, vector_metric: null,
       vector_quantization: null, include: [], if_not_exists: false } },
   // create-index-op-fts-ngram (30 bytes): + [07 a5 "ngram"]. Recount:
   // 23 + 7 = 30. Second recount: 60 hex digits, even.
   { name: 'create-index-op-fts-ngram', type: 'CreateIndexOp', expected: {
-      create_index: 'ix', table: 't', fields: [['a']], unique: false, sorted: false,
+      create_index: 'ix', table: 't', fields: [[1]], unique: false, sorted: false,
       repo: 'main', index_type: null, fts_tokenizer: 'ngram', fts_language: null,
       functional_op: null, functional_args: null, vector_dim: null, vector_metric: null,
       vector_quantization: null, include: [], if_not_exists: false } },
   // create-index-op-fts-ngram3 (31 bytes): + [07 a6 "ngram3"]. Recount:
   // 23 + 8 = 31. Second recount: 62 hex digits, even.
   { name: 'create-index-op-fts-ngram3', type: 'CreateIndexOp', expected: {
-      create_index: 'ix', table: 't', fields: [['a']], unique: false, sorted: false,
+      create_index: 'ix', table: 't', fields: [[1]], unique: false, sorted: false,
       repo: 'main', index_type: null, fts_tokenizer: 'ngram3', fts_language: null,
       functional_op: null, functional_args: null, vector_dim: null, vector_metric: null,
       vector_quantization: null, include: [], if_not_exists: false } },
   // create-index-op-fts-stemmed-en (35 bytes): + [07 aa "stemmed_en"].
   // Recount: 23 + 12 = 35. Second recount: 70 hex digits, even.
   { name: 'create-index-op-fts-stemmed-en', type: 'CreateIndexOp', expected: {
-      create_index: 'ix', table: 't', fields: [['a']], unique: false, sorted: false,
+      create_index: 'ix', table: 't', fields: [[1]], unique: false, sorted: false,
       repo: 'main', index_type: null, fts_tokenizer: 'stemmed_en', fts_language: null,
       functional_op: null, functional_args: null, vector_dim: null, vector_metric: null,
       vector_quantization: null, include: [], if_not_exists: false } },

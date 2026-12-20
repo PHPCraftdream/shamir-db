@@ -11,6 +11,7 @@ import { WireStrictError } from '../primitives/errors.js';
 import { MAX_SKIP_DEPTH, SLICE_DEPTH_BUDGET, type StrictReader } from '../primitives/reader.js';
 import { type WireWriter } from '../primitives/writer.js';
 import { normalizeInt } from './common.js';
+import { readDVal, writeDVal } from '../adapters/impl/c4e/dval.js';
 import {
   NIL,
   type RootPayloadFieldTables,
@@ -55,6 +56,30 @@ function freshDefault(value: unknown): unknown {
 
 function defaultValue(field: RootStructField): unknown {
   return freshDefault(field.dv);
+}
+
+/**
+ * Round numeric-fkts20: the pinned literal-dval operand slot — the EXACT
+ * serde fact pair of `CreateIndexOp.functional_args` (index_ops.rs 195-199
+ * `serialize_with = crate::ops::write::operand::serialize_literal_dvals`, 260
+ * `deserialize_with = deserialize_nonnull_literal_dvals`), pinned in the
+ * generated table by `PINNED_WRITE_SLOT_OPERAND_HELPERS`
+ * (`../ids/pinned-member-facts.ts`). The member is `Option<Vec<DVal>>`: its
+ * wire bytes are the literal `DVal` tree (`ops/write/operand.rs`), whose MAP
+ * keys are the canonical `K(F)` field-key BINs — the string-keyed
+ * `QueryValue` named form cannot round-trip them, so the member MUST ride the
+ * `DVal` reader/writer (`../adapters/impl/c4e/dval.ts`), NOT the
+ * `QueryValue` adapter. The exact pair on the exact member wire only: any
+ * other member keeps the plain path.
+ */
+function ridesLiteralDvals(field: RootStructField): boolean {
+  let serialize = false;
+  let deserialize = false;
+  for (const fact of field.serde) {
+    if (fact[0] === 'serialize_with' && fact[1] === 'crate::ops::write::operand::serialize_literal_dvals') serialize = true;
+    if (fact[0] === 'deserialize_with' && fact[1] === 'deserialize_nonnull_literal_dvals') deserialize = true;
+  }
+  return serialize && deserialize && field.wire === 'functional_args' && field.type === 'QueryValue';
 }
 
 /**
@@ -173,6 +198,18 @@ export function readFieldValue(reader: StrictReader, field: RootStructField, cod
     }
     reader.readNil();
     return null;
+  }
+  // Round numeric-fkts20: the pinned literal-dval operand slot decodes
+  // through the `DVal` tree reader (see `ridesLiteralDvals`), never the
+  // string-keyed `QueryValue` adapter.
+  if (ridesLiteralDvals(field)) {
+    if (field.vec === true) {
+      const count = reader.readArrayHeader();
+      const items: unknown[] = [];
+      for (let i = 0; i < count; i += 1) items.push(readDVal(reader, field.wire));
+      return items;
+    }
+    return readDVal(reader, field.wire);
   }
   const value = readBaseValue(reader, field, codec, depth);
   // The shared reader narrows every safe-range terminal integer exactly like
@@ -328,6 +365,18 @@ function skippedMember(field: RootStructField, raw: unknown): boolean {
 /** The unwrapped base value of one member (slice codec or terminal). Exported
  * for the NEWTYPE-variant payload engine of `./nested.ts` (round C4c-1). */
 export function writeBaseValue(writer: WireWriter, field: RootStructField, raw: unknown, codec: SliceCodec | undefined, depth: number): void {
+  // Round numeric-fkts20: the pinned literal-dval operand slot writes through
+  // the canonical `DVal` writer (see `ridesLiteralDvals`). An `Option` None is
+  // already handled by `writeStructPayload` (the nil), so `raw` here is the
+  // present `Vec<DVal>` array.
+  if (ridesLiteralDvals(field)) {
+    if (!Array.isArray(raw)) {
+      throw new TypeError(`struct field "${field.wire}" requires an array of DVal literals`);
+    }
+    writer.writeArrayHeader(raw.length);
+    for (const item of raw) writeDVal(writer, item, field.wire);
+    return;
+  }
   if (codec !== undefined && codec.owns(field.type)) {
     if (field.vec === true) {
       if (!Array.isArray(raw)) {

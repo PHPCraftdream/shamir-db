@@ -90,7 +90,7 @@ import {
 } from './nested-seeds.js';
 import { C4K_ADAPTER_MODULE_NAMES, C4K_ADAPTER_ORACLE_SEEDS } from '../c4k-seeds.js';
 import { C4L_SLICE_ADDITIONS, C4L_ADAPTER_MODULE_NAMES, C4L_ADAPTER_ORACLE_SEEDS, C4L_ROOT_ENUM_ADAPTER_NAMES, C4M_ADAPTER_ORACLE_SEEDS, C4M_ADAPTER_IMPL, C4M_ADAPTER_MODULE_NAMES } from '../c4l-seeds.js'; // round C4m: the batch request graph adapter family (seeds + impl requirements + module names live beside the C4l ones)
-import { C4J2_SLICE_ADDITIONS, NUMERIC_CODEC_STRUCT_ORACLE_SEEDS, PINNED_DESERIALIZE_WITH, PINNED_WRITE_SLOT_OPERAND_HELPERS, QUALIFIED_SKIP_VALUES, VEC_VEC_STRING_MEMBER_SEEDS, fieldRidesBin16 } from './pinned-member-facts.js';
+import { C4J2_SLICE_ADDITIONS, HAND_WRITTEN_DENY_UNKNOWN_STRUCT_ORACLE_SEEDS, NUMERIC_CODEC_STRUCT_ORACLE_SEEDS, PINNED_DESERIALIZE_WITH, PINNED_WRITE_SLOT_OPERAND_HELPERS, QUALIFIED_SKIP_VALUES, VEC_VEC_STRING_MEMBER_SEEDS, fieldRidesBin16 } from './pinned-member-facts.js';
 import { boxEnumSeedsComplete, fieldRidesOptionalBin } from './pinned-member-facts.js';
 export { ROOT_ADAPTER_PAYLOAD_SEEDS }; // round C4j2: the closure-gate additions set lives in ./pinned-member-facts.js (C4J2_SLICE_ADDITIONS)
 export { ROOT_ENUM_PAYLOAD_SEEDS };
@@ -216,22 +216,16 @@ function structNeedsOracleSeed(fields: readonly SnapshotField[], slice: Readonly
     const { inner } = unwrap(field.type);
     const base = shortName(inner);
     if (base === 'usize' || base === 'f64' || FIXED_STRING_ARRAY.test(base)) return true;
-    // Round C4gh: the `FieldPath` alias admission is a widened fact too; round C4j2: the exact `Vec<Vec<String>>` form.
-    if (base === 'FieldPath' || field.type === 'Vec<Vec<String>>') return true; // round C4gh alias; round C4j2 exact Vec<Vec<String>>
+    if (base === 'FieldPath' || field.type === 'Vec<Vec<String>>' || field.type === 'Vec<IdPath>') return true; // round C4gh alias; round C4j2 exact Vec<Vec<String>>; round numeric-fkts20 exact Vec<IdPath> (CreateIndexOp): each a widened fact
     // Round grammar: the two new member forms are widened facts themselves.
     if (structRidesDoubleOption([field]) || structRidesTuplePair([field])) return true;
-    // Round C4d: the fixed-length BYTE array `[u8; N]` member grammar is a
-    // widened fact (`FIXED_BYTE_ARRAY`, the `SchemaMigrationPredecessor`
-    // checksum goldens) — the struct must be oracle-seeded.
+    // Round C4d: the fixed-length BYTE array `[u8; N]` member grammar is a widened fact (`FIXED_BYTE_ARRAY`, the `SchemaMigrationPredecessor` checksum goldens) — the struct must be oracle-seeded.
     if (FIXED_BYTE_ARRAY.test(base)) return true;
     if (C4C1_SLICE_ADDITIONS.has(base) && slice.has(base)) return true;
     if (C4GH_SLICE_ADDITIONS.has(base) && slice.has(base)) return true;
-    // Round C4f item 4: the adapter-membership slice addition `StatusRepository` is a
-    // widened fact of its own round: a struct closing over it must be oracle-seeded
-    // (`STRUCT_ORACLE_SEEDS`), like the two addition sets above.
+    // Round C4f item 4: the adapter-membership slice addition `StatusRepository` is a widened fact of its own round: a struct closing over it must be oracle-seeded (`STRUCT_ORACLE_SEEDS`), like the two addition sets above.
     if (C4F_SLICE_ADDITIONS.has(base) && slice.has(base)) return true;
-    // Round C4j2: the round's OWN additions (`C4J2_SLICE_ADDITIONS`, ./pinned-member-facts.js)
-    // are widened facts — `Select` closes over the seeded `SelectItem`, `ReadQuery` over `Pagination`; unseeded riders fail closed.
+    // Round C4j2: the round's OWN additions (`C4J2_SLICE_ADDITIONS`, ./pinned-member-facts.js) are widened facts — `Select` closes over the seeded `SelectItem`, `ReadQuery` over `Pagination`; unseeded riders fail closed.
     return GRAMMAR_SLICE_ADDITIONS.has(base) && slice.has(base) || C4J2_SLICE_ADDITIONS.has(base) && slice.has(base);
   });
 }
@@ -337,7 +331,7 @@ function structMemberAdmissible(field: SnapshotField, slice: ReadonlySet<string>
   // Round C4hi: the exact `Vec<FieldPath>` alias-element form (the seeded
   // `GroupBy` widening; memberTag parity — see the mirror in
   // `adapter-mirror.ts`); round C4j2: the exact `Vec<Vec<String>>` form too.
-  if (field.type === 'Vec<FieldPath>' || field.type === 'Vec<Vec<String>>') return true;
+  if (field.type === 'Vec<FieldPath>' || field.type === 'Vec<Vec<String>>' || field.type === 'Vec<IdPath>') return true; // round C4hi/C4j2/numeric-fkts20 (CreateIndexOp) exact alias-element forms
   // Round grammar: the exact double-option member only with its exact pinned
   // fact (memberTag parity; see the mirror in `adapter-mirror.ts`).
   if (
@@ -433,9 +427,10 @@ export function selectSliceTypes(snapshot: Snapshot): ReadonlySet<string> {
               structMemberAdmissible(field, slice, `${name}.${field.wire}`));
           const strictNumeric = entry.impl === 'hand_written' && seedOk &&
             (entry.serde ?? []).some((fact) => fact.name === 'strict_numeric_keys');
+          const denyUnknownNumeric = entry.impl === 'hand_written' && seedOk && HAND_WRITTEN_DENY_UNKNOWN_STRUCT_ORACLE_SEEDS.has(name) && (entry.serde ?? []).some((fact) => fact.name === 'deny_unknown_fields'); // round numeric-fkts20: the deny_unknown_fields (no strict_numeric_keys) hand_written ops ride the closed seed set instead
           const customNumeric = entry.impl === 'custom numeric codec' && seedOk &&
             fields.every((field) => typeof field.numeric_id === 'number');
-          if (strictNumeric || customNumeric) {
+          if (strictNumeric || customNumeric || denyUnknownNumeric) {
             slice.add(name);
             changed = true;
           }
@@ -671,6 +666,8 @@ export function memberTag(field: SnapshotField, slice: ReadonlySet<string>, memb
     if (fact.name === 'deserialize_with' && fact.value !== 'deserialize_tx_isolation' && !pinnedDoubleOption && PINNED_DESERIALIZE_WITH[fact.value ?? ''] !== field.type && !(writeSlotHelpers !== undefined && writeSlotHelpers[0] === field.type && writeSlotHelpers[2] === fact.value)) { // round C4j2: the closed decode-only validators are pinned byte rules (the fts_tokenizer fact additionally carries the decode value rule of payload.ts PINNED_VALUE_VALIDATORS)
       fail(`deserialize_with on nested field "${field.wire}"`);
     }
+    // Round numeric-fkts20: a `serialize_with` fact is a pinned byte rule — the closed serde_bytes bin form on the exact `Vec<u8>` (`FilterValue::Binary`), or the seeded `Type.member` write-slot pair (the encode side of `PINNED_WRITE_SLOT_OPERAND_HELPERS`); any other one fails closed.
+    if (fact.name === 'serialize_with' && !(fact.value === 'serde_bytes::serialize' && field.type === 'Vec<u8>') && !(writeSlotHelpers !== undefined && writeSlotHelpers[0] === field.type && writeSlotHelpers[1] === fact.value)) fail(`serialize_with on nested field "${field.wire}"`);
     if (fact.name === 'with' &&
         !(fact.value === 'serde_bytes' && field.type === 'Vec<u8>') &&
         // Round C4c-2 continuation: the pinned `record_id_wire` codec on the
@@ -726,6 +723,7 @@ export function memberTag(field: SnapshotField, slice: ReadonlySet<string>, memb
   if (type === 'Vec<FieldPath>' || type === 'Vec<Vec<String>>') {
     return { option, vec: true, tag: 'string-array' };
   }
+  if (type === 'Vec<IdPath>') return { option, vec: true, tag: 'u64-array' }; // round numeric-fkts20: the closed `Vec<IdPath>` alias-element form (CreateIndexOp fields/include)
   // Round C4f: the closed base58 `RecordId` member form — the wire value is
   // a msgpack STRING of the canonical base58btc text (see the seed doc); the
   // named-form TS value is the base58 string itself. The `Option<RecordId>`

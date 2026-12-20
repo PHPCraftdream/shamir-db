@@ -25,8 +25,12 @@ function isMapMarkerByte(marker: number | undefined): boolean {
   return marker !== undefined && ((marker >= 0x80 && marker <= 0x8f) || marker === 0xde || marker === 0xdf);
 }
 
+/** Rust `DVAL_MAX_DECODE_DEPTH` (operand.rs): a root value is depth zero. */
+const DVAL_MAX_DECODE_DEPTH = 64;
+
 /** Decode one literal `DVal` value (executable/reflective EXT is refused). */
-export function readDVal(reader: StrictReader, what: string): unknown {
+export function readDVal(reader: StrictReader, what: string, depth = 0): unknown {
+  if (depth > DVAL_MAX_DECODE_DEPTH) decodeError(`${what}: nesting exceeds maximum decode depth`);
   const marker = reader.peekByte();
   if (marker === undefined) decodeError(`${what}: MessagePack input ended early`);
   if (marker === 0xc0) {
@@ -50,7 +54,7 @@ export function readDVal(reader: StrictReader, what: string): unknown {
   if (marker >= 0x90 && marker <= 0x9f || marker === 0xdc || marker === 0xdd) {
     const count = reader.readArrayHeader();
     const items: unknown[] = [];
-    for (let i = 0; i < count; i += 1) items.push(readDVal(reader, what));
+    for (let i = 0; i < count; i += 1) items.push(readDVal(reader, what, depth + 1));
     return items;
   }
   if (isMapMarkerByte(marker)) {
@@ -62,7 +66,7 @@ export function readDVal(reader: StrictReader, what: string): unknown {
         decodeError(`${what}: document map key must be a K(F) field-key bin`);
       }
       const keyBytes = reader.readBin();
-      entries.push({ key: fieldKeyToId(keyBytes, what), value: readDVal(reader, what) });
+      entries.push({ key: fieldKeyToId(keyBytes, what), value: readDVal(reader, what, depth + 1) });
     }
     return { entries };
   }

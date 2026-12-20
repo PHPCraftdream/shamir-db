@@ -600,16 +600,16 @@ describe('round C4gh slice additions: mutated-snapshot drift controls', () => {
     expect(generateNestedTables(snapshot)).toBe(committedNested);
   });
 
-  it('the round C4j2 Vec<Vec<String>> pair seeds are exactly the closed member-level set (CreateIndexOp.fields/include)', () => {
+  it('the round C4j2 Vec<Vec<String>> pair seeds are exactly the closed member-level set (round numeric-fkts20: CreateIndexOp retyped to Vec<IdPath>)', () => {
     // Independent mirror of the round C4j2 pair gate (NOT an import of
-    // `generate-nested.ts`): the ONLY snapshot members whose type is EXACTLY
-    // `Vec<Vec<String>>` are `CreateIndexOp.fields`, `CreateIndexOp.include`
-    // and `BatchResponse.execution_plan`. The first two join ONLY through
-    // their closed `${typeName}.${field.wire}` pair seeds
-    // (create_index_op_tests.rs MINIMAL_NUMERIC 92-103 pins `02 91 91 a1 61`
-    // — the msgpack array-of-string-arrays `fields` grammar — and
-    // FULL_NUMERIC 139-162 pins `include`); `BatchResponse` carries NO seed
-    // and must stay OUT of every generated table.
+    // `generate-nested.ts`): the ONLY snapshot member whose type is EXACTLY
+    // `Vec<Vec<String>>` is now the unseeded adapter-owned
+    // `BatchResponse.execution_plan` — round numeric-fkts20 retyped the two
+    // seeded `CreateIndexOp` members to `Vec<IdPath>` (the numeric `IdPath`
+    // grammar, `create_index_op_tests.rs` MINIMAL_NUMERIC 30-45 pins
+    // `02 91 91 01`), so they ride the closed ONE-member
+    // `HAND_WRITTEN_DENY_UNKNOWN_STRUCT_ORACLE_SEEDS` set plus the exact
+    // `Vec<IdPath>` member form instead of the pair seeds.
     const riders: string[] = [];
     for (const [name, entry] of Object.entries(snapshot.types)) {
       if (entry.kind !== 'struct') continue;
@@ -617,39 +617,38 @@ describe('round C4gh slice additions: mutated-snapshot drift controls', () => {
         if (field.type === 'Vec<Vec<String>>') riders.push(`${name}.${field.wire}`);
       }
     }
-    expect(riders.sort()).toEqual(['BatchResponse.execution_plan', 'CreateIndexOp.fields', 'CreateIndexOp.include']);
-    // The closed pair set admits ONLY the two seeded CreateIndexOp members:
-    // it is exactly those two keys (and never the unseeded BatchResponse).
+    expect(riders.sort()).toEqual(['BatchResponse.execution_plan']);
+    // The closed pair set is exactly the two historical keys (never the
+    // unseeded BatchResponse).
     expect([...VEC_VEC_STRING_PAIR_SEEDS]).toEqual(['CreateIndexOp.fields', 'CreateIndexOp.include']);
-    expect(VEC_VEC_STRING_PAIR_SEEDS.every((key) => riders.includes(key))).toBe(true);
     // `BatchResponse` stays OUT of the struct tables (adapter-owned), but the
     // committed module carries its `SLICE_ADAPTERS` row — the `.freeze({`
     // text therefore IS present (round C4l; `members: 7`).
     expect(Object.hasOwn(SLICE_STRUCTS, 'BatchResponse')).toBe(false);
     expect(committedNested.includes(`'BatchResponse': Object.freeze({`)).toBe(true);
-    // The seeded members carry the exact generated rows: the string-array
-    // tag with `vec: true` (an array of `FieldPath`-shaped string arrays),
+    // The retyped members carry the exact generated rows: the numeric
+    // `u64-array` tag with `vec: true` (an array of `IdPath` u64 arrays),
     // `include` additionally with its pinned bare-Vec default `dv: []`.
     const fieldsRow = SLICE_STRUCTS['CreateIndexOp']!.fields[2] as unknown as MemberRow & { vec?: boolean };
     expect(fieldsRow.wire).toBe('fields');
-    expect(fieldsRow.type).toBe('string-array');
+    expect(fieldsRow.type).toBe('u64-array');
     expect(fieldsRow.vec).toBe(true);
     const includeRow = SLICE_STRUCTS['CreateIndexOp']!.fields[14] as unknown as MemberRow & { vec?: boolean; dv?: unknown };
     expect(includeRow.wire).toBe('include');
-    expect(includeRow.type).toBe('string-array');
+    expect(includeRow.type).toBe('u64-array');
     expect(includeRow.vec).toBe(true);
     expect(includeRow.dv).toEqual([]);
-    // Regeneration drift control: renaming the `include` wire while
-    // RETAINING the exact `Vec<Vec<String>>` member type evicts
-    // CreateIndexOp (the pair key `CreateIndexOp.renamed` is unseeded) and
-    // changes the generated text — this fails if the member-level pair gate
-    // is removed.
+    // Regeneration drift control: dropping the `deny_unknown_fields` fact
+    // evicts CreateIndexOp (the closed
+    // `HAND_WRITTEN_DENY_UNKNOWN_STRUCT_ORACLE_SEEDS` admission demands the
+    // exact fact) and changes the generated text — this fails if the
+    // hand_written deny_unknown_fields gate is removed.
     const mutated: Snapshot = JSON.parse(JSON.stringify(snapshot)) as Snapshot;
     const entry = mutated.types['CreateIndexOp']!;
-    const fields = entry.fields!.map((field) =>
-      field.wire === 'include' ? { ...field, wire: 'renamed' } : field,
-    );
-    mutated.types['CreateIndexOp'] = { ...entry, fields };
+    mutated.types['CreateIndexOp'] = {
+      ...entry,
+      serde: (entry.serde ?? []).filter((fact) => fact.name !== 'deny_unknown_fields'),
+    };
     const generated = generateNestedTables(mutated);
     expect(generated.includes("'CreateIndexOp'")).toBe(false);
     expect(generated).not.toBe(committedNested);

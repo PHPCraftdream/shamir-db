@@ -669,10 +669,10 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
         .map((vector) => vector.name),
     ];
     expect([...new Set(expectedAcceptNames)].sort()).toEqual([...acceptVectorNames].sort());
-    expect(accepts.length).toBe(474); // 688 vectors = 474 accept / 214 reject (recomputed from the shared Rust JSON/text: CI vectors 681→688, rejects 213→214).
+    expect(accepts.length).toBe(529); // 898 vectors = 529 accept / 369 reject, recomputed from the shared Rust JSON.
     const rootRejects = vectors.filter((candidate) => candidate.kind === 'reject' && candidate.family === 'root');
-    expect(rootRejects.length).toBe(32); // 30 + the C4k-remainder two-entry create_cursor root and the nil record payload
-    expect(vectors.length).toBe(688);
+    expect(rootRejects.length).toBe(33); // recomputed from the shared Rust JSON
+    expect(vectors.length).toBe(898);
   });
 
   it('the standalone AggregateField rejects fail through the slice codec (round C4c-1)', () => {

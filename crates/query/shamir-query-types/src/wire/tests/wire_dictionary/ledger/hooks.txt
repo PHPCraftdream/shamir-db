@@ -24,6 +24,8 @@ ChangesSinceResponse.field.gap_at	deserialize_with
 ChangesSinceResponse.field.visible_through	deserialize_with
 CorruptRecordRef.field.id	with
 CreateIndexOp.field.fts_tokenizer	deserialize_with
+CreateIndexOp.field.functional_args	deserialize_with
+CreateIndexOp.field.functional_args	serialize_with
 CreateIndexOp.field.vector_metric	deserialize_with
 CreateIndexOp.field.vector_quantization	deserialize_with
 DbRequest.variant.ChangePasswordChallenge.field.client_nonce_cp	with
