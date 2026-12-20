@@ -49,9 +49,9 @@
 //! `execute_with_receipts` used to pass `Some(self.interner_cache())`
 //! unconditionally, so even a LEGACY peer (server_query_version < 2) got
 //! `get_or_create` cache entries for every distinct repo. The ambient
-//! interner epoch channel is tombstoned (§B), so the third oracle fails on
-//! the old code because the registry gains entries for `(db, repo)` even
-//! with the v0 peer.
+//! interner epoch channel is tombstoned (§B), so the third oracle pins
+//! that NEITHER a v0 peer nor a v2 peer gains registry entries for
+//! `(db, repo)`.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -513,11 +513,11 @@ async fn rv_client_e16a04e5_d_concurrent_request_reuses_slots_during_response_wa
 
 // ─── Card L4-RV-CLIENT-1C219006 ─────────────────────────────────────────────
 
-/// A legacy peer (default `server_query_version` 0 for `Client::for_test`)
-/// must NOT get interner-cache entries pre-touched by
-/// `execute_with_receipts`; a v2 peer MUST. On the OLD code the registry was
-/// passed unconditionally, so the first assertion fails (the legacy exchange
-/// `get_or_create`s entries for every distinct repo).
+/// `execute_with_receipts` must NOT pre-touch interner-cache entries for
+/// ANY peer: the ambient epoch/delta channel is tombstoned (§B), so neither
+/// a legacy peer (default `server_query_version` 0 for `Client::for_test`)
+/// nor a v2 peer may create entries (`get_or_create` used to run for every
+/// distinct repo).
 #[tokio::test(flavor = "current_thread")]
 async fn rv_client_1c219006_execute_with_receipts_legacy_peer_skips_interner_pretouch() {
     let (client_write, mut server_read) = duplex(64 * 1024);
@@ -551,8 +551,9 @@ async fn rv_client_1c219006_execute_with_receipts_legacy_peer_skips_interner_pre
          (db, hot)"
     );
 
-    // Positive control: the SAME client flipped to a v2 peer — the gate now
-    // passes and the pre-touch DOES create the entries.
+    // Positive control: the SAME client flipped to a v2 peer still must
+    // not pre-touch: the ambient channel is tombstoned (§B), so no peer
+    // version may create registry entries here.
     client.set_server_query_version_for_test(2);
     client.set_next_request_id_for_test(42);
     let fut = client.execute_with_receipts("db", two_repo_batch(), None);
@@ -569,11 +570,11 @@ async fn rv_client_1c219006_execute_with_receipts_legacy_peer_skips_interner_pre
         client
             .interner_cache()
             .peek_for_test("db", "main")
-            .is_some(),
-        "v2 peer: pre-touch must create (db, main)"
+            .is_none(),
+        "v2 peer: tombstoned ambient channel must NOT pre-touch (db, main)"
     );
     assert!(
-        client.interner_cache().peek_for_test("db", "hot").is_some(),
-        "v2 peer: pre-touch must create (db, hot)"
+        client.interner_cache().peek_for_test("db", "hot").is_none(),
+        "v2 peer: tombstoned ambient channel must NOT pre-touch (db, hot)"
     );
 }

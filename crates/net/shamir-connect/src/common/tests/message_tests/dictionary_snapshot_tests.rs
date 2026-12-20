@@ -80,11 +80,17 @@ fn decode_refuses_hostile_members_with_member_errors() {
         bytes.extend_from_slice(&[0x92, 0x01, 0xa1, b'x']);
         bytes
     };
-    // Named member key.
-    let named_key = [
-        0x86u8, 0xa1, b'0', 0xa2, b'd', b'b', 0xa1, b'1', 0xa4, b'm', b'a', b'i', b'n', 0xa1, b'2',
-        0xc4, 0x10, 0xa1, b'3', 0x00, 0xa1, b'4', 0xc2, 0xa1, b'5', 0x90,
-    ];
+    // Named member key (with the complete 16-byte Inc body so the map is
+    // well-formed msgpack and the refusal comes from the named key itself).
+    let named_key = {
+        let mut bytes = vec![
+            0x86u8, 0xa1, b'0', 0xa2, b'd', b'b', 0xa1, b'1', 0xa4, b'm', b'a', b'i', b'n', 0xa1,
+            b'2', 0xc4, 0x10,
+        ];
+        bytes.extend_from_slice(&INC);
+        bytes.extend_from_slice(&[0xa1, b'3', 0x00, 0xa1, b'4', 0xc2, 0xa1, b'5', 0x90]);
+        bytes
+    };
     // Wrong incarnation width (BIN8).
     let short_inc = {
         let mut bytes = vec![
@@ -114,7 +120,7 @@ fn decode_refuses_hostile_members_with_member_errors() {
     };
     for (label, bytes) in [
         ("entries while incomplete", incomplete_with_entries),
-        ("named member key", named_key.to_vec()),
+        ("named member key", named_key),
         ("short incarnation", short_inc),
         ("duplicate member", duplicate_member),
         ("descending ids", descending),
