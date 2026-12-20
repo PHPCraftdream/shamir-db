@@ -130,7 +130,7 @@ impl Client {
         let (response, slot) = self
             .execute_single_typed_op(db, "start_backup", ddl::start_backup(to))
             .await?;
-        match decode_backup_receipt(&response, slot)? {
+        match decode_backup_receipt(&response, slot, "start_backup")? {
             BackupReceiptDto::Start(receipt) => Ok(receipt),
             other => Err(ClientError::Protocol(format!(
                 "start_backup: expected Start receipt (op-kind 0), got {}",
@@ -145,7 +145,7 @@ impl Client {
         let (response, slot) = self
             .execute_single_typed_op(db, "backup_status", ddl::backup_status())
             .await?;
-        match decode_backup_receipt(&response, slot)? {
+        match decode_backup_receipt(&response, slot, "backup_status")? {
             BackupReceiptDto::Status(receipt) => Ok(*receipt),
             other => Err(ClientError::Protocol(format!(
                 "backup_status: expected Status receipt (op-kind 1), got {}",
@@ -159,7 +159,7 @@ impl Client {
         let (response, slot) = self
             .execute_single_typed_op(db, "cancel_backup", ddl::cancel_backup())
             .await?;
-        match decode_backup_receipt(&response, slot)? {
+        match decode_backup_receipt(&response, slot, "cancel_backup")? {
             BackupReceiptDto::Cancel(receipt) => Ok(receipt),
             other => Err(ClientError::Protocol(format!(
                 "cancel_backup: expected Cancel receipt (op-kind 2), got {}",
