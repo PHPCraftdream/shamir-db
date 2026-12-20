@@ -430,7 +430,7 @@ async fn session_close_releases_record_locks() {
             guard.mark("interactive tx holds the row lock");
             let pending = spawn_waiter(&handler, session(2, 2, true), 1);
             tokio::task::yield_now().await;
-            cleanup_session(&*handler, &writer.session_id);
+            cleanup_session(&handler, &writer.session_id);
             assert!(
                 handler.tx_registry().is_empty(),
                 "session close removes the handle"
@@ -521,7 +521,7 @@ async fn request_in_flight_when_the_session_closes_still_releases() {
             // last owner of the transaction when the session closes.
             drop(parked);
             guard.mark("a request is in flight inside the transaction");
-            cleanup_session(&*handler, &writer.session_id);
+            cleanup_session(&handler, &writer.session_id);
             assert!(
                 handler.tx_registry().is_empty(),
                 "session close removes the handle"

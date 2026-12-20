@@ -568,6 +568,7 @@ impl RequestHandler for ShamirDbHandler {
 
 impl ShamirDbHandler {
     /// Handle an already decoded request through the native authorization and execution path.
+    #[cfg(test)]
     pub(crate) async fn handle_decoded(
         &self,
         session: &Session,

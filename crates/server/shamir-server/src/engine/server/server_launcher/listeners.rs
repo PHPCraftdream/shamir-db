@@ -77,7 +77,6 @@ pub(super) struct ListenerEnv<'a> {
     pub(super) meta: &'a Arc<ServerMetaStore>,
     pub(super) handler_concrete: &'a Arc<ShamirDbHandler>,
     pub(super) conn_tasks: &'a ConnTasks,
-    pub(super) read_only: bool,
 }
 
 /// Listener results (in listener order) and their shared connection limiter.
