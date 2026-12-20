@@ -8,11 +8,13 @@
 //! with a brand-new field errors out instead of emitting the row.
 
 use crate::read::numeric_row::{query_value_to_dval, query_value_to_dval_ctx};
+use crate::read::planning::read_planner::encode_dval_for_sort;
 use shamir_collections::THasher;
 use shamir_engine_query::query::filter::eval_context::FilterContext;
 use shamir_query_types::read::FieldId;
 use shamir_query_types::write::DVal;
 use shamir_types::core::interner::Interner;
+use shamir_types::core::sort_codec;
 use shamir_types::types::common::new_map;
 use shamir_types::types::value::QueryValue;
 
@@ -58,4 +60,66 @@ fn unregistered_spelling_still_fails_closed() {
 
     assert!(query_value_to_dval_ctx(&qv, &ctx).is_err());
     assert!(query_value_to_dval(&qv, &interner).is_err());
+}
+
+/// The stored form of an unsigned value above `i64::MAX` is
+/// `QueryValue::Big` (decoded from the canonical `DVal::Uint` wire integer);
+/// read-back must restore the canonical `DVal::Uint` instead of rejecting
+/// it as unrepresentable. Values within the signed range stay `DVal::Int`
+/// (the `DVal::Uint` invariant is `value > i64::MAX`).
+#[test]
+fn unsigned_big_reads_back_as_dval_uint() {
+    let interner = Interner::new();
+    let _ = interner.touch_ind("score").expect("intern score");
+
+    let above_max = i64::MAX as u64 + 1;
+    assert_eq!(
+        query_value_to_dval(&QueryValue::from(above_max), &interner).expect("uint read-back"),
+        DVal::Uint(above_max)
+    );
+    assert_eq!(
+        query_value_to_dval(&QueryValue::from(u64::MAX), &interner).expect("uint read-back"),
+        DVal::Uint(u64::MAX)
+    );
+    assert_eq!(
+        query_value_to_dval(&QueryValue::from(i64::MAX as u64), &interner).expect("signed int"),
+        DVal::Int(i64::MAX)
+    );
+    assert_eq!(
+        query_value_to_dval(&QueryValue::from(-7i64), &interner).expect("negative signed int"),
+        DVal::Int(-7)
+    );
+
+    let mut m = new_map();
+    m.insert("score".to_owned(), QueryValue::from(u64::MAX));
+    let dval = query_value_to_dval(&QueryValue::Map(m), &interner).expect("map read-back");
+    let field = FieldId::new(interner.get_ind("score").expect("score interned").id())
+        .expect("nonzero field id");
+    match dval {
+        DVal::Map(out) => assert_eq!(out.get(&field), Some(&DVal::Uint(u64::MAX))),
+        other => panic!("expected an id-keyed map, got {other:?}"),
+    }
+}
+
+/// `DVal::Uint` keyset seek values encode with the unsigned sort codec
+/// (big-endian `u64`), so they sort after every signed `DVal::Int` and
+/// among themselves in numeric order across the `i64::MAX` boundary.
+#[test]
+fn encode_dval_for_sort_orders_uint_after_int() {
+    let first_uint = i64::MAX as u64 + 1;
+    let negative = encode_dval_for_sort(&DVal::Int(-1)).expect("int encodes");
+    let max_int = encode_dval_for_sort(&DVal::Int(i64::MAX)).expect("int encodes");
+    let above = encode_dval_for_sort(&DVal::Uint(first_uint)).expect("uint encodes");
+    let top = encode_dval_for_sort(&DVal::Uint(u64::MAX)).expect("uint encodes");
+
+    assert!(negative < max_int, "signed neighbours keep numeric order");
+    assert!(
+        max_int < above,
+        "first unsigned value above i64::MAX sorts after i64::MAX"
+    );
+    assert!(above < top, "unsigned values compare as u64");
+
+    let mut expected = Vec::new();
+    sort_codec::encode_u64(&mut expected, first_uint);
+    assert_eq!(above, expected, "canonical unsigned sort encoding");
 }

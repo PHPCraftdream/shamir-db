@@ -44,8 +44,11 @@ impl RowContract {
 /// Map keys are field spellings resolved through `resolve_id` (repo
 /// interner, then the transaction-overlay forward dictionary for the read
 /// paths); a key that is neither fails closed (no dynamic interning on the
-/// read path). `Dec`/`Big`/`Set` payloads have no `DVal` representation and
-/// fail closed rather than lose precision or silently drop values.
+/// read path). A `Big` integer takes its canonical `DVal` form: `Int` when
+/// it fits `i64`, `Uint` above `i64::MAX` when it fits `u64` (the stored
+/// form of an unsigned read-back), and a validation error outside `u64`.
+/// `Dec`/`Set` payloads have no `DVal` representation and fail closed
+/// rather than lose precision or silently drop values.
 pub(crate) fn query_value_to_dval_with(
     value: &QueryValue,
     resolve_id: &dyn Fn(&str) -> Option<u64>,
@@ -54,6 +57,17 @@ pub(crate) fn query_value_to_dval_with(
         QueryValue::Null => Ok(DVal::Null),
         QueryValue::Bool(v) => Ok(DVal::Bool(*v)),
         QueryValue::Int(v) => Ok(DVal::Int(*v)),
+        QueryValue::Big(v) => {
+            if let Ok(value) = i64::try_from(v.clone()) {
+                Ok(DVal::Int(value))
+            } else if let Ok(value) = u64::try_from(v.clone()) {
+                Ok(DVal::Uint(value))
+            } else {
+                Err(DbError::Validation(format!(
+                    "big integer {v} has no numeric DVal representation"
+                )))
+            }
+        }
         QueryValue::F64(v) => Ok(DVal::Float(*v)),
         QueryValue::Str(v) => Ok(DVal::String(v.clone())),
         QueryValue::Bin(v) => Ok(DVal::Binary(v.clone())),
