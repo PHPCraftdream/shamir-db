@@ -87,3 +87,25 @@ fn tx_conflicts_map_to_their_stable_wire_codes() {
         Some("version_conflict"),
     );
 }
+
+#[test]
+fn storage_disk_failure_maps_to_wal_durability_code() {
+    assert_eq!(
+        receipt_error_code(&CommitError::Storage(DbError::Storage(
+            "disk write failed".into()
+        ))),
+        Some("wal_durability"),
+    );
+    assert_eq!(
+        receipt_error_code(&CommitError::Storage(DbError::ValidatorRejected(
+            "bad value".into()
+        ))),
+        Some("validation"),
+    );
+    assert_eq!(
+        receipt_error_code(&CommitError::Storage(DbError::RepoRequiresReopen(
+            "reopen".into()
+        ))),
+        Some("wal_requires_reopen"),
+    );
+}

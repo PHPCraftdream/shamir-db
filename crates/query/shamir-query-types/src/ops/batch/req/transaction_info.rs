@@ -43,6 +43,159 @@ impl<'de> Deserialize<'de> for TransactionStatus {
     }
 }
 
+/// Closed numeric classification of why a batch transaction aborted.
+///
+/// The discriminants are the stable numeric [`WireFaultCode`] ids carried
+/// on the wire (`TransactionInfo::abort_code` / `reason` member 0). They
+/// are appended in the fault-code namespace and never reused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u64)]
+pub enum TransactionAbortReason {
+    InvalidRequest = 0,
+    UnknownFieldId = 1,
+    DictionaryMismatch = 2,
+    AccessDenied = 3,
+    InternerQuotaExceeded = 4,
+    BadSlot = 5,
+    Validation = 6,
+    UniqueViolation = 7,
+    FkViolation = 8,
+    UnsupportedOperation = 9,
+    Internal = 10,
+    ConflictingBinding = 11,
+    MissingBinding = 12,
+    AmbiguousOutput = 13,
+    WalDurability = 14,
+    TxConflict = 15,
+    VersionConflict = 16,
+    WalRequiresReopen = 17,
+    WalOutcomeUnknown = 18,
+    WalRetentionExceeded = 19,
+    CommitAdmissionRefused = 20,
+    Cancelled = 21,
+    MigrationFrozen = 22,
+    CallInTxNotSupported = 23,
+    UnboundParam = 24,
+    TxExpired = 25,
+    SkipAborted = 26,
+    AsOfFutureVersion = 27,
+    AsOfReopenRequired = 28,
+    VisibilityFutureVersion = 29,
+    VisibilityWaitInvalid = 30,
+    WriteCommittedVisibilityPending = 31,
+    ResyncRequired = 32,
+    AsOfVisibilityTimeout = 33,
+}
+
+impl TransactionAbortReason {
+    /// The stable numeric id carried in `TransactionInfo::abort_code`.
+    pub const fn as_u64(&self) -> u64 {
+        *self as u64
+    }
+
+    /// The closed classification for a numeric id; `None` for unregistered ids.
+    pub fn from_number(n: u64) -> Option<Self> {
+        WireFaultCode::from_number(n).map(Self::from_code)
+    }
+
+    /// The numeric fault code that classifies this abort reason.
+    pub const fn code(self) -> WireFaultCode {
+        match self {
+            Self::InvalidRequest => WireFaultCode::InvalidRequest,
+            Self::UnknownFieldId => WireFaultCode::UnknownFieldId,
+            Self::DictionaryMismatch => WireFaultCode::DictionaryMismatch,
+            Self::AccessDenied => WireFaultCode::AccessDenied,
+            Self::InternerQuotaExceeded => WireFaultCode::InternerQuotaExceeded,
+            Self::BadSlot => WireFaultCode::BadSlot,
+            Self::Validation => WireFaultCode::Validation,
+            Self::UniqueViolation => WireFaultCode::UniqueViolation,
+            Self::FkViolation => WireFaultCode::FkViolation,
+            Self::UnsupportedOperation => WireFaultCode::UnsupportedOperation,
+            Self::Internal => WireFaultCode::Internal,
+            Self::ConflictingBinding => WireFaultCode::ConflictingBinding,
+            Self::MissingBinding => WireFaultCode::MissingBinding,
+            Self::AmbiguousOutput => WireFaultCode::AmbiguousOutput,
+            Self::WalDurability => WireFaultCode::WalDurability,
+            Self::TxConflict => WireFaultCode::TxConflict,
+            Self::VersionConflict => WireFaultCode::VersionConflict,
+            Self::WalRequiresReopen => WireFaultCode::WalRequiresReopen,
+            Self::WalOutcomeUnknown => WireFaultCode::WalOutcomeUnknown,
+            Self::WalRetentionExceeded => WireFaultCode::WalRetentionExceeded,
+            Self::CommitAdmissionRefused => WireFaultCode::CommitAdmissionRefused,
+            Self::Cancelled => WireFaultCode::Cancelled,
+            Self::MigrationFrozen => WireFaultCode::MigrationFrozen,
+            Self::CallInTxNotSupported => WireFaultCode::CallInTxNotSupported,
+            Self::UnboundParam => WireFaultCode::UnboundParam,
+            Self::TxExpired => WireFaultCode::TxExpired,
+            Self::SkipAborted => WireFaultCode::SkipAborted,
+            Self::AsOfFutureVersion => WireFaultCode::AsOfFutureVersion,
+            Self::AsOfReopenRequired => WireFaultCode::AsOfReopenRequired,
+            Self::VisibilityFutureVersion => WireFaultCode::VisibilityFutureVersion,
+            Self::VisibilityWaitInvalid => WireFaultCode::VisibilityWaitInvalid,
+            Self::WriteCommittedVisibilityPending => WireFaultCode::WriteCommittedVisibilityPending,
+            Self::ResyncRequired => WireFaultCode::ResyncRequired,
+            Self::AsOfVisibilityTimeout => WireFaultCode::AsOfVisibilityTimeout,
+        }
+    }
+
+    /// The closed classification of a fault code (one-to-one, never collapsing).
+    pub const fn from_code(code: WireFaultCode) -> Self {
+        match code {
+            WireFaultCode::InvalidRequest => Self::InvalidRequest,
+            WireFaultCode::UnknownFieldId => Self::UnknownFieldId,
+            WireFaultCode::DictionaryMismatch => Self::DictionaryMismatch,
+            WireFaultCode::AccessDenied => Self::AccessDenied,
+            WireFaultCode::InternerQuotaExceeded => Self::InternerQuotaExceeded,
+            WireFaultCode::BadSlot => Self::BadSlot,
+            WireFaultCode::Validation => Self::Validation,
+            WireFaultCode::UniqueViolation => Self::UniqueViolation,
+            WireFaultCode::FkViolation => Self::FkViolation,
+            WireFaultCode::UnsupportedOperation => Self::UnsupportedOperation,
+            WireFaultCode::Internal => Self::Internal,
+            WireFaultCode::ConflictingBinding => Self::ConflictingBinding,
+            WireFaultCode::MissingBinding => Self::MissingBinding,
+            WireFaultCode::AmbiguousOutput => Self::AmbiguousOutput,
+            WireFaultCode::WalDurability => Self::WalDurability,
+            WireFaultCode::TxConflict => Self::TxConflict,
+            WireFaultCode::VersionConflict => Self::VersionConflict,
+            WireFaultCode::WalRequiresReopen => Self::WalRequiresReopen,
+            WireFaultCode::WalOutcomeUnknown => Self::WalOutcomeUnknown,
+            WireFaultCode::WalRetentionExceeded => Self::WalRetentionExceeded,
+            WireFaultCode::CommitAdmissionRefused => Self::CommitAdmissionRefused,
+            WireFaultCode::Cancelled => Self::Cancelled,
+            WireFaultCode::MigrationFrozen => Self::MigrationFrozen,
+            WireFaultCode::CallInTxNotSupported => Self::CallInTxNotSupported,
+            WireFaultCode::UnboundParam => Self::UnboundParam,
+            WireFaultCode::TxExpired => Self::TxExpired,
+            WireFaultCode::SkipAborted => Self::SkipAborted,
+            WireFaultCode::AsOfFutureVersion => Self::AsOfFutureVersion,
+            WireFaultCode::AsOfReopenRequired => Self::AsOfReopenRequired,
+            WireFaultCode::VisibilityFutureVersion => Self::VisibilityFutureVersion,
+            WireFaultCode::VisibilityWaitInvalid => Self::VisibilityWaitInvalid,
+            WireFaultCode::WriteCommittedVisibilityPending => Self::WriteCommittedVisibilityPending,
+            WireFaultCode::ResyncRequired => Self::ResyncRequired,
+            WireFaultCode::AsOfVisibilityTimeout => Self::AsOfVisibilityTimeout,
+        }
+    }
+
+    /// The typed wire fault carrying this reason's numeric code.
+    pub fn fault(self) -> WireFault {
+        WireFault::code(self.code())
+    }
+}
+
+impl From<WireFaultCode> for TransactionAbortReason {
+    fn from(code: WireFaultCode) -> Self {
+        Self::from_code(code)
+    }
+}
+
+impl From<TransactionAbortReason> for WireFaultCode {
+    fn from(reason: TransactionAbortReason) -> Self {
+        reason.code()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TransactionInfo {
     /// Transaction ID (monotonic per repo).
@@ -187,6 +340,24 @@ impl TransactionInfo {
     pub fn with_abort_code(mut self, code: u64) -> Self {
         self.abort_code = Some(code);
         self
+    }
+
+    /// Abort carrying the closed numeric reason; `reason` and `abort_code`
+    /// are both filled from its stable fault code.
+    pub fn aborted_reason(tx_id: u64, reason: TransactionAbortReason) -> Self {
+        Self::aborted(tx_id, reason.fault())
+    }
+
+    /// Closed numeric abort classification: `abort_code` when present and
+    /// registered, otherwise the `reason` fault's code.
+    pub fn abort_reason(&self) -> Option<TransactionAbortReason> {
+        self.abort_code
+            .and_then(TransactionAbortReason::from_number)
+            .or_else(|| {
+                self.reason
+                    .as_ref()
+                    .map(|fault| TransactionAbortReason::from_code(fault.code))
+            })
     }
 
     pub fn is_visible(&self) -> bool {

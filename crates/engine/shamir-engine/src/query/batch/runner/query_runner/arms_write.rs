@@ -1,6 +1,7 @@
 use shamir_types::access::{trace_access, Action};
 
 use super::super::param_subst::resolve_insert_records;
+use super::helpers::db_error_code;
 use super::nested::write_value_error_to_batch_error;
 use super::runner::{DataArm, QueryRunner};
 use crate::query::batch::param_subst::resolve_write_value;
@@ -104,7 +105,7 @@ impl<'a> QueryRunner<'a> {
                         BatchError::QueryError {
                             alias: alias.to_string(),
                             message: e.to_string(),
-                            code: e.code().map(str::to_owned),
+                            code: db_error_code(&e),
                         }
                     })?
             }
@@ -192,7 +193,7 @@ impl<'a> QueryRunner<'a> {
                                 BatchError::QueryError {
                                     alias: alias.to_string(),
                                     message: e.to_string(),
-                                    code: e.code().map(str::to_owned),
+                                    code: db_error_code(&e),
                                 }
                             };
                             (err, None)
@@ -328,7 +329,7 @@ impl<'a> QueryRunner<'a> {
                         BatchError::QueryError {
                             alias: alias.to_string(),
                             message: e.to_string(),
-                            code: e.code().map(str::to_owned),
+                            code: db_error_code(&e),
                         }
                     })?
             }
@@ -429,7 +430,7 @@ impl<'a> QueryRunner<'a> {
                             BatchError::QueryError {
                                 alias: alias.to_string(),
                                 message: e.to_string(),
-                                code: e.code().map(str::to_owned),
+                                code: db_error_code(&e),
                             }
                         })?;
                     let receipt = crate::query::batch::receipts::commit_implicit_with_cancel(
@@ -540,7 +541,7 @@ impl<'a> QueryRunner<'a> {
                         BatchError::QueryError {
                             alias: alias.to_string(),
                             message: e.to_string(),
-                            code: e.code().map(str::to_owned),
+                            code: db_error_code(&e),
                         }
                     })?
             }
@@ -638,7 +639,7 @@ impl<'a> QueryRunner<'a> {
                             BatchError::QueryError {
                                 alias: alias.to_string(),
                                 message: e.to_string(),
-                                code: e.code().map(str::to_owned),
+                                code: db_error_code(&e),
                             }
                         })?;
                     let receipt = crate::query::batch::receipts::commit_implicit_with_cancel(
@@ -734,7 +735,7 @@ impl<'a> QueryRunner<'a> {
                         BatchError::QueryError {
                             alias: alias.to_string(),
                             message: e.to_string(),
-                            code: e.code().map(str::to_owned),
+                            code: db_error_code(&e),
                         }
                     })?
             }
@@ -863,7 +864,7 @@ impl<'a> QueryRunner<'a> {
                                         BatchError::QueryError {
                                             alias: alias.to_string(),
                                             message: e.to_string(),
-                                            code: e.code().map(str::to_owned),
+                                            code: db_error_code(&e),
                                         }
                                     };
                                 return Err((err, retry_cause));

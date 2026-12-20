@@ -416,6 +416,25 @@ pub enum ClientError {
     HandshakeTimeout(std::time::Duration, std::sync::Arc<str>),
 }
 
+impl ClientError {
+    /// Typed abort reason carried by a non-committed transactional outcome.
+    ///
+    /// The client renders other `WireFault` codes locally (`render_fault`);
+    /// a transaction outcome keeps its closed numeric reason on
+    /// [`shamir_query_types::batch::TransactionInfo`] and exposes it here.
+    pub fn abort_reason(&self) -> Option<shamir_query_types::batch::TransactionAbortReason> {
+        match self {
+            ClientError::TransactionOutcome(info) => info.abort_reason(),
+            _ => None,
+        }
+    }
+
+    /// Stable numeric abort code carried by a non-committed transactional outcome.
+    pub fn abort_reason_code(&self) -> Option<WireFaultCode> {
+        self.abort_reason().map(|reason| reason.code())
+    }
+}
+
 /// Why the connection reached its terminal closed state. Shared by every
 /// waiter and registry after shutdown; the first cause recorded wins.
 #[non_exhaustive]

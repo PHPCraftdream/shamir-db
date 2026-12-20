@@ -5,13 +5,18 @@ use std::rc::Rc;
 use futures::StreamExt;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::write::{self, doc, LocalFieldDictionary};
-use shamir_query_types::batch::TransactionStatus;
+use shamir_query_types::batch::{TransactionAbortReason, TransactionInfo, TransactionStatus};
 use shamir_query_types::read::FieldId;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{WireFault, WireFaultCode};
 use shamir_types::access::Actor;
 use shamir_types::core::interner::TouchInd;
 
 use crate::query::batch::execute_batch_unchecked as execute_batch;
+use crate::query::batch::query_runner::{
+    commit_error_transaction_info, plan_abort_reason, transactional_body_outcome_error,
+};
+use crate::query::batch::BatchError;
 use crate::tx::tx_outcome::MaterializationState;
 
 use super::super::common::TxTestResolver;
@@ -191,19 +196,23 @@ fn rv_types_2eb39dfd_interner_quota_storage_error_keeps_typed_abort_reason() {
             kind: shamir_types::core::interner::InternerQuotaKind::Names,
             limit: 7,
         });
-    let info = error.into_transaction_info(13, 100);
+    let info = commit_error_transaction_info(error, 13, 100);
     assert_eq!(info.status, TransactionStatus::Aborted);
-    // `reason` is typed as a `WireFault` (constructor classification); the
-    // stable interner-quota classification must survive in `abort_code`.
+    // The dedicated interner-quota code exists in the closed namespace and
+    // must survive instead of collapsing into `Internal`.
+    assert_eq!(
+        info.abort_reason(),
+        Some(TransactionAbortReason::InternerQuotaExceeded)
+    );
     assert_eq!(
         info.reason,
-        Some(WireFault::code(WireFaultCode::Internal)),
-        "aborted outcome must carry the aborted-outcome wire fault reason"
+        Some(WireFault::code(WireFaultCode::InternerQuotaExceeded)),
+        "aborted outcome must carry the typed interner-quota fault"
     );
     assert_eq!(
         info.abort_code,
-        Some(WireFaultCode::Internal as u64),
-        "interner quota aborts expose the fixed safe code through abort_code"
+        Some(WireFaultCode::InternerQuotaExceeded as u64),
+        "interner quota aborts expose their dedicated numeric code through abort_code"
     );
 }
 
@@ -283,4 +292,191 @@ fn rv_wal_3b29232e_unknown_outcome_is_indeterminate_not_aborted() {
     assert_eq!(info.validate(), Ok(()));
     assert!(!info.is_committed());
     assert!(info.is_indeterminate());
+}
+
+#[test]
+fn plan_abort_reason_keeps_every_stable_classification() {
+    let coded = [
+        ("skip_aborted", TransactionAbortReason::SkipAborted),
+        ("fk_restrict", TransactionAbortReason::FkViolation),
+        ("fk_actions", TransactionAbortReason::FkViolation),
+        ("fk_on_update", TransactionAbortReason::FkViolation),
+        (
+            "call_in_tx_not_supported",
+            TransactionAbortReason::CallInTxNotSupported,
+        ),
+        (
+            "nested_tx_not_supported",
+            TransactionAbortReason::CallInTxNotSupported,
+        ),
+        ("unique_violation", TransactionAbortReason::UniqueViolation),
+        ("unbound_param", TransactionAbortReason::UnboundParam),
+        ("access_denied", TransactionAbortReason::AccessDenied),
+        ("wal_durability", TransactionAbortReason::WalDurability),
+        (
+            "wal_retention_exceeded",
+            TransactionAbortReason::WalRetentionExceeded,
+        ),
+        (
+            "commit_admission_refused",
+            TransactionAbortReason::CommitAdmissionRefused,
+        ),
+        (
+            "wal_requires_reopen",
+            TransactionAbortReason::WalRequiresReopen,
+        ),
+        (
+            "repo_requires_reopen",
+            TransactionAbortReason::WalRequiresReopen,
+        ),
+        (
+            "wal_outcome_unknown",
+            TransactionAbortReason::WalOutcomeUnknown,
+        ),
+        ("version_conflict", TransactionAbortReason::VersionConflict),
+        ("tx_conflict", TransactionAbortReason::TxConflict),
+        ("cancelled", TransactionAbortReason::Cancelled),
+        ("table_migrating", TransactionAbortReason::MigrationFrozen),
+        ("tx_expired", TransactionAbortReason::TxExpired),
+        (
+            "as_of_future_version",
+            TransactionAbortReason::AsOfFutureVersion,
+        ),
+        (
+            "as_of_reopen_required",
+            TransactionAbortReason::AsOfReopenRequired,
+        ),
+        (
+            "visibility_future_version",
+            TransactionAbortReason::VisibilityFutureVersion,
+        ),
+        (
+            "visibility_wait_invalid",
+            TransactionAbortReason::VisibilityWaitInvalid,
+        ),
+        (
+            "write_committed_visibility_pending",
+            TransactionAbortReason::WriteCommittedVisibilityPending,
+        ),
+        ("resync_required", TransactionAbortReason::ResyncRequired),
+        (
+            "as_of_visibility_timeout",
+            TransactionAbortReason::AsOfVisibilityTimeout,
+        ),
+        ("unknown_table", TransactionAbortReason::Validation),
+        ("malformed_marker", TransactionAbortReason::Validation),
+        ("validation", TransactionAbortReason::Validation),
+    ];
+    for (code, expected) in coded {
+        let error = BatchError::query_coded("0", code, "stage refusal");
+        assert_eq!(plan_abort_reason(&error), expected, "code {code}");
+        assert_eq!(expected.as_u64(), expected.code() as u64, "code {code}");
+    }
+    assert_eq!(
+        plan_abort_reason(&BatchError::WalOutcomeUnknown {
+            alias: "0".into(),
+            commit_version: 7,
+        }),
+        TransactionAbortReason::WalOutcomeUnknown
+    );
+    assert_eq!(
+        plan_abort_reason(&BatchError::Cancelled),
+        TransactionAbortReason::Cancelled
+    );
+    assert_eq!(
+        plan_abort_reason(&BatchError::CrossRepoNotSupported {
+            repos: vec!["a".into(), "b".into()],
+        }),
+        TransactionAbortReason::UnsupportedOperation
+    );
+    assert_eq!(
+        plan_abort_reason(&BatchError::query_coded("0", "private_failure", "x")),
+        TransactionAbortReason::Internal
+    );
+}
+
+#[test]
+fn wal_disk_failure_commit_aborts_with_wal_durability_reason() {
+    let error = crate::tx::CommitError::Storage(shamir_storage::error::DbError::Storage(
+        "wal frame not written".into(),
+    ));
+    let info = commit_error_transaction_info(error, 21, 100);
+    assert_eq!(info.status, TransactionStatus::Aborted);
+    assert_eq!(
+        info.abort_reason(),
+        Some(TransactionAbortReason::WalDurability)
+    );
+    assert_eq!(info.abort_code, Some(14));
+    assert_eq!(
+        info.reason,
+        Some(WireFault::code(WireFaultCode::WalDurability))
+    );
+    assert_eq!(info.validate(), Ok(()));
+    let decoded: TransactionInfo = wire_decode(&wire_encode(&info).unwrap()).unwrap();
+    assert_eq!(decoded, info);
+    assert_eq!(
+        decoded.abort_reason(),
+        Some(TransactionAbortReason::WalDurability)
+    );
+}
+
+#[test]
+fn validator_rejection_commit_aborts_with_validation_reason() {
+    let error = crate::tx::CommitError::Storage(shamir_storage::error::DbError::ValidatorRejected(
+        "email must be unique".into(),
+    ));
+    let info = commit_error_transaction_info(error, 22, 100);
+    assert_eq!(info.status, TransactionStatus::Aborted);
+    assert_eq!(
+        info.abort_reason(),
+        Some(TransactionAbortReason::Validation)
+    );
+    assert_eq!(info.abort_code, Some(6));
+    assert_eq!(
+        info.reason,
+        Some(WireFault::code(WireFaultCode::Validation))
+    );
+}
+
+#[test]
+fn commit_conflict_abort_survives_numeric_wire_with_tx_conflict_reason() {
+    let error = crate::tx::CommitError::SsiConflict { key: "k".into() };
+    let info = commit_error_transaction_info(error, 23, 100);
+    assert_eq!(info.status, TransactionStatus::Aborted);
+    assert_eq!(
+        info.abort_reason(),
+        Some(TransactionAbortReason::TxConflict)
+    );
+    assert_eq!(info.abort_code, Some(15));
+    let decoded: TransactionInfo = wire_decode(&wire_encode(&info).unwrap()).unwrap();
+    assert_eq!(
+        decoded.abort_reason(),
+        Some(TransactionAbortReason::TxConflict)
+    );
+    assert_eq!(decoded.abort_code, Some(15));
+}
+
+#[test]
+fn for_each_committed_prefix_abort_names_the_prefix_and_numeric_reason() {
+    let info = TransactionInfo::aborted_reason(24, TransactionAbortReason::TxConflict);
+    let err = transactional_body_outcome_error("loop", &info, Some(2))
+        .expect("aborted outcome must produce an error");
+    assert_eq!(err.code(), Some("transaction_aborted"));
+    match err {
+        BatchError::QueryError { message, .. } => {
+            assert!(message.contains("fault tx_conflict (15)"), "{message}");
+            assert!(message.contains("abort code tx_conflict"), "{message}");
+            assert!(
+                message.contains("2 earlier iteration(s) committed and are not rolled back"),
+                "{message}"
+            );
+        }
+        other => panic!("expected coded query error, got {other:?}"),
+    }
+    let no_prefix = transactional_body_outcome_error("loop", &info, Some(0))
+        .expect("aborted outcome must produce an error");
+    assert_eq!(no_prefix.code(), Some("tx_conflict"));
+    let unknown_prefix = transactional_body_outcome_error("loop", &info, None)
+        .expect("aborted outcome must produce an error");
+    assert_eq!(unknown_prefix.code(), Some("transaction_aborted"));
 }
