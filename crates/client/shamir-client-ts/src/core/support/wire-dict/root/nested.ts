@@ -45,6 +45,7 @@ import { type WireWriter } from '../primitives/writer.js';
 import { type SliceCodec, readFieldValue, readStructPayload, writeBaseValue, writeStructPayload } from './payload.js';
 import { SLICE_ADAPTERS, SLICE_ENUMS, SLICE_EXT_ENUMS, SLICE_NEWTYPES, SLICE_STRUCTS } from '../ids/generated/nested.gen.js';
 import { getAdapter } from '../adapters/index.js';
+import { validateInsertOpRecords } from './insert-record.js';
 import { publishSliceCodec } from '../adapters/slice-codec.js';
 
 interface StructTable {
@@ -266,7 +267,14 @@ export function readSliceValue(reader: StrictReader, type: string, depth: number
     // nested struct is expected is `decode`, a positional array keeps its
     // `positional-struct` class, and a child member's `invalid-shape` is
     // preserved.
-    return readStructPayload(reader, table.fields, SLICE_CODEC, depth - 1, table.deny, type);
+    const value = readStructPayload(reader, table.fields, SLICE_CODEC, depth - 1, table.deny, type);
+    // Rust parity: `InsertOp::deserialize` runs `validate_insert_record` on
+    // every record BIN (`types.rs` line 295), so a non-literal, non-template
+    // record is the serde `custom` error — the `decode` class.
+    if (type === 'InsertOp') {
+      validateInsertOpRecords((value as Record<string, unknown>)['records_idmsgpack']);
+    }
+    return value;
   }
   if (isSliceAdapter(type)) {
     // An adapter-owned member routes through the closed registry; the budget
@@ -354,6 +362,12 @@ export function writeSliceValue(writer: WireWriter, type: string, value: unknown
   if (table !== undefined) {
     if (typeof value !== 'object' || value === null || Array.isArray(value)) {
       throw new TypeError(`${type} requires an object named-form value`);
+    }
+    // Rust parity: `InsertOp::serialize` validates every record BIN before
+    // emitting (`types.rs` lines 525-533), so the write side refuses a
+    // non-literal, non-template record with the same `decode` class.
+    if (type === 'InsertOp') {
+      validateInsertOpRecords((value as Record<string, unknown>)['records_idmsgpack']);
     }
     writeStructPayload(writer, table.fields, value as Record<string, unknown>, SLICE_CODEC, depth - 1);
     return;
