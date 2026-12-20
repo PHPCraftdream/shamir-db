@@ -43,8 +43,11 @@
 //!    status comparison (ids/ordinals/canonical checksums, not raw body
 //!    bytes), refused typed
 //!    `MigrationError::Drift { ordinal: 1, .. }` by `apply_next` BEFORE any
-//!    APPLY send, and refused typed `MigrationError::ChecksumMismatch` through
-//!    `plan` (the server verifies the applied prefix entry by entry),
+//!    APPLY send, and refused through `plan` as the folded migration-frozen
+//!    envelope rejection `MigrationError::Server { code: "table_migrating",
+//!    .. }` (the server verifies the applied prefix entry by entry; the flat
+//!    numeric fault folds every schema-migration refusal onto
+//!    `table_migrating`),
 //! 7. final status reports the journal applied BOTH migrations with exact
 //!    ids/ordinals/checksums and the RELEASED fence generation 4.
 //!
@@ -442,8 +445,10 @@ async fn run_scenario() {
     // Refused typed through the plan too: its request carries the applied
     // prefix for the server to verify entry by entry.
     match client.plan(DB, target, &set_drift).await {
-        Err(MigrationError::ChecksumMismatch { .. }) => {}
-        other => panic!("expected ChecksumMismatch for the drifted set, got {other:?}"),
+        Err(MigrationError::Server { code, .. }) if code.as_str() == "table_migrating" => {}
+        other => panic!(
+            "expected the folded table_migrating server refusal for the drifted set, got {other:?}"
+        ),
     }
 
     // Final honest observation with the two-migration set: BOTH entries

@@ -469,7 +469,7 @@ fn zero_lifetime_rejects_execute_removes_handle_and_frees_session() {
         match execute(&handler, &session, handle, read("items")).await {
             DbResponse::Error { fault } => {
                 let (code, _) = crate::db_handler::db_fault_parts(&fault);
-                assert_eq!(code, "invalid_request")
+                assert_eq!(code, "tx_expired")
             }
             other => panic!("expected expired transaction, got {other:?}"),
         }
@@ -872,7 +872,7 @@ fn wal_retention_exceeded_query_error_passes_through_to_wire_code() {
     match error_response(&e) {
         DbResponse::Error { fault } => {
             let (code, _) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "invalid_request")
+            assert_eq!(code, "wal_retention_exceeded")
         }
         other => panic!("expected wire Error, got {other:?}"),
     }

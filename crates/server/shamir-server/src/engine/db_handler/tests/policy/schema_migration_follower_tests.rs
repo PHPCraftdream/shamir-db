@@ -1,9 +1,11 @@
 //! Follower refusal for application-schema operations (R1c 2b-1, design
 //! §4.5): a `ReadOnly` (follower/read-replica) node refuses EVERY
 //! `BatchOp::ApplicationSchema` arm — including the read-only status arm —
-//! with the stable code `schema_migration_follower_read_only`, before the
-//! generic read-only-replica classification. On a `ReadWrite` node the
-//! status op passes the gate and executes against the engine.
+//! before the generic read-only-replica classification. The flat numeric
+//! fault folds the server's `schema_migration_follower_read_only`
+//! classification onto `WireFaultCode::MigrationFrozen` (label
+//! `table_migrating`). On a `ReadWrite` node the status op passes the gate
+//! and executes against the engine.
 //!
 //! Requests are built exclusively through `shamir-query-builder` (CLAUDE.md).
 
@@ -89,7 +91,7 @@ async fn follower_refuses_application_schema_status_as_stale() {
     match resp {
         DbResponse::Error { fault } => {
             let (code, message) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "invalid_request", "wrong code; message: {message}");
+            assert_eq!(code, "table_migrating", "wrong code; message: {message}");
         }
         other => panic!("follower must refuse status, got: {other:?}"),
     }
@@ -139,7 +141,7 @@ async fn follower_refuses_application_schema_plan_as_stale() {
     match resp {
         DbResponse::Error { fault } => {
             let (code, message) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "invalid_request", "wrong code; message: {message}");
+            assert_eq!(code, "table_migrating", "wrong code; message: {message}");
         }
         other => panic!("follower must refuse plan, got: {other:?}"),
     }
@@ -230,7 +232,7 @@ async fn follower_refuses_application_schema_apply_as_stale() {
     match resp {
         DbResponse::Error { fault } => {
             let (code, message) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "invalid_request", "wrong code; message: {message}");
+            assert_eq!(code, "table_migrating", "wrong code; message: {message}");
         }
         other => panic!("follower must refuse apply, got: {other:?}"),
     }
