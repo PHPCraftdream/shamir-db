@@ -640,9 +640,11 @@ describe('round C4k remainder: the admitted read/DDL structs and cursor roots', 
   it('the create_cursor root round trips its exact golden bytes', () => {
     // The CURRENT shared-JSON row `create-cursor-root` (the v5 scope fence):
     // root map1 {17: {0: query_version 5, 1: "app", 2: smallest ReadQuery,
-    // 3: 50, 4: [["main", bin16 zeros]]}} (cursor_roots_tests.rs
-    // CREATE_CURSOR_NUMERIC; `scopes` is mandatory at v5,
-    // db_message.rs 309-326 + 497-600).
+    // 3: 50, 4: [["main", bin16 zeros]]}} — the same v5 member-4 frame SHAPE
+    // cursor_roots_tests.rs CREATE_CURSOR_NUMERIC pins (with that oracle's
+    // own db "db0" and Inc 00..0f), carrying the shared fixture's db "app"
+    // and all-zero incarnation. `scopes` is mandatory at v5
+    // (db_message.rs 309-326 + 497-600).
     const hex = '811185000501a3617070028200a57573657273018200910001c20332049192a46d61696ec41000000000000000000000000000000000';
     const value = { op: 'create_cursor', query_version: 5, db: 'app',
       query: { from: { repo: 'main', table: 'users' }, select: { items: ['all'], distinct: false },
@@ -683,11 +685,13 @@ describe('round C4k remainder: the admitted read/DDL structs and cursor roots', 
 
   it('the two-entry root map and the nil Record payload are the MultipleEntries / decode classes', () => {
     // cursor_roots_tests.rs cursor_roots_reject_unknown_tag_and_wrong_member_count:
-    // a clean CreateCursor first entry followed by a second {0: nil} entry is
+    // a clean CreateCursor first entry followed by a second entry is
     // MultipleEntries; Record id 27 with a nil payload is Decode.
     // The CURRENT shared-JSON row `reject-create-cursor-two-entry-root`:
     // a clean v5 CreateCursor first entry (with member 4 scopes) followed by
-    // a second {nil: nil} entry is MultipleEntries.
+    // a SECOND ENTRY whose nil KEY is the frame's final byte `c0` (the
+    // exactly-one-entry check fires after skipping it — the value never
+    // arrives) is MultipleEntries.
     const twoEntries = '821185000501a3617070028200a57573657273018200910001c20332049192a46d61696ec4100000000000000000000000000000000000c0';
     expect(() => decodeDbRequest(bytesOfHex(twoEntries)))
       .toThrowError(expect.objectContaining({ kind: 'multiple-entries' }));

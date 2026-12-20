@@ -406,22 +406,25 @@ describe('round C4f item 3: the SelectExpr accept frames', () => {
 });
 
 describe('round C4f item 3: the oracle-pinned SelectExpr reject classes', () => {
-  it('every converted-oracle reject decodes to the cited kind (select_expr_tests.rs lines 247-269)', () => {
+  it('every converted-oracle reject decodes to the cited kind (select_expr_tests.rs 134-188)', () => {
     // Classes are the shared JSON rows (the Rust oracle
     // `select_expr_tests.rs` 134-188: SelectExpr is a hand-written map-only
     // visitor — nil/array/scalar/empty-map/unknown-id/multi-entry are the
     // serde `decode` class; a signed or string KEY is `invalid-identifier`).
+    // Line numbers cite the oracle's assert_error calls verbatim; the
+    // `8163c0` frame is the shared JSON row `reject-select-expr-unknown-variant`
+    // (the oracle probes the same class with variant id 6 at line 147).
     const cases: readonly { hex: string; kind: string; line: number }[] = [
-      { hex: '8163c0', kind: 'decode', line: 146 }, // unknown unsigned variant id 99
-      { hex: '80', kind: 'decode', line: 139 }, // empty map at the enum site
-      { hex: 'c0', kind: 'decode', line: 140 }, // nil at the enum site
-      { hex: '90', kind: 'decode', line: 141 }, // positional array at the enum site
-      { hex: '820481009005c0', kind: 'decode', line: 156 }, // two entries in the enum map
+      { hex: '8163c0', kind: 'decode', line: 147 }, // unknown unsigned variant id at the map-key site
+      { hex: '80', kind: 'decode', line: 138 }, // empty map at the enum site
+      { hex: 'c0', kind: 'decode', line: 139 }, // nil at the enum site
+      { hex: '90', kind: 'decode', line: 140 }, // positional array at the enum site
+      { hex: '00', kind: 'decode', line: 141 }, // bare payload id at the enum site
+      { hex: '820481009005c0', kind: 'decode', line: 153 }, // two entries in the enum map (probes at 153-162)
+      { hex: '81d000c0', kind: 'invalid-identifier', line: 144 }, // signed map key (reject-select-expr-signed-id)
+      { hex: '81a178c0', kind: 'invalid-identifier', line: 145 }, // string key at the id position
       { hex: '81048100c0', kind: 'decode', line: 165 }, // Field path not a numeric id array
-      { hex: '81d000c0', kind: 'invalid-identifier', line: 143 }, // signed map key (reject-select-expr-signed-id)
-      { hex: '81a178c0', kind: 'invalid-identifier', line: 144 }, // string key at the id position
-      { hex: '00', kind: 'decode', line: 147 }, // bare payload id at the enum site
-      { hex: '810482009001c0', kind: 'decode', line: 168 }, // Field unknown member id 1 (deny_unknown_fields)
+      { hex: '810482009001c0', kind: 'decode', line: 167 }, // Field unknown member id 1 (deny_unknown_fields)
     ];
     for (const testCase of cases) {
       try {
@@ -434,7 +437,7 @@ describe('round C4f item 3: the oracle-pinned SelectExpr reject classes', () => 
     }
   });
 
-  it('a positional payload array at the variant site is positional-struct (select_expr_tests.rs lines 265-270)', () => {
+  it('a positional payload array at the variant site is positional-struct (select_expr_tests.rs 168-171)', () => {
     // map(1) {4: fixarray(1) fixarray(0)} — the Field payload as an ARRAY.
     // Recount (4 bytes): 81 04 91 90; second recount: 8 hex digits, even.
     expect(() => readSliceValue(new StrictReader(bytesOfHex('81049190')), 'SelectExpr', DEPTH))

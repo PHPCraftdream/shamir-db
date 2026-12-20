@@ -615,7 +615,11 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
 
   it('set_without_update_discriminates_on_set: the upsert keeps its own variant', async () => {
     const socket = new FakeSocket();
-    const client = buildClient(socket);
+    // FK1-D SS4 (dictionary-execute.ts prepareDictionaryRequest): the
+    // write-slot DVal maps (`SetOp.key`/`value`, `ops/write/operand.rs`
+    // serialize_write_dval) lower their spellings through the delivered
+    // dictionary exactly like INSERT rows, so the fixture seeds it.
+    const client = buildClient(socket, deliveredDictionaries([[1n, 'a']]));
     const pending = client.execute('app', { id: 1, queries: { s: upsert('users', 1, { a: 1 }) } });
     await Promise.resolve();
     const op = decodedOp(sentRequest(socket), '0') as { variant?: unknown };

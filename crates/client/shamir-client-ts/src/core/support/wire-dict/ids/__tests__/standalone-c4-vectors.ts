@@ -150,13 +150,12 @@ export const C4_NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
       materialized: true,
       visibility: null,
     } },
-  // transaction-info-populated (24 bytes): 88 = fixmap(8), 00 07 (tx_id 7),
+  // transaction-info-populated (21 bytes): 88 = fixmap(8), 00 07 (tx_id 7),
   // 01 01 (status aborted = bare id 1), 02 81 00 0a (reason = the flat
   // WireFault map {0: 10}), 03 06 (abort_code 6), 04 81 00 06 (error =
-  // WireFault {0: 6}), 05 05, 06 06, 07 c2. Recount #1:
-  // 1 + 2 + 2 + 4 + 2 + 4 + 2 + 2 + 2 = 21?? FINAL RECOUNT: 1 + 2 + 2 + 4
-  // + 2 + 4 + 2 + 2 + 2 = 21 bytes?? Recount #2 (byte enumeration):
+  // WireFault {0: 6}), 05 05, 06 06, 07 c2. Recount #1 (byte enumeration):
   // 88 00 07 01 01 02 81 00 0a 03 06 04 81 00 06 05 05 06 06 07 c2 = 21
+  // bytes; recount #2 (groups): 1 + 2 + 2 + 4 + 2 + 4 + 2 + 2 + 2 = 21
   // bytes, 42 hex digits, even.
   { name: 'transaction-info-populated', type: 'TransactionInfo', expected: {
       tx_id: 7n,
@@ -169,7 +168,7 @@ export const C4_NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
       materialized: false,
       visibility: null,
     } },
-  // transaction-info-indeterminate (17 bytes): 86 = fixmap(6), 00 08 (tx_id),
+  // transaction-info-indeterminate (15 bytes): 86 = fixmap(6), 00 08 (tx_id),
   // 01 02 (status indeterminate = bare id 2), 04 81 00 0a (error = WireFault
   // {0: 10}), 05 09, 06 0a, 07 c2. Recount #2: 86 00 08 01 02 04 81 00 0a
   // 05 09 06 0a 07 c2 = 15 bytes, 30 hex digits, even.

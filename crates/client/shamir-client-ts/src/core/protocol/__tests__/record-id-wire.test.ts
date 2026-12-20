@@ -79,7 +79,11 @@ describe('RecordId in numeric DB payloads', () => {
   it('round-trips DdlOpStatus.op_id through its numeric DbResponse variant', () => {
     const statusBytes = encodeDbResponse({
       kind: 'ddl_op_status',
-      status: { op_id: OP_ID, kind: { variant: 'other', description: 'x' }, state: 'in_progress' },
+      // `DdlOpKind::Other` is a UNIT variant (read/clause/ddl.rs 89-91;
+      // oracle ddl_op_kind_tests.rs 196: the bare id 0x0a) — the named
+      // form of a unit variant is the bare wire string, never a
+      // discriminated object.
+      status: { op_id: OP_ID, kind: 'other', state: 'in_progress' },
     });
     assertIdIsMsgpackString(statusBytes, OP_ID);
     const status = decodeDbResponse(statusBytes);
@@ -145,7 +149,11 @@ describe('getDdlOpStatus over a fake transport', () => {
 
     socket.pushFrame(numericResponseEnvelope(envelope.requestId, encodeDbResponse({
       kind: 'ddl_op_status',
-      status: { op_id: OP_ID, kind: { variant: 'other', description: 'x' }, state: 'in_progress' },
+      // `DdlOpKind::Other` is a UNIT variant (read/clause/ddl.rs 89-91;
+      // oracle ddl_op_kind_tests.rs 196: the bare id 0x0a) — the named
+      // form of a unit variant is the bare wire string, never a
+      // discriminated object.
+      status: { op_id: OP_ID, kind: 'other', state: 'in_progress' },
     })));
     const status = await pending;
     expect(status).not.toBeNull();
