@@ -965,6 +965,7 @@ impl Drop for Client {
 
 mod call_result;
 mod execute;
+pub(super) mod replication_status_slot;
 mod execute_slot_check;
 #[cfg(test)]
 mod execute_slot_check_tests;
