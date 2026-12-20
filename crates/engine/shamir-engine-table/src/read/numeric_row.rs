@@ -128,17 +128,6 @@ fn single_slot_map(slot: OutputSlot, value: DVal) -> TMap<OutputSlot, DVal> {
     map
 }
 
-/// Build an id-keyed read row from a projected name-keyed `QueryValue`,
-/// keeping the record id in the row carrier (never a write-result row).
-pub(crate) fn keyed_row(
-    fields: &QueryValue,
-    id: RecordId,
-    ctx: &FilterContext<'_>,
-) -> DbResult<QueryRecord> {
-    let dval = query_value_to_dval_ctx(fields, ctx)?;
-    Ok(QueryRecord::Full(dval, Some(id)))
-}
-
 /// Navigate a decoded `DVal` document along a field-id path.
 ///
 /// Only map navigation is supported (an `IdPath` carries field ids, never
