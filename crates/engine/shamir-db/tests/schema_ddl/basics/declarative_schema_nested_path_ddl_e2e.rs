@@ -293,7 +293,7 @@ async fn single_segment_transforms_still_accepted_and_functional() {
     b.scopes([ins_scope.scope.clone()]);
     b.try_insert(
         "ins",
-        insert("users").row(record_doc(&rec)),
+        insert("users").row(record_doc(&rec, ins_scope.resolver.as_ref())),
         ins_scope.resolver.as_ref(),
     )
     .unwrap();

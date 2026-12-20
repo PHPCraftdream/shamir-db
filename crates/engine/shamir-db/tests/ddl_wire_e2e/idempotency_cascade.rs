@@ -198,11 +198,11 @@ async fn create_repo_with_if_not_exists_idempotent() {
     // Second create -> OK
     let resp = shamir.execute("testdb", &req).await.unwrap();
     assert_eq!(
-        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 0),
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
         Some(false)
     );
     assert_eq!(
-        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 2),
         Some(true)
     );
 }

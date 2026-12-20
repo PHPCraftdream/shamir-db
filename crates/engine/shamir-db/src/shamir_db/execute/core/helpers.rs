@@ -446,30 +446,36 @@ pub(super) fn filter_value_to_query_value(
                     _ => return QueryValue::Null,
                 }
             }
-            if reference.steps.is_empty() {
-                // No navigation + Read result: synthesize from the records
-                // array.
-                let arr: Vec<QueryValue> = qr
-                    .records
-                    .iter()
-                    .map(|r| r.as_value().into_owned())
-                    .collect();
-                return QueryValue::List(arr);
+            let steps = &reference.steps;
+            match steps.first() {
+                None => {
+                    let rows: Vec<QueryValue> = qr
+                        .records
+                        .iter()
+                        .map(|record| {
+                            navigate_read_record(record, steps, names).unwrap_or(QueryValue::Null)
+                        })
+                        .collect();
+                    QueryValue::List(rows)
+                }
+                Some(NavStep::Index(i)) => {
+                    let Some(idx) = usize::try_from(*i).ok() else {
+                        return QueryValue::Null;
+                    };
+                    let Some(record) = qr.records.get(idx) else {
+                        return QueryValue::Null;
+                    };
+                    navigate_read_record(record, &steps[1..], names).unwrap_or(QueryValue::Null)
+                }
+                Some(NavStep::All) => QueryValue::List(
+                    qr.records
+                        .iter()
+                        .filter_map(|record| navigate_read_record(record, &steps[1..], names))
+                        .collect(),
+                ),
+                Some(NavStep::Count) => QueryValue::Int(qr.records.len() as i64),
+                Some(_) => QueryValue::Null,
             }
-            // Indexed navigation into records. Only a leading numeric index
-            // selects a record; further field steps need a dictionary scope
-            // (none exists in this record-free resolver), so they stop here.
-            let Some(step) = reference.steps.first() else {
-                return QueryValue::Null;
-            };
-            let idx = match step {
-                NavStep::Index(i) => *i as usize,
-                _ => return QueryValue::Null,
-            };
-            let Some(record) = qr.records.get(idx) else {
-                return QueryValue::Null;
-            };
-            record.as_value().into_owned()
         }
         // $ref / $fn / $expr / $cond / $param — not meaningful as positional
         // params here (no record context to resolve against): collapse to
@@ -493,6 +499,110 @@ pub(super) fn filter_value_to_query_value(
             QueryValue::Null
         }
     }
+}
+
+/// Navigate `$query` steps through one Read `QueryRecord`, rendering the
+/// resulting `DVal` leaf to the string-keyed presentation through `names`.
+fn navigate_read_record(
+    record: &QueryRecord,
+    steps: &[NavStep],
+    names: &dyn Fn(u64) -> Option<String>,
+) -> Option<QueryValue> {
+    match (record, steps.first()) {
+        (_, Some(NavStep::Identity)) => {
+            let id = match record {
+                QueryRecord::Full(_, id)
+                | QueryRecord::Result(_, id)
+                | QueryRecord::Projection(_, id) => *id,
+                QueryRecord::Inserted(row) => row.id,
+                _ => None,
+            }?;
+            let value = QueryValue::Str(id.to_string());
+            if steps.len() == 1 {
+                Some(value)
+            } else {
+                navigate_named_query_value(&value, &steps[1..], names)
+            }
+        }
+        (QueryRecord::Direct(value), _) => navigate_named_query_value(value, steps, names),
+        (QueryRecord::Inserted(row), _) => navigate_named_query_value(&row.fields, steps, names),
+        (QueryRecord::Full(dval, _) | QueryRecord::Result(dval, _), _) => {
+            navigate_dval(dval, steps).map(|dv| dval_to_query_value(&dv, names))
+        }
+        (QueryRecord::Projection(values, _), _) => match steps.first() {
+            Some(NavStep::ProjectedColumn(slot)) => values
+                .get(slot)
+                .and_then(|dval| navigate_dval(dval, &steps[1..]))
+                .map(|dv| dval_to_query_value(&dv, names)),
+            Some(NavStep::Count) => Some(QueryValue::Int(values.len() as i64)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Navigate typed `NavStep`s through a presentation `QueryValue`.
+fn navigate_named_query_value(
+    mut cur: &QueryValue,
+    steps: &[NavStep],
+    names: &dyn Fn(u64) -> Option<String>,
+) -> Option<QueryValue> {
+    for (index, step) in steps.iter().enumerate() {
+        cur = match step {
+            NavStep::Identity | NavStep::ProjectedColumn(_) | NavStep::NestedResult(_) => {
+                return None
+            }
+            NavStep::Count => {
+                let len = match cur {
+                    QueryValue::List(items) => items.len(),
+                    QueryValue::Set(items) => items.len(),
+                    QueryValue::Map(entries) => entries.len(),
+                    QueryValue::Str(text) => text.chars().count(),
+                    QueryValue::Bin(bytes) => bytes.len(),
+                    _ => 0,
+                };
+                return Some(QueryValue::Int(len as i64));
+            }
+            NavStep::Field(id) => {
+                let key = names(id.get())?;
+                match cur {
+                    QueryValue::Map(entries) => entries.get(&key)?,
+                    _ => return None,
+                }
+            }
+            NavStep::Index(i) => {
+                let idx = usize::try_from(*i).ok()?;
+                match cur {
+                    QueryValue::List(items) => items.get(idx)?,
+                    _ => return None,
+                }
+            }
+            NavStep::IndexFromEnd(n) => {
+                let offset = usize::try_from(n.checked_neg()?).ok()?;
+                if offset == 0 {
+                    return None;
+                }
+                match cur {
+                    QueryValue::List(items) => items.get(items.len().checked_sub(offset)?)?,
+                    _ => return None,
+                }
+            }
+            NavStep::All => {
+                let items = match cur {
+                    QueryValue::List(items) => items,
+                    _ => return None,
+                };
+                let tail = &steps[index + 1..];
+                return Some(QueryValue::List(
+                    items
+                        .iter()
+                        .map(|item| navigate_named_query_value(item, tail, names))
+                        .collect::<Option<Vec<_>>>()?,
+                ));
+            }
+        };
+    }
+    Some(cur.clone())
 }
 
 /// Navigate a numeric `DVal` through `$query` reference steps.

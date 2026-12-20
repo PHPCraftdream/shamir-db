@@ -74,7 +74,10 @@ async fn insert_request(db: &ShamirDb, id: u64, record: QueryValue) -> BatchRequ
     b.scopes([scope.scope.clone()]);
     b.try_insert(
         "ins",
-        insert("users").row(crate::record_util::record_doc(&record)),
+        insert("users").row(crate::record_util::record_doc(
+            &record,
+            scope.resolver.as_ref(),
+        )),
         scope.resolver.as_ref(),
     )
     .unwrap();
@@ -332,8 +335,11 @@ async fn native_validator_with_stop_flag() {
 
     let req = insert_request(&db, 4, mpack!({"name": "X"})).await;
     let resp = db.execute("testdb", &req).await;
-    assert!(resp.is_err());
-    assert!(resp.unwrap_err().to_string().contains("blocked"));
+    let err_msg = resp.unwrap_err().to_string();
+    assert!(
+        err_msg.contains("Validator rejected: 6; 6"),
+        "native stop validator must surface both numeric record faults, got: {err_msg}"
+    );
 }
 
 // ========================================================================

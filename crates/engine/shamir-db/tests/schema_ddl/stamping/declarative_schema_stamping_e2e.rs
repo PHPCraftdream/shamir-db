@@ -77,7 +77,7 @@ async fn try_insert_autocommit(db: &ShamirDb, record: QueryValue) -> Result<(), 
     b.scopes([ins_scope.scope.clone()]);
     b.try_insert(
         "ins",
-        insert("events").row(record_doc(&record)),
+        insert("events").row(record_doc(&record, ins_scope.resolver.as_ref())),
         ins_scope.resolver.as_ref(),
     )
     .unwrap();
@@ -96,7 +96,9 @@ async fn try_update_autocommit(
     filter_val: &str,
     set_map: QueryValue,
 ) -> Result<(), String> {
-    let upd_scope = field_scope(db, "testdb", "main", &[filter_key]).await;
+    let mut upd_fields = vec![filter_key];
+    upd_fields.extend(record_field_names(&set_map));
+    let upd_scope = field_scope(db, "testdb", "main", &upd_fields).await;
     let filter =
         eq(upd_scope.resolver.as_ref(), filter_key, filter_val).expect("lower update filter");
     let mut b = Batch::new();
@@ -107,7 +109,7 @@ async fn try_update_autocommit(
         update("events")
             .scoped(upd_scope.resolver.clone())
             .where_(filter)
-            .set(record_doc(&set_map)),
+            .set(record_doc(&set_map, upd_scope.resolver.as_ref())),
     )
     .unwrap();
     db.execute(

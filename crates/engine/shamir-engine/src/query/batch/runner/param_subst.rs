@@ -230,11 +230,19 @@ fn resolve_insert_dval(value: &DVal, ctx: &FilterContext) -> Result<DVal, WriteV
             .collect::<Result<Vec<_>, _>>()
             .map(DVal::Array),
         DVal::Executable(fv) => {
+            if let FilterValue::FnCall { call } = fv {
+                if call.args().iter().any(filter_value_contains_field_ref) {
+                    return Ok(value.clone());
+                }
+            }
             if let FilterValue::Param { slot } = fv {
                 return match ctx.params.get(&slot.0) {
                     Some(v) => query_value_to_dval(v, ctx),
                     None => Err(WriteValueError::UnboundParam(slot.0)),
                 };
+            }
+            if !filter_value_is_marker(fv) {
+                return Ok(value.clone());
             }
             validate_marker_guards(fv, value)?;
             resolve_filter_query(fv, &DUMMY_RECORD, ctx)

@@ -9,13 +9,31 @@ pub use shamir_query_types::read::receipts::{
     DescribeTableReceipt, SchemaGetReceipt, SchemaMutationReceipt, SchemaReceiptDto, TypedReplyDto,
 };
 
+fn collect_record_field_names<'a>(value: &'a QueryValue, out: &mut Vec<&'a str>) {
+    match value {
+        QueryValue::Map(entries) => {
+            for (key, child) in entries {
+                if !out.contains(&key.as_str()) {
+                    out.push(key.as_str());
+                }
+                collect_record_field_names(child, out);
+            }
+        }
+        QueryValue::List(items) => {
+            for item in items {
+                collect_record_field_names(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// The textual field names of a record map (FK1: lowered through the repo
 /// dictionary before insertion).
 pub fn record_field_names(record: &QueryValue) -> Vec<&str> {
-    match record {
-        QueryValue::Map(entries) => entries.iter().map(|(k, _)| k.as_str()).collect(),
-        _ => panic!("insert row payload must be a map"),
-    }
+    let mut out = Vec::new();
+    collect_record_field_names(record, &mut out);
+    out
 }
 
 /// Assert the numeric validation-fault surface (§15): an autocommit

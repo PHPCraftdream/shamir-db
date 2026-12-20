@@ -102,7 +102,7 @@ async fn try_insert_tx(
     b.scopes([ins_scope.scope.clone()]);
     b.try_insert(
         "ins",
-        insert(table).row(record_doc(&record)),
+        insert(table).row(record_doc(&record, ins_scope.resolver.as_ref())),
         ins_scope.resolver.as_ref(),
     )
     .unwrap();
@@ -193,7 +193,7 @@ async fn seed_with_parent_index(db: &ShamirDb) {
     b.scopes([ins_scope.scope.clone()]);
     b.try_insert(
         "ins",
-        insert("departments").row(record_doc(&rec)),
+        insert("departments").row(record_doc(&rec, ins_scope.resolver.as_ref())),
         ins_scope.resolver.as_ref(),
     )
     .unwrap();

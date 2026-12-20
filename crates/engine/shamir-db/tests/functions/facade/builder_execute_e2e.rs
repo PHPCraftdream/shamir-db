@@ -153,8 +153,8 @@ async fn register_native_fn(shamir: &ShamirDb, name: &str, f: Arc<dyn ShamirFunc
     shamir.functions().replace(name, f);
 }
 
-const FUNCTION_GATEWAY_CALL_REFUSAL: &str =
-    "execute: Call operations are not supported through a function database gateway";
+const FUNCTION_GATEWAY_OP_REFUSAL_PREFIX: &str =
+    "execute: operation kind is not allowed through a function database gateway: ";
 
 #[derive(Clone, Copy)]
 enum GatewayRequestShape {
@@ -330,11 +330,11 @@ async fn invoke_native(shamir: &ShamirDb, name: &str) -> Result<BatchResponse, B
         .await
 }
 
-fn assert_function_gateway_call_refused(error: impl std::fmt::Display) {
+fn assert_function_gateway_op_refused(error: impl std::fmt::Display, kind: &str) {
     let message = error.to_string();
     assert!(
-        message.contains(FUNCTION_GATEWAY_CALL_REFUSAL),
-        "expected function gateway Call refusal, got: {message}"
+        message.contains(&format!("{FUNCTION_GATEWAY_OP_REFUSAL_PREFIX}{kind}")),
+        "expected function gateway {kind} refusal, got: {message}"
     );
 }
 
@@ -363,7 +363,7 @@ async fn db_gateway_execute_refuses_bounded_self_call_recursion() {
     let error = invoke_native(&shamir, "gateway_recurse")
         .await
         .expect_err("a function gateway must refuse a nested self-call");
-    assert_function_gateway_call_refused(error);
+    assert_function_gateway_op_refused(error, "Call");
     assert_eq!(invocations.load(Ordering::Relaxed), 1);
 }
 
@@ -395,7 +395,7 @@ async fn db_gateway_execute_refuses_direct_call_without_invoking_target() {
     let error = invoke_native(&shamir, "gateway_direct_caller")
         .await
         .expect_err("a function gateway must refuse a direct Call");
-    assert_function_gateway_call_refused(error);
+    assert_function_gateway_op_refused(error, "Call");
     assert_eq!(caller_invocations.load(Ordering::Relaxed), 1);
     assert_eq!(target_invocations.load(Ordering::Relaxed), 0);
 }
@@ -428,7 +428,7 @@ async fn db_gateway_execute_refuses_call_buried_in_batch_before_write_dispatch()
     let error = invoke_native(&shamir, "gateway_batch_caller")
         .await
         .expect_err("a buried Call must be refused before batch dispatch");
-    assert_function_gateway_call_refused(error);
+    assert_function_gateway_op_refused(error, "Batch");
     assert_eq!(caller_invocations.load(Ordering::Relaxed), 1);
     assert_eq!(target_invocations.load(Ordering::Relaxed), 0);
 
@@ -480,7 +480,7 @@ async fn db_gateway_execute_refuses_call_buried_in_for_each() {
     let error = invoke_native(&shamir, "gateway_foreach_caller")
         .await
         .expect_err("a Call inside ForEach must be refused");
-    assert_function_gateway_call_refused(error);
+    assert_function_gateway_op_refused(error, "ForEach");
     assert_eq!(caller_invocations.load(Ordering::Relaxed), 1);
     assert_eq!(target_invocations.load(Ordering::Relaxed), 0);
 }
@@ -513,7 +513,7 @@ async fn db_gateway_execute_refuses_call_in_transactional_request() {
     let error = invoke_native(&shamir, "gateway_tx_caller")
         .await
         .expect_err("a transactional function gateway request must refuse Call");
-    assert_function_gateway_call_refused(error);
+    assert_function_gateway_op_refused(error, "Call");
     assert_eq!(caller_invocations.load(Ordering::Relaxed), 1);
     assert_eq!(target_invocations.load(Ordering::Relaxed), 0);
 }

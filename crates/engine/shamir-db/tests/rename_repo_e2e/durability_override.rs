@@ -597,7 +597,8 @@ async fn hybrid_repo_accepts_durability_override() {
             .unwrap()
             .durability_policy()
             .wal_commit(),
-        WalCommitTier::Buffered
+        WalCommitTier::Synced,
+        "the configured tier stays synced; only the mem-WAL effective tier is buffered"
     );
 }
 
