@@ -212,9 +212,9 @@ identity запрещает даже первый контакт; отключе
 `crates/engine/shamir-db/src/shamir_db/execute/admin_replication.rs:413-467`,
 `crates/server/shamir-server/src/backup.rs:3-32`.
 
-## API tokens and HTTP login (removed)
+## Session-only authentication
 
-API tokens (`shk1.<id>.<secret>`), the `kind: http` bearer listener, HTTP password login (`/shamir/v1/auth/begin|finish`), token WebSocket routes and the offline `token` CLI are removed; obsolete configuration is rejected at startup. Database REST data routes are removed pending task #2307. Authentication is session-only: SCRAM-PIN v2 over TCP/TCP+TLS, native WSS, local IPC and the browser WSS session endpoint `/shamir/v1/browser`. Old persisted `api_tokens` keyspaces and `server_meta.token_key` rows are ignored silently.
+Authentication is session-only: SCRAM-PIN v2 over TCP/TCP+TLS, native WSS, local IPC and the browser WSS session endpoint `/shamir/v1/browser`. Obsolete token and HTTP-listener configuration is rejected at startup; old persisted `api_tokens` keyspaces and `server_meta.token_key` rows are ignored silently.
 
 ## 2. Конфиг: `.ktav`
 
@@ -1350,7 +1350,7 @@ Audit-лог в audit-line-формате с HMAC-chain (каждая запис
 и при пустом (или отсутствующем) активном файле оставьте новейший архив. Ключ и оба якорных
 хранилища (`audit_checkpoint` и `server_meta`) нельзя редактировать или удалять.
 
-Offline token CLI команды удалены вместе с API-токенами; оставшиеся offline-команды захватывают блокировку `data_dir` и при занятой блокировке отказывают немедленно.
+Оставшиеся offline-команды захватывают блокировку `data_dir` и при занятой блокировке отказывают немедленно.
 
 Покрытие (состояние реализации): durable-записи пишут события аутентификации рукопожатия и возобновления `shamir-sync`; отказы операций отмены `cancel_request`, `cancel_tx` и `cancel_cursor_admin` (исходы `AlreadyCommitting` и `NotCancellable`) и каждая успешная отмена чужой работы (`cancel_tx` и `cancel_cursor_admin`) аудируются по принципу
 «лучшее из возможного»: при заполненной очереди запись может быть пропущена, а в деталях только целевой дескриптор или id и исход. `GetRecord`, отказы создания курсора и получения страницы курсора также записываются как события класса Security: только имена базы, репозитория и таблицы, операция и код исхода; ключи, значения, фильтры и секреты не записываются. Очередь ограничивает один принципал максимум 32 одновременно ожидающими задачами из общей ёмкости 256; отдельный счётчик имени не позволяет чужому потоку занять его долю. Это предел ожидающей нагрузки, не временное окно и не гарантия записи при заполнении очереди. Для отказов чтения действует объединение по принципалу и ключу (operation, db, repo, table, outcome): одинаковый ключ одного принципала использует окно 3 секунды; первая запись попадает в журнал, повторы увеличивают счётчик, а первое событие после окна содержит repeated: n. Разные принципалы независимы. Неудачный приём в audit queue оставляет состояние объединения без изменений. На принципал хранится максимум 64 ключа; LRU-вытеснение позволяет вытесненному ключу повторно записаться до окончания исходного окна. Всего хранится не более 256 принципалов с LRU-вытеснением, поэтому циклы уникальных ключей или принципалов могут повторно создавать записи. Конкуренция за состояние одного принципала не блокирует другие; неудача неблокирующего доступа может направить событие прямо в ограниченную очередь без изменения состояния, а очередь может отклонить его. Успешное чтение не создаёт событий отказа; пакетное чтение пока не покрыто. alter_repo аудируется как успешное событие result=ok, а не как отказ; полное покрытие DDL и ACL-изменений не заявляется.

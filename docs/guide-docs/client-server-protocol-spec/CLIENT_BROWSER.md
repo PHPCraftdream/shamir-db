@@ -248,7 +248,7 @@ await client.logout();
 
 SDK responsibilities: Worker для Argon2id, lifecycle, auto-resume в той же вкладке (ticket в memory), error mapping, zeroize на `beforeunload`.
 
-Браузерный клиент использует только сессионный WSS `/shamir/v1/browser` (SCRAM-PIN v2, `binding_mode = 0x02`). Bearer-токены (`shk1.<id>.<secret>`), token REST и token WebSocket `/shamir/v1/ws/browser` удалены; database REST data routes — pending task #2307. Токен не принимается из URL, cookie, Origin, subprotocol или первого кадра — такого периметра нет. Browser API не предоставляет TLS-настроек Node или пользовательского Origin.
+Браузерный клиент использует только сессионный WSS `/shamir/v1/browser` (SCRAM-PIN v2, `binding_mode = 0x02`); database REST data routes удалены. Browser API не предоставляет TLS-настроек Node или пользовательского Origin.
 
 ---
 
@@ -294,7 +294,7 @@ SDK responsibilities: Worker для Argon2id, lifecycle, auto-resume в той �
 - Resumption: browser→browser ok; browser→native (upgrade) ok; native→browser (downgrade) blocked
 - Audit log content (если admin watches metrics) показывает `transport: "ws"` для browser
 - `beforeunload` zeroize ticket + session_id
-- Сессионный браузерный WSS `/shamir/v1/browser`: несовпадение Origin/Host отклоняется, damaged-кадры и истечение pre-auth окна закрываются типизированно, а bearer/token-WS маршрутов (`/shamir/v1/ws/browser`, `/shamir/v1/ws`, REST bearer) не существует.
+- Сессионный браузерный WSS `/shamir/v1/browser`: несовпадение Origin/Host отклоняется, damaged-кадры и истечение pre-auth окна закрываются типизированно.
 
 ---
 
