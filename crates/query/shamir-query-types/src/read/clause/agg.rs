@@ -180,6 +180,11 @@ impl<'de> Visitor<'de> for AggregateFieldVisitor {
 
 impl<'de> Deserialize<'de> for AggregateField {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        if !is_wire_mode() {
+            return Err(<D::Error as serde::de::Error>::custom(
+                "AggregateField requires numeric wire decoding",
+            ));
+        }
         deserializer.deserialize_any(AggregateFieldVisitor)
     }
 }
