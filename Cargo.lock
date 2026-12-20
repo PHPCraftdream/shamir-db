@@ -4261,6 +4261,7 @@ dependencies = [
  "shamir-private-dir",
  "shamir-proc-tree",
  "shamir-query-builder",
+ "shamir-query-types",
  "shamir-types",
  "shamir-wasm-admission",
  "tempfile",
