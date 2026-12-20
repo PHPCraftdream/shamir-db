@@ -226,16 +226,39 @@ describe('round C4a: exhaustiveness control', () => {
   });
 
   it('every root accept vector is handled — the outside list is empty after the C4m execute admission', () => {
-    const outside = rootAccepts.filter((vector) => !inSlice(vector.type, vector.variant));
-    // Round C4m admits `execute` over the BatchRequest adapter; NO root
-    // accept vector stays outside the slice.
+    // Strict but routed: a root accept vector WITHOUT a variant is HANDLED
+    // when it decodes and re-encodes byte for byte through the root codec;
+    // only a failure (or a variant-carrying vector outside the slice)
+    // counts as outside.
+    const failures: string[] = [];
+    const outside = rootAccepts.filter((vector) => {
+      if (inSlice(vector.type, vector.variant)) {
+        return false;
+      }
+      if (vector.variant !== undefined) {
+        return true;
+      }
+      try {
+        const decoded = decodeOf(vector.type)(bytesOfHex(vector.hex));
+        if (hexOf(encodeOf(vector.type)(decoded)) !== vector.hex) {
+          failures.push(`${vector.name}: re-encoded bytes differ from the vector hex`);
+        }
+      } catch (error) {
+        failures.push(`${vector.name}: ${(error as Error).message}`);
+      }
+      return false;
+    });
     expect(outside.map((vector) => vector.name)).toEqual([]);
-    // The shared fixture carries 58 root accept vectors; the six unit-variant
-    // frames are `entry.unit` in-slice and every payload variant now has a
-    // generated table (C4l adds `batch`/`tx_batch` via the BatchResponse
-    // adapter and `repl` via `DB_RESPONSE_PAYLOAD_ENUMS`; C4m adds
-    // `execute`/`tx_execute` via the BatchRequest adapter), so ALL are handled.
-    expect(rootAccepts.length - outside.length).toBe(58);
+    expect(failures).toEqual([]);
+    // The shared fixture carries 59 root accept vectors (the restored
+    // `dbrequest-execute-frame-a` golden adds the 59th); the six
+    // unit-variant frames are `entry.unit` in-slice and every payload
+    // variant now has a generated table (C4l adds `batch`/`tx_batch` via
+    // the BatchResponse adapter and `repl` via `DB_RESPONSE_PAYLOAD_ENUMS`;
+    // C4m adds `execute`/`tx_execute` via the BatchRequest adapter), and
+    // the no-variant `worked-select-address-city-place-order-slot` carries
+    // the strict round-trip assertion above, so ALL are handled.
+    expect(rootAccepts.length - outside.length).toBe(59);
   });
 
   it('every new root reject vector keeps its named class through the root codec', () => {

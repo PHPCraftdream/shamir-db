@@ -137,8 +137,12 @@ describe('root codec slice: accept vectors', () => {
     // cursor_page, record — each pinned by `cursor_roots_tests.rs`):
     // 54 + 3 = 57, and round C4m admits the `execute` root (the
     // `dbrequest-execute-frame-a` golden over the BatchRequest adapter):
-    // 57 + 1 = 58; every root accept vector is now inside the slice.
-    expect(tested).toBe(58);
+    // 57 + 1 = 58, and the restored `dbrequest-execute-frame-a` golden row
+    // (execute_oracle_tests.rs `frame_a_numeric`, 169 bytes) adds the 59th
+    // in-slice accept; every variant-carrying root accept vector is now
+    // inside the slice (the single no-variant vector is routed through the
+    // strict round-trip assertion in the outside-list test below).
+    expect(tested).toBe(59);
   });
 
   it('the nil form decodes like the bare form and encodes to the BARE bytes', () => {
@@ -195,9 +199,31 @@ describe('root codec slice: accept vectors', () => {
     }
   });
 
-  it('ZERO accept vectors lie outside the slice (the C4m execute admission emptied the outside list)', () => {
-    const outside = rootAccepts.filter((vector) => !inSlice(vector.type, vector.variant));
+  it('ZERO accept vectors lie outside the slice (no-variant vectors must round-trip byte for byte)', () => {
+    // Strict but routed: a root accept vector WITHOUT a variant is HANDLED
+    // when it decodes and re-encodes byte for byte through the root codec;
+    // only a failure (or a variant-carrying vector outside the slice)
+    // counts as outside.
+    const failures: string[] = [];
+    const outside = rootAccepts.filter((vector) => {
+      if (inSlice(vector.type, vector.variant)) {
+        return false;
+      }
+      if (vector.variant !== undefined) {
+        return true;
+      }
+      try {
+        const decoded = decodeOf(vector.type)(bytesOfHex(vector.hex));
+        if (hexOf(encodeOf(vector.type)(decoded)) !== vector.hex) {
+          failures.push(`${vector.name}: re-encoded bytes differ from the vector hex`);
+        }
+      } catch (error) {
+        failures.push(`${vector.name}: ${(error as Error).message}`);
+      }
+      return false;
+    });
     expect(outside.map((vector) => vector.name)).toEqual([]);
+    expect(failures).toEqual([]);
   });
 
   it('a supported UNIT variant followed by a second root entry is multiple-entries, not UnsupportedRootVariant', () => {
