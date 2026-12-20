@@ -6,7 +6,7 @@
 
 use wasm_encoder::{BlockType, Function, Instruction, MemArg, ValType};
 
-use crate::back::emit::module::{EmissionPlan, EmitError};
+use crate::back::emit::core::module::{EmissionPlan, EmitError};
 use crate::back::ir::EqShape;
 
 fn mem32(offset: u32) -> MemArg {

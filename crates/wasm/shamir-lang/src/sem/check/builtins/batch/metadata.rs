@@ -1,8 +1,8 @@
 use crate::front::{ExprId, ExprKind};
 use crate::sem::effects::BuiltinId;
 
-use super::super::super::entry::{Checker, PlanFact, PlanOperation};
-use super::super::super::statement::FunctionFrame;
+use super::super::super::pass::entry::{expr_span, report, Checker, PlanFact, PlanOperation};
+use super::super::super::pass::statement::FunctionFrame;
 
 pub(in crate::sem::check::builtins) fn record_plan_fact(
     c: &mut Checker,
@@ -163,14 +163,14 @@ fn append_legacy(
                 .as_ref()
                 .is_some_and(|value| operations.iter().any(|(old, _)| old == value)))
     {
-        crate::sem::check::entry::report(
+        report(
             c,
             "T010",
             format!(
                 "builtin {} cannot prove unique aliases after a mutation",
                 crate::sem::effects::builtin_name(bid)
             ),
-            crate::sem::check::entry::expr_span(c, expr),
+            expr_span(c, expr),
         );
         return Some(PlanFact::Unknown);
     }

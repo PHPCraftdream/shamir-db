@@ -4,11 +4,11 @@ use crate::sem::effects::BuiltinCategory;
 use crate::sem::tables::CheckedCall;
 use crate::sem::types::{TypeData, TypeId};
 
-use super::super::entry::{
+use super::super::pass::entry::{
     error_type, expr_span, intern_list, intern_optional, primitive_type, report, Checker,
 };
-use super::super::expression::{check_expression, type_name};
-use super::super::statement::FunctionFrame;
+use super::super::pass::expression::{check_expression, type_name};
+use super::super::pass::statement::FunctionFrame;
 
 #[derive(Clone, Debug)]
 enum SigType {

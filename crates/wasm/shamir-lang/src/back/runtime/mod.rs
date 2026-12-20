@@ -1,13 +1,9 @@
-mod alloc;
-mod cell;
 mod codec;
 mod error;
-mod layout;
+mod mem;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use alloc::emit_allocator;
-pub(crate) use cell::{Cell, CellTag};
 pub(crate) use codec::{
     emit_append_byte, emit_check_range, emit_compare_bytes, emit_copy_cells, emit_decode_root,
     emit_encode_root, emit_read_be, emit_read_byte, emit_store_cell, emit_validate_utf8,
@@ -21,5 +17,7 @@ pub(crate) use codec::{
 };
 pub(crate) use error::emit_error_raiser;
 pub use error::RuntimeError;
-pub use layout::RuntimeCaps;
-pub(crate) use layout::{Layout, MAX_ADDRESS, MAX_STATIC_BYTES, PAGE_BYTES, STATIC_START};
+pub(crate) use mem::alloc::emit_allocator;
+pub(crate) use mem::cell::{Cell, CellTag};
+pub use mem::layout::RuntimeCaps;
+pub(crate) use mem::layout::{Layout, MAX_ADDRESS, MAX_STATIC_BYTES, PAGE_BYTES, STATIC_START};

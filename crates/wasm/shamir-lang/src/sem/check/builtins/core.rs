@@ -4,9 +4,11 @@ use crate::sem::effects::{builtin_category, builtin_name, BuiltinCategory, Built
 
 use crate::sem::types::{TypeData, TypeId};
 
-use super::super::entry::{error_type, expr_span, intern_list, primitive_type, report, Checker};
-use super::super::expression::{assignable, check_expression, report_mismatch};
-use super::super::statement::FunctionFrame;
+use super::super::pass::entry::{
+    error_type, expr_span, intern_list, primitive_type, report, Checker,
+};
+use super::super::pass::expression::{assignable, check_expression, report_mismatch};
+use super::super::pass::statement::FunctionFrame;
 use super::batch::{
     check_mutation_call, check_response_affected, check_row_projection, record_plan_fact,
 };

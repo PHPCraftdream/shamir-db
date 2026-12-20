@@ -3,12 +3,12 @@ use crate::front::ExprId;
 use crate::sem::effects::{builtin_name, BuiltinCategory, BuiltinId};
 use crate::sem::types::TypeId;
 
-use super::super::super::entry::{
+use super::super::super::pass::entry::{
     error_type, expr_span, intern_optional, primitive_type, report, Checker, PlanFact,
     PlanOperation,
 };
-use super::super::super::expression::{assignable, check_expression, report_mismatch};
-use super::super::super::statement::FunctionFrame;
+use super::super::super::pass::expression::{assignable, check_expression, report_mismatch};
+use super::super::super::pass::statement::FunctionFrame;
 
 pub(in crate::sem::check::builtins) fn check_response_affected(
     c: &mut Checker,

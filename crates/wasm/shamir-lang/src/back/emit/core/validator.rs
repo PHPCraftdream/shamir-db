@@ -15,7 +15,7 @@
 
 use wasm_encoder::Function;
 
-use crate::back::emit::module::EmitError;
+use super::module::EmitError;
 use crate::back::ir::ParamProjection;
 
 /// Emits the validator `shamir_call` wrapper: first the validator invariants
@@ -25,7 +25,7 @@ use crate::back::ir::ParamProjection;
 /// wrapper, which already implements the envelope scan, optional-parameter
 /// null fill, deep typed projection, result boxing and canonical encode.
 pub(crate) fn emit_validator_wrapper(
-    inputs: crate::back::emit::abi::WrapperInputs,
+    inputs: super::abi::WrapperInputs,
 ) -> Result<Function, EmitError> {
     let expected: [ParamProjection; 2] =
         [ParamProjection::OptionalCell, ParamProjection::OptionalCell];
@@ -39,5 +39,5 @@ pub(crate) fn emit_validator_wrapper(
             "validator wrapper result must project as a cell",
         ));
     }
-    crate::back::emit::abi::emit_scalar_wrapper(inputs)
+    super::abi::emit_scalar_wrapper(inputs)
 }

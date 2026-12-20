@@ -20,7 +20,7 @@ use crate::back::ir::{
     InstKind, IrFunction, IrModule, ParamProjection, RecordField, TypeNode, TypeNodeKind,
 };
 
-use crate::back::emit::module::{static_address, EmitError, MAX_UNROLLED_NAME_BYTES};
+use crate::back::emit::core::module::{static_address, EmitError, MAX_UNROLLED_NAME_BYTES};
 
 /// Design: wire parameter depth <= 30/31 containers; one spare frame.
 pub(crate) const PROJECTION_MAX_DEPTH: u32 = 31;

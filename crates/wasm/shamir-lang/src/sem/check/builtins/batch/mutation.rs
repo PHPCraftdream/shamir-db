@@ -3,9 +3,11 @@ use crate::front::{ExprId, ExprKind};
 use crate::sem::effects::{builtin_name, BuiltinId};
 use crate::sem::types::{TypeData, TypeId};
 
-use super::super::super::entry::{expr_span, report, Checker, PlanFact, PlanOperation};
-use super::super::super::expression::{assignable, check_expression, report_mismatch};
-use super::super::super::statement::FunctionFrame;
+use super::super::super::pass::entry::{
+    expr_span, primitive_type, report, Checker, PlanFact, PlanOperation,
+};
+use super::super::super::pass::expression::{assignable, check_expression, report_mismatch};
+use super::super::super::pass::statement::FunctionFrame;
 
 pub(in crate::sem::check::builtins) fn check_batch_mutation(
     c: &mut Checker,
@@ -26,8 +28,8 @@ pub(in crate::sem::check::builtins) fn check_batch_mutation(
         );
         return c.types.error();
     }
-    let batch = crate::sem::check::entry::primitive_type(c, "batch");
-    let string = crate::sem::check::entry::primitive_type(c, "string");
+    let batch = primitive_type(c, "batch");
+    let string = primitive_type(c, "string");
     let batch_expr = args[0];
     let alias_expr = args[1];
     let table_expr = args[2];

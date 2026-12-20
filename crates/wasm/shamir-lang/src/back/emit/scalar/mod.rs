@@ -9,7 +9,7 @@
 
 use wasm_encoder::{Function, Instruction, MemArg, ValType};
 
-use super::module::{EmissionPlan, EmitContext, EmitError};
+use crate::back::emit::core::module::{EmissionPlan, EmitContext, EmitError};
 use crate::back::ir::inst_result_kind;
 use crate::back::ir::{BlockId, IrFunction, ValueKind};
 

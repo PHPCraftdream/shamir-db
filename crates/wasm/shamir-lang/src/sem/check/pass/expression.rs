@@ -3,14 +3,14 @@ use crate::front::{BinaryOp, ExprId, ExprKind, IntegerSuffix, UnaryOp};
 use crate::sem::tables::{Callee, ResolvedTarget};
 use crate::sem::types::{TypeData, TypeId};
 
-use super::builtins;
+use super::super::builtins;
 use super::entry::{
     error_type, expr_span, intern_list, intern_optional, primitive_type, report, Checker,
 };
 use super::statement::FunctionFrame;
 
 /// Checks one expression against an optional expected type.
-pub(super) fn check_expression(
+pub(in crate::sem::check) fn check_expression(
     c: &mut Checker,
     frame: &mut FunctionFrame,
     expected: Option<TypeId>,
@@ -118,7 +118,7 @@ pub(super) fn check_expression(
 /// Types a variable reference through its resolved slot.
 fn check_identifier(c: &mut Checker, frame: &mut FunctionFrame, id: ExprId, span: Span) -> TypeId {
     let resolved = c.resolved.get(id.0 as usize).copied().flatten();
-    if !super::builtins::check_reference_use(c, frame, id) {
+    if !super::super::builtins::check_reference_use(c, frame, id) {
         return error_type(c);
     }
     match resolved {
@@ -778,7 +778,7 @@ fn check_call(
 }
 
 /// True iff `actual` may flow into `expected`.
-pub(super) fn assignable(c: &Checker, expected: TypeId, actual: TypeId) -> bool {
+pub(in crate::sem::check) fn assignable(c: &Checker, expected: TypeId, actual: TypeId) -> bool {
     if c.types.is_error(expected) || c.types.is_error(actual) {
         return true;
     }
@@ -797,7 +797,7 @@ pub(super) fn assignable(c: &Checker, expected: TypeId, actual: TypeId) -> bool 
 }
 
 /// Reports a type mismatch at `span` with a short usage context.
-pub(super) fn report_mismatch(
+pub(in crate::sem::check) fn report_mismatch(
     c: &mut Checker,
     expected: TypeId,
     actual: TypeId,
@@ -848,7 +848,7 @@ pub(super) fn report_mismatch(
 }
 
 /// Renders one interned type for diagnostics.
-pub(super) fn type_name(c: &Checker, id: TypeId) -> String {
+pub(in crate::sem::check) fn type_name(c: &Checker, id: TypeId) -> String {
     type_name_inner(c, id, 0)
 }
 

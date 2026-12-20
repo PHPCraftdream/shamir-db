@@ -2,7 +2,7 @@ use wasm_encoder::{BlockType, Function, Instruction, ValType};
 
 use thiserror::Error;
 
-use super::layout::LayoutError;
+use super::mem::layout::LayoutError;
 use crate::back::emit::HelperOrderError;
 
 /// Errors raised while assembling the M1 runtime module.

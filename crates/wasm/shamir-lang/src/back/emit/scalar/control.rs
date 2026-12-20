@@ -12,7 +12,7 @@
 
 use wasm_encoder::{BlockType, Function, Instruction};
 
-use crate::back::emit::module::{EmissionPlan, EmitContext, EmitError};
+use crate::back::emit::core::module::{EmissionPlan, EmitContext, EmitError};
 use crate::back::ir::{BlockId, BlockKind, InstId, IrFunction, Terminator};
 
 use super::{check_depth, mem32, mem64, LabelFrame, Task};

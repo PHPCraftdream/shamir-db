@@ -4,10 +4,10 @@ use crate::sem::effects::{BuiltinCategory, BuiltinId};
 use crate::sem::tables::{ReferenceKind, ReferenceMarker, ResolvedTarget};
 use crate::sem::types::{TypeData, TypeId};
 
-use super::super::super::entry::{
+use super::super::super::pass::entry::{
     error_type, expr_span, primitive_type, report, Checker, PlanFact, PlanOperation,
 };
-use super::super::super::statement::FunctionFrame;
+use super::super::super::pass::statement::FunctionFrame;
 
 #[derive(Clone, Debug)]
 pub(in crate::sem::check) struct QueryRefFact {
@@ -102,7 +102,7 @@ pub(in crate::sem::check) fn check_query_ref_field(
             call_span,
         );
         for &arg in args {
-            super::super::super::expression::check_expression(c, frame, None, arg, depth);
+            super::super::super::pass::expression::check_expression(c, frame, None, arg, depth);
         }
         return error_type(c);
     }
@@ -119,14 +119,29 @@ pub(in crate::sem::check) fn check_query_ref_field(
     let batch = primitive_type(c, "batch");
     let string = primitive_type(c, "string");
     let (batch_arg, alias_arg, index_arg, field_arg) = (args[0], args[1], args[2], args[3]);
-    let batch_type =
-        super::super::super::expression::check_expression(c, frame, Some(batch), batch_arg, depth);
-    let alias_type =
-        super::super::super::expression::check_expression(c, frame, Some(string), alias_arg, depth);
+    let batch_type = super::super::super::pass::expression::check_expression(
+        c,
+        frame,
+        Some(batch),
+        batch_arg,
+        depth,
+    );
+    let alias_type = super::super::super::pass::expression::check_expression(
+        c,
+        frame,
+        Some(string),
+        alias_arg,
+        depth,
+    );
     let index_type =
-        super::super::super::expression::check_expression(c, frame, None, index_arg, depth);
-    let field_type =
-        super::super::super::expression::check_expression(c, frame, Some(string), field_arg, depth);
+        super::super::super::pass::expression::check_expression(c, frame, None, index_arg, depth);
+    let field_type = super::super::super::pass::expression::check_expression(
+        c,
+        frame,
+        Some(string),
+        field_arg,
+        depth,
+    );
     let mut bad_type = false;
     for (want, actual, expr) in [
         (batch, batch_type, batch_arg),
