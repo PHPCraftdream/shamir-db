@@ -582,22 +582,38 @@ fn q302_huge_duplicate_map_and_alias_array_terminate_fast() {
     );
 
     // Exactly-at-cap duplicate control: the raw preflight counts WIRE
-    // entries and accepts; the typed decode then collapses duplicates
-    // (documented in decode_caps.rs:49-51), so this is the documented
-    // divergence, not a defect. The typed decode runs under the watchdog.
+    // entries (duplicates included) and accepts the at-cap frame;
+    // OpSlot uniqueness is normative (field-id-wire.md §A), so the typed
+    // decode behind the preflight refuses the duplicates by name instead of
+    // collapsing them.
     let at_cap = dup_queries_wire(CAP);
-    let ok = watched("q302_dup_map_at_cap", &at_cap, |bytes| {
-        crate::wire::preflight::decode_db_request(bytes).map(|_| ())
-    });
-    assert!(
-        ok.is_ok(),
-        "exactly CAP duplicate wire entries pass the preflight: {}",
-        diag("q302_dup_map_at_cap", None, None, &at_cap),
+    let preflight = watched(
+        "q302_dup_map_at_cap",
+        &at_cap,
+        validate_numeric_request_caps,
     );
     assert!(
-        watched("q302_dup_map_at_cap/typed", &at_cap, decode_typed).is_ok(),
-        "typed decode collapses the at-cap duplicates and accepts: {}",
+        preflight.is_ok(),
+        "exactly CAP duplicate wire entries pass the preflight: {preflight:?}: {}",
+        diag("q302_dup_map_at_cap", None, None, &at_cap),
+    );
+    let typed_err = watched("q302_dup_map_at_cap/typed", &at_cap, decode_typed)
+        .expect_err("at-cap duplicate operation slots must not typed-decode");
+    assert!(
+        matches!(&typed_err, RmpError::Syntax(msg) if msg.contains("duplicate operation slot")),
+        "the typed refusal must name the duplicate operation slot, got {typed_err:?}: {}",
         diag("q302_dup_map_at_cap/typed", None, None, &at_cap),
+    );
+    let entrance_err = watched("q302_dup_map_at_cap/request", &at_cap, |bytes| {
+        crate::wire::preflight::decode_db_request(bytes).map(|_| ())
+    })
+    .expect_err("at-cap duplicate operation slots must not decode through the entrance");
+    assert!(
+        entrance_err
+            .to_string()
+            .contains("duplicate operation slot"),
+        "the entrance refusal must name the duplicate operation slot, got {entrance_err:?}: {}",
+        diag("q302_dup_map_at_cap/request", None, None, &at_cap),
     );
 }
 
