@@ -59,7 +59,16 @@ import {
   decodeError, invalidIdentifier, readFieldMap, writeFieldMap, readUnsignedId,
   isUnsignedMarker, isSignedMarker, isArrayMarker, type ReplyField,
 } from './typed-reply-shared.js';
-import { readExportReply, writeExportReply } from './export-receipt-reply.js';
+import {
+  readExportReply, writeExportReply,
+  readListSubscriptionsReply, writeListSubscriptionsReply,
+  readListPublicationsReply, writeListPublicationsReply,
+  readRepoReceiptReply, writeRepoReceiptReply,
+  readAccessTreeReply, writeAccessTreeReply,
+  readFunctionValidatorReply, writeFunctionValidatorReply,
+  readBufferConfigReply, writeBufferConfigReply,
+  readListDirectoryReply, writeListDirectoryReply,
+} from './export-receipt-reply.js';
 import { readChangesSinceReply, writeChangesSinceReply } from './changes-since-reply.js';
 import { readSeedStatusReply, writeSeedStatusReply } from './seed-status-reply.js';
 
@@ -199,10 +208,16 @@ const DESCRIBE_TABLE_FIELDS: readonly ReplyField[] = [
 ];
 
 /** The numeric reply ids of `ReplyTypeId` (typed_reply_id_decode.rs):
- * 0/1/2 export receipts, 3 reserved, 4 changes-since, 5/6/7 schema-migration
- * results, 8 seed-repository status, 13 list-indexes, 18 schema-receipt,
- * 21 dictionary receipt, 25 describe-table. */
-export const TYPED_REPLY_IDS: readonly number[] = [0, 1, 2, 4, 5, 6, 7, 8, 13, 18, 21, 25];
+ * 0/1/2 export receipts, 3 reserved (refused), 4 changes-since, 5/6/7
+ * schema-migration results, 8 seed-repository status, 11 list-subscriptions,
+ * 12 list-publications, 13 list-indexes, 14 reserved (refused), 15 repo
+ * receipt, 16 access tree, 17 function/validator receipt, 18 schema-receipt,
+ * 19 reserved (refused), 20 buffer config, 21 dictionary receipt, 25
+ * describe-table, 26 list directory. Tags 22/23/24 are numeric row tags,
+ * never reply ids. */
+export const TYPED_REPLY_IDS: readonly number[] = [
+  0, 1, 2, 4, 5, 6, 7, 8, 11, 12, 13, 15, 16, 17, 18, 20, 21, 25, 26,
+];
 
 function isTypedReplyId(id: number): boolean {
   return TYPED_REPLY_IDS.includes(id);
@@ -756,14 +771,28 @@ function readTypedReply(reader: StrictReader, id: number | bigint, envelopeCount
       return readChangesSinceReply(reader, depth);
     case 8:
       return readSeedStatusReply(reader, depth);
+    case 11:
+      return readListSubscriptionsReply(reader, depth);
+    case 12:
+      return readListPublicationsReply(reader, depth);
     case 13:
       return readListIndexesReceipt(reader, depth);
+    case 15:
+      return readRepoReceiptReply(reader, depth);
+    case 16:
+      return readAccessTreeReply(reader, depth);
+    case 17:
+      return readFunctionValidatorReply(reader, depth);
     case 18:
       return readSchemaReceipt(reader, depth);
+    case 20:
+      return readBufferConfigReply(reader, depth);
     case 21:
       return readDictionaryReceipt(reader, depth);
     case 25:
       return readFieldMap(reader, DESCRIBE_TABLE_FIELDS, 'describe table receipt', depth);
+    case 26:
+      return readListDirectoryReply(reader, depth);
     default: {
       const fields = TYPED_REPLY_FIELDS[id];
       if (fields === undefined) {
@@ -794,17 +823,38 @@ function writeTypedReply(writer: WireWriter, value: Record<string, unknown>, dep
     case 8:
       writeSeedStatusReply(writer, payload, depth);
       return;
+    case 11:
+      writeListSubscriptionsReply(writer, payload, depth);
+      return;
+    case 12:
+      writeListPublicationsReply(writer, payload, depth);
+      return;
     case 13:
       writeListIndexesReceipt(writer, payload, depth);
       return;
+    case 15:
+      writeRepoReceiptReply(writer, payload, depth);
+      return;
+    case 16:
+      writeAccessTreeReply(writer, payload, depth);
+      return;
+    case 17:
+      writeFunctionValidatorReply(writer, payload, depth);
+      return;
     case 18:
       writeSchemaReceipt(writer, payload, depth);
+      return;
+    case 20:
+      writeBufferConfigReply(writer, payload, depth);
       return;
     case 21:
       writeDictionaryReceipt(writer, payload, depth);
       return;
     case 25:
       writeFieldMap(writer, DESCRIBE_TABLE_FIELDS, payload, depth);
+      return;
+    case 26:
+      writeListDirectoryReply(writer, payload, depth);
       return;
     default: {
       const fields = TYPED_REPLY_FIELDS[id];

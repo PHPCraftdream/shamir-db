@@ -23,7 +23,7 @@
  */
 
 import { WireStrictError } from '../../../primitives/errors.js';
-import type { StrictReader } from '../../../primitives/reader.js';
+import { MAX_SKIP_DEPTH, type StrictReader } from '../../../primitives/reader.js';
 import type { WireWriter } from '../../../primitives/writer.js';
 import { normalizeInt } from '../../../root/common.js';
 // Direct sibling import: the registry imports this module (query-record →
@@ -50,6 +50,9 @@ export interface ReplyField {
    * wire — an absent/null member RE-ENCODES as `c0` instead of being
    * omitted (the changes-since `gap_at`, the seed-status row facts). */
   readonly nilWhenAbsent?: boolean;
+  /** A `Vec` member WITHOUT serde `default`: an absent member is the
+   * missing-field `decode` refusal, never synthesized as the empty vec. */
+  readonly requirePresent?: boolean;
 }
 
 export type ReplyKind =
@@ -77,7 +80,21 @@ export type ReplyKind =
   | 'optU32Skip' // skip-`Option<Option<u32>>`: same omit-on-null rule
   | 'optNilOnly' // present-nil-only `Option` (retention/buffer): a value payload is unsupported
   | 'fieldRuleVec' // `Vec<FieldRuleDto>` via the registered FieldRuleDto adapter
-  | 'optErrorSkip'; // skip-`Option<SchemaMigrationErrorCode>`: absent/nil decode `null`, written omitted; a value is the bare declaration index decoded to the §5.3 wire name
+  | 'optErrorSkip' // skip-`Option<SchemaMigrationErrorCode>`: absent/nil decode `null`, written omitted; a value is the bare declaration index decoded to the §5.3 wire name
+  // ── the frozen map-result service receipts (ids 11/12/15/16/17/20/26) ──
+  | 'u64Big' // an exact u64 as bigint (never narrowed to number)
+  | 'optU64Big' // skip-`Option<u64>`: absent omitted, present nil `null`
+  | 'doubleStr' | 'doubleU32' | 'doubleU64' | 'doubleBool' // Option<Option<T>> (absent omitted, nil `null`)
+  | { readonly doubleEnum: readonly string[] } // Option<Option<tag enum>>
+  | { readonly doubleStruct: readonly ReplyField[] } // Option<Option<struct>>
+  | { readonly doubleVecStruct: readonly ReplyField[] } // Option<Option<Vec<struct>>>
+  | { readonly custom: ReplyCustomCodec }; // a tagged/payload sub-record codec
+
+/** Custom member codec for the tagged service-receipt sub-records. */
+export interface ReplyCustomCodec {
+  readonly read: (reader: StrictReader, what: string, depth: number) => unknown;
+  readonly write: (writer: WireWriter, value: unknown, what: string) => void;
+}
 
 export const CHECKSUM_VALIDATION_NAMES: readonly string[] = [
   'valid', 'missing_body', 'mismatch', 'unknown_version', 'not_checked',
@@ -107,6 +124,46 @@ export function decodeError(message: string): WireStrictError {
 
 export function invalidIdentifier(message: string): WireStrictError {
   return new WireStrictError('invalid-identifier', `QueryRecord: ${message}`);
+}
+
+/** True for the double-`Option` kinds: absent outer `None` is an omitted
+ * key, present nil (`c0`) is explicit `Some(None)` -> `null`, and a value
+ * is `Some(Some(v))` — the Rust DTO named serde form. */
+export function isDoubleOptionKind(kind: ReplyKind): boolean {
+  if (kind === 'doubleStr' || kind === 'doubleU32' || kind === 'doubleU64' || kind === 'doubleBool') {
+    return true;
+  }
+  return typeof kind === 'object'
+    && ('doubleEnum' in kind || 'doubleStruct' in kind || 'doubleVecStruct' in kind);
+}
+
+function isOmittedWhenAbsent(kind: ReplyKind): boolean {
+  return kind === 'optU64Big' || isDoubleOptionKind(kind);
+}
+
+/** Rust `StrictU8` in a value position: an unsigned marker fitting `u8`.
+ * Signed and text/bin markers are `invalid-identifier`, bool/float/nil are
+ * `invalid-shape`, and any other marker (an array or map) is `decode`. */
+export function readStrictU8(reader: StrictReader, what: string): number {
+  const marker = reader.peekByte();
+  if (marker === undefined) throw decodeError('MessagePack input ended early');
+  if (isUnsignedMarker(marker)) {
+    const raw = reader.readU64();
+    if (raw > 0xffn) throw decodeError(`${what}: unsigned marker out of u8 range`);
+    return Number(raw);
+  }
+  if (isSignedMarker(marker)
+    || ((marker >= 0xa0 && marker <= 0xbf) || marker === 0xd9 || marker === 0xda || marker === 0xdb)
+    || marker === 0xc4 || marker === 0xc5 || marker === 0xc6) {
+    reader.skipValue(MAX_SKIP_DEPTH, what);
+    throw invalidIdentifier(`${what} must be an unsigned integer marker`);
+  }
+  if (marker === 0xc0 || marker === 0xc2 || marker === 0xc3 || marker === 0xca || marker === 0xcb) {
+    reader.skipValue(MAX_SKIP_DEPTH, what);
+    throw new WireStrictError('invalid-shape', `QueryRecord: ${what} is not an unsigned integer marker`);
+  }
+  reader.skipValue(MAX_SKIP_DEPTH, what);
+  throw decodeError(`${what} must be an unsigned integer marker`);
 }
 
 /** True when the marker is an unsigned MessagePack integer (0x00-0x7f,
@@ -291,6 +348,22 @@ export function readMember(reader: StrictReader, field: ReplyField, depth: numbe
     case 'u16': return readBoundedInt(reader, 0xffffn, field.wire);
     case 'u32': return readBoundedInt(reader, 0xffff_ffffn, field.wire);
     case 'u64': return readBoundedInt(reader, 0xffff_ffff_ffff_ffffn, field.wire);
+    case 'u64Big': return reader.readU64();
+    case 'optU64Big':
+      if (readPresentNil(reader)) return null;
+      return reader.readU64();
+    case 'doubleStr':
+      if (readPresentNil(reader)) return null;
+      return reader.readStr();
+    case 'doubleU32':
+      if (readPresentNil(reader)) return null;
+      return readBoundedInt(reader, 0xffff_ffffn, field.wire);
+    case 'doubleU64':
+      if (readPresentNil(reader)) return null;
+      return reader.readU64();
+    case 'doubleBool':
+      if (readPresentNil(reader)) return null;
+      return reader.readBool();
     case 'u64Wire': return readU64Wire(reader, field.wire);
     case 'optU64':
       if (readPresentNil(reader)) return null;
@@ -369,6 +442,26 @@ export function readMember(reader: StrictReader, field: ReplyField, depth: numbe
         if (readPresentNil(reader)) return null;
         return readFieldMap(reader, field.kind.optionalStruct, field.wire, depth);
       }
+      if ('doubleEnum' in field.kind) {
+        if (readPresentNil(reader)) return null;
+        return bareIndex(field.kind.doubleEnum, reader.readU64(), field.wire);
+      }
+      if ('doubleStruct' in field.kind) {
+        if (readPresentNil(reader)) return null;
+        return readFieldMap(reader, field.kind.doubleStruct, field.wire, depth);
+      }
+      if ('doubleVecStruct' in field.kind) {
+        if (readPresentNil(reader)) return null;
+        const count = reader.readArrayHeader();
+        const items: unknown[] = [];
+        for (let i = 0; i < count; i += 1) {
+          items.push(readFieldMap(reader, field.kind.doubleVecStruct, `${field.wire}[${i}]`, depth));
+        }
+        return items;
+      }
+      if ('custom' in field.kind) {
+        return field.kind.custom.read(reader, field.wire, depth);
+      }
       if ('struct' in field.kind) return readFieldMap(reader, field.kind.struct, field.wire, depth);
       const count = reader.readArrayHeader();
       const items: unknown[] = [];
@@ -409,12 +502,17 @@ export function readFieldMap(reader: StrictReader, fields: readonly ReplyField[]
   const out: Record<string, unknown> = {};
   for (const field of fields) {
     if (!seen.has(field.index)) {
+      // Double-`Option` members (and the single skip-`Option<u64>`) omit
+      // the key when the outer option is `None`: the Rust named form.
+      if (isOmittedWhenAbsent(field.kind)) continue;
       if (field.req) {
         // `Vec` members with `skip_serializing_if = Vec::is_empty` decode an
         // absent member as the empty vec; true `Option`s as `null`.
         if (
-          (typeof field.kind === 'object' && 'vec' in field.kind) ||
-          (field.skipEmpty === true && typeof field.kind === 'string' && field.kind.endsWith('Vec'))
+          field.requirePresent !== true && (
+            (typeof field.kind === 'object' && 'vec' in field.kind) ||
+            (field.skipEmpty === true && typeof field.kind === 'string' && field.kind.endsWith('Vec'))
+          )
         ) {
           out[field.wire] = [];
         } else {
@@ -440,8 +538,22 @@ function requireNumberOrBigint(raw: unknown, wire: string): number | bigint {
 /** Write one member value by kind (the exact inverse of `readMember`). */
 export function writeMember(writer: WireWriter, field: ReplyField, raw: unknown, depth: number): void {
   switch (field.kind) {
-    case 'u16': case 'u32': case 'u64': case 'u64Wire':
+    case 'u16': case 'u32': case 'u64': case 'u64Wire': case 'u64Big': case 'optU64Big':
       writer.writeUnsigned(requireNumberOrBigint(raw, field.wire));
+      return;
+    case 'doubleStr':
+      if (raw === null || raw === undefined) { writer.writeNil(); return; }
+      if (typeof raw !== 'string') throw new TypeError(`QueryRecord member "${field.wire}" requires a string`);
+      writer.writeStr(raw);
+      return;
+    case 'doubleU32': case 'doubleU64':
+      if (raw === null || raw === undefined) { writer.writeNil(); return; }
+      writer.writeUnsigned(requireNumberOrBigint(raw, field.wire));
+      return;
+    case 'doubleBool':
+      if (raw === null || raw === undefined) { writer.writeNil(); return; }
+      if (typeof raw !== 'boolean') throw new TypeError(`QueryRecord member "${field.wire}" requires a boolean`);
+      writer.writeBool(raw);
       return;
     case 'optU64':
       if (raw === null || raw === undefined) {
@@ -593,6 +705,29 @@ export function writeMember(writer: WireWriter, field: ReplyField, raw: unknown,
         }
         return writeFieldMap(writer, field.kind.optionalStruct, raw, depth);
       }
+      if ('doubleEnum' in field.kind) {
+        if (raw === null || raw === undefined) { writer.writeNil(); return; }
+        if (typeof raw !== 'string') throw new TypeError(`QueryRecord member "${field.wire}" requires one of ${field.kind.doubleEnum.join(', ')}`);
+        const index = field.kind.doubleEnum.indexOf(raw);
+        if (index < 0) throw new TypeError(`QueryRecord member "${field.wire}" requires one of ${field.kind.doubleEnum.join(', ')}`);
+        writer.writeUnsigned(index);
+        return;
+      }
+      if ('doubleStruct' in field.kind) {
+        if (raw === null || raw === undefined) { writer.writeNil(); return; }
+        return writeFieldMap(writer, field.kind.doubleStruct, raw, depth);
+      }
+      if ('doubleVecStruct' in field.kind) {
+        if (raw === null || raw === undefined) { writer.writeNil(); return; }
+        if (!Array.isArray(raw)) throw new TypeError(`QueryRecord member "${field.wire}" requires an array`);
+        writer.writeArrayHeader(raw.length);
+        for (const item of raw) writeFieldMap(writer, field.kind.doubleVecStruct, item, depth);
+        return;
+      }
+      if ('custom' in field.kind) {
+        field.kind.custom.write(writer, raw, field.wire);
+        return;
+      }
       if ('struct' in field.kind) return writeFieldMap(writer, field.kind.struct, raw, depth);
       if (!Array.isArray(raw)) throw new TypeError(`QueryRecord member "${field.wire}" requires an array`);
       writer.writeArrayHeader(raw.length);
@@ -616,6 +751,13 @@ export function writeFieldMap(writer: WireWriter, fields: readonly ReplyField[],
   for (const field of fields) {
     const present = field.wire in record;
     const raw = record[field.wire];
+    if (isDoubleOptionKind(field.kind)) {
+      // Outer `None` (absent/undefined) omits the member; explicit `null`
+      // is `Some(None)` and writes the present-nil `c0`.
+      if (!present || raw === undefined) continue;
+      entries.push({ field, raw });
+      continue;
+    }
     const isVec = (typeof field.kind === 'object' && 'vec' in field.kind) ||
       (field.skipEmpty === true && typeof field.kind === 'string' && field.kind.endsWith('Vec'));
     if (!present || raw === null || raw === undefined) {
