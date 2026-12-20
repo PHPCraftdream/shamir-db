@@ -26,6 +26,7 @@ import { WireStrictError } from '../../../primitives/errors.js';
 import { MAX_SKIP_DEPTH, type StrictReader } from '../../../primitives/reader.js';
 import type { WireWriter } from '../../../primitives/writer.js';
 import { normalizeInt } from '../../../root/common.js';
+import { sliceCodec } from '../../slice-codec.js';
 // Direct sibling import: the registry imports this module (query-record →
 // typed-reply-shared), so a registry import here is a load-time cycle that
 // leaves QUERY_RECORD_ADAPTER undefined; the FieldRuleDto chain reaches no
@@ -88,7 +89,8 @@ export type ReplyKind =
   | { readonly doubleEnum: readonly string[] } // Option<Option<tag enum>>
   | { readonly doubleStruct: readonly ReplyField[] } // Option<Option<struct>>
   | { readonly doubleVecStruct: readonly ReplyField[] } // Option<Option<Vec<struct>>>
-  | { readonly custom: ReplyCustomCodec }; // a tagged/payload sub-record codec
+  | { readonly custom: ReplyCustomCodec } // a tagged/payload sub-record codec
+  | { readonly slice: string }; // a nested slice type (ResourceRef) via the published codec
 
 /** Custom member codec for the tagged service-receipt sub-records. */
 export interface ReplyCustomCodec {
@@ -462,6 +464,7 @@ export function readMember(reader: StrictReader, field: ReplyField, depth: numbe
       if ('custom' in field.kind) {
         return field.kind.custom.read(reader, field.wire, depth);
       }
+      if ('slice' in field.kind) return sliceCodec().read(reader, field.kind.slice, depth);
       if ('struct' in field.kind) return readFieldMap(reader, field.kind.struct, field.wire, depth);
       const count = reader.readArrayHeader();
       const items: unknown[] = [];
@@ -728,6 +731,7 @@ export function writeMember(writer: WireWriter, field: ReplyField, raw: unknown,
         field.kind.custom.write(writer, raw, field.wire);
         return;
       }
+      if ('slice' in field.kind) { sliceCodec().write(writer, field.kind.slice, raw, depth); return; }
       if ('struct' in field.kind) return writeFieldMap(writer, field.kind.struct, raw, depth);
       if (!Array.isArray(raw)) throw new TypeError(`QueryRecord member "${field.wire}" requires an array`);
       writer.writeArrayHeader(raw.length);

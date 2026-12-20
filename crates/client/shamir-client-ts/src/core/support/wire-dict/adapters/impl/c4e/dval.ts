@@ -11,10 +11,12 @@
  */
 
 import { WireStrictError } from '../../../primitives/errors.js';
-import { MAX_SKIP_DEPTH, type StrictReader } from '../../../primitives/reader.js';
+import { MAX_SKIP_DEPTH, SLICE_DEPTH_BUDGET, type StrictReader } from '../../../primitives/reader.js';
 import { type WireWriter } from '../../../primitives/writer.js';
 import { normalizeInt } from '../../../root/common.js';
 import { OperandExt } from '../c4j/query-value.js';
+import { sliceCodec } from '../../slice-codec.js';
+import type { WireDictAdapter } from '../../adapter.js';
 
 /** Local decode refusal; never returns so marker narrowing holds. */
 function decodeError(message: string): never {
@@ -196,3 +198,235 @@ export function fieldIdToKey(id: bigint): Uint8Array {
   }
   return bytes;
 }
+
+// ── the general `DVal` codec (the `DVal` adapter) ───────────────────────────
+//
+// Rust `ops/write/operand.rs` `Deserialize for DVal` (decode_dval) accepts
+// both extension tags: tag 1 (executable `FilterValue` payload that must be
+// a valid top-level write operand) and tag 2 (canonical `(u64, FieldId)`
+// tuple). Map keys are canonical `K(F)` BINs with no duplicate field ids;
+// nesting is bounded at DVAL_MAX_DECODE_DEPTH.
+
+const OPERAND_EXTENSION_TAG = 1;
+const REFLECTIVE_KEY_EXTENSION_TAG = 2;
+const DVAL_TOP_LEVEL_OPERANDS: ReadonlySet<string> = new Set(['QueryRef', 'FnCall', 'Expr', 'Cond', 'Param']);
+
+function isRecordValue(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) && !(value instanceof Uint8Array);
+}
+
+/** Rust `valid_write_operand` (ops/write/operand.rs 330-370). */
+function validWriteOperand(value: unknown, allowRef: boolean, depth: number): boolean {
+  if (depth > DVAL_MAX_DECODE_DEPTH) return false;
+  if (!isRecordValue(value) || typeof value['variant'] !== 'string') return false;
+  switch (value['variant']) {
+    case 'FieldRef':
+      return allowRef;
+    case 'Reactive':
+      return false;
+    case 'FnCall': {
+      const call = value['call'];
+      if (typeof call === 'string') return true;
+      return isRecordValue(call) && Array.isArray(call['args'])
+        && (call['args'] as unknown[]).every((arg) => validWriteOperand(arg, true, depth + 1));
+    }
+    case 'Array':
+      return Array.isArray(value['value'])
+        && (value['value'] as unknown[]).every((item) => validWriteOperand(item, false, depth + 1));
+    case 'Expr': {
+      const expr = value['expr'];
+      return isRecordValue(expr) && Array.isArray(expr['args'])
+        && (expr['args'] as unknown[]).every((arg) => validWriteOperand(arg, false, depth + 1));
+    }
+    case 'Cond': {
+      const cond = value['cond'];
+      return isRecordValue(cond)
+        && validWriteOperand(cond['then'], false, depth + 1)
+        && validWriteOperand(cond['else'], false, depth + 1);
+    }
+    case 'Null': case 'Bool': case 'Int': case 'Float': case 'Binary': case 'String':
+    case 'QueryRef': case 'Param': case 'LiteralKey': case 'Navigation': case 'LiteralDocument':
+      return true;
+    default:
+      return false;
+  }
+}
+
+function validTopLevelOperand(value: unknown): boolean {
+  return isRecordValue(value) && typeof value['variant'] === 'string'
+    && DVAL_TOP_LEVEL_OPERANDS.has(value['variant'])
+    && validWriteOperand(value, false, 0);
+}
+
+/** Decode one executable EXT payload through the published `FilterValue` codec. */
+function decodeExecutablePayload(data: Uint8Array, what: string): void {
+  const inner = new StrictReader(data);
+  let operand: unknown;
+  try {
+    operand = sliceCodec().read(inner, 'FilterValue', SLICE_DEPTH_BUDGET);
+    inner.finish();
+  } catch (error) {
+    if (error instanceof WireStrictError) {
+      decodeError(`${what}: operand payload is invalid (${error.message})`);
+    }
+    throw error;
+  }
+  if (!validTopLevelOperand(operand)) {
+    decodeError(`${what}: operand node is not valid in this write-slot context`);
+  }
+}
+
+/** Rust `ReflectiveKey` decode: a canonical `(u64, FieldId)` tuple. */
+function decodeReflectivePayload(data: Uint8Array, what: string): void {
+  const inner = new StrictReader(data);
+  const count = inner.readArrayHeader();
+  if (count !== 2) decodeError(`${what}: reflective key payload must be a [scope, field] pair`);
+  const scope = inner.readU64();
+  const field = inner.readU64();
+  inner.finish();
+  if (field === 0n) decodeError(`${what}: reflective key field id must be nonzero`);
+  const canonical = new WireWriter();
+  canonical.writeArrayHeader(2);
+  canonical.writeUnsigned(scope);
+  canonical.writeUnsigned(field);
+  const bytes = canonical.finish();
+  if (bytes.length !== data.length || bytes.some((byte, i) => byte !== data[i])) {
+    decodeError(`${what}: reflective key payload is not canonically encoded`);
+  }
+}
+
+/** Decode one general `DVal` value (Rust `DVal::deserialize`). */
+export function readGeneralDVal(reader: StrictReader, what: string, depth = 0): unknown {
+  if (depth > DVAL_MAX_DECODE_DEPTH) decodeError(`${what}: nesting exceeds maximum decode depth`);
+  const marker = reader.peekByte();
+  if (marker === undefined) decodeError(`${what}: MessagePack input ended early`);
+  if (marker === 0xc0) {
+    reader.readNil();
+    return null;
+  }
+  if (marker === 0xc2 || marker === 0xc3) return reader.readBool();
+  if (marker <= 0x7f || marker >= 0xe0 || marker === 0xcc || marker === 0xcd || marker === 0xce || marker === 0xcf || marker === 0xd0 || marker === 0xd1 || marker === 0xd2 || marker === 0xd3) {
+    return normalizeInt(reader.readI64());
+  }
+  if (marker === 0xca) return { f64: reader.readF32() };
+  if (marker === 0xcb) return { f64: reader.readF64() };
+  if (marker === 0xc4 || marker === 0xc5 || marker === 0xc6) return reader.readBin();
+  if (marker >= 0xa0 && marker <= 0xbf || marker === 0xd9 || marker === 0xda || marker === 0xdb) return reader.readStr();
+  if (marker >= 0x90 && marker <= 0x9f || marker === 0xdc || marker === 0xdd) {
+    const count = reader.readArrayHeader();
+    const items: unknown[] = [];
+    for (let i = 0; i < count; i += 1) items.push(readGeneralDVal(reader, what, depth + 1));
+    return items;
+  }
+  if (isMapMarkerByte(marker)) {
+    const count = reader.readMapHeader();
+    const entries: { key: bigint; value: unknown }[] = [];
+    const seen = new Set<bigint>();
+    for (let i = 0; i < count; i += 1) {
+      const keyMarker = reader.peekByte();
+      if (keyMarker === undefined || !(keyMarker === 0xc4 || keyMarker === 0xc5 || keyMarker === 0xc6)) {
+        decodeError(`${what}: document field key is not a BIN value`);
+      }
+      const id = fieldKeyToId(reader.readBin(), what);
+      if (seen.has(id)) decodeError(`${what}: duplicate document field id`);
+      seen.add(id);
+      entries.push({ key: id, value: readGeneralDVal(reader, what, depth + 1) });
+    }
+    return { entries };
+  }
+  if ((marker >= 0xd4 && marker <= 0xd8) || marker === 0xc7 || marker === 0xc8 || marker === 0xc9) {
+    let ext: { extType: number; data: Uint8Array };
+    try {
+      ext = reader.readExt(new Set([OPERAND_EXTENSION_TAG, REFLECTIVE_KEY_EXTENSION_TAG]));
+    } catch (error) {
+      if (error instanceof WireStrictError && error.kind === 'invalid-shape') {
+        decodeError(`${what}: unexpected DVal extension tag`);
+      }
+      throw error;
+    }
+    if (ext.extType === OPERAND_EXTENSION_TAG) {
+      decodeExecutablePayload(ext.data, what);
+      return { extType: 1, data: ext.data };
+    }
+    decodeReflectivePayload(ext.data, what);
+    return { extType: 2, data: ext.data };
+  }
+  decodeError(`${what}: unsupported MessagePack marker in a DVal value`);
+}
+
+/** Encode one general `DVal` value (Rust `DValRef::serialize`). */
+export function writeGeneralDVal(writer: WireWriter, value: unknown, what: string): void {
+  if (value === null || value === undefined) {
+    writer.writeNil();
+    return;
+  }
+  if (typeof value === 'boolean') {
+    writer.writeBool(value);
+    return;
+  }
+  if (typeof value === 'number' || typeof value === 'bigint') {
+    writer.writeSigned(typeof value === 'number' ? BigInt(value) : value);
+    return;
+  }
+  if (isRecordValue(value) && 'f64' in value) {
+    writer.writeF64(value['f64'] as number);
+    return;
+  }
+  if (value instanceof Uint8Array) {
+    writer.writeBin(value);
+    return;
+  }
+  if (typeof value === 'string') {
+    writer.writeStr(value);
+    return;
+  }
+  if (Array.isArray(value)) {
+    writer.writeArrayHeader(value.length);
+    for (const item of value) writeGeneralDVal(writer, item, what);
+    return;
+  }
+  if (isRecordValue(value) && typeof value['extType'] === 'number' && value['data'] instanceof Uint8Array) {
+    const tag = value['extType'];
+    const data = value['data'] as Uint8Array;
+    if (tag === OPERAND_EXTENSION_TAG) {
+      decodeExecutablePayload(data, what);
+    } else if (tag === REFLECTIVE_KEY_EXTENSION_TAG) {
+      decodeReflectivePayload(data, what);
+    } else {
+      throw new TypeError(`${what}: unexpected DVal extension tag ${tag}`);
+    }
+    writer.writeExt(tag, data);
+    return;
+  }
+  if (isRecordValue(value) && Array.isArray(value['entries'])) {
+    const entries = value['entries'] as { key: unknown; value: unknown }[];
+    const seen = new Set<bigint>();
+    writer.writeMapHeader(entries.length);
+    for (const entry of entries) {
+      const id = typeof entry.key === 'bigint'
+        ? entry.key
+        : typeof entry.key === 'number' && Number.isSafeInteger(entry.key) ? BigInt(entry.key) : 0n;
+      if (id <= 0n) throw new TypeError(`${what}: document map keys must be nonzero field ids`);
+      if (seen.has(id)) decodeError(`${what}: duplicate document field id`);
+      seen.add(id);
+      writer.writeBin(fieldIdToKey(id));
+      writeGeneralDVal(writer, entry.value, what);
+    }
+    return;
+  }
+  throw new TypeError(`${what}: DVal carries an unsupported value`);
+}
+
+export const DVAL_ADAPTER: WireDictAdapter = {
+  typeName: 'DVal',
+
+  read(reader: StrictReader, budget: number): unknown {
+    if (budget <= 0) decodeError('nested slice depth budget exceeded');
+    return readGeneralDVal(reader, 'DVal');
+  },
+
+  write(writer: WireWriter, value: unknown, budget: number): void {
+    if (budget <= 0) decodeError('nested slice depth budget exceeded');
+    writeGeneralDVal(writer, value, 'DVal');
+  },
+};

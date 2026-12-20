@@ -121,7 +121,7 @@ const ADAPTER_OWNED = SLICE_ADAPTERS as unknown as Readonly<Record<string, unkno
 const TERMINAL_TAGS: ReadonlySet<string> = new Set([
   'u8', 'u16', 'u32', 'u64', 'i8', 'i16', 'i32', 'i64', 'f64',
   'bool', 'string', 'bytes', 'string-array', 'byte-array',
-  'record-id-base58', 'u64-string', 'bin16',
+  'record-id-base58', 'u64-string', 'bin16', 'u64-array',
 ]);
 
 const INTEGER_TAGS: ReadonlySet<string> = new Set([
@@ -190,7 +190,7 @@ export const ADAPTER_PASSTHROUGH: ReadonlySet<string> = new Set([
   'InsertedRecord', 'QueryRecord', 'FieldRuleDto',
   'SchemaMigrationSubmission', 'SchemaMigrationMetadata',
   'SchemaMigrationFunctionDependencies', 'SchemaMigrationOp', 'SchemaMigrationAdminOp', 'RecordId',
-  'ByteBuf', 'BatchResponse',
+  'ByteBuf', 'BatchResponse', 'WireFault',
 ]);
 
 /** The generated struct table of one type, or `undefined`. */
@@ -255,6 +255,11 @@ export function checkTerminal(type: string, value: unknown, label: string): unkn
     case 'string-array':
       if (!Array.isArray(value) || value.some((item) => typeof item !== 'string')) {
         shapeError(`${label}: string-array member requires an array of strings`);
+      }
+      return value;
+    case 'u64-array':
+      if (!Array.isArray(value) || value.some((item) => typeof item === 'number' ? !Number.isInteger(item) : typeof item !== 'bigint')) {
+        shapeError(`${label}: u64-array member requires an array of unsigned field-id integers`);
       }
       return value;
     case 'byte-array':

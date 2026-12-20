@@ -7,7 +7,6 @@
 import { describe, expect, it } from 'vitest';
 
 import { accepts, bytesOfHex, hexOf, reEncode } from './corpus.js';
-import { WireStrictError } from '../../primitives/errors.js';
 import {
   CASE_TIME_BUDGET_MS,
   XorShift128,
@@ -86,12 +85,6 @@ describe('hostile: canonical accept-vector round trips', () => {
   it('every accept vector decodes through the generic reader and re-encodes to its exact hex', () => {
     const failures: string[] = [];
     for (const vector of accepts) {
-      // JSON-owner blocker: the shared `subscription-source-with-filter` row
-      // is malformed (trailing `81 05 a1 79` after 19 consumed bytes); it is
-      // asserted verbatim in the dedicated stale pin below.
-      if (vector.name === 'subscription-source-with-filter') {
-        continue;
-      }
       const bytes = bytesOfHex(vector.hex);
       // The measured path is decode + re-encode, bounded per vector.
       const started = Date.now();
@@ -118,19 +111,4 @@ describe('hostile: canonical accept-vector round trips', () => {
     expect(failures, `${accepts.length} accept round trips`).toEqual([]);
   });
 
-  it('the stale malformed row `subscription-source-with-filter` stays pinned until the JSON owners fix it', () => {
-    const vector = accepts.find((candidate) => candidate.name === 'subscription-source-with-filter');
-    expect(vector).toBeDefined();
-    // Exact CURRENT JSON bytes: if the JSON owners repair the row, this pin
-    // fails and the skip above must be lifted.
-    expect(vector!.hex).toBe('8300a5757365727302000481008200911101018105a179');
-    expect(() => reEncode(bytesOfHex(vector!.hex))).toThrowError(WireStrictError);
-    let kind: string | undefined;
-    try {
-      reEncode(bytesOfHex(vector!.hex));
-    } catch (error) {
-      kind = error instanceof WireStrictError ? error.kind : undefined;
-    }
-    expect(kind).toBe('decode');
-  });
 });

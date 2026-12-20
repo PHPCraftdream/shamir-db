@@ -129,22 +129,6 @@ const ERROR_KINDS: readonly WireStrictErrorKind[] = [
 const accepts = vectors.filter((vector) => vector.kind === 'accept');
 const rejects = vectors.filter((vector) => vector.kind === 'reject');
 
-/**
- * JSON-owner blocker pin: the shared row `subscription-source-with-filter`
- * is malformed (23 bytes; the generic reader consumes 19 and leaves the
- * trailing `81 05 a1 79`; the Rust oracle SOURCE_WITH_FILTER has one fewer
- * `01`). It is skipped in the generic and adapter round trips and asserted
- * verbatim in dedicated stale-row pins until the JSON owners fix it.
- */
-const STALE_MALFORMED_ACCEPT_NAMES = new Set(['subscription-source-with-filter']);
-const STALE_JSON_HEX = new Map<string, string>([
-  ['subscription-source-with-filter', '8300a5757365727302000481008200911101018105a179'],
-  [
-    'field-rule-full-numeric',
-    'de001500910101a3696e7402c303c304c205c30681000507810009080309070a010b9201a1780c81022a0da3696e740ea1730fa475756964108200910201a13e118300a1740103020112c313c314c3',
-  ],
-]);
-
 /** One entry of a generated root table (shape of the ids.gen.ts values). */
 interface RootVariantEntry {
   readonly id: number;
@@ -228,7 +212,7 @@ describe('shared numeric vectors: fixture integrity', () => {
       'queryrecord-reject-typed-plan-empty-map',
       'queryrecord-reject-unknown-id-8',
     ]);
-    expect(rejects.length).toBe(399);
+    expect(rejects.length).toBe(423);
   });
 
   it('every vector name is unique', () => {
@@ -253,9 +237,6 @@ describe('shared numeric vectors: accept vectors round trip byte for byte', () =
   it('every accept vector re-encodes to exactly its hex', () => {
     const failures: string[] = [];
     for (const vector of accepts) {
-      if (STALE_MALFORMED_ACCEPT_NAMES.has(vector.name)) {
-        continue;
-      }
       try {
         const bytes = bytesOfHex(vector.hex);
         const actual = hexOf(reEncode(bytes));
@@ -282,22 +263,6 @@ describe('shared numeric vectors: accept vectors round trip byte for byte', () =
     expect(failures, `${accepts.length} accept vectors`).toEqual([]);
   });
 
-  it('the stale malformed accept row `subscription-source-with-filter` stays pinned until the JSON owners fix it', () => {
-    const vector = vectors.find((candidate) => candidate.name === 'subscription-source-with-filter');
-    expect(vector).toBeDefined();
-    // Exact CURRENT JSON bytes: if the JSON owners repair the row, this pin
-    // fails and the skip above must be lifted.
-    expect(vector!.hex).toBe('8300a5757365727302000481008200911101018105a179');
-    expect(() => reEncode(bytesOfHex(vector!.hex))).toThrowError(WireStrictError);
-    let kind: string | undefined;
-    try {
-      reEncode(bytesOfHex(vector!.hex));
-    } catch (error) {
-      kind = error instanceof WireStrictError ? error.kind : undefined;
-    }
-    expect(kind).toBe('decode');
-  });
-
   it('every adapter-owned accept vector decodes through its adapter and re-encodes byte for byte', () => {
     // The generic structural round trip above proves the BYTES; this control
     // proves the ADAPTER: the named form each adapter reads re-encodes, via
@@ -312,13 +277,16 @@ describe('shared numeric vectors: accept vectors round trip byte for byte', () =
     );
     expect(adapterAccepts.map((vector) => vector.name).sort()).toEqual([
       // Regenerated from the shared JSON against the committed SLICE_ADAPTERS
-      // table (round C4m adapter membership + the serde_bytes::ByteBuf spell).
+      // table (round C4m adapter membership + the serde_bytes::ByteBuf spell +
+      // `batch-request-minimal`, the three `DVal` rows and the nine
+      // `WireFault` rows).
       'batch-op-cancel-cursor-admin',
       'batch-op-cancel-request',
       'batch-op-cancel-tx',
       'batch-op-create-db',
       'batch-op-drop-db',
       'batch-op-get-buffer-config',
+      'batch-request-minimal',
       'batch-response-minimal',
       'bytebuf-bin8-len2',
       'delivermode-batch',
@@ -327,6 +295,9 @@ describe('shared numeric vectors: accept vectors round trip byte for byte', () =
       'durability-override-empty',
       'durability-override-full',
       'durability-override-retention-u64max',
+      'dval-executable-param-p',
+      'dval-map-field1-int1',
+      'dval-reflective-key-ext-plus2',
       'field-rule-full-numeric',
       'filter-and-or-not-is-null',
       'filter-between-ints',
@@ -426,13 +397,20 @@ describe('shared numeric vectors: accept vectors round trip byte for byte', () =
       'transaction-info-committed-visible',
       'transaction-info-indeterminate',
       'transaction-info-minimal',
-      'transaction-info-populated',].sort());
+      'transaction-info-populated',
+      'wire-fault-as_of_future_version',
+      'wire-fault-as_of_reopen_required',
+      'wire-fault-as_of_visibility_timeout',
+      'wire-fault-internal',
+      'wire-fault-leaf-faults',
+      'wire-fault-resync_required',
+      'wire-fault-visibility_future_version',
+      'wire-fault-visibility_wait_invalid',
+      'wire-fault-write_committed_visibility_pending',
+    ].sort());
     const failures: string[] = [];
     const budget = sliceDepthBudget();
     for (const vector of adapterAccepts) {
-      if (STALE_MALFORMED_ACCEPT_NAMES.has(vector.name) || vector.name === 'field-rule-full-numeric') {
-        continue;
-      }
       try {
         // The JSON spells the external serde_bytes path; the registry (and
         // the generated family) key the adapter by the short Rust name.
@@ -451,40 +429,6 @@ describe('shared numeric vectors: accept vectors round trip byte for byte', () =
       }
     }
     expect(failures, `${adapterAccepts.length} adapter accept vectors`).toEqual([]);
-  });
-
-  it('the stale JSON accept rows are refused by their adapters with the decode kind', () => {
-    const budget = sliceDepthBudget();
-
-    // `field-rule-full-numeric`: stale row — foreign_key.ref_field is the
-    // bare int 03 where the Rust oracle (field_rule_tests.rs FULL_NUMERIC)
-    // wants the IdPath tag `91 03`. The FieldRuleDto adapter must refuse it.
-    const fieldRule = vectors.find((candidate) => candidate.name === 'field-rule-full-numeric');
-    expect(fieldRule).toBeDefined();
-    expect(fieldRule!.hex).toBe(STALE_JSON_HEX.get('field-rule-full-numeric'));
-    const fieldRuleReader = new StrictReader(bytesOfHex(fieldRule!.hex));
-    expect(() => getAdapter('FieldRuleDto').read(fieldRuleReader, budget)).toThrowError(WireStrictError);
-    let fieldRuleKind: string | undefined;
-    try {
-      getAdapter('FieldRuleDto').read(new StrictReader(bytesOfHex(fieldRule!.hex)), budget);
-    } catch (error) {
-      fieldRuleKind = error instanceof WireStrictError ? error.kind : undefined;
-    }
-    expect(fieldRuleKind).toBe('decode');
-    expect(() => fieldRuleReader.finish()).toThrowError(WireStrictError);
-
-    // `subscription-source-with-filter`: the malformed JSON bytes above —
-    // the SubscriptionSource adapter must also refuse them.
-    const withFilter = vectors.find((candidate) => candidate.name === 'subscription-source-with-filter');
-    expect(withFilter).toBeDefined();
-    expect(withFilter!.hex).toBe(STALE_JSON_HEX.get('subscription-source-with-filter'));
-    let subKind: string | undefined;
-    try {
-      getAdapter('SubscriptionSource').read(new StrictReader(bytesOfHex(withFilter!.hex)), budget);
-    } catch (error) {
-      subKind = error instanceof WireStrictError ? error.kind : undefined;
-    }
-    expect(subKind).toBe('decode');
   });
 
   it('every root accept vector of a UNIT variant is exactly the bare id from the generated table', () => {
@@ -554,7 +498,7 @@ describe('shared numeric vectors: reject vectors throw the typed error', () => {
       throw new WireStrictError('multiple-entries', 'TypedReplyDto envelope must contain exactly one entry');
     }
     const id = reader.readIdentifier('TypedReplyDto reply_type_id');
-    const LIVE_REPLY_IDS = [0, 1, 2, 4, 5, 6, 7, 8, 11, 12, 13, 15, 16, 17, 18, 20, 21, 25, 26];
+    const LIVE_REPLY_IDS = [0, 1, 2, 4, 5, 6, 7, 8, 11, 12, 13, 15, 16, 17, 18, 20, 21, 25, 26, 27];
     if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 0 || !LIVE_REPLY_IDS.includes(id)) {
       throw new WireStrictError('invalid-identifier', 'no typed reply owns this reply_type_id');
     }

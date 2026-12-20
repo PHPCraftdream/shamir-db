@@ -1,5 +1,5 @@
 import { UnsupportedRootVariantError, WireStrictError } from '../primitives/errors.js';
-import { StrictReader, readExternalEnum, MAX_SKIP_DEPTH, type ExternalEnumVariant } from '../primitives/reader.js';
+import { StrictReader, readExternalEnum, MAX_SKIP_DEPTH, type ExternalEnumVariant, type WireValue } from '../primitives/reader.js';
 import { writeScalar, type ScalarType } from '../primitives/scalars.js';
 import { WireWriter } from '../primitives/writer.js';
 import type { RootPayloadEncoders, RootPayloadReaders } from './payload.js';
@@ -666,4 +666,70 @@ export function encodeRootValue(
   delete payload[tag];
   encodePayload(writer, payload);
   return writer.finish();
+}
+
+/** Rust `validate_select_items` (`read/core/select.rs` 421-443): `All`
+ * must stand alone and every other item's alias must equal its ordinal. */
+export function validateSelectValue(value: Record<string, unknown>): void {
+  const items = value['items'];
+  if (!Array.isArray(items)) throw new WireStrictError('decode', 'Select items must be an array');
+  if (items.some((item) => item === 'all')) {
+    if (items.length !== 1) {
+      throw new WireStrictError('decode', 'Select All cannot be combined with other select items');
+    }
+    return;
+  }
+  for (let ordinal = 0; ordinal < items.length; ordinal += 1) {
+    const item = items[ordinal];
+    const alias = typeof item === 'object' && item !== null ? (item as Record<string, unknown>)['alias'] : undefined;
+    const matches = typeof alias === 'bigint'
+      ? alias === BigInt(ordinal)
+      : typeof alias === 'number' && Number.isInteger(alias) && alias === ordinal;
+    if (!matches) {
+      throw new WireStrictError('decode', 'Select item alias must equal its declaration-order ordinal');
+    }
+  }
+}
+
+/** The `DVal(Call)` extension checks of `QueryResultValue::decode` (`read/core/
+ * results/query_result.rs` 205-215): ext tag 1 (executable) is refused and
+ * ext tag 2 must be the canonical `(u64, FieldId)` tuple. The raw map/key
+ * shapes keep the `RawQueryResultValueVisitor` rules. */
+export function validateQueryResultValueTree(value: WireValue): void {
+  if (Array.isArray(value)) {
+    for (const item of value) validateQueryResultValueTree(item as WireValue);
+    return;
+  }
+  if (typeof value !== 'object' || value === null || value instanceof Uint8Array) return;
+  const record = value as Record<string, unknown>;
+  if ('extType' in record) {
+    const extType = record['extType'] as number;
+    if (extType === 1) {
+      throw new WireStrictError('decode', 'QueryResult value: executable DVal is not valid in a row result value');
+    }
+    if (extType !== 2) {
+      throw new WireStrictError('decode', `QueryResult value: unexpected DVal extension tag ${extType}`);
+    }
+    const data = record['data'] as Uint8Array;
+    const inner = new StrictReader(data);
+    if (inner.readArrayHeader() !== 2) {
+      throw new WireStrictError('decode', 'QueryResult value: reflective key payload must be a [scope, field] pair');
+    }
+    const scope = inner.readU64();
+    const field = inner.readU64();
+    inner.finish();
+    if (field === 0n) throw new WireStrictError('decode', 'QueryResult value: reflective key field id must be nonzero');
+    const canonical = new WireWriter();
+    canonical.writeArrayHeader(2);
+    canonical.writeUnsigned(scope);
+    canonical.writeUnsigned(field);
+    const bytes = canonical.finish();
+    if (bytes.length !== data.length || bytes.some((byte, i) => byte !== data[i])) {
+      throw new WireStrictError('decode', 'QueryResult value: reflective key payload is not canonically encoded');
+    }
+    return;
+  }
+  if (Array.isArray(record['entries'])) {
+    for (const entry of record['entries'] as { value: WireValue }[]) validateQueryResultValueTree(entry.value);
+  }
 }

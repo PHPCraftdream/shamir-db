@@ -19,9 +19,10 @@
  */
 
 import { WireStrictError } from '../../../../primitives/errors.js';
-import { StrictReader } from '../../../../primitives/reader.js';
+import { MAX_SKIP_DEPTH, StrictReader } from '../../../../primitives/reader.js';
 import { WireWriter } from '../../../../primitives/writer.js';
 import { normalizeSubId, normalizeU64, type SubId } from './ids.js';
+import type { WireDictAdapter } from '../../../adapter.js';
 
 /** Result-value slot tag of `SubscribeGrant`. */
 export const SUBSCRIBE_GRANT_TAG = 9;
@@ -89,9 +90,19 @@ export function readWireFault(reader: StrictReader, depth: number): GrantWireFau
   const count = reader.readMapHeader();
   const seen = new Map<number, unknown>();
   for (let i = 0; i < count; i += 1) {
-    const id = reader.readIdentifier('WireFault field id');
-    if (typeof id !== 'number' || id < 0 || id > 10 || id === 1) {
-      throw decodeError(`WireFault has no field id ${id}`);
+    // Rust `UnsignedKey` visitor (wire/scalars/wire_fault.rs 150-300): only
+    // unsigned markers are member keys; a complete signed/string/bin key is
+    // the serde custom error — the `decode` class.
+    const keyMarker = reader.peekByte();
+    if (keyMarker === undefined) throw decodeError('MessagePack input ended early');
+    if (!(keyMarker <= 0x7f || keyMarker === 0xcc || keyMarker === 0xcd || keyMarker === 0xce || keyMarker === 0xcf)) {
+      reader.skipValue(MAX_SKIP_DEPTH, 'WireFault field id');
+      throw decodeError('WireFault member key must use an unsigned integer');
+    }
+    const rawId = reader.readU64();
+    const id = rawId <= 10n ? Number(rawId) : -1;
+    if (id < 0 || id === 1) {
+      throw decodeError(`WireFault has no field id ${rawId}`);
     }
     if (seen.has(id)) throw decodeError(`duplicate WireFault field id ${id}`);
     if (id === 0) {
@@ -427,3 +438,18 @@ export function namedGrantFromValue(value: unknown):
   }
   return { grant: 'subscribe', sourcesCount: sources, ...(sub !== undefined ? { sub } : {}), ...(error !== undefined ? { error } : {}) };
 }
+
+/** The `WireFault` adapter (SLICE_ADAPTERS key `WireFault`, `wire-fault`). */
+export const WIRE_FAULT_ADAPTER: WireDictAdapter = {
+  typeName: 'WireFault',
+
+  read(reader: StrictReader, budget: number): unknown {
+    if (budget <= 0) throw decodeError('nested slice depth budget exceeded');
+    return readWireFault(reader, 0);
+  },
+
+  write(writer: WireWriter, value: unknown, budget: number): void {
+    if (budget <= 0) throw decodeError('nested slice depth budget exceeded');
+    writeWireFault(writer, value as GrantWireFault, 0);
+  },
+};

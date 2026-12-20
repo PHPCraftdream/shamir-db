@@ -52,7 +52,7 @@
  */
 
 import { WireStrictError } from '../../../primitives/errors.js';
-import { MAX_SKIP_DEPTH, type StrictReader, readExternalEnum, type ExternalEnumVariant } from '../../../primitives/reader.js';
+import { type StrictReader, readExternalEnum, type ExternalEnumVariant } from '../../../primitives/reader.js';
 import { type WireWriter } from '../../../primitives/writer.js';
 import { readStructPayload, writeStructPayload, type SliceCodec } from '../../../root/payload.js';
 import { NIL, type RootStructField } from '../../../root/common.js';
@@ -379,8 +379,8 @@ function readVectorSimilarity(reader: StrictReader): Record<string, unknown> {
         seen.set(4, readOptionF32(reader));
         break;
       default:
-        // Unknown member id under a permissive struct: value fully parsed.
-        reader.skipValue(MAX_SKIP_DEPTH, 'Filter.vector_similarity');
+        // The enum-level `deny_unknown_fields` covers the VectorSimilarity struct variant.
+        throw new WireStrictError('decode', `Filter.vector_similarity denies the unknown member id ${String(rawKey)}`);
     }
   }
   for (const id of [0, 1, 2]) {
@@ -501,7 +501,8 @@ export const FILTER_ADAPTER: WireDictAdapter = {
         }
         // The declaration-index keyed member map; nested members recurse at
         // `budget - 1` (one generated-graph level per adapter frame).
-        return readStructPayload(payloadReader, rows, codec, budget - 1, false, `Filter.${wire}`);
+        // Rust `Filter` enum carries `#[serde(deny_unknown_fields)]` (filter_type.rs 15).
+        return readStructPayload(payloadReader, rows, codec, budget - 1, true, `Filter.${wire}`);
       },
     }));
     const decoded = readExternalEnum(reader, variants, 'Filter');

@@ -83,7 +83,6 @@ import { sliceCodec } from '../../slice-codec.js';
 import { readDVal, writeDVal } from './dval.js';
 import { validatedFnCall } from './fn-call-arguments.js';
 import type { WireDictAdapter } from '../../adapter.js';
-
 /** The i64 bounds of the `Int` payload (an out-of-range unsigned is `decode`). */
 const I64_MIN = -0x8000_0000_0000_0000n;
 const I64_MAX = 0x7fff_ffff_ffff_ffffn;
@@ -105,7 +104,6 @@ function identifierError(message: string): never {
 function positionalStruct(): never {
   throw new WireStrictError('positional-struct', 'wire structs must use maps, not positional arrays');
 }
-
 /** A scalar where the keyed payload struct is expected is `decode` (payload.ts parity). */
 function readStructHeaderOrDecode(reader: StrictReader, what: string): number {
   try {
@@ -117,7 +115,6 @@ function readStructHeaderOrDecode(reader: StrictReader, what: string): number {
     throw error;
   }
 }
-
 /**
  * A scalar where the keyed payload struct is expected is `decode`
  * (`WireVisitor` forwards `deserialize_struct` on a scalar to `visit_...`
@@ -135,7 +132,6 @@ function readMapHeaderOrDecode(reader: StrictReader, what: string): number {
     throw error;
   }
 }
-
 /** True for a fixarray/array16/32 marker byte. */
 function isArrayMarker(marker: number): boolean {
   return (marker >= 0x90 && marker <= 0x9f) || marker === 0xdc || marker === 0xdd;
@@ -283,7 +279,8 @@ function readRefNavStep(reader: StrictReader, what: string): unknown {
   if (tag === 0n) {
     step = { field: readFieldId(reader, what) };
   } else if (tag === 1n) {
-    step = { index: reader.readU64() };
+    const m = reader.peekByte();
+    step = { index: m !== undefined && (m <= 0x7f || m === 0xcc || m === 0xcd || m === 0xce || m === 0xcf) ? reader.readU64() : (reader.readIdentifier(what) as never) };
   } else if (tag === 4n) {
     step = { projectedColumn: reader.readU64() };
   } else if (tag === 6n) {
@@ -310,7 +307,8 @@ function readRefStep(reader: StrictReader, what: string): unknown {
     }
     if (key === 0) {
       if (op !== undefined) decodeError(`${what}: duplicate query-reference field 0`);
-      op = reader.readU64();
+      const m = reader.peekByte();
+      op = m !== undefined && (m <= 0x7f || m === 0xcc || m === 0xcd || m === 0xce || m === 0xcf) ? reader.readU64() : (reader.readIdentifier(what) as never);
     } else if (key === 1) {
       if (steps !== undefined) decodeError(`${what}: duplicate query-reference field 1`);
       const length = reader.readArrayHeader();
@@ -462,7 +460,7 @@ export function readFilterValueInto(reader: StrictReader, budget: number): unkno
  */
 function filterValueVariants(budget: number): readonly ExternalEnumVariant<unknown>[] {
   return [
-    { id: 0, unit: true },
+    { id: 0, unit: true, refuseMapForm: true },
     { id: 1, unit: false, readPayload: (r) => ({ value: r.readBool() }) },
     {
       id: 2,
