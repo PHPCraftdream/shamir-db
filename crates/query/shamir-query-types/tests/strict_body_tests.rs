@@ -87,9 +87,9 @@ fn nested_dval_array(depth: usize) -> DVal {
 /// Numeric depth-bound reply: one batch result whose `value` is `levels`
 /// nested `QueryResultValue::Loop` layers (each contributes a value array,
 /// a slot map and a child QueryResult map = 3 containers) above a leaf
-/// `Call` DVal carrying `leaf_arrays` nested arrays. The deepest container
-/// sits at raw depth `5 + 3 * levels + leaf_arrays` (DbResponse map, batch
-/// payload map, BatchResponse map, results map, outer QueryResult map = 5).
+/// `Call` DVal carrying `leaf_arrays` nested arrays. The resulting raw
+/// depth is measured on the encoded bytes by the caller
+/// (`leaf_arrays_for_depth`), not derived by formula.
 fn nested_loop_reply(levels: usize, leaf_arrays: usize) -> DbResponse {
     let mut value = QueryResultValue::Call(nested_dval_array(leaf_arrays));
     for _ in 0..levels {
@@ -122,6 +122,33 @@ fn nested_loop_reply(levels: usize, leaf_arrays: usize) -> DbResponse {
             interner_delta: TMap::default(),
         },
     }
+}
+
+/// Container nesting depth of one decoded MessagePack value.
+fn container_depth(value: &rmpv::Value) -> usize {
+    match value {
+        rmpv::Value::Array(items) => 1 + items.iter().map(container_depth).max().unwrap_or(0),
+        rmpv::Value::Map(entries) => {
+            1 + entries
+                .iter()
+                .map(|(key, item)| container_depth(key).max(container_depth(item)))
+                .max()
+                .unwrap_or(0)
+        }
+        _ => 0,
+    }
+}
+
+/// Smallest leaf-array count whose encoded reply nests exactly `depth`
+/// containers (measured on the produced bytes, never derived by formula).
+fn leaf_arrays_for_depth(depth: usize) -> usize {
+    (0..=60)
+        .find(|&leaf_arrays| {
+            let bytes = wire_encode(&nested_loop_reply(83, leaf_arrays)).expect("numeric reply");
+            let value = rmpv::decode::read_value(&mut bytes.as_slice()).expect("valid MessagePack");
+            container_depth(&value) == depth
+        })
+        .expect("a leaf-array count reaches the requested depth")
 }
 
 fn named_deep_record(depth: usize) -> DbResponse {
@@ -239,15 +266,17 @@ fn shared_reply_decoder_accepts_256_and_refuses_257_by_codec() {
         Err(ReplyDecodeError::Raw(RawCursorError::DepthExceeded))
     ));
 
-    // 5 + 3 * 83 + 2 = 256 containers deep; the payload stays within the
-    // DVal nesting cap (64) because the depth comes from the protocol's
-    // nested QueryResult value envelope, not from DVal itself.
-    let numeric_at_limit = wire_encode(&nested_loop_reply(83, 2)).expect("numeric depth 256");
+    // The payload stays within the DVal nesting cap (64) because the depth
+    // comes from the protocol's nested QueryResult value envelope, not from
+    // DVal itself; the leaf count is calibrated on the encoded bytes.
+    let at_leaves = leaf_arrays_for_depth(MAX_RAW_WIRE_DEPTH - 1);
+    let over_leaves = leaf_arrays_for_depth(MAX_RAW_WIRE_DEPTH);
+    let numeric_at_limit =
+        wire_encode(&nested_loop_reply(83, at_leaves)).expect("numeric depth 256");
     let (numeric, codec) = decode_db_response(&numeric_at_limit).expect("numeric depth 256 reply");
     assert!(matches!(numeric, DbResponse::Batch { .. }));
     assert_eq!(codec, BodyCodec::Numeric);
-    // 5 + 3 * 83 + 3 = 257 containers deep.
-    let numeric_over = wire_encode(&nested_loop_reply(83, 3)).expect("numeric depth 257");
+    let numeric_over = wire_encode(&nested_loop_reply(83, over_leaves)).expect("numeric depth 257");
     assert!(matches!(
         decode_db_response(&numeric_over),
         Err(ReplyDecodeError::Raw(RawCursorError::DepthExceeded))
