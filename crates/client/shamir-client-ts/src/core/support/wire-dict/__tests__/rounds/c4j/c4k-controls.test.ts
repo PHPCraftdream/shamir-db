@@ -643,7 +643,7 @@ describe('round C4k remainder: the admitted read/DDL structs and cursor roots', 
     // 3: 50, 4: [["main", bin16 zeros]]}} (cursor_roots_tests.rs
     // CREATE_CURSOR_NUMERIC; `scopes` is mandatory at v5,
     // db_message.rs 309-326 + 497-600).
-    const hex = '811185000501a3617070028200a57573657273018200910001c20332049192a46d61696ec4100000000000000000000000000000000000';
+    const hex = '811185000501a3617070028200a57573657273018200910001c20332049192a46d61696ec41000000000000000000000000000000000';
     const value = { op: 'create_cursor', query_version: 5, db: 'app',
       query: { from: { repo: 'main', table: 'users' }, select: { items: ['all'], distinct: false },
         where: null, group_by: null, order_by: null, pagination: 'None', count_total: false,

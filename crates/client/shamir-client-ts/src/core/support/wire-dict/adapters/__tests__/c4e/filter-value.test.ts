@@ -145,6 +145,8 @@ describe('FilterValue adapter (round C4e)', () => {
     // 10 bytes respectively, even hex lengths.
     expect(() => FILTER_VALUE_ADAPTER.read(new StrictReader(bytesOfHex('81088100a171')), sliceDepthBudget()))
       .toThrowError(expect.objectContaining({ kind: 'invalid-identifier' }));
+    expect(() => FILTER_VALUE_ADAPTER.read(new StrictReader(bytesOfHex('810882d0000190')), sliceDepthBudget()))
+      .toThrowError(expect.objectContaining({ kind: 'invalid-identifier' }));
     // `reject-filter-value-query-ref-signed-index` `81 08 82 00 00 01 91 81
     // 01 d0 05` (a signed step index; StrictRefStep tag 1 maps through the
     // strict `Unsigned` visitor) is `invalid-identifier` too.
