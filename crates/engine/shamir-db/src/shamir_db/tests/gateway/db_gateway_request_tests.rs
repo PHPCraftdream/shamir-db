@@ -403,7 +403,10 @@ async fn facade_executes_numeric_guest_batch_and_decodes_response() {
         .get(&OpSlot(0))
         .expect("requested slot present");
     assert_eq!(result.records.len(), 1);
-    let record = result.records[0].as_value().into_owned();
+    // Numeric read rows are ID-keyed Full maps; lower the row through the
+    // fixture dictionary (raw as_value() yields Null on Full rows).
+    let dict = fixture_dict();
+    let record = crate::shamir_db::dict_scope::served_row(&result.records[0], &*dict, &["id"]);
     assert_eq!(record, seed_doc(), "seeded record comes back unchanged");
     assert_eq!(
         decoded.execution_plan,

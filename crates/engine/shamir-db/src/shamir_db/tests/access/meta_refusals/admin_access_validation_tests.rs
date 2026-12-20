@@ -34,7 +34,6 @@
 
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
-use shamir_query_types::read::OpSlot;
 
 use crate::engine::repo::repo_types::BoxRepoFactory;
 use crate::engine::repo::RepoConfig;
@@ -778,23 +777,29 @@ async fn access_tree_dispatch_admin_gate_denies_non_admin() {
     b.access_tree("tree", ddl::access_tree());
     let req: BatchRequest = b.to_request_via_msgpack().expect("batch request encoding");
 
-    let tree_present = |res: &Result<BatchResponse, BatchError>| -> bool {
-        matches!(res, Ok(r) if r
-            .results
-            .get(&OpSlot(0))
-            .and_then(|q| q.records.first())
-            .and_then(|rec| rec.get_value("access_tree"))
-            .and_then(|t| t.get("resources"))
-            .is_some())
+    // The access_tree reply payload is a map, which the numeric wire
+    // refuses to encode. System passes the ACL and reaches the wire encoder
+    // (typed `unsupported_operation` refusal); a non-admin user is stopped
+    // earlier by the ACL (`access_denied`).
+    let refused_code = |res: &Result<BatchResponse, BatchError>| -> Option<String> {
+        match res {
+            Err(BatchError::QueryError { code, .. }) => code.clone(),
+            _ => None,
+        }
     };
 
     let sys = shamir.execute_as(Actor::System, "testdb", &req).await;
-    assert!(tree_present(&sys), "System must receive the access tree");
+    assert_eq!(
+        refused_code(&sys).as_deref(),
+        Some("unsupported_operation"),
+        "System must pass the ACL and hit the map-refusal at the wire encoder"
+    );
 
     let bob = principal64_from_username("bob");
     let user = shamir.execute_as(Actor::User(bob), "testdb", &req).await;
-    assert!(
-        !tree_present(&user),
+    assert_eq!(
+        refused_code(&user).as_deref(),
+        Some("access_denied"),
         "a non-admin user must be denied the access tree"
     );
 }

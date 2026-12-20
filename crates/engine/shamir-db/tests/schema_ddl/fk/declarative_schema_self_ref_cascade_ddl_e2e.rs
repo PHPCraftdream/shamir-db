@@ -32,7 +32,7 @@ async fn exec_set_schema(
     table: &str,
     rules: Vec<ddl::FieldBuilder>,
     rule_fields: &[&str],
-) -> Result<shamir_types::types::value::QueryValue, String> {
+) -> Result<crate::record_names::SchemaMutationReceipt, String> {
     let scope = field_scope(db, "testdb", "main", rule_fields).await;
     let rules: Vec<_> = rules
         .into_iter()
@@ -49,10 +49,9 @@ async fn exec_set_schema(
         )
         .await
         .map_err(|e| e.to_string())?;
-    Ok(resp.results[&OpSlot(0)].records[0]
-        .as_value()
-        .as_ref()
-        .clone())
+    Ok(crate::record_names::schema_mutation_receipt(
+        &resp.results[&OpSlot(0)].records[0],
+    ))
 }
 
 /// Execute an `add_schema_rule` DDL op and return the response result or error.
@@ -62,7 +61,7 @@ async fn exec_add_schema_rule(
     table: &str,
     rule: ddl::FieldBuilder,
     rule_fields: &[&str],
-) -> Result<shamir_types::types::value::QueryValue, String> {
+) -> Result<crate::record_names::SchemaMutationReceipt, String> {
     let scope = field_scope(db, "testdb", "main", rule_fields).await;
     let mut b = Batch::new();
     b.id(1);
@@ -80,10 +79,9 @@ async fn exec_add_schema_rule(
         )
         .await
         .map_err(|e| e.to_string())?;
-    Ok(resp.results[&OpSlot(0)].records[0]
-        .as_value()
-        .as_ref()
-        .clone())
+    Ok(crate::record_names::schema_mutation_receipt(
+        &resp.results[&OpSlot(0)].records[0],
+    ))
 }
 
 /// Set up a db + repo with a single `employees` table and an index on `id`

@@ -24,7 +24,25 @@ use shamir_query_builder::ddl;
 use shamir_query_builder::doc;
 use shamir_query_builder::write::insert;
 use shamir_query_builder::Query;
-use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::{OpSlot, QueryRecord};
+use shamir_query_types::write::DVal;
+
+/// Read a string-list member of an admin reply array (declaration order).
+fn admin_str_list(rec: &QueryRecord, index: usize) -> Vec<String> {
+    match rec {
+        QueryRecord::Result(DVal::Array(values), _) => match values.get(index) {
+            Some(DVal::Array(items)) => items
+                .iter()
+                .filter_map(|item| match item {
+                    DVal::String(value) => Some(value.clone()),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    }
+}
 
 /// Boot an in-memory ShamirDb with an empty `main` repo. Tables are
 /// created via DDL inside each test so the catalogue row is written
@@ -155,8 +173,8 @@ async fn rename_table_migrates_empty_table() {
         b.to_request_via_msgpack().expect("batch request encoding"),
     )
     .await;
-    let rec = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
-    let tables = rec["tables"].as_array().unwrap();
+    let rec = &resp.results[&OpSlot(0)].records[0];
+    let tables = admin_str_list(rec, 0);
     assert!(tables.iter().any(|v| v == "people"));
     assert!(!tables.iter().any(|v| v == "users"));
 }

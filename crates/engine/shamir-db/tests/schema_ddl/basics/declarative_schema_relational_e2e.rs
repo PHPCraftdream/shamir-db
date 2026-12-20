@@ -58,7 +58,7 @@ async fn exec_set_schema(
     rules: Vec<ddl::FieldBuilder>,
     expected_version: Option<u64>,
     rule_fields: &[&str],
-) -> Result<QueryValue, String> {
+) -> Result<crate::record_names::SchemaMutationReceipt, String> {
     let scope = field_scope(db, db_name, "main", rule_fields).await;
     let rules: Vec<_> = rules
         .into_iter()
@@ -79,10 +79,9 @@ async fn exec_set_schema(
         )
         .await
         .map_err(|e| e.to_string())?;
-    Ok(resp.results[&OpSlot(0)].records[0]
-        .as_value()
-        .as_ref()
-        .clone())
+    Ok(crate::record_names::schema_mutation_receipt(
+        &resp.results[&OpSlot(0)].records[0],
+    ))
 }
 
 /// Insert a record in a **transactional** batch (so ValidatorDb is wired

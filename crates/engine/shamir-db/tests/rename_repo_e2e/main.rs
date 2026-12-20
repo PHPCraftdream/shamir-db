@@ -24,7 +24,8 @@ use shamir_query_builder::ddl;
 use shamir_query_builder::doc;
 use shamir_query_builder::write::Insert;
 use shamir_query_builder::Query;
-use shamir_query_types::read::{OpSlot, ScopeTable};
+use shamir_query_types::read::receipts::{ListIndexesReceipt, TypedReplyDto};
+use shamir_query_types::read::{OpSlot, QueryRecord, ScopeTable};
 
 #[path = "support/admin_str.rs"]
 mod admin_str;
@@ -200,22 +201,18 @@ async fn rename_repo_preserves_table_data_and_index() {
         b.to_request_via_msgpack().expect("batch request encoding"),
     )
     .await;
-    let rec = resp.results[&OpSlot(0)]
-        .records
-        .first()
-        .expect("list_indexes must return a record")
-        .as_value()
-        .into_owned();
-    let index_names_json = rec["indexes"].as_array().expect("indexes array");
-    // list_indexes returns an array of objects `{name, unique}`, not
-    // bare strings — extract the `name` field from each entry.
-    let found = index_names_json
-        .iter()
-        .any(|v| v["name"].as_str().is_some_and(|s| s == "idx_name"));
+    let receipt = list_indexes_receipt(
+        resp.results[&OpSlot(0)]
+            .records
+            .first()
+            .expect("list_indexes must return a record"),
+    );
+    let index_names: Vec<&str> = receipt.indexes.iter().map(|i| i.name.as_str()).collect();
+    let found = index_names.contains(&"idx_name");
     assert!(
         found,
         "idx_name must still be listed under telemetry/events after rename; got {:?}",
-        index_names_json
+        index_names
     );
 
     // Append a new row under the new repo name — must be readable.
@@ -308,4 +305,16 @@ async fn rename_repo_refuses_source_absent() {
         "expected QueryError for source-absent, got {:?}",
         err
     );
+}
+
+// ─── Typed reply unwrapper (numeric wire) ───────────────────────────────
+
+fn list_indexes_receipt(rec: &QueryRecord) -> ListIndexesReceipt {
+    match rec {
+        QueryRecord::TypedReply(dto) => match &**dto {
+            TypedReplyDto::ListIndexes(receipt) => receipt.clone(),
+            other => panic!("expected a ListIndexes typed reply, got: {other:?}"),
+        },
+        other => panic!("expected a typed reply record, got: {other:?}"),
+    }
 }

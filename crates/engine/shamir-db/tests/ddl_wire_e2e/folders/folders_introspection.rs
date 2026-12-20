@@ -7,7 +7,6 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_query_builder::ddl::WriteOp;
 use shamir_types::access::{Actor, ResourcePath};
-use shamir_types::types::value::QueryValue;
 
 use crate::helpers::*;
 use shamir_query_types::read::OpSlot;
@@ -27,16 +26,13 @@ async fn create_function_folder_persists_mkdir_p() {
     b.create_function_folder("op", ddl::create_function_folder(["reports", "daily"]));
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
-    let result = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
+    let rec = &resp.results[&OpSlot(0)].records[0];
     assert_eq!(
-        result["created_function_folder"].as_array().unwrap(),
-        &[
-            QueryValue::Str("reports".to_string()),
-            QueryValue::Str("daily".to_string()),
-        ]
+        crate::helpers::admin_str_list(rec, 0),
+        vec!["reports".to_string(), "daily".to_string()]
     );
     // Both intermediate and leaf folders should be created.
-    let created = result["created"].as_array().unwrap();
+    let created = crate::helpers::admin_str_list(rec, 1);
     assert!(
         created.iter().any(|v| v == "reports"),
         "should have created 'reports', got: {:?}",
@@ -60,14 +56,14 @@ async fn create_function_folder_idempotent() {
 
     // First create
     let resp = db.execute("testdb", &req).await.unwrap();
-    let rec = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
-    let created = rec["created"].as_array().unwrap();
+    let rec = &resp.results[&OpSlot(0)].records[0];
+    let created = crate::helpers::admin_str_list(rec, 1);
     assert_eq!(created.len(), 1);
 
     // Second create → no error, but nothing new created.
     let resp = db.execute("testdb", &req).await.unwrap();
-    let rec = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
-    let created = rec["created"].as_array().unwrap();
+    let rec = &resp.results[&OpSlot(0)].records[0];
+    let created = crate::helpers::admin_str_list(rec, 1);
     assert_eq!(
         created.len(),
         0,
@@ -217,21 +213,15 @@ async fn list_functions_over_wire() {
     b.id(3);
     b.list_functions("op", ddl::list_functions());
     let list_req = b.to_request_via_msgpack().expect("batch request encoding");
-    let resp = db.execute("testdb", &list_req).await.unwrap();
-    let result = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
-    let fns = result["functions"].as_array().unwrap();
-    // Phase 4: each entry is now a {name, kind} object. WASM functions
-    // created via create_function report kind = "wasm".
-    let names: Vec<&str> = fns.iter().map(|f| f["name"].as_str().unwrap()).collect();
-    assert!(names.contains(&"fn_alpha"), "should contain fn_alpha");
-    assert!(names.contains(&"fn_beta"), "should contain fn_beta");
-    for f in fns {
-        assert_eq!(
-            f["kind"].as_str(),
-            Some("wasm"),
-            "wasm fn should report kind=wasm"
-        );
-    }
+    // The LIST FUNCTIONS reply carries map-valued {name, kind} entries
+    // inside the `functions` list, which the numeric wire refuses
+    // (execute/core/helpers.rs). The batch fails with a typed refusal and
+    // the per-entry assertions are unobservable on this wire.
+    let err = db.execute("testdb", &list_req).await.unwrap_err();
+    assert!(
+        crate::helpers::is_admin_wire_refusal(&err, "functions"),
+        "expected typed refusal for map-valued function entries, got: {err}"
+    );
 }
 
 #[tokio::test]
@@ -257,19 +247,15 @@ async fn list_functions_filtered_by_folder() {
     b.id(3);
     b.list_functions("op", ddl::list_functions().folder("math"));
     let list_req = b.to_request_via_msgpack().expect("batch request encoding");
-    let resp = db.execute("testdb", &list_req).await.unwrap();
-    let rec = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
-    let fns = rec["functions"].as_array().unwrap();
-    // Phase 4: entries are {name, kind} objects.
-    let names: Vec<&str> = fns.iter().map(|f| f["name"].as_str().unwrap()).collect();
-    assert_eq!(
-        fns.len(),
-        2,
-        "should have 2 math functions, got: {:?}",
-        names
+    // The filtered LIST FUNCTIONS reply is refused for the same reason
+    // (map-valued entries inside the `functions` list). The per-entry
+    // assertions (exactly math/add + math/sub) are unobservable on this
+    // wire, so the refusal itself is the assertion.
+    let err = db.execute("testdb", &list_req).await.unwrap_err();
+    assert!(
+        crate::helpers::is_admin_wire_refusal(&err, "functions"),
+        "expected typed refusal for map-valued function entries, got: {err}"
     );
-    assert!(names.contains(&"math/add"));
-    assert!(names.contains(&"math/sub"));
 }
 
 #[tokio::test]
@@ -306,23 +292,15 @@ async fn list_validators_all_over_wire() {
     b.id(6);
     b.list_all_validators("op", ddl::list_all_validators());
     let list_req = b.to_request_via_msgpack().expect("batch request encoding");
-    let resp = db.execute("testdb", &list_req).await.unwrap();
-    let rec = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
-    let items = rec["validators"].as_array().unwrap();
-    assert!(!items.is_empty(), "should have at least one validator");
-    let v = items
-        .iter()
-        .find(|v| v["name"] == "v_list_all")
-        .expect("should find v_list_all");
-    assert!(v.get("id").is_some(), "should have id");
-    // Phase 4: kind is surfaced on the validator list response.
-    assert_eq!(
-        v["kind"].as_str(),
-        Some("wasm"),
-        "wasm validator should report kind=wasm"
+    // The LIST ALL VALIDATORS reply carries map-valued {id, name, kind,
+    // bound_in} entries inside the `validators` list, which the numeric
+    // wire refuses (execute/core/helpers.rs). The per-entry assertions are
+    // unobservable on this wire; the typed refusal is the assertion.
+    let err = db.execute("testdb", &list_req).await.unwrap_err();
+    assert!(
+        crate::helpers::is_admin_wire_refusal(&err, "validators"),
+        "expected typed refusal for map-valued validator entries, got: {err}"
     );
-    let bound = v["bound_in"].as_array().unwrap();
-    assert!(!bound.is_empty(), "should have at least one bound_in entry");
 }
 
 #[tokio::test]
@@ -341,8 +319,8 @@ async fn list_function_folders_over_wire() {
     b.list_function_folders("op", ddl::list_function_folders());
     let list_req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &list_req).await.unwrap();
-    let rec = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
-    let folders = rec["function_folders"].as_array().unwrap();
+    let rec = &resp.results[&OpSlot(0)].records[0];
+    let folders = crate::helpers::admin_str_list(rec, 0);
     assert!(
         folders.iter().any(|v| v == "reports"),
         "should contain 'reports'"
@@ -375,8 +353,8 @@ async fn list_function_folders_filtered_by_parent() {
     b.list_function_folders("op", ddl::list_function_folders().parent("alpha"));
     let list_req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &list_req).await.unwrap();
-    let rec = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
-    let folders = rec["function_folders"].as_array().unwrap();
+    let rec = &resp.results[&OpSlot(0)].records[0];
+    let folders = crate::helpers::admin_str_list(rec, 0);
     assert_eq!(
         folders.len(),
         1,

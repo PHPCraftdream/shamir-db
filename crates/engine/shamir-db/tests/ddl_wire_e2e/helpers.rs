@@ -207,3 +207,83 @@ pub fn admin_get_bool(record: &QueryRecord, index: usize) -> Option<bool> {
         _ => None,
     }
 }
+
+// ═══════════════════════════════════════════════════════════════════════
+// Numeric admin reply accessors (declaration-order `Result(Array)` rows)
+// ═══════════════════════════════════════════════════════════════════════
+
+/// Read a string member of an admin reply array (declaration order).
+pub(super) fn admin_str(rec: &QueryRecord, index: usize) -> String {
+    match rec {
+        QueryRecord::Result(DVal::Array(values), _) => match values.get(index) {
+            Some(DVal::String(value)) => value.clone(),
+            other => panic!("admin reply member {index} is not a string: {other:?}"),
+        },
+        other => panic!("expected an admin reply array record, got: {other:?}"),
+    }
+}
+
+/// Read an int member of an admin reply array (declaration order).
+pub(super) fn admin_int(rec: &QueryRecord, index: usize) -> i64 {
+    match rec {
+        QueryRecord::Result(DVal::Array(values), _) => match values.get(index) {
+            Some(DVal::Int(value)) => *value,
+            other => panic!("admin reply member {index} is not an int: {other:?}"),
+        },
+        other => panic!("expected an admin reply array record, got: {other:?}"),
+    }
+}
+
+/// Read a bool member of an admin reply array (declaration order).
+pub(super) fn admin_bool(rec: &QueryRecord, index: usize) -> bool {
+    match rec {
+        QueryRecord::Result(DVal::Array(values), _) => match values.get(index) {
+            Some(DVal::Bool(value)) => *value,
+            other => panic!("admin reply member {index} is not a bool: {other:?}"),
+        },
+        other => panic!("expected an admin reply array record, got: {other:?}"),
+    }
+}
+
+/// Assert a member of an admin reply array is Null.
+pub(super) fn admin_null(rec: &QueryRecord, index: usize) {
+    match rec {
+        QueryRecord::Result(DVal::Array(values), _) => match values.get(index) {
+            Some(DVal::Null) => {}
+            other => panic!("admin reply member {index} should be null: {other:?}"),
+        },
+        other => panic!("expected an admin reply array record, got: {other:?}"),
+    }
+}
+
+/// Read a string-list member of an admin reply array (declaration order).
+pub(super) fn admin_str_list(rec: &QueryRecord, index: usize) -> Vec<String> {
+    match rec {
+        QueryRecord::Result(DVal::Array(values), _) => match values.get(index) {
+            Some(DVal::Array(items)) => items
+                .iter()
+                .map(|item| match item {
+                    DVal::String(value) => value.clone(),
+                    other => panic!("admin reply list member is not a string: {other:?}"),
+                })
+                .collect(),
+            other => panic!("admin reply member {index} is not a list: {other:?}"),
+        },
+        other => panic!("expected an admin reply array record, got: {other:?}"),
+    }
+}
+
+/// Whether a batch error is the typed numeric-wire refusal for a
+/// map-valued admin reply field (`unsupported_operation`, field named).
+pub(super) fn is_admin_wire_refusal(
+    error: &shamir_db::query::batch::BatchError,
+    field: &str,
+) -> bool {
+    match error {
+        shamir_db::query::batch::BatchError::QueryError { message, code, .. } => {
+            code.as_deref() == Some("unsupported_operation")
+                && message.contains(&format!("admin reply field '{field}'"))
+        }
+        _ => false,
+    }
+}
