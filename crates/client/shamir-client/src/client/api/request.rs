@@ -20,8 +20,7 @@ use shamir_query_types::wire::{CursorId, DbRequest, DbResponse, CURRENT_QUERY_LA
 
 use crate::client::api::{decode_db_response_checked, encode_request_into};
 use crate::client::subscription::{SubscriptionHandle, CLIENT_SUB_CHANNEL_CAP};
-use crate::client::transport::{await_pending_response, Lifecycle, WsPeerClose};
-use crate::client::AuthKind;
+use crate::client::transport::{await_pending_response, Lifecycle};
 use crate::client::Client;
 use crate::error::{ClientError, CloseCause};
 
@@ -277,15 +276,9 @@ impl Client {
     }
 
     /// `SHA256(server_ed25519_pub_key)` — persist this for subsequent
-    /// connections via `ConnectOptions.trusted_pin`. Returns `[0; 32]` on a
-    /// token session (no Ed25519 pin is involved).
+    /// connections via `ConnectOptions.trusted_pin`.
     pub fn server_pub_key_pin(&self) -> [u8; 32] {
         self.pinned_hash
-    }
-
-    /// How this session was authenticated.
-    pub fn auth_kind(&self) -> AuthKind {
-        self.auth
     }
 
     /// Absolute session expiry (unix nanoseconds).
@@ -294,8 +287,7 @@ impl Client {
     }
 
     /// Resumption ticket bytes (if the server issued one). Persist
-    /// per-server to skip Argon2id on the next connection. Always `None` on
-    /// a token session.
+    /// per-server to skip Argon2id on the next connection.
     pub fn resumption_ticket(&self) -> Option<&[u8]> {
         self.resumption_ticket.as_deref().map(Vec::as_slice)
     }
@@ -381,7 +373,6 @@ impl Client {
     /// enforces this inside `handle_repl` and returns
     /// `ReplResponse::Error { code: "bad_role" }` otherwise.
     pub async fn repl(&self, req: ReplRequest) -> Result<ReplResponse, ClientError> {
-        self.require_scram()?;
         match self.roundtrip(&DbRequest::Repl(req)).await? {
             DbResponse::Repl(r) => Ok(r),
             _ => Err(ClientError::Protocol("expected Repl response".into())),
@@ -672,8 +663,7 @@ impl Client {
             // lifecycle records the Io cause and drains all waiters), then
             // remove OUR entry. If it is already gone, the drain resolved it
             // — surface the drained result; otherwise the transport error.
-            let cause = WsPeerClose::cause_of(&e)
-                .unwrap_or_else(|| CloseCause::Io(Arc::from(format!("send: {e}"))));
+            let cause = CloseCause::Io(Arc::from(format!("send: {e}")));
             self.state.shutdown(cause);
             let removed = self.state.pending.map.remove_sync(&rid).map(|(_, tx)| tx);
             if removed.is_none() {
@@ -713,8 +703,7 @@ impl Client {
     /// `session_handle` (`None` when the batch was admitted without a
     /// resolvable session; omitted on the wire). This drives the raw
     /// `roundtrip` primitive directly instead of going through
-    /// [`Client::execute`]. Authorization is server-side: the operation
-    /// is a SCRAM-session surface only (API-token requests are denied),
+    /// [`Client::execute`]. Authorization is server-side:
     /// `scope: Own` is open to any authenticated user, `scope: All`
     /// requires the `ActivityView` resource with `Action::Manage`.
     pub async fn list_activity(
@@ -722,7 +711,6 @@ impl Client {
         db: &str,
         request: shamir_query_types::admin::activity::ListActivityReq,
     ) -> Result<shamir_query_types::admin::activity::ActivityPage, ClientError> {
-        self.require_scram()?;
         let mut batch = shamir_query_builder::batch::Batch::new();
         batch.op(
             "list_activity",
@@ -754,10 +742,8 @@ impl Client {
     /// the sole entry of a standalone nontransactional batch; the server
     /// answers with the dedicated typed page `ShapeStatsPage` wrapped in
     /// the top-level `DbResponse::ShapeStatsPage` (NOT a `Batch`), returned
-    /// here unwrapped. Authorization is server-side: the operation is a
-    /// SCRAM-session surface only (API-token callers are refused with
-    /// `token_request_denied`), and the `ActivityView` resource with
-    /// `Action::Manage` is required. The page carries shape-key hashes and
+    /// here unwrapped. Authorization is server-side: the `ActivityView`
+    /// resource with `Action::Manage` is required. The page carries shape-key hashes and
     /// counters only — never literals, field names, table names or
     /// identities.
     pub async fn list_shape_stats(
@@ -765,7 +751,6 @@ impl Client {
         db: &str,
         request: shamir_query_types::admin::shape_stats::ListShapeStatsReq,
     ) -> Result<shamir_query_types::admin::shape_stats::ShapeStatsPage, ClientError> {
-        self.require_scram()?;
         let mut batch = shamir_query_builder::batch::Batch::new();
         batch.op(
             "list_shape_stats",
@@ -796,9 +781,7 @@ impl Client {
     /// `shamir_query_types::batch::BatchOp::ResetShapeStats` operation as
     /// the sole entry of a standalone nontransactional batch; the server
     /// answers with `DbResponse::ShapeStatsReset`, mapped to `Ok(())` here.
-    /// Authorization is server-side: the operation is a SCRAM-session
-    /// surface only (API-token callers are refused with
-    /// `token_request_denied`), and the `ActivityView` resource with
+    /// Authorization is server-side: the `ActivityView` resource with
     /// `Action::Manage` is required. The reset wipes the repository's
     /// registry, including the `(other)` fold row, and is audited.
     pub async fn reset_shape_stats(
@@ -806,7 +789,6 @@ impl Client {
         db: &str,
         request: shamir_query_types::admin::shape_stats::ResetShapeStatsReq,
     ) -> Result<(), ClientError> {
-        self.require_scram()?;
         let mut batch = shamir_query_builder::batch::Batch::new();
         batch.op(
             "reset_shape_stats",
@@ -843,7 +825,6 @@ impl Client {
         db: &str,
         id: RequestExecId,
     ) -> Result<CancelOutcome, ClientError> {
-        self.require_scram()?;
         let mut batch = shamir_query_builder::batch::Batch::new();
         batch.op("cancel_request", shamir_query_builder::cancel_request(id));
         let batch = batch
@@ -874,7 +855,6 @@ impl Client {
     /// outcome describes the cancellation attempt, not the transaction's later
     /// reply.
     pub async fn cancel_tx(&self, db: &str, tx_handle: u64) -> Result<CancelOutcome, ClientError> {
-        self.require_scram()?;
         let mut batch = shamir_query_builder::batch::Batch::new();
         batch.op("cancel_tx", shamir_query_builder::cancel_tx(tx_handle));
         let batch = batch
@@ -903,7 +883,6 @@ impl Client {
         db: &str,
         cursor_id: CursorId,
     ) -> Result<CancelOutcome, ClientError> {
-        self.require_scram()?;
         let mut batch = shamir_query_builder::batch::Batch::new();
         batch.op(
             "cancel_cursor_admin",
@@ -929,9 +908,7 @@ impl Client {
 
     /// Typed exact-key point read (admin-shell PR3, P2).
     ///
-    /// SCRAM-session only: a token session is refused client-side before
-    /// any request is sent (`require_scram`; the server perimeter also
-    /// denies it with `token_request_denied`). NOT a `BatchOp` and NOT a
+    /// NOT a `BatchOp` and NOT a
     /// cursor: the server applies the `Database` `Read` THEN `Table`
     /// `Read` ACLs (ancestor check before any lookup), the batch-path
     /// repository quarantine, the typed-key size cap and the existing
@@ -949,7 +926,6 @@ impl Client {
         key: shamir_types::types::record_id::RecordId,
         incarnation: [u8; 16],
     ) -> Result<shamir_query_types::read::QueryRecord, ClientError> {
-        self.require_scram()?;
         let req = shamir_query_builder::wire::admin::get_record(db, repo, table, key, incarnation);
         match self.roundtrip(&req).await? {
             DbResponse::Record { record } => Ok(record),

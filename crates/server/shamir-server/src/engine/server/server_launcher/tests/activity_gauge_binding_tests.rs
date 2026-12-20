@@ -127,7 +127,6 @@ fn boot_config(data_dir: std::path::PathBuf) -> Config {
         },
         durability: Default::default(),
         transactions: Default::default(),
-        tokens: Default::default(),
         kdf_defaults: KdfConfig {
             memory_kb: 19_456,
             time: 2,
@@ -136,13 +135,9 @@ fn boot_config(data_dir: std::path::PathBuf) -> Config {
         },
         argon2_concurrent_max: 4,
         listeners: vec![ListenerConfig {
-            kind: ListenerKind::Http,
+            kind: ListenerKind::Tcp,
             addr: "127.0.0.1:0".into(),
-            profile: None,
-            http: crate::boot::config::HttpListenerSettings {
-                tls: Some(false),
-                ..Default::default()
-            },
+            profile: Some(ProfileKind::TlsExporter),
             path: None,
             kdf_override: None,
             browser_origin_allowlist: Vec::new(),
@@ -611,7 +606,6 @@ async fn run_live_cancel() {
     let listener = &mut config.listeners[0];
     listener.kind = ListenerKind::Tcp;
     listener.profile = Some(ProfileKind::TlsExporter);
-    listener.http = Default::default();
     let launcher = ServerLauncher {
         config,
         bootstrap: BootstrapMode::Password {
@@ -852,7 +846,6 @@ async fn run_refusal_shutdown() {
     let listener = &mut config.listeners[0];
     listener.kind = ListenerKind::Tcp;
     listener.profile = Some(ProfileKind::TlsExporter);
-    listener.http = Default::default();
     let launcher = ServerLauncher {
         config,
         bootstrap: BootstrapMode::Password {

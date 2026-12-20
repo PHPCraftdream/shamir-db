@@ -10,10 +10,9 @@
 
 **Рукопожатия**
 - **Сессия** — SCRAM + Argon2id, подпись сервера Ed25519, привязка к TLS. Быстрый вариант: **resume** по билету, без пароля.
-- **Токен** — `shk1.<id>.<secret>` в заголовке `Authorization` (браузерный WS: первым кадром).
-- **Вход по паролю → токен** — HTTP-обмен `/shamir/v1/auth/begin` и `/finish`, выдаёт токен. Это способ получить токен, а не третье рукопожатие.
+API-токены (`shk1.<id>.<secret>`) и HTTP-вход по паролю удалены: остаётся только сессия.
 
-**Транспорты:** TCP+TLS, TCP без TLS (только loopback), WebSocket, HTTP, локальный IPC (Unix socket на Linux/macOS, Named Pipe на Windows). QUIC и mTLS в коде отсутствуют.
+**Транспорты:** TCP+TLS, TCP без TLS (только loopback), WebSocket (native и браузерный профиль), локальный IPC (Unix socket на Linux/macOS, Named Pipe на Windows). `kind: http` удалён; database REST data routes — pending task #2307. QUIC и mTLS в коде отсутствуют.
 
 ## Что поддерживает сервер
 
@@ -24,14 +23,10 @@
 | `ws`, `profile: tls_exporter`, путь `/shamir/v1` | 0x01 | сессия, resume |
 | `ws`, `profile: tls_no_export`, путь `/shamir/v1/browser`, Origin обязателен | 0x02 | сессия, resume |
 | `unix`, `profile: plain` | 0x00 | сессия, resume |
-| `http`: `POST /shamir/v1/request`, `GET /shamir/v1/ping` | — | токен |
-| `http`: WS `/shamir/v1/ws` (заголовок Authorization) | — | токен |
-| `http`: WS `/shamir/v1/ws/browser` (токен первым кадром) | — | токен |
-| `http`: `/shamir/v1/auth/begin`, `/finish` | — | вход по паролю → токен |
 
 Профиль принадлежит слушателю: клиент обязан прислать `binding_mode` своего слушателя.
 
-**Вне протокола намеренно:** токен по TCP, по `kind: ws` и по IPC (граница безопасности — тип слушателя); сессия по HTTP (SCRAM — дуплексный обмен, привязанный к соединению). QUIC и mTLS не реализованы.
+**Вне протокола намеренно:** сессия по HTTP (SCRAM — дуплексный обмен, привязанный к соединению); database REST data routes — pending task #2307. QUIC и mTLS не реализованы.
 
 ## Что умеют клиенты
 
@@ -49,19 +44,15 @@
 | 6c | resume × WS, браузерный профиль | да (тест: crates/devtools/shamir-e2e/tests/matrix/browser/ws_browser_resume.rs) | да (тест: tests/e2e/tests/21-connection-matrix.test.js) | да (без resume_proof) | да (тест: crates/client/shamir-client-ts/src/__tests__/connection/session/e2e-browser-resume.test.ts) |
 | 6d | resume × TCP без TLS | да (тест: crates/devtools/shamir-e2e/tests/matrix/session/plain_resume.rs) | да (тест: tests/e2e/tests/21-connection-matrix.test.js) | да (тест: crates/client/shamir-client-ts/src/__tests__/connection/session/e2e-plain-ipc.test.ts) | невозможно |
 | 6e | resume × IPC | да (тест: crates/devtools/shamir-e2e/tests/smoke_local.rs) | да (тест: tests/e2e/tests/21-connection-matrix.test.js) | да (тест: crates/client/shamir-client-ts/src/__tests__/connection/session/e2e-plain-ipc.test.ts) | невозможно |
-| 7 | токен × REST | да (тест: crates/devtools/shamir-e2e/tests/matrix/token/http.rs) | да (тест: tests/e2e/tests/21-connection-matrix.test.js) | да | да |
-| 8 | токен × WS native (`/shamir/v1/ws`) | да (тест: crates/devtools/shamir-e2e/tests/matrix/token/ws.rs) | да (тест: tests/e2e/tests/21-connection-matrix.test.js) | да | невозможно: у WebSocket нет заголовка |
-| 9 | токен × WS браузерный (`/shamir/v1/ws/browser`) | не требуется | не требуется | не требуется | да |
-| 10 | вход по паролю → токен | да (тест: crates/devtools/shamir-e2e/tests/matrix/token/login.rs) | да (тест: tests/e2e/tests/21-connection-matrix.test.js) | да | да |
+Строки 7–10 (токен × REST, токен × WS native, токен × WS браузерный, вход по паролю → токен) удалены вместе с API-токенами.
 
 Примечания:
-- Строка 9: нативному клиенту браузерный маршрут ничего не даёт, у него есть заголовок Authorization.
 - Все ячейки таблицы закрыты тестами или помечены «не требуется» / «невозможно»; открытых пробелов T9-8 не осталось.
 - Ячейка меняет статус на **да** только в PR, где лежит e2e, который её доказывает.
 - Во всех сессиях TS-клиент проверяет личность сервера: подпись `identity_sig` (Ed25519) и пин `SHA256(pub_key)`. Передайте `trustedPin` — пин с прошлого соединения (`client.trustedPin()`); это рекомендованное укрепление. Несовпадение — типизированная ошибка `ServerIdentityChangedError`. Без пина первый сервер принимается (trust-on-first-use, `acceptNewHost`, по умолчанию включён), а его пин возвращается клиентом для хранения. Транспортное доверие (`rejectUnauthorized` по умолчанию true и опция `tls.ca`) остаётся без изменений.
 
 Использование napi-клиента из Node: [`node-client.md`](./node-client.md).
 
-## Ограничения REST
+## REST
 
-Через REST недоступны интерактивные транзакции (`TxBegin`/`TxExecute`/`TxCommit`/`TxRollback`), курсоры и подписки (`not_supported_over_rest`): для них нужен токенный WebSocket. Тело — только MessagePack, JSON не поддерживается. Подробности: [`token-api.md`](./token-api.md).
+Database REST data routes удалены вместе с bearer-периметром; их возврат — pending task #2307. Интерактивные транзакции, курсоры и подписки идут только через сессионный WebSocket/TCP/IPC.

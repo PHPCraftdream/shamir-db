@@ -190,7 +190,6 @@ fn maintenance_new_command_result_field_sets_are_frozen() {
     let start = harness::secure_fixture::run_secret_process_timeout(
         &fixture,
         Some(fixture.canary.clone()),
-        false,
         None,
         &[],
         &["--", "export", "online", "start", harness::DB_NAME, "--yes"],
@@ -225,7 +224,6 @@ fn maintenance_new_command_result_field_sets_are_frozen() {
         let run = harness::secure_fixture::run_secret_process_timeout(
             &fixture,
             Some(fixture.canary.clone()),
-            false,
             None,
             &[],
             args,

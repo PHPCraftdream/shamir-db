@@ -10,11 +10,11 @@ use crate::{bounded, checked_port, infra_error, millis, optional_pin, unresolved
 /// TLS trust for the browser-profile entry points: caller-supplied PEM
 /// anchors, or the bundled WebPKI roots. The underlying PEM error can echo
 /// a line of the input, so it is dropped in favour of a fixed message.
-pub(crate) fn browser_trust(ca_pem: Option<&str>) -> Result<core::TokenTrust> {
+pub(crate) fn browser_trust(ca_pem: Option<&str>) -> Result<core::WssTrust> {
     match ca_pem {
-        Some(pem) => core::TokenTrust::pem(pem.as_bytes())
+        Some(pem) => core::WssTrust::pem(pem.as_bytes())
             .map_err(|_| Error::from_reason("caPem: no valid PEM certificate")),
-        None => Ok(core::TokenTrust::webpki_roots()),
+        None => Ok(core::WssTrust::webpki_roots()),
     }
 }
 

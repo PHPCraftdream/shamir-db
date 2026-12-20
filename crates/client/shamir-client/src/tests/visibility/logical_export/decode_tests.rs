@@ -465,11 +465,10 @@ async fn unknown_receipt_field_fails_closed_without_echo() {
     fields.insert("path".into(), str_value("/srv/private/out"));
     let (client_to_server, server_reader) = tokio::io::duplex(64 * 1024);
     let (server_writer, client_reader) = tokio::io::duplex(64 * 1024);
-    let client = crate::Client::for_test_with_auth_and_codec(
+    let client = crate::Client::for_test_with_codec(
         client_reader,
         client_to_server,
         crate::client::LifecycleHooks::default(),
-        crate::client::AuthKind::Scram,
         BodyCodec::Named,
     );
     let peer = tokio::spawn(async move {
@@ -730,11 +729,10 @@ async fn numeric_export_refuses_a_numeric_row_record() {
 async fn named_export_still_accepts_legacy_direct_receipt_map() {
     let (client_to_server, server_reader) = tokio::io::duplex(64 * 1024);
     let (server_writer, client_reader) = tokio::io::duplex(64 * 1024);
-    let client = crate::Client::for_test_with_auth_and_codec(
+    let client = crate::Client::for_test_with_codec(
         client_reader,
         client_to_server,
         crate::client::LifecycleHooks::default(),
-        crate::client::AuthKind::Scram,
         shamir_query_types::wire::preflight::BodyCodec::Named,
     );
     let peer = tokio::spawn(async move {

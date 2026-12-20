@@ -21,14 +21,7 @@ pub fn fault_code(code: &str) -> WireFaultCode {
         | "hmac_required"
         | "hmac_mismatch"
         | "tx_forbidden"
-        | "read_only_replica"
-        | "token_database_denied"
-        | "token_read_only"
-        | "token_plaintext_write_denied"
-        | "token_request_denied"
-        | "token_channel_denied"
-        | "token_browser_session"
-        | "token_self_service_disabled" => WireFaultCode::AccessDenied,
+        | "read_only_replica" => WireFaultCode::AccessDenied,
         "validation" => WireFaultCode::Validation,
         // Visibility-family classifications each keep their OWN numeric
         // code (FK1 §15: stable one-to-one mapping for every public error
@@ -47,10 +40,6 @@ pub fn fault_code(code: &str) -> WireFaultCode {
         // Explicit safe-code folds: the namespace has no not-found, conflict
         // or capacity variant, so state misses and malformed input share the
         // fixed `InvalidRequest` refusal.
-        "token_not_found"
-        | "token_ttl_invalid"
-        | "token_label_exists"
-        | "token_limit_reached"
         | "tx_not_found"
         | "tx_wrong_db"
         | "tx_wrong_repo"

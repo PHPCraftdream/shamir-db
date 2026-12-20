@@ -1,6 +1,5 @@
 //! Unit tests of [`request_error`] in `connect/scram.rs` — the exact fixed
-//! local SDK error values for the R5-2b misclassification fixes. Real token
-//! channel/path behaviour is covered by the shell integration worker.
+//! local SDK error values for the R5-2b misclassification fixes.
 
 use shamir_client::ClientError;
 use shamir_connect::Error as ConnectError;
@@ -35,29 +34,6 @@ fn scram_auth_failure_stays_authentication() {
         source: Some(Box::new(ConnectError::AuthFailed)),
     };
     assert_eq!(request_error(error), ShellError::Authentication);
-}
-
-/// REST server answered 408 after the request was dispatched: unknown
-/// outcome (§6), mapped to the Timeout refusal — not generic exit 5.
-#[test]
-fn http_408_after_dispatch_is_timeout() {
-    let error = ClientError::Http {
-        status: 408,
-        code: None,
-        retry_after: None,
-    };
-    assert_eq!(request_error(error), ShellError::Timeout);
-}
-
-/// Typed `token_channel_denied` (403, REST-only token on the token WSS
-/// upgrade) decoded by the SDK as `Db`: permission refusal (exit 4).
-#[test]
-fn token_channel_denied_is_denied() {
-    let error = ClientError::Db {
-        code: "token_channel_denied".to_string(),
-        message: "server text is dropped".to_string(),
-    };
-    assert_eq!(request_error(error), ShellError::Denied);
 }
 
 #[test]

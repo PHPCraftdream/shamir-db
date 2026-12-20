@@ -40,7 +40,6 @@ shamir-tunables = { path = "../../foundation/shamir-tunables" }
 shamir-transport-tcp = { path = "../../net/shamir-transport-tcp" }
 shamir-transport-ws = { path = "../../net/shamir-transport-ws" }
 shamir-transport-ipc = { path = "../../net/shamir-transport-ipc" }
-shamir-transport-http = { path = "../../net/shamir-transport-http" }
 shamir-collections = { path = "../../foundation/shamir-collections" }
 shamir-db = { path = "../../engine/shamir-db" }
 shamir-query-types = { path = "../../query/shamir-query-types" }
@@ -65,7 +64,7 @@ tokio-stream = { version = "0.1", features = ["sync"] }
 # new future each time; a notify that lands between two polls when no
 # Notified future is alive is dropped). CancellationToken sets a flag
 # that all future `.cancelled()` callers observe immediately — race-free.
-tokio-util = "0.7"
+tokio-util = { version = "0.7", features = ["rt"] }
 # WebSocket transport — re-exported types appear in `framer::WsFramer`'s
 # generic parameters and as the value the WS accept loop hands to it.
 tokio-tungstenite = "0.30"
@@ -136,7 +135,6 @@ sefer-alloc = { version = "0.2.1", features = ["production"] }
 # Versions chosen to share a single `metrics` recorder with `metrics-process` —
 # version skew between the metrics 0.23 / 0.24 lines silently produces empty
 # /metrics output (the process metrics register against a different global).
-axum = { version = "0.7", default-features = false, features = ["http1", "tokio"] }
 metrics = "0.24"
 metrics-exporter-prometheus = { version = "0.18", default-features = false }
 metrics-process = "2"

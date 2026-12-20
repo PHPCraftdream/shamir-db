@@ -282,7 +282,7 @@ fn ordinary_user_is_denied_every_rights_view() {
         fixture
             .guard
             .mark(format!("restricted: {}", args.join(" ")));
-        let run = run_with_secret(fixture, user_password.clone(), false, args);
+        let run = run_with_secret(fixture, user_password.clone(), args);
         assert!(
             !run.contains_canary(user_password.as_str()),
             "the restricted user's secret leaked"

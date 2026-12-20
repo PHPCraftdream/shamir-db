@@ -10,12 +10,6 @@ mod duplex_e2e;
 mod duplex_loop;
 #[path = "../connection/framer_split.rs"]
 mod framer_split;
-#[path = "http_login/mod.rs"]
-mod http_login;
-#[path = "http_rest/mod.rs"]
-mod http_rest;
-#[path = "http_ws/mod.rs"]
-mod http_ws;
 #[path = "core/interactive_tx_e2e.rs"]
 mod interactive_tx_e2e;
 #[path = "transport/ipc_e2e.rs"]
@@ -48,7 +42,5 @@ mod slow_loris;
 mod slow_loris_pre_tls;
 #[path = "transport/subscriptions_e2e/mod.rs"]
 mod subscriptions_e2e;
-#[path = "token_matrix/mod.rs"]
-mod token_matrix;
 #[path = "core/version_cas_e2e.rs"]
 mod version_cas_e2e;

@@ -12,21 +12,17 @@ pub mod conn_limiter;
 
 mod handshake;
 mod request_loop;
-// #2203: the strict peer-frame decode helper, rehomed to connection scope
-// (file stays at `token_ws/strict_decode.rs`; `#[path]` only, no new
-// folder entry) so the handshake/resume/token dispatch decoder sites —
-// and the replication transport's peer payload decoders — share the one
-// helper. `pub(crate)` so sibling modules under `sync` (replication
-// follower loop) can reach it.
 mod session;
-#[path = "token_ws/strict_decode.rs"]
-pub(crate) mod strict_decode;
 mod support;
-pub mod token_ws;
 
 // `pub(crate)` so the in-crate adapter test (`src/tests/user_state_lookup_tests`)
 // can name `RedbUserStateLookup`; production use stays internal to this module.
 pub(crate) use support::user_state_lookup;
+// #2203: the strict peer-frame decode helper, rehomed to `support` so the
+// handshake/resume decoder sites — and the replication transport's peer
+// payload decoders — share the one helper. `pub(crate)` so sibling modules
+// under `sync` (replication follower loop) can reach it.
+pub(crate) use support::strict_decode;
 
 #[cfg(test)]
 pub(crate) use handshake::checked_query_version;

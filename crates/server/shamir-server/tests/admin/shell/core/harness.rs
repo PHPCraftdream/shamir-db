@@ -423,7 +423,6 @@ fn fixture_config(data_dir: &TempDir) -> Config {
         path: None,
         kdf_override: None,
         browser_origin_allowlist: vec![],
-        http: Default::default(),
     });
     config
 }
@@ -710,7 +709,7 @@ fn contains(haystack: &[u8], needle: &str) -> bool {
 
 /// A child `Command` for [`SERVER_BIN`] with EVERY variable the production
 /// shell actually reads (audited `shell/` reads: `XDG_CONFIG_HOME`+`HOME`,
-/// `LOCALAPPDATA`, `SHAMIR_SHELL_PASSWORD`, `SHAMIR_SHELL_TOKEN`; plus
+/// `LOCALAPPDATA`, `SHAMIR_SHELL_PASSWORD`; plus
 /// `USERPROFILE` so a Windows
 /// caller's real home cannot survive a regression) stripped BEFORE the
 /// per-fixture overrides the callers apply.
@@ -718,7 +717,6 @@ pub(super) fn server_command() -> tokio::process::Command {
     let mut command = tokio::process::Command::new(SERVER_BIN);
     for var in [
         "SHAMIR_SHELL_PASSWORD",
-        "SHAMIR_SHELL_TOKEN",
         "XDG_CONFIG_HOME",
         "HOME",
         "LOCALAPPDATA",
@@ -731,7 +729,7 @@ pub(super) fn server_command() -> tokio::process::Command {
 
 /// Run a real shell subprocess with the bootstrap password on stdin.
 pub fn run_shell(fixture: &ShellFixture, args: &[&str]) -> ShellRun {
-    secure_fixture::run_with_secret(fixture, fixture.canary.clone(), false, args)
+    secure_fixture::run_with_secret(fixture, fixture.canary.clone(), args)
 }
 
 /// Assert one run exited with `code`; the message carries only the exit code.

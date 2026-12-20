@@ -138,7 +138,6 @@ fn make_config(temp: &TempDir, export_root: PathBuf) -> Config {
         data_dir,
         durability: Default::default(),
         transactions: Default::default(),
-        tokens: Default::default(),
         logging: LoggingConfig {
             level: "warn".into(),
             slow_query_threshold_ms: 0,
@@ -154,7 +153,6 @@ fn make_config(temp: &TempDir, export_root: PathBuf) -> Config {
             path: None,
             kdf_override: None,
             browser_origin_allowlist: vec![],
-            http: Default::default(),
         }],
         tls: TlsConfig {
             cert_path: temp.path().join("data").join("cert.pem"),

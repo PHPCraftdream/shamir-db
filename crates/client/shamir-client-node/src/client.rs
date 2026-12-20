@@ -16,7 +16,6 @@ use crate::connect_variants::{
 };
 use crate::request_state::State;
 use crate::secrets::{self, Snapshots};
-use crate::token::{self, CreateApiTokenOptions, TokenWsOptions};
 use crate::{
     checked_port, encode_db_error, encode_wire_buffer, infra_error, millis, optional_pin,
     request_timeout_error, run_request, snapshot_bytes, unresolved_addr,
@@ -100,7 +99,7 @@ pub(crate) type SharedState = State<core::Client>;
 // --------------------------------------------------------------------------
 
 /// Connected, authenticated client (SCRAM over TLS / WebSocket / plain
-/// loopback / local IPC, or an API-token WebSocket session).
+/// loopback / local IPC).
 #[napi]
 pub struct ShamirClient {
     inner: SharedState,
@@ -111,8 +110,6 @@ pub struct ShamirClient {
     secrets: Snapshots<Vec<u8>>,
     expires_at_ns: u64,
     resumption_expires_at_ns: Option<u64>,
-    /// Cached at connect time: `"scram"`, `"token"` or `"unknown"`.
-    auth_kind: &'static str,
     /// Cached at connect time: the terminal per-request deadline — bounds
     /// each JS call (lock wait + write + response wait) from the moment it
     /// starts (RV-CLIENT-NODE-1CFB3796). `None` = unbounded (prior behaviour).
@@ -127,11 +124,6 @@ pub(crate) fn from_core(client: core::Client, request_timeout: Option<Duration>)
     let expires_at_ns = client.expires_at_ns();
     let resumption_ticket = client.resumption_ticket().map(|s| s.to_vec());
     let resumption_expires_at_ns = client.resumption_expires_at_ns();
-    let auth_kind = match client.auth_kind() {
-        core::AuthKind::Scram => "scram",
-        core::AuthKind::Token => "token",
-        _ => "unknown",
-    };
     let (shutdown, _) = watch::channel(false);
 
     ShamirClient {
@@ -141,7 +133,6 @@ pub(crate) fn from_core(client: core::Client, request_timeout: Option<Duration>)
         secrets: Snapshots::new(session_id, resumption_ticket),
         expires_at_ns,
         resumption_expires_at_ns,
-        auth_kind,
         request_timeout,
     }
 }
@@ -261,15 +252,6 @@ impl ShamirClient {
         connect_variants::resume_local(env, opts)
     }
 
-    /// Open an API-token session over the token WebSocket.
-    #[napi]
-    pub fn connect_token_ws<'env>(
-        env: &'env Env,
-        opts: TokenWsOptions,
-    ) -> Result<PromiseRaw<'env, ShamirClient>> {
-        token::connect_token_ws(env, opts)
-    }
-
     /// `SHA256(server_ed25519_pub_key)` — persist this and pass back
     /// as `trustedPin` on subsequent connections.
     #[napi]
@@ -305,13 +287,6 @@ impl ShamirClient {
     #[napi]
     pub fn resumption_expires_at_ns(&self) -> Option<BigInt> {
         self.resumption_expires_at_ns.map(BigInt::from)
-    }
-
-    /// How the session was authenticated: `"scram"`, `"token"` or
-    /// `"unknown"` for kinds this binding does not know yet.
-    #[napi]
-    pub fn auth_kind(&self) -> String {
-        self.auth_kind.to_owned()
     }
 
     /// Health check.
@@ -417,17 +392,6 @@ impl ShamirClient {
                 Err(error) => Err(infra_error(error)),
             }
         })
-    }
-
-    /// Mint an API token for the current user (or `forUser`). Resolves to the
-    /// msgpack of the created token view, or a DB-error marker `Buffer`.
-    #[napi]
-    pub fn create_api_token<'env>(
-        &self,
-        env: &'env Env,
-        opts: CreateApiTokenOptions,
-    ) -> Result<PromiseRaw<'env, Buffer>> {
-        token::create_api_token(self, env, opts)
     }
 
     /// Grant or revoke the `replicator` role on an existing SCRAM user via

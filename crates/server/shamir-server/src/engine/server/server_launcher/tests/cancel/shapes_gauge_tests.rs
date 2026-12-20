@@ -85,7 +85,6 @@ async fn run_shapes_tracked_gauge() {
     let listener = &mut config.listeners[0];
     listener.kind = ListenerKind::Tcp;
     listener.profile = Some(ProfileKind::TlsExporter);
-    listener.http = Default::default();
     let launcher = ServerLauncher {
         config,
         bootstrap: BootstrapMode::Password {

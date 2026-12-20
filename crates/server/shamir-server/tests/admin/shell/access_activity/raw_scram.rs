@@ -81,7 +81,6 @@ pub(super) fn shell_own_handle(
     let run = run_secret_process_timeout_scanned(
         fixture,
         Some(fixture.canary.clone()),
-        false,
         None,
         &["activity", "sessions", "--all"],
         cap,
@@ -208,7 +207,6 @@ pub(super) fn checked_shell_timeout(
     let run = run_secret_process_timeout_scanned(
         fixture,
         Some(fixture.canary.clone()),
-        false,
         None,
         args,
         timeout,

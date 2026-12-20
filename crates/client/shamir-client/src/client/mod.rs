@@ -17,9 +17,7 @@ pub(crate) mod transport;
 pub mod cursor_stream;
 pub mod subscription;
 
-pub use handshake::{login, LoginChannels, LoginMode, LoginOptions, LoginOutcome, LoginScope};
-pub use session::{ApiToken, AuthKind, TokenHttpClient, TokenHttpOptions, TokenWsOptions};
-pub use transport::token::{TokenEndpoint, TokenTrust};
+pub use transport::WssTrust;
 
 pub use session::{
     bound_until, resolve_host, BodyCodec, BodyCodecLocalOptions, BodyCodecLocalResumeOptions,
@@ -27,8 +25,6 @@ pub use session::{
     ConnectLocalOptions, ConnectOptions, ResumeLocalOptions, ResumeOptions, SecureResumeOptions,
 };
 
-#[cfg(test)]
-pub(crate) use api::admin_request_tag_for_test as admin_request_tag;
 #[cfg(test)]
 pub(crate) use api::encode_named_into;
 pub(crate) use api::should_advertise_interner_epochs;

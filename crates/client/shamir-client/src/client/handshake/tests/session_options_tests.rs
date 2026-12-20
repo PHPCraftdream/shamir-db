@@ -8,7 +8,7 @@ use zeroize::Zeroizing;
 use crate::client::session::{
     BrowserResumeOptions, BrowserWsOptions, ConnectOptions, ResumeOptions,
 };
-use crate::client::transport::token::TokenTrust;
+use crate::client::transport::WssTrust;
 
 #[test]
 fn browser_ws_options_debug_hides_the_password() {
@@ -25,7 +25,7 @@ fn browser_ws_options_debug_hides_the_password() {
             request_timeout: None,
         },
         "https://shamir.test",
-        TokenTrust::webpki_roots(),
+        WssTrust::webpki_roots(),
     );
     let text = format!("{opts:?}");
     assert!(text.contains("BrowserWsOptions"), "{text}");
@@ -44,7 +44,7 @@ fn browser_resume_options_debug_hides_the_ticket() {
             pinned_hash: [7u8; 32],
         },
         "https://shamir.test",
-        TokenTrust::webpki_roots(),
+        WssTrust::webpki_roots(),
     );
     let text = format!("{opts:?}");
     assert!(text.contains("BrowserResumeOptions"), "{text}");

@@ -84,7 +84,6 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::boot::config::diagnostics::logical::export_online::OnlineExport;
 use crate::byte_budget::ByteBudget;
-use crate::security::tokens::TokenService;
 
 // Wire DTOs are defined once in `shamir-query-types::wire` so that the
 // SDK (`shamir-client`) and the server share the same definition. Re-
@@ -106,7 +105,6 @@ use super::super::config::{
 };
 use super::super::cursor_handlers::error_response;
 use super::super::cursor_support::{authorize_cursor_read, resolve_repo};
-use super::super::handlers::token_admin;
 use super::super::operator_state::table_unavailable_response;
 use super::super::repo_audit::CancelRefusalAudit;
 use super::OperatorBootContext;
@@ -227,10 +225,6 @@ pub struct ShamirDbHandler {
     /// restructuring `dispatch_request_view`'s signature or the
     /// `RequestHandler` trait.
     pub(in crate::engine::db_handler) session_store: Option<Arc<SessionStore>>,
-    /// Shared server token service; absent in handlers constructed without token administration.
-    pub(in crate::engine::db_handler) token_service: Option<Arc<TokenService>>,
-    /// Whether users may create their own tokens. Listing and revocation remain allowed.
-    pub(in crate::engine::db_handler) allow_self_service: bool,
     /// R4b-1 — in-flight request table backing the activity view's
     /// `Requests` rows and the `shamir_active_requests` gauge. Shared
     /// across all clones of the handler (`Arc`). One checked id mint
@@ -251,7 +245,7 @@ pub struct ShamirDbHandler {
     /// ALL clones of the handler share the SAME gate (`MaintenanceGate` is
     /// internally `Arc`-backed and `Clone`). Enrollment covers only this
     /// native/REST request boundary: `Execute` writes, `TxBegin`, mutating
-    /// `TxExecute`, `TxCommit` and the top-level identity/token mutations.
+    /// `TxExecute`, `TxCommit` and the top-level identity mutations.
     pub(in crate::engine::db_handler) maintenance: Option<MaintenanceGate>,
     // Bound owned mutation tasks across all connection clones, even when
     // the response byte budget is unbounded or reserves zero bytes.
@@ -348,8 +342,6 @@ impl ShamirDbHandler {
             cursor_registry: Arc::new(CursorRegistry::new()),
             cursor_limits: CursorLimitsCap::DEFAULT,
             next_cursor_id: Arc::new(std::sync::atomic::AtomicU64::new(1)),
-            token_service: None,
-            allow_self_service: true,
             session_store: None,
             activity_requests: Arc::new(ActivityRequests::new()),
             cancel_counters: Arc::new(CancelCounters::new()),
@@ -392,8 +384,6 @@ impl ShamirDbHandler {
             cursor_registry: Arc::new(CursorRegistry::new()),
             cursor_limits: CursorLimitsCap::DEFAULT,
             next_cursor_id: Arc::new(std::sync::atomic::AtomicU64::new(1)),
-            token_service: None,
-            allow_self_service: true,
             session_store: None,
             activity_requests: Arc::new(ActivityRequests::new()),
             cancel_counters: Arc::new(CancelCounters::new()),
@@ -544,8 +534,7 @@ impl RequestHandler for ShamirDbHandler {
         conn: &'a ConnectionServices,
     ) -> shamir_connect::server::dispatch::HandlerFuture<'a> {
         // R4b-1 — the raw native wire entry point has no transport request id and
-        // forwards `None`; token REST and token WebSocket reach the SAME execution
-        // through the already-decoded native handler (see `NativeDbHandler`).
+        // forwards `None`.
         self.handle_with_request_id(session, req, conn, None)
     }
 
@@ -579,6 +568,7 @@ impl RequestHandler for ShamirDbHandler {
 
 impl ShamirDbHandler {
     /// Handle an already decoded request through the native authorization and execution path.
+    #[cfg(test)]
     pub(crate) async fn handle_decoded(
         &self,
         session: &Session,
@@ -756,26 +746,16 @@ impl ShamirDbHandler {
                 )
                 .await
             }
-            // R3-2b — token administration: only the MUTATING ops
-            // (`CreateApiToken`, `RevokeApiToken`, `RevokeUserTokens`) are
-            // enrolled; `ListApiTokens` is a read and stays available
-            // during a freeze.
+            // API tokens were removed (session-only auth). The token-admin
+            // wire variants stay until the generated tables go; dispatch
+            // refuses them with the typed not-supported fault.
             DbRequest::CreateApiToken { .. }
             | DbRequest::ListApiTokens { .. }
             | DbRequest::RevokeApiToken { .. }
-            | DbRequest::RevokeUserTokens { .. } => {
-                let _maintenance = if matches!(
-                    &request,
-                    DbRequest::CreateApiToken { .. }
-                        | DbRequest::RevokeApiToken { .. }
-                        | DbRequest::RevokeUserTokens { .. }
-                ) {
-                    self.maintenance_admission().await
-                } else {
-                    None
-                };
-                token_admin::handle(self, session, &request, top_level_canonical.as_deref()).await
-            }
+            | DbRequest::RevokeUserTokens { .. } => crate::db_handler::db_error_response(
+                "not_supported",
+                "API token operations are no longer supported",
+            ),
             // --- FG-5b: server-side result cursors ---
             // See `crate::cursor_registry` and `db_handler::cursor_handlers`
             // for the registry + snapshot-pinning + keyset-pagination

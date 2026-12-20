@@ -37,7 +37,6 @@ use super::windows;
 /// allow-listed to exactly the auth-matched fixed variable; the parser
 /// validates the name upstream and only this constant reaches this module).
 const SECRET_ENV_VAR: &str = "SHAMIR_SHELL_PASSWORD";
-const TOKEN_ENV_VAR: &str = "SHAMIR_SHELL_TOKEN";
 
 /// Hard cap from design §3.2 (`BSTDIN` precedent): a longer input is a typed
 /// error, never a truncated secret.
@@ -62,8 +61,6 @@ pub(crate) enum SecretSource {
     Fd(i32),
     /// Fixed variable [`SECRET_ENV_VAR`].
     Env,
-    /// Fixed token variable [`TOKEN_ENV_VAR`].
-    EnvToken,
 }
 
 /// Platform no-echo session seam (test seam, design §8: the terminal layer
@@ -113,7 +110,6 @@ pub(crate) fn read_secret_with_writer(
         SecretSource::Stdin => read_stdin_secret(),
         SecretSource::Fd(fd) => read_fd_secret(fd),
         SecretSource::Env => read_env_secret(SECRET_ENV_VAR),
-        SecretSource::EnvToken => read_env_secret(TOKEN_ENV_VAR),
     }
 }
 

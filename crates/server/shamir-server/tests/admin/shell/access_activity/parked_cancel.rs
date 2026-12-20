@@ -730,7 +730,6 @@ fn parked_request_is_cancelled_through_the_shell() {
     let requests_probe = run_secret_process_timeout_scanned(
         fixture,
         Some(foreign_password.clone()),
-        false,
         None,
         &["activity", "requests"],
         requests_cap,
@@ -822,7 +821,6 @@ fn parked_request_is_cancelled_through_the_shell() {
     let foreign_cancel = run_secret_process_timeout_scanned(
         fixture,
         Some(foreign_password.clone()),
-        false,
         None,
         &["activity", "cancel", &parked_id, "--yes"],
         foreign_cap,

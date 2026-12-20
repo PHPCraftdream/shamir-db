@@ -469,11 +469,10 @@ pub(crate) fn client_on(
     reader: impl tokio::io::AsyncRead + Unpin + Send + 'static,
     writer: impl tokio::io::AsyncWrite + Unpin + Send + 'static,
 ) -> Client {
-    Client::for_test_with_auth_and_codec(
+    Client::for_test_with_codec(
         reader,
         writer,
         LifecycleHooks::default(),
-        crate::client::AuthKind::Scram,
         BodyCodec::Numeric,
     )
 }

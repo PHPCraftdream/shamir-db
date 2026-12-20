@@ -20,9 +20,9 @@ use shamir_transport_tcp::tls::{
 
 use super::binding::ChannelBinding;
 use super::dial::{connect_tcp, mark_phase, Dialed};
-use super::token::{build_connector, parse_server_name, TokenTrust};
 use super::write_sink::WriteSink;
 use super::ws_stream::WsByteStream;
+use super::{build_connector, parse_server_name, WssTrust};
 use crate::client::session::entry::{PHASE_TCP, PHASE_TLS};
 use crate::error::ClientError;
 
@@ -104,8 +104,8 @@ pub(crate) async fn dial_ws_native(
     })
 }
 
-/// TCP connect → TLS (ordinary certificate check against `trust` — the same
-/// WebPKI/PEM trust plumbing as the token transports) → WebSocket upgrade
+/// TCP connect → TLS (ordinary certificate check against `trust` — the
+/// same WebPKI/PEM trust plumbing as the browser session WSS) → WebSocket upgrade
 /// (`GET /shamir/v1/browser`, subprotocol `shamir-v1`, `Origin` header) →
 /// byte-stream adapter → split. The browser profile has no TLS exporter: the
 /// channel binding is (WebSocket, TlsNoExport, zeros), and the exporter is
@@ -116,7 +116,7 @@ pub(crate) async fn dial_ws_browser(
     addr: SocketAddr,
     server_name: &str,
     origin: &str,
-    trust: &TokenTrust,
+    trust: &WssTrust,
     connect_timeout: Option<std::time::Duration>,
     phase: Option<&AtomicU8>,
 ) -> Result<Dialed<ReadHalf<WsByteStream<TlsStream<TcpStream>>>>, ClientError> {

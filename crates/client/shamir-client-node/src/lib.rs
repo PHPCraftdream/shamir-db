@@ -4,9 +4,8 @@
 //! and cursors: TLS, WebSocket (native and browser-profile), plain-loopback
 //! and local (Unix socket / named pipe) SCRAM connects, ticket resumption
 //! over TLS, WebSocket (native and browser-profile), plain loopback TCP and
-//! local IPC, API-token WebSocket sessions, the token REST client, password
-//! `login`, batch
-//! execution, replication and API-token creation (`createApiToken`).
+//! local IPC, batch
+//! execution, replication and SCRAM user administration.
 //! JavaScript sees:
 //!
 //! ```js
@@ -56,11 +55,7 @@ mod client;
 mod connect_variants;
 mod request_state;
 mod secrets;
-mod token;
 use request_state::{Closed, State};
-// Required: keeps the free `login` function from being dead code under cfg(test).
-pub use token::{login, LoginOptions};
-
 use shamir_client as core;
 use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::{DbResponse, WireFault, WireFaultCode};
@@ -151,16 +146,6 @@ where
             .await
             .map_err(|_| core::ClientError::HandshakeTimeout(budget, Arc::from(phase)))?,
     }
-}
-
-/// Encode a **presentation-only** addon result (token admin / login views)
-/// with the existing named serializer. These are user-facing DTOs, not OQL
-/// wire payloads: their readable-key shape is presentation output (FK1 §A
-/// release rule), so they must keep the named encoding.
-fn encode_buffer<T: serde::Serialize>(value: &T, context: &str) -> Result<Buffer> {
-    rmp_serde::to_vec_named(value)
-        .map(Buffer::from)
-        .map_err(|error| Error::from_reason(format!("{context}: {error}")))
 }
 
 /// Encode an **FK1 wire payload** (`BatchResponse`, `ReplResponse`,
@@ -262,9 +247,6 @@ fn fault_code(code: &str) -> Option<WireFaultCode> {
 /// field and never with server prose (member 1 is forbidden on the wire).
 /// The JS wrapper renders the code name and the fault detail locally.
 ///
-/// Client-local refusal codes that are not in the FK1 fault namespace (e.g.
-/// `token_request_denied`) are NOT fabricable wire faults: they surface as a
-/// thrown napi `Error` instead of a marker Buffer.
 fn encode_db_error(code: String, message: String) -> Result<Buffer> {
     let Some(fault_code) = fault_code(&code) else {
         return Err(Error::from_reason(format!("db error [{code}]: {message}")));

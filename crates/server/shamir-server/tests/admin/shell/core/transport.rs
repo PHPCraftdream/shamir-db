@@ -377,13 +377,8 @@ fn pinned_profile(
     )
 }
 
-/// The §3.2 typed refusals for `--auth token` (fixed local message).
-const TOKEN_REFUSAL_MESSAGE: &str =
-    "API tokens require HTTPS REST or the native token WSS listener";
-
 /// The §3.2 typed deferral for browser/http-login auth (fixed local message).
-const DEFERRAL_MESSAGE: &str =
-    "browser profile and HTTP password login are deferred; HTTP login mints a reusable API token, not a session";
+const DEFERRAL_MESSAGE: &str = "browser profile and HTTP login are deferred";
 
 /// The typed resume refusal (fixed local message).
 const RESUME_MESSAGE: &str = "session resume is never used by the admin shell; log in fresh";
@@ -427,8 +422,8 @@ fn shell_transport_typed_refusals() {
     // Plaintext alias (loopback included): refused before any socket.
     refuse_profile_text(&fixture, pinned("plain", DB_NAME), "plaintext_refused", 6);
 
-    // Token-only spellings still refuse the default SCRAM auth; native WSS
-    // is now supported and its pin checks live in the PR2 refusal tests.
+    // Removed token/HTTP transport spellings refuse; native WSS is now
+    // supported and its pin checks live in the PR2 refusal tests.
     for (transport, code) in [
         ("token", "unsupported"),
         ("https", "unsupported"),
@@ -437,28 +432,6 @@ fn shell_transport_typed_refusals() {
         ("tls-resume", "resume_refused"),
     ] {
         refuse_profile_text(&fixture, pinned(transport, DB_NAME), code, 6);
-    }
-
-    // Token auth via `--auth token` is refused after the command parse —
-    // one batch error record, the fixed local message, exit 6, no dial —
-    // against a valid IPC profile AND (identically) the TLS-TCP profile.
-    for (transport, address, sni) in [
-        ("ipc", fixture.ipc_addr.clone(), None),
-        ("tls-tcp", fixture.tls_addr.to_string(), Some("localhost")),
-    ] {
-        let profile = pinned_profile(&fixture, transport, &address, sni, DB_NAME);
-        overwrite_profile(&fixture, &profile);
-        let run = run_shell(&fixture, &["--auth", "token", "--", "ping"]);
-        assert_no_leak(&fixture, &run);
-        let record = parse_one_record(&run);
-        expect_error(
-            &run,
-            &record,
-            "ping",
-            "token_transport_refused",
-            6,
-            Some(TOKEN_REFUSAL_MESSAGE),
-        );
     }
 
     // Wrong credentials: a profile whose username does not exist — the live server rejects SCRAM → exit 3.

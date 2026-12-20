@@ -26,10 +26,9 @@
 //! declared lengths are refused without allocating. That check is GROUNDED
 //! READER BEHAVIOR, not an observation of requested bytes; bound
 //! assertions are therefore refusal-before-completion under the watchdog.
-//! The post-auth WS token path is separately capped by
-//! `MAX_WS_FRAME_SIZE` (16 MiB,
-//! `shamir-transport-ws/src/framing.rs:37`), applied at the token loop
-//! reader (`token_ws/token_loop.rs:245`).
+//! The post-auth WS path is separately capped by `MAX_WS_FRAME_SIZE`
+//! (16 MiB, `shamir-transport-ws/src/framing.rs:37`), applied by the WS
+//! framer reader.
 //!
 //! Case counts are tracked per consumer, AuthInit/proof-first and resume
 //! separately: `dispatch_hostile_tests.rs` + `resume_proof_dispatch_tests.rs`

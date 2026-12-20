@@ -31,7 +31,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::rollback_cleanup::{join_meta_snapshot_settled, log_rollback_cleanup};
 use crate::config::{
-    Config, KdfConfig, ListenerConfig, ListenerKind, LoggingConfig, ObservabilityConfig, TlsConfig,
+    Config, KdfConfig, ListenerConfig, ListenerKind, LoggingConfig, ObservabilityConfig,
+    ProfileKind, TlsConfig,
 };
 use crate::db_handler::NodeMode;
 use crate::server::meta_sinks::spawn_meta_snapshot_task;
@@ -274,7 +275,6 @@ fn rollback_boot_config(data_dir: PathBuf, port: u16) -> Config {
         },
         durability: Default::default(),
         transactions: Default::default(),
-        tokens: Default::default(),
         kdf_defaults: KdfConfig {
             memory_kb: 19_456,
             time: 2,
@@ -283,13 +283,9 @@ fn rollback_boot_config(data_dir: PathBuf, port: u16) -> Config {
         },
         argon2_concurrent_max: 64,
         listeners: vec![ListenerConfig {
-            kind: ListenerKind::Http,
+            kind: ListenerKind::Tcp,
             addr: format!("127.0.0.1:{port}"),
-            profile: None,
-            http: crate::boot::config::HttpListenerSettings {
-                tls: Some(false),
-                ..Default::default()
-            },
+            profile: Some(ProfileKind::TlsExporter),
             path: None,
             kdf_override: None,
             browser_origin_allowlist: Vec::new(),

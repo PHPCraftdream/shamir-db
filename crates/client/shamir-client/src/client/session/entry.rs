@@ -21,7 +21,6 @@ use crate::client::session::options::{
     BodyCodecLocalOptions, BodyCodecOptions, BodyCodecResumeOptions, ConnectLocalOptions,
     ConnectOptions, ResumeOptions, SecureResumeOptions,
 };
-use crate::client::session::token::AuthKind;
 use crate::client::transport::{dial_ipc, dial_tcp_tls, LifecycleHooks};
 use crate::error::ClientError;
 
@@ -66,7 +65,6 @@ pub(in crate::client) fn session_meta(
         // FK1-D §4: dictionaries delivered at THIS authorization (moved out
         // of the verified reply — consumed exactly once).
         dictionaries: verified.dictionaries,
-        auth: AuthKind::Scram,
     }
 }
 
@@ -345,7 +343,6 @@ impl Client {
                 // FK1-D §4: a resumed session does NOT redeliver
                 // dictionaries; the §B.7 fenced-refresh path is a later lane.
                 dictionaries: Vec::new(),
-                auth: AuthKind::Scram,
             },
             LifecycleHooks::default(),
         ))

@@ -519,7 +519,7 @@ fn no_role_user_permission_denied() {
         fixture
             .guard
             .mark(format!("limited user: {}", args.join(" ")));
-        let run = run_with_secret(fixture, user_password.clone(), false, &args);
+        let run = run_with_secret(fixture, user_password.clone(), &args);
         assert!(
             !run.contains_canary(fixture.canary.as_str())
                 && !run.contains_canary(user_password.as_str()),

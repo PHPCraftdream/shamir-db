@@ -41,8 +41,6 @@ mod state_data_common;
 mod state_data_goldens;
 #[path = "state_data/subscriptions.rs"]
 mod state_data_subscriptions;
-#[path = "state_data/token_subset.rs"]
-mod state_data_token_subset;
 // R5 PR4: the rights views and the rights mutations (`user list`,
 // `group tree`, `group members`, `rights show`, `chmod`, `chown`,
 // `chgrp`) plus the activity views and cancellation. The topic folder is
