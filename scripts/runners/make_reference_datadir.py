@@ -50,6 +50,7 @@ DEFAULT_TCP_PORT = 17692
 BOOTSTRAP_PASSWORD = "reference-epoch-1-admin"
 SIZE_CAP_BYTES = 1024 * 1024
 READY_TIMEOUT_SECS = 60
+SERVER_LOG_TAIL_LINES = 40
 
 
 class FixtureError(Exception):
@@ -96,6 +97,17 @@ def write_config(path, data_dir, tcp_port):
         f"    cert_path: {tls_cert}\n"
         f"    key_path: {tls_key}\n"
         "}\n"
+        "\n"
+        # Default auth_init_rate_per_second is 10/s, which yields only a
+        # 2-token burst during the 60 s post-boot warmup window (rate/4);
+        # readiness probes plus the boot-1 persisted rate-limit snapshot
+        # would otherwise starve the helper's SCRAM handshake before the
+        # challenge ("server closed before challenge"). Raise the rate so
+        # loopback connects are never limited (same value as the in-tree
+        # matrix fixture).
+        "security: {\n"
+        "    auth_init_rate_per_second: 1000\n"
+        "}\n"
     )
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(config)
@@ -103,24 +115,49 @@ def write_config(path, data_dir, tcp_port):
 
 class ServerProcess:
     def __init__(self, binary, config_path):
+        self.log_file = tempfile.NamedTemporaryFile(
+            mode="w+b", prefix="shamir-ref-server-", suffix=".log",
+            delete=False)
+        self.log_path = self.log_file.name
         self.proc = subprocess.Popen(
             [binary, "--config", config_path, "--bootstrap-password",
              BOOTSTRAP_PASSWORD],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stdout=self.log_file,
+            stderr=subprocess.STDOUT,
         )
 
-    def stop_cleanly(self):
-        self.proc.send_signal(signal.SIGTERM)
+    def log_tail(self, lines=SERVER_LOG_TAIL_LINES):
         try:
-            self.proc.wait(timeout=60)
-        except subprocess.TimeoutExpired:
-            self.proc.kill()
-            raise FixtureError("server did not stop within 60 s of SIGTERM")
-        if self.proc.returncode != 0:
-            raise FixtureError(
-                f"server exited with status {self.proc.returncode} on SIGTERM"
-            )
+            self.log_file.flush()
+            with open(self.log_path, "r", encoding="utf-8",
+                      errors="replace") as handle:
+                content = handle.read()
+            return "\n".join(content.splitlines()[-lines:])
+        except OSError as error:
+            return f"<server log unavailable: {error}>"
+
+    def stop_cleanly(self):
+        try:
+            self.proc.send_signal(signal.SIGTERM)
+            try:
+                self.proc.wait(timeout=60)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                raise FixtureError("server did not stop within 60 s of SIGTERM")
+            if self.proc.returncode != 0:
+                raise FixtureError(
+                    f"server exited with status {self.proc.returncode} "
+                    "on SIGTERM"
+                )
+        finally:
+            try:
+                self.log_file.close()
+            except OSError:
+                pass
+            try:
+                os.remove(self.log_path)
+            except OSError:
+                pass
 
 
 def wait_tcp_acceptable(port):
@@ -139,7 +176,7 @@ def wait_tcp_acceptable(port):
 # Fixture helper invocation
 # ---------------------------------------------------------------------------
 
-def run_fixture_helper(helper, tcp_port, credentials_file):
+def run_fixture_helper(helper, tcp_port, credentials_file, server):
     proc = subprocess.run(
         [helper, "--addr", f"127.0.0.1:{tcp_port}",
          "--credentials-file", credentials_file],
@@ -149,7 +186,8 @@ def run_fixture_helper(helper, tcp_port, credentials_file):
         tail = "\n".join((proc.stdout + proc.stderr).splitlines()[-20:])
         raise FixtureError(
             f"reference_fixture helper failed (exit {proc.returncode}, "
-            f"no REFERENCE_FIXTURE_OK):\n{tail}"
+            f"no REFERENCE_FIXTURE_OK):\n{tail}\n"
+            f"--- server log (last 40 lines) ---\n{server.log_tail()}"
         )
 
 
@@ -240,7 +278,7 @@ def main(argv=None):
             with open(creds_file, "w", encoding="utf-8") as handle:
                 handle.write(f"username=admin\n"
                              f"password={BOOTSTRAP_PASSWORD}\n")
-            run_fixture_helper(helper, args.tcp_port, creds_file)
+            run_fixture_helper(helper, args.tcp_port, creds_file, server)
     finally:
         server.stop_cleanly()
 
