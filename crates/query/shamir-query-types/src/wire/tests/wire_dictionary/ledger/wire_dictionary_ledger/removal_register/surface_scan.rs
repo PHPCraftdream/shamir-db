@@ -167,8 +167,16 @@ pub(in crate::wire::tests::wire_dictionary) fn read_sources(
     let mut sources = BTreeMap::new();
     for path in paths {
         let full = root.join(path);
-        let text = std::fs::read_to_string(&full)
-            .map_err(|error| format!("cannot read probe file {}: {error}", full.display()))?;
+        let text = match std::fs::read_to_string(&full) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => {
+                return Err(format!(
+                    "cannot read probe file {}: {error}",
+                    full.display()
+                ))
+            }
+        };
         sources.insert(path.clone(), text);
     }
     Ok(sources)

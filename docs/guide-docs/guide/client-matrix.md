@@ -10,9 +10,8 @@
 
 **Рукопожатия**
 - **Сессия** — SCRAM + Argon2id, подпись сервера Ed25519, привязка к TLS. Быстрый вариант: **resume** по билету, без пароля.
-API-токены (`shk1.<id>.<secret>`) и HTTP-вход по паролю удалены: остаётся только сессия.
 
-**Транспорты:** TCP+TLS, TCP без TLS (только loopback), WebSocket (native и браузерный профиль), локальный IPC (Unix socket на Linux/macOS, Named Pipe на Windows). `kind: http` удалён; database REST data routes — pending task #2307. QUIC и mTLS в коде отсутствуют.
+**Транспорты:** TCP+TLS, TCP без TLS (только loopback), WebSocket (native и браузерный профиль), локальный IPC (Unix socket на Linux/macOS, Named Pipe на Windows). Database REST data routes удалены. QUIC и mTLS в коде отсутствуют.
 
 ## Что поддерживает сервер
 
@@ -26,7 +25,7 @@ API-токены (`shk1.<id>.<secret>`) и HTTP-вход по паролю уд�
 
 Профиль принадлежит слушателю: клиент обязан прислать `binding_mode` своего слушателя.
 
-**Вне протокола намеренно:** сессия по HTTP (SCRAM — дуплексный обмен, привязанный к соединению); database REST data routes — pending task #2307. QUIC и mTLS не реализованы.
+**Вне протокола намеренно:** сессия по HTTP (SCRAM — дуплексный обмен, привязанный к соединению); database REST data routes удалены. QUIC и mTLS не реализованы.
 
 ## Что умеют клиенты
 
@@ -44,6 +43,7 @@ API-токены (`shk1.<id>.<secret>`) и HTTP-вход по паролю уд�
 | 6c | resume × WS, браузерный профиль | да (тест: crates/devtools/shamir-e2e/tests/matrix/browser/ws_browser_resume.rs) | да (тест: tests/e2e/tests/21-connection-matrix.test.js) | да (без resume_proof) | да (тест: crates/client/shamir-client-ts/src/__tests__/connection/session/e2e-browser-resume.test.ts) |
 | 6d | resume × TCP без TLS | да (тест: crates/devtools/shamir-e2e/tests/matrix/session/plain_resume.rs) | да (тест: tests/e2e/tests/21-connection-matrix.test.js) | да (тест: crates/client/shamir-client-ts/src/__tests__/connection/session/e2e-plain-ipc.test.ts) | невозможно |
 | 6e | resume × IPC | да (тест: crates/devtools/shamir-e2e/tests/smoke_local.rs) | да (тест: tests/e2e/tests/21-connection-matrix.test.js) | да (тест: crates/client/shamir-client-ts/src/__tests__/connection/session/e2e-plain-ipc.test.ts) | невозможно |
+
 Строки 7–10 (токен × REST, токен × WS native, токен × WS браузерный, вход по паролю → токен) удалены вместе с API-токенами.
 
 Примечания:
@@ -55,4 +55,4 @@ API-токены (`shk1.<id>.<secret>`) и HTTP-вход по паролю уд�
 
 ## REST
 
-Database REST data routes удалены вместе с bearer-периметром; их возврат — pending task #2307. Интерактивные транзакции, курсоры и подписки идут только через сессионный WebSocket/TCP/IPC.
+Database REST data routes удалены. Интерактивные транзакции, курсоры и подписки идут только через сессионный WebSocket/TCP/IPC.

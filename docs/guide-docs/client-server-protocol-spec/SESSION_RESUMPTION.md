@@ -117,7 +117,7 @@ ciphertext, tag = AES-256-GCM(
 
 4.3. **Не issued** для:
 - Bootstrap-сессий (single-use admin создание)
-- HTTP-bearer-сессий (HTTP не поддерживает primary auth — см. ADMIN_UI_HOSTING.md)
+- HTTP-сессий (HTTP не поддерживает primary auth — см. ADMIN_UI_HOSTING.md)
 
 ---
 

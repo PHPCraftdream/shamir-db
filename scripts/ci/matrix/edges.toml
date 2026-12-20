@@ -160,11 +160,11 @@ flags = ["ts"]
 reason = "engine reply projections (typed receipt ids 0-8, admin_result wrappers, nested batch results, per-op result maps) are what the TypeScript typed readers project; a projection-only change keeps the Rust selection unchanged but must run ts-unit"
 
 [[edge]]
-paths = ["crates/net/shamir-connect/src/common/messages/**", "crates/server/shamir-server-security/src/security/perimeter/http_login/**", "crates/server/shamir-server-security/src/security/perimeter/http_ws/**"]
+paths = ["crates/net/shamir-connect/src/common/messages/**"]
 crates = []
 propagate = "tests"
 flags = ["ts"]
-reason = "session envelope, token-WS binding and HTTP login producers are decoded by the TypeScript session/login codecs; those producer crates are not shamir-query-types, so the ts flag never came from the crate closure"
+reason = "session envelope producers are decoded by the TypeScript session codecs; that producer crate is not shamir-query-types, so the ts flag never came from the crate closure"
 
 [[edge]]
 paths = ["crates/query/shamir-query-types/src/ops/subscription_wire/**", "crates/server/shamir-server/src/engine/subscriptions/**", "crates/server/shamir-server/src/engine/db_handler/handlers/subscribe_handler.rs"]
