@@ -64,7 +64,7 @@ tokio-stream = { version = "0.1", features = ["sync"] }
 # new future each time; a notify that lands between two polls when no
 # Notified future is alive is dropped). CancellationToken sets a flag
 # that all future `.cancelled()` callers observe immediately — race-free.
-tokio-util = "0.7"
+tokio-util = { version = "0.7", features = ["rt"] }
 # WebSocket transport — re-exported types appear in `framer::WsFramer`'s
 # generic parameters and as the value the WS accept loop hands to it.
 tokio-tungstenite = "0.30"
