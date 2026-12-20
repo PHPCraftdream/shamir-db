@@ -187,6 +187,10 @@ pub(super) async fn write_user(db: &Arc<ShamirDb>, key: &str) {
         repo: "main".to_string(),
         incarnation: fence.incarnation.to_vec(),
     };
+    // Resolving the cold table in `execute_as` below admits this same
+    // non-reentrant write domain (`RepoCore::get_table`), so release the
+    // permit before the batch executes.
+    drop(permit);
     let mut b = Batch::new();
     b.id(key.len() as u64);
     b.scopes([scope]);
