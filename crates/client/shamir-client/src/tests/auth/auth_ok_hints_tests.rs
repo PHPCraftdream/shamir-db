@@ -289,6 +289,7 @@ mod unix_tests {
                         .as_ref()
                         .map(shamir_connect::common::wire::RotationInProgressWire::from),
                     kdf_upgrade_required: Some(true),
+                    dictionaries: Vec::new(),
                 };
                 write_frame(
                     &mut writer,
