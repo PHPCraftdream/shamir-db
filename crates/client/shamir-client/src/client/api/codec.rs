@@ -224,11 +224,11 @@ pub(crate) fn encode_request_into(
 /// Extract the single typed reply record at the exact builder-assigned op
 /// slot. A missing slot, any record count other than one, or any non-typed
 /// record kind is a typed protocol refusal naming the expected family.
-pub(crate) fn typed_reply_record(
-    response: &BatchResponse,
+pub(crate) fn typed_reply_record<'a>(
+    response: &'a BatchResponse,
     slot: OpSlot,
     family: &str,
-) -> Result<&TypedReplyDto, ClientError> {
+) -> Result<&'a TypedReplyDto, ClientError> {
     let result = response.results.get(&slot).ok_or_else(|| {
         ClientError::Protocol(format!(
             "{family}: result for op slot {} missing from batch response",
