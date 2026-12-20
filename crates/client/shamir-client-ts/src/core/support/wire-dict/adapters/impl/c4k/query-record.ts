@@ -65,6 +65,7 @@ import {
   readListPublicationsReply, writeListPublicationsReply,
   readRepoReceiptReply, writeRepoReceiptReply,
   readAccessTreeReply, writeAccessTreeReply,
+  readBackupReceiptReply, writeBackupReceiptReply,
   readFunctionValidatorReply, writeFunctionValidatorReply,
   readBufferConfigReply, writeBufferConfigReply,
   readListDirectoryReply, writeListDirectoryReply,
@@ -211,12 +212,13 @@ const DESCRIBE_TABLE_FIELDS: readonly ReplyField[] = [
  * 0/1/2 export receipts, 3 reserved (refused), 4 changes-since, 5/6/7
  * schema-migration results, 8 seed-repository status, 11 list-subscriptions,
  * 12 list-publications, 13 list-indexes, 14 reserved (refused), 15 repo
- * receipt, 16 access tree, 17 function/validator receipt, 18 schema-receipt,
- * 19 reserved (refused), 20 buffer config, 21 dictionary receipt, 25
- * describe-table, 26 list directory. Tags 22/23/24 are numeric row tags,
- * never reply ids. */
+ * receipt, 16 access receipt (tree + chmod/chown/chgrp acks), 17
+ * function/validator receipt, 18 schema-receipt, 19 reserved (refused), 20
+ * buffer config, 21 dictionary receipt, 25 describe-table, 26 list
+ * directory, 27 backup receipt (start/status/cancel). Tags 22/23/24 are
+ * numeric row tags, never reply ids. */
 export const TYPED_REPLY_IDS: readonly number[] = [
-  0, 1, 2, 4, 5, 6, 7, 8, 11, 12, 13, 15, 16, 17, 18, 20, 21, 25, 26,
+  0, 1, 2, 4, 5, 6, 7, 8, 11, 12, 13, 15, 16, 17, 18, 20, 21, 25, 26, 27,
 ];
 
 function isTypedReplyId(id: number): boolean {
@@ -801,6 +803,8 @@ function readTypedReply(reader: StrictReader, id: number | bigint, envelopeCount
       return readFieldMap(reader, DESCRIBE_TABLE_FIELDS, 'describe table receipt', depth);
     case 26:
       return readListDirectoryReply(reader, depth);
+    case 27:
+      return readBackupReceiptReply(reader, depth);
     default: {
       const fields = TYPED_REPLY_FIELDS[id];
       if (fields === undefined) {
@@ -867,6 +871,9 @@ function writeTypedReply(writer: WireWriter, value: Record<string, unknown>, dep
       return;
     case 26:
       writeListDirectoryReply(writer, payload, depth);
+      return;
+    case 27:
+      writeBackupReceiptReply(writer, payload, depth);
       return;
     default: {
       const fields = TYPED_REPLY_FIELDS[id];

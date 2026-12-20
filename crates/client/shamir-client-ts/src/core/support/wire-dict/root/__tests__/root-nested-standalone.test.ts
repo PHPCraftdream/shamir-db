@@ -92,11 +92,12 @@ function hexOf(bytes: Uint8Array): string {
 
 /**
  * The exact EXCLUDED shared-vector inventory (no silent filter exclusion):
- * the 32 `read`-family Filter/FilterValue rows outside the standalone table
- * (adapter control of vectors.test), each with its JSON type and reason.
+ * the 33 `read`-family Filter/FilterValue/FnCall rows outside the standalone
+ * table (adapter control of vectors.test), each with its JSON type and reason.
  */
 const explicitlyExcludedStandaloneAccepts: ReadonlyArray<{ name: string; type: string; reason: string }> = [
   ...['filter-eq-string', 'filter-and-or-not-is-null', 'filter-computed-lower-eq', 'filter-contains-param', 'filter-fts-and-mode', 'filter-between-ints', 'filter-nested-field-id'].map((name) => ({ name, type: 'Filter', reason: 'Filter/FilterValue adapter control (vectors.test)' })),
+  { name: 'fn-call-complex-row10-args', type: 'FnCall', reason: 'Filter/FilterValue adapter control (vectors.test)' },
   ...['filter-value-bool-true', 'filter-value-int-7', 'filter-value-float-1-5', 'filter-value-binary', 'filter-value-string-x', 'filter-value-array-null', 'filter-value-field-ref', 'filter-value-query-ref-slot-zero', 'filter-value-query-ref-projected-column', 'filter-value-query-ref', 'filter-value-fn-call-now', 'filter-value-expr-add', 'filter-value-cond-is-null', 'filter-value-param-slot-one', 'filter-value-param-slot-zero', 'filter-value-literal-key-f42', 'filter-value-navigation-map-negative-list-step', 'filter-value-navigation-field-step', 'filter-value-navigation-positive-list-index-step', 'filter-value-navigation-empty', 'filter-value-literal-document-map-f17-int1', 'filter-value-fn-call-pick-literal-key-array', 'filter-value-fn-call-has-key-literal-key', 'filter-value-fn-call-exists-navigation-map-negative-list', 'filter-value-fn-call-exists-navigation-empty'].map((name) => ({ name, type: 'FilterValue', reason: 'Filter/FilterValue adapter control (vectors.test)' })),
 ] as const;
 
@@ -119,6 +120,7 @@ const C4M_ADAPTER_CONTROL_ACCEPTS: ReadonlyArray<{ name: string; type: string }>
   { name: 'batch-op-create-db', type: 'BatchOp' },
   { name: 'batch-op-drop-db', type: 'BatchOp' },
   { name: 'batch-op-get-buffer-config', type: 'BatchOp' },
+  { name: 'batch-request-minimal', type: 'BatchRequest' },
   { name: 'delivermode-batch', type: 'DeliverMode' },
   { name: 'delivermode-keys', type: 'DeliverMode' },
   { name: 'delivermode-records', type: 'DeliverMode' },
@@ -177,27 +179,6 @@ const RETIRED_BARE_QUERY_RECORD_ROWS: ReadonlyArray<{ name: string; type: string
 ];
 
 /**
- * STALE SHARED ACCEPT rows: still classified `accept` in the shared JSON,
- * but the Rust oracle refuses them; each is driven as a refusal below.
- * - `queryresult-rows` / `queryresult-full`: bare Direct records refused by
- *   `query_result_tests.rs` ROWS_NAMED.
- * - `queryresult-reflective-key`: JSON hex truncated `8104...`; the Rust
- *   oracle `reflective_key_call_value_matches_ext_plus2_wire_shape` needs
- *   `82 01 90 04 c7 05 02 92 cd 01 2c 07` (records [] plus value EXT).
- * - `ddl-op-status`: JSON stale struct-style Other `01 810a8100a178 0200`;
- *   Rust `DdlOpKind::Other` is unit and the root row uses `01 0a 0200`.
- * - `field-rule-full-numeric`: JSON foreign_key member 1 is bare int `03`;
- *   Rust `field_rule_tests.rs` FULL_NUMERIC requires `91 03` IdPath.
- */
-const STALE_SHARED_ACCEPT_ROWS: ReadonlyArray<{ name: string; type: string; reason: string }> = [
-  { name: 'queryresult-rows', type: 'QueryResult', reason: 'bare Direct records refused (query_result_tests.rs ROWS_NAMED)' },
-  { name: 'queryresult-full', type: 'QueryResult', reason: 'same bare records refusal' },
-  { name: 'queryresult-reflective-key', type: 'QueryResult', reason: 'JSON truncated; oracle reflective_key_call_value_matches_ext_plus2_wire_shape' },
-  { name: 'ddl-op-status', type: 'DdlOpStatus', reason: 'JSON stale struct-style Other; Rust DdlOpKind::Other is unit' },
-  { name: 'field-rule-full-numeric', type: 'FieldRuleDto', reason: 'JSON bare-int foreign_key; Rust FULL_NUMERIC requires 91 03 IdPath' },
-];
-
-/**
  * The session-envelope merge: the four positional session-envelope vectors
  * (`RequestEnvelope`/`ResponseEnvelope`/`ErrorEnvelope`/`PushEnvelope` —
  * none is a slice type) ride the positional session-envelope codec control
@@ -246,6 +227,16 @@ const NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
   ...C4J_NESTED_ACCEPT_VECTORS,
   ...C4J2_NESTED_ACCEPT_VECTORS,
   ...C4K_NESTED_ACCEPT_VECTORS,
+  // The DVal adapter rows (numeric round): the general DVal codec accepts a
+  // document map (`81 c4 01 01 01`), an executable EXT +1 FilterValue
+  // (`c7 05 01 81 0c 81 00 01`, a Param slot 1) and a reflective EXT +2
+  // canonical `(u64, FieldId)` tuple (`c7 03 02 92 01 01`).
+  { name: 'dval-map-field1-int1', type: 'DVal', expected: {
+      entries: [{ key: 1n, value: 1 }] } },
+  { name: 'dval-executable-param-p', type: 'DVal', expected: {
+      extType: 1, data: new Uint8Array([0x81, 0x0c, 0x81, 0x00, 0x01]) } },
+  { name: 'dval-reflective-key-ext-plus2', type: 'DVal', expected: {
+      extType: 2, data: new Uint8Array([0x92, 0x01, 0x01]) } },
   // Round 373 (`InsertOp.on_conflict` wire closure): the select-form accept
   // vector of #2196, whose exact numeric bytes the REAL Rust encoder pins in
   // `converted/roots_side/insert_conflict_tests.rs`; the `expected` value is
@@ -335,13 +326,7 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
 
   it('every nested accept vector reads to its EXACT named form and re-encodes byte for byte', () => {
     const failures: string[] = [];
-    const staleSharedAcceptNames = new Set(STALE_SHARED_ACCEPT_ROWS.map((row) => row.name));
     for (const row of NESTED_ACCEPT_VECTORS) {
-      if (staleSharedAcceptNames.has(row.name)) {
-        // The stale shared-accept rows (still JSON accepts but Rust-refused)
-        // are refusal-pinned by the dedicated test below.
-        continue;
-      }
       const vector = vectors.find((candidate) => candidate.name === row.name && candidate.kind === 'accept');
       if (vector === undefined) {
         failures.push(`missing accept vector "${row.name}"`);
@@ -395,7 +380,7 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
       (candidate) => candidate.kind === 'accept' && !tableNames.has(candidate.name),
     );
     for (const excluded of excludedAccepts) {
-      const familyAllowed = ['root', 'scalar', 'read'].includes(excluded.family)
+      const familyAllowed = ['root', 'scalar', 'read', 'errors'].includes(excluded.family)
         || SUBSCRIPTION_ACCEPT_FAMILIES.includes(excluded.family)
         || C4M_ADAPTER_CONTROL_NAMES.has(excluded.name)
         || QUERY_RECORD_ADAPTER_CONTROL_NAMES.has(excluded.name)
@@ -455,16 +440,14 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
       'QueryRecord::Direct(Big)', 'QueryRecord::Direct(Dec)', 'QueryRecord::Direct(Set)',
       'Temporal::History',
     ]);
-    // The current standalone table is EXACTLY 318 rows.
-    expect(NESTED_ACCEPT_VECTORS.length).toBe(318);
+    // The current standalone table is EXACTLY 321 rows.
+    expect(NESTED_ACCEPT_VECTORS.length).toBe(321);
   });
 
-  it('the retired bare QueryRecord JSON rejects and the stale shared accept rows are refused with the decode class', () => {
-    // Rust oracles: query_record.rs wire mode refuses every bare
-    // Direct/Inserted/IdBytes form; the five STALE_SHARED_ACCEPT_ROWS are
-    // JSON accepts the Rust oracle refuses (missing required records, unit
-    // DdlOpKind payload not nil, ForeignKeyDto IdPath not array).
-    for (const row of [...RETIRED_BARE_QUERY_RECORD_ROWS, ...STALE_SHARED_ACCEPT_ROWS]) {
+  it('the retired bare QueryRecord JSON rejects are refused with the decode class', () => {
+    // Rust oracle: query_record.rs wire mode refuses every bare
+    // Direct/Inserted/IdBytes form.
+    for (const row of RETIRED_BARE_QUERY_RECORD_ROWS) {
       const vector = vectors.find((candidate) => candidate.name === row.name);
       expect(vector, row.name).toBeDefined();
       try {
@@ -624,8 +607,7 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
           || (candidate.family === 'read' && !EXCLUDED_STANDALONE_NAMES.has(candidate.name))),
     );
     // The nine bare QueryRecord rows are shared-JSON rejects (not table
-    // rows), so the standalone set equals the table names DIRECTLY; the five
-    // stale shared-accept rows remain JSON accepts and stay in both sets.
+    // rows), so the standalone set equals the table names DIRECTLY.
     expect(standalone.map((candidate) => candidate.name).sort())
       .toEqual([...tableNames].sort());
     // Every table row names a type the generated tables own (the dispatch
@@ -636,8 +618,8 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     // Shared-vector counts (recomputed from the shared Rust JSON): the tree
     // has grown through rounds C4a/C4c/C4d/C4f/C4gh/C4hi/C4j/C4j2/C4k, the
     // wn8/SW6a/replication merges and the round-373 InsertOp closure to the
-    // CURRENT totals asserted below (934 vectors = 535 accept / 399 reject,
-    // 49 root accepts / 33 root rejects; the standalone table is 318 rows).
+    // CURRENT totals asserted below (968 vectors = 545 accept / 423 reject,
+    // 58 root accepts / 33 root rejects; the standalone table is 321 rows).
     const accepts = vectors.filter((vector) => vector.kind === 'accept');
     const acceptVectorNames = accepts.map((vector) => vector.name);
     // The exact accept partition: every accept vector is either a standalone
@@ -652,7 +634,7 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     // vector has any other family (asserted in the sibling test above), so
     // the union below is exhaustive. The `replication` family (the exact three
     // `ReplicatedEvent` accepts) rides the standalone table directly.
-    const OUTSIDE_ACCEPT_FAMILIES = ['root', 'scalar', 'read', 'batch', 'DeliverMode', 'ForEachOp', 'SubscribeOp', 'QueryRecord', 'session-envelope', 'SubscriptionPush', 'SubscriptionData', 'SubscriptionResultValue', 'SubscribeGrant', 'UnsubscribeGrant', 'SubscriptionRecord', 'SubscriptionKeyRecord', 'ReactiveError', 'TypedReplyDto', 'SeedSubscriptionLiveStatus', 'SeedRepositoryLiveStatus', 'SeedCatalogueLiveStatus'] as const;
+    const OUTSIDE_ACCEPT_FAMILIES = ['root', 'scalar', 'read', 'batch', 'DeliverMode', 'ForEachOp', 'SubscribeOp', 'QueryRecord', 'session-envelope', 'SubscriptionPush', 'SubscriptionData', 'SubscriptionResultValue', 'SubscribeGrant', 'UnsubscribeGrant', 'SubscriptionRecord', 'SubscriptionKeyRecord', 'ReactiveError', 'TypedReplyDto', 'SeedSubscriptionLiveStatus', 'SeedRepositoryLiveStatus', 'SeedCatalogueLiveStatus', 'errors'] as const;
     const expectedAcceptNames = [
       ...NESTED_ACCEPT_VECTORS.map((row) => row.name),
       ...accepts
@@ -660,10 +642,10 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
         .map((vector) => vector.name),
     ];
     expect([...new Set(expectedAcceptNames)].sort()).toEqual([...acceptVectorNames].sort());
-    expect(accepts.length).toBe(535); // 934 vectors = 535 accept / 399 reject, recomputed from the shared Rust JSON.
+    expect(accepts.length).toBe(545); // 968 vectors = 545 accept / 423 reject, recomputed from the shared Rust JSON.
     const rootRejects = vectors.filter((candidate) => candidate.kind === 'reject' && candidate.family === 'root');
     expect(rootRejects.length).toBe(33); // recomputed from the shared Rust JSON
-    expect(vectors.length).toBe(934);
+    expect(vectors.length).toBe(968);
   });
 
   it('the standalone AggregateField rejects fail through the slice codec (round C4c-1)', () => {

@@ -293,7 +293,13 @@ export function writeRepoReceiptReply(writer: WireWriter, value: Record<string, 
   writeOpKindRecord(writer, 'repo receipt', value, REPO_RECEIPT_OP_KINDS, depth - 1);
 }
 
-// ── id 16: AccessTree ───────────────────────────────────────────────────────
+// ── id 16: AccessReceiptDto (op-kind envelope) ──────────────────────────────
+//
+// Rust `read/receipts/service/access_tree.rs` (task #2377): the payload is
+// the keyed op-kind envelope `{0: op_kind, 1: payload}` — op-kind 0 the
+// access tree, 1 chmod ack, 2 chown ack, 3 chgrp ack. Every mirror struct
+// is `deny_unknown_fields`; `ResourceRef` rides the published slice codec;
+// the chgrp group member is a present-nil `Option<u64>`.
 
 const ACCESS_PRINCIPAL_FIELDS: readonly ReplyField[] = [
   { index: 0, wire: 'id', kind: 'u64Big', req: true },
@@ -331,15 +337,53 @@ const ACCESS_TREE_FIELDS: readonly ReplyField[] = [
   { index: 2, wire: 'principals', kind: { struct: ACCESS_PRINCIPALS_FIELDS }, req: true },
 ];
 
-/** Read reply 16 (`AccessTreeReceipt`) after the envelope id. */
+const ACCESS_CHMOD_FIELDS: readonly ReplyField[] = [
+  { index: 0, wire: 'resource', kind: { slice: 'ResourceRef' }, req: true },
+  { index: 1, wire: 'mode', kind: 'u16', req: true },
+];
+
+const ACCESS_CHOWN_FIELDS: readonly ReplyField[] = [
+  { index: 0, wire: 'resource', kind: { slice: 'ResourceRef' }, req: true },
+  { index: 1, wire: 'owner', kind: 'u64Big', req: true },
+];
+
+const ACCESS_CHGRP_FIELDS: readonly ReplyField[] = [
+  { index: 0, wire: 'resource', kind: { slice: 'ResourceRef' }, req: true },
+  { index: 1, wire: 'group', kind: 'doubleU64', req: false },
+];
+
+const ACCESS_RECEIPT_OP_KINDS: readonly OpKindPayload[] = [
+  {
+    tag: 'access_tree',
+    read: (reader, depth) => readFieldMap(reader, ACCESS_TREE_FIELDS, 'access tree receipt', depth),
+    write: (writer, payload, depth) => writeFieldMap(writer, ACCESS_TREE_FIELDS, payload, depth),
+  },
+  {
+    tag: 'chmod',
+    read: (reader, depth) => readFieldMap(reader, ACCESS_CHMOD_FIELDS, 'chmod ack receipt', depth),
+    write: (writer, payload, depth) => writeFieldMap(writer, ACCESS_CHMOD_FIELDS, payload, depth),
+  },
+  {
+    tag: 'chown',
+    read: (reader, depth) => readFieldMap(reader, ACCESS_CHOWN_FIELDS, 'chown ack receipt', depth),
+    write: (writer, payload, depth) => writeFieldMap(writer, ACCESS_CHOWN_FIELDS, payload, depth),
+  },
+  {
+    tag: 'chgrp',
+    read: (reader, depth) => readFieldMap(reader, ACCESS_CHGRP_FIELDS, 'chgrp ack receipt', depth),
+    write: (writer, payload, depth) => writeFieldMap(writer, ACCESS_CHGRP_FIELDS, payload, depth),
+  },
+];
+
+/** Read reply 16 (`AccessReceiptDto`) after the envelope id. */
 export function readAccessTreeReply(reader: StrictReader, depth: number): Record<string, unknown> {
-  const payload = readFieldMap(reader, ACCESS_TREE_FIELDS, 'typed reply 16', depth - 1);
-  return { typedReply: 16, ...payload };
+  const record = readOpKindRecord(reader, 'access receipt', ACCESS_RECEIPT_OP_KINDS, depth - 1);
+  return { typedReply: 16, ...record };
 }
 
 /** Write reply 16; the envelope header `{16: ...}` is the caller's. */
-export function writeAccessTreeReply(writer: WireWriter, payload: Record<string, unknown>, depth: number): void {
-  writeFieldMap(writer, ACCESS_TREE_FIELDS, payload, depth - 1);
+export function writeAccessTreeReply(writer: WireWriter, value: Record<string, unknown>, depth: number): void {
+  writeOpKindRecord(writer, 'access receipt', value, ACCESS_RECEIPT_OP_KINDS, depth - 1);
 }
 
 // ── id 17: DescribeFunction / ListValidators ────────────────────────────────
@@ -595,4 +639,108 @@ export function writeListDirectoryReply(writer: WireWriter, value: Record<string
       writer.writeStr(entry);
     }
   }
+}
+
+// ── id 27: BackupReceiptDto (op-kind envelope) ──────────────────────────────
+//
+// Rust `read/receipts/base/backup_receipt.rs` (task #2377): the keyed
+// op-kind envelope `{0: op_kind, 1: payload}` — op-kind 0 start, 1 status,
+// 2 cancel. Optional members are double options (absent, explicit nil and
+// present value stay distinct); `started_at_unix_ns` is a string.
+
+const BACKUP_START_FIELDS: readonly ReplyField[] = [
+  { index: 0, wire: 'backup_id', kind: 'string', req: true },
+  { index: 1, wire: 'destination', kind: 'string', req: true },
+];
+
+const BACKUP_REPO_PROGRESS_FIELDS: readonly ReplyField[] = [
+  { index: 0, wire: 'repo', kind: 'string', req: true },
+  { index: 1, wire: 'bytes_hashed', kind: 'u64Big', req: true },
+  { index: 2, wire: 'files_hashed', kind: 'u64Big', req: true },
+];
+
+const BACKUP_PROGRESS_FIELDS: readonly ReplyField[] = [
+  { index: 0, wire: 'stage', kind: 'string', req: true },
+  { index: 1, wire: 'failed_stage', kind: 'doubleStr', req: false },
+  { index: 2, wire: 'started_at_unix_ns', kind: 'string', req: true },
+  { index: 3, wire: 'per_repo', kind: { vec: BACKUP_REPO_PROGRESS_FIELDS }, req: true, requirePresent: true },
+  { index: 4, wire: 'last_error', kind: 'doubleStr', req: false },
+];
+
+const BACKUP_SCHEDULE_RUNS_FIELDS: readonly ReplyField[] = [
+  { index: 0, wire: 'scheduled_started', kind: 'u64Big', req: true },
+  { index: 1, wire: 'scheduled_skipped_busy', kind: 'u64Big', req: true },
+  { index: 2, wire: 'scheduled_skipped_window', kind: 'u64Big', req: true },
+  { index: 3, wire: 'scheduled_failed', kind: 'u64Big', req: true },
+  { index: 4, wire: 'scheduled_completed', kind: 'u64Big', req: true },
+  { index: 5, wire: 'failure_streak', kind: 'u64Big', req: true },
+  { index: 6, wire: 'retention_deleted', kind: 'u64Big', req: true },
+  { index: 7, wire: 'retention_failed', kind: 'u64Big', req: true },
+];
+
+const BACKUP_SCHEDULE_LAST_RUN_FIELDS: readonly ReplyField[] = [
+  { index: 0, wire: 'started_at_unix_ns', kind: 'string', req: true },
+  { index: 1, wire: 'result', kind: 'string', req: true },
+  { index: 2, wire: 'stage', kind: 'string', req: true },
+  { index: 3, wire: 'reason', kind: 'doubleStr', req: false },
+];
+
+const BACKUP_SCHEDULE_FIELDS: readonly ReplyField[] = [
+  { index: 0, wire: 'enabled', kind: 'bool', req: true },
+  { index: 1, wire: 'interval_seconds', kind: 'u64Big', req: true },
+  { index: 2, wire: 'window', kind: 'doubleStr', req: false },
+  { index: 3, wire: 'keep_last', kind: 'u64Big', req: true },
+  { index: 4, wire: 'run_on_start', kind: 'bool', req: true },
+  { index: 5, wire: 'next_run_unix_ns', kind: 'doubleStr', req: false },
+  { index: 6, wire: 'last_run', kind: { doubleStruct: BACKUP_SCHEDULE_LAST_RUN_FIELDS }, req: false },
+  { index: 7, wire: 'runs', kind: { struct: BACKUP_SCHEDULE_RUNS_FIELDS }, req: true },
+];
+
+const BACKUP_STATUS_FIELDS: readonly ReplyField[] = [
+  { index: 0, wire: 'backup_id', kind: 'string', req: true },
+  { index: 1, wire: 'destination', kind: 'string', req: true },
+  { index: 2, wire: 'dest_dir', kind: 'doubleStr', req: false },
+  { index: 3, wire: 'started_at_unix_ns', kind: 'string', req: true },
+  { index: 4, wire: 'running', kind: 'bool', req: true },
+  { index: 5, wire: 'cancel_requested', kind: 'bool', req: true },
+  { index: 6, wire: 'stage', kind: 'string', req: true },
+  { index: 7, wire: 'progress', kind: { struct: BACKUP_PROGRESS_FIELDS }, req: true },
+  { index: 8, wire: 'excluded_repos', kind: 'strVec', req: true },
+  { index: 9, wire: 'repos_in_snapshot', kind: 'u64Big', req: true },
+  { index: 10, wire: 'repos_created_during', kind: 'u64Big', req: true },
+  { index: 11, wire: 'last_error', kind: 'doubleStr', req: false },
+  { index: 12, wire: 'schedule', kind: { doubleStruct: BACKUP_SCHEDULE_FIELDS }, req: false },
+];
+
+const BACKUP_CANCEL_FIELDS: readonly ReplyField[] = [
+  { index: 0, wire: 'cancelled', kind: 'bool', req: true },
+];
+
+const BACKUP_RECEIPT_OP_KINDS: readonly OpKindPayload[] = [
+  {
+    tag: 'start',
+    read: (reader, depth) => readFieldMap(reader, BACKUP_START_FIELDS, 'start backup receipt', depth),
+    write: (writer, payload, depth) => writeFieldMap(writer, BACKUP_START_FIELDS, payload, depth),
+  },
+  {
+    tag: 'status',
+    read: (reader, depth) => readFieldMap(reader, BACKUP_STATUS_FIELDS, 'backup status receipt', depth),
+    write: (writer, payload, depth) => writeFieldMap(writer, BACKUP_STATUS_FIELDS, payload, depth),
+  },
+  {
+    tag: 'cancel',
+    read: (reader, depth) => readFieldMap(reader, BACKUP_CANCEL_FIELDS, 'cancel backup receipt', depth),
+    write: (writer, payload, depth) => writeFieldMap(writer, BACKUP_CANCEL_FIELDS, payload, depth),
+  },
+];
+
+/** Read reply 27 (`BackupReceiptDto`) after the envelope id. */
+export function readBackupReceiptReply(reader: StrictReader, depth: number): Record<string, unknown> {
+  const record = readOpKindRecord(reader, 'backup receipt', BACKUP_RECEIPT_OP_KINDS, depth - 1);
+  return { typedReply: 27, ...record };
+}
+
+/** Write reply 27; the envelope header `{27: ...}` is the caller's. */
+export function writeBackupReceiptReply(writer: WireWriter, value: Record<string, unknown>, depth: number): void {
+  writeOpKindRecord(writer, 'backup receipt', value, BACKUP_RECEIPT_OP_KINDS, depth - 1);
 }

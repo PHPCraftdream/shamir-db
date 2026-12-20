@@ -1,11 +1,15 @@
 /**
- * The frozen map-result service receipts (reply ids 11, 12, 15, 16, 17, 20
- * and 26; `docs/dev-artifacts/design/field-id-wire-map-results.md` §8).
+ * The frozen map-result service receipts (reply ids 11, 12, 15, 16, 17, 20,
+ * 26 and 27; `docs/dev-artifacts/design/field-id-wire-map-results.md` §8).
+ * Reply 16 (`AccessReceiptDto`: op-kind 0 tree, 1-3 chmod/chown/chgrp acks)
+ * and reply 27 (`BackupReceiptDto`: start/status/cancel) are op-kind
+ * envelopes (`read/receipts/service/access_tree.rs`,
+ * `read/receipts/base/backup_receipt.rs`).
  *
  * Every accept row decodes through the production `QUERY_RECORD_ADAPTER` to
  * its expected plain object and re-encodes byte for byte; every reject row
  * (duplicate member, unknown member, trailing bytes, wrong role) fails with
- * the exact shared vector class. The 35 rows are read by name from
+ * the exact shared vector class. The 68 rows are read by name from
  * `numeric_vectors.json` (the same corpus the Rust goldens use).
  */
 
@@ -104,23 +108,125 @@ const ACCEPT_EXPECTED: Readonly<Record<string, unknown>> = {
   },
   'typed-reply-access-tree-accept': {
     typedReply: 16,
-    resources: {
-      name: 'root',
-      kind: 'root',
-      owner: 0n,
-      mode: 511,
-      setuid: true,
-      children: [],
+    op_kind: 'access_tree',
+    payload: {
+      resources: {
+        name: 'root',
+        kind: 'root',
+        owner: 0n,
+        mode: 511,
+        setuid: true,
+        children: [],
+      },
+      functions: [{
+        name: 'f',
+        kind: 'function',
+        owner: 0n,
+        mode: 511,
+        setuid: false,
+        builtin: true,
+      }],
+      principals: { users: [{ id: 1n, name: 'alice' }], groups: [] },
     },
-    functions: [{
-      name: 'f',
-      kind: 'function',
-      owner: 0n,
-      mode: 511,
-      setuid: false,
-      builtin: true,
-    }],
-    principals: { users: [{ id: 1n, name: 'alice' }], groups: [] },
+  },
+  'typed-reply-access-chmod-ack-accept': {
+    typedReply: 16,
+    op_kind: 'chmod',
+    payload: {
+      resource: { variant: 'Table', table: ['db', 'main', 'users'] },
+      mode: 488,
+    },
+  },
+  'typed-reply-access-chown-ack-accept': {
+    typedReply: 16,
+    op_kind: 'chown',
+    payload: {
+      resource: { variant: 'Database', database: 'db' },
+      owner: 42n,
+    },
+  },
+  'typed-reply-access-chgrp-ack-accept': {
+    typedReply: 16,
+    op_kind: 'chgrp',
+    payload: {
+      resource: { variant: 'Function', function: 'f' },
+      group: 3n,
+    },
+  },
+  'typed-reply-access-chgrp-ack-clear': {
+    typedReply: 16,
+    op_kind: 'chgrp',
+    payload: {
+      resource: { variant: 'Function', function: 'f' },
+      group: null,
+    },
+  },
+  'typed-reply-backup-start-accept': {
+    typedReply: 27,
+    op_kind: 'start',
+    payload: { backup_id: 'ob-1', destination: '/backups' },
+  },
+  'typed-reply-backup-status-accept': {
+    typedReply: 27,
+    op_kind: 'status',
+    payload: {
+      backup_id: 'ob-1',
+      destination: '/backups',
+      dest_dir: '/backups/d',
+      started_at_unix_ns: '123',
+      running: true,
+      cancel_requested: false,
+      stage: 'Hash',
+      progress: {
+        stage: 'Hash',
+        started_at_unix_ns: '123',
+        per_repo: [{ repo: 'main', bytes_hashed: 10n, files_hashed: 2n }],
+      },
+      excluded_repos: ['tmp'],
+      repos_in_snapshot: 3n,
+      repos_created_during: 1n,
+      last_error: null,
+    },
+  },
+  'typed-reply-backup-status-absent': {
+    typedReply: 27,
+    op_kind: 'status',
+    payload: {
+      backup_id: 'ob-1',
+      destination: '/backups',
+      started_at_unix_ns: '123',
+      running: false,
+      cancel_requested: false,
+      stage: 'Idle',
+      progress: { stage: 'Idle', started_at_unix_ns: '0', per_repo: [] },
+      excluded_repos: [],
+      repos_in_snapshot: 0n,
+      repos_created_during: 0n,
+    },
+  },
+  'typed-reply-backup-status-explicit-nil': {
+    typedReply: 27,
+    op_kind: 'status',
+    payload: {
+      backup_id: 'ob-1',
+      destination: '/backups',
+      dest_dir: null,
+      started_at_unix_ns: '123',
+      running: true,
+      cancel_requested: false,
+      stage: 'Idle',
+      progress: { stage: 'Idle', started_at_unix_ns: '0', per_repo: [] },
+      excluded_repos: [],
+      repos_in_snapshot: 0n,
+      repos_created_during: 0n,
+      last_error: null,
+      schedule: null,
+    },
+  },
+  'typed-reply-backup-cancel-accept': {
+    typedReply: 27,
+    op_kind: 'cancel',
+    payload: { cancelled: true },
   },
   'typed-reply-function-validator-receipt-accept': {
     typedReply: 17,
@@ -164,6 +270,30 @@ const REJECT_NAMES = [
   'typed-reply-access-tree-unknown-member',
   'typed-reply-access-tree-trailing-bytes',
   'typed-reply-access-tree-wrong-role',
+  'typed-reply-access-chmod-ack-duplicate-member',
+  'typed-reply-access-chmod-ack-unknown-member',
+  'typed-reply-access-chmod-ack-trailing-bytes',
+  'typed-reply-access-chmod-ack-wrong-role',
+  'typed-reply-access-chown-ack-duplicate-member',
+  'typed-reply-access-chown-ack-unknown-member',
+  'typed-reply-access-chown-ack-trailing-bytes',
+  'typed-reply-access-chown-ack-wrong-role',
+  'typed-reply-access-chgrp-ack-duplicate-member',
+  'typed-reply-access-chgrp-ack-unknown-member',
+  'typed-reply-access-chgrp-ack-trailing-bytes',
+  'typed-reply-access-chgrp-ack-wrong-role',
+  'typed-reply-backup-start-duplicate-member',
+  'typed-reply-backup-start-unknown-member',
+  'typed-reply-backup-start-trailing-bytes',
+  'typed-reply-backup-start-wrong-role',
+  'typed-reply-backup-status-duplicate-member',
+  'typed-reply-backup-status-unknown-member',
+  'typed-reply-backup-status-trailing-bytes',
+  'typed-reply-backup-status-wrong-role',
+  'typed-reply-backup-cancel-duplicate-member',
+  'typed-reply-backup-cancel-unknown-member',
+  'typed-reply-backup-cancel-trailing-bytes',
+  'typed-reply-backup-cancel-wrong-role',
   'typed-reply-function-validator-receipt-duplicate-member',
   'typed-reply-function-validator-receipt-unknown-member',
   'typed-reply-function-validator-receipt-trailing-bytes',
@@ -179,9 +309,9 @@ const REJECT_NAMES = [
 ] as const;
 
 describe('frozen map-result service receipts: shared vectors', () => {
-  it('takes the 35 shared rows by name', () => {
-    expect(Object.keys(ACCEPT_EXPECTED).length).toBe(7);
-    expect(REJECT_NAMES.length).toBe(28);
+  it('takes the 68 shared rows by name', () => {
+    expect(Object.keys(ACCEPT_EXPECTED).length).toBe(16);
+    expect(REJECT_NAMES.length).toBe(52);
     for (const name of Object.keys(ACCEPT_EXPECTED)) {
       const row = vectorRow(name);
       expect(row.kind, name).toBe('accept');
@@ -193,7 +323,7 @@ describe('frozen map-result service receipts: shared vectors', () => {
       expect(row.error, name).toBe('decode');
       expect(bytesOf(row.hex).length, name).toBeGreaterThan(0);
     }
-    expect(new Set([...Object.keys(ACCEPT_EXPECTED), ...REJECT_NAMES]).size).toBe(35);
+    expect(new Set([...Object.keys(ACCEPT_EXPECTED), ...REJECT_NAMES]).size).toBe(68);
   });
 
   it('decodes every accept row to its expected object and re-encodes byte for byte', () => {

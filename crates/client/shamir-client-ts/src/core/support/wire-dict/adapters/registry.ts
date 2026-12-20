@@ -17,6 +17,7 @@ import { TABLE_REF_ADAPTER } from './impl/c4c2/table-ref.js';
 import { TRANSACTION_INFO_ADAPTER } from './impl/c4c2/transaction-info.js';
 import { FILTER_ADAPTER } from './impl/c4e/filter.js';
 import { FILTER_VALUE_ADAPTER } from './impl/c4e/filter-value.js';
+import { DVAL_ADAPTER } from './impl/c4e/dval.js';
 import {
   LIST_ACTIVITY_REQ_ADAPTER,
   LIST_SHAPE_STATS_REQ_ADAPTER,
@@ -57,6 +58,7 @@ import { BATCH_OP_ADAPTER } from './c4m/batch-op.js';
 import { DELIVER_MODE_ADAPTER } from './c4m/subscribe/deliver-mode.js';
 import { SUBSCRIBE_OP_ADAPTER } from './c4m/subscribe/subscribe-op.js';
 import { SUBSCRIPTION_SOURCE_ADAPTER } from './c4m/subscribe/subscription-source.js';
+import { WIRE_FAULT_ADAPTER } from './impl/c4k/subscription/grant.js';
 
 const REGISTERED: Readonly<Record<string, WireDictAdapter>> = {
   [DURABILITY_OVERRIDE_ADAPTER.typeName]: DURABILITY_OVERRIDE_ADAPTER,
@@ -103,6 +105,9 @@ const REGISTERED: Readonly<Record<string, WireDictAdapter>> = {
   // `SubscriptionSource` has a CUSTOM serde impl (source.rs 74-120): the
   // write order {0, 2, 4} and the None filter hole are adapter-owned.
   [SUBSCRIPTION_SOURCE_ADAPTER.typeName]: SUBSCRIPTION_SOURCE_ADAPTER,
+  // The adapter-owned value terminal `DVal` and the flat numeric `WireFault`.
+  [DVAL_ADAPTER.typeName]: DVAL_ADAPTER,
+  [WIRE_FAULT_ADAPTER.typeName]: WIRE_FAULT_ADAPTER,
 };
 
 /**

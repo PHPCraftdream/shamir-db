@@ -162,4 +162,5 @@ function lowerQueryValue(raw: unknown, ctx: BridgeContext, lower: LowerFn): unkn
 /** The one handler row this module owns. */
 export const VALUE_HANDLERS: Readonly<Record<string, TypeLowerer>> = Object.freeze({
   QueryValue: (value, ctx, lower) => lowerQueryValue(value, ctx, lower),
+  DVal: (value, ctx, lower) => lowerQueryValue(value, ctx, lower),
 });

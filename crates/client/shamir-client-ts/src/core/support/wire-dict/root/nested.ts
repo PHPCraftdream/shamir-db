@@ -39,7 +39,7 @@
  */
 
 import { WireStrictError } from '../primitives/errors.js';
-import { type RootStructField, normalizeInt, readTerminalValue, writeTerminalValue } from './common.js';
+import { type RootStructField, normalizeInt, readTerminalValue, writeTerminalValue, validateQueryResultValueTree, validateSelectValue } from './common.js';
 import { type StrictReader, type WireKey, type WireValue, readExternalEnum, MAX_SKIP_DEPTH, SLICE_DEPTH_BUDGET, type ExternalEnumVariant } from '../primitives/reader.js';
 import { type WireWriter } from '../primitives/writer.js';
 import {
@@ -325,7 +325,9 @@ function readRawWireValue(reader: StrictReader, depth: number, inKey: boolean): 
 }
 
 function readQueryResultValue(reader: StrictReader): unknown {
-  return readRawWireValue(reader, 1, false);
+  const value = readRawWireValue(reader, 1, false);
+  validateQueryResultValueTree(value);
+  return value;
 }
 
 function writeQueryResultValue(writer: WireWriter, _field: RootStructField, raw: unknown): void {
@@ -660,6 +662,10 @@ function structMemberWriters(type: string): Readonly<Record<string, StructMember
 }
 
 function effectiveExtTable(type: string, extTable: ExtEnumTable): ExtEnumTable {
+  // `SelectExpr` is a hand-written map-only visitor: nil/array/scalar/empty
+  // map/unknown id/multi-entry are the serde `decode` class
+  // (`select_expr_tests.rs` 134-188).
+  if (type === 'SelectExpr') return { ...extTable, plain: true };
   if (type !== 'DdlOpKind') return extTable;
   return {
     ...extTable,
@@ -735,7 +741,7 @@ export function readSliceValue(reader: StrictReader, type: string, depth: number
     }
     return enumVariants[Number(index)];
   }
-  const extTable = Object.hasOwn(EXT_ENUMS, type) ? EXT_ENUMS[type] : undefined;
+  const extTable = Object.hasOwn(EXT_ENUMS, type) ? effectiveExtTable(type, EXT_ENUMS[type]!) : undefined;
   if (extTable !== undefined) {
     // The Rust externally tagged grammar (`shamir-wire-derive/src/lib.rs`
     // lines 219-256) via the shared `readExternalEnum` helper: a bare id only
@@ -793,6 +799,9 @@ export function readSliceValue(reader: StrictReader, type: string, depth: number
     // record is the serde `custom` error — the `decode` class.
     if (type === 'GroupBy') {
       validateGroupByValue(value as Record<string, unknown>);
+    }
+    if (type === 'Select') {
+      validateSelectValue(value as Record<string, unknown>);
     }
     if (type === 'InsertOp') {
       validateInsertOpRecords((value as Record<string, unknown>)['records_idmsgpack']);
@@ -899,6 +908,9 @@ export function writeSliceValue(writer: WireWriter, type: string, value: unknown
     }
     if (type === 'GroupBy') {
       validateGroupByValue(value as Record<string, unknown>);
+    }
+    if (type === 'Select') {
+      validateSelectValue(value as Record<string, unknown>);
     }
     const fields = STRUCT_FIELD_OVERLAYS[type] ?? table.fields;
     writeStructPayload(writer, fields, value as Record<string, unknown>, SLICE_CODEC, depth - 1, structMemberWriters(type));

@@ -792,7 +792,7 @@ export class StrictReader {
 
 /** One declared variant of an externally tagged wire enum. */
 export type ExternalEnumVariant<T> =
-  | { readonly id: number; readonly unit: true }
+  | { readonly id: number; readonly unit: true; readonly refuseMapForm?: true }
   | { readonly id: number; readonly unit: false; readonly readPayload: (reader: StrictReader) => T };
 
 /** A decoded enum value: the variant id plus its payload (`undefined` for units). */
@@ -899,6 +899,11 @@ export function readExternalEnum<T>(
     if (payload !== undefined) {
       value = payload.readPayload(reader);
     } else if (unitById.has(id)) {
+      if (unitById.get(id)?.refuseMapForm === true) {
+        // Hand-written visitors that refuse the map form of a unit id
+        // (filter_value_decoder.rs `visit_map`: `if id == 0` -> invalid-shape).
+        invalidShape('wire enum map cannot wrap this unit variant id');
+      }
       reader.readNil();
     } else {
       unknownId();
