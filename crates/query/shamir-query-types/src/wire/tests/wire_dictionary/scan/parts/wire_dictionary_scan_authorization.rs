@@ -382,25 +382,62 @@ const REGISTERED_HELPER_TARGETS: &[(&str, &str, &str)] = &[
     ),
     // Private numeric mirrors: omitted versus explicit nil double options.
     (
-        "read::receipts::schema_receipt",
+        "read::receipts::base::schema_receipt",
         "deserialize_double_option",
         "SchemaMutationReceipt",
     ),
     (
-        "read::receipts::schema_receipt",
+        "read::receipts::base::schema_receipt",
         "deserialize_double_option",
         "DescribeTableReceipt",
     ),
     // LIST INDEXES target pinned to 3 on both directions.
     (
-        "read::receipts::schema_receipt",
+        "read::receipts::base::schema_receipt",
         "serialize_list_indexes_target",
         "ListIndexesReceipt",
     ),
     (
-        "read::receipts::schema_receipt",
+        "read::receipts::base::schema_receipt",
         "deserialize_list_indexes_target",
         "ListIndexesReceipt",
+    ),
+    // FK1 map-results freeze: numeric service-receipt DTOs use the shared
+    // double-option deserializer over their private numeric mirrors.
+    (
+        "read::receipts::service::replication_catalogue",
+        "crate::read::receipts::base::numeric_wire::deserialize_double_option",
+        "SubscriptionCatalogueRow",
+    ),
+    (
+        "read::receipts::service::replication_catalogue",
+        "crate::read::receipts::base::numeric_wire::deserialize_double_option",
+        "PublicationScope",
+    ),
+    (
+        "read::receipts::service::list_directory",
+        "crate::read::receipts::base::numeric_wire::deserialize_double_option",
+        "UserDirectoryEntry",
+    ),
+    (
+        "read::receipts::service::describe_function",
+        "crate::read::receipts::base::numeric_wire::deserialize_double_option",
+        "DescribeFunctionReceipt",
+    ),
+    (
+        "read::receipts::service::buffer_config",
+        "crate::read::receipts::base::numeric_wire::deserialize_double_option",
+        "BufferConfigReceipt",
+    ),
+    (
+        "read::receipts::service::access_tree",
+        "crate::read::receipts::base::numeric_wire::deserialize_double_option",
+        "AccessTreeNode",
+    ),
+    (
+        "read::receipts::service::repo_receipt",
+        "crate::read::receipts::base::numeric_wire::deserialize_double_option",
+        "DescribeRepoReceipt",
     ),
 ];
 

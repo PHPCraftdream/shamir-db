@@ -96,7 +96,7 @@ fn register_data_file_passes_the_whole_ratchet() {
 #[test]
 fn slot_manifest_freezes_every_root_slot_and_tombstone() {
     let slots = manifest::check(SLOTS, corpus()).expect("the slot-manifest gate");
-    assert_eq!(slots, 103, "the frozen slab must keep every slot");
+    assert_eq!(slots, 112, "the frozen slab must keep every slot");
     let parsed = manifest::parse_slot_manifest(SLOTS).expect("parse");
     manifest::validate_roots(&parsed).expect("closed root set");
     manifest::validate_closure(&parsed).expect("contiguous slab");
@@ -106,7 +106,7 @@ fn slot_manifest_freezes_every_root_slot_and_tombstone() {
             .filter(|slot| slot.root == "ReplyRecord")
             .map(|slot| slot.id)
             .collect::<Vec<_>>(),
-        [0, 1, 2, 3, 4, 5, 6, 7, 8, 13, 18, 21, 25],
+        [0, 1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 25, 26],
         "ReplyRecord pins only its assigned sparse ReplyTypeId tags"
     );
     assert_eq!(
@@ -139,8 +139,8 @@ fn slot_manifest_freezes_every_root_slot_and_tombstone() {
             .iter()
             .filter(|slot| slot.state == SlotState::Reserved)
             .count(),
-        10,
-        "the tombstones are reply-record id 3 plus the record-only hole 0..=8"
+        12,
+        "the tombstones are reply-record ids 3, 14 and 19 plus the record-only hole 0..=8"
     );
     assert!(parsed.iter().any(|slot| slot.root == "ReplyRecord"
         && slot.id == 3
