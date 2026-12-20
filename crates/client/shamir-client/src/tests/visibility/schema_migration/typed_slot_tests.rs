@@ -84,11 +84,10 @@ fn numeric_client(
     client_reader: impl tokio::io::AsyncRead + Unpin + Send + 'static,
     client_to_server: impl tokio::io::AsyncWrite + Unpin + Send + 'static,
 ) -> crate::Client {
-    crate::Client::for_test_with_auth_and_codec(
+    crate::Client::for_test_with_codec(
         client_reader,
         client_to_server,
         LifecycleHooks::default(),
-        crate::client::AuthKind::Scram,
         BodyCodec::Numeric,
     )
 }

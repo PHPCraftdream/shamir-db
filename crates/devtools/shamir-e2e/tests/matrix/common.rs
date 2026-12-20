@@ -17,7 +17,7 @@ use shamir_client::builder::write::upsert;
 use shamir_client::builder::Query;
 use shamir_client::{
     BatchRequest, BatchResponse, BrowserResumeOptions, BrowserWsOptions, Client, ConnectOptions,
-    ResumeOptions, TokenTrust,
+    ResumeOptions, WssTrust,
 };
 use shamir_query_types::read::{FieldId, OpSlot};
 
@@ -49,10 +49,9 @@ pub struct Matrix {
 }
 
 impl Matrix {
-    /// Trust anchor for the server's self-signed certificate (the fixture
-    /// reads it from disk after boot, as the token fixture does).
-    pub fn browser_trust(&self) -> TokenTrust {
-        TokenTrust::pem(&self.cert_pem).expect("trust generated cert")
+    /// Trust anchor for the server's self-signed certificate.
+    pub fn browser_trust(&self) -> WssTrust {
+        WssTrust::pem(&self.cert_pem).expect("trust generated cert")
     }
 
     pub async fn shutdown(self) {
@@ -316,8 +315,7 @@ pub async fn exercise(client: &Client, db: &str) {
 // --- Numeric-body-codec legs (wire-dict-5): shared derived literals --------
 //
 // Every literal below is recounted byte by byte, twice, and the recount
-// method is stated. These live here (not in `numeric/`) because the token
-// descendant legs under `token/http/` and `token/ws/` need the same bytes.
+// method is stated.
 
 /// Numeric `Ping`: a unit-variant request body is the bare unsigned
 /// variant id. `Ping` owns id 0, so the body is the single positive
@@ -379,31 +377,6 @@ pub fn named_error_invalid_request() -> Vec<u8> {
     out
 }
 
-/// Token-WebSocket outer error envelope: the server encodes
-/// `{ "rid": <fixint>, "error": "invalid_request" }` with
-/// `rmp_serde` named encoding and the WS writer strips the four-byte
-/// length prefix (`token_ws/framer.rs` `write_frame_prereserved`),
-/// so the bytes ON THE WIRE are the unprefixed envelope: fixmap2
-/// (0x82), "rid"(0xa3 72 69 64) + fixint rid, "error"(0xa5 65 72 72
-/// 6f 72) + fixstr15(0xaf) + 15 bytes. `rid`/`res` are 3-character
-/// keys → marker 0xa3; `error` is 5 → 0xa5; `invalid_request` is 15
-/// → 0xaf.
-///
-/// Recount (1): 1 + 4 + 1 + 6 + 1 + 15 = 28 bytes. Recount (2): map
-/// header 1, key `rid` 4 (0xa3 + 3), rid byte 1, key `error` 6 (0xa5
-/// + 5), fixstr marker 1, payload 15 → 28. Only fixint request ids
-///   (< 128) are used by these legs.
-pub fn token_ws_error_body(request_id: u8, code: &str) -> Vec<u8> {
-    assert_eq!(code, "invalid_request", "legs assert only this code");
-    let mut out = Vec::with_capacity(28);
-    out.extend_from_slice(&[
-        0x82, 0xa3, b'r', b'i', b'd', request_id, 0xa5, b'e', b'r', b'r', b'o', b'r', 0xaf,
-    ]);
-    out.extend_from_slice(b"invalid_request");
-    assert_eq!(out.len(), 28, "token ws error body recount");
-    out
-}
-
 /// The ONE batch both codec twins run on every transport: upsert a fixed
 /// key, then read the table back. Idempotent, so the named run and the
 /// numeric run must produce identical rows — a no-op numeric write is
@@ -422,28 +395,6 @@ pub fn roundtrip_batch() -> BatchRequest {
     batch
         .try_query("rd", Query::from("items"))
         .expect("query build");
-    batch.build()
-}
-
-/// The seed batch for the numeric legs: the SAME fixed key as
-/// [`roundtrip_batch`] — the upsert lookup key (`k == "e2e"`) and the
-/// seeded value's `k` field are identical, so the seed lands on the
-/// record the round-trip batch later upserts (see the engine's MERGE
-/// branch in `shamir-engine-table` `write/set/execute.rs`, which finds
-/// the existing record BY the key and patches it) — but a DIFFERENT
-/// marker and `n`, so a numeric write that never reached the engine
-/// leaves the seed row visible and the full-row comparison fails.
-pub fn seed_numeric_key_batch() -> BatchRequest {
-    let mut batch = Batch::new();
-    batch.id(5);
-    batch
-        .try_upsert(
-            "up",
-            upsert("items")
-                .key(doc! { "k" => "e2e" })
-                .value(doc! { "k" => "e2e", "marker" => "numeric-seed", "n" => 0 }),
-        )
-        .expect("seed op builds");
     batch.build()
 }
 

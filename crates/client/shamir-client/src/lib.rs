@@ -49,14 +49,11 @@ pub use client::cursor_stream;
 pub use client::cursor_stream::CursorStream;
 pub use client::subscription;
 pub use client::subscription::SubscriptionHandle;
+pub use client::WssTrust;
 pub use client::{
     bound_until, resolve_host, BodyCodec, BodyCodecLocalOptions, BodyCodecLocalResumeOptions,
     BodyCodecOptions, BodyCodecResumeOptions, BrowserResumeOptions, BrowserWsOptions, Client,
     ConnectLocalOptions, ConnectOptions, ResumeLocalOptions, ResumeOptions, SecureResumeOptions,
-};
-pub use client::{
-    login, ApiToken, AuthKind, LoginChannels, LoginMode, LoginOptions, LoginOutcome, LoginScope,
-    TokenEndpoint, TokenHttpClient, TokenHttpOptions, TokenTrust, TokenWsOptions,
 };
 pub mod visibility;
 pub use error::{ClientError, CloseCause};
@@ -79,9 +76,6 @@ pub use visibility::{
 // Re-export the wire payloads so callers don't need to depend on
 // `shamir-query-types` directly.
 pub use shamir_query_types::batch::{BatchRequest, BatchResponse};
-pub use shamir_query_types::wire::token_admin::{
-    ApiTokenChannels, ApiTokenMode, ApiTokenView, CreatedApiToken,
-};
 pub use shamir_query_types::wire::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
 
 // Re-export the fluent query builder under `shamir_client::builder` so a
