@@ -428,23 +428,52 @@ impl TxError {
             Self::CommitAdmissionRefused => abort(WireFaultCode::CommitAdmissionRefused),
             // Batch callers return cancellation on the error path instead.
             Self::Cancelled => abort(WireFaultCode::Cancelled),
-            // A storage error keeps its stable classification: commit-time
-            // `DbError::Validation` carries the `validation` code; other
-            // codes map one-to-one, unregistered ones use the fixed safe
+            // A storage error keeps its stable classification: every known
+            // `DbError` maps to its dedicated wire code (mirroring the
+            // plan-stage `query_runner::helpers::db_error_abort_reason`
+            // table); no classified error folds to `Internal`, and only
+            // genuinely internal storage defects use the fixed safe
             // `Internal` code.
-            Self::Storage(e) => {
-                let code = if matches!(e, DbError::Validation(_)) {
-                    WireFaultCode::Validation
-                } else {
-                    match e.code() {
-                        Some("unique_violation") => WireFaultCode::UniqueViolation,
-                        Some("validation") => WireFaultCode::Validation,
-                        Some("fk_violation") => WireFaultCode::FkViolation,
-                        _ => WireFaultCode::Internal,
-                    }
-                };
-                abort(code)
-            }
+            Self::Storage(e) => abort(match e {
+                DbError::Validation(_)
+                | DbError::ValidatorRejected(_)
+                | DbError::ValidatorInvalid(_) => WireFaultCode::Validation,
+                DbError::DuplicateKey(_)
+                | DbError::KeyExists(_)
+                | DbError::UniqueIndexCreationFailed(..) => WireFaultCode::UniqueViolation,
+                DbError::Conflict(_)
+                | DbError::ImplicitSetSnapshotRace
+                | DbError::IndexDrainInProgress(_) => WireFaultCode::TxConflict,
+                DbError::VersionConflict(_) => WireFaultCode::VersionConflict,
+                DbError::Storage(_) | DbError::Io(_) => WireFaultCode::WalDurability,
+                DbError::RepoRequiresReopen(_) => WireFaultCode::WalRequiresReopen,
+                DbError::MigrationFrozen { .. } | DbError::SchemaMigrationJournalUnreadable(_) => {
+                    WireFaultCode::MigrationFrozen
+                }
+                DbError::InternerQuotaExceeded { .. } => WireFaultCode::InternerQuotaExceeded,
+                DbError::AsOfFutureVersion { .. } => WireFaultCode::AsOfFutureVersion,
+                DbError::AsOfReopenRequired { .. } => WireFaultCode::AsOfReopenRequired,
+                DbError::VisibilityFutureVersion { .. } => WireFaultCode::VisibilityFutureVersion,
+                DbError::VisibilityWaitInvalid { .. } => WireFaultCode::VisibilityWaitInvalid,
+                DbError::WriteCommittedVisibilityPending { .. } => {
+                    WireFaultCode::WriteCommittedVisibilityPending
+                }
+                DbError::AsOfVisibilityTimeout { .. } => WireFaultCode::AsOfVisibilityTimeout,
+                DbError::ResyncRequired(_)
+                | DbError::FollowerStateRefused { .. }
+                | DbError::ReplicationDestinationQuarantined { .. } => {
+                    WireFaultCode::ResyncRequired
+                }
+                DbError::AtomicBatchUnsupported(_) => WireFaultCode::UnsupportedOperation,
+                DbError::NotFound(_)
+                | DbError::ReplicationDestinationBound { .. }
+                | DbError::SubscriptionCatalogue(_) => WireFaultCode::InvalidRequest,
+                DbError::Config(_)
+                | DbError::Codec(_)
+                | DbError::Function(_)
+                | DbError::Internal(_)
+                | DbError::IndexRebuildFailed { .. } => WireFaultCode::Internal,
+            }),
             Self::Expired { .. } => abort(WireFaultCode::TxExpired),
         }
     }
