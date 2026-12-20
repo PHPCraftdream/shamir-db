@@ -356,7 +356,7 @@ jobs:
           try {
             await connect(null);
           } catch (error) {
-            if (!(error instanceof Error) || error.message !== 'Invalid connection options') throw error;
+            if (!(error instanceof Error) || error.detail !== 'Invalid connection options') throw error;
             rejected = true;
           }
           if (!rejected) throw new Error('connect(null) was not rejected');

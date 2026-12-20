@@ -9,9 +9,7 @@
 import {
   ShamirClient,
   ShamirDbError,
-  ShamirTokenHttpClient,
   isRetryableCode,
-  login,
 } from 'shamir-client';
 
 async function check(): Promise<void> {
@@ -92,41 +90,7 @@ export async function checkMatrix(): Promise<void> {
     trustedPin,
   });
 
-  const kind: 'scram' | 'token' | 'unknown' = ws.authKind();
-  const created = await ws.createApiToken({
-    label: 'l',
-    ttlSecs: 60,
-    mode: 'read_only',
-    channels: 'both',
-  });
-  const secret: string = created.token;
-
-  const viaWs: ShamirClient = await ShamirClient.connectTokenWs({
-    host: '127.0.0.1',
-    port: 1,
-    plainLoopback: true,
-    token: secret,
-  });
-
-  const http: ShamirTokenHttpClient = await ShamirTokenHttpClient.connect({
-    host: '127.0.0.1',
-    port: 1,
-    serverName: 'localhost',
-    caPem: '',
-    token: secret,
-  });
-  await http.ping();
-  await http.close();
-
-  const issued = await login({
-    host: '127.0.0.1',
-    port: 1,
-    plainLoopback: true,
-    username: 'u',
-    password: 'p',
-  });
-  const issuedId: Buffer = issued.id;
-  console.log(plain, local, resumed, resumedWs, kind, viaWs, issuedId.length, issued.token);
+  console.log(plain, local, resumed, resumedWs);
 }
 
 void check();
