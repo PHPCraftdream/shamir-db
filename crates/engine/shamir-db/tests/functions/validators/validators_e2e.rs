@@ -230,7 +230,10 @@ async fn insert_request(db: &ShamirDb, id: u64, record: QueryValue) -> BatchRequ
     b.scopes([scope.scope.clone()]);
     b.try_insert(
         "ins",
-        insert("users").row(crate::record_util::record_doc(&record)),
+        insert("users").row(crate::record_util::record_doc(
+            &record,
+            scope.resolver.as_ref(),
+        )),
         scope.resolver.as_ref(),
     )
     .unwrap();
@@ -492,11 +495,11 @@ async fn stop_validator_halts_lower_priority() {
     let err_msg = response.unwrap_err().to_string();
     // §15: guest code strings are unbounded, so they never cross the wire —
     // "fatal" folds to the fixed numeric Validation code 6. Assert the exact
-    // typed summary: one record-level fault `0: 6` (repo 0, no field path).
-    // Exactly one entry also proves the halt: if the lower-priority validator
-    // had run, its fault would appear as a second `; `-separated entry.
+    // typed summary: one record-level fault `6` (no repo/path). Exactly one
+    // entry also proves the halt: if the lower-priority validator had run,
+    // its fault would appear as a second `; `-separated entry.
     assert!(
-        err_msg.contains("Validator rejected: 0: 6"),
+        err_msg.contains("Validator rejected: 6"),
         "stop-validator fault must surface as numeric code 6, got: {err_msg}"
     );
     assert!(

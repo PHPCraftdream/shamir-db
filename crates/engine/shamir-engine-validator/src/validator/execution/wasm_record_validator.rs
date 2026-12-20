@@ -107,15 +107,20 @@ impl RecordValidator for WasmRecordValidator {
     }
 }
 
+/// Sentinel repo scope marking a bridge-synthesized invocation-failure fault
+/// so the engine's validator loop can tell it apart from a genuine
+/// record-level guest fault (which is never repo-stamped without a path).
+pub const INVOCATION_FAULT_REPO: u64 = u64::MAX;
+
 /// Stop-rejection fault for invocation failures — a fixed numeric code only.
 /// The engine-side reason stays in structured logs and
 /// `ValidatorFailure::Invocation`, never in the typed fault (§15).
 fn wasm_invocation_error(code: shamir_query_types::wire::WireFaultCode) -> Validation {
+    let mut fault = shamir_query_types::wire::WireFault::code(code);
+    fault.repo = Some(INVOCATION_FAULT_REPO);
     let mut v = Validation::default();
     v.errors
-        .push(shamir_query_types::validator::ValidationError(
-            shamir_query_types::wire::WireFault::code(code),
-        ));
+        .push(shamir_query_types::validator::ValidationError(fault));
     v.stop = true;
     v
 }

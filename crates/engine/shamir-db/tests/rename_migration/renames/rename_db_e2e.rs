@@ -685,8 +685,8 @@ async fn rename_db_wire_shape() {
         rename_db: "old".to_string(),
         to: "new".to_string(),
     });
-    let bytes = rmp_serde::to_vec_named(&batch_op).unwrap();
-    let decoded: BatchOp = rmp_serde::from_slice(&bytes).unwrap();
+    let bytes = shamir_query_types::wire::codec::wire_encode(&batch_op).unwrap();
+    let decoded: BatchOp = shamir_query_types::wire::codec::wire_decode(&bytes).unwrap();
     match decoded {
         BatchOp::RenameDb(op) => {
             assert_eq!(op.rename_db, "old");

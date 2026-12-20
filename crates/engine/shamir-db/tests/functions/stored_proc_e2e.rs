@@ -618,8 +618,8 @@ impl ShamirFunction for EchoFirstParamProc {
     }
 }
 
-/// Always returns the single-element list `[5]` (a map call result has no
-/// field-id-keyed DVal form on the numeric wire, so the "object" is a list).
+/// Always returns the single-element list `[5]` (phase-2 call-value
+/// fixtures navigate this list by index).
 struct ConstObjectProc;
 
 #[async_trait]
@@ -905,7 +905,7 @@ async fn phase2_call_result_as_read_filter_ref() {
     let q_stage = resp
         .execution_plan
         .iter()
-        .position(|stage| stage.contains(&OpSlot(0)))
+        .position(|stage| stage.contains(&OpSlot(1)))
         .expect("q must appear in plan");
     assert!(
         q_stage >= 1,

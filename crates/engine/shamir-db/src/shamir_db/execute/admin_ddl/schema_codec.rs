@@ -14,7 +14,7 @@ use crate::query::filter::{
 };
 use crate::types::common::{new_map, TMap};
 use crate::types::value::QueryValue;
-use shamir_query_types::read::{FieldId, IdPath};
+use shamir_query_types::read::{BindingSlot, FieldId, IdPath};
 use shamir_query_types::write::DVal;
 use shamir_storage::error::DbError;
 use shamir_types::core::interner::{Interner, InternerKey};
@@ -186,7 +186,13 @@ fn insert_constraint_fields(
     // dropping — boot-resilience is preserved (the field is omitted rather
     // than aborting), but the failure is now visible in the log.
     if let Some(fv) = &c.default {
-        let qv_opt: Option<QueryValue> = if let Some(qv) = fv_to_qv_literal(fv) {
+        let qv_opt: Option<QueryValue> = if let FilterValue::Param { slot } = fv {
+            i64::try_from(slot.0).ok().map(|slot| {
+                let mut param = new_map();
+                param.insert("$param".to_string(), QueryValue::Int(slot));
+                QueryValue::Map(param)
+            })
+        } else if let Some(qv) = fv_to_qv_literal(fv) {
             // Literal path: direct, zero-copy conversion.
             Some(qv)
         } else {
@@ -464,9 +470,31 @@ fn foreign_key_dto_from_qv(v: &QueryValue, interner: &Interner) -> Option<Foreig
 /// 3. Other exotic types (Dec/Big/Set) → msgpack round-trip as last resort.
 /// 4. Genuine failure → `log::warn!` with context (caller + field name) and
 ///    `None` (default is dropped, boot-resilience preserved — no panic).
+/// Decode a persisted `$param` (or legacy `Param`) catalogue default into its
+/// numeric binding slot.
+fn param_filter_value_from_catalogue(qv: &QueryValue) -> Option<FilterValue> {
+    let m = qv.as_object()?;
+    if m.len() != 1 {
+        return None;
+    }
+    let slot = m.get("$param").or_else(|| m.get("Param"))?;
+    let slot = match slot {
+        QueryValue::Int(v) if *v >= 0 => *v as u64,
+        QueryValue::Big(v) => u64::try_from(v.clone()).ok()?,
+        _ => return None,
+    };
+    Some(FilterValue::Param {
+        slot: BindingSlot(slot),
+    })
+}
+
 fn catalogue_qv_to_filter_value(qv: &QueryValue, caller: &str, field: &str) -> Option<FilterValue> {
     // Tier 1: direct literal match.
     if let Some(fv) = qv_to_fv_literal(qv) {
+        return Some(fv);
+    }
+    // Tier 1b: persisted binding-slot default.
+    if let Some(fv) = param_filter_value_from_catalogue(qv) {
         return Some(fv);
     }
     // Tier 2: msgpack for Map (expression defaults) and exotic types.

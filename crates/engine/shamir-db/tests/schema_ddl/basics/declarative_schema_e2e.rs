@@ -79,7 +79,7 @@ async fn insert_request(
     b.scopes([ins_scope.scope.clone()]);
     b.try_insert(
         "ins",
-        insert(table).row(record_doc(&record)),
+        insert(table).row(record_doc(&record, ins_scope.resolver.as_ref())),
         ins_scope.resolver.as_ref(),
     )
     .unwrap();
@@ -328,10 +328,7 @@ async fn schema_validates_nested_path() {
     let resp_bad = db.execute("testdb", &req_bad).await;
     assert!(resp_bad.is_err(), "wrong zip length should be rejected");
     let err_msg = resp_bad.unwrap_err().to_string();
-    assert!(
-        err_msg.contains("wrong_length"),
-        "error should contain 'wrong_length', got: {err_msg}"
-    );
+    crate::record_names::assert_validator_fault(&err_msg, 6);
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -714,7 +711,7 @@ async fn schema_string_length_constraints() {
     let req_long = insert_request("long", "users", mpack!({"code": "abcdef"}), &db).await;
     let resp = db.execute("testdb", &req_long).await;
     assert!(resp.is_err());
-    assert!(resp.unwrap_err().to_string().contains("too_long"));
+    crate::record_names::assert_validator_fault(&resp.unwrap_err().to_string(), 6);
 
     // Just right.
     let req_ok = insert_request("ok", "users", mpack!({"code": "abc"}), &db).await;

@@ -84,7 +84,7 @@ async fn setup() -> ShamirDb {
     b.scopes([ins_scope.scope.clone()]);
     b.try_insert(
         "ins",
-        insert("departments").row(record_doc(&rec)),
+        insert("departments").row(record_doc(&rec, ins_scope.resolver.as_ref())),
         ins_scope.resolver.as_ref(),
     )
     .unwrap();
@@ -145,7 +145,7 @@ async fn insert_child_tx(db: &ShamirDb, dept_id: i64, name: &str) {
     b.scopes([ins_scope.scope.clone()]);
     b.try_insert(
         "ins",
-        insert("employees").row(record_doc(&rec)),
+        insert("employees").row(record_doc(&rec, ins_scope.resolver.as_ref())),
         ins_scope.resolver.as_ref(),
     )
     .unwrap();

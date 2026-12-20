@@ -109,7 +109,7 @@ async fn try_insert(
     b.scopes([ins_scope.scope.clone()]);
     b.try_insert(
         "ins",
-        insert(table).row(record_doc(&record)),
+        insert(table).row(record_doc(&record, ins_scope.resolver.as_ref())),
         ins_scope.resolver.as_ref(),
     )
     .unwrap();
@@ -577,7 +577,8 @@ async fn ddl_phase_b_through_reopen() {
 ///   or lost interner mapping changes a path and fails here);
 /// - flat constraints with numeric `Int` bounds (`max_len: 255`,
 ///   `required: true`);
-/// - a typed expression default (`{"$param": "actor"}`): a writer or reader
+/// - A binding-slot `Param` default persists in the historical named
+///   expression form with the numeric slot (`{"$param": <slot>}`): a writer or reader
 ///   that drops the expression (degrades it to a literal, or to nothing)
 ///   fails the exact comparison below;
 /// - `keyset_safe: true` is emitted for string rules (observed in the first
@@ -610,9 +611,9 @@ fn legacy_rule_projection() -> QueryValue {
         );
         m.insert("type".to_string(), QueryValue::Str("string".to_string()));
         let mut default = shamir_types::types::common::new_map();
-        // `Param { slot }` round-trips as {"Param": <slot u64>} (BindingSlot
-        // serialises as a bare unsigned integer).
-        default.insert("Param".to_string(), QueryValue::Int(0));
+        // A binding-slot `Param` default persists in the historical named
+        // expression form with the numeric slot (`{"$param": <slot>}`).
+        default.insert("$param".to_string(), QueryValue::Int(0));
         m.insert("default".to_string(), QueryValue::Map(default));
         m.insert("keyset_safe".to_string(), QueryValue::Bool(true));
         QueryValue::Map(m)
@@ -712,6 +713,8 @@ async fn ddl_legacy_rule_projection_survives_reopen() {
         if name == "email" {
             assert_eq!(rule.constraints.max_len, Some(255));
             assert_eq!(rule.constraints.required, Some(true));
+            assert_eq!(rule.constraints.default, None);
+        } else if name == "created_by" {
             assert_eq!(
                 rule.constraints.default,
                 Some(FilterValue::Param {

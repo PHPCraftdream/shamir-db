@@ -553,16 +553,18 @@ impl TableManager {
             // Invoke the validator (async — WASM needs await for guest call).
             let result = validator.validate(new, old, ctx).await;
 
-            // Detect WASM-bridge invocation failures by their TYPED shape,
-            // never a sentinel string: the bridge emits exactly one
-            // stop-flagged fault with no repo scope and no path (guest
-            // answers are repo-stamped and path-bound by the decoder), and
-            // only on the invocation codes (Validation / UnknownFieldId).
-            // The structured reason stays in logs / `ValidatorFailure`.
+            // Detect WASM-bridge invocation failures by their typed sentinel
+            // shape, never a sentinel string: the bridge emits exactly one
+            // stop-flagged fault stamped with `INVOCATION_FAULT_REPO` and no
+            // path (genuine guest record-level faults carry no repo scope),
+            // and only on the invocation codes (Validation / UnknownFieldId).
             if result.stop && result.errors.len() == 1 {
                 let fault = &result.errors[0].0;
-                if fault.repo.is_none()
-                    && fault.path.is_none()
+                if fault.path.is_none()
+                    && fault.repo
+                        == Some(
+                            shamir_engine_validator::validator::wasm_record_validator::INVOCATION_FAULT_REPO,
+                        )
                     && matches!(
                         fault.code,
                         shamir_query_types::wire::WireFaultCode::Validation

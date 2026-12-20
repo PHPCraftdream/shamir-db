@@ -215,11 +215,13 @@ async fn r3_update_is_rejected_without_changing_original_data() {
     let baseline = rows(&db, "src").await;
     let id = start(&db).await;
     let mut batch = Batch::new();
+    let scope = body_scope(&db, "src").await;
+    batch.scopes([scope.scope.clone()]);
     batch.update(
         "write",
         Update::with_repo("src", "docs")
             .set(doc! { "body" => "changed" })
-            .scoped(body_scope(&db, "src").await.resolver.clone())
+            .scoped(scope.resolver.clone())
             .build()
             .unwrap(),
     );

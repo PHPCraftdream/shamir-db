@@ -73,9 +73,9 @@ impl RecordValidator for StopValidator {
     }
 }
 
-/// A validator that reproduces the WASM bridge's typed invocation-failure
-/// shape: exactly one stop-flagged fault with no repo scope and no path,
-/// on an invocation code.
+/// A validator that reproduces the WASM bridge's sentinel-marked
+/// invocation-failure shape: exactly one stop-flagged fault stamped with
+/// `INVOCATION_FAULT_REPO` and no path, on an invocation code.
 struct TrapValidator;
 
 #[async_trait]
@@ -87,7 +87,11 @@ impl RecordValidator for TrapValidator {
         _ctx: &ValidatorCtx<'_>,
     ) -> Validation {
         let mut v = Validation::default();
-        v.error(WireFaultCode::Validation);
+        let mut fault = shamir_query_types::wire::WireFault::code(WireFaultCode::Validation);
+        fault.repo =
+            Some(shamir_engine_validator::validator::wasm_record_validator::INVOCATION_FAULT_REPO);
+        v.errors
+            .push(shamir_query_types::validator::ValidationError(fault));
         v.stop = true;
         v
     }

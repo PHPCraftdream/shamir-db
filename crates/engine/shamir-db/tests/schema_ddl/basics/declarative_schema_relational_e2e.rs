@@ -104,7 +104,7 @@ async fn try_insert_tx(
         b.scopes([scope_wire]);
         b.try_insert(
             "ins",
-            insert(table).row(record_doc(&record)),
+            insert(table).row(record_doc(&record, ins_scope.resolver.as_ref())),
             ins_scope.resolver.as_ref(),
         )
         .unwrap();
@@ -151,7 +151,7 @@ async fn try_update_tx(
         update(table)
             .scoped(scope.resolver.clone())
             .where_(filter)
-            .set(record_doc(&set_doc)),
+            .set(record_doc(&set_doc, scope.resolver.as_ref())),
     )
     .unwrap();
     let resp = db
@@ -260,7 +260,7 @@ async fn seed_combined(db: &ShamirDb) {
     b.scopes([ins_scope.scope.clone()]);
     b.try_insert(
         "d1",
-        insert("departments").row(record_doc(&rec)),
+        insert("departments").row(record_doc(&rec, ins_scope.resolver.as_ref())),
         ins_scope.resolver.as_ref(),
     )
     .unwrap();
@@ -272,7 +272,7 @@ async fn seed_combined(db: &ShamirDb) {
     b.scopes([ins_scope.scope.clone()]);
     b.try_insert(
         "d2",
-        insert("departments").row(record_doc(&rec)),
+        insert("departments").row(record_doc(&rec, ins_scope.resolver.as_ref())),
         ins_scope.resolver.as_ref(),
     )
     .unwrap();

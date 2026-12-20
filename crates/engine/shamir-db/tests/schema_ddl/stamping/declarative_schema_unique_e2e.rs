@@ -112,7 +112,7 @@ async fn try_insert_tx(
     b.scopes([ins_scope.scope.clone()]);
     b.try_insert(
         "ins",
-        insert(table).row(record_doc(&record)),
+        insert(table).row(record_doc(&record, ins_scope.resolver.as_ref())),
         ins_scope.resolver.as_ref(),
     )
     .unwrap();
@@ -156,7 +156,7 @@ async fn try_insert_tx_two_stmts(
     b.scopes([ins_scope.scope.clone()]);
     b.try_insert(
         "ins1",
-        insert(table).row(record_doc(&r1)),
+        insert(table).row(record_doc(&r1, ins_scope.resolver.as_ref())),
         ins_scope.resolver.as_ref(),
     )
     .unwrap();
@@ -164,7 +164,7 @@ async fn try_insert_tx_two_stmts(
     b.scopes([ins_scope.scope.clone()]);
     b.try_insert(
         "ins2",
-        insert(table).row(record_doc(&r2)),
+        insert(table).row(record_doc(&r2, ins_scope.resolver.as_ref())),
         ins_scope.resolver.as_ref(),
     )
     .unwrap();
@@ -209,7 +209,7 @@ async fn try_insert_autocommit(
     b.scopes([ins_scope.scope.clone()]);
     b.try_insert(
         "ins",
-        insert(table).row(record_doc(&record)),
+        insert(table).row(record_doc(&record, ins_scope.resolver.as_ref())),
         ins_scope.resolver.as_ref(),
     )
     .unwrap();
@@ -674,9 +674,12 @@ async fn unique_update_skip_if_unchanged() {
         update("users")
             .scoped(scope.resolver.clone())
             .where_(eq(scope.resolver.as_ref(), "email", "alice@skip.com").unwrap())
-            .set(record_doc(&mpack!({
-                "name": "Alicia"
-            }))),
+            .set(record_doc(
+                &mpack!({
+                    "name": "Alicia"
+                }),
+                scope.resolver.as_ref(),
+            )),
     )
     .unwrap();
     let resp = db
