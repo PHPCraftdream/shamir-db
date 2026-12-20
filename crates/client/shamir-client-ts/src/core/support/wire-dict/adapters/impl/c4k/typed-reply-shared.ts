@@ -76,7 +76,8 @@ export type ReplyKind =
   | 'optBoolSkip' // skip-`Option<Option<bool>>`: same omit-on-null rule
   | 'optU32Skip' // skip-`Option<Option<u32>>`: same omit-on-null rule
   | 'optNilOnly' // present-nil-only `Option` (retention/buffer): a value payload is unsupported
-  | 'fieldRuleVec'; // `Vec<FieldRuleDto>` via the registered FieldRuleDto adapter
+  | 'fieldRuleVec' // `Vec<FieldRuleDto>` via the registered FieldRuleDto adapter
+  | 'optErrorSkip'; // skip-`Option<SchemaMigrationErrorCode>`: absent/nil decode `null`, written omitted; a value is the bare declaration index decoded to the §5.3 wire name
 
 export const CHECKSUM_VALIDATION_NAMES: readonly string[] = [
   'valid', 'missing_body', 'mismatch', 'unknown_version', 'not_checked',
@@ -86,6 +87,18 @@ export const WARNING_NAMES: readonly string[] = [
   'server_global_registration_blast_radius', 'maintenance_fence_required',
   'recovery_requires_postcondition', 'dependency_list_must_be_reviewed',
   'data_dml_not_admitted',
+];
+
+/** The nine stable §5.3 `SchemaMigrationErrorCode` wire names in
+ * declaration order (protocol/error.rs); the numeric wire is the bare
+ * declaration index (`indexed_keys.rs` unit_variant), so index 0..8 maps
+ * through this table. */
+export const SCHEMA_MIGRATION_ERROR_NAMES: readonly string[] = [
+  'schema_migration_in_progress', 'schema_migration_in_doubt',
+  'schema_migration_checksum_mismatch', 'schema_migration_gap',
+  'schema_migration_predecessor_mismatch', 'schema_migration_follower_read_only',
+  'schema_migration_durability_unavailable', 'schema_migration_postcondition_failed',
+  'schema_migration_identity_mismatch',
 ];
 
 export function decodeError(message: string): WireStrictError {
@@ -294,6 +307,13 @@ export function readMember(reader: StrictReader, field: ReplyField, depth: numbe
     case 'optNilOnly':
       if (readPresentNil(reader)) return null;
       throw decodeError(`member "${field.wire}" has no TypeScript payload reader (migration consumer lane)`);
+    case 'optErrorSkip':
+      if (readPresentNil(reader)) return null;
+      return enumName(
+        SCHEMA_MIGRATION_ERROR_NAMES,
+        Number(readBoundedInt(reader, 8n, field.wire)),
+        field.wire,
+      );
     case 'fieldRuleVec': {
       const count = reader.readArrayHeader();
       const adapter = FIELD_RULE_DTO_ADAPTER;
@@ -451,6 +471,17 @@ export function writeMember(writer: WireWriter, field: ReplyField, raw: unknown,
       return;
     case 'optNilOnly':
       throw new TypeError(`QueryRecord member "${field.wire}" has no TypeScript payload writer (migration consumer lane)`);
+    case 'optErrorSkip': {
+      if (typeof raw !== 'string') {
+        throw new TypeError(`QueryRecord member "${field.wire}" requires a §5.3 error wire name`);
+      }
+      const index = SCHEMA_MIGRATION_ERROR_NAMES.indexOf(raw);
+      if (index < 0) {
+        throw new TypeError(`QueryRecord member "${field.wire}" requires one of ${SCHEMA_MIGRATION_ERROR_NAMES.join(', ')}`);
+      }
+      writer.writeUnsigned(index);
+      return;
+    }
     case 'fieldRuleVec': {
       if (!Array.isArray(raw)) throw new TypeError(`QueryRecord member "${field.wire}" requires an array`);
       const adapter = FIELD_RULE_DTO_ADAPTER;

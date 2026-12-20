@@ -378,4 +378,25 @@ describe('schema-migration reply consumer matrix (named vs typed, brief G)', () 
     expect(() => adapterRead(bytesOf('810480'))).toThrow();
     expect(() => adapterRead(bytesOf('810380'))).toThrow();
   });
+
+  it('status: the real error member (key 7) decodes to the §5.3 wire name on the typed record', () => {
+    // Provenance: the bytes are the shared Rust vector
+    // `typed-reply-status-error` (numeric_vectors.json; Rust-roundtrip-pinned
+    // by vector_tests.rs `wire_dictionary_numeric_vectors` over the codec of
+    // `SchemaMigrationStatusResult`, error = Some(SchemaMigrationGap) = bare
+    // index 3); the named twin adds the snake_case wire name to the frozen
+    // `STATUS_NAMED` literal of reply_family_drift_tests.rs.
+    const typed = typedRecord('typed-reply-status-error');
+    expect(typed['error']).toBe('schema_migration_gap');
+    const namedTwin = { ...namedRecord('STATUS_NAMED'), error: 'schema_migration_gap' };
+    const fromTyped = decodeMigrationStatus(typed, TARGET);
+    const fromNamed = decodeMigrationStatus(namedTwin, TARGET);
+    expect(fromTyped).toEqual(fromNamed);
+    expect(fromNamed.error).toBe('schema_migration_gap');
+    // Out-of-range index is the decode class: patch the error value byte
+    // to 9 (the inner map tail is `...07 <idx> 08 00`).
+    const bytes = bytesOf(vectorHex('typed-reply-status-error'));
+    bytes[bytes.length - 3] = 9;
+    expect(() => adapterRead(bytes)).toThrow();
+  });
 });

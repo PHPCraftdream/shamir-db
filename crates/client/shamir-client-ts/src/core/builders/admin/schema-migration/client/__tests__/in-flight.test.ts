@@ -82,9 +82,10 @@ const APPLY_ALIAS = 'apply_application_schema_migration';
  * Adapter typed-reply envelope of a raw status record (reply kind 7 —
  * `SchemaMigrationStatusResult`, see c4k/query-record.ts): the numeric
  * producer writes `{typedReply: 7, ...wire members}`. The `error` member
- * has no numeric payload writer (unsupportedOption), so classification
- * rides the in-flight entry's OWN status alone — exactly what these
- * tests assert.
+ * NOW has a numeric reader (`optErrorSkip` — the bare §5.3
+ * `SchemaMigrationErrorCode` declaration index decoded to the wire name),
+ * so these fixtures may carry a real `error`; classification still rides
+ * the in-flight entry's OWN status — exactly what these tests assert.
  */
 function statusRecord(
   identity: string,
@@ -487,5 +488,56 @@ describe('unresolved journal classification (in_flight_error split)', () => {
     expect(f3.requests).toHaveLength(1);
     expect(countAlias(f3.requests, STATUS_ALIAS)).toBe(1);
     expect(countAlias(f3.requests, APPLY_ALIAS)).toBe(0);
+  });
+
+  it('a real error member classifies typed without shadowing the flight status', async () => {
+    // Sub-case 1: an empty journal reporting the journal-gap error —
+    // the real `error` member (key 7) now decodes and maps typed.
+    const f = await openFixture();
+    const set = makeSet();
+    const migrations = runner(f.client, set);
+    const gapPromise = migrations.resolveUnknownApply(attemptFor(set)).then(
+      () => {
+        throw new Error('resolve unexpectedly resolved');
+      },
+      (e: unknown) => e,
+    );
+    await answer(
+      f,
+      statusRecord(IDENTITY, {
+        last_applied_ordinal: 0,
+        fence_generation: 7n,
+        error: 'schema_migration_gap',
+      }),
+    );
+    const gapError = (await gapPromise) as MigrationError;
+    expect(gapError).toBeInstanceOf(MigrationError);
+    expect(gapError.code).toBe('schema_migration_gap');
+    expect(gapError.message).toContain('the server reported a journal error');
+    expectOnlyStatus(f);
+
+    // Sub-case 2: an in_doubt code reported beside a DIFFERENT
+    // migration's running flight — the flight's OWN status classifies,
+    // never the blanket in_doubt code.
+    const f2 = await openFixture();
+    const migrations2 = runner(f2.client, makeSet());
+    const doubtPromise = migrations2.resolveUnknownApply(attemptFor(set)).then(
+      () => {
+        throw new Error('resolve unexpectedly resolved');
+      },
+      (e: unknown) => e,
+    );
+    await answer(
+      f2,
+      statusRecord(IDENTITY, {
+        last_applied_ordinal: 0,
+        fence_generation: 7n,
+        error: 'schema_migration_in_doubt',
+        in_flight: flight('started'),
+      }),
+    );
+    const doubtError = (await doubtPromise) as MigrationError;
+    expect(doubtError.code).toBe('schema_migration_in_progress');
+    expectOnlyStatus(f2);
   });
 });
