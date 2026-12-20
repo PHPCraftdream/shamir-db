@@ -4,7 +4,7 @@
 //! the production builder path in `db_gateway.rs`
 //! (`request`/`read_query`/`table_ref`/`key_to_filter`).
 
-use super::{classify_batch_error, FacadeDbGateway};
+use super::{classify_batch_error, FacadeDbGateway, GUEST_ALLOWED_OPS};
 use crate::access::{Actor, ResourceMeta, ResourcePath};
 use crate::engine::function::{DbGateway, DbGatewayError};
 use crate::engine::query::batch::{
@@ -20,8 +20,13 @@ use crate::types::common::new_map;
 use crate::types::value::QueryValue;
 use crate::ShamirDb;
 use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
+use shamir_query_types::batch::{BatchTreeVisitor, SubBatchOp};
 use shamir_query_types::read::{FieldId, FieldTarget, IdPath, OpSlot};
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use std::rc::Rc;
+
+#[path = "../../../../../../wasm/shamir-lang/tests/ledger/variants.rs"]
+mod ledger_variants;
 
 #[test]
 fn rv_b5_preserves_generic_server_batch_codes() {
@@ -420,4 +425,572 @@ async fn facade_executes_numeric_guest_batch_and_decodes_response() {
             .is_err(),
         "a truncated response must not decode as a BatchResponse"
     );
+}
+
+// ============================================================================
+// Guest `db_execute` op allowlist (task #2384, option A, design
+// `guest-gateway-op-allowlist.md` §6.1): `FacadeDbGateway::execute` refuses
+// every op kind outside `GUEST_ALLOWED_OPS` BEFORE `execute_as`, with the
+// coded `gateway_op_disallowed` error naming only the kind.
+// ============================================================================
+
+/// The exact refusal message the gateway produces for a disallowed kind.
+fn disallowed_message(kind: &str) -> String {
+    format!("execute: operation kind is not allowed through a function database gateway: {kind}")
+}
+
+/// Encode one request, drive the REAL guest entry point, decode the reply.
+async fn run_request(
+    gateway: &FacadeDbGateway,
+    request: &BatchRequest,
+) -> Result<BatchResponse, DbGatewayError> {
+    let bytes = wire_encode(request).expect("numeric request encodes");
+    let response = gateway.execute(&bytes).await?;
+    Ok(wire_decode(&response).expect("numeric response decodes"))
+}
+
+/// One-op request with no scopes: refusal precedes every scope lookup.
+fn one_op_request(op: BatchOp) -> BatchRequest {
+    numeric_request("op", Vec::new(), op)
+}
+
+/// The ledger-built payload for one `BatchOp` variant kind.
+fn ledger_op(all: &[BatchOp], kind: &str) -> BatchOp {
+    all.iter()
+        .find(|op| ledger_variants::variant_name(op) == kind)
+        .unwrap_or_else(|| panic!("ledger lists no {kind} variant"))
+        .clone()
+}
+
+/// Assert the gateway refused `op` with the coded, kind-naming refusal.
+async fn assert_refused(gateway: &FacadeDbGateway, op: BatchOp, kind: &str) {
+    let err = run_request(gateway, &one_op_request(op))
+        .await
+        .expect_err("disallowed op must be refused before execute_as");
+    match err {
+        DbGatewayError::ExecutionSource { message, code, .. } => {
+            assert_eq!(code.as_deref(), Some("gateway_op_disallowed"), "{kind}");
+            assert_eq!(message, disallowed_message(kind), "{kind}");
+        }
+        other => panic!("{kind}: expected coded ExecutionSource, got {other:?}"),
+    }
+}
+
+/// Assert every named kind's ledger payload is refused with the exact code.
+async fn assert_family_refused(kinds: &[&str]) {
+    let (_shamir, gateway) = seeded_facade().await;
+    let all = ledger_variants::all_variants();
+    for kind in kinds {
+        assert_refused(&gateway, ledger_op(&all, kind), kind).await;
+    }
+}
+
+/// The guest gateway's verdict on one `BatchOp` variant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GuestSurface {
+    Allowed,
+    Refused,
+}
+
+/// Exhaustive `BatchOp` classification, NO wildcard arm: a new variant fails
+/// to compile here until it is classified (the arm list follows the ledger's
+/// variant order). The allowlist itself is the production constant
+/// [`GUEST_ALLOWED_OPS`].
+fn guest_surface(op: &BatchOp) -> GuestSurface {
+    match op {
+        BatchOp::Read(_)
+        | BatchOp::Insert(_)
+        | BatchOp::Update(_)
+        | BatchOp::Set(_)
+        | BatchOp::Delete(_) => GuestSurface::Allowed,
+        BatchOp::CreateDb(_)
+        | BatchOp::DropDb(_)
+        | BatchOp::CreateRepo(_)
+        | BatchOp::DropRepo(_)
+        | BatchOp::RenameRepo(_)
+        | BatchOp::AlterRepo(_)
+        | BatchOp::RenameDb(_)
+        | BatchOp::CreateTable(_)
+        | BatchOp::DropTable(_)
+        | BatchOp::RenameTable(_)
+        | BatchOp::CreateIndex(_)
+        | BatchOp::DropIndex(_)
+        | BatchOp::RenameIndex(_)
+        | BatchOp::SetBufferConfig(_)
+        | BatchOp::GetBufferConfig(_)
+        | BatchOp::AlterBufferConfig(_)
+        | BatchOp::List(_)
+        | BatchOp::StartMigration(_)
+        | BatchOp::CommitMigration(_)
+        | BatchOp::RollbackMigration(_)
+        | BatchOp::MigrationStatus(_)
+        | BatchOp::CreateUser(_)
+        | BatchOp::DropUser(_)
+        | BatchOp::GrantRole(_)
+        | BatchOp::RevokeRole(_)
+        | BatchOp::Chmod(_)
+        | BatchOp::Chown(_)
+        | BatchOp::Chgrp(_)
+        | BatchOp::CreateGroup(_)
+        | BatchOp::DropGroup(_)
+        | BatchOp::RenameGroup(_)
+        | BatchOp::AddGroupMember(_)
+        | BatchOp::RemoveGroupMember(_)
+        | BatchOp::AccessTree(_)
+        | BatchOp::CreateFunction(_)
+        | BatchOp::DropFunction(_)
+        | BatchOp::RenameFunction(_)
+        | BatchOp::DescribeFunction(_)
+        | BatchOp::ExportFunction(_)
+        | BatchOp::CheckFunction(_)
+        | BatchOp::AlterFunction(_)
+        | BatchOp::CreateValidator(_)
+        | BatchOp::DropValidator(_)
+        | BatchOp::RenameValidator(_)
+        | BatchOp::BindValidator(_)
+        | BatchOp::UnbindValidator(_)
+        | BatchOp::ListValidators(_)
+        | BatchOp::SetTableSchema(_)
+        | BatchOp::AddSchemaRule(_)
+        | BatchOp::RemoveSchemaRule(_)
+        | BatchOp::GetTableSchema(_)
+        | BatchOp::DescribeTable(_)
+        | BatchOp::DescribeRepo(_)
+        | BatchOp::CreateFunctionFolder(_)
+        | BatchOp::RenameFunctionFolder(_)
+        | BatchOp::InternerDump(_)
+        | BatchOp::InternerTouch(_)
+        | BatchOp::PurgeHistory(_)
+        | BatchOp::SetRetention(_)
+        | BatchOp::ChangesSince(_)
+        | BatchOp::Call(_)
+        | BatchOp::Batch(_)
+        | BatchOp::ForEach(_)
+        | BatchOp::Subscribe(_)
+        | BatchOp::Unsubscribe(_)
+        | BatchOp::CreateReplicationProfile(_)
+        | BatchOp::DropReplicationProfile(_)
+        | BatchOp::CreatePublication(_)
+        | BatchOp::DropPublication(_)
+        | BatchOp::CreateSubscription(_)
+        | BatchOp::DropSubscription(_)
+        | BatchOp::AlterSubscription(_)
+        | BatchOp::ListPublications(_)
+        | BatchOp::ListSubscriptions(_)
+        | BatchOp::ReplicationStatus(_)
+        | BatchOp::ApplicationSchema(_)
+        | BatchOp::StartBackup(_)
+        | BatchOp::BackupStatus(_)
+        | BatchOp::CancelBackup(_)
+        | BatchOp::ListActivity(_)
+        | BatchOp::StartExport(_)
+        | BatchOp::ExportStatus(_)
+        | BatchOp::CancelExport(_)
+        | BatchOp::CancelRequest(_)
+        | BatchOp::CancelTx(_)
+        | BatchOp::CancelCursorAdmin(_)
+        | BatchOp::ListShapeStats(_)
+        | BatchOp::ResetShapeStats(_) => GuestSurface::Refused,
+    }
+}
+
+/// Insert one `{"id":"seed-1"}` row through the real guest entry point.
+async fn seed_item(gateway: &FacadeDbGateway) -> BatchResponse {
+    let dict = gateway
+        .field_resolver("main", &["id".to_owned()])
+        .await
+        .expect("field resolver");
+    let insert = shamir_query_builder::write::insert("items")
+        .row(
+            shamir_query_builder::write::doc()
+                .set("id", "seed-1")
+                .expect("literal doc field interns"),
+        )
+        .build(&dict)
+        .expect("seed insert builds");
+    let request = numeric_request(
+        "seed",
+        vec![gateway.scope_for("main").await.expect("scope resolves")],
+        BatchOp::Insert(insert),
+    );
+    run_request(gateway, &request)
+        .await
+        .expect("Insert is on the guest allowlist")
+}
+
+#[tokio::test]
+async fn guest_gateway_accepts_read() {
+    let (_shamir, gateway) = seeded_facade().await;
+    let read = shamir_query_builder::Query::from("items")
+        .build()
+        .expect("read builds");
+    let request = numeric_request(
+        "r",
+        vec![gateway.scope_for("main").await.expect("scope resolves")],
+        BatchOp::Read(read),
+    );
+    let response = run_request(&gateway, &request)
+        .await
+        .expect("Read is on the guest allowlist");
+    assert!(response.results.get(&OpSlot(0)).is_some());
+}
+
+#[tokio::test]
+async fn guest_gateway_accepts_insert() {
+    let (_shamir, gateway) = seeded_facade().await;
+    let response = seed_item(&gateway).await;
+    assert!(response.results.get(&OpSlot(0)).is_some());
+}
+
+#[tokio::test]
+async fn guest_gateway_accepts_update() {
+    let (_shamir, gateway) = seeded_facade().await;
+    seed_item(&gateway).await;
+    let dict = gateway
+        .field_resolver("main", &["id".to_owned()])
+        .await
+        .expect("field resolver");
+    let update = shamir_query_builder::write::update("items")
+        .where_(shamir_query_builder::filter::eq(&dict, "id", "seed-1").expect("eq builds"))
+        .set(
+            shamir_query_builder::write::doc()
+                .set("id", "seed-2")
+                .expect("literal doc field interns"),
+        )
+        .scoped(Rc::clone(&dict))
+        .build()
+        .expect("update builds");
+    let request = numeric_request(
+        "u",
+        vec![gateway.scope_for("main").await.expect("scope resolves")],
+        BatchOp::Update(update),
+    );
+    let response = run_request(&gateway, &request)
+        .await
+        .expect("Update is on the guest allowlist");
+    assert!(response.results.get(&OpSlot(0)).is_some());
+}
+
+#[tokio::test]
+async fn guest_gateway_accepts_set() {
+    let (_shamir, gateway) = seeded_facade().await;
+    seed_item(&gateway).await;
+    let dict = gateway
+        .field_resolver("main", &["id".to_owned()])
+        .await
+        .expect("field resolver");
+    let upsert = shamir_query_builder::write::upsert("items")
+        .key(
+            shamir_query_builder::write::doc()
+                .set("id", "seed-1")
+                .expect("literal doc field interns"),
+        )
+        .value(
+            shamir_query_builder::write::doc()
+                .set("id", "upserted")
+                .expect("literal doc field interns"),
+        )
+        .scoped(Rc::clone(&dict))
+        .build()
+        .expect("upsert builds");
+    let request = numeric_request(
+        "s",
+        vec![gateway.scope_for("main").await.expect("scope resolves")],
+        BatchOp::Set(upsert),
+    );
+    let response = run_request(&gateway, &request)
+        .await
+        .expect("Set is on the guest allowlist");
+    assert!(response.results.get(&OpSlot(0)).is_some());
+}
+
+#[tokio::test]
+async fn guest_gateway_accepts_delete() {
+    let (_shamir, gateway) = seeded_facade().await;
+    seed_item(&gateway).await;
+    let dict = gateway
+        .field_resolver("main", &["id".to_owned()])
+        .await
+        .expect("field resolver");
+    let delete = shamir_query_builder::write::delete("items")
+        .where_(shamir_query_builder::filter::eq(&dict, "id", "seed-1").expect("eq builds"))
+        .build()
+        .expect("delete builds");
+    let request = numeric_request(
+        "d",
+        vec![gateway.scope_for("main").await.expect("scope resolves")],
+        BatchOp::Delete(delete),
+    );
+    let response = run_request(&gateway, &request)
+        .await
+        .expect("Delete is on the guest allowlist");
+    assert!(response.results.get(&OpSlot(0)).is_some());
+}
+
+#[tokio::test]
+async fn guest_gateway_refuses_call_op() {
+    assert_family_refused(&["Call"]).await;
+}
+
+#[tokio::test]
+async fn guest_gateway_refuses_containers() {
+    assert_family_refused(&["Batch", "ForEach"]).await;
+}
+
+#[tokio::test]
+async fn guest_gateway_refuses_subscriptions() {
+    assert_family_refused(&["Subscribe", "Unsubscribe"]).await;
+}
+
+#[tokio::test]
+async fn guest_gateway_refuses_backup_trio_without_leaking_destination() {
+    let (_shamir, gateway) = seeded_facade().await;
+    let all = ledger_variants::all_variants();
+    for kind in ["StartBackup", "BackupStatus", "CancelBackup"] {
+        let op = ledger_op(&all, kind);
+        assert_refused(&gateway, op.clone(), kind).await;
+        let err = run_request(&gateway, &one_op_request(op))
+            .await
+            .expect_err("backup op must be refused");
+        let rendered = format!("{err:?} {err}");
+        assert!(
+            !rendered.contains("dst"),
+            "{kind}: refusal must not leak the StartBackup destination: {rendered}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn guest_gateway_refuses_wire_only_ops() {
+    assert_family_refused(&[
+        "StartExport",
+        "ExportStatus",
+        "CancelExport",
+        "ListActivity",
+        "ListShapeStats",
+        "ResetShapeStats",
+        "CancelRequest",
+        "CancelTx",
+        "CancelCursorAdmin",
+    ])
+    .await;
+}
+
+#[tokio::test]
+async fn guest_gateway_refuses_db_lifecycle_admin() {
+    assert_family_refused(&["CreateDb", "DropDb", "RenameDb"]).await;
+}
+
+#[tokio::test]
+async fn guest_gateway_refuses_repo_lifecycle_admin() {
+    assert_family_refused(&["CreateRepo", "DropRepo", "RenameRepo", "AlterRepo"]).await;
+}
+
+#[tokio::test]
+async fn guest_gateway_refuses_table_and_index_ddl() {
+    assert_family_refused(&[
+        "CreateTable",
+        "DropTable",
+        "RenameTable",
+        "CreateIndex",
+        "DropIndex",
+        "RenameIndex",
+    ])
+    .await;
+}
+
+#[tokio::test]
+async fn guest_gateway_refuses_buffer_config_admin() {
+    assert_family_refused(&["SetBufferConfig", "GetBufferConfig", "AlterBufferConfig"]).await;
+}
+
+#[tokio::test]
+async fn guest_gateway_refuses_list_admin() {
+    assert_family_refused(&["List"]).await;
+}
+
+#[tokio::test]
+async fn guest_gateway_refuses_migration_admin() {
+    assert_family_refused(&[
+        "StartMigration",
+        "CommitMigration",
+        "RollbackMigration",
+        "MigrationStatus",
+    ])
+    .await;
+}
+
+#[tokio::test]
+async fn guest_gateway_refuses_auth_admin() {
+    assert_family_refused(&["CreateUser", "DropUser", "GrantRole", "RevokeRole"]).await;
+}
+
+#[tokio::test]
+async fn guest_gateway_refuses_access_control_admin() {
+    assert_family_refused(&[
+        "Chmod",
+        "Chown",
+        "Chgrp",
+        "CreateGroup",
+        "DropGroup",
+        "RenameGroup",
+        "AddGroupMember",
+        "RemoveGroupMember",
+        "AccessTree",
+    ])
+    .await;
+}
+
+#[tokio::test]
+async fn guest_gateway_refuses_function_ddl() {
+    assert_family_refused(&[
+        "CreateFunction",
+        "DropFunction",
+        "RenameFunction",
+        "DescribeFunction",
+        "ExportFunction",
+        "CheckFunction",
+        "AlterFunction",
+        "CreateFunctionFolder",
+        "RenameFunctionFolder",
+    ])
+    .await;
+}
+
+#[tokio::test]
+async fn guest_gateway_refuses_validator_ddl() {
+    assert_family_refused(&[
+        "CreateValidator",
+        "DropValidator",
+        "RenameValidator",
+        "BindValidator",
+        "UnbindValidator",
+        "ListValidators",
+    ])
+    .await;
+}
+
+#[tokio::test]
+async fn guest_gateway_refuses_schema_and_describe_admin() {
+    assert_family_refused(&[
+        "SetTableSchema",
+        "AddSchemaRule",
+        "RemoveSchemaRule",
+        "GetTableSchema",
+        "DescribeTable",
+        "DescribeRepo",
+    ])
+    .await;
+}
+
+#[tokio::test]
+async fn guest_gateway_refuses_interner_admin() {
+    assert_family_refused(&["InternerDump", "InternerTouch"]).await;
+}
+
+#[tokio::test]
+async fn guest_gateway_refuses_temporal_admin() {
+    assert_family_refused(&["PurgeHistory", "SetRetention", "ChangesSince"]).await;
+}
+
+#[tokio::test]
+async fn guest_gateway_refuses_replication_admin() {
+    assert_family_refused(&[
+        "CreateReplicationProfile",
+        "DropReplicationProfile",
+        "CreatePublication",
+        "DropPublication",
+        "CreateSubscription",
+        "DropSubscription",
+        "AlterSubscription",
+        "ListPublications",
+        "ListSubscriptions",
+        "ReplicationStatus",
+    ])
+    .await;
+}
+
+#[tokio::test]
+async fn guest_gateway_refuses_application_schema_admin() {
+    assert_family_refused(&["ApplicationSchema"]).await;
+}
+
+#[tokio::test]
+async fn guest_gateway_refuses_nested_disallowed_op_inside_container() {
+    let (_shamir, gateway) = seeded_facade().await;
+    let all = ledger_variants::all_variants();
+    let inner = numeric_request("sb", Vec::new(), ledger_op(&all, "StartBackup"));
+    let container = BatchOp::Batch(SubBatchOp {
+        batch: inner,
+        bind: Default::default(),
+    });
+    let request = one_op_request(container);
+    let visited: Vec<String> = BatchTreeVisitor::new(&request.queries)
+        .map(|visit| ledger_variants::variant_name(&visit.entry.op))
+        .collect();
+    assert_eq!(visited, vec!["Batch", "StartBackup"]);
+    assert_eq!(
+        guest_surface(&ledger_op(&all, "StartBackup")),
+        GuestSurface::Refused
+    );
+    let first_disallowed = visited
+        .iter()
+        .find(|kind| !GUEST_ALLOWED_OPS.contains(&kind.as_str()))
+        .expect("a disallowed kind is visited");
+    let err = run_request(&gateway, &request)
+        .await
+        .expect_err("a container carrying a refused op is refused");
+    match err {
+        DbGatewayError::ExecutionSource { message, code, .. } => {
+            assert_eq!(code.as_deref(), Some("gateway_op_disallowed"));
+            assert_eq!(message, disallowed_message(first_disallowed.as_str()));
+        }
+        other => panic!("expected coded ExecutionSource, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn guest_gateway_allowlist_exhaustively_covers_all_batch_ops() {
+    let (_shamir, gateway) = seeded_facade().await;
+    let all = ledger_variants::all_variants();
+    assert_eq!(all.len(), 93, "ledger must list all 93 BatchOp variants");
+    let allowed = all
+        .iter()
+        .filter(|op| guest_surface(op) == GuestSurface::Allowed)
+        .count();
+    assert_eq!(allowed, 5, "exactly the five data ops are on the allowlist");
+    for op in &all {
+        let kind = ledger_variants::variant_name(op);
+        let surface = guest_surface(op);
+        assert_eq!(
+            surface == GuestSurface::Allowed,
+            GUEST_ALLOWED_OPS.contains(&kind.as_str()),
+            "{kind}: exhaustive classifier disagrees with GUEST_ALLOWED_OPS"
+        );
+        let outcome = run_request(&gateway, &one_op_request(op.clone())).await;
+        match surface {
+            GuestSurface::Allowed => {
+                if let Err(err) = &outcome {
+                    assert!(
+                        !matches!(
+                            err,
+                            DbGatewayError::ExecutionSource { code: Some(code), .. }
+                                if code == "gateway_op_disallowed"
+                        ),
+                        "{kind}: allowed kind refused as op-disallowed: {err:?}"
+                    );
+                }
+            }
+            GuestSurface::Refused => {
+                let err = outcome.expect_err("refused kind must be refused");
+                match err {
+                    DbGatewayError::ExecutionSource { message, code, .. } => {
+                        assert_eq!(code.as_deref(), Some("gateway_op_disallowed"), "{kind}");
+                        assert_eq!(message, disallowed_message(&kind), "{kind}");
+                    }
+                    other => panic!("{kind}: expected coded ExecutionSource, got {other:?}"),
+                }
+            }
+        }
+    }
 }
