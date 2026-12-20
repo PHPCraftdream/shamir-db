@@ -26,6 +26,8 @@ CheckFunctionSpec.field.source	deserialize_with
 CheckFunctionSpec.field.source	serialize_with
 CheckFunctionSpec.field.wasm	deserialize_with
 CheckFunctionSpec.field.wasm	serialize_with
+ConstraintsDto.field.one_of	deserialize_with
+ConstraintsDto.field.one_of	serialize_with
 CorruptRecordRef.field.id	with
 CreateFunctionOp.field.source	deserialize_with
 CreateFunctionOp.field.source	serialize_with
@@ -79,8 +81,10 @@ Filter.variant.VectorSimilarity.field.field	deserialize_with
 FilterValue	manual_deserialize
 FilterValue	manual_serialize
 FilterValue.variant.Binary.field.0	serialize_with
-InsertOp	manual_deserialize
-InsertOp	manual_serialize
+ForEachOp.field.batch	deserialize_with
+ForEachOp.field.batch	serialize_with
+InsertConflict.field.target	deserialize_with
+InsertConflict.field.target	serialize_with
 InsertedRecord	manual_deserialize
 InsertedRecord	manual_serialize
 ListActivityReq	manual_deserialize
@@ -92,6 +96,7 @@ QueryEntry.field.op	flatten
 QueryRecord	manual_deserialize
 QueryRecord	manual_serialize
 QueryResult.field.op_id	with
+QueryResult.field.value	deserialize_with
 RenameIndexOp.field.request_id	with
 ReplResponse.variant.Pull.field.events	with
 ReplicatedRecordChange.field.key	with
@@ -100,8 +105,12 @@ ResetShapeStatsReq	manual_deserialize
 ResetShapeStatsReq	manual_serialize
 SchemaMigrationAppliedEntry.field.checksum	with
 SchemaMigrationApplyResult.field.checksum	with
+SchemaMigrationOperationKind	into
+SchemaMigrationOperationKind	try_from
 SchemaMigrationPlanResult.field.checksum	with
 SchemaMigrationPlanResult.field.predecessor	with
+SchemaMigrationRecoveryAdvice	into
+SchemaMigrationRecoveryAdvice	try_from
 SchemaMigrationStatusResult.field.last_applied_checksum	with
 SchemaMigrationTarget.field.database_identity	with
 SelectItem.variant.Aggregate.field.input	deserialize_with
