@@ -154,7 +154,8 @@ fn encode_numeric_value(value: &serde_json::Value, out: &mut Vec<u8>) {
 /// Encode a valid numeric Execute request, round-trip its positional maps
 /// through `serde_json::Value`, mutate the numeric BatchRequest fields, and
 /// re-encode the numeric body. Numeric keys: DbRequest Execute=2, batch=2;
-/// BatchRequest durability=4, isolation=3, and the first unknown key=13.
+/// BatchRequest durability=4, isolation=3, and the first unknown key=14
+/// (member 13 is the FK1 §B.6 scope table).
 fn mutated_batch_bytes(mutate: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
     let mut b = Batch::new();
     b.id(0);
@@ -185,7 +186,7 @@ fn decode_err(bytes: &[u8]) -> String {
 #[test]
 fn unknown_batch_key_fails_decode_and_names_the_field() {
     let bytes = mutated_batch_bytes(|batch| {
-        batch["13"] = serde_json::json!(true);
+        batch["14"] = serde_json::json!(true);
     });
     let err = decode_err(&bytes);
     assert!(
@@ -193,7 +194,7 @@ fn unknown_batch_key_fails_decode_and_names_the_field() {
         "unknown key must produce a serde diagnostic, got {err:?}"
     );
     assert!(
-        err.contains("13"),
+        err.contains("14"),
         "serde detail must name offending numeric field id, got {err:?}"
     );
 }
@@ -239,7 +240,7 @@ async fn handler_rejects_unknown_batch_key_as_invalid_request() {
     let session = session();
 
     let malformed = mutated_batch_bytes(|batch| {
-        batch["13"] = serde_json::json!(true);
+        batch["14"] = serde_json::json!(true);
     });
     let response = handler
         .handle(&session, &malformed, &ConnectionServices::without_push(0))
@@ -247,7 +248,7 @@ async fn handler_rejects_unknown_batch_key_as_invalid_request() {
         .expect("malformed request returns DbResponse::Error");
     let response: DbResponse = wire_decode(&response).expect("decode error response");
     assert!(
-        matches!(&response, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(fault) == "invalid_request" && crate::db_handler::db_fault_parts(fault).1.contains("member 13"))
+        matches!(&response, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(fault) == "invalid_request" && crate::db_handler::db_fault_parts(fault).1.contains("member 14"))
     );
     assert_eq!(handler.decoded_request_count(), 0);
 }

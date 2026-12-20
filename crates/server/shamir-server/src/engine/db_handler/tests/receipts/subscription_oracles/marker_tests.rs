@@ -25,6 +25,7 @@ use crate::db_handler::handler::ShamirDbHandler;
 use crate::db_handler::subscribe_handler::{
     activate_subscriptions, ActivationRequest, CohortSelector,
 };
+use crate::db_handler::tests::handlers::scope_helpers::repo_scope_and_dict;
 use crate::db_handler::tests::handlers::subscribe_handler_tests::sub_db_with_cap;
 use crate::engine::subscriptions::core::payload::dval_from_query_value;
 use crate::subscriptions::SubscriptionRegistry;
@@ -93,7 +94,15 @@ async fn repo_interview(db: &ShamirDb) -> std::sync::Arc<InternerReadView> {
 #[tokio::test]
 async fn nested_sub_batch_subscribe_is_a_marker_never_a_live_handle() {
     let (db, registry, conn) = sub_db_with_cap(SubscriptionRegistry::new().cap()).await;
+    let (_dict, scope) = repo_scope_and_dict(
+        &db,
+        "test_db",
+        "main",
+        &["subscription_grant", "sources_count", "sub"],
+    )
+    .await;
     let mut batch = Batch::new();
+    batch.scopes([scope]);
     let mut inner = Batch::new();
     inner.subscribe("inner_s", Subscribe::table("users").build());
     batch.sub_batch_no_bind("nested", inner.build());
@@ -181,6 +190,13 @@ fn tx_batch_subscribe_is_a_marker_never_a_live_handle() {
 async fn tx_batch_subscribe_body() {
     let session = admin_session(32);
     let (db, registry, _conn) = sub_db_with_cap(SubscriptionRegistry::new().cap()).await;
+    let (_dict, scope) = repo_scope_and_dict(
+        &db,
+        "test_db",
+        "main",
+        &["subscription_grant", "sources_count", "sub"],
+    )
+    .await;
     let handler = ShamirDbHandler::new(db.clone());
     let DbResponse::TxOpened { tx_handle, .. } = handler
         .tx_begin(
@@ -195,6 +211,7 @@ async fn tx_batch_subscribe_body() {
         panic!("the transaction opens");
     };
     let mut batch = Batch::new();
+    batch.scopes([scope]);
     batch.subscribe("s", Subscribe::table("users").build());
     let response = handler
         .tx_execute(

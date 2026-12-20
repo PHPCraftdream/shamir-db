@@ -9,11 +9,10 @@ use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::session::{Session, SessionPermissions};
 use shamir_db::ShamirDb;
 
-use shamir_query_builder::dict::LocalFieldDictionary;
 use shamir_query_types::batch::{BatchOp, BatchRequest, BatchResponse};
 use shamir_query_types::read::query_result::QueryResultValue;
+use shamir_query_types::read::OpSlot;
 use shamir_query_types::read::QueryResult;
-use shamir_query_types::read::{FieldId, OpSlot};
 use shamir_query_types::subscribe::{DeliverMode, SubscribeOp, SubscriptionSource};
 use shamir_query_types::subscription_wire::{CheckedGrant, ExpectedGrant};
 use shamir_query_types::wire::preflight::BodyCodec;
@@ -30,6 +29,7 @@ use shamir_db::types::value::QueryValue;
 use crate::db_handler::subscribe_handler::{
     activate_subscriptions, with_projected_reply_slot, ActivationRequest, CohortSelector,
 };
+use crate::db_handler::tests::handlers::scope_helpers::repo_scope_and_dict;
 use crate::db_handler::tests::handlers::subscribe_handler_tests::{hex_bytes, sub_db_with_cap};
 use crate::subscriptions::SubscriptionRegistry;
 
@@ -53,8 +53,10 @@ fn admin_session(seed: u8) -> Session {
     )
 }
 
-fn subscribe_batch() -> BatchRequest {
+async fn subscribe_batch(db: &ShamirDb) -> BatchRequest {
+    let (_, scope) = repo_scope_and_dict(db, "test_db", "main", &[]).await;
     let mut batch = shamir_query_builder::batch::Batch::new();
+    batch.scopes([scope]);
     batch.subscribe(
         "s",
         shamir_query_builder::batch::subscribe::Subscribe::table("users").build(),
@@ -175,7 +177,7 @@ async fn numeric_cohort_request_emits_the_projected_reply_and_keeps_the_slot() {
                 &ctx,
                 CURRENT_QUERY_LANG_VERSION,
                 "test_db",
-                subscribe_batch(),
+                subscribe_batch(&db).await,
             )
             .await;
         assert!(
@@ -199,7 +201,7 @@ async fn numeric_cohort_request_emits_the_projected_reply_and_keeps_the_slot() {
         let body = walk::projected_envelope_body(&projected)
             .expect("the emitted reply is the numeric DbResponse::Batch envelope");
         let results = walk::results_field(body).expect("the batch body carries the results map");
-        let slot = walk::value_slot(walk::alias_result(results, "s").expect("the granted alias"))
+        let slot = walk::value_slot(walk::slot_result(results, 0).expect("the granted alias"))
             .expect("the granted alias has a typed value slot");
         let checked = walk::read_slot("s", slot, ExpectedGrant::Subscribe { sources_count: 1 })
             .expect("the emitted reply carries the typed grant union at the alias slot");
@@ -238,7 +240,7 @@ async fn default_selector_numeric_request_emits_typed_grant_bytes() {
                 &ctx,
                 CURRENT_QUERY_LANG_VERSION,
                 "test_db",
-                subscribe_batch(),
+                subscribe_batch(&db).await,
             )
             .await;
         assert!(matches!(response, DbResponse::Batch { .. }));
@@ -256,7 +258,7 @@ async fn default_selector_numeric_request_emits_typed_grant_bytes() {
         let body = walk::projected_envelope_body(&stashed)
             .expect("the stashed reply is the numeric DB batch envelope");
         let results = walk::results_field(body).expect("the batch body carries results");
-        let slot = walk::value_slot(walk::alias_result(results, "s").expect("the granted alias"))
+        let slot = walk::value_slot(walk::slot_result(results, 0).expect("the granted alias"))
             .expect("the granted alias carries a value");
         let checked = walk::read_slot("s", slot, ExpectedGrant::Subscribe { sources_count: 1 })
             .expect("the stashed reply carries the typed grant");
@@ -285,7 +287,7 @@ async fn oversize_ack_removes_all_reservations_and_emits_no_bytes() {
                 &ctx,
                 CURRENT_QUERY_LANG_VERSION,
                 "test_db",
-                subscribe_batch(),
+                subscribe_batch(&db).await,
             )
             .await;
         assert!(
@@ -310,11 +312,12 @@ async fn oversize_ack_removes_all_reservations_and_emits_no_bytes() {
 async fn mixed_write_and_unsubscribe_keeps_the_independent_write_outcome() {
     let session = admin_session(10);
     let (db, registry, conn) = sub_db_with_cap(SubscriptionRegistry::new().cap()).await;
+    let (dict, scope) = repo_scope_and_dict(&db, "test_db", "main", &["_id"]).await;
     grant_first_subscription(&db, &conn).await;
     assert_eq!(registry.count(), 1);
     let handler = crate::db_handler::handler::ShamirDbHandler::new(db.clone());
     let mut batch = shamir_query_builder::batch::Batch::new();
-    let dict = seed_dict();
+    batch.scopes([scope]);
     batch
         .try_insert(
             "i1",
@@ -336,16 +339,4 @@ async fn mixed_write_and_unsubscribe_keeps_the_independent_write_outcome() {
         "the independent write outcome survives the unsubscribe cleanup"
     );
     assert_eq!(registry.count(), 0, "the executed unsubscribe deactivates");
-}
-
-fn seed_dict() -> LocalFieldDictionary {
-    let mut dict = LocalFieldDictionary::new();
-    for (i, field) in ["id", "v", "name", "_id", "n", "payload", "note", "tag"]
-        .iter()
-        .enumerate()
-    {
-        dict.touch(field, FieldId::new(i as u64 + 1).expect("nonzero field id"))
-            .expect("dictionary touch");
-    }
-    dict
 }
