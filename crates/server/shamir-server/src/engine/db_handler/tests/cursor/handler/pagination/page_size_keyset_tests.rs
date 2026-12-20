@@ -79,7 +79,7 @@ async fn fetch_next_rejects_page_size_zero_and_cursor_survives() {
     match resp {
         DbResponse::Error { fault } => {
             let (code, _message) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "invalid_request")
+            assert_eq!(code, "validation")
         }
         other => panic!("expected invalid_page_size, got {other:?}"),
     }
@@ -127,7 +127,7 @@ async fn create_cursor_rejects_page_size_above_configured_max() {
     match resp {
         DbResponse::Error { fault } => {
             let (code, _message) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "invalid_request");
+            assert_eq!(code, "validation");
         }
         other => panic!(
             "page_size above the configured max must be rejected, not clamped, got {other:?}"

@@ -593,7 +593,7 @@ async fn cursor_page_too_large_is_rejected_and_reserves_no_budget() {
     match resp {
         DbResponse::Error { fault } => {
             let (code, _message) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "invalid_request");
+            assert_eq!(code, "validation");
         }
         other => panic!("expected cursor_page_too_large, got {other:?}"),
     }
@@ -660,7 +660,7 @@ async fn fetch_next_page_too_large_leaves_cursor_bookmark_untouched() {
     match resp2 {
         DbResponse::Error { fault } => {
             let (code, _message) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "invalid_request")
+            assert_eq!(code, "validation")
         }
         other => panic!("expected cursor_page_too_large, got {other:?}"),
     }
@@ -879,8 +879,8 @@ async fn register_failure_does_not_leak_stale_cursor_page_bytes() {
         DbResponse::Error { fault } => {
             let (code, _message) = crate::db_handler::db_fault_parts(fault);
             assert_eq!(
-                code, "invalid_request",
-                "expected cursor_limit_exceeded, got error code {code:?}"
+                code, "validation",
+                "the cursor_limit_exceeded refusal must fold to the validation class, got error code {code:?}"
             );
         }
         DbResponse::CursorPage { .. } => {
@@ -901,7 +901,7 @@ async fn register_failure_does_not_leak_stale_cursor_page_bytes() {
     match decoded_from_wire {
         DbResponse::Error { fault } => {
             let (code, _) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "invalid_request")
+            assert_eq!(code, "validation")
         }
         other => panic!(
             "wire bytes for the register()-failure response must decode to \
