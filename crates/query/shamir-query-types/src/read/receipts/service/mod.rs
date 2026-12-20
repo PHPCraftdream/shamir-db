@@ -8,7 +8,8 @@ mod replication_catalogue;
 mod repo_receipt;
 
 pub use access_tree::{
-    AccessGroup, AccessPrincipal, AccessPrincipals, AccessTreeNode, AccessTreeReceipt,
+    AccessAckReceipt, AccessGroup, AccessPrincipal, AccessPrincipals, AccessReceiptDto,
+    AccessTreeNode, AccessTreeReceipt, ChgrpAckReceipt, ChmodAckReceipt, ChownAckReceipt,
 };
 pub use buffer_config::{BufferConfigOpKind, BufferConfigReceipt};
 pub use describe_function::{

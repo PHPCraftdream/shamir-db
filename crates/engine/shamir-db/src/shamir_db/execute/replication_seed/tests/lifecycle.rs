@@ -19,13 +19,10 @@ use shamir_query_types::read::query_record::QueryRecord;
 use shamir_query_types::read::{OpSlot, TypedReplyDto};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::repl::ReplResponse;
-use shamir_query_types::write::DVal;
 use shamir_types::types::value::QueryValue;
 
 use super::super::catalogue::rows;
-use super::validation::{
-    dval_to_query_value, hello, list_subscriptions_receipt, receipt, to_hex, MetadataCase,
-};
+use super::validation::{hello, list_subscriptions_receipt, receipt, to_hex, MetadataCase};
 use crate::access::Actor;
 use crate::{AdminExecOptions, AdminReplyCodec, ResumeProbe, SeedRefusal, ShamirDb};
 
@@ -163,12 +160,15 @@ async fn resume_refusal_does_not_mutate_and_recreate_still_checks_repository_rec
     );
     home.set_replication_resume_probe(Arc::new(Probe(hello())));
     assert_eq!(home.validate_seed_resume(&before).await, Ok(()));
-    let status = home.seed_status_entries(vec![before]).await.unwrap();
-    assert_eq!(status[0]["upstream_bookmark"].as_i64(), Some(10));
-    assert_eq!(status[0]["next_pull_version"].as_i64(), Some(11));
-    assert_eq!(status[0]["local_baseline_version"].as_i64(), Some(1));
-    assert_eq!(status[0]["local_consistent_version"].as_i64(), Some(1));
-    assert_eq!(status[0]["subscription_state"].as_str(), Some("paused"));
+    let status = home.seed_status_rows(vec![before]).await.unwrap();
+    let SeedStatusRow::Repository(row) = &status[0] else {
+        panic!("a resolved repo expands to the repository row variant");
+    };
+    assert_eq!(row.upstream_bookmark, Some(10));
+    assert_eq!(row.next_pull_version, Some(11));
+    assert_eq!(row.local_baseline_version, Some(1));
+    assert_eq!(row.local_consistent_version, Some(1));
+    assert_eq!(row.subscription_state, "paused");
     let executor = crate::shamir_db::execute::admin_dispatch::ShamirAdminExecutor {
         shamir: home.clone(),
         db_name: "app".into(),
@@ -320,12 +320,9 @@ async fn incomplete_install_refuses_creation_without_subscription_mutation() {
 
 // ── Replication status admin replies (#2072/#2073) ────────────────────
 //
-// Successful admin replies are `QueryRecord::Result(DVal::Array(values),
-// None)` positional records (`admin_result` → `admin_payload_record`,
-// `execute/core/helpers.rs`); map-valued reply fields — a non-empty
-// `subscriptions` list of catalogue maps — are REFUSED on the named wire
-// (interim contract). The numeric `replication_status` arm carries the
-// typed slot record instead, driven through `ddl::replication_status()`.
+// Both codecs answer `replication_status` with the typed reply-record ID 8
+// (`TypedReplyDto::SeedRepositoryStatusLive`); the former named positional
+// payload refused the map-bearing `subscriptions` list and is migrated.
 // Storage-derived leaves
 // (fence identity, bookmark domain, consistent version, certified gap) are
 // spliced from INDEPENDENT reads of the same repository state
@@ -355,18 +352,6 @@ async fn builder_result_record(home: &ShamirDb, alias: &str, op: BatchOp) -> Que
         panic!("expected exactly one record for alias {alias}");
     };
     record.clone()
-}
-
-/// The `subscriptions` list of a status/list result record: the Result
-/// payload is the one-member declaration-order array `[subscriptions]`.
-fn subscription_entries(root: &QueryValue) -> Vec<QueryValue> {
-    let QueryValue::List(fields) = root else {
-        panic!("status root must be the positional payload array, got {root:?}");
-    };
-    let [QueryValue::List(entries)] = fields.as_slice() else {
-        panic!("the payload must be exactly [subscriptions], got {fields:?}");
-    };
-    entries.clone()
 }
 
 /// The storage-derived leaves of one repository row, read INDEPENDENTLY
@@ -413,25 +398,28 @@ async fn status_leaves(repo: &shamir_engine::repo::RepoInstance) -> Vec<QueryVal
     ]
 }
 
-/// Status vs list on an EMPTY catalogue: the named status producer keeps the
-/// codec-independent positional empty-payload record
-/// `Result(DVal::Array([Array([])]), None)` and round-trips through the
-/// strict reader decoder, while the list family answers with its OWN typed
+/// Status vs list on an EMPTY catalogue: both codecs answer the typed
+/// reply-record ID 8 (the shared empty envelope bytes) and round-trip through
+/// the strict reader decoder, while the list family answers with its OWN typed
 /// id-11 receipt (also empty).
 #[tokio::test]
 async fn status_named_bytes_empty_match_list_and_freeze_the_envelope() {
     let home = home(false).await;
     let status = builder_result_record(&home, "status", replication_status()).await;
-    let expected = QueryRecord::Result(DVal::Array(vec![DVal::Array(Vec::new())]), None);
+    let expected = QueryRecord::TypedReply(Box::new(TypedReplyDto::SeedRepositoryStatusLive(
+        SeedSubscriptionLiveStatus {
+            subscriptions: Vec::new(),
+        },
+    )));
     assert_eq!(status, expected, "status empty-catalogue record");
     let bytes = wire_encode(&status).expect("wire encode");
+    assert_eq!(
+        to_hex(&bytes),
+        "8108810090",
+        "empty ID 8 envelope (shared vector typed-reply-seed-status-empty-envelope)"
+    );
     let decoded: QueryRecord = wire_decode(&bytes).expect("strict reader decode");
     assert_eq!(decoded, status, "producer bytes decode through the reader");
-    let entries = subscription_entries(&dval_to_query_value(match &status {
-        QueryRecord::Result(payload, _) => payload,
-        other => panic!("positional record expected, got {other:?}"),
-    }));
-    assert_eq!(entries.len(), 0, "the empty catalogue is the empty list");
     let list = builder_result_record(&home, "list", list_subscriptions()).await;
     let subscriptions = &list_subscriptions_receipt(&list).subscriptions;
     assert_eq!(
@@ -442,11 +430,9 @@ async fn status_named_bytes_empty_match_list_and_freeze_the_envelope() {
 }
 
 /// Status vs list side by side on a RESOLVED repository row (repository
-/// producer branch): the numeric status expands the catalogue record into
+/// producer branch): both status codecs expand the catalogue record into
 /// the typed repository row — receipt leaves pinned against independent
-/// reads — while the named list arm now carries its OWN typed id-11
-/// receipt and the named STATUS arm still refuses the non-empty
-/// map-bearing `subscriptions` reply field (interim contract, unchanged).
+/// reads — while the named list arm carries its OWN typed id-11 receipt.
 #[tokio::test]
 async fn status_named_bytes_repository_row_side_by_side_with_list() {
     let home = home(true).await;
@@ -493,30 +479,30 @@ async fn status_named_bytes_repository_row_side_by_side_with_list() {
     assert_eq!(subscriptions.len(), 1, "sub is listed");
     assert_eq!(subscriptions[0].name, "sub");
     assert_eq!(subscriptions[0].state, "paused");
-    let mut batch = Batch::new();
-    batch.id(8);
-    batch.op("status", replication_status());
-    let status_error = home
-        .execute(
-            "app",
-            &batch
-                .to_request_via_msgpack()
-                .expect("batch request encoding"),
-        )
-        .await
-        .unwrap_err();
-    assert!(
-        status_error
-            .to_string()
-            .contains("admin reply field 'subscriptions'"),
-        "the named status arm refuses the map-valued reply field, got: {status_error}"
+    let named = codec_record(
+        &home,
+        "status",
+        replication_status(),
+        AdminReplyCodec::Named,
+    )
+    .await
+    .expect("the named status arm carries the typed id-8 receipt");
+    let QueryRecord::TypedReply(reply) = named else {
+        panic!("the named status arm must emit the typed reply-record ID 8");
+    };
+    let TypedReplyDto::SeedRepositoryStatusLive(named_envelope) = reply.as_ref() else {
+        panic!("the typed reply record must carry the seed-status envelope");
+    };
+    assert_eq!(
+        named_envelope, &envelope,
+        "named and numeric status carry the same id-8 envelope"
     );
 }
 
 /// FALLBACK branch (missing profile): the record carries the unmodelled
-/// `operator_note` key the numeric projection explicitly refuses. The
+/// `operator_note` key the typed projection explicitly refuses. The
 /// persisted catalogue record keeps every field verbatim (content and key
-/// order), while the numeric arm refuses the row and the named list arm
+/// order), while both status codecs refuse the row and the named list arm
 /// carries the typed id-11 receipt converting the modelled fields strictly
 /// (the unmodelled `operator_note` key is ignored by the converter).
 #[tokio::test]
@@ -960,7 +946,7 @@ async fn numeric_fallback_classifies_rows_and_refuses_unmodelled_records() {
     };
     assert_eq!(fallback.fields(), &make_record(false), "fields intact");
 
-    // Unmodelled record: an explicit numeric refusal; named serves it.
+    // Unmodelled record: an explicit refusal in both codecs.
     let home = self::home(false).await;
     super::super::catalogue::persist(&home, make_record(true))
         .await
@@ -993,7 +979,7 @@ async fn numeric_fallback_classifies_rows_and_refuses_unmodelled_records() {
     assert!(
         named_error
             .to_string()
-            .contains("admin reply field 'subscriptions'"),
-        "the named status arm refuses the map-valued reply field, got: {named_error}"
+            .contains("not representable in the numeric form"),
+        "the named status arm also serves the typed id-8 projection and refuses the unmodelled record, got: {named_error}"
     );
 }

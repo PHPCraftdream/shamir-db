@@ -439,6 +439,11 @@ const REGISTERED_HELPER_TARGETS: &[(&str, &str, &str)] = &[
         "crate::read::receipts::base::numeric_wire::deserialize_double_option",
         "DescribeRepoReceipt",
     ),
+    (
+        "read::receipts::base::backup_receipt",
+        "crate::read::receipts::base::numeric_wire::deserialize_double_option",
+        "StatusBackupReceipt",
+    ),
 ];
 
 pub(in crate::wire::tests::wire_dictionary) fn snapshot_file() -> Result<PathBuf, String> {

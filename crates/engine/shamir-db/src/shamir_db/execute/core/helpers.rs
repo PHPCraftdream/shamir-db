@@ -29,21 +29,16 @@ pub(super) fn index2_kind(kind: &IndexKind) -> (QueryValue, bool) {
 
 /// Convert a single admin reply field value to its `DVal` payload form.
 ///
-/// Map-valued fields are refused: the numeric wire has no encoding for a
-/// nested map inside a declaration-order admin payload array.
+/// Every map-valued admin family now has a typed reply-record DTO, so the
+/// interim map refusal was removed; a stray map still fails through
+/// `query_value_to_dval` on its unregistered field keys.
 fn admin_payload_dval(value: &QueryValue, path: &str) -> Result<DVal, BatchError> {
     let refuse = |message: String| BatchError::QueryError {
         alias: String::new(),
         message: format!("admin reply field '{path}': {message}"),
         code: Some("unsupported_operation".to_string()),
     };
-    match value {
-        QueryValue::Map(_) => Err(refuse(
-            "is a map; map-valued admin reply fields are not yet supported on the numeric wire"
-                .to_string(),
-        )),
-        other => query_value_to_dval(other, &|_| None).map_err(refuse),
-    }
+    query_value_to_dval(value, &|_| None).map_err(refuse)
 }
 
 /// Convert an admin reply payload into the (single) result record.
@@ -68,8 +63,8 @@ fn admin_payload_record(data: QueryValue) -> Result<QueryRecord, BatchError> {
 /// Construct a `QueryResult` for a successful admin operation.
 ///
 /// The payload is converted to a numeric-wire-encodable result record via
-/// `admin_payload_record`; conversion failures (e.g. map-valued reply
-/// fields) are returned as `BatchError` rather than embedded in the result.
+/// `admin_payload_record`; conversion failures are returned as `BatchError`
+/// rather than embedded in the result.
 pub(super) fn admin_result(data: QueryValue) -> Result<QueryResult, BatchError> {
     let record = admin_payload_record(data)?;
     Ok(QueryResult {

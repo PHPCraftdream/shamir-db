@@ -813,40 +813,26 @@ impl ShamirAdminExecutor {
         repl_subscriptions_result(&records)
     }
 
+    /// `replication_status` in BOTH codecs now answers with the typed
+    /// reply-record ID 8 (the former named positional payload could not carry
+    /// the catalogue rows without refusing the map-valued reply field).
     pub(super) async fn handle_replication_status(&self) -> Result<QueryResult, BatchError> {
-        let err = batch_err;
-        self.authorize_repl_read().await?;
-
-        // 386-a: status is the set of subscriptions with their `state`.
-        // Runtime lag / applied-LSN is 386-b.
-        let table = self
-            .shamir
-            .system_store()
-            .subscriptions_table()
-            .await
-            .map_err(|e| err(e.to_string()))?;
-        let records = Self::read_all(&table, "subscriptions")
-            .await
-            .map_err(|e| err(e.to_string()))?;
-        let entries = self
-            .shamir
-            .seed_status_entries(records)
-            .await
-            .map_err(|e| err(e.to_string()))?;
-        Ok(admin_result(mpack!({
-            "subscriptions": @(QueryValue::List(entries)),
-        })))?
+        self.handle_replication_status_typed().await
     }
 
-    /// The NUMERIC `replication_status` arm (reply-record ID 8): the same
-    /// authorization and the SAME single catalogue read as the named arm,
-    /// but the row variant is chosen at expansion/fallback time (via
-    /// [`ShamirDb::seed_status_rows`]) BEFORE result sizing and stashing,
-    /// and the record is the typed slot reply — never a numeric-slot
-    /// substitute for a named map.
+    /// The NUMERIC `replication_status` arm wrapper (reply-record ID 8): the
+    /// same typed record as the named arm; kept for the codec wrapper entry.
     pub(super) async fn handle_replication_status_numeric(
         &self,
     ) -> Result<QueryResult, BatchError> {
+        self.handle_replication_status_typed().await
+    }
+
+    /// Typed `replication_status` reply: the row variant is chosen at
+    /// expansion/fallback time (via [`ShamirDb::seed_status_rows`]) BEFORE
+    /// result sizing and stashing, and the record is the typed slot reply —
+    /// never a numeric-slot substitute for a named map.
+    async fn handle_replication_status_typed(&self) -> Result<QueryResult, BatchError> {
         let err = batch_err;
         self.authorize_repl_read().await?;
         let table = self

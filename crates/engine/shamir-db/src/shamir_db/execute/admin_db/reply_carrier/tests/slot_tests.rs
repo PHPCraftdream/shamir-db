@@ -275,10 +275,10 @@ async fn multiple_aliases_keep_status_and_list_in_their_own_carriers() {
     );
 }
 
-/// The named arm never fabricates a slot: it is the positional
-/// declaration-order payload the strict reader accepts.
+/// The named status arm carries the same typed ID 8 slot record as the
+/// numeric arm (the former positional map-shaped payload is retired).
 #[tokio::test]
-async fn named_status_stays_the_positional_payload() {
+async fn named_status_is_the_typed_id8_slot() {
     let home = home().await;
     let result = execute_result(
         &home,
@@ -288,14 +288,23 @@ async fn named_status_stays_the_positional_payload() {
         AdminReplyCodec::Named,
     )
     .await;
-    assert!(
-        !matches!(result.records.first(), Some(QueryRecord::TypedReply(_))),
-        "the named arm must not emit a typed reply record, got {:?}",
-        result.records
-    );
     let subscriptions =
-        read_status_slot(&result, AdminReplyCodec::Named, "status").expect("named payload");
+        read_status_slot(&result, AdminReplyCodec::Named, "status").expect("named ID 8 slot");
     assert_eq!(subscriptions, 0);
+    let [QueryRecord::TypedReply(dto)] = result.records.as_slice() else {
+        panic!(
+            "the named status arm must emit one typed reply record, got {:?}",
+            result.records
+        );
+    };
+    let TypedReplyDto::SeedRepositoryStatusLive(envelope) = &**dto else {
+        panic!("the named status reply must carry the seed-status envelope, got {dto:?}");
+    };
+    assert!(
+        envelope.subscriptions.is_empty(),
+        "empty catalogue is legitimate, got {:?}",
+        envelope.subscriptions
+    );
 }
 
 /// A user row whose field name matches the service-owned envelope key is row

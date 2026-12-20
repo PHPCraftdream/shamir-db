@@ -133,6 +133,7 @@ const REPLY_RECORD_VARIANTS: &[ReplyTypeId] = &[
     ReplyTypeId::DescribeTable,
     ReplyTypeId::DictionaryReceipt,
     ReplyTypeId::ListDirectory,
+    ReplyTypeId::BackupReceipt,
 ];
 
 /// Wire id, role name and disposition of one reply-record id.
@@ -175,6 +176,7 @@ fn describe_reply_record(id: ReplyTypeId) -> (u32, &'static str, SlotState) {
         ReplyTypeId::DescribeTable => (wire, "DescribeTable", SlotState::Live),
         ReplyTypeId::DictionaryReceipt => (wire, "DictionaryReceipt", SlotState::Live),
         ReplyTypeId::ListDirectory => (wire, "ListDirectory", SlotState::Live),
+        ReplyTypeId::BackupReceipt => (wire, "BackupReceipt", SlotState::Live),
     }
 }
 
@@ -276,7 +278,7 @@ pub(in crate::wire::tests::wire_dictionary) fn validate_closure(
         // slots or skipping closure validation.
         if root == "ReplyRecord" {
             let expected = vec![
-                0, 1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 25, 26,
+                0, 1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 25, 26, 27,
             ];
             if ids != expected {
                 failures.push(format!(

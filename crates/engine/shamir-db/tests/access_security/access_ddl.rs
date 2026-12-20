@@ -12,7 +12,8 @@ use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 
 use shamir_query_builder::ddl;
-use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::receipts::{AccessAckReceipt, TypedReplyDto};
+use shamir_query_types::read::{OpSlot, QueryRecord};
 use shamir_types::access::{Action, Actor, ResourceMeta, ResourcePath};
 
 /// Helper: create a ShamirDb with database "testdb", repo "main", table "users".
@@ -52,6 +53,17 @@ async fn exec_op(
     resp.results[&OpSlot(0)].clone()
 }
 
+/// The typed id-16 access acknowledgement of one admin reply record.
+fn access_ack(record: &QueryRecord) -> &AccessAckReceipt {
+    let QueryRecord::TypedReply(dto) = record else {
+        panic!("expected the typed id-16 acknowledgement, got {record:?}");
+    };
+    let TypedReplyDto::AccessAck(ack) = &**dto else {
+        panic!("expected the typed id-16 access acknowledgement, got {dto:?}");
+    };
+    ack
+}
+
 // ============================================================================
 // chmod_then_enforced: DDL changes mode → enforcement denies non-owner
 // ============================================================================
@@ -70,10 +82,11 @@ async fn chmod_then_enforced() {
             .expect("build operation"),
     )
     .await;
-    assert_eq!(
-        crate::admin_i64::admin_get_i64(&result.records[0], 1),
-        Some(7)
-    );
+    let AccessAckReceipt::Chown(ack) = access_ack(&result.records[0]) else {
+        panic!("chown must answer with the typed id-16 chown ack");
+    };
+    assert_eq!(ack.owner, 7);
+    assert_eq!(ack.resource, ddl::res::table("testdb", "main", "users"));
 
     // Step 2: chmod the table to 0o700 (owner rwx only) via DDL
     let result = exec_op(
@@ -84,10 +97,12 @@ async fn chmod_then_enforced() {
             .expect("build operation"),
     )
     .await;
-    assert_eq!(
-        crate::admin_i64::admin_get_i64(&result.records[0], 1),
-        Some(448)
-    );
+    let AccessAckReceipt::Chmod(ack) = access_ack(&result.records[0]) else {
+        panic!("chmod must answer with the typed id-16 chmod ack");
+    };
+    assert_eq!(ack.mode, 0o700);
+    assert_eq!(ack.mode, 448);
+    assert_eq!(ack.resource, ddl::res::table("testdb", "main", "users"));
 
     // Verify the meta was actually written
     let meta = shamir.resource_meta(&table_path).await.unwrap();

@@ -70,7 +70,12 @@ pub(crate) fn reply_carrier(op: &BatchOp) -> AdminReplyCarrier {
         BatchOp::DescribeRepo(_) | BatchOp::AlterRepo(_) => {
             AdminReplyCarrier::TypedRecord(ReplyTypeId::RepoReceipt)
         }
-        BatchOp::AccessTree(_) => AdminReplyCarrier::TypedRecord(ReplyTypeId::AccessTree),
+        BatchOp::AccessTree(_) | BatchOp::Chmod(_) | BatchOp::Chown(_) | BatchOp::Chgrp(_) => {
+            AdminReplyCarrier::TypedRecord(ReplyTypeId::AccessTree)
+        }
+        BatchOp::StartBackup(_) | BatchOp::BackupStatus(_) | BatchOp::CancelBackup(_) => {
+            AdminReplyCarrier::TypedRecord(ReplyTypeId::BackupReceipt)
+        }
         BatchOp::DescribeFunction(_) | BatchOp::ListValidators(_) => {
             AdminReplyCarrier::TypedRecord(ReplyTypeId::FunctionValidatorReceipt)
         }

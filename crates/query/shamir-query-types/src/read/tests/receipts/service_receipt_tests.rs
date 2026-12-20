@@ -5,17 +5,21 @@
 //! preservation. The same accept/reject frames are pinned in
 //! `wire/tests/wire_dictionary/vectors/numeric_vectors.json`.
 
-use crate::admin::BufferConfigDto;
+use crate::admin::{BufferConfigDto, ResourceRef};
 use crate::read::receipts::{
-    AccessGroup, AccessPrincipal, AccessPrincipals, AccessTreeNode, AccessTreeReceipt,
-    AlterRepoDurabilityReceipt, BindingDestination, BufferConfigOpKind, BufferConfigReceipt,
+    AccessAckReceipt, AccessGroup, AccessPrincipal, AccessPrincipals, AccessReceiptDto,
+    AccessTreeNode, AccessTreeReceipt, AlterRepoDurabilityReceipt, BackupProgress,
+    BackupReceiptDto, BackupRepoProgress, BackupSchedule, BackupScheduleLastRun,
+    BackupScheduleRuns, BindingDestination, BufferConfigOpKind, BufferConfigReceipt,
+    CancelBackupReceipt, ChgrpAckReceipt, ChmodAckReceipt, ChownAckReceipt,
     DescribeFunctionReceipt, DescribeFunctionState, DescribeFunctionTier, DescribeRepoReceipt,
     FunctionDirectoryEntry, FunctionTierKind, FunctionTierMode, FunctionUpgradeState,
     FunctionValidatorReceiptDto, ListDirectoryReceipt, ListPublicationsReceipt,
     ListSubscriptionsReceipt, ListValidatorsReceipt, PublicationCatalogueRow, PublicationScope,
     ReplyTypeId, RepoDurability, RepoReceiptDto, RepoReplicationServe, RepoRetentionOverflow,
-    RepoWalCommit, SeedIdentityRow, SeedReceiptRow, SubscriptionCatalogueRow, TypedReplyDto,
-    UserDirectoryEntry, ValidatorBindingRow, ValidatorDirectoryEntry,
+    RepoWalCommit, SeedIdentityRow, SeedReceiptRow, StartBackupReceipt, StatusBackupReceipt,
+    SubscriptionCatalogueRow, TypedReplyDto, UserDirectoryEntry, ValidatorBindingRow,
+    ValidatorDirectoryEntry,
 };
 use crate::read::QueryRecord;
 use crate::wire::codec::{wire_decode, wire_encode};
@@ -167,6 +171,85 @@ fn list_directory() -> ListDirectoryReceipt {
     }])
 }
 
+fn chmod_ack() -> ChmodAckReceipt {
+    ChmodAckReceipt {
+        resource: ResourceRef::Table {
+            table: ["db".into(), "main".into(), "users".into()],
+        },
+        mode: 0o750,
+    }
+}
+
+fn chown_ack() -> ChownAckReceipt {
+    ChownAckReceipt {
+        resource: ResourceRef::Database {
+            database: "db".into(),
+        },
+        owner: 42,
+    }
+}
+
+fn chgrp_ack() -> ChgrpAckReceipt {
+    ChgrpAckReceipt {
+        resource: ResourceRef::Function {
+            function: "f".into(),
+        },
+        group: Some(3),
+    }
+}
+
+fn status_receipt() -> StatusBackupReceipt {
+    StatusBackupReceipt {
+        backup_id: "ob-1".into(),
+        destination: "/backups".into(),
+        dest_dir: Some(Some("/backups/d".into())),
+        started_at_unix_ns: "123".into(),
+        running: true,
+        cancel_requested: false,
+        stage: "Hash".into(),
+        progress: BackupProgress {
+            stage: "Hash".into(),
+            failed_stage: None,
+            started_at_unix_ns: "123".into(),
+            per_repo: vec![BackupRepoProgress {
+                repo: "main".into(),
+                bytes_hashed: 10,
+                files_hashed: 2,
+            }],
+            last_error: None,
+        },
+        excluded_repos: vec!["tmp".into()],
+        repos_in_snapshot: 3,
+        repos_created_during: 1,
+        last_error: Some(None),
+        schedule: None,
+    }
+}
+
+fn absent_status_receipt() -> StatusBackupReceipt {
+    StatusBackupReceipt {
+        backup_id: "ob-1".into(),
+        destination: "/backups".into(),
+        dest_dir: None,
+        started_at_unix_ns: "123".into(),
+        running: false,
+        cancel_requested: false,
+        stage: "Idle".into(),
+        progress: BackupProgress {
+            stage: "Idle".into(),
+            failed_stage: None,
+            started_at_unix_ns: "0".into(),
+            per_repo: vec![],
+            last_error: None,
+        },
+        excluded_repos: vec![],
+        repos_in_snapshot: 0,
+        repos_created_during: 0,
+        last_error: None,
+        schedule: None,
+    }
+}
+
 fn accept_goldens() -> Vec<(&'static str, TypedReplyDto, &'static str)> {
     vec![
         (
@@ -189,7 +272,7 @@ fn accept_goldens() -> Vec<(&'static str, TypedReplyDto, &'static str)> {
         (
             "access-tree",
             TypedReplyDto::AccessTree(access_tree()),
-            "811083008600a4726f6f7401a4726f6f74020006cd01ff07c3089001918600a16601a866756e6374696f6e020006cd01ff07c209c30282009182000101a5616c6963650190",
+            "81108200000183008600a4726f6f7401a4726f6f74020006cd01ff07c3089001918600a16601a866756e6374696f6e020006cd01ff07c209c30282009182000101a5616c6963650190",
         ),
         (
             "function-validator-receipt",
@@ -205,6 +288,41 @@ fn accept_goldens() -> Vec<(&'static str, TypedReplyDto, &'static str)> {
             "list-directory",
             TypedReplyDto::ListDirectory(list_directory()),
             "811a82000401918300a5616c696365010702c3",
+        ),
+        (
+            "access-chmod-ack",
+            TypedReplyDto::AccessAck(AccessAckReceipt::Chmod(chmod_ack())),
+            "81108200010182008102810093a26462a46d61696ea5757365727301cd01e8",
+        ),
+        (
+            "access-chown-ack",
+            TypedReplyDto::AccessAck(AccessAckReceipt::Chown(chown_ack())),
+            "811082000201820081008100a26462012a",
+        ),
+        (
+            "access-chgrp-ack",
+            TypedReplyDto::AccessAck(AccessAckReceipt::Chgrp(chgrp_ack())),
+            "811082000301820081038100a1660103",
+        ),
+        (
+            "backup-start",
+            TypedReplyDto::BackupReceipt(BackupReceiptDto::Start(StartBackupReceipt {
+                backup_id: "ob-1".into(),
+                destination: "/backups".into(),
+            })),
+            "811b820000018200a46f622d3101a82f6261636b757073",
+        ),
+        (
+            "backup-status",
+            TypedReplyDto::BackupReceipt(BackupReceiptDto::Status(Box::new(status_receipt()))),
+            "811b820001018c00a46f622d3101a82f6261636b75707302aa2f6261636b7570732f6403a331323304c305c206a448617368078300a44861736802a331323303918300a46d61696e010a02020891a3746d7009030a010bc0",
+        ),
+        (
+            "backup-cancel",
+            TypedReplyDto::BackupReceipt(BackupReceiptDto::Cancel(CancelBackupReceipt {
+                cancelled: true,
+            })),
+            "811b820002018100c3",
         ),
     ]
 }
@@ -236,6 +354,7 @@ fn service_receipt_new_reply_ids_are_frozen() {
         (19, ReplyTypeId::RetentionReceipt),
         (20, ReplyTypeId::BufferConfig),
         (26, ReplyTypeId::ListDirectory),
+        (27, ReplyTypeId::BackupReceipt),
     ];
     for (wire, expected) in cases {
         assert_eq!(wire_decode::<ReplyTypeId>(&[wire]).unwrap(), expected);
@@ -274,6 +393,18 @@ fn service_receipt_types_refuse_named_mode() {
     refuses_named!(buffer_config(), BufferConfigReceipt);
     refuses_named!(access_tree(), AccessTreeReceipt);
     refuses_named!(access_tree().resources, AccessTreeNode);
+    refuses_named!(chmod_ack(), ChmodAckReceipt);
+    refuses_named!(chown_ack(), ChownAckReceipt);
+    refuses_named!(chgrp_ack(), ChgrpAckReceipt);
+    refuses_named!(AccessAckReceipt::Chmod(chmod_ack()), AccessAckReceipt);
+    refuses_named!(AccessReceiptDto::Chmod(chmod_ack()), AccessReceiptDto);
+    refuses_named!(status_receipt(), StatusBackupReceipt);
+    refuses_named!(status_receipt().progress, BackupProgress);
+    refuses_named!(
+        BackupReceiptDto::Status(Box::new(status_receipt())),
+        BackupReceiptDto
+    );
+    refuses_named!(CancelBackupReceipt { cancelled: true }, CancelBackupReceipt);
     refuses_named!(repo_receipt(), RepoReceiptDto);
     refuses_named!(repo_receipt_durability(), RepoDurability);
     let binding = ValidatorBindingRow {
@@ -342,15 +473,15 @@ fn service_receipt_strict_member_refusals() {
         ),
         (
             "access-tree-duplicate",
-            "811084008600a4726f6f7401a4726f6f74020006cd01ff07c3089001918600a16601a866756e6374696f6e020006cd01ff07c209c30282009182000101a5616c6963650190008600a4726f6f7401a4726f6f74020006cd01ff07c30890",
+            "81108300000183008600a4726f6f7401a4726f6f74020006cd01ff07c3089001918600a16601a866756e6374696f6e020006cd01ff07c209c30282009182000101a5616c69636501900000",
         ),
         (
             "access-tree-unknown",
-            "811084008600a4726f6f7401a4726f6f74020006cd01ff07c3089001918600a16601a866756e6374696f6e020006cd01ff07c209c30282009182000101a5616c69636501900900",
+            "81108300000183008600a4726f6f7401a4726f6f74020006cd01ff07c3089001918600a16601a866756e6374696f6e020006cd01ff07c209c30282009182000101a5616c69636501900900",
         ),
         (
             "access-tree-wrong-role",
-            "81108300010190028200900190",
+            "81108200000100",
         ),
         (
             "function-validator-duplicate",
@@ -387,6 +518,78 @@ fn service_receipt_strict_member_refusals() {
         (
             "list-directory-wrong-role",
             "811a8200000190",
+        ),
+        (
+            "access-chmod-ack-duplicate",
+            "81108300010182008102810093a26462a46d61696ea5757365727301cd01e80001",
+        ),
+        (
+            "access-chmod-ack-unknown",
+            "81108300010182008102810093a26462a46d61696ea5757365727301cd01e80900",
+        ),
+        (
+            "access-chmod-ack-wrong-role",
+            "81108200010100",
+        ),
+        (
+            "access-chown-ack-duplicate",
+            "811083000201820081008100a26462012a0002",
+        ),
+        (
+            "access-chown-ack-unknown",
+            "811083000201820081008100a26462012a0900",
+        ),
+        (
+            "access-chown-ack-wrong-role",
+            "81108200020100",
+        ),
+        (
+            "access-chgrp-ack-duplicate",
+            "811083000301820081038100a16601030003",
+        ),
+        (
+            "access-chgrp-ack-unknown",
+            "811083000301820081038100a16601030900",
+        ),
+        (
+            "access-chgrp-ack-wrong-role",
+            "81108200030100",
+        ),
+        (
+            "backup-start-duplicate",
+            "811b830000018200a46f622d3101a82f6261636b7570730000",
+        ),
+        (
+            "backup-start-unknown",
+            "811b830000018200a46f622d3101a82f6261636b7570730900",
+        ),
+        (
+            "backup-start-wrong-role",
+            "811b8200000100",
+        ),
+        (
+            "backup-status-duplicate",
+            "811b830001018c00a46f622d3101a82f6261636b75707302aa2f6261636b7570732f6403a331323304c305c206a448617368078300a44861736802a331323303918300a46d61696e010a02020891a3746d7009030a010bc00001",
+        ),
+        (
+            "backup-status-unknown",
+            "811b830001018c00a46f622d3101a82f6261636b75707302aa2f6261636b7570732f6403a331323304c305c206a448617368078300a44861736802a331323303918300a46d61696e010a02020891a3746d7009030a010bc00900",
+        ),
+        (
+            "backup-status-wrong-role",
+            "811b8200010100",
+        ),
+        (
+            "backup-cancel-duplicate",
+            "811b830002018100c30002",
+        ),
+        (
+            "backup-cancel-unknown",
+            "811b830002018100c30900",
+        ),
+        (
+            "backup-cancel-wrong-role",
+            "811b8200020100",
         ),
     ];
     for (name, frame) in refusals {
@@ -561,6 +764,43 @@ fn service_receipt_absent_versus_explicit_nil_is_preserved() {
     let decoded_durability_nil: RepoDurability =
         wire_decode(&wire_encode(&durability_nil).unwrap()).unwrap();
     assert_eq!(decoded_durability_nil.wal_commit, Some(None));
+
+    let status_absent = absent_status_receipt();
+    let status_nil = StatusBackupReceipt {
+        dest_dir: Some(None),
+        last_error: Some(None),
+        schedule: Some(None),
+        ..status_absent.clone()
+    };
+    let status_absent_bytes = wire_encode(&status_absent).unwrap();
+    let status_nil_bytes = wire_encode(&status_nil).unwrap();
+    assert_ne!(status_absent_bytes, status_nil_bytes);
+    assert_eq!(
+        to_hex(&status_absent_bytes),
+        "8a00a46f622d3101a82f6261636b75707303a331323304c205c206a449646c65078300a449646c6502a1300390089009000a00"
+    );
+    assert_eq!(
+        to_hex(&status_nil_bytes),
+        "8d00a46f622d3101a82f6261636b75707302c003a331323304c205c206a449646c65078300a449646c6502a1300390089009000a000bc00cc0"
+    );
+    let decoded_status_absent: StatusBackupReceipt = wire_decode(&status_absent_bytes).unwrap();
+    let decoded_status_nil: StatusBackupReceipt = wire_decode(&status_nil_bytes).unwrap();
+    assert_eq!(decoded_status_absent.dest_dir, None);
+    assert_eq!(decoded_status_absent.last_error, None);
+    assert_eq!(decoded_status_absent.schedule, None);
+    assert_eq!(decoded_status_nil.dest_dir, Some(None));
+    assert_eq!(decoded_status_nil.last_error, Some(None));
+    assert_eq!(decoded_status_nil.schedule, Some(None));
+}
+
+fn to_hex(bytes: &[u8]) -> String {
+    const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut hex = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        hex.push(HEX_DIGITS[usize::from(byte >> 4)] as char);
+        hex.push(HEX_DIGITS[usize::from(byte & 0x0f)] as char);
+    }
+    hex
 }
 
 #[test]
@@ -647,6 +887,68 @@ fn service_receipt_extra_variants_round_trip() {
         wire_decode::<AccessTreeReceipt>(&wire_encode(&tree).unwrap()).unwrap(),
         tree
     );
+    let tree_dto = AccessReceiptDto::AccessTree(tree);
+    assert_eq!(
+        wire_decode::<AccessReceiptDto>(&wire_encode(&tree_dto).unwrap()).unwrap(),
+        tree_dto
+    );
+    let cleared_chgrp = AccessAckReceipt::Chgrp(ChgrpAckReceipt {
+        resource: ResourceRef::Function {
+            function: "f".into(),
+        },
+        group: None,
+    });
+    let cleared_bytes = wire_encode(&cleared_chgrp).unwrap();
+    assert_eq!(to_hex(&cleared_bytes), "82000301820081038100a16601c0");
+    assert_eq!(
+        wire_decode::<AccessAckReceipt>(&cleared_bytes).unwrap(),
+        cleared_chgrp
+    );
+    let scheduled = BackupReceiptDto::Status(Box::new(StatusBackupReceipt {
+        dest_dir: Some(None),
+        last_error: Some(Some("boom".into())),
+        schedule: Some(Some(BackupSchedule {
+            enabled: true,
+            interval_seconds: 60,
+            window: None,
+            keep_last: 2,
+            run_on_start: false,
+            next_run_unix_ns: Some(Some("999".into())),
+            last_run: Some(Some(BackupScheduleLastRun {
+                started_at_unix_ns: "900".into(),
+                result: "ok".into(),
+                stage: "Done".into(),
+                reason: Some(Some("scheduled".into())),
+            })),
+            runs: BackupScheduleRuns {
+                scheduled_started: 1,
+                scheduled_skipped_busy: 2,
+                scheduled_skipped_window: 3,
+                scheduled_failed: 4,
+                scheduled_completed: 5,
+                failure_streak: 6,
+                retention_deleted: 7,
+                retention_failed: 8,
+            },
+        })),
+        ..status_receipt()
+    }));
+    assert_eq!(
+        wire_decode::<BackupReceiptDto>(&wire_encode(&scheduled).unwrap()).unwrap(),
+        scheduled
+    );
+    for dto in [
+        BackupReceiptDto::Start(StartBackupReceipt {
+            backup_id: "ob-2".into(),
+            destination: "/b".into(),
+        }),
+        BackupReceiptDto::Cancel(CancelBackupReceipt { cancelled: false }),
+    ] {
+        assert_eq!(
+            wire_decode::<BackupReceiptDto>(&wire_encode(&dto).unwrap()).unwrap(),
+            dto
+        );
+    }
 
     let seeded = SubscriptionCatalogueRow {
         seed_receipt: Some(Some(SeedReceiptRow {

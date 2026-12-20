@@ -105,6 +105,30 @@ fn newly_typed_families_classify_to_their_own_ids() {
             ddl::list_function_folders().build(),
             ReplyTypeId::ListDirectory,
         ),
+        (
+            ddl::chmod(ddl::res::table("db", "main", "t"), 0o750)
+                .build()
+                .expect("build chmod"),
+            ReplyTypeId::AccessTree,
+        ),
+        (
+            ddl::chown(ddl::res::table("db", "main", "t"), 7)
+                .build()
+                .expect("build chown"),
+            ReplyTypeId::AccessTree,
+        ),
+        (
+            ddl::chgrp(ddl::res::table("db", "main", "t"), Some(3))
+                .build()
+                .expect("build chgrp"),
+            ReplyTypeId::AccessTree,
+        ),
+        (
+            ddl::start_backup("/backups".to_string()),
+            ReplyTypeId::BackupReceipt,
+        ),
+        (ddl::backup_status(), ReplyTypeId::BackupReceipt),
+        (ddl::cancel_backup(), ReplyTypeId::BackupReceipt),
     ];
     for (op, id) in expected {
         assert_eq!(
@@ -203,6 +227,18 @@ fn no_classification_yields_a_reserved_id() {
         ddl::list_functions().build(),
         ddl::list_all_validators(),
         ddl::list_function_folders().build(),
+        ddl::chmod(ddl::res::table("db", "main", "t"), 0o750)
+            .build()
+            .expect("build chmod"),
+        ddl::chown(ddl::res::table("db", "main", "t"), 7)
+            .build()
+            .expect("build chown"),
+        ddl::chgrp(ddl::res::table("db", "main", "t"), Some(3))
+            .build()
+            .expect("build chgrp"),
+        ddl::start_backup("/backups".to_string()),
+        ddl::backup_status(),
+        ddl::cancel_backup(),
         BatchOp::Read(crate::query::read::ReadQuery::new("subscriptions")),
     ];
     for op in ops {

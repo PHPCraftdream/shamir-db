@@ -7,11 +7,18 @@ use crate::access::{Action, Actor, ResourcePath};
 use crate::query::batch::{AdminExecutor, BatchError, BatchOp};
 use crate::query::read::QueryResult;
 use crate::shamir_db::ports::RepoAdminObserver;
+use crate::types::common::TMap;
+use crate::types::value::QueryValue;
 use shamir_query_types::admin::{AlterRepoOp, ResourceRef};
+use shamir_query_types::read::receipts::{
+    BackupProgress, BackupReceiptDto, BackupRepoProgress, BackupSchedule, BackupScheduleLastRun,
+    BackupScheduleRuns, CancelBackupReceipt, StartBackupReceipt, StatusBackupReceipt,
+    TypedReplyDto,
+};
 
 use super::super::shamir_db::{ShamirDb, ValidatorTargetAdmission, SYSTEM_DB_NAME};
 use super::admin_db_schema_migration::SchemaMigrationLifecycleGuard;
-use super::helpers::admin_result;
+use super::helpers::{admin_result, admin_typed_result};
 
 /// Names an explicit database mutation (including the namespace slot for
 /// CREATE), not a read, global object's reference or rename destination.
@@ -417,13 +424,20 @@ impl ShamirAdminExecutor {
         })
     }
 
-    /// Node-local online backup (design `online-backup.md` §4.7, D6):
+    /// Node-local online backup (design `online-backup.md` section 4.7, D6):
     /// delegate to the injected `OnlineBackupAdminPort` (the server's
-    /// `OnlineBackupRegistry`) and wrap the returned record in the standard
-    /// single-record admin result. NOT database-scoped — no per-database
-    /// authorization here; the superuser gate is the server handler bridge
-    /// (`handler.rs` `entry.op.is_admin()`).
+    /// `OnlineBackupRegistry`) and build the typed reply-record ID 27 from its
+    /// result. NOT database-scoped; the defense-in-depth actor gate refuses
+    /// any actor that is not `Actor::System` or `Actor::Admin(_)` with a typed
+    /// `access_denied` error BEFORE the port is resolved.
     async fn handle_online_backup(&self, op: &BatchOp) -> Result<QueryResult, BatchError> {
+        if !matches!(self.actor, Actor::System | Actor::Admin(_)) {
+            return Err(BatchError::QueryError {
+                alias: String::new(),
+                message: "online backup requires administrator authority".to_string(),
+                code: Some("access_denied".to_string()),
+            });
+        }
         let error = |error: crate::OnlineBackupAdminError| BatchError::QueryError {
             alias: String::new(),
             message: error.to_string(),
@@ -445,7 +459,22 @@ impl ShamirAdminExecutor {
                 });
             }
         };
-        value.map_err(error).and_then(admin_result)
+        let value = value.map_err(error)?;
+        let dto = match op {
+            BatchOp::StartBackup(_) => BackupReceiptDto::Start(start_backup_receipt(&value)?),
+            BatchOp::BackupStatus(_) => {
+                BackupReceiptDto::Status(Box::new(status_backup_receipt(&value)?))
+            }
+            BatchOp::CancelBackup(_) => BackupReceiptDto::Cancel(cancel_backup_receipt(&value)?),
+            _ => {
+                return Err(BatchError::QueryError {
+                    alias: String::new(),
+                    message: "Not an online-backup operation".to_string(),
+                    code: None,
+                });
+            }
+        };
+        admin_typed_result(TypedReplyDto::BackupReceipt(dto))
     }
 
     /// S5c-X Round-11 (item 5): ALTER REPO dispatcher, kept OUT of
@@ -505,4 +534,210 @@ impl ShamirAdminExecutor {
         // Neither path admits — surface the root-level denial.
         root_decision
     }
+}
+
+fn backup_reply_err(message: impl Into<String>) -> BatchError {
+    let message = message.into();
+    BatchError::QueryError {
+        alias: String::new(),
+        message: format!("online backup reply: {message}"),
+        code: Some("internal_error".to_string()),
+    }
+}
+
+fn backup_map<'a>(
+    value: &'a QueryValue,
+    what: &str,
+) -> Result<&'a TMap<String, QueryValue>, BatchError> {
+    match value {
+        QueryValue::Map(map) => Ok(map),
+        _ => Err(backup_reply_err(format!("{what} must be a map"))),
+    }
+}
+
+fn backup_req<'a>(
+    map: &'a TMap<String, QueryValue>,
+    key: &str,
+    what: &str,
+) -> Result<&'a QueryValue, BatchError> {
+    map.get(key)
+        .ok_or_else(|| backup_reply_err(format!("{what} is missing '{key}'")))
+}
+
+fn backup_req_str(
+    map: &TMap<String, QueryValue>,
+    key: &str,
+    what: &str,
+) -> Result<String, BatchError> {
+    backup_req(map, key, what)?
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| backup_reply_err(format!("{what} member '{key}' must be a string")))
+}
+
+fn backup_opt_str(
+    map: &TMap<String, QueryValue>,
+    key: &str,
+    what: &str,
+) -> Result<Option<Option<String>>, BatchError> {
+    match map.get(key) {
+        None => Ok(None),
+        Some(QueryValue::Null) => Ok(Some(None)),
+        Some(value) => value
+            .as_str()
+            .map(|text| Some(Some(text.to_owned())))
+            .ok_or_else(|| backup_reply_err(format!("{what} member '{key}' must be a string"))),
+    }
+}
+
+fn backup_req_bool(
+    map: &TMap<String, QueryValue>,
+    key: &str,
+    what: &str,
+) -> Result<bool, BatchError> {
+    backup_req(map, key, what)?
+        .as_bool()
+        .ok_or_else(|| backup_reply_err(format!("{what} member '{key}' must be a boolean")))
+}
+
+fn backup_req_u64(
+    map: &TMap<String, QueryValue>,
+    key: &str,
+    what: &str,
+) -> Result<u64, BatchError> {
+    match backup_req(map, key, what)? {
+        QueryValue::Int(value) if *value >= 0 => Ok(*value as u64),
+        QueryValue::Big(value) => u64::try_from(value.clone())
+            .map_err(|_| backup_reply_err(format!("{what} member '{key}' is out of range"))),
+        _ => Err(backup_reply_err(format!(
+            "{what} member '{key}' must be a non-negative integer"
+        ))),
+    }
+}
+
+fn backup_str_list(value: &QueryValue, what: &str) -> Result<Vec<String>, BatchError> {
+    let QueryValue::List(items) = value else {
+        return Err(backup_reply_err(format!("{what} must be a list")));
+    };
+    items
+        .iter()
+        .map(|item| {
+            item.as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| backup_reply_err(format!("{what} entries must be strings")))
+        })
+        .collect()
+}
+
+fn backup_progress(value: &QueryValue) -> Result<BackupProgress, BatchError> {
+    let map = backup_map(value, "progress")?;
+    let QueryValue::List(items) = backup_req(map, "per_repo", "progress")? else {
+        return Err(backup_reply_err(
+            "progress member 'per_repo' must be a list",
+        ));
+    };
+    let mut per_repo = Vec::with_capacity(items.len());
+    for item in items {
+        let entry = backup_map(item, "progress per_repo entry")?;
+        per_repo.push(BackupRepoProgress {
+            repo: backup_req_str(entry, "repo", "progress per_repo entry")?,
+            bytes_hashed: backup_req_u64(entry, "bytes_hashed", "progress per_repo entry")?,
+            files_hashed: backup_req_u64(entry, "files_hashed", "progress per_repo entry")?,
+        });
+    }
+    Ok(BackupProgress {
+        stage: backup_req_str(map, "stage", "progress")?,
+        failed_stage: backup_opt_str(map, "failed_stage", "progress")?,
+        started_at_unix_ns: backup_req_str(map, "started_at_unix_ns", "progress")?,
+        per_repo,
+        last_error: backup_opt_str(map, "last_error", "progress")?,
+    })
+}
+
+fn backup_schedule(value: &QueryValue) -> Result<BackupSchedule, BatchError> {
+    let map = backup_map(value, "schedule")?;
+    let last_run = match map.get("last_run") {
+        None => None,
+        Some(QueryValue::Null) => Some(None),
+        Some(value) => {
+            let run = backup_map(value, "schedule last_run")?;
+            Some(Some(BackupScheduleLastRun {
+                started_at_unix_ns: backup_req_str(run, "started_at_unix_ns", "schedule last_run")?,
+                result: backup_req_str(run, "result", "schedule last_run")?,
+                stage: backup_req_str(run, "stage", "schedule last_run")?,
+                reason: backup_opt_str(run, "reason", "schedule last_run")?,
+            }))
+        }
+    };
+    let runs = backup_map(backup_req(map, "runs", "schedule")?, "schedule runs")?;
+    Ok(BackupSchedule {
+        enabled: backup_req_bool(map, "enabled", "schedule")?,
+        interval_seconds: backup_req_u64(map, "interval_seconds", "schedule")?,
+        window: backup_opt_str(map, "window", "schedule")?,
+        keep_last: backup_req_u64(map, "keep_last", "schedule")?,
+        run_on_start: backup_req_bool(map, "run_on_start", "schedule")?,
+        next_run_unix_ns: backup_opt_str(map, "next_run_unix_ns", "schedule")?,
+        last_run,
+        runs: BackupScheduleRuns {
+            scheduled_started: backup_req_u64(runs, "scheduled_started", "schedule runs")?,
+            scheduled_skipped_busy: backup_req_u64(
+                runs,
+                "scheduled_skipped_busy",
+                "schedule runs",
+            )?,
+            scheduled_skipped_window: backup_req_u64(
+                runs,
+                "scheduled_skipped_window",
+                "schedule runs",
+            )?,
+            scheduled_failed: backup_req_u64(runs, "scheduled_failed", "schedule runs")?,
+            scheduled_completed: backup_req_u64(runs, "scheduled_completed", "schedule runs")?,
+            failure_streak: backup_req_u64(runs, "failure_streak", "schedule runs")?,
+            retention_deleted: backup_req_u64(runs, "retention_deleted", "schedule runs")?,
+            retention_failed: backup_req_u64(runs, "retention_failed", "schedule runs")?,
+        },
+    })
+}
+
+fn start_backup_receipt(value: &QueryValue) -> Result<StartBackupReceipt, BatchError> {
+    let map = backup_map(value, "start")?;
+    Ok(StartBackupReceipt {
+        backup_id: backup_req_str(map, "backup_id", "start")?,
+        destination: backup_req_str(map, "destination", "start")?,
+    })
+}
+
+fn cancel_backup_receipt(value: &QueryValue) -> Result<CancelBackupReceipt, BatchError> {
+    let map = backup_map(value, "cancel")?;
+    Ok(CancelBackupReceipt {
+        cancelled: backup_req_bool(map, "cancelled", "cancel")?,
+    })
+}
+
+fn status_backup_receipt(value: &QueryValue) -> Result<StatusBackupReceipt, BatchError> {
+    let map = backup_map(value, "status")?;
+    let progress = backup_progress(backup_req(map, "progress", "status")?)?;
+    let schedule = match map.get("schedule") {
+        None => None,
+        Some(QueryValue::Null) => Some(None),
+        Some(value) => Some(Some(backup_schedule(value)?)),
+    };
+    Ok(StatusBackupReceipt {
+        backup_id: backup_req_str(map, "backup_id", "status")?,
+        destination: backup_req_str(map, "destination", "status")?,
+        dest_dir: backup_opt_str(map, "dest_dir", "status")?,
+        started_at_unix_ns: backup_req_str(map, "started_at_unix_ns", "status")?,
+        running: backup_req_bool(map, "running", "status")?,
+        cancel_requested: backup_req_bool(map, "cancel_requested", "status")?,
+        stage: backup_req_str(map, "stage", "status")?,
+        progress,
+        excluded_repos: backup_str_list(
+            backup_req(map, "excluded_repos", "status")?,
+            "status member 'excluded_repos'",
+        )?,
+        repos_in_snapshot: backup_req_u64(map, "repos_in_snapshot", "status")?,
+        repos_created_during: backup_req_u64(map, "repos_created_during", "status")?,
+        last_error: backup_opt_str(map, "last_error", "status")?,
+        schedule,
+    })
 }

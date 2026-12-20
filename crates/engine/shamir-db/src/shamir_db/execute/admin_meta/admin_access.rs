@@ -8,10 +8,10 @@ use shamir_types::access::OWNER_SYSTEM;
 use shamir_types::mpack;
 
 use super::admin_dispatch::{resource_migration_target, ShamirAdminExecutor};
-use super::helpers::{admin_result, admin_typed_result, to_qv};
+use super::helpers::{admin_result, admin_typed_result};
 use shamir_query_types::read::receipts::{
-    AccessGroup, AccessPrincipal, AccessPrincipals, AccessTreeNode, AccessTreeReceipt,
-    TypedReplyDto,
+    AccessAckReceipt, AccessGroup, AccessPrincipal, AccessPrincipals, AccessTreeNode,
+    AccessTreeReceipt, ChgrpAckReceipt, ChmodAckReceipt, ChownAckReceipt, TypedReplyDto,
 };
 
 use crate::types::common::TMap;
@@ -336,10 +336,12 @@ impl ShamirAdminExecutor {
                 .await
                 .map_err(|e| err(e.to_string()))?;
         }
-        Ok(admin_result(mpack!({
-            "chmod": @(to_qv(&op.chmod)?),
-            "mode": @(QueryValue::Int(op.mode as i64)),
-        })))?
+        admin_typed_result(TypedReplyDto::AccessAck(AccessAckReceipt::Chmod(
+            ChmodAckReceipt {
+                resource: op.chmod.clone(),
+                mode: op.mode,
+            },
+        )))
     }
 
     pub(super) async fn handle_chown(
@@ -442,10 +444,12 @@ impl ShamirAdminExecutor {
                 .await
                 .map_err(|e| err(e.to_string()))?;
         }
-        Ok(admin_result(mpack!({
-            "chown": @(to_qv(&op.chown)?),
-            "owner": @(QueryValue::Int(op.owner as i64)),
-        })))?
+        admin_typed_result(TypedReplyDto::AccessAck(AccessAckReceipt::Chown(
+            ChownAckReceipt {
+                resource: op.chown.clone(),
+                owner: op.owner,
+            },
+        )))
     }
 
     pub(super) async fn handle_chgrp(
@@ -523,10 +527,12 @@ impl ShamirAdminExecutor {
                 .await
                 .map_err(|e| err(e.to_string()))?;
         }
-        Ok(admin_result(mpack!({
-            "chgrp": @(to_qv(&op.chgrp)?),
-            "group": @(match op.group { Some(g) => QueryValue::Int(g as i64), None => QueryValue::Null }),
-        })))?
+        admin_typed_result(TypedReplyDto::AccessAck(AccessAckReceipt::Chgrp(
+            ChgrpAckReceipt {
+                resource: op.chgrp.clone(),
+                group: op.group,
+            },
+        )))
     }
 
     pub(super) async fn handle_create_group(
