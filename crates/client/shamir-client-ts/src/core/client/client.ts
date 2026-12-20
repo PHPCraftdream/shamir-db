@@ -55,10 +55,9 @@ import {
   wireDictionaryTransport,
   type DictionaryTransport,
 } from '../support/dictionary/dictionary-execute.js';
-import { apiTokenAdmin, getDdlOpStatus } from './client-internals.js';
+import { getDdlOpStatus } from './client-internals.js';
 import { openScramSession, openLocalSession, resumeSession, resumeLocalSession } from '../protocol/session/index.js';
 import type { SessionOpened, ChannelBinding } from '../protocol/session/index.js';
-import type { ApiTokenAdmin } from '../types/access/token-admin.js';
 import {
   createScramUser,
   setSuperuser,
@@ -859,11 +858,6 @@ export class ShamirClient {
     opId: string
   ): Promise<import('../types/write/batch.js').DdlOpStatus | null> {
     return getDdlOpStatus(db, repo, table, opId, (req) => this.sendDbRequest(req));
-  }
-
-  /** API-token administration for this SCRAM session (TOKEN_API §12). */
-  get apiTokens(): ApiTokenAdmin {
-    return apiTokenAdmin((req) => this.sendDbRequest(req), (canonical) => this.hmacTagHex(canonical));
   }
 
   /**

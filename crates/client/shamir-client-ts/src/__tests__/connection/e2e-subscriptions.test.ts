@@ -29,7 +29,7 @@ import {
   seed,
 } from '../e2e-harness.js';
 import type { ServerHandle } from '../e2e-harness.js';
-import { FailureRecorder, withFailureDiagnostics } from './token/support/failure-diagnostics.js';
+import { FailureRecorder, withFailureDiagnostics } from './support/failure-diagnostics.js';
 
 // ─── live subscriptions (A5) ─────────────────────────────────────────────────
 

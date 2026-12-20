@@ -2,7 +2,7 @@
 
 Pure-TypeScript client for **S.H.A.M.I.R. Database** — one shared platform-agnostic core with thin Node.js and Browser adapters over WebSocket + MessagePack + SCRAM-Argon2id authentication. No native bindings required.
 
-For bearer-token connections, token administration limitations, and password login, see [Tokens and token-based connections](./TOKENS.md). Tokens are issued with fixed mode/channel/database scope; `connect` does not widen it. Node IPC `connectLocal` is not available in the browser entry.
+Node IPC `connectLocal` is not available in the browser entry.
 
 For authoring and applying application schema migrations (`ApplicationMigrationSet`, `status` / `plan` / `applyNext`, the no-blind-retry rule), see [Application schema migrations](./SCHEMA_MIGRATIONS.md).
 
@@ -569,8 +569,7 @@ admin.revokeRole('reader', 'alice')
 
 Use a SCRAM-authenticated client to list live activity. `scope: 'own'` returns
 only the authenticated user's rows across their sessions; `scope: 'all'` requires
-`ActivityView:Manage`. Token and REST clients do not expose `listActivity`;
-the server rejects API-token requests for this operation with `token_request_denied`.
+`ActivityView:Manage`.
 
 ```ts
 import { listAllActivity, type ActivityPage } from '@shamir/client';
