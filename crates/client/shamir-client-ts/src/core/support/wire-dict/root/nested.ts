@@ -42,7 +42,15 @@ import { WireStrictError } from '../primitives/errors.js';
 import { type RootStructField, readTerminalValue, writeTerminalValue } from './common.js';
 import { type StrictReader, readExternalEnum, SLICE_DEPTH_BUDGET, type ExternalEnumVariant } from '../primitives/reader.js';
 import { type WireWriter } from '../primitives/writer.js';
-import { type SliceCodec, readFieldValue, readStructPayload, writeBaseValue, writeStructPayload } from './payload.js';
+import {
+  type SliceCodec,
+  type StructMemberReadOverride,
+  type StructMemberWriteOverride,
+  readFieldValue,
+  readStructPayload,
+  writeBaseValue,
+  writeStructPayload,
+} from './payload.js';
 import { SLICE_ADAPTERS, SLICE_ENUMS, SLICE_EXT_ENUMS, SLICE_NEWTYPES, SLICE_STRUCTS } from '../ids/generated/nested.gen.js';
 import { getAdapter } from '../adapters/index.js';
 import { validateInsertOpRecords } from '../adapters/impl/c4e/insert-record.js';
@@ -158,6 +166,90 @@ interface CachedExtTable {
 // immutable table. Entries are built once and never mutated afterwards (JS
 // is single-threaded); the per-call depth flows through `readPayload`'s
 // second argument, adapted at the single call site in `readSliceValue`.
+/**
+ * Round numeric-fkts32b (task #2361): the numeric field-id program moved
+ * two slice members onto field-id grammars while their generated rows
+ * still spell the pre-numeric string types (`ids/generated/nested.gen.ts`
+ * is a generated, read-only table; the numeric override lives here in the
+ * routing codec):
+ * - `InsertConflict.target` is `Vec<IdPath>` (Rust
+ *   `ops/write/insert_conflict.rs` `validate_targets`): nonempty, every
+ *   path EXACTLY ONE nonzero u64 segment, segments DISTINCT; a violation
+ *   is the serde `custom` error — the `decode` class.
+ * - `AggregateField::Field` carries the `IdPath` grammar (Rust
+ *   `read/core/field_path.rs` `IdPath` = nonempty `Vec<FieldId(u64)>`
+ *   with nonzero segments; oracle
+ *   `converted/read_side/untagged/aggregate_field_tests.rs` decodes
+ *   `Field([FieldId(2)])` from `81 00 91 02`): the shared `u64-array`
+ *   terminal, not the stale `string-array` of the generated row.
+ */
+function readConflictTargets(reader: StrictReader, field: RootStructField): unknown {
+  const count = reader.readArrayHeader();
+  if (count === 0) {
+    throw new WireStrictError('decode', `${field.wire}: conflict targets must be nonempty`);
+  }
+  const seen = new Set<string>();
+  const targets: Array<[number | bigint]> = [];
+  for (let i = 0; i < count; i += 1) {
+    const segments = reader.readArrayHeader();
+    if (segments !== 1) {
+      throw new WireStrictError('decode', `${field.wire}: conflict targets must be one-segment field paths`);
+    }
+    const id = reader.readU64();
+    if ((typeof id === 'bigint' ? id <= 0n : id <= 0)) {
+      throw new WireStrictError('decode', `${field.wire}: conflict target field id must be a nonzero unsigned integer`);
+    }
+    const key = String(id);
+    if (seen.has(key)) {
+      throw new WireStrictError('decode', `${field.wire}: conflict targets must be distinct`);
+    }
+    seen.add(key);
+    targets.push([id]);
+  }
+  return targets;
+}
+
+function writeConflictTargets(writer: WireWriter, field: RootStructField, raw: unknown): void {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new TypeError(`${field.wire} requires a nonempty array of one-segment field paths`);
+  }
+  const seen = new Set<string>();
+  writer.writeArrayHeader(raw.length);
+  for (const path of raw) {
+    if (!Array.isArray(path) || path.length !== 1) {
+      throw new TypeError(`${field.wire} requires one-segment field paths`);
+    }
+    const id = path[0];
+    if (typeof id !== 'number' && typeof id !== 'bigint') {
+      throw new TypeError(`${field.wire} requires unsigned field-id integers`);
+    }
+    if (typeof id === 'bigint' ? id <= 0n : id <= 0) {
+      throw new WireStrictError('decode', `${field.wire}: conflict target field id must be nonzero`);
+    }
+    const key = String(id);
+    if (seen.has(key)) {
+      throw new WireStrictError('decode', `${field.wire}: conflict targets must be distinct`);
+    }
+    seen.add(key);
+    writer.writeUnsigned(id);
+  }
+}
+
+const INSERT_CONFLICT_READERS: Readonly<Record<string, StructMemberReadOverride>> = { target: readConflictTargets };
+const INSERT_CONFLICT_WRITERS: Readonly<Record<string, StructMemberWriteOverride>> = { target: writeConflictTargets };
+
+function structMemberOverrides(type: string): Readonly<Record<string, StructMemberReadOverride>> | undefined {
+  return type === 'InsertConflict' ? INSERT_CONFLICT_READERS : undefined;
+}
+function structMemberWriters(type: string): Readonly<Record<string, StructMemberWriteOverride>> | undefined {
+  return type === 'InsertConflict' ? INSERT_CONFLICT_WRITERS : undefined;
+}
+
+/** `AggregateField::Field` payload: the numeric `u64-array` IdPath grammar. */
+function numericPayloadField(type: string, field: RootStructField): RootStructField {
+  return type === 'AggregateField' && field.type === 'string-array' ? { ...field, type: 'u64-array' } : field;
+}
+
 const EXT_ENUM_DECODE_TABLES = new Map<string, CachedExtTable>();
 
 function extEnumDecodeTable(type: string, extTable: ExtEnumTable): CachedExtTable {
@@ -174,7 +266,7 @@ function extEnumDecodeTable(type: string, extTable: ExtEnumTable): CachedExtTabl
     // `converted/read_side/untagged/aggregate_field_tests.rs` lines 15-27:
     // `Field(["x"])` = `81 00 91 a1 78`, `All` = bare `01`).
     if (variant.newtype === true) {
-      const field = variant.fields[0]!;
+      const field = numericPayloadField(type, variant.fields[0]!);
       return {
         id: variant.index,
         unit: false as const,
@@ -267,7 +359,7 @@ export function readSliceValue(reader: StrictReader, type: string, depth: number
     // nested struct is expected is `decode`, a positional array keeps its
     // `positional-struct` class, and a child member's `invalid-shape` is
     // preserved.
-    const value = readStructPayload(reader, table.fields, SLICE_CODEC, depth - 1, table.deny, type);
+    const value = readStructPayload(reader, table.fields, SLICE_CODEC, depth - 1, table.deny, type, structMemberOverrides(type));
     // Rust parity: `InsertOp::deserialize` runs `validate_insert_record` on
     // every record BIN (`types.rs` line 295), so a non-literal, non-template
     // record is the serde `custom` error — the `decode` class.
@@ -330,7 +422,7 @@ export function writeSliceValue(writer: WireWriter, type: string, value: unknown
     // Round C4c-1: a NEWTYPE variant writes its single member value (the
     // `{id: payload}` form); a struct variant writes the keyed member map.
     if (row.newtype === true) {
-      const field = row.fields[0]!;
+      const field = numericPayloadField(type, row.fields[0]!);
       // A newtype payload carries exactly one member; a named-form value with
       // any other key is the same strictness as struct variants
       // (`writeStructPayload` rejects undeclared named-form fields).
@@ -369,7 +461,7 @@ export function writeSliceValue(writer: WireWriter, type: string, value: unknown
     if (type === 'InsertOp') {
       validateInsertOpRecords((value as Record<string, unknown>)['records_idmsgpack']);
     }
-    writeStructPayload(writer, table.fields, value as Record<string, unknown>, SLICE_CODEC, depth - 1);
+    writeStructPayload(writer, table.fields, value as Record<string, unknown>, SLICE_CODEC, depth - 1, structMemberWriters(type));
     return;
   }
   if (isSliceAdapter(type)) {

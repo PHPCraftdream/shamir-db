@@ -252,6 +252,13 @@ export function readFieldValue(reader: StrictReader, field: RootStructField, cod
   return value;
 }
 
+/** Per-member read override that replaces `readFieldValue` for the named
+ * wire member; routes numeric-grammar overrides (see `./nested.ts`). */
+export type StructMemberReadOverride = (reader: StrictReader, field: RootStructField) => unknown;
+/** Per-member write override that replaces `writeBaseValue` for the named
+ * wire member; routes numeric-grammar overrides (see `./nested.ts`). */
+export type StructMemberWriteOverride = (writer: WireWriter, field: RootStructField, raw: unknown) => void;
+
 export function readStructPayload(
   reader: StrictReader,
   fields: readonly RootStructField[],
@@ -259,6 +266,9 @@ export function readStructPayload(
   depth = SLICE_DEPTH_BUDGET,
   denyUnknownFields = false,
   what = 'struct',
+  /** Per-member read overrides keyed by wire name; routes numeric-grammar
+   * overrides (see `./nested.ts`). */
+  memberOverrides?: Readonly<Record<string, StructMemberReadOverride>>,
 ): Record<string, unknown> {
   let count: number;
   try {
@@ -293,7 +303,8 @@ export function readStructPayload(
       throw new WireStrictError('decode', `duplicate struct field index ${key}`);
     }
     seen.add(key);
-    const value = readFieldValue(reader, field, codec, depth);
+    const override = memberOverrides?.[field.wire];
+    const value = override !== undefined ? override(reader, field) : readFieldValue(reader, field, codec, depth);
     // Round numeric-fkts27: the artifact-refusal `deserialize_with` hook — a
     // PRESENT `source`/`wasm` artifact is refused (`decode` class, the exact
     // oracle of the shared `*-network-refused` reject vectors); the member is
@@ -438,6 +449,9 @@ export function writeStructPayload(
   value: Record<string, unknown>,
   codec?: SliceCodec,
   depth = Number.MAX_SAFE_INTEGER,
+  /** Per-member write overrides keyed by wire name; routes numeric-grammar
+   * overrides (see `./nested.ts`). */
+  memberOverrides?: Readonly<Record<string, StructMemberWriteOverride>>,
 ): void {
   const declared = new Set(fields.map((field) => field.wire));
   for (const key of Object.keys(value)) {
@@ -483,7 +497,12 @@ export function writeStructPayload(
       writer.writeNil();
       continue;
     }
-    writeBaseValue(writer, field, raw, codec, depth);
+    const override = memberOverrides?.[field.wire];
+    if (override !== undefined) {
+      override(writer, field, raw);
+    } else {
+      writeBaseValue(writer, field, raw, codec, depth);
+    }
   }
 }
 
