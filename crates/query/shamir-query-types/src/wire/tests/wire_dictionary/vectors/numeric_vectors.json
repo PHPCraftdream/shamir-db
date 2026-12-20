@@ -2778,14 +2778,16 @@
     "name": "insertedrecord-map",
     "family": "InsertedRecord",
     "type": "InsertedRecord",
-    "kind": "accept",
+    "kind": "reject",
+    "error": "decode",
     "hex": "82a16101a16202"
   },
   {
     "name": "insertedrecord-scalar",
     "family": "InsertedRecord",
     "type": "InsertedRecord",
-    "kind": "accept",
+    "kind": "reject",
+    "error": "decode",
     "hex": "01"
   },
   {
@@ -4816,7 +4818,7 @@
     "kind": "accept",
     "hex": "8400a5757365727301a46d61696e02918400910101a6737472696e6703c30a020303"
   },
-  {"name": "create-cursor-root", "family": "root", "type": "DbRequest", "kind": "accept", "hex": "811184000401a3646230028200a57573657273018200910001c20332", "variant": "create_cursor"},
+  {"name": "create-cursor-root", "family": "root", "type": "DbRequest", "kind": "accept", "hex": "811185000501a3617070028200a57573657273018200910001c20332049192a46d61696ec41000000000000000000000000000000000", "variant": "create_cursor"},
   {"name": "cursor-page-root", "family": "root", "type": "DbResponse", "kind": "accept", "hex": "811683002a0181019002c2", "variant": "cursor_page"},
   {"name": "record-root", "family": "root", "type": "DbResponse", "kind": "accept", "hex": "811b810007", "variant": "record"},
   {
