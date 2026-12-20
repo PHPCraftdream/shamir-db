@@ -156,6 +156,7 @@ const QUERY_RECORD_RETIRED_ROWS = ['queryrecord-direct-int-seven', 'queryrecord-
 // table rows, but part of the exact QueryRecord inventory below.
 const QUERY_RECORD_ADAPTER_CONTROL_NAMES = [
   'queryrecord-typed-apply-result', 'queryrecord-typed-plan-result', 'queryrecord-typed-status-result',
+  'typed-reply-status-error',
 ] as const;
 const QUERY_RECORD_UNPINNED_FORMS = [
   'QueryRecord::Direct(Big)', 'QueryRecord::Direct(Dec)', 'QueryRecord::Direct(Set)',

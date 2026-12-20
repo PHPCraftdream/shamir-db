@@ -816,9 +816,13 @@ export class ApplicationMigrationClient {
     }
     const journalOrdinal = asBigInt(raw.last_applied_ordinal);
     if (raw.in_flight !== undefined) {
-      // A DIFFERENT migration's unresolved event: the TS typed status reader
-      // has no reader for the record's `error` member (c4k STATUS_FIELDS key 7
-      // `unsupportedOption`; the Rust server always sends it), so the
+      // A DIFFERENT migration's unresolved event: the record's real `error`
+      // member (c4k STATUS_FIELDS key 7, `optErrorSkip`) now decodes and is
+      // classified by the error branch above exactly like Rust `resolve.rs`
+      // (an error reported beside an unmatched flight maps typed,
+      // `schema_migration_in_doubt` classified through the flight's own
+      // status); THIS status-based branch remains only as the fallback for a
+      // legacy server that omits the error member entirely. The
       // "unmatched flight beside the in_doubt report" branch of the Rust
       // resolve.rs is approximated through the
       // flight's OWN actively-running status: an actively running or

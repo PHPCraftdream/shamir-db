@@ -71,7 +71,7 @@ const APPLY_FIELDS: readonly ReplyField[] = [
   { index: 4, wire: 'status', kind: 'string', req: true },
   { index: 5, wire: 'applied_at_unix_micros', kind: 'u64', req: false },
   { index: 6, wire: 'fence_generation', kind: 'u64', req: false },
-  { index: 7, wire: 'error', kind: 'unsupportedOption', req: false },
+  { index: 7, wire: 'error', kind: 'optErrorSkip', req: false },
 ];
 
 const METADATA_FIELDS: readonly ReplyField[] = [
@@ -130,8 +130,10 @@ const APPLIED_ENTRY_FIELDS: readonly ReplyField[] = [
 
 // STATUS keys are the declaration indices of `SchemaMigrationStatusResult`
 // (reply_family_drift_tests.rs STATUS_NUMERIC): the golden writes keys
-// {0,1,3,5,8} — the skipped options 2/4/6/7 and the empty `applied` list
-// leave holes; key 5 carries the bare `checksum_validation` enum id.
+// {0,1,3,5,8} — the skipped options 2/4/6 leave holes; key 7 is the bare
+// `SchemaMigrationErrorCode` declaration index (skip-`Option`); the empty
+// `applied` list also leaves a hole; key 5 carries the bare
+// `checksum_validation` enum id.
 const STATUS_FIELDS: readonly ReplyField[] = [
   { index: 0, wire: 'protocol_version', kind: 'u16', req: true },
   { index: 1, wire: 'target', kind: { struct: TARGET_FIELDS }, req: true },
@@ -140,7 +142,7 @@ const STATUS_FIELDS: readonly ReplyField[] = [
   { index: 4, wire: 'last_applied_checksum', kind: 'checksum', req: false },
   { index: 5, wire: 'checksum_validation', kind: 'enumChecksumValidation', req: true },
   { index: 6, wire: 'in_flight', kind: { struct: IN_FLIGHT_FIELDS }, req: false },
-  { index: 7, wire: 'error', kind: 'unsupportedOption', req: false },
+  { index: 7, wire: 'error', kind: 'optErrorSkip', req: false },
   { index: 8, wire: 'fence_generation', kind: 'u64', req: true },
   // `skip_serializing_if = Vec::is_empty`: absent decodes as the empty vec.
   { index: 9, wire: 'applied', kind: { vec: APPLIED_ENTRY_FIELDS }, req: true, skipEmpty: true },

@@ -71,8 +71,12 @@ function lowerPath(
 
 /**
  * Clone one typed operation with its pinned DDL field paths lowered to the
- * numeric FieldId form. Only the three members whose numeric grammar is
- * `u64-array` are touched; every other member is copied verbatim.
+ * numeric FieldId form. The five members whose numeric grammar is
+ * `u64-array` are touched — `create_index.fields`/`include`,
+ * `remove_schema_rule.path`, `add_schema_rule.rule.path` and
+ * `set_table_schema.schema[].path` (all `FieldRuleDto.path`/`IdPath` on the
+ * Rust side, `crates/query/shamir-query-types/src/admin/types/db/schema_ops.rs`);
+ * every other member is copied verbatim.
  */
 function lowerPinnedPaths(
   op: SchemaMigrationBody['operations'][number],
@@ -98,6 +102,24 @@ function lowerPinnedPaths(
         repo,
         dictionaries,
       );
+    }
+  } else if (op.operation === 'add_schema_rule') {
+    const rule = payload['rule'];
+    if (typeof rule === 'object' && rule !== null && Array.isArray((rule as Record<string, unknown>)['path'])) {
+      const record = rule as Record<string, unknown>;
+      payload['rule'] = {
+        ...record,
+        path: lowerPath(record['path'] as readonly unknown[], repo, dictionaries),
+      };
+    }
+  } else if (op.operation === 'set_table_schema') {
+    if (Array.isArray(payload['schema'])) {
+      payload['schema'] = (payload['schema'] as unknown[]).map((entry) => {
+        const record = entry as Record<string, unknown>;
+        return Array.isArray(record['path'])
+          ? { ...record, path: lowerPath(record['path'] as readonly unknown[], repo, dictionaries) }
+          : entry;
+      });
     }
   } else {
     return op;
