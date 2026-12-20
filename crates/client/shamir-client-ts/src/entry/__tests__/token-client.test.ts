@@ -39,7 +39,7 @@ function numericVisibility(version: bigint): Uint8Array {
   return bytesOf({ entries: [{ key: 1, value: { entries: [{ key: 0, value: version }, { key: 1, value: 0 }] } }] });
 }
 function numericVisibilityTimeout(): Uint8Array {
-  return bytesOf({ entries: [{ key: 2, value: { entries: [{ key: 0, value: 'as_of_visibility_timeout' }, { key: 1, value: 'peer secret' }, { key: 2, value: 12n }, { key: 3, value: 9n }, { key: 4, value: 10n }] } }] });
+  return bytesOf({ entries: [{ key: 2, value: { entries: [{ key: 0, value: { entries: [{ key: 0, value: 33 }] } }, { key: 1, value: 12n }, { key: 2, value: 9n }, { key: 3, value: 10n }] } }] });
 }
 function numericVisibilityUnknownState(): Uint8Array {
   return bytesOf({ entries: [{ key: 1, value: { entries: [{ key: 0, value: 3n }, { key: 1, value: 5 }] } }] });

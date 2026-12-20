@@ -109,8 +109,9 @@ describe('token HTTP protocol', () => {
     ];
     for (const metadata of cases) {
       const response = bytesOf({ entries: [{ key: 2, value: { entries: [
-        { key: 0, value: 'as_of_visibility_timeout' }, { key: 1, value: 'peer secret and shk1.token' },
-        { key: 2, value: metadata.requested }, { key: 3, value: metadata.visible_through }, { key: 4, value: metadata.blocking_version },
+        // member 0 = WireFault {0: 33 (as_of_visibility_timeout)}; the frame carries no server text.
+        { key: 0, value: { entries: [{ key: 0, value: 33 }] } },
+        { key: 1, value: metadata.requested }, { key: 2, value: metadata.visible_through }, { key: 3, value: metadata.blocking_version },
       ] } }] });
       for (const request of [
         { op: 'execute', db: 'd', batch: Batch.create().add('read', Query.from('items')).build(), query_version: 4 },
@@ -133,15 +134,15 @@ describe('token HTTP protocol', () => {
     }
   });
   it.each([
-    { kind: 'as_of_visibility_timeout', code: 'wrong_code', message: 'secret', requested: 1, visible_through: 0, blocking_version: 1 },
-    { kind: 'as_of_visibility_timeout', code: 'as_of_visibility_timeout', message: 'secret', requested: -1, visible_through: 0, blocking_version: 1 },
+    { fault: 'internal', requested: 1, visible_through: 0, blocking_version: 1 },
+    { fault: 'as_of_visibility_timeout', requested: -1, visible_through: 0, blocking_version: 1 },
   ])('rejects malformed visibility timeout metadata as a protocol error', async response => {
     const body = response.requested < 0
       ? bytesOf({ entries: [{ key: 2, value: { entries: [
-          { key: 0, value: response.code }, { key: 1, value: response.message },
-          { key: 2, value: -1 }, { key: 3, value: 0 }, { key: 4, value: 1 },
+          { key: 0, value: { entries: [{ key: 0, value: 33 }] } },
+          { key: 1, value: -1 }, { key: 2, value: 0 }, { key: 3, value: 1 },
         ] } }] })
-      : encodeDbResponse({ kind: 'as_of_visibility_timeout', code: response.code, message: response.message,
+      : encodeDbResponse({ kind: 'as_of_visibility_timeout', fault: { code: response.fault },
           requested: response.requested, visible_through: response.visible_through, blocking_version: response.blocking_version });
     await expect(new TokenHttpTransport(base, token, platformBody(200, body)).request({ op: 'wait_for_visibility', db: 'd', repo: 'r', version: 1n, visibility_wait: { mode: 'strict' }, query_version: 4 })).rejects.toMatchObject({ code: 'protocol_error' });
   });

@@ -192,7 +192,7 @@ describe('token websocket codec and lifecycle', () => {
     expect(lifecycle.sid).toEqual(sid);
 
     const visibilityFailure = lifecycle.request({ op: 'ping' });
-    socket.receive({ rid: 3, res: numericReply(2, [{ key: 0, value: 'as_of_visibility_timeout' }, { key: 1, value: 'hidden detail' }, { key: 2, value: 12 }, { key: 3, value: 9 }, { key: 4, value: 10 }]) });
+    socket.receive({ rid: 3, res: numericReply(2, [{ key: 0, value: { entries: [{ key: 0, value: 33 }] } }, { key: 1, value: 12 }, { key: 2, value: 9 }, { key: 3, value: 10 }]) });
     await expect(visibilityFailure).rejects.toBeInstanceOf(VisibilityError);
     await expect(visibilityFailure).rejects.toMatchObject({ code: 'as_of_visibility_timeout', requested: 12n, visible_through: 9n, blocking_version: 10n, detail: 'Visibility wait timed out' });
     expect(lifecycle.sid).toEqual(sid);
