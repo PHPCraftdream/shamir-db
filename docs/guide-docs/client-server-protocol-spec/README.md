@@ -18,13 +18,13 @@
                   │  + Ed25519 + channel binding    │
                   └──────────────┬──────────────────┘
                                  │
-              ┌──────────────────┼──────────────────┬──────────────────┐
-              │                  │                  │                  │
-        ┌─────▼─────┐      ┌─────▼─────┐     ┌──────▼──────┐    ┌──────▼──────┐
-        │   TCP     │      │  WS (wss) │     │  Admin UI   │    │ Unix/Pipe   │
-        │ (TLS|plain│      │ native +  │     │ static only │    │ local IPC   │
-        │ loopback) │      │ browser   │     │ (sessions)  │    │             │
-        └───────────┘      └───────────┘     └─────────────┘    └─────────────┘
+              ┌──────────────────┼──────────────────┐
+              │                  │                  │
+        ┌─────▼─────┐      ┌─────▼─────┐     ┌──────▼──────┐
+        │   TCP     │      │  WS (wss) │     │ Unix/Pipe   │
+        │ (TLS|plain│      │ native +  │     │ local IPC   │
+        │ loopback) │      │ browser   │     │             │
+        └───────────┘      └───────────┘     └─────────────┘
 ```
 
 ## Документы
@@ -45,7 +45,7 @@
 - **[TRANSPORT_TCP.md](TRANSPORT_TCP.md)** — TCP (TLS или plain loopback).
 - **[TRANSPORT_WS.md](TRANSPORT_WS.md)** — WebSocket (wss; native + browser endpoints).
 - **[TRANSPORT_UNIX.md](TRANSPORT_UNIX.md)** — local IPC (Unix domain socket / Windows Named Pipe).
-- **[ADMIN_UI_HOSTING.md](ADMIN_UI_HOSTING.md)** — static admin UI (sessions only; database REST data routes removed).
+- **[ADMIN_UI_HOSTING.md](ADMIN_UI_HOSTING.md)** — removal notice: no HTTP admin UI (observability listener and native clients instead).
 
 ### Clients
 - **[CLIENT_BROWSER.md](CLIENT_BROWSER.md)** — browser SDK: WASM crypto, CSP, anti-XSS.

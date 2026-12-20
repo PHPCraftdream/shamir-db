@@ -26,7 +26,7 @@ retain their own meanings.
 | A9 | Hardware tampering / cold boot | Out of scope |
 | A10 | DoS — botnets, amplification | In scope |
 | A11 | Single-process RCE → all secrets | **Acknowledged limitation** (см. §4.13) |
-| A12 | Compromised admin UI origin (CDN hijack, malicious deploy) | Partial — для browser path documented limitation |
+| A12 | Compromised browser-client origin (CDN hijack, malicious deploy) | Partial — для browser path documented limitation |
 
 ---
 
@@ -160,14 +160,14 @@ ShamirDB Auth Protocol v2 НЕ гарантирует:
 - Отсутствие `PrincipalResolver` в embedded-режиме (task #561) намеренно допускает невалидированные owner/member id — это принятый default для этого режима, а не пробел. Для wire-facing развёртывания резолвер обязателен и подключается `shamir-server`'ом при старте; это уже покрыто и протестировано.
 
 **Practical attack vectors при TLS MITM в browser path** (corporate proxy с installed CA, DNS hijack + rogue Let's Encrypt cert):
-- Атакующий перехватывает `GET /admin/static/main.<hash>.js`
+- Атакующий перехватывает загрузку bundle браузерного клиента (`main.<hash>.js`)
 - Подменяет embedded Ed25519 server pin на свой
 - Браузер юзера загружает modified bundle, доверяет attacker pin
 - Атакующий проксирует SCRAM messages — relay attack
 - **Password не утекает** (SCRAM делает свою работу — proof не reusable)
 - НО **session_id может быть hijacked**: атакующий получает auth_ok с валидным session_id для своей connection
 
-**Mitigation для admin operations: использовать native client с out-of-band Ed25519 pin.** Browser admin UI приемлем для read-only / low-stakes operations.
+**Mitigation для admin operations: использовать native client с out-of-band Ed25519 pin.** Browser-клиент приемлем для read-only / low-stakes operations.
 
 Resumption tickets из browser path **не могут upgrade** в native session при `allow_browser_ticket_upgrade=false` (server config).
 

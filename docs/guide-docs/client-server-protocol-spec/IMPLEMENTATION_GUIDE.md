@@ -215,11 +215,6 @@ addr = "127.0.0.1:7334"                 # MUST be loopback (см. §2.2)
 transport = "tcp"
 profile = "plain"                       # → binding_mode = 0x00 ENFORCED
 allow_plain = true                      # explicit opt-in mandatory
-
-[admin_ui]
-enabled = true
-addr = "0.0.0.0:7335"
-allowed_origins = ["https://admin.example.com"]
 ```
 
 #### Bootstrap token output options
@@ -297,10 +292,6 @@ Server при старте **проверяет** и fails если:
 - (c) Pre-provision admin user через CLI tool (не через wire protocol)
 
 Operational note: pure-plain embedded deployments — это explicit limitation v1. v1.1+ может добавить unix-socket-based bootstrap с file-permission-based authority.
-
-### 2.3. Browser-only deployment warning
-
-Если `[admin_ui].enabled = true` AND нет ни одного `[[listener]]` с `profile = "tls"` (native) — server warning при старте: "browser endpoint без native peer — admin клиенты forced на binding_mode=0x02 (ослабленный режим)". Не блокер, но привлекает внимание.
 
 ---
 
@@ -886,6 +877,6 @@ Schemas очевидны из имени; semantic см. в AUTH_PROTOCOL §12, 
 - **SECURITY_MODEL.md** — adversary model + threat coverage
 - **SESSION_RESUMPTION.md** — ticket protocol
 - **TRANSPORT_TCP.md / TRANSPORT_WS.md** — transport bindings
-- **ADMIN_UI_HOSTING.md** — admin UI delivery
+- **ADMIN_UI_HOSTING.md** — removal notice: no HTTP admin UI (observability listener and native clients instead)
 - **CLIENT_BROWSER.md** — browser SDK
 - **../roadmap/ROADMAP.md** — future hardening
