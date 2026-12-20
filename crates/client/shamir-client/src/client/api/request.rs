@@ -963,6 +963,7 @@ impl Drop for Client {
     }
 }
 
+mod call_result;
 mod execute;
 mod execute_slot_check;
 #[cfg(test)]

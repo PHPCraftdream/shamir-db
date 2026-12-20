@@ -1,9 +1,10 @@
 //! The single reply-decode entry and codec-aware request encode entry for DB
 //! wire bodies (wire-dict-3, client side).
 
-use shamir_query_types::batch::{BatchOp, BatchRequest};
+use shamir_query_types::batch::{BatchOp, BatchRequest, BatchResponse};
 use shamir_query_types::read::query_record::{ProducerRole, QueryRecord};
 use shamir_query_types::read::select::SelectItem;
+use shamir_query_types::read::{OpSlot, TypedReplyDto};
 use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::{DbRequest, DbResponse};
@@ -217,5 +218,59 @@ pub(crate) fn encode_request_into(
             buf.extend_from_slice(&encoded);
             Ok(())
         }
+    }
+}
+
+/// Extract the single typed reply record at the exact builder-assigned op
+/// slot. A missing slot, any record count other than one, or any non-typed
+/// record kind is a typed protocol refusal naming the expected family.
+pub(crate) fn typed_reply_record(
+    response: &BatchResponse,
+    slot: OpSlot,
+    family: &str,
+) -> Result<&TypedReplyDto, ClientError> {
+    let result = response.results.get(&slot).ok_or_else(|| {
+        ClientError::Protocol(format!(
+            "{family}: result for op slot {} missing from batch response",
+            slot.0
+        ))
+    })?;
+    let [record] = result.records.as_slice() else {
+        return Err(ClientError::Protocol(format!(
+            "{family}: op slot {} must carry exactly one typed reply record",
+            slot.0
+        )));
+    };
+    let QueryRecord::TypedReply(reply) = record else {
+        return Err(ClientError::Protocol(format!(
+            "{family}: op slot {} payload is not the expected typed reply record",
+            slot.0
+        )));
+    };
+    Ok(reply)
+}
+
+/// Name the typed reply family that arrived (diagnostics for refusals).
+pub(crate) fn typed_reply_tag(reply: &TypedReplyDto) -> &'static str {
+    match reply {
+        TypedReplyDto::ExportStartReceipt(_) => "ExportStartReceipt",
+        TypedReplyDto::ExportStatusReceipt(_) => "ExportStatusReceipt",
+        TypedReplyDto::ExportCancelReceipt(_) => "ExportCancelReceipt",
+        TypedReplyDto::ChangesSinceResponse(_) => "ChangesSinceResponse",
+        TypedReplyDto::SchemaMigrationApplyResult(_) => "SchemaMigrationApplyResult",
+        TypedReplyDto::SchemaMigrationPlanResult(_) => "SchemaMigrationPlanResult",
+        TypedReplyDto::SchemaMigrationStatusResult(_) => "SchemaMigrationStatusResult",
+        TypedReplyDto::ListSubscriptions(_) => "ListSubscriptions",
+        TypedReplyDto::ListPublications(_) => "ListPublications",
+        TypedReplyDto::ListIndexes(_) => "ListIndexes",
+        TypedReplyDto::RepoReceipt(_) => "RepoReceipt",
+        TypedReplyDto::AccessTree(_) => "AccessTree",
+        TypedReplyDto::FunctionValidatorReceipt(_) => "FunctionValidatorReceipt",
+        TypedReplyDto::SchemaReceipt(_) => "SchemaReceipt",
+        TypedReplyDto::BufferConfig(_) => "BufferConfig",
+        TypedReplyDto::SeedRepositoryStatusLive(_) => "SeedRepositoryStatusLive",
+        TypedReplyDto::DescribeTable(_) => "DescribeTable",
+        TypedReplyDto::ListDirectory(_) => "ListDirectory",
+        TypedReplyDto::DictionaryReceipt(_) => "DictionaryReceipt",
     }
 }

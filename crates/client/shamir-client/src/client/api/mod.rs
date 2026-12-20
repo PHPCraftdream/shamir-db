@@ -2,6 +2,7 @@ mod admin;
 mod codec;
 mod replication_status_slot;
 mod request;
+mod typed_replies;
 
 #[cfg(test)]
 mod hostile_peer;

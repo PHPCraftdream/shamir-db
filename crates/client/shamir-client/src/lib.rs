@@ -75,8 +75,26 @@ pub use visibility::{
 
 // Re-export the wire payloads so callers don't need to depend on
 // `shamir-query-types` directly.
+pub use shamir_query_types::admin::{BufferConfigDto, BufferConfigPatch};
 pub use shamir_query_types::batch::{BatchRequest, BatchResponse};
+pub use shamir_query_types::durability::DurabilityOverride;
+// Typed service reply projections (reply ids 11, 12, 15, 16, 17, 20, 26)
+// re-exported so callers can name every parameter and result without a
+// direct `shamir-query-types` dependency.
+pub use shamir_query_types::read::receipts::{
+    AccessGroup, AccessPrincipal, AccessPrincipals, AccessTreeNode, AccessTreeReceipt,
+    AlterRepoDurabilityReceipt, BindingDestination, BufferConfigOpKind, BufferConfigReceipt,
+    DescribeFunctionReceipt, DescribeFunctionState, DescribeFunctionTier, DescribeRepoReceipt,
+    FunctionDirectoryEntry, FunctionTierKind, FunctionTierMode, FunctionUpgradeState,
+    FunctionValidatorReceiptDto, ListDirectoryReceipt, ListPublicationsReceipt,
+    ListSubscriptionsReceipt, ListValidatorsReceipt, PublicationCatalogueRow, PublicationScope,
+    RepoDurability, RepoReceiptDto, RepoReplicationServe, RepoRetentionOverflow, RepoWalCommit,
+    SeedIdentityRow, SeedReceiptRow, SubscriptionCatalogueRow, UserDirectoryEntry,
+    ValidatorBindingRow, ValidatorDirectoryEntry,
+};
 pub use shamir_query_types::wire::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
+pub use shamir_query_types::write::DVal;
+pub use shamir_types::types::value::QueryValue;
 
 // Re-export the fluent query builder under `shamir_client::builder` so a
 // single `shamir-client` dependency gives callers both the transport and the

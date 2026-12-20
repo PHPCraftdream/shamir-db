@@ -86,3 +86,29 @@ impl Client {
         Ok((response, codec, grants))
     }
 }
+
+impl Client {
+    /// Build and send a single-op batch through the ordinary execute path,
+    /// returning the decoded response and the builder-assigned op slot the
+    /// typed reply must arrive under.
+    pub(crate) async fn execute_single_typed_op(
+        &self,
+        db: &str,
+        alias: &str,
+        op: shamir_query_types::batch::BatchOp,
+    ) -> Result<
+        (
+            shamir_query_types::batch::BatchResponse,
+            shamir_query_types::read::OpSlot,
+        ),
+        ClientError,
+    > {
+        let mut batch = shamir_query_builder::batch::Batch::new();
+        let slot = shamir_query_types::read::OpSlot(batch.op(alias, op).slot());
+        let batch = batch
+            .try_build()
+            .map_err(crate::error::client_batch_error)?;
+        let (response, _codec) = self.execute_with_codec(db, batch).await?;
+        Ok((response, slot))
+    }
+}
