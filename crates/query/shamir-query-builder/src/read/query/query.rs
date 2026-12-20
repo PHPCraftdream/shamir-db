@@ -10,13 +10,23 @@ use shamir_types::types::record_id::RecordId;
 
 use shamir_query_types::write::DVal;
 
-use crate::dict::{self, DictError, FieldResolver};
-use crate::filter::{self as f};
+use crate::dict::{self, FieldResolver};
 use crate::val::IntoFieldPath;
 
-use super::conds::{where_methods, Conds};
-use super::into_select_item::IntoSelectItem;
+use super::conds::{where_methods, Combine, Conds, LeafKind, LeafOp};
+use super::into_select_item::{IntoSelectItem, PendingSelectItem};
 use super::QueryBuildError;
+
+/// One pending ORDER BY item: retained in call order so `with_scope` may
+/// arrive after `order_by_asc` / `order_by_desc`.
+#[derive(Clone, Debug)]
+enum PendingOrderBy {
+    Ready(OrderByItem),
+    Text {
+        path: Vec<String>,
+        direction: OrderDirection,
+    },
+}
 
 /// Fluent builder for [`ReadQuery`].
 ///
@@ -30,13 +40,20 @@ use super::QueryBuildError;
 pub struct Query {
     from: TableRef,
     select: Select,
+    /// Unlowered projection set by [`Query::select`] (replaces any previous
+    /// select); lowered against the scope at build time.
+    pending_select: Option<Vec<PendingSelectItem>>,
     /// Local display labels, one per non-star select item (`None` = derive
     /// the default label: last path segment, `count`, `sum_<path>`, …).
     labels: Vec<Option<String>>,
     conds: Conds,
     group_by_fields: Vec<IdPath>,
+    /// Textual GROUP BY paths awaiting the dictionary scope.
+    pending_group_by: Vec<Vec<String>>,
     having: Option<Filter>,
     order_by_items: Vec<OrderByItem>,
+    /// ORDER BY items awaiting the dictionary scope.
+    pending_order_by: Vec<PendingOrderBy>,
     pagination: Pagination,
     count_total: bool,
     temporal: Temporal,
@@ -49,11 +66,14 @@ impl core::fmt::Debug for Query {
         f.debug_struct("Query")
             .field("from", &self.from)
             .field("select", &self.select)
+            .field("pending_select", &self.pending_select)
             .field("labels", &self.labels)
             .field("conds", &self.conds)
             .field("group_by_fields", &self.group_by_fields)
+            .field("pending_group_by", &self.pending_group_by)
             .field("having", &self.having)
             .field("order_by_items", &self.order_by_items)
+            .field("pending_order_by", &self.pending_order_by)
             .field("pagination", &self.pagination)
             .field("count_total", &self.count_total)
             .field("temporal", &self.temporal)
@@ -72,11 +92,14 @@ impl Query {
         Self {
             from: TableRef::new(table),
             select: Select::all(),
+            pending_select: None,
             labels: Vec::new(),
             conds: Conds::default(),
             group_by_fields: Vec::new(),
+            pending_group_by: Vec::new(),
             having: None,
             order_by_items: Vec::new(),
+            pending_order_by: Vec::new(),
             pagination: Pagination::None,
             count_total: false,
             temporal: Temporal::Latest,
@@ -99,8 +122,13 @@ impl Query {
     /// Explicit step by design: the client SDK obtains the dictionary via a
     /// dump/touch (BatchOps 60/61) and hands the resolved view here. Pure
     /// builders perform no network I/O.
+    ///
+    /// Keeps every clause already accumulated — textual clauses are lowered
+    /// against this scope at build time, so `where_eq`/`select`/`order_by`/
+    /// `group_by` produce the same query whether they are called before or
+    /// after `with_scope` (task #2387).
     pub fn with_scope(mut self, scope: Rc<dyn FieldResolver>) -> Self {
-        self.conds = Conds::with_scope(Rc::clone(&scope));
+        self.conds.scope = Rc::clone(&scope);
         self
     }
 
@@ -118,24 +146,16 @@ impl Query {
     /// query's scope), and pre-built `SelectItem`s pass through. Output
     /// slots are re-assigned to the declaration ordinal (FK1 row 6);
     /// duplicate derived display labels are refused.
+    ///
+    /// Textual items are lowered against the eventual scope at build time,
+    /// so `select` before [`Query::with_scope`] equals `select` after it.
     pub fn select(mut self, items: impl IntoIterator<Item = impl IntoSelectItem>) -> Self {
-        let mut out = Vec::new();
-        let mut labels = Vec::new();
-        let scope = self.conds.scope.clone();
-        for item in items {
-            match item.into_select_item(scope.as_ref()) {
-                Ok((select_item, label)) => {
-                    out.push(select_item);
-                    labels.push(label);
-                }
-                Err(e) => self.conds.record(e),
-            }
-        }
-        self.select = Select {
-            items: assign_ordinals(out),
-            distinct: self.select.distinct,
-        };
-        self.labels = labels;
+        self.pending_select = Some(
+            items
+                .into_iter()
+                .map(IntoSelectItem::into_select_item)
+                .collect(),
+        );
         self
     }
 
@@ -147,47 +167,18 @@ impl Query {
 
     // ── WHERE (delegated to embedded Conds) ─────────────────────
 
-    fn dict_scope(&self) -> &dyn FieldResolver {
-        self.conds.scope.as_ref()
-    }
-
-    fn fresh(&self) -> Conds {
-        self.conds.fresh()
-    }
-
-    fn record(&mut self, error: DictError) {
-        self.conds.record(error);
-    }
-
-    fn push_dict(mut self, result: Result<Filter, DictError>) -> Self {
-        match result {
-            Ok(filter) => self.and_filter(filter),
-            Err(e) => {
-                self.record(e);
-                self
-            }
-        }
-    }
-
-    fn push_or_dict(mut self, result: Result<Filter, DictError>) -> Self {
-        match result {
-            Ok(filter) => self.or_filter(filter),
-            Err(e) => {
-                self.record(e);
-                self
-            }
-        }
-    }
-
-    /// Internal: AND-combine a filter.
-    fn and_filter(mut self, new: Filter) -> Self {
-        self.conds = self.conds.and_filter(new);
+    fn push_leaf(mut self, leaf: LeafOp, combine: Combine) -> Self {
+        self.conds = self.conds.push_leaf(leaf, combine);
         self
     }
 
-    /// Internal: OR-combine a filter.
-    fn or_filter(mut self, new: Filter) -> Self {
-        self.conds = self.conds.or_filter(new);
+    fn push_ready(mut self, filter: Filter, combine: Combine) -> Self {
+        self.conds = self.conds.push_ready(filter, combine);
+        self
+    }
+
+    fn push_group(mut self, builder: impl FnOnce(Conds) -> Conds, combine: Combine) -> Self {
+        self.conds = self.conds.push_group(builder, combine);
         self
     }
 
@@ -196,11 +187,11 @@ impl Query {
     // ── GROUP BY / HAVING ───────────────────────────────────────
 
     /// Append one field to the GROUP BY clause.
+    ///
+    /// The textual path is lowered at build time, so `group_by` before
+    /// [`Query::with_scope`] equals `group_by` after it.
     pub fn group_by(mut self, field: impl IntoFieldPath) -> Self {
-        match dict::id_path(self.conds.scope.as_ref(), field) {
-            Ok(path) => self.group_by_fields.push(path),
-            Err(e) => self.conds.record(e),
-        }
+        self.pending_group_by.push(field.into_field_path());
         self
     }
 
@@ -222,36 +213,32 @@ impl Query {
     // ── ORDER BY ────────────────────────────────────────────────
 
     /// Append an ascending order-by item.
-    pub fn order_by_asc(self, field: impl IntoFieldPath) -> Self {
-        let target = dict::field_target(self.conds.scope.as_ref(), field);
-        self.push_order(target, OrderDirection::Asc)
+    ///
+    /// The textual path is lowered at build time, so `order_by_asc` before
+    /// [`Query::with_scope`] equals `order_by_asc` after it.
+    pub fn order_by_asc(mut self, field: impl IntoFieldPath) -> Self {
+        self.pending_order_by.push(PendingOrderBy::Text {
+            path: field.into_field_path(),
+            direction: OrderDirection::Asc,
+        });
+        self
     }
 
     /// Append a descending order-by item.
-    pub fn order_by_desc(self, field: impl IntoFieldPath) -> Self {
-        let target = dict::field_target(self.conds.scope.as_ref(), field);
-        self.push_order(target, OrderDirection::Desc)
-    }
-
-    fn push_order(
-        mut self,
-        field: Result<FieldTarget, DictError>,
-        direction: OrderDirection,
-    ) -> Self {
-        match field {
-            Ok(field) => self.order_by_items.push(OrderByItem {
-                field,
-                direction,
-                nulls: None,
-            }),
-            Err(e) => self.conds.record(e),
-        }
+    ///
+    /// The textual path is lowered at build time, so `order_by_desc` before
+    /// [`Query::with_scope`] equals `order_by_desc` after it.
+    pub fn order_by_desc(mut self, field: impl IntoFieldPath) -> Self {
+        self.pending_order_by.push(PendingOrderBy::Text {
+            path: field.into_field_path(),
+            direction: OrderDirection::Desc,
+        });
         self
     }
 
     /// Append a fully-specified order-by item (for nulls ordering etc.).
     pub fn order_by(mut self, item: OrderByItem) -> Self {
-        self.order_by_items.push(item);
+        self.pending_order_by.push(PendingOrderBy::Ready(item));
         self
     }
 
@@ -414,6 +401,69 @@ impl Query {
 
     // ── terminal ────────────────────────────────────────────────
 
+    /// Lower every pending textual clause against the bound scope (or the
+    /// empty default scope when [`Query::with_scope`] was never called,
+    /// which refuses every spelling).
+    fn resolve_pending(&mut self) {
+        let scope = Rc::clone(&self.conds.scope);
+        let scope_ref = scope.as_ref();
+
+        if let Some(items) = self.pending_select.take() {
+            let mut out = Vec::new();
+            let mut labels = Vec::new();
+            for item in items {
+                match item {
+                    PendingSelectItem::Ready(item) => {
+                        out.push(*item);
+                        labels.push(None);
+                    }
+                    PendingSelectItem::Text { path, label } => {
+                        match dict::field_target(scope_ref, path) {
+                            Ok(path) => {
+                                out.push(SelectItem::Field {
+                                    path,
+                                    alias: OutputSlot(0),
+                                });
+                                labels.push(Some(label));
+                            }
+                            Err(e) => self.conds.record(e),
+                        }
+                    }
+                }
+            }
+            self.select = Select {
+                items: assign_ordinals(out),
+                distinct: self.select.distinct,
+            };
+            self.labels = labels;
+        }
+
+        for path in std::mem::take(&mut self.pending_group_by) {
+            match dict::id_path(scope_ref, path) {
+                Ok(id) => self.group_by_fields.push(id),
+                Err(e) => self.conds.record(e),
+            }
+        }
+
+        for item in std::mem::take(&mut self.pending_order_by) {
+            match item {
+                PendingOrderBy::Ready(item) => self.order_by_items.push(item),
+                PendingOrderBy::Text { path, direction } => {
+                    match dict::field_target(scope_ref, path) {
+                        Ok(field) => self.order_by_items.push(OrderByItem {
+                            field,
+                            direction,
+                            nulls: None,
+                        }),
+                        Err(e) => self.conds.record(e),
+                    }
+                }
+            }
+        }
+
+        self.conds.resolve();
+    }
+
     /// Consume the builder, run the client-side validation pass, and produce
     /// the wire-ready [`ReadQuery`].
     ///
@@ -423,7 +473,8 @@ impl Query {
     ///   lowering retried once; builders never mint an ID;
     /// - [`QueryBuildError::HavingWithoutGroupBy`];
     /// - [`QueryBuildError::InvalidPage`] / [`QueryBuildError::InvalidPageSize`].
-    pub fn build(self) -> Result<ReadQuery, QueryBuildError> {
+    pub fn build(mut self) -> Result<ReadQuery, QueryBuildError> {
+        self.resolve_pending();
         if let Some(e) = &self.conds.error {
             return Err(QueryBuildError::Dictionary(e.clone()));
         }
