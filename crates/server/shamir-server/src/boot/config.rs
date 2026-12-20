@@ -206,6 +206,7 @@ fn default_audit_retention_days() -> u32 {
 
 /// Connection-level security limits — apply to every listener.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SecurityConfig {
     /// Slow-loris defence: max wall-clock time to wait for the client's
     /// `auth_init` after the TLS handshake completes. Real clients send
@@ -331,6 +332,7 @@ pub struct KdfConfig {
 
 /// One listener (TCP, WebSocket, or local IPC) the server should expose.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ListenerConfig {
     /// Wire protocol: native TCP, WebSocket, or local IPC.
     pub kind: ListenerKind,
