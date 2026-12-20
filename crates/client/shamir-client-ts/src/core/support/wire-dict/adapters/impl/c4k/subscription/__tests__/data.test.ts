@@ -142,13 +142,47 @@ describe('inner SubscriptionData union', () => {
     expect(encodeSubscriptionData(data)).toEqual(full);
   });
 
-  it('reactive failure decodes the numeric WireFault code (data_tests.rs)', () => {
+  it('reactive failure decodes the numeric WireFault frame (data_tests.rs)', () => {
     const err = decodeSubscriptionData(vectorBytes('subdata-reactive-error'));
     expect(err.variant).toBe('reactive-error');
     if (err.variant !== 'reactive-error') return;
     // {3: {0: {0: 10}}} — WireFault(Internal), code only, no prose member.
-    expect(err.error).toBe(10);
+    expect(err.error).toEqual({ code: 10 });
     expect(encodeSubscriptionData(err)).toEqual(vectorBytes('subdata-reactive-error'));
+  });
+
+  it('reactive failure accepts the full optional-member frame (wire_fault.rs 486-545)', () => {
+    // {3: {0: {0: 10, 2: 5}}} — WireFault(Internal) with repo scope 5;
+    // the Rust decoder accepts optional members 2..=10, so the widened
+    // acceptance set must match (valid per `WireFault::validate`).
+    const bytes = hex('8103810082000a0205');
+    const err = decodeSubscriptionData(bytes);
+    expect(err.variant).toBe('reactive-error');
+    if (err.variant !== 'reactive-error') return;
+    expect(err.error).toEqual({ code: 10, repo: 5n });
+    expect(encodeSubscriptionData(err)).toEqual(bytes);
+  });
+
+  it('reactive WireFault validate refusals match Rust (wire_fault.rs 303-324, 411-437)', () => {
+    // `fault path requires repo scope` (wire_fault.rs 420-422).
+    expect(() => decodeSubscriptionData(hex('8103810082000a039101'))).toThrow();
+    // `ambiguous output requires op trace and column` (wire_fault.rs 423-427).
+    expect(() => decodeSubscriptionData(hex('8103810081000d'))).toThrow();
+    // `op trace and column are only valid for ambiguous output` (wire_fault.rs 428-432).
+    expect(() => decodeSubscriptionData(hex('8103810082000a049101'))).toThrow();
+    // `field path must not be empty` (field_path.rs 120-121 via wire_fault.rs 516).
+    expect(() => decodeSubscriptionData(hex('8103810083000a02010390'))).toThrow();
+    // `field id must be nonzero` (field_path.rs 65 via wire_fault.rs 516).
+    expect(() => decodeSubscriptionData(hex('8103810083000a0201039100'))).toThrow();
+    // `too many leaf WireFaults` (wire_fault.rs 346/369; MAX_LEAF_FAULTS = 32 at 195):
+    // {3: {0: {0: 10, 10: [33 × {0: 10}]}}} built programmatically.
+    const faultBytes = hex('82000a0adc0021');
+    const leaf = hex('81000a');
+    const leaves = new Uint8Array(faultBytes.length + 33 * leaf.length);
+    leaves.set(faultBytes, 0);
+    for (let i = 0; i < 33; i += 1) leaves.set(leaf, faultBytes.length + i * leaf.length);
+    const bin = new Uint8Array([...hex('81038100'), ...leaves]);
+    expect(() => decodeSubscriptionData(bin)).toThrow();
   });
 
   it('two_layer_event: the outer bin payload decodes as the union root', () => {

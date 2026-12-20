@@ -144,17 +144,66 @@ const C4M_ADAPTER_CONTROL_ACCEPTS: ReadonlyArray<{ name: string; type: string }>
 const C4M_ADAPTER_CONTROL_NAMES = new Set(C4M_ADAPTER_CONTROL_ACCEPTS.map((row) => row.name));
 
 /**
- * The wn8 merge: the three typed reply vectors (reply ids 5/6/7) ride the
- * QueryRecord adapter's typed reply readers and are exercised through the
- * adapter control of `vectors.test` — NOT through this standalone table.
- * Explicit and count-checked exactly like the C4m inventory above.
+ * The family-`QueryRecord` accepts ALL ride the QueryRecord adapter control
+ * (`readSliceValue` routes the type to `QUERY_RECORD_ADAPTER`), never through
+ * this standalone table: the numeric-fk merge added the ten numeric row
+ * accepts (tags 22/23/24), the wn8 merge the three typed reply rows (reply
+ * ids 5/6/7) and the fkts31 merge the status-error row. Explicit and
+ * count-checked exactly like the C4m inventory above.
  */
 const QUERY_RECORD_ADAPTER_CONTROL_ACCEPTS: ReadonlyArray<{ name: string; type: string }> = [
+  { name: 'queryrecord-full-map-absent-id', type: 'QueryRecord' },
+  { name: 'queryrecord-full-map-present-id', type: 'QueryRecord' },
+  { name: 'queryrecord-projection-absent-slot', type: 'QueryRecord' },
+  { name: 'queryrecord-projection-present-nil', type: 'QueryRecord' },
+  { name: 'queryrecord-projection-present-id', type: 'QueryRecord' },
+  { name: 'queryrecord-projection-nested-reflective-key', type: 'QueryRecord' },
+  { name: 'queryrecord-result-scalar-absent-id', type: 'QueryRecord' },
+  { name: 'queryrecord-result-scalar-present-id', type: 'QueryRecord' },
+  { name: 'queryrecord-result-nested-reflective-key', type: 'QueryRecord' },
+  { name: 'queryrecord-result-binary-scalar', type: 'QueryRecord' },
   { name: 'queryrecord-typed-apply-result', type: 'QueryRecord' },
   { name: 'queryrecord-typed-plan-result', type: 'QueryRecord' },
   { name: 'queryrecord-typed-status-result', type: 'QueryRecord' },
+  { name: 'typed-reply-status-error', type: 'QueryRecord' },
 ];
 const QUERY_RECORD_ADAPTER_CONTROL_NAMES = new Set(QUERY_RECORD_ADAPTER_CONTROL_ACCEPTS.map((row) => row.name));
+
+/**
+ * The numeric-fk merge retired the bare QueryRecord row forms: the shared
+ * JSON classifies the nine `queryrecord-direct-*` / `inserted-*` / `bin-*`
+ * rows as `reject` rows (`query_record.rs` wire mode refuses every bare
+ * Direct/Inserted/IdBytes form), while this standalone table still carries
+ * them as accept rows pending its own lane update. The adapter refusal is
+ * the Rust oracle, so the rows are driven as REFUSALS below, never as
+ * accepts.
+ */
+const RETIRED_QUERY_RECORD_TABLE_ROWS: ReadonlyArray<{ name: string; type: string }> = [
+  { name: 'queryrecord-direct-int-seven', type: 'QueryRecord' },
+  { name: 'queryrecord-direct-null', type: 'QueryRecord' },
+  { name: 'queryrecord-direct-str-x', type: 'QueryRecord' },
+  { name: 'queryrecord-direct-f64-two', type: 'QueryRecord' },
+  { name: 'queryrecord-direct-list-null', type: 'QueryRecord' },
+  { name: 'queryrecord-direct-map-a-one', type: 'QueryRecord' },
+  { name: 'queryrecord-inserted-map-b-seven', type: 'QueryRecord' },
+  { name: 'queryrecord-inserted-id-map-b-seven', type: 'QueryRecord' },
+  { name: 'queryrecord-bin-idbytes', type: 'QueryRecord' },
+];
+
+/**
+ * The shared JSON still classifies `queryresult-rows` / `queryresult-full`
+ * as accepts, but their `records` frames carry the retired BARE Direct rows
+ * (`92 07 a1 78`): the authoritative Rust decoder refuses the whole frame
+ * (`query_result_tests.rs` ROWS_NAMED — "the numeric decoder must refuse the
+ * whole frame, not unwrap the rows"; canonical rows travel as §14 tag
+ * envelopes `81 18 81 00 ...`). The two JSON rows disagree with the Rust
+ * decoder and are reported to the query-types owners; the slice codec must
+ * refuse them, so they are driven as refusals below, never as accepts.
+ */
+const STALE_QUERY_RESULT_BARE_ROW_ROWS: ReadonlyArray<{ name: string; type: string }> = [
+  { name: 'queryresult-rows', type: 'QueryResult' },
+  { name: 'queryresult-full', type: 'QueryResult' },
+];
 
 /**
  * The session-envelope merge: the four positional session-envelope vectors
@@ -294,7 +343,13 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
 
   it('every nested accept vector reads to its EXACT named form and re-encodes byte for byte', () => {
     const failures: string[] = [];
+    const retiredOrStaleRows = new Set([...RETIRED_QUERY_RECORD_TABLE_ROWS, ...STALE_QUERY_RESULT_BARE_ROW_ROWS].map((row) => row.name));
     for (const row of NESTED_ACCEPT_VECTORS) {
+      if (retiredOrStaleRows.has(row.name)) {
+        // The retired bare QueryRecord rows and the stale bare-records
+        // QueryResult rows are refusal-pinned by the dedicated test below.
+        continue;
+      }
       const vector = vectors.find((candidate) => candidate.name === row.name && candidate.kind === 'accept');
       if (vector === undefined) {
         failures.push(`missing accept vector "${row.name}"`);
@@ -324,8 +379,12 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
       ...new Set(NESTED_ACCEPT_VECTORS.map((row) => row.name)),
     ].sort());
     expect(acceptVectorNames).toContain('select-all');
-    expect(acceptVectorNames).toContain('queryrecord-direct-f64-two');
-    expect(acceptVectorNames).toContain('queryrecord-inserted-map-b-seven');
+    // The retired bare rows are shared-JSON rejects since the numeric-fk
+    // merge; their adapter refusals are pinned by the dedicated test below.
+    for (const row of RETIRED_QUERY_RECORD_TABLE_ROWS) {
+      const jsonRow = vectors.find((candidate) => candidate.name === row.name);
+      expect(jsonRow?.kind, row.name).toBe('reject');
+    }
     expect(acceptVectorNames).toContain('temporal-latest');
     expect(acceptVectorNames).toContain('at-timestamp-zero');
     // The exact EXCLUDED shared-vector inventory (no silent filter
@@ -395,13 +454,10 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     // The Filter/FilterValue rows are component-adapter-owned (vectors.test
     // adapter control); the ReadQuery/Temporal/QueryResult rows are read-family;
     // the C4m batch-family rows ride the adapter control too.
-    // The Rust oracle (branch `wire-dict-4-oracle-c4k2b`, f1ec38025) pins
-    // `QueryRecord::Inserted -> InsertedRecord::serialize` as a mapping only,
-    // and the `Inserted(Some(_id))` member payload is now pinned by the
-    // shared vector `queryrecord-inserted-id-map-b-seven` (its sorted
-    // {"_id": "1111111111111111", "b": 7} literal, folding to a
-    // Direct(QueryValue map) named form on decode), so it is no longer
-    // unpinned. Remaining unpinned forms, named exactly:
+    // The numeric-fk merge retired the bare row forms: the shared vector
+    // `queryrecord-inserted-id-map-b-seven` is now a `reject` row (wire mode
+    // refuses every bare Inserted form), driven as an adapter refusal by the
+    // dedicated test above. Remaining unpinned forms, named exactly:
     expect([
       'QueryRecord::Direct(Big)', 'QueryRecord::Direct(Dec)', 'QueryRecord::Direct(Set)',
       'Temporal::History',
@@ -428,6 +484,24 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     // Round C4k contributes 19 standalone additions to 281: four FieldRuleDto
     // plus 15 Select/Temporal/At/QueryRecord forms. The read/QueryResult/DDL
     // remainder contributes 12 more, yielding a lower bound of 312 standalones.
+  });
+
+  it('the retired bare QueryRecord rows and the stale bare-records QueryResult rows are refused with the decode class', () => {
+    // Rust oracles: query_record.rs wire mode refuses every bare
+    // Direct/Inserted/IdBytes form; query_result_tests.rs ROWS_NAMED pins the
+    // whole-frame refusal of bare `[7, "x"]` records ("the numeric decoder
+    // must refuse the whole frame, not unwrap the rows").
+    for (const row of [...RETIRED_QUERY_RECORD_TABLE_ROWS, ...STALE_QUERY_RESULT_BARE_ROW_ROWS]) {
+      const vector = vectors.find((candidate) => candidate.name === row.name);
+      expect(vector, row.name).toBeDefined();
+      try {
+        readSliceValue(new StrictReader(bytesOfHex(vector!.hex)), row.type, DEPTH);
+        expect.unreachable(`${row.name} must be refused`);
+      } catch (err) {
+        expect(err, row.name).toBeInstanceOf(WireStrictError);
+        expect((err as WireStrictError).kind, row.name).toBe('decode');
+      }
+    }
   });
 
   it('the standalone ForeignKeyDto rejects fail with the decode class through the slice codec', () => {
@@ -576,7 +650,17 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
           || candidate.family === 'replication'
           || (candidate.family === 'read' && !EXCLUDED_STANDALONE_NAMES.has(candidate.name))),
     );
-    expect(standalone.map((candidate) => candidate.name).sort()).toEqual([...tableNames].sort());
+    // The table's nine retired bare QueryRecord rows are shared-JSON rejects
+    // since the numeric-fk merge, so the standalone set equals the table
+    // MINUS that named inventory, and the difference is EXACTLY it (no
+    // silent exclusion). The stale bare-records QueryResult rows remain
+    // JSON accepts (reported to the query-types owners) and stay in both
+    // sets.
+    const retiredTableNames = new Set(RETIRED_QUERY_RECORD_TABLE_ROWS.map((row) => row.name));
+    expect(standalone.map((candidate) => candidate.name).sort())
+      .toEqual([...tableNames].filter((name) => !retiredTableNames.has(name)).sort());
+    expect([...tableNames].filter((name) => retiredTableNames.has(name)).sort())
+      .toEqual([...retiredTableNames].sort());
     // Every table row names a type the generated tables own (the dispatch
     // precondition of the Rust table arm).
     for (const row of NESTED_ACCEPT_VECTORS) {

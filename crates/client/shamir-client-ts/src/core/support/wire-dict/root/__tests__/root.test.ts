@@ -99,12 +99,32 @@ const UNIT_COUNTS: Readonly<Record<string, number>> = {
   DbResponse: Object.values(RESPONSE_TABLE).filter((entry) => entry.unit).length,
 };
 
+/**
+ * The RETIRED bare-row root accept rows: `record-root` carries the retired
+ * bare Direct row `07` as the whole `record` payload (hex `811b810007`).
+ * The authoritative Rust decoder refuses it — `DbResponse::Record` carries a
+ * wire-mode `QueryRecord` (`db_message.rs` 830-833) and the wire-mode
+ * visitor refuses bare scalars (`query_record.rs`: `scalar is not a numeric
+ * row record`); the canonical §14 envelope for the same row would be
+ * `81 1b 81 18 81 00 07`. The shared JSON row still says `accept` and is
+ * reported to the query-types owners, so the round-trip loop skips it and
+ * the dedicated pin below asserts the refusal instead.
+ */
+const RETIRED_BARE_ROW_ROOT_ACCEPTS: ReadonlyArray<{ readonly name: string; readonly hex: string }> = [
+  { name: 'record-root', hex: '811b810007' },
+];
+
 describe('root codec slice: accept vectors', () => {
   it('every root accept vector inside the slice round-trips byte for byte', () => {
     const failures: string[] = [];
     let tested = 0;
     for (const vector of rootAccepts) {
       if (!inSlice(vector.type, vector.variant)) {
+        continue;
+      }
+      if (RETIRED_BARE_ROW_ROOT_ACCEPTS.some((retired) => retired.name === vector.name)) {
+        // The retired bare-row accept is refused by the numeric wire; the
+        // dedicated pin below asserts the refusal (named, never silent).
         continue;
       }
       tested += 1;
@@ -142,7 +162,22 @@ describe('root codec slice: accept vectors', () => {
     // in-slice accept; every variant-carrying root accept vector is now
     // inside the slice (the single no-variant vector is routed through the
     // strict round-trip assertion in the outside-list test below).
-    expect(tested).toBe(59);
+    // 59 - 1: the retired bare-row record-root accept is refusal-pinned below.
+    expect(tested).toBe(58);
+  });
+
+  it('the retired bare-row record accept is refused with the decode class (numeric rows only)', () => {
+    // Rust oracle: db_message.rs `Record { record: QueryRecord }` decodes its
+    // member in wire mode, where bare scalars are refused
+    // (query_record.rs `scalar is not a numeric row record`). The canonical
+    // §14 envelope for the same logical row is `81 1b 81 18 81 00 07`.
+    for (const retired of RETIRED_BARE_ROW_ROOT_ACCEPTS) {
+      const vector = vectorByName(retired.name);
+      expect(vector.hex, retired.name).toBe(retired.hex);
+      expect(() => decodeDbResponse(bytesOfHex(vector.hex)), retired.name).toThrowError(
+        expect.objectContaining({ kind: 'decode', message: 'QueryRecord: scalar is not a numeric row record' }),
+      );
+    }
   });
 
   it('the nil form decodes like the bare form and encodes to the BARE bytes', () => {

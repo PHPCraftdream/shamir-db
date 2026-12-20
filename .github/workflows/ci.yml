@@ -1588,7 +1588,7 @@ jobs:
       # `--backtest` proves two independent oracles over the same 30
       # first-parent commits: production crates from path classes, and the
       # flags demanded by the declared non-Cargo edges (dictionary, generated
-      # tables, projections, envelope/login and subscription producers,
+      # tables, projections, envelope and subscription producers,
       # refusal fixtures). An edge that stops selecting its live reader now
       # fails here instead of silently vanishing from a pull request.
       - name: matrix consistency and production coverage

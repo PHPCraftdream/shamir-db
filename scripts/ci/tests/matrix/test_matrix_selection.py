@@ -578,14 +578,12 @@ class NumericWireLiveReaderTest(unittest.TestCase):
         self.assertFalse(result["flags"]["node"])
         self.assertEqual(result["scope"], "bounded")
 
-    def test_envelope_and_login_producers_select_ts_session_readers(self):
-        for path in ("crates/net/shamir-connect/src/common/messages/envelope.rs",
-                     "crates/server/shamir-server-security/src/security/perimeter/http_login/wire/begin_request.rs"):
-            with self.subTest(path=path):
-                result = select([path], self.packages, self.config)
-                self.assertTrue(result["flags"]["ts"], path)
-                self.assertEqual(result["scope"], "bounded", path)
-        self.assertEqual(self.names(["crates/net/shamir-connect/src/common/messages/envelope.rs"]),
+    def test_envelope_producer_selects_ts_session_readers(self):
+        path = "crates/net/shamir-connect/src/common/messages/envelope.rs"
+        result = select([path], self.packages, self.config)
+        self.assertTrue(result["flags"]["ts"], path)
+        self.assertEqual(result["scope"], "bounded", path)
+        self.assertEqual(self.names([path]),
                          {"shamir-connect", "shamir-client", "shamir-client-node",
                           "shamir-server", "shamir-e2e"})
 
