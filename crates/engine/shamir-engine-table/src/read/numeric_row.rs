@@ -311,12 +311,15 @@ pub(crate) fn records_from_qvs(
     interner: &Interner,
     ctx: &FilterContext<'_>,
 ) -> DbResult<Vec<QueryRecord>> {
-    let aligned = ids.len() == qvs.len()
-        && group_by.is_none()
-        && !select.distinct
-        && !shamir_engine_query::query::read::exec::has_aggregates(select);
+    let has_agg = shamir_engine_query::query::read::exec::has_aggregates(select);
+    let aligned = ids.len() == qvs.len() && group_by.is_none() && !select.distinct && !has_agg;
     let RowContract::Numeric(_) = contract else {
-        if !aligned {
+        // §6/§14: a collapsed DISTINCT or aggregate projection is still
+        // output-slot keyed (its row has no single record id). Preserve the
+        // legacy name-keyed `Direct` shape for SELECT *, non-map rows, and
+        // un-collapsed rows whose producer supplied no 1:1 id slice.
+        let collapsed_slot_row = select.distinct || (has_agg && group_by.is_none());
+        if !aligned && !collapsed_slot_row {
             return Ok(qvs.into_iter().map(QueryRecord::Direct).collect());
         }
         let keys = numeric_row_keys(select, group_by, interner, ctx)?;
@@ -327,7 +330,10 @@ pub(crate) fn records_from_qvs(
             .iter()
             .enumerate()
             .map(|(index, qv)| match qv {
-                QueryValue::Map(_) => numeric_qv_row(qv, &keys, Some(ids[index]), ctx),
+                QueryValue::Map(_) => {
+                    let id = if aligned { Some(ids[index]) } else { None };
+                    numeric_qv_row(qv, &keys, id, ctx)
+                }
                 _ => Ok(QueryRecord::Direct(qv.clone())),
             })
             .collect();

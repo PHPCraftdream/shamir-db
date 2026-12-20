@@ -1,7 +1,8 @@
 //! Extracted from `write_value_resolution_tests.rs`: `$fn` marker
-//! resolution (including `$ref` pass-through and sibling coexistence) and
-//! `$cond` branch resolution inside write values. Imports and shared
-//! helpers (`table_scope`) come from the parent module via `use super::*;`.
+//! resolution (plus the fail-closed refusal of a same-row `$ref` inside an
+//! INSERT template) and `$cond` branch resolution inside write values.
+//! Imports and shared helpers (`table_scope`) come from the parent module
+//! via `use super::*;`.
 //!
 //! FK1 typing: `resolve_write_value` takes TYPED `DVal` operands
 //! (`DVal::Map` keyed by `FieldId`, `DVal::Executable(FilterValue)`), so the
@@ -14,6 +15,7 @@
 use super::*;
 
 use crate::query::batch::tests::executor::common::default_repo_scope;
+use shamir_query_types::batch::BatchError;
 use shamir_query_types::filter::{FilterExpr, FilterExprOp};
 use shamir_query_types::read::{FieldTarget, IdPath};
 
@@ -114,15 +116,16 @@ fn resolve_write_value_still_resolves_fn_call_without_field_ref() {
     );
 }
 
-/// Integration/end-to-end: a single INSERT row carries BOTH a `$fn`+`$ref`
-/// field (must be left for the table layer's `resolve_computed_record`) AND
-/// a genuine `$query` field (must be resolved by `resolve_write_value` as
-/// #641 already does) — both must end up correct after the full insert
-/// pipeline. This is the exact regression shape from `functions_e2e.rs`'s
-/// `seed_users`, plus a `$query` sibling to prove the two resolution paths
-/// coexist correctly in the same row.
+/// Integration/end-to-end: a `$ref` nested in a `$fn` inside an INSERT
+/// template cannot be resolved at the batch layer (`resolve_insert_dval` in
+/// param_subst.rs — no per-row record exists at batch resolution time), so it
+/// is refused fail-closed with the typed insert-operand error before anything
+/// is staged. The table layer separately resolves `$fn` against the row's
+/// literal sibling fields (`resolve_computed_dval` in write_helpers.rs) but a
+/// `$ref` operand is never resolved there. A sibling `$query` marker in the
+/// same row does not rescue it, and nothing is staged.
 #[tokio::test]
-async fn insert_row_with_fn_ref_and_query_ref_siblings_both_resolve_correctly() {
+async fn insert_row_with_fn_ref_and_query_ref_siblings_is_refused_before_staging() {
     let resolver = setup_resolver().await;
     let wire_scope = default_repo_scope(&resolver.db).await;
     let users_scope = table_scope(&resolver, "users", &["name"]).await;
@@ -152,69 +155,74 @@ async fn insert_row_with_fn_ref_and_query_ref_siblings_both_resolve_correctly() 
             Query::from("users").with_scope(Rc::clone(&users_scope)),
         )
         .unwrap();
-    let make_row = b
-        .try_insert(
-            "make_row",
-            write::insert("orders").row(
-                doc()
-                    .set("email", "J@X.COM")
-                    .unwrap()
-                    // Table-layer computed value: $fn+$ref against the SAME row's
-                    // sibling "email" field — must be left untouched here and
-                    // resolved by write_helpers::resolve_computed_record instead.
-                    .set(
-                        "email_norm",
-                        func(
-                            "strings/lower",
-                            [col(&orders_scope, "email").expect("field must resolve")],
-                        ),
-                    )
-                    .unwrap()
-                    // Batch-level resolution: a genuine $query ref to another
-                    // query's result in this same batch — must be resolved HERE
-                    // by resolve_write_value, exactly as #641 already does.
-                    .set(
-                        "owner",
-                        users
-                            .first()
-                            .field(&users_scope, [NavStepInput::Key("name".to_string())])
-                            .unwrap(),
-                    )
-                    .unwrap(),
-            ),
-            &orders_scope,
-        )
-        .unwrap();
-    let check = b
-        .try_query(
-            "check",
-            Query::from("orders").with_scope(Rc::clone(&orders_scope)),
-        )
-        .unwrap();
-    b.after(&check, &make_row);
+    b.try_insert(
+        "make_row",
+        write::insert("orders").row(
+            doc()
+                .set("email", "J@X.COM")
+                .unwrap()
+                // Same-row computed value: `$ref(email)` inside `$fn` has
+                // no per-row record at batch resolution time and is refused
+                // fail-closed by the batch layer (`resolve_insert_dval`).
+                .set(
+                    "email_norm",
+                    func(
+                        "strings/lower",
+                        [col(&orders_scope, "email").expect("field must resolve")],
+                    ),
+                )
+                .unwrap()
+                // Genuine batch `$query` reference; must not make the
+                // refused insert template succeed.
+                .set(
+                    "owner",
+                    users
+                        .first()
+                        .field(&users_scope, [NavStepInput::Key("name".to_string())])
+                        .unwrap(),
+                )
+                .unwrap(),
+        ),
+        &orders_scope,
+    )
+    .unwrap();
     let req = {
         b.scopes([wire_scope.clone()]);
         b.build()
     };
 
-    let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
+    let err = execute_batch(&req, &resolver, None, None, Actor::System, "test")
+        .await
+        .expect_err("a same-row $fn($ref) insert template must be refused before staging");
+    let message = match err {
+        BatchError::QueryError { message, .. } => message,
+        other => panic!("expected BatchError::QueryError, got {other:?}"),
+    };
+    assert!(
+        message.contains("insert record operand") && message.contains("failed to resolve"),
+        "expected the typed unresolvable insert-operand refusal, got: {message}"
+    );
+
+    // Fail-closed: nothing may have been staged for `orders`.
+    let mut verify = Batch::new();
+    verify.id(3);
+    let verify_check = verify
+        .try_query(
+            "check",
+            Query::from("orders").with_scope(Rc::clone(&orders_scope)),
+        )
+        .unwrap();
+    let verify_req = {
+        verify.scopes([wire_scope.clone()]);
+        verify.build()
+    };
+    let verify_resp = execute_batch(&verify_req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
-
-    let rows = &resp.results[&OpSlot(check.slot())].records;
-    assert_eq!(rows.len(), 1);
-    assert_eq!(
-        direct_row_str(&rows[0], &resolver, "orders", "email_norm").await,
-        Some("j@x.com".to_owned()),
-        "the $fn+$ref field must be resolved by the table layer against the \
-         row's own literal 'email' field"
-    );
-    assert_eq!(
-        direct_row_str(&rows[0], &resolver, "orders", "owner").await,
-        Some("Judy".to_owned()),
-        "the sibling $query field must still resolve at the batch level, \
-         proving the $ref pass-through fix doesn't break #641's own \
-         resolution path when both marker kinds appear in the same row"
+    let rows = &verify_resp.results[&OpSlot(verify_check.slot())].records;
+    assert!(
+        rows.is_empty(),
+        "the refused insert must stage no orders row, got {rows:?}"
     );
 }
 

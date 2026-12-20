@@ -11,6 +11,7 @@ use shamir_query_builder::Query;
 use shamir_query_types::batch::{BatchLimits, BatchRequest, BatchResponse, LimitKind};
 use shamir_query_types::read::query_result::QueryResultValue;
 use shamir_query_types::read::{FieldId, OpSlot, ScopeTable};
+use shamir_query_types::write::DVal;
 use shamir_storage::error::DbResult;
 use shamir_types::access::Actor;
 use shamir_types::types::common::new_map;
@@ -51,34 +52,17 @@ async fn pad_field_id(resolver: &Resolver) -> FieldId {
     id
 }
 
-/// Decode the `pad` string cell of one stored row, addressed by the
-/// fixture's `FieldId`. The read arm returns raw id-keyed storage msgpack
-/// (`QueryRecord::IdBytes`, §14 fixed ID encoding); the map keys are BIN
-/// field keys whose byte width is the interner's minimal little-endian
-/// width, so the lookup zero-pads instead of assuming one key length.
+/// Decode the `pad` string cell of one in-process row, addressed by the
+/// fixture's `FieldId`. The numeric read arm emits ID-native
+/// [`QueryRecord::Full`] rows (design §14: tag-22 payload = a `FieldId`-keyed
+/// `DVal` map plus the record id), so the cell is looked up by its published
+/// `FieldId` rather than by decoding a raw storage map.
 fn pad_cell(record: &QueryRecord, id: FieldId) -> String {
-    let QueryRecord::IdBytes(bytes) = record else {
-        panic!("expected id-keyed IdBytes record, got {record:?}");
+    let QueryRecord::Full(DVal::Map(fields), _) = record else {
+        panic!("expected ID-keyed Full row, got {record:?}");
     };
-    let row = rmpv::decode::read_value(&mut std::io::Cursor::new(bytes.as_slice()))
-        .expect("stored row must be valid msgpack");
-    let rmpv::Value::Map(entries) = row else {
-        panic!("stored row must be an id-keyed msgpack map");
-    };
-    let keyed = entries.iter().find(|(key, _)| {
-        matches!(key, rmpv::Value::Binary(bytes) if {
-            bytes.len() <= 8 && {
-                let mut le = [0u8; 8];
-                le[..bytes.len()].copy_from_slice(bytes);
-                u64::from_le_bytes(le) == id.get()
-            }
-        })
-    });
-    match keyed {
-        Some((_, rmpv::Value::String(text))) => text
-            .as_str()
-            .expect("pad cell must be valid UTF-8")
-            .to_owned(),
+    match fields.get(&id) {
+        Some(DVal::String(text)) => text.clone(),
         other => panic!("stored row must carry the numeric pad cell, got {other:?}"),
     }
 }
@@ -187,9 +171,12 @@ fn request(
 
 // Red before W10: both huge rows are accumulated before insertion charges
 // the entire result, rather than stopping at the first row. The read arm
-// returns raw id-keyed storage msgpack, so `ScopeRowMeter` charges
-// 72 + row bytes per scanned row; the stop happens at the FIRST row's
-// charge. The typed failure must survive DbError::Io.
+// emits ID-native tag-22 `Full` rows (design §14/§C), so `ScopeRowMeter`
+// charges the `ResultSize` estimate for one `Full` record (`48 +
+// dval_bytes(map) + record_id_bytes`) on the streaming/counting sinks; the
+// ORDER BY sink meters its in-flight name-keyed `Direct` projection during
+// the collecting scan. Each sink stops at the FIRST row's charge. The typed
+// failure must survive DbError::Io.
 #[tokio::test]
 async fn three_sinks_stop_at_first_row_and_opt_out_is_unchanged() {
     let resolver = setup().await;
@@ -197,28 +184,34 @@ async fn three_sinks_stop_at_first_row_and_opt_out_is_unchanged() {
     add_second_row(&resolver).await;
     let dict = interned_scope(&resolver).await;
     let pad = pad_field_id(&resolver).await;
-    // The stored-row byte size is measured from the REAL bytes on disk
-    // (same source of truth as grouped_raw_input below), never assumed.
+    // Both fixture rows fit one raw batch (batch_size 16 >= 2), the same
+    // batching grouped_raw_input asserts below.
     let table = resolver.0.get_table("rows").await.unwrap();
     let stream = table.list_stream(16);
     futures::pin_mut!(stream);
     let first = stream.next().await.unwrap().unwrap();
-    // Both fixture rows fit one raw batch (batch_size 16 >= 2), the same
-    // batching grouped_raw_input asserts below.
     assert_eq!(first.len(), 2);
-    let raw_len = match &first[0].1 {
-        RecordCow::Borrowed(bytes) => bytes.len(),
-        RecordCow::Owned(value) => value.to_bytes().unwrap().len(),
-    };
-    // ScopeRowMeter charges a fixed 72-byte row shell + the raw row bytes;
-    // the stop fires at the FIRST row's charge.
-    let stop_charge = 72u64 + raw_len as u64;
-    for query in [
-        Query::from("rows"),
-        Query::from("rows")
-            .with_scope(dict.clone())
-            .order_by_asc("pad"),
-        Query::from("rows").count_total(true),
+    let id_len = first[0].0.to_string().len() as u64;
+    // `ResultSize` estimate for the first tag-22 `Full` row:
+    //   48 (result envelope on top of record: 32 shell + 40 sequence(1) +
+    //   32 record + 24 corrupt-list shell - 80 credited) is split as the
+    //   record_size formula below:
+    //   dval_bytes(Map) = Map shell 24 + one entry 16 + String 9 + 10_240 =
+    //   10_289; record_id_bytes = 43 + base58 id text length.
+    let full_row_charge = 48u64 + (24 + 16 + 9 + 10_240) + (43 + id_len);
+    // The collecting (ORDER BY) scan still meters its name-keyed `Direct`
+    // projection through `ValueBytes::row_bytes`: row shell 48 + Map shell
+    // 24 + one entry 16 + key "pad" length 3 + String 24 + 10_240 = 10_355.
+    let collecting_row_charge = 48u64 + (24 + 16) + 3 + (24 + 10_240);
+    for (query, stop_charge) in [
+        (Query::from("rows"), full_row_charge),
+        (
+            Query::from("rows")
+                .with_scope(dict.clone())
+                .order_by_asc("pad"),
+            collecting_row_charge,
+        ),
+        (Query::from("rows").count_total(true), full_row_charge),
     ] {
         let request = request(query, 1024, &dict, wire_scope.clone());
         let scope = ExecScope::root_with_result_size(&request.limits, true)
@@ -237,7 +230,7 @@ async fn three_sinks_stop_at_first_row_and_opt_out_is_unchanged() {
         let records = &response.results[&OpSlot(0)].records;
         assert_eq!(records.len(), 2);
         // Compare complete rows without depending on scan order: decode the
-        // id-keyed `pad` cell addressed by the fixture's FieldId.
+        // ID-keyed `pad` cell addressed by the fixture's FieldId.
         let mut payloads = Vec::new();
         for record in records {
             payloads.push(pad_cell(record, pad));
@@ -276,12 +269,14 @@ async fn select_nested_batch_and_foreach_have_exact_composed_totals() {
             body.build()
         },
     );
-    // The stored-row byte size is measured from the REAL bytes on disk
-    // (same source of truth as three_sinks and grouped_raw_input), never
-    // assumed. One SELECT read finishes at 408 + row bytes: 32 result
-    // shell + sequence(1) 40 + record 32 + IdBytes payload (24 shell + row
-    // bytes) + empty corrupt-records list shell 24 + stats 256; the scan
-    // charge (72 + row bytes) is credited back in full.
+    // The read arm emits ID-native tag-22 `Full` rows (design §14/§C): a
+    // `FieldId`-keyed `DVal` map plus the record id. One SELECT read finishes
+    // at: 32 result shell + sequence(1) 40 + record 32 + `dval_bytes(Map)` +
+    // `record_id_bytes` + empty corrupt-records list shell 24 + stats 256.
+    // `dval_bytes` is `result_size.rs`'s materialization walk: Map shell 24 +
+    // one entry 16 + String 9 + 10_240 = 10_289; `record_id_bytes` is
+    // 43 + base58 id text length. The scan charge (48 + dval + id bytes) is
+    // credited back in full.
     // ROOT Read/Batch/ForEach results are NOT charged at insertion
     // (executor.rs skips Read/Batch/ForEach there); assembled/default-base
     // charges happen only inside the container arms:
@@ -294,11 +289,8 @@ async fn select_nested_batch_and_foreach_have_exact_composed_totals() {
     futures::pin_mut!(stream);
     let first = stream.next().await.unwrap().unwrap();
     assert_eq!(first.len(), 1, "setup() seeds one row");
-    let raw_len = match &first[0].1 {
-        RecordCow::Borrowed(bytes) => bytes.len(),
-        RecordCow::Owned(value) => value.to_bytes().unwrap().len(),
-    } as u64;
-    let select_finish = 408 + raw_len;
+    let id_len = first[0].0.to_string().len() as u64;
+    let select_finish = 32u64 + 40 + 32 + (24 + 16 + 9 + 10_240) + (43 + id_len) + 24 + 256;
     let plain_total = select_finish;
     let nested_total = select_finish + 80 + 156;
     let loop_total = 2 * select_finish + 104 + 16 + 156;

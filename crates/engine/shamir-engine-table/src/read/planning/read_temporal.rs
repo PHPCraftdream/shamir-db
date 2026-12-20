@@ -278,9 +278,10 @@ impl TableManager {
                 reason = "guard: use_topk proves finite take is present"
             )]
             let take = take_resolved.unwrap() as usize;
-            Some(exec::TopKHeap::new(
+            Some(exec::TopKHeap::new_with_overlay(
                 order_by,
                 interner,
+                ctx.interner_overlay_reverse(),
                 slot_keys.as_ref().ok_or_else(|| {
                     shamir_storage::error::DbError::Validation(
                         "top-K output slot keys are unavailable".to_string(),
@@ -482,10 +483,11 @@ impl TableManager {
             result_qv = exec::apply_distinct_qv(result_qv);
         }
         if let Some(ref order_by) = query.order_by {
-            exec::apply_order_by_qv(
+            shamir_engine_query::query::read::order::apply_order_by_qv_with_overlay(
                 &mut result_qv,
                 order_by,
                 interner,
+                ctx.interner_overlay_reverse(),
                 &crate::read::dispatch::explain::select_slot_keys(
                     &query.select,
                     interner,
@@ -663,6 +665,7 @@ impl TableManager {
         // ── 5. Project each version's value bytes via the RecordView lens
         //     and attach `_version` and `_ts`.
         let mut out_records: Vec<QueryRecord> = Vec::with_capacity(rows.len());
+        let mut out_versions: Vec<u64> = Vec::with_capacity(rows.len());
         let mut corrupt: Vec<shamir_engine_query::query::read::CorruptRecordRef> = Vec::new();
         for (id, version, ts, value_bytes) in rows {
             // Project directly from the version's storage bytes via the
@@ -720,10 +723,13 @@ impl TableManager {
                 interner,
                 ctx,
             )?);
+            if query.with_version {
+                out_versions.push(version);
+            }
         }
 
         let records_returned = out_records.len() as u64;
-        Ok(QueryResult::with_stats(
+        let result = QueryResult::with_stats(
             out_records,
             QueryStats {
                 index_used: Some("temporal_history".to_string()),
@@ -732,7 +738,12 @@ impl TableManager {
                 execution_time_us: start.elapsed().as_micros() as u64,
             },
         )
-        .with_corrupt_records(corrupt))
+        .with_corrupt_records(corrupt);
+        Ok(if query.with_version {
+            result.with_versions(Some(out_versions))
+        } else {
+            result
+        })
     }
 }
 

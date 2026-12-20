@@ -13,11 +13,12 @@ use shamir_engine_validator::validator::{TransformSpec, ValidatorFailure};
 use shamir_funclib::registry::ScalarRegistry;
 use shamir_funclib::scalar_resolver::{ScalarResolver, UserScalarLayer};
 use shamir_query_types::read::FieldTarget;
+use shamir_query_types::write::DVal;
 use shamir_storage::error::DbResult;
 use shamir_types::core::interner::{Interner, InternerKey};
 use shamir_types::record_view::scalar_ref_cmp;
 use shamir_types::record_view::RecordRef;
-use shamir_types::types::common::TMap;
+use shamir_types::types::common::{new_map, TMap};
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::{InnerValue, QueryValue};
 use std::collections::BTreeSet;
@@ -560,6 +561,102 @@ pub(super) fn dval_to_query_value_named(
             return Err("reflective key operands are not supported on this local path".to_string())
         }
     })
+}
+
+/// True when any executable (`EXT +1`) operand appears anywhere in `value`.
+pub(super) fn dval_has_executable(value: &DVal) -> bool {
+    match value {
+        DVal::Executable(_) => true,
+        DVal::Map(map) => map.values().any(dval_has_executable),
+        DVal::Array(values) => values.iter().any(dval_has_executable),
+        _ => false,
+    }
+}
+
+fn field_spelling(
+    id: shamir_query_types::read::FieldId,
+    interner: &Interner,
+) -> Result<String, String> {
+    interner
+        .get_str(&InternerKey::new(id.get()))
+        .map(|arc| arc.to_string())
+        .ok_or_else(|| format!("unregistered field id {}", id.get()))
+}
+
+fn resolve_computed_nested(
+    value: &DVal,
+    literal: &TMap<String, QueryValue>,
+    scalars: &ScalarRegistry,
+    interner: &Interner,
+) -> Result<DVal, String> {
+    match value {
+        DVal::Executable(fv) => {
+            let resolved = eval_write_value(fv, literal, scalars, interner)?;
+            crate::read::numeric_row::query_value_to_dval(&resolved, interner)
+                .map_err(|e| e.to_string())
+        }
+        DVal::Map(values) => {
+            let mut out = new_map();
+            for (id, child) in values {
+                out.insert(
+                    *id,
+                    resolve_computed_nested(child, literal, scalars, interner)?,
+                );
+            }
+            Ok(DVal::Map(out))
+        }
+        DVal::Array(values) => values
+            .iter()
+            .map(|child| resolve_computed_nested(child, literal, scalars, interner))
+            .collect::<Result<Vec<_>, _>>()
+            .map(DVal::Array),
+        other => Ok(other.clone()),
+    }
+}
+
+/// Resolve inline executable (`EXT +1`) operands in an id-keyed write
+/// document (FK1 §9). Top-level executable fields are evaluated against the
+/// document's literal sibling fields (fail-closed); literal entries are
+/// preserved. Documents without executables are returned unchanged.
+pub(super) fn resolve_computed_dval(value: &DVal, interner: &Interner) -> Result<DVal, String> {
+    if !dval_has_executable(value) {
+        return Ok(value.clone());
+    }
+    let scalars = shamir_wasm_host::builtin_scalars();
+    match value {
+        DVal::Map(values) => {
+            let mut literal: TMap<String, QueryValue> = new_map();
+            for (id, child) in values {
+                let key = field_spelling(*id, interner)?;
+                if matches!(child, DVal::Executable(_)) {
+                    continue;
+                }
+                literal.insert(key, dval_to_query_value_named(child, interner)?);
+            }
+            let mut out = new_map();
+            for (id, child) in values {
+                let resolved = match child {
+                    DVal::Executable(fv) => {
+                        let key = field_spelling(*id, interner)?;
+                        let qv = eval_write_value(fv, &literal, scalars, interner)
+                            .map_err(|e| format!("computed field '{key}': {e}"))?;
+                        crate::read::numeric_row::query_value_to_dval(&qv, interner)
+                            .map_err(|e| e.to_string())?
+                    }
+                    other => resolve_computed_nested(other, &literal, scalars, interner)?,
+                };
+                out.insert(*id, resolved);
+            }
+            Ok(DVal::Map(out))
+        }
+        DVal::Executable(fv) => {
+            let literal: TMap<String, QueryValue> = new_map();
+            let qv = eval_write_value(fv, &literal, scalars, interner)
+                .map_err(|e| format!("computed value: {e}"))?;
+            crate::read::numeric_row::query_value_to_dval(&qv, interner).map_err(|e| e.to_string())
+        }
+        other => Ok(other.clone()),
+    }
 }
 
 /// Convert a scalar literal `DVal` operand into its stored `InnerValue`

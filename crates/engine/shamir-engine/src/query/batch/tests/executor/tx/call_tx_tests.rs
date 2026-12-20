@@ -256,8 +256,9 @@ async fn call_in_transactional_batch_rejected() {
 
     // A transactional batch error is converted to a tx ABORT (Ok response
     // with an aborted TransactionInfo), not propagated as Err — matching the
-    // execute_transactional_impl error-handling contract. The stable code
-    // now appears in `abort_code`; `reason` is the typed Internal WireFault.
+    // execute_transactional_impl error-handling contract. `TransactionInfo::aborted`
+    // carries the typed CallInTxNotSupported fault in `reason`, and
+    // `abort_code` mirrors its stable numeric code.
     let resp = result.expect("transactional batch should return Ok with tx info");
     let tx_info = resp
         .transaction
@@ -267,12 +268,15 @@ async fn call_in_transactional_batch_rejected() {
         !tx_info.is_committed(),
         "transactional batch with Call should abort, not commit"
     );
-    // Production aborts via `TransactionInfo::aborted`, which sets the reason
-    // to a typed WireFault with the Internal code.
     assert_eq!(
         tx_info.reason,
-        Some(WireFault::code(WireFaultCode::Internal)),
-        "reason must be the typed Internal WireFault"
+        Some(WireFault::code(WireFaultCode::CallInTxNotSupported)),
+        "reason must carry the typed CallInTxNotSupported WireFault"
+    );
+    assert_eq!(
+        tx_info.abort_code,
+        Some(WireFaultCode::CallInTxNotSupported as u64),
+        "abort_code must mirror the typed fault code"
     );
 }
 
@@ -379,11 +383,15 @@ async fn interner_scope(repo: &RepoInstance, fields: &[&str]) -> Rc<LocalFieldDi
 //
 // The per-iteration insert template is expressed through the CURRENT typed
 // row-builder path: `write::insert(..).row(doc()..)` with
-// `val::param(BIND_ROW)` / `val::func("math/mod", ..)` template values,
-// registered via `Batch::try_insert`, inside a `Batch::for_each` body whose
-// `bind_row` is the NUMERIC binding slot 0 (`ForEachOp.bind_row:
-// BindingSlot(0)`). `math/mod(1, element)` rejects the zero divisor, so
-// iteration element=1 commits and element=0 aborts before its row is written.
+// `val::param(BIND_ROW)` / `val::func("math/sign", [val::func("math/mod", ..)])`
+// template values, registered via `Batch::try_insert`, inside a
+// `Batch::for_each` body whose `bind_row` is the NUMERIC binding slot 0
+// (`ForEachOp.bind_row: BindingSlot(0)`). The outer `math/sign` yields a
+// DVal-representable `Int` for the succeeding iteration, while
+// `math/mod(1, element)` still rejects the zero divisor: iteration element=1
+// commits and element=0 aborts before its row is written. (`math/mod` alone
+// returns `Dec`, which `DVal` has no representation for, so the raw `$fn`
+// result could not be embedded in a numeric write record.)
 // ============================================================================
 
 /// The numeric binding slot the ForEach declares for the current iteration's
@@ -400,8 +408,10 @@ async fn foreach_committed_prefix_survives_a_later_iteration_abort() {
     let users = interner_scope(&repo, &["name", "guard"]).await;
 
     // Body: a TRANSACTIONAL batch whose single entry is a templated insert —
-    // `name` = the current iteration's element, `guard` = math/mod(1, element)
-    // which divides by zero when the element is 0 and fails THAT iteration.
+    // `name` = the current iteration's element, `guard` =
+    // `math/sign(math/mod(1, element))` which divides by zero when the
+    // element is 0 and fails THAT iteration; for element=1 it yields the
+    // representable `Int(0)` guard value.
     let mut body = shamir_query_builder::batch::Batch::new();
     body.id(21);
     body.transactional();
@@ -414,11 +424,14 @@ async fn foreach_committed_prefix_survives_a_later_iteration_abort() {
                 .set(
                     "guard",
                     shamir_query_builder::val::func(
-                        "math/mod",
-                        [
-                            shamir_query_builder::val::lit(1_i64),
-                            shamir_query_builder::val::param(BIND_ROW),
-                        ],
+                        "math/sign",
+                        [shamir_query_builder::val::func(
+                            "math/mod",
+                            [
+                                shamir_query_builder::val::lit(1_i64),
+                                shamir_query_builder::val::param(BIND_ROW),
+                            ],
+                        )],
                     ),
                 )
                 .unwrap(),
