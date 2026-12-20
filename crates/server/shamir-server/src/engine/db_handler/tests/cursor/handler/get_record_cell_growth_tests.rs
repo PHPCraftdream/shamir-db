@@ -89,15 +89,40 @@ fn batch_read_req(table: &str) -> DbRequest {
     }
 }
 
-fn create_cursor_req(table: &str) -> DbRequest {
+/// Local reproduction of `common.rs::cursor_scopes` for the repo named
+/// `repo`: an admitted dictionary fence is the single live scope, and any
+/// absence (or failure to admit) collapses to an empty fence so the request
+/// stays a typed server-side refusal.
+async fn live_scopes(handler: &ShamirDbHandler, repo: &str) -> Vec<ScopeTable> {
+    let shamir = handler.db();
+    let Some(db) = shamir.get_db("app") else {
+        return Vec::new();
+    };
+    let Some(repo_instance) = db.get_repo(repo) else {
+        // Foreign/absent repo: an empty fence keeps the request a typed
+        // server-side refusal (exactly what the quarantine tests assert).
+        return Vec::new();
+    };
+    let Ok(permit) = repo_instance.write_domain().admit().await else {
+        return Vec::new();
+    };
+    let Ok(fence) = repo_instance.dictionary_incarnation_admitted(&permit).await else {
+        return Vec::new();
+    };
+    vec![ScopeTable {
+        repo: repo.to_string(),
+        incarnation: fence.incarnation.to_vec(),
+    }]
+}
+
+async fn create_cursor_req(handler: &ShamirDbHandler, table: &str) -> DbRequest {
+    let query = ReadQuery::with_repo("main", table);
+    let scopes = live_scopes(handler, "main").await;
     DbRequest::CreateCursor {
-        // TODO(FK1 scopes): success-path tests must present the live
-        // dictionary incarnation fence; the empty scope here only keeps the
-        // literal compiling and will be refused by the server fence check.
-        scopes: Vec::new(),
+        scopes,
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "app".to_string(),
-        query: ReadQuery::with_repo("main", table),
+        query,
         page_size: 1,
     }
 }
@@ -183,7 +208,12 @@ async fn cursor_creates_over_unknown_tables_do_not_grow_catalogue_cells() {
     let before = table_cell_count(&handler);
 
     for name in unknown_names() {
-        let resp = send(&handler, &session, create_cursor_req(name.as_str())).await;
+        let resp = send(
+            &handler,
+            &session,
+            create_cursor_req(&handler, name.as_str()).await,
+        )
+        .await;
         expect_cursor_unknown_table_refusal(resp, name.as_str());
     }
 

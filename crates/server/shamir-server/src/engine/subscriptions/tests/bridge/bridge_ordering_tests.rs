@@ -23,6 +23,7 @@ use shamir_query_types::subscription_wire::{
     decode_push, decode_subscription_data, SubscriptionData,
 };
 use shamir_query_types::subscription_wire::{PushKind, SubscriptionPush};
+use shamir_query_types::wire::codec::wire_decode;
 use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_tx::{ChangelogEvent, JournalRead};
 use tokio::sync::{broadcast, mpsc, Notify};
@@ -433,10 +434,18 @@ fn decode_storage_key(bytes: &[u8], parsed: &QueryValue) -> QueryValue {
     if !matches!(parsed, QueryValue::Bin(_)) {
         return parsed.clone();
     }
-    let QueryValue::Map(fields) = rmp_serde::from_slice(bytes).unwrap() else {
+    let QueryValue::Map(fields) = wire_decode(bytes).unwrap() else {
         panic!("record payload must be a map");
     };
     fields.get("key").cloned().unwrap_or_else(|| parsed.clone())
+}
+
+fn keys_commit_version(frame: &SubscriptionPush) -> u64 {
+    let bytes = frame.data.as_deref().unwrap();
+    match decode_subscription_data(bytes).unwrap() {
+        SubscriptionData::Keys(record) => record.commit_version,
+        other => panic!("keys payload must be the tagged Keys variant: {other:?}"),
+    }
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -882,10 +891,6 @@ async fn many_real_bridges_reuse_filters_and_resume_inclusively() {
             .unwrap();
         versions.push(db.changelog_visible_floor("test_db", "main").await.unwrap());
     }
-    #[derive(serde::Deserialize)]
-    struct Version {
-        commit_version: u64,
-    }
     for (index, receiver) in receivers.iter_mut().enumerate() {
         let expected = if index % 2 == 1 {
             vec![versions[0], versions[2]]
@@ -895,8 +900,7 @@ async fn many_real_bridges_reuse_filters_and_resume_inclusively() {
         for (offset, version) in expected.into_iter().enumerate() {
             let frame = receiver.recv().await.unwrap();
             assert_eq!(frame.kind, PushKind::Event);
-            let payload: Version = rmp_serde::from_slice(frame.data.as_deref().unwrap()).unwrap();
-            assert_eq!(payload.commit_version, version);
+            assert_eq!(keys_commit_version(&frame), version);
             assert_eq!(frame.seq, u64::try_from(offset).unwrap() + 1);
         }
     }
@@ -930,8 +934,7 @@ async fn many_real_bridges_reuse_filters_and_resume_inclusively() {
         )));
         for version in expected {
             let frame = observed.recv().await.unwrap();
-            let payload: Version = rmp_serde::from_slice(frame.data.as_deref().unwrap()).unwrap();
-            assert_eq!(payload.commit_version, *version);
+            assert_eq!(keys_commit_version(&frame), *version);
         }
     }
     for handle in handles {
