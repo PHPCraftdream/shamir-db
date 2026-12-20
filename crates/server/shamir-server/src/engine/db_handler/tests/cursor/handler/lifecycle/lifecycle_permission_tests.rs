@@ -293,7 +293,7 @@ async fn create_cursor_rejects_past_per_session_cap() {
     match resp {
         DbResponse::Error { fault } => {
             let (code, _) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "invalid_request")
+            assert_eq!(code, "validation")
         }
         other => panic!("expected cursor_limit_exceeded, got {other:?}"),
     }
@@ -365,7 +365,7 @@ async fn idle_timeout_eviction_then_fetch_returns_expired() {
     match resp {
         DbResponse::Error { fault } => {
             let (code, _) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "invalid_request")
+            assert_eq!(code, "validation")
         }
         other => panic!("expected cursor_expired, got {other:?}"),
     }
@@ -424,7 +424,7 @@ async fn background_reaper_evicts_idle_cursor() {
     match resp {
         DbResponse::Error { fault } => {
             let (code, _) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "invalid_request")
+            assert_eq!(code, "validation")
         }
         other => panic!("expected cursor_expired, got {other:?}"),
     }
@@ -456,7 +456,7 @@ async fn create_cursor_rejects_asof_temporal_not_silently_downgraded() {
     match resp {
         DbResponse::Error { fault } => {
             let (code, _message) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "invalid_request");
+            assert_eq!(code, "not_supported");
         }
         other => panic!(
             "AsOf temporal must be rejected with a distinct error, not silently \
@@ -532,7 +532,7 @@ async fn create_cursor_rejects_with_version_true() {
     match resp {
         DbResponse::Error { fault } => {
             let (code, _message) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "invalid_request");
+            assert_eq!(code, "not_supported");
         }
         other => panic!(
             "with_version = true must be rejected with a distinct error, not accepted \

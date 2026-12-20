@@ -336,7 +336,7 @@ pub(super) fn expect_resync_required(resp: DbResponse, context: &str) {
     match resp {
         DbResponse::Error { fault } => {
             let (code, _message) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "invalid_request", "{context}")
+            assert_eq!(code, "resync_required", "{context}")
         }
         other => panic!("{context}: expected resync_required error, got {other:?}"),
     }

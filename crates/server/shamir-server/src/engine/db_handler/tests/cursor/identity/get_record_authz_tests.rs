@@ -298,6 +298,7 @@ async fn drive_to_capture<F: Future<Output = DbResponse>>(
                 polls <= 100_000,
                 "the point read never reached the budget park"
             );
+            tokio::task::yield_now().await;
         } else {
             return;
         }
@@ -424,11 +425,13 @@ async fn replace_items_table(
     };
     // `handle_drop_table` renders success as
     // `{"dropped_table": <name>, "existed": <removed>}` (see
-    // `shamir-db` `admin_table_index.rs`), so the real leaf is `existed`.
-    assert_eq!(
-        drop_response.results[&OpSlot(0)].records[0].get_value_bool("existed"),
-        Some(true),
-        "the destroy alias must report that the table existed"
+    // `shamir-db` `admin_table_index.rs`), and `admin_result` converts that
+    // admin payload into a numeric row preserving insertion order, so the
+    // `existed` leaf is at index 1.
+    let record = &drop_response.results[&OpSlot(0)].records[0];
+    assert!(
+        matches!(record, QueryRecord::Result(DVal::Array(values), _) if values.get(1) == Some(&DVal::Bool(true))),
+        "the destroy alias must report that the table existed: {record:?}"
     );
 
     let create_resp = tokio::time::timeout(
@@ -588,11 +591,13 @@ async fn drop_items_table(handler: &ShamirDbHandler) -> ShamirDbHandler {
     };
     // `handle_drop_table` renders success as
     // `{"dropped_table": <name>, "existed": <removed>}` (see
-    // `shamir-db` `admin_table_index.rs`), so the real leaf is `existed`.
-    assert_eq!(
-        drop_response.results[&OpSlot(0)].records[0].get_value_bool("existed"),
-        Some(true),
-        "the destroy alias must report that the table existed"
+    // `shamir-db` `admin_table_index.rs`), and `admin_result` converts that
+    // admin payload into a numeric row preserving insertion order, so the
+    // `existed` leaf is at index 1.
+    let record = &drop_response.results[&OpSlot(0)].records[0];
+    assert!(
+        matches!(record, QueryRecord::Result(DVal::Array(values), _) if values.get(1) == Some(&DVal::Bool(true))),
+        "the destroy alias must report that the table existed: {record:?}"
     );
 
     let repo = ddl_handler

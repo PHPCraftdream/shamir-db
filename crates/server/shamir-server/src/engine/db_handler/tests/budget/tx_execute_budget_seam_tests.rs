@@ -155,7 +155,7 @@ fn tiny_remaining_lifetime_expires_while_waiting_for_context() {
         match call.await {
             DbResponse::Error { fault } => {
                 let (code, _) = crate::db_handler::db_fault_parts(&fault);
-                assert_eq!(code, "invalid_request")
+                assert_eq!(code, "validation")
             }
             other => panic!("expected cooperative execution timeout, got {other:?}"),
         }
@@ -175,7 +175,7 @@ fn work_limit_error_removes_handle() {
         match execute(&handler, &session, handle, read(limits)).await {
             DbResponse::Error { fault } => {
                 let (code, _) = crate::db_handler::db_fault_parts(&fault);
-                assert_eq!(code, "invalid_request")
+                assert_eq!(code, "validation")
             }
             other => panic!("expected work-limit error, got {other:?}"),
         }

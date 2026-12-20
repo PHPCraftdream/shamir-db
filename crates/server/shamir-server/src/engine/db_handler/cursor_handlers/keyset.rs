@@ -10,7 +10,8 @@ use shamir_db::query::read::{
     At, OrderDirection, Pagination, QueryRecord, QueryResult, ReadQuery, Temporal,
 };
 use shamir_query_types::filter::query_value_to_filter_value;
-use shamir_query_types::read::{FieldTarget, IdPath};
+use shamir_query_types::read::{FieldTarget, IdPath, OutputSlot, SelectItem};
+use shamir_query_types::write::DVal;
 use shamir_types::core::interner::InternerKey;
 use shamir_types::types::common::TMap;
 use shamir_types::types::record_id::RecordId;
@@ -370,6 +371,12 @@ pub(super) async fn order_by_column_contains_null(
 /// treat this as "can't build/refresh a keyset bookmark from this page"
 /// (see call sites).
 ///
+/// Numeric rows: `Full(DVal, Option<RecordId>)` is a field-id keyed map
+/// (read the sole ORDER BY segment from it), `Projection` maps output slots
+/// to `DVal` values (resolve the ORDER BY target's slot from the select
+/// items), and `Result` is a non-map scalar row with no field to read.
+/// Name-keyed `Direct`/`Inserted` rows keep the legacy lookup.
+///
 /// Precondition: only meaningful when `pagination_mode_for_query(query) ==
 /// PaginationMode::Keyset` (single-column simple ORDER BY) — callers only
 /// invoke this in that case.
@@ -391,19 +398,74 @@ pub(super) fn order_by_field_value(
     if order_by.items.len() != 1 {
         return None;
     }
-    let key = order_by_field_key(&order_by.items[0].field, interner)?;
-    record.get_value_owned(&key)
+    let item = &order_by.items[0];
+    match record {
+        QueryRecord::Full(value, _) => {
+            let path = source_path(&item.field)?;
+            let segment = path.segments().first()?;
+            match value {
+                DVal::Map(map) => map.get(segment).and_then(dval_scalar_to_query_value),
+                _ => None,
+            }
+        }
+        QueryRecord::Projection(slots, _) => {
+            let slot = match &item.field {
+                FieldTarget::Output(slot) => *slot,
+                FieldTarget::Source(path) => {
+                    query.select.items.iter().find_map(|sel| match sel {
+                        SelectItem::Field {
+                            path: FieldTarget::Source(selected),
+                            alias,
+                        } if selected == path => Some(*alias),
+                        _ => None,
+                    })?
+                }
+                FieldTarget::RecordIdentity => return None,
+            };
+            slots.get(&slot).and_then(dval_scalar_to_query_value)
+        }
+        QueryRecord::Result(_, _) | QueryRecord::TypedReply(_) | QueryRecord::IdBytes(_) => None,
+        // Name-keyed legacy rows.
+        _ => {
+            let key = order_by_field_key(&item.field, interner)?;
+            record.get_value_owned(&key)
+        }
+    }
 }
 
-/// F-53b Step 4 (#880): extract the real `RecordId` a
-/// `PaginationMode::IndexSeek` row carries. Only `QueryRecord::Inserted`
-/// (the wire shape `read_as_of_keyset_seek`/`read_keyset_seek` both use to
-/// surface `_id`) carries one — `QueryRecord::Direct` (the generic AsOf
-/// full-scan/offset projection) never does, matching the module doc
-/// comment's CR-A4 note on why `Keyset` mode needs `tie_skip` instead.
+/// Convert a leaf `DVal` scalar (recursively, for arrays) to a `QueryValue`.
+/// Non-scalar/non-convertible values (`Map`, `Executable`, `ReflectiveKey`)
+/// return `None`.
+fn dval_scalar_to_query_value(value: &DVal) -> Option<QueryValue> {
+    match value {
+        DVal::Null => Some(QueryValue::Null),
+        DVal::Bool(v) => Some(QueryValue::Bool(*v)),
+        DVal::Int(v) => Some(QueryValue::Int(*v)),
+        DVal::Uint(v) => Some(QueryValue::from(*v)),
+        DVal::Float(v) => Some(QueryValue::F64(*v)),
+        DVal::Binary(v) => Some(QueryValue::Bin(v.clone())),
+        DVal::String(v) => Some(QueryValue::Str(v.clone())),
+        DVal::Array(values) => values
+            .iter()
+            .map(dval_scalar_to_query_value)
+            .collect::<Option<Vec<_>>>()
+            .map(QueryValue::List),
+        DVal::Map(_) | DVal::Executable(_) | DVal::ReflectiveKey { .. } => None,
+    }
+}
+
+/// F-53b Step 4 (#880): extract the real `RecordId` a row carries. Legacy
+/// `QueryRecord::Inserted` (the wire shape `read_as_of_keyset_seek`/
+/// `read_keyset_seek` both use to surface `_id`) carries one, as do the
+/// numeric rows `Full`/`Projection`/`Result`. Name-keyed `Direct` and the
+/// opaque shapes never do, matching the module doc comment's CR-A4 note on
+/// why `Keyset` mode needs `tie_skip` instead.
 pub(super) fn row_record_id(record: &QueryRecord) -> Option<RecordId> {
     match record {
         QueryRecord::Inserted(rec) => rec.id,
+        QueryRecord::Full(_, id) | QueryRecord::Projection(_, id) | QueryRecord::Result(_, id) => {
+            *id
+        }
         _ => None,
     }
 }

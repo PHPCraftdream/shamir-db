@@ -41,7 +41,7 @@ async fn rv_collections_da7d2cd3_builder_insert_cap_is_validated_before_decode()
     }
     let insert = write::insert("t")
         .row(b)
-        .build(&dict())
+        .build(&field_dict())
         .expect("insert builds");
     batch.op("insert", insert);
     let batch_request = batch
@@ -102,6 +102,20 @@ fn dict() -> LocalFieldDictionary {
     for (i, field) in ["id", "pad"].iter().enumerate() {
         dict.touch(field, FieldId::new(i as u64 + 1).expect("nonzero field id"))
             .expect("dictionary touch");
+    }
+    dict
+}
+
+/// Dictionary that also registers every `field_{index}` used by the
+/// 1001-field preflight fixture.
+fn field_dict() -> LocalFieldDictionary {
+    let mut dict = dict();
+    for index in 0..1001u64 {
+        dict.touch(
+            &format!("field_{index}"),
+            FieldId::new(index + 10).expect("nonzero field id"),
+        )
+        .expect("dictionary touch");
     }
     dict
 }

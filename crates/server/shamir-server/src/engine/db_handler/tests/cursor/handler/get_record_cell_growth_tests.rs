@@ -255,7 +255,7 @@ async fn get_record_absent_and_closed_tables_are_never_server_busy_under_saturat
             other => panic!("{label} table: expected the fixed refusal, got {other:?}"),
         };
         assert_eq!(
-            code, "unknown_table",
+            code, "invalid_request",
             "{label} table under a saturated slot"
         );
     }

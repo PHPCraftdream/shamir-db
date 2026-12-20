@@ -678,7 +678,7 @@ async fn get_record_quarantined_repo_is_resync_required() {
         get_record_req(&handler, storage_id).await,
     )
     .await;
-    expect_error(resp, "invalid_request", "quarantined repo");
+    expect_error(resp, "resync_required", "quarantined repo");
 
     // Non-replicated `side` (empty table) is unaffected: typed
     // not_found, not resync_required.
@@ -725,7 +725,7 @@ async fn get_record_quarantine_refusal_does_not_carry_the_stored_reason() {
     match resp {
         DbResponse::Error { fault } => {
             let (code, _) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "invalid_request", "quarantined point read");
+            assert_eq!(code, "resync_required", "quarantined point read");
         }
         other => panic!("expected the fixed resync_required refusal, got {other:?}"),
     }
