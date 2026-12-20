@@ -90,7 +90,7 @@ export async function checkMatrix(): Promise<void> {
     trustedPin,
   });
 
-  console.log(plain, local, resumed, resumedWs);
+  console.log(ws, plain, local, resumed, resumedWs);
 }
 
 void check();
