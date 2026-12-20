@@ -159,10 +159,6 @@ impl<'de> Deserialize<'de> for StrictU8 {
                 Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
             }
 
-            fn visit_borrowed_str<E: de::Error>(self, _: &'de str) -> Result<Self::Value, E> {
-                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
-            }
-
             fn visit_string<E: de::Error>(self, _: String) -> Result<Self::Value, E> {
                 Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
             }
