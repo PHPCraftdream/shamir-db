@@ -18,8 +18,9 @@ import {
 const hex = (s: string): Uint8Array =>
   Uint8Array.from((s.match(/.{2}/g) as string[]).map((h) => parseInt(h, 16)));
 
-// grant_tests.rs GRANT_MARKER_HEX — §2 row "Grant marker": {9: {0: true, 1: 1}}
-const GRANT_MARKER_HEX = '81098200c30101';
+// grant_tests.rs GRANT_INCOMPLETE_HEX — §2 incomplete marker-only shape:
+// {9: {0: true, 1: 1}} is REFUSED (SubscribeGrant::validate needs sub or error)
+const GRANT_INCOMPLETE_HEX = '81098200c30101';
 // grant_tests.rs GRANT_ACTIVE_HEX — §2 row "active (n=1, sub=7)"
 const GRANT_ACTIVE_HEX = '81098300c301010207';
 // grant_tests.rs GRANT_CAP_FAULT_HEX — §2 row "refused cap=1": the typed
@@ -34,14 +35,11 @@ const UNSUBSCRIBE_MAX_HEX = '810a8200c301cfffffffffffffffff';
 const NAMED_GRANT_HEX = '82b2737562736372697074696f6e5f6772616e74c3ad736f75726365735f636f756e7401';
 
 describe('subscription grant union (tags 9/10)', () => {
-  it('grant_marker_decodes (grant_tests.rs)', () => {
-    const value = decodeGrant(hex(GRANT_MARKER_HEX));
-    expect(value.tag).toBe(9);
-    if (value.tag !== 9) return;
-    expect(value.grant.subscriptionGrant).toBe(true);
-    expect(value.grant.sourcesCount).toBe(1n);
-    expect(value.grant.sub).toBeUndefined();
-    expect(value.grant.error).toBeUndefined();
+  it('incomplete_grant_marker_is_refused (grant_tests.rs)', () => {
+    // Rust golden `incomplete_grant_marker_is_refused`: the §2 marker-only
+    // row {9: {0: true, 1: 1}} carries neither `sub` nor `error` —
+    // `SubscribeGrant::validate` refuses it.
+    expect(() => decodeGrant(hex(GRANT_INCOMPLETE_HEX))).toThrow();
   });
 
   it('grant_active_decodes_with_sub (grant_tests.rs)', () => {
@@ -116,14 +114,18 @@ describe('subscription grant union (tags 9/10)', () => {
     expect(() => decodeGrant(hex('82a372696401a474797065a4706f6e67'))).toThrow();
   });
 
-  it('accepts a wider unsigned marker (no shortest-form requirement)', () => {
-    // refusal_tests "wider marker" control, mirror of the push `cc` case.
-    // The wide union tag rides the ENVELOPE key site (`81 cc 09 82 …`), the
-    // wide form of the shared `subresultvalue-grant-marker` row
-    // (`81 09 82 00 c3 01 01`).
-    const value = decodeGrant(hex('81cc098200c30101'));
+  it('accepts a wider unsigned tag on a complete grant (no shortest-form requirement)', () => {
+    // envelope_tests.rs wide-marker acceptance control, mirror of the push
+    // `cc` case: the wide union tag rides the ENVELOPE key site
+    // (`81 cc 09 …`) over the complete shared active row
+    // (`81 09 83 00 c3 01 01 02 07`).
+    const value = decodeGrant(hex('81cc098300c301010207'));
     if (value.tag !== 9) throw new Error('expected tag 9');
     expect(value.grant.subscriptionGrant).toBe(true);
+    expect(value.grant.sourcesCount).toBe(1n);
+    expect(value.grant.sub).toBe(7);
+    // The wide-tag input re-encodes to the canonical narrow literal.
+    expect(encodeGrant(value)).toEqual(hex(GRANT_ACTIVE_HEX));
   });
 });
 

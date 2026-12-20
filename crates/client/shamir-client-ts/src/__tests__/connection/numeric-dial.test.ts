@@ -684,38 +684,20 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
     expect(op.where).toEqual({ variant: 'eq', field: ['a'], value: { variant: 'Int', value: 1 } });
   });
 
-  it('a_builder_filter_encodes_the_numeric_filter_frame', async () => {
-    // A read carrying a REAL builder filter (`{op:'eq',field:['a'],value:1}`)
-    // lowers into the Filter adapter's discouraged form
-    // (`{variant:'eq',field:['a'],value:{variant:'Int',value:1}}`). The
-    // expected frame is written by the production root encoder from that
-    // adapter form, so the assertion is on BYTES, not on the bridge's own
-    // output shape.
+  it('a_builder_filter_with_a_named_field_is_refused_with_nothing_sent', async () => {
+    // The numeric Filter `field` member is the Target of design §4: a path
+    // of NONZERO FIELD IDS (or the {0: slot}/{1: nil} maps) — field-name
+    // strings are refused by the production encoder (`c4e/filter.ts`
+    // writeTarget), and no field-id resolver through the delivered
+    // dictionary exists yet (`lower-filter.ts` keeps the named form), so
+    // the dial FAILS CLOSED: nothing is sent, the request rejects with the
+    // adapter's typed error. (A producible positive frame needs the
+    // out-of-write-set resolver; pinned here until then.)
     const socket = new FakeSocket();
     const client = buildClient(socket);
     const pending = client.execute('app', { id: 1, queries: { r: Query.from('users').where(filter.eq('a', 1)).build() } });
-    await Promise.resolve();
-    const { rid, req } = lastRequest(socket);
-    const expected = encodeDbRequest({
-      op: 'execute',
-      query_version: 4,
-      db: 'app',
-      batch: {
-        id: 1,
-        queries: {
-          '0': {
-            op: {
-              variant: 'from',
-              from: { repo: 'main', table: 'users' },
-              where: { variant: 'eq', field: ['a'], value: { variant: 'Int', value: 1 } },
-            },
-          },
-        },
-      },
-    });
-    expect(hexOfBytes(req)).toBe(hexOfBytes(expected));
-    replyGranted(socket);
-    await pending;
+    await expect(pending).rejects.toThrow(TypeError); // writeTarget's typed refusal
+    expect(socket.sent).toHaveLength(0); // NOTHING left the client
     await client.close();
   });
 
@@ -800,19 +782,34 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
     await client.close();
   });
 
-  it('a_records_row_is_projected_to_the_user_fields', async () => {
-    // A `QueryRecord` Direct map decodes as `{entries:[…]}`; the public
-    // projection returns the user's OWN fields, never the wrapper.
+  it('a_numeric_row_envelope_decodes_to_its_typed_row_record', async () => {
+    // The numeric wire knows only the tagged QueryRecord row envelopes
+    // (`c4k/query-record.ts`): a tag-22 full row carries its value as a BIN
+    // DVal map keyed by the canonical K(F) FieldId bins, and the decoded
+    // named form is the typed `{rowKind, value}` record — never a bare
+    // user-fields map (the named row form has no numeric encoding).
     const socket = new FakeSocket();
     const client = buildClient(socket);
     const pending = client.execute('app', { id: 1, queries: { r: Query.from('users').build() } });
     await Promise.resolve();
     const { rid } = lastRequest(socket);
-    reply(socket, rid, numericBatchReply({
-      '0': rowSlot([{ entries: [{ key: 'a', value: 1 }, { key: 'name', value: 'x' }] }]),
-    }));
+    // One tag-22 full row: BIN member 0 = map {K(F)=1: 1, K(F)=2: 'x'}.
+    const inner = new WireWriter();
+    inner.writeMapHeader(2);
+    inner.writeBin(Uint8Array.from([1])); // little-endian FieldId 1
+    inner.writeSigned(1);
+    inner.writeBin(Uint8Array.from([2])); // little-endian FieldId 2
+    inner.writeStr('x');
+    const row: WireValue = {
+      entries: [{ key: 22, value: { entries: [{ key: 0, value: inner.finish() }] } }],
+    };
+    reply(socket, rid, numericBatchReply({ '0': rowSlot([row]) }));
     const response = await pending;
-    expect(response.results.r?.records[0]).toEqual({ a: 1, name: 'x' });
+    // The typed full-row record: the DVal map keys decode as bigint field ids.
+    expect(response.results.r?.records[0]).toEqual({
+      rowKind: 'full',
+      value: { entries: [{ key: 1n, value: 1 }, { key: 2n, value: 'x' }] },
+    });
     await client.close();
   });
 

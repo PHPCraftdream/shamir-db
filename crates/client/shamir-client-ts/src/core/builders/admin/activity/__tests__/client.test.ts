@@ -126,8 +126,8 @@ describe('ShamirClient.listActivity', () => {
     {
       name: 'as_of_visibility_timeout',
       response: {
-        kind: 'as_of_visibility_timeout', code: 'as_of_visibility_timeout',
-        message: 'Visibility wait timed out', requested: 12n, visible_through: 9n, blocking_version: 10n,
+        kind: 'as_of_visibility_timeout', fault: { code: 'as_of_visibility_timeout' },
+        requested: 12n, visible_through: 9n, blocking_version: 10n,
       },
       code: 'unexpected_response',
     },

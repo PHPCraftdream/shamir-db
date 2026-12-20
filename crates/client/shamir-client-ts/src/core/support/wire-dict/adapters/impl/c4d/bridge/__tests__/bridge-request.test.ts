@@ -65,13 +65,13 @@ function deliveredScope(touch?: (names: readonly string[]) => ReadonlyMap<string
   return new RepoDictionaryScope(cache, 'app', 'main', touch);
 }
 
-/** The `records_idmsgpack` rows of one lowered INSERT op (alias `i`). */
+/** The `records_idmsgpack` rows of the lowered INSERT op (op slot 0). */
 function loweredInsertRows(batch: object, scope?: RepoDictionaryScope): Uint8Array[] {
   const lowered = lowerDbRequest(
     executeRoot(batch),
     scope === undefined ? {} : { dictionary: scope as unknown as BridgeDictionary },
   ) as { batch: { queries: Record<string, { op: Record<string, unknown> }> } };
-  const op = lowered.batch.queries['i']?.op as Record<string, unknown>;
+  const op = lowered.batch.queries['0']?.op as Record<string, unknown>;
   expect(op['variant']).toBe('insert_into');
   // Member `values` is replaced by `records_idmsgpack` (member id 2).
   expect(op['values']).toBeUndefined();
@@ -358,24 +358,33 @@ describe('numeric dial bridge: request lowering', () => {
     const operandWriter = new WireWriter();
     sliceCodec().write(operandWriter, 'FilterValue', { variant: 'FnCall', call: 'NOW' }, 64);
     const frame = operandWriter.finish();
-    // `n` (id 1) carries the operand, `total` (id 9) a literal — both fully
-    // delivered, so no touch is involved.
+    // `total` (id 9) a literal first, then `n` (id 1) carrying the operand
+    // LAST (rows keep insertion order) — both fully delivered, so no touch is
+    // involved.
     const operandRows = loweredInsertRows({
       id: 1,
-      queries: { i: insert('users', [{ n: filter.fn('NOW'), total: 3 }]) },
+      queries: { i: insert('users', [{ total: 3, n: filter.fn('NOW') }]) },
     }, deliveredScope());
     const row = operandRows[0] as Uint8Array;
-    // map2 { bin[1]: ext type 1 over the numeric FilterValue frame,
-    //        bin[9]: 3 } — the ext payload is the frame, in the writer's
-    // canonical shortest header; the K(F) keys and layout are structural,
-    // never hand-counted hex.
+    // map2 { bin[9]: 3,
+    //        bin[1]: ext type 1 over the numeric FilterValue frame } — the
+    // ext payload is the frame, in the writer's canonical shortest header;
+    // the K(F) keys and layout are structural, never hand-counted hex.
     expect(row[0]).toBe(0x82);
-    expect(row.subarray(1, 4)).toEqual(new Uint8Array([0xc4, 0x01, 0x01]));
+    expect(row.subarray(1, 5)).toEqual(new Uint8Array([0xc4, 0x01, 0x09, 0x03]));
+    expect(row.subarray(5, 8)).toEqual(new Uint8Array([0xc4, 0x01, 0x01]));
     expect(row.length).toBeGreaterThan(frame.length + 5);
     expect(row.subarray(row.length - frame.length)).toEqual(frame);
     expect(row[row.length - frame.length - 1]).toBe(1); // ext type 1
-    const headerStart = row.length - frame.length - 2;
-    expect([0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xc7, 0xc8, 0xc9]).toContain(row[headerStart]);
+    // The canonical shortest ext header: fixext (d4..d8, one byte before the
+    // type) for payloads of 1/2/4/8/16 bytes, ext8 (c7, length byte, type)
+    // for the other lengths up to 255.
+    if ([1, 2, 4, 8, 16].includes(frame.length)) {
+      expect([0xd4, 0xd5, 0xd6, 0xd7, 0xd8]).toContain(row[row.length - frame.length - 2]);
+    } else {
+      expect(row[row.length - frame.length - 3]).toBe(0xc7);
+      expect(row[row.length - frame.length - 2]).toBe(frame.length);
+    }
   });
 
   it('a_field_ref_alone_stays_data_never_an_operand', () => {

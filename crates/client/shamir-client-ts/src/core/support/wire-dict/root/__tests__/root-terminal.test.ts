@@ -126,13 +126,8 @@ const SAMPLES: Readonly<Record<string, Record<string, unknown>>> = {
   'dbrequest-revoke-api-token': { id: 'tok', hmac: null },
   'dbrequest-revoke-user-tokens': { user: null, hmac: 'bee2' },
   'dbrequest-get-ddl-op-status': { db: 'db0', repo: 'main', table: 'users', op_id: 'op-1' },
-  'dbresponse-as-of-visibility-timeout': {
-    code: 'timeout',
-    message: 'waited',
-    requested: 5,
-    visible_through: 6,
-    blocking_version: 7,
-  },
+  // Rust `AsOfVisibilityTimeout` (db_message.rs) is the map {0: WireFault, 1-3: u64}; vector 8102840081000a012b02280329 pins internal/43/40/41.
+  'dbresponse-as-of-visibility-timeout': { fault: { code: 'internal' }, requested: 43, visible_through: 40, blocking_version: 41 },
   'dbresponse-user-created': { name: 'alice', user_id: new Uint8Array([0xab, 0xcd]) },
   'dbresponse-superuser-set': { user: 'bob', on: true },
   'dbresponse-replicator-set': { user: 'carol', on: false },
@@ -993,7 +988,11 @@ describe('round C2 terminal payload variants: vectors', () => {
   });
 
   it('every root accept vector is handled — the outside list is empty after the C4m execute admission', () => {
-    expect(rootAccepts.filter((vector) => !inSlice(vector.type, vector.variant))
-      .map((vector) => vector.name)).toEqual([]);
+    // Routed: variant-carrying vectors outside the slice count as outside; no-variant ones stay HANDLED only if they round-trip byte for byte.
+    const failures: string[] = [];
+    const tryRound = (vector: (typeof rootAccepts)[number]) => { try { const decoded = decodeOf(vector.type)(bytesOfHex(vector.hex)); if (hexOf(encodeOf(vector.type)(decoded)) !== vector.hex) failures.push(`${vector.name}: re-encoded bytes differ from the vector hex`); } catch (error) { failures.push(`${vector.name}: ${(error as Error).message}`); } };
+    const outside = rootAccepts.filter((vector) => !inSlice(vector.type, vector.variant) && (vector.variant !== undefined || (tryRound(vector), false)));
+    expect(outside.map((vector) => vector.name)).toEqual([]);
+    expect(failures).toEqual([]);
   });
 });

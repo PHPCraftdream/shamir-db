@@ -12,7 +12,7 @@ import { validateTransactionVisibility, normalizeWait } from '../visibility/posi
 import { commitTransaction } from '../visibility/commit.js';
 import { waitForVisibility } from '../visibility/wait.js';
 import { executeWithReceipts, requestChangesSince, type AliasReceipt, type ChangesSinceResult } from '../receipts/index.js';
-import { responseError } from '../visibility/errors.js';
+import { responseError, responseFaultCode } from '../visibility/errors.js';
 import { decodeActivityPage, isActivityPageWire } from '../builders/admin/activity/decode.js';
 import { ActivityProtocolError } from '../builders/admin/activity/error.js';
 import type { ActivityPage, ListActivityRequest } from '../builders/admin/activity/model.js';
@@ -451,7 +451,7 @@ export class ShamirClient {
               // the wire and the design forbids free text. The prose is
               // rendered locally from the code -> text table, so a well-formed
               // error reply is any record with a string `code`.
-              const code = dbResponse.code;
+              const code = responseFaultCode(dbResponse);
               if (typeof code !== 'string') {
                 waiter.reject(
                   new ShamirDbError(

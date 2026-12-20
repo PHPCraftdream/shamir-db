@@ -3,7 +3,7 @@ import type { ApiToken } from '../../../entry/api-token.js';
 import { authorizationHeader } from './auth.js';
 import { TokenTransportError, isTokenTransportErrorCode, type TokenTransportErrorCode } from './errors.js';
 import { ShamirDbError, isRetryableCode } from '../../support/errors.js';
-import { VisibilityError } from '../../visibility/errors.js';
+import { VisibilityError, responseFaultCode } from '../../visibility/errors.js';
 import { position } from '../../visibility/positions.js';
 import { deriveGrantExpectations, lowerDbRequest, decodeDbReply } from '../../support/wire-dict/adapters/impl/c4d/bridge/db-bridge.js';
 import { encodeDbRequest } from '../../support/wire-dict/root/request.js';
@@ -18,7 +18,7 @@ function object(value: unknown): value is Record<string, unknown> { return value
 function fail(code: TokenTransportErrorCode, status?: number): TokenTransportError { return new TokenTransportError(code, 'Token HTTP request failed', { ...(status === undefined ? {} : { status }) }); }
 export function appError(value: unknown, status: number): Error | undefined {
   if (object(value) && value.kind === 'as_of_visibility_timeout') {
-    if (value.code !== 'as_of_visibility_timeout' || typeof value.message !== 'string') throw fail('protocol_error', status);
+    if (responseFaultCode(value) !== 'as_of_visibility_timeout') throw fail('protocol_error', status);
     try {
       const requested = position(value.requested);
       const visible_through = position(value.visible_through);

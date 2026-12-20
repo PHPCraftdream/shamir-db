@@ -55,6 +55,8 @@ function toBigint(ordinal: number | bigint): bigint | undefined {
  */
 export class ApplicationMigrationSet {
   private readonly entries_: readonly MigrationSetEntry[];
+  /** The pinned per-repo dictionaries the checksums were computed over. */
+  private readonly dictionaries_: MigrationDictionaries;
 
   /**
    * Build a set from an ordered list of typed bodies. Each body is
@@ -71,6 +73,7 @@ export class ApplicationMigrationSet {
     bodies: readonly SchemaMigrationBody[],
     dictionaries: MigrationDictionaries = new MigrationDictionaries(),
   ) {
+    this.dictionaries_ = dictionaries;
     const entries: MigrationSetEntry[] = [];
     const ids = new Set<string>();
     let previous = 0n;
@@ -121,6 +124,16 @@ export class ApplicationMigrationSet {
   /** Number of migrations in the set (ordinals run 1..length). */
   get length(): number {
     return this.entries_.length;
+  }
+
+  /**
+   * The pinned per-repo dictionaries of this set. The numeric wire's DDL
+   * `IdPath` members carry UNSIGNED FIELD IDS (never semantic names), so
+   * the wire submission lowering resolves authored spellings through THIS
+   * pin — the same dictionary the canonical checksum was computed over.
+   */
+  get dictionaries(): MigrationDictionaries {
+    return this.dictionaries_;
   }
 
   /**

@@ -5,6 +5,19 @@ const codes = new Set(['as_of_visibility_timeout', 'as_of_future_version',
   'as_of_reopen_required', 'resync_required', 'visibility_future_version', 'visibility_wait_invalid',
   'write_committed_visibility_pending']);
 
+/** The fault code of a decoded error reply: a plain `error` frame carries
+ * `code`; the `as_of_visibility_timeout` frame carries it inside its numeric
+ * `fault` member (`{0: WireFault, 1..3: positions}`). */
+export function responseFaultCode(response: Record<string, unknown>): string | undefined {
+  if (typeof response.code === 'string') return response.code;
+  const fault = response.fault;
+  if (fault !== null && typeof fault === 'object' && !Array.isArray(fault)) {
+    const code = (fault as { code?: unknown }).code;
+    if (typeof code === 'string') return code;
+  }
+  return undefined;
+}
+
 /** Only AsOf timeout currently has structured positions on the wire. */
 export class VisibilityError extends ShamirDbError {
   readonly requested?: bigint;
@@ -15,9 +28,10 @@ export class VisibilityError extends ShamirDbError {
     // The numeric WireFault carries NO server text (FK1 §15): render the
     // prose locally from the code; a structured visibility timeout reply
     // may still carry its own local message member.
-    super(String(response.code), typeof response.message === 'string'
+    const code = String(responseFaultCode(response));
+    super(code, typeof response.message === 'string'
       ? response.message
-      : dbFaultDetail(String(response.code)));
+      : dbFaultDetail(code));
     this.name = 'VisibilityError';
     Object.setPrototypeOf(this, VisibilityError.prototype);
     if (response.kind === 'as_of_visibility_timeout') {
@@ -30,7 +44,7 @@ export class VisibilityError extends ShamirDbError {
 
 export function responseError(response: Record<string, unknown>): Error {
   try {
-    const code = String(response.code ?? 'unknown');
+    const code = String(responseFaultCode(response) ?? 'unknown');
     return codes.has(code) ? new VisibilityError(response)
       : new ShamirDbError(code, dbFaultDetail(code));
   } catch (error) {

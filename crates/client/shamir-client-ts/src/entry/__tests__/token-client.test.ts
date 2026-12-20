@@ -22,7 +22,11 @@ function numericBatchResponse(): Uint8Array {
   // DbResponse::Batch is root variant 3 whose single member (index 0) is the
   // BatchResponse map: id=0, results=1, execution_plan=2, execution_time_us=4.
   // Slot 0 re-keys back to the request's alias (TokenHttpDb.run/rows read).
-  return bytesOf({ entries: [{ key: 3, value: { entries: [{ key: 0, value: { entries: [{ key: 0, value: 1 }, { key: 1, value: { entries: [{ key: 0, value: { entries: [{ key: 1, value: [{ entries: [{ key: 'name', value: 'ok' }] }] }] } }] } }, { key: 2, value: [] }, { key: 4, value: 2 }] } }] } }] });
+  // The records row uses the numeric row envelope (query_record.rs
+  // numeric_record tag 24: `{24: {0: <non-map DVal>}}` — a result row
+  // carrying the DVal 'ok'); the numeric wire refuses a legacy string-keyed
+  // Direct record map (`numeric row envelope requires an unsigned tag`).
+  return bytesOf({ entries: [{ key: 3, value: { entries: [{ key: 0, value: { entries: [{ key: 0, value: 1 }, { key: 1, value: { entries: [{ key: 0, value: { entries: [{ key: 1, value: [{ entries: [{ key: 24, value: { entries: [{ key: 0, value: 'ok' }] } }] }] }] } }] } }, { key: 2, value: [] }, { key: 4, value: 2 }] } }] } }] });
 }
 function numericSubscribeReply(): Uint8Array {
   // Same Batch wrapper with a granted subscribe slot for the `live` alias
@@ -35,7 +39,7 @@ function numericVisibility(version: bigint): Uint8Array {
   return bytesOf({ entries: [{ key: 1, value: { entries: [{ key: 0, value: version }, { key: 1, value: 0 }] } }] });
 }
 function numericVisibilityTimeout(): Uint8Array {
-  return bytesOf({ entries: [{ key: 2, value: { entries: [{ key: 0, value: 'as_of_visibility_timeout' }, { key: 1, value: 'peer secret' }, { key: 2, value: 12n }, { key: 3, value: 9n }, { key: 4, value: 10n }] } }] });
+  return bytesOf({ entries: [{ key: 2, value: { entries: [{ key: 0, value: { entries: [{ key: 0, value: 33 }] } }, { key: 1, value: 12n }, { key: 2, value: 9n }, { key: 3, value: 10n }] } }] });
 }
 function numericVisibilityUnknownState(): Uint8Array {
   return bytesOf({ entries: [{ key: 1, value: { entries: [{ key: 0, value: 3n }, { key: 1, value: 5 }] } }] });

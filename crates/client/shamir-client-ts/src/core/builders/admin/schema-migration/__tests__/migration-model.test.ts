@@ -29,6 +29,7 @@
 import { describe, it, expect } from 'vitest';
 
 import { migrationDdl, schemaMigration } from '../model/index.js';
+import { schemaMigrationSubmission } from '../wire.js';
 import { ApplicationMigrationSet, MigrationError } from '../index.js';
 import { MigrationDictionaries, PinnedFieldDictionary } from '../canonical/dictionary.js';
 import type {
@@ -502,5 +503,75 @@ describe('positive flow — cloned bodies / set entry copies accepted, checksum 
       pinnedDicts('col'),
     );
     expect(Array.from(viaClone.entries[0].checksum)).toEqual(Array.from(direct.entries[0].checksum));
+  });
+});
+
+// ── numeric wire lowering: set_table_schema / add_schema_rule rule paths ──
+
+describe('numeric wire lowering — set_table_schema / add_schema_rule rule paths (fkts31)', () => {
+  /** Narrow the submission ops to { operation, payload } without casts inline. */
+  function wireOps(
+    submission: ReturnType<typeof schemaMigrationSubmission>,
+  ): readonly { operation: string; payload: Record<string, unknown> }[] {
+    return submission.operations as unknown as readonly {
+      operation: string;
+      payload: Record<string, unknown>;
+    }[];
+  }
+
+  it('set_table_schema schema[].path and add_schema_rule rule.path lower to FieldIds', () => {
+    const rule: MigrationFieldRuleDto = { path: ['col'], type: 'int' };
+    const body = rawBody([
+      migrationDdl.setTableSchema('t', [rule]),
+      migrationDdl.addSchemaRule('t', rule),
+    ]);
+    const submission = schemaMigrationSubmission(body, new Uint8Array(32), pinnedDicts('col'));
+    const ops = wireOps(submission);
+
+    const setTable = ops.find((op) => op.operation === 'set_table_schema');
+    expect(setTable).toBeDefined();
+    const schema = setTable!.payload['schema'] as Record<string, unknown>[];
+    expect(schema).toHaveLength(1);
+    expect(schema[0]!['path']).toEqual([ddlFid('col')]);
+
+    const addRule = ops.find((op) => op.operation === 'add_schema_rule');
+    expect(addRule).toBeDefined();
+    const ruleOut = addRule!.payload['rule'] as Record<string, unknown>;
+    expect(ruleOut['path']).toEqual([ddlFid('col')]);
+  });
+
+  it('a two-segment rule path lowers every segment through the pin', () => {
+    const rule: MigrationFieldRuleDto = { path: ['col', 'col2'], type: 'int' };
+    const body = rawBody([
+      migrationDdl.setTableSchema('t', [rule]),
+      migrationDdl.addSchemaRule('t', rule),
+    ]);
+    const submission = schemaMigrationSubmission(
+      body,
+      new Uint8Array(32),
+      pinnedDicts('col', 'col2'),
+    );
+    const addRule = wireOps(submission).find((op) => op.operation === 'add_schema_rule');
+    expect((addRule!.payload['rule'] as Record<string, unknown>)['path']).toEqual([
+      ddlFid('col'),
+      ddlFid('col2'),
+    ]);
+  });
+
+  it('an unpinned spelling fails closed with the not-pinned diagnostic', () => {
+    const rule: MigrationFieldRuleDto = { path: ['col'], type: 'int' };
+    const body = rawBody([migrationDdl.setTableSchema('t', [rule])]);
+    expect(() =>
+      schemaMigrationSubmission(body, new Uint8Array(32), pinnedDicts('other')),
+    ).toThrow(/not pinned/);
+  });
+
+  it('the create_index arm still lowers (regression pin)', () => {
+    const body = rawBody([migrationDdl.createIndex('idx', 't', [['col']])]);
+    const submission = schemaMigrationSubmission(body, new Uint8Array(32), pinnedDicts('col'));
+    const createIndex = wireOps(submission).find((op) => op.operation === 'create_index');
+    expect(createIndex).toBeDefined();
+    const fields = createIndex!.payload['fields'] as readonly (readonly (number | bigint)[])[];
+    expect(fields[0]).toEqual([ddlFid('col')]);
   });
 });

@@ -199,16 +199,23 @@ async function handshakeOutcome(challenge: Uint8Array, final: Uint8Array, label:
     label,
     2000,
   );
-  // Exit each wait loop as soon as the handshake promise has settled (a
-  // rejecting case needs no further frames): the tick deadline (100 × 1ms)
-  // stays the upper bound for live handshakes, but a settled case must not
-  // pay the full tick budget — the sweep oracles are unchanged.
   const settled = pending.then(() => true, () => true);
-  const tick = (): Promise<boolean> => new Promise((r) => setTimeout(() => r(false), 1));
+  // The FakeSocket delivers pushed frames synchronously and the stub platform's
+  // async steps resolve in microtasks, so every client `send` is reachable by
+  // draining microtasks; the setImmediate fallback covers a macrotask hop. The
+  // former `setTimeout(1)` ticks put every sweep case on the vitest timer heap,
+  // whose latency under parallel load dominated the sweep runtime. Exit
+  // conditions (sent counts, settled race, 100-iteration bound) are unchanged.
+  let microRounds = 0;
+  const tick = (): Promise<boolean> =>
+    ++microRounds <= 8
+      ? Promise.resolve(false)
+      : new Promise((r) => setImmediate(() => r(false)));
   for (let t = 0; socket.sent.length < 1 && t < 100; t++) {
     if (await Promise.race([settled, tick()])) break;
   }
   socket.pushFrame(challenge);
+  microRounds = 0;
   for (let t = 0; socket.sent.length < 2 && t < 100; t++) {
     if (await Promise.race([settled, tick()])) break;
   }
@@ -217,6 +224,9 @@ async function handshakeOutcome(challenge: Uint8Array, final: Uint8Array, label:
   await framer.close();
   return o;
 }
+
+/** Number of tests each CPU-bound mutant sweep is split into. */
+const SWEEP_PARTS = 6;
 
 describe('SCRAM handshake dispatch under hostile peer frames', () => {
   it('control: fresh fake peer with valid challenge and auth_ok completes', async () => {
@@ -237,79 +247,105 @@ describe('SCRAM handshake dispatch under hostile peer frames', () => {
     expect(((o as { error: Error }).error).message).toContain('authentication failed');
   });
 
-  it('every single-byte replacement of the auth_ok frame rejects typed', async () => {
-    const authOk = authOkSeed();
-    // The challenge seed is deterministic (fixed identity, stub nonce), so
-    // it is built once — a fresh per-case Ed25519 signing would dominate the
-    // sweep runtime without changing a single input byte.
-    const challenge = challengeSeed();
-    const mutants = byteMutants(authOk);
-    let cases = 0;
-    let accepted = 0;
-    for (const m of mutants) {
-      const o = await handshakeOutcome(challenge, m.bytes, m.name);
-      withDiagnostics(m.name, m.bytes, m.offset, m.byte, () => {
-        if (o.kind === 'rejected') {
-          assertTyped(m.name, m.bytes, o.error, m.offset, m.byte);
-        } else if (o.kind === 'resolved') {
-          accepted++;
-          const mut = asArr(decode(m.bytes));
-          expect(decode(encode(mut))).toEqual(mut);
-          expect(byteEq(m.bytes, authOk)).toBe(false);
-          // The session the caller receives must be exactly the mutated
-          // wire session id, not just any 32 bytes.
-          expect(byteEq((o.value as { sessionId: Uint8Array }).sessionId, bytesAt(mut, 3))).toBe(true);
-        } else {
-          throw new Error(`HANG ${m.name}`);
-        }
-      });
-      cases++;
-    }
-    expect(cases).toBe(mutants.length);
-    expect(accepted).toBeGreaterThan(0);
-  });
-
-  it('every single-byte replacement of the signed challenge frame rejects typed', async () => {
-    const challenge = challengeSeed();
-    const authOk = authOkSeed();
-    const mutants = byteMutants(challenge);
-    let cases = 0;
-    for (const m of mutants) {
-      const o = await handshakeOutcome(m.bytes, authOk, m.name);
-      withDiagnostics(m.name, m.bytes, m.offset, m.byte, () => {
-        // Every challenge byte is authenticated by the v2 identity signature
-        // (or gated by the exact-marker layout), so no mutation may pass.
-        expect(o.kind).toBe('rejected');
-        assertTyped(m.name, m.bytes, (o as { error: unknown }).error, m.offset, m.byte);
-      });
-      cases++;
-    }
-    expect(cases).toBe(mutants.length);
-  });
-
-  it('prefixes of the challenge and auth_ok frames reject typed', async () => {
-    // Seeds are computed ONCE and compared by role, never by object identity:
-    // fresh seed calls return new Uint8Arrays, so identity comparisons would
-    // silently leave the control inputs unchanged in both frames.
-    const challengeSeedBytes = challengeSeed();
-    const authOkSeedBytes = authOkSeed();
-    let cases = 0;
-    for (const [which, seed] of [
-      ['challenge', challengeSeedBytes],
-      ['auth_ok', authOkSeedBytes],
-    ] as const) {
-      for (const m of prefixMutants(seed)) {
-        const challenge = which === 'challenge' ? m.bytes : challengeSeedBytes;
-        const final = which === 'auth_ok' ? m.bytes : authOkSeedBytes;
-        const o = await handshakeOutcome(challenge, final, m.name);
-        withDiagnostics(m.name, m.bytes, m.offset, undefined, () => {
-          expect(o.kind).toBe('rejected');
-          assertTyped(m.name, m.bytes, (o as { error: unknown }).error, m.offset);
+  // Each sweep is split into SWEEP_PARTS tests over disjoint slices of the SAME
+  // mutant list (index modulo), so one test never holds the whole CPU-bound
+  // sweep inside a single timeout budget; the summary test below pins that the
+  // slices together cover every mutant.
+  const authOkSweep = { cases: 0, accepted: 0 };
+  for (let part = 0; part < SWEEP_PARTS; part++) {
+    it(`every single-byte replacement of the auth_ok frame rejects typed (part ${part + 1}/${SWEEP_PARTS})`, async () => {
+      const authOk = authOkSeed();
+      // The challenge seed is deterministic (fixed identity, stub nonce), so
+      // it is built once — a fresh per-case Ed25519 signing would dominate the
+      // sweep runtime without changing a single input byte.
+      const challenge = challengeSeed();
+      const mutants = byteMutants(authOk).filter((_, i) => i % SWEEP_PARTS === part);
+      let cases = 0;
+      for (const m of mutants) {
+        const o = await handshakeOutcome(challenge, m.bytes, m.name);
+        withDiagnostics(m.name, m.bytes, m.offset, m.byte, () => {
+          if (o.kind === 'rejected') {
+            assertTyped(m.name, m.bytes, o.error, m.offset, m.byte);
+          } else if (o.kind === 'resolved') {
+            authOkSweep.accepted++;
+            const mut = asArr(decode(m.bytes));
+            expect(decode(encode(mut))).toEqual(mut);
+            expect(byteEq(m.bytes, authOk)).toBe(false);
+            // The session the caller receives must be exactly the mutated
+            // wire session id, not just any 32 bytes.
+            expect(byteEq((o.value as { sessionId: Uint8Array }).sessionId, bytesAt(mut, 3))).toBe(true);
+          } else {
+            throw new Error(`HANG ${m.name}`);
+          }
         });
         cases++;
       }
-    }
-    expect(cases).toBe(challengeSeedBytes.length + authOkSeedBytes.length);
+      expect(cases).toBe(mutants.length);
+      authOkSweep.cases += cases;
+    });
+  }
+
+  it('the auth_ok sweep parts cover every mutant and at least one mutant resolved', () => {
+    expect(authOkSweep.cases).toBe(byteMutants(authOkSeed()).length);
+    expect(authOkSweep.accepted).toBeGreaterThan(0);
+  });
+
+  const challengeSweep = { cases: 0 };
+  for (let part = 0; part < SWEEP_PARTS; part++) {
+    it(`every single-byte replacement of the signed challenge frame rejects typed (part ${part + 1}/${SWEEP_PARTS})`, async () => {
+      const challenge = challengeSeed();
+      const authOk = authOkSeed();
+      const mutants = byteMutants(challenge).filter((_, i) => i % SWEEP_PARTS === part);
+      let cases = 0;
+      for (const m of mutants) {
+        const o = await handshakeOutcome(m.bytes, authOk, m.name);
+        withDiagnostics(m.name, m.bytes, m.offset, m.byte, () => {
+          // Every challenge byte is authenticated by the v2 identity signature
+          // (or gated by the exact-marker layout), so no mutation may pass.
+          expect(o.kind).toBe('rejected');
+          assertTyped(m.name, m.bytes, (o as { error: unknown }).error, m.offset, m.byte);
+        });
+        cases++;
+      }
+      expect(cases).toBe(mutants.length);
+      challengeSweep.cases += cases;
+    });
+  }
+
+  it('the challenge sweep parts cover every mutant', () => {
+    expect(challengeSweep.cases).toBe(byteMutants(challengeSeed()).length);
+  });
+
+  const prefixSweep = { cases: 0 };
+  for (let part = 0; part < SWEEP_PARTS; part++) {
+    it(`prefixes of the challenge and auth_ok frames reject typed (part ${part + 1}/${SWEEP_PARTS})`, async () => {
+      // Seeds are computed ONCE and compared by role, never by object identity:
+      // fresh seed calls return new Uint8Arrays, so identity comparisons would
+      // silently leave the control inputs unchanged in both frames.
+      const challengeSeedBytes = challengeSeed();
+      const authOkSeedBytes = authOkSeed();
+      let cases = 0;
+      for (const [which, seed] of [
+        ['challenge', challengeSeedBytes],
+        ['auth_ok', authOkSeedBytes],
+      ] as const) {
+        for (const m of prefixMutants(seed).filter((_, i) => i % SWEEP_PARTS === part)) {
+          const challenge = which === 'challenge' ? m.bytes : challengeSeedBytes;
+          const final = which === 'auth_ok' ? m.bytes : authOkSeedBytes;
+          const o = await handshakeOutcome(challenge, final, m.name);
+          withDiagnostics(m.name, m.bytes, m.offset, undefined, () => {
+            expect(o.kind).toBe('rejected');
+            assertTyped(m.name, m.bytes, (o as { error: unknown }).error, m.offset);
+          });
+          cases++;
+        }
+      }
+      prefixSweep.cases += cases;
+    });
+  }
+
+  it('the prefix sweep parts cover every prefix of both frames', () => {
+    expect(prefixSweep.cases).toBe(challengeSeed().length + authOkSeed().length);
   });
 
   it('random challenge and auth_ok frames end typed (refusal or a valid differing session)', async () => {

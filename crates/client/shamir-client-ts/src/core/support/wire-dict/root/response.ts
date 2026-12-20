@@ -263,6 +263,83 @@ function writeWireFault(writer: WireWriter, value: unknown): void {
   }
 }
 
+// ---------------------------------------------------------------------------
+// AsOfVisibilityTimeout (numeric round). The generated
+// `DB_RESPONSE_PAYLOAD_FIELDS['as_of_visibility_timeout']` still carries the
+// retired `{0: code string, 1: message string, 2-4 u64}` shape; the Rust
+// variant (db_message.rs `AsOfVisibilityTimeout`) is a keyed map with
+// numeric member slots — 0 fault (`WireFault`), 1 requested (u64),
+// 2 visible_through (u64), 3 blocking_version (u64). Because
+// `ids/generated` is read-only, this variant is pinned locally here. Every
+// malformed frame is the `decode` class: duplicates, missing members
+// (Rust `missing_field`) and rejected member keys. Unknown member indexes
+// are skipped (their value still fully parsed), like the derived structs
+// without `deny_unknown_fields`. Pinned by the vector
+// `dbresponse-as-of-visibility-timeout` `8102840081000a012b02280329`
+// (fault code 10 = `internal`, requested 43, visible_through 40,
+// blocking_version 41).
+// ---------------------------------------------------------------------------
+
+/** Wire member slot -> named-form key for the three u64 members. */
+const AS_OF_UNSIGNED_MEMBERS: readonly (readonly [number, string])[] = Object.freeze([
+  [1, 'requested'], [2, 'visible_through'], [3, 'blocking_version'],
+]);
+
+function readAsOfVisibilityTimeout(reader: StrictReader): Record<string, unknown> {
+  const count = reader.readStructHeader();
+  const seen = new Set<number>();
+  const members = new Map<number, unknown>();
+  for (let i = 0; i < count; i += 1) {
+    const raw = readFaultUnsigned(reader, 'as_of_visibility_timeout member key');
+    const index = faultSmall(raw);
+    if (seen.has(index)) decodeFail(`duplicate as_of_visibility_timeout member index ${index}`);
+    seen.add(index);
+    if (index === 0) {
+      members.set(0, readWireFault(reader));
+    } else {
+      const member = AS_OF_UNSIGNED_MEMBERS.find(([slot]) => slot === index);
+      if (member === undefined) {
+        // A derived struct without `deny_unknown_fields`: the value is
+        // still fully parsed, then skipped.
+        reader.skipValue(undefined, 'as_of_visibility_timeout member');
+        continue;
+      }
+      members.set(index, readFaultUnsigned(reader, `as_of_visibility_timeout ${member[1]}`));
+    }
+  }
+  const out: Record<string, unknown> = {};
+  const fault = members.get(0);
+  if (fault === undefined) decodeFail('missing as_of_visibility_timeout member "fault" at index 0');
+  out['fault'] = fault;
+  for (const [slot, wire] of AS_OF_UNSIGNED_MEMBERS) {
+    const value = members.get(slot);
+    if (value === undefined) decodeFail(`missing as_of_visibility_timeout member "${wire}" at index ${slot}`);
+    out[wire] = value;
+  }
+  return out;
+}
+
+function writeAsOfVisibilityTimeout(writer: WireWriter, value: unknown): void {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new TypeError('as_of_visibility_timeout requires an object named-form value');
+  }
+  const record = value as Record<string, unknown>;
+  for (const wire of Object.keys(record)) {
+    if (wire !== 'fault' && wire !== 'requested' && wire !== 'visible_through' && wire !== 'blocking_version') {
+      shapeFail(`as_of_visibility_timeout named-form value has undeclared struct field "${wire}"`);
+    }
+  }
+  // Rust has no `skip_serializing_if` on any member: all four are written,
+  // in index order 0, 1, 2, 3.
+  writer.writeMapHeader(4);
+  writer.writeUnsigned(0);
+  writeWireFault(writer, record['fault']);
+  for (const [slot, wire] of AS_OF_UNSIGNED_MEMBERS) {
+    writer.writeUnsigned(slot);
+    writer.writeUnsigned(faultUnsignedOf(record, wire));
+  }
+}
+
 const TABLE: RootVariantTable = DB_RESPONSE_IDS as unknown as RootVariantTable;
 const PAYLOAD_TABLES: RootPayloadFieldTables = DB_RESPONSE_PAYLOAD_FIELDS as unknown as RootPayloadFieldTables;
 // Round C4l: the seeded NEWTYPE-over-slice-enum payload variants (the
@@ -277,11 +354,16 @@ const PAYLOAD_READERS: RootPayloadReaders = {
   // Numeric round: the `error` payload is the Rust `WireFault` map, not the
   // retired `{code, message}` struct the generated table pins.
   'error': (reader: StrictReader) => readWireFault(reader),
+  // Numeric round: the `as_of_visibility_timeout` payload is the Rust
+  // `{fault: WireFault, requested, visible_through, blocking_version}` map,
+  // not the retired `{code, message, ...}` struct the generated table pins.
+  'as_of_visibility_timeout': (reader: StrictReader) => readAsOfVisibilityTimeout(reader),
 };
 const PAYLOAD_ENCODERS: RootPayloadEncoders = {
   ...payloadEncodersFromTables(PAYLOAD_TABLES, SLICE_CODEC, DEPTH_BUDGET),
   ...payloadEnumEncodersFromTables(PAYLOAD_ENUM_TABLES, SLICE_CODEC, DEPTH_BUDGET),
   'error': (writer: WireWriter, value: Record<string, unknown>) => writeWireFault(writer, value),
+  'as_of_visibility_timeout': (writer: WireWriter, value: Record<string, unknown>) => writeAsOfVisibilityTimeout(writer, value),
 };
 
 export type DbResponseValue = { readonly kind: string } & Readonly<Record<string, unknown>>;
