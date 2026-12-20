@@ -1,49 +1,51 @@
 use shamir_query_types::read::SelectItem;
 
-use crate::dict::{field_target, DictError, FieldResolver};
+/// A select item before its textual field path is lowered against the query's
+/// dictionary scope.
+///
+/// [`super::Query::select`] records these unlowered so a `select(...)` that
+/// precedes [`super::Query::with_scope`] resolves against the same scope as
+/// one that follows it (task #2387).
+#[derive(Debug, Clone)]
+pub enum PendingSelectItem {
+    /// A pre-built item, already resolved.
+    Ready(Box<SelectItem>),
+    /// A textual field spelling, lowered when the query is built.
+    Text {
+        /// Textual path segments.
+        path: Vec<String>,
+        /// Presentation-only default display label.
+        label: String,
+    },
+}
 
-/// Anything convertible into a [`SelectItem`] plus an optional local
-/// display label (presentation-only; FK1 carries numeric output slots).
+/// Anything convertible into a [`PendingSelectItem`].
 pub trait IntoSelectItem {
-    /// Convert into a select item resolved against `scope`, with its
-    /// optional explicit display label.
-    fn into_select_item(
-        self,
-        scope: &dyn FieldResolver,
-    ) -> Result<(SelectItem, Option<String>), DictError>;
+    /// Convert into an unlowered select item; lowering happens against the
+    /// query's dictionary scope at build time.
+    fn into_select_item(self) -> PendingSelectItem;
 }
 
 impl IntoSelectItem for &str {
-    fn into_select_item(
-        self,
-        scope: &dyn FieldResolver,
-    ) -> Result<(SelectItem, Option<String>), DictError> {
-        field_target(scope, self).map(|path| {
-            (
-                SelectItem::Field {
-                    path,
-                    alias: shamir_query_types::read::OutputSlot(0),
-                },
-                Some(self.to_owned()),
-            )
-        })
+    fn into_select_item(self) -> PendingSelectItem {
+        PendingSelectItem::Text {
+            path: vec![self.to_owned()],
+            label: self.to_owned(),
+        }
     }
 }
 
 impl IntoSelectItem for String {
-    fn into_select_item(
-        self,
-        scope: &dyn FieldResolver,
-    ) -> Result<(SelectItem, Option<String>), DictError> {
-        IntoSelectItem::into_select_item(self.as_str(), scope)
+    fn into_select_item(self) -> PendingSelectItem {
+        PendingSelectItem::Text {
+            path: vec![self.clone()],
+            label: self,
+        }
     }
 }
 
 impl IntoSelectItem for SelectItem {
-    fn into_select_item(
-        self,
-        _scope: &dyn FieldResolver,
-    ) -> Result<(SelectItem, Option<String>), DictError> {
-        Ok((self, None))
+    fn into_select_item(self) -> PendingSelectItem {
+        PendingSelectItem::Ready(Box::new(self))
     }
 }
