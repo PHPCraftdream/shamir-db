@@ -421,11 +421,19 @@ impl<'de> Visitor<'de> for DictionaryReceiptVisitor {
                 2 if state.cursor.is_none() => state.cursor = Some(map.next_value::<u64>()?),
                 3 if state.payload.is_none() => match state.kind {
                     Some(60) => {
-                        let entries = map.next_value_seed(DumpEntriesSeed)?;
+                        let entries = map.next_value_seed(DumpEntriesSeed).map_err(|_| {
+                            invalid::<A::Error>(
+                                "dictionary reply member 3 does not match member 0 kind",
+                            )
+                        })?;
                         state.payload = Some(PayloadOwned::Entries(entries));
                     }
                     Some(61) => {
-                        let ids = map.next_value_seed(TouchIdsSeed)?;
+                        let ids = map.next_value_seed(TouchIdsSeed).map_err(|_| {
+                            invalid::<A::Error>(
+                                "dictionary reply member 3 does not match member 0 kind",
+                            )
+                        })?;
                         state.payload = Some(PayloadOwned::Ids(ids));
                     }
                     _ => {

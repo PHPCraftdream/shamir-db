@@ -478,8 +478,8 @@ pub(crate) fn execute_legacy_named() -> Vec<u8> {
 /// hand-built frame is the refusal stimulus only (never a positive oracle)
 /// — the string `op` identifier is what the strict numeric decoder must
 /// reject.
-/// Recount: 1 + (2+14) + (14+1) + (2+4) + (10+1) = 49 bytes.
-pub(crate) const CREATE_CURSOR_LEGACY_NAMED_LEN: usize = 49;
+/// Recount: 1 + (2+14) + (14+1) + (2+4) + (10+1) + 2 = 51 bytes.
+pub(crate) const CREATE_CURSOR_LEGACY_NAMED_LEN: usize = 51;
 pub(crate) fn create_cursor_legacy_named() -> Vec<u8> {
     let named = [
         0x84, 0xa2, b'o', b'p', 0xad, b'c', b'r', b'e', b'a', b't', b'e', b'_', b'c', b'u', b'r',

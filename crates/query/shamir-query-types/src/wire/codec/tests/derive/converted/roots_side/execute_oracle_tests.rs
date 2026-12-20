@@ -315,9 +315,9 @@ const ENTRY_R_NUMERIC: &[u8] = &[
 /// Numeric insert entry (DEFAULT-repo bare-string TableRef):
 /// `{0: {1: InsertOp{key 0}}, 1: true}` — BatchOp::Insert id 1;
 /// InsertOp `{0: "users"}` (records omitted).
-/// Recount: 82(1) 00(1) 81 01(2) [00 + a5"users" = 7] 01 c3(2) = 13 bytes.
+/// Recount: 82(1) 00(1) 81 01(2) InsertOp map(81 + 00 + a5"users" = 8) 01 c3(2) = 14 bytes.
 const ENTRY_I_NUMERIC: &[u8] = &[
-    0x82, 0x00, 0x81, 0x01, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0xc3,
+    0x82, 0x00, 0x81, 0x01, 0x81, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0xc3,
 ];
 
 /// Numeric entry C's plain ReadQuery: `{0: "users", 1: select}` (no where,
@@ -512,7 +512,7 @@ fn frame_a_numeric() -> Vec<u8> {
         0x81, // InsertOp: key 0 insert_into only (records omitted)
         0x00, 0xa5, b'u', b's', b'e', b'r', b's', // "users" (default repo bare string)
         0x01, 0xc3, // return_result = true
-        0x02, 0x82, 0x00, 0x81, 0x00, // slot 2
+        0x02, // slot 2
     ]
     .iter()
     .copied()
@@ -549,7 +549,7 @@ fn frame_b_numeric() -> Vec<u8> {
         0x01, 0xa3, b'd', b'b', b'0', //
         0x02, //
         0x86, 0x00, 0x00, 0x02, 0xc2, 0x07, //
-        0x81, 0xa1, b'r', // ONE alias
+        0x81, 0x00, // ONE operation slot 0
         0x82, 0x00, 0x81, 0x00, // QueryEntry {0: BatchOp::Read(...)}
         0x83, // ReadQuery: keys 0, 1, 2 (pagination None)
         0x00, 0xa5, b'u', b's', b'e', b'r', b's', // from
@@ -773,13 +773,13 @@ fn execute_where_filter_frame_matches_full_numeric_and_named_bytes() {
     assert!(rmp_serde::from_slice::<DbRequest>(&named).is_err());
 
     // The read op really is {0: ReadQuery{0,1,2}} with the Eq filter at key 2.
-    // Recount: RQ_B = 1 + 7(from) + 7(select) + (1 + 22)(where) = 38 bytes,
-    //   so op = 81 00 83 ... = 40 bytes and the where field is op[17..40].
+    // Recount: RQ_B = 1 + 7(from) + 7(select) + (1 + 16)(where) = 32 bytes,
+    //   so op = 81 00 83 ... = 34 bytes and the where field is op[17..34].
     let op = wire_encode(&BatchOp::Read(read_query_where())).unwrap();
     assert_eq!(op[2], 0x83, "ReadQuery keys {{0,1,2}}");
-    assert_eq!(op.len(), 2 + 38);
+    assert_eq!(op.len(), 2 + 32);
     assert_eq!(op[17], 0x02, "where at key 2");
-    assert_eq!(&op[18..40], FILTER_EQ_NUMERIC);
+    assert_eq!(&op[18..34], FILTER_EQ_NUMERIC);
 
     match wire_decode::<DbRequest>(&numeric) {
         Ok(DbRequest::Execute { batch, .. }) => assert_eq!(batch, batch_b()),

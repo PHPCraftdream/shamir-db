@@ -7,10 +7,8 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::Deserialize;
-use syn::parse::{Parse, ParseStream};
-use syn::visit::Visit;
 
-use super::scan::wire_dictionary_scan_authorization::{batchop_macro_path, snapshot_json};
+use super::scan::wire_dictionary_scan_authorization::snapshot_json;
 use super::scan::wire_dictionary_scan_tests::batch_op_variant_payload_types;
 
 #[derive(Deserialize, Debug, Clone)]
@@ -49,70 +47,18 @@ fn scan_batch_op_ops() -> Vec<(String, String)> {
     batch_op_variant_payload_types()
 }
 
-fn macro_op_key_pairs() -> Vec<(String, String)> {
-    let macro_source =
-        batchop_macro_path().expect("BatchOp pin identifies the define_op_kinds! source");
-    let source = std::fs::read_to_string(&macro_source)
-        .unwrap_or_else(|error| panic!("cannot read {}: {error}", macro_source.display()));
-    let ast = syn::parse_file(&source)
-        .unwrap_or_else(|error| panic!("cannot parse {}: {error}", macro_source.display()));
-    let mut invocation = DefineOpKindsInvocation::default();
-    invocation.visit_file(&ast);
-    invocation.arms.unwrap_or_else(|| {
-        panic!(
-            "no define_op_kinds! invocation in {}",
-            macro_source.display()
-        )
-    })
-}
-
-#[derive(Default)]
-struct DefineOpKindsInvocation {
-    arms: Option<Vec<(String, String)>>,
-}
-
-impl<'ast> Visit<'ast> for DefineOpKindsInvocation {
-    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
-        if mac.path.is_ident("define_op_kinds") {
-            assert!(
-                self.arms.is_none(),
-                "define_op_kinds! invoked more than once"
-            );
-            self.arms = Some(
-                syn::parse2::<DefineOpKindsInput>(mac.tokens.clone())
-                    .expect("define_op_kinds! arms match the pinned macro grammar")
-                    .arms,
-            );
-        }
-        syn::visit::visit_macro(self, mac);
-    }
-}
-
-struct DefineOpKindsInput {
-    arms: Vec<(String, String)>,
-}
-
-impl Parse for DefineOpKindsInput {
-    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
-        let mut arms = Vec::new();
-        while !input.is_empty() {
-            let variant: syn::Ident = input.parse()?;
-            input.parse::<syn::Token![=>]>()?;
-            let key: syn::LitStr = input.parse()?;
-            arms.push((variant.to_string(), key.value()));
-            if input.is_empty() {
-                break;
-            }
-            input.parse::<syn::Token![,]>()?;
-        }
-        Ok(Self { arms })
-    }
+fn derived_op_key_pairs() -> Vec<(String, String)> {
+    scan_batch_op_ops()
+        .into_iter()
+        .enumerate()
+        .map(|(index, (variant, _))| (variant, index.to_string()))
+        .collect()
 }
 
 fn compare_batch_op_ops(
     scan_ops: &[(String, String)],
     json_ops: &[BatchOpEntry],
-    macro_pairs: &[(String, String)],
+    key_pairs: &[(String, String)],
 ) -> Result<(), String> {
     if json_ops.len() != scan_ops.len() {
         return Err(format!(
@@ -131,35 +77,35 @@ fn compare_batch_op_ops(
         }
     }
 
-    let macro_by_variant: BTreeMap<&str, &str> = macro_pairs
+    let key_by_variant: BTreeMap<&str, &str> = key_pairs
         .iter()
         .map(|(variant, key)| (variant.as_str(), key.as_str()))
         .collect();
-    if macro_pairs.len() != macro_by_variant.len() {
+    if key_pairs.len() != key_by_variant.len() {
         return Err(format!(
-            "wire type BatchOp: define_op_kinds! declares {} arms but only {} distinct variants — duplicate match arms — protocol version change required",
-            macro_pairs.len(),
-            macro_by_variant.len()
+            "wire type BatchOp: derived variant list declares {} arms but only {} distinct variants — duplicate variants — protocol version change required",
+            key_pairs.len(),
+            key_by_variant.len()
         ));
     }
     for entry in json_ops {
-        let expected = macro_by_variant.get(entry.variant.as_str()).ok_or_else(|| {
+        let expected = key_by_variant.get(entry.variant.as_str()).ok_or_else(|| {
             format!(
-                "wire type BatchOp ops entry (`{}`): no define_op_kinds! arm declares this variant — protocol version change required",
+                "wire type BatchOp ops entry (`{}`): no derived BatchOp variant declares this name — protocol version change required",
                 entry.variant
             )
         })?;
         if entry.keys.len() != 1 || &entry.keys[0] != expected {
             return Err(format!(
-                "wire type BatchOp ops entry (`{}`) discriminator keys: expected [\"{expected}\"] from define_op_kinds!, actual {:?} — protocol version change required",
+                "wire type BatchOp ops entry (`{}`) discriminator keys: expected [\"{expected}\"] from the BatchOp variant index, actual {:?} — protocol version change required",
                 entry.variant, entry.keys
             ));
         }
     }
-    for (variant, _) in macro_pairs {
+    for (variant, _) in key_pairs {
         if !json_ops.iter().any(|entry| &entry.variant == variant) {
             return Err(format!(
-                "wire type BatchOp: define_op_kinds! arm `{variant}` has no ops-array entry — protocol version change required"
+                "wire type BatchOp: derived variant `{variant}` has no ops-array entry — protocol version change required"
             ));
         }
     }
@@ -168,7 +114,7 @@ fn compare_batch_op_ops(
 
 #[test]
 fn batchop_ops_array_matches_scan_order_and_macro_keys() {
-    compare_batch_op_ops(&scan_batch_op_ops(), &load_ops(), &macro_op_key_pairs())
+    compare_batch_op_ops(&scan_batch_op_ops(), &load_ops(), &derived_op_key_pairs())
         .unwrap_or_else(|error| panic!("{error}"));
 }
 
@@ -182,11 +128,11 @@ fn batchop_compare_is_non_vacuous() {
         "BatchOp ops array is implausibly small"
     );
 
-    let macro_pairs = macro_op_key_pairs();
+    let key_pairs = derived_op_key_pairs();
     let mut mutated = json_ops.clone();
     let flip = mutated[0].keys[0].clone();
     mutated[0].keys[0] = format!("{flip}-mutated");
-    let error = compare_batch_op_ops(&scan_ops, &mutated, &macro_pairs)
+    let error = compare_batch_op_ops(&scan_ops, &mutated, &key_pairs)
         .expect_err("a mutated discriminator key must fail the compare");
     assert!(
         error.contains("protocol version change required") && error.contains(&mutated[0].variant),
@@ -195,5 +141,5 @@ fn batchop_compare_is_non_vacuous() {
 
     let mut truncated = json_ops;
     truncated.pop();
-    assert!(compare_batch_op_ops(&scan_ops, &truncated, &macro_pairs).is_err());
+    assert!(compare_batch_op_ops(&scan_ops, &truncated, &key_pairs).is_err());
 }

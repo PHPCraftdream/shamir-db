@@ -401,7 +401,7 @@ fn typed_sample(variant: &str) -> Option<BatchOp> {
         }),
         "InternerDump" => BatchOp::InternerDump(InternerDumpOp {
             interner_dump: "main".into(),
-            since: None,
+            since: Some(5),
             incarnation: Some(SAMPLE_INC),
         }),
         "InternerTouch" => BatchOp::InternerTouch(InternerTouchOp {

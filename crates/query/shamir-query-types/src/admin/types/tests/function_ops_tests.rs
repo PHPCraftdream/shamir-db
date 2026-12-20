@@ -203,7 +203,9 @@ fn create_function_without_lang_and_optimize_omits_them() {
 #[test]
 fn batch_op_picks_the_variant_for_each_new_key() {
     // Typed request DTOs (the named JSON surface is removed); the wire
-    // parity claim is now a numeric round-trip equality.
+    // parity claim is now a numeric round-trip equality. Artifact-bearing
+    // CHECK is refused on the network wire (design §13): only the
+    // metadata-only form round-trips.
     let cases = [
         BatchOp::DescribeFunction(DescribeFunctionOp {
             describe_function: "my_fn".to_string(),
@@ -214,7 +216,7 @@ fn batch_op_picks_the_variant_for_each_new_key() {
         BatchOp::CheckFunction(CheckFunctionOp {
             check_function: crate::admin::CheckFunctionSpec {
                 lang: None,
-                wasm: Some("AGFzbQ==".to_string()),
+                wasm: None,
                 source: None,
                 optimize: None,
             },
@@ -237,6 +239,22 @@ fn batch_op_picks_the_variant_for_each_new_key() {
         );
         assert!(matched, "wrong variant for {op:?}");
     }
+    let artifact_check = BatchOp::CheckFunction(CheckFunctionOp {
+        check_function: crate::admin::CheckFunctionSpec {
+            lang: None,
+            wasm: Some("AGFzbQ==".to_string()),
+            source: None,
+            optimize: None,
+        },
+    });
+    let error = wire_encode(&artifact_check)
+        .expect_err("function module artifacts are refused on the network wire");
+    assert!(
+        error
+            .to_string()
+            .contains("function source and module artifacts are not admitted on the network"),
+        "unexpected error: {error}"
+    );
 }
 
 #[test]
