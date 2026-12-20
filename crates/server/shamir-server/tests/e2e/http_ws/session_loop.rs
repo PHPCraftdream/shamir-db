@@ -128,28 +128,6 @@ pub(super) async fn assert_token_sid_rejected_over_scram(harness: &Harness, toke
         #[serde(with = "serde_bytes")]
         client_proof: Vec<u8>,
     }
-    #[derive(Deserialize)]
-    struct AuthOk {
-        #[serde(with = "serde_bytes")]
-        server_signature: Vec<u8>,
-        #[serde(with = "serde_bytes")]
-        server_pub_key: Vec<u8>,
-        #[serde(with = "serde_bytes")]
-        identity_sig: Vec<u8>,
-        #[serde(with = "serde_bytes")]
-        session_id: Vec<u8>,
-        expires_at_ns: u64,
-        #[serde(default, with = "serde_bytes")]
-        resumption_ticket: Vec<u8>,
-        #[serde(default)]
-        resumption_expires_at_ns: u64,
-        #[serde(default)]
-        _server_query_version: u8,
-        #[serde(default)]
-        _rotation_in_progress: Option<shamir_connect::common::wire::RotationInProgressWire>,
-        #[serde(default)]
-        _kdf_upgrade_required: Option<bool>,
-    }
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     let pem = std::fs::read(harness.temp.path().join("cert.pem")).expect("read generated cert");
@@ -221,7 +199,7 @@ pub(super) async fn assert_token_sid_rejected_over_scram(harness: &Harness, toke
         .await
         .expect("auth_ok timeout")
         .expect("read auth_ok");
-    let ok: AuthOk = rmp_serde::from_slice(&bytes).expect("decode auth_ok");
+    let ok = shamir_scram_test_support::decode_auth_ok(&bytes).expect("decode auth_ok");
     let mut signature = [0; 32];
     signature.copy_from_slice(&ok.server_signature);
     let mut public_key = [0; 32];

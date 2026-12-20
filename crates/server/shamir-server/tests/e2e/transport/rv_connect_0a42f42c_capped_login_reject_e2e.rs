@@ -20,6 +20,8 @@ use shamir_connect::client::handshake::HandshakeBuilder;
 use shamir_connect::common::types::{BindingMode, ProtocolVersion, TransportKind};
 use shamir_connect::common::username::NormalizedUsername;
 
+use shamir_scram_test_support::decode_auth_ok;
+
 use shamir_transport_tcp::framing::{read_frame, write_frame, MAX_FRAME_SIZE_DEFAULT};
 use shamir_transport_tcp::tls::{
     extract_tls_exporter, make_client_config_app_authenticated, AppLayerServerAuth,
@@ -44,37 +46,6 @@ struct WireAuthInit {
 struct WireClientProof {
     #[serde(with = "serde_bytes")]
     client_proof: Vec<u8>,
-}
-
-#[derive(Serialize, Deserialize)]
-struct WireAuthOk {
-    #[serde(with = "serde_bytes")]
-    #[allow(dead_code)]
-    server_signature: Vec<u8>,
-    #[serde(with = "serde_bytes")]
-    #[allow(dead_code)]
-    server_pub_key: Vec<u8>,
-    #[serde(with = "serde_bytes")]
-    #[allow(dead_code)]
-    identity_sig: Vec<u8>,
-    #[serde(with = "serde_bytes")]
-    #[allow(dead_code)]
-    session_id: Vec<u8>,
-    #[allow(dead_code)]
-    pub expires_at_ns: u64,
-    #[serde(default, with = "serde_bytes")]
-    #[allow(dead_code)]
-    pub resumption_ticket: Vec<u8>,
-    #[serde(default)]
-    #[allow(dead_code)]
-    pub resumption_expires_at_ns: u64,
-    #[serde(default)]
-    #[allow(dead_code)]
-    pub server_query_version: u8,
-    #[serde(default)]
-    pub _rotation_in_progress: Option<shamir_connect::common::wire::RotationInProgressWire>,
-    #[serde(default)]
-    pub _kdf_upgrade_required: Option<bool>,
 }
 
 fn fast_kdf() -> KdfConfig {
@@ -218,7 +189,7 @@ async fn full_login(
         let ok_bytes = resp
             .expect("auth_ok within 30s")
             .expect("server must not close a valid login");
-        let ok: WireAuthOk = rmp_serde::from_slice(&ok_bytes).expect("decode auth_ok");
+        let ok = decode_auth_ok(&ok_bytes).expect("decode auth_ok");
         assert_eq!(ok.session_id.len(), 32, "auth_ok must carry a session id");
     } else {
         match resp {

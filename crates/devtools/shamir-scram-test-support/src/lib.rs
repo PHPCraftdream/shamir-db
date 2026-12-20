@@ -51,30 +51,42 @@ struct WireClientProof {
     client_proof: Vec<u8>,
 }
 
+/// Shared test-only positional decoder for the server's `auth_ok` frame
+/// (fixed 11-slot array, field order per shamir-sync `session::wire::AuthOk`:
+/// sig, pubkey, id_sig, sid, expires, ticket, ticket_exp, query_version,
+/// rotation, kdf, dictionaries).
 #[derive(Deserialize)]
-struct WireAuthOk {
+pub struct WireAuthOk {
     #[serde(with = "serde_bytes")]
-    server_signature: Vec<u8>,
+    pub server_signature: Vec<u8>,
     #[serde(with = "serde_bytes")]
-    server_pub_key: Vec<u8>,
+    pub server_pub_key: Vec<u8>,
     #[serde(with = "serde_bytes")]
-    identity_sig: Vec<u8>,
+    pub identity_sig: Vec<u8>,
     #[serde(with = "serde_bytes")]
-    session_id: Vec<u8>,
-    expires_at_ns: u64,
+    pub session_id: Vec<u8>,
+    pub expires_at_ns: u64,
     #[serde(default, with = "serde_bytes")]
-    resumption_ticket: Vec<u8>,
+    pub resumption_ticket: Vec<u8>,
     #[serde(default)]
-    resumption_expires_at_ns: u64,
+    pub resumption_expires_at_ns: u64,
     #[serde(default)]
-    server_query_version: u8,
+    pub server_query_version: u8,
     #[serde(default)]
-    rotation_in_progress: Option<shamir_connect::common::wire::RotationInProgressWire>,
+    pub rotation_in_progress: Option<shamir_connect::common::wire::RotationInProgressWire>,
     #[serde(default)]
-    kdf_upgrade_required: Option<bool>,
+    pub kdf_upgrade_required: Option<bool>,
     #[serde(default)]
-    dictionaries: Vec<shamir_connect::common::wire::RepoDictionarySnapshot>,
+    pub dictionaries: Vec<shamir_connect::common::wire::RepoDictionarySnapshot>,
 }
+
+/// Decode the server's `auth_ok` frame with the shared [`WireAuthOk`]
+/// shape (the strict positional decoder used by every scram-test-support
+/// consumer).
+pub fn decode_auth_ok(bytes: &[u8]) -> Result<WireAuthOk, rmp_serde::DecodeError> {
+    rmp_serde::from_slice(bytes)
+}
+
 async fn write_frame<W: AsyncWrite + Unpin>(writer: &mut W, payload: &[u8]) -> std::io::Result<()> {
     let len = u32::try_from(payload.len())
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "frame too large"))?;
