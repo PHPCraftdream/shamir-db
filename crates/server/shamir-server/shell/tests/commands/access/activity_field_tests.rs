@@ -23,8 +23,9 @@ use super::{project_request, project_session};
 const INVALID: &str = "<invalid>";
 
 /// A credential-looking blob the shell must never echo in a non-`user`
-/// field.
-const TOKEN_SHAPE: &str = "credential-looking-blob";
+/// field: its `.` and `/` separators fall outside both the component-name
+/// and the `op_kind` alphabets.
+const TOKEN_SHAPE: &str = "shk1.credential/blob";
 
 /// One session row with the four free-text fields under test.
 fn session_row(user: &str, transport: &str) -> ActivityRow {

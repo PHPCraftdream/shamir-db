@@ -2,10 +2,12 @@
 //! chained through `$query` references.
 
 use shamir_query_builder::batch::Batch;
+use shamir_query_builder::dict::FieldResolver;
 use shamir_query_builder::doc;
 use shamir_query_builder::write::upsert;
 use shamir_query_builder::Query;
-use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::{OpSlot, QueryRecord};
+use shamir_query_types::write::DVal;
 
 use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::dispatch::RequestHandler;
@@ -26,6 +28,7 @@ async fn read_with_filter_order_limit_returns_full_payload() {
 
     // Seed 5 records via Set ops in a single batch.
     let (resolver, scope) = repo_scope(&shamir, "prod", "main", &["id", "qty"]).await;
+    let qty_id = resolver.field("qty").expect("qty resolves");
     let mut b = Batch::new();
     b.id(1);
     b.scopes([scope.clone()]);
@@ -90,8 +93,15 @@ async fn read_with_filter_order_limit_returns_full_payload() {
     assert_eq!(qr.records.len(), 2, "limit=2 should yield exactly 2 rows");
 
     // ORDER BY qty DESC over {3,4,5} → top two are 5 then 4.
-    assert_eq!(qr.records[0].get_value_i64("qty"), Some(5));
-    assert_eq!(qr.records[1].get_value_i64("qty"), Some(4));
+    let qty_of = |record: &QueryRecord| match record {
+        QueryRecord::Full(DVal::Map(row), _) => match row.get(&qty_id) {
+            Some(DVal::Int(value)) => *value,
+            other => panic!("qty value is {other:?}"),
+        },
+        other => panic!("expected numeric full row, got {other:?}"),
+    };
+    assert_eq!(qty_of(&qr.records[0]), 5);
+    assert_eq!(qty_of(&qr.records[1]), 4);
 
     // Stats and pagination metadata flow through.
     assert!(qr.stats.is_some(), "stats should be returned");

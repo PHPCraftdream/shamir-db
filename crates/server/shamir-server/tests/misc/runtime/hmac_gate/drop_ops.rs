@@ -12,7 +12,8 @@ use shamir_query_builder::ddl;
 use shamir_query_types::admin::{DropPublicationOp, DropReplicationProfileOp, DropSubscriptionOp};
 use shamir_query_types::batch::BatchOp;
 use shamir_query_types::hmac as canon;
-use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::{OpSlot, QueryRecord};
+use shamir_query_types::write::DVal;
 use shamir_server::db_handler::ShamirDbHandler;
 // --------------------------------------------------------------------------
 // drop_table
@@ -125,8 +126,13 @@ async fn drop_table_with_correct_hmac_accepted_a3d93402() {
     );
     let resp = expect_batch_ok(res);
     let rec = &resp.results[&OpSlot(0)].records[0];
-    assert_eq!(rec.get_value_str("dropped_table"), Some("items"));
-    assert_eq!(rec.get_value_bool("existed"), Some(true));
+    let QueryRecord::Result(DVal::Array(values), None) = rec else {
+        panic!("expected numeric array result, got {rec:?}");
+    };
+    assert_eq!(
+        values.as_slice(),
+        &[DVal::String("items".to_string()), DVal::Bool(true)][..]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -363,7 +369,13 @@ async fn drop_db_with_correct_hmac_accepted_a3d93402() {
     );
     let resp = expect_batch_ok(res);
     let rec = &resp.results[&OpSlot(0)].records[0];
-    assert_eq!(rec.get_value_str("dropped"), Some("victim"));
+    let QueryRecord::Result(DVal::Array(values), None) = rec else {
+        panic!("expected numeric array result, got {rec:?}");
+    };
+    assert_eq!(
+        values.as_slice(),
+        &[DVal::String("victim".to_string()), DVal::Bool(true)][..]
+    );
 }
 
 // --------------------------------------------------------------------------
@@ -482,8 +494,13 @@ async fn drop_index_with_correct_hmac_accepted_a3d93402() {
     );
     let resp = expect_batch_ok(res);
     let rec = &resp.results[&OpSlot(0)].records[0];
-    assert_eq!(rec.get_value_str("dropped_index"), Some("by_id"));
-    assert_eq!(rec.get_value_bool("existed"), Some(true));
+    let QueryRecord::Result(DVal::Array(values), None) = rec else {
+        panic!("expected numeric array result, got {rec:?}");
+    };
+    assert_eq!(
+        values.as_slice(),
+        &[DVal::String("by_id".to_string()), DVal::Bool(true)][..]
+    );
 }
 
 // --------------------------------------------------------------------------
@@ -607,9 +624,13 @@ async fn drop_function_with_valid_hmac_if_exists_is_noop_a3d93402() {
             .unwrap(),
     );
     let resp = expect_batch_ok(res);
+    let rec = &resp.results[&OpSlot(0)].records[0];
+    let QueryRecord::Result(DVal::Array(values), None) = rec else {
+        panic!("expected numeric array result, got {rec:?}");
+    };
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
-        Some(false)
+        values.as_slice(),
+        &[DVal::String("missing_fn".to_string()), DVal::Bool(false)][..]
     );
 }
 
@@ -729,9 +750,16 @@ async fn drop_validator_with_valid_hmac_if_exists_is_noop_a3d93402() {
             .unwrap(),
     );
     let resp = expect_batch_ok(res);
+    let rec = &resp.results[&OpSlot(0)].records[0];
+    let QueryRecord::Result(DVal::Array(values), None) = rec else {
+        panic!("expected numeric array result, got {rec:?}");
+    };
     assert_eq!(
-        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
-        Some(false)
+        values.as_slice(),
+        &[
+            DVal::String("missing_validator".to_string()),
+            DVal::Bool(false)
+        ][..]
     );
 }
 
@@ -788,13 +816,14 @@ async fn drop_replication_catalogue_ops_hmac_gate_a3d93402() {
     ];
     for (name, op, kind) in cases {
         let missing = match submit(op.clone(), &session).await {
-            shamir_query_types::wire::DbResponse::Error { fault } => {
-                let (code, _message) = shamir_server::db_handler::db_fault_parts(&fault);
-                code
-            }
+            shamir_query_types::wire::DbResponse::Error { fault } => fault,
             other => panic!("expected missing-HMAC rejection, got {other:?}"),
         };
-        assert_eq!(missing, "hmac_required", "{name}");
+        assert_eq!(
+            missing.code,
+            shamir_query_types::wire::WireFaultCode::AccessDenied,
+            "{name}: missing-HMAC refusal folds onto AccessDenied"
+        );
 
         let wrong_op = match op.clone() {
             BatchOp::DropReplicationProfile(mut x) => {
@@ -812,13 +841,14 @@ async fn drop_replication_catalogue_ops_hmac_gate_a3d93402() {
             _ => unreachable!(),
         };
         let wrong = match submit(wrong_op, &session).await {
-            shamir_query_types::wire::DbResponse::Error { fault } => {
-                let (code, _message) = shamir_server::db_handler::db_fault_parts(&fault);
-                code
-            }
+            shamir_query_types::wire::DbResponse::Error { fault } => fault,
             other => panic!("expected wrong-HMAC rejection, got {other:?}"),
         };
-        assert_eq!(wrong, "hmac_mismatch", "{name}");
+        assert_eq!(
+            wrong.code,
+            shamir_query_types::wire::WireFaultCode::AccessDenied,
+            "{name}: wrong-HMAC refusal folds onto AccessDenied"
+        );
 
         let tag = canon::compute_tag_hex(
             &session_key(&session),
@@ -842,9 +872,18 @@ async fn drop_replication_catalogue_ops_hmac_gate_a3d93402() {
         let valid = submit(signed, &session).await;
         let response = expect_batch_ok(valid);
         if kind == 0 || kind == 1 {
+            let entity = if kind == 0 {
+                "absent_profile"
+            } else {
+                "absent_publication"
+            };
+            let rec = &response.results[&OpSlot(0)].records[0];
+            let QueryRecord::Result(DVal::Array(values), None) = rec else {
+                panic!("expected numeric array result, got {rec:?}");
+            };
             assert_eq!(
-                response.results[&OpSlot(0)].records[0].get_value_bool("existed"),
-                Some(false)
+                values.as_slice(),
+                &[DVal::String(entity.to_string()), DVal::Bool(false)][..]
             );
         } else {
             // The absent subscription is still accepted after authentication; its no-op result varies by runtime path.

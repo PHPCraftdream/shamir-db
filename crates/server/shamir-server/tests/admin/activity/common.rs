@@ -24,12 +24,14 @@ use std::rc::Rc;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_types::admin::activity::ListActivityReq;
-use shamir_query_types::read::{FieldId, ScopeTable};
+use shamir_query_types::read::{FieldId, QueryRecord, ScopeTable};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::CursorId;
+use shamir_query_types::write::DVal;
 
 use shamir_server::db_handler::{DbRequest, DbResponse, ShamirDbHandler};
 use shamir_server::version::CURRENT_QUERY_LANG_VERSION;
+use shamir_types::types::record_id::RecordId;
 /// The standard fixture database coordinates.
 pub(crate) const DB: &str = "app";
 pub(crate) const REPO: &str = "main";
@@ -116,6 +118,31 @@ pub(crate) async fn repo_scope(
         incarnation: fence.incarnation.to_vec(),
     };
     (Rc::new(dict), scope)
+}
+
+/// Live dictionary field id for `name` in the fixture repo.
+pub(crate) async fn field_id(shamir: &ShamirDb, name: &str) -> FieldId {
+    let (resolver, _) = repo_scope(shamir, &[name]).await;
+    resolver.field(name).expect("fixture field resolves")
+}
+
+/// The `n` value carried by a numeric full row.
+pub(crate) fn row_i64(record: &QueryRecord, field: FieldId, label: &str) -> i64 {
+    let QueryRecord::Full(DVal::Map(map), _) = record else {
+        panic!("{label}: expected numeric full row, got {record:?}");
+    };
+    match map.get(&field) {
+        Some(DVal::Int(value)) => *value,
+        other => panic!("{label}: field value is {other:?}"),
+    }
+}
+
+/// The record id carried by a numeric full insert row.
+pub(crate) fn row_record_id(record: &QueryRecord) -> RecordId {
+    match record {
+        QueryRecord::Full(_, Some(id)) => *id,
+        other => panic!("insert result: expected full row with id, got {other:?}"),
+    }
 }
 
 /// Handler with the fixture session store attached (activity-view source
@@ -272,12 +299,10 @@ pub(crate) fn tx_rollback_req(tx_handle: u64) -> DbRequest {
 }
 
 /// Open a one-row-page result cursor over the fixture table.
-pub(crate) fn create_cursor_req() -> DbRequest {
+pub(crate) async fn create_cursor_req(shamir: &ShamirDb) -> DbRequest {
+    let (_resolver, scope) = repo_scope(shamir, &["n"]).await;
     DbRequest::CreateCursor {
-        // TODO(FK1 scopes): success-path tests must present the live
-        // dictionary incarnation fence; the empty scope here only keeps the
-        // literal compiling and will be refused by the server fence check.
-        scopes: Vec::new(),
+        scopes: vec![scope],
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: DB.into(),
         query: shamir_query_builder::Query::from(TABLE)

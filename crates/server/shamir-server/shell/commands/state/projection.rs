@@ -92,8 +92,7 @@ fn subscription_projection_input(result: &QueryResult) -> Result<QueryValue, She
             return typed_status_value(envelope);
         }
     }
-    let qv = single_direct_value(result)?;
-    Ok(qv.clone())
+    single_direct_value(result)
 }
 
 /// Directly projects the typed status envelope into the shell's display values.

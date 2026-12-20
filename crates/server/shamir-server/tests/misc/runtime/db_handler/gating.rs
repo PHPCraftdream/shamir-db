@@ -8,10 +8,12 @@ use shamir_db::ShamirDb;
 
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
+use shamir_query_builder::dict::FieldResolver;
 use shamir_query_builder::doc;
 use shamir_query_builder::write::upsert;
 use shamir_query_builder::Query;
-use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::{OpSlot, QueryRecord};
+use shamir_query_types::write::DVal;
 
 use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::dispatch::RequestHandler;
@@ -60,6 +62,8 @@ async fn admin_batch_allowed_for_superuser() {
     // Verify table is usable: insert + read back.
     let shamir_db = handler.db();
     let (resolver, scope) = repo_scope(shamir_db, "prod", "main", &["sku", "stock"]).await;
+    let sku_id = resolver.field("sku").expect("sku resolves");
+    let stock_id = resolver.field("stock").expect("stock resolves");
     let mut b = Batch::new();
     b.id(2);
     b.scopes([scope]);
@@ -86,8 +90,11 @@ async fn admin_batch_allowed_for_superuser() {
     };
     let rows = &resp2.results.get(&OpSlot(1)).expect("rd result").records;
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].get_value_str("sku"), Some("X1"));
-    assert_eq!(rows[0].get_value_i64("stock"), Some(42));
+    let QueryRecord::Full(DVal::Map(row), _) = &rows[0] else {
+        panic!("expected numeric full row, got {:?}", rows[0]);
+    };
+    assert_eq!(row.get(&sku_id), Some(&DVal::String("X1".to_string())));
+    assert_eq!(row.get(&stock_id), Some(&DVal::Int(42)));
 }
 
 // --------------------------------------------------------------------------
@@ -176,8 +183,11 @@ async fn server_query_limits_cap_clamps_max_queries() {
     );
     match res {
         DbResponse::Error { fault } => {
-            let (code, _message) = shamir_server::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "invalid_request", "TooManyQueries → 'limits' code");
+            assert_eq!(
+                fault.code,
+                shamir_query_types::wire::WireFaultCode::Validation,
+                "TooManyQueries folds onto the Validation fault"
+            );
         }
         other => panic!("expected limits error, got {:?}", other),
     }
