@@ -54,6 +54,9 @@ shamir-query-builder = { path = "../../query/shamir-query-builder" }
 tokio = { version = "1", features = ["test-util"] }
 tempfile = "3"
 serial_test = "3"
+# Failure-only flake diagnostics (design: docs/dev-artifacts/design/flake-failure-logs.md);
+# used by the audit appender hostile-recovery watchdog tests.
+shamir-test-diag = { path = "../../devtools/shamir-test-diag" }
 
 [lints]
 workspace = true

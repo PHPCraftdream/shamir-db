@@ -3978,6 +3978,7 @@ dependencies = [
  "shamir-db",
  "shamir-query-builder",
  "shamir-query-types",
+ "shamir-test-diag",
  "shamir-transport-tcp",
  "shamir-tx",
  "shamir-types",
