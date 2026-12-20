@@ -559,6 +559,55 @@
     "hex": "82000a0a91810006"
   },
   {
+    "name": "wire-fault-as_of_future_version",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "81001b"
+  },
+  {
+    "name": "wire-fault-as_of_reopen_required",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "81001c"
+  },
+  {
+    "name": "wire-fault-visibility_future_version",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "81001d"
+  },
+  {
+    "name": "wire-fault-visibility_wait_invalid",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "81001e"
+  },
+  {
+    "name": "wire-fault-write_committed_visibility_pending",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "81001f"
+  },
+  {
+    "name": "wire-fault-resync_required",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810020"
+  },
+  {
+    "name": "wire-fault-as_of_visibility_timeout",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810021"
+  },
+  {
     "name": "wire-fault-forbidden-member-one",
     "family": "errors",
     "type": "WireFault",

@@ -3,7 +3,7 @@ import { CURRENT_QUERY_LANG_VERSION } from '../protocol/scram.js';
 import { normalizeWait, validateTransactionVisibility } from './positions.js';
 import type { VisibilityWait } from './types.js';
 
-/** The stable snake-case labels of `WireFaultCode` 0..=26 (wire_fault.rs `label`). */
+/** The stable snake-case labels of `WireFaultCode` 0..=33 (wire_fault.rs `label`). */
 const WIRE_FAULT_LABELS: readonly string[] = Object.freeze([
   'invalid_request', 'unknown_field_id', 'dictionary_mismatch', 'access_denied',
   'interner_quota_exceeded', 'bad_slot', 'validation', 'unique_violation',
@@ -13,6 +13,9 @@ const WIRE_FAULT_LABELS: readonly string[] = Object.freeze([
   'wal_retention_exceeded', 'commit_admission_refused', 'cancelled',
   'table_migrating', 'call_in_tx_not_supported', 'unbound_param', 'tx_expired',
   'skip_aborted',
+  'as_of_future_version', 'as_of_reopen_required', 'visibility_future_version',
+  'visibility_wait_invalid', 'write_committed_visibility_pending',
+  'resync_required', 'as_of_visibility_timeout',
 ]);
 
 /** Fold a decoded numeric `WireFault` (`{ code }`) to its stable label. */

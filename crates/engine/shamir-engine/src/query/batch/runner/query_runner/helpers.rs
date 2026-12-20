@@ -263,6 +263,17 @@ pub(in crate::query::batch) fn plan_abort_fault(error: &BatchError) -> WireFault
         Some("wal_outcome_unknown") => WireFaultCode::WalOutcomeUnknown,
         Some("version_conflict") => WireFaultCode::VersionConflict,
         Some("tx_conflict") => WireFaultCode::TxConflict,
+        // Visibility / as-of / resync classifications keep their dedicated
+        // numeric codes (27..=33) instead of collapsing into `Internal`.
+        Some("as_of_future_version") => WireFaultCode::AsOfFutureVersion,
+        Some("as_of_reopen_required") => WireFaultCode::AsOfReopenRequired,
+        Some("visibility_future_version") => WireFaultCode::VisibilityFutureVersion,
+        Some("visibility_wait_invalid") => WireFaultCode::VisibilityWaitInvalid,
+        Some("write_committed_visibility_pending") => {
+            WireFaultCode::WriteCommittedVisibilityPending
+        }
+        Some("resync_required") => WireFaultCode::ResyncRequired,
+        Some("as_of_visibility_timeout") => WireFaultCode::AsOfVisibilityTimeout,
         // Stable request-shape refusals with no dedicated numeric code.
         Some("unknown_table") | Some("malformed_marker") | Some("validation") => {
             WireFaultCode::Validation
