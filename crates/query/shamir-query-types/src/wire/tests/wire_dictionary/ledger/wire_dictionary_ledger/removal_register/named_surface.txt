@@ -35,7 +35,7 @@
 acceptor	17
 emitter	18
 fixture	4
-selector	9
+selector	8
 # [identities] the legacy named-network identities, OBSERVED at this baseline.
 [identities]
 acceptor	client-mux	SessionEnvelope	s2c	-	classify_frame	-	rust-mux	crates/client/shamir-client/src/client/session/mux/reader.rs	classify_frame	retired
@@ -122,7 +122,7 @@ selector	bridge-profile	-	-	BridgeProfile	-	-	subscription-bridge	crates/server/
 selector	builder-msgpack-conversion	-	-	to_request_via_msgpack	-	-	builder-callers	crates/query/shamir-query-builder/src/batch/batch_refs.rs	to_request_via_msgpack	live
 selector	client-dial-option	-	-	with_body_codec	-	-	rust-client	crates/client/shamir-client/src/client/session/options.rs	with_body_codec	live
 selector	cohort-selector	-	-	CohortSelector::DEFAULT	-	-	subscription-bridge	crates/server/shamir-server/src/engine/db_handler/handlers/subscribe_handler.rs	CohortSelector	live
-selector	http-header-knob	-	-	X-Shamir-Body-Codec	-	-	http-clients	crates/net/shamir-transport-http/src/gate.rs	X-Shamir-Body-Codec	live
+selector	http-header-knob	-	-	X-Shamir-Body-Codec	-	-	http-clients	crates/net/shamir-transport-http/src/gate.rs	X-Shamir-Body-Codec	retired
 selector	query-named-aggregate-order-group-returning	Aggregate/OrderBy/GroupBy/Returning	c2s	-	-	-	shamir-query-types	crates/query/shamir-query-types/src/read/clause/agg.rs	Field(Vec<String>)	retired
 selector	query-named-select	SelectItem/SelectExpr	c2s	SelectItem::Serialize	SelectItem::Deserialize	-	shamir-query-types	crates/query/shamir-query-types/src/read/core/select.rs	alias: Option<OutputSlot>	retired
 selector	replication-factory-selector	-	-	build_prod_factory_with_codec	-	-	replication-dial	crates/server/shamir-sync/src/sync/replication/transport/prod_factory.rs	build_prod_factory_with_codec	retired
