@@ -15,6 +15,30 @@ import {
 } from '../builders/admin/index.js';
 import { listUsers } from '../builders/ddl/index.js';
 import type { DdlOpStatus } from '../types/write/batch.js';
+import type { DictionaryCache } from '../support/dictionary/dictionary-cache.js';
+import {
+  decodeResultDvalMap,
+  type DictionaryRefresher,
+  type ResultDvalDecodeResult,
+} from '../support/interner-ops.js';
+
+/**
+ * Project the decoded `DVal` result value of a CALL (`QueryResult.value`,
+ * field-id-wire.md §13 and the map-results addendum §2(a)): its `K(F)` map
+ * keys are translated back to spellings through the producing repo's
+ * delivered dictionary (`CallOp.repo`). A missing id triggers ONE explicit
+ * refresh of that repo and a retry; a second miss returns the typed
+ * WireFault code 1 `unknown_field_id` fault object.
+ */
+export async function decodeCallResultValue(
+  cache: DictionaryCache,
+  database: string,
+  producingRepo: string,
+  resultValue: unknown,
+  refresh?: DictionaryRefresher,
+): Promise<ResultDvalDecodeResult> {
+  return decodeResultDvalMap(cache, database, producingRepo, resultValue, refresh);
+}
 
 export async function getDdlOpStatus(
   db: string,
