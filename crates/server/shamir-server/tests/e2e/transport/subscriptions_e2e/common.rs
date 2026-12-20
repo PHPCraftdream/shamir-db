@@ -142,10 +142,39 @@ pub(crate) async fn make_db_two_repos(
 pub(crate) fn encode(req: &DbRequest) -> Vec<u8> {
     wire_encode(req).expect("encode req")
 }
-pub(crate) fn decode(_request: &DbRequest, bytes: &[u8]) -> DbResponse {
-    // The numeric wire carries the typed grant union natively
-    // (`QueryResultValue::Grant`); no raw-byte grant splicing is needed.
-    wire_decode(bytes).expect("decode response")
+pub(crate) fn decode(request: &DbRequest, bytes: &[u8]) -> DbResponse {
+    // The numeric wire carries the typed grant union natively; resolve the
+    // designated subscription slots request-directed (generic decode leaves
+    // `QueryResult.value` raw until the request supplies the value kind).
+    let mut response: DbResponse = wire_decode(bytes).expect("decode response");
+    let DbRequest::Execute { batch, .. } = request else {
+        return response;
+    };
+    if let DbResponse::Batch {
+        response: batch_response,
+    } = &mut response
+    {
+        for (slot, entry) in &batch.queries {
+            if !matches!(
+                &entry.op,
+                shamir_query_types::batch::BatchOp::Subscribe(_)
+                    | shamir_query_types::batch::BatchOp::Unsubscribe(_)
+            ) {
+                continue;
+            }
+            let Some(result) = batch_response.results.get_mut(slot) else {
+                continue;
+            };
+            if result.value.is_some() {
+                result
+                    .resolve_value(
+                        shamir_query_types::read::query_result::QueryResultValueKind::Grant,
+                    )
+                    .expect("grant slot resolves");
+            }
+        }
+    }
+    response
 }
 
 pub(crate) fn execute_built(db: &str, batch: BatchRequest) -> DbRequest {

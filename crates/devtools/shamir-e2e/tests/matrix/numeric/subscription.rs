@@ -12,9 +12,9 @@ use shamir_client::builder::Query;
 use shamir_client::{BatchRequest, BodyCodec, Client};
 use shamir_connect::common::push_envelope::PushKind as ConnectPushKind;
 use shamir_query_types::batch::BatchResponse;
-use shamir_query_types::read::query_result::QueryResultValue;
+use shamir_query_types::read::query_result::{QueryResultValue, QueryResultValueKind};
 use shamir_query_types::read::OpSlot;
-use shamir_query_types::subscription_wire::{ExpectedGrant, SubscriptionResultValue};
+use shamir_query_types::subscription_wire::{check_grant, ExpectedGrant, SubscriptionResultValue};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::db_message::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
 use shamir_query_types::wire::preflight::sniff_root;
@@ -144,10 +144,9 @@ async fn raw_numeric_subscribe_mutation_ready_and_unsubscribe_bytes_pinned() {
         raw.send_request(1, &numeric_body("sub_native", &sub_request))
             .expect("send numeric subscribe");
         let res = next_reply(&mut raw, &mut stash, 1).expect("numeric subscribe ack");
-        let DbResponse::Batch { response } = decode_with_grants(
-            &res,
-            &[("sub", ExpectedGrant::Subscribe { sources_count: 1 })],
-        ) else {
+        let DbResponse::Batch { response } =
+            decode_checked_grants(&res, &[ExpectedGrant::Subscribe { sources_count: 1 }])
+        else {
             panic!("numeric subscribe did not produce a batch")
         };
         let sub = numeric_grant_sub(&response);
@@ -191,9 +190,9 @@ async fn raw_numeric_subscribe_mutation_ready_and_unsubscribe_bytes_pinned() {
             next_reply(&mut raw, &mut stash, 3).expect("numeric unsubscribe reply");
         let DbResponse::Batch {
             response: unsub_batch,
-        } = decode_with_grants(
+        } = decode_checked_grants(
             &unsub_response,
-            &[("uns", ExpectedGrant::Unsubscribe { sub_id: sub })],
+            &[ExpectedGrant::Unsubscribe { sub_id: sub }],
         )
         else {
             panic!("numeric unsubscribe did not produce a batch")
@@ -426,11 +425,31 @@ fn numeric_grant_sub(response: &BatchResponse) -> u64 {
     projected_grant_sub(response)
 }
 
-fn numeric_grant_sub_from_body(body: &[u8], alias: &str) -> u64 {
-    let response = decode_with_grants(
-        body,
-        &[(alias, ExpectedGrant::Subscribe { sources_count: 1 })],
-    );
+fn decode_checked_grants(bytes: &[u8], expected: &[ExpectedGrant]) -> DbResponse {
+    let mut response = decode_with_grants(bytes, &[]);
+    if let DbResponse::Batch { response: batch } = &mut response {
+        for (index, expectation) in expected.iter().enumerate() {
+            let slot = OpSlot(index as u64);
+            let Some(result) = batch.results.get_mut(&slot) else {
+                continue;
+            };
+            if result.value.is_none() {
+                continue;
+            }
+            result
+                .resolve_value(QueryResultValueKind::Grant)
+                .expect("designated grant slot resolves as a typed grant");
+            let Some(QueryResultValue::Grant(value)) = &result.value else {
+                panic!("designated slot is not a typed grant: {:?}", result.value);
+            };
+            check_grant(expectation.clone(), value).expect("grant matches the executed op");
+        }
+    }
+    response
+}
+
+fn numeric_grant_sub_from_body(body: &[u8]) -> u64 {
+    let response = decode_checked_grants(body, &[ExpectedGrant::Subscribe { sources_count: 1 }]);
     let DbResponse::Batch { response } = response else {
         panic!("expected numeric batch response")
     };
@@ -471,7 +490,7 @@ async fn raw_numeric_subscribe_receives_typed_grant() {
             .expect("send numeric subscribe");
         let response = next_reply(&mut raw, &mut stash, 1).expect("numeric subscribe reply");
         assert_eq!(sniff_root(&response), Ok(BodyCodec::Numeric));
-        let sub = numeric_grant_sub_from_body(&response, "sub");
+        let sub = numeric_grant_sub_from_body(&response);
         assert!(sub > 0);
     });
     tokio::time::timeout(AWAIT, run)
@@ -569,7 +588,7 @@ async fn raw_mixed_named_and_numeric_profiles_stay_immutable() {
         raw.send_request(2, &numeric_body("mix_native", &sub_request))
             .expect("send numeric subscribe");
         let res = next_reply(&mut raw, &mut stash, 2).expect("numeric subscribe ack");
-        let sub = numeric_grant_sub_from_body(&res, "sub");
+        let sub = numeric_grant_sub_from_body(&res);
         raw.send_request(3, NUM_PING).expect("send numeric ping");
         let res = next_reply(&mut raw, &mut stash, 3).expect("numeric ping ack");
         assert_eq!(res, NUM_PONG, "numeric ping after subscribe stays numeric");
@@ -581,7 +600,7 @@ async fn raw_mixed_named_and_numeric_profiles_stay_immutable() {
         peer.send_request(1, &numeric_body("mix_native", &sub_request))
             .expect("send peer subscribe");
         let res = next_reply(&mut peer, &mut peer_stash, 1).expect("peer subscribe ack");
-        let peer_sub = numeric_grant_sub_from_body(&res, "sub");
+        let peer_sub = numeric_grant_sub_from_body(&res);
         // Ids are PER-CONNECTION counters, so both connections may hold
         // the same id: the leg proves ROUTING, not id uniqueness — each
         // connection receives exactly the events of its OWN subscription.
