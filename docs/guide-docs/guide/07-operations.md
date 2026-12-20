@@ -797,10 +797,8 @@ curl http://127.0.0.1:9090/info       # → msgpack: uptime, bound_addrs, ready
 | `auth_attempts_total{result}` | counter | `result=success\|bad_proof\|locked_out\|unknown_user\|rate_limited\|unsupported_version\|policy\|io_or_decode` | Результаты native-аутентификации | ошибки редки | Разбить по результату, проверить трафик и credentials |
 
 Экспортёр (pinned 0.18.3) для этой серии рендерит summary, а не histogram, поэтому серии `_bucket` нет; источник — 0.16.2 `recorder.rs` (0.18.3 локально недоступен, поведение подтверждается живым scrape в CI).
-| `shamir_login_http_pending` | gauge | нет | Текущие ожидающие записи | кратковременно ненулевое | Проверить завершение login и истечение записей |
-| `shamir_login_http_kdf_ineligible_users` | gauge | нет | Число пользователей, не подходящих для KDF | соответствует политике | Проверить состояние учётных записей |
-| `shamir_login_http_evictions{reason}` | counter | `reason=fair_share\|expired` | Вытеснения pending-записей | обычно 0 | Проверить лимиты и срок жизни записей |
-| `shamir_login_http_audit_dropped` | counter | нет | Потерянные audit-события | прирост 0 | Проверить audit consumer и storage |
+| `shamir_auth_pair_slots` | gauge | нет | Занятые слоты таблицы пар (пользователь, источник) счётчика блокировок | ниже лимита таблицы | Проверить поток неудачных входов и лимиты блокировки |
+| `shamir_auth_pair_accounting_dropped{reason}` | counter | `reason=pair_quota\|pair_table_full` | Учёт неудачных входов отброшен из-за квоты пары или переполнения таблицы | прирост 0 | Проверить источник перебора и размер таблицы блокировок |
 | `shamir_post_auth_rate_limit_rejected_total` | counter | нет | Отказы посессионного лимита после auth | прирост 0 | Проверить паттерны запросов сессии |
 | `shamir_argon2_busy_refusals_total` | counter | нет | Отказы Argon2 admission/ожидания permit/часов | прирост 0 | Сначала проверить часы, затем capacity и blocking pool |
 | `shamir_argon2_permits_capacity` | gauge | нет | Ёмкость пула permit Argon2 | равна конфигурации | Проверить `argon2_concurrent_max` |
