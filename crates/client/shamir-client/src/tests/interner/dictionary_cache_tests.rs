@@ -3,7 +3,7 @@
 use shamir_connect::common::wire::RepoDictionarySnapshot;
 
 use crate::error::ClientError;
-use crate::interner_cache::DictionaryCache;
+use crate::interner_cache::{DictionaryCache, FieldMap};
 
 fn snapshot(
     db: &str,
@@ -128,4 +128,102 @@ fn incomplete_with_entries_refused() {
         }
         other => panic!("expected ClientError::Protocol, got {other:?}"),
     }
+}
+
+#[test]
+fn merge_touch_with_matching_fence_updates_both_maps_without_moving_watermark() {
+    let cache = DictionaryCache::new();
+    let legacy = FieldMap::new();
+    cache
+        .apply_snapshots(&[snapshot("db", "r", INC_A, 1, &[(1, "a")])])
+        .expect("snapshot applies");
+    assert!(cache.merge_touch("db", "r", INC_A, &[(2, "b".to_owned())], 2, &legacy));
+    let (inc, map) = cache.repo_dictionary("db", "r").expect("cached");
+    assert_eq!(inc, INC_A);
+    assert_eq!(map.id_of("a"), Some(1));
+    assert_eq!(map.id_of("b"), Some(2));
+    assert_eq!(map.complete_epoch(), 1, "sparse touch keeps completeness W");
+    assert_eq!(map.observed_epoch(), 2);
+    assert_eq!(legacy.id_of("b"), Some(2));
+    assert_eq!(legacy.observed_epoch(), 2);
+}
+
+#[test]
+fn merge_touch_after_entry_replacement_is_skipped_atomically() {
+    let cache = DictionaryCache::new();
+    let legacy = FieldMap::new();
+    cache
+        .apply_snapshots(&[snapshot("db", "r", INC_A, 1, &[(1, "a")])])
+        .expect("first auth");
+    // §B.7: a fresh authorization replaces the entry (new Inc) while the
+    // touch reply fenced on INC_A is still in flight.
+    cache
+        .apply_snapshots(&[snapshot("db", "r", INC_B, 2, &[(2, "new")])])
+        .expect("fresh auth replaces");
+    assert!(
+        !cache.merge_touch("db", "r", INC_A, &[(1, "stale".to_owned())], 1, &legacy),
+        "stale fence must not merge into the replaced entry"
+    );
+    let (inc, map) = cache.repo_dictionary("db", "r").expect("replaced entry");
+    assert_eq!(inc, INC_B);
+    assert_eq!(map.name_of(1), None, "stale pair not in replaced mirror");
+    assert_eq!(map.id_of("stale"), None);
+    assert_eq!(map.observed_epoch(), 2);
+    assert_eq!(legacy.id_of("stale"), None, "legacy map untouched");
+    assert_eq!(legacy.observed_epoch(), 0);
+}
+
+#[test]
+fn dump_with_new_incarnation_clears_legacy_and_discards_prior_touch() {
+    let cache = DictionaryCache::new();
+    let legacy = FieldMap::new();
+    cache
+        .apply_snapshots(&[snapshot("db", "r", INC_A, 1, &[(1, "old")])])
+        .expect("snapshot applies");
+    legacy.insert_entry("old", 1);
+    // A touch fenced on INC_A lands just before the replacement dump.
+    assert!(cache.merge_touch("db", "r", INC_A, &[(2, "touched".to_owned())], 2, &legacy));
+    assert_eq!(legacy.id_of("touched"), Some(2));
+    // The new-incarnation dump clears the legacy map and replaces the entry
+    // in the same atomic step; the pre-replacement touch must vanish.
+    cache
+        .record_dump(
+            "db",
+            "r",
+            INC_B,
+            3,
+            &legacy,
+            |legacy, incarnation_changed| {
+                assert!(incarnation_changed, "new incarnation discards the old map");
+                legacy.clear();
+                legacy.insert_entry("fresh", 1);
+                Ok(())
+            },
+        )
+        .expect("dump records");
+    let (inc, map) = cache.repo_dictionary("db", "r").expect("replaced entry");
+    assert_eq!(inc, INC_B);
+    assert_eq!(map.id_of("touched"), None, "stale touch gone from mirror");
+    assert_eq!(map.id_of("fresh"), Some(1));
+    assert_eq!(map.complete_epoch(), 3);
+    assert_eq!(legacy.id_of("touched"), None, "legacy cleared on new Inc");
+    assert_eq!(legacy.id_of("old"), None);
+    assert_eq!(legacy.id_of("fresh"), Some(1));
+    // Any later touch still fenced on INC_A is refused and caches nothing.
+    assert!(
+        !cache.merge_touch("db", "r", INC_A, &[(4, "late".to_owned())], 4, &legacy),
+        "old fence cannot populate the new entry"
+    );
+    assert_eq!(legacy.id_of("late"), None);
+    assert_eq!(map.id_of("late"), None);
+}
+
+#[test]
+fn merge_touch_without_entry_applies_nothing() {
+    let cache = DictionaryCache::new();
+    let legacy = FieldMap::new();
+    assert!(!cache.merge_touch("db", "r", INC_A, &[(1, "a".to_owned())], 1, &legacy));
+    assert_eq!(legacy.id_of("a"), None);
+    assert_eq!(legacy.observed_epoch(), 0);
+    assert!(cache.repo_dictionary("db", "r").is_none());
 }

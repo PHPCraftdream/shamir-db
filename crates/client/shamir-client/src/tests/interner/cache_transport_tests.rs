@@ -290,9 +290,20 @@ async fn rv_client_3594376f_real_sparse_touch_does_not_advance_refresh_cursor() 
             if attempt == 0 {
                 result.records.push(touch_record(INC, 8, &[8]));
             } else {
-                result
-                    .records
-                    .push(dump_record(INC, 8, &[(1, "older"), (8, "sparse")]));
+                result.records.push(dump_record(
+                    INC,
+                    8,
+                    &[
+                        (1, "older"),
+                        (2, "f2"),
+                        (3, "f3"),
+                        (4, "f4"),
+                        (5, "f5"),
+                        (6, "f6"),
+                        (7, "f7"),
+                        (8, "sparse"),
+                    ],
+                ));
             }
             let mut results = new_map();
             results.insert(alias, result);
@@ -711,4 +722,164 @@ async fn rv_client_47644b74_concurrent_cold_dump_single_fetch() {
     drop(_unused_c2s_read);
     drop(_unused_s2c_write);
     server.await.expect("emulated server task panicked");
+}
+
+/// §B.3: a delta refresh reply whose Inc does not match the requested
+/// incarnation fence is a typed protocol error and leaves the cache untouched.
+#[tokio::test]
+async fn refresh_with_wrong_reply_incarnation_is_typed_protocol_error() {
+    let (c2s_client, mut c2s_server) = duplex(64 * 1024);
+    let (mut s2c_server, c2s_client_reader) = duplex(64 * 1024);
+    let (client_reader, _server_write) = split(c2s_client_reader);
+    let (_client_read, client_writer) = split(c2s_client);
+    let client = Client::for_test(client_reader, client_writer, LifecycleHooks::default());
+    seed_inc(&client, "ic", "main");
+    const WRONG_INC: [u8; 16] = [9; 16];
+    let server = tokio::spawn(async move {
+        let frame = read_frame(&mut c2s_server, MAX_FRAME_SIZE_DEFAULT)
+            .await
+            .unwrap();
+        let env = RequestEnvelope::from_msgpack(&frame).unwrap();
+        let req: DbRequest = wire_decode(&env.req).unwrap();
+        let DbRequest::Execute { batch, .. } = req else {
+            panic!("expected Execute")
+        };
+        let alias = *batch.queries.keys().next().unwrap();
+        match &batch.queries.values().next().unwrap().op {
+            BatchOp::InternerDump(op) => {
+                assert_eq!(op.since, Some(0));
+                assert_eq!(
+                    op.incarnation,
+                    Some(INC),
+                    "request fences on the seeded Inc"
+                );
+            }
+            other => panic!("expected InternerDump, got {other:?}"),
+        }
+        let mut result = QueryResult::default();
+        result
+            .records
+            .push(dump_record(WRONG_INC, 1, &[(1, "stolen")]));
+        let mut results = new_map();
+        results.insert(alias, result);
+        let response = BatchResponse {
+            id: 0,
+            results,
+            execution_plan: Vec::new(),
+            edge_provenance: new_map(),
+            execution_time_us: 0,
+            transaction: None,
+            interner_delta: new_map(),
+        };
+        let payload = wire_encode(&DbResponse::Batch { response }).unwrap();
+        let bytes = ResponseEnvelope::ok(env.request_id, payload)
+            .to_msgpack()
+            .unwrap();
+        write_frame(&mut s2c_server, &bytes).await.unwrap();
+    });
+    let result = client.refresh_repo("ic", "main").await;
+    assert!(
+        matches!(
+            &result,
+            Err(crate::error::ClientError::Protocol(message))
+                if message.contains("does not match the requested fence")
+        ),
+        "{result:?}"
+    );
+    assert!(client.resolve_field("ic", "main", "stolen").is_none());
+    let fm = client.interner_cache().get_or_create("ic", "main");
+    assert_eq!(fm.id_of("stolen"), None, "nothing merged on Inc mismatch");
+    assert_eq!(
+        fm.complete_epoch(),
+        0,
+        "watermark not advanced on Inc mismatch"
+    );
+    assert_eq!(
+        client.dictionary_cache().incarnation_of("ic", "main"),
+        Some(INC),
+        "cached mirror keeps the seeded incarnation"
+    );
+    let (_, mirror) = client
+        .dictionary_cache()
+        .repo_dictionary("ic", "main")
+        .expect("seeded entry survives");
+    assert_eq!(mirror.id_of("stolen"), None);
+    drop(client);
+    drop(_client_read);
+    drop(_server_write);
+    server.await.unwrap();
+}
+
+/// §B.4: a touch reply whose Inc does not match the request fence is a
+/// typed protocol error and caches nothing.
+#[tokio::test]
+async fn touch_with_wrong_reply_incarnation_is_typed_protocol_error() {
+    let (c2s_client, mut c2s_server) = duplex(64 * 1024);
+    let (mut s2c_server, c2s_client_reader) = duplex(64 * 1024);
+    let (client_reader, _server_write) = split(c2s_client_reader);
+    let (_client_read, client_writer) = split(c2s_client);
+    let client = Client::for_test(client_reader, client_writer, LifecycleHooks::default());
+    seed_inc(&client, "ic", "main");
+    const WRONG_INC: [u8; 16] = [9; 16];
+    let server = tokio::spawn(async move {
+        let frame = read_frame(&mut c2s_server, MAX_FRAME_SIZE_DEFAULT)
+            .await
+            .unwrap();
+        let env = RequestEnvelope::from_msgpack(&frame).unwrap();
+        let req: DbRequest = wire_decode(&env.req).unwrap();
+        let DbRequest::Execute { batch, .. } = req else {
+            panic!("expected Execute")
+        };
+        let alias = *batch.queries.keys().next().unwrap();
+        match &batch.queries.values().next().unwrap().op {
+            BatchOp::InternerTouch(op) => {
+                assert_eq!(op.incarnation, INC, "request fences on the seeded Inc");
+                assert_eq!(op.names, vec!["wanted".to_owned()]);
+            }
+            other => panic!("expected InternerTouch, got {other:?}"),
+        }
+        let mut result = QueryResult::default();
+        result.records.push(touch_record(WRONG_INC, 9, &[9]));
+        let mut results = new_map();
+        results.insert(alias, result);
+        let response = BatchResponse {
+            id: 0,
+            results,
+            execution_plan: Vec::new(),
+            edge_provenance: new_map(),
+            execution_time_us: 0,
+            transaction: None,
+            interner_delta: new_map(),
+        };
+        let payload = wire_encode(&DbResponse::Batch { response }).unwrap();
+        let bytes = ResponseEnvelope::ok(env.request_id, payload)
+            .to_msgpack()
+            .unwrap();
+        write_frame(&mut s2c_server, &bytes).await.unwrap();
+    });
+    client
+        .interner_cache()
+        .get_or_create("ic", "main")
+        .insert_sparse_entry("other", 3);
+    let result = client.touch_fields("ic", "main", &["wanted"]).await;
+    assert!(
+        matches!(
+            &result,
+            Err(crate::error::ClientError::Protocol(message))
+                if message.contains("does not match the request fence")
+        ),
+        "{result:?}"
+    );
+    assert_eq!(client.resolve_field("ic", "main", "other"), Some(3));
+    assert!(client.resolve_field("ic", "main", "wanted").is_none());
+    let (_, mirror) = client
+        .dictionary_cache()
+        .repo_dictionary("ic", "main")
+        .expect("seeded entry survives");
+    assert_eq!(mirror.id_of("wanted"), None, "stale-Inc touch not mirrored");
+    assert_eq!(mirror.name_of(9), None);
+    drop(client);
+    drop(_client_read);
+    drop(_server_write);
+    server.await.unwrap();
 }
