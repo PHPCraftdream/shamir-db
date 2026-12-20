@@ -196,20 +196,38 @@ describe('public login token handoff', () => {
     const { dirname, resolve } = await import('node:path');
     const { fileURLToPath } = await import('node:url');
     const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../');
-    const visited = new Set<string>();
-    const walk = async (file: string): Promise<void> => {
-      const path = resolve(file).replace(/\\/g, '/'); if (visited.has(path)) return; visited.add(path);
-      const source = await readFile(path, 'utf8');
-      expect(source).not.toMatch(/(?:from\s*|import\s*\()\s*['"](?:node:[^'"]+|ws(?:\/[^'"]*)?)['"]/);
-      for (const match of source.matchAll(/(?:from\s*|import\s*\()(['"])(\.\.?\/[^'"]+)\1/g)) {
-        const target = resolve(dirname(path), match[2]!.replace(/\.js$/, '.ts')); await readFile(target, 'utf8'); await walk(target);
+    // One read per file, BFS levels read concurrently: the former recursive
+    // walkers read every edge target twice and chained all reads serially,
+    // which under parallel vitest load exceeded the test timeout. The visited
+    // set and the per-file assertions are unchanged.
+    const RELATIVE_IMPORT = /(?:from\s*|import\s*\()(['"])(\.\.?\/[^'"]+)\1/g;
+    async function scanGraph(entry: string, check: (source: string) => void): Promise<Set<string>> {
+      const visited = new Set<string>();
+      let frontier = [resolve(entry).replace(/\\/g, '/')];
+      visited.add(frontier[0]!);
+      while (frontier.length > 0) {
+        const sources = await Promise.all(
+          frontier.map(async (path) => ({ path, source: await readFile(path, 'utf8') })),
+        );
+        const next: string[] = [];
+        for (const { path, source } of sources) {
+          check(source);
+          for (const match of source.matchAll(RELATIVE_IMPORT)) {
+            const target = resolve(dirname(path), match[2]!.replace(/\.js$/, '.ts')).replace(/\\/g, '/');
+            if (!visited.has(target)) { visited.add(target); next.push(target); }
+          }
+        }
+        frontier = next;
       }
-    };
-    await walk(resolve(root, 'browser.ts'));
-    expect([...visited].some(path => path.endsWith('/platform/connect/node-connect.ts'))).toBe(false);
-    const nodeGraph = new Set<string>();
-    const walkNode = async (file: string): Promise<void> => { const path = resolve(file).replace(/\\/g, '/'); if (nodeGraph.has(path)) return; nodeGraph.add(path); const source = await readFile(file, 'utf8'); expect(source).not.toContain('connectTokenBrowser'); for (const match of source.matchAll(/(?:from\s*|import\s*\()(['"])(\.\.?\/[^'"]+)\1/g)) { const target = resolve(dirname(file), match[2]!.replace(/\.js$/, '.ts')); await readFile(target, 'utf8'); await walkNode(target); } };
-    await walkNode(resolve(root, 'index.ts'));
+      return visited;
+    }
+    const browserVisited = await scanGraph(resolve(root, 'browser.ts'), (source) => {
+      expect(source).not.toMatch(/(?:from\s*|import\s*\()\s*['"](?:node:[^'"]+|ws(?:\/[^'"]*)?)['"]/);
+    });
+    expect([...browserVisited].some(path => path.endsWith('/platform/connect/node-connect.ts'))).toBe(false);
+    await scanGraph(resolve(root, 'index.ts'), (source) => {
+      expect(source).not.toContain('connectTokenBrowser');
+    });
   });
 });
 
