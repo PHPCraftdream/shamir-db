@@ -1,5 +1,6 @@
 //! Drop-function acknowledgements over catalogue-only rows (rv_db_55b0a5d9):
-//! admin-route IF EXISTS drops report positional `existed` flags.
+//! admin-route IF EXISTS drops report a `[dropped_function, existed]`
+//! positional array.
 
 use crate::access::{Actor, ResourceMeta};
 use crate::shamir_db::ShamirDb;
@@ -72,9 +73,12 @@ async fn rv_db_55b0a5d9_admin_if_exists_second_drop_reports_false() {
     let shamir_query_types::write::DVal::Array(values) = value else {
         panic!("drop ack payload should be a positional array, got {value:?}");
     };
-    let [shamir_query_types::write::DVal::Bool(existed)] = values.as_slice() else {
-        panic!("drop ack payload should be [existed], got {values:?}");
+    let [shamir_query_types::write::DVal::String(name), shamir_query_types::write::DVal::Bool(existed)] =
+        values.as_slice()
+    else {
+        panic!("drop ack payload should be [dropped_function, existed], got {values:?}");
     };
+    assert_eq!(name, "orphan", "the ack must name the dropped function");
     assert!(
         *existed,
         "the orphan function existed before the first drop"
@@ -110,9 +114,12 @@ async fn rv_db_55b0a5d9_admin_if_exists_second_drop_reports_false() {
     let shamir_query_types::write::DVal::Array(values) = value else {
         panic!("drop ack payload should be a positional array, got {value:?}");
     };
-    let [shamir_query_types::write::DVal::Bool(existed)] = values.as_slice() else {
-        panic!("drop ack payload should be [existed], got {values:?}");
+    let [shamir_query_types::write::DVal::String(name), shamir_query_types::write::DVal::Bool(existed)] =
+        values.as_slice()
+    else {
+        panic!("drop ack payload should be [dropped_function, existed], got {values:?}");
     };
+    assert_eq!(name, "orphan", "the ack must name the dropped function");
     assert!(
         !*existed,
         "the orphan function no longer existed at the second drop"

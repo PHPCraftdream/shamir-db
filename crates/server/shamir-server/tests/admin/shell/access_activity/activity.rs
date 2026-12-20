@@ -1,7 +1,6 @@
-//! R5 PR4 shell activity tests: the two operator activity views, the
-//! cooperative cancellation surface and the SCRAM-only token refusal for the
-//! activity commands. Drives the REAL production shell through the shared
-//! helpers of [`super::state_data_common`].
+//! R5 PR4 shell activity tests: the two operator activity views and the
+//! cooperative cancellation surface. Drives the REAL production shell
+//! through the shared helpers of [`super::state_data_common`].
 //!
 //! No test here needs a genuinely parked request: a cancel that observes a
 //! live target requires a second session running a long request, which the

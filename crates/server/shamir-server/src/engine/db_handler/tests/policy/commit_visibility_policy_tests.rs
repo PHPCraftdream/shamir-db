@@ -109,12 +109,11 @@ async fn repo_scope(handler: &ShamirDbHandler) -> (Rc<dyn FieldResolver>, ScopeT
     )
 }
 
-async fn writes(
-    handler: &ShamirDbHandler,
+fn write_body(
+    resolver: &dyn FieldResolver,
     wait: Option<VisibilityWait>,
     transactional: bool,
 ) -> BatchRequest {
-    let (resolver, scope) = repo_scope(handler).await;
     let mut batch = Batch::new();
     if transactional {
         batch.transactional();
@@ -122,15 +121,25 @@ async fn writes(
     if let Some(wait) = wait {
         batch.visibility_wait(wait);
     }
-    batch.scopes([scope]);
     batch.insert(
         "written",
         Insert::with_repo("main", "items")
             .row(doc().set("name", "receipt").unwrap())
-            .build(resolver.as_ref())
+            .build(resolver)
             .expect("insert builds"),
     );
     batch.build()
+}
+
+async fn writes(
+    handler: &ShamirDbHandler,
+    wait: Option<VisibilityWait>,
+    transactional: bool,
+) -> BatchRequest {
+    let (resolver, scope) = repo_scope(handler).await;
+    let mut request = write_body(resolver.as_ref(), wait, transactional);
+    request.scopes = vec![scope];
+    request
 }
 
 fn execute(batch: BatchRequest) -> DbRequest {
@@ -162,7 +171,7 @@ async fn begin(handler: &ShamirDbHandler, session: &Session) -> u64 {
 
 fn invalid(response: DbResponse) {
     assert!(
-        matches!(&response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::Validation),
+        matches!(&response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::VisibilityWaitInvalid),
         "{response:?}"
     );
 }
@@ -357,7 +366,7 @@ async fn recursive_body_invalid_overrides_fail_closed_before_writes() {
                 "loop",
                 vec![lit(1)],
                 0,
-                writes(&handler, Some(wait), body_transactional).await,
+                write_body(resolver.as_ref(), Some(wait), body_transactional),
             );
             let mut outer = Batch::new();
             // A write preceding the invalid subtree must never execute.
@@ -451,8 +460,10 @@ async fn tx_execute_still_rejects_commit_only_options_without_consuming_handle()
     let handle = begin(&handler, &session).await;
     for nested in [false, true] {
         let batch = if nested {
+            let (resolver, scope) = repo_scope(&handler).await;
             let mut outer = Batch::new();
-            outer.sub_batch_no_bind("nested", writes(&handler, Some(STATUS), false).await);
+            outer.scopes([scope]);
+            outer.sub_batch_no_bind("nested", write_body(resolver.as_ref(), Some(STATUS), false));
             outer.build()
         } else {
             writes(&handler, Some(STATUS), false).await

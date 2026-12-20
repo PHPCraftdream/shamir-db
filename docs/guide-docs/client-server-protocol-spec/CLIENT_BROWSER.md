@@ -173,7 +173,7 @@ Embedded pin защищает **только** от: server identity (Ed25519 pr
 **Embedded pin НЕ защищает** от любого attacker, способного контролировать bundle delivery:
 
 - **Compromised origin / CDN / malicious deploy** — атакующий просто меняет embedded pin в новом bundle
-- **TLS MITM** (corporate proxy с installed root CA, DNS hijack + rogue cert) — атакующий перехватывает `GET /admin/static/main.<hash>.js`, отдаёт свой bundle с своим pin (включая правильный SRI hash для своего bundle)
+- **TLS MITM** (corporate proxy с installed root CA, DNS hijack + rogue cert) — атакующий перехватывает загрузку bundle браузерного клиента (`main.<hash>.js`), отдаёт свой bundle с своим pin (включая правильный SRI hash для своего bundle)
 - **Browser cache poisoning** через MITM — same vector
 
 **Реальная модель безопасности browser path:**
@@ -183,7 +183,7 @@ Embedded pin защищает **только** от: server identity (Ed25519 pr
 - + memory-only secrets — против persistent compromise
 - = **примерно как любая web admin panel.** SCRAM защищает credential exchange (пароль не уходит в plaintext даже при MITM), но **session_id может быть hijacked** через relay attack.
 
-**Recommendation:** для high-stakes admin operations (database management, user CRUD, identity rotation, key rotation) — **native CLI с out-of-band pin** обязателен. Browser admin UI приемлем для read-only monitoring / low-stakes config.
+**Recommendation:** для high-stakes admin operations (database management, user CRUD, identity rotation, key rotation) — **native CLI с out-of-band pin** обязателен. Браузерный клиент приемлем для read-only monitoring / low-stakes config.
 
 Документировано как known limitation в SECURITY_MODEL §4.9 + §2 threat coverage table.
 
@@ -199,7 +199,7 @@ Browser sessions создают tickets с `binding_mode_at_auth = 0x02`. По S
 
 ## 5. CSP and XSS Defense
 
-### 5.1. CSP (server-side, см. ADMIN_UI_HOSTING §5)
+### 5.1. CSP
 
 Strict CSP без `unsafe-inline`, БЕЗ `wasm-unsafe-eval`. WASM грузится через `instantiateStreaming(fetch(...))`.
 
@@ -208,7 +208,6 @@ Strict CSP без `unsafe-inline`, БЕЗ `wasm-unsafe-eval`. WASM грузит�
 **НИКОГДА не использовать:**
 - `localStorage` / `sessionStorage` — для **любых** secrets (session_id, ticket, password, ключи)
 - `IndexedDB` без encryption (too complex для v1)
-- Cookies (см. ADMIN_UI_HOSTING §3)
 
 **Использовать:**
 - Memory-only state в JS variable closure-scope админ приложения
@@ -248,7 +247,7 @@ await client.logout();
 
 SDK responsibilities: Worker для Argon2id, lifecycle, auto-resume в той же вкладке (ticket в memory), error mapping, zeroize на `beforeunload`.
 
-Браузерный клиент использует только сессионный WSS `/shamir/v1/browser` (SCRAM-PIN v2, `binding_mode = 0x02`). Bearer-токены (`shk1.<id>.<secret>`), token REST и token WebSocket `/shamir/v1/ws/browser` удалены; database REST data routes — pending task #2307. Токен не принимается из URL, cookie, Origin, subprotocol или первого кадра — такого периметра нет. Browser API не предоставляет TLS-настроек Node или пользовательского Origin.
+Браузерный клиент использует только сессионный WSS `/shamir/v1/browser` (SCRAM-PIN v2, `binding_mode = 0x02`); database REST data routes удалены. Browser API не предоставляет TLS-настроек Node или пользовательского Origin.
 
 ---
 
@@ -275,7 +274,7 @@ SDK responsibilities: Worker для Argon2id, lifecycle, auto-resume в той �
 
 8.3. **WebView (in-app browsers):** ограничения. WASM работает, performance variable.
 
-8.4. **PWA:** admin UI можно установить как PWA (manifest.json). Не меняет security model.
+8.4. **PWA:** браузерный клиент можно установить как PWA (manifest.json). Не меняет security model.
 
 ---
 
@@ -294,7 +293,7 @@ SDK responsibilities: Worker для Argon2id, lifecycle, auto-resume в той �
 - Resumption: browser→browser ok; browser→native (upgrade) ok; native→browser (downgrade) blocked
 - Audit log content (если admin watches metrics) показывает `transport: "ws"` для browser
 - `beforeunload` zeroize ticket + session_id
-- Сессионный браузерный WSS `/shamir/v1/browser`: несовпадение Origin/Host отклоняется, damaged-кадры и истечение pre-auth окна закрываются типизированно, а bearer/token-WS маршрутов (`/shamir/v1/ws/browser`, `/shamir/v1/ws`, REST bearer) не существует.
+- Сессионный браузерный WSS `/shamir/v1/browser`: несовпадение Origin/Host отклоняется, damaged-кадры и истечение pre-auth окна закрываются типизированно.
 
 ---
 

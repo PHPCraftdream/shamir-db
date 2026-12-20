@@ -7,6 +7,7 @@ use crate::shamir_db::system_store::{
 };
 use crate::shamir_db::ShamirDb;
 use crate::types::value::QueryValue;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_types::codecs::interned::query_value_to_inner;
 use shamir_types::types::common::new_map;
 use shamir_types::types::record_id::RecordId;
@@ -480,8 +481,7 @@ async fn persisted_corruption_reports_record_context() {
                 _ => None,
             })
             .unwrap();
-        let mut event: crate::shamir_db::system_store::JournalEvent =
-            rmp_serde::from_slice(payload).unwrap();
+        let mut event: crate::shamir_db::system_store::JournalEvent = wire_decode(payload).unwrap();
         let expected_record_id = if corruption == "duplicate_ordinal" {
             let second_body = body("alpha-002", 1);
             event.sequence = 2;
@@ -490,7 +490,7 @@ async fn persisted_corruption_reports_record_context() {
             event.checksum = checksum(&second_body);
             event.body = Some(second_body);
             let duplicate_id = RecordId::new();
-            let encoded = rmp_serde::to_vec_named(&event).unwrap();
+            let encoded = wire_encode(&event).unwrap();
             let mut duplicate = envelope.clone();
             if let QueryValue::Map(fields) = &mut duplicate {
                 fields.insert("event_id".into(), QueryValue::Str(event.event_id.clone()));
@@ -539,7 +539,7 @@ async fn persisted_corruption_reports_record_context() {
                 if let QueryValue::Map(fields) = &mut envelope {
                     fields.insert(
                         "event".into(),
-                        QueryValue::Bin(rmp_serde::to_vec_named(&event).unwrap()),
+                        QueryValue::Bin(wire_encode(&event).unwrap()),
                     );
                 }
             }

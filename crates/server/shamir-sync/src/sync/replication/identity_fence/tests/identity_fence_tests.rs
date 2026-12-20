@@ -34,22 +34,18 @@ use shamir_db::engine::meta::MetaKey;
 use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
 use shamir_db::engine::table::TableConfig;
 use shamir_db::storage::types::RecordKey;
-use shamir_db::types::value::QueryValue;
 use shamir_db::SeedRefusal;
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
-use shamir_query_builder::ddl::{
-    repl_scope, replication_profile, replication_status, subscription,
-};
+use shamir_query_builder::ddl::{repl_scope, replication_profile, subscription};
 use shamir_query_builder::doc;
-use shamir_query_builder::response::BatchResponseExt;
 use shamir_query_builder::write::insert;
-use shamir_query_types::admin::{ReplDirection, ReplMode};
+use shamir_query_types::admin::{ReplDirection, ReplMode, SeedStatusRow};
 use shamir_query_types::wire::repl::ReplResponse;
 use tokio_util::sync::CancellationToken;
 
 use crate::replication::error::ReplError;
-use crate::replication::follower_loop::test_support::field_scope;
+use crate::replication::follower_loop::test_support::{field_scope, status_rows};
 use crate::replication::follower_loop::{run_follower_loop, FollowerLoopConfig};
 use crate::replication::identity_fence::checks::hex_lineage;
 use crate::replication::identity_fence::recorded::{self, FenceRecord};
@@ -695,30 +691,17 @@ async fn supervisor_marks_status_with_typed_reason_and_identities() {
     // been persisted (no polling, no timers).
     supervisor.wait_for_subscription("sub_fence").await;
 
-    let mut batch = Batch::new();
-    let list_handle = batch.op("list", replication_status());
-    let response = follower.execute("app", &batch.build()).await.unwrap();
-    let rows = &response
-        .result(&list_handle)
-        .expect("status result")
-        .records;
+    let rows = status_rows(&follower, "app").await;
     assert_eq!(rows.len(), 1, "{rows:?}");
-    let envelope = rows[0].as_value();
-    let QueryValue::List(entries) = &envelope["subscriptions"] else {
-        panic!("status entries must be a list: {envelope:?}");
+    let SeedStatusRow::Repository(row) = &rows[0] else {
+        panic!("status row must be the repository variant: {:?}", rows[0]);
     };
-    assert_eq!(entries.len(), 1);
-    let row = &entries[0];
     assert_eq!(
-        row.get("state").and_then(|v| v.as_str()),
-        Some("resync_required"),
+        row.state, "resync_required",
         "a fenced subscription is quarantined as resync_required; the typed
          reason stays in the status message"
     );
-    let message = row
-        .get("status_message")
-        .and_then(|v| v.as_str())
-        .unwrap_or_default();
+    let message = row.status_message.as_deref().unwrap_or_default();
     assert!(
         message.contains(&hex_lineage(&recorded.lineage_id)),
         "status must expose the RECORDED identity: {message}"
@@ -728,18 +711,17 @@ async fn supervisor_marks_status_with_typed_reason_and_identities() {
         "status must expose the OBSERVED identity: {message}"
     );
 
-    assert_eq!(
-        row["recorded_identity"]["history_epoch"].as_i64(),
-        Some(recorded.history_epoch as i64)
-    );
-    assert_eq!(
-        row["observed_identity"]["history_epoch"].as_i64(),
-        Some(observed.history_epoch as i64)
-    );
-    assert_ne!(
-        row["recorded_identity"]["lineage_id"],
-        row["observed_identity"]["lineage_id"]
-    );
+    let recorded_row = row
+        .recorded_identity
+        .as_ref()
+        .expect("recorded identity in status row");
+    let observed_row = row
+        .observed_identity
+        .as_ref()
+        .expect("observed identity in status row");
+    assert_eq!(recorded_row.history_epoch, recorded.history_epoch);
+    assert_eq!(observed_row.history_epoch, observed.history_epoch);
+    assert_ne!(recorded_row.lineage_id, observed_row.lineage_id);
 
     // The loop is not restarted behind the operator's back.
     supervisor.reconcile().await;

@@ -241,7 +241,7 @@ fn bound_validator_registration_refuses_fenced_binding_holders() {
         watchdog.mark("unfenced validators stay unfenced");
         let free_hash_before = module_hash(&db, FREE).await;
         let replaced = admin(&db, SERVING, replace_validator(FREE)).await;
-        assert_eq!(replaced["created_validator"].as_str(), Some(FREE));
+        assert_eq!(replaced[0].as_str(), Some(FREE));
         assert_eq!(db.validators().id_for_name(FREE), Some(free_id));
         assert_ne!(
             module_hash(&db, FREE).await,
@@ -249,7 +249,7 @@ fn bound_validator_registration_refuses_fenced_binding_holders() {
             "the replacement artifact must actually swap the module"
         );
         let renamed = admin(&db, SERVING, rename_validator(FREE, FREE2)).await;
-        assert_eq!(renamed["renamed_validator"].as_str(), Some(FREE));
+        assert_eq!(renamed[0].as_str(), Some(FREE));
         assert_eq!(db.validators().id_for_name(FREE), None);
         assert_eq!(db.validators().id_for_name(FREE2), Some(free_id));
         let row = bounded(db.system_store().load_validator(FREE2))
@@ -317,7 +317,7 @@ fn bound_validator_registration_refuses_fenced_binding_holders() {
         watchdog.mark("replace with only free bindings succeeds and keeps them");
         let altbound_hash_before = module_hash(&db, ALTBOUND).await;
         let replaced = admin(&db, SERVING, replace_validator(ALTBOUND)).await;
-        assert_eq!(replaced["created_validator"].as_str(), Some(ALTBOUND));
+        assert_eq!(replaced[0].as_str(), Some(ALTBOUND));
         assert_eq!(db.validators().id_for_name(ALTBOUND), Some(altbound_id));
         assert_ne!(
             module_hash(&db, ALTBOUND).await,
@@ -736,7 +736,7 @@ fn rename_rekey_fault_reserves_the_new_identity_alone() {
         watchdog.mark("the recreated OLD incarnation is NOT the reserved identity");
         let gate = db.reserve_schema_migration_gate(OLD).unwrap();
         let replaced = admin(&db, SERVING, replace_validator(BOUND)).await;
-        assert_eq!(replaced["created_validator"].as_str(), Some(BOUND));
+        assert_eq!(replaced[0].as_str(), Some(BOUND));
         assert_eq!(
             db.validators().id_for_name(BOUND),
             Some(bound_id),
@@ -837,7 +837,7 @@ fn stale_reverse_rows_neither_block_a_replace_nor_admit_a_bound_one() {
 
         watchdog.mark("the ghost row neither blocks nor binds the free validator");
         let replaced = admin(&db, SERVING, replace_validator(STALE)).await;
-        assert_eq!(replaced["created_validator"].as_str(), Some(STALE));
+        assert_eq!(replaced[0].as_str(), Some(STALE));
         admin(&db, SERVING, drop_validator_op(STALE)).await;
         assert_eq!(db.validators().id_for_name(STALE), None);
         assert!(

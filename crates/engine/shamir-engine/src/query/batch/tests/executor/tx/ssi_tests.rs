@@ -234,13 +234,18 @@ async fn ssi_write_skew_detected_through_execute_batch() {
         info.status,
         info.reason
     );
-    // The abort `reason` is typed as a `WireFault` (constructor classification;
-    // the executor classifies commit-time aborts as `Internal`), so assert the
-    // code instead of a legacy string spelling.
+    // The abort `reason` is typed as a `WireFault` surfaced from commit: a
+    // Serializable read-set conflict classifies as `TxConflict` (numeric code
+    // 15), and `abort_code` mirrors that stable code.
     assert_eq!(
         info.reason,
-        Some(WireFault::code(WireFaultCode::Internal)),
+        Some(WireFault::code(WireFaultCode::TxConflict)),
         "abort reason must be a typed WireFault surfaced from commit"
+    );
+    assert_eq!(
+        info.abort_code,
+        Some(WireFaultCode::TxConflict as u64),
+        "abort_code must carry the commit-time conflict classification"
     );
 }
 

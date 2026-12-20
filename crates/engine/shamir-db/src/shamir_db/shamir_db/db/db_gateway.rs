@@ -1,3 +1,4 @@
+use crate::access::{Action, ResourcePath};
 #[cfg(test)]
 use crate::engine::function::NetGateway;
 use crate::engine::function::{DbGateway, DbGatewayError};
@@ -9,12 +10,26 @@ use crate::types::value::QueryValue;
 use crate::{access::Actor, shamir_db::shamir_db::ShamirDb, DbError};
 use async_trait::async_trait;
 use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
+use shamir_query_builder::write::dict::{
+    named_row, named_scalar_row, DictionarySnapshot, FieldNames, SlotLabels,
+};
+use shamir_query_builder::write::DictError;
 use shamir_query_types::batch::BatchTreeVisitor;
-use shamir_query_types::read::{FieldId, OpSlot, ScopeTable};
+use shamir_query_types::read::{FieldId, OpSlot, QueryRecord, ScopeTable};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
+use shamir_query_types::write::DVal;
+use shamir_types::core::interner::quota::{
+    MAX_REGISTRATION_NAMES_PER_REQUEST, MAX_REGISTRATION_NAME_BYTES, MAX_REPO_REGISTRATION_BYTES,
+    MAX_REPO_REGISTRATION_NAMES,
+};
+use shamir_types::core::interner::Interner;
 use std::rc::Rc;
 #[cfg(test)]
 use std::sync::Arc;
+
+/// Total request byte cap for one `touch_fields` registration batch
+/// (same ceiling as the admin interner-touch op).
+const MAX_REGISTRATION_BYTES_PER_REQUEST: usize = 60 * 1024;
 
 /// Outcome of a root function invocation, preserving the stable code of the
 /// failure that actually ESCAPED it — nothing is stored outside this error.
@@ -130,32 +145,99 @@ impl FacadeDbGateway {
             .ok_or_else(|| format!("Repository '{}.{}' not found", self.db_name, repo))
     }
 
-    /// Build a [`FieldResolver`] scope for the given textual spellings by
-    /// looking them up in the repo's published dictionary (the repo
-    /// interner). Lookup-only: an unknown spelling is a refusal — the
-    /// gateway never mints field ids on guest-supplied names.
+    /// Build a [`FieldResolver`] scope for the given textual spellings from
+    /// the repo's published dictionary (the repo interner). A spelling not
+    /// yet in the dictionary is registered through the same touch path,
+    /// quotas and durability ordinary clients use (FK1 §B.4/B.5; owner
+    /// question #2327: request inputs may mint) — `register_missing_spellings`
+    /// is the single flip point for forbidding guest registration. A
+    /// read-only actor is refused the registration (the touch path checks
+    /// Write on the repo), never silently served.
     async fn field_resolver(
         &self,
         repo: &str,
         fields: &[String],
-    ) -> Result<Rc<dyn FieldResolver>, String> {
-        let repo_instance = self.repo_instance(repo).await?;
-        let mgr = repo_instance
-            .repo_interner()
-            .await
-            .map_err(|e| e.to_string())?;
-        let interner = mgr.get().await.map_err(|e| e.to_string())?;
+    ) -> Result<Rc<dyn FieldResolver>, DbGatewayError> {
         let mut dict = LocalFieldDictionary::new();
+        let mut missing: Vec<String> = Vec::new();
+        {
+            let instance = self
+                .repo_instance(repo)
+                .await
+                .map_err(DbGatewayError::Execution)?;
+            let mgr = instance
+                .repo_interner()
+                .await
+                .map_err(|e| DbGatewayError::Execution(e.to_string()))?;
+            let interner = mgr
+                .get()
+                .await
+                .map_err(|e| DbGatewayError::Execution(e.to_string()))?;
+            for field in fields {
+                match interner.get_ind(field.as_str()) {
+                    Some(key) => {
+                        let id = FieldId::new(key.id()).ok_or_else(|| {
+                            DbGatewayError::Execution(format!("interned id for {field:?} is zero"))
+                        })?;
+                        dict.touch(field, id).map_err(|e| {
+                            DbGatewayError::Execution(format!(
+                                "field dictionary touch failed for {field:?}: {e}"
+                            ))
+                        })?;
+                    }
+                    None => missing.push(field.clone()),
+                }
+            }
+        }
+        if !missing.is_empty() {
+            for (id, name) in self.register_missing_spellings(repo, &missing).await? {
+                let id = FieldId::new(id).ok_or_else(|| {
+                    DbGatewayError::Execution(format!("interned id for {name:?} is zero"))
+                })?;
+                dict.touch(&name, id).map_err(|e| {
+                    DbGatewayError::Execution(format!(
+                        "field dictionary touch failed for {name:?}: {e}"
+                    ))
+                })?;
+            }
+        }
         for field in fields {
-            let key = interner
-                .get_ind(field)
-                .ok_or_else(|| format!("unknown field spelling {field:?}"))?;
-            let id = FieldId::new(key.id())
-                .ok_or_else(|| format!("interned id for {field:?} is zero"))?;
-            dict.touch(field, id)
-                .map_err(|e| format!("field dictionary touch failed for {field:?}: {e}"))?;
+            if dict.field(field.as_str()).is_err() {
+                return Err(DbGatewayError::Execution(format!(
+                    "unknown field spelling {field:?}"
+                )));
+            }
         }
         Ok(Rc::new(dict))
+    }
+
+    // OWNER QUESTION #2327 STILL OPEN: this is the only place a direct
+    // intrinsic (`db_get`/`db_query` filter) can mint new field ids. Flip
+    // to fail-closed by returning the refusal here WITHOUT calling
+    // `touch_fields_payload`. Recommendation: keep allowing (the touch
+    // path enforces Write on the repo, registration limits and quota).
+    /// Register the missing request spellings through the ordinary touch
+    /// path and return the `(id, name)` pairs it assigned.
+    async fn register_missing_spellings(
+        &self,
+        repo: &str,
+        missing: &[String],
+    ) -> Result<Vec<(u64, String)>, DbGatewayError> {
+        let blob = QueryValue::List(
+            missing
+                .iter()
+                .map(|name| QueryValue::Str(name.clone()))
+                .collect(),
+        )
+        .to_bytes()
+        .map_err(|e| DbGatewayError::Execution(format!("field touch names encode error: {e}")))?;
+        let payload = self.touch_fields_payload(repo, blob.as_ref()).await?;
+        let snapshot = DictionarySnapshot::decode(repo, &payload).map_err(|e| {
+            DbGatewayError::Execution(format!(
+                "field touch reply for repo {repo:?} failed to decode: {e}"
+            ))
+        })?;
+        Ok(snapshot.pairs)
     }
 
     /// One record's id-keyed storage MessagePack BIN for a guest insert
@@ -184,6 +266,287 @@ impl FacadeDbGateway {
         shamir_types::codecs::interned::query_value_to_storage_bytes(doc, &intern_key)
             .map(shamir_query_types::write::ByteBuf::from)
             .map_err(|e| DbGatewayError::Execution(e.to_string()))
+    }
+
+    /// Authorize one store-resource access for `repo`; a denial is a
+    /// [`DbGatewayError::Permission`] carrying the `access_denied` code
+    /// (same resource path and action semantics as the admin interner ops).
+    async fn authorize_store(&self, repo: &str, action: Action) -> Result<(), DbGatewayError> {
+        self.shamir
+            .authorize_access(
+                &self.actor,
+                &ResourcePath::store(self.db_name.clone(), repo.to_owned()),
+                action,
+            )
+            .await
+            .map_err(|e| DbGatewayError::Permission {
+                message: e.to_string(),
+                code: Some("access_denied".to_string()),
+                source: Box::new(e),
+            })
+    }
+
+    /// The reverse dictionary (FK1 §B.2/B.4) for reply-row conversion:
+    /// published id → spelling, read directly off the repo interner (no
+    /// write admission — reading the interner never mints).
+    async fn reply_names(&self, repo: &str) -> Result<FieldNames, DbGatewayError> {
+        let instance = self
+            .repo_instance(repo)
+            .await
+            .map_err(DbGatewayError::Execution)?;
+        let mgr = instance
+            .repo_interner()
+            .await
+            .map_err(|e| DbGatewayError::Execution(e.to_string()))?;
+        let interner = mgr
+            .get()
+            .await
+            .map_err(|e| DbGatewayError::Execution(e.to_string()))?;
+        let snapshot = interner
+            .dictionary_snapshot(0)
+            .map_err(|e| DbGatewayError::Execution(e.to_string()))?;
+        let pairs = snapshot
+            .entries
+            .iter()
+            .map(|(key, name)| {
+                FieldId::new(key.id())
+                    .map(|id| (id, name.as_str()))
+                    .ok_or_else(|| {
+                        DbGatewayError::Execution(
+                            "response field has no spelling in the repository dictionary"
+                                .to_string(),
+                        )
+                    })
+            })
+            .collect::<Result<Vec<_>, DbGatewayError>>()?;
+        FieldNames::from_pairs(pairs).map_err(Self::dict_error)
+    }
+
+    /// Scrub a [`DictError`] into a guest-facing gateway error: the
+    /// in-process interner is live, so an unknown id has no spelling and
+    /// the message must NEVER contain a numeric id.
+    fn dict_error(e: DictError) -> DbGatewayError {
+        match e {
+            DictError::UnknownFieldId(_) | DictError::InvalidFieldId(_) => {
+                DbGatewayError::Execution(
+                    "response field has no spelling in the repository dictionary".to_string(),
+                )
+            }
+            DictError::UnknownOutputSlot(_) => {
+                DbGatewayError::Execution("guest reply cannot carry projected rows".to_string())
+            }
+            other => DbGatewayError::Execution(other.to_string()),
+        }
+    }
+
+    /// Convert one numeric reply row to its name-keyed [`QueryValue`]
+    /// through the reverse dictionary.
+    fn named_reply_row(
+        record: &QueryRecord,
+        names: &FieldNames,
+    ) -> Result<QueryValue, DbGatewayError> {
+        match record {
+            QueryRecord::Full(DVal::Map(_), _) | QueryRecord::Projection(_, _) => {
+                named_row(record, names, &SlotLabels::default())
+                    .map(QueryValue::Map)
+                    .map_err(Self::dict_error)
+            }
+            QueryRecord::Full(_, _) | QueryRecord::Result(_, _) => {
+                named_scalar_row(record, names).map_err(Self::dict_error)
+            }
+            QueryRecord::Direct(value) => Ok(value.clone()),
+            QueryRecord::Inserted(record) => Ok(record.fields.clone()),
+            _ => Err(DbGatewayError::Execution(
+                "unsupported reply row".to_string(),
+            )),
+        }
+    }
+
+    /// Convert every row of one reply with the repo's reverse dictionary.
+    fn named_reply_rows(
+        records: &[QueryRecord],
+        names: &FieldNames,
+    ) -> Result<Vec<QueryValue>, DbGatewayError> {
+        records
+            .iter()
+            .map(|record| Self::named_reply_row(record, names))
+            .collect()
+    }
+
+    /// Encoded [`DictionarySnapshot`] payload for `repo`, carrying entries
+    /// with id > `since` from the live dictionary (FK1 §B.2/B.4). Read
+    /// sufficient — the gateway never mints. A `since` above the
+    /// contiguous dictionary is an execution refusal.
+    async fn dictionary_payload(&self, repo: &str, since: u64) -> Result<Vec<u8>, DbGatewayError> {
+        self.authorize_store(repo, Action::Read).await?;
+        let instance = self
+            .repo_instance(repo)
+            .await
+            .map_err(DbGatewayError::Execution)?;
+        let permit = instance
+            .write_domain()
+            .admit()
+            .await
+            .map_err(|e| DbGatewayError::Execution(e.to_string()))?;
+        let fence = instance
+            .dictionary_incarnation_admitted(&permit)
+            .await
+            .map_err(|e| DbGatewayError::Execution(e.to_string()))?;
+        let mgr = instance
+            .repo_interner()
+            .await
+            .map_err(|e| DbGatewayError::Execution(e.to_string()))?;
+        let interner = mgr
+            .get()
+            .await
+            .map_err(|e| DbGatewayError::Execution(e.to_string()))?;
+        let snapshot = interner.dictionary_snapshot(since).map_err(|_| {
+            DbGatewayError::Execution(
+                "dictionary cursor is ahead of the contiguous dictionary".to_string(),
+            )
+        })?;
+        let pairs = snapshot
+            .entries
+            .iter()
+            .map(|(key, name)| (key.id(), name.as_str().to_owned()))
+            .collect();
+        DictionarySnapshot {
+            repo: repo.to_owned(),
+            inc: fence.incarnation,
+            watermark: snapshot.watermark,
+            pairs,
+        }
+        .encode()
+        .map_err(|e| DbGatewayError::Execution(e.to_string()))
+    }
+
+    /// Register field NAMES minting ids server-side (FK1 §B.4): the same
+    /// registration limits, quota accounting and durable persistence as
+    /// the admin interner-touch op, with the reply naming every requested
+    /// spelling. Registration-limit violations name the offending FIELD.
+    async fn touch_fields_payload(
+        &self,
+        repo: &str,
+        names_blob: &[u8],
+    ) -> Result<Vec<u8>, DbGatewayError> {
+        let value = QueryValue::from_bytes(names_blob).map_err(|e| {
+            DbGatewayError::Execution(format!("touch_fields: names decode error: {e}"))
+        })?;
+        let names = match value {
+            QueryValue::List(items) => {
+                let mut names: Vec<String> = Vec::with_capacity(items.len());
+                for item in items {
+                    match item {
+                        QueryValue::Str(name) => {
+                            if !names.contains(&name) {
+                                names.push(name);
+                            }
+                        }
+                        _ => {
+                            return Err(DbGatewayError::Execution(
+                                "touch_fields: names must be strings".to_string(),
+                            ))
+                        }
+                    }
+                }
+                names
+            }
+            _ => {
+                return Err(DbGatewayError::Execution(
+                    "touch_fields: names must be a list of strings".to_string(),
+                ))
+            }
+        };
+        if names.len() > MAX_REGISTRATION_NAMES_PER_REQUEST {
+            return Err(DbGatewayError::Execution(
+                "field registration rejected: too many names in request".to_string(),
+            ));
+        }
+        let mut total_bytes = 0usize;
+        for name in &names {
+            if name.len() > MAX_REGISTRATION_NAME_BYTES
+                || Interner::validate_registration_name(name).is_err()
+            {
+                return Err(DbGatewayError::Execution(format!(
+                    "field registration rejected: {name}"
+                )));
+            }
+            total_bytes = total_bytes.saturating_add(name.len());
+        }
+        if total_bytes > MAX_REGISTRATION_BYTES_PER_REQUEST {
+            return Err(DbGatewayError::Execution(
+                "field registration rejected: request too large".to_string(),
+            ));
+        }
+        self.authorize_store(repo, Action::Write).await?;
+        let instance = self
+            .repo_instance(repo)
+            .await
+            .map_err(DbGatewayError::Execution)?;
+        let permit = instance
+            .write_domain()
+            .admit()
+            .await
+            .map_err(|e| DbGatewayError::Execution(e.to_string()))?;
+        let fence = instance
+            .dictionary_incarnation_admitted(&permit)
+            .await
+            .map_err(|e| DbGatewayError::Execution(e.to_string()))?;
+        let mgr = instance
+            .repo_interner()
+            .await
+            .map_err(|e| DbGatewayError::Execution(e.to_string()))?;
+        let interner = mgr
+            .get()
+            .await
+            .map_err(|e| DbGatewayError::Execution(e.to_string()))?;
+        let mut pairs: Vec<(u64, String)> = Vec::with_capacity(names.len());
+        for name in &names {
+            let usage = interner.quota_usage();
+            let is_new = interner.get_ind(name).is_none();
+            let bytes = u64::try_from(name.len()).unwrap_or(u64::MAX);
+            if is_new
+                && (usage.0 >= MAX_REPO_REGISTRATION_NAMES
+                    || usage.1.saturating_add(bytes) > MAX_REPO_REGISTRATION_BYTES)
+            {
+                mgr.persist()
+                    .await
+                    .map_err(|e| DbGatewayError::Execution(e.to_string()))?;
+                return Err(DbGatewayError::Execution(format!(
+                    "field registration quota exceeded for {name:?}"
+                )));
+            }
+            match interner.touch_ind(name) {
+                Ok(touch) => {
+                    let id = touch.into_key().id();
+                    if interner.require_issued_id(id).is_err() {
+                        return Err(DbGatewayError::Execution(format!(
+                            "field registration rejected: {name}"
+                        )));
+                    }
+                    pairs.push((id, name.clone()));
+                }
+                Err(_) => {
+                    mgr.persist()
+                        .await
+                        .map_err(|e| DbGatewayError::Execution(e.to_string()))?;
+                    return Err(DbGatewayError::Execution(format!(
+                        "field registration quota exceeded for {name:?}"
+                    )));
+                }
+            }
+        }
+        mgr.persist()
+            .await
+            .map_err(|e| DbGatewayError::Execution(e.to_string()))?;
+        DictionarySnapshot {
+            repo: repo.to_owned(),
+            inc: fence.incarnation,
+            watermark: interner.max_published_id(),
+            pairs,
+        }
+        .encode()
+        .map_err(|e| DbGatewayError::Execution(e.to_string()))
     }
 
     /// The request scope table entry for one repo route (FK1 §B.6): the repo
@@ -377,8 +740,7 @@ impl DbGateway for FacadeDbGateway {
         let filter = {
             let scope = self
                 .field_resolver(repo, &Self::filter_fields(&key))
-                .await
-                .map_err(DbGatewayError::Execution)?;
+                .await?;
             Self::key_to_filter(&scope, &key).map_err(DbGatewayError::Execution)?
         };
         let query = Self::read_query(repo, table, filter).map_err(DbGatewayError::Execution)?;
@@ -391,11 +753,13 @@ impl DbGateway for FacadeDbGateway {
             .execute_as(self.actor.clone(), &self.db_name, &request)
             .await
             .map_err(classify_batch_error)?;
+        let names = self.reply_names(repo).await?;
         Ok(response
             .results
             .get(&OpSlot(0))
             .and_then(|r| r.records.first())
-            .map(|r| r.as_value().into_owned()))
+            .map(|record| Self::named_reply_row(record, &names))
+            .transpose()?)
     }
 
     async fn insert(
@@ -427,8 +791,9 @@ impl DbGateway for FacadeDbGateway {
                 ))
             }
         };
+        let names = self.reply_names(repo).await?;
         match result.records.first() {
-            Some(rec) => Ok(rec.as_value().into_owned()),
+            Some(record) => Ok(Self::named_reply_row(record, &names)?),
             None => Err(DbGatewayError::Execution(
                 "insert: empty result".to_string(),
             )),
@@ -450,8 +815,7 @@ impl DbGateway for FacadeDbGateway {
                     repo,
                     &filter.as_ref().map(Self::filter_fields).unwrap_or_default(),
                 )
-                .await
-                .map_err(DbGatewayError::Execution)?;
+                .await?;
             filter
                 .as_ref()
                 .map(|key| Self::key_to_filter(&scope, key))
@@ -469,16 +833,34 @@ impl DbGateway for FacadeDbGateway {
             .execute_as(self.actor.clone(), &self.db_name, &request)
             .await
             .map_err(classify_batch_error)?;
+        let names = self.reply_names(repo).await?;
         Ok(response
             .results
             .get(&OpSlot(0))
-            .map(|r| {
-                r.records
-                    .iter()
-                    .map(|rec| rec.as_value().into_owned())
-                    .collect()
-            })
+            .map(|r| Self::named_reply_rows(&r.records, &names))
+            .transpose()?
             .unwrap_or_default())
+    }
+
+    /// FK1 §B.2: the encoded dictionary snapshot payload of `repo` —
+    /// exactly the `{1:Inc, 2:W, 3:[[F,name]…]}` wire shape. Read
+    /// sufficient: the gateway never mints ids on this path.
+    async fn dictionary(&self, repo: &str) -> Result<Vec<u8>, DbGatewayError> {
+        self.dictionary_payload(repo, 0).await
+    }
+
+    /// FK1 §B.4: mint ids for the requested field-name spellings (the
+    /// server mints; a read-only principal is refused by the write gate)
+    /// and reply with the sparse [`DictionarySnapshot`] delta containing
+    /// exactly the requested names, ids in request order.
+    async fn touch_fields(&self, repo: &str, names_blob: &[u8]) -> Result<Vec<u8>, DbGatewayError> {
+        self.touch_fields_payload(repo, names_blob).await
+    }
+
+    /// FK1 §B.2: snapshot payload entries with id > `since` from the live
+    /// dictionary; a cursor above the contiguous dictionary is refused.
+    async fn refresh(&self, repo: &str, since: u64) -> Result<Vec<u8>, DbGatewayError> {
+        self.dictionary_payload(repo, since).await
     }
 
     async fn execute(&self, request: &[u8]) -> Result<Vec<u8>, DbGatewayError> {

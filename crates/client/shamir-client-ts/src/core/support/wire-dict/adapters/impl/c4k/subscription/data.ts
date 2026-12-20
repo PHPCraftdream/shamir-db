@@ -7,9 +7,13 @@
  * 3 value?:DVal, 4 commit_version:u64, 5 source_ordinal:u64}`
  * (absent vs PRESENT nil user value preserved via member presence;
  * Put without value is legal), 1 Keys `{0,1,2` same, `3
- * commit_version:u64, 4 source_ordinal:u64}`, NO value field, 2 ReactiveSuccess (the BARE numeric `BatchResponse`, not a
- * DB root), 3 ReactiveError `{0 error:{0 code:u64}}` — the flat numeric
- * WireFault frame, code 0..=33. Snapshot rows reuse 0/1
+ * commit_version:u64, 4 source_ordinal:u64}`, NO value field, 2
+ * ReactiveSuccess (the BARE numeric `BatchResponse`, not a DB root), 3
+ * ReactiveError `{0 error: WireFault}` — the shared numeric WireFault
+ * frame of `wire/scalars/wire_fault.rs`: required code 0..=33, optional
+ * repo/path/op_trace/row_index/column/iteration_index/grammar_member/
+ * numeric_limit and one-level leaf faults, validated like the Rust
+ * `WireFault::validate`. Snapshot rows reuse 0/1
  * with commit_version 0. Trailing bytes, empty payloads, bad op
  * tags, wrong Records/Keys field sets and DB-root-wrapped reactive
  * bodies are refused. User data (key/value) is the DVal row-value tree:
@@ -27,6 +31,7 @@ import { SLICE_DEPTH_BUDGET, StrictReader } from '../../../../primitives/reader.
 import { WireWriter } from '../../../../primitives/writer.js';
 import { readDVal, writeDVal } from '../../c4e/dval.js';
 import { BATCH_RESPONSE_ADAPTER } from '../../c4l/batch-response.js';
+import { readWireFault, writeWireFault, type GrantWireFault } from './grant.js';
 import { normalizeU64, type SubId } from './ids.js';
 
 
@@ -34,8 +39,6 @@ export const RECORDS_TAG = 0;
 export const KEYS_TAG = 1;
 export const REACTIVE_SUCCESS_TAG = 2;
 export const REACTIVE_ERROR_TAG = 3;
-
-const MAX_WIRE_FAULT_CODE = 33;
 
 const FIELD_TABLE = 0;
 const FIELD_OP = 1;
@@ -76,10 +79,10 @@ export interface SubscriptionReactiveSuccess {
   readonly response: unknown;
 }
 
-/** Decoded ReactiveError variant (flat numeric WireFault code). */
+/** Decoded ReactiveError variant (the full numeric WireFault frame). */
 export interface SubscriptionReactiveError {
   readonly variant: 'reactive-error';
-  readonly error: number;
+  readonly error: GrantWireFault;
 }
 
 export type SubscriptionData =
@@ -174,20 +177,9 @@ export function decodeSubscriptionDataReader(reader: StrictReader): Subscription
   if (errorCount !== 1) throw decodeError('ReactiveError must carry exactly one field');
   const errorId = reader.readIdentifier('ReactiveError field id');
   if (errorId !== FIELD_ERROR) throw decodeError(`ReactiveError has no field id ${errorId}`);
-  return { variant: 'reactive-error', error: readWireFaultCode(reader) };
-}
-
-/** The numeric-only WireFault frame `{0: code}`; the code must be 0..=33. */
-function readWireFaultCode(reader: StrictReader): number {
-  const count = reader.readMapHeader();
-  if (count !== 1) throw decodeError('WireFault must carry exactly the code field');
-  const id = reader.readIdentifier('WireFault field id');
-  if (id !== FIELD_ERROR) throw decodeError(`WireFault has no field id ${id}`);
-  const code = normalizeU64(reader.readU64());
-  if (typeof code !== 'number' || code > MAX_WIRE_FAULT_CODE) {
-    throw decodeError(`${code} is not a fault code 0..=33`);
-  }
-  return code;
+  // data.rs 102-107: the member is the FULL validated WireFault frame
+  // (wire/scalars/wire_fault.rs 486-545), not a bare code.
+  return { variant: 'reactive-error', error: readWireFault(reader, 0) };
 }
 
 /**
@@ -236,9 +228,9 @@ export function encodeSubscriptionData(data: SubscriptionData): Uint8Array {
     writer.writeUnsigned(REACTIVE_ERROR_TAG);
     writer.writeMapHeader(1);
     writer.writeUnsigned(FIELD_ERROR);
-    writer.writeMapHeader(1);
-    writer.writeUnsigned(FIELD_ERROR);
-    writer.writeUnsigned(data.error);
+    // ReactiveError `{0: WireFault}` (data.rs 102-107): the member is the
+    // full frame, validated like the Rust Serialize (wire_fault.rs 442).
+    writeWireFault(writer, data.error, 0);
   }
   return writer.finish();
 }

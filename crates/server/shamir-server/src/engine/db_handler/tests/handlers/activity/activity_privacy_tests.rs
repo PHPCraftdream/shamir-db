@@ -219,7 +219,7 @@ fn shape_list_req() -> DbRequest {
 async fn shape_traffic(handler: &ShamirDbHandler) -> (DbRequest, DbRequest, DbRequest) {
     let mut seed = Batch::new();
     let (resolver, scope) = repo_scope(handler.db()).await;
-    seed.scopes([scope]);
+    seed.scopes([scope.clone()]);
     seed.try_insert(
         "shape_seed",
         shamir_query_builder::write::insert(SHAPE_TABLE).row(
@@ -233,17 +233,21 @@ async fn shape_traffic(handler: &ShamirDbHandler) -> (DbRequest, DbRequest, DbRe
     )
     .expect("shape seed insert builder");
     let mut literal = Batch::new();
+    literal.scopes([scope.clone()]);
     literal.query(
         "shape_literal",
         Query::from(SHAPE_TABLE)
+            .with_scope(resolver.clone())
             .where_eq(SHAPE_FIELD, SHAPE_LITERAL)
             .build()
             .expect("shape literal query"),
     );
     let mut param = Batch::new();
+    param.scopes([scope]);
     param.query(
         "shape_param",
         Query::from(SHAPE_TABLE)
+            .with_scope(resolver.clone())
             .where_eq(SHAPE_FIELD_ALT, shamir_query_builder::val::param(0))
             .build()
             .expect("shape param query"),
@@ -477,16 +481,13 @@ fn activity_privacy_no_literals_or_credentials() {
         // the serialized `ShapeStatsPage` — which renders hash + counters
         // only — must carry none of them, nor either session's bearer sid.
         let (shape_seed, shape_literal, shape_param) = shape_traffic(&handler).await;
-        let mut control = rmp_serde::to_vec_named(&shape_seed).expect("encode shape seed");
-        control.extend(rmp_serde::to_vec_named(&shape_literal).expect("encode shape literal read"));
-        control.extend(rmp_serde::to_vec_named(&shape_param).expect("encode shape param read"));
-        for needle in [
-            SHAPE_TABLE,
-            SHAPE_FIELD,
-            SHAPE_FIELD_ALT,
-            SHAPE_LITERAL,
-            SHAPE_PARAM,
-        ] {
+        let mut control = wire_encode(&shape_seed).expect("encode shape seed");
+        control.extend(wire_encode(&shape_literal).expect("encode shape literal read"));
+        control.extend(wire_encode(&shape_param).expect("encode shape param read"));
+        // The numeric wire lowers field spellings to dictionary IDs, so the
+        // request bytes carry the table name and the literal value; the
+        // spellings are registered in the repo dictionary instead.
+        for needle in [SHAPE_TABLE, SHAPE_LITERAL] {
             assert!(
                 control
                     .windows(needle.len())
@@ -649,7 +650,7 @@ fn budget_parked_target_keeps_cancelled_error_at_tiny_result_cap() {
         ));
         assert!(matches!(
             reply,
-            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
+            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::Cancelled
         ));
         assert!(
             raw.len() > 1,

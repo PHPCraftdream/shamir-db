@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::hash::{BuildHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -15,6 +16,7 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::query::Query;
 use shamir_query_types::batch::BatchLimits;
 use shamir_query_types::filter::Filter;
+use shamir_query_types::read::QueryRecord;
 use shamir_query_types::subscribe::deliver_mode::DeliverMode;
 use shamir_query_types::subscribe::event_mask::EventMask;
 use shamir_query_types::subscribe::source::SubscriptionSource;
@@ -31,7 +33,9 @@ use crate::subscriptions::deliver_cache::{
 use crate::subscriptions::filter_eval::{bytes_to_arc, CompiledFilterSlot};
 use crate::subscriptions::journal_drain::JournalDrain;
 use crate::subscriptions::journal_source::wait_for_closed;
-use crate::subscriptions::payload::{make_snapshot_data, make_snapshot_keys_data};
+use crate::subscriptions::payload::{
+    dval_row_to_query_value, make_snapshot_data, make_snapshot_keys_data,
+};
 use crate::subscriptions::push::{
     encode_outer_frame, make_deliver_data, push_required_gated, try_push_event_gated,
 };
@@ -719,7 +723,21 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                                 bridge_snapshot_cut_tests::pause(4, cut).await;
                                 for qr in response.results.values() {
                                     for record in &qr.records {
-                                        let record_val = record.as_value();
+                                        // Numeric rows arrive as tag-22 `Full`
+                                        // carriers (a `FieldId`-keyed `DVal` map
+                                        // + record id); `as_value` is `Null` for
+                                        // them. Name the map members through the
+                                        // table interner so the row keeps its
+                                        // `_id` metadata and full record body.
+                                        let record_val: Cow<'_, QueryValue> = match record {
+                                            QueryRecord::Full(dval, _) => {
+                                                Cow::Owned(dval_row_to_query_value(
+                                                    dval,
+                                                    snapshot_interner.as_deref(),
+                                                ))
+                                            }
+                                            other => other.as_value(),
+                                        };
                                         let key_qv: QueryValue = record_val
                                             .get("_id")
                                             .cloned()

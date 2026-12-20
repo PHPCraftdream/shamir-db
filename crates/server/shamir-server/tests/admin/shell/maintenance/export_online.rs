@@ -1,6 +1,6 @@
 //! Online-export shell integration probes. The configured exporter lifecycle
 //! is covered by the server's R3 acceptance; this file pins shell-local gates,
-//! token policy, the privilege preflight and the fail-closed unavailable
+//! the privilege preflight and the fail-closed unavailable
 //! response. Batch `status`/`cancel` NEVER reach the server (the dispatcher's
 //! session-only gate, `shell/parser/dispatch.rs::jobs_outcome`, refuses them
 //! before any dial), so no test here may expect a server outcome for them:
@@ -152,12 +152,7 @@ fn assert_safe_streams(fixture: &ShellFixture, stdout: &[u8], stderr: &[u8]) {
     }
 }
 
-/// The PROFILE text is scanned for the canary and secret values ONLY. The
-/// other scan rules do not apply BY CONSTRUCTION: a secure (HTTPS/token)
-/// profile legitimately names the fixture CA file, which the harness copies
-/// UNDER the fixture profile root (`secure_fixture.rs` copies the public
-/// certificate to `profile_home/fixture-ca.pem`), so a separator/root scan of
-/// the profile would reject the fixture itself, not a shell defect.
+/// The PROFILE text is scanned for the canary and secret values ONLY.
 fn assert_safe_profile(fixture: &ShellFixture) {
     let profile_text = read_profile(fixture);
     assert!(

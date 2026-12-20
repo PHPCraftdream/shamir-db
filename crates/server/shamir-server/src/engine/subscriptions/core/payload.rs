@@ -19,6 +19,49 @@ pub fn hex_encode(bytes: &[u8]) -> String {
     s
 }
 
+/// Reverse of `dval_from_query_value` for numeric read rows: convert a
+/// `FieldId`-keyed row `DVal` into a name-keyed `QueryValue` through the
+/// interner's reverse spelling. Members whose field id has no reverse
+/// spelling are OMITTED, mirroring the forward conversion (a `DVal::Map`
+/// cannot carry a plain string key, and a `QueryValue::Map` cannot carry a
+/// numeric one). `Executable` and `ReflectiveKey` operands have no
+/// query-value form and collapse to `Null`.
+pub(crate) fn dval_row_to_query_value(
+    value: &DVal,
+    interner: Option<&InternerReadView>,
+) -> QueryValue {
+    match value {
+        DVal::Null => QueryValue::Null,
+        DVal::Bool(v) => QueryValue::Bool(*v),
+        DVal::Int(v) => QueryValue::Int(*v),
+        DVal::Uint(v) => QueryValue::from(*v),
+        DVal::Float(v) => QueryValue::F64(*v),
+        DVal::Binary(v) => QueryValue::Bin(v.clone()),
+        DVal::String(v) => QueryValue::Str(v.clone()),
+        DVal::Array(items) => QueryValue::List(
+            items
+                .iter()
+                .map(|item| dval_row_to_query_value(item, interner))
+                .collect(),
+        ),
+        DVal::Map(map) => {
+            let mut out = shamir_db::types::common::new_map();
+            for (field, item) in map {
+                let Some(name) = interner.and_then(|interner| {
+                    interner
+                        .get_str(&shamir_db::core::interner::InternerKey::new(field.get()))
+                        .map(|spelling| spelling.to_string())
+                }) else {
+                    continue;
+                };
+                out.insert(name, dval_row_to_query_value(item, interner));
+            }
+            QueryValue::Map(out)
+        }
+        DVal::Executable(_) | DVal::ReflectiveKey { .. } => QueryValue::Null,
+    }
+}
+
 fn key_value_from_storage_bytes(bytes: &[u8]) -> QueryValue {
     // Master-parity decode: a key whose bytes are exactly ONE MessagePack
     // value keeps its decoded form (string table keys stay strings — the

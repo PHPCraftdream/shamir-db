@@ -173,9 +173,10 @@ impl TableManager {
                 reason = "guard: use_topk proves finite take is present"
             )]
             let take = take_resolved.unwrap() as usize;
-            Some(exec::TopKHeap::new(
+            Some(exec::TopKHeap::new_with_overlay(
                 order_by,
                 interner,
+                ctx.interner_overlay_reverse(),
                 slot_keys.as_ref().ok_or_else(|| {
                     shamir_storage::error::DbError::Validation(
                         "top-K output slot keys are unavailable".to_string(),
@@ -417,11 +418,12 @@ impl TableManager {
                     // records AND the companion id_acc with the SAME
                     // permutation so the per-record versions array stays
                     // aligned with records after the reorder.
-                    exec::apply_order_by_qv_with_ids(
+                    shamir_engine_query::query::read::order::apply_order_by_qv_with_ids_with_overlay(
                         &mut qv_result,
                         &mut id_acc,
                         order_by,
                         interner,
+                        ctx.interner_overlay_reverse(),
                         &crate::read::dispatch::explain::select_slot_keys(
                             &query.select,
                             interner,
@@ -429,10 +431,11 @@ impl TableManager {
                         )?,
                     );
                 } else {
-                    exec::apply_order_by_qv(
+                    shamir_engine_query::query::read::order::apply_order_by_qv_with_overlay(
                         &mut qv_result,
                         order_by,
                         interner,
+                        ctx.interner_overlay_reverse(),
                         &crate::read::dispatch::explain::select_slot_keys(
                             &query.select,
                             interner,
@@ -473,11 +476,29 @@ impl TableManager {
                 ctx,
             )?;
             paged_ids = ids;
+        } else if has_agg && query.group_by.is_none() {
+            // §6/§14: an aggregate projection stays output-slot keyed even
+            // under the local row contract (no single record id after the
+            // collapse); `records_from_qvs` emits the slot-keyed Projection.
+            final_records = crate::read::numeric_row::records_from_qvs(
+                paged,
+                contract,
+                &query.select,
+                query.group_by.as_ref(),
+                &[],
+                interner,
+                ctx,
+            )?;
         } else {
-            final_records = paged
-                .into_iter()
-                .map(shamir_engine_query::query::read::QueryRecord::Direct)
-                .collect();
+            final_records = crate::read::numeric_row::records_from_qvs(
+                paged,
+                contract,
+                &query.select,
+                query.group_by.as_ref(),
+                &paged_ids,
+                interner,
+                ctx,
+            )?;
         }
 
         if !needs_raw {

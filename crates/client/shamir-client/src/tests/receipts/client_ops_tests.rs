@@ -139,7 +139,8 @@ async fn execute_with_receipts_sends_one_implicit_execute_and_extracts() {
                 .with_visibility(pending(43, VisibilityPendingReason::Timeout)),
         ),
     ]);
-    // A delta the core must merge into the registry after the response.
+    // A delta that the tombstoned ambient channel (§B) must NOT merge into
+    // the registry: BatchResponse.6 `interner_delta` is never accepted.
     response.interner_delta.insert(
         "main".to_string(),
         shamir_query_types::batch::InternerDelta {
@@ -148,6 +149,7 @@ async fn execute_with_receipts_sends_one_implicit_execute_and_extracts() {
         },
     );
     let registry = InternerCacheRegistry::new();
+    let delta = response.interner_delta.clone();
     let (batch_response, receipts) = execute_with_receipts_via(
         move |req: DbRequest| {
             capture.lock().unwrap().push(wire_encode(&req).unwrap());
@@ -155,9 +157,20 @@ async fn execute_with_receipts_sends_one_implicit_execute_and_extracts() {
                 response: response.clone(),
             })
             .unwrap();
-            std::future::ready(
-                wire_decode(&bytes).map_err(|e| ClientError::Protocol(e.to_string())),
-            )
+            let result = wire_decode::<DbResponse>(&bytes)
+                .map_err(|e| ClientError::Protocol(e.to_string()))
+                .map(|mut decoded| {
+                    if let DbResponse::Batch { response } = &mut decoded {
+                        assert!(
+                            response.interner_delta.is_empty(),
+                            "tombstoned BatchResponse.6 interner_delta must never travel on the wire"
+                        );
+                        // Re-attach the in-memory delta the client must ignore.
+                        response.interner_delta = delta.clone();
+                    }
+                    decoded
+                });
+            std::future::ready(result)
         },
         Some(&registry),
         "db",
@@ -193,14 +206,20 @@ async fn execute_with_receipts_sends_one_implicit_execute_and_extracts() {
         "the retired interner_epochs member must never reappear on the wire"
     );
     drop(sent);
-    // Interner section 2: the delta was merged into the registry.
+    // Interner section 2: the tombstoned response delta is ignored — it
+    // never advances the cache epoch and never inserts its entries.
     let fm = registry.get_or_create("db", "main");
     assert_eq!(
         fm.epoch(),
-        5,
-        "delta epoch must be CAS-maxed into the cache"
+        0,
+        "tombstoned interner_delta must not advance the cache epoch"
     );
-    assert_eq!(fm.id_of("name"), Some(1), "delta entries must be inserted");
+    assert_eq!(
+        fm.id_of("name"),
+        None,
+        "tombstoned interner_delta entries must not be inserted"
+    );
+    assert_eq!(batch_response.interner_delta.len(), 1);
     // One visible + one pending receipt, scoped to their own repos.
     assert_eq!(receipts.len(), 2);
     let w1 = receipts.iter().find(|r| r.alias == "op0").unwrap();

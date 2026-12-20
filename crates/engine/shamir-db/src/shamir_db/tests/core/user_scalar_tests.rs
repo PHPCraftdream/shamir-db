@@ -118,19 +118,20 @@ async fn user_scalar_in_where_filter() {
     // field "name" against "alice". This is the same logic as the built-in
     // strings/reverse would give (if it existed) — proving the user scalar
     // dispatches through the 2-layer ScalarResolver on the hot filter path.
-    let query = Query::from("users").where_(
-        eq(
-            scope.resolver.as_ref(),
-            "name",
-            func("my_reverse", [lit("ecila")]),
-        )
-        .unwrap(),
-    );
+    let query = Query::from("users")
+        .with_scope(scope.resolver.clone())
+        .where_(
+            eq(
+                scope.resolver.as_ref(),
+                "name",
+                func("my_reverse", [lit("ecila")]),
+            )
+            .unwrap(),
+        );
     let mut b = Batch::new();
     b.id(1);
     b.scopes([scope.scope.clone()]);
-    b.try_query("result", query.with_scope(scope.resolver.clone()))
-        .expect("query build");
+    b.try_query("result", query).expect("query build");
     let resp = run(&shamir, b).await;
 
     assert_eq!(
@@ -213,18 +214,19 @@ async fn trusted_pure_scalar_backs_functional_index() {
 
     // Query using Computed filter to probe the functional index.
     // my_upper("alice") = "ALICE" → looking for records where my_upper(name) == "ALICE".
-    let query = Query::from("users").where_(shamir_query_types::filter::Filter::Computed {
-        expr_op: "my_upper".to_string(),
-        field: target(&scope, "name"),
-        expr_args: None,
-        cmp: "eq".to_string(),
-        value: shamir_query_types::filter::FilterValue::String("ALICE".to_string()),
-    });
+    let query = Query::from("users")
+        .with_scope(scope.resolver.clone())
+        .where_(shamir_query_types::filter::Filter::Computed {
+            expr_op: "my_upper".to_string(),
+            field: target(&scope, "name"),
+            expr_args: None,
+            cmp: "eq".to_string(),
+            value: shamir_query_types::filter::FilterValue::String("ALICE".to_string()),
+        });
     let mut b = Batch::new();
     b.id(1);
     b.scopes([scope.scope.clone()]);
-    b.try_query("result", query.with_scope(scope.resolver.clone()))
-        .expect("query build");
+    b.try_query("result", query).expect("query build");
     let resp = run(&shamir, b).await;
 
     assert_eq!(
@@ -349,18 +351,19 @@ async fn builtin_functional_index_survives_reopen() {
     );
 
     // Query: WHERE lower(name) == "alice"
-    let query = Query::from("users").where_(shamir_query_types::filter::Filter::Computed {
-        expr_op: "lower".to_string(),
-        field: target(&scope, "name"),
-        expr_args: None,
-        cmp: "eq".to_string(),
-        value: shamir_query_types::filter::FilterValue::String("alice".to_string()),
-    });
+    let query = Query::from("users")
+        .with_scope(scope.resolver.clone())
+        .where_(shamir_query_types::filter::Filter::Computed {
+            expr_op: "lower".to_string(),
+            field: target(&scope, "name"),
+            expr_args: None,
+            cmp: "eq".to_string(),
+            value: shamir_query_types::filter::FilterValue::String("alice".to_string()),
+        });
     let mut b = Batch::new();
     b.id(4);
     b.scopes([scope.scope.clone()]);
-    b.try_query("result", query.with_scope(scope.resolver.clone()))
-        .expect("query build");
+    b.try_query("result", query).expect("query build");
     let resp = run(&shamir, b).await;
 
     assert_eq!(
@@ -557,18 +560,19 @@ async fn user_scalar_index_works_after_re_register() {
     );
 
     // Query: WHERE my_reopen_upper(name) == "ALICE"
-    let query = Query::from("users").where_(shamir_query_types::filter::Filter::Computed {
-        expr_op: "my_reopen_upper".to_string(),
-        field: target(&scope, "name"),
-        expr_args: None,
-        cmp: "eq".to_string(),
-        value: shamir_query_types::filter::FilterValue::String("ALICE".to_string()),
-    });
+    let query = Query::from("users")
+        .with_scope(scope.resolver.clone())
+        .where_(shamir_query_types::filter::Filter::Computed {
+            expr_op: "my_reopen_upper".to_string(),
+            field: target(&scope, "name"),
+            expr_args: None,
+            cmp: "eq".to_string(),
+            value: shamir_query_types::filter::FilterValue::String("ALICE".to_string()),
+        });
     let mut b = Batch::new();
     b.id(4);
     b.scopes([scope.scope.clone()]);
-    b.try_query("result", query.with_scope(scope.resolver.clone()))
-        .expect("query build");
+    b.try_query("result", query).expect("query build");
     let resp = run(&shamir, b).await;
 
     assert_eq!(
@@ -657,19 +661,20 @@ async fn builtin_scalar_resolves_with_empty_user_layer() {
     // Query: WHERE name == strings/lower("ALICE")  → name == "alice"
     // The built-in strings/lower resolves through the ScalarResolver's
     // builtin layer (user layer is empty → one hash-miss → builtin fallback).
-    let query = Query::from("users").where_(
-        eq(
-            scope.resolver.as_ref(),
-            "name",
-            func("strings/lower", [lit("ALICE")]),
-        )
-        .unwrap(),
-    );
+    let query = Query::from("users")
+        .with_scope(scope.resolver.clone())
+        .where_(
+            eq(
+                scope.resolver.as_ref(),
+                "name",
+                func("strings/lower", [lit("ALICE")]),
+            )
+            .unwrap(),
+        );
     let mut b = Batch::new();
     b.id(1);
     b.scopes([scope.scope.clone()]);
-    b.try_query("result", query.with_scope(scope.resolver.clone()))
-        .expect("query build");
+    b.try_query("result", query).expect("query build");
     let resp = run(&shamir, b).await;
 
     assert_eq!(

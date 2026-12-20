@@ -963,10 +963,6 @@ impl Drop for Client {
     }
 }
 
-/// Version gate for ambient interner epoch work; smart pre-touch remains unconditional.
-pub(crate) fn should_advertise_interner_epochs(server_version: u8, _has_epochs: bool) -> bool {
-    server_version >= 2
-}
 mod execute;
 mod execute_slot_check;
 #[cfg(test)]

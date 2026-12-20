@@ -13,7 +13,9 @@ use shamir_query_types::write::DVal;
 
 use crate::shamir_db::dict_scope;
 
-use super::helpers::{admin_payload, assert_reply_field_refused, setup, sub_field};
+use super::helpers::{
+    admin_payload, admin_payload_values, assert_reply_field_refused, setup, sub_field,
+};
 
 #[tokio::test]
 async fn create_publication_then_list_contains_it() {
@@ -41,10 +43,7 @@ async fn create_publication_then_list_contains_it() {
         .await
         .unwrap();
     // The creation reply echoes the name as its single scalar payload member.
-    assert_eq!(
-        admin_payload(&resp, 0),
-        DVal::Array(vec![DVal::String("pub_a".to_string())])
-    );
+    assert_eq!(admin_payload(&resp, 0), DVal::String("pub_a".to_string()));
 
     // Numeric wire: the list payload is an ARRAY OF MAPS, which the admin
     // reply encoder refuses (`unsupported_operation`). The row persists —
@@ -230,12 +229,12 @@ async fn drop_publication_and_subscription_remove_from_list() {
         .unwrap();
     // Scalar drop replies, declaration order: [name, existed].
     assert_eq!(
-        admin_payload(&resp, 0),
-        DVal::Array(vec![DVal::String("pub_a".to_string()), DVal::Bool(true),])
+        admin_payload_values(&resp, 0),
+        &[DVal::String("pub_a".to_string()), DVal::Bool(true)][..]
     );
     assert_eq!(
-        admin_payload(&resp, 1),
-        DVal::Array(vec![DVal::String("sub_a".to_string()), DVal::Bool(true),])
+        admin_payload_values(&resp, 1),
+        &[DVal::String("sub_a".to_string()), DVal::Bool(true)][..]
     );
 
     // Numeric wire: both list payloads are arrays of map records — refused.

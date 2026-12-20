@@ -364,4 +364,3 @@ export interface ResumeWsBrowserOptions {
   /** Deadline (ms) for each request/response round-trip. */
   requestTimeoutMs?: number
 }
-

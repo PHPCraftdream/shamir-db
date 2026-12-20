@@ -151,11 +151,17 @@ async fn bridge_codec_pair(_fill_numeric_first: bool, deliver: DeliverMode, db_n
         "activation with a push channel must grant the subscription"
     );
     activation.release_ok();
-    let grant = response.results[&OpSlot(0)].value.as_ref();
-    let grant_id = match grant {
-        Some(QueryResultValue::Grant(
+    // The typed grant leaves live on the SubscriptionActivation; they are
+    // projected into the ack bytes at reply assembly, never written back
+    // into the response's value slots.
+    let grant_id = match activation.grants() {
+        [(
+            slot,
             shamir_query_types::subscription_wire::SubscriptionResultValue::Subscribe(granted),
-        )) => granted.sub.expect("granted subscription id"),
+        )] => {
+            assert_eq!(*slot, OpSlot(0), "grant leaf is slot-exact");
+            granted.sub.expect("granted subscription id")
+        }
         other => panic!("grant acknowledgement missing subscription id: {other:?}"),
     };
     assert_eq!(registry.count(), 1);

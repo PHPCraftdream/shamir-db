@@ -31,7 +31,9 @@ use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::doc;
 use shamir_query_builder::write::insert;
 use shamir_query_types::read::{FieldId, OpSlot, ScopeTable};
+use shamir_query_types::wire::codec::wire_decode;
 use shamir_query_types::wire::repl::{ReplRequest, ReplResponse, CURRENT_REPL_PROTO_VER};
+use shamir_query_types::wire::replicated::ReplicatedEvent as WireReplicatedEvent;
 use shamir_server_security::observability::StreamState;
 
 use crate::db_handler::handler::ShamirDbHandler;
@@ -170,7 +172,6 @@ async fn build_handler() -> ShamirDbHandler {
 /// `changefeed_e2e.rs`. The journal writer is asynchronous, so we poll
 /// until all `n` events are durable before returning.
 async fn write_rows(handler: &ShamirDbHandler, n: usize) {
-    use shamir_query_builder::write::insert;
     let db = handler.db();
     let owner = Actor::User(principal64([0xAB; 16]));
     let (resolver, scope) = repo_scope_named(db, "app", "main", &["id", "v"]).await;
@@ -194,8 +195,12 @@ async fn write_rows(handler: &ShamirDbHandler, n: usize) {
             .execute_as(owner.clone(), "app", &batch.build())
             .await
             .expect("fixture write should succeed");
+        let result = resp
+            .results
+            .get(&OpSlot(0))
+            .unwrap_or_else(|| panic!("write failed: {resp:?}"));
         assert!(
-            !resp.results.contains_key(&OpSlot(0)),
+            !result.skipped && result.value.is_none() && result.records.len() == 1,
             "write failed: {resp:?}",
         );
     }
@@ -335,10 +340,9 @@ async fn pull_returns_events_after_writes() {
         other => panic!("expected Pull, got: {other:?}"),
     };
 
-    // Decode the msgpack-encoded events.
-    let decoded: Vec<shamir_db::engine::ChangelogEvent> =
-        rmp_serde::from_slice(&events).expect("events should decode");
-    assert!(!decoded.is_empty(), "pull should return at least one event",);
+    // Decode the numeric Pull event interior.
+    let decoded: Vec<WireReplicatedEvent> = wire_decode(&events).expect("events should decode");
+    assert!(!decoded.is_empty(), "pull should return at least one event");
     assert_eq!(decoded[0].repo, "main");
     assert!(
         current_version > 0,
@@ -455,8 +459,7 @@ async fn long_poll_empty_tail_does_not_hang() {
     };
 
     // Decode to confirm emptiness.
-    let decoded: Vec<shamir_db::engine::ChangelogEvent> =
-        rmp_serde::from_slice(&events).expect("events should decode");
+    let decoded: Vec<WireReplicatedEvent> = wire_decode(&events).expect("events should decode");
     assert!(
         decoded.is_empty(),
         "no events expected at u64::MAX from_version",
@@ -774,12 +777,11 @@ async fn pull_records_leader_stream_metrics_for_authorized_repo() {
         current_version > 0,
         "fixture commits should advance the version"
     );
-    let pulled: Vec<shamir_db::engine::tx::ReplicatedEvent> =
-        rmp_serde::from_slice(&events).expect("decode Pull events");
+    let pulled: Vec<WireReplicatedEvent> = wire_decode(&events).expect("decode Pull events");
     assert!(
         pulled
             .iter()
-            .any(|event| event.event.commit_version == current_version),
+            .any(|event| event.commit_version == current_version),
         "Pull served the latest event, whose receipt is still unacknowledged"
     );
 
@@ -820,8 +822,7 @@ async fn pull_records_leader_stream_metrics_for_authorized_repo() {
             ..
         } => {
             assert_eq!(observed, current_version);
-            let events: Vec<shamir_db::engine::tx::ReplicatedEvent> =
-                rmp_serde::from_slice(&events).expect("decode empty Pull");
+            let events: Vec<WireReplicatedEvent> = wire_decode(&events).expect("decode empty Pull");
             assert!(events.is_empty(), "all events were acknowledged");
         }
         other => panic!("expected successful acknowledgment Pull, got {other:?}"),

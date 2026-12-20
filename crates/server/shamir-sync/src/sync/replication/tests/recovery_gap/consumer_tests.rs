@@ -17,14 +17,14 @@ use shamir_db::types::value::QueryValue;
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl::{
-    list_subscriptions, repl_scope, replication_profile, replication_status, subscription,
+    list_subscriptions, repl_scope, replication_profile, subscription,
 };
 use shamir_query_builder::doc;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::response::BatchResponseExt;
 use shamir_query_builder::write::doc as doc_builder;
 use shamir_query_builder::write::insert;
-use shamir_query_types::admin::{ReplDirection, ReplMode};
+use shamir_query_types::admin::{ReplDirection, ReplMode, SeedStatusRow};
 use shamir_query_types::batch::BatchError;
 use shamir_query_types::read::filter::query_value_to_filter_value;
 use shamir_query_types::read::QueryRecord;
@@ -35,7 +35,7 @@ use tokio::runtime::{Builder, Runtime};
 use tokio_util::sync::CancellationToken;
 
 use crate::replication::error::ReplError;
-use crate::replication::follower_loop::test_support::{field_scope, pull_body_events};
+use crate::replication::follower_loop::test_support::{field_scope, pull_body_events, status_rows};
 use crate::replication::follower_loop::{run_follower_loop, FollowerLoopConfig};
 use crate::replication::in_process::InProcessReplSource;
 use crate::replication::source::ReplSource;
@@ -205,25 +205,25 @@ async fn create_subscription(follower: &ShamirDb) {
 }
 
 async fn assert_admin_state(follower: &ShamirDb, expected_state: &str) {
-    let mut batch = Batch::new();
-    let list_handle = batch.op("list", list_subscriptions());
-    let status_handle = batch.op("status", replication_status());
-    let response = follower.execute("app", &batch.build()).await.unwrap();
-    for handle in [&list_handle, &status_handle] {
-        let value = response.result(handle).expect("admin result").records[0].as_value();
-        let QueryValue::List(subscriptions) = value.get("subscriptions").unwrap() else {
-            panic!("expected subscription list: {value:?}");
-        };
-        assert_eq!(subscriptions.len(), 1);
-        assert_eq!(
-            subscriptions[0].get("name").and_then(QueryValue::as_str),
-            Some("sub"),
-        );
-        assert_eq!(
-            subscriptions[0].get("state").and_then(QueryValue::as_str),
-            Some(expected_state),
-        );
-    }
+    // The map-valued `list_subscriptions` admin reply is refused on the
+    // numeric wire; `replication_status` is the surviving typed service
+    // reply (reply-record 8) and reports the same subscription name/state.
+    let mut list = Batch::new();
+    list.op("list", list_subscriptions());
+    let error = follower
+        .execute("app", &list.build())
+        .await
+        .expect_err("list_subscriptions must be refused on the numeric wire");
+    assert_eq!(error.code(), Some("unsupported_operation"), "{error:?}");
+
+    let rows = status_rows(follower, "app").await;
+    assert_eq!(rows.len(), 1);
+    let SeedStatusRow::Repository(row) = &rows[0] else {
+        panic!("expected a repository status row: {:?}", rows[0]);
+    };
+    assert_eq!(row.name, "sub");
+    assert_eq!(row.state, expected_state);
+    assert_eq!(row.subscription_state, expected_state);
 }
 
 #[test]

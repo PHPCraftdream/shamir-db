@@ -202,6 +202,16 @@ impl TableManager {
         // this call site never reaches here for a btree index anyway).
         let _in_flight = self.in_flight_creates.enter(name_key);
 
+        // F-42 (#850): persist the interner's newly-touched ids BEFORE the
+        // index is durably published. `name_key` above (and any field-path
+        // ids the caller touched in this process) are stored in the
+        // descriptor persisted by `save_index2_metadata_with_pending` below;
+        // without a durable flush, a crash between that save and the final
+        // persist leaves a descriptor whose `name_interned` is unknown to the
+        // reopened dictionary, which then mints the same id for a different
+        // index name and collides in the registry's `by_name` map.
+        self.interner.persist().await?;
+
         let first_path = interned_paths.first().cloned().unwrap_or_default();
 
         let (_kind, backend): (IndexKind, Arc<dyn IndexBackend>) = match index_type {

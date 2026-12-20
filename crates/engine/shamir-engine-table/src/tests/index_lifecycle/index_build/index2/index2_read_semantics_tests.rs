@@ -5,9 +5,9 @@ use std::sync::Arc;
 use bytes::Bytes;
 use shamir_query_builder::write::field_dictionary::LocalFieldDictionary;
 use shamir_query_builder::{ddl, filter as qf, select, Query};
-use shamir_query_types::batch::BatchOp;
+use shamir_query_types::batch::{BatchOp, ResultEncoding};
 use shamir_query_types::filter::Filter;
-use shamir_query_types::read::FieldId;
+use shamir_query_types::read::{FieldId, OutputSlot, ReadQuery, SelectItem};
 use shamir_storage::error::DbError;
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::{RecordKey, Store};
@@ -102,6 +102,42 @@ async fn read(table: &TableManager, query: Query, filter: Filter) -> QueryResult
     table.read(&q, &ctx).await.unwrap()
 }
 
+/// The output slot declared by a single-item select list, resolved from the
+/// built query's select items (never from a client-side label).
+fn sole_output_slot(query: &ReadQuery) -> OutputSlot {
+    match query.select.items.as_slice() {
+        [SelectItem::CountAll { alias }] => *alias,
+        [SelectItem::Aggregate { alias, .. }] => *alias,
+        [SelectItem::Field { alias, .. }] => *alias,
+        [SelectItem::AggregateFn { alias, .. }] => *alias,
+        [SelectItem::Function { alias, .. }] => *alias,
+        [SelectItem::Expression { alias, .. }] => *alias,
+        other => panic!("expected a single output-slot select item, got {other:?}"),
+    }
+}
+
+/// Execute the same fixture query under the numeric row contract
+/// (`ResultEncoding::Id`), where projections and aggregate rows arrive as
+/// slot-keyed `QueryRecord::Projection` rows, and return the sole select
+/// item's output slot alongside the result.
+async fn read_numeric(
+    table: &TableManager,
+    query: Query,
+    filter: Filter,
+) -> (QueryResult, OutputSlot) {
+    let interner = table.interner().get().await.unwrap();
+    let refs = new_map();
+    let ctx = FilterContext::new(interner, &refs);
+    let mut q = query.build().expect("fixture query lowers through scope");
+    q.r#where = Some(filter);
+    let slot = sole_output_slot(&q);
+    let result = table
+        .read_with_encoding(&q, &ctx, ResultEncoding::Id)
+        .await
+        .unwrap();
+    (result, slot)
+}
+
 /// Rc scope view of the fixture dictionary for `Query::with_scope`.
 fn dict_rc(
     d: &LocalFieldDictionary,
@@ -145,6 +181,39 @@ async fn differential(
     assert_eq!(actual.corrupt_records.len(), expected.corrupt_records.len());
     assert_eq!(actual.pagination, expected.pagination);
     actual
+}
+
+/// Numeric-row counterpart of [`differential`]: compares the indexed and
+/// unindexed tables by their slot-keyed `QueryRecord` rows (structural
+/// equality) and returns the surviving row's select output slot.
+async fn differential_numeric(
+    mk: impl Fn(&LocalFieldDictionary) -> (Query, Filter),
+    vector: bool,
+    ordered: bool,
+) -> (QueryResult, OutputSlot) {
+    let indexed = fixture(true, vector, false).await;
+    let unindexed = fixture(false, vector, false).await;
+    let scope = rows_scope(&indexed).await;
+    let (query, filter) = mk(&scope);
+    let (actual, slot) = read_numeric(&indexed, query.clone(), filter.clone()).await;
+    let unindexed_scope = rows_scope(&unindexed).await;
+    let (unindexed_query, unindexed_filter) = mk(&unindexed_scope);
+    let (expected, expected_slot) =
+        read_numeric(&unindexed, unindexed_query, unindexed_filter).await;
+    assert_eq!(
+        slot, expected_slot,
+        "the same select list must declare the same output slot on both tables"
+    );
+    let mut a = actual.records.clone();
+    let mut b = expected.records.clone();
+    if !ordered {
+        a.sort_by_key(|r| format!("{r:?}"));
+        b.sort_by_key(|r| format!("{r:?}"));
+    }
+    assert_eq!(a, b);
+    assert_eq!(actual.corrupt_records.len(), expected.corrupt_records.len());
+    assert_eq!(actual.pagination, expected.pagination);
+    (actual, slot)
 }
 
 fn fts(scope: &LocalFieldDictionary) -> Filter {
@@ -191,7 +260,7 @@ async fn fts_projection() {
 async fn fts_count_and_sum() {
     // Old shortcut returns three raw rows, never reducing COUNT or SUM.
     for (alias, expected) in [("count", 3), ("sum", 60)] {
-        let r = differential(
+        let (r, slot) = differential_numeric(
             |d| {
                 let item = if alias == "count" {
                     select::count_all(0)
@@ -207,29 +276,16 @@ async fn fts_count_and_sum() {
             true,
         )
         .await;
-        let v = values(&r);
-        assert_eq!(v.len(), 1);
+        assert_eq!(r.records.len(), 1);
         match &r.records[0] {
             shamir_engine_query::query::read::QueryRecord::Projection(map, _) => {
                 assert_eq!(
-                    map[&shamir_query_types::read::OutputSlot(0)],
-                    shamir_query_types::write::DVal::Int(expected)
+                    map.get(&slot),
+                    Some(&shamir_query_types::write::DVal::Int(expected)),
+                    "{alias} aggregate must be at output slot {slot:?}"
                 );
             }
-            // Local in-process contract: label-keyed `Direct` aggregate row.
-            shamir_engine_query::query::read::QueryRecord::Direct(
-                shamir_types::types::value::QueryValue::Map(map),
-            ) => {
-                let got = map
-                    .get(alias)
-                    .unwrap_or_else(|| panic!("expected {alias} in aggregate row"));
-                assert_eq!(
-                    got,
-                    &shamir_types::types::value::QueryValue::Int(expected),
-                    "{alias} must equal {expected}"
-                );
-            }
-            other => panic!("expected projection, got {other:?}"),
+            other => panic!("expected slot-keyed projection, got {other:?}"),
         }
     }
 }

@@ -307,7 +307,7 @@ async fn named_error_refusal_is_typed_and_ping_recovers() {
     match err {
         ClientError::Db { code, message } => {
             assert_eq!(code, "internal");
-            assert_eq!(message, "");
+            assert_eq!(message, "an internal server error occurred (internal)");
         }
         other => panic!("expected Db, got {other}"),
     }

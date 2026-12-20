@@ -29,12 +29,14 @@
 //! `schema_activation_barrier`) lives; these tests prove the DDL path above it
 //! actually drives that primitive.
 
+use shamir_query_types::read::receipts::{
+    SchemaGetReceipt, SchemaMutationReceipt, SchemaReceiptDto, TypedReplyDto,
+};
 use shamir_query_types::read::OpSlot;
 use std::time::Duration;
 
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
-use shamir_types::types::value::QueryValue;
 
 use crate::engine::repo::repo_types::BoxRepoFactory;
 use crate::engine::repo::RepoConfig;
@@ -57,10 +59,9 @@ async fn setup() -> ShamirDb {
 }
 
 /// Run a `set_table_schema` DDL (one string rule on `email`) and return the
-/// response as a keyed map. The success payload is now
-/// `Result(DVal::Array(decl-order values), None)`; keys are restored from the
-/// handler's declaration order: set_table_schema, repo, ok, schema_version.
-async fn exec_set_schema(db: &ShamirDb) -> QueryValue {
+/// typed schema mutation receipt. The success reply is now
+/// `TypedReplyDto::SchemaReceipt(SchemaReceiptDto::Mutation { operation_tag: 52, receipt })`.
+async fn exec_set_schema(db: &ShamirDb) -> SchemaMutationReceipt {
     let scope = field_scope(db, "testdb", "main", &["email"]).await;
     let rules: Vec<_> = vec![ddl::field(["email"])
         .string()
@@ -78,48 +79,49 @@ async fn exec_set_schema(db: &ShamirDb) -> QueryValue {
         )
         .await
         .expect("set_table_schema should succeed");
-    let shamir_query_types::read::QueryRecord::Result(
-        shamir_query_types::write::DVal::Array(values),
-        None,
-    ) = &resp.results[&OpSlot(0)].records[0]
-    else {
-        panic!("expected admin result array");
-    };
-    let keys = ["set_table_schema", "repo", "ok", "schema_version"];
-    assert_eq!(values.len(), keys.len());
-    let mut map = crate::types::common::new_map();
-    for (key, value) in keys.iter().zip(values.iter()) {
-        map.insert(
-            (*key).to_string(),
-            match value {
-                shamir_query_types::write::DVal::Bool(v) => QueryValue::Bool(*v),
-                shamir_query_types::write::DVal::Int(v) => QueryValue::Int(*v),
-                shamir_query_types::write::DVal::String(v) => QueryValue::Str(v.clone()),
-                other => panic!("unexpected scalar payload {other:?}"),
-            },
-        );
+    match &resp.results[&OpSlot(0)].records[0] {
+        shamir_query_types::read::QueryRecord::TypedReply(dto) => match &**dto {
+            TypedReplyDto::SchemaReceipt(SchemaReceiptDto::Mutation { receipt, .. }) => {
+                receipt.clone()
+            }
+            other => panic!("expected the set-table-schema typed mutation receipt, got: {other:?}"),
+        },
+        other => panic!("expected the set-table-schema typed mutation receipt, got: {other:?}"),
     }
-    QueryValue::Map(map)
 }
 
-/// The wire `GetTableSchema` reply now refuses on the numeric wire (its
-/// `schema` field is a list of maps): assert the typed refusal.
-async fn assert_get_table_schema_refuses(db: &ShamirDb) {
+/// The wire `GetTableSchema` reply is now a typed GET receipt: assert it
+/// succeeds and that the (single) rule carries `keyset_safe == true`.
+async fn assert_get_table_schema_shows_keyset_safe(db: &ShamirDb) -> SchemaGetReceipt {
     let mut b = Batch::new();
     b.id(1);
     b.get_table_schema("gs", ddl::get_table_schema("users"));
-    let err = db
+    let resp = db
         .execute(
             "testdb",
             &b.to_request_via_msgpack().expect("batch request encoding"),
         )
         .await
-        .expect_err("get_table_schema must refuse its map-valued reply");
-    assert_eq!(
-        err.code(),
-        Some("unsupported_operation"),
-        "error should carry the 'unsupported_operation' code, got: {err}"
-    );
+        .expect("get_table_schema must succeed with a typed receipt");
+    match &resp.results[&OpSlot(0)].records[0] {
+        shamir_query_types::read::QueryRecord::TypedReply(dto) => match &**dto {
+            TypedReplyDto::SchemaReceipt(SchemaReceiptDto::Get(receipt)) => {
+                assert_eq!(
+                    receipt.schema.len(),
+                    1,
+                    "expected exactly one declared rule, got: {:?}",
+                    receipt.schema
+                );
+                assert!(
+                    receipt.schema[0].keyset_safe,
+                    "the bound rule must carry keyset_safe = true"
+                );
+                receipt.clone()
+            }
+            other => panic!("expected the get-table-schema typed GET receipt, got: {other:?}"),
+        },
+        other => panic!("expected the get-table-schema typed GET receipt, got: {other:?}"),
+    }
 }
 
 /// Read the persisted `keyset_safe` flag of the first rule straight from the
@@ -169,11 +171,13 @@ async fn keyset_safe_true_for_empty_table_after_set_table_schema() {
     );
 
     let r = exec_set_schema(&db).await;
-    assert_eq!(r.get("ok"), Some(&QueryValue::Bool(true)));
+    assert_eq!(r.ok, Some(Some(true)), "set_table_schema must report ok");
 
     // The new string rule on `email` must carry keyset_safe = true: the table
     // was empty at bind time, so the count()==0 proof holds.
-    assert_get_table_schema_refuses(&db).await;
+    let get = assert_get_table_schema_shows_keyset_safe(&db).await;
+    assert_eq!(get.table, "users");
+    assert_eq!(get.repo, "main");
     assert_eq!(
         catalogue_first_rule_keyset_safe(&db).await,
         Some(true),
@@ -214,7 +218,7 @@ async fn keyset_safe_true_for_empty_table_after_add_schema_rule() {
     .await
     .expect("add_schema_rule should succeed");
 
-    assert_get_table_schema_refuses(&db).await;
+    assert_get_table_schema_shows_keyset_safe(&db).await;
     assert_eq!(
         catalogue_first_rule_keyset_safe(&db).await,
         Some(true),
@@ -274,7 +278,7 @@ async fn set_table_schema_ddl_acquires_unique_write_barrier() {
         .expect("set_table_schema must complete once the lock is released");
 
     // The non-racing proof still held: empty table → keyset_safe = true.
-    assert_get_table_schema_refuses(&db).await;
+    assert_get_table_schema_shows_keyset_safe(&db).await;
     assert_eq!(
         catalogue_first_rule_keyset_safe(&db).await,
         Some(true),

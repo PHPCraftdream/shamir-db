@@ -169,6 +169,7 @@ async fn read_names(resolver: &TestResolver, scope: &Rc<dyn FieldResolver>) -> V
 async fn false_when_aborts_transaction_with_stable_token_and_rolls_back_visibility() {
     let resolver = setup_resolver().await;
     let scope = users_scope(&resolver).await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let mut batch = Batch::new();
     batch.id(1);
     batch.transactional();
@@ -190,9 +191,19 @@ async fn false_when_aborts_transaction_with_stable_token_and_rolls_back_visibili
     batch.when(&guarded, false_when(scope.as_ref()));
     batch.abort_on_skip(&guarded);
 
-    let response = execute_batch(&batch.build(), &resolver, None, None, Actor::System, "test")
-        .await
-        .expect("an execution abort is returned as a transaction outcome");
+    let response = execute_batch(
+        &{
+            batch.scopes([wire_scope]);
+            batch.build()
+        },
+        &resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await
+    .expect("an execution abort is returned as a transaction outcome");
     assert_skip_abort(response);
     assert!(
         read_names(&resolver, &scope).await.is_empty(),
@@ -204,6 +215,7 @@ async fn false_when_aborts_transaction_with_stable_token_and_rolls_back_visibili
 async fn cascaded_read_dependency_skip_aborts_transaction() {
     let resolver = setup_resolver().await;
     let scope = users_scope(&resolver).await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
     let mut batch = Batch::new();
     batch.id(2);
     batch.transactional();
@@ -231,9 +243,19 @@ async fn cascaded_read_dependency_skip_aborts_transaction() {
     batch.when(&source, false_when(scope.as_ref()));
     batch.abort_on_skip(&dependent);
 
-    let response = execute_batch(&batch.build(), &resolver, None, None, Actor::System, "test")
-        .await
-        .expect("a dependency skip abort should be reported through transaction info");
+    let response = execute_batch(
+        &{
+            batch.scopes([wire_scope]);
+            batch.build()
+        },
+        &resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await
+    .expect("a dependency skip abort should be reported through transaction info");
     assert_skip_abort(response);
     assert!(
         read_names(&resolver, &scope).await.is_empty(),
@@ -245,6 +267,7 @@ async fn cascaded_read_dependency_skip_aborts_transaction() {
 async fn nested_batch_and_foreach_abort_preserve_the_exact_token() {
     let resolver = setup_resolver().await;
     let scope = users_scope(&resolver).await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
 
     let mut inner = Batch::new();
     let inner_read = inner.try_query("inner_skip", q("users", &scope)).unwrap();
@@ -262,9 +285,19 @@ async fn nested_batch_and_foreach_abort_preserve_the_exact_token() {
         .unwrap();
     let nested = outer.sub_batch_no_bind("nested", inner.build());
     outer.after(&nested, &seed);
-    let response = execute_batch(&outer.build(), &resolver, None, None, Actor::System, "test")
-        .await
-        .expect("nested skip abort should be represented in the outer response");
+    let response = execute_batch(
+        &{
+            outer.scopes([wire_scope.clone()]);
+            outer.build()
+        },
+        &resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await
+    .expect("nested skip abort should be represented in the outer response");
     assert_skip_abort(response);
     assert!(read_names(&resolver, &scope).await.is_empty());
 
@@ -289,9 +322,19 @@ async fn nested_batch_and_foreach_abort_preserve_the_exact_token() {
         body.build(),
     );
     outer.after(&loop_entry, &seed);
-    let response = execute_batch(&outer.build(), &resolver, None, None, Actor::System, "test")
-        .await
-        .expect("ForEach skip abort should be represented in the outer response");
+    let response = execute_batch(
+        &{
+            outer.scopes([wire_scope]);
+            outer.build()
+        },
+        &resolver,
+        None,
+        None,
+        Actor::System,
+        "test",
+    )
+    .await
+    .expect("ForEach skip abort should be represented in the outer response");
     assert_skip_abort(response);
     assert!(read_names(&resolver, &scope).await.is_empty());
 }

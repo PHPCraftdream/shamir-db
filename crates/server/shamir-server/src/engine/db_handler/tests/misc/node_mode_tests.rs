@@ -9,6 +9,7 @@
 //!
 //! Queries are built exclusively through `shamir-query-builder` (CLAUDE.md).
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use shamir_connect::common::time::UnixNanos;
@@ -26,7 +27,7 @@ use shamir_query_builder::dict::LocalFieldDictionary;
 use shamir_query_builder::doc;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::write::{insert, upsert};
-use shamir_query_types::read::FieldId;
+use shamir_query_types::read::{FieldId, ScopeTable};
 
 use crate::db_handler::config::NodeMode;
 use crate::db_handler::handler::{DbResponse, ShamirDbHandler};
@@ -147,25 +148,34 @@ async fn build_handler(mode: NodeMode) -> ShamirDbHandler {
 // ---------------------------------------------------------------------------
 
 /// A write batch: a single upsert of key `k1` into `items`.
-fn write_batch_upsert() -> shamir_query_builder::BatchRequest {
+fn write_batch_upsert(
+    dict: LocalFieldDictionary,
+    scope: ScopeTable,
+) -> shamir_query_builder::BatchRequest {
     let mut b = Batch::new();
+    b.scopes([scope]);
     b.try_upsert(
         "w1",
         upsert("items")
             .key(doc! { "id" => "k1" })
-            .value(doc! { "id" => "k1", "v" => 1_i64 }),
+            .value(doc! { "id" => "k1", "v" => 1_i64 })
+            .scoped(Rc::new(dict)),
     )
     .unwrap();
     b.build()
 }
 
 /// A write batch: a single insert into `items`.
-fn write_batch_insert() -> shamir_query_builder::BatchRequest {
+fn write_batch_insert(
+    dict: &LocalFieldDictionary,
+    scope: ScopeTable,
+) -> shamir_query_builder::BatchRequest {
     let mut b = Batch::new();
+    b.scopes([scope]);
     b.try_insert(
         "i1",
         insert("items").row(doc! { "id" => "k2", "v" => 2_i64 }),
-        &seed_dict(),
+        dict,
     )
     .expect("op registers");
     b.build()
@@ -180,14 +190,18 @@ fn read_batch_select() -> shamir_query_builder::BatchRequest {
 }
 
 /// A mixed batch: a read (SELECT) followed by an insert.
-fn mixed_batch() -> shamir_query_builder::BatchRequest {
+fn mixed_batch(
+    dict: &LocalFieldDictionary,
+    scope: ScopeTable,
+) -> shamir_query_builder::BatchRequest {
     let mut b = Batch::new();
+    b.scopes([scope]);
     b.try_query("r1", Query::from("items"))
         .expect("query registers");
     b.try_insert(
         "i1",
         insert("items").row(doc! { "id" => "k3", "v" => 3_i64 }),
-        &seed_dict(),
+        dict,
     )
     .expect("insert registers");
     b.build()
@@ -204,13 +218,14 @@ async fn readwrite_allows_write_batch() {
     let handler = build_handler(NodeMode::ReadWrite).await;
     let session = alice_session();
     let conn = ConnectionServices::without_push(0);
+    let (dict, scope) = repo_scope_and_dict(&handler, &["id", "v"]).await;
 
     let resp = handler
         .execute(
             &session,
             CURRENT_QUERY_LANG_VERSION,
             "app",
-            write_batch_upsert(),
+            write_batch_upsert(dict, scope),
             &conn,
         )
         .await;
@@ -227,13 +242,14 @@ async fn readonly_rejects_write_batch() {
     let handler = build_handler(NodeMode::ReadOnly).await;
     let session = alice_session();
     let conn = ConnectionServices::without_push(0);
+    let (dict, scope) = repo_scope_and_dict(&handler, &["id", "v"]).await;
 
     let resp = handler
         .execute(
             &session,
             CURRENT_QUERY_LANG_VERSION,
             "app",
-            write_batch_insert(),
+            write_batch_insert(&dict, scope),
             &conn,
         )
         .await;
@@ -277,13 +293,14 @@ async fn readonly_rejects_mixed_batch() {
     let handler = build_handler(NodeMode::ReadOnly).await;
     let session = alice_session();
     let conn = ConnectionServices::without_push(0);
+    let (dict, scope) = repo_scope_and_dict(&handler, &["id", "v"]).await;
 
     let resp = handler
         .execute(
             &session,
             CURRENT_QUERY_LANG_VERSION,
             "app",
-            mixed_batch(),
+            mixed_batch(&dict, scope),
             &conn,
         )
         .await;
@@ -357,6 +374,7 @@ fn rv_server_c73466a7_readonly_tx_execute_accepts_select() {
 fn rv_server_c73466a7_readonly_tx_execute_rejects_insert() {
     on_big_stack(|| async {
         let (_db, handler, session, handle) = readonly_tx_fixture().await;
+        let (dict, scope) = repo_scope_and_dict(&handler, &["id", "v"]).await;
 
         let resp = handler
             .tx_execute(
@@ -364,7 +382,7 @@ fn rv_server_c73466a7_readonly_tx_execute_rejects_insert() {
                 CURRENT_QUERY_LANG_VERSION,
                 "app",
                 handle,
-                write_batch_insert(),
+                write_batch_insert(&dict, scope),
             )
             .await;
 
@@ -408,7 +426,8 @@ fn rv_server_c73466a7_readonly_tx_commit_with_staged_writes_rejected() {
             .tx_registry
             .get_owned(handle, &session.session_id)
             .expect("owned handle");
-        let insert = write_batch_insert();
+        let (dict, scope) = repo_scope_and_dict(&handler, &["id", "v"]).await;
+        let insert = write_batch_insert(&dict, scope);
         {
             let mut guard = it.ctx().lock().await;
             let tx = guard.as_mut().expect("tx still open");
@@ -435,14 +454,45 @@ fn rv_server_c73466a7_readonly_tx_commit_with_staged_writes_rejected() {
     });
 }
 
-fn seed_dict() -> LocalFieldDictionary {
+/// Dictionary and live wire scope fence for `app/main`, built the public way
+/// (see `cursor/get_record_tests.rs::repo_scope_named`): touch every field
+/// spelling the batch lowers in the live repo interner and mint the
+/// write-admission dictionary incarnation.
+async fn repo_scope_and_dict(
+    handler: &ShamirDbHandler,
+    fields: &[&str],
+) -> (LocalFieldDictionary, ScopeTable) {
+    let instance = handler
+        .db()
+        .get_db("app")
+        .expect("db exists")
+        .get_repo("main")
+        .expect("repo exists");
+    let permit = instance
+        .write_domain()
+        .admit()
+        .await
+        .expect("write admission");
+    let fence = instance
+        .dictionary_incarnation_admitted(&permit)
+        .await
+        .expect("dictionary fence");
+    let mgr = instance.repo_interner().await.expect("repo interner");
+    let interner = mgr.get().await.expect("interner");
     let mut dict = LocalFieldDictionary::new();
-    for (i, field) in ["id", "v", "name", "_id", "n", "payload", "note", "tag"]
-        .iter()
-        .enumerate()
-    {
-        dict.touch(field, FieldId::new(i as u64 + 1).expect("nonzero field id"))
-            .expect("dictionary touch");
+    for field in fields {
+        let key = interner
+            .touch_ind(field)
+            .unwrap_or_else(|e| panic!("interner touch {field:?}: {e}"))
+            .into_key();
+        let id = FieldId::new(key.id()).expect("interner issued a zero id");
+        dict.touch(field, id).expect("dictionary touch failed");
     }
-    dict
+    (
+        dict,
+        ScopeTable {
+            repo: "main".to_string(),
+            incarnation: fence.incarnation.to_vec(),
+        },
+    )
 }

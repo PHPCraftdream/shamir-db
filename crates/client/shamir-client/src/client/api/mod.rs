@@ -13,4 +13,3 @@ pub(crate) use codec::{decode_db_response_checked, encode_request_into, validate
 pub(crate) use replication_status_slot::{decode_replication_status, replication_status_via};
 #[cfg(test)]
 pub(crate) use request::encode_named_into;
-pub(crate) use request::should_advertise_interner_epochs;

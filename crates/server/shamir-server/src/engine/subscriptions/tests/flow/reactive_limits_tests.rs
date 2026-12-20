@@ -53,6 +53,20 @@ async fn reactive_batch_honours_restrictive_query_limits() {
     // `execute_as` reaches the planner (where the query-limit check lives)
     // rather than failing early on "database not found".
     db.create_db("test_db").await.expect("create_db");
+    // The reactive wrapper references repo "main"/"users"; create them so
+    // the default-limits run reaches the planner and succeeds instead of
+    // failing early on the missing repo (which would also surface as a
+    // failure payload and mask the limit assertion).
+    db.add_repo(
+        "test_db",
+        shamir_db::engine::repo::RepoConfig::new(
+            "main",
+            shamir_db::engine::repo::BoxRepoFactory::in_memory(),
+        )
+        .add_table(shamir_db::engine::table::TableConfig::new("users")),
+    )
+    .await
+    .expect("add repo");
     let change = dummy_change();
     let sb = sub_batch();
 

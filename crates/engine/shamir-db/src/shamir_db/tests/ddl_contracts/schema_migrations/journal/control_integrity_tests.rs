@@ -25,6 +25,7 @@ use crate::query::batch::BatchError;
 use crate::shamir_db::system_store::DatabaseIdentity;
 use crate::types::value::QueryValue;
 use crate::ShamirDb;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 
 /// Which persisted damage the scenario sows into ALPHA's control plane.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -330,10 +331,9 @@ async fn sow_unattributable_damage(
                 panic!("the event row payload is binary");
             };
             let mut event: crate::shamir_db::system_store::JournalEvent =
-                rmp_serde::from_slice(&bytes).expect("started event payload decodes");
+                wire_decode(&bytes).expect("started event payload decodes");
             event.database_identity = *beta;
-            let mutated =
-                rmp_serde::to_vec_named(&event).expect("mutated started event payload re-encodes");
+            let mutated = wire_encode(&event).expect("mutated started event payload re-encodes");
             wal_patch_journal_row(
                 db,
                 &record_key,

@@ -42,10 +42,23 @@ impl Rng {
     }
 }
 
+/// One randomized AND query's predicate parameters.
+#[derive(Clone, Copy)]
+struct TrialSpec {
+    lo: i64,
+    hi: i64,
+    name: Option<&'static str>,
+    color: Option<&'static str>,
+    rank: Option<i64>,
+}
+
 /// Create two identical tables (one with sorted index, one without) and
-/// populate with `n` records having fields `x` (int), `name` (str),
-/// `color` (str), `rank` (int).
-async fn setup_pair(n: usize) -> (crate::table::TableManager, crate::table::TableManager) {
+/// populate with `n` random records plus one guaranteed witness row per trial
+/// having fields `x` (int), `name` (str), `color` (str), `rank` (int).
+async fn setup_pair(
+    n: usize,
+    trials: &[TrialSpec],
+) -> (crate::table::TableManager, crate::table::TableManager) {
     let repo_config_idx = RepoConfig {
         name: "indexed".to_string(),
         factory: BoxRepoFactory::in_memory(),
@@ -81,6 +94,33 @@ async fn setup_pair(n: usize) -> (crate::table::TableManager, crate::table::Tabl
         let val = QueryValue::Map(map);
 
         // Insert into both tables (same data, same order => same record_ids).
+        for tbl in [&tbl_idx, &tbl_ref] {
+            let interner = tbl.interner().get().await.unwrap();
+            let (inner, new_keys) = query_value_to_inner_tracked(&val, interner).unwrap();
+            if !new_keys.is_empty() {
+                tbl.interner().save_new_keys(&new_keys).await.unwrap();
+            }
+            tbl.insert(&inner).await.unwrap();
+        }
+    }
+
+    // One witness row per trial: x = lo lies inside [lo, hi] and the equality
+    // conjuncts use the trial's exact parameter values (an unconstrained field
+    // takes any value). This keeps every conjunction nonempty deterministically
+    // without constraining the randomized population itself.
+    for trial in trials {
+        let mut map = new_map();
+        map.insert("x".to_string(), QueryValue::Int(trial.lo));
+        map.insert(
+            "name".to_string(),
+            QueryValue::Str(trial.name.unwrap_or(names[0]).into()),
+        );
+        map.insert(
+            "color".to_string(),
+            QueryValue::Str(trial.color.unwrap_or(colors[0]).into()),
+        );
+        map.insert("rank".to_string(), QueryValue::Int(trial.rank.unwrap_or(0)));
+        let val = QueryValue::Map(map);
         for tbl in [&tbl_idx, &tbl_ref] {
             let interner = tbl.interner().get().await.unwrap();
             let (inner, new_keys) = query_value_to_inner_tracked(&val, interner).unwrap();
@@ -142,16 +182,12 @@ fn sorted_x_values(result: &crate::query::read::QueryResult) -> Vec<i64> {
 /// table (full scan).
 #[tokio::test]
 async fn and_range_extraction_byte_identical_full_scan() {
-    let (tbl_idx, tbl_ref) = setup_pair(1000).await;
-    let scope_idx = scope(&tbl_idx).await;
-    let scope_ref = scope(&tbl_ref).await;
-
     let names = ["alice", "bob", "charlie", "dave"];
     let colors = ["red", "green", "blue"];
 
     let mut rng = Rng::new(0xDEAD_BEEF);
-
-    for trial in 0..50 {
+    let mut trials = Vec::with_capacity(50);
+    for _ in 0..50 {
         // Random range bounds on x.
         let lo = rng.next_i64(0, 150);
         let hi = rng.next_i64(lo, 200);
@@ -173,6 +209,25 @@ async fn and_range_extraction_byte_identical_full_scan() {
         } else {
             None
         };
+        trials.push(TrialSpec {
+            lo,
+            hi,
+            name,
+            color,
+            rank,
+        });
+    }
+
+    let (tbl_idx, tbl_ref) = setup_pair(1000, &trials).await;
+    let scope_idx = scope(&tbl_idx).await;
+    let scope_ref = scope(&tbl_ref).await;
+
+    for (trial, spec) in trials.iter().enumerate() {
+        let lo = spec.lo;
+        let hi = spec.hi;
+        let name = spec.name;
+        let color = spec.color;
+        let rank = spec.rank;
 
         // Lower the same predicate set through each table's dictionary scope.
         let lower = |s: std::rc::Rc<dyn FieldResolver>| -> Filter {

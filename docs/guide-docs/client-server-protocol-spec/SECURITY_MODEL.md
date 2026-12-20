@@ -26,7 +26,7 @@ retain their own meanings.
 | A9 | Hardware tampering / cold boot | Out of scope |
 | A10 | DoS — botnets, amplification | In scope |
 | A11 | Single-process RCE → all secrets | **Acknowledged limitation** (см. §4.13) |
-| A12 | Compromised admin UI origin (CDN hijack, malicious deploy) | Partial — для browser path documented limitation |
+| A12 | Compromised browser-client origin (CDN hijack, malicious deploy) | Partial — для browser path documented limitation |
 
 ---
 
@@ -160,14 +160,14 @@ ShamirDB Auth Protocol v2 НЕ гарантирует:
 - Отсутствие `PrincipalResolver` в embedded-режиме (task #561) намеренно допускает невалидированные owner/member id — это принятый default для этого режима, а не пробел. Для wire-facing развёртывания резолвер обязателен и подключается `shamir-server`'ом при старте; это уже покрыто и протестировано.
 
 **Practical attack vectors при TLS MITM в browser path** (corporate proxy с installed CA, DNS hijack + rogue Let's Encrypt cert):
-- Атакующий перехватывает `GET /admin/static/main.<hash>.js`
+- Атакующий перехватывает загрузку bundle браузерного клиента (`main.<hash>.js`)
 - Подменяет embedded Ed25519 server pin на свой
 - Браузер юзера загружает modified bundle, доверяет attacker pin
 - Атакующий проксирует SCRAM messages — relay attack
 - **Password не утекает** (SCRAM делает свою работу — proof не reusable)
 - НО **session_id может быть hijacked**: атакующий получает auth_ok с валидным session_id для своей connection
 
-**Mitigation для admin operations: использовать native client с out-of-band Ed25519 pin.** Browser admin UI приемлем для read-only / low-stakes operations.
+**Mitigation для admin operations: использовать native client с out-of-band Ed25519 pin.** Browser-клиент приемлем для read-only / low-stakes operations.
 
 Resumption tickets из browser path **не могут upgrade** в native session при `allow_browser_ticket_upgrade=false` (server config).
 
@@ -188,7 +188,7 @@ Resumption tickets из browser path **не могут upgrade** в native sessi
 
 4.14. **Clock dependency.** Auth flow зависит от server clock (timestamps в tickets, expires_at, tickets_invalid_before_ns). Server MUST использовать synchronized clock (NTP/PTP). При clock jumps > 5s — recommended manual `revokeAllTickets`. Audit event `clock_anomaly_detected` если abs(now - last_observed) > 5s.
 
-4.15. **Session-only authentication.** API tokens (`shk1.<id>.<secret>`) and the HTTP password-to-token login are removed; obsolete token configuration is rejected and old persisted `api_tokens` / `server_meta.token_key` data is ignored. Only sessions remain: SCRAM-PIN v2 over native TCP (plain/TLS-exporter), native WSS, local IPC and the browser WSS session endpoint `/shamir/v1/browser`. Database REST data routes are removed pending task #2307; no bearer REST or bearer WebSocket endpoint exists.
+4.15. **Session-only authentication.** Only sessions exist: SCRAM-PIN v2 over native TCP (plain/TLS-exporter), native WSS, local IPC and the browser WSS session endpoint `/shamir/v1/browser`. No bearer REST or bearer WebSocket endpoint exists.
 
 ---
 
@@ -213,5 +213,4 @@ Resumption tickets из browser path **не могут upgrade** в native sessi
 - **AUTH_PROTOCOL.md** — нормативный протокол
 - **IMPLEMENTATION_GUIDE.md** — operational details + audit chain HMAC
 - **SESSION_RESUMPTION.md** — ticket protocol
-- API tokens and HTTP password login are removed; database REST data routes are pending task #2307
 - **../roadmap/ROADMAP.md** — v1.1+ roadmap

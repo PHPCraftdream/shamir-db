@@ -9,15 +9,15 @@ use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
 use shamir_db::engine::table::TableConfig;
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
-use shamir_query_builder::dict::LocalFieldDictionary;
 use shamir_query_builder::write::{doc, Insert};
 use shamir_query_types::batch::{VisibilityState, VisibilityWait};
-use shamir_query_types::read::{FieldId, OpSlot};
+use shamir_query_types::read::OpSlot;
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 
 use crate::byte_budget::{run_with_guard_slot, take_stashed_guard, ByteBudget};
 use crate::config::TransactionsConfig;
+use crate::db_handler::tests::handlers::scope_helpers::repo_scope_and_dict;
 use crate::db_handler::ShamirDbHandler;
 
 // Red before VIS-4b: startup default rejected / implicit outcomes discarded.
@@ -49,6 +49,7 @@ async fn bounded_startup_default_applies_and_pending_reservation_shrinks_then_re
         .get_table("main", "items")
         .await
         .unwrap();
+    let (dict, scope) = repo_scope_and_dict(&db, "app", "main", &["n"]).await;
     let repo = db.get_db("app").unwrap().get_repo("main").unwrap();
     let gate = repo.tx_gate().await.unwrap();
     let lower = gate.assign_next_version_guarded();
@@ -67,11 +68,12 @@ async fn bounded_startup_default_applies_and_pending_reservation_shrinks_then_re
         .with_transactions(config)
         .with_byte_budget(budget.clone());
     let mut batch = Batch::new();
+    batch.scopes([scope]);
     batch
         .try_insert(
             "written",
             Insert::with_repo("main", "items").row(doc().set("n", 1).unwrap()),
-            &seed_dict(),
+            &dict,
         )
         .expect("insert registers");
     let request = DbRequest::Execute {
@@ -110,16 +112,4 @@ async fn bounded_startup_default_applies_and_pending_reservation_shrinks_then_re
     assert_eq!(budget.used(), 0);
     assert!(gate.active_snapshots_empty());
     lower.commit();
-}
-
-fn seed_dict() -> LocalFieldDictionary {
-    let mut dict = LocalFieldDictionary::new();
-    for (i, field) in ["id", "v", "name", "_id", "n", "payload", "note", "tag"]
-        .iter()
-        .enumerate()
-    {
-        dict.touch(field, FieldId::new(i as u64 + 1).expect("nonzero field id"))
-            .expect("dictionary touch");
-    }
-    dict
 }

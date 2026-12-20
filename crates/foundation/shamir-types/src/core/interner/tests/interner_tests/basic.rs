@@ -108,6 +108,12 @@ fn test_edge_cases_empty_and_unicode() {
         Err(InternerError::ReservedName)
     );
 
+    // Refused spellings are never interned and consume no ids.
+    assert_eq!(interner.get_ind(""), None);
+    assert_eq!(interner.get_ind("a\0b"), None);
+    assert_eq!(interner.get_ind("*"), None);
+    assert!(interner.is_empty());
+
     // Unicode strings
     let unicode_keys = vec!["привет", "🚀🎉🔥", "مرحبا", "مرحبا2", "😀😃😄😁"];
 
@@ -115,15 +121,18 @@ fn test_edge_cases_empty_and_unicode() {
         interner.touch_ind(key).unwrap();
     }
 
-    // Verify unicode keys work
-    assert_eq!(interner.get_ind("привет"), Some(InternerKey::new(2)));
-    assert_eq!(interner.get_ind("🚀🎉🔥"), Some(InternerKey::new(3)));
-    assert_eq!(interner.get_ind("مرحبا"), Some(InternerKey::new(4)));
+    // Verify unicode keys work: consecutive ids starting at 1, because the
+    // refused spellings above did not advance the counter.
+    assert_eq!(interner.len(), unicode_keys.len());
+    assert_eq!(interner.max_published_id(), 5);
+    assert_eq!(interner.get_ind("привет"), Some(InternerKey::new(1)));
+    assert_eq!(interner.get_ind("🚀🎉🔥"), Some(InternerKey::new(2)));
+    assert_eq!(interner.get_ind("مرحبا"), Some(InternerKey::new(3)));
     assert_eq!(
-        interner.get_str(&InternerKey::new(5)),
+        interner.get_str(&InternerKey::new(4)),
         Some(arc_str("مرحبا2"))
     );
-    assert_eq!(interner.get_ind("😀😃😄😁"), Some(InternerKey::new(6)));
+    assert_eq!(interner.get_ind("😀😃😄😁"), Some(InternerKey::new(5)));
 }
 
 #[test]

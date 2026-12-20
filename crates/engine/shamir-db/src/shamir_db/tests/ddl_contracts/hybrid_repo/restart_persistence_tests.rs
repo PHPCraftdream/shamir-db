@@ -180,7 +180,8 @@ async fn hybrid_repo_config_survives_restart_but_data_is_ephemeral() {
         "the 'name' rule must survive restart"
     );
 
-    // Persistence supplement: the index survives restart in the catalogue.
+    // Persistence supplement: the field rules survive restart in the
+    // catalogue.
     let tables = shamir.system_store().load_tables().await.unwrap();
     let items = tables
         .iter()
@@ -188,15 +189,17 @@ async fn hybrid_repo_config_survives_restart_but_data_is_ephemeral() {
             t["db_name"] == "appdb" && t["repo_name"] == "hyrepo" && t["table_name"] == "items"
         })
         .expect("items catalogue row must survive restart");
+    // The catalogue schema column stores the numeric field rules (numeric
+    // `path` id lists); index survival is asserted from the typed describe
+    // receipt above.
     let schema = items.get("schema").expect("schema section present");
-    let schema_str = format!("{schema:?}");
-    assert!(
-        schema_str.contains("name_idx"),
-        "name_idx must survive restart (hybrid mirrors __info__ durably), got: {schema_str}"
-    );
-    assert!(
-        !schema_str.is_empty(),
-        "schema validator must survive restart (hybrid mirrors __info__ durably)"
+    let shamir_types::types::value::QueryValue::List(rules) = schema else {
+        panic!("schema column must be a list of numeric rules, got {schema:?}")
+    };
+    assert_eq!(
+        rules.len(),
+        1,
+        "the single field rule must survive restart, got {rules:?}"
     );
 
     // But the inserted row must be GONE — table data is ephemeral in-memory.
@@ -217,7 +220,7 @@ async fn hybrid_repo_config_survives_restart_but_data_is_ephemeral() {
         .await
         .unwrap();
     assert_eq!(
-        resp.results[&OpSlot(1)].records.len(),
+        resp.results[&OpSlot(0)].records.len(),
         0,
         "hybrid repo table data must NOT survive restart (ephemeral by design)"
     );

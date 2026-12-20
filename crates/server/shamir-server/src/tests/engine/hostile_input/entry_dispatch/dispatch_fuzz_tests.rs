@@ -53,23 +53,29 @@ fn assert_refused(case: &str, req: &[u8], response: &DbResponse) {
     }
 }
 
-/// Valid under-gate producer bytes stop at the DB layer's typed scope
-/// fence: a field-bearing batch must name its repo scope (§B.6), and the
-/// fixture database (`prod`) does not exist, so no live dictionary
-/// incarnation is obtainable through the public client API. The typed
-/// `AccessDenied` refusal IS the observable proof the decode gate accepted
-/// the bytes and dispatch reached the DB layer.
+/// Valid under-gate producer bytes reach the DB layer and stop at its
+/// typed database lookup: the fixture database (`prod`) does not exist,
+/// so `execute_with_admin_options` answers `unknown_db` (`get_db` refusal,
+/// `core.rs` legacy heuristic) — a code ONLY a request that passed the
+/// decode gate and dispatched into the execute path can return (the gate
+/// itself answers only `invalid_request`). No live dictionary incarnation
+/// is obtainable for a nonexistent database, so a scope-fence
+/// (`AccessDenied`) ending is not reachable through this fixture.
 fn assert_db_layer_typed(case: &str, response: &DbResponse) {
-    assert!(
-        matches!(
-            response,
-            DbResponse::Error {
-                ref fault,
-            } if fault.code == shamir_query_types::wire::WireFaultCode::AccessDenied
+    match response {
+        DbResponse::Error { fault } => {
+            let code = crate::db_handler::db_fault_label(fault);
+            assert_eq!(
+                code, "unknown_db",
+                "case {case}: valid bytes must reach the DB layer's typed \
+                 database lookup (`unknown_db`), got `{code}`"
+            );
+        }
+        other => panic!(
+            "case {case}: valid bytes must reach the DB layer's typed database \
+             lookup (`unknown_db`), got {other:?}"
         ),
-        "case {case}: valid bytes must reach the DB layer's typed scope fence \
-         (AccessDenied), got {response:?}"
-    );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -153,15 +159,15 @@ async fn empty_every_prefix_and_every_replacement_refuse_typed() {
                 let code = crate::db_handler::db_fault_label(fault);
                 assert_eq!(
                     code,
-                    "access_denied",
+                    "unknown_db",
                     "case {case}: seed-equivalent decode must dispatch exactly like the \
-                     seed (the DB layer's typed scope fence), got `{code}`; hex {}",
+                     seed (the DB layer's typed database lookup), got `{code}`; hex {}",
                     hex_head(body)
                 );
             }
             (DecodeClass::SeedEquivalent, other) => panic!(
                 "case {case}: seed-equivalent decode must dispatch exactly like the seed \
-                 (the DB layer's typed scope fence), got {other:?}; hex {}",
+                 (the DB layer's typed database lookup), got {other:?}; hex {}",
                 hex_head(body)
             ),
             // Changed valid request: any typed response is lawful — a
