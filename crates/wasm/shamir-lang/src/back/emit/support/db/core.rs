@@ -19,8 +19,8 @@
 
 use wasm_encoder::{BlockType, Function, Instruction, MemArg, ValType};
 
-use crate::back::emit::abi::WrapperBases;
-use crate::back::emit::module::{EmissionPlan, EmitError};
+use crate::back::emit::core::abi::WrapperBases;
+use crate::back::emit::core::module::{EmissionPlan, EmitError};
 use crate::back::ir::DbOp;
 use crate::back::runtime::{
     CONTEXT_CELL_BASE_OFFSET, CONTEXT_FRAME_BASE_OFFSET, CONTEXT_INPUT_LEN_OFFSET,

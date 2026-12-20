@@ -12,10 +12,10 @@ use crate::sem::types::{TypeData, TypeId, TypeInterner};
 use super::{calls, resolve, statement};
 
 /// Maximum number of retained diagnostics.
-pub(super) const MAX_DIAGNOSTICS: usize = 64;
+pub(in crate::sem::check) const MAX_DIAGNOSTICS: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum PlanOperation {
+pub(in crate::sem::check) enum PlanOperation {
     Read,
     Insert,
     Update,
@@ -23,7 +23,7 @@ pub(super) enum PlanOperation {
 }
 
 #[derive(Clone, Debug)]
-pub(super) enum PlanFact {
+pub(in crate::sem::check) enum PlanFact {
     Batch {
         root: ExprId,
         transactional: bool,
@@ -42,52 +42,52 @@ pub(super) enum PlanFact {
 }
 
 /// Shared semantic-checker context; arena-parallel tables indexed by id.
-pub(super) struct Checker<'a> {
-    pub(super) module: &'a front::Module,
-    pub(super) limits: &'a CompileLimits,
-    pub(super) stage: Stage,
-    pub(super) callable_catalog: &'a std::collections::BTreeMap<String, Vec<u8>>,
-    pub(super) types: TypeInterner,
-    pub(super) diags: Vec<Diagnostic>,
-    pub(super) type_map: Vec<Option<TypeId>>,
-    pub(super) resolved: Vec<Option<crate::sem::ResolvedTarget>>,
-    pub(super) calls: Vec<Option<crate::sem::ResolvedCall>>,
-    pub(super) plan_facts: Vec<Option<PlanFact>>,
-    pub(super) expr_types: Vec<Option<TypeId>>,
-    pub(super) binding_slots: Vec<Option<u32>>,
-    pub(super) slot_mutability: Vec<Vec<bool>>,
-    pub(super) signatures: Vec<ResolvedSignature>,
-    pub(super) entry_kinds: Vec<Option<EntryKind>>,
-    pub(super) own_effects: Vec<EffectSet>,
-    pub(super) by_name: BTreeMap<String, FunctionId>,
-    pub(super) edges: Vec<CallEdge>,
-    pub(super) checked_calls: Vec<Option<CheckedCall>>,
-    pub(super) reference_markers: Vec<Option<ReferenceMarker>>,
-    pub(super) reference_sinks: Vec<Vec<ReferenceMarker>>,
-    pub(super) budget: &'a mut CompileBudget,
+pub(in crate::sem::check) struct Checker<'a> {
+    pub(in crate::sem::check) module: &'a front::Module,
+    pub(in crate::sem::check) limits: &'a CompileLimits,
+    pub(in crate::sem::check) stage: Stage,
+    pub(in crate::sem::check) callable_catalog: &'a std::collections::BTreeMap<String, Vec<u8>>,
+    pub(in crate::sem::check) types: TypeInterner,
+    pub(in crate::sem::check) diags: Vec<Diagnostic>,
+    pub(in crate::sem::check) type_map: Vec<Option<TypeId>>,
+    pub(in crate::sem::check) resolved: Vec<Option<crate::sem::ResolvedTarget>>,
+    pub(in crate::sem::check) calls: Vec<Option<crate::sem::ResolvedCall>>,
+    pub(in crate::sem::check) plan_facts: Vec<Option<PlanFact>>,
+    pub(in crate::sem::check) expr_types: Vec<Option<TypeId>>,
+    pub(in crate::sem::check) binding_slots: Vec<Option<u32>>,
+    pub(in crate::sem::check) slot_mutability: Vec<Vec<bool>>,
+    pub(in crate::sem::check) signatures: Vec<ResolvedSignature>,
+    pub(in crate::sem::check) entry_kinds: Vec<Option<EntryKind>>,
+    pub(in crate::sem::check) own_effects: Vec<EffectSet>,
+    pub(in crate::sem::check) by_name: BTreeMap<String, FunctionId>,
+    pub(in crate::sem::check) edges: Vec<CallEdge>,
+    pub(in crate::sem::check) checked_calls: Vec<Option<CheckedCall>>,
+    pub(in crate::sem::check) reference_markers: Vec<Option<ReferenceMarker>>,
+    pub(in crate::sem::check) reference_sinks: Vec<Vec<ReferenceMarker>>,
+    pub(in crate::sem::check) budget: &'a mut CompileBudget,
     /// Canonical ids for primitive types (`TypeInterner::intern` does not
     /// deduplicate, so equality-based assignability needs one id per name).
-    pub(super) primitives: BTreeMap<&'static str, TypeId>,
+    pub(in crate::sem::check) primitives: BTreeMap<&'static str, TypeId>,
     /// Canonical ids for optional/list constructors, keyed structurally.
-    pub(super) structural: BTreeMap<String, TypeId>,
+    pub(in crate::sem::check) structural: BTreeMap<String, TypeId>,
 }
 
 /// One user-function call edge recorded during resolution.
-pub(super) struct CallEdge {
-    pub(super) caller: FunctionId,
-    pub(super) callee: FunctionId,
-    pub(super) site: ExprId,
+pub(in crate::sem::check) struct CallEdge {
+    pub(in crate::sem::check) caller: FunctionId,
+    pub(in crate::sem::check) callee: FunctionId,
+    pub(in crate::sem::check) site: ExprId,
 }
 
 /// Resolved function signature.
-pub(super) struct ResolvedSignature {
-    pub(super) params: Vec<TypeId>,
-    pub(super) result: TypeId,
+pub(in crate::sem::check) struct ResolvedSignature {
+    pub(in crate::sem::check) params: Vec<TypeId>,
+    pub(in crate::sem::check) result: TypeId,
 }
 
 /// Position of a type conversion; drives null/opaque acceptance rules.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum TopPosition {
+pub(in crate::sem::check) enum TopPosition {
     Return,
     Parameter,
     Local,
@@ -516,7 +516,12 @@ fn is_optional_record(types: &TypeInterner, id: Option<TypeId>) -> bool {
 }
 
 /// Reports one diagnostic unless the cap is reached.
-pub(super) fn report(c: &mut Checker, code: &'static str, message: String, span: Span) {
+pub(in crate::sem::check) fn report(
+    c: &mut Checker,
+    code: &'static str,
+    message: String,
+    span: Span,
+) {
     if c.diags.len() >= MAX_DIAGNOSTICS {
         return;
     }
@@ -524,7 +529,7 @@ pub(super) fn report(c: &mut Checker, code: &'static str, message: String, span:
 }
 
 /// Reports one diagnostic with a related location unless the cap is reached.
-pub(super) fn report_related(
+pub(in crate::sem::check) fn report_related(
     c: &mut Checker,
     code: &'static str,
     message: String,
@@ -540,12 +545,12 @@ pub(super) fn report_related(
 }
 
 /// The interner's suppression type, interned exactly once.
-pub(super) fn error_type(c: &mut Checker) -> TypeId {
+pub(in crate::sem::check) fn error_type(c: &mut Checker) -> TypeId {
     c.types.error()
 }
 
 /// Canonical primitive type id for one key (`TypeInterner` does not dedupe).
-pub(super) fn primitive_type(c: &mut Checker, key: &'static str) -> TypeId {
+pub(in crate::sem::check) fn primitive_type(c: &mut Checker, key: &'static str) -> TypeId {
     if let Some(&id) = c.primitives.get(key) {
         return id;
     }
@@ -569,7 +574,7 @@ pub(super) fn primitive_type(c: &mut Checker, key: &'static str) -> TypeId {
 }
 
 /// Canonical `Optional(inner)` id.
-pub(super) fn intern_optional(c: &mut Checker, inner: TypeId) -> TypeId {
+pub(in crate::sem::check) fn intern_optional(c: &mut Checker, inner: TypeId) -> TypeId {
     let key = format!("o{}", inner.0);
     if let Some(&id) = c.structural.get(&key) {
         return id;
@@ -580,7 +585,7 @@ pub(super) fn intern_optional(c: &mut Checker, inner: TypeId) -> TypeId {
 }
 
 /// Canonical `List(inner)` id.
-pub(super) fn intern_list(c: &mut Checker, inner: TypeId) -> TypeId {
+pub(in crate::sem::check) fn intern_list(c: &mut Checker, inner: TypeId) -> TypeId {
     let key = format!("l{}", inner.0);
     if let Some(&id) = c.structural.get(&key) {
         return id;
@@ -591,12 +596,12 @@ pub(super) fn intern_list(c: &mut Checker, inner: TypeId) -> TypeId {
 }
 
 /// Maps an AST type id to its interned semantic type.
-pub(super) fn type_of_ast(c: &mut Checker, ast: AstTypeId) -> Option<TypeId> {
+pub(in crate::sem::check) fn type_of_ast(c: &mut Checker, ast: AstTypeId) -> Option<TypeId> {
     c.type_map.get(ast.0 as usize).copied().flatten()
 }
 
 /// Fallback span for an expression lookup failure.
-pub(super) fn expr_span(c: &Checker, id: ExprId) -> Span {
+pub(in crate::sem::check) fn expr_span(c: &Checker, id: ExprId) -> Span {
     c.module
         .expression(id)
         .map(|expr| expr.span)
@@ -605,7 +610,7 @@ pub(super) fn expr_span(c: &Checker, id: ExprId) -> Span {
 
 /// Capability ceiling for one entry kind; helpers may use every category and
 /// are restricted by the transitive effect walk from their entry.
-pub(super) fn capability_of(kind: Option<EntryKind>) -> Capability {
+pub(in crate::sem::check) fn capability_of(kind: Option<EntryKind>) -> Capability {
     match kind {
         Some(EntryKind::Scalar) => Capability::Scalar,
         Some(EntryKind::Validator) => Capability::Validator,
@@ -615,7 +620,7 @@ pub(super) fn capability_of(kind: Option<EntryKind>) -> Capability {
 }
 
 /// Converts one AST type into an interned semantic type (cached per node).
-pub(super) fn convert_type(
+pub(in crate::sem::check) fn convert_type(
     c: &mut Checker,
     ast: AstTypeId,
     top: TopPosition,

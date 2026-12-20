@@ -7,7 +7,7 @@ use super::entry::{capability_of, expr_span, report, report_related, Checker};
 
 /// Builds a deterministic topological call order with callees before callers,
 /// reporting recursion.
-pub(super) fn build_call_order(c: &mut Checker) -> Vec<FunctionId> {
+pub(in crate::sem::check) fn build_call_order(c: &mut Checker) -> Vec<FunctionId> {
     let count = c.module.functions.len();
     let cyclic = find_cyclic(c);
     let adjacency = remaining_adjacency(c, &cyclic);
@@ -200,7 +200,7 @@ fn remaining_adjacency(c: &Checker, cyclic: &[bool]) -> Vec<Vec<(FunctionId, Exp
 }
 
 /// Computes transitive effects and checks every entry's capability ceiling.
-pub(super) fn check_entry_capabilities(
+pub(in crate::sem::check) fn check_entry_capabilities(
     c: &mut Checker,
     call_order: &[FunctionId],
 ) -> Vec<EffectSet> {

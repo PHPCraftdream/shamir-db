@@ -13,25 +13,25 @@ use super::expression::{assignable, check_expression, report_mismatch};
 use crate::sem::flow;
 
 /// Per-function checking state threaded through the body walk.
-pub(super) struct FunctionFrame {
-    pub(super) fid: FunctionId,
-    pub(super) return_ty: TypeId,
-    pub(super) ceiling: Capability,
-    pub(super) loop_depth: u32,
+pub(in crate::sem::check) struct FunctionFrame {
+    pub(in crate::sem::check) fid: FunctionId,
+    pub(in crate::sem::check) return_ty: TypeId,
+    pub(in crate::sem::check) ceiling: Capability,
+    pub(in crate::sem::check) loop_depth: u32,
     /// Types indexed by combined slot; error-filled until assigned.
-    pub(super) local_types: Vec<TypeId>,
-    pub(super) local_plan_facts: Vec<super::entry::PlanFact>,
-    pub(super) ref_locals: Vec<Option<super::builtins::RefLocal>>,
-    pub(super) ref_sites: BTreeMap<u32, super::builtins::ReferenceSite>,
-    pub(super) ref_sink: Option<ExprId>,
-    pub(super) in_entry: bool,
-    pub(super) kind: Option<EntryKind>,
+    pub(in crate::sem::check) local_types: Vec<TypeId>,
+    pub(in crate::sem::check) local_plan_facts: Vec<super::entry::PlanFact>,
+    pub(in crate::sem::check) ref_locals: Vec<Option<super::super::builtins::RefLocal>>,
+    pub(in crate::sem::check) ref_sites: BTreeMap<u32, super::super::builtins::ReferenceSite>,
+    pub(in crate::sem::check) ref_sink: Option<ExprId>,
+    pub(in crate::sem::check) in_entry: bool,
+    pub(in crate::sem::check) kind: Option<EntryKind>,
     /// Set once a control-flow diagnostic (T005) was reported in this body.
-    pub(super) flow_reported: bool,
+    pub(in crate::sem::check) flow_reported: bool,
 }
 
 /// Walks every function body and assembles the typed functions.
-pub(super) fn check_all_bodies(c: &mut Checker) -> Vec<TypedFunction> {
+pub(in crate::sem::check) fn check_all_bodies(c: &mut Checker) -> Vec<TypedFunction> {
     let count = c.module.functions.len();
     let mut out: Vec<TypedFunction> = Vec::new();
     for index in 0..count {
@@ -158,7 +158,7 @@ fn invalidate_plan_facts(frame: &mut FunctionFrame) {
 }
 
 /// Checks one statement; `locals` collects typed locals in slot order.
-pub(super) fn check_statement(
+pub(in crate::sem::check) fn check_statement(
     c: &mut Checker,
     frame: &mut FunctionFrame,
     stmt: StatementId,
@@ -194,7 +194,7 @@ pub(super) fn check_statement(
             let converted = ty
                 .map(|ast| convert_type(c, ast, TopPosition::Local, frame.in_entry, frame.kind, 0));
             let value_span = expr_span(c, value);
-            super::builtins::register_reference_sites(c, frame, mutable, converted, value);
+            super::super::builtins::register_reference_sites(c, frame, mutable, converted, value);
             let actual = check_expression(c, frame, converted, value, next);
             let local_ty = match converted {
                 Some(expected) => {
@@ -214,7 +214,7 @@ pub(super) fn check_statement(
                 if let Some(slot_entry) = frame.local_plan_facts.get_mut(slot as usize) {
                     *slot_entry = fact;
                 }
-                super::builtins::finish_reference_local(
+                super::super::builtins::finish_reference_local(
                     c,
                     frame,
                     Some(slot),

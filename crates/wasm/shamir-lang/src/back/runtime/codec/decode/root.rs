@@ -1,11 +1,11 @@
 use wasm_encoder::{BlockType, Function, Instruction, MemArg, ValType};
 
-use crate::back::runtime::cell::CellTag;
 use crate::back::runtime::codec::frames::{
     CONTEXT_CELL_BASE_OFFSET, CONTEXT_FRAME_BASE_OFFSET, CONTEXT_INPUT_LEN_OFFSET,
     CONTEXT_INPUT_PTR_OFFSET, CONTEXT_SCRATCH_OFFSET,
 };
-use crate::back::runtime::layout::RuntimeCaps;
+use crate::back::runtime::mem::cell::CellTag;
+use crate::back::runtime::mem::layout::RuntimeCaps;
 
 use super::container::container;
 use super::payload::{be_len, be_read_const, be_read_len, bin_payload, need_bytes, str_payload};

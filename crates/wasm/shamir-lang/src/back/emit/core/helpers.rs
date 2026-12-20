@@ -93,13 +93,13 @@ pub(crate) fn emit_helper_order(
     graph.order(roots)
 }
 
-pub(super) type OrderedHelpers = (Vec<(u32, Function)>, u32, u32, u32, u32);
+pub(in crate::back::emit) type OrderedHelpers = (Vec<(u32, Function)>, u32, u32, u32, u32);
 
 /// Registers each codec primitive plus the iterative decoder as a
 /// `HelperGraph` node with its real dependencies, orders them deterministically
 /// (BTree-backed), and returns the emitted bodies with their type indices in
 /// dependency-first order together with the decoder/encoder module indices.
-pub(super) fn ordered_helper_functions(
+pub(in crate::back::emit) fn ordered_helper_functions(
     scratch: u32,
     sort_base: u32,
     caps: RuntimeCaps,

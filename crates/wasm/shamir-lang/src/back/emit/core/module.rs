@@ -4,23 +4,25 @@ use thiserror::Error;
 
 use super::abi::{emit_call_wrapper, emit_scalar_wrapper, NullCell, WrapperBases, WrapperInputs};
 use super::helpers::ordered_helper_functions;
-use super::scalar::emit_user_function;
-use super::support::assemble::{assemble, intern_type, val_type, ModuleImage};
-use super::support::db::checked::emit_checked_call_helper;
-use super::support::db::{
+use crate::api::{CompileLimits, Span};
+use crate::back::emit::scalar::emit_user_function;
+use crate::back::emit::support::assemble::{assemble, intern_type, val_type, ModuleImage};
+use crate::back::emit::support::db::checked::emit_checked_call_helper;
+use crate::back::emit::support::db::{
     append_guard_keys, append_tx_check_strings, emit_batch_append_helper, emit_db_call_helper,
     emit_db_execute_helper, emit_dynmap_find_helper, emit_response_affected_helper,
     emit_response_get_helper, emit_response_skip_check_helper, emit_response_tx_check_helper,
     host_import_name, TxCheckPlan,
 };
-use super::support::eq::{emit_bytes_compare, emit_eq_helper};
-use super::support::projection::{
-    append_raise_messages, append_record_descriptors, collect_db_result_nodes,
-    collect_projection_nodes, emit_projection_helper, projection_signature, reachable_nodes,
-    ProjectionSpec,
+use crate::back::emit::support::value::eq::{emit_bytes_compare, emit_eq_helper};
+use crate::back::emit::support::value::projection::{
+    append_builder_messages, append_raise_messages, append_record_descriptors,
+    collect_db_result_nodes, collect_projection_nodes, emit_projection_helper,
+    projection_signature, reachable_nodes, ProjectionSpec,
 };
-use super::support::workspace::{compute_workspace, validate_caps, validate_cell_codec};
-use crate::api::{CompileLimits, Span};
+use crate::back::emit::support::workspace::{
+    compute_workspace, validate_caps, validate_cell_codec,
+};
 use crate::back::ir::{inst_result_kind, DbOp, IrModule, ParamProjection};
 use crate::back::runtime::{
     emit_allocator, emit_error_raiser, RuntimeCaps, RuntimeError, STATIC_START,
@@ -298,7 +300,7 @@ pub(crate) fn emit_compiled_module(
         }
     }
     let (msg_alias, key_results, key_records, key_stats, key_records_scanned) =
-        super::support::projection::append_builder_messages(
+        append_builder_messages(
             &mut static_bytes,
             batch_uses.append,
             batch_uses.response_rows || batch_uses.guarded,
@@ -864,7 +866,7 @@ pub(crate) fn emit_compiled_module(
                 || batch_uses.checked_call,
         };
         if ir.entry_is_validator {
-            super::support::validator::emit_validator_wrapper(inputs)?
+            super::validator::emit_validator_wrapper(inputs)?
         } else {
             emit_scalar_wrapper(inputs)?
         }

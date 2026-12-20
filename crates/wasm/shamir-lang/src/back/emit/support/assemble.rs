@@ -12,7 +12,7 @@ use shamir_wasm_admission::{
     ABI_SECTION, EXPORT_ALLOC, EXPORT_CALL, EXPORT_MEMORY, ORIGIN_SECTION, SUPPORTED_ABI_VERSION,
 };
 
-use crate::back::emit::module::EmitError;
+use crate::back::emit::core::module::EmitError;
 use crate::back::ir::ValueKind;
 use crate::back::runtime::{Layout, RuntimeError, STATIC_START};
 

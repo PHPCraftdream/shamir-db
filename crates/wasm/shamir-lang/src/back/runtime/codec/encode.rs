@@ -1,6 +1,6 @@
 use wasm_encoder::{BlockType, Function, Instruction, MemArg, ValType};
 
-use crate::back::runtime::layout::RuntimeCaps;
+use crate::back::runtime::mem::layout::RuntimeCaps;
 
 use super::decode::{
     reject_message, FAIL_DEPTH, FAIL_ENTRIES, FAIL_LENGTH, FAIL_NONFINITE, FAIL_STR,

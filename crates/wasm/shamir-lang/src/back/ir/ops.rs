@@ -52,7 +52,7 @@ pub enum CastOp {
     ToI64FromF64,
 }
 
-/// Runtime cell tag numbers (mirror `back::runtime::cell::CellTag` values).
+/// Runtime cell tag numbers (mirror `back::runtime::mem::cell::CellTag` values).
 pub mod cell_tag {
     pub const NULL: u32 = 1;
     pub const BOOL: u32 = 2;

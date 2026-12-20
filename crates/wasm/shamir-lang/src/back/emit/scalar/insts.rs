@@ -7,7 +7,7 @@
 
 use wasm_encoder::{BlockType, Function, Ieee64, Instruction};
 
-use crate::back::emit::module::EmitError;
+use crate::back::emit::core::module::EmitError;
 use crate::back::ir::{FloatOp, Inst, InstId, InstKind};
 
 use super::arith::{emit_cast, emit_checked_arith, emit_compare};

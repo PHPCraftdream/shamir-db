@@ -1,13 +1,10 @@
-mod abi;
-
-mod helpers;
-mod module;
+mod core;
 
 mod scalar;
 mod support;
 #[cfg(test)]
 mod tests;
 
-pub use helpers::HelperOrderError;
-pub(crate) use module::emit_compiled_module;
-pub use module::{emit_runtime_module, EmitError};
+pub use core::helpers::HelperOrderError;
+pub(crate) use core::module::emit_compiled_module;
+pub use core::module::{emit_runtime_module, EmitError};

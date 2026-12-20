@@ -7,7 +7,7 @@ use crate::sem::tables::{Callee, ResolvedCall, ResolvedTarget};
 use super::entry::{expr_span, report, CallEdge, Checker};
 
 /// Resolves every name, call target and binding slot for all functions.
-pub(super) fn resolve_module(c: &mut Checker) {
+pub(in crate::sem::check) fn resolve_module(c: &mut Checker) {
     let count = c.module.functions.len();
     for index in 0..count {
         let fid = FunctionId(index as u32);

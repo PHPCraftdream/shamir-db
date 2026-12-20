@@ -4,8 +4,9 @@
 
 use wasm_encoder::{BlockType, Function, Instruction, MemArg, ValType};
 
-use super::support::projection::WrapperMessages;
-use crate::back::emit::module::EmitError;
+use super::module::EmitError;
+use crate::back::emit::support::db::emit_context_init;
+use crate::back::emit::support::value::projection::WrapperMessages;
 use crate::back::ir::ParamProjection;
 use crate::back::runtime::{
     CONTEXT_OUTPUT_LEN_OFFSET, CONTEXT_OUTPUT_PTR_OFFSET, CONTEXT_SCRATCH_OFFSET,
@@ -948,7 +949,7 @@ pub(crate) fn emit_scalar_wrapper(inputs: WrapperInputs) -> Result<Function, Emi
         },
     }
     if reinit_context {
-        super::support::db::emit_context_init(&mut function, &bases, bases.output_cap);
+        emit_context_init(&mut function, &bases, bases.output_cap);
         function.instruction(&Instruction::LocalGet(4));
         function.instruction(&Instruction::LocalGet(5));
         function.instruction(&Instruction::I32Store(store_offset(

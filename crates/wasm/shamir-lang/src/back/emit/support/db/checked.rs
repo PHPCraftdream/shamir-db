@@ -2,7 +2,7 @@
 
 use wasm_encoder::{BlockType, Function, Instruction, MemArg, ValType};
 
-use crate::back::emit::module::{EmissionPlan, EmitError};
+use crate::back::emit::core::module::{EmissionPlan, EmitError};
 use crate::back::runtime::{
     CONTEXT_INPUT_LEN_OFFSET, CONTEXT_INPUT_PTR_OFFSET, CONTEXT_OUTPUT_LEN_OFFSET,
     CONTEXT_OUTPUT_PTR_OFFSET,
