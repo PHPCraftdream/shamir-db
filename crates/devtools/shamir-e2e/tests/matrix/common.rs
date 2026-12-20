@@ -76,7 +76,6 @@ fn listener(kind: ListenerKind, profile: ProfileKind, path: Option<String>) -> L
         path,
         kdf_override: None,
         browser_origin_allowlist: vec![],
-        http: Default::default(),
     }
 }
 
@@ -110,7 +109,6 @@ fn ipc_listener(path: String) -> ListenerConfig {
         path: None,
         kdf_override: None,
         browser_origin_allowlist: vec![],
-        http: Default::default(),
     }
 }
 
@@ -122,14 +120,12 @@ fn browser_listener(path: String) -> ListenerConfig {
         path: Some(path),
         kdf_override: None,
         browser_origin_allowlist: vec![BROWSER_ORIGIN.to_string()],
-        http: Default::default(),
     }
 }
 
 fn make_config(temp: &TempDir) -> Config {
     let data_dir: PathBuf = temp.path().to_path_buf();
     Config {
-        tokens: Default::default(),
         data_dir: data_dir.clone(),
         logging: LoggingConfig {
             level: "warn".into(),

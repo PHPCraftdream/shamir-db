@@ -55,7 +55,6 @@ impl Booted {
 fn backup_config(data_dir: &Path) -> Config {
     let data_dir: PathBuf = data_dir.to_path_buf();
     Config {
-        tokens: Default::default(),
         data_dir: data_dir.clone(),
         logging: LoggingConfig {
             level: "warn".into(),
@@ -81,7 +80,6 @@ fn backup_config(data_dir: &Path) -> Config {
             path: None,
             kdf_override: None,
             browser_origin_allowlist: vec![],
-            http: Default::default(),
         }],
         tls: TlsConfig {
             cert_path: data_dir.join("cert.pem"),

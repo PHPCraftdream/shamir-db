@@ -1,13 +1,10 @@
 //! R5 PR2 transport policy and pre-dial refusal acceptance.
 
-use std::time::Duration;
-
 use serde_json::Value;
 
 use super::harness::{overwrite_profile, profile_text, run_shell, ShellFixture, ShellRun, DB_NAME};
 use super::secure_fixture::boot_secure;
 
-const BOUND: Duration = Duration::from_secs(120);
 const PLAINTEXT: &str = "refusing plaintext admin connection; use TLS TCP, WSS, or local IPC";
 const DEFERRED: &str = "browser profile and HTTP login are deferred";
 const RESUME: &str = "session resume is never used by the admin shell; log in fresh";
