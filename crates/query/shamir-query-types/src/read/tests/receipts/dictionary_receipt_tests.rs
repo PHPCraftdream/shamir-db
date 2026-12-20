@@ -26,8 +26,8 @@ fn dump_receipt_round_trips_and_pins_exact_bytes() {
     let mut expected = vec![0x84, 0x00, 0x3c, 0x01, 0xc4, 0x10];
     expected.extend_from_slice(&INC);
     expected.extend_from_slice(&[
-        0x02, 0x03, 0x03, 0x92, 0x01, 0xa7, b'a', b'd', b'd', b'r', b'e', b's', b's', 0x03, 0xa4,
-        b'c', b'i', b't', b'y',
+        0x02, 0x03, 0x03, 0x92, 0x01, 0xa7, b'a', b'd', b'd', b'r', b'e', b's', b's', 0x92, 0x03,
+        0xa4, b'c', b'i', b't', b'y',
     ]);
     assert_eq!(bytes, expected, "exact kind-60 wire bytes");
     let decoded: DictionaryReceipt = wire_decode(&bytes).expect("numeric decode");
@@ -114,11 +114,11 @@ fn receipt_refuses_short_malformed_and_kind_mismatched_payloads() {
     let mut missing_payload = valid.clone();
     missing_payload.truncate(valid.len() - 3); // drop `3:[2]`
     let kind_mismatch = {
-        // kind 60 with a kind-61 shape payload ([[F,name]] pairs decode,
-        // then the assembled payload type contradicts member 0)
+        // kind 60 with a kind-61 shape payload ([F...]): the pair seed
+        // refuses the ids array at member 3 and names the member.
         let mut bytes = vec![0x84u8, 0x00, 0x3c, 0x01, 0xc4, 0x10];
         bytes.extend_from_slice(&INC);
-        bytes.extend_from_slice(&[0x02, 0x01, 0x03, 0x91, 0x92, 0x02, 0xa1, b'x']);
+        bytes.extend_from_slice(&[0x02, 0x01, 0x03, 0x91, 0x02]);
         bytes
     };
     let wrong_tag = {

@@ -4654,659 +4654,654 @@
     {
      "variant": "Read",
      "keys": [
-      "from"
+      "0"
      ],
      "payload": "ReadQuery"
     },
     {
      "variant": "Insert",
      "keys": [
-      "insert_into"
+      "1"
      ],
      "payload": "InsertOp"
     },
     {
      "variant": "Update",
      "keys": [
-      "update"
+      "2"
      ],
      "payload": "UpdateOp"
     },
     {
      "variant": "Set",
      "keys": [
-      "set"
+      "3"
      ],
      "payload": "SetOp"
     },
     {
      "variant": "Delete",
      "keys": [
-      "delete_from"
+      "4"
      ],
      "payload": "DeleteOp"
     },
     {
      "variant": "CreateDb",
      "keys": [
-      "create_db"
+      "5"
      ],
      "payload": "CreateDbOp"
     },
     {
      "variant": "DropDb",
      "keys": [
-      "drop_db"
+      "6"
      ],
      "payload": "DropDbOp"
     },
     {
      "variant": "CreateRepo",
      "keys": [
-      "create_repo"
+      "7"
      ],
      "payload": "CreateRepoOp"
     },
     {
      "variant": "DropRepo",
      "keys": [
-      "drop_repo"
+      "8"
      ],
      "payload": "DropRepoOp"
     },
     {
      "variant": "RenameRepo",
      "keys": [
-      "rename_repo"
+      "9"
      ],
      "payload": "RenameRepoOp"
     },
     {
      "variant": "AlterRepo",
      "keys": [
-      "alter_repo"
+      "10"
      ],
      "payload": "AlterRepoOp"
     },
     {
      "variant": "RenameDb",
      "keys": [
-      "rename_db"
+      "11"
      ],
      "payload": "RenameDbOp"
     },
     {
      "variant": "CreateTable",
      "keys": [
-      "create_table"
+      "12"
      ],
      "payload": "CreateTableOp"
     },
     {
      "variant": "DropTable",
      "keys": [
-      "drop_table"
+      "13"
      ],
      "payload": "DropTableOp"
     },
     {
      "variant": "RenameTable",
      "keys": [
-      "rename_table"
+      "14"
      ],
      "payload": "RenameTableOp"
     },
     {
      "variant": "CreateIndex",
      "keys": [
-      "create_index"
+      "15"
      ],
      "payload": "CreateIndexOp"
     },
     {
      "variant": "DropIndex",
      "keys": [
-      "drop_index"
+      "16"
      ],
      "payload": "DropIndexOp"
     },
     {
      "variant": "RenameIndex",
      "keys": [
-      "rename_index"
+      "17"
      ],
      "payload": "RenameIndexOp"
     },
     {
      "variant": "SetBufferConfig",
      "keys": [
-      "set_buffer_config"
+      "18"
      ],
      "payload": "SetBufferConfigOp"
     },
     {
      "variant": "GetBufferConfig",
      "keys": [
-      "get_buffer_config"
+      "19"
      ],
      "payload": "GetBufferConfigOp"
     },
     {
      "variant": "AlterBufferConfig",
      "keys": [
-      "alter_buffer_config"
+      "20"
      ],
      "payload": "AlterBufferConfigOp"
     },
     {
      "variant": "List",
      "keys": [
-      "list"
+      "21"
      ],
      "payload": "ListOp"
     },
     {
      "variant": "StartMigration",
      "keys": [
-      "start_migration"
+      "22"
      ],
      "payload": "StartMigrationOp"
     },
     {
      "variant": "CommitMigration",
      "keys": [
-      "commit_migration"
+      "23"
      ],
      "payload": "CommitMigrationOp"
     },
     {
      "variant": "RollbackMigration",
      "keys": [
-      "rollback_migration"
+      "24"
      ],
      "payload": "RollbackMigrationOp"
     },
     {
      "variant": "MigrationStatus",
      "keys": [
-      "migration_status"
+      "25"
      ],
      "payload": "MigrationStatusOp"
     },
     {
      "variant": "CreateUser",
      "keys": [
-      "create_user"
+      "26"
      ],
      "payload": "CreateUserOp"
     },
     {
      "variant": "DropUser",
      "keys": [
-      "drop_user"
+      "27"
      ],
      "payload": "DropUserOp"
     },
     {
      "variant": "GrantRole",
      "keys": [
-      "grant_role"
+      "28"
      ],
      "payload": "GrantRoleOp"
     },
     {
      "variant": "RevokeRole",
      "keys": [
-      "revoke_role"
+      "29"
      ],
      "payload": "RevokeRoleOp"
     },
     {
      "variant": "Chmod",
      "keys": [
-      "chmod"
+      "30"
      ],
      "payload": "ChmodOp"
     },
     {
      "variant": "Chown",
      "keys": [
-      "chown"
+      "31"
      ],
      "payload": "ChownOp"
     },
     {
      "variant": "Chgrp",
      "keys": [
-      "chgrp"
+      "32"
      ],
      "payload": "ChgrpOp"
     },
     {
      "variant": "CreateGroup",
      "keys": [
-      "create_group"
+      "33"
      ],
      "payload": "CreateGroupOp"
     },
     {
      "variant": "DropGroup",
      "keys": [
-      "drop_group"
+      "34"
      ],
      "payload": "DropGroupOp"
     },
     {
      "variant": "RenameGroup",
      "keys": [
-      "rename_group"
+      "35"
      ],
      "payload": "RenameGroupOp"
     },
     {
      "variant": "AddGroupMember",
      "keys": [
-      "add_group_member"
+      "36"
      ],
      "payload": "AddGroupMemberOp"
     },
     {
      "variant": "RemoveGroupMember",
      "keys": [
-      "remove_group_member"
+      "37"
      ],
      "payload": "RemoveGroupMemberOp"
     },
     {
      "variant": "AccessTree",
      "keys": [
-      "access_tree"
+      "38"
      ],
      "payload": "AccessTreeOp"
     },
     {
      "variant": "CreateFunction",
      "keys": [
-      "create_function"
+      "39"
      ],
      "payload": "CreateFunctionOp"
     },
     {
      "variant": "DropFunction",
      "keys": [
-      "drop_function"
+      "40"
      ],
      "payload": "DropFunctionOp"
     },
     {
      "variant": "RenameFunction",
      "keys": [
-      "rename_function"
+      "41"
      ],
      "payload": "RenameFunctionOp"
     },
     {
      "variant": "DescribeFunction",
      "keys": [
-      "describe_function"
+      "42"
      ],
      "payload": "DescribeFunctionOp"
     },
     {
      "variant": "ExportFunction",
      "keys": [
-      "export_function"
+      "43"
      ],
      "payload": "ExportFunctionOp"
     },
     {
      "variant": "CheckFunction",
      "keys": [
-      "check_function"
+      "44"
      ],
      "payload": "CheckFunctionOp"
     },
     {
      "variant": "AlterFunction",
      "keys": [
-      "alter_function"
+      "45"
      ],
      "payload": "AlterFunctionOp"
     },
     {
      "variant": "CreateValidator",
      "keys": [
-      "create_validator"
+      "46"
      ],
      "payload": "CreateValidatorOp"
     },
     {
      "variant": "DropValidator",
      "keys": [
-      "drop_validator"
+      "47"
      ],
      "payload": "DropValidatorOp"
     },
     {
      "variant": "RenameValidator",
      "keys": [
-      "rename_validator"
+      "48"
      ],
      "payload": "RenameValidatorOp"
     },
     {
      "variant": "BindValidator",
      "keys": [
-      "bind_validator"
+      "49"
      ],
      "payload": "BindValidatorOp"
     },
     {
      "variant": "UnbindValidator",
      "keys": [
-      "unbind_validator"
+      "50"
      ],
      "payload": "UnbindValidatorOp"
     },
     {
      "variant": "ListValidators",
      "keys": [
-      "list_validators"
+      "51"
      ],
      "payload": "ListValidatorsOp"
     },
     {
      "variant": "SetTableSchema",
      "keys": [
-      "set_table_schema"
+      "52"
      ],
      "payload": "SetTableSchemaOp"
     },
     {
      "variant": "AddSchemaRule",
      "keys": [
-      "add_schema_rule"
+      "53"
      ],
      "payload": "AddSchemaRuleOp"
     },
     {
      "variant": "RemoveSchemaRule",
      "keys": [
-      "remove_schema_rule"
+      "54"
      ],
      "payload": "RemoveSchemaRuleOp"
     },
     {
      "variant": "GetTableSchema",
      "keys": [
-      "get_table_schema"
+      "55"
      ],
      "payload": "GetTableSchemaOp"
     },
     {
      "variant": "DescribeTable",
      "keys": [
-      "describe_table"
+      "56"
      ],
      "payload": "DescribeTableOp"
     },
     {
      "variant": "DescribeRepo",
      "keys": [
-      "describe_repo"
+      "57"
      ],
      "payload": "DescribeRepoOp"
     },
     {
      "variant": "CreateFunctionFolder",
      "keys": [
-      "create_function_folder"
+      "58"
      ],
      "payload": "CreateFunctionFolderOp"
     },
     {
      "variant": "RenameFunctionFolder",
      "keys": [
-      "rename_function_folder"
+      "59"
      ],
      "payload": "RenameFunctionFolderOp"
     },
     {
      "variant": "InternerDump",
      "keys": [
-      "interner_dump"
+      "60"
      ],
      "payload": "InternerDumpOp"
     },
     {
      "variant": "InternerTouch",
      "keys": [
-      "interner_touch"
+      "61"
      ],
      "payload": "InternerTouchOp"
     },
     {
      "variant": "PurgeHistory",
      "keys": [
-      "purge_history"
+      "62"
      ],
      "payload": "PurgeHistoryOp"
     },
     {
      "variant": "SetRetention",
      "keys": [
-      "set_retention"
+      "63"
      ],
      "payload": "SetRetentionOp"
     },
     {
      "variant": "ChangesSince",
      "keys": [
-      "changes_since"
+      "64"
      ],
      "payload": "ChangesSinceOp"
     },
     {
      "variant": "Call",
      "keys": [
-      "call"
+      "65"
      ],
      "payload": "CallOp"
     },
     {
      "variant": "Batch",
      "keys": [
-      "batch"
+      "66"
      ],
      "payload": "SubBatchOp"
     },
     {
      "variant": "ForEach",
      "keys": [
-      "for_each"
+      "67"
      ],
      "payload": "ForEachOp"
     },
     {
      "variant": "Subscribe",
      "keys": [
-      "subscribe"
+      "68"
      ],
      "payload": "SubscribeOp"
     },
     {
      "variant": "Unsubscribe",
      "keys": [
-      "unsubscribe"
+      "69"
      ],
      "payload": "UnsubscribeOp"
     },
     {
      "variant": "CreateReplicationProfile",
      "keys": [
-      "create_replication_profile"
+      "70"
      ],
      "payload": "CreateReplicationProfileOp"
     },
     {
      "variant": "DropReplicationProfile",
      "keys": [
-      "drop_replication_profile"
+      "71"
      ],
      "payload": "DropReplicationProfileOp"
     },
     {
      "variant": "CreatePublication",
      "keys": [
-      "create_publication"
+      "72"
      ],
      "payload": "CreatePublicationOp"
     },
     {
      "variant": "DropPublication",
      "keys": [
-      "drop_publication"
+      "73"
      ],
      "payload": "DropPublicationOp"
     },
     {
      "variant": "CreateSubscription",
      "keys": [
-      "create_subscription"
+      "74"
      ],
      "payload": "CreateSubscriptionOp"
     },
     {
      "variant": "DropSubscription",
      "keys": [
-      "drop_subscription"
+      "75"
      ],
      "payload": "DropSubscriptionOp"
     },
     {
      "variant": "AlterSubscription",
      "keys": [
-      "alter_subscription"
+      "76"
      ],
      "payload": "AlterSubscriptionOp"
     },
     {
      "variant": "ListPublications",
      "keys": [
-      "list_publications"
+      "77"
      ],
      "payload": "ListPublicationsOp"
     },
     {
      "variant": "ListSubscriptions",
      "keys": [
-      "list_subscriptions"
+      "78"
      ],
      "payload": "ListSubscriptionsOp"
     },
     {
      "variant": "ReplicationStatus",
      "keys": [
-      "replication_status"
+      "79"
      ],
      "payload": "ReplicationStatusOp"
     },
     {
      "variant": "ApplicationSchema",
      "keys": [
-      "application_schema"
+      "80"
      ],
      "payload": "SchemaMigrationAdminOp"
     },
     {
      "variant": "StartBackup",
      "keys": [
-      "start_backup"
+      "81"
      ],
      "payload": "StartBackupOp"
     },
     {
      "variant": "BackupStatus",
      "keys": [
-      "backup_status"
+      "82"
      ],
      "payload": "BackupStatusOp"
     },
     {
      "variant": "CancelBackup",
      "keys": [
-      "cancel_backup"
+      "83"
      ],
      "payload": "CancelBackupOp"
     },
     {
      "variant": "ListActivity",
      "keys": [
-      "list_activity"
+      "84"
      ],
      "payload": "ListActivityReq"
     },
     {
      "variant": "StartExport",
      "keys": [
-      "start_export"
+      "85"
      ],
      "payload": "StartExportOp"
     },
     {
      "variant": "ExportStatus",
      "keys": [
-      "export_status"
+      "86"
      ],
      "payload": "ExportStatusOp"
     },
     {
      "variant": "CancelExport",
      "keys": [
-      "cancel_export"
+      "87"
      ],
      "payload": "CancelExportOp"
     },
     {
      "variant": "CancelRequest",
      "keys": [
-      "cancel_request"
+      "88"
      ],
      "payload": "RequestExecId"
     },
     {
      "variant": "CancelTx",
      "keys": [
-      "cancel_tx"
+      "89"
      ],
      "payload": "u64"
     },
     {
      "variant": "CancelCursorAdmin",
      "keys": [
-      "cancel_cursor_admin"
+      "90"
      ],
      "payload": "CursorId"
     },
     {
      "variant": "ListShapeStats",
      "keys": [
-      "list_shape_stats"
+      "91"
      ],
      "payload": "ListShapeStatsReq"
     },
     {
      "variant": "ResetShapeStats",
      "keys": [
-      "reset_shape_stats"
+      "92"
      ],
      "payload": "ResetShapeStatsReq"
     }
-   ],
-   "requires": [
-    "CancelRequestWire",
-    "CancelTxWire",
-    "CancelCursorAdminWire"
    ]
   },
   "QueryEntry": {
@@ -7884,9 +7879,9 @@
    "crate": "shamir-query-types",
    "path": "src/read/clause/agg.rs",
    "kind": "enum",
-   "impl": "derived",
+   "impl": "hand_written",
    "verdict": "named",
-   "reason": "untagged enum",
+   "reason": "hand-written numeric serde impl: numeric variant map {0: FieldTarget} / bare id 1 for All; decode requires numeric wire mode",
    "serde": [
     {
      "name": "remote",
@@ -8435,7 +8430,7 @@
   },
   "QueryRecord": {
    "crate": "shamir-query-types",
-   "path": "src/read/core/query_record.rs",
+   "path": "src/read/core/results/query_record.rs",
    "kind": "enum",
    "impl": "hand_written",
    "verdict": "named",
@@ -8488,7 +8483,7 @@
   },
   "PlanType": {
    "crate": "shamir-query-types",
-   "path": "src/read/core/query_result.rs",
+   "path": "src/read/core/results/query_result.rs",
    "kind": "enum",
    "impl": "derived",
    "verdict": "indexed",
@@ -8553,7 +8548,7 @@
   },
   "ExplainPlan": {
    "crate": "shamir-query-types",
-   "path": "src/read/core/query_result.rs",
+   "path": "src/read/core/results/query_result.rs",
    "kind": "struct",
    "impl": "derived",
    "verdict": "indexed",
@@ -8598,7 +8593,7 @@
   },
   "QueryStats": {
    "crate": "shamir-query-types",
-   "path": "src/read/core/query_result.rs",
+   "path": "src/read/core/results/query_result.rs",
    "kind": "struct",
    "impl": "derived",
    "verdict": "indexed",
@@ -8719,7 +8714,7 @@
     {
      "name": "value",
      "wire": "value",
-     "type": "Option<QueryValue>",
+     "type": "Option<QueryResultValue>",
      "serde": [
       {
        "name": "default"
@@ -8727,6 +8722,10 @@
       {
        "name": "skip_serializing_if",
        "value": "Option::is_none"
+      },
+      {
+       "name": "deserialize_with",
+       "value": "nil_preserving_query_result_value"
       }
      ]
     },
@@ -9132,7 +9131,7 @@
   },
   "Filter": {
    "crate": "shamir-query-types",
-   "path": "src/read/filter/filter_enum.rs",
+   "path": "src/read/filter/filter_enum/filter_type.rs",
    "kind": "enum",
    "impl": "hand_written",
    "verdict": "named",
@@ -9872,7 +9871,7 @@
   },
   "ValueCompareOp": {
    "crate": "shamir-query-types",
-   "path": "src/read/filter/filter_enum.rs",
+   "path": "src/read/filter/filter_enum/value_compare_op.rs",
    "kind": "enum",
    "impl": "derived",
    "verdict": "indexed",
@@ -17534,69 +17533,6 @@
     }
    ],
    "unreachable_reason": "unvisited: decode-only helper of FieldRuleDto (its hand-written Deserialize and From conversion read the flat rule object through it); no reachable field type names it, the constraint field types stay pinned through ConstraintsDto"
-  },
-  "CancelRequestWire": {
-   "crate": "shamir-query-types",
-   "path": "src/ops/batch/ops/batch_op.rs",
-   "kind": "struct",
-   "impl": "derived",
-   "verdict": "named",
-   "reason": "private decode-target struct for BatchOp::CancelRequest (batch_op.rs:245-249): #[derive(Deserialize)] #[serde(deny_unknown_fields)]; single field maps 1:1 to the cancel_request discriminator key. Deserialize-only: the Serialize path for this op is a hand-written single-key map (batch_op.rs:370-374).",
-   "serde": [
-    {
-     "name": "deny_unknown_fields"
-    }
-   ],
-   "fields": [
-    {
-     "name": "cancel_request",
-     "wire": "cancel_request",
-     "type": "RequestExecId",
-     "serde": []
-    }
-   ]
-  },
-  "CancelTxWire": {
-   "crate": "shamir-query-types",
-   "path": "src/ops/batch/ops/batch_op.rs",
-   "kind": "struct",
-   "impl": "derived",
-   "verdict": "named",
-   "reason": "private decode-target struct for BatchOp::CancelTx (batch_op.rs:251-255): #[derive(Deserialize)] #[serde(deny_unknown_fields)]; single field maps 1:1 to the cancel_tx discriminator key. Deserialize-only; Serialize is a hand-written single-key map (batch_op.rs:375-379).",
-   "serde": [
-    {
-     "name": "deny_unknown_fields"
-    }
-   ],
-   "fields": [
-    {
-     "name": "cancel_tx",
-     "wire": "cancel_tx",
-     "type": "u64",
-     "serde": []
-    }
-   ]
-  },
-  "CancelCursorAdminWire": {
-   "crate": "shamir-query-types",
-   "path": "src/ops/batch/ops/batch_op.rs",
-   "kind": "struct",
-   "impl": "derived",
-   "verdict": "named",
-   "reason": "private decode-target struct for BatchOp::CancelCursorAdmin (batch_op.rs:257-261): #[derive(Deserialize)] #[serde(deny_unknown_fields)]; single field maps 1:1 to the cancel_cursor_admin discriminator key. Deserialize-only; Serialize is a hand-written single-key map (batch_op.rs:380-384).",
-   "serde": [
-    {
-     "name": "deny_unknown_fields"
-    }
-   ],
-   "fields": [
-    {
-     "name": "cancel_cursor_admin",
-     "wire": "cancel_cursor_admin",
-     "type": "CursorId",
-     "serde": []
-    }
-   ]
   },
   "serde_bytes::ByteArray<16>": {
    "crate": "serde_bytes",

@@ -2329,14 +2329,14 @@
     "family": "CreateDbOp",
     "type": "CreateDbOp",
     "kind": "accept",
-    "hex": "810081000a"
+    "hex": "8100a178"
   },
   {
     "name": "drop-db-op-canonical",
     "family": "DropDbOp",
     "type": "DropDbOp",
     "kind": "accept",
-    "hex": "810081000a"
+    "hex": "8100a178"
   },
   {
     "name": "get-buffer-config-op-canonical",
@@ -4764,7 +4764,7 @@
   {"name": "readquery-smallest", "family": "read", "type": "ReadQuery", "kind": "accept", "hex": "8200a57573657273018200910001c2"},
   {"name": "readquery-nested-cond", "family": "read", "type": "ReadQuery", "kind": "accept", "hex": "8300a57573657273018200910001c2028100820091a673746174757301810b810083008109810091a6616374697665018105a572656164790200"},
   {"name": "readquery-full", "family": "read", "type": "ReadQuery", "kind": "accept", "hex": "8a0092a3686f74a57573657273018200938101820091a2696401a16b810283000101810091a6616d6f756e7404c381058200ad737472696e67732f757070657201918107810091a46e616d6501c3028100820091a6737461747573018102010382009191a6726567696f6e018100820091a6726567696f6e018105a2657504810091830091a2747301010201058101820002013206c3078101810081000908c309c3"},
-  {"name": "worked-select-address-city-place-order-slot", "family": "root", "type": "DbRequest", "kind": "accept", "hex": "810283000501a1640286000102c2078100820081008400a17401820091810182009211cd012c010001c202810082009109018101c304810091820081000001010101c308c30a8a0032010a021e03ce00a00000040405cd03e806cd271007ce000f424008ce000186a009ce000f42400d9192a46d61696ec410000102030405060708090a0b0c0d0e0f"},
+  {"name": "worked-select-address-city-place-order-slot", "family": "root", "type": "DbRequest", "kind": "accept", "variant": "execute", "hex": "810283000501a1640286000102c2078100820081008400a17401820091810182009211cd012c010001c202810082009109018101c3048100918200810000010101c308c30a8a0032010a021e03ce00a00000040405cd03e806cd271007ce000f424008ce000186a009ce000f42400d9192a46d61696ec410000102030405060708090a0b0c0d0e0f"},
   {"name": "reject-select-named-single-string-path-round5", "family": "Select", "type": "SelectItem", "kind": "reject", "error": "decode", "hex": "81018200a5706c6163650100"},
   {"name": "reject-select-unknown-output-slot-round5", "family": "Select", "type": "Select", "kind": "reject", "error": "decode", "hex": "820091810182009111010101c2"},
   {"name": "reject-select-duplicate-output-slot-round5", "family": "Select", "type": "Select", "kind": "reject", "error": "decode", "hex": "8200928101820091110100810182009112010001c2"},

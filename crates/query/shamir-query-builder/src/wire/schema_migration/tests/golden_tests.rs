@@ -93,8 +93,14 @@ fn canonical_operations() -> Vec<shamir_query_types::batch::BatchOp> {
 
 fn all_operations() -> Vec<shamir_query_types::batch::BatchOp> {
     use crate::ddl;
-    let mut ops = vec![
+    vec![
         ddl::create_table("t").build(),
+        ddl::drop_table("t")
+            .hmac("tag")
+            .if_exists()
+            .build()
+            .unwrap(),
+        ddl::rename_table("t", "u").build(),
         ddl::create_index("ix", "t")
             .fts(
                 scope().as_ref(),
@@ -102,6 +108,12 @@ fn all_operations() -> Vec<shamir_query_types::batch::BatchOp> {
                 crate::ddl::Tokenizer::Whitespace,
             )
             .unwrap(),
+        ddl::drop_index("ix", "t")
+            .hmac("tag")
+            .if_exists()
+            .build()
+            .unwrap(),
+        ddl::rename_index("t", "ix", "iy").build(),
         ddl::set_table_schema("t").build(),
         ddl::add_schema_rule("t")
             .rule(ddl::field(["a"]).f64_type().min_f64(1.0).max_f64(-0.0))
@@ -110,11 +122,35 @@ fn all_operations() -> Vec<shamir_query_types::batch::BatchOp> {
         ddl::remove_schema_rule("t", ["a"])
             .build(scope().as_ref())
             .unwrap(),
-    ];
-    ops.extend(canonical_operations());
-    ops
+        ddl::create_function("f")
+            .source("fn f() {}")
+            .build()
+            .unwrap(),
+        ddl::drop_function("f")
+            .hmac("tag")
+            .if_exists()
+            .build()
+            .unwrap(),
+        ddl::rename_function("f", "g"),
+        ddl::check_function().source("fn f() {}").build().unwrap(),
+        ddl::alter_function("f", "never"),
+        ddl::create_validator("v")
+            .source("fn validate() {}")
+            .build()
+            .unwrap(),
+        ddl::drop_validator("v")
+            .hmac("tag")
+            .if_exists()
+            .build()
+            .unwrap(),
+        ddl::rename_validator("v", "w"),
+        ddl::bind_validator("v", "t")
+            .db("db")
+            .ops([ddl::WriteOp::Insert, ddl::WriteOp::Update])
+            .build(),
+        ddl::unbind_validator("v", "t").db("db").build(),
+    ]
 }
-
 fn fixture_body() -> shamir_query_types::admin::types::schema_migration::SchemaMigrationBody {
     fixture_body_from(all_operations())
 }
