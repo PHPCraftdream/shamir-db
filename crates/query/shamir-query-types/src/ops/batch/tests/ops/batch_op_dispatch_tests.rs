@@ -77,14 +77,15 @@ fn nested_batch_preserves_large_work_limit() {
 /// entrance.
 #[test]
 fn duplicate_discriminator_last_value_wins() {
-    let input = r#"{
-        "from": "first",
-        "from": "last"
-    }"#;
-    let value: QueryValue = serde_json::from_str(input).unwrap();
-    let bytes = rmp_serde::to_vec_named(&value).unwrap();
+    // Hand-typed named stimulus (JSON input cannot spell duplicate keys):
+    // fixmap(2) {{"from": "first"}, {"from": "last"}} — the retired
+    // last-value-wins form. The numeric entrance must refuse it.
+    let bytes: &[u8] = &[
+        0x82, 0xa4, b'f', b'r', b'o', b'm', 0xa5, b'f', b'i', b'r', b's', b't', 0xa4, b'f', b'r',
+        b'o', b'm', 0xa4, b'l', b'a', b's', b't',
+    ];
     assert!(
-        wire_decode::<BatchOp>(&bytes).is_err(),
+        wire_decode::<BatchOp>(bytes).is_err(),
         "named duplicate-discriminator frame must be refused"
     );
 }
@@ -102,18 +103,15 @@ fn missing_op_kind_is_rejected() {
 /// surface is removed, so the same named stimulus is refused outright.
 #[test]
 fn nested_duplicate_discriminator_is_refused() {
-    let input = r#"{
-        "batch": {
-            "id": null,
-            "queries": {
-                "1": {
-                    "from": "first",
-                    "from": "last"
-                }
-            }
-        }
-    }"#;
-    let error = wire_decode::<BatchOp>(&named_bytes(input)).unwrap_err();
+    // Hand-typed named stimulus (JSON input cannot spell duplicate keys):
+    // {{"batch": {{"id": nil, "queries": {{"1": {{"from": "first"},
+    // "from": "last"}}}}}}}.
+    let input_bytes: &[u8] = &[
+        0x81, 0xa5, b'b', b'a', b't', b'c', b'h', 0x83, 0xa2, b'i', b'd', 0xc0, 0xa7, b'q', b'u',
+        b'e', b'r', b'i', b'e', b's', 0x81, 0xa1, b'1', 0x82, 0xa4, b'f', b'r', b'o', b'm', 0xa5,
+        b'f', b'i', b'r', b's', b't', 0xa4, b'f', b'r', b'o', b'm', 0xa4, b'l', b'a', b's', b't',
+    ];
+    let error = wire_decode::<BatchOp>(input_bytes).unwrap_err();
     assert!(
         error.to_string().contains("numeric"),
         "unexpected error: {error}"
@@ -131,18 +129,16 @@ fn named_bytes(json: &str) -> Vec<u8> {
 /// Nested repeated cancel discriminators: same retired named refusal.
 #[test]
 fn nested_duplicate_cancel_discriminator_is_refused() {
-    let input = r#"{
-        "batch": {
-            "id": null,
-            "queries": {
-                "1": {
-                    "cancel_tx": 7,
-                    "cancel_tx": 8
-                }
-            }
-        }
-    }"#;
-    let error = wire_decode::<BatchOp>(&named_bytes(input)).unwrap_err();
+    // Hand-typed named stimulus (JSON input cannot spell duplicate keys):
+    // {{"batch": {{"id": nil, "queries": {{"1": {{"cancel_tx": 7,
+    // "cancel_tx": 8}}}}}}}.
+    let input_bytes: &[u8] = &[
+        0x81, 0xa5, b'b', b'a', b't', b'c', b'h', 0x83, 0xa2, b'i', b'd', 0xc0, 0xa7, b'q', b'u',
+        b'e', b'r', b'i', b'e', b's', 0x81, 0xa1, b'1', 0x82, 0xa9, b'c', b'a', b'n', b'c', b'e',
+        b'l', b'_', b't', b'x', 0x07, 0xa9, b'c', b'a', b'n', b'c', b'e', b'l', b'_', b't', b'x',
+        0x08,
+    ];
+    let error = wire_decode::<BatchOp>(input_bytes).unwrap_err();
     assert!(
         error.to_string().contains("numeric"),
         "unexpected error: {error}"
@@ -268,9 +264,13 @@ fn user_data_and_entry_metadata_remain_open() {
     // 10 (limits). Each entry: member 0 (op), 1 (return_result),
     // 2 (after), 3 (when). Arbitrary user data inside write values uses
     // K(F) keys (field 1 as BIN key `c4 01 01`).
+    // BatchOp::Update (variant 2) with the full member layout pinned by
+    // `rv_query_types_77bfc767_update_with_set_payload_still_accepted`:
+    // members 0 (table), 1 (where) and 2 (set); the write value map uses
+    // the K(F) BIN key `c4 01 01`.
     let entry_op: Vec<u8> = vec![
-        0x81, 0x02, // BatchOp::Update (variant 2)
-        0x82, 0x00, 0xa1, b't', 0x02, 0x81, 0xc4, 0x01, 0x01, 0x01,
+        0x81, 0x02, 0x83, 0x00, 0xa1, b't', 0x01, 0x81, 0x00, 0x82, 0x00, 0x91, 0x01, 0x01, 0x81,
+        0x05, 0xa1, b'x', 0x02, 0x81, 0xc4, 0x01, 0x01, 0xa1, b'x',
     ];
     let entry1: Vec<u8> = [
         &[0x84, 0x00][..],

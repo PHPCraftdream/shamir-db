@@ -477,7 +477,7 @@ fn decode_db_request_does_not_retry_under_the_other_codec() {
     let named_bad_op = [0x81, 0xa2, b'o', b'p', 0x05];
     match decode_db_request(&named_bad_op) {
         Err(RequestDecodeError::NamedDecode(error)) => {
-            if error.to_string() != "numeric-only request body" {
+            if error.to_string() != "numeric request required" {
                 failures.push(format!("named body: fixed diagnostic mismatch: {error:?}"));
             }
         }

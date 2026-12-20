@@ -148,18 +148,16 @@ fn q302_ignored_field_nested_depth_boundaries() {
          DepthLimitExceeded, got {err:?}: {}",
         diag(&deep_case, None, None, &deep),
     );
-    // Watched typed decode agreement on the boundary: the named grammar is
-    // retired (request_decode.rs), so the strict NUMERIC decoder refuses the
-    // named frame outright with the fixed unsigned-identifier diagnostic
-    // (StrictIds rejects the fixstr root key before any value descent).
+    // Watched typed decode agreement on the boundary: the numeric codec
+    // (wire_decode) classifies depth FIRST and deterministically
+    // (codec/entry.rs mirrors the rmp-serde 1024-slot budget before any
+    // recursion), so the 1023-array boundary frame refuses with the typed
+    // DepthLimitExceeded before the StrictIds identifier check can run.
     let typed = watched(&format!("{boundary_case}/typed"), &boundary, decode_typed);
     assert!(
-        matches!(
-            &typed,
-            Err(RmpError::Syntax(msg)) if msg.contains("unsigned MessagePack integer")
-        ),
-        "typed numeric decode must refuse the retired named frame with the \
-         unsigned-identifier diagnostic, got {typed:?}: {}",
+        matches!(&typed, Err(RmpError::DepthLimitExceeded)),
+        "typed numeric decode must refuse the boundary frame with the typed \
+         DepthLimitExceeded, got {typed:?}: {}",
         diag(&boundary_case, None, None, &boundary),
     );
     // Named watched typed decode refusal on the 10,000-depth case too. Both

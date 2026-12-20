@@ -41,6 +41,7 @@ use crate::read::{
 };
 use crate::security::validator::WriteOp;
 use crate::subscribe::{DeliverMode, SubscribeOp};
+use crate::wire::repl::ReplResponse;
 use crate::wire::{
     ApiTokenChannels, ApiTokenMode, ApiTokenView, ChangePasswordSecrets, CreatedApiToken, CursorId,
     DbRequest, DbResponse, ReplRequest, StatusReplication, StatusRole, StatusStampOutcome,
@@ -80,6 +81,7 @@ const TABLE: &[(&str, RoundtripFn)] = &[
     ("BatchResponse", roundtrip::<BatchResponse>),
     ("QueryEntry", roundtrip::<QueryEntry>),
     ("ReplRequest", roundtrip::<ReplRequest>),
+    ("ReplResponse", roundtrip::<ReplResponse>),
     (
         "ReplicatedEvent",
         roundtrip::<crate::wire::replicated::ReplicatedEvent>,

@@ -536,33 +536,18 @@ fn q302_huge_duplicate_map_and_alias_array_terminate_fast() {
         "expected the cap refusal, got {err:?}: {}",
         diag("q302_dup_map_100k", None, None, &dup),
     );
-    // Agreement oracle for the duplicate-map case: the top-level
-    // `BatchRequest.queries` is `TMap<OpSlot, QueryEntry>` WITHOUT a
-    // `capped_map` visitor (only `return_only` and `interner_epochs` are
-    // capped in batch_request.rs), and TMap's own deserialize COLLAPSES
-    // duplicate keys. The typed decode therefore accepts the hostile wire
-    // and yields ONE collapsed query — this is exactly why the raw
-    // preflight cap is the network boundary (see also the nested-batch
-    // note in decode_caps.rs). The refusal assertion belongs ONLY to the
-    // numeric `decode_db_request` entrance above.
+    // Agreement oracle for the duplicate-map case: OpSlot uniqueness is
+    // normative (field-id-wire.md §A: refuse duplicate decoded keys), so the
+    // typed numeric decode REFUSES the hostile wire too —
+    // `BatchRequest.queries` insert_strict names the duplicate operation
+    // slot (batch_request.rs) — instead of collapsing duplicate keys. The
+    // retired last-value-wins collapse is asserted nowhere.
     let typed = watched("q302_dup_map_100k/typed", &dup, decode_typed);
-    let DbRequest::Execute { batch, .. } = typed.unwrap_or_else(|err| {
-        panic!(
-            "typed decode collapses the huge duplicate-key queries map and accepts: {err:?}: {}",
-            diag("q302_dup_map_100k/typed", None, None, &dup),
-        )
-    }) else {
-        panic!("q302_dup_map_100k/typed must decode to DbRequest::Execute");
-    };
-    assert_eq!(
-        batch.queries.len(),
-        1,
-        "all 100k duplicate wire keys collapse to a single slot: {}",
-        diag("q302_dup_map_100k/typed", None, None, &dup),
-    );
+    let typed_err =
+        typed.expect_err("typed numeric decode must refuse the huge duplicate-slot queries map");
     assert!(
-        batch.queries.contains_key(&OpSlot(1)),
-        "the surviving collapsed key must be the duplicated OpSlot(1): {}",
+        matches!(&typed_err, RmpError::Syntax(msg) if msg.contains("duplicate operation slot")),
+        "the typed refusal must name the duplicate operation slot, got {typed_err:?}: {}",
         diag("q302_dup_map_100k/typed", None, None, &dup),
     );
 
@@ -662,8 +647,9 @@ fn q302_nested_duplicate_alias_preflight_and_typed_decode_both_refuse() {
         );
     };
     assert!(
-        msg.contains("duplicate map key"),
-        "the typed refusal must name the duplicate key (insert_strict): {typed_err:?}: {}",
+        msg.contains("duplicate operation slot"),
+        "the typed refusal must name the duplicate operation slot (insert_strict): \
+         {typed_err:?}: {}",
         diag(case, None, None, &wire),
     );
 }

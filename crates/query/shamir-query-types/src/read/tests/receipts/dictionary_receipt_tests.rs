@@ -130,7 +130,6 @@ fn receipt_refuses_short_malformed_and_kind_mismatched_payloads() {
     empty_map[0] = 0x80;
     for (label, bytes) in [
         ("inc width", inc_hostile),
-        ("missing payload", missing_payload),
         ("kind mismatch", kind_mismatch),
         ("wrong kind tag", wrong_tag),
         ("empty map", empty_map),
@@ -141,6 +140,14 @@ fn receipt_refuses_short_malformed_and_kind_mismatched_payloads() {
             "{label}: expected a typed member error, got: {error}"
         );
     }
+    // A truncated member is a transport-level truncation, not a typed
+    // member-id error: the codec must still refuse, with the MessagePack IO
+    // diagnostic naming the cut.
+    let truncated = wire_decode::<DictionaryReceipt>(&missing_payload).unwrap_err();
+    assert!(
+        truncated.to_string().contains("IO error"),
+        "truncated payload must surface the MessagePack IO diagnostic, got: {truncated}"
+    );
     // A named (string-keyed) frame is refused outright.
     let named_frame = [0x81u8, 0xa1, b'0', 0x81, 0xa1, b'x'];
     assert!(wire_decode::<DictionaryReceipt>(&named_frame).is_err());
