@@ -11,7 +11,8 @@ use shamir_db::ShamirDb;
 use shamir_db::SystemStoreConfig;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
-use shamir_query_types::read::{FieldId, ScopeTable};
+use shamir_query_types::read::{FieldId, QueryRecord, ScopeTable};
+use shamir_query_types::write::DVal;
 
 /// Live dictionary resolver + §B.6 scope fence for one repo (public path;
 /// mirrors the helper nested in `common.rs::build_fixture`, which is
@@ -358,15 +359,19 @@ fn renamed_plain_table_exports_current_name_and_round_trips() {
             .get(&shamir_query_types::read::OpSlot(0))
             .expect("rename_rows per-op result present");
         assert_eq!(rename_result.records.len(), 1);
-        assert_eq!(
-            rename_result.records[0].get_value_str("renamed_table"),
-            Some("rows")
-        );
-        assert_eq!(
-            rename_result.records[0].get_value_str("to"),
-            Some("renamed")
-        );
-        assert_eq!(rename_result.records[0].get_value_str("repo"), Some("main"));
+        // Admin replies travel as the nameless numeric row: `Result` over a
+        // `DVal::Array` in the reply's declaration order
+        // (renamed_table, to, repo).
+        let QueryRecord::Result(DVal::Array(values), None) = &rename_result.records[0] else {
+            panic!(
+                "rename_rows reply must be the numeric Result array, got {:?}",
+                rename_result.records[0]
+            );
+        };
+        assert_eq!(values.len(), 3, "renamed_table, to, repo in order");
+        assert_eq!(values[0], DVal::String("rows".to_owned()));
+        assert_eq!(values[1], DVal::String("renamed".to_owned()));
+        assert_eq!(values[2], DVal::String("main".to_owned()));
         // Post-rename invariants, asserted on the still-open engine BEFORE
         // flushing and dropping it — no reopen is needed to know the rename
         // committed.

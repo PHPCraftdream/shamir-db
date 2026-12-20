@@ -482,7 +482,7 @@ impl<'de> Visitor<'de> for QueryRecordVisitor {
             };
             return match tag {
                 22..=24 => numeric_record(tag, map),
-                0..=8 | 11 | 12 | 13 | 15 | 16 | 17 | 18 | 20 | 21 | 25 | 26 => {
+                0..=8 | 11 | 12 | 13 | 15 | 16 | 17 | 18 | 20 | 21 | 25 | 26 | 27 => {
                     typed_reply_record(tag, map)
                 }
                 _ => Err(de::Error::custom(
@@ -503,7 +503,7 @@ impl<'de> Visitor<'de> for QueryRecordVisitor {
                 if self.wire_mode
                     && matches!(
                         id,
-                        0..=8 | 11 | 12 | 13 | 15 | 16 | 17 | 18 | 20 | 21 | 25 | 26
+                        0..=8 | 11 | 12 | 13 | 15 | 16 | 17 | 18 | 20 | 21 | 25 | 26 | 27
                     ) =>
             {
                 typed_reply_record(id, map)

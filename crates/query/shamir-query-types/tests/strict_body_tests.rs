@@ -9,6 +9,12 @@
 //! the numeric form wraps the payload in an external-enum map, so id
 //! lists start at level 4. The encoded body depth is measured for each fixture.
 
+use std::collections::BTreeMap;
+
+use shamir_collections::TMap;
+use shamir_query_types::batch::BatchResponse;
+use shamir_query_types::read::query_result::QueryResultValue;
+use shamir_query_types::read::{OpSlot, QueryResult};
 use shamir_query_types::wire::codec::{wire_encode, StrictIdsError};
 use shamir_query_types::wire::preflight::numeric_caps::{AliasCollection, NumericPreflightError};
 use shamir_query_types::wire::preflight::raw_cursor::{RawCursorError, MAX_RAW_WIRE_DEPTH};
@@ -70,11 +76,51 @@ fn numeric_raw_value(depth: usize) -> rmpv::Value {
     map(vec![(Value::from(2), payload)])
 }
 
-fn deep_record(depth: usize) -> DbResponse {
-    let value = (0..depth).fold(DVal::Null, |value, _| DVal::Array(vec![value]));
-    DbResponse::Record {
-        // Tag 24 is the numeric row representation for a non-map result.
-        record: shamir_query_types::read::QueryRecord::Result(value, None),
+fn nested_dval_array(depth: usize) -> DVal {
+    let mut value = DVal::Null;
+    for _ in 0..depth {
+        value = DVal::Array(vec![value]);
+    }
+    value
+}
+
+/// Numeric depth-bound reply: one batch result whose `value` is `levels`
+/// nested `QueryResultValue::Loop` layers (each contributes a value array,
+/// a slot map and a child QueryResult map = 3 containers) above a leaf
+/// `Call` DVal carrying `leaf_arrays` nested arrays. The deepest container
+/// sits at raw depth `5 + 3 * levels + leaf_arrays` (DbResponse map, batch
+/// payload map, BatchResponse map, results map, outer QueryResult map = 5).
+fn nested_loop_reply(levels: usize, leaf_arrays: usize) -> DbResponse {
+    let mut value = QueryResultValue::Call(nested_dval_array(leaf_arrays));
+    for _ in 0..levels {
+        let mut slots = BTreeMap::new();
+        slots.insert(
+            OpSlot(0),
+            QueryResult {
+                value: Some(value),
+                ..Default::default()
+            },
+        );
+        value = QueryResultValue::Loop(vec![slots]);
+    }
+    let mut results: TMap<OpSlot, QueryResult> = TMap::default();
+    results.insert(
+        OpSlot(0),
+        QueryResult {
+            value: Some(value),
+            ..Default::default()
+        },
+    );
+    DbResponse::Batch {
+        response: BatchResponse {
+            id: 1,
+            results,
+            execution_plan: Vec::new(),
+            edge_provenance: TMap::default(),
+            execution_time_us: 0,
+            transaction: None,
+            interner_delta: TMap::default(),
+        },
     }
 }
 
@@ -87,11 +133,16 @@ fn named_deep_record(depth: usize) -> DbResponse {
 
 #[test]
 fn both_request_codecs_reject_trailing_bytes_with_typed_refusal() {
+    // The named grammar is retired: a named body is refused at the
+    // numeric-only gate with the fixed refusal, and the trailing byte is
+    // never reached by any named depth walk.
     let mut named_trailing = rmp_serde::to_vec_named(&DbRequest::Ping).expect("named Ping");
     named_trailing.push(0xff);
     assert!(matches!(
         decode_db_request(&named_trailing),
-        Err(RequestDecodeError::NamedDepth(RawCursorError::Malformed))
+        Err(RequestDecodeError::NamedDecode(
+            rmp_serde::decode::Error::Syntax(ref message)
+        )) if message.as_str() == "numeric request required"
     ));
 
     let mut numeric_trailing = wire_encode(&DbRequest::Ping).expect("numeric Ping");
@@ -188,12 +239,15 @@ fn shared_reply_decoder_accepts_256_and_refuses_257_by_codec() {
         Err(ReplyDecodeError::Raw(RawCursorError::DepthExceeded))
     ));
 
-    let numeric_at_limit =
-        wire_encode(&deep_record(MAX_RAW_WIRE_DEPTH - 4)).expect("numeric depth 256");
+    // 5 + 3 * 83 + 2 = 256 containers deep; the payload stays within the
+    // DVal nesting cap (64) because the depth comes from the protocol's
+    // nested QueryResult value envelope, not from DVal itself.
+    let numeric_at_limit = wire_encode(&nested_loop_reply(83, 2)).expect("numeric depth 256");
     let (numeric, codec) = decode_db_response(&numeric_at_limit).expect("numeric depth 256 reply");
-    assert!(matches!(numeric, DbResponse::Record { .. }));
+    assert!(matches!(numeric, DbResponse::Batch { .. }));
     assert_eq!(codec, BodyCodec::Numeric);
-    let numeric_over = wire_encode(&deep_record(MAX_RAW_WIRE_DEPTH - 3)).expect("numeric 257");
+    // 5 + 3 * 83 + 3 = 257 containers deep.
+    let numeric_over = wire_encode(&nested_loop_reply(83, 3)).expect("numeric depth 257");
     assert!(matches!(
         decode_db_response(&numeric_over),
         Err(ReplyDecodeError::Raw(RawCursorError::DepthExceeded))
@@ -255,14 +309,23 @@ fn named_alias_cap_diagnostic_matches_standalone_helper_exactly() {
         truncated_key.extend_from_slice(&[0xa0, 0x80]);
     }
     truncated_key.push(0xa0);
+    // The standalone helper still diagnoses the over-cap named body.
     let standalone = shamir_query_types::validate_request_alias_caps(&truncated_key)
-        .unwrap_err()
+        .expect_err("over-cap named body is refused by the helper")
         .to_string();
+    assert!(
+        !standalone.is_empty(),
+        "the standalone helper yields a diagnostic"
+    );
+    // The decoder no longer runs any named alias-cap preflight: the
+    // numeric-only grammar refuses the named body up front with the fixed
+    // refusal and never echoes the named diagnostic.
     match decode_db_request(&truncated_key) {
-        Err(RequestDecodeError::NamedPreflight(error)) => {
-            assert_eq!(error.to_string(), standalone);
+        Err(RequestDecodeError::NamedDecode(rmp_serde::decode::Error::Syntax(message))) => {
+            assert_eq!(message, "numeric request required");
+            assert_ne!(message, standalone);
         }
-        other => panic!("expected NamedPreflight cap refusal, got {other:?}"),
+        other => panic!("expected the named numeric-request refusal, got {other:?}"),
     }
 }
 

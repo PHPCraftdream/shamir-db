@@ -239,13 +239,10 @@ fn id_slot_batch_response_is_the_local_ffi_buffer_twin() {
             hex_bounded(&input)
         )
     });
-    assert_eq!(
-        wire_encode(&decoded).expect("re-encode the decoded response"),
-        input,
-        "decode-then-re-encode is the identity"
-    );
     // Grant values resolve only under their request-directed kind: the raw
-    // slot stays unresolved until the caller supplies the role (FK1 §14).
+    // slot stays unresolved until the caller supplies the role (FK1 §14),
+    // and serialization refuses an unresolved value — resolve before the
+    // identity re-encode.
     for slot in [OpSlot(0), OpSlot(1), OpSlot(2)] {
         decoded
             .results
@@ -254,6 +251,11 @@ fn id_slot_batch_response_is_the_local_ffi_buffer_twin() {
             .resolve_value(shamir_query_types::read::query_result::QueryResultValueKind::Grant)
             .expect("grant slot resolves as a grant");
     }
+    assert_eq!(
+        wire_encode(&decoded).expect("re-encode the decoded response"),
+        input,
+        "decode-then-re-encode is the identity"
+    );
     for slot in [OpSlot(0), OpSlot(1), OpSlot(2)] {
         assert_eq!(
             decoded.results[&slot].records.len(),

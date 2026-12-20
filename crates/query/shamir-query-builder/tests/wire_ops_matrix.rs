@@ -422,7 +422,9 @@ fn builder_scenarios_round_trip_numeric_wire() {
         "remove_schema_rule",
         "add_schema_rule",
         "set_schema",
-        "create_validator",
+        // `create_validator` carries source artifacts and is refused by the
+        // numeric wire; its refusal is asserted by
+        // `create_validator_with_source_is_refused_on_the_numeric_wire`.
         "bind_validator",
         "unbind_validator",
         "drop_validator",
