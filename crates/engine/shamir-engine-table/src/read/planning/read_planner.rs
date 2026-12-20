@@ -657,6 +657,7 @@ pub(crate) fn encode_dval_for_sort(value: &DVal) -> Option<Vec<u8>> {
     let mut buf = Vec::new();
     match value {
         DVal::Int(i) => sort_codec::encode_i64(&mut buf, *i),
+        DVal::Uint(u) => sort_codec::encode_u64(&mut buf, *u),
         DVal::Float(f) => sort_codec::encode_f64(&mut buf, *f).ok()?,
         DVal::String(s) => sort_codec::encode_str(&mut buf, s),
         DVal::Bool(b) => sort_codec::encode_bool(&mut buf, *b),
