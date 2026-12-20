@@ -50,9 +50,14 @@
  *     `schema_migration_in_progress`. A DIFFERENT migration's flight is
  *     never treated as proof of this attempt: a reported `in_doubt` code
  *     beside a non-matching flight is classified by that flight's status,
- *     and without any reported error the established `unmatched_unresolved`
- *     verdict is returned (a later other-flight never shadows a PROVEN
- *     applied attempt — proof-first). Never resends.
+ *     and — because the TS typed status reader has no reader for the
+ *     record's `error` member (key 7; the server always sends it, so the
+ *     Rust client throws for an unmatched flight) — an ACTIVELY RUNNING unmatched flight (`started`,
+ *     `in_doubt`, `failed`, `operation_intent`, `operation_complete`)
+ *     throws the same typed refusal, while a settled unmatched flight
+ *     (`recovery_acquired`, …) keeps the established `unmatched_unresolved`
+ *     verdict (a later other-flight never shadows a PROVEN applied
+ *     attempt — proof-first). Never resends.
  *
  * There is no down/rollback API and no fallback to individual DDL calls.
  * Read-only failures (`status` / `plan` / `resolve`) are typed and thrown,
@@ -496,7 +501,7 @@ export class ApplicationMigrationClient {
     // and (nonempty) function_dependencies copied, checksum as the fixed
     // 32-number wire array. One call per body of the WHOLE set.
     const migrations = this.set.entries.map(({ body, checksum }) =>
-      schemaMigrationSubmission(body, checksum),
+      schemaMigrationSubmission(body, checksum, this.set.dictionaries),
     );
     const record = await sendSingleRead(
       this.client,
@@ -639,7 +644,7 @@ export class ApplicationMigrationClient {
           expectedFenceGeneration,
           // `SchemaMigrationSubmission::new` in wire form — the exact
           // shape the identical-body server resume re-checks.
-          schemaMigrationSubmission(next.body, next.checksum),
+          schemaMigrationSubmission(next.body, next.checksum, this.set.dictionaries),
         ),
       );
     } catch (error) {
@@ -811,11 +816,27 @@ export class ApplicationMigrationClient {
     }
     const journalOrdinal = asBigInt(raw.last_applied_ordinal);
     if (raw.in_flight !== undefined) {
-      // A DIFFERENT migration's unresolved event without any reported
-      // error: kept as the established RETURNED verdict (Rust parity,
+      // A DIFFERENT migration's unresolved event: the TS typed status reader
+      // has no reader for the record's `error` member (c4k STATUS_FIELDS key 7
+      // `unsupportedOption`; the Rust server always sends it), so the
+      // "unmatched flight beside the in_doubt report" branch of the Rust
+      // resolve.rs is approximated through the
+      // flight's OWN actively-running status: an actively running or
+      // uncertain event THROWS the typed refusal (the migration holds the
+      // fence), while a settled one (`recovery_acquired`, …) keeps the
+      // established RETURNED verdict (Rust parity,
       // `resolve.rs::UnknownApplyResolution::UnmatchedUnresolved`) — a
-      // refusal here would strand callers that pattern-match it; the arm
-      // stays reachable and documented.
+      // refusal there would strand callers that pattern-match it.
+      const flightStatus = raw.in_flight.status;
+      if (
+        flightStatus === 'started' ||
+        flightStatus === 'in_doubt' ||
+        flightStatus === 'failed' ||
+        flightStatus === 'operation_intent' ||
+        flightStatus === 'operation_complete'
+      ) {
+        throw inFlightError(raw.in_flight);
+      }
       return { kind: 'unmatched_unresolved', journalOrdinal };
     }
     // Overtaken (or the same ordinal holds a different body, or the
