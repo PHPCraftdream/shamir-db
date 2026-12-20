@@ -491,3 +491,64 @@ describe('round C4c-2: the new adapter-riding root vectors', () => {
     expect(hexOf(encodeDbResponse(decoded))).toBe(vector!.hex);
   });
 });
+
+describe('numeric-fktsraw: QueryResult.value is decoded raw (task #2342 residual)', () => {
+  const DEPTH = sliceDepthBudget();
+
+  it('a raw value with integer map keys decodes as the generic wire tree and round-trips byte for byte', () => {
+    // QueryResult {records: [], value: {0: "a", 7: 1}}:
+    // 82 (map2) | 01 90 (records=[]) | 04 82 00 a1 61 07 01 (value map2, integer keys) = 10 bytes.
+    const hex = '820190048200a1610701';
+    expect(hex.length).toBe(20);
+    const decoded = readSliceValue(new StrictReader(bytesOfHex(hex)), 'QueryResult', DEPTH) as Record<string, unknown>;
+    expect(decoded['records']).toEqual([]);
+    expect(decoded['value']).toEqual({
+      entries: [
+        { key: 0, value: 'a' },
+        { key: 7, value: 1 },
+      ],
+    });
+    const writer = new WireWriter();
+    writeSliceValue(writer, 'QueryResult', decoded, DEPTH);
+    expect(hexOf(writer.finish())).toBe(hex);
+  });
+
+  it('refuses a signed-integer map-key marker in the value subtree with the decode class', () => {
+    // QueryResult {records: [], value: {<int8 7>: 1}}: key marker d0 07 is
+    // signed and refused by raw_value.rs (`in_key`); value positions keep
+    // signed integers.
+    const hex = '8201900481d00701';
+    expect(hex.length).toBe(16);
+    try {
+      readSliceValue(new StrictReader(bytesOfHex(hex)), 'QueryResult', DEPTH);
+      expect.unreachable('a signed map-key marker must be refused');
+    } catch (error) {
+      expect(error).toBeInstanceOf(WireStrictError);
+      expect((error as WireStrictError).kind).toBe('decode');
+    }
+    // {value: {7: <int8 1>}}: the signed marker is in a VALUE position,
+    // which raw_value.rs admits; it decodes to the canonical integer 1.
+    const valueSigned = '820190048107d001';
+    const decoded = readSliceValue(new StrictReader(bytesOfHex(valueSigned)), 'QueryResult', DEPTH) as Record<string, unknown>;
+    expect(decoded['value']).toEqual({ entries: [{ key: 7, value: 1 }] });
+  });
+
+  it('accepts the named-lookalike value slot raw, exactly as grant_tests.rs accepts it', () => {
+    // QueryResult {records: [], value: {"subscription_grant": true, "sources_count": 1}}
+    // (grant_tests.rs NAMED_GRANT_HEX inside the numeric result carrier): the
+    // generic reply decode preserves the named grant lookalike raw and never
+    // interprets it.
+    const valueHex = '82b2737562736372697074696f6e5f6772616e74c3ad736f75726365735f636f756e7401';
+    const hex = `82019004${valueHex}`;
+    const decoded = readSliceValue(new StrictReader(bytesOfHex(hex)), 'QueryResult', DEPTH) as Record<string, unknown>;
+    expect(decoded['value']).toEqual({
+      entries: [
+        { key: 'subscription_grant', value: true },
+        { key: 'sources_count', value: 1 },
+      ],
+    });
+    const writer = new WireWriter();
+    writeSliceValue(writer, 'QueryResult', decoded, DEPTH);
+    expect(hexOf(writer.finish())).toBe(hex);
+  });
+});
