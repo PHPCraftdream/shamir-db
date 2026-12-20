@@ -9,72 +9,28 @@
 
 use shamir_query_types::wire::{DbResponse, WireFault, WireFaultCode};
 
-/// Map a legacy string error classification onto the numeric fault-code
-/// namespace. Unmapped classifications use the fixed safe code
-/// `InvalidRequest` (0) — a client-visible refusal without detail.
+/// Map a stable error classification onto the numeric fault-code namespace.
+///
+/// The closed set is [`WireFaultCode`] 0..=33: every canonical label (and
+/// every documented legacy alias of it) maps one-to-one onto its own code.
+/// A label the namespace has no code for maps to the fixed safe generic
+/// fallback `InvalidRequest` (0) — a client-visible refusal without detail.
 pub fn fault_code(code: &str) -> WireFaultCode {
     match code {
-        "access_denied" | "permission_denied" | "auth_failed" | "denied_repo" | "hmac_required"
-        | "hmac_mismatch" | "tx_forbidden" | "read_only_replica" => WireFaultCode::AccessDenied,
-        "validation" => WireFaultCode::Validation,
-        // Visibility-family classifications each keep their OWN numeric
-        // code (FK1 §15: stable one-to-one mapping for every public error
-        // classification); the labels equal the historical strings.
-        "as_of_future_version" => WireFaultCode::AsOfFutureVersion,
-        "as_of_reopen_required" => WireFaultCode::AsOfReopenRequired,
-        "visibility_future_version" => WireFaultCode::VisibilityFutureVersion,
-        "visibility_wait_invalid" => WireFaultCode::VisibilityWaitInvalid,
-        "write_committed_visibility_pending" => WireFaultCode::WriteCommittedVisibilityPending,
-        "as_of_visibility_timeout" => WireFaultCode::AsOfVisibilityTimeout,
-        "resync_required" => WireFaultCode::ResyncRequired,
-        "unique_violation" => WireFaultCode::UniqueViolation,
-        "fk_violation" => WireFaultCode::FkViolation,
-        // Numeric-namespace labels whose codes have no historical string
-        // classification; the documented round trip requires them.
+        "invalid_request" => WireFaultCode::InvalidRequest,
         "unknown_field_id" => WireFaultCode::UnknownFieldId,
         "dictionary_mismatch" => WireFaultCode::DictionaryMismatch,
+        "access_denied" | "permission_denied" | "auth_failed" | "denied_repo" | "hmac_required"
+        | "hmac_mismatch" | "tx_forbidden" | "read_only_replica" => WireFaultCode::AccessDenied,
         "interner_quota_exceeded" => WireFaultCode::InternerQuotaExceeded,
         "bad_slot" => WireFaultCode::BadSlot,
-        "conflicting_binding" => WireFaultCode::ConflictingBinding,
-        "missing_binding" => WireFaultCode::MissingBinding,
-        "ambiguous_output" => WireFaultCode::AmbiguousOutput,
-        // Legacy CANCELLED classification has its dedicated numeric code (21), not the catch-all.
-        "cancelled" => WireFaultCode::Cancelled,
-        "not_supported" | "online_export_not_configured" => WireFaultCode::UnsupportedOperation,
-        "internal_error" | "internal" | "encode_error" => WireFaultCode::Internal,
-        // Explicit safe-code folds: the namespace has no not-found, conflict
-        // or capacity variant, so state misses and malformed input share the
-        // fixed `InvalidRequest` refusal.
-        "tx_not_found"
-        | "tx_wrong_db"
-        | "tx_wrong_repo"
-        | "tx_expired"
-        | "tx_handle_conflict"
-        | "tx_already_open"
-        | "tx_too_large"
-        | "tx_error"
-        | "server_busy"
-        | "result_too_large"
-        | "wal_requires_reopen"
-        | "unsupported_query_version"
-        | "unknown_table"
-        | "not_found"
-        | "cursor_not_found"
-        | "cursor_id_conflict"
-        | "cursor_error"
-        | "invalid_username"
-        | "query"
-        | "online_backup_follower_read_only"
-        | "schema_migration_follower_read_only"
-        | "online_export_invalid_form" => WireFaultCode::InvalidRequest,
-        // Explicit folds for the remaining classified refusals so NO
-        // classified code silently lands on the catch-all: budget / limit /
-        // pagination / timeout families share `Validation` (a caller-shape
-        // refusal); the not-supported family shares
-        // `UnsupportedOperation`. Each keeps its DISTINCT legacy label —
-        // the numeric namespace has no per-limit codes, so the fold is the
-        // namespace's contract, never a silent `Internal`.
-        "pagination_too_large"
+        // Caller-shape / limit / pagination / timeout refusals share
+        // `Validation` (the namespace has no per-limit codes).
+        "validation"
+        | "bad_schema"
+        | "fk_requires_index"
+        | "malformed_marker"
+        | "pagination_too_large"
         | "work_budget_exceeded"
         | "nesting_too_deep"
         | "too_many_iterations"
@@ -85,12 +41,67 @@ pub fn fault_code(code: &str) -> WireFaultCode {
         | "cursor_limit_exceeded"
         | "cursor_page_too_large"
         | "invalid_page_size" => WireFaultCode::Validation,
-        "tx_cross_repo_not_supported"
+        "unique_violation" => WireFaultCode::UniqueViolation,
+        "fk_violation"
+        | "fk_restrict"
+        | "fk_actions"
+        | "fk_on_update"
+        | "fk_cascade_depth"
+        | "set_null_requires_nullable" => WireFaultCode::FkViolation,
+        "unsupported_operation"
+        | "not_supported"
+        | "online_export_not_configured"
+        | "atomic_batch_unsupported"
+        | "multi_repo_subscriptions_not_supported"
+        | "subscription_filter_unsupported_operator"
+        | "fk_nested_path_write_unsupported"
+        | "fk_update_unsupported_new_value"
+        | "tx_cross_repo_not_supported"
         | "cursor_temporal_not_supported"
         | "cursor_with_version_not_supported" => WireFaultCode::UnsupportedOperation,
-        // Genuinely unknown classifications stay a visible client refusal
-        // (`InvalidRequest`), never `Internal` — a wrong-shape reply must
-        // not masquerade as a server defect.
+        "internal" | "internal_error" | "encode_error" => WireFaultCode::Internal,
+        "conflicting_binding" => WireFaultCode::ConflictingBinding,
+        "missing_binding" => WireFaultCode::MissingBinding,
+        "ambiguous_output" => WireFaultCode::AmbiguousOutput,
+        "wal_durability" => WireFaultCode::WalDurability,
+        "tx_conflict" => WireFaultCode::TxConflict,
+        "version_conflict" => WireFaultCode::VersionConflict,
+        "wal_requires_reopen" | "repo_requires_reopen" => WireFaultCode::WalRequiresReopen,
+        "wal_outcome_unknown" => WireFaultCode::WalOutcomeUnknown,
+        "wal_retention_exceeded" => WireFaultCode::WalRetentionExceeded,
+        "commit_admission_refused" => WireFaultCode::CommitAdmissionRefused,
+        "cancelled" => WireFaultCode::Cancelled,
+        // Every schema-migration refusal (live fence, in-doubt marker,
+        // checksum/gap/predecessor/identity mismatch, follower read-only,
+        // journal durability, failed postcondition) shares the migration
+        // refusal code 22 (`table_migrating`).
+        "table_migrating"
+        | "schema_migration_in_progress"
+        | "schema_migration_in_doubt"
+        | "schema_migration_checksum_mismatch"
+        | "schema_migration_gap"
+        | "schema_migration_predecessor_mismatch"
+        | "schema_migration_follower_read_only"
+        | "schema_migration_durability_unavailable"
+        | "schema_migration_postcondition_failed"
+        | "schema_migration_identity_mismatch" => WireFaultCode::MigrationFrozen,
+        "call_in_tx_not_supported" | "nested_tx_not_supported" => {
+            WireFaultCode::CallInTxNotSupported
+        }
+        "unbound_param" => WireFaultCode::UnboundParam,
+        "tx_expired" => WireFaultCode::TxExpired,
+        "skip_aborted" => WireFaultCode::SkipAborted,
+        "unique_retry_visibility_wait_timeout" => WireFaultCode::AsOfVisibilityTimeout,
+        "as_of_future_version" => WireFaultCode::AsOfFutureVersion,
+        "as_of_reopen_required" => WireFaultCode::AsOfReopenRequired,
+        "visibility_future_version" => WireFaultCode::VisibilityFutureVersion,
+        "visibility_wait_invalid" => WireFaultCode::VisibilityWaitInvalid,
+        "write_committed_visibility_pending" => WireFaultCode::WriteCommittedVisibilityPending,
+        "resync_required" => WireFaultCode::ResyncRequired,
+        "as_of_visibility_timeout" => WireFaultCode::AsOfVisibilityTimeout,
+        // Labels the closed namespace has no code for (state misses, malformed
+        // input, server-state refusals) keep the fixed generic refusal
+        // `InvalidRequest`, never `Internal`.
         _ => WireFaultCode::InvalidRequest,
     }
 }
