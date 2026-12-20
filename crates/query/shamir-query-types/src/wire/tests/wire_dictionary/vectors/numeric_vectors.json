@@ -822,7 +822,7 @@
     "family": "reject",
     "type": "FilterValue",
     "kind": "reject",
-    "hex": "81078100810001",
+    "hex": "8107810082000101c0",
     "error": "decode"
   },
   {
