@@ -283,7 +283,7 @@ async fn crash_after_create_effect_before_completion_resumes_without_replaying()
 
 #[tokio::test]
 async fn crash_after_index_effect_before_completion_resumes_without_replaying() {
-    let (dir, db) = persistent_owner_db().await;
+    let (dir, db) = persistent_owner_db_fjall_repo().await;
     create_table(&db, "items_1").await;
     let scope = field_scope(&db, "testdb", "main", &["name"]).await;
     let migration = SchemaMigration::new("alpha-001", 1, "index migration")
@@ -450,7 +450,7 @@ async fn crash_after_rename_effect_resumes_and_appends_the_completion_without_re
 
 #[tokio::test]
 async fn crash_between_operations_resumes_completed_op_without_replay_and_runs_the_next() {
-    let (dir, db) = persistent_owner_db().await;
+    let (dir, db) = persistent_owner_db_fjall_repo().await;
     let scope = field_scope(&db, "testdb", "main", &["name"]).await;
     let migration = multi_op_body(scope.resolver.as_ref());
 

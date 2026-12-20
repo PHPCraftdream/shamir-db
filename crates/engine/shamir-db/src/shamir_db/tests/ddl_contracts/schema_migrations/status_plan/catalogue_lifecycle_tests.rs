@@ -178,8 +178,16 @@ async fn assert_binding(db: &ShamirDb, serving: &str, expected: &str, absent: &s
     };
     assert_eq!(table, TABLE);
     assert_eq!(validators.len(), 1, "exactly one binding is listed");
-    assert_eq!(validators[0].validator_id, expected);
-    assert_ne!(validators[0].validator_id, absent);
+    let expected_id = db
+        .validator_id(expected)
+        .expect("expected validator must be registered")
+        .to_string();
+    let absent_id = db
+        .validator_id(absent)
+        .expect("absent validator must be registered")
+        .to_string();
+    assert_eq!(validators[0].validator_id, expected_id);
+    assert_ne!(validators[0].validator_id, absent_id);
     for (name, count) in [(expected, 1), (absent, 0)] {
         let row = bounded(db.system_store().load_validator(name))
             .await
@@ -419,7 +427,8 @@ async fn assert_foreign_effects(
         inner.op("foreign_bind", bind(NEW_GUARD));
         inner.op("local_write", local_write);
         let mut outer = Batch::new();
-        outer.sub_batch_no_bind("mixed", inner.build());
+        let mixed = outer.sub_batch_no_bind("mixed", inner.build());
+        let mixed_alias = mixed.slot().to_string();
         let error = execute(db, SERVING, &outer)
             .await
             .expect_err("the nested local write must refuse the whole mixed batch");
@@ -427,7 +436,10 @@ async fn assert_foreign_effects(
         // The offending leaf sits inside the nested `mixed` batch; the
         // refusal names the enclosing TOP-LEVEL alias, as a pre-fence
         // whole-batch write classification would.
-        assert!(matches!(error, BatchError::QueryError { alias, .. } if alias == "mixed"));
+        assert!(
+            matches!(error, BatchError::QueryError { alias, .. } if alias == mixed_alias),
+            "refusal must name the enclosing top-level op slot {mixed_alias}"
+        );
         assert_binding(db, SERVING, OLD_GUARD, NEW_GUARD).await;
         assert_sentinel(db, SERVING, SERVING).await;
     }
@@ -665,14 +677,15 @@ fn same_target_explicit_ddl_refuses_whole_batch_before_first_effect() {
             ] {
                 let mut batch = Batch::new();
                 batch.op("create_c", ddl::create_db(&fresh).build());
-                batch.op(alias, op);
+                let leaf = batch.op(alias, op);
+                let leaf_alias = leaf.slot().to_string();
                 let error = match execute(&db, SERVING, &batch).await {
                     Ok(_) => panic!("{case} ({suffix}): unexpectedly admitted"),
                     Err(error) => error,
                 };
                 assert_eq!(error.code(), Some(code), "{case} ({suffix}): {error}");
                 assert!(
-                    matches!(&error, BatchError::QueryError { alias: a, .. } if a == alias),
+                    matches!(&error, BatchError::QueryError { alias: a, .. } if a == &leaf_alias),
                     "{case}: {error}"
                 );
                 assert_absent(&db, &fresh).await;
@@ -733,13 +746,14 @@ fn same_target_ddl_refuses_transactional_and_interactive_transactions_before_fir
                 .try_query("data_anchor", Query::from(TABLE))
                 .expect("read build");
             batch.op("create_c", ddl::create_db(&fresh).build());
-            batch.op(
+            let leaf = batch.op(
                 "chmod_b",
                 ddl::chmod(ddl::res::database(SERVING), 0o750)
                     .hmac(HMAC)
                     .build()
                     .unwrap(),
             );
+            let leaf_alias = leaf.slot().to_string();
             let error = execute(&db, SERVING, &batch)
                 .await
                 .expect_err("transactional batch with a same-target write must refuse");
@@ -749,7 +763,7 @@ fn same_target_ddl_refuses_transactional_and_interactive_transactions_before_fir
                 "transactional ({suffix}): {error}"
             );
             assert!(
-                matches!(&error, BatchError::QueryError { alias: a, .. } if a == "chmod_b"),
+                matches!(&error, BatchError::QueryError { alias: a, .. } if a == &leaf_alias),
                 "transactional ({suffix}): {error}"
             );
             assert_absent(&db, &fresh).await;
@@ -763,14 +777,15 @@ fn same_target_ddl_refuses_transactional_and_interactive_transactions_before_fir
                 .expect("BEGIN must stay available while the fence is held");
             let mut batch = Batch::new();
             batch.op("create_c", ddl::create_db(&fresh).build());
-            batch.op("drop_b", drop_db(SERVING, false));
+            let leaf = batch.op("drop_b", drop_db(SERVING, false));
+            let leaf_alias = leaf.slot().to_string();
             let request = batch.to_request_via_msgpack().unwrap();
             let error = bounded(db.tx_execute(SERVING, &request, &mut tx))
                 .await
                 .expect_err("interactive tx execute of a same-target write must refuse");
             assert_eq!(error.code(), Some(code), "interactive ({suffix}): {error}");
             assert!(
-                matches!(&error, BatchError::QueryError { alias: a, .. } if a == "drop_b"),
+                matches!(&error, BatchError::QueryError { alias: a, .. } if a == &leaf_alias),
                 "interactive ({suffix}): {error}"
             );
             drop(tx);

@@ -3,13 +3,13 @@
 use serde::{Deserialize, Serialize};
 
 use crate::admin::types::db_ops::is_false;
-use crate::wire::codec::is_wire_mode;
+use crate::wire::codec::is_network_admission;
 
 fn serialize_artifact_refusal<S>(value: &Option<String>, serializer: S) -> Result<S::Ok, S::Error>
 where
     S: serde::Serializer,
 {
-    if is_wire_mode() && value.is_some() {
+    if is_network_admission() && value.is_some() {
         return Err(serde::ser::Error::custom(
             "validator source and module artifacts are not admitted on the network",
         ));
@@ -22,7 +22,7 @@ where
     D: serde::Deserializer<'de>,
 {
     let value = Option::<String>::deserialize(deserializer)?;
-    if is_wire_mode() && value.is_some() {
+    if is_network_admission() && value.is_some() {
         return Err(serde::de::Error::custom(
             "validator source and module artifacts are not admitted on the network",
         ));
