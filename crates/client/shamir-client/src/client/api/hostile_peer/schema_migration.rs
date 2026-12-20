@@ -19,7 +19,7 @@ use shamir_query_types::wire::DbResponse;
 use shamir_transport_tcp::framing::write_frame;
 use shamir_types::types::value::QueryValue;
 
-use crate::client::{AuthKind, LifecycleHooks};
+use crate::client::LifecycleHooks;
 use crate::error::ClientError;
 use crate::schema_migration::ApplicationMigrationSet;
 use crate::tests::schema_migration::harness::{
@@ -54,11 +54,10 @@ async fn scripted_status_with_codec(
 ) -> Result<crate::MigrationStatus, crate::MigrationError> {
     let (to_server, mut server_reader) = tokio::io::duplex(64 * 1024);
     let (mut server_writer, client_reader) = tokio::io::duplex(64 * 1024);
-    let client = crate::Client::for_test_with_auth_and_codec(
+    let client = crate::Client::for_test_with_codec(
         client_reader,
         to_server,
         LifecycleHooks::default(),
-        AuthKind::Scram,
         codec,
     );
     let (result, ()) = tokio::join!(bound(client.status(DB, target(), set)), async {

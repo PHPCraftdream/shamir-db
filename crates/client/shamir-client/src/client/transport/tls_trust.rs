@@ -1,3 +1,5 @@
+//! WebPKI/PEM trust plumbing for the browser-profile session WebSocket.
+
 use std::sync::Arc;
 
 use rustls::crypto::aws_lc_rs::default_provider;
@@ -8,17 +10,17 @@ use tokio_rustls::TlsConnector;
 
 use crate::error::ClientError;
 
-/// Which certificate authorities the token client trusts.
+/// Which certificate authorities the browser session WSS client trusts.
 #[non_exhaustive]
 #[derive(Clone, Debug)]
-pub enum TokenTrust {
+pub enum WssTrust {
     /// The bundled Mozilla root set.
     WebPkiRoots,
     /// Caller-supplied DER certificates.
     CustomRoots(Vec<Vec<u8>>),
 }
 
-impl TokenTrust {
+impl WssTrust {
     pub fn webpki_roots() -> Self {
         Self::WebPkiRoots
     }
@@ -40,12 +42,12 @@ impl TokenTrust {
     }
 }
 
-pub(crate) fn build_connector(trust: &TokenTrust) -> Result<TlsConnector, ClientError> {
+pub(crate) fn build_connector(trust: &WssTrust) -> Result<TlsConnector, ClientError> {
     let roots = match trust {
-        TokenTrust::WebPkiRoots => {
+        WssTrust::WebPkiRoots => {
             RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned())
         }
-        TokenTrust::CustomRoots(ders) => {
+        WssTrust::CustomRoots(ders) => {
             let mut store = RootCertStore::empty();
             let mut accepted = 0usize;
             for der in ders {

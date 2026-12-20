@@ -105,11 +105,10 @@ async fn scripted_status_with_codec(
 ) -> Result<shamir_query_types::admin::ExportStatusReceipt, ClientError> {
     let (to_server, mut server_reader) = tokio::io::duplex(64 * 1024);
     let (mut server_writer, client_reader) = tokio::io::duplex(64 * 1024);
-    let client = crate::Client::for_test_with_auth_and_codec(
+    let client = crate::Client::for_test_with_codec(
         client_reader,
         to_server,
         crate::client::LifecycleHooks::default(),
-        crate::client::AuthKind::Scram,
         codec,
     );
     // The client call and the peer script run under ONE `tokio::join!`:

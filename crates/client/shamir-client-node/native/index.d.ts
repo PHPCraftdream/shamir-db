@@ -11,7 +11,7 @@ export declare const __napiBindingTarget: 'native' | 'wasm32-wasi' | 'wasm32-was
 
 /**
  * Connected, authenticated client (SCRAM over TLS / WebSocket / plain
- * loopback / local IPC, or an API-token WebSocket session).
+ * loopback / local IPC).
  */
 export declare class ShamirClient {
   /**
@@ -56,8 +56,6 @@ export declare class ShamirClient {
    * binding 0x00).
    */
   static resumeLocal(opts: ResumeLocalOptions): Promise<ShamirClient>
-  /** Open an API-token session over the token WebSocket. */
-  static connectTokenWs(opts: TokenWsOptions): Promise<ShamirClient>
   /**
    * `SHA256(server_ed25519_pub_key)` — persist this and pass back
    * as `trustedPin` on subsequent connections.
@@ -78,7 +76,7 @@ export declare class ShamirClient {
   /** Resumption expiry (paired with [`Self::resumption_ticket`]). */
   resumptionExpiresAtNs(): bigint | null
   /**
-   * How the session was authenticated: `"scram"`, `"token"` or
+   * How the session was authenticated: `"scram"`, or
    * `"unknown"` for kinds this binding does not know yet.
    */
   authKind(): string
@@ -103,11 +101,6 @@ export declare class ShamirClient {
    */
   createScramUser(name: string, password: string, roles: Array<string>): Promise<Buffer>
   /**
-   * Mint an API token for the current user (or `forUser`). Resolves to the
-   * msgpack of the created token view, or a DB-error marker `Buffer`.
-   */
-  createApiToken(opts: CreateApiTokenOptions): Promise<Buffer>
-  /**
    * Grant or revoke the `replicator` role on an existing SCRAM user via
    * the dedicated `SetReplicator` wire op (the `replicator` pseudo-role is
    * reserved — it cannot be attached through `create_scram_user`'s generic
@@ -123,21 +116,6 @@ export declare class ShamirClient {
    * Close the TLS write half cleanly. Idempotent — second call is
    * a no-op.
    */
-  close(): Promise<void>
-}
-
-/** Token-authenticated REST client: `ping` and `execute` only. */
-export declare class ShamirTokenHttpClient {
-  /** Dial the REST endpoint; resolves to a connected client. */
-  static connect(opts: TokenHttpOptions): Promise<ShamirTokenHttpClient>
-  /** Health check. */
-  ping(): Promise<void>
-  /**
-   * Execute a MessagePack-encoded `BatchRequest`; resolves to the
-   * MessagePack `BatchResponse`, or a DB-error marker `Buffer`.
-   */
-  execute(db: string, batch: Buffer): Promise<Buffer>
-  /** Close the connection. Idempotent — second call is a no-op. */
   close(): Promise<void>
 }
 
@@ -285,71 +263,6 @@ export interface ConnectWsBrowserOptions {
   requestTimeoutMs?: number
 }
 
-/** Parameters of `ShamirClient.createApiToken`. */
-export interface CreateApiTokenOptions {
-  /** Token label. */
-  label: string
-  /** Lifetime in seconds; the server default applies when omitted. */
-  ttlSecs?: number
-  /** `"read_only"` or `"read_write"`. */
-  mode?: string
-  /** `"rest"`, `"ws"` or `"both"`. */
-  channels?: string
-  /** Database allowlist; omitted means every accessible database. */
-  databases?: Array<string>
-  /** Mint the token for this user instead of the session user. */
-  forUser?: string
-}
-
-/**
- * Password login over the HTTP listener. Success is the named msgpack of
- * `LoginView`, a DB error is the usual error-marker `Buffer`.
- */
-export declare function login(opts: LoginOptions): Promise<Buffer>
-
-/**
- * Parameters of the `login` function (password login for an API token).
- *
- * A JavaScript string cannot be wiped; only the owned native copy of
- * `password` is zeroized.
- */
-export interface LoginOptions {
-  /** Server host; only its first resolved address is used. */
-  host: string
-  /** Server port. */
-  port: number
-  /** TLS server name; defaults to `host`. */
-  serverName?: string
-  /**
-   * PEM bundle of trusted CAs; defaults to the bundled WebPKI roots.
-   * Not allowed together with `plainLoopback`.
-   */
-  caPem?: string
-  /** Use plain HTTP; the core accepts loopback addresses only. */
-  plainLoopback?: boolean
-  /** Username (raw — server-side normalisation applies). */
-  username: string
-  /**
-   * Plaintext password. Only the native copy is zeroized; the JavaScript
-   * string cannot be wiped.
-   */
-  password: string
-  /** Label of the minted token. */
-  label?: string
-  /** `"read_only"` or `"read_write"`. */
-  mode?: string
-  /** `"rest"`, `"ws"` or `"both"`. */
-  channels?: string
-  /** Database allowlist; omitted means every database. */
-  databases?: Array<string>
-  /** Expected listener id, exactly 16 bytes. */
-  listenerId?: Buffer
-  /** Deadline (ms) for the TCP connect attempt. */
-  connectTimeoutMs?: number
-  /** Deadline (ms) for each request. */
-  requestTimeoutMs?: number
-}
-
 /**
  * Parameters of `ShamirClient.resumeLocal`: ticket resumption over the local
  * IPC transport (Unix socket / Windows named pipe, binding 0x00).
@@ -457,66 +370,3 @@ export interface ResumeWsBrowserOptions {
   requestTimeoutMs?: number
 }
 
-/**
- * Parameters of `ShamirTokenHttpClient.connect`.
- *
- * A JavaScript string cannot be wiped; only the owned native copy of
- * `token` is zeroized.
- */
-export interface TokenHttpOptions {
-  /** Server host; only its first resolved address is used. */
-  host: string
-  /** Server port. */
-  port: number
-  /** TLS server name; defaults to `host`. */
-  serverName?: string
-  /**
-   * PEM bundle of trusted CAs; defaults to the bundled WebPKI roots.
-   * Not allowed together with `plainLoopback`.
-   */
-  caPem?: string
-  /** Use plain HTTP; the core accepts loopback addresses only. */
-  plainLoopback?: boolean
-  /**
-   * `shk1.` API token. Only the native copy is zeroized; the JavaScript
-   * string cannot be wiped.
-   */
-  token: string
-  /** Deadline (ms) for the TCP connect attempt. */
-  connectTimeoutMs?: number
-  /** Deadline (ms) for each request. */
-  requestTimeoutMs?: number
-}
-
-/**
- * Parameters of `ShamirClient.connectTokenWs`.
- *
- * A JavaScript string cannot be wiped; only the owned native copy of
- * `token` is zeroized.
- */
-export interface TokenWsOptions {
-  /** Server host; only its first resolved address is used. */
-  host: string
-  /** Server port. */
-  port: number
-  /** TLS server name; defaults to `host`. */
-  serverName?: string
-  /**
-   * PEM bundle of trusted CAs; defaults to the bundled WebPKI roots.
-   * Not allowed together with `plainLoopback`.
-   */
-  caPem?: string
-  /** Use plain HTTP; the core accepts loopback addresses only. */
-  plainLoopback?: boolean
-  /**
-   * `shk1.` API token. Only the native copy is zeroized; the JavaScript
-   * string cannot be wiped.
-   */
-  token: string
-  /** Deadline (ms) for the TCP connect attempt. */
-  connectTimeoutMs?: number
-  /** Deadline (ms) for the whole WebSocket handshake. */
-  handshakeTimeoutMs?: number
-  /** Deadline (ms) for each request/response round-trip. */
-  requestTimeoutMs?: number
-}

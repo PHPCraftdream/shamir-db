@@ -21,20 +21,12 @@ class NativeClient {
   static async resumeWsBrowser(o) { nativeCalls.push(['resumeWsBrowser', o]); return new NativeClient(); }
   static async resumePlain(o) { nativeCalls.push(['resumePlain', o]); return new NativeClient(); }
   static async resumeLocal(o) { nativeCalls.push(['resumeLocal', o]); return new NativeClient(); }
-  static async connectTokenWs(o) { nativeCalls.push(['connectTokenWs', o]); return new NativeClient(); }
-  authKind() { return 'token'; }
-  async createApiToken(o) { nativeCalls.push(['createApiToken', o]); return response; }
+  authKind() { return 'scram'; }
   async createScramUser() { return response; }
   async repl() { return response; }
   async setReplicator() { return response; }
   async execute(db, bytes) { requestBytes = bytes; return response; }
 }
-
-class NativeTokenHttpClient {
-  static async connect(o) { nativeCalls.push(['httpConnect', o]); return new NativeTokenHttpClient(); }
-  async execute(db, bytes) { requestBytes = bytes; return response; }
-}
-async function nativeLogin(o) { nativeCalls.push(['login', o]); return response; }
 
 const load = Module._load;
 let wrapper;
@@ -42,8 +34,6 @@ try {
   Module._load = function (request, parent, isMain) {
     if (request === '../native/index.js') return {
       ShamirClient: NativeClient,
-      ShamirTokenHttpClient: NativeTokenHttpClient,
-      login: nativeLogin,
     };
     if (request === '@msgpack/msgpack') return {
       ...codec,
@@ -200,11 +190,6 @@ const errorBuf = (code, extra = {}) => {
     Buffer.from([Number(k), members[k]])));
   return Buffer.concat([Buffer.from([0x81, 0x0e, 0x80 + faultKeys.length]), fault]);
 };
-const tokenMap = () => ({
-  token: 'tok', id: new Uint8Array(16).fill(5), owner: 'alice', label: 'l', mode: 'read_only',
-  channels: 'ws', databases: null, created_at_ns: 5, expires_at_ns: 9007199254740993n,
-});
-
 test('new statics return wrapped instances and forward options', async () => {
   const opts = {
     connectWs: { host: 'h', port: 1, serverName: 's', username: 'u', password: SECRET },
@@ -216,7 +201,6 @@ test('new statics return wrapped instances and forward options', async () => {
     resumeWsBrowser: { host: 'h', port: 1, serverName: 's', origin: 'https://app.test', ticket: SECRET_BYTES, trustedPin: PIN },
     resumePlain: { host: '127.0.0.1', port: 1, ticket: SECRET_BYTES, trustedPin: PIN },
     resumeLocal: { addr: '/tmp/s', ticket: SECRET_BYTES, trustedPin: PIN },
-    connectTokenWs: { host: 'h', port: 1, token: SECRET },
   };
   for (const [name, o] of Object.entries(opts)) {
     nativeCalls = [];
@@ -232,9 +216,6 @@ test('validation rejects with TypeError, leaks no secret, skips native', async (
     ['resume', { host: 'h', port: 1, serverName: 's', ticket: Buffer.alloc(0), trustedPin: PIN }],
     ['resume', { host: 'h', port: 1, serverName: 's', ticket: SECRET, trustedPin: PIN }],
     ['resumeWs', { host: 'h', port: 1, serverName: 's', ticket: SECRET_BYTES, trustedPin: SECRET_BYTES }],
-    ['connectTokenWs', { host: 'h', port: 1, token: '' }],
-    ['connectTokenWs', { host: 'h', port: 1, token: 42, caPem: SECRET }],
-    ['connectTokenWs', { host: 'h', port: 1, token: SECRET, caPem: 7 }],
     ['connectPlain', { host: '127.0.0.1', port: 1, username: 'u', password: 5 }],
     ['connectPlain', { host: '127.0.0.1', port: 1, username: 'u', password: SECRET, trustedPin: SECRET_BYTES }],
     ['connectLocal', { addr: 5, username: 'u', password: SECRET }],
@@ -264,8 +245,6 @@ test('validation rejects with TypeError, leaks no secret, skips native', async (
   await assert.rejects(() => wrapper.ShamirClient.resume(
     { host: 'h', port: 1, serverName: 's', ticket: SECRET_BYTES, trustedPin: Buffer.alloc(31) }),
   { message: 'trustedPin must be 32 bytes' });
-  await assert.rejects(() => wrapper.ShamirClient.connectTokenWs({ host: 'h', port: 1, token: '' }),
-    { message: 'token must be a non-empty string' });
   await assert.rejects(() => wrapper.ShamirClient.connectWsBrowser(
     { host: 'h', port: 1, serverName: 's', username: 'u', password: SECRET }),
   { message: 'origin must be a string' });
@@ -280,79 +259,11 @@ test('validation rejects with TypeError, leaks no secret, skips native', async (
   { message: 'ticket must be a non-empty Buffer' });
 });
 
-test('createApiToken maps the success map and throws typed errors', async () => {
-  const client = await wrapper.ShamirClient.connectTokenWs({ host: 'h', port: 1, token: 't' });
-  response = Buffer.from(
-    encode({ ...tokenMap(), id: 'abcdefghijklmnopqrstuv' }, { useBigInt64: true }),
-  );
-  const created = await client.createApiToken({ label: 'l' });
-  assert.equal(created.token, 'tok');
-  assert.equal(created.owner, 'alice');
-  assert.equal(created.mode, 'read_only');
-  assert.equal(created.channels, 'ws');
-  assert.equal(created.databases, null);
-  assert.equal(created.createdAtNs, 5n);
-  assert.equal(created.expiresAtNs, 9007199254740993n);
-  assert.equal(created.id, 'abcdefghijklmnopqrstuv');
-  response = errorBuf(3);
-  await assert.rejects(() => client.createApiToken({ label: 'l' }), error =>
-    error instanceof wrapper.ShamirDbError && error.code === 'access_denied');
-  nativeCalls = [];
-  await assert.rejects(() => client.createApiToken({ label: 'l', mode: 'admin' }), TypeError);
-  await assert.rejects(() => client.createApiToken({ label: '' }), TypeError);
-  assert.equal(nativeCalls.length, 0);
-});
-
-test('login maps the success map and validates input', async () => {
-  response = Buffer.from(encode(tokenMap(), { useBigInt64: true }));
-  nativeCalls = [];
-  const o = { host: 'h', port: 1, username: 'u', password: SECRET, mode: 'read_only', channels: 'both' };
-  const result = await wrapper.login(o);
-  assert.strictEqual(nativeCalls[0][1], o);
-  assert.equal(result.token, 'tok');
-  assert.ok(Buffer.isBuffer(result.id));
-  assert.equal(result.id.length, 16);
-  assert.equal(result.databases, null);
-  assert.equal(result.createdAtNs, 5n);
-  assert.equal(result.expiresAtNs, 9007199254740993n);
-  response = errorBuf(3);
-  await assert.rejects(() => wrapper.login(o), error =>
-    error instanceof wrapper.ShamirDbError && error.code === 'access_denied');
-  nativeCalls = [];
-  const bad = [{ mode: 'admin' }, { channels: 'all' }, { listenerId: Buffer.alloc(15) },
-    { databases: 'x' }, { password: 1 }];
-  for (const extra of bad) {
-    await assert.rejects(() => wrapper.login({ ...o, ...extra }), error =>
-      error instanceof TypeError && !error.message.includes(SECRET));
-  }
-  await assert.rejects(() => wrapper.login({ ...o, mode: 'admin' }),
-    { message: 'mode must be read_only or read_write' });
-  assert.equal(nativeCalls.length, 0);
-});
-
-test('ShamirTokenHttpClient rewraps, encodes and decodes like ShamirClient', async () => {
-  nativeCalls = [];
-  await assert.rejects(() => wrapper.ShamirTokenHttpClient.connect({ host: 'h', port: 1, token: '' }), TypeError);
-  assert.equal(nativeCalls.length, 0);
-  const client = await wrapper.ShamirTokenHttpClient.connect({ host: 'h', port: 1, token: SECRET });
-  assert.ok(client instanceof wrapper.ShamirTokenHttpClient);
-  response = Buffer.from(encode({ result: 3 }));
-  assert.deepEqual(await client.execute('db', { n: 4294967296 }), { result: 3 });
-  assert.equal(codec.decode(requestBytes, { useBigInt64: true }).n, 4294967296n);
-  response = Buffer.from(encode({ 14: { 0: 6 } }));
-  await assert.rejects(() => client.execute('db', {}), error =>
-    error instanceof wrapper.ShamirDbError && error.code === 'validation');
-});
-
 test('authKind passes through', async () => {
-  assert.equal(new wrapper.ShamirClient().authKind(), 'token');
+  assert.equal(new wrapper.ShamirClient().authKind(), 'scram');
 });
 
 test('exports are the wrapped classes and functions', () => {
   assert.ok(wrapper.ShamirClient.prototype instanceof NativeClient);
   assert.notEqual(wrapper.ShamirClient, NativeClient);
-  assert.ok(wrapper.ShamirTokenHttpClient.prototype instanceof NativeTokenHttpClient);
-  assert.notEqual(wrapper.ShamirTokenHttpClient, NativeTokenHttpClient);
-  assert.notEqual(wrapper.login, nativeLogin);
-  assert.equal(typeof wrapper.login, 'function');
 });

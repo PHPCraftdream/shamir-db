@@ -19,7 +19,7 @@ use shamir_connect::common::types::{BindingMode, ProtocolVersion};
 use shamir_connect::common::username::NormalizedUsername;
 
 use crate::client::handshake::{
-    read_binding, resume_wire_exchange, resume_wire_exchange_unbound, run_scram, ScramRequest,
+    resume_wire_exchange, resume_wire_exchange_unbound, run_scram, ScramRequest,
 };
 use crate::client::session::client::{Client, SessionMeta};
 use crate::client::session::entry::resume_security::ProtectedResumeBuffer;
@@ -28,11 +28,8 @@ use crate::client::session::options::{
     BodyCodecLocalResumeOptions, BodyCodecResumeOptions, BrowserResumeOptions, BrowserWsOptions,
     ConnectOptions, ResumeLocalOptions, ResumeOptions, SecureResumeOptions,
 };
-use crate::client::session::token::{AuthKind, TokenWsOptions};
-use crate::client::transport::token::dial_token_ws;
 use crate::client::transport::{
-    dial_ipc, dial_tcp_plain, dial_ws_browser, dial_ws_native, Dialed, LifecycleHooks, WriteSink,
-    WsByteStream,
+    dial_ipc, dial_tcp_plain, dial_ws_browser, dial_ws_native, Dialed, LifecycleHooks,
 };
 use crate::error::ClientError;
 
@@ -175,10 +172,9 @@ impl Client {
                 request_timeout: None,
                 rotation_in_progress: None,
                 kdf_upgrade_required: false,
-                // FK1-D §4: a resumed/token session does NOT redeliver
+                // FK1-D §4: a resumed session does NOT redeliver
                 // dictionaries; only a fresh authorization does.
                 dictionaries: Vec::new(),
-                auth: AuthKind::Scram,
             },
             LifecycleHooks::default(),
         ))
@@ -274,10 +270,9 @@ impl Client {
                 request_timeout: None,
                 rotation_in_progress: None,
                 kdf_upgrade_required: false,
-                // FK1-D §4: a resumed/token session does NOT redeliver
+                // FK1-D §4: a resumed session does NOT redeliver
                 // dictionaries; only a fresh authorization does.
                 dictionaries: Vec::new(),
-                auth: AuthKind::Scram,
             },
             LifecycleHooks::default(),
         );
@@ -320,10 +315,9 @@ impl Client {
                 request_timeout: None,
                 rotation_in_progress: None,
                 kdf_upgrade_required: false,
-                // FK1-D §4: a resumed/token session does NOT redeliver
+                // FK1-D §4: a resumed session does NOT redeliver
                 // dictionaries; only a fresh authorization does.
                 dictionaries: Vec::new(),
-                auth: AuthKind::Scram,
             },
             LifecycleHooks::default(),
         ))
@@ -360,10 +354,9 @@ impl Client {
                 request_timeout: None,
                 rotation_in_progress: None,
                 kdf_upgrade_required: false,
-                // FK1-D §4: a resumed/token session does NOT redeliver
+                // FK1-D §4: a resumed session does NOT redeliver
                 // dictionaries; only a fresh authorization does.
                 dictionaries: Vec::new(),
-                auth: AuthKind::Scram,
             },
             LifecycleHooks::default(),
         ))
@@ -417,70 +410,3 @@ impl Client {
         Ok(client)
     }
 
-    /// Open a session with an API token over the native token WebSocket
-    /// (`GET /shamir/v1/ws` on a `kind: http` listener, binding mode none).
-    /// TLS uses WebPKI trust of the endpoint (no Ed25519 pin). The data plane
-    /// is identical to [`Client::connect`]; admin operations
-    /// (`create_api_token`, ..., `repl`) are refused locally with
-    /// `Db { code: "token_request_denied" }`. Server closes arrive as
-    /// `ClientError::ConnectionClosed(CloseCause::PeerClosed { code, .. })`
-    /// (4011 revoked, 4012 expired, ...).
-    pub async fn connect_token_ws(opts: TokenWsOptions) -> Result<Self, ClientError> {
-        let _ = default_provider().install_default();
-        // The codec field is private to `client::session::token`; it is read
-        // via the `pub(in crate::client::session)` accessor on `TokenWsOptions` before
-        // the public fields are destructured.
-        let body_codec = opts.body_codec();
-        let TokenWsOptions {
-            endpoint,
-            token,
-            connect_timeout,
-            handshake_timeout,
-            request_timeout,
-            ..
-        } = opts;
-        let authorization = token.authorization_header();
-        drop(token);
-        let authorization = authorization?;
-        let phase = Arc::new(AtomicU8::new(PHASE_TCP));
-        let fut = async {
-            let mut ws = dial_token_ws(
-                &endpoint,
-                authorization,
-                connect_timeout,
-                Some(phase.as_ref()),
-            )
-            .await?;
-            let binding = read_binding(&mut ws).await?;
-            Ok::<_, ClientError>((binding, tokio::io::split(WsByteStream::raw(ws))))
-        };
-        let (binding, (read, write)) = bound_handshake(handshake_timeout, &phase, fut).await?;
-
-        let mut client = Self::assemble(
-            read,
-            WriteSink::TokenWs(write),
-            SessionMeta {
-                session_id: binding.sid,
-                pinned_hash: [0u8; 32],
-                expires_at_ns: binding.expires_at_ns,
-                resumption_ticket: None,
-                resumption_expires_at_ns: None,
-                server_query_version: 0,
-                request_timeout,
-                rotation_in_progress: None,
-                kdf_upgrade_required: false,
-                // FK1-D §4: token sessions never carry dictionaries.
-                dictionaries: Vec::new(),
-                auth: AuthKind::Token,
-            },
-            LifecycleHooks::default(),
-        );
-        // wire-dict-3: carry the caller's codec selection onto the session
-        // (same additive post-assemble pattern as `connect_with_body_codec`).
-        // Everything else — dial, binding read, timeout semantics — is
-        // unchanged, and the session keeps the shared request encoder and
-        // sniffing reply decoder in `roundtrip`.
-        client.body_codec = body_codec;
-        Ok(client)
-    }
-}

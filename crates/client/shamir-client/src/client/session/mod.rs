@@ -6,7 +6,6 @@ pub(in crate::client) mod entry;
 mod entry_ws;
 pub(crate) mod mux;
 mod options;
-pub mod token;
 
 pub use client::Client;
 pub use options::{
@@ -14,4 +13,3 @@ pub use options::{
     BodyCodecOptions, BodyCodecResumeOptions, BrowserResumeOptions, BrowserWsOptions,
     ConnectLocalOptions, ConnectOptions, ResumeLocalOptions, ResumeOptions, SecureResumeOptions,
 };
-pub use token::{ApiToken, AuthKind, TokenHttpClient, TokenHttpOptions, TokenWsOptions};

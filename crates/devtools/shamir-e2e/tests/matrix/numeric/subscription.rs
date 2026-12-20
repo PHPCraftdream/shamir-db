@@ -170,7 +170,7 @@ async fn raw_numeric_subscribe_mutation_ready_and_unsubscribe_bytes_pinned() {
         );
         let (payload, live) = next_push(&mut raw, &mut stash, sub).expect("live push");
         // Per-subscription counter: snapshot Event s=0, Ready s=1, so the
-        // first live mutation Event carries s=2 (same as the token WS leg);
+        // first live mutation Event carries s=2;
         // its commit version is 2: the seed row was the first commit (1).
         assert_event_frame(&payload, &live, 2, marker_id, "live-row", 2);
         raw.send_request(2, NAMED_PING).expect("send named request");
@@ -246,7 +246,7 @@ async fn raw_numeric_subscribe_mutation_ready_and_unsubscribe_bytes_pinned() {
 /// grant before projecting the public value slot as a named map. The handle
 /// sees snapshot Event BEFORE Ready, then the mutation Event, then the
 /// terminal Closed frame; a lookalike alias stays ordinary data. Byte-level
-/// proofs live in the raw leg above and in the token WS leg.
+/// proofs live in the raw leg above.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn numeric_public_client_subscription_lifecycle_and_lookalike_alias() {
     let guard = FlakeGuard::new("numeric public client subscription leg");

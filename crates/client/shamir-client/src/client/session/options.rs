@@ -5,7 +5,7 @@ use std::net::{IpAddr, SocketAddr};
 
 use zeroize::Zeroizing;
 
-use crate::client::transport::token::TokenTrust;
+use crate::client::transport::WssTrust;
 use crate::error::ClientError;
 
 /// Re-exported so callers of [`ConnectOptions::with_body_codec`] can name
@@ -301,7 +301,7 @@ pub struct BrowserWsOptions {
     /// the header is omitted entirely (and is refused by the listener).
     pub origin: String,
     /// Which certificate authorities the TLS connection trusts.
-    pub trust: TokenTrust,
+    pub trust: WssTrust,
     /// Request body codec for every request of this session (wire-dict-3;
     /// Numeric is the default; callers may opt in via
     /// [`BrowserWsOptions::with_body_codec`]). Visible only to the session
@@ -311,7 +311,7 @@ pub struct BrowserWsOptions {
 }
 
 impl BrowserWsOptions {
-    pub fn new(inner: ConnectOptions, origin: impl Into<String>, trust: TokenTrust) -> Self {
+    pub fn new(inner: ConnectOptions, origin: impl Into<String>, trust: WssTrust) -> Self {
         Self {
             inner,
             origin: origin.into(),
@@ -332,7 +332,7 @@ impl BrowserWsOptions {
         self
     }
 
-    pub fn with_trust(mut self, trust: TokenTrust) -> Self {
+    pub fn with_trust(mut self, trust: WssTrust) -> Self {
         self.trust = trust;
         self
     }
@@ -366,7 +366,7 @@ pub struct BrowserResumeOptions {
     /// `Origin` header value sent on the WebSocket upgrade (empty = omitted).
     pub origin: String,
     /// Which certificate authorities the TLS connection trusts.
-    pub trust: TokenTrust,
+    pub trust: WssTrust,
     /// Request body codec for every request of the resumed session
     /// (wire-dict-3; Numeric is the default; callers may opt in via
     /// [`BrowserResumeOptions::with_body_codec`]). Visible only to the
@@ -377,7 +377,7 @@ pub struct BrowserResumeOptions {
 }
 
 impl BrowserResumeOptions {
-    pub fn new(inner: ResumeOptions, origin: impl Into<String>, trust: TokenTrust) -> Self {
+    pub fn new(inner: ResumeOptions, origin: impl Into<String>, trust: WssTrust) -> Self {
         Self {
             inner,
             origin: origin.into(),
@@ -398,7 +398,7 @@ impl BrowserResumeOptions {
         self
     }
 
-    pub fn with_trust(mut self, trust: TokenTrust) -> Self {
+    pub fn with_trust(mut self, trust: WssTrust) -> Self {
         self.trust = trust;
         self
     }
