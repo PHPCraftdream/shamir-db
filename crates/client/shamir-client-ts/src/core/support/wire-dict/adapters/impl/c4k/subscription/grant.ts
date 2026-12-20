@@ -56,7 +56,7 @@ function readU64Field(reader: StrictReader, what: string): bigint {
 }
 
 /** One flat numeric `WireFault` (`wire/scalars/wire_fault.rs`): the code
- * (0..=26) plus optional context members; ids 1 and nested member-10
+ * (0..=33) plus optional context members; ids 1 and nested member-10
  * faults inside `faults` are forbidden. */
 export interface GrantWireFault {
   readonly code: number;
@@ -71,7 +71,7 @@ export interface GrantWireFault {
   readonly faults?: GrantWireFault[];
 }
 
-const MAX_WIRE_FAULT_CODE = 26;
+const MAX_WIRE_FAULT_CODE = 33;
 const MAX_FAULT_DEPTH = 1;
 
 /** Decode one numeric `WireFault` map (`0 code`, `2 repo`, `3 path`,
@@ -128,7 +128,7 @@ export function readWireFault(reader: StrictReader, depth: number): GrantWireFau
 export function writeWireFault(writer: WireWriter, fault: GrantWireFault, depth: number): void {
   if (typeof fault !== 'object' || fault === null || typeof fault.code !== 'number'
     || !Number.isInteger(fault.code) || fault.code < 0 || fault.code > MAX_WIRE_FAULT_CODE) {
-    throw new TypeError('GrantWireFault requires a numeric code 0..=26');
+    throw new TypeError('GrantWireFault requires a numeric code 0..=33');
   }
   const members: { id: number; write: () => void }[] = [];
   members.push({ id: 0, write: () => writer.writeUnsigned(BigInt(fault.code)) });

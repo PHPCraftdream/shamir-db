@@ -69,7 +69,11 @@ describe('visibility wire adoption', () => {
   });
 
   // Numeric WireFault codes: tx_conflict = 15, wal_requires_reopen = 17.
-  it.each([[15, 'tx_conflict'], [17, 'wal_requires_reopen']] as const)('preserves abort classification %s', async (faultCode, reason) => {
+  // Visibility/as-of codes 27..=33 fold to their stable labels too.
+  it.each([[15, 'tx_conflict'], [17, 'wal_requires_reopen'], [27, 'as_of_future_version'],
+    [28, 'as_of_reopen_required'], [29, 'visibility_future_version'],
+    [30, 'visibility_wait_invalid'], [31, 'write_committed_visibility_pending'],
+    [32, 'resync_required'], [33, 'as_of_visibility_timeout']] as const)('preserves abort classification %s', async (faultCode, reason) => {
     const f = await fixture();
     try {
       const result = f.client.db('db').tx(async () => 1);
@@ -124,8 +128,8 @@ describe('visibility wire adoption', () => {
       const result = f.client.waitForVisibility('db', 'main', 1n, { mode: 'bounded', timeout_ms: 0 });
       const rejected = expect(result).rejects.toBeInstanceOf(VisibilityError);
       await f.nextRequest();
-      f.respondNumeric({ kind: code === 'as_of_visibility_timeout' ? code : 'error', code, message: 'detail',
-        ...(code === 'as_of_visibility_timeout' ? { requested: 9007199254740993n, visible_through: 1, blocking_version: 2 } : {}) });
+      f.respondNumeric({ kind: code === 'as_of_visibility_timeout' ? code : 'error', code,
+        ...(code === 'as_of_visibility_timeout' ? { message: 'detail', requested: 9007199254740993n, visible_through: 1, blocking_version: 2 } : {}) });
       await rejected;
       const error = await result.catch((e: unknown) => e);
       expect(error).toMatchObject({ code, retryable: false });
@@ -139,7 +143,7 @@ describe('visibility wire adoption', () => {
       const result = f.client.waitForVisibility('db', 'main', 1n, { mode: 'bounded', timeout_ms: 0 });
       const rejected = expect(result).rejects.toBeInstanceOf(VisibilityError);
       await f.nextRequest();
-      f.respondNumeric({ kind: 'error', code: 'resync_required', message: 'detail' });
+      f.respondNumeric({ kind: 'error', code: 'resync_required' });
       await rejected;
       const error = await result.catch((e: unknown) => e);
       expect(error).toMatchObject({ code: 'resync_required', retryable: false });
