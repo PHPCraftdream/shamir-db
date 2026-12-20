@@ -421,8 +421,6 @@ async fn patch_bound_in(db: &ShamirDb, name: &str, refs: &[&str]) {
             .map(|reference| QueryValue::Str((*reference).to_string()))
             .collect(),
     );
-    let mut patch = shamir_types::types::common::new_map();
-    patch.insert("bound_in".to_string(), list);
     let interner = table
         .interner_for_test()
         .get()
@@ -434,9 +432,7 @@ async fn patch_bound_in(db: &ShamirDb, name: &str, refs: &[&str]) {
         dict.touch(key, FieldId::new(id).expect("nonzero"))
             .expect("touch");
     }
-    let patch_doc = write::doc()
-        .set("bound_in", QueryValue::Map(patch))
-        .expect("literal field");
+    let patch_doc = write::doc().set("bound_in", list).expect("literal field");
     let op = shamir_query_builder::write::update(VALIDATORS_TABLE)
         .where_(shamir_query_builder::filter::eq(&dict, "name", name).expect("fixture eq"))
         .set(patch_doc)

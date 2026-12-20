@@ -369,12 +369,15 @@ async fn resync_marking_keeps_bound_destinations_blocked_without_profile() {
         panic!("the typed reply is the status envelope, got {dto:?}")
     };
     assert_eq!(envelope.subscriptions.len(), 1);
-    let SeedStatusRow::Repository(row) = &envelope.subscriptions[0] else {
+    let SeedStatusRow::Catalogue(row) = &envelope.subscriptions[0] else {
         panic!(
-            "expected an enriched repository row, got {:?}",
+            "the deleted profile resolves no stream, so the status row is the catalogue fallback, got {:?}",
             envelope.subscriptions[0]
         )
     };
-    assert_eq!(row.name, "sub_a");
-    assert_eq!(row.subscription_state, "resync_required");
+    assert_eq!(row.get("name").and_then(|v| v.as_str()), Some("sub_a"));
+    assert_eq!(
+        row.get("state").and_then(|v| v.as_str()),
+        Some("resync_required")
+    );
 }

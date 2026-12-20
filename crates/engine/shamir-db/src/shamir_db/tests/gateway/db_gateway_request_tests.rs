@@ -16,6 +16,7 @@ use crate::engine::query::{Filter, FilterValue};
 use crate::engine::repo::repo_types::BoxRepoFactory;
 use crate::engine::repo::RepoConfig;
 use crate::engine::table::TableConfig;
+use crate::shamir_db::dict_scope;
 use crate::types::common::new_map;
 use crate::types::value::QueryValue;
 use crate::ShamirDb;
@@ -356,8 +357,10 @@ async fn facade_executes_numeric_guest_batch_and_decodes_response() {
     let (shamir, gateway) = seeded_facade().await;
 
     // Seed one record THROUGH the query builder, under the same fixed actor
-    // the gateway will later run with.
-    let dict = fixture_dict();
+    // the gateway will later run with; register the read's field in the live
+    // repo dictionary first and lower through that same repo resolver.
+    let repo_scope = dict_scope::field_scope(&shamir, "testdb", "main", &["id"]).await;
+    let dict = Rc::clone(&repo_scope.resolver);
     let mut seed_batch = shamir_query_builder::batch::Batch::new();
     seed_batch.id(0);
     seed_batch.scopes([gateway.scope_for("main").await.expect("scope resolves")]);
@@ -410,8 +413,7 @@ async fn facade_executes_numeric_guest_batch_and_decodes_response() {
     assert_eq!(result.records.len(), 1);
     // Numeric read rows are ID-keyed Full maps; lower the row through the
     // fixture dictionary (raw as_value() yields Null on Full rows).
-    let dict = fixture_dict();
-    let record = crate::shamir_db::dict_scope::served_row(&result.records[0], &*dict, &["id"]);
+    let record = dict_scope::served_row(&result.records[0], &*dict, &["id"]);
     assert_eq!(record, seed_doc(), "seeded record comes back unchanged");
     assert_eq!(
         decoded.execution_plan,

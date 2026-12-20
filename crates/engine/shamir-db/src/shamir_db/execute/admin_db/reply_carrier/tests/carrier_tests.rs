@@ -107,18 +107,21 @@ fn newly_typed_families_classify_to_their_own_ids() {
         ),
         (
             ddl::chmod(ddl::res::table("db", "main", "t"), 0o750)
+                .hmac("test-hmac")
                 .build()
                 .expect("build chmod"),
             ReplyTypeId::AccessTree,
         ),
         (
             ddl::chown(ddl::res::table("db", "main", "t"), 7)
+                .hmac("test-hmac")
                 .build()
                 .expect("build chown"),
             ReplyTypeId::AccessTree,
         ),
         (
             ddl::chgrp(ddl::res::table("db", "main", "t"), Some(3))
+                .hmac("test-hmac")
                 .build()
                 .expect("build chgrp"),
             ReplyTypeId::AccessTree,
@@ -228,12 +231,15 @@ fn no_classification_yields_a_reserved_id() {
         ddl::list_all_validators(),
         ddl::list_function_folders().build(),
         ddl::chmod(ddl::res::table("db", "main", "t"), 0o750)
+            .hmac("test-hmac")
             .build()
             .expect("build chmod"),
         ddl::chown(ddl::res::table("db", "main", "t"), 7)
+            .hmac("test-hmac")
             .build()
             .expect("build chown"),
         ddl::chgrp(ddl::res::table("db", "main", "t"), Some(3))
+            .hmac("test-hmac")
             .build()
             .expect("build chgrp"),
         ddl::start_backup("/backups".to_string()),

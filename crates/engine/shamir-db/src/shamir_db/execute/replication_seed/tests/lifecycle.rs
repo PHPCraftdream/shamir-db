@@ -860,8 +860,10 @@ async fn numeric_rows_equal_the_named_rows_reader_decode() {
         upstream_bookmark: Some(10),
         next_pull_version: Some(11),
         local_consistent_version: Some(1),
-        certified_gap_first: None,
-        certified_gap_through: None,
+        // `SeedImageWriter::finish` records the recovery gap (1, 1) and the
+        // clean horizon, so the persisted certified gap is (1, 1).
+        certified_gap_first: Some(1),
+        certified_gap_through: Some(1),
         artifact_digest: Some(expected_receipt.artifact_digest.clone()),
         source_db: Some(expected_receipt.source_db.clone()),
         source_repo: Some(expected_receipt.source_repo.clone()),

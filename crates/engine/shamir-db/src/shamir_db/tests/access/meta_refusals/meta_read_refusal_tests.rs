@@ -352,5 +352,9 @@ async fn list_validators_owner_sees_seeded_binding() {
     };
     assert_eq!(table, TABLE);
     assert_eq!(validators.len(), 1, "the seeded binding is listed");
-    assert_eq!(validators[0].validator_id, "oracle_validator");
+    let expected_id = db
+        .validator_id("oracle_validator")
+        .expect("seeded validator must be registered")
+        .to_string();
+    assert_eq!(validators[0].validator_id, expected_id);
 }

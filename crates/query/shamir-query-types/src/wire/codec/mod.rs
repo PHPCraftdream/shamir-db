@@ -3,7 +3,10 @@ pub mod external_enum;
 pub mod field_count;
 pub mod indexed_keys;
 pub mod strict_ids;
-pub use entry::{is_wire_mode, wire_decode, wire_encode, with_named_mode};
+pub use entry::{
+    is_network_admission, is_wire_mode, local_decode, local_encode, wire_decode, wire_encode,
+    with_named_mode,
+};
 pub use external_enum::external_enum;
 pub use field_count::{indexed_struct_field_count, serialize_indexed_struct};
 pub(crate) use indexed_keys::serialize_indexed;
