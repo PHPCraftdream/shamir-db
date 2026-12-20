@@ -10,9 +10,8 @@
 
 **Рукопожатия**
 - **Сессия** — SCRAM + Argon2id, подпись сервера Ed25519, привязка к TLS. Быстрый вариант: **resume** по билету, без пароля.
-API-токены (`shk1.<id>.<secret>`) и HTTP-вход по паролю удалены: остаётся только сессия.
 
-**Транспорты:** TCP+TLS, TCP без TLS (только loopback), WebSocket (native и браузерный профиль), локальный IPC (Unix socket на Linux/macOS, Named Pipe на Windows). `kind: http` удалён; database REST data routes — pending task #2307. QUIC и mTLS в коде отсутствуют.
+**Транспорты:** TCP+TLS, TCP без TLS (только loopback), WebSocket (native и браузерный профиль), локальный IPC (Unix socket на Linux/macOS, Named Pipe на Windows). Database REST data routes удалены. QUIC и mTLS в коде отсутствуют.
 
 ## Что поддерживает сервер
 
@@ -26,7 +25,7 @@ API-токены (`shk1.<id>.<secret>`) и HTTP-вход по паролю уд�
 
 Профиль принадлежит слушателю: клиент обязан прислать `binding_mode` своего слушателя.
 
-**Вне протокола намеренно:** сессия по HTTP (SCRAM — дуплексный обмен, привязанный к соединению); database REST data routes — pending task #2307. QUIC и mTLS не реализованы.
+**Вне протокола намеренно:** сессия по HTTP (SCRAM — дуплексный обмен, привязанный к соединению); database REST data routes удалены. QUIC и mTLS не реализованы.
 
 ## Что умеют клиенты
 
@@ -55,4 +54,4 @@ API-токены (`shk1.<id>.<secret>`) и HTTP-вход по паролю уд�
 
 ## REST
 
-Database REST data routes удалены вместе с bearer-периметром; их возврат — pending task #2307. Интерактивные транзакции, курсоры и подписки идут только через сессионный WebSocket/TCP/IPC.
+Database REST data routes удалены. Интерактивные транзакции, курсоры и подписки идут только через сессионный WebSocket/TCP/IPC.

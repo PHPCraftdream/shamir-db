@@ -1056,6 +1056,6 @@ v1 transcript vectors are not an active handshake compatibility path.
 - **IMPLEMENTATION_GUIDE.md** — operational details (storage, observability, audit log, log redaction, dependencies, recovery runbooks, admin command schemas)
 - **SESSION_RESUMPTION.md** — fast reconnect через ticket
 - **TRANSPORT_TCP.md, TRANSPORT_WS.md** — конкретные transport bindings
-- **ADMIN_UI_HOSTING.md** — static admin UI delivery (sessions only; REST data routes removed pending task #2307)
+- **ADMIN_UI_HOSTING.md** — static admin UI delivery (sessions only)
 - **CLIENT_BROWSER.md** — browser SDK guidelines
 - **../roadmap/ROADMAP.md** — v1.1+ planned features

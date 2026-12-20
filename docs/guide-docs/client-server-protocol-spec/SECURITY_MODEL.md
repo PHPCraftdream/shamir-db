@@ -188,7 +188,7 @@ Resumption tickets из browser path **не могут upgrade** в native sessi
 
 4.14. **Clock dependency.** Auth flow зависит от server clock (timestamps в tickets, expires_at, tickets_invalid_before_ns). Server MUST использовать synchronized clock (NTP/PTP). При clock jumps > 5s — recommended manual `revokeAllTickets`. Audit event `clock_anomaly_detected` если abs(now - last_observed) > 5s.
 
-4.15. **Session-only authentication.** API tokens (`shk1.<id>.<secret>`) and the HTTP password-to-token login are removed; obsolete token configuration is rejected and old persisted `api_tokens` / `server_meta.token_key` data is ignored. Only sessions remain: SCRAM-PIN v2 over native TCP (plain/TLS-exporter), native WSS, local IPC and the browser WSS session endpoint `/shamir/v1/browser`. Database REST data routes are removed pending task #2307; no bearer REST or bearer WebSocket endpoint exists.
+4.15. **Session-only authentication.** Only sessions exist: SCRAM-PIN v2 over native TCP (plain/TLS-exporter), native WSS, local IPC and the browser WSS session endpoint `/shamir/v1/browser`. No bearer REST or bearer WebSocket endpoint exists.
 
 ---
 
@@ -213,5 +213,4 @@ Resumption tickets из browser path **не могут upgrade** в native sessi
 - **AUTH_PROTOCOL.md** — нормативный протокол
 - **IMPLEMENTATION_GUIDE.md** — operational details + audit chain HMAC
 - **SESSION_RESUMPTION.md** — ticket protocol
-- API tokens and HTTP password login are removed; database REST data routes are pending task #2307
 - **../roadmap/ROADMAP.md** — v1.1+ roadmap
