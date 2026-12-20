@@ -679,13 +679,17 @@ async fn status_multi_stream_emits_one_row_per_resolving_stream() {
             ("artifact_digest", &row.artifact_digest),
             ("source_db", &row.source_db),
             ("source_repo", &row.source_repo),
-            ("source_lineage_id", &row.source_lineage_id),
-            ("source_history_epoch", &row.source_history_epoch),
-            ("seed_source_version", &row.seed_source_version),
-            ("local_baseline_version", &row.local_baseline_version),
             ("schema_digest", &row.schema_digest),
         ] {
             assert_eq!(value.as_ref(), None, "{label} present nil");
+        }
+        assert_eq!(row.source_lineage_id, None, "source_lineage_id present nil");
+        for (label, value) in [
+            ("source_history_epoch", row.source_history_epoch),
+            ("seed_source_version", row.seed_source_version),
+            ("local_baseline_version", row.local_baseline_version),
+        ] {
+            assert_eq!(value, None, "{label} present nil");
         }
     }
 }
