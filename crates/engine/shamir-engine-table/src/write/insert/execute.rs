@@ -267,26 +267,26 @@ impl TableManager {
         // ids do not change names).
         let name_cache: RefCell<FxHashMap<u64, Option<std::sync::Arc<str>>>> =
             RefCell::new(FxHashMap::default());
-        // Resolve inline executable operands (FK1 §9 templates) before the
-        // preflight so the table layer only validates and stages literal
-        // id-keyed rows. Literal rows keep their original bytes verbatim.
+        // Resolve the inline executable operands (FK1 §9 templates) this layer
+        // can evaluate against the row's literal sibling fields — the
+        // `$fn($ref)` templates the batch layer deliberately passes through. A
+        // row carrying an executable this layer does not evaluate (an unbound
+        // `$param`, `$expr`, a `$ref` miss, …) stays untouched, so the literal
+        // guard below refuses the whole op with the typed error naming the
+        // field id. Literal rows keep their original bytes verbatim.
         let mut resolved_rows: Vec<Option<Bytes>> = Vec::with_capacity(op.records_idmsgpack.len());
-        for (record_index, buf) in op.records_idmsgpack.iter().enumerate() {
+        for buf in &op.records_idmsgpack {
             let resolved = match shamir_query_types::wire::codec::wire_decode::<
                 shamir_query_types::write::DVal,
             >(buf.as_ref())
             {
                 Ok(dval) if crate::write::write_helpers::dval_has_executable(&dval) => {
-                    let resolved =
-                        crate::write::write_helpers::resolve_computed_dval(&dval, interner)
-                            .map_err(|e| {
-                                DbError::Validation(format!(
-                                    "execute_insert_tx (id-keyed): record {record_index}: {e}"
-                                ))
-                            })?;
-                    let encoded = shamir_query_types::wire::codec::wire_encode(&resolved)
-                        .map_err(|e| DbError::Codec(e.to_string()))?;
-                    Some(Bytes::from(encoded))
+                    crate::write::write_helpers::resolve_computed_dval(&dval, interner)
+                        .ok()
+                        .and_then(|resolved| {
+                            shamir_query_types::wire::codec::wire_encode(&resolved).ok()
+                        })
+                        .map(Bytes::from)
                 }
                 _ => None,
             };

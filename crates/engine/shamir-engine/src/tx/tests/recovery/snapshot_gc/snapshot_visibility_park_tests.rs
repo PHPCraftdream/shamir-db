@@ -8,7 +8,8 @@ use tokio::task::JoinHandle;
 use shamir_query_builder::dict::FieldResolver;
 use shamir_query_builder::write::field_dictionary::LocalFieldDictionary;
 use shamir_query_builder::{select, Query};
-use shamir_query_types::read::FieldId;
+use shamir_query_types::read::{FieldId, OutputSlot, QueryRecord};
+use shamir_query_types::write::DVal;
 use shamir_storage::error::{DbError, DbResult};
 use shamir_tx::{IsolationLevel, TxContext};
 use shamir_types::core::interner::TouchInd;
@@ -69,6 +70,18 @@ async fn read(table: &TableManager, query: &ReadQuery, tx: &TxContext) -> DbResu
     let refs = new_map();
     let ctx = FilterContext::new(interner, &refs);
     table.read_tx(query, &ctx, Some(tx)).await
+}
+
+/// Read the signed integer at output slot `slot` from the single slot-keyed
+/// projection row.
+fn slot_i64(result: &QueryResult, slot: u64) -> Option<i64> {
+    match result.records.first()? {
+        QueryRecord::Projection(values, _) => match values.get(&OutputSlot(slot)) {
+            Some(DVal::Int(v)) => Some(*v),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -175,7 +188,7 @@ async fn parked_snapshot_reads_and_own_commit() {
     assert_eq!(scan_d.records[0].get_value_i64("score"), Some(10));
     let count_d = count_d.unwrap();
     assert_eq!(count_d.records.len(), 1);
-    assert_eq!(count_d.records[0].get_value_i64("count"), Some(1));
+    assert_eq!(slot_i64(&count_d, 0), Some(1));
 
     let point_before = point_before.unwrap();
     let scan_before = scan_before.unwrap();
@@ -186,7 +199,7 @@ async fn parked_snapshot_reads_and_own_commit() {
     assert_eq!(point_before, None);
     assert!(scan_before.records.is_empty());
     assert_eq!(count_before.records.len(), 1);
-    assert_eq!(count_before.records[0].get_value_i64("count"), Some(0));
+    assert_eq!(slot_i64(&count_before, 0), Some(0));
     assert_eq!(
         (point_after, scan_after.records, count_after.records),
         (point_before, scan_before.records, count_before.records),

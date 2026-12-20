@@ -681,17 +681,35 @@ impl TableManager {
         // do not also count matched here (same rows, would double-count).
         let records_returned = result_qv.len() as u64;
 
-        let result: Vec<QueryRecord> = {
-            let ids: Vec<RecordId> = matched.iter().map(|(id, _)| *id).collect();
-            crate::read::numeric_row::records_from_qvs(
-                result_qv,
-                contract,
-                &query.select,
-                query.group_by.as_ref(),
-                &ids,
-                interner,
-                ctx,
-            )?
+        let result: Vec<QueryRecord> = match contract {
+            // Local keyset rows keep the historical `InsertedRecord` shape
+            // (name-keyed fields + the record id in the carrier): the `_id`
+            // tie-breaker channel (#537) is what keyset pagination relies on.
+            RowContract::LocalDirect => matched
+                .iter()
+                .map(|(id, _)| *id)
+                .zip(result_qv)
+                .map(|(id, fields)| {
+                    QueryRecord::Inserted(shamir_query_types::write::InsertedRecord {
+                        id: Some(id),
+                        fields,
+                    })
+                })
+                .collect(),
+            // Numeric rows are the typed field-id / slot-keyed read rows with
+            // the record id in the carrier.
+            RowContract::Numeric(_) => {
+                let ids: Vec<RecordId> = matched.iter().map(|(id, _)| *id).collect();
+                crate::read::numeric_row::records_from_qvs(
+                    result_qv,
+                    contract,
+                    &query.select,
+                    query.group_by.as_ref(),
+                    &ids,
+                    interner,
+                    ctx,
+                )?
+            }
         };
 
         Ok(QueryResult::with_stats(
