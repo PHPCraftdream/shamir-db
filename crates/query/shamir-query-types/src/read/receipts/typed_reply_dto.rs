@@ -23,10 +23,17 @@ pub enum TypedReplyDto {
     SchemaMigrationApplyResult(SchemaMigrationApplyResult),
     SchemaMigrationPlanResult(SchemaMigrationPlanResult),
     SchemaMigrationStatusResult(SchemaMigrationStatusResult),
+    ListSubscriptions(crate::read::receipts::ListSubscriptionsReceipt),
+    ListPublications(crate::read::receipts::ListPublicationsReceipt),
     ListIndexes(crate::read::receipts::ListIndexesReceipt),
+    RepoReceipt(crate::read::receipts::RepoReceiptDto),
+    AccessTree(crate::read::receipts::AccessTreeReceipt),
+    FunctionValidatorReceipt(crate::read::receipts::FunctionValidatorReceiptDto),
     SchemaReceipt(crate::read::receipts::SchemaReceiptDto),
+    BufferConfig(crate::read::receipts::BufferConfigReceipt),
     SeedRepositoryStatusLive(SeedSubscriptionLiveStatus),
     DescribeTable(crate::read::receipts::DescribeTableReceipt),
+    ListDirectory(crate::read::receipts::ListDirectoryReceipt),
     DictionaryReceipt(crate::admin::types::DictionaryReceipt),
 }
 
@@ -62,10 +69,17 @@ impl TypedReplyDto {
             Self::SchemaMigrationStatusResult(_) => {
                 ReplyTypeId::SchemaMigrationStatusResultDeferred
             }
+            Self::ListSubscriptions(_) => ReplyTypeId::ListSubscriptions,
+            Self::ListPublications(_) => ReplyTypeId::ListPublications,
             Self::ListIndexes(_) => ReplyTypeId::ListIndexes,
+            Self::RepoReceipt(_) => ReplyTypeId::RepoReceipt,
+            Self::AccessTree(_) => ReplyTypeId::AccessTree,
+            Self::FunctionValidatorReceipt(_) => ReplyTypeId::FunctionValidatorReceipt,
             Self::SchemaReceipt(_) => ReplyTypeId::SchemaReceipt,
+            Self::BufferConfig(_) => ReplyTypeId::BufferConfig,
             Self::SeedRepositoryStatusLive(_) => ReplyTypeId::SeedRepositoryStatusLive,
             Self::DescribeTable(_) => ReplyTypeId::DescribeTable,
+            Self::ListDirectory(_) => ReplyTypeId::ListDirectory,
             Self::DictionaryReceipt(_) => ReplyTypeId::DictionaryReceipt,
         }
     }
@@ -82,10 +96,17 @@ impl TypedReplyDto {
             Self::SchemaMigrationApplyResult(value) => value.serialize(serializer),
             Self::SchemaMigrationPlanResult(value) => value.serialize(serializer),
             Self::SchemaMigrationStatusResult(value) => value.serialize(serializer),
+            Self::ListSubscriptions(value) => value.serialize(serializer),
+            Self::ListPublications(value) => value.serialize(serializer),
             Self::ListIndexes(value) => value.serialize(serializer),
+            Self::RepoReceipt(value) => value.serialize(serializer),
+            Self::AccessTree(value) => value.serialize(serializer),
+            Self::FunctionValidatorReceipt(value) => value.serialize(serializer),
             Self::SchemaReceipt(value) => value.serialize(serializer),
+            Self::BufferConfig(value) => value.serialize(serializer),
             Self::SeedRepositoryStatusLive(value) => value.serialize(serializer),
             Self::DescribeTable(value) => value.serialize(serializer),
+            Self::ListDirectory(value) => value.serialize(serializer),
             Self::DictionaryReceipt(value) => value.serialize(serializer),
         }
     }

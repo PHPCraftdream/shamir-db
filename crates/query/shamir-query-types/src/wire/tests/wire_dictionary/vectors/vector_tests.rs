@@ -223,13 +223,13 @@ const TABLE: &[(&str, RoundtripFn)] = &[
     // golden (`roots_side/execute_oracle_tests.rs` `frame_c_numeric`);
     // `DeliverMode::Call` is deliberately unpinned (no existing exact CallOp
     // golden supplies that payload).
-    // `InsertedRecord` is a hand-written data terminal whose bytes are the
-    // SAME in both modes; the vectors pin the id-None round trip only (the
-    // injected `_id` is serialize-only, so an id-Some frame cannot re-encode
-    // to itself after a decode).
+    // `InsertedRecord` is a named-mode data terminal: in wire (numeric)
+    // mode both its Serialize and Deserialize refuse ("InsertedRecord
+    // requires numeric wire encoding") because numeric records travel
+    // through `QueryRecord::Inserted`; its vectors assert that refusal in
+    // the reject table instead of a standalone accept round trip.
     ("DeliverMode", roundtrip::<DeliverMode>),
     ("ForEachOp", roundtrip::<ForEachOp>),
-    ("InsertedRecord", roundtrip::<InsertedRecord>),
     ("SubscribeOp", roundtrip::<SubscribeOp>),
     // Round C4c-1: the newtype-variant / plain-struct standalone types whose
     // exact numeric bytes a converted oracle pins. Fully qualified paths keep
@@ -501,6 +501,7 @@ const REJECT_TABLE: &[(&str, ObserveFn)] = &[
     // contract case through BOTH root types, so all 13 cases apply per root.
     ("DbRequest", observe_reject::<DbRequest>),
     ("DbResponse", observe_reject::<DbResponse>),
+    ("InsertedRecord", observe_reject::<InsertedRecord>),
     // Round C4gh item 4: the plain derived enums and structs of the
     // access/purge/DDL/subscription selection — every class is the exact
     // oracle case: an unknown UNSIGNED variant identifier of a plain

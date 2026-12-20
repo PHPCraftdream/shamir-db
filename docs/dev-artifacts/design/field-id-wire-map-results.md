@@ -87,3 +87,127 @@ Dropped from the earlier draft (not replies): `repo_admin/quarantine_helpers/adm
 4. Flip list corrections: the publication test lives at `src/shamir_db/tests/ddl_contracts/replication/publication_subscription_tests.rs` (`:49-52, 92-94, 243-244`); buffer config IS pinned (`tests/access/meta_refusals/meta_read_refusal_tests.rs:245-249`); further refusal pins: `meta_read_refusal_tests.rs:319-322`, `admin_access_validation_tests.rs:784-796`, `tests/rename_repo_e2e/durability_override.rs:44,77,691`, `resync_quarantine_tests.rs:68,308`, `durability_predicate_tests.rs:109`, `ddl_contracts/schema_migrations/status_plan/catalogue_lifecycle_tests.rs:162,253`.
 5. Citations: `reply_carrier/carrier.rs` `PendingCarrier` arms are `:63-64` (not `:57-59`); buffer ALTER mutation is `admin_buffer.rs:156-159`.
 6. Lane 5 (TS) write set also covers `core/support/{field-map,interner-ops}.ts` and `core/client/client-internals.ts` (class (a) key decode), outside `adapters/**` and `core/builders/**`: state the disjointness against the other TS lanes when the lanes are cut.
+
+## 8. Frozen ids (task #2377 stage 2 — registry freeze)
+
+**Binding.** `crates/query/shamir-query-types` owns the Rust numeric codec and
+DTOs. The ids, member indexes and tag values below are frozen; reader and
+producer lanes implement them verbatim. Backward compatibility is deliberately
+broken (owner decision). All new DTOs live under
+`crates/query/shamir-query-types/src/read/receipts/service/` and use the
+`numeric_serde_fields!` / `numeric_u8_enum!` helpers in
+`read/receipts/base/numeric_wire.rs`; named mode is refused, unknown/duplicate
+members, trailing bytes and wrong-role payloads are refused, and absent members
+remain distinct from explicit nil (`Option<Option<T>>` double options).
+
+### Final id table (`ReplyTypeId`)
+
+| Id | Variant | Family / producing op | Payload DTO (member layout) |
+|---|---|---|---|
+| 11 | `ListSubscriptions` | `ListSubscriptions` | `ListSubscriptionsReceipt` `{0: [SubscriptionCatalogueRow]}` |
+| 12 | `ListPublications` | `ListPublications` | `ListPublicationsReceipt` `{0: [PublicationCatalogueRow]}` |
+| 14 | `TableIndexDdlReceipt` | **reserved** for A3 table/index DDL receipts; refused on decode | none yet |
+| 15 | `RepoReceipt` | `DescribeRepo` and the durability `AlterRepo` | `RepoReceiptDto` `{0: op_kind, 1: payload}` (0 DescribeRepo, 1 AlterRepoDurability) |
+| 16 | `AccessTree` | `AccessTree` | `AccessTreeReceipt` |
+| 17 | `FunctionValidatorReceipt` | `DescribeFunction` and `ListValidators` | `FunctionValidatorReceiptDto` `{0: op_kind, 1: payload}` (0 DescribeFunction, 1 ListValidators) |
+| 19 | `RetentionReceipt` | **reserved** for A3 retention receipts; refused on decode | none yet |
+| 20 | `BufferConfig` | `Get`/`Set`/`AlterBufferConfig` | `BufferConfigReceipt` |
+| 26 | `ListDirectory` | List directory Users/Functions/Validators/FunctionFolders | `ListDirectoryReceipt` `{0: target, 1: [entry]}` |
+
+Existing ids stay unchanged: 0–2, 4–8, 13, 18, 21, 25. Id 3 stays a refused
+reserved tombstone. **22–24 are row tags, never reply ids.** No fresh id 27 was
+needed.
+
+### Frozen member tables
+
+* **11 `ListSubscriptionsReceipt`** `{0: [SubscriptionCatalogueRow]}`
+  * `SubscriptionCatalogueRow` 0 `name`, 1 `upstream`, 2 `publication`,
+    3 `profile`, 4 `binding_version`, 5 `binding_generation`,
+    6 `binding_destinations` (`[BindingDestination {0 db, 1 repo}]`),
+    7 `state`, 8 `seed_receipt?`, 9 `resync_from_receipt?`,
+    10 `quarantined?`, 11 `last_terminal_reason?`, 12 `status_message?`,
+    13 `seed_resume_validated?`.
+  * `SeedReceiptRow` 0 `artifact_digest`, 1 `source_db`, 2 `source_repo`,
+    3 `source_identity` (`SeedIdentityRow {0 lineage_id:[u8;16], 1 history_epoch}`),
+    4 `schema_digest`, 5 `source_version`, 6 `local_baseline`.
+  * Optional catalogue members are double options (`None` omitted, `Some(None)`
+    explicit nil, `Some(Some(v))` value).
+* **12 `ListPublicationsReceipt`** `{0: [PublicationCatalogueRow]}`
+  * `PublicationCatalogueRow` 0 `name`, 1 `scopes`.
+  * `PublicationScope` 0 `db`, 1 `repo?`, 2 `table?` (double options).
+* **15 `RepoReceiptDto`** `{0: op_kind, 1: payload}`
+  * op-kind 0 `DescribeRepoReceipt`: 0 `describe_repo`, 1 `repo` (the database
+    name, matching the production record key), 2 `engine`, 3 `path?`,
+    4 `durability`, 5 `durability_override?`, 6 `lineage_id?`, 7 `history_epoch?`.
+  * op-kind 1 `AlterRepoDurabilityReceipt`: 0 `altered_repo`, 1 `altered`,
+    2 `durability`.
+  * `RepoDurability`: 0 `wal_commit?`, 1 `wal_retention_max_bytes?`,
+    2 `on_wal_retention_exceeded?`, 3 `replication_serve?`.
+  * Tag mappings: `RepoWalCommit` 0 buffered / 1 synced;
+    `RepoRetentionOverflow` 0 refuse_writes / 1 declare_gap;
+    `RepoReplicationServe` 0 durable / 1 completed_reseed.
+* **16 `AccessTreeReceipt`**
+  * 0 `resources` (`AccessTreeNode`), 1 `functions` (`[AccessTreeNode]`),
+    2 `principals` (`AccessPrincipals {0 users, 1 groups}`).
+  * `AccessTreeNode` (recursive): 0 `name`, 1 `kind`, 2 `owner`,
+    3 `owner_name?`, 4 `group?`, 5 `group_name?`, 6 `mode`, 7 `setuid`,
+    8 `children?` (`[AccessTreeNode]`), 9 `builtin?`. `db`/`repo`/`table`/role
+    names are object-name strings, never field paths.
+  * `AccessPrincipal` 0 `id`, 1 `name`; `AccessGroup` 0 `id`, 1 `name`,
+    2 `members`.
+* **17 `FunctionValidatorReceiptDto`** `{0: op_kind, 1: payload}`
+  * op-kind 0 `DescribeFunctionReceipt`: 0 `name`, 1 `lang`, 2 `origin?`,
+    3 `abi?`, 4 `hash?`, 5 `size?`, 6 `optimize` (`FunctionTierMode`),
+    7 `tier?` (`DescribeFunctionTier`), 8 `state` (`DescribeFunctionState`).
+  * `DescribeFunctionTier` 0 `tier` (`FunctionTierKind`), 1 `mode`,
+    2 `calls_observed`, 3 `upgrade_state` (`FunctionUpgradeState`).
+  * Tag mappings: `FunctionTierKind` 0 Fast / 1 Optimized;
+    `FunctionTierMode` 0 Auto / 1 Now / 2 Never;
+    `FunctionUpgradeState` 0 Idle / 1 Scheduled / 2 Failed / 3 Done /
+    4 Exhausted.
+  * `DescribeFunctionState`: 0 kind (0 loaded, 1 unloadable, 2 corrupt);
+    member 1 reason (unloadable) or expected hash (corrupt); member 2 actual
+    hash (corrupt).
+  * op-kind 1 `ListValidatorsReceipt`: 0 `validators` (`[ValidatorBindingRow]`),
+    1 `table`; `ValidatorBindingRow` 0 `validator_id`, 1 `priority`.
+* **20 `BufferConfigReceipt`**
+  * 0 `config?` (`BufferConfigDto` or nil), 1 `op_kind` (`BufferConfigOpKind`:
+    0 Get, 1 Set, 2 Alter), 2 `table`, 3 `repo`.
+  * **Producer requirement:** SET/ALTER build this payload from the
+    post-mutation in-memory state so the reply cannot fail after a committed
+    mutation (owner decision 3).
+* **26 `ListDirectoryReceipt`** `{0: target, 1: [entry]}`
+  * Target tags are the `ListOp` numeric variant tags: 4 Users (entries
+    `UserDirectoryEntry` 0 `name`, 1 `principal64`, 2 `superuser`, 3 `database?`),
+    5 Functions (`FunctionDirectoryEntry` 0 `name`, 1 `kind`), 6 Validators
+    (`ValidatorDirectoryEntry` 0 `id`, 1 `name`, 2 `kind`, 3 `bound_in`),
+    7 FunctionFolders (entries are strings).
+  * The entry role is chosen by target; a mismatched entry shape or an unknown
+    target is refused.
+
+### Flip points (the six open questions closed by defaults)
+
+1. **List directory fresh id** — frozen at **26**; id 13 remains `ListIndexes`.
+   Flip in `typed_reply_id.rs`, `typed_reply_id_decode.rs`, `typed_reply_dto.rs`,
+   `typed_reply_dto_decode.rs` and the manifest (`manifest.rs`,
+   `slot_manifest.txt`).
+2. **DescribeFunction** — rides **17** as op-kind 0 (own member table above);
+   ListValidators is op-kind 1.
+3. **AccessTree** — register row **16** verified in the A3 register (family #6
+   lists `access_tree`); recursive node member table above.
+4. **DescribeRepo/durability** — rides **15** as op-kind 0/1.
+5. **Reserved A3 §4 ids** — 11, 12, 15, 16, 17, 20 are live for exactly their
+   registered families; 14 and 19 stay reserved and decode-refused until their
+   producer lanes land.
+6. **Buffer SET/ALTER** — reply DTO frozen here; the post-mutation-state
+   producer rule is recorded under id 20 for the producer lane.
+
+### Registry, snapshot and vector locations
+
+* Rust registry/DTOs: `crates/query/shamir-query-types/src/read/receipts/`.
+* Shared vectors: `crates/query/shamir-query-types/src/wire/tests/wire_dictionary/vectors/numeric_vectors.json`
+  (per new id: accept, duplicate member, unknown member, trailing bytes, wrong
+  role).
+* Snapshot: `docs/guide-docs/client-server-protocol-spec/wire-dictionary.json`.
+* Slot manifest: `crates/query/shamir-query-types/src/wire/tests/wire_dictionary/ledger/wire_dictionary_ledger/removal_register/slot_manifest.txt`.
+* Goldens: `crates/query/shamir-query-types/src/read/tests/receipts/service_receipt_tests.rs`.

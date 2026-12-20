@@ -496,19 +496,19 @@ pub(crate) fn create_cursor_legacy_named() -> Vec<u8> {
 /// typed `DbRequest::GetRecord` carries `scopes: Vec<ScopeTable>`, so the
 /// typed sample produces this frame POSITIVELY (asserted in the oracle
 /// above, independent of the malformed/legacy refusal fixtures). Frame
-/// (70 bytes): root {22: payload}, payload map ids {0 db, 1 repo, 2 table,
+/// (66 bytes): root {22: payload}, payload map ids {0 db, 1 repo, 2 table,
 /// 3 key, 4 scopes}; scopes = [["main", bin16(00..0f)]].
-/// Recount: 81 16 (2) | 85 (1) | 00 a3"db0" (6) | 01 a4"main" (7) |
-/// 02 a5"users" (8) | 03 c4 10 + 16x07 (20) |
-/// 04 91 92 a4"main" c4 10 + 16 bytes (26) = 70.
-pub(crate) const GET_RECORD_DESIGN_NUMERIC_LEN: usize = 70;
+/// Recount: 81 16 (2) | 85 (1) | 00 a3"db0" (5) | 01 a4"main" (6) |
+/// 02 a5"users" (7) | 03 c4 10 + 16x07 (19) |
+/// 04 91 92 a4"main" c4 10 + 16 bytes (26) = 66.
+pub(crate) const GET_RECORD_DESIGN_NUMERIC_LEN: usize = 66;
 pub(crate) const GET_RECORD_DESIGN_NUMERIC: &[u8] = &[
     0x81, 0x16, //
     0x85, 0x00, 0xa3, b'd', b'b', b'0', //
     0x01, 0xa4, b'm', b'a', b'i', b'n', //
     0x02, 0xa5, b'u', b's', b'e', b'r', b's', //
     0x03, 0xc4, 0x10, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07,
-    0x07, 0x07, 0x07, 0x07, //
+    0x07, 0x07, 0x07, //
     0x04, 0x91, 0x92, 0xa4, b'm', b'a', b'i', b'n', 0xc4, 0x10, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05,
     0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
 ];

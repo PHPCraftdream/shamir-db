@@ -22,14 +22,32 @@ pub enum ReplyTypeId {
     SchemaMigrationStatusResultDeferred = 7,
     /// Real replication status (the live envelope; ID 3 remains reserved).
     SeedRepositoryStatusLive = 8,
+    /// LIST SUBSCRIPTIONS catalogue rows.
+    ListSubscriptions = 11,
+    /// LIST PUBLICATIONS catalogue rows.
+    ListPublications = 12,
     /// LIST INDEXES record.
     ListIndexes = 13,
+    /// Reserved for the table/index DDL receipt family.
+    TableIndexDdlReceipt = 14,
+    /// Repo/DB receipts (DescribeRepo and the durability ALTER).
+    RepoReceipt = 15,
+    /// Access-control tree.
+    AccessTree = 16,
+    /// Function/validator receipts (DescribeFunction and ListValidators).
+    FunctionValidatorReceipt = 17,
     /// Schema receipt.
     SchemaReceipt = 18,
+    /// Reserved for the retention receipt family.
+    RetentionReceipt = 19,
+    /// Buffer configuration GET/SET/ALTER receipt.
+    BufferConfig = 20,
     /// Dictionary dump/refresh/touch receipt (control ops 60/61).
     DictionaryReceipt = 21,
     /// DESCRIBE TABLE record.
     DescribeTable = 25,
+    /// List directory family (Users/Functions/Validators/FunctionFolders).
+    ListDirectory = 26,
 }
 
 impl ReplyTypeId {

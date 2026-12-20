@@ -95,10 +95,19 @@ ReplyRecord	5	SchemaMigrationApplyResultDeferred	live
 ReplyRecord	6	SchemaMigrationPlanResultDeferred	live
 ReplyRecord	7	SchemaMigrationStatusResultDeferred	live
 ReplyRecord	8	SeedRepositoryStatusLive	live
+ReplyRecord	11	ListSubscriptions	live
+ReplyRecord	12	ListPublications	live
 ReplyRecord	13	ListIndexes	live
+ReplyRecord	14	TableIndexDdlReceipt	reserved
+ReplyRecord	15	RepoReceipt	live
+ReplyRecord	16	AccessTree	live
+ReplyRecord	17	FunctionValidatorReceipt	live
 ReplyRecord	18	SchemaReceipt	live
+ReplyRecord	19	RetentionReceipt	reserved
+ReplyRecord	20	BufferConfig	live
 ReplyRecord	21	DictionaryReceipt	live
 ReplyRecord	25	DescribeTable	live
+ReplyRecord	26	ListDirectory	live
 SubscribeGrant	0	subscription_grant	live
 SubscribeGrant	1	sources_count	live
 SubscribeGrant	2	sub	live
@@ -113,6 +122,7 @@ SubscriptionKeyRecord	0	table	live
 SubscriptionKeyRecord	1	op	live
 SubscriptionKeyRecord	2	key	live
 SubscriptionKeyRecord	3	commit_version	live
+SubscriptionKeyRecord	4	source_ordinal	live
 SubscriptionPush	0	kind	live
 SubscriptionPush	1	sub	live
 SubscriptionPush	2	seq	live

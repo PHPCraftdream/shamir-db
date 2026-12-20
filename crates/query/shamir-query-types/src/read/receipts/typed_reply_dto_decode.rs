@@ -53,14 +53,25 @@ impl<'de> Visitor<'de> for TypedReplyDtoVisitor {
             ReplyTypeId::SchemaMigrationStatusResultDeferred => {
                 TypedReplyDto::SchemaMigrationStatusResult(map.next_value()?)
             }
+            ReplyTypeId::ListSubscriptions => TypedReplyDto::ListSubscriptions(map.next_value()?),
+            ReplyTypeId::ListPublications => TypedReplyDto::ListPublications(map.next_value()?),
             ReplyTypeId::ListIndexes => TypedReplyDto::ListIndexes(map.next_value()?),
+            ReplyTypeId::RepoReceipt => TypedReplyDto::RepoReceipt(map.next_value()?),
+            ReplyTypeId::AccessTree => TypedReplyDto::AccessTree(map.next_value()?),
+            ReplyTypeId::FunctionValidatorReceipt => {
+                TypedReplyDto::FunctionValidatorReceipt(map.next_value()?)
+            }
             ReplyTypeId::SchemaReceipt => TypedReplyDto::SchemaReceipt(map.next_value()?),
+            ReplyTypeId::BufferConfig => TypedReplyDto::BufferConfig(map.next_value()?),
             ReplyTypeId::DescribeTable => TypedReplyDto::DescribeTable(map.next_value()?),
+            ReplyTypeId::ListDirectory => TypedReplyDto::ListDirectory(map.next_value()?),
             ReplyTypeId::DictionaryReceipt => TypedReplyDto::DictionaryReceipt(map.next_value()?),
             ReplyTypeId::SeedRepositoryStatusLive => {
                 TypedReplyDto::SeedRepositoryStatusLive(map.next_value()?)
             }
-            ReplyTypeId::SeedRepositoryStatusReserved => {
+            ReplyTypeId::SeedRepositoryStatusReserved
+            | ReplyTypeId::TableIndexDdlReceipt
+            | ReplyTypeId::RetentionReceipt => {
                 return Err(de::Error::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER));
             }
         };

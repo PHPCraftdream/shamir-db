@@ -570,8 +570,14 @@ fn q302_huge_duplicate_map_and_alias_array_terminate_fast() {
         watched("q302_alias_array_100k/typed", &array, decode_typed),
     );
     assert!(
-        is_cap_refusal(&typed),
-        "typed refusal must be the cap error, got {typed:?}: {}",
+        matches!(
+            &typed,
+            RmpError::Syntax(msg)
+                if msg.contains(
+                    "invalid length 1001, expected no more than BatchLimits::CEILING.max_queries slots"
+                )
+        ),
+        "typed refusal must be the decoder's cap length error, got {typed:?}: {}",
         diag("q302_alias_array_100k/typed", None, None, &array),
     );
 
