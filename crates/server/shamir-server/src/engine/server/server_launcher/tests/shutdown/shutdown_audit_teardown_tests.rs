@@ -71,7 +71,8 @@ use tokio::sync::Notify;
 
 use crate::audit_appender::FjallAuditAppender;
 use crate::config::{
-    Config, KdfConfig, ListenerConfig, ListenerKind, LoggingConfig, ObservabilityConfig, TlsConfig,
+    Config, KdfConfig, ListenerConfig, ListenerKind, LoggingConfig, ObservabilityConfig,
+    ProfileKind, TlsConfig,
 };
 use crate::db_handler::{CancelRefusalAudit, NodeMode};
 use crate::scheduler::{Scheduler, SchedulerConfig, SchedulerInputs};

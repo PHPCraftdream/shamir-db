@@ -37,7 +37,6 @@
 //! `QueryValue::Null` (`visit_none` / `visit_unit`), so no fix is needed.
 
 use shamir_connect::server::session::Session;
-use shamir_connect::server::SessionOrigin;
 use shamir_db::query::batch::{BatchOp, BatchRequest};
 use shamir_query_types::admin::StartExportOp;
 use shamir_query_types::batch::BatchTreeVisitor;
@@ -97,20 +96,15 @@ pub(crate) fn export_dispatch<'a>(
     Ok(Some(dispatch))
 }
 
-/// SCRAM + session-superuser gate for the export surface.
+/// Session-superuser gate for the export surface (every session is
+/// SCRAM-authenticated).
 ///
-/// `Some(refusal)` when the session is not SCRAM-authenticated or does
-/// not carry the superuser flag; the message is fixed and names neither
-/// the user, the origin, nor any other session detail. `ExportStatus` is
+/// `Some(refusal)` when the session does not carry the superuser flag; the
+/// message is fixed and names neither the user nor any other session
+/// detail. `ExportStatus` is
 /// gated identically to `StartExport` / `CancelExport` — the visibility
 /// of job state is privileged even though the operation is read-only.
 pub(crate) fn scram_superuser_refusal(session: &Session) -> Option<DbResponse> {
-    if !matches!(session.origin, SessionOrigin::Scram) {
-        return Some(crate::db_handler::db_error_response(
-            "permission_denied",
-            "online export operations require a SCRAM session",
-        ));
-    }
     if !session.permissions.is_superuser {
         return Some(crate::db_handler::db_error_response(
             "permission_denied",

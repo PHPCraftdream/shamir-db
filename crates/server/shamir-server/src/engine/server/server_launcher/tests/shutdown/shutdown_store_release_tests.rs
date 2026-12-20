@@ -23,7 +23,8 @@ use shamir_private_dir::create_private_dir;
 use shamir_test_diag::{try_install_global_tracing_ring, FlakeGuard};
 
 use crate::config::{
-    Config, KdfConfig, ListenerConfig, ListenerKind, LoggingConfig, ObservabilityConfig, TlsConfig,
+    Config, KdfConfig, ListenerConfig, ListenerKind, LoggingConfig, ObservabilityConfig,
+    ProfileKind, TlsConfig,
 };
 use crate::db_handler::NodeMode;
 use crate::server::{release_stores, ReleaseOutcome};

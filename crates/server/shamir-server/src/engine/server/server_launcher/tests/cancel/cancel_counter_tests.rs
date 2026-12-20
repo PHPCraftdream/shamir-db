@@ -68,7 +68,7 @@ use shamir_test_diag::{try_install_global_tracing_ring, FlakeGuard};
 
 use crate::config::{
     Config, KdfConfig, ListenerConfig, ListenerKind, LoggingConfig, ObservabilityConfig,
-    SecurityConfig, TlsConfig,
+    ProfileKind, SecurityConfig, TlsConfig,
 };
 use crate::db_handler::{DbResponse, NodeMode, ShamirDbHandler};
 use crate::server::{BootstrapMode, ServerLauncher};

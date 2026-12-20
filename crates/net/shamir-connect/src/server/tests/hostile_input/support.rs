@@ -77,12 +77,4 @@ impl XorShift64 {
         self.0 = value;
         value
     }
-
-    pub fn fill(&mut self, bytes: &mut [u8]) {
-        for chunk in bytes.chunks_mut(8) {
-            let word = self.next().to_le_bytes();
-            let count = chunk.len();
-            chunk.copy_from_slice(&word[..count]);
-        }
-    }
 }

@@ -18,7 +18,8 @@ use shamir_query_builder::dict::LocalFieldDictionary;
 use shamir_query_types::read::{FieldId, ScopeTable};
 
 use crate::config::{
-    Config, KdfConfig, ListenerConfig, ListenerKind, LoggingConfig, ObservabilityConfig, TlsConfig,
+    Config, KdfConfig, ListenerConfig, ListenerKind, LoggingConfig, ObservabilityConfig,
+    ProfileKind, TlsConfig,
 };
 
 /// Hard per-call bound: every await is bounded, never an unbounded

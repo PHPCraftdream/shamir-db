@@ -17,7 +17,7 @@ use tokio::time::timeout;
 
 use crate::boot::config::diagnostics::backup_online::registry::arm_scheduled_retention_end;
 use crate::boot::config::diagnostics::backup_online::OnlineBackupRegistry;
-use crate::config::{Config, ListenerConfig, ListenerKind, TlsConfig};
+use crate::config::{Config, ListenerConfig, ListenerKind, ProfileKind, TlsConfig};
 
 /// Injected tick spacing: MILLISECONDS, so no assertion waits on a second.
 pub(super) const TICK: Duration = Duration::from_millis(40);

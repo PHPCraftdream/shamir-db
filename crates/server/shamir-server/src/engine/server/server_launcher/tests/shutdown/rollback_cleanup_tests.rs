@@ -31,7 +31,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::rollback_cleanup::{join_meta_snapshot_settled, log_rollback_cleanup};
 use crate::config::{
-    Config, KdfConfig, ListenerConfig, ListenerKind, LoggingConfig, ObservabilityConfig, TlsConfig,
+    Config, KdfConfig, ListenerConfig, ListenerKind, LoggingConfig, ObservabilityConfig,
+    ProfileKind, TlsConfig,
 };
 use crate::db_handler::NodeMode;
 use crate::server::meta_sinks::spawn_meta_snapshot_task;

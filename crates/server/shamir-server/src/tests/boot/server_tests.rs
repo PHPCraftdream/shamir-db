@@ -1,6 +1,5 @@
 use fs4::fs_std::FileExt;
 use shamir_test_diag::{try_install_global_tracing_ring, FlakeGuard};
-use std::sync::Arc;
 use std::time::Duration;
 use zeroize::Zeroizing;
 

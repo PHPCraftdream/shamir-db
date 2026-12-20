@@ -37,7 +37,8 @@ use tokio::time::timeout;
 
 use crate::boot::config::diagnostics::backup_online::schedule::runner::spawn_for_test;
 use crate::config::{
-    Config, KdfConfig, ListenerConfig, ListenerKind, LoggingConfig, ObservabilityConfig, TlsConfig,
+    Config, KdfConfig, ListenerConfig, ListenerKind, LoggingConfig, ObservabilityConfig,
+    ProfileKind, TlsConfig,
 };
 use crate::db_handler::NodeMode;
 use crate::server::server_handle::{
