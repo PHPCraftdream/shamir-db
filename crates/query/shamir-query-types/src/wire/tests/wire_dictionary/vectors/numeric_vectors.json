@@ -3162,7 +3162,7 @@
     "family": "root",
     "type": "DbResponse",
     "kind": "accept",
-    "hex": "8111810086000101a9636f6d6d69747465640529062a07c30800",
+    "hex": "8111810086000101000529062a07c30800",
     "variant": "tx_committed"
   },
   {
