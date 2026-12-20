@@ -1,0 +1,89 @@
+# FK1 addendum — map-valued results on the numeric wire
+
+Task #2377 stage 1 (design only). Extends `field-id-wire.md` without changing it. The A3 register `docs/dev-artifacts/reports/2026-12-14-service-payloads.md` (21 families, §4 allocation request) and the operating subset `crates/engine/shamir-db/src/shamir_db/execute/admin_db/reply_carrier/carrier.rs` are binding inputs: this addendum maps every inventory row onto that register and reuses its proposed ids and DTO names instead of inventing new ones. Every file:line below was read on this worktree unless marked UNVERIFIED.
+
+## 1. Inventory — rebuilt from the real call sites
+
+Classification: **refused** = a nested map or array-of-maps hits `admin_payload_dval` (`execute/core/helpers.rs:31–44`, code `unsupported_operation`); **degraded** = a flat top-level map is flattened to a nameless declaration-order `DVal::Array` by `admin_payload_record` (`helpers.rs:52–63`); **typed** = already a `TypedReplyDto` via `admin_typed_result` (`helpers.rs:142–161`). Third refusal point on the call path: `query_value_to_dval` refuses `QueryValue::Map` (`helpers.rs:573`), reached from `execute/core/function_invoker.rs:66–74`.
+
+Refused (12 sites + the call path):
+
+| Site | Payload | Notes |
+|---|---|---|
+| `admin_meta/admin_buffer.rs:66,111,160` | nested `config` map (at :58,:114,:163 via `to_qv(&dto_from_storage(..))`) | SET (:108) and ALTER (:155) mutate the table BEFORE the reply build fails — the op commits, the reply is lost; no test pins this |
+| `admin_meta/admin_list.rs:110` Users | array of principal maps | |
+| `admin_meta/admin_list.rs:219` Functions | array of `{name,kind}` maps | |
+| `admin_meta/admin_list.rs:245` Validators | array of maps with nested `bound_in` list | |
+| `admin_meta/admin_function_wire.rs:150` DescribeFunction | nested `tier` (:127–133) and `state` (:136–143) maps | |
+| `admin_ddl/admin_validator.rs:437` ListValidators | array of `{validator_id,priority}` binding maps | |
+| `admin_meta/admin_access.rs:600` AccessTree | nested tree map (`QueryValue::from(tree)`) | |
+| `admin_db/admin_replication.rs:360` ListPublications, `:812` ListSubscriptions | arrays of catalogue record maps | `PendingCarrier` in `carrier.rs:57–59`; pinned by `tests/admin_db/publication_subscription_tests.rs` |
+| `repo_admin/admin_repo_durability.rs:172` ALTER, `:269` **DescribeRepo** | nested `durability` / `durability_override` maps built by `repo_admin/repo_durability/record.rs:49,85` | |
+| call path: `function_invoker.rs:69–74` | guest map return → `helpers.rs:573` refusal | symmetric collapse: `dval_to_query_value` (`helpers.rs:527–538`) turns `DVal::Map` into `Null` |
+
+Degraded (flat maps → nameless array, ~74 sites in 14 files): `admin_db/admin_db_repo.rs` (10), `admin_db/admin_migration.rs` (4), `admin_db/admin_retention.rs` (2), `admin_db/admin_replication.rs` (8 DDL acks: 170,205,306,341,466,519,794,837), `admin_ddl/admin_index_ops.rs` (6, incl. the three `admin_result_with_op_id` sites), `admin_ddl/admin_table_index.rs` (8), `admin_ddl/admin_users_roles.rs` (4), `admin_ddl/admin_validator.rs` (7 DDL acks), `admin_meta/admin_access.rs` (9 chmod-family acks), `admin_meta/admin_list.rs` (4: Databases :36, Repos :54, Tables :72, FunctionFolders :267 — lists of strings, flat), `admin_meta/admin_function.rs` (6 — all flat, per the A3 register row #8), `admin_meta/admin_function_wire.rs` (3: export :177, check :248, alter :289 — flat), `core/admin_dispatch.rs:448` (online-backup delegation). The six `admin_function.rs` sites were checked: flat.
+
+Typed (already fine): `admin_ddl/admin_schema.rs` 5 sites (id 18), `admin_meta/admin_describe.rs:223` (id 25), `admin_meta/admin_interner.rs:97,234` (id 21), `admin_meta/admin_list.rs:187` (id 13), replication status numeric arm → typed id 8 (`carrier.rs:60–62`; `StatusCodecAdminExecutor`, `admin_db/admin_replication.rs:960–976` building `SeedRepositoryStatusLive`).
+
+Dropped from the earlier draft (not replies): `repo_admin/quarantine_helpers/admin_replication.rs:189,305` and `execute/replication_seed/catalogue.rs`, `control.rs` — catalogue-row writes / an owner guard; `replication_seed/status.rs` feeds the already-typed id-8 arm.
+
+## 2. Wire shapes per class
+
+**(a) User data maps (Call / procedure returns).** Encoded as `resultValue` `DVal` with `K(F)` keys in the producing repo's dictionary (parent §A `DVal` rule; `CallOp.repo` supplies the scope, parent §13). **Registration rule (binding reading of parent §13 + §B.2):** the server never auto-mints a guest output key and never sends a touch (ops 60/61 are confined to a standalone control batch, parent §B.2). A guest-produced map key must ALREADY be a registered field spelling of the producing repo's published dictionary — registered by an explicit earlier op (e.g. a data write or an explicit dictionary touch control batch). An unregistered key ⇒ the reply fails with typed `WireFault` code 1 `unknown_field_id` naming the offending key index (parent §15 layout), never a name and never a raw guest map. **Decode side:** the host/client projection `DVal::Map → QueryValue::Map` (local adapters only; today's `dval_to_query_value`, `helpers.rs:527–538`) needs FieldId→spelling from the producing repo's published dictionary — read from the per-(db,repo) interner mirror, parent §B table row 1 (`shamir-client` `interner_cache/cache.rs`, cited there; UNVERIFIED by direct read this session). A missing id on decode triggers parent §B.4: one explicit refresh of the producing repo, retry decoding the buffered result, else fail closed.
+
+**(b) System / admin maps (closed member sets).** Typed reply DTOs with numeric member indexes, keyed on the **producing op** (`carrier.rs` model — never by payload shape). Mapped to the A3 register:
+
+| Family | Register reuse | Carrier edit |
+|---|---|---|
+| ListSubscriptions / ListPublications | ids **11 / 12** (A3 §4 rows 1–2), payload `{0:[catalogue row]}` with typed catalogue rows | `carrier.rs:57–59`: `PendingCarrier` → `TypedRecord` |
+| List directory (Users/Functions/Validators/FunctionFolders, `admin_list.rs:110,219,245,267`) | id **13** is TAKEN (ListIndexes); the A3 §4 row "list directory `{0:target,1:[entry]}`" must move to a fresh id — **OPEN QUESTION 1** which | new `ListOp` discriminant member |
+| Buffer config GET/SET/ALTER (`admin_buffer.rs:66,111,160`) | A3 §4 id **20** `{0:config members}` | op-kind member for SET/ALTER echo |
+| DescribeFunction (`admin_function_wire.rs:112–150`) | A3 family #8 "describe payload is the one candidate for a typed view"; A3 §4 id **17** covers function/validator DDL receipts — describe gets its own id or joins 17 — **OPEN QUESTION 2** | |
+| AccessTree (`admin_access.rs:600`) | no A3 id; A3 family #6 kept `Direct`; needs a new id — **OPEN QUESTION 3** | recursive typed DTO (db/repo/table/role names are object names, not field paths — parent §11) |
+| DescribeRepo / durability (`admin_repo_durability.rs:172,269`) | A3 family #2 / §4 id **15** (repo/DB DDL receipt) — whether durability rides 15 or a new id — **OPEN QUESTION 4** | |
+| ListValidators bindings (`admin_validator.rs:437`) | A3 §4 id **17** family | `{0:[binding],1:table}` |
+| Replication status | **id 8, already registered** — earlier draft's proposed id 31 withdrawn | none |
+
+**(c) Open string-keyed maps: none remain.** Guest keys are field spellings (class a); every admin family above is closed. `CallOp` params / validator artifacts stay per parent §13.
+
+## 3. Concrete edits
+
+- **ReplyTypeId** (`crates/query/shamir-query-types/src/read/receipts/typed_reply_id.rs:1–33`): real pins are 0–8, 13, 18, 21, 25 (confirmed against `typed_reply_id.rs` and TS `crates/client/shamir-client-ts/src/core/support/wire-dict/adapters/impl/c4k/query-record.ts:202–207` `TYPED_REPLY_IDS`); **22–24 are ROW tags, not reply ids** (parent §14). The unallocated A3 §4 ids 11, 12, 14–17, 19, 20 are the first candidates — **OPEN QUESTION 5 (owner)**: do they stay reserved for their A3 families (so this stage allocates 11/12/20 and requests new numbers above 25 for access_tree / describe / directory), or are unclaimed register ids free for reassignment? Lane 1 freezes the final numbers; this doc pins none.
+- **DTO files — placement.** `crates/query/shamir-query-types/src/read/receipts/` has exactly **7 direct entries today** (`mod.rs`, `dependency_failure.rs`, `schema_receipt.rs`, `typed_reply_dto.rs`, `typed_reply_dto_decode.rs`, `typed_reply_id.rs`, `typed_reply_id_decode.rs`) — at the limit. New DTOs go in a new subfolder `read/receipts/service/` with 7 entries: `mod.rs` (re-exports only) + `describe_function.rs`, `list_directory.rs`, `access_tree.rs`, `buffer_config.rs`, `replication_catalogue.rs` (publications/subscriptions), `repo_receipt.rs` (describe-repo/durability; validator-binding DTO lives in `list_directory.rs`). Goldens join the existing Rust tests area: `src/read/tests/receipts/service_receipt_tests.rs` (same pattern as `schema_receipt_tests.rs:19–98`: round-trip, named-frame refusal, strict-member refusal, absent-vs-nil).
+- **reply_carrier edits** (`execute/admin_db/reply_carrier/`): `carrier.rs` — replace the two `PendingCarrier` arms with `TypedRecord` for the frozen ids; add arms for the newly frozen families (DescribeFunction, ListValidators, AccessTree, buffer-config ops, DescribeRepo/ALTER durability, List directory); `mod.rs` unchanged; `tests/carrier_tests.rs` and `tests/slot_tests.rs` rows that pin `PendingCarrier` / id-8-only classification flip accordingly.
+- **Producer edits** (lane 3): `admin_buffer.rs` (build the id-20 DTO; note SET/ALTER already mutated — the DTO must be buildable from the same in-memory state so the reply can no longer fail after a committed mutation), `admin_list.rs` (directory DTO), `admin_function_wire.rs:112–150`, `admin_validator.rs:415–437`, `admin_access.rs:567–601`, `admin_repo_durability.rs:160–275`, `core/function_invoker.rs` + `helpers.rs` (class (a) map decode in `dval_to_query_value`, removal of the interim text refusal in `admin_payload_dval` once the last family is typed).
+- **TS registry edit** (lane 5): `crates/client/shamir-client-ts/src/core/support/wire-dict/adapters/impl/c4k/query-record.ts` — extend `TYPED_REPLY_IDS` (:202–207) and the decode switches (:757–766, :794–807 observed) with the frozen ids; project DTOs to plain JS objects with client-side display names; class-(a) map rows: translate `K(F)` keys via `FieldMap`, unknown id ⇒ typed fault object.
+- **Tests that FLIP when the refusal is replaced**: `crates/engine/shamir-db/tests/ddl_wire_e2e/helpers.rs:277` and `tests/query_dml/changefeeds/support/row_util.rs:128` document/assert the `unsupported_operation` map refusal; `tests/functions/stored_proc_e2e.rs` pins the call-map refusal; `execute/replication_seed/tests/quarantine_reads_tests.rs` and `binding_lifecycle_tests.rs` reference the refusal text; `tests/admin_db/publication_subscription_tests.rs` pins the current lists (UNVERIFIED exact line in this session — implementing lane re-checks); `execute/admin_db/reply_carrier/tests/{carrier,slot}_tests.rs` pin `PendingCarrier` and the typed-id mapping. Each flips to asserting the new typed record with the same intent; nothing is weakened.
+
+## 4. Test plan
+
+1. **Shared vectors** (lane 1): per frozen ReplyTypeId — positive, duplicate member, unknown member, trailing bytes, wrong role; class-(a) vectors: map return with nested maps/arrays, unregistered-key fault (`unknown_field_id`), missing vs nil member.
+2. **Rust goldens**: `read/tests/receipts/service_receipt_tests.rs` (pattern above); call-path tests in `shamir-db` proving a registered-key guest map encodes with `K(F)` and an unregistered key fails closed with code 1 and zero data frames.
+3. **TS parity** (lane 5/8): decode the same vectors through `query-record.ts` into projected objects; bigint keys; fault parity with Rust.
+4. **e2e** (lane 9): byte-tap walk (parent §E) covers the new receipt tags and a `K(F)` map inside a Call result BIN; the mutation sweep adds "map member mutated to a string key" as a refusal case.
+
+## 5. Lane split (disjoint write sets)
+
+1. **Lane 1 first** — registry freeze: `shamir-query-types` (`read/receipts/**` incl. new `service/`), `shamir-wire-derive`, generated TS `core/support/wire-dict/ids/**`, shared vectors. Nothing lands before the freeze.
+2. **Lane 3** — `crates/engine/shamir-db/src/shamir_db/execute/**` (helpers, function_invoker, all producer files above) + `reply_carrier` edits + the `shamir-db` test flips listed in §3.
+3. **Lane 4** — `crates/query/shamir-query-builder/**`, `crates/client/shamir-client/**` (typed reply projection, map navigation, dictionary decode).
+4. **Lane 5** — `crates/client/shamir-client-ts/src/core/support/wire-dict/adapters/**`, `core/builders/**`, decoder.
+5. **Lane 8** — remaining `crates/client/shamir-client-ts` tests/fixtures. **Lane 9** — `crates/devtools/shamir-e2e/**` last, against integrated semantics.
+
+## 6. Open questions for the owner
+
+1. Which fresh id carries the List directory family (id 13 is taken by ListIndexes)?
+2. DescribeFunction: own id, or fold into A3 §4 id 17 (function/validator receipts)?
+3. AccessTree: new id and DTO member set (db/repo/table/role as members vs an entry list)?
+4. DescribeRepo + durability: ride A3 §4 id 15 or a dedicated id?
+5. Are the unallocated A3 §4 ids 11, 12, 14–17, 19, 20 reserved for their registered families, or free for reassignment by this stage?
+6. SET/ALTER buffer-config: confirm the reply DTO must be buildable from the post-mutation state (op commits today before the reply fails).
+
+## 7. Errata from the second review (implementing lanes re-verify these before coding)
+
+1. Placement: `read/receipts/` and `read/` both hold 7 entries, so a new `receipts/service/` subfolder is an eighth entry and fails the layout gate. The freeze lane moves existing receipt files into a subfolder first (or chooses another home) and counts the entries before adding files.
+2. Refused, not degraded: chmod / chown / chgrp acks (`admin_access.rs:105-108, 211-214, 292-295`, the mutation commits first at `:99-103, 205-209, 286-290`), the named `replication_status` arm (`admin_replication.rs:837`, id 8 only on the numeric codec), BackupStatus with its nested `progress` map (`core/admin_dispatch.rs:448`, `backup_online/admin_port.rs:103,124`). The refused set is therefore 18 `admin_result` sites plus the call path; the degraded count is about 72 sites in 13 files. Every refusal that commits before replying is a correctness hazard to cover with a test (mutation applied, reply refused).
+3. Register: the AccessTree row maps to A3 id 16 (family 6 lists `access_tree`); ask whether id 16 covers the whole family. DescribeRepo needs a named DTO and member list (file `repo_receipt.rs`, durability builder `repo_durability/record.rs:59-86`, catalogue builder `:49`).
+4. Flip list corrections: the publication test lives at `src/shamir_db/tests/ddl_contracts/replication/publication_subscription_tests.rs` (`:49-52, 92-94, 243-244`); buffer config IS pinned (`tests/access/meta_refusals/meta_read_refusal_tests.rs:245-249`); further refusal pins: `meta_read_refusal_tests.rs:319-322`, `admin_access_validation_tests.rs:784-796`, `tests/rename_repo_e2e/durability_override.rs:44,77,691`, `resync_quarantine_tests.rs:68,308`, `durability_predicate_tests.rs:109`, `ddl_contracts/schema_migrations/status_plan/catalogue_lifecycle_tests.rs:162,253`.
+5. Citations: `reply_carrier/carrier.rs` `PendingCarrier` arms are `:63-64` (not `:57-59`); buffer ALTER mutation is `admin_buffer.rs:156-159`.
+6. Lane 5 (TS) write set also covers `core/support/{field-map,interner-ops}.ts` and `core/client/client-internals.ts` (class (a) key decode), outside `adapters/**` and `core/builders/**`: state the disjointness against the other TS lanes when the lanes are cut.
