@@ -270,7 +270,7 @@ async fn literal_reads(handler: &ShamirDbHandler, values: &[&str]) -> DbRequest 
     for (index, value) in values.iter().enumerate() {
         b.try_query(
             format!("r{index}"),
-            filtered_query(&resolver, FIELD_NOTE, *value),
+            filtered_query(&resolver, FIELD_NOTE, value),
         )
         .expect("literal read query");
     }

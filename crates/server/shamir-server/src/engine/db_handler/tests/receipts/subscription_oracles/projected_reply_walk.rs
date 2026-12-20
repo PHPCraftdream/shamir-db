@@ -234,7 +234,7 @@ pub(crate) fn results_field(body: &[u8]) -> Result<&[u8], WalkError> {
 /// The raw `QueryResult` map slice of one operation slot inside `results`.
 /// Aliases are presentation-only and never present on the numeric wire, so
 /// callers address results by their declaration-order operation slot.
-pub(crate) fn slot_result<'a>(results: &'a [u8], slot: u64) -> Result<&'a [u8], WalkError> {
+pub(crate) fn slot_result(results: &[u8], slot: u64) -> Result<&[u8], WalkError> {
     let entries = raw_map_entries(results)?;
     entry_by_id(&entries, slot).ok_or(WalkError::Unsupported)
 }
