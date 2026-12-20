@@ -778,7 +778,7 @@ async fn deintern_query_result(
             if let RowDeintern::Missing(id) = deintern_id_bytes_row(bytes.as_ref(), field_map)? {
                 push_unknown(&mut unknown, id);
             }
-        } else if let QueryRecord::Full(DVal::Map(fields), _) = &*record {
+        } else if let QueryRecord::Full(DVal::Map(fields), _) = record {
             if let Err(id) = dval_row_map(fields, field_map) {
                 push_unknown(&mut unknown, id);
             }
