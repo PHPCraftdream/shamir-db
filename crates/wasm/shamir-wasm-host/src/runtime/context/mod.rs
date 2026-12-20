@@ -1,5 +1,7 @@
 mod core;
 mod globals;
+pub(crate) mod wire_lower;
+pub(crate) mod wire_named;
 
 pub use core::{BatchContext, FnBatch, FnCtx};
 pub use globals::{GlobalVars, GlobalsQuota, GlobalsQuotaError};

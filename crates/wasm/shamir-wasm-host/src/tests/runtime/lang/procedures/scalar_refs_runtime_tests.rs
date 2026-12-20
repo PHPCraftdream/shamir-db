@@ -4,6 +4,7 @@ use crate::{
     WasmFunction, WasmLimits,
 };
 use shamir_lang::{compile, CompileOptions, Stage};
+use shamir_query_builder::write::dict::DictionarySnapshot;
 use shamir_types::types::common::{new_map, TMap};
 use shamir_types::types::value::QueryValue;
 use std::sync::{Arc, Mutex};
@@ -13,6 +14,13 @@ const SKIP_MESSAGE: &str = "batch reference did not resolve to the expected scal
 struct RecordingDb {
     requests: Mutex<Vec<Vec<u8>>>,
     responses: Mutex<Vec<Vec<u8>>>,
+    mint: Mutex<MintState>,
+}
+
+/// First-touch mint state for `touch_fields` (test fixture: never contended).
+struct MintState {
+    next_id: u64,
+    pairs: Vec<(u64, String)>,
 }
 
 #[async_trait::async_trait]
@@ -50,6 +58,88 @@ impl DbGateway for RecordingDb {
         }
         Ok(responses.remove(0))
     }
+    async fn dictionary(&self, _: &str) -> Result<Vec<u8>, DbGatewayError> {
+        Ok(fixture_dictionary_payload())
+    }
+    async fn touch_fields(&self, _: &str, names: &[u8]) -> Result<Vec<u8>, DbGatewayError> {
+        let requested = fixture_names_from_blob(names)?;
+        let mut mint = self.mint.lock().expect("dictionary mint lock");
+        let mut touched = Vec::with_capacity(requested.len());
+        for name in requested {
+            let id = match mint.pairs.iter().find(|(_, existing)| *existing == name) {
+                Some((id, _)) => *id,
+                None => {
+                    let id = mint.next_id;
+                    mint.next_id += 1;
+                    mint.pairs.push((id, name.clone()));
+                    id
+                }
+            };
+            touched.push((id, name));
+        }
+        touched.sort_by_key(|(id, _)| *id);
+        Ok(fixture_snapshot_payload(&touched, mint.next_id - 1))
+    }
+    async fn refresh(&self, _: &str, since: u64) -> Result<Vec<u8>, DbGatewayError> {
+        let pairs: Vec<(u64, String)> = fixture_pairs()
+            .into_iter()
+            .filter(|(id, _)| *id > since)
+            .collect();
+        Ok(fixture_snapshot_payload(&pairs, 8))
+    }
+}
+
+/// Mirrors `scalar_refs_tests.rs`'s `test_scope()` id assignments; 8 is the
+/// watermark.
+fn fixture_pairs() -> Vec<(u64, String)> {
+    [
+        (1, "bool_value"),
+        (2, "bytes_value"),
+        (3, "f64_value"),
+        (4, "i32_value"),
+        (5, "i64_value"),
+        (6, "label"),
+        (7, "string_value"),
+        (8, "value"),
+    ]
+    .into_iter()
+    .map(|(id, name)| (id, name.to_string()))
+    .collect()
+}
+
+fn fixture_snapshot_payload(pairs: &[(u64, String)], watermark: u64) -> Vec<u8> {
+    DictionarySnapshot {
+        repo: "main".to_owned(),
+        inc: [0u8; 16],
+        watermark,
+        pairs: pairs.to_vec(),
+    }
+    .encode()
+    .expect("fixture dictionary snapshot encodes")
+}
+
+fn fixture_dictionary_payload() -> Vec<u8> {
+    fixture_snapshot_payload(&fixture_pairs(), 8)
+}
+
+fn fixture_names_from_blob(blob: &[u8]) -> Result<Vec<String>, DbGatewayError> {
+    let value = QueryValue::from_bytes(blob)
+        .map_err(|error| DbGatewayError::Execution(format!("touch names blob: {error}")))?;
+    let QueryValue::List(items) = value else {
+        return Err(DbGatewayError::Execution(
+            "touch names blob is not an array".into(),
+        ));
+    };
+    let mut names = Vec::with_capacity(items.len());
+    for item in items {
+        let QueryValue::Str(name) = item else {
+            return Err(DbGatewayError::Execution(
+                "touch names entry is not a string".into(),
+            ));
+        };
+        names.push(name);
+    }
+    Ok(names)
 }
 
 fn map_of(entries: &[(&str, QueryValue)]) -> QueryValue {
@@ -88,6 +178,10 @@ fn gateway(responses: Vec<Vec<u8>>) -> Arc<RecordingDb> {
     Arc::new(RecordingDb {
         requests: Mutex::new(Vec::new()),
         responses: Mutex::new(responses),
+        mint: Mutex::new(MintState {
+            next_id: 9,
+            pairs: Vec::new(),
+        }),
     })
 }
 
