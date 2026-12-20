@@ -326,7 +326,7 @@ function readQueryResultValue(reader: StrictReader): unknown {
   return readRawWireValue(reader, 1, false);
 }
 
-function writeQueryResultValue(writer: WireWriter, raw: unknown): void {
+function writeQueryResultValue(writer: WireWriter, _field: RootStructField, raw: unknown): void {
   writer.writeValue(raw as WireValue);
 }
 
