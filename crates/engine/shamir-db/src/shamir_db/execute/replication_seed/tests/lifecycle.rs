@@ -23,7 +23,7 @@ use shamir_query_types::write::DVal;
 use shamir_types::types::value::QueryValue;
 
 use super::super::catalogue::rows;
-use super::validation::{hello, receipt, MetadataCase};
+use super::validation::{dval_to_query_value, hello, receipt, to_hex, MetadataCase};
 use crate::access::Actor;
 use crate::{AdminExecOptions, AdminReplyCodec, ResumeProbe, SeedRefusal, ShamirDb};
 
@@ -330,17 +330,6 @@ async fn incomplete_install_refuses_creation_without_subscription_mutation() {
 // (`status_leaves`), so the oracles stay exact without depending on random
 // lineage ids or unstable storage values.
 
-/// Lowercase hex of `bytes`.
-fn to_hex(bytes: &[u8]) -> String {
-    const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut hex = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        hex.push(HEX_DIGITS[usize::from(byte >> 4)] as char);
-        hex.push(HEX_DIGITS[usize::from(byte & 0x0f)] as char);
-    }
-    hex
-}
-
 /// The single positional record of a one-alias builder batch against the
 /// routing database, cloned out of the real `BatchResponse`.
 async fn builder_result_record(home: &ShamirDb, alias: &str, op: BatchOp) -> QueryRecord {
@@ -515,12 +504,11 @@ async fn status_named_bytes_repository_row_side_by_side_with_list() {
     );
 }
 
-/// FALLBACK branch (missing profile): the producer cannot resolve any
-/// stream; the numeric arm keeps the record as the typed catalogue
-/// variant, fields intact — retained key order, the present-nil
-/// `status_message`, the ABSENT `last_terminal_reason`, the binding
-/// destinations and the extra `operator_note` field all retained
-/// verbatim — while the named list arm refuses the non-empty reply field.
+/// FALLBACK branch (missing profile): the record carries the unmodelled
+/// `operator_note` key the numeric projection explicitly refuses. The
+/// persisted catalogue record keeps every field verbatim (content and key
+/// order), while the numeric arm refuses the row and the named list arm
+/// refuses the map-bearing reply field.
 #[tokio::test]
 async fn status_fallback_freezes_read_back_record_bytes() {
     let home = home(false).await;
@@ -545,20 +533,45 @@ async fn status_fallback_freezes_read_back_record_bytes() {
     super::super::catalogue::persist(&home, record.clone())
         .await
         .unwrap();
-    let envelope = numeric_status(&home).await;
-    let SeedStatusRow::Catalogue(fallback) = &envelope.subscriptions[0] else {
-        panic!("a fallback row keeps the catalogue variant");
-    };
-    assert_eq!(fallback.fields(), &record, "fields intact");
+    let stored = rows(&home, "subscriptions").await.unwrap();
+    assert_eq!(stored.len(), 1, "one persisted subscription row");
     assert_eq!(
-        fallback.get("status_message"),
-        Some(&QueryValue::Null),
-        "present nil is retained verbatim"
+        stored[0], record,
+        "the catalogue record is retained verbatim (fields intact)"
     );
+    let QueryValue::Map(stored_fields) = &stored[0] else {
+        panic!("the catalogue row must be a map, got {:?}", stored[0]);
+    };
+    let retained_keys: Vec<&str> = stored_fields.keys().map(String::as_str).collect();
     assert_eq!(
-        fallback.get("last_terminal_reason"),
-        None,
-        "absent stays absent (never synthesized nil)"
+        retained_keys,
+        vec![
+            "name",
+            "upstream",
+            "publication",
+            "profile",
+            "status_message",
+            "binding_version",
+            "binding_generation",
+            "binding_destinations",
+            "state",
+            "operator_note",
+        ],
+        "the catalogue record retains its declaration order"
+    );
+    let error = codec_record(
+        &home,
+        "status",
+        replication_status(),
+        AdminReplyCodec::Numeric,
+    )
+    .await
+    .expect_err("an unmodelled fallback row is refused in the numeric form");
+    assert!(
+        error
+            .to_string()
+            .contains("not representable in the numeric form"),
+        "the refusal names the numeric projection, got: {error}"
     );
     let mut batch = Batch::new();
     batch.id(7);
@@ -810,8 +823,8 @@ async fn numeric_status_emits_typed_id8_and_delegates_other_ops() {
 }
 
 /// Producer → reader agreement: the NUMERIC row equals the expected typed
-/// row built from the fixed test receipt, leaf for leaf, identities
-/// included.
+/// row built from the fixed test receipt, leaf for leaf (the complete seed
+/// writes no fence, so both identities are absent).
 #[tokio::test]
 async fn numeric_rows_equal_the_named_rows_reader_decode() {
     let home = home(true).await;
@@ -832,10 +845,10 @@ async fn numeric_rows_equal_the_named_rows_reader_decode() {
         subscription_state: "paused".into(),
         status_message: None,
         last_terminal_reason: None,
-        recorded_identity: Some(shamir_query_types::admin::SeedLineageIdentity {
-            lineage_id: expected_receipt.source_identity.lineage_id,
-            history_epoch: expected_receipt.source_identity.history_epoch,
-        }),
+        // The complete seed writes no fence (it stays absent until identity
+        // adoption), so both identities project as absent while the receipt
+        // still carries the source identity.
+        recorded_identity: None,
         observed_identity: None,
         upstream_bookmark: Some(10),
         next_pull_version: Some(11),
@@ -967,31 +980,4 @@ async fn numeric_fallback_classifies_rows_and_refuses_unmodelled_records() {
             .contains("admin reply field 'subscriptions'"),
         "the named status arm refuses the map-valued reply field, got: {named_error}"
     );
-}
-
-/// The codec-independent `QueryValue` projection of a Result payload:
-/// scalars map 1:1, arrays map to lists. A nested map cannot appear — the
-/// admin payload conversion refuses map-valued reply fields — and a
-/// `DVal::Uint` (only produced above `i64::MAX`) cannot appear in these
-/// admin replies either; both panic to keep the projection total over
-/// exactly the shapes the producer emits.
-fn dval_to_query_value(value: &DVal) -> QueryValue {
-    match value {
-        DVal::Null => QueryValue::Null,
-        DVal::Bool(inner) => QueryValue::Bool(*inner),
-        DVal::Int(inner) => QueryValue::Int(*inner),
-        DVal::Uint(_) => {
-            panic!("DVal::Uint cannot occur in these admin reply payloads")
-        }
-        DVal::Float(inner) => QueryValue::F64(*inner),
-        DVal::Binary(inner) => QueryValue::Bin(inner.clone()),
-        DVal::String(inner) => QueryValue::Str(inner.clone()),
-        DVal::Array(items) => QueryValue::List(items.iter().map(dval_to_query_value).collect()),
-        DVal::Map(_) => {
-            panic!("map-valued admin reply fields are refused; a map cannot be projected")
-        }
-        DVal::Executable(_) | DVal::ReflectiveKey { .. } => {
-            panic!("executable/key operands cannot occur in admin reply payloads")
-        }
-    }
 }

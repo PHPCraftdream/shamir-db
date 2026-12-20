@@ -1,10 +1,15 @@
 use shamir_engine::meta::repo_identity::RepoIdentity;
 use shamir_engine::repo::SeedReceipt;
+use shamir_query_builder::batch::Batch;
+use shamir_query_builder::ddl::replication_status;
 use shamir_query_types::admin::{CreatePublicationOp, ReplScope};
-use shamir_query_types::batch::{BatchError, BatchResponse};
+use shamir_query_types::batch::{BatchError, BatchResponse, ExecPolicy};
 use shamir_query_types::wire::repl::{ReplRepoInfo, ReplResponse};
+use shamir_query_types::write::DVal;
 
-use crate::{validate_seed_hello, SeedRefusal, ShamirDb};
+use crate::access::Actor;
+use crate::types::value::QueryValue;
+use crate::{validate_seed_hello, AdminExecOptions, AdminReplyCodec, SeedRefusal, ShamirDb};
 
 /// A peer-metadata mutation paired with the refusal it must provoke.
 pub(super) type MetadataCase = (fn(&mut ReplRepoInfo), SeedRefusal);
@@ -120,4 +125,72 @@ pub(super) async fn assert_absent_quarantined(
     let err = read.unwrap_err();
     assert_eq!(err.code(), Some("unknown_table"), "{db}/{repo}: {err}");
     assert_changelog_refused(shamir, db, repo).await;
+}
+
+/// Lowercase hex of `bytes`.
+pub(super) fn to_hex(bytes: &[u8]) -> String {
+    const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut hex = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        hex.push(HEX_DIGITS[usize::from(byte >> 4)] as char);
+        hex.push(HEX_DIGITS[usize::from(byte & 0x0f)] as char);
+    }
+    hex
+}
+
+/// The codec-independent `QueryValue` projection of a Result payload:
+/// scalars map 1:1, arrays map to lists. A nested map cannot appear — the
+/// admin payload conversion refuses map-valued reply fields — and a
+/// `DVal::Uint` (only produced above `i64::MAX`) cannot appear in these
+/// admin replies either; both panic to keep the projection total over
+/// exactly the shapes the producer emits.
+pub(super) fn dval_to_query_value(value: &DVal) -> QueryValue {
+    match value {
+        DVal::Null => QueryValue::Null,
+        DVal::Bool(inner) => QueryValue::Bool(*inner),
+        DVal::Int(inner) => QueryValue::Int(*inner),
+        DVal::Uint(_) => {
+            panic!("DVal::Uint cannot occur in these admin reply payloads")
+        }
+        DVal::Float(inner) => QueryValue::F64(*inner),
+        DVal::Binary(inner) => QueryValue::Bin(inner.clone()),
+        DVal::String(inner) => QueryValue::Str(inner.clone()),
+        DVal::Array(items) => QueryValue::List(items.iter().map(dval_to_query_value).collect()),
+        DVal::Map(_) => {
+            panic!("map-valued admin reply fields are refused; a map cannot be projected")
+        }
+        DVal::Executable(_) | DVal::ReflectiveKey { .. } => {
+            panic!("executable/key operands cannot occur in admin reply payloads")
+        }
+    }
+}
+
+/// Options for an EMBEDDED admin batch under the NUMERIC reply codec.
+pub(super) fn numeric_admin_options() -> AdminExecOptions {
+    AdminExecOptions {
+        policy: ExecPolicy::EMBEDDED,
+        repo_admin_observer: None,
+        cancel: None,
+        admin_codec: AdminReplyCodec::Numeric,
+    }
+}
+
+/// Execute the read-only `ReplicationStatus` batch under the NUMERIC codec.
+pub(super) async fn numeric_status_response(
+    shamir: &ShamirDb,
+    database: &str,
+    id: u64,
+) -> BatchResponse {
+    let mut batch = Batch::new();
+    batch.id(id);
+    batch.op("rs", replication_status());
+    shamir
+        .execute_with_admin_options(
+            Actor::System,
+            database,
+            &batch.to_request_via_msgpack().unwrap(),
+            numeric_admin_options(),
+        )
+        .await
+        .unwrap()
 }
