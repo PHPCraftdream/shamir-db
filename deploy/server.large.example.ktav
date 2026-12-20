@@ -17,7 +17,7 @@
 ## Example: a 4 GiB container → ~1 GiB budget → memory_kb=131072 (128 MiB)
 ## allows argon2_concurrent_max up to ~8.
 ##
-## Schema is documented in `crates/server/shamir-server/src/config.rs`.
+## Schema is documented in `crates/server/shamir-server/src/boot/config.rs`.
 
 data_dir: /var/lib/shamir-db
 
@@ -125,8 +125,6 @@ security: {
         ## bytes. 4 GiB / 100 MiB ≈ 40 concurrent batches (CR-B2 reserves
         ## upfront, so concurrency ≈
         ## inflight / max_result — see docs/guide-docs/guide/07-operations.md).
-        ## HTTP request bodies use a SEPARATE shared budget: 16 times the largest
-        ## HTTP listener body cap (256 MiB total for the 16 MiB examples above).
         max_inflight_response_bytes: 4294967296
     }
 }

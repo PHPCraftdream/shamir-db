@@ -18,13 +18,13 @@
                   │  + Ed25519 + channel binding    │
                   └──────────────┬──────────────────┘
                                  │
-              ┌──────────────────┼──────────────────┬──────────────────┐
-              │                  │                  │                  │
-        ┌─────▼─────┐      ┌─────▼─────┐     ┌──────▼──────┐    ┌──────▼──────┐
-        │   TCP     │      │  WS (wss) │     │  Admin UI   │    │ Unix/Pipe   │
-        │ (TLS|plain│      │ native +  │     │ static only │    │ local IPC   │
-        │ loopback) │      │ browser   │     │ (sessions)  │    │             │
-        └───────────┘      └───────────┘     └─────────────┘    └─────────────┘
+              ┌──────────────────┼──────────────────┐
+              │                  │                  │
+        ┌─────▼─────┐      ┌─────▼─────┐     ┌──────▼──────┐
+        │   TCP     │      │  WS (wss) │     │ Unix/Pipe   │
+        │ (TLS|plain│      │ native +  │     │ local IPC   │
+        │ loopback) │      │ browser   │     │             │
+        └───────────┘      └───────────┘     └─────────────┘
 ```
 
 ## Документы
@@ -45,7 +45,7 @@
 - **[TRANSPORT_TCP.md](TRANSPORT_TCP.md)** — TCP (TLS или plain loopback).
 - **[TRANSPORT_WS.md](TRANSPORT_WS.md)** — WebSocket (wss; native + browser endpoints).
 - **[TRANSPORT_UNIX.md](TRANSPORT_UNIX.md)** — local IPC (Unix domain socket / Windows Named Pipe).
-- **[ADMIN_UI_HOSTING.md](ADMIN_UI_HOSTING.md)** — static admin UI (sessions only; database REST data routes removed pending task #2307).
+- **[ADMIN_UI_HOSTING.md](ADMIN_UI_HOSTING.md)** — removal notice: no HTTP admin UI (observability listener and native clients instead).
 
 ### Clients
 - **[CLIENT_BROWSER.md](CLIENT_BROWSER.md)** — browser SDK: WASM crypto, CSP, anti-XSS.
@@ -64,7 +64,7 @@
 
 ## Аутентификация
 
-Единственная аутентификация — сессия: SCRAM-PIN v2 по TCP/TCP+TLS, native WSS, локальному IPC и браузерному WSS `/shamir/v1/browser` (плюс resume по билету). API-токены (`shk1.<id>.<secret>`), HTTP password login и bearer REST/token-WS удалены; database REST data routes — pending task #2307. Файлы TOKEN_API.md, TOKEN_LOGIN_HTTP.md и guide/token-api.md удалены (опустошены).
+Единственная аутентификация — сессия: SCRAM-PIN v2 по TCP/TCP+TLS, native WSS, локальному IPC и браузерному WSS `/shamir/v1/browser` (плюс resume по билету). API-токены, HTTP password login и bearer REST/token-WS удалены; database REST data routes также удалены. Session-based REST returns with the new authorization (task AUTH-KEY-IMPL). Файлы TOKEN_API.md, TOKEN_LOGIN_HTTP.md и guide/token-api.md удалены.
 
 ## Версионирование
 

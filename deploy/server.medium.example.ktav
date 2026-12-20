@@ -9,7 +9,7 @@
 ## Example: a 4 GiB container → ~1 GiB budget → memory_kb=131072 (128 MiB)
 ## allows argon2_concurrent_max up to ~8.
 ##
-## Schema is documented in `crates/server/shamir-server/src/config.rs`.
+## Schema is documented in `crates/server/shamir-server/src/boot/config.rs`.
 
 data_dir: /var/lib/shamir-db
 
@@ -63,7 +63,6 @@ argon2_concurrent_max: 12
 ##   * 7331  tcp+tls_exporter   → native binding_mode 0x01
 ##   * 7332  ws+tls_exporter    → wss:///shamir/v1 native (binding_mode 0x01)
 ##   * 7333  ws+tls_no_export   → wss:///shamir/v1/browser (binding_mode 0x02)
-## Shared HTTP body budget is 16 times the largest HTTP listener body cap: 128 MiB here if no listener has a larger cap.
 listeners: [
     {
         kind: tcp
