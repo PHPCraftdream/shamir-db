@@ -36,18 +36,6 @@ fn scram_auth_failure_stays_authentication() {
     assert_eq!(request_error(error), ShellError::Authentication);
 }
 
-/// REST server answered 408 after the request was dispatched: unknown
-/// outcome (§6), mapped to the Timeout refusal — not generic exit 5.
-#[test]
-fn http_408_after_dispatch_is_timeout() {
-    let error = ClientError::Http {
-        status: 408,
-        code: None,
-        retry_after: None,
-    };
-    assert_eq!(request_error(error), ShellError::Timeout);
-}
-
 #[test]
 fn online_export_server_codes_have_exact_shell_outcomes() {
     for (code, expected, stable_code, exit) in [

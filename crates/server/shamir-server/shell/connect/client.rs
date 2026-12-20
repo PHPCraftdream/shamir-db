@@ -21,6 +21,15 @@ impl SessionClient {
         Self { client }
     }
 
+    /// Post-projection output hook. A SCRAM session holds no bearer
+    /// credential that a catalogue reply could reflect, so nothing is checked.
+    pub(in crate::shell) fn check_catalogue_output(
+        &self,
+        _projected: &serde_json::Value,
+    ) -> Result<(), ShellError> {
+        Ok(())
+    }
+
     /// cancel-safe: NO — a cancelled Ping may remain in flight; do not retry.
     pub(in crate::shell) async fn ping(&self) -> Result<(), ClientError> {
         self.client.ping().await
