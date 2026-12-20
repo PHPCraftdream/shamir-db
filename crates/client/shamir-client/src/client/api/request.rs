@@ -20,7 +20,7 @@ use shamir_query_types::wire::{CursorId, DbRequest, DbResponse, CURRENT_QUERY_LA
 
 use crate::client::api::{decode_db_response_checked, encode_request_into};
 use crate::client::subscription::{SubscriptionHandle, CLIENT_SUB_CHANNEL_CAP};
-use crate::client::transport::{await_pending_response, Lifecycle, WsPeerClose};
+use crate::client::transport::{await_pending_response, Lifecycle};
 use crate::client::Client;
 use crate::error::{ClientError, CloseCause};
 
@@ -663,8 +663,7 @@ impl Client {
             // lifecycle records the Io cause and drains all waiters), then
             // remove OUR entry. If it is already gone, the drain resolved it
             // — surface the drained result; otherwise the transport error.
-            let cause = WsPeerClose::cause_of(&e)
-                .unwrap_or_else(|| CloseCause::Io(Arc::from(format!("send: {e}"))));
+            let cause = CloseCause::Io(Arc::from(format!("send: {e}")));
             self.state.shutdown(cause);
             let removed = self.state.pending.map.remove_sync(&rid).map(|(_, tx)| tx);
             if removed.is_none() {

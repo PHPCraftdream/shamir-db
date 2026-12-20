@@ -20,9 +20,9 @@ use shamir_transport_tcp::tls::{
 
 use super::binding::ChannelBinding;
 use super::dial::{connect_tcp, mark_phase, Dialed};
-use super::{build_connector, parse_server_name, WssTrust};
 use super::write_sink::WriteSink;
 use super::ws_stream::WsByteStream;
+use super::{build_connector, parse_server_name, WssTrust};
 use crate::client::session::entry::{PHASE_TCP, PHASE_TLS};
 use crate::error::ClientError;
 

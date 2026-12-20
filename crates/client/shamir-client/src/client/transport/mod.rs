@@ -29,8 +29,8 @@ pub(crate) use dial_ws::{dial_ws_browser, dial_ws_native};
 pub use tls_trust::WssTrust;
 pub(crate) use tls_trust::{build_connector, parse_server_name};
 pub(crate) use write_sink::WriteSink;
-
-pub(crate) use ws_stream::{WsByteStream, WsPeerClose};
+#[cfg(test)]
+pub(crate) use ws_stream::WsByteStream;
 
 #[cfg(test)]
 pub(crate) use dial::connect_with_timeout;

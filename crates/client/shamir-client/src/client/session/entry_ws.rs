@@ -409,4 +409,4 @@ impl Client {
         client.body_codec = opts.body_codec;
         Ok(client)
     }
-
+}

@@ -49,12 +49,12 @@ pub use client::cursor_stream;
 pub use client::cursor_stream::CursorStream;
 pub use client::subscription;
 pub use client::subscription::SubscriptionHandle;
+pub use client::WssTrust;
 pub use client::{
     bound_until, resolve_host, BodyCodec, BodyCodecLocalOptions, BodyCodecLocalResumeOptions,
     BodyCodecOptions, BodyCodecResumeOptions, BrowserResumeOptions, BrowserWsOptions, Client,
     ConnectLocalOptions, ConnectOptions, ResumeLocalOptions, ResumeOptions, SecureResumeOptions,
 };
-pub use client::WssTrust;
 pub mod visibility;
 pub use error::{ClientError, CloseCause};
 pub use interner_cache::{DictionaryCache, FieldMap, InternerCacheRegistry};
