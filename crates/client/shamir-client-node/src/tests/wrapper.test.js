@@ -21,7 +21,6 @@ class NativeClient {
   static async resumeWsBrowser(o) { nativeCalls.push(['resumeWsBrowser', o]); return new NativeClient(); }
   static async resumePlain(o) { nativeCalls.push(['resumePlain', o]); return new NativeClient(); }
   static async resumeLocal(o) { nativeCalls.push(['resumeLocal', o]); return new NativeClient(); }
-  authKind() { return 'scram'; }
   async createScramUser() { return response; }
   async repl() { return response; }
   async setReplicator() { return response; }
@@ -257,10 +256,6 @@ test('validation rejects with TypeError, leaks no secret, skips native', async (
   await assert.rejects(() => wrapper.ShamirClient.resumeLocal(
     { addr: '/tmp/s', ticket: Buffer.alloc(0), trustedPin: PIN }),
   { message: 'ticket must be a non-empty Buffer' });
-});
-
-test('authKind passes through', async () => {
-  assert.equal(new wrapper.ShamirClient().authKind(), 'scram');
 });
 
 test('exports are the wrapped classes and functions', () => {

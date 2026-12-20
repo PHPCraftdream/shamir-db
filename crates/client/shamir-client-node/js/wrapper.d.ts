@@ -181,7 +181,6 @@ export interface ResumeLocalOptions {
  * subscriptions and cursors are not exposed.
  * `execute` accepts a plain JS object and
  * returns a plain JS object (msgpack encode/decode is handled internally).
- *
  */
 export declare class ShamirClient {
   static connect(opts: ConnectOptions): Promise<ShamirClient>;
@@ -201,7 +200,6 @@ export declare class ShamirClient {
   /** Loopback only. */
   static resumePlain(opts: ResumePlainOptions): Promise<ShamirClient>;
   static resumeLocal(opts: ResumeLocalOptions): Promise<ShamirClient>;
-  authKind(): 'scram' | 'unknown';
   serverPubKeyPin(): Buffer;
   /** Empty after close; previously returned buffers remain caller-owned. */
   sessionId(): Buffer;
@@ -228,5 +226,3 @@ export declare class ShamirClient {
   setReplicator(user: string, on: boolean): Promise<void>;
   close(): Promise<void>;
 }
-
-;

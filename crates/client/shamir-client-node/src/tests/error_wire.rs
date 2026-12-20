@@ -1,6 +1,3 @@
-use std::collections::BTreeMap;
-
-use serde::de::IgnoredAny;
 use shamir_client as core;
 use shamir_query_types::batch::BatchOp;
 use shamir_query_types::read::query_result::QueryResultValue;
@@ -383,18 +380,6 @@ fn hex_bounded(bytes: &[u8]) -> String {
         hex.push("...".to_owned());
     }
     hex.join(" ")
-}
-
-fn key_set(bytes: &[u8]) -> Vec<String> {
-    let map: BTreeMap<String, IgnoredAny> =
-        rmp_serde::from_slice(bytes).expect("view decodes as a string-keyed map");
-    map.into_keys().collect()
-}
-
-fn sorted(keys: &[&str]) -> Vec<String> {
-    let mut keys: Vec<String> = keys.iter().map(|key| (*key).to_owned()).collect();
-    keys.sort();
-    keys
 }
 
 fn derive_lines_with_debug(source: &str) -> Vec<&str> {

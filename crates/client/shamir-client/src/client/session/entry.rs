@@ -343,7 +343,7 @@ impl Client {
                 // FK1-D §4: a resumed session does NOT redeliver
                 // dictionaries; the §B.7 fenced-refresh path is a later lane.
                 dictionaries: Vec::new(),
-                    },
+            },
             LifecycleHooks::default(),
         ))
     }

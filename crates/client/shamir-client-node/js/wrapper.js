@@ -318,7 +318,6 @@ function validateResumeLocal(options) {
   requirePin(options);
 }
 
-
 function rewrap(client) {
   Object.setPrototypeOf(client, ShamirClient.prototype);
   return client;

@@ -376,3 +376,98 @@ pub fn named_error_invalid_request() -> Vec<u8> {
     assert_eq!(out.len(), 57, "named error literal recount");
     out
 }
+
+/// The ONE batch both codec twins run on every transport: upsert a fixed
+/// key, then read the table back. Idempotent, so the named run and the
+/// numeric run must produce identical rows — a no-op numeric write is
+/// caught because the row it must overwrite carries a different marker.
+pub fn roundtrip_batch() -> BatchRequest {
+    let mut batch = Batch::new();
+    batch.id(4);
+    batch
+        .try_upsert(
+            "up",
+            upsert("items")
+                .key(doc! { "k" => "e2e" })
+                .value(doc! { "k" => "e2e", "marker" => "numeric-roundtrip", "n" => 7 }),
+        )
+        .expect("upsert op builds");
+    batch
+        .try_query("rd", Query::from("items"))
+        .expect("query build");
+    batch.build()
+}
+
+/// The FULL row — the whole returned `Record` value as a typed
+/// `QueryValue`, not a projection — of the single `rd` record. Every
+/// field is compared and extras are REJECTED by the exact key-set
+/// assertion below; the expected field values are asserted here so both
+/// codec legs check the same full content exactly once (the expected
+/// typed row itself is [`expected_full_row`]).
+///
+/// Whole-row equality note: the engine's upsert MERGE branch
+/// (`shamir-engine-table` `write/set/execute.rs` lines 27-34 and 168-171:
+/// `lookup_existing_for_set` then `merge_storage_bytes` patching the old
+/// bytes) overlays the stored record with the written fields, so the
+/// returned row is exactly the three written fields `k`/`marker`/`n` —
+/// nothing more, nothing less.
+pub fn full_row(resp: &BatchResponse) -> QueryValue {
+    let rd = resp.results.get(&OpSlot(1)).expect("rd result");
+    assert_eq!(rd.records.len(), 1, "fixed-key upsert leaves one row");
+    let value = rd.records[0].as_value();
+    let QueryValue::Map(map) = &*value else {
+        panic!("row is a map object, got {value:?}")
+    };
+    let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        ["k", "marker", "n"] as [&str; 3],
+        "full row holds exactly k/marker/n — no extra fields, none missing"
+    );
+    assert_eq!(map["k"], "e2e", "full row key field");
+    assert_eq!(map["marker"], "numeric-roundtrip", "full row marker");
+    assert_eq!(map["n"], 7, "full row n");
+    value.into_owned()
+}
+
+/// The expected full row, built typed: exactly `k="e2e"`,
+/// `marker="numeric-roundtrip"`, `n=7`. Compared whole (typed
+/// `QueryValue` equality — map equality is order-insensitive) against
+/// each leg's [`full_row`].
+pub fn expected_full_row() -> QueryValue {
+    let mut map = QueryValue::Map(Default::default());
+    let QueryValue::Map(m) = &mut map else {
+        unreachable!()
+    };
+    m.insert("k".to_string(), QueryValue::Str("e2e".to_string()));
+    m.insert(
+        "marker".to_string(),
+        QueryValue::Str("numeric-roundtrip".to_string()),
+    );
+    m.insert("n".to_string(), QueryValue::Int(7));
+    map
+}
+
+/// Local field dictionary for a repo's published fields, resolved through
+/// the client's interner cache (numeric field-ID wire §B).
+pub async fn repo_field_dict(
+    client: &Client,
+    db: &str,
+    repo: &str,
+    names: &[&str],
+) -> Rc<LocalFieldDictionary> {
+    client
+        .dump_repo(db, repo)
+        .await
+        .expect("interner dump must succeed");
+    let mut dict = LocalFieldDictionary::new();
+    for name in names {
+        let raw = client
+            .resolve_field(db, repo, name)
+            .unwrap_or_else(|| panic!("field {name:?} missing from the {db}.{repo} dictionary"));
+        let id = FieldId::new(raw).expect("interner issued a zero id");
+        dict.touch(name, id).expect("dictionary touch failed");
+    }
+    Rc::new(dict)
+}

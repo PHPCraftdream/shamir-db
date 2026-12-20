@@ -75,11 +75,6 @@ export declare class ShamirClient {
   resumptionTicket(): Buffer | null
   /** Resumption expiry (paired with [`Self::resumption_ticket`]). */
   resumptionExpiresAtNs(): bigint | null
-  /**
-   * How the session was authenticated: `"scram"`, or
-   * `"unknown"` for kinds this binding does not know yet.
-   */
-  authKind(): string
   /** Health check. */
   ping(): Promise<void>
   /**
