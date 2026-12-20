@@ -5,12 +5,10 @@
 //! truncation distinguished from actual over-cap collections; a documented `Ok`
 //! whose decoded value is verified is asserted for acceptances.
 
-use crate::read::OpSlot;
 use crate::wire::preflight::numeric_caps::{
     validate_numeric_request_caps, AliasCollection, NumericPreflightError,
 };
 use crate::wire::preflight::RequestDecodeError;
-use crate::wire::DbRequest;
 use rmp_serde::decode::Error as RmpError;
 
 use shamir_types::types::value::QueryValue;

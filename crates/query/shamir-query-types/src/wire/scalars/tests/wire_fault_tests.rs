@@ -1,3 +1,4 @@
+use crate::read::{OpSlot, OutputSlot};
 use crate::wire::codec::{wire_decode, wire_encode};
 use crate::wire::scalars::wire_fault::{field_fault, WireFault, WireFaultCode};
 
@@ -150,12 +151,12 @@ fn every_code_round_trips_number_label_and_serde() {
         // directions); every other bare code encodes as the one-entry map.
         let (fault, expected) = if code == WireFaultCode::AmbiguousOutput {
             let mut fault = WireFault::code(code);
-            fault.op_trace = Some(vec![0]);
-            fault.column = Some(0);
-            let bytes = [0x83, 0x00, 0x0d, 0x04, 0x91, 0x00, 0x06, 0x00];
+            fault.op_trace = Some(vec![OpSlot(0)]);
+            fault.column = Some(OutputSlot(0));
+            let bytes = vec![0x83, 0x00, 0x0d, 0x04, 0x91, 0x00, 0x06, 0x00];
             (fault, bytes)
         } else {
-            (WireFault::code(code), [0x81, 0x00, n as u8])
+            (WireFault::code(code), vec![0x81, 0x00, n as u8])
         };
         let bytes = wire_encode(&fault).unwrap();
         assert_eq!(bytes, expected, "encoding {label}");
