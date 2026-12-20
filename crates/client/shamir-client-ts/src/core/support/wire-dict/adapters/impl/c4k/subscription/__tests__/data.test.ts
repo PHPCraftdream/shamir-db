@@ -34,19 +34,11 @@ const vectors = JSON.parse(readFileSync(new URL(
   import.meta.url,
 ), 'utf8')) as readonly VectorRecord[];
 
-// Two shared-JSON rows are STALE RUST-SIDE (each re-uses field id 0 where
-// the source_ordinal id belongs): `subdata-keys-delete` misses id 4,
-// `subdata-snapshot-records` misses id 5 and carries a pre-round value
-// shape. The Rust codec is the oracle, so the authoritative bytes are
-// re-pinned here until the vector JSON is regenerated.
-const RUST_REPINS: Readonly<Record<string, string>> = Object.freeze({
-  'subdata-keys-delete': '81018500a57573657273010102a16b03090400',
-  'subdata-snapshot-records': '81008600a57573657273010002a16b0381c40101a16b04000500',
-});
-
+// The shared lane-1 JSON rows below previously drifted rust-side (each
+// re-used field id 0 where the source_ordinal id belongs); they now
+// match the authoritative data_tests.rs bytes, so `vectorBytes` reads
+// them straight from the shared file.
 function vectorBytes(name: string): Uint8Array {
-  const repin = RUST_REPINS[name];
-  if (repin !== undefined) return hex(repin);
   const found = vectors.find((v) => v.name === name);
   if (found === undefined) throw new Error(`vector ${name} not found`);
   return hex(found.hex);
@@ -109,9 +101,10 @@ describe('inner SubscriptionData union', () => {
     const snapshot = decodeSubscriptionData(vectorBytes('subdata-snapshot-records'));
     if (snapshot.variant !== 'records') throw new Error('expected records');
     expect(snapshot.commitVersion).toBe(0);
-    // The user value rides the shared `QueryValue` adapter: maps decode to
-    // the generic string-keyed `WireMap` form, never a plain object.
-    expect(snapshot.value).toEqual({ entries: [{ key: new Uint8Array([0x01]), value: 'k' }] });
+    // The user value is the literal DVal tree shared with the write ops: a
+    // document map is keyed by the canonical FieldId BIN key (`c4 01 01` for
+    // field id 1), whose named form is the bigint field id.
+    expect(snapshot.value).toEqual({ entries: [{ key: 1n, value: 'k' }] });
     const keysSnapshot = decodeSubscriptionData(vectorBytes('subdata-snapshot-keys'));
     if (keysSnapshot.variant !== 'keys') throw new Error('expected keys');
     expect(keysSnapshot.commitVersion).toBe(0);

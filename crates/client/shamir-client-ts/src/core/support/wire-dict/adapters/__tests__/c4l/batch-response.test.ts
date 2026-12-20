@@ -86,7 +86,8 @@ describe('BatchResponse adapter (round C4l)', () => {
     expect(decoded['id']).toBe(7);
     expect(Object.keys(decoded['results'] as object)).toEqual(['0']);
     expect(decoded['execution_plan']).toEqual([]);
-    expect(decoded['edge_provenance']).toEqual({ '1': { '0': 1 } });
+    // The named form of the unit enum is its label (EdgeKind order: explicit, data_flow, both); the golden byte is the index 1.
+    expect(decoded['edge_provenance']).toEqual({ '1': { '0': 'data_flow' } });
     expect(decoded['execution_time_us']).toBe(5);
     expect(decoded['transaction']).toEqual({
       tx_id: 1n,

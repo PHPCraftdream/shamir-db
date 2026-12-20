@@ -12,8 +12,9 @@
  * WireFault frame, code 0..=33. Snapshot rows reuse 0/1
  * with commit_version 0. Trailing bytes, empty payloads, bad op
  * tags, wrong Records/Keys field sets and DB-root-wrapped reactive
- * bodies are refused. User data (key/value) stays literal through
- * the shared `QueryValue` adapter.
+ * bodies are refused. User data (key/value) is the DVal row-value tree:
+ * document maps keep the canonical FieldId BIN keys raw (`c4 01 01`),
+ * never UTF-8-collapsed to string keys.
  */
 
 // The reactive payloads decode through the c4l `BatchResponse` adapter,
@@ -24,9 +25,10 @@ import '../../../../root/index.js';
 import { WireStrictError } from '../../../../primitives/errors.js';
 import { SLICE_DEPTH_BUDGET, StrictReader } from '../../../../primitives/reader.js';
 import { WireWriter } from '../../../../primitives/writer.js';
-import { QUERY_VALUE_ADAPTER } from '../../c4j/query-value.js';
+import { readDVal, writeDVal } from '../../c4e/dval.js';
 import { BATCH_RESPONSE_ADAPTER } from '../../c4l/batch-response.js';
 import { normalizeU64, type SubId } from './ids.js';
+
 
 export const RECORDS_TAG = 0;
 export const KEYS_TAG = 1;
@@ -119,12 +121,12 @@ function readRowBody(
     } else if (id === FIELD_OP) {
       seen.set(id, readOpField(reader));
     } else if (id === FIELD_KEY) {
-      seen.set(id, QUERY_VALUE_ADAPTER.read(reader, SLICE_DEPTH_BUDGET));
+      seen.set(id, readDVal(reader, what));
     } else if (id === FIELD_VALUE && withValue) {
       // Field 3 is the VALUE of Records but the VERSION of Keys: for
       // Keys it falls through to the unsigned read below, never a
       // value-slot refusal.
-      seen.set(id, QUERY_VALUE_ADAPTER.read(reader, SLICE_DEPTH_BUDGET));
+      seen.set(id, readDVal(reader, what));
     } else {
       seen.set(id, reader.readU64());
     }
@@ -199,10 +201,6 @@ export function decodeSubscriptionData(bytes: Uint8Array): SubscriptionData {
   return data;
 }
 
-function writeQueryValue(writer: WireWriter, value: unknown): void {
-  QUERY_VALUE_ADAPTER.write(writer, value, SLICE_DEPTH_BUDGET);
-}
-
 /** Canonical encode of the union. */
 export function encodeSubscriptionData(data: SubscriptionData): Uint8Array {
   const writer = new WireWriter();
@@ -220,10 +218,10 @@ export function encodeSubscriptionData(data: SubscriptionData): Uint8Array {
     writer.writeUnsigned(FIELD_OP);
     writer.writeUnsigned(data.op === 'put' ? 0 : 1);
     writer.writeUnsigned(FIELD_KEY);
-    writeQueryValue(writer, data.key);
+    writeDVal(writer, data.key, 'SubscriptionData key');
     if (withValue && data.valuePresent) {
       writer.writeUnsigned(FIELD_VALUE);
-      writeQueryValue(writer, data.value);
+      writeDVal(writer, data.value, 'SubscriptionData value');
     }
     writer.writeUnsigned(withValue ? FIELD_COMMIT_VERSION : 3);
     writer.writeUnsigned(data.commitVersion);
