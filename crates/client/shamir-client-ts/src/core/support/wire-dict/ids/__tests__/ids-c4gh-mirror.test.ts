@@ -550,9 +550,9 @@ describe('round C4gh slice additions: mutated-snapshot drift controls', () => {
     expect(generateNestedTables(snapshot)).toBe(committedNested);
     // Synthetic mutation (fail-closed regression): `DdlOpState` is a seeded
     // C4gh externally tagged enum whose `failed` variant member
-    // `detail: String` is admissible; retyping that member to the exact
+    // `fault: WireFault` is admissible; retyping that member to the exact
     // `Vec<FieldPath>` widening makes it ride `memberTag`'s admitted form,
-    // but its owner/member pair key `DdlOpState::failed.detail` is NOT in
+    // but its owner/member pair key `DdlOpState::failed.fault` is NOT in
     // the closed pair seed list, so `extEnumAdmissible` must fail closed and
     // the enum must NOT be generated (this fails if the enum gate is
     // removed — the member would ride the widening into the tables).
@@ -563,7 +563,7 @@ describe('round C4gh slice additions: mutated-snapshot drift controls', () => {
         ? {
             ...variant,
             fields: variant.fields!.map((field) =>
-              field.wire === 'detail' ? { ...field, type: 'Vec<FieldPath>' } : field,
+              field.wire === 'fault' ? { ...field, type: 'Vec<FieldPath>' } : field,
             ),
           }
         : variant,
@@ -835,12 +835,12 @@ describe('round 373: the InsertOp.on_conflict additions', () => {
       fields: (conflict.fields ?? []).map((field, index) => ({
         index,
         wire: field.wire,
-        // The generated table spells the `Vec<String>` terminal as the
-        // `string-array` tag (see `terminalTag` in `../generate-nested.ts`
-        // and the committed `string-array` rows, e.g. `GroupBy.fields`);
-        // the table spelling is the truth, so map it before comparing.
-        type: field.type === 'Vec<String>' ? 'string-array' : field.type,
-        option: false,
+        // The generated table spells the `Vec<IdPath>` member as the
+        // `u64-array` vector tag (see `../generate-nested.ts` `memberTag`),
+        // so mirror that exact row shape before comparing.
+        type: field.type === 'Vec<IdPath>' ? 'u64-array' : field.type,
+        ...(field.type === 'Vec<IdPath>' ? { vec: true } : {}),
+        option: field.type.startsWith('Option<'),
         serde: (field.serde ?? []).map((fact) =>
           fact.value === undefined ? [fact.name] : [fact.name, fact.value],
         ),

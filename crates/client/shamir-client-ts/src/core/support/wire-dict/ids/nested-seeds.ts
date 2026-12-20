@@ -49,7 +49,7 @@ export const DEFAULT_FNS: Readonly<Record<string, string>> = {
  * type `FieldPath` kept its struct OUT of the slice.
  */
 export const MEMBER_TYPE_ALIASES: Readonly<Record<string, string>> = {
-  FieldPath: 'string-array',
+  FieldPath: 'string-array', IdPath: 'u64-array',
 };
 
 /** Fixed-size string array `[String; N]` (round C4c-1, `ResourceRef`). */
@@ -191,7 +191,7 @@ export const ADAPTER_MEMBER_STRUCT_SEEDS: ReadonlySet<string> = new Set([
   // NAMED), `QueryResult` (TransactionInfo/QueryRecord/QueryValue; query_result_tests.rs
   // 44-279: empty/rows/full NUMERIC + NAMED), `AddSchemaRuleOp`/`CreateTableOp`/
   // `SetTableSchemaOp` (FieldRuleDto; ddl_ops_side/*_op_tests.rs exact literals).
-  'ReadQuery', 'QueryResult', 'AddSchemaRuleOp', 'CreateTableOp', 'SetTableSchemaOp',
+  'ReadQuery', 'QueryResult', 'AddSchemaRuleOp', 'CreateTableOp', 'SetTableSchemaOp', 'ReactiveError',
 ]);
 
 /**
@@ -441,7 +441,7 @@ export const STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   'SchemaMigrationOp',
   // Round C4l: `ReplRepoInfo` rides the exact `Option<[u8; 16]>` lineage-id member
   // (`repl_response_tests.rs` Hello goldens pin the byte-array form).
-  'ReplRepoInfo',
+  'ReplRepoInfo', 'InsertConflict', // Round numeric-fktsgen: InsertConflict.target is the Vec<IdPath> widening (insert_conflict.rs).
 ]);
 
 /**
@@ -474,7 +474,7 @@ export const VEC_VEC_STRING_MEMBER_SEEDS: ReadonlySet<string> = new Set(['Create
 // (create_index_op_tests.rs 204-282: Rust-decode-only validators, no byte rule).
 export const PINNED_DESERIALIZE_WITH: Readonly<Record<string, string>> = {
   deserialize_aggregate_input: 'Option<FilterValue>', deserialize_fts_tokenizer: 'Option<String>',
-  deserialize_vector_metric: 'Option<String>', deserialize_vector_quantization: 'Option<String>',
+  deserialize_vector_metric: 'Option<String>', deserialize_vector_quantization: 'Option<String>', nil_preserving_query_result_value: 'Option<QueryResultValue>',
 };
 
 // Round C4j2: the path-qualified `is_false` skip alias (ConstraintsDto auto_now/auto_now_add,
