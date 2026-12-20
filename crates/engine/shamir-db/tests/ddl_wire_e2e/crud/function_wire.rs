@@ -3,6 +3,7 @@
 
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
+use shamir_query_types::read::receipts::{FunctionTierKind, FunctionTierMode};
 use shamir_query_types::read::OpSlot;
 use shamir_query_types::read::QueryRecord;
 use shamir_types::access::{ResourceMeta, ResourcePath};
@@ -41,12 +42,22 @@ async fn create_optimize_never_describes_never_and_fast_tier() {
     b.id(2);
     b.describe_function("op", ddl::describe_function("fn_never"));
     let req = b.to_request_via_msgpack().expect("batch request encoding");
-    // The describe reply carries the tier as a nested map, which the
-    // numeric wire refuses (no declaration-order encoding for nested maps).
-    let err = db.execute("testdb", &req).await.unwrap_err();
-    assert!(
-        crate::helpers::is_admin_wire_refusal(&err, "tier"),
-        "expected typed refusal for map-valued tier, got: {err}"
+    // The describe reply is now the typed id-17 receipt: optimize "never"
+    // and the fast tier decode verbatim.
+    let resp = db.execute("testdb", &req).await.unwrap();
+    let receipt = describe_function_receipt(&resp);
+    assert_eq!(receipt.name, "fn_never");
+    assert_eq!(receipt.optimize, FunctionTierMode::Never);
+    let tier = receipt
+        .tier
+        .as_ref()
+        .and_then(|t| t.as_ref())
+        .expect("live tier");
+    assert_eq!(tier.tier, FunctionTierKind::Fast);
+    assert_eq!(tier.mode, FunctionTierMode::Never);
+    assert_eq!(
+        receipt.state,
+        shamir_query_types::read::receipts::DescribeFunctionState::Loaded
     );
 }
 
@@ -76,11 +87,12 @@ async fn export_returns_uploaded_bytes_and_hash() {
     b.id(2);
     b.describe_function("op", ddl::describe_function("fn_export"));
     let req = b.to_request_via_msgpack().expect("batch request encoding");
-    // The describe reply carries map-valued tier/state members → refused
-    // on the numeric wire, so the hash cannot be captured through describe.
-    let resp = db.execute("testdb", &req).await;
-    let describe_err = resp.unwrap_err();
-    assert!(crate::helpers::is_admin_wire_refusal(&describe_err, "tier"));
+    // The typed id-17 receipt carries the hash.
+    let resp = db.execute("testdb", &req).await.unwrap();
+    let described_hash = describe_function_receipt(&resp)
+        .hash
+        .and_then(|h| h)
+        .expect("describe carries the module hash");
 
     let mut b = Batch::new();
     b.id(3);
@@ -91,9 +103,13 @@ async fn export_returns_uploaded_bytes_and_hash() {
 
     assert_eq!(admin_str(&rec, 0), wasm_b64(&wasm));
     admin_null(&rec, 1);
-    // The cross-check against describe's hash is impossible on the numeric
-    // wire (describe is refused); assert the hash member is present instead.
+    // Cross-check the exported bytes against describe's hash.
     assert!(!admin_str(&rec, 2).is_empty());
+    assert_eq!(
+        admin_str(&rec, 2),
+        described_hash,
+        "the export hash member matches the describe receipt"
+    );
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -187,9 +203,11 @@ async fn alter_changes_described_mode() {
     b.id(2);
     b.describe_function("op", ddl::describe_function("fn_alter"));
     let req = b.to_request_via_msgpack().expect("batch request encoding");
-    // The describe reply carries map-valued tier/state members → refused.
-    let err = db.execute("testdb", &req).await.unwrap_err();
-    assert!(crate::helpers::is_admin_wire_refusal(&err, "tier"));
+    // The typed id-17 receipt echoes the committed optimize mode.
+    let resp = db.execute("testdb", &req).await.unwrap();
+    let receipt = describe_function_receipt(&resp);
+    assert_eq!(receipt.name, "fn_alter");
+    assert_eq!(receipt.optimize, FunctionTierMode::Now);
 }
 
 // ═══════════════════════════════════════════════════════════════════════

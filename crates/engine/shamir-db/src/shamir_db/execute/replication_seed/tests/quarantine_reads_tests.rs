@@ -178,7 +178,8 @@ async fn t3_describe_and_status_stay_readable() {
     quarantine(&shamir, "sub", "prof", "main").await;
 
     // Numeric wire: `ReplicationStatus` carries the typed ID 8 row under
-    // the numeric codec; `ListSubscriptions` refuses its map-valued reply.
+    // the numeric codec; `ListSubscriptions` carries its own typed id-11
+    // receipt (asserted in the replication DDL-contract tests).
     let resp = numeric_status_response(&shamir, "testdb", 3).await;
     let QueryRecord::TypedReply(dto) = &resp.results[&OpSlot(0)].records[0] else {
         panic!(

@@ -6,11 +6,11 @@ use shamir_query_builder::ddl::{
     list_publications, publication, repl_scope, replication_profile, subscription,
 };
 use shamir_query_types::admin::{ReplDirection, ReplMode};
-use shamir_query_types::write::DVal;
+use shamir_query_types::read::receipts::{ListPublicationsReceipt, TypedReplyDto};
 
 use crate::shamir_db::dict_scope;
 
-use super::helpers::{admin_payload, assert_reply_field_refused, setup};
+use super::helpers::{list_reply_typed, setup};
 
 /// S5c-X 2b: publishing an EPHEMERAL backend (in-memory repo, no persistent
 /// WAL) requires an explicit `replication_serve: completed_reseed` durability
@@ -63,20 +63,15 @@ async fn publication_over_ephemeral_backend_requires_completed_reseed() {
         "message must name the required explicit value: {error}"
     );
 
-    // No partial write: the catalogue has no publication row.
-    let mut b = Batch::new();
-    b.id(3);
-    b.op("lp", list_publications());
-    let resp = shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
-        .await
-        .unwrap();
-    // Empty list payload: decodes positionally — one declaration member
-    // holding the (empty) publications array.
-    let DVal::Array(items) = admin_payload(&resp, 0) else {
-        panic!("publications payload must decode to an array")
+    // No partial write: the typed id-12 receipt shows an EMPTY catalogue.
+    let receipt = list_reply_typed(&shamir, 3, list_publications()).await;
+    let TypedReplyDto::ListPublications(ListPublicationsReceipt { publications }) = receipt else {
+        panic!("list_publications must decode to the id-12 receipt, got {receipt:?}")
     };
-    assert!(items.is_empty(), "no partial write: {items:?}");
+    assert!(
+        publications.is_empty(),
+        "no partial write: {publications:?}"
+    );
 
     // Second in-memory repo with the EXPLICIT completed_reseed override.
     let mut b = Batch::new();
@@ -104,9 +99,18 @@ async fn publication_over_ephemeral_backend_requires_completed_reseed() {
         .await
         .expect("explicit completed_reseed override must allow publication");
 
-    // The populated list payload is an array of map records — refused on
-    // the numeric wire; persistence is verified from the system store.
-    assert_reply_field_refused(&shamir, 6, list_publications(), "publications").await;
+    // The populated list is the typed id-12 receipt carrying the pub_y row
+    // with its explicit completed_reseed scope; the store read below pins the
+    // same persistence fact.
+    let receipt = list_reply_typed(&shamir, 6, list_publications()).await;
+    let TypedReplyDto::ListPublications(ListPublicationsReceipt { publications }) = receipt else {
+        panic!("list_publications must decode to the id-12 receipt, got {receipt:?}")
+    };
+    assert_eq!(publications.len(), 1, "pub_y must be listed");
+    assert_eq!(publications[0].name, "pub_y");
+    assert_eq!(publications[0].scopes.len(), 1);
+    assert_eq!(publications[0].scopes[0].db, "testdb");
+    assert_eq!(publications[0].scopes[0].repo, Some(Some("r2".to_string())));
 
     let table = shamir.system_store().publications_table().await.unwrap();
     let interner = table.interner_for_test().get().await.unwrap();

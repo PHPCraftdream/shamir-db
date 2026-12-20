@@ -777,10 +777,9 @@ async fn access_tree_dispatch_admin_gate_denies_non_admin() {
     b.access_tree("tree", ddl::access_tree());
     let req: BatchRequest = b.to_request_via_msgpack().expect("batch request encoding");
 
-    // The access_tree reply payload is a map, which the numeric wire
-    // refuses to encode. System passes the ACL and reaches the wire encoder
-    // (typed `unsupported_operation` refusal); a non-admin user is stopped
-    // earlier by the ACL (`access_denied`).
+    // The access_tree reply is now the typed id-16 receipt: System passes
+    // the ACL and gets the tree; a non-admin user is still stopped earlier
+    // by the ACL (`access_denied`).
     let refused_code = |res: &Result<BatchResponse, BatchError>| -> Option<String> {
         match res {
             Err(BatchError::QueryError { code, .. }) => code.clone(),
@@ -789,11 +788,20 @@ async fn access_tree_dispatch_admin_gate_denies_non_admin() {
     };
 
     let sys = shamir.execute_as(Actor::System, "testdb", &req).await;
-    assert_eq!(
-        refused_code(&sys).as_deref(),
-        Some("unsupported_operation"),
-        "System must pass the ACL and hit the map-refusal at the wire encoder"
-    );
+    let resp = sys
+        .unwrap_or_else(|e| panic!("System must pass the ACL and receive the typed tree, got {e}"));
+    let shamir_query_types::read::QueryRecord::TypedReply(dto) =
+        &resp.results[&shamir_query_types::read::OpSlot(0)].records[0]
+    else {
+        panic!(
+            "System gets a typed reply record, got {:?}",
+            resp.results[&shamir_query_types::read::OpSlot(0)].records[0]
+        )
+    };
+    let shamir_query_types::read::receipts::TypedReplyDto::AccessTree(receipt) = &**dto else {
+        panic!("the reply is the typed id-16 access tree, got {dto:?}")
+    };
+    assert_eq!(receipt.resources.kind, "root", "the tree root is carried");
 
     let bob = principal64_from_username("bob");
     let user = shamir.execute_as(Actor::User(bob), "testdb", &req).await;

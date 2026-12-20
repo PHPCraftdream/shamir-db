@@ -11,6 +11,10 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
+use shamir_query_types::read::receipts::{
+    BufferConfigOpKind, BufferConfigReceipt, FunctionValidatorReceiptDto, ListValidatorsReceipt,
+    TypedReplyDto,
+};
 use shamir_types::access::{Actor, ResourceMeta, ResourcePath};
 
 const DB: &str = "testdb";
@@ -224,28 +228,45 @@ async fn get_buffer_config_owner_sees_seeded_config() {
     };
     let mut seed = Batch::new();
     seed.id(0);
-    seed.set_buffer_config("set", ddl::set_buffer_config(TABLE, cfg).repo(REPO));
+    seed.set_buffer_config("set", ddl::set_buffer_config(TABLE, cfg.clone()).repo(REPO));
     let req = seed.to_request_via_msgpack().unwrap();
     tokio::time::timeout(Duration::from_secs(10), db.execute(DB, &req))
         .await
         .unwrap()
         .unwrap();
     table_acl(&db, TABLE).await;
-    let err = tokio::time::timeout(
+    // The authorized owner now reads the typed id-20 receipt built from the
+    // post-mutation in-memory state (no map refusal any more).
+    let resp = tokio::time::timeout(
         Duration::from_secs(10),
         db.execute_as(Actor::User(OWNER), DB, &buffer_req(TABLE)),
     )
     .await
-    .unwrap()
-    .unwrap_err();
-    let (code, message) = match err {
-        BatchError::QueryError { code, message, .. } => (code, message),
-        other => panic!("expected QueryError, got {other:?}"),
+    .unwrap_or_else(|e| panic!("the owner must read the typed receipt, got {e}"));
+    let shamir_query_types::read::QueryRecord::TypedReply(dto) =
+        &resp.results[&shamir_query_types::read::OpSlot(0)].records[0]
+    else {
+        panic!(
+            "the owner gets a typed reply record, got {:?}",
+            resp.results[&shamir_query_types::read::OpSlot(0)].records[0]
+        )
     };
-    assert_eq!(code.as_deref(), Some("unsupported_operation"));
-    assert!(
-        message.contains("admin reply field 'config'"),
-        "unexpected refusal message: {message}"
+    let TypedReplyDto::BufferConfig(BufferConfigReceipt {
+        config,
+        op_kind,
+        table,
+        repo,
+    }) = &**dto
+    else {
+        panic!("the reply is the typed id-20 buffer-config receipt, got {dto:?}")
+    };
+    assert_eq!(*op_kind, BufferConfigOpKind::Get);
+    assert_eq!(table, TABLE);
+    assert_eq!(repo, REPO);
+    assert_eq!(
+        config.as_ref().and_then(|c| c.as_ref()),
+        Some(&cfg),
+        "the seeded config round-trips verbatim"
     );
 }
 
@@ -305,20 +326,29 @@ async fn list_validators_owner_sees_seeded_binding() {
         .unwrap()
         .unwrap();
     table_acl(&db, TABLE).await;
-    let err = tokio::time::timeout(
+    // The authorized owner now reads the typed id-17 receipt carrying the
+    // bound validator (no map refusal any more).
+    let resp = tokio::time::timeout(
         Duration::from_secs(10),
         db.execute_as(Actor::User(OWNER), DB, &validators_req(TABLE)),
     )
     .await
-    .unwrap()
-    .unwrap_err();
-    let (code, message) = match err {
-        BatchError::QueryError { code, message, .. } => (code, message),
-        other => panic!("expected QueryError, got {other:?}"),
+    .unwrap_or_else(|e| panic!("the owner must read the typed receipt, got {e}"));
+    let shamir_query_types::read::QueryRecord::TypedReply(dto) =
+        &resp.results[&shamir_query_types::read::OpSlot(0)].records[0]
+    else {
+        panic!(
+            "the owner gets a typed reply record, got {:?}",
+            resp.results[&shamir_query_types::read::OpSlot(0)].records[0]
+        )
     };
-    assert_eq!(code.as_deref(), Some("unsupported_operation"));
-    assert!(
-        message.contains("admin reply field 'validators'"),
-        "unexpected refusal message: {message}"
-    );
+    let TypedReplyDto::FunctionValidatorReceipt(FunctionValidatorReceiptDto::ListValidators(
+        ListValidatorsReceipt { validators, table },
+    )) = &**dto
+    else {
+        panic!("the reply is the typed id-17 list-validators receipt, got {dto:?}")
+    };
+    assert_eq!(table, TABLE);
+    assert_eq!(validators.len(), 1, "the seeded binding is listed");
+    assert_eq!(validators[0].validator_id, "oracle_validator");
 }

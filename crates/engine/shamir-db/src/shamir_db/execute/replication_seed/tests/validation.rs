@@ -4,10 +4,27 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl::replication_status;
 use shamir_query_types::admin::{CreatePublicationOp, ReplScope};
 use shamir_query_types::batch::{BatchError, BatchResponse, ExecPolicy};
+use shamir_query_types::read::receipts::ListSubscriptionsReceipt;
+use shamir_query_types::read::QueryRecord;
+use shamir_query_types::read::TypedReplyDto;
 use shamir_query_types::wire::repl::{ReplRepoInfo, ReplResponse};
 
 use crate::access::Actor;
 use crate::{validate_seed_hello, AdminExecOptions, AdminReplyCodec, SeedRefusal, ShamirDb};
+
+/// Unwrap the typed id-11 `ListSubscriptionsReceipt` from a reply record:
+/// the list family answers with its own typed record (never the status
+/// slot), and this helper names both wrong-shape cases exactly the way the
+/// inline let-else chains did.
+pub(super) fn list_subscriptions_receipt(record: &QueryRecord) -> &ListSubscriptionsReceipt {
+    let QueryRecord::TypedReply(dto) = record else {
+        panic!("the list family emits its own typed id-11 record, got {record:?}");
+    };
+    match &**dto {
+        TypedReplyDto::ListSubscriptions(receipt) => receipt,
+        other => panic!("the list record carries the id-11 receipt, got {other:?}"),
+    }
+}
 
 /// A peer-metadata mutation paired with the refusal it must provoke.
 pub(super) type MetadataCase = (fn(&mut ReplRepoInfo), SeedRefusal);

@@ -12,7 +12,10 @@ use crate::types::value::QueryValue;
 use shamir_types::mpack;
 
 use super::admin_dispatch::{explicit_migration_target, ShamirAdminExecutor};
-use super::helpers::admin_result;
+use super::helpers::{admin_result, admin_typed_result};
+use shamir_query_types::read::receipts::{
+    FunctionValidatorReceiptDto, ListValidatorsReceipt, TypedReplyDto, ValidatorBindingRow,
+};
 
 impl ShamirAdminExecutor {
     /// Migration-owned entry (review finding 3): the apply runner already
@@ -425,18 +428,18 @@ impl ShamirAdminExecutor {
             .list_validator_bindings(&op.db, &op.repo, &op.list_validators)
             .await
             .map_err(|e| err(e.to_string()))?;
-        let bindings_qv: Vec<QueryValue> = bindings
+        let validators = bindings
             .iter()
-            .map(|b| {
-                mpack!({
-                    "validator_id": @(QueryValue::Str(b.validator_id.to_string())),
-                    "priority": @(QueryValue::Int(b.priority as i64)),
-                })
+            .map(|b| ValidatorBindingRow {
+                validator_id: b.validator_id.to_string(),
+                priority: b.priority,
             })
             .collect();
-        Ok(admin_result(mpack!({
-            "validators": @(QueryValue::List(bindings_qv)),
-            "table": @(QueryValue::Str(op.list_validators.clone())),
-        })))?
+        admin_typed_result(TypedReplyDto::FunctionValidatorReceipt(
+            FunctionValidatorReceiptDto::ListValidators(ListValidatorsReceipt {
+                validators,
+                table: op.list_validators.clone(),
+            }),
+        ))
     }
 }

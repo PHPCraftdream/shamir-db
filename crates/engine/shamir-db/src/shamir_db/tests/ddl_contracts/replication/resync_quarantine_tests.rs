@@ -11,7 +11,8 @@ use shamir_query_builder::Query;
 use shamir_query_types::admin::{
     ReplDirection, ReplMode, SeedStatusRow, SeedSubscriptionLiveStatus,
 };
-use shamir_query_types::read::{OpSlot, QueryRecord, TypedReplyDto};
+use shamir_query_types::read::receipts::{ListSubscriptionsReceipt, TypedReplyDto};
+use shamir_query_types::read::{OpSlot, QueryRecord};
 
 use crate::access::Actor;
 use crate::engine::repo::repo_types::BoxRepoFactory;
@@ -21,7 +22,7 @@ use crate::shamir_db::dict_scope::field_scope;
 use crate::types::value::QueryValue;
 use crate::{AdminExecOptions, AdminReplyCodec};
 
-use super::helpers::{assert_reply_field_refused, setup, sub_field};
+use super::helpers::{list_reply_typed, setup, sub_field};
 
 /// RI-10 Part 2: `mark_subscription_resync_required` (called by the
 /// follower-loop supervisor on a terminal `JournalGap`) persists
@@ -65,9 +66,16 @@ async fn resync_required_round_trips_through_status_and_list_then_refuses_recove
         Some("resync_required".into())
     );
 
-    // Numeric wire: the `ListSubscriptions` map payload is an array of map
-    // records — refused. The persisted state is asserted from the store above.
-    assert_reply_field_refused(&shamir, 2, list_subscriptions(), "subscriptions").await;
+    // The typed id-11 receipt round-trips the persisted state verbatim (the
+    // store read above pins the same fact).
+    let receipt = list_reply_typed(&shamir, 2, list_subscriptions()).await;
+    let TypedReplyDto::ListSubscriptions(ListSubscriptionsReceipt { subscriptions }) = receipt
+    else {
+        panic!("list_subscriptions must decode to the id-11 receipt, got {receipt:?}")
+    };
+    assert_eq!(subscriptions.len(), 1, "sub_a is listed");
+    assert_eq!(subscriptions[0].name, "sub_a");
+    assert_eq!(subscriptions[0].state, "resync_required");
 
     // `ReplicationStatus` carries a TYPED reply row
     // (`TypedReplyDto::SeedRepositoryStatusLive`) under
@@ -312,7 +320,7 @@ async fn resync_marking_keeps_bound_destinations_blocked_without_profile() {
         .unwrap();
     assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
 
-    // status/list show the quarantined state: the list refusal is already
+    // status/list show the quarantined state: the list receipt is decoded
     // pinned separately below; the status-only batch runs under the
     // NUMERIC codec and echoes the quarantined state verbatim.
     let mut b = Batch::new();
@@ -332,8 +340,24 @@ async fn resync_marking_keeps_bound_destinations_blocked_without_profile() {
         )
         .await
         .unwrap();
-    // ls: the named list payload is an array of map records — refused.
-    assert_reply_field_refused(&shamir, 6, list_subscriptions(), "subscriptions").await;
+    // ls: the typed id-11 receipt echoes the quarantined state verbatim.
+    let receipt = list_reply_typed(&shamir, 6, list_subscriptions()).await;
+    let TypedReplyDto::ListSubscriptions(ListSubscriptionsReceipt { subscriptions }) = receipt
+    else {
+        panic!("list_subscriptions must decode to the id-11 receipt, got {receipt:?}")
+    };
+    assert_eq!(subscriptions.len(), 1, "sub_a is listed");
+    assert_eq!(subscriptions[0].name, "sub_a");
+    assert_eq!(
+        subscriptions[0].quarantined,
+        Some(Some(true)),
+        "the receipt echoes the quarantined flag"
+    );
+    assert_eq!(
+        subscriptions[0].state,
+        sub_field(&shamir, "sub_a", "state").await.unwrap(),
+        "the receipt echoes the persisted state verbatim"
+    );
     // rs: the typed envelope still echoes the quarantined state verbatim.
     let QueryRecord::TypedReply(dto) = &resp.results[&OpSlot(0)].records[0] else {
         panic!(

@@ -9,13 +9,14 @@ use shamir_query_builder::ddl::{
     publication, repl_scope, replication_profile, subscription,
 };
 use shamir_query_types::admin::{ReplDirection, ReplMode};
+use shamir_query_types::read::receipts::{
+    ListPublicationsReceipt, ListSubscriptionsReceipt, TypedReplyDto,
+};
 use shamir_query_types::write::DVal;
 
 use crate::shamir_db::dict_scope;
 
-use super::helpers::{
-    admin_payload, admin_payload_values, assert_reply_field_refused, setup, sub_field,
-};
+use super::helpers::{admin_payload, admin_payload_values, list_reply_typed, setup, sub_field};
 
 #[tokio::test]
 async fn create_publication_then_list_contains_it() {
@@ -45,10 +46,20 @@ async fn create_publication_then_list_contains_it() {
     // The creation reply echoes the name as its single scalar payload member.
     assert_eq!(admin_payload(&resp, 0), DVal::String("pub_a".to_string()));
 
-    // Numeric wire: the list payload is an ARRAY OF MAPS, which the admin
-    // reply encoder refuses (`unsupported_operation`). The row persists —
-    // checked via the system store below.
-    assert_reply_field_refused(&shamir, 2, list_publications(), "publications").await;
+    // The list reply is the typed id-12 receipt: it carries the SAME row the
+    // system store below confirms.
+    let receipt = list_reply_typed(&shamir, 2, list_publications()).await;
+    let TypedReplyDto::ListPublications(ListPublicationsReceipt { publications }) = receipt else {
+        panic!("list_publications must decode to the id-12 receipt, got {receipt:?}")
+    };
+    assert_eq!(publications.len(), 1, "the created publication is listed");
+    assert_eq!(publications[0].name, "pub_a");
+    assert_eq!(publications[0].scopes.len(), 1);
+    assert_eq!(publications[0].scopes[0].db, "app");
+    assert_eq!(
+        publications[0].scopes[0].repo,
+        Some(Some("main".to_string()))
+    );
 
     let table = shamir.system_store().publications_table().await.unwrap();
     let interner = table.interner_for_test().get().await.unwrap();
@@ -88,9 +99,18 @@ async fn create_subscription_stores_fields_and_lists() {
         .await
         .unwrap();
 
-    // Numeric wire: the list payload is an array of map records — refused.
-    // Field persistence is checked from the system store instead.
-    assert_reply_field_refused(&shamir, 2, list_subscriptions(), "subscriptions").await;
+    // The list reply is the typed id-11 receipt carrying the stored fields.
+    let receipt = list_reply_typed(&shamir, 2, list_subscriptions()).await;
+    let TypedReplyDto::ListSubscriptions(ListSubscriptionsReceipt { subscriptions }) = receipt
+    else {
+        panic!("list_subscriptions must decode to the id-11 receipt, got {receipt:?}")
+    };
+    assert_eq!(subscriptions.len(), 1, "the created subscription is listed");
+    assert_eq!(subscriptions[0].name, "sub_a");
+    assert_eq!(subscriptions[0].upstream, "tcp://leader:9000");
+    assert_eq!(subscriptions[0].publication, "pub_a");
+    assert_eq!(subscriptions[0].profile, "profile_a");
+    assert_eq!(subscriptions[0].state, "active");
 
     for (field, expected) in [
         ("name", "sub_a"),
@@ -237,10 +257,22 @@ async fn drop_publication_and_subscription_remove_from_list() {
         &[DVal::String("sub_a".to_string()), DVal::Bool(true)][..]
     );
 
-    // Numeric wire: both list payloads are arrays of map records — refused.
-    // Removal is evidenced by the scalar drop replies above (`existed`).
-    assert_reply_field_refused(&shamir, 3, list_publications(), "publications").await;
-    assert_reply_field_refused(&shamir, 4, list_subscriptions(), "subscriptions").await;
+    // Both list replies are typed receipts proving the catalogue is EMPTY
+    // after the drop (the scalar `existed` replies above already pinned it).
+    let receipt = list_reply_typed(&shamir, 3, list_publications()).await;
+    let TypedReplyDto::ListPublications(ListPublicationsReceipt { publications }) = receipt else {
+        panic!("list_publications must decode to the id-12 receipt, got {receipt:?}")
+    };
+    assert!(publications.is_empty(), "removed publication stays listed?");
+    let receipt = list_reply_typed(&shamir, 4, list_subscriptions()).await;
+    let TypedReplyDto::ListSubscriptions(ListSubscriptionsReceipt { subscriptions }) = receipt
+    else {
+        panic!("list_subscriptions must decode to the id-11 receipt, got {receipt:?}")
+    };
+    assert!(
+        subscriptions.is_empty(),
+        "removed subscription stays listed?"
+    );
 }
 
 #[tokio::test]

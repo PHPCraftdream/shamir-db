@@ -36,8 +36,47 @@ impl FunctionInvoker for ShamirFunctionInvoker {
         // `params.get("args")` for the whole array.
         let mut params = crate::engine::function::Params::new();
         let mut args_list = Vec::with_capacity(op.params.len());
+        // Load the producing repo's dictionary WITHOUT minting: the map-form
+        // conversions below name field ids / resolve spellings against the
+        // repo's published dictionary only.
+        let db = self
+            .shamir
+            .get_db(&self.db_name)
+            .ok_or_else(|| BatchError::QueryError {
+                alias: String::new(),
+                message: format!("Database '{}' not found", self.db_name),
+                code: None,
+            })?;
+        let repo_instance = db
+            .get_repo(&op.repo)
+            .ok_or_else(|| BatchError::QueryError {
+                alias: String::new(),
+                message: format!("Repository '{}/{}' not found", self.db_name, op.repo),
+                code: None,
+            })?;
+        let interner_mgr =
+            repo_instance
+                .repo_interner()
+                .await
+                .map_err(|e| BatchError::QueryError {
+                    alias: String::new(),
+                    message: e.to_string(),
+                    code: None,
+                })?;
+        let interner = interner_mgr
+            .get()
+            .await
+            .map_err(|e| BatchError::QueryError {
+                alias: String::new(),
+                message: e.to_string(),
+                code: None,
+            })?;
         for (i, fv) in op.params.iter().enumerate() {
-            let qv = filter_value_to_query_value(fv, resolved_refs);
+            let qv = filter_value_to_query_value(fv, resolved_refs, &|id: u64| {
+                interner
+                    .get_str(&shamir_types::core::interner::InternerKey::new(id))
+                    .map(|s| s.to_string())
+            });
             let key: String = i.to_string();
             params.set(key, qv.clone());
             args_list.push(qv);
@@ -64,13 +103,10 @@ impl FunctionInvoker for ShamirFunctionInvoker {
             })?;
 
         // Map QueryValue -> QueryResult with `value` field. The conversion
-        // is total for every scalar shape; a refused shape (map / set /
-        // decimal, or an out-of-range Big) escapes as a batch error.
-        let dval = query_value_to_dval(&qv).map_err(|message| BatchError::QueryError {
-            alias: String::new(),
-            message,
-            code: None,
-        })?;
+        // is total for every scalar shape; a refused shape (unregistered map
+        // key / set / decimal, or an out-of-range Big) escapes as a batch
+        // error.
+        let dval = query_value_to_dval(&qv, &|name: &str| interner.get_ind(name).map(|k| k.id()))?;
         Ok(QueryResult::with_value(QueryResultValue::Call(dval)))
     }
 }
