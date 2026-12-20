@@ -47,6 +47,8 @@ function toFieldId(id: number | bigint): bigint {
 export class PinnedFieldDictionary {
   private readonly names = new Map<bigint, string>();
   private readonly spellings = new Set<string>();
+  /** Reverse view (spelling → FieldId) for the numeric wire lowering. */
+  private readonly idsByName = new Map<string, bigint>();
 
   /** Pin dump pairs `[(FieldId, spelling)]`; id 0 is refused. */
   static fromPairs(pairs: readonly (readonly [number | bigint, string])[]): PinnedFieldDictionary {
@@ -57,8 +59,10 @@ export class PinnedFieldDictionary {
 
   /** Pin one id → spelling entry; id 0 is refused. */
   insert(id: number | bigint, name: string): this {
-    this.names.set(toFieldId(id), name);
+    const fieldId = toFieldId(id);
+    this.names.set(fieldId, name);
     this.spellings.add(name);
+    this.idsByName.set(name, fieldId);
     return this;
   }
 
@@ -93,6 +97,23 @@ export class PinnedFieldDictionary {
       );
     }
     return name;
+  }
+
+  /**
+   * The pinned FieldId of one authored spelling — the numeric wire's
+   * `IdPath` segments are UNSIGNED FIELD IDS, never semantic names
+   * (`field_path.rs`; the c4d `u64-array` terminal refuses a string
+   * segment). Fail closed on an unpinned spelling, mirroring
+   * `requireSpelling`.
+   */
+  idOf(name: string): bigint {
+    const id = this.idsByName.get(name);
+    if (id === undefined) {
+      fail(
+        `field spelling ${JSON.stringify(name)} is not pinned in the repository dictionary`,
+      );
+    }
+    return id;
   }
 }
 
