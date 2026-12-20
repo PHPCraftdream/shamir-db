@@ -259,7 +259,7 @@ export function decodeDbReply(
       if (alias !== undefined) {
         byAlias[alias] = item;
       } else if (/^\d+$/.test(slot)) {
-        throw new WireStrictError('decode', `numeric dial: the reply carries an unexpected result slot ${slot}`);
+        throw new WireStrictError('decode', `numeric dial: the reply results carry an unexpected operation slot ${slot} but the request has ${slots.slotToAlias.size} operations`);
       } else {
         byAlias[slot] = item;
       }
@@ -267,28 +267,40 @@ export function decodeDbReply(
     batch['results'] = byAlias;
   }
   // `execution_plan` rows (`Vec<Vec<OpSlot>>`) and `edge_provenance` keys
-  // (`TMap<OpSlot, …>`) map back to the public labels too; an unknown slot
-  // keeps its decimal string (the server may reference a skipped op).
+  // (`TMap<OpSlot, …>`) map back to the public labels. A skipped or
+  // not-returned op still owns a request slot and stays in `slotToAlias`, so
+  // an absent slot can only mean the server echoed one the request never had.
+  const unknownSlotError = (section: string, slot: string): WireStrictError =>
+    new WireStrictError('decode', `numeric dial: the reply ${section} references operation slot ${slot} but the request has ${slots.slotToAlias.size} operations`);
   const plan = batch['execution_plan'];
   if (Array.isArray(plan)) {
     batch['execution_plan'] = plan.map((row) => Array.isArray(row)
-      ? row.map((item) => slots.slotToAlias.get(String(item)) ?? String(item))
+      ? row.map((item) => {
+          const alias = slots.slotToAlias.get(String(item));
+          if (alias !== undefined) return alias;
+          throw unknownSlotError('execution_plan', String(item));
+        })
       : row);
   }
   const edge = batch['edge_provenance'];
   if (edge !== null && typeof edge === 'object' && !Array.isArray(edge)) {
-    const remap = (record: Record<string, unknown>): Record<string, unknown> => {
+    const remap = (record: Record<string, unknown>, section: string): Record<string, unknown> => {
       const out: Record<string, unknown> = {};
       for (const [key, item] of Object.entries(record)) {
-        out[slots.slotToAlias.get(key) ?? key] = item;
+        const alias = slots.slotToAlias.get(key);
+        if (alias !== undefined) {
+          out[alias] = item;
+        } else {
+          throw unknownSlotError(section, key);
+        }
       }
       return out;
     };
-    const outer = remap(edge as Record<string, unknown>);
+    const outer = remap(edge as Record<string, unknown>, 'edge_provenance key');
     for (const key of Object.keys(outer)) {
       const innerMap = outer[key];
       if (innerMap !== null && typeof innerMap === 'object' && !Array.isArray(innerMap)) {
-        outer[key] = remap(innerMap as Record<string, unknown>);
+        outer[key] = remap(innerMap as Record<string, unknown>, 'edge_provenance dependency');
       }
     }
     batch['edge_provenance'] = outer;

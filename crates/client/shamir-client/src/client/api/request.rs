@@ -991,8 +991,10 @@ impl Drop for Client {
 pub(crate) fn should_advertise_interner_epochs(server_version: u8, _has_epochs: bool) -> bool {
     server_version >= 2
 }
-
 mod execute;
+mod execute_slot_check;
+#[cfg(test)]
+mod execute_slot_check_tests;
 pub(super) mod grant_projection;
 #[cfg(test)]
 mod hostile_input;

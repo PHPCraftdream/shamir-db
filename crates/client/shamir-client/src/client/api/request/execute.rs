@@ -6,6 +6,8 @@
 use shamir_query_types::batch::BatchRequest;
 use shamir_query_types::wire::{DbRequest, CURRENT_QUERY_LANG_VERSION};
 
+use super::execute_slot_check::check_batch_reply_slots;
+
 use crate::client::subscription::CheckedSlot;
 use crate::client::Client;
 use crate::error::ClientError;
@@ -66,6 +68,7 @@ impl Client {
         // BatchResponse.6 `interner_delta`): the client neither advertises
         // epochs before sending nor merges a delta after the reply. Ids
         // reach the cache only through the explicit dump/refresh/touch ops.
+        let op_count = batch.queries.len();
         let req = DbRequest::Execute {
             query_version: CURRENT_QUERY_LANG_VERSION,
             db: db.to_string(),
@@ -77,6 +80,8 @@ impl Client {
             }
             _ => return Err(ClientError::Protocol("expected Batch response".into())),
         };
+
+        check_batch_reply_slots(&response, op_count)?;
 
         Ok((response, codec, grants))
     }

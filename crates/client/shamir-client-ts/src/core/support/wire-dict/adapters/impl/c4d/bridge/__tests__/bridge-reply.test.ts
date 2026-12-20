@@ -98,6 +98,20 @@ function batchRoot(results: Record<string, WireValue>): Uint8Array {
   });
 }
 
+/** A batch root whose `BatchResponse` carries the given member entries
+ * (member ids 0=id, 1=results, 2=execution_plan, 3=edge_provenance,
+ * 4=execution_time_us). */
+function batchReply(members: { key: number; value: WireValue }[]): Uint8Array {
+  return bytesOf({
+    entries: [{
+      key: 3,
+      value: {
+        entries: [{ key: 0, value: { entries: members } }],
+      },
+    }],
+  });
+}
+
 describe('numeric dial bridge: reply projection', () => {
   it('a_bare_unsigned_unit_reply_decodes', () => {
     // `pong` = root id 0, `api_token_revoked` = 9, `change_password_ok` = 21,
@@ -281,5 +295,72 @@ describe('numeric dial bridge: reply projection', () => {
     // Two subscribe sources at slot 0: the count mismatch is the refusal.
     const expectations = deriveGrantExpectations({ queries: { a: { subscribe: [{}, {}] } } });
     expect(() => decodeDbReply(reply, expectations)).toThrow(/does not match the executed op|mismatch/);
+  });
+
+  it('an_unknown_execution_plan_slot_refuses_the_reply', () => {
+    // Three ops = slots 0..2; a plan row with slot 7 echoes a slot the
+    // request never had (a skipped op still owns its slot).
+    const reply = batchReply([
+      { key: 0, value: 1 },
+      { key: 1, value: { entries: [] } },
+      { key: 2, value: [[7]] },
+      { key: 4, value: 5 },
+    ]);
+    const expectations = expectationsOf({ a: {}, b: {}, c: {} });
+    expect(() => decodeDbReply(reply, expectations)).toThrow(
+      new RegExp('numeric dial: the reply execution_plan references operation slot 7 but the request has 3 operations'),
+    );
+  });
+
+  it('an_unknown_outer_edge_provenance_key_refuses_the_reply', () => {
+    const reply = batchReply([
+      { key: 0, value: 1 },
+      { key: 1, value: { entries: [] } },
+      { key: 2, value: [] },
+      { key: 3, value: { entries: [{ key: 7, value: { entries: [] } }] } },
+      { key: 4, value: 5 },
+    ]);
+    const expectations = expectationsOf({ a: {}, b: {}, c: {} });
+    expect(() => decodeDbReply(reply, expectations)).toThrow(
+      new RegExp('numeric dial: the reply edge_provenance key references operation slot 7 but the request has 3 operations'),
+    );
+  });
+
+  it('an_unknown_inner_edge_provenance_dependency_key_refuses_the_reply', () => {
+    // Slot 0 is known (outer), its dependency map references slot 7 (inner).
+    const reply = batchReply([
+      { key: 0, value: 1 },
+      { key: 1, value: { entries: [] } },
+      { key: 2, value: [] },
+      { key: 3, value: { entries: [{ key: 0, value: { entries: [{ key: 7, value: 0 }] } }] } },
+      { key: 4, value: 5 },
+    ]);
+    const expectations = expectationsOf({ a: {}, b: {}, c: {} });
+    expect(() => decodeDbReply(reply, expectations)).toThrow(
+      new RegExp('numeric dial: the reply edge_provenance dependency references operation slot 7 but the request has 3 operations'),
+    );
+  });
+
+  it('an_unknown_decimal_result_key_refuses_the_reply', () => {
+    const reply = batchReply([
+      { key: 0, value: 1 },
+      { key: 1, value: { entries: [{ key: 7, value: { entries: [{ key: 1, value: [] }] } }] } },
+      { key: 2, value: [] },
+      { key: 4, value: 5 },
+    ]);
+    const expectations = expectationsOf({ a: {}, b: {}, c: {} });
+    expect(() => decodeDbReply(reply, expectations)).toThrow(
+      new RegExp('numeric dial: the reply results carry an unexpected operation slot 7 but the request has 3 operations'),
+    );
+  });
+
+  it('a_skipped_op_is_accepted_and_results_remap_to_aliases', () => {
+    // Three ops, but only slot 0 returns a result (b/c skipped by
+    // `return_result`/`when`): a subset of the request's slots is VALID.
+    const reply = batchRoot({ 0: resultCarrier([], { entries: [] }) });
+    const decoded = decodeDbReply(reply, expectationsOf({ a: {}, b: {}, c: {} }));
+    const results = (decoded['response'] as { results: Record<string, unknown> }).results;
+    expect(Object.keys(results).sort()).toEqual(['a']);
+    expect(results['a']).toBeDefined();
   });
 });
