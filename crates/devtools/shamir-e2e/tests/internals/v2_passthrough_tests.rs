@@ -131,8 +131,13 @@ async fn provision_db_table(client: &Client, db: &str) {
 
 /// Field dictionary for `(db, "main")` lowered through the client's
 /// interner cache (explicit touch via BatchOp 61; ids come only from the
-/// server).
+/// server). A cold client bootstraps with the op-60 dump FIRST — the
+/// op-61 touch is fenced on the Inc the dump delivered (§B.2/§B.4).
 async fn field_dict(client: &Client, db: &str, names: &[&str]) -> LocalFieldDictionary {
+    client
+        .dump_repo(db, "main")
+        .await
+        .expect("interner bootstrap dump must succeed");
     let pairs = client
         .touch_fields(db, "main", names)
         .await

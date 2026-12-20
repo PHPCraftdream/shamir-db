@@ -1,18 +1,23 @@
 //! Cache operations on [`Client`] — the async roundtrip glue between the
 //! in-memory [`FieldMap`](crate::interner_cache::FieldMap) cache and the
-//! server's `interner_dump` / `interner_touch` admin ops.
+//! server's dictionary control ops 60 (dump) / 61 (touch).
 //!
 //! These methods build their requests through the typed builder
 //! (`shamir_query_builder::ddl::interner_*`), issue them via the existing
-//! [`Client::execute`](crate::Client::execute) path, and merge the server's
-//! `(name, id)` answer into the per-`(db, repo)` cache. Parsing the admin
-//! payload out of `QueryResult.records` uses the QueryValue-native accessors
-//! (`as_value()` / `QueryValue::get` / `as_u64` / `as_str` / `as_array`);
-//! no deserialisation is involved on the read path — only QueryValue accessors.
+//! [`Client::execute`](crate::Client::execute) path, and consume the typed
+//! reply record 21 (`DictionaryReceipt`) out of `QueryResult.records`
+//! (field-id-wire §B, dictionary delivery design §§0–3). Any other reply
+//! record kind or wrong receipt member is a typed [`ClientError::Protocol`]
+//! naming record 21.
 //!
-//! Full dumps and ambient deltas establish completeness; touches add sparse mappings.
+//! Contract: a full dump replaces/refreshes the per-`(db, repo)` `FieldMap`
+//! fenced on the dictionary incarnation `Inc` (an `Inc` change discards both
+//! directions, §B.7); a delta refresh (op 60 with `since=W` + `Inc` fence)
+//! refuses an incarnation mismatch, watermark regression or entries outside
+//! the requested interval; a touch (op 61) pairs the minted ids with the
+//! names the client SENT in exact request order (count mismatch refused) and
+//! caches them sparsely without advancing the completeness watermark `W`.
 
-use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -20,12 +25,13 @@ use serde::Deserialize;
 use shamir_collections::{TFxMap, TMap};
 use shamir_query_builder::batch::{Batch, Handle};
 use shamir_query_builder::ddl;
+use shamir_query_types::admin::{DictionaryDumpReceipt, DictionaryReceipt};
 #[cfg(test)]
 use shamir_query_types::batch::{BatchOp, QueryEntry};
 use shamir_query_types::batch::{BatchRequest, BatchResponse};
 #[cfg(test)]
 use shamir_query_types::filter::{Filter, FilterValue};
-use shamir_query_types::read::{FieldId, OpSlot, QueryRecord, QueryResult};
+use shamir_query_types::read::{FieldId, OpSlot, QueryRecord, QueryResult, TypedReplyDto};
 use shamir_query_types::write::DVal;
 #[cfg(test)]
 use shamir_query_types::write::{DeleteOp, UpdateOp};
@@ -40,194 +46,164 @@ use crate::Client;
 #[path = "../tests/interner/ops_tests.rs"]
 mod tests;
 
-/// Parsed `interner_dump` admin payload.
-///
-/// Wire shape (server handler `admin_interner.rs`):
-/// ```text
-/// { "interner_dump": "<repo>", "epoch": <u64>, "entries": [[id, name], ...] }
-/// ```
-/// (`entries` is id-first.)
-#[derive(Debug)]
-struct DumpPayload {
-    epoch: u64,
-    entries: Vec<(u64, String)>,
-}
-
-/// Parsed `interner_touch` admin payload.
-///
-/// Wire shape (server handler `admin_interner.rs`):
-/// ```text
-/// { "interner_touch": "<repo>", "epoch": <u64>, "mappings": [[name, id], ...] }
-/// ```
-/// (`mappings` is name-first — note the asymmetry with `entries`.)
-#[derive(Debug)]
-struct TouchPayload {
-    epoch: u64,
-    mappings: Vec<(String, u64)>,
-}
-
-/// Extract the first record of a `QueryResult` as a `QueryValue`, or return
-/// a protocol error if the admin payload is absent.
-///
-/// `Direct` rows are returned borrowed (the common post-Stage-A path for
-/// admin ops); numeric tag-22 rows have their id-keyed `DVal` map resolved
-/// through the repo's `FieldMap` into a name-keyed `QueryValue` map.
-fn first_record_value<'a>(
-    resp: &'a BatchResponse,
+/// The reply row for ops 60/61 is the typed record 21
+/// (`TypedReplyDto::DictionaryReceipt`). A reply of any other kind or a
+/// wrong member is a typed protocol error naming the expected record 21 and
+/// what arrived.
+fn decode_dictionary_receipt(
+    resp: &BatchResponse,
     slot: OpSlot,
-    field_map: &crate::interner_cache::FieldMap,
-) -> Result<Cow<'a, QueryValue>, ClientError> {
+    ctx: &str,
+) -> Result<DictionaryReceipt, ClientError> {
     let label = format!("op slot {}", slot.0);
-    let result = resp.results.get(&slot).ok_or_else(|| {
-        ClientError::Protocol(format!("interner admin op: missing result for {label}"))
-    })?;
-    result
-        .records
-        .first()
-        .map(|r| row_value(r, field_map))
-        .ok_or_else(|| {
-            ClientError::Protocol(format!("interner admin op: empty records for {label}"))
-        })
+    let result = resp
+        .results
+        .get(&slot)
+        .ok_or_else(|| ClientError::Protocol(format!("{ctx}: missing result for {label}")))?;
+    let [record] = result.records.as_slice() else {
+        return Err(ClientError::Protocol(format!(
+            "{ctx}: expected reply record 21 (DictionaryReceipt), got no records at {label}"
+        )));
+    };
+    let QueryRecord::TypedReply(reply) = record else {
+        return Err(ClientError::Protocol(format!(
+            "{ctx}: expected reply record 21 (DictionaryReceipt) at {label}, got record kind {}",
+            record_kind_name(record)
+        )));
+    };
+    match reply.as_ref() {
+        TypedReplyDto::DictionaryReceipt(receipt) => Ok(receipt.clone()),
+        other => Err(ClientError::Protocol(format!(
+            "{ctx}: expected reply record 21 (DictionaryReceipt) at {label}, got typed reply {}",
+            typed_reply_tag(other)
+        ))),
+    }
 }
 
-/// View a record row as a `QueryValue`: borrowed for `Direct`, or a
-/// name-keyed map resolved through `field_map` for a numeric tag-22 row.
-pub(crate) fn row_value<'a>(
-    record: &'a QueryRecord,
-    field_map: &crate::interner_cache::FieldMap,
-) -> Cow<'a, QueryValue> {
+/// Name the non-dictionary [`QueryRecord`] variant that arrived in a
+/// dictionary reply slot (the error must say WHAT showed up, not only that
+/// it was "a different kind").
+fn record_kind_name(record: &QueryRecord) -> &'static str {
     match record {
-        QueryRecord::Direct(value) => Cow::Borrowed(value),
-        QueryRecord::Full(DVal::Map(fields), _) => Cow::Owned(dval_row_map(fields, field_map)),
-        other => other.as_value(),
+        QueryRecord::Direct(_) => "Direct (projected row)",
+        QueryRecord::Inserted(_) => "Inserted (write-result row)",
+        QueryRecord::IdBytes(_) => "IdBytes (id-keyed row bytes)",
+        QueryRecord::TypedReply(_) => "TypedReply",
+        QueryRecord::Full(..) => "Full (numeric tag-22 row)",
+        QueryRecord::Projection(..) => "Projection (numeric projection row)",
+        QueryRecord::Result(..) => "Result (numeric non-map row)",
     }
 }
 
-/// Resolve a numeric tag-22 row's id-keyed `DVal` map into a name-keyed
-/// `QueryValue` map. Ids missing from `field_map` fall back to their
-/// decimal spelling rather than being silently dropped.
-fn dval_row_map(
-    fields: &TMap<FieldId, DVal>,
-    field_map: &crate::interner_cache::FieldMap,
-) -> QueryValue {
-    let mut map = shamir_collections::new_map();
-    for (id, value) in fields {
-        let key = field_map
-            .name_of(id.get())
-            .unwrap_or_else(|| id.get().to_string());
-        map.insert(key, dval_to_value(value));
+/// Name the non-dictionary [`TypedReplyDto`] tag that arrived in a
+/// dictionary reply slot.
+fn typed_reply_tag(reply: &TypedReplyDto) -> &'static str {
+    match reply {
+        TypedReplyDto::ExportStartReceipt(_) => "ExportStartReceipt",
+        TypedReplyDto::ExportStatusReceipt(_) => "ExportStatusReceipt",
+        TypedReplyDto::ExportCancelReceipt(_) => "ExportCancelReceipt",
+        TypedReplyDto::ChangesSinceResponse(_) => "ChangesSinceResponse",
+        TypedReplyDto::SchemaMigrationApplyResult(_) => "SchemaMigrationApplyResult",
+        TypedReplyDto::SchemaMigrationPlanResult(_) => "SchemaMigrationPlanResult",
+        TypedReplyDto::SchemaMigrationStatusResult(_) => "SchemaMigrationStatusResult",
+        TypedReplyDto::ListIndexes(_) => "ListIndexes",
+        TypedReplyDto::SchemaReceipt(_) => "SchemaReceipt",
+        TypedReplyDto::SeedRepositoryStatusLive(_) => "SeedRepositoryStatusLive",
+        TypedReplyDto::DescribeTable(_) => "DescribeTable",
+        TypedReplyDto::DictionaryReceipt(_) => "DictionaryReceipt",
     }
-    QueryValue::Map(map)
 }
 
-/// Convert a `DVal` operand tree into its `QueryValue` view. Executable
-/// operand nodes and reflective keys carry no literal value here and
-/// resolve to `Null` (interner-admin payloads are literal data).
-fn dval_to_value(dval: &DVal) -> QueryValue {
-    match dval {
-        DVal::Null => QueryValue::Null,
-        DVal::Bool(v) => QueryValue::Bool(*v),
-        DVal::Int(v) => QueryValue::Int(*v),
-        // Not produced by interner-admin payloads (all scalars there are
-        // signed); carried as Null rather than mis-typed.
-        DVal::Uint(_) => QueryValue::Null,
-        DVal::Float(v) => QueryValue::F64(*v),
-        DVal::Binary(v) => QueryValue::Bin(v.clone()),
-        DVal::String(v) => QueryValue::Str(v.clone()),
-        DVal::Array(items) => QueryValue::List(items.iter().map(dval_to_value).collect()),
-        DVal::Map(fields) => {
-            let mut map = shamir_collections::new_map();
-            for (id, value) in fields {
-                map.insert(id.get().to_string(), dval_to_value(value));
+/// Validate that merging `entries` into `fm` keeps the name↔id mapping a
+/// BIJECTION before anything is applied. Two failures are typed protocol
+/// errors naming both sides: a name already bound to a different id, or an
+/// id already bound to a different name — checked against the cache AND
+/// within the batch itself so a conflicting batch is refused whole (merge
+/// is atomic: validate the whole batch first, then apply).
+fn validate_bijection(
+    fm: &crate::interner_cache::FieldMap,
+    entries: &[(u64, String)],
+) -> Result<(), ClientError> {
+    let mut batch_name: TFxMap<&str, u64> = TFxMap::default();
+    let mut batch_id: TFxMap<u64, &str> = TFxMap::default();
+    for (id, name) in entries {
+        let bound_to_name = fm
+            .id_of(name)
+            .or_else(|| batch_name.get(name.as_str()).copied());
+        if let Some(bound) = bound_to_name {
+            if bound != *id {
+                return Err(ClientError::Protocol(format!(
+                    "interner: name {name:?} is already bound to id {bound}; reply binds it to id {id}"
+                )));
             }
-            QueryValue::Map(map)
         }
-        DVal::Executable(_) | DVal::ReflectiveKey { .. } => QueryValue::Null,
+        if let Some(bound) = fm.name_of(*id) {
+            if bound != *name {
+                return Err(ClientError::Protocol(format!(
+                    "interner: id {id} is already bound to name {bound:?}; reply binds it to name {name:?}"
+                )));
+            }
+        } else if let Some(bound) = batch_id.get(id) {
+            if *bound != name.as_str() {
+                return Err(ClientError::Protocol(format!(
+                    "interner: id {id} is bound to name {bound:?} and to name {name:?} in one reply"
+                )));
+            }
+        }
+        batch_name.insert(name.as_str(), *id);
+        batch_id.insert(*id, name.as_str());
+    }
+    Ok(())
+}
+
+/// Expect a kind-60 dump receipt; anything else is a typed protocol error
+/// naming the expected kind and what arrived.
+fn expect_dump_receipt(
+    receipt: DictionaryReceipt,
+    ctx: &str,
+) -> Result<DictionaryDumpReceipt, ClientError> {
+    match receipt {
+        DictionaryReceipt::Dump(dump) => Ok(dump),
+        DictionaryReceipt::Touch(_) => Err(ClientError::Protocol(format!(
+            "{ctx}: expected reply record 21 kind 60 (Dump), got kind 61 (Touch)"
+        ))),
     }
 }
 
-fn parse_dump_payload(v: &QueryValue, alias: &str) -> Result<DumpPayload, ClientError> {
-    let epoch = v
-        .get("epoch")
-        .and_then(QueryValue::as_u64)
-        .ok_or_else(|| ClientError::Protocol(format!("interner_dump: missing epoch ({alias})")))?;
-    let entries_v = v.get("entries").ok_or_else(|| {
-        ClientError::Protocol(format!("interner_dump: missing entries ({alias})"))
-    })?;
-    let entries = parse_id_first_pairs(entries_v, "interner_dump.entries", alias)?;
-    Ok(DumpPayload { epoch, entries })
-}
-
-fn parse_touch_payload(v: &QueryValue, alias: &str) -> Result<TouchPayload, ClientError> {
-    let epoch = v
-        .get("epoch")
-        .and_then(QueryValue::as_u64)
-        .ok_or_else(|| ClientError::Protocol(format!("interner_touch: missing epoch ({alias})")))?;
-    let mappings_v = v.get("mappings").ok_or_else(|| {
-        ClientError::Protocol(format!("interner_touch: missing mappings ({alias})"))
-    })?;
-    let mappings = parse_name_first_pairs(mappings_v, "interner_touch.mappings", alias)?;
-    Ok(TouchPayload { epoch, mappings })
-}
-
-/// Parse `[[id, name], ...]` pairs (dump's `entries` — id-first).
-fn parse_id_first_pairs(
-    v: &QueryValue,
-    ctx: &str,
-    alias: &str,
-) -> Result<Vec<(u64, String)>, ClientError> {
-    let arr = v
-        .as_array()
-        .ok_or_else(|| ClientError::Protocol(format!("{ctx} not an array ({alias})")))?;
-    let mut out = Vec::with_capacity(arr.len());
-    for pair in arr {
-        let p = pair.as_array().ok_or_else(|| {
-            ClientError::Protocol(format!("{ctx} element not an array ({alias})"))
-        })?;
-        if p.len() != 2 {
+/// Apply a dump receipt to the per-`(db, repo)` [`FieldMap`]
+/// (field-id-wire §B.2–§B.3): validate the requested interval, merge,
+/// advance the completeness watermark `W` to the receipt's value.
+///
+/// For a delta refresh (`since` requested) the reply must not regress below
+/// the requested base and every entry must lie inside the requested
+/// interval; sparse entries above holes never lower `W` (a monotonic
+/// CAS-max in `set_complete_epoch`).
+fn apply_dump_to_field_map(
+    fm: &crate::interner_cache::FieldMap,
+    receipt: &DictionaryDumpReceipt,
+    since: Option<u64>,
+) -> Result<(), ClientError> {
+    if let Some(since) = since {
+        if receipt.watermark < since {
             return Err(ClientError::Protocol(format!(
-                "{ctx} element not a 2-tuple ({alias})"
+                "interner refresh: reply watermark {} regressed below the requested since {since}",
+                receipt.watermark
             )));
         }
-        let id = p[0]
-            .as_u64()
-            .ok_or_else(|| ClientError::Protocol(format!("{ctx} id not u64 ({alias})")))?;
-        let name = p[1]
-            .as_str()
-            .ok_or_else(|| ClientError::Protocol(format!("{ctx} name not string ({alias})")))?;
-        out.push((id, name.to_string()));
-    }
-    Ok(out)
-}
-
-/// Parse `[[name, id], ...]` pairs (touch's `mappings` — name-first).
-fn parse_name_first_pairs(
-    v: &QueryValue,
-    ctx: &str,
-    alias: &str,
-) -> Result<Vec<(String, u64)>, ClientError> {
-    let arr = v
-        .as_array()
-        .ok_or_else(|| ClientError::Protocol(format!("{ctx} not an array ({alias})")))?;
-    let mut out = Vec::with_capacity(arr.len());
-    for pair in arr {
-        let p = pair.as_array().ok_or_else(|| {
-            ClientError::Protocol(format!("{ctx} element not an array ({alias})"))
-        })?;
-        if p.len() != 2 {
-            return Err(ClientError::Protocol(format!(
-                "{ctx} element not a 2-tuple ({alias})"
-            )));
+        for (id, _) in &receipt.entries {
+            if *id <= since {
+                return Err(ClientError::Protocol(format!(
+                    "interner refresh: entry id {id} outside the requested interval (must exceed since {since})"
+                )));
+            }
         }
-        let name = p[0]
-            .as_str()
-            .ok_or_else(|| ClientError::Protocol(format!("{ctx} name not string ({alias})")))?;
-        let id = p[1]
-            .as_u64()
-            .ok_or_else(|| ClientError::Protocol(format!("{ctx} id not u64 ({alias})")))?;
-        out.push((name.to_string(), id));
     }
-    Ok(out)
+    validate_bijection(fm, &receipt.entries)?;
+    for (id, name) in &receipt.entries {
+        fm.insert_entry(name, *id);
+    }
+    fm.set_complete_epoch(receipt.watermark);
+    Ok(())
 }
 
 impl Client {
@@ -256,20 +232,31 @@ impl Client {
                 let handle: Handle = batch.op("_ic_dump", ddl::interner_dump().repo(&repo));
                 let slot = OpSlot(handle.slot());
                 let req = batch.try_build().map_err(client_batch_error)?;
-                match self.execute(&db, req).await {
-                    Ok(resp) => match first_record_value(&resp, slot, &fm)
-                        .and_then(|v| parse_dump_payload(&v, "_ic_dump"))
-                    {
-                        Ok(payload) => {
-                            for (id, name) in &payload.entries {
-                                fm.insert_entry(name, *id);
-                            }
-                            fm.set_complete_epoch(payload.epoch);
-                        }
-                        Err(e) => return Err(e),
-                    },
-                    Err(e) => return Err(e),
+                let resp = self.execute(&db, req).await?;
+                let dump = expect_dump_receipt(
+                    decode_dictionary_receipt(&resp, slot, "interner_dump")?,
+                    "interner_dump",
+                )?;
+                // §B.7: a dictionary-incarnation change discards both
+                // directions (and the watermark) before the fresh merge.
+                if self
+                    .dictionary_cache()
+                    .incarnation_of(&db, &repo)
+                    .is_some_and(|fence| fence != dump.incarnation)
+                {
+                    fm.clear();
                 }
+                apply_dump_to_field_map(&fm, &dump, None)?;
+                // Record the delivered Inc so later touches and delta
+                // refreshes fence on it (§B.2: the dump reply carries the
+                // Inc of the dumped snapshot).
+                self.dictionary_cache().record_dump(
+                    &db,
+                    &repo,
+                    dump.incarnation,
+                    dump.watermark,
+                    &fm.entries(),
+                );
                 Ok(())
             }
         })
@@ -277,29 +264,57 @@ impl Client {
         Ok(())
     }
 
-    /// Delta refresh: pull only entries with id > the cache's completeness watermark
-    /// and merge them. The response establishes the next complete watermark.
+    /// Delta refresh (§B.3): pull only entries with id > the cache's
+    /// completeness watermark `W`, fenced on the cached dictionary
+    /// incarnation `Inc`. The reply must carry the exact requested fence;
+    /// a mismatch, watermark regression or entry outside the requested
+    /// interval is refused before any merge. Without a known Inc the
+    /// refresh falls back to a full dump (§B.2).
     pub async fn refresh_repo(&self, db: &str, repo: &str) -> Result<(), ClientError> {
         let fm = self.interner_cache().get_or_create(db, repo);
-        let epoch = fm.epoch();
+        let fence = self.dictionary_cache().incarnation_of(db, repo);
+        let mut op = ddl::interner_dump().repo(repo);
+        if let Some(inc) = fence {
+            op = op.since(fm.epoch()).incarnation(inc);
+        }
+        let since = fence.map(|_| fm.epoch());
         let mut batch = Batch::new();
-        let handle: Handle = batch.op("_ic_refresh", ddl::interner_dump().repo(repo).since(epoch));
+        let handle: Handle = batch.op("_ic_refresh", op);
         let slot = OpSlot(handle.slot());
         let resp = self
             .execute(db, batch.try_build().map_err(client_batch_error)?)
             .await?;
-        let payload_value = first_record_value(&resp, slot, &fm)?;
-        let payload = parse_dump_payload(&payload_value, "_ic_refresh")?;
-        for (id, name) in &payload.entries {
-            fm.insert_entry(name, *id);
+        let dump = expect_dump_receipt(
+            decode_dictionary_receipt(&resp, slot, "interner_refresh")?,
+            "interner_refresh",
+        )?;
+        if let Some(inc) = fence {
+            if dump.incarnation != inc {
+                return Err(ClientError::Protocol(format!(
+                    "interner refresh: reply incarnation {:?} does not match the requested fence {inc:?}",
+                    dump.incarnation
+                )));
+            }
         }
-        fm.set_complete_epoch(payload.epoch.max(epoch));
+        apply_dump_to_field_map(&fm, &dump, since)?;
+        self.dictionary_cache().record_dump(
+            db,
+            repo,
+            dump.incarnation,
+            dump.watermark,
+            &fm.entries(),
+        );
         Ok(())
     }
 
     /// Register `names` against the server's interner for `(db, repo)` and
-    /// Returns mappings in input order. Sparse mappings are cached but do not
-    /// establish completeness; incomplete server responses return a protocol error.
+    /// return mappings in input order (op 61, reply record 21 kind 61,
+    /// §B.4). The request is fenced on the cached dictionary incarnation —
+    /// with no known Inc the caller must dump via op 60 first. The reply
+    /// carries ids in EXACT request order: they are paired with the names
+    /// the client SENT, and a count mismatch or Inc mismatch is refused.
+    /// Sparse mappings are cached without advancing the completeness
+    /// watermark.
     ///
     /// Idempotent: the server returns the existing id for a name already
     /// interned, so re-touching is a cache-confirming no-op.
@@ -310,6 +325,11 @@ impl Client {
         names: &[&str],
     ) -> Result<Vec<(String, u64)>, ClientError> {
         let fm = self.interner_cache().get_or_create(db, repo);
+        let Some(fence) = self.dictionary_cache().incarnation_of(db, repo) else {
+            return Err(ClientError::Protocol(format!(
+                "interner_touch: no dictionary incarnation known for (db={db}, repo={repo}); dump via op 60 first"
+            )));
+        };
         // Filter to unknown names — skip the roundtrip entirely if everything
         // is already cached.
         let unknown: Vec<String> = fm.missing_names(names.iter().copied());
@@ -323,30 +343,53 @@ impl Client {
         let mut batch = Batch::new();
         let handle: Handle = batch.op(
             "_ic_touch",
-            ddl::interner_touch(unknown.iter().cloned()).repo(repo),
+            ddl::interner_touch(unknown.iter().cloned())
+                .repo(repo)
+                .incarnation(fence),
         );
         let slot = OpSlot(handle.slot());
         let resp = self
             .execute(db, batch.try_build().map_err(client_batch_error)?)
             .await?;
-        let payload_value = first_record_value(&resp, slot, &fm)?;
-        let payload = parse_touch_payload(&payload_value, "_ic_touch")?;
-        // Cache all received pairs without moving the completeness watermark.
-        for (name, id) in &payload.mappings {
-            fm.insert_sparse_entry(name, *id);
-        }
-        let missing: Vec<&str> = unknown
-            .iter()
-            .filter(|name| fm.id_of(name).is_none())
-            .map(String::as_str)
-            .collect();
-        if !missing.is_empty() {
+        let receipt = decode_dictionary_receipt(&resp, slot, "interner_touch")?;
+        let DictionaryReceipt::Touch(touch) = receipt else {
+            return Err(ClientError::Protocol(
+                "interner_touch: expected reply record 21 kind 61 (Touch), got kind 60 (Dump)"
+                    .into(),
+            ));
+        };
+        if touch.incarnation != fence {
             return Err(ClientError::Protocol(format!(
-                "interner_touch omitted requested names: {}",
-                missing.join(", ")
+                "interner_touch: reply incarnation {:?} does not match the request fence {fence:?}",
+                touch.incarnation
             )));
         }
-        fm.set_observed_epoch(payload.epoch);
+        // Pair the minted ids with the names the client SENT, in exact
+        // request order (§B.4); refuse any count mismatch.
+        if touch.ids.len() != unknown.len() {
+            return Err(ClientError::Protocol(format!(
+                "interner_touch: reply carries {} ids for {} requested names",
+                touch.ids.len(),
+                unknown.len()
+            )));
+        }
+        // Validate the whole reply keeps the mapping a bijection before
+        // anything is cached (atomic merge: validate first, apply after).
+        let pairs: Vec<(u64, String)> = unknown
+            .iter()
+            .zip(&touch.ids)
+            .map(|(name, id)| (*id, name.clone()))
+            .collect();
+        validate_bijection(&fm, &pairs)?;
+        // Cache all received pairs without moving the completeness watermark.
+        for (id, name) in &pairs {
+            fm.insert_sparse_entry(name, *id);
+        }
+        fm.set_observed_epoch(touch.observed_high);
+        // Keep the delivered-dictionary mirror (`repo_scope`) in step with
+        // the touched names so the builder sees them without another dump.
+        self.dictionary_cache()
+            .merge_touch(db, repo, &pairs, touch.observed_high);
         // Return the full input set's resolved mappings (touches + already-known).
         Ok(names
             .iter()
@@ -623,6 +666,50 @@ async fn deintern_query_result(
     }
     Ok(())
 }
+
+/// Resolve a numeric tag-22 row's id-keyed `DVal` map into a name-keyed
+/// `QueryValue` map. Ids missing from `field_map` fall back to their
+/// decimal spelling rather than being silently dropped.
+fn dval_row_map(
+    fields: &TMap<FieldId, DVal>,
+    field_map: &crate::interner_cache::FieldMap,
+) -> QueryValue {
+    let mut map = shamir_collections::new_map();
+    for (id, value) in fields {
+        let key = field_map
+            .name_of(id.get())
+            .unwrap_or_else(|| id.get().to_string());
+        map.insert(key, dval_to_value(value));
+    }
+    QueryValue::Map(map)
+}
+
+/// Convert a `DVal` operand tree into its `QueryValue` view. Executable
+/// operand nodes and reflective keys carry no literal value here and
+/// resolve to `Null` (row payloads are literal data).
+fn dval_to_value(dval: &DVal) -> QueryValue {
+    match dval {
+        DVal::Null => QueryValue::Null,
+        DVal::Bool(v) => QueryValue::Bool(*v),
+        DVal::Int(v) => QueryValue::Int(*v),
+        // Not produced by row payloads here (all scalars are signed);
+        // carried as Null rather than mis-typed.
+        DVal::Uint(_) => QueryValue::Null,
+        DVal::Float(v) => QueryValue::F64(*v),
+        DVal::Binary(v) => QueryValue::Bin(v.clone()),
+        DVal::String(v) => QueryValue::Str(v.clone()),
+        DVal::Array(items) => QueryValue::List(items.iter().map(dval_to_value).collect()),
+        DVal::Map(fields) => {
+            let mut map = shamir_collections::new_map();
+            for (id, value) in fields {
+                map.insert(id.get().to_string(), dval_to_value(value));
+            }
+            QueryValue::Map(map)
+        }
+        DVal::Executable(_) | DVal::ReflectiveKey { .. } => QueryValue::Null,
+    }
+}
+
 fn try_deintern_map(
     bytes: &[u8],
     field_map: &crate::interner_cache::FieldMap,

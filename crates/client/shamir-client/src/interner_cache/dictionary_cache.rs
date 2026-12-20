@@ -106,6 +106,64 @@ impl DictionaryCache {
             .read_sync(&self.key(database, repo), |_, e| e.incarnation)
     }
 
+    /// Record a dump/refresh receipt (control op 60, reply record 21
+    /// kind 60) for `(database, repo)`: the delivered incarnation and its
+    /// complete name↔id mirror replace any previous entry wholesale. This
+    /// is how a cold client (no auth-delivered snapshot) learns the Inc it
+    /// must fence subsequent touches and delta refreshes on (field-id-wire
+    /// §B.2: the dump reply carries the Inc of the dumped snapshot).
+    ///
+    /// `entries` is the full merged mirror (including sparse entries above
+    /// holes); `watermark` is the receipt's contiguous prefix `W`.
+    pub fn record_dump(
+        &self,
+        database: &str,
+        repo: &str,
+        incarnation: [u8; 16],
+        watermark: u64,
+        entries: &[(u64, String)],
+    ) {
+        let map = Arc::new(FieldMap::new());
+        for (id, name) in entries {
+            map.insert_entry(name, *id);
+        }
+        map.set_complete_epoch(watermark);
+        map.set_observed_epoch(watermark);
+        map.mark_populated();
+        let key = self.key(database, repo);
+        let entry = RepoEntry { incarnation, map };
+        if let Err((_occupied_key, entry)) = self.entries.insert_sync(key.clone(), entry) {
+            let _ = self
+                .entries
+                .update_sync(&key, move |_, slot: &mut RepoEntry| {
+                    *slot = entry;
+                });
+        }
+    }
+
+    /// Merge sparse op-61 touch mappings into the cached dictionary for
+    /// `(database, repo)` without moving the completeness watermark: the
+    /// mirror behind `Client::repo_scope` must see touched names immediately,
+    /// or lowering would miss them until the next full dump. A no-op when no
+    /// dictionary was recorded for the repo (touch is refused earlier then).
+    pub fn merge_touch(
+        &self,
+        database: &str,
+        repo: &str,
+        entries: &[(u64, String)],
+        observed_high: u64,
+    ) {
+        let key = self.key(database, repo);
+        let _ = self
+            .entries
+            .update_sync(&key, move |_, slot: &mut RepoEntry| {
+                for (id, name) in entries {
+                    slot.map.insert_sparse_entry(name, *id);
+                }
+                slot.map.set_observed_epoch(observed_high);
+            });
+    }
+
     fn key(&self, database: &str, repo: &str) -> (String, String) {
         (database.to_string(), repo.to_string())
     }

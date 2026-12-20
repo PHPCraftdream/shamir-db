@@ -293,12 +293,17 @@ pub async fn exercise(client: &Client, db: &str) {
     client.ping().await.expect("ping");
     create_db_and_items(client, db).await;
 
+    // Register the write spellings against the repo's dictionary (dump +
+    // touch missing, fenced on the dumped Inc) BEFORE building any op:
+    // the builder refuses names that are not pinned in a registered scope.
+    let dict = repo_field_dict(client, db, "main", &["sku", "qty"]).await;
     let mut batch = Batch::new();
     batch.id(3);
     batch
         .try_upsert(
             "ins",
             upsert("items")
+                .scoped(dict.clone())
                 .key(doc! { "sku" => "X1" })
                 .value(doc! { "sku" => "X1", "qty" => 42 }),
         )
@@ -408,13 +413,17 @@ pub fn token_ws_error_body(request_id: u8, code: &str) -> Vec<u8> {
 /// key, then read the table back. Idempotent, so the named run and the
 /// numeric run must produce identical rows — a no-op numeric write is
 /// caught because the row it must overwrite carries a different marker.
-pub fn roundtrip_batch() -> BatchRequest {
+pub async fn roundtrip_batch(client: &Client, db: &str) -> BatchRequest {
+    // Register the write spellings against the repo's dictionary (dump +
+    // touch missing, fenced on the dumped Inc) BEFORE building the op.
+    let dict = repo_field_dict(client, db, "main", &["k", "marker", "n"]).await;
     let mut batch = Batch::new();
     batch.id(4);
     batch
         .try_upsert(
             "up",
             upsert("items")
+                .scoped(dict)
                 .key(doc! { "k" => "e2e" })
                 .value(doc! { "k" => "e2e", "marker" => "numeric-roundtrip", "n" => 7 }),
         )
@@ -422,28 +431,6 @@ pub fn roundtrip_batch() -> BatchRequest {
     batch
         .try_query("rd", Query::from("items"))
         .expect("query build");
-    batch.build()
-}
-
-/// The seed batch for the numeric legs: the SAME fixed key as
-/// [`roundtrip_batch`] — the upsert lookup key (`k == "e2e"`) and the
-/// seeded value's `k` field are identical, so the seed lands on the
-/// record the round-trip batch later upserts (see the engine's MERGE
-/// branch in `shamir-engine-table` `write/set/execute.rs`, which finds
-/// the existing record BY the key and patches it) — but a DIFFERENT
-/// marker and `n`, so a numeric write that never reached the engine
-/// leaves the seed row visible and the full-row comparison fails.
-pub fn seed_numeric_key_batch() -> BatchRequest {
-    let mut batch = Batch::new();
-    batch.id(5);
-    batch
-        .try_upsert(
-            "up",
-            upsert("items")
-                .key(doc! { "k" => "e2e" })
-                .value(doc! { "k" => "e2e", "marker" => "numeric-seed", "n" => 0 }),
-        )
-        .expect("seed op builds");
     batch.build()
 }
 
@@ -499,7 +486,11 @@ pub fn expected_full_row() -> QueryValue {
 }
 
 /// Local field dictionary for a repo's published fields, resolved through
-/// the client's interner cache (numeric field-ID wire §B).
+/// the client's interner cache (numeric field-ID wire §B). Names absent
+/// from the dumped dictionary are minted first through the client's op-61
+/// touch (an explicit control batch), exactly the way a real caller
+/// registers novel spellings before building any op (field-id-wire §B.2
+/// and §B.4: the builder lowers only against pinned, registered names).
 pub async fn repo_field_dict(
     client: &Client,
     db: &str,
@@ -510,6 +501,17 @@ pub async fn repo_field_dict(
         .dump_repo(db, repo)
         .await
         .expect("interner dump must succeed");
+    let missing: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|name| client.resolve_field(db, repo, name).is_none())
+        .collect();
+    if !missing.is_empty() {
+        client
+            .touch_fields(db, repo, &missing)
+            .await
+            .expect("interner touch must register the novel names");
+    }
     let mut dict = LocalFieldDictionary::new();
     for name in names {
         let raw = client

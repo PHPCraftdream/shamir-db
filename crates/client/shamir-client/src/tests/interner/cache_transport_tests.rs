@@ -12,11 +12,13 @@ use futures::future::join_all;
 use futures::poll;
 use shamir_collections::{new_map, TMap};
 use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope};
+use shamir_connect::common::wire::RepoDictionarySnapshot;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::write::doc;
 use shamir_query_builder::write::FieldResolver;
+use shamir_query_types::admin::{DictionaryDumpReceipt, DictionaryReceipt, DictionaryTouchReceipt};
 use shamir_query_types::batch::{BatchOp, BatchResponse};
-use shamir_query_types::read::{OpSlot, QueryRecord, QueryResult};
+use shamir_query_types::read::{OpSlot, QueryRecord, QueryResult, TypedReplyDto};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use shamir_query_types::write::DVal;
@@ -72,6 +74,53 @@ fn dml_row(fields: Vec<(&str, DVal)>) -> QueryRecord {
 use crate::client::LifecycleHooks;
 use crate::Client;
 
+/// The dictionary incarnation the fixture replies are fenced on.
+const INC: [u8; 16] = [7; 16];
+
+/// Seed the dictionary cache with the fixture incarnation. A real caller
+/// learns the Inc from the authorization-delivered snapshot (FK1-D §1) or
+/// a first dump; the touch/refresh requests fence on exactly that Inc.
+fn seed_inc(client: &Client, db: &str, repo: &str) {
+    client
+        .dictionary_cache()
+        .apply_snapshots(&[RepoDictionarySnapshot {
+            database: db.to_owned(),
+            repo: repo.to_owned(),
+            incarnation: INC,
+            watermark: 0,
+            complete: true,
+            entries: Vec::new(),
+        }])
+        .expect("fixture snapshot applies");
+}
+
+/// Build the typed dump reply record 21 kind 60
+/// (`{0:60, 1:Inc, 2:W, 3:[[F,name]…]}`).
+fn dump_record(incarnation: [u8; 16], watermark: u64, entries: &[(u64, &str)]) -> QueryRecord {
+    QueryRecord::TypedReply(Box::new(TypedReplyDto::DictionaryReceipt(
+        DictionaryReceipt::Dump(DictionaryDumpReceipt {
+            incarnation,
+            watermark,
+            entries: entries
+                .iter()
+                .map(|(id, name)| (*id, (*name).to_owned()))
+                .collect(),
+        }),
+    )))
+}
+
+/// Build the typed touch reply record 21 kind 61
+/// (`{0:61, 1:Inc, 2:observed_high, 3:[F…]}` in exact request order).
+fn touch_record(incarnation: [u8; 16], observed_high: u64, ids: &[u64]) -> QueryRecord {
+    QueryRecord::TypedReply(Box::new(TypedReplyDto::DictionaryReceipt(
+        DictionaryReceipt::Touch(DictionaryTouchReceipt {
+            incarnation,
+            observed_high,
+            ids: ids.to_vec(),
+        }),
+    )))
+}
+
 #[tokio::test]
 async fn rv_client_4beb304c_real_dump_retry_after_protocol_error() {
     let (c2s_client, mut c2s_server) = duplex(64 * 1024);
@@ -79,11 +128,6 @@ async fn rv_client_4beb304c_real_dump_retry_after_protocol_error() {
     let (client_reader, _server_write) = split(c2s_client_reader);
     let (_client_read, client_writer) = split(c2s_client);
     let client = Client::for_test(client_reader, client_writer, LifecycleHooks::default());
-    // The dump payload travels as a numeric id-keyed row; warm the key
-    // spellings so the client resolves "epoch"/"entries" back to names.
-    let fm_warm = client.interner_cache().get_or_create("ic", "main");
-    fm_warm.insert_sparse_entry("epoch", fd("epoch"));
-    fm_warm.insert_sparse_entry("entries", fd("entries"));
     let server = tokio::spawn(async move {
         for attempt in 0..2 {
             let frame = read_frame(&mut c2s_server, MAX_FRAME_SIZE_DEFAULT)
@@ -97,10 +141,9 @@ async fn rv_client_4beb304c_real_dump_retry_after_protocol_error() {
             let alias = *batch.queries.keys().next().unwrap();
             let mut result = QueryResult::default();
             if attempt == 1 {
-                result.records.push(dml_row(vec![
-                    ("epoch", DVal::Int(1)),
-                    ("entries", DVal::Array(Vec::new())),
-                ]));
+                result
+                    .records
+                    .push(dump_record(INC, 2, &[(1, "sku"), (2, "qty")]));
             }
             let mut results = new_map();
             results.insert(alias, result);
@@ -136,33 +179,22 @@ async fn rv_client_4beb304c_real_dump_retry_after_protocol_error() {
 }
 
 #[tokio::test]
-async fn rv_client_2b10814d_real_touch_rejects_omitted_name() {
+async fn rv_client_2b10814d_real_touch_count_mismatch_caches_nothing() {
     let (c2s_client, mut c2s_server) = duplex(64 * 1024);
     let (mut s2c_server, c2s_client_reader) = duplex(64 * 1024);
     let (client_reader, _server_write) = split(c2s_client_reader);
     let (_client_read, client_writer) = split(c2s_client);
     let client = Client::for_test(client_reader, client_writer, LifecycleHooks::default());
-    // Warm the payload key spellings (numeric id-keyed row) — "other" is
-    // resolved from the payload pair, not the cache.
-    let fm_warm = client.interner_cache().get_or_create("ic", "main");
-    fm_warm.insert_sparse_entry("epoch", fd("epoch"));
-    fm_warm.insert_sparse_entry("mappings", fd("mappings"));
+    seed_inc(&client, "ic", "main");
     let server = tokio::spawn(async move {
         let frame = read_frame(&mut c2s_server, MAX_FRAME_SIZE_DEFAULT)
             .await
             .unwrap();
         let env = RequestEnvelope::from_msgpack(&frame).unwrap();
+        // §B.4 fail-closed: the reply carries TWO ids for ONE requested
+        // name — a count mismatch is refused and nothing is cached.
         let mut result = QueryResult::default();
-        result.records.push(dml_row(vec![
-            ("epoch", DVal::Int(1)),
-            (
-                "mappings",
-                DVal::Array(vec![DVal::Array(vec![
-                    DVal::String("other".into()),
-                    DVal::Int(9),
-                ])]),
-            ),
-        ]));
+        result.records.push(touch_record(INC, 9, &[9, 7]));
         let mut results = new_map();
         results.insert(OpSlot(0), result);
         let response = BatchResponse {
@@ -180,17 +212,48 @@ async fn rv_client_2b10814d_real_touch_rejects_omitted_name() {
             .unwrap();
         write_frame(&mut s2c_server, &bytes).await.unwrap();
     });
+    // Pre-cache an unrelated name: the refused touch must leave it intact
+    // (real assertion: "other" is present before AND after).
+    client
+        .interner_cache()
+        .get_or_create("ic", "main")
+        .insert_sparse_entry("other", 3);
     let result = client.touch_fields("ic", "main", &["wanted"]).await;
     assert!(matches!(
         result,
-        Err(crate::error::ClientError::Protocol(message)) if message.contains("wanted")
+        Err(crate::error::ClientError::Protocol(message))
+            if message.contains("requested names")
     ));
-    assert!(client.resolve_field("ic", "main", "other").is_some());
+    assert_eq!(client.resolve_field("ic", "main", "other"), Some(3));
     assert!(client.resolve_field("ic", "main", "wanted").is_none());
     drop(client);
     drop(_client_read);
     drop(_server_write);
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn touch_without_cached_incarnation_is_typed_protocol_error() {
+    let (c2s_client, _c2s_server) = duplex(64 * 1024);
+    let (_s2c_server, c2s_client_reader) = duplex(64 * 1024);
+    let (client_reader, _server_write) = split(c2s_client_reader);
+    let (_client_read, client_writer) = split(c2s_client);
+    let client = Client::for_test(client_reader, client_writer, LifecycleHooks::default());
+    // No dump and no auth snapshot: the cache knows no Inc to fence on, so
+    // the touch is refused BEFORE any request is sent.
+    let result = client.touch_fields("ic", "main", &["wanted"]).await;
+    assert!(
+        matches!(
+            &result,
+            Err(crate::error::ClientError::Protocol(message))
+                if message.contains("no dictionary incarnation known")
+        ),
+        "{result:?}"
+    );
+    assert!(client.resolve_field("ic", "main", "wanted").is_none());
+    drop(client);
+    drop(_client_read);
+    drop(_server_write);
 }
 
 #[tokio::test]
@@ -200,11 +263,7 @@ async fn rv_client_3594376f_real_sparse_touch_does_not_advance_refresh_cursor() 
     let (client_reader, _server_write) = split(c2s_client_reader);
     let (_client_read, client_writer) = split(c2s_client);
     let client = Client::for_test(client_reader, client_writer, LifecycleHooks::default());
-    // Warm the payload key spellings (numeric id-keyed rows).
-    let fm_warm = client.interner_cache().get_or_create("ic", "main");
-    fm_warm.insert_sparse_entry("epoch", fd("epoch"));
-    fm_warm.insert_sparse_entry("mappings", fd("mappings"));
-    fm_warm.insert_sparse_entry("entries", fd("entries"));
+    seed_inc(&client, "ic", "main");
     let server = tokio::spawn(async move {
         for attempt in 0..2 {
             let frame = read_frame(&mut c2s_server, MAX_FRAME_SIZE_DEFAULT)
@@ -220,31 +279,20 @@ async fn rv_client_3594376f_real_sparse_touch_does_not_advance_refresh_cursor() 
                     panic!("refresh should send InternerDump")
                 };
                 assert_eq!(op.since, Some(0), "refresh uses complete cursor 0");
+                assert_eq!(
+                    op.incarnation,
+                    Some(INC),
+                    "refresh fences on the cached Inc"
+                );
             }
             let alias = *batch.queries.keys().next().unwrap();
             let mut result = QueryResult::default();
             if attempt == 0 {
-                result.records.push(dml_row(vec![
-                    ("epoch", DVal::Int(8)),
-                    (
-                        "mappings",
-                        DVal::Array(vec![DVal::Array(vec![
-                            DVal::String("sparse".into()),
-                            DVal::Int(8),
-                        ])]),
-                    ),
-                ]));
+                result.records.push(touch_record(INC, 8, &[8]));
             } else {
-                result.records.push(dml_row(vec![
-                    ("epoch", DVal::Int(8)),
-                    (
-                        "entries",
-                        DVal::Array(vec![
-                            DVal::Array(vec![DVal::Int(1), DVal::String("older".into())]),
-                            DVal::Array(vec![DVal::Int(8), DVal::String("sparse".into())]),
-                        ]),
-                    ),
-                ]));
+                result
+                    .records
+                    .push(dump_record(INC, 8, &[(1, "older"), (8, "sparse")]));
             }
             let mut results = new_map();
             results.insert(alias, result);
@@ -271,6 +319,16 @@ async fn rv_client_3594376f_real_sparse_touch_does_not_advance_refresh_cursor() 
     let fm = client.interner_cache().get_or_create("ic", "main");
     assert_eq!(fm.epoch(), 0);
     assert_eq!(fm.observed_epoch(), 8);
+    // touch_fields must update the DictionaryCache mirror behind
+    // repo_scope immediately (no wait for the next dump).
+    let scope = client
+        .repo_scope("ic", "main")
+        .expect("dictionary scope stays available");
+    assert_eq!(
+        scope.inner().field("sparse").ok().map(|id| id.get()),
+        Some(8),
+        "touched name is visible to the builder scope before any dump"
+    );
     client.refresh_repo("ic", "main").await.unwrap();
     assert_eq!(fm.epoch(), 8);
     assert_eq!(client.resolve_field("ic", "main", "older"), Some(1));
@@ -556,12 +614,6 @@ async fn rv_client_47644b74_concurrent_cold_dump_single_fetch() {
     let (client_reader, _unused_s2c_write) = split(s2c_client_side);
     let (_unused_c2s_read, client_writer) = split(c2s_client_side);
     let client = Client::for_test(client_reader, client_writer, LifecycleHooks::default());
-    // The dump payload travels as a numeric id-keyed row; warm the payload
-    // key spellings so the client resolves them back to names. The dumped
-    // ENTRIES (sku/qty) stay cold — that is what the dump populates.
-    let fm_warm = client.interner_cache().get_or_create("ic", "main");
-    fm_warm.insert_sparse_entry("epoch", fd("epoch"));
-    fm_warm.insert_sparse_entry("entries", fd("entries"));
 
     let dumps_seen = Arc::new(AtomicUsize::new(0));
     let seen = Arc::clone(&dumps_seen);
@@ -596,20 +648,13 @@ async fn rv_client_47644b74_concurrent_cold_dump_single_fetch() {
                 rx.await.expect("release gate dropped");
             }
 
-            // Craft a valid `interner_dump` response the client parser
-            // accepts: `{ epoch: u64, entries: [[id, name], ...] }` as a
-            // numeric id-keyed row (keys resolve via the warmed FieldMap).
+            // Craft a valid dump reply the client parser accepts: the typed
+            // record 21 kind 60. The dumped ENTRIES (sku/qty) stay cold —
+            // that is what the dump populates.
             let mut result = QueryResult::default();
-            result.records.push(dml_row(vec![
-                ("epoch", DVal::Int(1)),
-                (
-                    "entries",
-                    DVal::Array(vec![
-                        DVal::Array(vec![DVal::Int(1), DVal::String("sku".into())]),
-                        DVal::Array(vec![DVal::Int(2), DVal::String("qty".into())]),
-                    ]),
-                ),
-            ]));
+            result
+                .records
+                .push(dump_record(INC, 2, &[(1, "sku"), (2, "qty")]));
             let mut results = new_map();
             results.insert(alias, result);
             let response = BatchResponse {

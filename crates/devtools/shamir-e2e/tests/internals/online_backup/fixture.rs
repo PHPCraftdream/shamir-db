@@ -263,12 +263,18 @@ pub async fn shutdown(client: Client, booted: Booted) {
 /// mapped out).
 /// Field dictionary for `(db, repo)` lowered through the client's interner
 /// cache (ids come only from the server; explicit touch via BatchOp 61).
+/// A cold client bootstraps with the op-60 dump FIRST — the op-61 touch is
+/// fenced on the Inc the dump delivered (field-id-wire §B.2/§B.4).
 pub async fn field_dict(
     client: &Client,
     db: &str,
     repo: &str,
     names: &[&str],
 ) -> LocalFieldDictionary {
+    client
+        .dump_repo(db, repo)
+        .await
+        .expect("interner bootstrap dump must succeed");
     let pairs = client
         .touch_fields(db, repo, names)
         .await

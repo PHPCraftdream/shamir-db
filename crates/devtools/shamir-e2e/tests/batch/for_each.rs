@@ -136,16 +136,23 @@ async fn boot() -> (
 /// `touch_fields` interner op, plus the §B.6 scope entry every field-bearing
 /// batch must stamp.
 ///
-/// OWNER DECISION PENDING (field-id wire program): the client has no
-/// plumbing to learn the server-issued 16-byte dictionary incarnation, so
-/// the scope's incarnation is an EMPTY placeholder — consistent with the
-/// migrated sibling client-driven tests. Never invent an incarnation.
+/// The op-60 bootstrap dump delivers the server-issued 16-byte dictionary
+/// incarnation (field-id-wire §B.2); the op-61 touch is fenced on it and
+/// the scope table carries the REAL Inc (the empty placeholder is gone).
 async fn repo_scope(
     client: &Client,
     db: &str,
     repo: &str,
     fields: &[&str],
 ) -> (Rc<dyn FieldResolver>, ScopeTable) {
+    client
+        .dump_repo(db, repo)
+        .await
+        .expect("interner bootstrap dump must succeed");
+    let incarnation = client
+        .repo_dictionary(db, repo)
+        .map(|(inc, _)| inc.to_vec())
+        .expect("dump must deliver the dictionary incarnation");
     let mappings = client
         .touch_fields(db, repo, fields)
         .await
@@ -159,7 +166,7 @@ async fn repo_scope(
         Rc::new(dict),
         ScopeTable {
             repo: repo.to_string(),
-            incarnation: Vec::new(),
+            incarnation,
         },
     )
 }

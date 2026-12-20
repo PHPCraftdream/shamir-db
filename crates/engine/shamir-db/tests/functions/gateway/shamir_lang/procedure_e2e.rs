@@ -214,6 +214,7 @@ async fn engine_update_affected(db: &ShamirDb, cohort: &str) -> u64 {
     let scope = field_scope(db, "testdb", "main", &["id", "name", "cohort"]).await;
     let interner_manager = repo.repo_interner().await.expect("repository interner");
     let op = update("people")
+        .scoped(scope.resolver.clone())
         .where_(eq(scope.resolver.as_ref(), "cohort", cohort).unwrap())
         .set(doc().set("name", "updated").expect("update document"))
         .build()
@@ -331,6 +332,7 @@ async fn update_delete_procedures_report_real_changed_and_removed_rows() {
         .try_update(
             "native_update",
             update("people")
+                .scoped(scope.resolver.clone())
                 .where_(eq(scope.resolver.as_ref(), "cohort", "native_selected").unwrap())
                 .set(doc().set("name", "updated").expect("update document")),
         )

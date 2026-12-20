@@ -101,6 +101,16 @@ impl FieldMap {
         self.advance_epoch(id);
     }
 
+    /// Discard both directions, the completeness watermark and the observed
+    /// high (field-id-wire §B.7): a dictionary-incarnation change invalidates
+    /// everything cached for the previous Inc; the next dump repopulates.
+    pub fn clear(&self) {
+        self.name_to_id.clear_sync();
+        self.id_to_name.clear_sync();
+        self.epoch.store(0, Ordering::Release);
+        self.complete_epoch.store(0, Ordering::Release);
+    }
+
     /// Insert a pair from a sparse server response without advancing the epoch.
     pub fn insert_sparse_entry(&self, name: &str, id: u64) {
         let _ = self.name_to_id.insert_sync(name.to_string(), id);
