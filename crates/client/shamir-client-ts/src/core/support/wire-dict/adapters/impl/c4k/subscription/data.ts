@@ -9,7 +9,7 @@
  * Put without value is legal), 1 Keys `{0,1,2` same, `3
  * commit_version:u64, 4 source_ordinal:u64}`, NO value field, 2 ReactiveSuccess (the BARE numeric `BatchResponse`, not a
  * DB root), 3 ReactiveError `{0 error:{0 code:u64}}` — the flat numeric
- * WireFault frame, code 0..=26. Snapshot rows reuse 0/1
+ * WireFault frame, code 0..=33. Snapshot rows reuse 0/1
  * with commit_version 0. Trailing bytes, empty payloads, bad op
  * tags, wrong Records/Keys field sets and DB-root-wrapped reactive
  * bodies are refused. User data (key/value) stays literal through
@@ -33,7 +33,7 @@ export const KEYS_TAG = 1;
 export const REACTIVE_SUCCESS_TAG = 2;
 export const REACTIVE_ERROR_TAG = 3;
 
-const MAX_WIRE_FAULT_CODE = 26;
+const MAX_WIRE_FAULT_CODE = 33;
 
 const FIELD_TABLE = 0;
 const FIELD_OP = 1;
@@ -175,7 +175,7 @@ export function decodeSubscriptionDataReader(reader: StrictReader): Subscription
   return { variant: 'reactive-error', error: readWireFaultCode(reader) };
 }
 
-/** The numeric-only WireFault frame `{0: code}`; the code must be 0..=26. */
+/** The numeric-only WireFault frame `{0: code}`; the code must be 0..=33. */
 function readWireFaultCode(reader: StrictReader): number {
   const count = reader.readMapHeader();
   if (count !== 1) throw decodeError('WireFault must carry exactly the code field');
@@ -183,7 +183,7 @@ function readWireFaultCode(reader: StrictReader): number {
   if (id !== FIELD_ERROR) throw decodeError(`WireFault has no field id ${id}`);
   const code = normalizeU64(reader.readU64());
   if (typeof code !== 'number' || code > MAX_WIRE_FAULT_CODE) {
-    throw decodeError(`${code} is not a fault code 0..=26`);
+    throw decodeError(`${code} is not a fault code 0..=33`);
   }
   return code;
 }

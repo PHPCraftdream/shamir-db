@@ -69,7 +69,11 @@ describe('visibility wire adoption', () => {
   });
 
   // Numeric WireFault codes: tx_conflict = 15, wal_requires_reopen = 17.
-  it.each([[15, 'tx_conflict'], [17, 'wal_requires_reopen']] as const)('preserves abort classification %s', async (faultCode, reason) => {
+  // Visibility/as-of codes 27..=33 fold to their stable labels too.
+  it.each([[15, 'tx_conflict'], [17, 'wal_requires_reopen'], [27, 'as_of_future_version'],
+    [28, 'as_of_reopen_required'], [29, 'visibility_future_version'],
+    [30, 'visibility_wait_invalid'], [31, 'write_committed_visibility_pending'],
+    [32, 'resync_required'], [33, 'as_of_visibility_timeout']] as const)('preserves abort classification %s', async (faultCode, reason) => {
     const f = await fixture();
     try {
       const result = f.client.db('db').tx(async () => 1);

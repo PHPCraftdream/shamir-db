@@ -506,7 +506,6 @@ fn fault_code_maps_limit_and_timeout_labels_to_validation() {
         "cursor_limit_exceeded",
         "cursor_page_too_large",
         "invalid_page_size",
-        "as_of_visibility_timeout",
     ];
     for label in limits {
         assert_eq!(
@@ -514,6 +513,37 @@ fn fault_code_maps_limit_and_timeout_labels_to_validation() {
             WireFaultCode::Validation,
             "limit refusal {label:?} misclassified"
         );
+    }
+}
+
+/// The visibility / as-of / resync public labels keep their own numeric
+/// codes (27..=33) instead of folding into `Validation` or `Internal`.
+#[test]
+fn fault_code_pins_the_visibility_labels_to_their_dedicated_codes() {
+    let pairs = [
+        ("as_of_future_version", WireFaultCode::AsOfFutureVersion),
+        ("as_of_reopen_required", WireFaultCode::AsOfReopenRequired),
+        (
+            "visibility_future_version",
+            WireFaultCode::VisibilityFutureVersion,
+        ),
+        (
+            "visibility_wait_invalid",
+            WireFaultCode::VisibilityWaitInvalid,
+        ),
+        (
+            "write_committed_visibility_pending",
+            WireFaultCode::WriteCommittedVisibilityPending,
+        ),
+        ("resync_required", WireFaultCode::ResyncRequired),
+        (
+            "as_of_visibility_timeout",
+            WireFaultCode::AsOfVisibilityTimeout,
+        ),
+    ];
+    for (label, expected) in pairs {
+        assert_eq!(fault_code(label), expected, "label {label:?} misclassified");
+        assert_eq!(expected.label(), label, "label round trip of {label:?}");
     }
 }
 
