@@ -229,5 +229,12 @@ pub(crate) fn guest_code_spelling(code: WireFaultCode) -> &'static str {
         WireFaultCode::UnboundParam => "unbound_param",
         WireFaultCode::TxExpired => "tx_expired",
         WireFaultCode::SkipAborted => "skip_aborted",
+        WireFaultCode::AsOfFutureVersion => "as_of_future_version",
+        WireFaultCode::AsOfReopenRequired => "as_of_reopen_required",
+        WireFaultCode::VisibilityFutureVersion => "visibility_future_version",
+        WireFaultCode::VisibilityWaitInvalid => "visibility_wait_invalid",
+        WireFaultCode::WriteCommittedVisibilityPending => "write_committed_visibility_pending",
+        WireFaultCode::ResyncRequired => "resync_required",
+        WireFaultCode::AsOfVisibilityTimeout => "as_of_visibility_timeout",
     }
 }

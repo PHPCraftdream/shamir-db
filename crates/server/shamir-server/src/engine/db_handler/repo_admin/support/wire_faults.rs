@@ -29,7 +29,17 @@ pub fn fault_code(code: &str) -> WireFaultCode {
         | "token_channel_denied"
         | "token_browser_session"
         | "token_self_service_disabled" => WireFaultCode::AccessDenied,
-        "validation" | "visibility_wait_invalid" => WireFaultCode::Validation,
+        "validation" => WireFaultCode::Validation,
+        // Visibility-family classifications each keep their OWN numeric
+        // code (FK1 §15: stable one-to-one mapping for every public error
+        // classification); the labels equal the historical strings.
+        "as_of_future_version" => WireFaultCode::AsOfFutureVersion,
+        "as_of_reopen_required" => WireFaultCode::AsOfReopenRequired,
+        "visibility_future_version" => WireFaultCode::VisibilityFutureVersion,
+        "visibility_wait_invalid" => WireFaultCode::VisibilityWaitInvalid,
+        "write_committed_visibility_pending" => WireFaultCode::WriteCommittedVisibilityPending,
+        "as_of_visibility_timeout" => WireFaultCode::AsOfVisibilityTimeout,
+        "resync_required" => WireFaultCode::ResyncRequired,
         "unique_violation" => WireFaultCode::UniqueViolation,
         "fk_violation" => WireFaultCode::FkViolation,
         "not_supported" | "online_export_not_configured" => WireFaultCode::UnsupportedOperation,
@@ -51,7 +61,6 @@ pub fn fault_code(code: &str) -> WireFaultCode {
         | "tx_error"
         | "server_busy"
         | "result_too_large"
-        | "resync_required"
         | "wal_requires_reopen"
         | "unsupported_query_version"
         | "unknown_table"
@@ -81,8 +90,7 @@ pub fn fault_code(code: &str) -> WireFaultCode {
         | "cursor_expired"
         | "cursor_limit_exceeded"
         | "cursor_page_too_large"
-        | "invalid_page_size"
-        | "as_of_visibility_timeout" => WireFaultCode::Validation,
+        | "invalid_page_size" => WireFaultCode::Validation,
         "tx_cross_repo_not_supported"
         | "cursor_temporal_not_supported"
         | "cursor_with_version_not_supported" => WireFaultCode::UnsupportedOperation,
@@ -125,6 +133,15 @@ pub fn db_fault_label(fault: &WireFault) -> String {
         WireFaultCode::UnboundParam => "unbound_param".to_string(),
         WireFaultCode::TxExpired => "tx_expired".to_string(),
         WireFaultCode::SkipAborted => "skip_aborted".to_string(),
+        WireFaultCode::AsOfFutureVersion => "as_of_future_version".to_string(),
+        WireFaultCode::AsOfReopenRequired => "as_of_reopen_required".to_string(),
+        WireFaultCode::VisibilityFutureVersion => "visibility_future_version".to_string(),
+        WireFaultCode::VisibilityWaitInvalid => "visibility_wait_invalid".to_string(),
+        WireFaultCode::WriteCommittedVisibilityPending => {
+            "write_committed_visibility_pending".to_string()
+        }
+        WireFaultCode::ResyncRequired => "resync_required".to_string(),
+        WireFaultCode::AsOfVisibilityTimeout => "as_of_visibility_timeout".to_string(),
     }
 }
 

@@ -59,3 +59,97 @@ fn field_fault_refuses_empty_or_zero_paths() {
         2
     );
 }
+
+/// Every code: number <-> label <-> serde round trip. The full table pins
+/// the whole namespace, not only the new rows, so renumbering any existing
+/// code fails here (FK1 §15: never renumber).
+#[test]
+fn every_code_round_trips_number_label_and_serde() {
+    const TABLE: &[(u64, &str, WireFaultCode)] = &[
+        (0, "invalid_request", WireFaultCode::InvalidRequest),
+        (1, "unknown_field_id", WireFaultCode::UnknownFieldId),
+        (2, "dictionary_mismatch", WireFaultCode::DictionaryMismatch),
+        (3, "access_denied", WireFaultCode::AccessDenied),
+        (
+            4,
+            "interner_quota_exceeded",
+            WireFaultCode::InternerQuotaExceeded,
+        ),
+        (5, "bad_slot", WireFaultCode::BadSlot),
+        (6, "validation", WireFaultCode::Validation),
+        (7, "unique_violation", WireFaultCode::UniqueViolation),
+        (8, "fk_violation", WireFaultCode::FkViolation),
+        (
+            9,
+            "unsupported_operation",
+            WireFaultCode::UnsupportedOperation,
+        ),
+        (10, "internal", WireFaultCode::Internal),
+        (11, "conflicting_binding", WireFaultCode::ConflictingBinding),
+        (12, "missing_binding", WireFaultCode::MissingBinding),
+        (13, "ambiguous_output", WireFaultCode::AmbiguousOutput),
+        (14, "wal_durability", WireFaultCode::WalDurability),
+        (15, "tx_conflict", WireFaultCode::TxConflict),
+        (16, "version_conflict", WireFaultCode::VersionConflict),
+        (17, "wal_requires_reopen", WireFaultCode::WalRequiresReopen),
+        (18, "wal_outcome_unknown", WireFaultCode::WalOutcomeUnknown),
+        (
+            19,
+            "wal_retention_exceeded",
+            WireFaultCode::WalRetentionExceeded,
+        ),
+        (
+            20,
+            "commit_admission_refused",
+            WireFaultCode::CommitAdmissionRefused,
+        ),
+        (21, "cancelled", WireFaultCode::Cancelled),
+        (22, "table_migrating", WireFaultCode::MigrationFrozen),
+        (
+            23,
+            "call_in_tx_not_supported",
+            WireFaultCode::CallInTxNotSupported,
+        ),
+        (24, "unbound_param", WireFaultCode::UnboundParam),
+        (25, "tx_expired", WireFaultCode::TxExpired),
+        (26, "skip_aborted", WireFaultCode::SkipAborted),
+        (27, "as_of_future_version", WireFaultCode::AsOfFutureVersion),
+        (
+            28,
+            "as_of_reopen_required",
+            WireFaultCode::AsOfReopenRequired,
+        ),
+        (
+            29,
+            "visibility_future_version",
+            WireFaultCode::VisibilityFutureVersion,
+        ),
+        (
+            30,
+            "visibility_wait_invalid",
+            WireFaultCode::VisibilityWaitInvalid,
+        ),
+        (
+            31,
+            "write_committed_visibility_pending",
+            WireFaultCode::WriteCommittedVisibilityPending,
+        ),
+        (32, "resync_required", WireFaultCode::ResyncRequired),
+        (
+            34 - 1,
+            "as_of_visibility_timeout",
+            WireFaultCode::AsOfVisibilityTimeout,
+        ),
+    ];
+    for &(n, label, code) in TABLE {
+        assert_eq!(code as u64, n, "code {label}");
+        assert_eq!(code.label(), label);
+        assert_eq!(WireFaultCode::from_number(n), Some(code));
+        let fault = WireFault::code(code);
+        let bytes = wire_encode(&fault).unwrap();
+        assert_eq!(bytes, [0x81, 0x00, n as u8], "encoding {label}");
+        assert_eq!(wire_decode::<WireFault>(&bytes).unwrap(), fault);
+    }
+    assert_eq!(WireFaultCode::from_number(34), None);
+    assert!(wire_decode::<WireFault>(&[0x81, 0x00, 34]).is_err());
+}
