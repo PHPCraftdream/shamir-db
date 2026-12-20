@@ -9,7 +9,6 @@
 //! be the exact static [`ClientError::Protocol`] the decoder documents
 //! (no serde detail leaked). One valid receipt is the accepted control.
 
-use shamir_collections::new_map;
 use shamir_query_types::admin::{ExportPhase, ExportStartReceipt, ExportStatusReceipt};
 use shamir_query_types::batch::{BatchOp, BatchResponse, QueryEntry};
 use shamir_query_types::read::TypedReplyDto;
