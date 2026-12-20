@@ -132,7 +132,7 @@ impl ShamirAdminExecutor {
         let tier = d.tier_report.as_ref().map(|t| DescribeFunctionTier {
             tier: tier_name(t.tier),
             mode: wire_tier_mode(t.mode),
-            calls_observed: t.calls_observed as u64,
+            calls_observed: t.calls_observed,
             upgrade_state: upgrade_state_name(t.upgrade_state),
         });
         let state = match &d.state {

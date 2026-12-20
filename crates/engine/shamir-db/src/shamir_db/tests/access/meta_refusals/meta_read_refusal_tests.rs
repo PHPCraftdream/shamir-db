@@ -242,6 +242,7 @@ async fn get_buffer_config_owner_sees_seeded_config() {
         db.execute_as(Actor::User(OWNER), DB, &buffer_req(TABLE)),
     )
     .await
+    .expect("the owner read must finish in time")
     .unwrap_or_else(|e| panic!("the owner must read the typed receipt, got {e}"));
     let shamir_query_types::read::QueryRecord::TypedReply(dto) =
         &resp.results[&shamir_query_types::read::OpSlot(0)].records[0]
@@ -333,6 +334,7 @@ async fn list_validators_owner_sees_seeded_binding() {
         db.execute_as(Actor::User(OWNER), DB, &validators_req(TABLE)),
     )
     .await
+    .expect("the owner read must finish in time")
     .unwrap_or_else(|e| panic!("the owner must read the typed receipt, got {e}"));
     let shamir_query_types::read::QueryRecord::TypedReply(dto) =
         &resp.results[&shamir_query_types::read::OpSlot(0)].records[0]

@@ -122,7 +122,7 @@ mod numeric {
 
     use super::{
         BackupProgress, BackupRepoProgress, BackupSchedule, BackupScheduleLastRun,
-        BackupScheduleRuns, CancelBackupReceipt, StartBackupReceipt, StatusBackupReceipt,
+        BackupScheduleRuns,
     };
 
     #[derive(Serialize, Deserialize)]

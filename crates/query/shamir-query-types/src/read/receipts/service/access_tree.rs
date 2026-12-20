@@ -111,10 +111,7 @@ mod numeric {
 
     use crate::admin::ResourceRef;
 
-    use super::{
-        AccessGroup, AccessPrincipal, AccessPrincipals, AccessTreeNode, ChgrpAckReceipt,
-        ChmodAckReceipt, ChownAckReceipt,
-    };
+    use super::{AccessGroup, AccessPrincipal, AccessPrincipals, AccessTreeNode};
 
     #[derive(Serialize, Deserialize)]
     #[serde(deny_unknown_fields)]

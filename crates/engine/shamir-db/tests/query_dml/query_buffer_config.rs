@@ -216,7 +216,7 @@ async fn alter_buffer_config_partial_update_via_ddl() {
     // Partial patch semantics, echoed in BOTH receipts and persisted: only
     // flush_interval_ms changed and ttl_ms was cleared explicitly; every
     // other knob keeps its seeded value.
-    let patched = shamir_query_types::admin::BufConfig {
+    let patched = BufConfig {
         max_bytes: 1_048_576,
         max_entries: 500,
         ttl_ms: None,
@@ -340,11 +340,15 @@ async fn alter_starts_from_default_when_no_prior_config() {
     assert_eq!(alter_receipt.op_kind, BufferConfigOpKind::Alter);
     // With no prior config, ALTER starts from `MemBufferConfig::default()`
     // and applies only the patch (echoed in the receipt and persisted).
+    let defaults = MemBufferConfig::default();
     assert_eq!(
         alter_receipt.config,
         Some(Some(BufConfig {
+            max_bytes: defaults.max_bytes,
             max_entries: 42,
-            ..Default::default()
+            ttl_ms: defaults.ttl_ms,
+            flush_interval_ms: defaults.flush_interval_ms,
+            flush_batch_size: defaults.flush_batch_size,
         }))
     );
     assert_cfg_eq(

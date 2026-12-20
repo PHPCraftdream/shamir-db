@@ -153,7 +153,7 @@ function assertFrozen(rows: readonly SlotRow[]): void {
     // (`manifest.rs::validate_closure`); every other root is the
     // contiguous slab 0..=max.
     const expected = root === 'ReplyRecord'
-      ? [0, 1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 25, 26]
+      ? [0, 1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 25, 26, 27]
       : ids.map((_id, index) => index);
     expect(ids, `root ${root} must be ${root === 'ReplyRecord' ? 'the authorized sparse set' : 'the contiguous slab 0..=max'}`).toEqual(
       expected,

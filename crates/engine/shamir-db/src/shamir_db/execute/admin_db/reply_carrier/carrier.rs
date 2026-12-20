@@ -27,12 +27,6 @@ pub(crate) enum AdminReplyCarrier {
     /// builds; the id is what an expected-slot reader keys on. The reserved
     /// id 3 is never constructed.
     TypedRecord(ReplyTypeId),
-    /// A service-owned envelope whose carrier id is NOT registered yet, so
-    /// the record stays the embedded Direct row in BOTH codecs — a numeric
-    /// request never re-labels it as a slot it has no id for, and a reader
-    /// never guesses one from the key name. The allocation candidate and its
-    /// proposed id are named in the A3 service-payload table.
-    PendingCarrier(&'static str),
     /// No protocol slot: the record is the payload object itself (user rows,
     /// write results and the admin records clients read as row data by name).
     /// This wrapper projects nothing here. Which of these families A1 still

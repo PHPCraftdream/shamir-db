@@ -33,12 +33,18 @@ pub(super) fn index2_kind(kind: &IndexKind) -> (QueryValue, bool) {
 /// interim map refusal was removed; a stray map still fails through
 /// `query_value_to_dval` on its unregistered field keys.
 fn admin_payload_dval(value: &QueryValue, path: &str) -> Result<DVal, BatchError> {
-    let refuse = |message: String| BatchError::QueryError {
-        alias: String::new(),
-        message: format!("admin reply field '{path}': {message}"),
-        code: Some("unsupported_operation".to_string()),
-    };
-    query_value_to_dval(value, &|_| None).map_err(refuse)
+    query_value_to_dval(value, &|_| None).map_err(|error| match error {
+        BatchError::QueryError {
+            alias,
+            message,
+            code,
+        } => BatchError::QueryError {
+            alias,
+            message: format!("admin reply field '{path}': {message}"),
+            code: code.or_else(|| Some("unsupported_operation".to_string())),
+        },
+        other => other,
+    })
 }
 
 /// Convert an admin reply payload into the (single) result record.

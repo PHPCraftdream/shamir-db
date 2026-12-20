@@ -18,7 +18,7 @@ use shamir_query_types::read::receipts::{
 
 use super::super::shamir_db::{ShamirDb, ValidatorTargetAdmission, SYSTEM_DB_NAME};
 use super::admin_db_schema_migration::SchemaMigrationLifecycleGuard;
-use super::helpers::{admin_result, admin_typed_result};
+use super::helpers::admin_typed_result;
 
 /// Names an explicit database mutation (including the namespace slot for
 /// CREATE), not a read, global object's reference or rename destination.

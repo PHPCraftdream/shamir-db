@@ -397,17 +397,7 @@ async fn list_validators_over_wire() {
     // The table-scoped LIST VALIDATORS reply is the typed id-17 receipt:
     // the bound entry and the table name decode verbatim.
     let resp = db.execute("testdb", &list_req).await.unwrap();
-    let receipt = match &resp.results[&OpSlot(0)].records[0] {
-        shamir_query_types::read::QueryRecord::TypedReply(dto) => match &**dto {
-            shamir_query_types::read::receipts::TypedReplyDto::FunctionValidatorReceipt(
-                shamir_query_types::read::receipts::FunctionValidatorReceiptDto::ListValidators(
-                    receipt,
-                ),
-            ) => receipt,
-            other => panic!("expected the id-17 receipt, got {other:?}"),
-        },
-        other => panic!("expected a typed reply record, got {other:?}"),
-    };
+    let receipt = list_validators_receipt(&resp);
     let validators = &receipt.validators;
     let table = &receipt.table;
     assert_eq!(table, "users");
