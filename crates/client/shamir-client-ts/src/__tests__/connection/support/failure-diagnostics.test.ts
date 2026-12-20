@@ -6,18 +6,18 @@ describe('FailureRecorder', () => {
     const recorder = new FailureRecorder();
     recorder.mark('subscribe sent');
     recorder.note('port', 4242);
-    recorder.note('token label', 'revoke-1');
+    recorder.note('session label', 'resume-1');
     recorder.event('frame sent op=put');
-    recorder.event('close code=4012 reason=token_expired');
+    recorder.event('close code=4012 reason=session_expired');
     const rendered = recorder.render();
     expect(rendered).toContain('--- timeline ---');
     expect(rendered).toMatch(/\+\d+ms subscribe sent/);
     expect(rendered).toContain('--- notes ---');
     expect(rendered).toContain('port: 4242');
-    expect(rendered).toContain('token label: revoke-1');
+    expect(rendered).toContain('session label: resume-1');
     expect(rendered).toContain('--- client events ---');
     expect(rendered).toContain('frame sent op=put');
-    expect(rendered).toContain('close code=4012 reason=token_expired');
+    expect(rendered).toContain('close code=4012 reason=session_expired');
     expect(rendered).not.toContain('older client events dropped');
   });
 
@@ -50,11 +50,11 @@ describe('FailureRecorder', () => {
 
   it('renders empty sections and JSON-encodes object notes', () => {
     const recorder = new FailureRecorder();
-    recorder.note('first frame', { binary: true, tokenOnly: true });
+    recorder.note('first frame', { binary: true, emptyBody: true });
     const rendered = recorder.render();
     expect(rendered).toContain('(no marks)');
     expect(rendered).toContain('(no client events)');
-    expect(rendered).toContain('first frame: {"binary":true,"tokenOnly":true}');
+    expect(rendered).toContain('first frame: {"binary":true,"emptyBody":true}');
   });
 });
 
