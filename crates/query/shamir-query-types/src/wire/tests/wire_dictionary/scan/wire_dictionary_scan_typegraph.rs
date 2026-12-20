@@ -18,13 +18,13 @@ pub(super) use super::wire_dictionary_scan_tests::{Corpus, SnapshotType, PRIMITI
 /// (`&T`, slices `[T]`, arrays `[T; N]` and tuples `(A, B, ...)` are handled
 /// structurally by the syn walker; `()` contributes nothing and must NOT
 /// fail.)
-const WRAPPER_HEADS: &[&str] = &["Box", "Arc", "Rc", "Option", "Vec", "VecDeque"];
-
-/// Map/set heads: the head name IS an edge (the container has its own
-/// snapshot entry, e.g. TMap/TSet) AND all type arguments are followed.
-const MAPSET_HEADS: &[&str] = &[
-    "TMap", "TSet", "HashMap", "BTreeMap", "HashSet", "BTreeSet", "IndexMap", "IndexSet",
+const WRAPPER_HEADS: &[&str] = &[
+    "Box", "Arc", "Rc", "Option", "Vec", "VecDeque", "HashMap", "BTreeMap", "HashSet", "BTreeSet",
+    "IndexMap", "IndexSet",
 ];
+
+/// Map/set heads with their own snapshot entry (e.g. TMap/TSet); args followed.
+const MAPSET_HEADS: &[&str] = &["TMap", "TSet"];
 
 pub(in crate::wire::tests::wire_dictionary) fn source_impl_kind_from_source(
     source: &str,

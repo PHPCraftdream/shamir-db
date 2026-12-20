@@ -202,11 +202,10 @@ fn subscription_member_ids_pin_the_report_451_allocation() {
 /// The BIN adapter and the grant slot are registered ONLY at their expected
 /// paths: `SubscriptionPush.data` stays `Option<Vec<u8>>` — a Vec of bytes
 /// is NOT a source graph edge into the `SubscriptionData` interior (the
-/// union is reachable ONLY as an independent root) — and
-/// `QueryResult.value` stays `Option<QueryValue>` — the grant union is
-/// reachable ONLY as an independent root, never through the public value
-/// slot. A future widening of either field flips reachability and fails
-/// this pin.
+/// union is reachable ONLY as an independent root) — and `QueryResult.value`
+/// is the typed `Option<QueryResultValue>`, whose `Grant` variant is the
+/// single typed edge to the grant union. A future widening of either field
+/// flips reachability and fails this pin.
 #[test]
 fn bin_and_grant_edges_are_registered_only_at_the_expected_paths() {
     let c = corpus();
@@ -239,9 +238,11 @@ fn bin_and_grant_edges_are_registered_only_at_the_expected_paths() {
          interior type here would be an unintended source graph edge through \
          the data bin, got {from_push:?}"
     );
-    // The public result value slot reaches NO grant type.
+    // The public result value slot reaches the grant union ONLY through the
+    // typed `QueryResultValue::Grant` edge.
     let from_result = reachable_syn(c, &["QueryResult"]).expect("QueryResult traversal");
-    assert!(!from_result.contains("SubscriptionResultValue"));
-    assert!(!from_result.contains("SubscribeGrant"));
-    assert!(!from_result.contains("UnsubscribeGrant"));
+    assert!(from_result.contains("QueryResultValue"));
+    assert!(from_result.contains("SubscriptionResultValue"));
+    assert!(from_result.contains("SubscribeGrant"));
+    assert!(from_result.contains("UnsubscribeGrant"));
 }

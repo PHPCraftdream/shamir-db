@@ -3,7 +3,6 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(in crate::wire::tests::wire_dictionary) const TERMINALS: &[&str] = &[
     "QueryValue",
     "RecordId",
-    "InsertedRecord",
     "SecretString",
     "ChangesSinceResponse",
 ];

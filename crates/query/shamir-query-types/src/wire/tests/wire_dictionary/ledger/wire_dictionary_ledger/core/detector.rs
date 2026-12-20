@@ -371,6 +371,64 @@ impl<'ast> Visit<'ast> for WireModeCall {
         }
         syn::visit::visit_expr_call(self, node);
     }
+
+    fn visit_expr_method_call(&mut self, node: &'ast syn::ExprMethodCall) {
+        // A manual Deserialize half that dispatches through `deserialize_any`
+        // is a numeric visitor decoder even when it has no wire-mode guard.
+        if node.method == "deserialize_any" {
+            self.0 = true;
+        }
+        syn::visit::visit_expr_method_call(self, node);
+    }
+}
+
+/// ASTs of `#[path = "..."] mod name;` files referenced by the selected source:
+/// impls kept in a path module (e.g. `DbResponse`'s codec) still classify the type.
+fn path_module_asts<'a>(
+    parsed: &'a [(PathBuf, syn::File)],
+    ast: &syn::File,
+    selected: &Path,
+) -> Vec<&'a syn::File> {
+    let mut out = Vec::new();
+    let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut queue: Vec<(&syn::File, PathBuf)> = vec![(ast, selected.to_path_buf())];
+    while let Some((file_ast, file_path)) = queue.pop() {
+        let parent = file_path.parent().unwrap_or(Path::new("")).to_path_buf();
+        for item in &file_ast.items {
+            let syn::Item::Mod(module) = item else {
+                continue;
+            };
+            if module.content.is_some() {
+                continue;
+            }
+            for attr in &module.attrs {
+                if !attr.path().is_ident("path") {
+                    continue;
+                }
+                let syn::Meta::NameValue(value) = &attr.meta else {
+                    continue;
+                };
+                let syn::Expr::Lit(expr) = &value.value else {
+                    continue;
+                };
+                let syn::Lit::Str(lit) = &expr.lit else {
+                    continue;
+                };
+                let target = parent.join(lit.value());
+                if !seen.insert(target.clone()) {
+                    continue;
+                }
+                if let Some((_, module_file)) = parsed
+                    .iter()
+                    .find(|(path, _)| path.components().eq(target.components()))
+                {
+                    out.push(module_file);
+                    queue.push((module_file, target));
+                }
+            }
+        }
+    }
+    out
 }
 
 fn detect_converted_from_parsed(
@@ -396,6 +454,9 @@ fn detect_converted_from_parsed(
             )
         })?;
     detector.visit_file(ast);
+    for module_ast in path_module_asts(parsed, ast, selected) {
+        detector.visit_file(module_ast);
+    }
     detector.finish();
     if let Some(error) = detector.errors.first() {
         return Err(format!("conversion source error for {type_name}: {error}"));
