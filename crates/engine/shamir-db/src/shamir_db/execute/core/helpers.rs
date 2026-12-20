@@ -8,7 +8,10 @@ use crate::types::common::TMap;
 use crate::types::value::QueryValue;
 use shamir_engine::index2::kind::IndexKind;
 use shamir_query_types::read::query_result::QueryResultValue;
-use shamir_query_types::read::receipts::TypedReplyDto;
+use shamir_query_types::read::receipts::{
+    BindingDestination, ListPublicationsReceipt, ListSubscriptionsReceipt, PublicationCatalogueRow,
+    PublicationScope, SeedIdentityRow, SeedReceiptRow, SubscriptionCatalogueRow, TypedReplyDto,
+};
 use shamir_query_types::read::{NavStep, OpSlot};
 use shamir_query_types::write::DVal;
 use shamir_types::types::record_id::RecordId;
@@ -39,7 +42,7 @@ fn admin_payload_dval(value: &QueryValue, path: &str) -> Result<DVal, BatchError
             "is a map; map-valued admin reply fields are not yet supported on the numeric wire"
                 .to_string(),
         )),
-        other => query_value_to_dval(other).map_err(refuse),
+        other => query_value_to_dval(other, &|_| None).map_err(refuse),
     }
 }
 
@@ -408,6 +411,7 @@ pub(super) async fn resolve_table_mvcc(
 pub(super) fn filter_value_to_query_value(
     fv: &FilterValue,
     resolved_refs: &TMap<OpSlot, QueryResult>,
+    names: &dyn Fn(u64) -> Option<String>,
 ) -> QueryValue {
     match fv {
         FilterValue::Null => QueryValue::Null,
@@ -418,7 +422,7 @@ pub(super) fn filter_value_to_query_value(
         FilterValue::Binary(b) => QueryValue::Bin(b.clone()),
         FilterValue::Array(arr) => QueryValue::List(
             arr.iter()
-                .map(|v| filter_value_to_query_value(v, resolved_refs))
+                .map(|v| filter_value_to_query_value(v, resolved_refs, names))
                 .collect(),
         ),
         FilterValue::QueryRef { reference } => {
@@ -434,7 +438,7 @@ pub(super) fn filter_value_to_query_value(
                         let Some(dv) = navigate_dval(dval, &reference.steps) else {
                             return QueryValue::Null;
                         };
-                        return dval_to_query_value(&dv);
+                        return dval_to_query_value(&dv, names);
                     }
                     // Unresolved / sub-batch / loop / grant values have no
                     // record-free interpretation for a positional param.
@@ -520,11 +524,16 @@ pub(super) fn navigate_dval(dval: &DVal, steps: &[NavStep]) -> Option<DVal> {
     Some(current)
 }
 
-/// Lossless scalar/structural `DVal` → `QueryValue` conversion. `DVal::Map`
-/// keys are field ids this record-free resolver cannot name; they surface
-/// as `Null` entries rather than panicking. `Executable` operands and
+/// Lossless scalar/structural `DVal` → `QueryValue` conversion. A `DVal::Map`
+/// projects onto a string-keyed `QueryValue::Map`: each `FieldId` key is named
+/// through the producing repo's dictionary via `names`; an id the dictionary
+/// cannot name (not a registered field of the producing repo) falls back to
+/// the id's decimal string as the LOCAL map key. `Executable` operands and
 /// reflective keys have no query-value form and collapse to `Null`.
-pub(super) fn dval_to_query_value(dval: &DVal) -> QueryValue {
+pub(super) fn dval_to_query_value(
+    dval: &DVal,
+    names: &dyn Fn(u64) -> Option<String>,
+) -> QueryValue {
     match dval {
         DVal::Null => QueryValue::Null,
         DVal::Bool(v) => QueryValue::Bool(*v),
@@ -533,8 +542,21 @@ pub(super) fn dval_to_query_value(dval: &DVal) -> QueryValue {
         DVal::Float(v) => QueryValue::F64(*v),
         DVal::Binary(v) => QueryValue::Bin(v.clone()),
         DVal::String(v) => QueryValue::Str(v.clone()),
-        DVal::Array(items) => QueryValue::List(items.iter().map(dval_to_query_value).collect()),
-        DVal::Map(_) | DVal::Executable(_) | DVal::ReflectiveKey { .. } => QueryValue::Null,
+        DVal::Array(items) => QueryValue::List(
+            items
+                .iter()
+                .map(|v| dval_to_query_value(v, names))
+                .collect(),
+        ),
+        DVal::Map(entries) => {
+            let mut out = crate::types::common::new_map();
+            for (id, value) in entries.iter() {
+                let key = names(id.get()).unwrap_or_else(|| id.get().to_string());
+                out.insert(key, dval_to_query_value(value, names));
+            }
+            QueryValue::Map(out)
+        }
+        DVal::Executable(_) | DVal::ReflectiveKey { .. } => QueryValue::Null,
     }
 }
 
@@ -543,10 +565,21 @@ pub(super) fn dval_to_query_value(dval: &DVal) -> QueryValue {
 /// Scalars map one-to-one. A `Big` integer takes the canonical `DVal` form:
 /// within the signed range it is `DVal::Int`, above `i64::MAX` it is
 /// `DVal::Uint` (the canonical unsigned encoding) when it fits `u64`, and
-/// otherwise a typed refusal — no silent truncation. `Map` keys are field
-/// ids on the `DVal` side, so a string-keyed `QueryValue::Map`, a `Set` and
-/// a `Decimal` have no total target and are refused with their shape named.
-pub(super) fn query_value_to_dval(value: &QueryValue) -> Result<DVal, String> {
+/// otherwise a typed refusal — no silent truncation. A string-keyed `Map`
+/// encodes to `DVal::Map` by resolving each key through the producing
+/// repo's dictionary via `field_id` (lookup-only, never minting); a key that
+/// is not a registered field is a coded `unknown_field_id` refusal. A `Set`
+/// and a `Decimal` have no total target and are refused with their shape
+/// named.
+pub(super) fn query_value_to_dval(
+    value: &QueryValue,
+    field_id: &dyn Fn(&str) -> Option<u64>,
+) -> Result<DVal, BatchError> {
+    let refuse = |message: String, code: Option<&str>| BatchError::QueryError {
+        alias: String::new(),
+        message,
+        code: code.map(str::to_string),
+    };
     match value {
         QueryValue::Null => Ok(DVal::Null),
         QueryValue::Bool(v) => Ok(DVal::Bool(*v)),
@@ -556,8 +589,8 @@ pub(super) fn query_value_to_dval(value: &QueryValue) -> Result<DVal, String> {
         QueryValue::Bin(v) => Ok(DVal::Binary(v.clone())),
         QueryValue::List(items) => items
             .iter()
-            .map(query_value_to_dval)
-            .collect::<Result<Vec<_>, String>>()
+            .map(|v| query_value_to_dval(v, field_id))
+            .collect::<Result<Vec<_>, BatchError>>()
             .map(DVal::Array),
         QueryValue::Big(big) => {
             if let Ok(v) = i64::try_from(big.clone()) {
@@ -565,13 +598,286 @@ pub(super) fn query_value_to_dval(value: &QueryValue) -> Result<DVal, String> {
             } else if let Ok(v) = u64::try_from(big.clone()) {
                 Ok(DVal::Uint(v))
             } else {
-                Err(format!(
-                    "call result integer {big} exceeds the canonical u64 range"
+                Err(refuse(
+                    format!("call result integer {big} exceeds the canonical u64 range"),
+                    None,
                 ))
             }
         }
-        QueryValue::Map(_) => Err("call result map has no field-id-keyed DVal form".to_string()),
-        QueryValue::Set(_) => Err("call result set has no DVal form".to_string()),
-        QueryValue::Dec(_) => Err("call result decimal has no DVal form".to_string()),
+        QueryValue::Map(entries) => {
+            let mut out: TMap<shamir_query_types::read::FieldId, DVal> = TMap::default();
+            for (index, (key, value)) in entries.iter().enumerate() {
+                let fid = field_id(key)
+                    .and_then(shamir_query_types::read::FieldId::new)
+                    .ok_or_else(|| {
+                        refuse(
+                            format!(
+                                "guest output map key at index {index} is not a registered \
+                                 field of the producing repo"
+                            ),
+                            Some("unknown_field_id"),
+                        )
+                    })?;
+                out.insert(fid, query_value_to_dval(value, field_id)?);
+            }
+            Ok(DVal::Map(out))
+        }
+        QueryValue::Set(_) => Err(refuse("call result set has no DVal form".to_string(), None)),
+        QueryValue::Dec(_) => Err(refuse(
+            "call result decimal has no DVal form".to_string(),
+            None,
+        )),
     }
+}
+
+// ── replication catalogue rows (reply ids 11/12): strict record → DTO ────────
+//
+// The stored `subscriptions` / `publications` records are name-keyed maps
+// (the producer spellings in `admin_replication.rs` and
+// `replication_seed/catalogue.rs`). Conversion is strict: a required field
+// that is missing or of the wrong shape is a code-less `QueryError`; an
+// optional field absent → `None`, explicit `Null` → `Some(None)`, a value →
+// `Some(Some(v))` (double-option wire semantics).
+
+fn repl_err(msg: String) -> BatchError {
+    BatchError::QueryError {
+        alias: String::new(),
+        message: msg,
+        code: None,
+    }
+}
+
+fn repl_map<'a>(v: &'a QueryValue, what: &str) -> Result<&'a TMap<String, QueryValue>, BatchError> {
+    match v {
+        QueryValue::Map(m) => Ok(m),
+        _ => Err(repl_err(format!(
+            "replication catalogue {what} must be a map"
+        ))),
+    }
+}
+
+fn repl_req_str(m: &TMap<String, QueryValue>, key: &str, what: &str) -> Result<String, BatchError> {
+    m.get(key)
+        .and_then(|v| v.as_str())
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            repl_err(format!(
+                "replication catalogue {what} field '{key}' must be a string"
+            ))
+        })
+}
+
+fn repl_opt<T: Clone>(
+    m: &TMap<String, QueryValue>,
+    key: &str,
+    _what: &str,
+    value_of: impl Fn(&QueryValue) -> Result<T, BatchError>,
+) -> Result<Option<Option<T>>, BatchError> {
+    match m.get(key) {
+        None => Ok(None),
+        Some(QueryValue::Null) => Ok(Some(None)),
+        Some(v) => Ok(Some(Some(value_of(v)?))),
+    }
+}
+
+fn repl_u64(v: &QueryValue, what: &str, key: &str) -> Result<u64, BatchError> {
+    match v {
+        QueryValue::Int(i) if *i >= 0 => u64::try_from(*i).map_err(|_| {
+            repl_err(format!(
+                "replication catalogue {what} field '{key}' out of range"
+            ))
+        }),
+        QueryValue::Big(big) => u64::try_from(big.clone()).map_err(|_| {
+            repl_err(format!(
+                "replication catalogue {what} field '{key}' out of range"
+            ))
+        }),
+        _ => Err(repl_err(format!(
+            "replication catalogue {what} field '{key}' must be a non-negative integer"
+        ))),
+    }
+}
+
+fn repl_req_u64(m: &TMap<String, QueryValue>, key: &str, what: &str) -> Result<u64, BatchError> {
+    m.get(key)
+        .ok_or_else(|| repl_err(format!("replication catalogue {what} is missing '{key}'")))
+        .and_then(|v| repl_u64(v, what, key))
+}
+
+fn repl_opt_bool(
+    m: &TMap<String, QueryValue>,
+    key: &str,
+    what: &str,
+) -> Result<Option<Option<bool>>, BatchError> {
+    repl_opt(m, key, what, |v| match v {
+        QueryValue::Bool(b) => Ok(*b),
+        _ => Err(repl_err(format!(
+            "replication catalogue {what} field '{key}' must be a boolean"
+        ))),
+    })
+}
+
+fn repl_opt_str(
+    m: &TMap<String, QueryValue>,
+    key: &str,
+    what: &str,
+) -> Result<Option<Option<String>>, BatchError> {
+    repl_opt(m, key, what, |v| {
+        v.as_str().map(str::to_owned).ok_or_else(|| {
+            repl_err(format!(
+                "replication catalogue {what} field '{key}' must be a string"
+            ))
+        })
+    })
+}
+
+/// One publication scope: `{db, repo?, table?}` with double-option optionals.
+fn repl_scope(v: &QueryValue) -> Result<PublicationScope, BatchError> {
+    let m = repl_map(v, "publication scope")?;
+    Ok(PublicationScope {
+        db: repl_req_str(m, "db", "publication scope")?,
+        repo: repl_opt_str(m, "repo", "publication scope")?,
+        table: repl_opt_str(m, "table", "publication scope")?,
+    })
+}
+
+/// One publications catalogue record: `{name, scopes: [scope]}`.
+pub(super) fn repl_publication_row(
+    record: &QueryValue,
+) -> Result<PublicationCatalogueRow, BatchError> {
+    let m = repl_map(record, "publication record")?;
+    let scopes = match m.get("scopes") {
+        Some(QueryValue::List(items)) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(repl_scope(item)?);
+            }
+            out
+        }
+        _ => {
+            return Err(repl_err(
+                "replication catalogue publication record 'scopes' must be a list".to_string(),
+            ))
+        }
+    };
+    Ok(PublicationCatalogueRow {
+        name: repl_req_str(m, "name", "publication record")?,
+        scopes,
+    })
+}
+
+/// One binding destination: `{db, repo}`.
+fn repl_destination(v: &QueryValue) -> Result<BindingDestination, BatchError> {
+    let m = repl_map(v, "binding destination")?;
+    Ok(BindingDestination {
+        db: repl_req_str(m, "db", "binding destination")?,
+        repo: repl_req_str(m, "repo", "binding destination")?,
+    })
+}
+
+/// Source repository identity of a stored seed receipt.
+fn repl_identity(v: &QueryValue) -> Result<SeedIdentityRow, BatchError> {
+    let m = repl_map(v, "seed receipt identity")?;
+    let lineage = match m.get("lineage_id") {
+        Some(QueryValue::Bin(bytes)) if bytes.len() == 16 => {
+            let mut out = [0u8; 16];
+            out.copy_from_slice(bytes);
+            out
+        }
+        Some(QueryValue::List(items)) if items.len() == 16 => {
+            let mut out = [0u8; 16];
+            for (i, item) in items.iter().enumerate() {
+                out[i] = repl_u64(item, "seed receipt identity", "lineage_id")? as u8;
+            }
+            out
+        }
+        _ => {
+            return Err(repl_err(
+                "replication catalogue seed receipt 'lineage_id' must be 16 bytes".to_string(),
+            ))
+        }
+    };
+    Ok(SeedIdentityRow {
+        lineage_id: lineage,
+        history_epoch: repl_req_u64(m, "history_epoch", "seed receipt identity")?,
+    })
+}
+
+/// A stored seed receipt (`to_qv` of `SeedReceipt`).
+fn repl_seed_receipt(v: &QueryValue) -> Result<SeedReceiptRow, BatchError> {
+    let m = repl_map(v, "seed receipt")?;
+    Ok(SeedReceiptRow {
+        artifact_digest: repl_req_str(m, "artifact_digest", "seed receipt")?,
+        source_db: repl_req_str(m, "source_db", "seed receipt")?,
+        source_repo: repl_req_str(m, "source_repo", "seed receipt")?,
+        source_identity: repl_identity(m.get("source_identity").ok_or_else(|| {
+            repl_err("replication catalogue seed receipt is missing 'source_identity'".to_string())
+        })?)?,
+        schema_digest: repl_req_str(m, "schema_digest", "seed receipt")?,
+        source_version: repl_req_u64(m, "source_version", "seed receipt")?,
+        local_baseline: repl_req_u64(m, "local_baseline", "seed receipt")?,
+    })
+}
+
+/// One subscriptions catalogue record (the `SeedCatalogueLiveStatus`
+/// FieldTable::Top spellings).
+pub(super) fn repl_subscription_row(
+    record: &QueryValue,
+) -> Result<SubscriptionCatalogueRow, BatchError> {
+    let m = repl_map(record, "subscription record")?;
+    let destinations =
+        match m.get("binding_destinations") {
+            Some(QueryValue::List(items)) => {
+                let mut out = Vec::with_capacity(items.len());
+                for item in items {
+                    out.push(repl_destination(item)?);
+                }
+                out
+            }
+            _ => return Err(repl_err(
+                "replication catalogue subscription record 'binding_destinations' must be a list"
+                    .to_string(),
+            )),
+        };
+    Ok(SubscriptionCatalogueRow {
+        name: repl_req_str(m, "name", "subscription record")?,
+        upstream: repl_req_str(m, "upstream", "subscription record")?,
+        publication: repl_req_str(m, "publication", "subscription record")?,
+        profile: repl_req_str(m, "profile", "subscription record")?,
+        binding_version: repl_req_u64(m, "binding_version", "subscription record")?,
+        binding_generation: repl_req_u64(m, "binding_generation", "subscription record")?,
+        binding_destinations: destinations,
+        state: repl_req_str(m, "state", "subscription record")?,
+        seed_receipt: repl_opt(m, "seed_receipt", "subscription record", repl_seed_receipt)?,
+        resync_from_receipt: repl_opt(
+            m,
+            "resync_from_receipt",
+            "subscription record",
+            repl_seed_receipt,
+        )?,
+        quarantined: repl_opt_bool(m, "quarantined", "subscription record")?,
+        last_terminal_reason: repl_opt_str(m, "last_terminal_reason", "subscription record")?,
+        status_message: repl_opt_str(m, "status_message", "subscription record")?,
+        seed_resume_validated: repl_opt_bool(m, "seed_resume_validated", "subscription record")?,
+    })
+}
+
+/// Reply id 12 typed result from every stored `publications` record.
+pub(super) fn repl_publications_result(records: &[QueryValue]) -> Result<QueryResult, BatchError> {
+    admin_typed_result(TypedReplyDto::ListPublications(ListPublicationsReceipt {
+        publications: records
+            .iter()
+            .map(repl_publication_row)
+            .collect::<Result<Vec<_>, _>>()?,
+    }))
+}
+
+/// Reply id 11 typed result from every stored `subscriptions` record.
+pub(super) fn repl_subscriptions_result(records: &[QueryValue]) -> Result<QueryResult, BatchError> {
+    admin_typed_result(TypedReplyDto::ListSubscriptions(ListSubscriptionsReceipt {
+        subscriptions: records
+            .iter()
+            .map(repl_subscription_row)
+            .collect::<Result<Vec<_>, _>>()?,
+    }))
 }

@@ -44,27 +44,28 @@ pub(super) fn admin_payload_values<'a>(
     }
 }
 
-/// Run a one-op batch and assert the typed admin-payload refusal for a
-/// map-valued reply field.
-pub async fn assert_reply_field_refused(
+/// Run a one-op batch and decode the typed catalogue list reply (ids 11/12).
+///
+/// The former map-valued refusal is gone: the list families answer with
+/// `TypedReplyDto::ListSubscriptions` / `ListPublications` records, and the
+/// persistence intent of every caller is preserved by decoding the receipt
+/// (and reading the system store where the caller already did).
+pub async fn list_reply_typed(
     shamir: &ShamirDb,
     id: u64,
     op: shamir_query_types::batch::BatchOp,
-    field: &str,
-) {
+) -> shamir_query_types::read::receipts::TypedReplyDto {
     let mut b = Batch::new();
     b.id(id);
     b.op("probe", op);
-    let error = shamir
+    let resp = shamir
         .execute("testdb", &b.to_request_via_msgpack().unwrap())
         .await
-        .unwrap_err();
-    assert_eq!(error.code(), Some("unsupported_operation"), "{error}");
-    let message = error.to_string();
-    assert!(
-        message.contains(&format!("admin reply field '{field}'")),
-        "refusal must name the offending field: {message}"
-    );
+        .unwrap_or_else(|e| panic!("typed list reply must succeed: {e}"));
+    match &resp.results[&OpSlot(0)].records[0] {
+        shamir_query_types::read::QueryRecord::TypedReply(dto) => (**dto).clone(),
+        other => panic!("expected a typed list reply record, got {other:?}"),
+    }
 }
 
 /// Read one field of the stored subscription record from the system store.

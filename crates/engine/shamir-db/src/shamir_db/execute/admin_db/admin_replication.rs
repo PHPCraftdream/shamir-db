@@ -20,7 +20,10 @@ use shamir_query_types::ReplicationServe;
 use shamir_types::mpack;
 
 use super::admin_dispatch::ShamirAdminExecutor;
-use super::helpers::{admin_result, db_error_to_batch, repl_guard_error_to_batch, to_qv};
+use super::helpers::{
+    admin_result, db_error_to_batch, repl_guard_error_to_batch, repl_publications_result,
+    repl_subscriptions_result, to_qv,
+};
 use super::reply_carrier::{reply_carrier, AdminReplyCarrier};
 
 /// The reply-side admin codec selection, carried TO the producer by the
@@ -357,9 +360,7 @@ impl ShamirAdminExecutor {
         let records = Self::read_all(&table, "publications")
             .await
             .map_err(|e| err(e.to_string()))?;
-        Ok(admin_result(mpack!({
-            "publications": @(QueryValue::List(records)),
-        })))?
+        repl_publications_result(&records)
     }
 
     // ------------------------ subscriptions ---------------------------
@@ -809,9 +810,7 @@ impl ShamirAdminExecutor {
         let records = Self::read_all(&table, "subscriptions")
             .await
             .map_err(|e| err(e.to_string()))?;
-        Ok(admin_result(mpack!({
-            "subscriptions": @(QueryValue::List(records)),
-        })))?
+        repl_subscriptions_result(&records)
     }
 
     pub(super) async fn handle_replication_status(&self) -> Result<QueryResult, BatchError> {

@@ -16,6 +16,7 @@
 //! service, not by this executor, so they are not classified here.
 
 use shamir_query_types::admin::types::schema_migration::SchemaMigrationAdminOp;
+use shamir_query_types::admin::ListOp;
 use shamir_query_types::batch::BatchOp;
 use shamir_query_types::read::ReplyTypeId;
 
@@ -60,8 +61,30 @@ pub(crate) fn reply_carrier(op: &BatchOp) -> AdminReplyCarrier {
         BatchOp::ReplicationStatus(_) => {
             AdminReplyCarrier::TypedRecord(ReplyTypeId::SeedRepositoryStatusLive)
         }
-        BatchOp::ListSubscriptions(_) => AdminReplyCarrier::PendingCarrier("list_subscriptions"),
-        BatchOp::ListPublications(_) => AdminReplyCarrier::PendingCarrier("list_publications"),
+        BatchOp::ListSubscriptions(_) => {
+            AdminReplyCarrier::TypedRecord(ReplyTypeId::ListSubscriptions)
+        }
+        BatchOp::ListPublications(_) => {
+            AdminReplyCarrier::TypedRecord(ReplyTypeId::ListPublications)
+        }
+        BatchOp::DescribeRepo(_) | BatchOp::AlterRepo(_) => {
+            AdminReplyCarrier::TypedRecord(ReplyTypeId::RepoReceipt)
+        }
+        BatchOp::AccessTree(_) => AdminReplyCarrier::TypedRecord(ReplyTypeId::AccessTree),
+        BatchOp::DescribeFunction(_) | BatchOp::ListValidators(_) => {
+            AdminReplyCarrier::TypedRecord(ReplyTypeId::FunctionValidatorReceipt)
+        }
+        BatchOp::GetBufferConfig(_)
+        | BatchOp::SetBufferConfig(_)
+        | BatchOp::AlterBufferConfig(_) => {
+            AdminReplyCarrier::TypedRecord(ReplyTypeId::BufferConfig)
+        }
+        BatchOp::List(
+            ListOp::Users
+            | ListOp::Validators
+            | ListOp::Functions { .. }
+            | ListOp::FunctionFolders { .. },
+        ) => AdminReplyCarrier::TypedRecord(ReplyTypeId::ListDirectory),
         _ => AdminReplyCarrier::NoSlot,
     }
 }

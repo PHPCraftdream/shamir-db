@@ -23,7 +23,9 @@ use shamir_query_types::write::DVal;
 use shamir_types::types::value::QueryValue;
 
 use super::super::catalogue::rows;
-use super::validation::{dval_to_query_value, hello, receipt, to_hex, MetadataCase};
+use super::validation::{
+    dval_to_query_value, hello, list_subscriptions_receipt, receipt, to_hex, MetadataCase,
+};
 use crate::access::Actor;
 use crate::{AdminExecOptions, AdminReplyCodec, ResumeProbe, SeedRefusal, ShamirDb};
 
@@ -323,8 +325,8 @@ async fn incomplete_install_refuses_creation_without_subscription_mutation() {
 // `execute/core/helpers.rs`); map-valued reply fields — a non-empty
 // `subscriptions` list of catalogue maps — are REFUSED on the named wire
 // (interim contract). The numeric `replication_status` arm carries the
-// typed slot record instead (`SeedSubscriptionLiveStatus`), driven through
-// the query builder op `ddl::replication_status()`. Storage-derived leaves
+// typed slot record instead, driven through `ddl::replication_status()`.
+// Storage-derived leaves
 // (fence identity, bookmark domain, consistent version, certified gap) are
 // spliced from INDEPENDENT reads of the same repository state
 // (`status_leaves`), so the oracles stay exact without depending on random
@@ -411,18 +413,17 @@ async fn status_leaves(repo: &shamir_engine::repo::RepoInstance) -> Vec<QueryVal
     ]
 }
 
-/// Status vs list on an EMPTY catalogue: both producers return the same
-/// positional empty-payload Result record — the codec-independent
-/// declaration-order carrier `Result(DVal::Array([Array([])]), None)` —
-/// and one of them round-trips through the strict reader decoder.
+/// Status vs list on an EMPTY catalogue: the named status producer keeps the
+/// codec-independent positional empty-payload record
+/// `Result(DVal::Array([Array([])]), None)` and round-trips through the
+/// strict reader decoder, while the list family answers with its OWN typed
+/// id-11 receipt (also empty).
 #[tokio::test]
 async fn status_named_bytes_empty_match_list_and_freeze_the_envelope() {
     let home = home(false).await;
     let status = builder_result_record(&home, "status", replication_status()).await;
-    let list = builder_result_record(&home, "list", list_subscriptions()).await;
     let expected = QueryRecord::Result(DVal::Array(vec![DVal::Array(Vec::new())]), None);
     assert_eq!(status, expected, "status empty-catalogue record");
-    assert_eq!(list, expected, "list empty-catalogue record");
     let bytes = wire_encode(&status).expect("wire encode");
     let decoded: QueryRecord = wire_decode(&bytes).expect("strict reader decode");
     assert_eq!(decoded, status, "producer bytes decode through the reader");
@@ -431,13 +432,21 @@ async fn status_named_bytes_empty_match_list_and_freeze_the_envelope() {
         other => panic!("positional record expected, got {other:?}"),
     }));
     assert_eq!(entries.len(), 0, "the empty catalogue is the empty list");
+    let list = builder_result_record(&home, "list", list_subscriptions()).await;
+    let subscriptions = &list_subscriptions_receipt(&list).subscriptions;
+    assert_eq!(
+        subscriptions.len(),
+        0,
+        "the empty catalogue is the empty list"
+    );
 }
 
 /// Status vs list side by side on a RESOLVED repository row (repository
 /// producer branch): the numeric status expands the catalogue record into
 /// the typed repository row — receipt leaves pinned against independent
-/// reads — while both NAMED arms now REFUSE the non-empty map-bearing
-/// `subscriptions` reply field (interim contract).
+/// reads — while the named list arm now carries its OWN typed id-11
+/// receipt and the named STATUS arm still refuses the non-empty
+/// map-bearing `subscriptions` reply field (interim contract, unchanged).
 #[tokio::test]
 async fn status_named_bytes_repository_row_side_by_side_with_list() {
     let home = home(true).await;
@@ -465,11 +474,12 @@ async fn status_named_bytes_repository_row_side_by_side_with_list() {
     assert_eq!(typed.seed_source_version, Some(10), "fixed receipt");
     assert_eq!(typed.local_baseline_version, Some(1), "fixed receipt");
     assert_eq!(typed.installation_state, SeedInstallationState::Complete);
-    // The NAMED arms refuse the non-empty map-bearing reply field.
+    // The named list arm carries the typed id-11 receipt echoing the SAME
+    // paused subscription row the status arm expanded.
     let mut batch = Batch::new();
     batch.id(7);
     batch.op("list", list_subscriptions());
-    let list_error = home
+    let list_response = home
         .execute(
             "app",
             &batch
@@ -477,13 +487,12 @@ async fn status_named_bytes_repository_row_side_by_side_with_list() {
                 .expect("batch request encoding"),
         )
         .await
-        .unwrap_err();
-    assert!(
-        list_error
-            .to_string()
-            .contains("admin reply field 'subscriptions'"),
-        "the named list arm refuses the map-valued reply field, got: {list_error}"
-    );
+        .expect("the named list arm carries its own typed id-11 receipt");
+    let subscriptions =
+        &list_subscriptions_receipt(&list_response.results[&OpSlot(0)].records[0]).subscriptions;
+    assert_eq!(subscriptions.len(), 1, "sub is listed");
+    assert_eq!(subscriptions[0].name, "sub");
+    assert_eq!(subscriptions[0].state, "paused");
     let mut batch = Batch::new();
     batch.id(8);
     batch.op("status", replication_status());
@@ -508,7 +517,8 @@ async fn status_named_bytes_repository_row_side_by_side_with_list() {
 /// `operator_note` key the numeric projection explicitly refuses. The
 /// persisted catalogue record keeps every field verbatim (content and key
 /// order), while the numeric arm refuses the row and the named list arm
-/// refuses the map-bearing reply field.
+/// carries the typed id-11 receipt converting the modelled fields strictly
+/// (the unmodelled `operator_note` key is ignored by the converter).
 #[tokio::test]
 async fn status_fallback_freezes_read_back_record_bytes() {
     let home = home(false).await;
@@ -573,10 +583,13 @@ async fn status_fallback_freezes_read_back_record_bytes() {
             .contains("not representable in the numeric form"),
         "the refusal names the numeric projection, got: {error}"
     );
+    // The named list arm carries the typed id-11 receipt: the persisted
+    // catalogue record converts strictly, ignoring the unmodelled
+    // `operator_note` key, with every modelled field verbatim.
     let mut batch = Batch::new();
     batch.id(7);
     batch.op("list", list_subscriptions());
-    let list_error = home
+    let list_response = home
         .execute(
             "app",
             &batch
@@ -584,12 +597,19 @@ async fn status_fallback_freezes_read_back_record_bytes() {
                 .expect("batch request encoding"),
         )
         .await
-        .unwrap_err();
-    assert!(
-        list_error
-            .to_string()
-            .contains("admin reply field 'subscriptions'"),
-        "the named list arm refuses the map-valued reply field, got: {list_error}"
+        .expect("the named list arm carries its own typed id-11 receipt");
+    let subscriptions =
+        &list_subscriptions_receipt(&list_response.results[&OpSlot(0)].records[0]).subscriptions;
+    assert_eq!(subscriptions.len(), 1, "sub2 is listed");
+    assert_eq!(subscriptions[0].name, "sub2");
+    assert_eq!(subscriptions[0].upstream, "peer");
+    assert_eq!(subscriptions[0].publication, "pub");
+    assert_eq!(subscriptions[0].profile, "missing");
+    assert_eq!(subscriptions[0].state, "paused");
+    assert_eq!(
+        subscriptions[0].status_message,
+        Some(None),
+        "explicit null is the inner None"
     );
 }
 
@@ -785,7 +805,7 @@ async fn numeric_status(home: &ShamirDb) -> SeedSubscriptionLiveStatus {
 /// The NUMERIC arm emits the typed slot record: the empty envelope
 /// re-encodes to exactly the pinned shared vector bytes and round-trips
 /// through the reader's strict decoder; `list_subscriptions` under the
-/// same codec keeps the NON-TYPED positional result record (the slot is
+/// same codec now carries ITS OWN typed id-11 receipt (the slot is
 /// status-only).
 #[tokio::test]
 async fn numeric_status_emits_typed_id8_and_delegates_other_ops() {
@@ -812,13 +832,10 @@ async fn numeric_status_emits_typed_id8_and_delegates_other_ops() {
     )
     .await
     .expect("numeric list executes");
+    let subscriptions = &list_subscriptions_receipt(&list).subscriptions;
     assert!(
-        matches!(list, QueryRecord::Result(DVal::Array(_), None)),
-        "list_subscriptions keeps the non-typed positional result record, got {list:?}"
-    );
-    assert!(
-        !matches!(list, QueryRecord::TypedReply(_)),
-        "list_subscriptions never emits a typed reply record"
+        subscriptions.is_empty(),
+        "empty catalogue is legitimate, got {subscriptions:?}"
     );
 }
 
@@ -906,8 +923,7 @@ async fn numeric_status_keeps_u64_max_bookmark_exact() {
 /// catalogue variant carrying the original record unchanged, and an
 /// UNMODELLED key (the fallback's `operator_note`) is an EXPLICIT numeric
 /// refusal — a named protocol map is never hidden in the numeric variant,
-/// and per the interim contract the NAMED status now REFUSES the
-/// map-bearing reply field instead of serving it.
+/// and the NAMED status still refuses the map-bearing reply field.
 #[tokio::test]
 async fn numeric_fallback_classifies_rows_and_refuses_unmodelled_records() {
     let make_record = |extra_note: bool| {

@@ -19,6 +19,7 @@ use shamir_query_types::admin::{SeedStatusRow, SeedSubscriptionLiveStatus};
 use shamir_query_types::batch::ExecPolicy;
 use shamir_query_types::filter::FilterValue;
 use shamir_query_types::read::query_result::QueryResultValue;
+use shamir_query_types::read::receipts::ListSubscriptionsReceipt;
 use shamir_query_types::read::{OpSlot, QueryRecord, QueryResult, TypedReplyDto};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 
@@ -223,8 +224,9 @@ async fn numeric_status_tx_execute_answers_the_typed_id8_slot() {
 }
 
 /// Two aliases in one batch keep their own carriers: the status family is the
-/// typed slot under the numeric codec, the pending list family stays the
-/// non-typed positional result record — in BOTH codecs, byte for byte.
+/// typed ID 8 slot under the numeric codec, and the list family answers with
+/// ITS OWN typed record (id 11, `ListSubscriptionsReceipt`) in BOTH codecs —
+/// never the status slot 8, never the other family's id.
 #[tokio::test]
 async fn multiple_aliases_keep_status_and_list_in_their_own_carriers() {
     let home = home().await;
@@ -239,41 +241,37 @@ async fn multiple_aliases_keep_status_and_list_in_their_own_carriers() {
 
     read_status_slot(&numeric_status, AdminReplyCodec::Numeric, "status")
         .expect("the status alias keeps the ID 8 slot");
+    // The list reply is a typed record of its OWN family: reading it with the
+    // status slot contract must fail on the family (not on the typed-ness).
     let refusal = read_status_slot(&numeric_list, AdminReplyCodec::Numeric, "list")
         .expect_err("the list alias must never answer the status slot");
     assert!(
-        refusal.contains("non-typed result record"),
-        "the numeric list reply stays a non-typed result carrier, got: {refusal}"
+        refusal.contains("unexpected typed reply"),
+        "the numeric list reply is a typed record of its OWN family, got: {refusal}"
     );
-    let [numeric_record] = numeric_list.records.as_slice() else {
-        panic!("one list record, got {}", numeric_list.records.len());
-    };
-    let [named_record] = named_list.records.as_slice() else {
-        panic!("one named list record, got {}", named_list.records.len());
-    };
-    // Result records retain their positional payload in both codecs (the
-    // positional Result payload is codec-independent; only the authorized
-    // numeric status arm becomes the typed record).
-    let QueryRecord::Result(shamir_query_types::write::DVal::Array(numeric_values), None) =
-        numeric_record
-    else {
-        panic!("the numeric list record stays a positional result, got {numeric_record:?}");
-    };
-    let QueryRecord::Result(shamir_query_types::write::DVal::Array(named_values), None) =
-        named_record
-    else {
-        panic!("the named list record stays a positional result, got {named_record:?}");
-    };
-    assert_eq!(
-        numeric_values, named_values,
-        "a pending carrier must be codec-independent"
-    );
+    for (codec, result) in [
+        (AdminReplyCodec::Numeric, &numeric_list),
+        (AdminReplyCodec::Named, &named_list),
+    ] {
+        let [QueryRecord::TypedReply(dto)] = result.records.as_slice() else {
+            panic!(
+                "the {codec:?} list reply is one typed record, got {:?}",
+                result.records
+            );
+        };
+        let TypedReplyDto::ListSubscriptions(ListSubscriptionsReceipt { subscriptions }) = &**dto
+        else {
+            panic!("the {codec:?} list reply carries the id-11 receipt, got {dto:?}");
+        };
+        assert!(
+            subscriptions.is_empty(),
+            "the empty catalogue is legitimate, got {subscriptions:?}"
+        );
+    }
+    // The named list arm is ALSO a typed reply now (no positional record).
     assert!(
-        !matches!(
-            numeric_list.records.as_slice(),
-            [QueryRecord::TypedReply(_)]
-        ),
-        "the pending list carrier stays non-typed"
+        matches!(named_list.records.as_slice(), [QueryRecord::TypedReply(_)]),
+        "the named list carrier is typed like the numeric one"
     );
 }
 

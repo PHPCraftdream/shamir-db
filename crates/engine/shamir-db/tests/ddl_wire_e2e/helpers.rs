@@ -7,7 +7,7 @@ use shamir_db::engine::repo::RepoConfig;
 use shamir_db::engine::table::TableConfig;
 use shamir_db::ShamirDb;
 use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
-use shamir_query_types::read::{FieldId, QueryRecord, ScopeTable};
+use shamir_query_types::read::{FieldId, OpSlot, QueryRecord, ScopeTable};
 use shamir_query_types::write::DVal;
 use shamir_types::types::common::new_map;
 use shamir_types::types::value::QueryValue;
@@ -273,17 +273,55 @@ pub(super) fn admin_str_list(rec: &QueryRecord, index: usize) -> Vec<String> {
     }
 }
 
-/// Whether a batch error is the typed numeric-wire refusal for a
-/// map-valued admin reply field (`unsupported_operation`, field named).
-pub(super) fn is_admin_wire_refusal(
-    error: &shamir_db::query::batch::BatchError,
-    field: &str,
-) -> bool {
-    match error {
-        shamir_db::query::batch::BatchError::QueryError { message, code, .. } => {
-            code.as_deref() == Some("unsupported_operation")
-                && message.contains(&format!("admin reply field '{field}'"))
-        }
-        _ => false,
+/// Unwrap the typed id-17 `ListValidatorsReceipt` from a batch response
+/// (the binding list is no longer a map-valued refusal).
+pub(super) fn list_validators_receipt(
+    resp: &shamir_db::query::BatchResponse,
+) -> shamir_query_types::read::receipts::ListValidatorsReceipt {
+    match &resp.results[&OpSlot(0)].records[0] {
+        QueryRecord::TypedReply(dto) => match &**dto {
+            shamir_query_types::read::receipts::TypedReplyDto::FunctionValidatorReceipt(
+                shamir_query_types::read::receipts::FunctionValidatorReceiptDto::ListValidators(
+                    receipt,
+                ),
+            ) => receipt.clone(),
+            other => panic!("expected the id-17 list-validators receipt, got {other:?}"),
+        },
+        other => panic!("expected a typed reply record, got {other:?}"),
+    }
+}
+
+/// Unwrap the typed `ListDirectoryReceipt` from a batch response (the
+/// Users/Functions/Validators/FunctionFolders list family is no longer a
+/// map-valued refusal).
+pub(super) fn list_directory_receipt(
+    resp: &shamir_db::query::BatchResponse,
+) -> shamir_query_types::read::receipts::ListDirectoryReceipt {
+    match &resp.results[&OpSlot(0)].records[0] {
+        QueryRecord::TypedReply(dto) => match &**dto {
+            shamir_query_types::read::receipts::TypedReplyDto::ListDirectory(receipt) => {
+                receipt.clone()
+            }
+            other => panic!("expected the list-directory receipt, got {other:?}"),
+        },
+        other => panic!("expected a typed reply record, got {other:?}"),
+    }
+}
+
+/// Unwrap the typed id-17 `DescribeFunctionReceipt` from a batch response
+/// (the describe reply is no longer a map-valued refusal).
+pub(super) fn describe_function_receipt(
+    resp: &shamir_db::query::BatchResponse,
+) -> shamir_query_types::read::receipts::DescribeFunctionReceipt {
+    match &resp.results[&OpSlot(0)].records[0] {
+        QueryRecord::TypedReply(dto) => match &**dto {
+            shamir_query_types::read::receipts::TypedReplyDto::FunctionValidatorReceipt(
+                shamir_query_types::read::receipts::FunctionValidatorReceiptDto::DescribeFunction(
+                    receipt,
+                ),
+            ) => receipt.clone(),
+            other => panic!("expected the id-17 describe-function receipt, got {other:?}"),
+        },
+        other => panic!("expected a typed reply record, got {other:?}"),
     }
 }
