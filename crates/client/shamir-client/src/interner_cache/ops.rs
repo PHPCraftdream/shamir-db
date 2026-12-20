@@ -106,10 +106,17 @@ fn typed_reply_tag(reply: &TypedReplyDto) -> &'static str {
         TypedReplyDto::SchemaMigrationApplyResult(_) => "SchemaMigrationApplyResult",
         TypedReplyDto::SchemaMigrationPlanResult(_) => "SchemaMigrationPlanResult",
         TypedReplyDto::SchemaMigrationStatusResult(_) => "SchemaMigrationStatusResult",
+        TypedReplyDto::ListSubscriptions(_) => "ListSubscriptions",
+        TypedReplyDto::ListPublications(_) => "ListPublications",
         TypedReplyDto::ListIndexes(_) => "ListIndexes",
+        TypedReplyDto::RepoReceipt(_) => "RepoReceipt",
+        TypedReplyDto::AccessTree(_) => "AccessTree",
+        TypedReplyDto::FunctionValidatorReceipt(_) => "FunctionValidatorReceipt",
         TypedReplyDto::SchemaReceipt(_) => "SchemaReceipt",
+        TypedReplyDto::BufferConfig(_) => "BufferConfig",
         TypedReplyDto::SeedRepositoryStatusLive(_) => "SeedRepositoryStatusLive",
         TypedReplyDto::DescribeTable(_) => "DescribeTable",
+        TypedReplyDto::ListDirectory(_) => "ListDirectory",
         TypedReplyDto::DictionaryReceipt(_) => "DictionaryReceipt",
     }
 }
