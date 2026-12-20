@@ -46,6 +46,8 @@ use shamir_query_builder::ddl::{self, RepoEngine};
 use shamir_query_types::admin::ExportPhase;
 use shamir_query_types::batch::BatchResponse;
 use shamir_query_types::hmac::{canonical_batch_op, compute_tag_hex, derive_session_hmac_key};
+use shamir_query_types::read::receipts::{AccessAckReceipt, TypedReplyDto};
+use shamir_query_types::read::QueryRecord;
 use shamir_server::config::{
     Config, LoggingConfig, ObservabilityConfig, ProfileKind, SecurityConfig, TlsConfig,
 };
@@ -665,13 +667,17 @@ async fn unreadable_scope() {
         response.results[&shamir_query_types::read::OpSlot(0)]
             .records
             .len(),
-        1
+        1,
+        "chmod returns one typed reply record"
     );
-    assert_eq!(
-        response.results[&shamir_query_types::read::OpSlot(0)].records[0].get_value_i64("mode"),
-        Some(i64::from(mode)),
-        "chmod applied the write-only mode"
-    );
+    let result = &response.results[&shamir_query_types::read::OpSlot(0)];
+    let QueryRecord::TypedReply(reply) = &result.records[0] else {
+        panic!("chmod must return a typed reply record");
+    };
+    let TypedReplyDto::AccessAck(AccessAckReceipt::Chmod(ack)) = &**reply else {
+        panic!("chmod must return a Chmod acknowledgement");
+    };
+    assert_eq!(ack.mode, mode, "chmod applied the write-only mode");
 
     let start = tokio::time::timeout(
         REQUEST_BUDGET,

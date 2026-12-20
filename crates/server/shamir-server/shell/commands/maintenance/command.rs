@@ -14,6 +14,7 @@
 use serde_json::Value;
 use shamir_query_builder::batch::Batch;
 use shamir_query_types::batch::BatchOp;
+use shamir_query_types::read::receipts::TypedReplyDto;
 use shamir_query_types::read::{OpSlot, QueryRecord};
 use shamir_types::types::value::QueryValue;
 
@@ -213,8 +214,9 @@ impl MaintenanceCommand {
 }
 
 /// Send one single-op batch under [`backup::RESULT_ALIAS`], require exactly
-/// one direct result record, project it through `project` and check the
-/// projected payload against the credential-reflection output guard.
+/// one typed result record, decode its backup receipt into the plain map
+/// shape, project it through `project` and check the projected payload
+/// against the credential-reflection output guard.
 async fn run_op(
     client: &SessionClient,
     db: &str,
@@ -236,11 +238,14 @@ async fn run_op(
     let [record] = result.records.as_slice() else {
         return Err(ShellError::Server);
     };
-    let value = match record {
-        QueryRecord::Direct(value) => value,
-        _ => return Err(ShellError::Server),
+    let QueryRecord::TypedReply(reply) = record else {
+        return Err(ShellError::Server);
     };
-    let payload = project(value)?;
+    let TypedReplyDto::BackupReceipt(receipt) = &**reply else {
+        return Err(ShellError::Server);
+    };
+    let value = backup::receipt_value(receipt);
+    let payload = project(&value)?;
     client.check_catalogue_output(&payload)?;
     Ok(payload)
 }

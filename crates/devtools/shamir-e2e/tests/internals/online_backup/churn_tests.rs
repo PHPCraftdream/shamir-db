@@ -53,16 +53,15 @@ use shamir_query_types::admin::activity::{
     ActivityKind, ActivityRow, ActivityScope, CancelOutcome, ListActivityReq, RequestExecId,
 };
 use shamir_query_types::batch::{BatchRequest, BatchResponse};
-use shamir_query_types::read::query_record::QueryRecord;
+use shamir_query_types::read::receipts::StatusBackupReceipt;
 use shamir_query_types::read::OpSlot;
 use shamir_test_diag::FlakeGuard;
-use shamir_types::types::value::QueryValue;
 use tempfile::TempDir;
 use tokio::time::timeout;
 
 use super::copy_observation::{active_seal_copy, CopyProgress};
 use super::fixture::{self, paced_execute, DB, REPO, REQUEST_TIMEOUT, TABLE};
-use super::gate_tests::STATUS_PACE;
+use super::gate_tests::{expect_start_reply, expect_status_reply, STATUS_PACE};
 
 /// The second, mid-copy repository (Q9's created-after-capture repo).
 const CHURN_REPO: &str = "churn";
@@ -87,20 +86,14 @@ const BIG_STACK: usize = 64 * 1024 * 1024;
 /// Stack for the runtime's worker threads.
 const WORKER_STACK: usize = 16 * 1024 * 1024;
 
-/// A `BackupStatus` record's stage name (`Debug` of `BackupStage`).
-fn stage_of(status: &QueryRecord) -> String {
-    status
-        .get_value_str("stage")
-        .unwrap_or_else(|| panic!("backup status: record missing 'stage'"))
-        .to_owned()
+/// A `BackupStatus` status receipt's stage name (`Debug` of `BackupStage`).
+fn stage_of(status: &StatusBackupReceipt) -> String {
+    status.stage.clone()
 }
 
-/// The `running` bool of a status record.
-fn running_of(status: &QueryRecord) -> bool {
-    status
-        .get_value("running")
-        .and_then(QueryValue::as_bool)
-        .unwrap_or_else(|| panic!("backup status: 'running' must be a bool"))
+/// The `running` bool of a status receipt.
+fn running_of(status: &StatusBackupReceipt) -> bool {
+    status.running
 }
 
 /// Bounded `execute` of a typed batch; panics on transport failure or
@@ -121,7 +114,7 @@ async fn bounded_execute(
 /// [`fixture::paced_execute`]; returns the send `Instant` (captured after
 /// the pacing sleep, immediately before the SUCCESSFUL wire request —
 /// after any `rate_limited` retry) and the raw record.
-async fn poll_backup_status(client: &shamir_client::Client) -> (Instant, QueryRecord) {
+async fn poll_backup_status(client: &shamir_client::Client) -> (Instant, StatusBackupReceipt) {
     let mut batch = Batch::new();
     batch.id(0);
     batch.op("backup-status", ddl::backup_status());
@@ -141,7 +134,7 @@ async fn poll_backup_status(client: &shamir_client::Client) -> (Instant, QueryRe
         .into_iter()
         .next()
         .unwrap_or_else(|| panic!("churn backup status: no records"));
-    (sent_at, record)
+    (sent_at, expect_status_reply(record, "churn backup status"))
 }
 
 /// One bounded, verified typed batch (single alias; DDL batches carry no
@@ -237,10 +230,8 @@ async fn churn_scenario(guard: FlakeGuard) {
         .pop()
         .unwrap_or_else(|| panic!("churn start backup: no records"));
     // The backup id up-front: every later window proof must match THIS run.
-    let backup_id = started_record
-        .get_value_str("backup_id")
-        .unwrap_or_else(|| panic!("churn start backup: record missing 'backup_id'"))
-        .to_owned();
+    let started = expect_start_reply(started_record, "churn start backup");
+    let backup_id = started.backup_id;
     guard.mark("StartBackup sent");
 
     // (a-window) Wait for the FIRST ACTIVE SEAL COPY: from here the
@@ -263,9 +254,9 @@ async fn churn_scenario(guard: FlakeGuard) {
             "online backup reported stage Failed; status record: {status:?}"
         );
         assert!(
-            status.get_value("last_error").is_none(),
+            status.last_error.is_none(),
             "online backup reported last_error: {:?}",
-            status.get_value_str("last_error")
+            status.last_error
         );
         // The progress is captured only AFTER the response arrived.
         if let Some(progress) = active_seal_copy(&status, &backup_id) {
@@ -361,9 +352,9 @@ async fn churn_scenario(guard: FlakeGuard) {
             "online backup reported stage Failed; status record: {status:?}"
         );
         assert!(
-            status.get_value("last_error").is_none(),
+            status.last_error.is_none(),
             "online backup reported last_error: {:?}",
-            status.get_value_str("last_error")
+            status.last_error
         );
         // The request must have STARTED strictly after the churn ack.
         if sent_at > churn_acked_at {
@@ -402,17 +393,14 @@ async fn churn_scenario(guard: FlakeGuard) {
     last_progress.assert_before_final(final_progress);
 
     let dest_dir_str = final_status
-        .get_value_str("dest_dir")
+        .dest_dir
+        .as_ref()
+        .and_then(|dir| dir.as_ref())
         .unwrap_or_else(|| panic!("final status: record missing 'dest_dir'"))
         .to_owned();
     let dest_dir = std::path::PathBuf::from(&dest_dir_str);
     assert_eq!(
-        final_status
-            .get_value_str("backup_id")
-            .unwrap_or_else(|| panic!("final status: record missing 'backup_id'")),
-        started_record
-            .get_value_str("backup_id")
-            .unwrap_or_else(|| panic!("start record missing 'backup_id'")),
+        final_status.backup_id, backup_id,
         "final BackupStatus must report the started backup's id"
     );
 

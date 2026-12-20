@@ -27,6 +27,8 @@ use shamir_db::shamir_db::SystemStoreConfig;
 use shamir_db::ShamirDb;
 use shamir_query_types::batch::{BatchOp, BatchRequest, BatchResponse};
 use shamir_query_types::hmac as canon;
+use shamir_query_types::read::receipts::{ListDirectoryReceipt, TypedReplyDto};
+use shamir_query_types::read::QueryRecord;
 use shamir_query_types::wire::DbResponse;
 use shamir_server::db_handler::{AdminGlue, ShamirDbHandler};
 use shamir_server::ports::DirectoryPorts;
@@ -491,12 +493,13 @@ async fn list_users_reflects_resolver_data() {
         .records
         .first()
         .expect("list result has a record");
-    let val = rec.as_value();
-    let users = val["users"].as_array().expect("users field is an array");
-    let names: Vec<&str> = users
-        .iter()
-        .filter_map(|u| u.get("name").and_then(|v| v.as_str()))
-        .collect();
+    let QueryRecord::TypedReply(reply) = rec else {
+        panic!("list_users must be a typed reply record");
+    };
+    let TypedReplyDto::ListDirectory(ListDirectoryReceipt::Users(users)) = &**reply else {
+        panic!("list_users must return a Users directory receipt");
+    };
+    let names: Vec<&str> = users.iter().map(|u| u.name.as_str()).collect();
     assert!(
         names.contains(&"alice"),
         "alice must be listed: {:?}",

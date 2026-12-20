@@ -4,7 +4,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use shamir_client::{ExportCancelReceipt, ExportFailure, ExportPhase, ExportStatusReceipt};
+use shamir_collections::new_map;
 use shamir_query_builder::batch::Batch;
+use shamir_query_types::read::receipts::{BackupReceiptDto, BackupSchedule, TypedReplyDto};
 use shamir_query_types::read::{OpSlot, QueryRecord};
 use shamir_types::types::value::QueryValue;
 
@@ -87,11 +89,22 @@ impl JobsCommand {
                 if result.skipped {
                     return Err(ShellError::Server);
                 }
-                let [QueryRecord::Direct(QueryValue::Map(fields))] = result.records.as_slice()
+                let [record] = result.records.as_slice() else {
+                    return Err(ShellError::Server);
+                };
+                let QueryRecord::TypedReply(reply) = record else {
+                    return Err(ShellError::Server);
+                };
+                let TypedReplyDto::BackupReceipt(BackupReceiptDto::Status(status)) = &**reply
                 else {
                     return Err(ShellError::Server);
                 };
-                project_schedule(fields.get("schedule"))
+                let schedule = match &status.schedule {
+                    None => None,
+                    Some(None) => Some(QueryValue::Null),
+                    Some(Some(schedule)) => Some(schedule_query_value(schedule)),
+                };
+                project_schedule(schedule.as_ref())
             }
             Self::ExportStart {
                 database,
@@ -225,6 +238,84 @@ fn project_schedule(schedule: Option<&QueryValue>) -> Result<Value, ShellError> 
     Ok(
         json!({"state":"configured", "enabled":enabled, "interval_seconds":interval, "window":window, "keep_last":keep_last, "run_on_start":run_on_start, "next_run":next, "last_run":last_run, "runs":run_values}),
     )
+}
+
+/// Convert a typed schedule section to the plain schedule map shape that
+/// [`project_schedule`] consumes (absent optional members stay absent).
+fn schedule_query_value(schedule: &BackupSchedule) -> QueryValue {
+    let mut fields = new_map();
+    fields.insert(String::from("enabled"), QueryValue::Bool(schedule.enabled));
+    fields.insert(
+        String::from("interval_seconds"),
+        QueryValue::Int(schedule.interval_seconds as i64),
+    );
+    if let Some(window) = &schedule.window {
+        let value = match window {
+            Some(window) => QueryValue::Str(window.clone()),
+            None => QueryValue::Null,
+        };
+        fields.insert(String::from("window"), value);
+    }
+    fields.insert(
+        String::from("keep_last"),
+        QueryValue::Int(schedule.keep_last as i64),
+    );
+    fields.insert(
+        String::from("run_on_start"),
+        QueryValue::Bool(schedule.run_on_start),
+    );
+    if let Some(next_run) = &schedule.next_run_unix_ns {
+        let value = match next_run {
+            Some(next_run) => QueryValue::Str(next_run.clone()),
+            None => QueryValue::Null,
+        };
+        fields.insert(String::from("next_run_unix_ns"), value);
+    }
+    if let Some(last_run) = &schedule.last_run {
+        let value = match last_run {
+            Some(run) => {
+                let mut run_fields = new_map();
+                run_fields.insert(
+                    String::from("started_at_unix_ns"),
+                    QueryValue::Str(run.started_at_unix_ns.clone()),
+                );
+                run_fields.insert(String::from("result"), QueryValue::Str(run.result.clone()));
+                run_fields.insert(String::from("stage"), QueryValue::Str(run.stage.clone()));
+                if let Some(reason) = &run.reason {
+                    let value = match reason {
+                        Some(reason) => QueryValue::Str(reason.clone()),
+                        None => QueryValue::Null,
+                    };
+                    run_fields.insert(String::from("reason"), value);
+                }
+                QueryValue::Map(run_fields)
+            }
+            None => QueryValue::Null,
+        };
+        fields.insert(String::from("last_run"), value);
+    }
+    let mut runs = new_map();
+    let run_entries = [
+        ("scheduled_started", schedule.runs.scheduled_started),
+        (
+            "scheduled_skipped_busy",
+            schedule.runs.scheduled_skipped_busy,
+        ),
+        (
+            "scheduled_skipped_window",
+            schedule.runs.scheduled_skipped_window,
+        ),
+        ("scheduled_failed", schedule.runs.scheduled_failed),
+        ("scheduled_completed", schedule.runs.scheduled_completed),
+        ("failure_streak", schedule.runs.failure_streak),
+        ("retention_deleted", schedule.runs.retention_deleted),
+        ("retention_failed", schedule.runs.retention_failed),
+    ];
+    for (key, value) in run_entries {
+        runs.insert(String::from(key), QueryValue::Int(value as i64));
+    }
+    fields.insert(String::from("runs"), QueryValue::Map(runs));
+    QueryValue::Map(fields)
 }
 
 fn bool_field(
