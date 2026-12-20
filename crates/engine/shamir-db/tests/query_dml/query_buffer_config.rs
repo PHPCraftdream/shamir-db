@@ -10,7 +10,7 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_query_builder::ddl::{BufConfig, BufPatch};
 use shamir_query_types::read::OpSlot;
-use shamir_storage::stores::storage_membuffer::MemBufferConfig;
+use shamir_storage::storage_membuffer::MemBufferConfig;
 
 use crate::row_util;
 
