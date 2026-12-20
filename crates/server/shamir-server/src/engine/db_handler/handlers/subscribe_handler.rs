@@ -321,11 +321,11 @@ pub(crate) async fn activate_subscriptions(
         let returned = response.results.get(slot).and_then(|qr| qr.value.as_ref());
         match &entry.op {
             BatchOp::Subscribe(op) => {
-                // Register only an EXECUTED live subscribe. The engine
-                // refuses a Subscribe op before producing any result (no
-                // valid pre-activation representation exists in the grant
-                // DTO), so a result reaching this arm is refused here: no
-                // bridge is spawned and the slot carries the typed refusal.
+                // Register only an EXECUTED, returned live subscribe:
+                // the pre-activation rewrite replaced the engine-refused
+                // Subscribe op with a placeholder and filled the executed
+                // slot with a typed pre-activation grant, so a skipped or
+                // suppressed slot reaching this arm registers nothing.
                 if !executed {
                     continue;
                 }

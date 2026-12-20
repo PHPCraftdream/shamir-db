@@ -29,6 +29,7 @@ use super::repo_audit;
 use super::subscribe_handler::{
     self, activate_subscriptions, activation_request, CohortSelector, SubscriptionActivation,
 };
+use super::subscribe_prevalidate as subpre;
 use super::ShamirDbHandler;
 
 /// Maintenance admission includes operations that can write durable state
@@ -386,6 +387,13 @@ impl ShamirDbHandler {
             );
         }
 
+        let actor = super::handler::session_actor(session);
+        let engine_batch = match subpre::prepare(&self.db, db_name, &actor, &batch).await {
+            Ok(engine_batch) => engine_batch,
+            Err(refusal) => return *refusal,
+        };
+        let engine_batch = engine_batch.as_ref().unwrap_or(&batch);
+
         let reserve_bytes = batch
             .limits
             .max_result_size
@@ -487,7 +495,6 @@ impl ShamirDbHandler {
                 }
             } else {
                 // Always await the DB; dropping it can interrupt a commit.
-                let actor = super::handler::session_actor(session);
                 let repo_observer = self
                     .audit
                     .as_ref()
@@ -508,7 +515,7 @@ impl ShamirDbHandler {
                     };
                     let db = self.db.clone();
                     let worker_db_name = db_name.to_owned();
-                    let worker_batch = batch.clone();
+                    let worker_batch = (*engine_batch).clone();
                     let worker_actor = actor.clone();
                     let worker_policy = self.execution_policy();
                     let worker_cancel = std::sync::Arc::clone(&cancel);
@@ -600,7 +607,7 @@ impl ShamirDbHandler {
                         .execute_with_admin_options(
                             actor.clone(),
                             db_name,
-                            &batch,
+                            engine_batch,
                             shamir_db::AdminExecOptions {
                                 policy: self.execution_policy(),
                                 repo_admin_observer: repo_observer,
@@ -652,6 +659,7 @@ impl ShamirDbHandler {
                                     &batch,
                                 );
                             }
+                            subpre::fill_subscribe_placeholders(&batch, &mut response);
                             // Boxed: keeps the (large) activation future off the
                             // worker stack of the debug request path.
                             let activation = Box::pin(activate_subscriptions(

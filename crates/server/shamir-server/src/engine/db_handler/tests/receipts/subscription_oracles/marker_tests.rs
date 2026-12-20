@@ -183,7 +183,7 @@ where
 }
 
 #[test]
-fn tx_batch_subscribe_is_a_marker_never_a_live_handle() {
+fn tx_batch_subscribe_is_refused_and_never_a_live_handle() {
     on_big_stack(|| async { tx_batch_subscribe_body().await });
 }
 
@@ -222,30 +222,15 @@ async fn tx_batch_subscribe_body() {
             batch.build(),
         )
         .await;
-    let DbResponse::TxBatch { response } = response else {
-        panic!("the tx execute replies with the TxBatch shape");
-    };
-    let value = response.results[&OpSlot(0)]
-        .value
-        .as_ref()
-        .expect("grant marker value");
-    let QueryResultValue::Call(DVal::Map(map)) = value else {
-        panic!("the engine produced the subscribe grant marker");
-    };
-    let interner = repo_interview(&db).await;
-    let fid = |name: &str| {
-        FieldId::new(interner.get_ind(name).expect("marker field interned").id())
-            .expect("nonzero field id")
+    let DbResponse::Error { fault } = &response else {
+        panic!(
+            "a TxBatch has no activation handler: the subscribe must be refused, got {response:?}"
+        );
     };
     assert_eq!(
-        map.get(&fid("subscription_grant")),
-        Some(&DVal::Bool(true)),
-        "the marker is present"
-    );
-    assert_eq!(map.get(&fid("sources_count")), Some(&DVal::Int(1)));
-    assert!(
-        map.get(&fid("sub")).is_none(),
-        "a TxBatch marker never carries a live handle"
+        fault.code,
+        shamir_query_types::wire::WireFaultCode::InvalidRequest,
+        "the engine refuses the un-activatable subscribe instead of synthesizing a grant"
     );
     assert_eq!(
         registry.count(),
