@@ -130,9 +130,13 @@ function plainValue(value: WireValue): unknown {
   return value;
 }
 
-/** The named-form record object of one frozen named projection. */
+/** The named-form record object of one frozen named projection. The
+ * named projections are msgpack STRING-keyed maps, which the numeric-only
+ * `QueryRecord` adapter now refuses (the unsigned-tag rule) — they are
+ * read through the GENERIC reader (never the serializer under test) and
+ * converted to the plain record object the public readers accept. */
 function namedRecord(name: string): Record<string, unknown> {
-  const decoded = adapterRead(namedLiteral(name));
+  const decoded = new StrictReader(namedLiteral(name)).readValue();
   if (decoded === null || typeof decoded !== 'object' || decoded instanceof Uint8Array) {
     throw new Error(`named projection ${name} did not decode to a record map`);
   }
