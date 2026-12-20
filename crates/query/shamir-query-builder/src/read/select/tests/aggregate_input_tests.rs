@@ -91,24 +91,39 @@ fn expression_builders_keep_input_separate_from_factory_args() {
 }
 
 #[test]
-fn expression_aggregates_roundtrip_json_and_named_msgpack() {
+fn expression_aggregates_refuse_named_wire_and_roundtrip_numeric_wire() {
     let input = mul(col_v(), param(0));
     for item in [
         select::avg_of(input.clone(), 0),
         select::agg_distinct_of(AggFunc::Sum, input.clone(), 1),
         select::agg_fn_of("median", input.clone(), 2),
         select::agg_fn_distinct_of("array_agg", input.clone(), 3),
-        select::agg_fn_with_args_of("percentile", input, 4, [lit(0.5)]),
+        select::agg_fn_with_args_of("percentile", input.clone(), 4, [lit(0.5)]),
     ] {
-        let json = serde_json::to_string(&item).unwrap();
-        assert!(json.contains("\"input\":"));
-        assert_eq!(serde_json::from_str::<SelectItem>(&json).unwrap(), item);
-        // FK1: named msgpack is removed; the numeric wire codec is canonical.
-        let bytes = shamir_query_types::wire::codec::wire_encode(&item).unwrap();
-        assert_eq!(
-            shamir_query_types::wire::codec::wire_decode::<SelectItem>(&bytes).unwrap(),
-            item
+        // FK1: the named JSON/msgpack wire surface of SelectItem is removed;
+        // both named encoders refuse with the typed numeric-codec error.
+        let json_error = serde_json::to_string(&item).unwrap_err().to_string();
+        assert!(
+            json_error.contains("SelectItem requires numeric wire encoding"),
+            "named JSON encode must refuse: {json_error}"
         );
+        let msgpack_error = rmp_serde::to_vec_named(&item).unwrap_err().to_string();
+        assert!(
+            msgpack_error.contains("SelectItem requires numeric wire encoding"),
+            "named msgpack encode must refuse: {msgpack_error}"
+        );
+        // The numeric wire codec is canonical: it round-trips the aggregate
+        // and preserves its expression input.
+        let bytes = shamir_query_types::wire::codec::wire_encode(&item).unwrap();
+        let decoded = shamir_query_types::wire::codec::wire_decode::<SelectItem>(&bytes).unwrap();
+        assert_eq!(decoded, item);
+        let decoded_input = match &decoded {
+            SelectItem::Aggregate { input, .. } | SelectItem::AggregateFn { input, .. } => {
+                input.as_ref()
+            }
+            other => panic!("expected aggregate, got {other:?}"),
+        };
+        assert_eq!(decoded_input, Some(&input));
     }
 }
 

@@ -357,8 +357,10 @@ fn insert_no_idmsgpack_absent_in_wire() {
     let back: InsertOp = shamir_query_types::wire::codec::wire_decode(&bytes).unwrap();
     assert!(back.records_idmsgpack.is_empty(), "must decode as absent");
     let mut with_row = op.clone();
+    // A valid numeric record: map(1) with canonical BIN key field id 1
+    // (`K(F)` = 0xc4 0x01 0x01) and value 2.
     with_row.records_idmsgpack = vec![shamir_query_types::write::ByteBuf::from(vec![
-        0x81, 0x01, 0x02,
+        0x81, 0xc4, 0x01, 0x01, 0x02,
     ])];
     let with_row_bytes = shamir_query_types::wire::codec::wire_encode(&with_row).unwrap();
     assert_ne!(

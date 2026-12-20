@@ -365,7 +365,7 @@ fn switch_four_cases_plus_default_accumulates_full_not_or_chain() {
 
     // Default: guard == NOT(OR(case1, case2, case3, case4)) — all four
     // conditions collected, not just the last one.
-    let ed = ent(&req, &handles[1]);
+    let ed = ent(&req, &handles[4]);
     assert_eq!(
         ed.when,
         Some(Filter::Not {

@@ -342,10 +342,16 @@ fn get_record_decodes_from_hand_written_msgpack() {
         other => panic!("expected GetRecord, got {other:?}"),
     }
 
-    // Byte-level fragility: a truncated key payload must not decode.
+    // Byte-level fragility: a corrupted key length must not decode. The
+    // frame ends in the opaque 16-byte scope incarnation, so mutating the
+    // last byte yields another valid incarnation; target the key BIN length
+    // byte instead (bin8 header 0xC4, length 0x10, then sixteen 0xAB bytes).
+    let key_header = canonical
+        .windows(3)
+        .position(|w| w == [0xC4, 0x10, 0xAB])
+        .expect("bin8-encoded 16-byte key present in the numeric frame");
     let mut corrupted = canonical.clone();
-    let last = corrupted.len() - 1;
-    corrupted[last] ^= 0xFF;
+    corrupted[key_header + 1] ^= 0xFF;
     assert!(
         shamir_query_types::wire::codec::wire_decode::<DbRequest>(&corrupted).is_err(),
         "a corrupted frame must be a decode refusal"

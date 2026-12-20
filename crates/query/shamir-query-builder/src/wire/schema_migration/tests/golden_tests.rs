@@ -1,7 +1,7 @@
 use crate::wire::schema_migration::{SchemaMigration, SchemaMigrationSet};
 use shamir_query_types::admin::types::schema_migration::{
     canonical_body_checksum_with, MigrationDictionaries, PinnedFieldDictionary,
-    SchemaMigrationFunctionDependencies,
+    SchemaMigrationFunctionDependencies, SchemaMigrationOp,
 };
 
 const FIXTURE: &str =
@@ -177,15 +177,10 @@ fn golden_body_and_checksum_match_independent_reference() {
         .iter()
         .map(|op| op["variant"].as_str().unwrap().to_owned())
         .collect();
-    let built: Vec<String> = fixture_body()
+    let built: Vec<&str> = fixture_body()
         .operations
         .iter()
-        .map(|op| {
-            serde_json::to_value(op).unwrap()["operation"]
-                .as_str()
-                .unwrap()
-                .to_owned()
-        })
+        .map(operation_variant)
         .collect();
     assert_eq!(built, described, "fixture semantic body drifted");
 }
@@ -219,10 +214,10 @@ fn request_id_is_excluded_from_canonical_body() {
 
 #[test]
 fn msgpack_round_trip_preserves_checksum_and_nested_binary_values() {
-    // Serde round-trip is the wire-format subject; DDL construction remains typed.
-    // `one_of` carries literal `DVal`s (ID-based grammar), so the nested
-    // coverage uses array/binary literals instead of the old named
-    // `QueryValue::List`/`Bin`/`Map` shapes.
+    // Numeric wire round-trip is the wire-format subject; DDL construction remains
+    // typed. Numeric DTOs refuse named serde outside the wire codec, so the round trip
+    // goes through `wire_encode`/`wire_decode`. `one_of` carries literal `DVal`s
+    // (ID-based grammar), so nested coverage uses array/binary literals.
     use shamir_query_types::write::DVal;
     let nested = DVal::Array(vec![
         DVal::Array(Vec::new()),
@@ -240,9 +235,9 @@ fn msgpack_round_trip_preserves_checksum_and_nested_binary_values() {
         .unwrap()
         .build()
         .unwrap();
-    let encoded = rmp_serde::to_vec_named(&body).unwrap();
+    let encoded = shamir_query_types::wire::codec::wire_encode(&body).unwrap();
     let decoded: shamir_query_types::admin::types::schema_migration::SchemaMigrationBody =
-        rmp_serde::from_slice(&encoded).unwrap();
+        shamir_query_types::wire::codec::wire_decode(&encoded).unwrap();
     // FK1: this body carries a DDL-field-path op, so the canonical checksum
     // is refused by design; the round trip preserves the BODY (including the
     // nested binary values) exactly.
@@ -252,6 +247,30 @@ fn msgpack_round_trip_preserves_checksum_and_nested_binary_values() {
         Err(shamir_query_types::admin::types::schema_migration::SchemaMigrationCanonicalError::InvalidModel(message))
             if message.contains("pinned repository dictionary")
     ));
+}
+
+fn operation_variant(operation: &SchemaMigrationOp) -> &'static str {
+    match operation {
+        SchemaMigrationOp::CreateTable(_) => "create_table",
+        SchemaMigrationOp::DropTable(_) => "drop_table",
+        SchemaMigrationOp::RenameTable(_) => "rename_table",
+        SchemaMigrationOp::CreateIndex(_) => "create_index",
+        SchemaMigrationOp::DropIndex(_) => "drop_index",
+        SchemaMigrationOp::RenameIndex(_) => "rename_index",
+        SchemaMigrationOp::SetTableSchema(_) => "set_table_schema",
+        SchemaMigrationOp::AddSchemaRule(_) => "add_schema_rule",
+        SchemaMigrationOp::RemoveSchemaRule(_) => "remove_schema_rule",
+        SchemaMigrationOp::CreateFunction(_) => "create_function",
+        SchemaMigrationOp::DropFunction(_) => "drop_function",
+        SchemaMigrationOp::RenameFunction(_) => "rename_function",
+        SchemaMigrationOp::CheckFunction(_) => "check_function",
+        SchemaMigrationOp::AlterFunction(_) => "alter_function",
+        SchemaMigrationOp::CreateValidator(_) => "create_validator",
+        SchemaMigrationOp::DropValidator(_) => "drop_validator",
+        SchemaMigrationOp::RenameValidator(_) => "rename_validator",
+        SchemaMigrationOp::BindValidator(_) => "bind_validator",
+        SchemaMigrationOp::UnbindValidator(_) => "unbind_validator",
+    }
 }
 
 fn hex(bytes: &[u8]) -> String {
