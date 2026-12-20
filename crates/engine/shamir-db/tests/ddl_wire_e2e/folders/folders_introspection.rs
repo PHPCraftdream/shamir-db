@@ -213,7 +213,6 @@ async fn list_functions_over_wire() {
     b.id(3);
     b.list_functions("op", ddl::list_functions());
     let list_req = b.to_request_via_msgpack().expect("batch request encoding");
-    let resp = db.execute("testdb", &list_req).await.unwrap();
     // The LIST FUNCTIONS reply carries map-valued {name, kind} entries
     // inside the `functions` list, which the numeric wire refuses
     // (execute/core/helpers.rs). The batch fails with a typed refusal and

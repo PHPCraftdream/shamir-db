@@ -42,9 +42,13 @@ use shamir_query_builder::batch::Batch;
 use crate::scope_util::field_scope;
 use shamir_query_builder::ddl;
 use shamir_query_types::read::OpSlot;
-use shamir_types::types::value::QueryValue;
 
 // ── helpers ──────────────────────────────────────────────────────────────
+
+/// Version of a typed Get receipt (`read_schema` output).
+fn r_get_int(receipt: &crate::record_names::SchemaGetReceipt) -> i64 {
+    receipt.schema_version as i64
+}
 
 fn r_int(receipt: &crate::record_names::SchemaMutationReceipt) -> i64 {
     receipt.schema_version as i64
@@ -102,7 +106,7 @@ async fn read_schema(
     db: &ShamirDb,
     db_name: &str,
     table: &str,
-) -> crate::record_names::SchemaMutationReceipt {
+) -> crate::record_names::SchemaGetReceipt {
     let mut b = Batch::new();
     b.id(1);
     b.get_table_schema("gs", ddl::get_table_schema(table));
@@ -182,7 +186,7 @@ async fn bad_type_tag_set_table_schema_leaves_catalogue_unchanged() {
     // Core regression: the catalogue must still hold the ORIGINAL schema.
     let result = read_schema(&db, "testdb", "users").await;
     assert_eq!(
-        r_int(&result),
+        r_get_int(&result),
         1,
         "catalogue version must be unchanged after failed DDL"
     );
@@ -246,14 +250,16 @@ async fn bad_type_tag_add_schema_rule_leaves_catalogue_unchanged() {
     // Catalogue must be unchanged: still version 1, only the email rule.
     let result = read_schema(&db, "testdb", "users").await;
     assert_eq!(
-        r_int(&result),
+        r_get_int(&result),
         1,
         "catalogue version must be unchanged after failed add_schema_rule"
     );
-    let schema = result.get("schema").and_then(|v| v.as_array()).unwrap();
-    assert!(schema.iter().any(|r| path_has(r, "email")));
+    // Typed rule projection: the email rule must survive, the bad age
+    // rule must not.
+    let scope = field_scope(&db, "testdb", "main", &["email", "age"]).await;
+    assert!(path_has(&result, &scope, "email"));
     assert!(
-        !schema.iter().any(|r| path_has(r, "age")),
+        !path_has(&result, &scope, "age"),
         "bad age rule must NOT have been persisted"
     );
 }
@@ -313,9 +319,26 @@ async fn garbled_array_of_surfaces_as_ddl_error_and_leaves_catalogue_unchanged()
         "error should mention bad_schema/array_of, got: {err}"
     );
 
-    // Catalogue unchanged: still version 1, tags rule still list-of-string.
+    // Catalogue unchanged: still version 1, and the bad tags rule (with the
+    // garbled array_of) must not have replaced the good one.
     let result = read_schema(&db, "testdb", "users").await;
-    assert_eq!(r_int(&result), 1);
+    assert_eq!(r_get_int(&result), 1);
+    let scope = field_scope(&db, "testdb", "main", &["tags"]).await;
+    assert!(path_has(&result, &scope, "tags"));
+    assert_eq!(
+        result
+            .schema
+            .iter()
+            .find(|r| r.path.segments().contains(
+                &scope
+                    .resolver
+                    .field("tags")
+                    .expect("fixture scope field id")
+            ))
+            .and_then(|r| r.constraints.array_of.clone()),
+        Some("string".to_string()),
+        "garbled array_of must NOT have been persisted"
+    );
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -345,7 +368,7 @@ async fn valid_schema_still_succeeds_after_reorder() {
     assert_eq!(r_int(&r), 1);
 
     let result = read_schema(&db, "testdb", "users").await;
-    assert_eq!(r_int(&result), 1);
+    assert_eq!(r_get_int(&result), 1);
     let scope = field_scope(&db, "testdb", "main", &["email", "tags"]).await;
     assert!(path_has(&result, &scope, "email"));
     assert!(path_has(&result, &scope, "tags"));

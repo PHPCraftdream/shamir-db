@@ -28,6 +28,10 @@
 //! "schema is unchanged" assertion keeps passing — which is precisely why
 //! those assertions are not vacuous.
 
+use shamir_query_types::read::receipts::{
+    SchemaGetReceipt, SchemaMutationReceipt, SchemaReceiptDto, TypedReplyDto,
+};
+use shamir_query_types::read::QueryRecord;
 use std::future::Future;
 use std::time::Duration;
 
@@ -372,11 +376,6 @@ async fn remove_schema_rule_refuses_an_in_doubt_table_before_activating_or_repla
 }
 
 // ─── Typed schema receipt unwrappers (numeric wire) ─────────────────────
-
-use shamir_query_types::read::receipts::{
-    SchemaGetReceipt, SchemaMutationReceipt, SchemaReceiptDto, TypedReplyDto,
-};
-use shamir_query_types::read::QueryRecord;
 
 fn schema_mutation_receipt(rec: &QueryRecord) -> SchemaMutationReceipt {
     match rec {

@@ -13,7 +13,6 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_query_builder::write::{doc, Insert};
 use shamir_query_types::durability::{DurabilityOverride, ReplicationServe, RetentionOverflow};
-use shamir_query_types::read::OpSlot;
 use shamir_types::types::value::QueryValue;
 
 use crate::scope_util::field_scope;
@@ -24,11 +23,16 @@ async fn setup_memory() -> ShamirDb {
     db
 }
 
-async fn describe_repo(db: &ShamirDb, name: &str) -> QueryValue {
+/// DESCRIBE REPO carries map-valued `durability` / `durability_override`
+/// reply members, which the numeric wire refuses (execute/core/helpers.rs).
+/// Production persists / reads live state BEFORE building that reply, so the
+/// describe itself can only be asserted as the typed refusal; the persisted
+/// effect is observed in-process through the system-store record.
+async fn assert_describe_repo_refused(db: &ShamirDb, name: &str) {
     let mut batch = Batch::new();
     batch.id(0);
     batch.describe_repo("describe", ddl::describe_repo(name).repo("testdb"));
-    let response = db
+    let err = db
         .execute(
             "testdb",
             &batch
@@ -36,10 +40,45 @@ async fn describe_repo(db: &ShamirDb, name: &str) -> QueryValue {
                 .expect("batch request encoding"),
         )
         .await
-        .unwrap();
-    response.results[&OpSlot(0)].records[0]
-        .as_value()
-        .into_owned()
+        .expect_err("map-valued durability members must be refused");
+    assert_eq!(err_code(&err), Some("unsupported_operation"), "{err}");
+    assert!(
+        err.to_string().contains("admin reply field 'durability'"),
+        "refusal must name the offending field: {err}"
+    );
+}
+
+/// The stored durability override in the catalogue record (key
+/// `durability`; in-process observation point while no typed DescribeRepo
+/// receipt exists).
+async fn stored_override(db: &ShamirDb, name: &str) -> QueryValue {
+    db.system_store()
+        .load_repository_record("testdb", name)
+        .await
+        .unwrap()
+        .unwrap()
+        .get("durability")
+        .cloned()
+        .unwrap_or(QueryValue::Null)
+}
+
+/// ALTER REPO persists and live-swaps BEFORE its map-valued `durability`
+/// reply member trips the numeric-wire refusal — assert that refusal form.
+async fn alter_refused(db: &ShamirDb, batch: Batch) {
+    let err = db
+        .execute(
+            "testdb",
+            &batch
+                .to_request_via_msgpack()
+                .expect("batch request encoding"),
+        )
+        .await
+        .expect_err("map-valued durability echo must be refused");
+    assert_eq!(err_code(&err), Some("unsupported_operation"), "{err}");
+    assert!(
+        err.to_string().contains("admin reply field 'durability'"),
+        "refusal must name the offending field: {err}"
+    );
 }
 
 /// Re-open a durable ShamirDb on the same system-store path, retrying
@@ -136,22 +175,19 @@ async fn create_with_override_describe_and_restart_reload() {
     .await
     .unwrap();
 
-    let described = describe_repo(&db, "dur").await;
+    // The describe echo is refused (map-valued durability members); the
+    // persisted override is observed through the catalogue record instead.
+    assert_describe_repo_refused(&db, "dur").await;
+    let over = stored_override(&db, "dur").await;
+    assert_eq!(over["wal_commit"].as_str(), Some("synced"));
     assert_eq!(
-        described["durability"]["wal_commit"].as_str(),
-        Some("synced")
-    );
-    assert_eq!(
-        described["durability_override"]["wal_commit"].as_str(),
-        Some("synced")
-    );
-    assert_eq!(
-        described["durability_override"]["wal_retention_max_bytes"].as_u64(),
+        over["wal_retention_max_bytes"].as_u64(),
         Some(64 * 1024 * 1024)
     );
-    let plain = describe_repo(&db, "plain").await;
-    assert_eq!(plain["durability"]["wal_commit"].as_str(), Some("buffered"));
-    assert_eq!(plain["durability_override"], QueryValue::Null);
+    assert_eq!(open_policy(&db, "testdb", "dur"), WalCommitTier::Synced);
+    assert_describe_repo_refused(&db, "plain").await;
+    assert_eq!(stored_override(&db, "plain").await, QueryValue::Null);
+    assert_eq!(open_policy(&db, "testdb", "plain"), WalCommitTier::Buffered);
 
     drop(db);
     let reopened = reopen_durable(system_path).await;
@@ -188,14 +224,9 @@ async fn alter_live_swaps_and_merges_open_repo_policy() {
         "alter",
         ddl::alter_repo("r1").durability(Some(synced_override())),
     );
-    db.execute(
-        "testdb",
-        &batch
-            .to_request_via_msgpack()
-            .expect("batch request encoding"),
-    )
-    .await
-    .unwrap();
+    // The ALTER persists + live-swaps BEFORE its map-valued `durability`
+    // echo is refused, so the live policy still moved.
+    alter_refused(&db, batch).await;
     assert_eq!(open_policy(&db, "testdb", "r1"), WalCommitTier::Synced);
     assert_eq!(db.durability_policy().wal_commit(), WalCommitTier::Buffered);
 
@@ -206,19 +237,12 @@ async fn alter_live_swaps_and_merges_open_repo_policy() {
     let mut batch = Batch::new();
     batch.id(3);
     batch.alter_repo("alter_patch", ddl::alter_repo("r1").durability(Some(patch)));
-    db.execute(
-        "testdb",
-        &batch
-            .to_request_via_msgpack()
-            .expect("batch request encoding"),
-    )
-    .await
-    .unwrap();
-    let described = describe_repo(&db, "r1").await;
-    assert_eq!(
-        described["durability_override"]["wal_commit"].as_str(),
-        Some("synced")
-    );
+    alter_refused(&db, batch).await;
+    // The sparse patch merged with the earlier override in the persisted
+    // record (observed in-process; the describe echo is refused).
+    let over = stored_override(&db, "r1").await;
+    assert_eq!(over["wal_commit"].as_str(), Some("synced"));
+    assert_eq!(over["replication_serve"].as_str(), Some("durable"));
 }
 
 /// Invalid CREATE overrides (retention under 2× the segment) leave no open
@@ -304,10 +328,7 @@ async fn invalid_alter_has_no_effect_on_live_policy_or_record() {
         .unwrap_err();
     assert_eq!(err_code(&error), Some("invalid_request"));
     assert_eq!(open_policy(&db, "testdb", "r1"), WalCommitTier::Buffered);
-    assert_eq!(
-        describe_repo(&db, "r1").await["durability_override"],
-        QueryValue::Null
-    );
+    assert_eq!(stored_override(&db, "r1").await, QueryValue::Null);
 }
 
 /// An actor without repo Write gets the same access_denied response shape as
@@ -345,10 +366,7 @@ async fn alter_repo_requires_write_permission() {
         .unwrap_err();
     assert_eq!(err_code(&error), Some("access_denied"));
     assert_eq!(open_policy(&db, "testdb", "r1"), WalCommitTier::Buffered);
-    assert_eq!(
-        describe_repo(&db, "r1").await["durability_override"],
-        QueryValue::Null
-    );
+    assert_eq!(stored_override(&db, "r1").await, QueryValue::Null);
 }
 
 /// Unknown override fields are rejected by deny_unknown_fields during
@@ -433,13 +451,11 @@ async fn in_memory_override_is_stored_but_not_effective_for_wal() {
         repo.durability_policy().effective_wal_commit(),
         WalCommitTier::Buffered
     );
-    let described = describe_repo(&db, "mem").await;
+    // In-process observation: the stored override keeps Synced while the
+    // effective tier is buffered (the describe echo itself is refused).
+    assert_describe_repo_refused(&db, "mem").await;
     assert_eq!(
-        described["durability"]["wal_commit"].as_str(),
-        Some("buffered")
-    );
-    assert_eq!(
-        described["durability_override"]["wal_commit"].as_str(),
+        stored_override(&db, "mem").await["wal_commit"].as_str(),
         Some("synced")
     );
 }
@@ -478,14 +494,21 @@ async fn hybrid_repo_accepts_durability_override() {
         repo.durability_policy().effective_wal_commit(),
         WalCommitTier::Buffered
     );
-    let described = describe_repo(&db, "hybrid_repo").await;
+    // In-process observation: effective tier buffered on the live policy,
+    // stored override still Synced (the describe echo itself is refused).
+    assert_describe_repo_refused(&db, "hybrid_repo").await;
     assert_eq!(
-        described["durability"]["wal_commit"].as_str(),
-        Some("buffered")
+        stored_override(&db, "hybrid_repo").await["wal_commit"].as_str(),
+        Some("synced")
     );
     assert_eq!(
-        described["durability_override"]["wal_commit"].as_str(),
-        Some("synced")
+        db.get_db("testdb")
+            .unwrap()
+            .get_repo("hybrid_repo")
+            .unwrap()
+            .durability_policy()
+            .wal_commit(),
+        WalCommitTier::Buffered
     );
 }
 
@@ -517,14 +540,10 @@ async fn alter_repo_synced_commit_has_recoverable_prefix_after_return() {
         "alter",
         ddl::alter_repo("r1").durability(Some(synced_override())),
     );
-    db.execute(
-        "testdb",
-        &batch
-            .to_request_via_msgpack()
-            .expect("batch request encoding"),
-    )
-    .await
-    .unwrap();
+    // The ALTER persists + live-swaps before the map-valued `durability`
+    // echo is refused; the committed prefix below proves the swap happened.
+    alter_refused(&db, batch).await;
+    assert_eq!(open_policy(&db, "testdb", "r1"), WalCommitTier::Synced);
 
     let mut create_items = Batch::new();
     create_items.id(3);
@@ -618,14 +637,11 @@ async fn direct_record_only_update_does_not_live_swap_policy() {
         .await
         .unwrap();
     assert_eq!(open_policy(&db, "testdb", "r1"), WalCommitTier::Buffered);
-    let described = describe_repo(&db, "r1").await;
+    // The record-only write IS visible in the persisted catalogue record
+    // (the describe echo is refused on the numeric wire).
     assert_eq!(
-        described["durability_override"]["wal_commit"].as_str(),
+        stored_override(&db, "r1").await["wal_commit"].as_str(),
         Some("synced")
-    );
-    assert_eq!(
-        described["durability"]["wal_commit"].as_str(),
-        Some("buffered")
     );
 }
 
@@ -668,16 +684,17 @@ async fn concurrent_alters_preserve_both_patches() {
         db.execute("testdb", &tier_request),
         db.execute("testdb", &retention_request),
     );
-    tier_result.unwrap();
-    retention_result.unwrap();
-
-    let described = describe_repo(&db, "r1").await;
+    // Both ALTERs persist before their map-valued `durability` echoes are
+    // refused, so both surface as the typed refusal here.
+    for result in [tier_result, retention_result] {
+        let err = result.expect_err("map-valued durability echo must be refused");
+        assert_eq!(err_code(&err), Some("unsupported_operation"), "{err}");
+    }
+    // Both patches survived in the merged persisted record (in-process).
+    let over = stored_override(&db, "r1").await;
+    assert_eq!(over["wal_commit"].as_str(), Some("synced"));
     assert_eq!(
-        described["durability_override"]["wal_commit"].as_str(),
-        Some("synced")
-    );
-    assert_eq!(
-        described["durability_override"]["wal_retention_max_bytes"].as_u64(),
+        over["wal_retention_max_bytes"].as_u64(),
         Some(64 * 1024 * 1024)
     );
 }

@@ -115,7 +115,11 @@ async fn assert_sentinel(db: &ShamirDb, name: &str, value: &str) {
     let result = execute(db, name, &batch).await.unwrap();
     let records = &result.results[&OpSlot(0)].records;
     assert_eq!(records.len(), 1, "{name}: sentinel row count");
-    assert_eq!(records[0].as_value()["marker"].as_str(), Some(value));
+    // Read rows arrive as ID-keyed numeric Full maps; lower the row through
+    // the fixture dictionary (raw as_value() yields Null on Full rows).
+    let scope = dict_scope::field_scope(db, name, REPO, &["marker"]).await;
+    let row = dict_scope::served_row(&records[0], &*scope.resolver, &["marker"]);
+    assert_eq!(row["marker"].as_str(), Some(value));
 }
 
 async fn identity(db: &ShamirDb, name: &str) -> DatabaseIdentity {

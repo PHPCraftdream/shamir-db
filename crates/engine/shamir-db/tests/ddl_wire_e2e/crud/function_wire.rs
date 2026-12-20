@@ -5,6 +5,7 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_query_types::read::OpSlot;
 use shamir_query_types::read::QueryRecord;
+use shamir_types::access::{ResourceMeta, ResourcePath};
 
 use crate::helpers::*;
 
@@ -75,10 +76,10 @@ async fn export_returns_uploaded_bytes_and_hash() {
     b.id(2);
     b.describe_function("op", ddl::describe_function("fn_export"));
     let req = b.to_request_via_msgpack().expect("batch request encoding");
-    let resp = db.execute("testdb", &req).await.unwrap();
     // The describe reply carries map-valued tier/state members → refused
     // on the numeric wire, so the hash cannot be captured through describe.
-    let describe_err = db.execute("testdb", &req).await.unwrap_err();
+    let resp = db.execute("testdb", &req).await;
+    let describe_err = resp.unwrap_err();
     assert!(crate::helpers::is_admin_wire_refusal(&describe_err, "tier"));
 
     let mut b = Batch::new();

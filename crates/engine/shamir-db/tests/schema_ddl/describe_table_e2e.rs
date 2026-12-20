@@ -142,15 +142,14 @@ async fn describe_table_returns_all_sections() {
         d.retention.is_some(),
         "retention should not be absent after set_retention"
     );
-    // keep_all (Forever) = all None, so max_count should be None.
-    let retention = d.retention.expect("retention section missing");
-    assert!(
-        retention
-            .as_ref()
-            .map(|r| r.max_count.is_none())
-            .unwrap_or(true),
-        "retention should carry the max_count member"
-    );
+    // keep_all (Forever) = all None, so max_count should be None. The
+    // retention producer always emits Some (never omitted), so flatten the
+    // double option and fail loudly if the member were ever dropped.
+    let retention = d
+        .retention
+        .flatten()
+        .expect("retention member missing after set_retention");
+    assert!(retention.max_count.is_none());
 
     // ── access meta ──────────────────────────────────────────────
     assert!(d.owner.is_some(), "owner section missing");

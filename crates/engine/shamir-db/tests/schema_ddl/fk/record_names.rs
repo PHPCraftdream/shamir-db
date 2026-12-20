@@ -1,4 +1,13 @@
+use shamir_query_types::read::QueryRecord;
+use shamir_query_types::write::DVal;
 use shamir_types::types::value::QueryValue;
+
+// Public re-exports: consumers reach the typed receipts through the helper
+// module (`crate::record_names::SchemaMutationReceipt`). These come from the
+// public `shamir_query_types::read` chain, not a private alias.
+pub use shamir_query_types::read::receipts::{
+    DescribeTableReceipt, SchemaGetReceipt, SchemaMutationReceipt, SchemaReceiptDto, TypedReplyDto,
+};
 
 /// The textual field names of a record map (FK1: lowered through the repo
 /// dictionary before insertion).
@@ -21,8 +30,7 @@ pub fn assert_validator_fault(msg: &str, code: u64) {
 }
 
 /// Scalar/structural `DVal` → `QueryValue` (row-field comparison in tests).
-pub fn dval_scalar_to_qv(dval: &shamir_query_types::write::DVal) -> QueryValue {
-    use shamir_query_types::write::DVal;
+pub fn dval_scalar_to_qv(dval: &DVal) -> QueryValue {
     match dval {
         DVal::Null => QueryValue::Null,
         DVal::Bool(v) => QueryValue::Bool(*v),
@@ -39,25 +47,14 @@ pub fn dval_scalar_to_qv(dval: &shamir_query_types::write::DVal) -> QueryValue {
 /// Read one id-keyed field out of a numeric read row (`Full`, tag 22:
 /// `DVal::Map` keyed by field id). Panics on any other row shape so a
 /// producer regression surfaces instead of silently reading nothing.
-pub fn row_field(
-    rec: &shamir_query_types::read::QueryRecord,
-    id: shamir_query_types::read::FieldId,
-) -> Option<QueryValue> {
+pub fn row_field(rec: &QueryRecord, id: shamir_query_types::read::FieldId) -> Option<QueryValue> {
     match rec {
-        shamir_query_types::read::QueryRecord::Full(
-            shamir_query_types::write::DVal::Map(map),
-            _,
-        ) => map.get(&id).map(dval_scalar_to_qv),
+        QueryRecord::Full(DVal::Map(map), _) => map.get(&id).map(dval_scalar_to_qv),
         other => panic!("expected a numeric Full row, got: {other:?}"),
     }
 }
 
 // ─── Typed schema / describe receipts ───────────────────────────────────
-
-use shamir_query_types::read::receipts::{
-    DescribeTableReceipt, SchemaGetReceipt, SchemaMutationReceipt, SchemaReceiptDto, TypedReplyDto,
-};
-use shamir_query_types::read::QueryRecord;
 
 /// Unwrap a typed `SchemaReceipt::Mutation` reply (set/add/remove schema
 /// rule). Panics on any other record shape so a producer regression

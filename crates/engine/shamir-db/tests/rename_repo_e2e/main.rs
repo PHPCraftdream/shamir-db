@@ -24,6 +24,7 @@ use shamir_query_builder::ddl;
 use shamir_query_builder::doc;
 use shamir_query_builder::write::Insert;
 use shamir_query_builder::Query;
+use shamir_query_types::read::receipts::{ListIndexesReceipt, TypedReplyDto};
 use shamir_query_types::read::{OpSlot, QueryRecord, ScopeTable};
 
 #[path = "support/admin_str.rs"]
@@ -307,8 +308,6 @@ async fn rename_repo_refuses_source_absent() {
 }
 
 // ─── Typed reply unwrapper (numeric wire) ───────────────────────────────
-
-use shamir_query_types::read::receipts::{ListIndexesReceipt, TypedReplyDto};
 
 fn list_indexes_receipt(rec: &QueryRecord) -> ListIndexesReceipt {
     match rec {

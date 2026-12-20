@@ -394,13 +394,13 @@ async fn list_validators_over_wire() {
     b.id(13);
     b.list_validators("op", ddl::list_validators("users").db("testdb"));
     let list_req = b.to_request_via_msgpack().expect("batch request encoding");
-    let resp = db.execute("testdb", &list_req).await.unwrap();
     // The table-scoped LIST VALIDATORS reply carries map-valued binding
     // entries inside the `validators` list, which the numeric wire refuses
     // (execute/core/helpers.rs): the batch fails with a typed refusal and
     // never reaches the named-field assertions (`validators` non-empty,
     // `table == "users"`), which are unobservable on this wire.
-    let err = db.execute("testdb", &list_req).await.unwrap_err();
+    let resp = db.execute("testdb", &list_req).await;
+    let err = resp.unwrap_err();
     assert!(
         crate::helpers::is_admin_wire_refusal(&err, "validators"),
         "expected typed refusal for map-valued validator bindings, got: {err}"

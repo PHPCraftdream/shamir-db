@@ -683,9 +683,7 @@ async fn ddl_legacy_rule_projection_survives_reopen() {
     assert_eq!(receipt.table, "users");
     assert_eq!(receipt.schema_version, 1);
     // Typed projection check against the pinned legacy fixture (name,
-    // type, constraints, keyset flag). The legacy textual fixture keeps
-    // the `default` member, which the numeric `FieldRuleDto` does not
-    // carry — that member is only observable in the legacy named form.
+    // type, constraints, keyset flag, and the typed `default` member).
     let legacy = legacy_rule_projection();
     let legacy_rules = legacy.as_array().expect("legacy rules list");
     assert_eq!(
@@ -714,6 +712,12 @@ async fn ddl_legacy_rule_projection_survives_reopen() {
         if name == "email" {
             assert_eq!(rule.constraints.max_len, Some(255));
             assert_eq!(rule.constraints.required, Some(true));
+            assert_eq!(
+                rule.constraints.default,
+                Some(FilterValue::Param {
+                    slot: BindingSlot(0)
+                })
+            );
         }
     }
 

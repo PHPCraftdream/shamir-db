@@ -10,8 +10,33 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_query_builder::ddl::{BufConfig, BufPatch};
 use shamir_query_types::read::OpSlot;
+use shamir_storage::stores::storage_membuffer::MemBufferConfig;
 
 use crate::row_util;
+
+/// In-process read of the persisted buffer config. Production behavior:
+/// the buffer-config mutation is PERSISTED *before* the map-valued echo is
+/// refused (admin_buffer.rs persists, then execute/core/helpers.rs refuses
+/// the echo), so the effect is observable even though `execute` returned
+/// `Err`.
+async fn persisted_cfg(shamir: &ShamirDb) -> MemBufferConfig {
+    let table = shamir.get_table("testdb", "main", "users").await.unwrap();
+    table
+        .get_buffer_config()
+        .await
+        .unwrap()
+        .expect("buffer config must be persisted despite the wire refusal")
+}
+
+fn full_cfg_mem() -> MemBufferConfig {
+    MemBufferConfig {
+        max_bytes: 1_048_576,
+        max_entries: 500,
+        ttl_ms: Some(7000),
+        flush_interval_ms: 333,
+        flush_batch_size: 48,
+    }
+}
 
 async fn setup_shamir() -> ShamirDb {
     let shamir = ShamirDb::init_memory().await.unwrap();
@@ -84,6 +109,8 @@ async fn set_then_get_buffer_config_via_ddl() {
         .await
         .expect_err("map-valued config must be refused on the numeric wire");
     assert!(row_util::is_admin_wire_refusal(&set_err, "config"));
+    // The SET was still persisted before the echo was refused.
+    assert_eq!(persisted_cfg(&shamir).await, full_cfg_mem());
 
     let mut b = Batch::new();
     b.id(2);
@@ -157,6 +184,19 @@ async fn alter_buffer_config_partial_update_via_ddl() {
         .await;
     let get_err = resp.expect_err("map-valued config must be refused on the numeric wire");
     assert!(row_util::is_admin_wire_refusal(&get_err, "config"));
+    // Partial patch semantics, persisted before the refusals: only
+    // flush_interval_ms changed and ttl_ms was cleared explicitly; every
+    // other knob keeps its seeded value.
+    assert_eq!(
+        persisted_cfg(&shamir).await,
+        MemBufferConfig {
+            max_bytes: 1_048_576,
+            max_entries: 500,
+            ttl_ms: None,
+            flush_interval_ms: 1000,
+            flush_batch_size: 48,
+        }
+    );
 }
 
 #[tokio::test]
@@ -202,6 +242,18 @@ async fn alter_with_omitted_ttl_keeps_existing_ttl() {
         .await;
     let alter_err = resp.expect_err("map-valued config must be refused on the numeric wire");
     assert!(row_util::is_admin_wire_refusal(&alter_err, "config"));
+    // Omitted ttl_ms in the patch must keep the seeded TTL (persisted
+    // before the echo was refused).
+    assert_eq!(
+        persisted_cfg(&shamir).await,
+        MemBufferConfig {
+            max_bytes: 1_048_576,
+            max_entries: 9999,
+            ttl_ms: Some(7000),
+            flush_interval_ms: 333,
+            flush_batch_size: 48,
+        }
+    );
 }
 
 #[tokio::test]
@@ -229,6 +281,15 @@ async fn alter_starts_from_default_when_no_prior_config() {
         .await;
     let alter_err = resp.expect_err("map-valued config must be refused on the numeric wire");
     assert!(row_util::is_admin_wire_refusal(&alter_err, "config"));
+    // With no prior config, ALTER starts from `MemBufferConfig::default()`
+    // and applies only the patch (persisted before the refusal).
+    assert_eq!(
+        persisted_cfg(&shamir).await,
+        MemBufferConfig {
+            max_entries: 42,
+            ..Default::default()
+        }
+    );
 }
 
 #[tokio::test]
@@ -265,6 +326,8 @@ async fn set_buffer_config_persists_into_info_store() {
         .await;
     let get_err = resp.expect_err("map-valued config must be refused on the numeric wire");
     assert!(row_util::is_admin_wire_refusal(&get_err, "config"));
+    // The SET landed in the info store despite the refused echo.
+    assert_eq!(persisted_cfg(&shamir).await, full_cfg_mem());
 }
 
 #[tokio::test]

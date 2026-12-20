@@ -14,6 +14,11 @@
 //! - guards: refuse for a non-existent source (NotFound), refuse when the
 //!   destination already exists, refuse to rename SYSTEM_DB.
 
+use shamir_query_types::read::receipts::{
+    ListIndexesReceipt, SchemaGetReceipt, SchemaReceiptDto, TypedReplyDto,
+};
+use shamir_query_types::read::QueryRecord;
+
 use crate::row_util::ScopeFieldIds;
 use shamir_db::query::batch::{BatchError, BatchRequest, BatchResponse};
 use shamir_db::shamir_db::SystemStoreConfig;
@@ -209,6 +214,19 @@ async fn rename_db_rekeys_all_catalogues_and_preserves_data() {
         receipt.table, "events",
         "schema must survive the db rename (re-keyed via save_table_meta)"
     );
+    // The rule projection itself must survive: non-empty schema, and the
+    // `name` field still carries the required constraint.
+    assert!(
+        !receipt.schema.is_empty(),
+        "rule projection must survive the db rename"
+    );
+    let name_id = read_scope.field_id("name");
+    let name_rule = receipt
+        .schema
+        .iter()
+        .find(|r| r.path.segments().contains(&name_id))
+        .expect("name rule must survive the db rename");
+    assert_eq!(name_rule.constraints.required, Some(true));
 
     // The index still works under the new db name — list_indexes shows it.
     let mut b = Batch::new();
@@ -679,11 +697,6 @@ async fn rename_db_wire_shape() {
 }
 
 // ─── Typed reply unwrappers (numeric wire) ──────────────────────────────
-
-use shamir_query_types::read::receipts::{
-    ListIndexesReceipt, SchemaGetReceipt, SchemaReceiptDto, TypedReplyDto,
-};
-use shamir_query_types::read::QueryRecord;
 
 fn schema_get_receipt(rec: &QueryRecord) -> SchemaGetReceipt {
     match rec {
