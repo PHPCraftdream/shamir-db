@@ -1,25 +1,24 @@
+use crate::access::Actor;
+use crate::{validate_seed_hello, AdminExecOptions, AdminReplyCodec, SeedRefusal, ShamirDb};
 use shamir_engine::meta::repo_identity::RepoIdentity;
 use shamir_engine::repo::SeedReceipt;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl::replication_status;
 use shamir_query_types::admin::{CreatePublicationOp, ReplScope};
 use shamir_query_types::batch::{BatchError, BatchResponse, ExecPolicy};
+#[cfg(unix)]
 use shamir_query_types::read::receipts::ListSubscriptionsReceipt;
+#[cfg(unix)]
 use shamir_query_types::read::QueryRecord;
+#[cfg(unix)]
 use shamir_query_types::read::TypedReplyDto;
 use shamir_query_types::wire::repl::{ReplRepoInfo, ReplResponse};
-#[cfg(unix)]
-use shamir_query_types::write::DVal;
-
-use crate::access::Actor;
-#[cfg(unix)]
-use crate::types::value::QueryValue;
-use crate::{validate_seed_hello, AdminExecOptions, AdminReplyCodec, SeedRefusal, ShamirDb};
 
 /// Unwrap the typed id-11 `ListSubscriptionsReceipt` from a reply record:
 /// the list family answers with its own typed record (never the status
 /// slot), and this helper names both wrong-shape cases exactly the way the
 /// inline let-else chains did.
+#[cfg(unix)]
 pub(super) fn list_subscriptions_receipt(record: &QueryRecord) -> &ListSubscriptionsReceipt {
     let QueryRecord::TypedReply(dto) = record else {
         panic!("the list family emits its own typed id-11 record, got {record:?}");
@@ -156,34 +155,6 @@ pub(super) fn to_hex(bytes: &[u8]) -> String {
         hex.push(HEX_DIGITS[usize::from(byte & 0x0f)] as char);
     }
     hex
-}
-
-/// The codec-independent `QueryValue` projection of a Result payload:
-/// scalars map 1:1, arrays map to lists. A nested map cannot appear — the
-/// admin payload conversion refuses map-valued reply fields — and a
-/// `DVal::Uint` (only produced above `i64::MAX`) cannot appear in these
-/// admin replies either; both panic to keep the projection total over
-/// exactly the shapes the producer emits.
-#[cfg(unix)]
-pub(super) fn dval_to_query_value(value: &DVal) -> QueryValue {
-    match value {
-        DVal::Null => QueryValue::Null,
-        DVal::Bool(inner) => QueryValue::Bool(*inner),
-        DVal::Int(inner) => QueryValue::Int(*inner),
-        DVal::Uint(_) => {
-            panic!("DVal::Uint cannot occur in these admin reply payloads")
-        }
-        DVal::Float(inner) => QueryValue::F64(*inner),
-        DVal::Binary(inner) => QueryValue::Bin(inner.clone()),
-        DVal::String(inner) => QueryValue::Str(inner.clone()),
-        DVal::Array(items) => QueryValue::List(items.iter().map(dval_to_query_value).collect()),
-        DVal::Map(_) => {
-            panic!("map-valued admin reply fields are refused; a map cannot be projected")
-        }
-        DVal::Executable(_) | DVal::ReflectiveKey { .. } => {
-            panic!("executable/key operands cannot occur in admin reply payloads")
-        }
-    }
 }
 
 /// Options for an EMBEDDED admin batch under the NUMERIC reply codec.
