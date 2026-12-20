@@ -34,7 +34,7 @@ use shamir_query_builder::write::doc;
 use shamir_query_builder::write::field_dictionary::{DictError, FieldResolver};
 use shamir_query_builder::{batch::Batch, write};
 use shamir_query_types::batch::{BatchResponse, TransactionStatus, VisibilityWait};
-use shamir_query_types::read::FieldId;
+use shamir_query_types::read::{FieldId, ScopeTable};
 use shamir_query_types::wire::WireFaultCode;
 use shamir_storage::error::DbResult;
 use shamir_storage::storage_in_memory::InMemoryRepo;
@@ -52,6 +52,18 @@ use crate::tx::tests::drain::truncation::truncation_tests::reopen_disk_repo;
 use crate::tx::CommitError;
 
 const STATUS: VisibilityWait = VisibilityWait::Bounded { timeout_ms: 0 };
+
+/// Wire scope for the batch request: the repo's live dictionary-incarnation
+/// fence via the public admission path. Ops spell plain table names, so the
+/// wire repo is the TableRef default ("main").
+async fn wire_scope(repo: &RepoInstance) -> ScopeTable {
+    let permit = repo.write_domain().admit().await.unwrap();
+    let fence = repo.dictionary_incarnation_admitted(&permit).await.unwrap();
+    ScopeTable {
+        repo: "main".to_string(),
+        incarnation: fence.incarnation.to_vec(),
+    }
+}
 
 struct TblScope<'a> {
     interner: &'a Interner,
@@ -96,6 +108,7 @@ async fn batch_insert(repo: &RepoInstance, value: &str) -> BatchResponse {
         .unwrap();
     let mut batch = Batch::new();
     batch.transactional().visibility_wait(STATUS);
+    batch.scopes([wire_scope(repo).await]);
     batch.insert("w", op);
     let request = batch.build();
     let resolver = Resolver(repo.clone());
@@ -166,7 +179,7 @@ async fn rv_wal_3b29232e_seal_fsync_failure_leaves_commit_indeterminate() {
         assert_eq!(info.reason, None);
         assert_eq!(
             info.error.as_ref().map(|fault| fault.code),
-            Some(WireFaultCode::Internal)
+            Some(WireFaultCode::WalOutcomeUnknown)
         );
         assert!(info.validate().is_ok(), "malformed indeterminate info");
         assert!(!info.is_committed());
@@ -195,7 +208,7 @@ async fn rv_wal_3b29232e_seal_fsync_failure_leaves_commit_indeterminate() {
         assert_eq!(info.status, TransactionStatus::Aborted);
         assert_eq!(
             info.reason.as_ref().map(|fault| fault.code),
-            Some(WireFaultCode::Internal)
+            Some(WireFaultCode::WalRequiresReopen)
         );
     }
 

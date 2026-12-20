@@ -8,6 +8,7 @@ use shamir_query_builder::query::Query;
 use shamir_query_builder::write::{self, doc, LocalFieldDictionary};
 use shamir_query_types::batch::{BatchLimits, EdgeKind};
 use shamir_query_types::read::{FieldId, OpSlot};
+use shamir_query_types::write::DVal;
 use shamir_types::access::Actor;
 use shamir_types::core::interner::TouchInd;
 use shamir_types::types::common::new_map;
@@ -127,23 +128,20 @@ async fn test_query_runner_none_tx_insert_and_read() {
 }
 
 // ============================================================================
-// Local write rows — accounting.rs maps them via QueryRecord::from(InsertedRecord)
+// Local write rows — accounting.rs maps them to numeric Full DML rows
 // ============================================================================
 
-/// INSERT…RETURNING with `ResultEncoding::Id` on the local runner:
+/// INSERT…RETURNING on the local runner:
 ///
-/// Wire mode is OFF here — the `WireModeGuard` is private to
-/// `shamir_query_types::wire::codec` and is only entered inside
-/// `wire_encode`/`wire_decode`, so no public API lets a test drive
-/// `QueryRunner` under wire mode. Consequently
 /// `write_result_to_query_result_with_encoding`
-/// (`control/receipts/accounting.rs`, `is_wire_mode()` branch) always takes
-/// the LOCAL branch and maps each write row through
-/// `QueryRecord::from(InsertedRecord)` — regardless of the negotiated
-/// `ResultEncoding`. Only wire mode yields numeric `Full`/`Result` rows;
-/// that boundary belongs to CI's wire-encode coverage, not invented here.
+/// (`control/receipts/accounting.rs:94-99`) converts each write row into a
+/// numeric tag-22 `QueryRecord::Full` carrying the `FieldId`-keyed `DVal`
+/// map and the returned record id (`QueryRecord::dml_output`). The old
+/// name-keyed `Inserted` carrier is not produced on the in-process path.
+/// This test pins that shape: fields are addressed through the real `users`
+/// table interner's `FieldId`s and the assigned record id is preserved.
 #[tokio::test]
-async fn insert_returning_local_rows_are_inserted_records() {
+async fn insert_returning_local_rows_are_full_dml_rows() {
     let resolver = setup_resolver().await;
     let wire_scope = default_repo_scope(&resolver.db).await;
     let repo = repo_of(&resolver);
@@ -194,31 +192,48 @@ async fn insert_returning_local_rows_are_inserted_records() {
     // Must have exactly one RETURNING record.
     assert_eq!(result_id.records.len(), 1, "expected 1 RETURNING record");
 
-    // Local runner (wire mode off): the row is the write-record shape
-    // (`Inserted`), even under ResultEncoding::Id — encoding only decides
-    // the wire serialization, not the local QueryRecord variant.
-    let record = match &result_id.records[0] {
-        QueryRecord::Inserted(rec) => rec.clone(),
-        other => {
-            panic!("local INSERT RETURNING must yield Inserted, got {other:?}")
-        }
-    };
+    let name_id = scope
+        .as_ref()
+        .field("name")
+        .expect("name must resolve in the inserted-fields scope");
+    let age_id = scope
+        .as_ref()
+        .field("age")
+        .expect("age must resolve in the inserted-fields scope");
+    let city_id = scope
+        .as_ref()
+        .field("city")
+        .expect("city must resolve in the inserted-fields scope");
 
-    // The local Name-keyed fields must round-trip unchanged.
-    assert_eq!(
-        record.fields.get("name").and_then(|v| v.as_str()),
-        Some("Alice"),
-        "Inserted record must contain name=Alice"
+    // Local write rows are ID-native tag-22 `Full` rows (design §14): the
+    // `FieldId`-keyed `DVal` document plus the assigned record id.
+    let (fields, record_id) = match &result_id.records[0] {
+        QueryRecord::Full(DVal::Map(fields), id) => (fields, *id),
+        other => panic!("local INSERT RETURNING must yield a numeric Full row, got {other:?}"),
+    };
+    assert!(
+        record_id.is_some(),
+        "local INSERT RETURNING must preserve the assigned record id"
     );
     assert_eq!(
-        record.fields.get("age").and_then(|v| v.as_i64()),
-        Some(30),
-        "Inserted record must contain age=30"
+        fields.len(),
+        3,
+        "INSERT RETURNING row must carry exactly the three inserted fields"
     );
     assert_eq!(
-        record.fields.get("city").and_then(|v| v.as_str()),
-        Some("NYC"),
-        "Inserted record must contain city=NYC"
+        fields.get(&name_id),
+        Some(&DVal::String("Alice".to_string())),
+        "Full row must contain name=Alice"
+    );
+    assert_eq!(
+        fields.get(&age_id),
+        Some(&DVal::Int(30)),
+        "Full row must contain age=30"
+    );
+    assert_eq!(
+        fields.get(&city_id),
+        Some(&DVal::String("NYC".to_string())),
+        "Full row must contain city=NYC"
     );
 }
 

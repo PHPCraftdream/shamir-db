@@ -180,14 +180,23 @@ async fn transactional_body_commit_conflict_fails_the_iteration_with_tx_conflict
     let err = execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
         .expect_err("a commit-time conflict must fail the iteration, not yield an empty value");
-    // Numeric contract: the abort's stable classification travels as the
-    // numeric `abort_code` (10 = `WireFaultCode::Internal`, the tx-conflict
-    // mapping), not a legacy string label.
+    // The commit-time abort is classified by its typed WireFault (TxConflict,
+    // numeric code 15); the iteration's error exposes that stable `tx_conflict`
+    // classification, and the local message names the typed fault.
     assert_eq!(
         err.code(),
-        Some("10"),
+        Some("tx_conflict"),
         "the commit-time classification must reach the iteration's code, got: {err:?}"
     );
+    match &err {
+        crate::query::batch::BatchError::QueryError { message, .. } => {
+            assert!(
+                message.contains("fault tx_conflict (15)"),
+                "the typed abort cause must stay in the message, got: {message}"
+            );
+        }
+        other => panic!("expected a coded query error, got: {other:?}"),
+    }
 }
 
 #[tokio::test]
@@ -266,8 +275,9 @@ async fn transactional_body_commit_conflict_after_committed_prefix_keeps_prefix_
         crate::query::batch::BatchError::QueryError { code, message, .. } => {
             assert_eq!(code.as_deref(), Some("transaction_aborted"), "got: {err:?}");
             assert!(
-                // The abort's numeric classification (10) stays in the text.
-                message.contains("abort code 10"),
+                // The abort's typed classification (TxConflict = 15) stays in the text.
+                message.contains("fault tx_conflict (15)")
+                    && message.contains("abort code tx_conflict"),
                 "the abort cause must stay in the message, got: {message}"
             );
             assert!(

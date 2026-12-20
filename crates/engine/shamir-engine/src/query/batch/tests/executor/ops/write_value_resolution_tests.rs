@@ -345,7 +345,7 @@ async fn upsert_value_with_query_ref_resolves_to_real_value() {
             Query::from("users").with_scope(Rc::clone(&users_scope)),
         )
         .unwrap();
-    let _upsert_profile = b
+    let upsert_profile = b
         .try_upsert(
             "upsert_profile",
             write::upsert("orders")
@@ -371,6 +371,7 @@ async fn upsert_value_with_query_ref_resolves_to_real_value() {
             Query::from("orders").with_scope(Rc::clone(&orders_scope)),
         )
         .unwrap();
+    b.after(&check, &upsert_profile);
     let req = {
         b.scopes([wire_scope.clone()]);
         b.build()
@@ -446,11 +447,13 @@ async fn insert_value_with_fn_call_literal_arg_resolves() {
 }
 
 // ============================================================================
-// Regression (CI-fix #01): a $fn call whose args contain a same-document
-// $ref must reach the table layer's resolve_computed_record (write_helpers.rs),
-// which resolves $ref against the row's own literal sibling fields. This
-// resolver has no real per-row record, so it must not attempt (and fail)
-// resolution itself — see param_subst.rs's own "$ref is out of scope" doc.
+// Regression (CI-fix #01): a `$fn` call whose args contain a same-document
+// `$ref` inside an INSERT template is refused FAIL-CLOSED at the batch layer
+// (`resolve_insert_dval` in param_subst.rs — no per-row record exists there),
+// before anything is staged; the table layer never sees it on the batch path.
+// The table layer's own computed resolution (`resolve_computed_dval` in
+// write_helpers.rs) evaluates `$fn` against the row's literal sibling fields
+// only and never resolves `$ref`.
 //
 // FK1: on the named (non-wire) decode path a `$ref` marker is a TYPED
 // REFUSAL ("named field references are not supported"), so a `$fn`+$ref

@@ -8,8 +8,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use shamir_query_builder::dict::FieldResolver;
 use shamir_query_types::read::{OpSlot, QueryRecord};
-use shamir_query_types::write::InsertedRecord;
+use shamir_query_types::write::DVal;
 use shamir_test_diag::FlakeGuard;
 use shamir_types::access::Actor;
 
@@ -224,6 +225,9 @@ async fn upsert_existing_key_race_preserves_single_row() {
 /// INSERT writer MUST carry a PRESENT id (`id: Some`) via the strict helper
 /// — the tolerant upsert-only helper must never accept a missing id from the
 /// insert — and every present id across BOTH writers must be the same row.
+/// Both writers return ID-native `Full` rows; the upsert writer's `Full` map
+/// carries its target key and score (the unregistered `_created` metadata has
+/// no field id and is omitted).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn insert_on_conflict_and_upsert_same_key_race_settle_to_one_row() {
     let guard = FlakeGuard::with_watchdog(
@@ -232,6 +236,13 @@ async fn insert_on_conflict_and_upsert_same_key_race_settle_to_one_row() {
     );
     let repo = make_repo("users", &["name"]).await;
     guard.mark("repo-ready");
+    let scope = table_scope(&repo, "users", &["name", "score"]).await;
+    let name_id = scope
+        .field("name")
+        .expect("name must resolve in the fixture scope");
+    let score_id = scope
+        .field("score")
+        .expect("score must resolve in the fixture scope");
     let reqs = vec![
         insert_on_conflict(&repo, "users", "name", "k").await,
         upsert(&repo, "users", "name", "k", 1).await,
@@ -242,11 +253,11 @@ async fn insert_on_conflict_and_upsert_same_key_race_settle_to_one_row() {
     // `assert_present_ids_equal` would (wrongly) accept an upsert-merge
     // shape here.
     assert_inserted_ids_strict(&outs[0..1], "mixed race: the INSERT writer");
-    // Writer #1 is the upsert: created (`id: Some`, `_created: true`) OR
-    // merged into the committed owner (`id: None`, `_created: false`) — the
-    // upsert's own two legal shapes, checked explicitly (the strict INSERT
-    // helper is deliberately NOT applied to it, and the tolerant helper's
-    // merge shape is accepted ONLY for this upsert writer).
+    // Writer #1 is the upsert: created (`id: Some`) OR merged into the
+    // committed owner (`id: None`) — the upsert's own two legal shapes,
+    // checked explicitly (the strict INSERT helper is deliberately NOT
+    // applied to it, and the tolerant helper's merge shape is accepted ONLY
+    // for this upsert writer).
     let upsert_resp = outs[1]
         .as_ref()
         .unwrap_or_else(|err| panic!("mixed race: the upsert writer failed: {err:?}"));
@@ -260,27 +271,31 @@ async fn insert_on_conflict_and_upsert_same_key_race_settle_to_one_row() {
         1,
         "mixed race: the upsert writer returns one row"
     );
-    let QueryRecord::Inserted(InsertedRecord {
-        id,
-        fields: shamir_types::types::value::QueryValue::Map(fields),
-    }) = &recs[0]
-    else {
+    // In-process write rows are ID-native numeric `Full` rows (design §C/§14):
+    // a `FieldId`-keyed `DVal` map plus the optional record id. `_created` has
+    // no interned field id, so the accounting conversion omits it from the
+    // wire row; the two legal upsert outcomes remain created (`id: Some`) and
+    // merged into the committed owner (`id: None`).
+    let QueryRecord::Full(DVal::Map(fields), _) = &recs[0] else {
         panic!(
-            "mixed race: the upsert writer must return an inserted row map, got {:?}",
+            "mixed race: the upsert writer must return a numeric row map, got {:?}",
             recs[0]
         );
     };
     assert_eq!(
-        fields.get("_created"),
-        Some(&shamir_types::types::value::QueryValue::Bool(id.is_some())),
-        "mixed race: upsert writer _created must match id presence"
+        fields.get(&name_id),
+        Some(&DVal::String("k".to_string())),
+        "mixed race: upsert writer row keeps the target key"
     );
     assert_eq!(
-        fields.get("name"),
-        Some(&shamir_types::types::value::QueryValue::Str(
-            "k".to_string()
-        )),
-        "mixed race: upsert writer row keeps the target key"
+        fields.get(&score_id),
+        Some(&DVal::Int(1)),
+        "mixed race: upsert writer row carries its own score"
+    );
+    assert_eq!(
+        fields.len(),
+        2,
+        "mixed race: unregistered _created metadata is omitted from the ID-keyed row"
     );
     // Whole-race invariant: every PRESENT id identifies the SAME row.
     assert_present_ids_equal(&outs, "mixed insert/upsert race");

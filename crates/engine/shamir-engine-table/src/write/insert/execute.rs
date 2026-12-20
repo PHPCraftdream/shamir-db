@@ -267,12 +267,42 @@ impl TableManager {
         // ids do not change names).
         let name_cache: RefCell<FxHashMap<u64, Option<std::sync::Arc<str>>>> =
             RefCell::new(FxHashMap::default());
+        // Resolve inline executable operands (FK1 §9 templates) before the
+        // preflight so the table layer only validates and stages literal
+        // id-keyed rows. Literal rows keep their original bytes verbatim.
+        let mut resolved_rows: Vec<Option<Bytes>> = Vec::with_capacity(op.records_idmsgpack.len());
+        for (record_index, buf) in op.records_idmsgpack.iter().enumerate() {
+            let resolved = match shamir_query_types::wire::codec::wire_decode::<
+                shamir_query_types::write::DVal,
+            >(buf.as_ref())
+            {
+                Ok(dval) if crate::write::write_helpers::dval_has_executable(&dval) => {
+                    let resolved =
+                        crate::write::write_helpers::resolve_computed_dval(&dval, interner)
+                            .map_err(|e| {
+                                DbError::Validation(format!(
+                                    "execute_insert_tx (id-keyed): record {record_index}: {e}"
+                                ))
+                            })?;
+                    let encoded = shamir_query_types::wire::codec::wire_encode(&resolved)
+                        .map_err(|e| DbError::Codec(e.to_string()))?;
+                    Some(Bytes::from(encoded))
+                }
+                _ => None,
+            };
+            resolved_rows.push(resolved);
+        }
         let mut views: Vec<Option<RecordView>> = Vec::with_capacity(op.records_idmsgpack.len());
         // §8: rows re-encoded by the defaults/transforms stamp replace the
-        // literal bytes here; `None` keeps the admitted bytes verbatim.
+        // literal bytes here; resolved template rows also land here so the
+        // staging pass uses their literal bytes.
         let mut stamped_rows: Vec<Option<Bytes>> = Vec::with_capacity(op.records_idmsgpack.len());
         for (record_index, buf) in op.records_idmsgpack.iter().enumerate() {
-            match RecordView::new(buf.as_ref()) {
+            let row_bytes: &[u8] = match &resolved_rows[record_index] {
+                Some(bytes) => bytes.as_ref(),
+                None => buf.as_ref(),
+            };
+            match RecordView::new(row_bytes) {
                 Ok(view) => {
                     // 2. Security spine — reject if any key id is unresolved.
                     validate_keys_resolve_interner(&view, interner).map_err(|e| {
@@ -296,16 +326,14 @@ impl TableManager {
                     // is always `DVal`-decodable (wire §9 admits no other
                     // EXT tag), so a decode failure here fails closed.
                     let dval: shamir_query_types::write::DVal =
-                        shamir_query_types::wire::codec::wire_decode(buf.as_ref()).map_err(
-                            |e| {
-                                DbError::Validation(format!(
-                                    "execute_insert_tx (id-keyed): malformed record bytes: {e}"
-                                ))
-                            },
-                        )?;
+                        shamir_query_types::wire::codec::wire_decode(row_bytes).map_err(|e| {
+                            DbError::Validation(format!(
+                                "execute_insert_tx (id-keyed): malformed record bytes: {e}"
+                            ))
+                        })?;
                     reject_nonliteral_values(&dval, None, record_index)?;
                     views.push(Some(view));
-                    stamped_rows.push(None);
+                    stamped_rows.push(resolved_rows[record_index].clone());
                 }
                 Err(_) => {
                     // §8: an already-admitted non-map record (scalar or
@@ -313,13 +341,11 @@ impl TableManager {
                     // synthetic named wrapper, and never sent to the
                     // map-only validator / marker walks.
                     let value: shamir_query_types::write::DVal =
-                        shamir_query_types::wire::codec::wire_decode(buf.as_ref()).map_err(
-                            |e| {
-                                DbError::Validation(format!(
-                                    "execute_insert_tx (id-keyed): malformed record bytes: {e}"
-                                ))
-                            },
-                        )?;
+                        shamir_query_types::wire::codec::wire_decode(row_bytes).map_err(|e| {
+                            DbError::Validation(format!(
+                                "execute_insert_tx (id-keyed): malformed record bytes: {e}"
+                            ))
+                        })?;
                     if matches!(value, shamir_query_types::write::DVal::Map(_)) {
                         return Err(DbError::Validation(format!(
                             "execute_insert_tx (id-keyed): record {record_index} is neither a \
@@ -330,7 +356,7 @@ impl TableManager {
                     // row is refused, never staged as data.
                     reject_nonliteral_values(&value, None, record_index)?;
                     views.push(None);
-                    stamped_rows.push(None);
+                    stamped_rows.push(resolved_rows[record_index].clone());
                 }
             }
         }
@@ -351,12 +377,17 @@ impl TableManager {
                 if views[record_index].is_none() {
                     continue; // non-map row: verbatim, no field-scoped stamp
                 }
-                let value: shamir_query_types::write::DVal =
-                    shamir_query_types::wire::codec::wire_decode(buf.as_ref()).map_err(|e| {
+                let value: shamir_query_types::write::DVal = {
+                    let bytes: &[u8] = match &stamped_rows[record_index] {
+                        Some(bytes) => bytes.as_ref(),
+                        None => buf.as_ref(),
+                    };
+                    shamir_query_types::wire::codec::wire_decode(bytes).map_err(|e| {
                         DbError::Validation(format!(
                             "execute_insert_tx (id-keyed): malformed record bytes: {e}"
                         ))
-                    })?;
+                    })?
+                };
                 if !matches!(value, shamir_query_types::write::DVal::Map(_)) {
                     continue;
                 }
@@ -472,11 +503,12 @@ impl TableManager {
                     Some(view) => record_view_to_query_value(view, interner)?,
                     // Non-map row: carry the admitted scalar/array value.
                     None => {
+                        let bytes: &[u8] = match &resolved_rows[i] {
+                            Some(bytes) => bytes.as_ref(),
+                            None => op.records_idmsgpack[i].as_ref(),
+                        };
                         let dval: shamir_query_types::write::DVal =
-                            shamir_query_types::wire::codec::wire_decode(
-                                op.records_idmsgpack[i].as_ref(),
-                            )
-                            .map_err(|e| {
+                            shamir_query_types::wire::codec::wire_decode(bytes).map_err(|e| {
                                 DbError::Validation(format!(
                                     "execute_insert_tx (id-keyed): malformed record bytes: {e}"
                                 ))

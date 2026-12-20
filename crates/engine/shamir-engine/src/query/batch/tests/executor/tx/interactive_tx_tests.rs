@@ -6,11 +6,11 @@ use shamir_query_builder::dict::{DictError, FieldResolver};
 use shamir_query_builder::query::Query;
 use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
-use shamir_query_types::read::{FieldId, FieldTarget, IdPath, OpSlot, QueryRecord};
+use shamir_query_types::read::{FieldId, FieldTarget, IdPath, OpSlot, OutputSlot, QueryRecord};
+use shamir_query_types::write::DVal;
 use shamir_storage::storage_in_memory::InMemoryRepo;
 use shamir_types::access::Actor;
 use shamir_types::core::interner::TouchInd;
-use shamir_types::types::value::QueryValue;
 use std::sync::Arc;
 
 use crate::query::batch::{
@@ -40,48 +40,28 @@ fn target(scope: &dyn FieldResolver, field: &str) -> FieldTarget {
     FieldTarget::Source(IdPath::new(vec![id]).expect("single-segment path"))
 }
 
-// The merged collecting read path emits `QueryRecord::Direct` rows: the
-// projected fields arrive name-keyed inside the row's `QueryValue` map, so
-// the name-keyed getters resolve directly. Aggregate / GROUP BY / computed
-// selects take the same Name path (`is_select_simple` returns false in
-// read/execution/dispatch.rs), so those rows are `Direct` too. The interner-
-// backed [`InternerScope`] stays load-bearing on the WRITE side: it maps the
-// builder's textual spellings to the real [`FieldId`]s the rows are stored
-// under. Every other `QueryRecord` variant has no name-keyed view here and
-// is refused explicitly — never silently read as empty.
-fn direct_row(record: &QueryRecord) -> &QueryValue {
+/// String read of output slot `slot` on a slot-keyed [`QueryRecord::Projection`] row.
+fn proj_str(record: &QueryRecord, slot: u64) -> Option<String> {
     match record {
-        QueryRecord::Direct(value) => value,
-        QueryRecord::Inserted(_) => {
-            panic!("the collecting read path emits Direct rows, got Inserted")
-        }
-        QueryRecord::IdBytes(_) => {
-            panic!("the collecting read path emits Direct rows, got IdBytes")
-        }
-        QueryRecord::TypedReply(_) => {
-            panic!("the collecting read path emits Direct rows, got TypedReply")
-        }
-        QueryRecord::Full(_, _) => {
-            panic!("the collecting read path emits Direct rows, got Full")
-        }
-        QueryRecord::Projection(_, _) => {
-            panic!("the collecting read path emits Direct rows, got Projection")
-        }
-        QueryRecord::Result(_, _) => {
-            panic!("the collecting read path emits Direct rows, got Result")
-        }
+        QueryRecord::Projection(map, _) => match map.get(&OutputSlot(slot)) {
+            Some(DVal::String(v)) => Some(v.clone()),
+            Some(other) => panic!("output slot {slot} is not a string, got {other:?}"),
+            None => None,
+        },
+        other => panic!("expected a slot-keyed Projection row, got {other:?}"),
     }
 }
 
-fn row_str(record: &QueryRecord, field: &str) -> Option<String> {
-    direct_row(record)
-        .get(field)
-        .and_then(QueryValue::as_str)
-        .map(str::to_owned)
-}
-
-fn row_i64(record: &QueryRecord, field: &str) -> Option<i64> {
-    direct_row(record).get(field).and_then(QueryValue::as_i64)
+/// Integer read of output slot `slot` on a slot-keyed [`QueryRecord::Projection`] row.
+fn proj_i64(record: &QueryRecord, slot: u64) -> Option<i64> {
+    match record {
+        QueryRecord::Projection(map, _) => match map.get(&OutputSlot(slot)) {
+            Some(DVal::Int(v)) => Some(*v),
+            Some(other) => panic!("output slot {slot} is not an i64, got {other:?}"),
+            None => None,
+        },
+        other => panic!("expected a slot-keyed Projection row, got {other:?}"),
+    }
 }
 
 /// Field dictionary bound to the REAL interner ids of the underlying table:
@@ -203,12 +183,7 @@ async fn interactive_tx_read_resolves_overlay_interned_field_names() {
 
     let mut read_batch = Batch::new();
     let plain = read_batch
-        .try_query(
-            "plain",
-            Query::from("users")
-                .with_scope(scope.clone())
-                .select(["name", "qty"]),
-        )
+        .try_query("plain", Query::from("users").with_scope(scope.clone()))
         .unwrap();
     let response = execute_in_open_tx(
         &scoped(read_batch, &wire_scope),
@@ -221,15 +196,35 @@ async fn interactive_tx_read_resolves_overlay_interned_field_names() {
     )
     .await
     .unwrap();
+    let (name_id, qty_id) = {
+        let interner = users.interner().get().await.unwrap();
+        let id_of = |spelling: &str| match interner.touch_ind(spelling).unwrap() {
+            TouchInd::Exists(key) | TouchInd::New(key) => {
+                FieldId::new(key.id()).expect("interner ids are nonzero")
+            }
+        };
+        let name_id = id_of("name");
+        let qty_id = id_of("qty");
+        assert_eq!(scope.field("name").unwrap(), name_id);
+        assert_eq!(scope.field("qty").unwrap(), qty_id);
+        (name_id, qty_id)
+    };
     let plain = &response.results[&OpSlot(plain.slot())].records;
     assert_eq!(plain.len(), 3);
     let mut plain_rows = plain
         .iter()
-        .map(|record| {
-            (
-                row_str(record, "name").unwrap_or_default(),
-                row_i64(record, "qty").unwrap_or_default(),
-            )
+        .map(|record| match record {
+            QueryRecord::Full(DVal::Map(map), _) => (
+                match map.get(&name_id) {
+                    Some(DVal::String(v)) => v.clone(),
+                    other => panic!("name is not a string, got {other:?}"),
+                },
+                match map.get(&qty_id) {
+                    Some(DVal::Int(v)) => *v,
+                    other => panic!("qty is not an i64, got {other:?}"),
+                },
+            ),
+            other => panic!("SELECT * must emit an ID-keyed Full row, got {other:?}"),
         })
         .collect::<Vec<_>>();
     plain_rows.sort_unstable();
@@ -304,45 +299,36 @@ async fn interactive_tx_read_resolves_overlay_interned_field_names() {
     .unwrap();
     let rows = &response.results[&OpSlot(ordered_h.slot())].records;
     assert_eq!(rows.len(), 3);
-    assert_eq!(
-        row_str(&rows[0], "name"),
-        Some("overlay-name-25".to_string())
-    );
-    assert_eq!(row_i64(&rows[0], "qty"), Some(7));
-    assert_eq!(
-        row_str(&rows[1], "name"),
-        Some("overlay-name-12".to_string())
-    );
-    assert_eq!(row_i64(&rows[1], "qty"), Some(12));
-    assert_eq!(
-        row_str(&rows[2], "name"),
-        Some("overlay-name-37".to_string())
-    );
-    assert_eq!(row_i64(&rows[2], "qty"), Some(37));
+    assert_eq!(proj_str(&rows[0], 0), Some("overlay-name-25".to_string()));
+    assert_eq!(proj_i64(&rows[0], 1), Some(7));
+    assert_eq!(proj_str(&rows[1], 0), Some("overlay-name-12".to_string()));
+    assert_eq!(proj_i64(&rows[1], 1), Some(12));
+    assert_eq!(proj_str(&rows[2], 0), Some("overlay-name-37".to_string()));
+    assert_eq!(proj_i64(&rows[2], 1), Some(37));
     let rows = &response.results[&OpSlot(condition_false_h.slot())].records;
     assert_eq!(rows.len(), 2);
-    assert_eq!(row_i64(&rows[0], "qty"), Some(12));
-    assert_eq!(row_i64(&rows[1], "qty"), Some(37));
+    assert_eq!(proj_i64(&rows[0], 1), Some(12));
+    assert_eq!(proj_i64(&rows[1], 1), Some(37));
     let rows = &response.results[&OpSlot(condition_true_h.slot())].records;
     assert_eq!(rows.len(), 1);
-    assert_eq!(row_i64(&rows[0], "qty"), Some(7));
+    assert_eq!(proj_i64(&rows[0], 1), Some(7));
     let descending = &response.results[&OpSlot(descending_h.slot())].records;
     assert_eq!(descending.len(), 3);
     assert_eq!(
-        row_str(&descending[0], "name"),
+        proj_str(&descending[0], 0),
         Some("overlay-name-37".to_string())
     );
-    assert_eq!(row_i64(&descending[0], "qty"), Some(37));
+    assert_eq!(proj_i64(&descending[0], 1), Some(37));
     assert_eq!(
-        row_str(&descending[1], "name"),
+        proj_str(&descending[1], 0),
         Some("overlay-name-12".to_string())
     );
-    assert_eq!(row_i64(&descending[1], "qty"), Some(12));
+    assert_eq!(proj_i64(&descending[1], 1), Some(12));
     assert_eq!(
-        row_str(&descending[2], "name"),
+        proj_str(&descending[2], 0),
         Some("overlay-name-25".to_string())
     );
-    assert_eq!(row_i64(&descending[2], "qty"), Some(7));
+    assert_eq!(proj_i64(&descending[2], 1), Some(7));
 
     let mut aggregates = Batch::new();
     let grouped = aggregates
@@ -385,20 +371,18 @@ async fn interactive_tx_read_resolves_overlay_interned_field_names() {
     .await
     .unwrap();
     let rows = &response.results[&OpSlot(grouped.slot())].records;
-    // GROUP BY + aggregates fall back to the Name path (is_select_simple
-    // returns false), so rows stay `QueryRecord::Direct` name-keyed.
+    // GROUP BY + aggregates emit slot-keyed `Projection` rows: overlay_group
+    // slot 0, COUNT(*) slot 1, SUM(qty) slot 2, MIN(qty) slot 3, MAX(qty) slot 4.
     assert_eq!(rows.len(), 2);
     let mut aggregate_rows = rows
         .iter()
         .map(|row| {
             (
-                row.get_value_str("overlay_group").unwrap().to_owned(),
-                // Slot-derived labels: `COUNT(*)` -> `count`, `SUM(qty)` ->
-                // `sum_qty`, `MIN(qty)`/`MAX(qty)` likewise.
-                row.get_value_i64("count").unwrap(),
-                row.get_value_i64("sum_qty").unwrap(),
-                row.get_value_i64("min_qty").unwrap(),
-                row.get_value_i64("max_qty").unwrap(),
+                proj_str(row, 0).unwrap(),
+                proj_i64(row, 1).unwrap(),
+                proj_i64(row, 2).unwrap(),
+                proj_i64(row, 3).unwrap(),
+                proj_i64(row, 4).unwrap(),
             )
         })
         .collect::<Vec<_>>();
@@ -411,7 +395,10 @@ async fn interactive_tx_read_resolves_overlay_interned_field_names() {
         ]
     );
     assert_eq!(
-        response.results[&OpSlot(conditional_sum.slot())].records[0].get_value_i64("sum"),
+        proj_i64(
+            &response.results[&OpSlot(conditional_sum.slot())].records[0],
+            0
+        ),
         Some(1)
     );
 
