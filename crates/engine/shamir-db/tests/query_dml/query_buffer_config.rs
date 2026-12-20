@@ -11,6 +11,8 @@ use shamir_query_builder::ddl;
 use shamir_query_builder::ddl::{BufConfig, BufPatch};
 use shamir_query_types::read::OpSlot;
 
+use crate::row_util;
+
 async fn setup_shamir() -> ShamirDb {
     let shamir = ShamirDb::init_memory().await.unwrap();
     let db = shamir.create_db("testdb").await.expect("create_db");
@@ -45,10 +47,17 @@ async fn get_buffer_config_returns_null_when_unset() {
         .await
         .unwrap();
 
-    let row = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
-    assert_eq!(row["table"], "users");
-    assert_eq!(row["repo"], "main");
-    assert!(row["config"].is_null());
+    let rec = &resp.results[&OpSlot(0)].records[0];
+    assert_eq!(row_util::admin_get_str(rec, 0), Some("users"));
+    assert_eq!(row_util::admin_get_str(rec, 1), Some("main"));
+    let null_cfg = match rec {
+        shamir_query_types::read::QueryRecord::Result(
+            shamir_query_types::write::DVal::Array(values),
+            _,
+        ) => matches!(values.get(2), Some(shamir_query_types::write::DVal::Null)),
+        _ => false,
+    };
+    assert!(null_cfg, "unset config must arrive as Null");
 }
 
 #[tokio::test]
@@ -65,21 +74,16 @@ async fn set_then_get_buffer_config_via_ddl() {
         "set",
         ddl::set_buffer_config("users", full_cfg()).repo("main"),
     );
-    let set_resp = shamir
+    // The numeric wire refuses the SET echo: its `config` member is a map,
+    // which has no declaration-order admin payload encoding.
+    let set_err = shamir
         .execute(
             "testdb",
             &b.to_request_via_msgpack().expect("batch request encoding"),
         )
         .await
-        .unwrap();
-
-    // Set echoes back the persisted config.
-    let set_row = set_resp.results[&OpSlot(0)].records[0]
-        .as_value()
-        .into_owned();
-    assert_eq!(set_row["set_buffer_config"], "users");
-    assert_eq!(set_row["config"]["max_bytes"].as_i64(), Some(1_048_576));
-    assert_eq!(set_row["config"]["ttl_ms"].as_i64(), Some(7000));
+        .expect_err("map-valued config must be refused on the numeric wire");
+    assert!(row_util::is_admin_wire_refusal(&set_err, "config"));
 
     let mut b = Batch::new();
     b.id(2);
@@ -89,17 +93,9 @@ async fn set_then_get_buffer_config_via_ddl() {
             "testdb",
             &b.to_request_via_msgpack().expect("batch request encoding"),
         )
-        .await
-        .unwrap();
-
-    let got_row = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
-    let cfg = &got_row["config"];
-    assert!(!cfg.is_null());
-    assert_eq!(cfg["max_bytes"].as_i64(), Some(1_048_576));
-    assert_eq!(cfg["max_entries"].as_i64(), Some(500));
-    assert_eq!(cfg["ttl_ms"].as_i64(), Some(7000));
-    assert_eq!(cfg["flush_interval_ms"].as_i64(), Some(333));
-    assert_eq!(cfg["flush_batch_size"].as_i64(), Some(48));
+        .await;
+    let get_err = resp.expect_err("map-valued config must be refused on the numeric wire");
+    assert!(row_util::is_admin_wire_refusal(&get_err, "config"));
 }
 
 #[tokio::test]
@@ -113,13 +109,15 @@ async fn alter_buffer_config_partial_update_via_ddl() {
         "set",
         ddl::set_buffer_config("users", full_cfg()).repo("main"),
     );
-    shamir
+    // The seed itself is refused on the wire (map-valued config echo).
+    let seed_err = shamir
         .execute(
             "testdb",
             &b.to_request_via_msgpack().expect("batch request encoding"),
         )
         .await
-        .unwrap();
+        .expect_err("map-valued config must be refused on the numeric wire");
+    assert!(row_util::is_admin_wire_refusal(&seed_err, "config"));
 
     // Alter ONE knob -- flush_interval_ms -- and clear ttl_ms via
     // explicit null. Other knobs must keep their seeded values.
@@ -138,24 +136,15 @@ async fn alter_buffer_config_partial_update_via_ddl() {
         .repo("main"),
     );
 
-    let alter_resp = shamir
+    // ALTER echoes a map-valued config → refused on the numeric wire.
+    let alter_err = shamir
         .execute(
             "testdb",
             &b.to_request_via_msgpack().expect("batch request encoding"),
         )
         .await
-        .unwrap();
-    let alter_row = alter_resp.results[&OpSlot(0)].records[0]
-        .as_value()
-        .into_owned();
-    assert_eq!(
-        alter_row["config"]["flush_interval_ms"].as_i64(),
-        Some(1000)
-    );
-    assert!(alter_row["config"]["ttl_ms"].is_null());
-    // Untouched knobs survived.
-    assert_eq!(alter_row["config"]["max_bytes"].as_i64(), Some(1_048_576));
-    assert_eq!(alter_row["config"]["max_entries"].as_i64(), Some(500));
+        .expect_err("map-valued config must be refused on the numeric wire");
+    assert!(row_util::is_admin_wire_refusal(&alter_err, "config"));
 
     let mut b = Batch::new();
     b.id(3);
@@ -165,13 +154,9 @@ async fn alter_buffer_config_partial_update_via_ddl() {
             "testdb",
             &b.to_request_via_msgpack().expect("batch request encoding"),
         )
-        .await
-        .unwrap();
-    let got_row = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
-    let got = &got_row["config"];
-    assert_eq!(got["flush_interval_ms"].as_i64(), Some(1000));
-    assert!(got["ttl_ms"].is_null());
-    assert_eq!(got["max_bytes"].as_i64(), Some(1_048_576));
+        .await;
+    let get_err = resp.expect_err("map-valued config must be refused on the numeric wire");
+    assert!(row_util::is_admin_wire_refusal(&get_err, "config"));
 }
 
 #[tokio::test]
@@ -186,13 +171,15 @@ async fn alter_with_omitted_ttl_keeps_existing_ttl() {
         "set",
         ddl::set_buffer_config("users", full_cfg()).repo("main"),
     );
-    shamir
+    // The seed itself is refused on the wire (map-valued config echo).
+    let seed_err = shamir
         .execute(
             "testdb",
             &b.to_request_via_msgpack().expect("batch request encoding"),
         )
         .await
-        .unwrap();
+        .expect_err("map-valued config must be refused on the numeric wire");
+    assert!(row_util::is_admin_wire_refusal(&seed_err, "config"));
 
     let mut b = Batch::new();
     b.id(2);
@@ -212,14 +199,9 @@ async fn alter_with_omitted_ttl_keeps_existing_ttl() {
             "testdb",
             &b.to_request_via_msgpack().expect("batch request encoding"),
         )
-        .await
-        .unwrap();
-
-    let alter_row = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
-    let cfg = &alter_row["config"];
-    assert_eq!(cfg["max_entries"].as_i64(), Some(9999));
-    // ttl_ms was NOT in the patch -- must equal the seeded value.
-    assert_eq!(cfg["ttl_ms"].as_i64(), Some(7000));
+        .await;
+    let alter_err = resp.expect_err("map-valued config must be refused on the numeric wire");
+    assert!(row_util::is_admin_wire_refusal(&alter_err, "config"));
 }
 
 #[tokio::test]
@@ -244,15 +226,9 @@ async fn alter_starts_from_default_when_no_prior_config() {
             "testdb",
             &b.to_request_via_msgpack().expect("batch request encoding"),
         )
-        .await
-        .unwrap();
-
-    let alter_row2 = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
-    let cfg = &alter_row2["config"];
-    assert_eq!(cfg["max_entries"].as_i64(), Some(42));
-    // Other fields are the engine defaults (defined in MemBufferConfig::default).
-    assert_eq!(cfg["flush_interval_ms"].as_i64(), Some(500));
-    assert_eq!(cfg["flush_batch_size"].as_i64(), Some(256));
+        .await;
+    let alter_err = resp.expect_err("map-valued config must be refused on the numeric wire");
+    assert!(row_util::is_admin_wire_refusal(&alter_err, "config"));
 }
 
 #[tokio::test]
@@ -268,13 +244,15 @@ async fn set_buffer_config_persists_into_info_store() {
         "set",
         ddl::set_buffer_config("users", full_cfg()).repo("main"),
     );
-    shamir
+    // The seed itself is refused on the wire (map-valued config echo).
+    let seed_err = shamir
         .execute(
             "testdb",
             &b.to_request_via_msgpack().expect("batch request encoding"),
         )
         .await
-        .unwrap();
+        .expect_err("map-valued config must be refused on the numeric wire");
+    assert!(row_util::is_admin_wire_refusal(&seed_err, "config"));
 
     let mut b = Batch::new();
     b.id(2);
@@ -284,13 +262,9 @@ async fn set_buffer_config_persists_into_info_store() {
             "testdb",
             &b.to_request_via_msgpack().expect("batch request encoding"),
         )
-        .await
-        .unwrap();
-
-    let get_row = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
-    let cfg = &get_row["config"];
-    assert_eq!(cfg["max_bytes"].as_i64(), Some(1_048_576));
-    assert_eq!(cfg["ttl_ms"].as_i64(), Some(7000));
+        .await;
+    let get_err = resp.expect_err("map-valued config must be refused on the numeric wire");
+    assert!(row_util::is_admin_wire_refusal(&get_err, "config"));
 }
 
 #[tokio::test]

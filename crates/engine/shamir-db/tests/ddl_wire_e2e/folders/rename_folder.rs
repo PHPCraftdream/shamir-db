@@ -41,20 +41,14 @@ async fn rename_function_folder_basic() {
         )
         .await
         .unwrap();
-    let rec = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
+    let rec = &resp.results[&OpSlot(0)].records[0];
     assert_eq!(
-        rec["renamed_function_folder"].as_array().unwrap(),
-        &[
-            shamir_types::types::value::QueryValue::Str("a".to_string()),
-            shamir_types::types::value::QueryValue::Str("b".to_string()),
-        ]
+        crate::helpers::admin_str_list(rec, 0),
+        vec!["a".to_string(), "b".to_string()]
     );
     assert_eq!(
-        rec["to"].as_array().unwrap(),
-        &[
-            shamir_types::types::value::QueryValue::Str("a".to_string()),
-            shamir_types::types::value::QueryValue::Str("c".to_string()),
-        ]
+        crate::helpers::admin_str_list(rec, 1),
+        vec!["a".to_string(), "c".to_string()]
     );
 
     // Readback via list_function_folders(): a/c present, a/b absent, a present.

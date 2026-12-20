@@ -59,9 +59,9 @@ async fn test_list_databases() {
         .await
         .unwrap();
 
-    let rec_val = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
-    let dbs = rec_val["databases"].as_array().unwrap();
-    assert!(dbs.iter().any(|v| v == "testdb"));
+    let rec = &resp.results[&OpSlot(0)].records[0];
+    let dbs = row_util::admin_get_str_list(rec, 0).expect("databases list");
+    assert!(dbs.contains(&"testdb"));
 }
 
 #[tokio::test]
@@ -79,9 +79,9 @@ async fn test_list_repos() {
         .await
         .unwrap();
 
-    let rec_val = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
-    let repos = rec_val["repos"].as_array().unwrap();
-    assert!(repos.iter().any(|v| v == "main"));
+    let rec = &resp.results[&OpSlot(0)].records[0];
+    let repos = row_util::admin_get_str_list(rec, 0).expect("repos list");
+    assert!(repos.contains(&"main"));
 }
 
 #[tokio::test]
@@ -99,9 +99,9 @@ async fn test_list_tables() {
         .await
         .unwrap();
 
-    let rec_val = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
-    let tables = rec_val["tables"].as_array().unwrap();
-    assert!(tables.iter().any(|v| v == "users"));
+    let rec = &resp.results[&OpSlot(0)].records[0];
+    let tables = row_util::admin_get_str_list(rec, 0).expect("tables list");
+    assert!(tables.contains(&"users"));
 }
 
 // ============================================================================
@@ -143,9 +143,9 @@ async fn test_create_repo() {
         )
         .await
         .unwrap();
-    let rec_val = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
-    let repos = rec_val["repos"].as_array().unwrap();
-    assert!(repos.iter().any(|v| v == "hot_cache"));
+    let rec = &resp.results[&OpSlot(0)].records[0];
+    let repos = row_util::admin_get_str_list(rec, 0).expect("repos list");
+    assert!(repos.contains(&"hot_cache"));
 }
 
 #[tokio::test]
@@ -430,23 +430,28 @@ async fn test_list_indexes() {
         .await
         .unwrap();
 
-    let rec = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
-    let indexes = rec["indexes"].as_array().unwrap();
-    assert_eq!(indexes.len(), 2);
+    let rec = &resp.results[&OpSlot(0)].records[0];
+    let receipt = row_util::typed_list_indexes(rec).expect("ListIndexes typed reply");
+    assert_eq!(receipt.indexes.len(), 2);
 
     // Check we have both regular and unique
-    let names: Vec<&str> = indexes
-        .iter()
-        .map(|i| i["name"].as_str().unwrap())
-        .collect();
+    let names: Vec<&str> = receipt.indexes.iter().map(|i| i.name.as_str()).collect();
     assert!(names.contains(&"name_idx"));
     assert!(names.contains(&"email_idx"));
 
     // Check unique flags
-    let email_idx = indexes.iter().find(|i| i["name"] == "email_idx").unwrap();
-    assert_eq!(email_idx["unique"], true);
-    let name_idx = indexes.iter().find(|i| i["name"] == "name_idx").unwrap();
-    assert_eq!(name_idx["unique"], false);
+    let email_idx = receipt
+        .indexes
+        .iter()
+        .find(|i| i.name == "email_idx")
+        .unwrap();
+    assert!(email_idx.unique);
+    let name_idx = receipt
+        .indexes
+        .iter()
+        .find(|i| i.name == "name_idx")
+        .unwrap();
+    assert!(!name_idx.unique);
 }
 
 // ============================================================================
@@ -485,9 +490,9 @@ async fn test_create_table_then_use_it() {
         )
         .await
         .unwrap();
-    let rec = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
-    let tables = rec["tables"].as_array().unwrap();
-    assert!(tables.iter().any(|v| v == "products"));
+    let rec = &resp.results[&OpSlot(0)].records[0];
+    let tables = row_util::admin_get_str_list(rec, 0).expect("tables list");
+    assert!(tables.contains(&"products"));
 
     // Actually insert data into the new table
     let mut b = Batch::new();

@@ -8,7 +8,6 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_query_builder::ddl::Retention;
 use shamir_query_types::read::OpSlot;
-use shamir_types::types::value::QueryValue;
 
 use crate::scope_util::field_scope;
 
@@ -28,11 +27,8 @@ async fn exec(db: &ShamirDb, db_name: &str, batch: &Batch) -> shamir_db::query::
     .expect("batch should succeed")
 }
 
-fn result_map(resp: &shamir_db::query::BatchResponse, slot: u64) -> QueryValue {
-    resp.results[&OpSlot(slot)].records[0]
-        .as_value()
-        .as_ref()
-        .clone()
+fn set_retention_ok(resp: &shamir_db::query::BatchResponse, slot: u64) -> Option<bool> {
+    crate::admin_bool::admin_get_bool(&resp.results[&OpSlot(slot)].records[0], 2)
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -62,8 +58,7 @@ async fn describe_table_returns_all_sections() {
             .unwrap(),
     );
     let resp = exec(&db, "testdb", &b).await;
-    let r = result_map(&resp, 0);
-    assert_eq!(r.get("ok").and_then(|v| v.as_bool()), Some(true));
+    assert_eq!(set_retention_ok(&resp, 0), Some(true));
 
     // 3. Create a unique index on "email".
     let scope = field_scope(&db, "testdb", "main", &["email"]).await;
@@ -94,8 +89,8 @@ async fn describe_table_returns_all_sections() {
             .expect("build field rule")]),
     );
     let resp = exec(&db, "testdb", &b).await;
-    let r = result_map(&resp, 0);
-    assert_eq!(r.get("ok").and_then(|v| v.as_bool()), Some(true));
+    let r = crate::record_names::schema_mutation_receipt(&resp.results[&OpSlot(0)].records[0]);
+    assert_eq!(crate::record_names::mutation_ok(&r), Some(true));
 
     // ═══════════════════════════════════════════════════════════════
     // DESCRIBE
@@ -105,71 +100,59 @@ async fn describe_table_returns_all_sections() {
     b.id(10);
     b.describe_table("desc", ddl::describe_table("users"));
     let resp = exec(&db, "testdb", &b).await;
-    let d = result_map(&resp, 0);
+    let d = crate::record_names::describe_table_receipt(&resp.results[&OpSlot(0)].records[0]);
 
     // ── describe_table / repo ────────────────────────────────────
-    assert_eq!(
-        d.get("describe_table").and_then(|v| v.as_str()),
-        Some("users")
-    );
-    assert_eq!(d.get("repo").and_then(|v| v.as_str()), Some("main"));
+    assert_eq!(d.table, "users");
+    assert_eq!(d.repo, "main");
 
     // ── schema ───────────────────────────────────────────────────
-    let schema = d.get("schema").expect("schema section missing");
-    let rules = schema.as_array().expect("schema should be a list");
-    assert!(!rules.is_empty(), "schema should have rules");
+    assert!(!d.schema.is_empty(), "schema should have rules");
     // The first rule should have path=["email"], type="string".
-    let first = &rules[0];
-    let path = first.get("path").and_then(|v| v.as_array()).unwrap();
-    assert_eq!(path.len(), 1);
-    assert_eq!(path[0].as_str(), Some("email"));
-    assert_eq!(first.get("type").and_then(|v| v.as_str()), Some("string"));
-    assert_eq!(first.get("required").and_then(|v| v.as_bool()), Some(true));
+    let scope = field_scope(&db, "testdb", "main", &["email"]).await;
+    let email_id = scope
+        .resolver
+        .field("email")
+        .expect("fixture scope field id");
+    let first = &d.schema[0];
+    assert_eq!(first.path.segments(), &[email_id]);
+    assert_eq!(first.r#type, "string");
+    assert_eq!(first.constraints.required, Some(true));
 
     // schema_version > 0
-    assert!(
-        d.get("schema_version")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(0)
-            > 0
-    );
+    assert!(d.schema_version > 0);
 
     // ── indexes ──────────────────────────────────────────────────
-    let indexes = d
-        .get("indexes")
-        .and_then(|v| v.as_array())
-        .expect("indexes section missing");
-    assert!(!indexes.is_empty(), "should have at least one index");
+    assert!(!d.indexes.is_empty(), "should have at least one index");
     // Find the email_idx by name.
-    let has_email_idx = indexes
-        .iter()
-        .any(|i| i.get("name").and_then(|v| v.as_str()) == Some("email_idx"));
-    assert!(has_email_idx, "email_idx not found in indexes");
+    assert!(
+        d.indexes.iter().any(|i| i.name == "email_idx"),
+        "email_idx not found in indexes"
+    );
 
     // ── validators ───────────────────────────────────────────────
-    let validators = d
-        .get("validators")
-        .and_then(|v| v.as_array())
-        .expect("validators section missing");
     // The schema validator is auto-bound by set_table_schema.
     assert!(
-        !validators.is_empty(),
+        !d.validators.is_empty(),
         "expected at least 1 validator (schema), got 0"
     );
 
     // ── retention ────────────────────────────────────────────────
-    let retention = d.get("retention").expect("retention section missing");
     assert!(
-        !matches!(retention, QueryValue::Null),
-        "retention should not be null after set_retention"
+        d.retention.is_some(),
+        "retention should not be absent after set_retention"
     );
-    // keep_all (Forever) = all None, so max_count should be Null.
+    // keep_all (Forever) = all None, so max_count should be None.
+    let retention = d.retention.expect("retention section missing");
     assert!(
-        retention.get("max_count").is_some(),
-        "retention should have max_count key"
+        retention
+            .as_ref()
+            .map(|r| r.max_count.is_none())
+            .unwrap_or(true),
+        "retention should carry the max_count member"
     );
 
     // ── access meta ──────────────────────────────────────────────
-    assert!(d.get("owner").is_some(), "owner section missing");
-    assert!(d.get("mode").is_some(), "mode section missing");
+    assert!(d.owner.is_some(), "owner section missing");
+    assert!(d.mode.is_some(), "mode section missing");
 }

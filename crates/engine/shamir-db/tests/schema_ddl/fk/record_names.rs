@@ -51,3 +51,57 @@ pub fn row_field(
         other => panic!("expected a numeric Full row, got: {other:?}"),
     }
 }
+
+// ─── Typed schema / describe receipts ───────────────────────────────────
+
+use shamir_query_types::read::receipts::{
+    DescribeTableReceipt, SchemaGetReceipt, SchemaMutationReceipt, SchemaReceiptDto, TypedReplyDto,
+};
+use shamir_query_types::read::QueryRecord;
+
+/// Unwrap a typed `SchemaReceipt::Mutation` reply (set/add/remove schema
+/// rule). Panics on any other record shape so a producer regression
+/// surfaces instead of silently reading nothing.
+pub fn schema_mutation_receipt(rec: &QueryRecord) -> SchemaMutationReceipt {
+    match rec {
+        QueryRecord::TypedReply(dto) => match &**dto {
+            TypedReplyDto::SchemaReceipt(SchemaReceiptDto::Mutation { receipt, .. }) => {
+                receipt.clone()
+            }
+            other => panic!("expected a SchemaReceipt::Mutation typed reply, got: {other:?}"),
+        },
+        other => panic!("expected a typed reply record, got: {other:?}"),
+    }
+}
+
+/// `ok` member of a schema mutation receipt (double option flattened).
+pub fn mutation_ok(receipt: &SchemaMutationReceipt) -> Option<bool> {
+    receipt.ok.flatten()
+}
+
+/// `removed` member of a schema mutation receipt (double option flattened).
+pub fn mutation_removed(receipt: &SchemaMutationReceipt) -> Option<bool> {
+    receipt.removed.flatten()
+}
+
+/// Unwrap a typed `SchemaReceipt::Get` reply (`GET TABLE SCHEMA`).
+pub fn schema_get_receipt(rec: &QueryRecord) -> SchemaGetReceipt {
+    match rec {
+        QueryRecord::TypedReply(dto) => match &**dto {
+            TypedReplyDto::SchemaReceipt(SchemaReceiptDto::Get(receipt)) => receipt.clone(),
+            other => panic!("expected a SchemaReceipt::Get typed reply, got: {other:?}"),
+        },
+        other => panic!("expected a typed reply record, got: {other:?}"),
+    }
+}
+
+/// Unwrap a typed `DescribeTableReceipt` reply (`DESCRIBE TABLE`).
+pub fn describe_table_receipt(rec: &QueryRecord) -> DescribeTableReceipt {
+    match rec {
+        QueryRecord::TypedReply(dto) => match &**dto {
+            TypedReplyDto::DescribeTable(receipt) => receipt.clone(),
+            other => panic!("expected a DescribeTable typed reply, got: {other:?}"),
+        },
+        other => panic!("expected a typed reply record, got: {other:?}"),
+    }
+}

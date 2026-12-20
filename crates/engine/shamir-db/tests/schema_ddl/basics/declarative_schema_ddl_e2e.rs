@@ -65,7 +65,7 @@ async fn exec_set_schema(
     rules: Vec<ddl::FieldBuilder>,
     expected_version: Option<u64>,
     rule_fields: &[&str],
-) -> QueryValue {
+) -> crate::record_names::SchemaMutationReceipt {
     let scope = field_scope(db, db_name, "main", rule_fields).await;
     let rules: Vec<_> = rules
         .into_iter()
@@ -86,18 +86,14 @@ async fn exec_set_schema(
         )
         .await
         .expect("set_table_schema should succeed");
-    resp.results[&OpSlot(0)].records[0]
-        .as_value()
-        .as_ref()
-        .clone()
+    crate::record_names::schema_mutation_receipt(&resp.results[&OpSlot(0)].records[0])
 }
 
-/// Field accessors on a response `QueryValue::Map`.
-fn r_bool(v: &QueryValue, k: &str) -> Option<bool> {
-    v.get(k).and_then(|x| x.as_bool())
+fn r_bool(receipt: &crate::record_names::SchemaMutationReceipt) -> Option<bool> {
+    crate::record_names::mutation_ok(receipt)
 }
-fn r_int(v: &QueryValue, k: &str) -> Option<i64> {
-    v.get(k).and_then(|x| x.as_i64())
+fn r_int(receipt: &crate::record_names::SchemaMutationReceipt) -> i64 {
+    receipt.schema_version as i64
 }
 
 /// Execute an insert into `table` (default repo "main") and return Ok/Err.
@@ -162,8 +158,8 @@ async fn ddl_set_table_schema_persists_and_validates() {
     .await;
 
     // The response should include ok=true and schema_version=1.
-    assert_eq!(r_bool(&result, "ok"), Some(true));
-    assert_eq!(r_int(&result, "schema_version"), Some(1));
+    assert_eq!(r_bool(&result), Some(true));
+    assert_eq!(Some(r_int(&result)), Some(1));
 
     // Valid write — accepted.
     let ok = try_insert(
@@ -296,7 +292,7 @@ async fn ddl_expected_version_conflict() {
         &["email"],
     )
     .await;
-    assert_eq!(r_int(&r1, "schema_version"), Some(1));
+    assert_eq!(Some(r_int(&r1)), Some(1));
 
     // Stale expected_version=0 → conflict.
     let scope = field_scope(&db, "testdb", "main", &["email"]).await;
@@ -340,7 +336,7 @@ async fn ddl_expected_version_conflict() {
         &["email", "age"],
     )
     .await;
-    assert_eq!(r_int(&r2, "schema_version"), Some(2));
+    assert_eq!(Some(r_int(&r2)), Some(2));
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -392,12 +388,9 @@ async fn ddl_add_remove_get_schema() {
         )
         .await
         .unwrap();
-    let result = resp.results[&OpSlot(0)].records[0]
-        .as_value()
-        .as_ref()
-        .clone();
-    assert_eq!(r_bool(&result, "ok"), Some(true));
-    assert_eq!(r_int(&result, "schema_version"), Some(2));
+    let result = crate::record_names::schema_mutation_receipt(&resp.results[&OpSlot(0)].records[0]);
+    assert_eq!(r_bool(&result), Some(true));
+    assert_eq!(Some(r_int(&result)), Some(2));
 
     // Now age is required-ish: insert with age=-5 should fail.
     let neg_record = {
@@ -432,12 +425,9 @@ async fn ddl_add_remove_get_schema() {
         )
         .await
         .unwrap();
-    let result = resp.results[&OpSlot(0)].records[0]
-        .as_value()
-        .as_ref()
-        .clone();
-    assert_eq!(r_bool(&result, "ok"), Some(true));
-    assert_eq!(r_bool(&result, "removed"), Some(true));
+    let result = crate::record_names::schema_mutation_receipt(&resp.results[&OpSlot(0)].records[0]);
+    assert_eq!(r_bool(&result), Some(true));
+    assert_eq!(crate::record_names::mutation_removed(&result), Some(true));
 
     // Now age=-5 should pass (rule removed).
     let neg_record = {
@@ -466,20 +456,19 @@ async fn ddl_add_remove_get_schema() {
         )
         .await
         .unwrap();
-    let result = resp.results[&OpSlot(0)].records[0]
-        .as_value()
-        .as_ref()
-        .clone();
-    let schema = result.get("schema").and_then(|v| v.as_array()).unwrap();
+    let receipt = crate::record_names::schema_get_receipt(&resp.results[&OpSlot(0)].records[0]);
+    let schema = &receipt.schema;
     // Should have exactly 1 rule (email), age was removed.
-    let path_has = |r: &QueryValue, name: &str| {
-        r.get("path")
-            .and_then(|v| v.as_array())
-            .map(|a| a.iter().any(|p| p.as_str() == Some(name)))
-            .unwrap_or(false)
+    let gs_scope = field_scope(&db, "testdb", "main", &["email", "age"]).await;
+    let path_has = |name: &str| {
+        let id = gs_scope
+            .resolver
+            .field(name)
+            .expect("fixture scope field id");
+        schema.iter().any(|r| r.path.segments().contains(&id))
     };
-    let has_email = schema.iter().any(|r| path_has(r, "email"));
-    let has_age = schema.iter().any(|r| path_has(r, "age"));
+    let has_email = path_has("email");
+    let has_age = path_has("age");
     assert!(has_email, "email rule should be present");
     assert!(!has_age, "age rule should have been removed");
 }
@@ -672,8 +661,8 @@ async fn ddl_legacy_rule_projection_survives_reopen() {
             &["email", "created_by"],
         )
         .await;
-        assert_eq!(r_bool(&result, "ok"), Some(true));
-        assert_eq!(r_int(&result, "schema_version"), Some(1));
+        assert_eq!(r_bool(&result), Some(true));
+        assert_eq!(Some(r_int(&result)), Some(1));
     }
 
     // Session 2: reopen and read through the schema getter. The getter's
@@ -690,20 +679,43 @@ async fn ddl_legacy_rule_projection_survives_reopen() {
         )
         .await
         .unwrap();
-    let result = resp.results[&OpSlot(0)].records[0]
-        .as_value()
-        .as_ref()
-        .clone();
+    let receipt = crate::record_names::schema_get_receipt(&resp.results[&OpSlot(0)].records[0]);
+    assert_eq!(receipt.table, "users");
+    assert_eq!(receipt.schema_version, 1);
+    // Typed projection check against the pinned legacy fixture (name,
+    // type, constraints, keyset flag). The legacy textual fixture keeps
+    // the `default` member, which the numeric `FieldRuleDto` does not
+    // carry — that member is only observable in the legacy named form.
+    let legacy = legacy_rule_projection();
+    let legacy_rules = legacy.as_array().expect("legacy rules list");
     assert_eq!(
-        result.get("get_table_schema"),
-        Some(&QueryValue::Str("users".to_string()))
-    );
-    assert_eq!(result.get("schema_version"), Some(&QueryValue::Int(1)));
-    assert_eq!(
-        result.get("schema"),
-        Some(&legacy_rule_projection()),
+        receipt.schema.len(),
+        legacy_rules.len(),
         "rule projection drifted from the pinned legacy catalogue bytes"
     );
+    let reopen_scope = field_scope(&db, "testdb", "main", &["email", "created_by"]).await;
+    for (rule, legacy_rule) in receipt.schema.iter().zip(legacy_rules.iter()) {
+        let name = legacy_rule
+            .get("path")
+            .and_then(|v| v.as_array())
+            .and_then(|p| p.first())
+            .and_then(|p| p.as_str())
+            .expect("legacy rule path");
+        let id = reopen_scope
+            .resolver
+            .field(name)
+            .expect("fixture scope field id");
+        assert!(
+            rule.path.segments().contains(&id),
+            "rule path drifted for {name}"
+        );
+        assert_eq!(rule.r#type, "string", "rule type drifted for {name}");
+        assert!(rule.keyset_safe, "keyset_safe drifted for {name}");
+        if name == "email" {
+            assert_eq!(rule.constraints.max_len, Some(255));
+            assert_eq!(rule.constraints.required, Some(true));
+        }
+    }
 
     // The rule is still enforced after the reopen: missing required email
     // fails, a conforming record passes.

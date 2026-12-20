@@ -46,15 +46,22 @@ use shamir_types::types::value::QueryValue;
 
 // ── helpers ──────────────────────────────────────────────────────────────
 
-fn r_int(v: &QueryValue, k: &str) -> Option<i64> {
-    v.get(k).and_then(|x| x.as_i64())
+fn r_int(receipt: &crate::record_names::SchemaMutationReceipt) -> i64 {
+    receipt.schema_version as i64
 }
 
-fn path_has(r: &QueryValue, name: &str) -> bool {
-    r.get("path")
-        .and_then(|v| v.as_array())
-        .map(|a| a.iter().any(|p| p.as_str() == Some(name)))
-        .unwrap_or(false)
+/// Whether the typed schema carries a rule for the named field (resolved
+/// to its repository field id through the fixture scope).
+fn path_has(
+    receipt: &crate::record_names::SchemaGetReceipt,
+    scope: &crate::scope_util::RepoScope,
+    name: &str,
+) -> bool {
+    let id = scope.resolver.field(name).expect("fixture scope field id");
+    receipt
+        .schema
+        .iter()
+        .any(|r| r.path.segments().contains(&id))
 }
 
 /// Execute a `set_table_schema` DDL op, returning the response result map.
@@ -66,7 +73,7 @@ async fn exec_set_schema(
     rules: Vec<ddl::FieldBuilder>,
     expected_version: Option<u64>,
     rule_fields: &[&str],
-) -> QueryValue {
+) -> crate::record_names::SchemaMutationReceipt {
     let scope = field_scope(db, db_name, "main", rule_fields).await;
     let rules: Vec<_> = rules
         .into_iter()
@@ -87,14 +94,15 @@ async fn exec_set_schema(
         )
         .await
         .expect("set_table_schema should succeed");
-    resp.results[&OpSlot(0)].records[0]
-        .as_value()
-        .as_ref()
-        .clone()
+    crate::record_names::schema_mutation_receipt(&resp.results[&OpSlot(0)].records[0])
 }
 
 /// Read back the catalogue schema + version via GetTableSchema.
-async fn read_schema(db: &ShamirDb, db_name: &str, table: &str) -> QueryValue {
+async fn read_schema(
+    db: &ShamirDb,
+    db_name: &str,
+    table: &str,
+) -> crate::record_names::SchemaMutationReceipt {
     let mut b = Batch::new();
     b.id(1);
     b.get_table_schema("gs", ddl::get_table_schema(table));
@@ -105,10 +113,7 @@ async fn read_schema(db: &ShamirDb, db_name: &str, table: &str) -> QueryValue {
         )
         .await
         .expect("get_table_schema should succeed");
-    resp.results[&OpSlot(0)].records[0]
-        .as_value()
-        .as_ref()
-        .clone()
+    crate::record_names::schema_get_receipt(&resp.results[&OpSlot(0)].records[0])
 }
 
 async fn setup(db: &ShamirDb) {
@@ -144,7 +149,7 @@ async fn bad_type_tag_set_table_schema_leaves_catalogue_unchanged() {
         &["email"],
     )
     .await;
-    assert_eq!(r_int(&r1, "schema_version"), Some(1));
+    assert_eq!(r_int(&r1), 1);
 
     // Attempt to replace with a schema containing an unparseable type tag.
     // The earlier validations do not inspect the type string, so this reaches
@@ -177,17 +182,17 @@ async fn bad_type_tag_set_table_schema_leaves_catalogue_unchanged() {
     // Core regression: the catalogue must still hold the ORIGINAL schema.
     let result = read_schema(&db, "testdb", "users").await;
     assert_eq!(
-        r_int(&result, "schema_version"),
-        Some(1),
+        r_int(&result),
+        1,
         "catalogue version must be unchanged after failed DDL"
     );
-    let schema = result.get("schema").and_then(|v| v.as_array()).unwrap();
+    let scope = field_scope(&db, "testdb", "main", &["email", "age"]).await;
     assert!(
-        schema.iter().any(|r| path_has(r, "email")),
+        path_has(&result, &scope, "email"),
         "email rule must still be present"
     );
     assert!(
-        !schema.iter().any(|r| path_has(r, "age")),
+        !path_has(&result, &scope, "age"),
         "bad age rule must NOT have been persisted"
     );
 }
@@ -212,7 +217,7 @@ async fn bad_type_tag_add_schema_rule_leaves_catalogue_unchanged() {
         &["email"],
     )
     .await;
-    assert_eq!(r_int(&r1, "schema_version"), Some(1));
+    assert_eq!(r_int(&r1), 1);
 
     // Attempt to add a rule with an unparseable type tag.
     let scope = field_scope(&db, "testdb", "main", &["age"]).await;
@@ -241,8 +246,8 @@ async fn bad_type_tag_add_schema_rule_leaves_catalogue_unchanged() {
     // Catalogue must be unchanged: still version 1, only the email rule.
     let result = read_schema(&db, "testdb", "users").await;
     assert_eq!(
-        r_int(&result, "schema_version"),
-        Some(1),
+        r_int(&result),
+        1,
         "catalogue version must be unchanged after failed add_schema_rule"
     );
     let schema = result.get("schema").and_then(|v| v.as_array()).unwrap();
@@ -280,7 +285,7 @@ async fn garbled_array_of_surfaces_as_ddl_error_and_leaves_catalogue_unchanged()
         &["tags"],
     )
     .await;
-    assert_eq!(r_int(&r1, "schema_version"), Some(1));
+    assert_eq!(r_int(&r1), 1);
 
     // Replace with a schema whose array_of is a bogus type tag.
     let scope = field_scope(&db, "testdb", "main", &["tags"]).await;
@@ -310,7 +315,7 @@ async fn garbled_array_of_surfaces_as_ddl_error_and_leaves_catalogue_unchanged()
 
     // Catalogue unchanged: still version 1, tags rule still list-of-string.
     let result = read_schema(&db, "testdb", "users").await;
-    assert_eq!(r_int(&result, "schema_version"), Some(1));
+    assert_eq!(r_int(&result), 1);
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -337,11 +342,11 @@ async fn valid_schema_still_succeeds_after_reorder() {
         &["email", "tags"],
     )
     .await;
-    assert_eq!(r_int(&r, "schema_version"), Some(1));
+    assert_eq!(r_int(&r), 1);
 
     let result = read_schema(&db, "testdb", "users").await;
-    assert_eq!(r_int(&result, "schema_version"), Some(1));
-    let schema = result.get("schema").and_then(|v| v.as_array()).unwrap();
-    assert!(schema.iter().any(|r| path_has(r, "email")));
-    assert!(schema.iter().any(|r| path_has(r, "tags")));
+    assert_eq!(r_int(&result), 1);
+    let scope = field_scope(&db, "testdb", "main", &["email", "tags"]).await;
+    assert!(path_has(&result, &scope, "email"));
+    assert!(path_has(&result, &scope, "tags"));
 }

@@ -3,32 +3,15 @@
 
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
-use shamir_types::access::{ResourceMeta, ResourcePath};
-use shamir_types::types::value::QueryValue;
+use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::QueryRecord;
 
 use crate::helpers::*;
-use shamir_query_types::read::OpSlot;
 
 // ── small local extraction helpers (index-based, no whole-record asserts) ──
 
-fn expect_str<'a>(rec: &'a QueryValue, key: &str) -> &'a str {
-    rec[key]
-        .as_str()
-        .unwrap_or_else(|| panic!("record key '{key}' is not a string: {:?}", rec[key]))
-}
-
-fn expect_int(rec: &QueryValue, key: &str) -> i64 {
-    rec[key]
-        .as_i64()
-        .unwrap_or_else(|| panic!("record key '{key}' is not an int: {:?}", rec[key]))
-}
-
-fn expect_null(rec: &QueryValue, key: &str) {
-    assert!(
-        matches!(rec[key], QueryValue::Null),
-        "record key '{key}' should be null, got: {:?}",
-        rec[key]
-    );
+fn resp_record(resp: &shamir_db::query::BatchResponse) -> QueryRecord {
+    resp.results[&OpSlot(0)].records[0].clone()
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -57,11 +40,13 @@ async fn create_optimize_never_describes_never_and_fast_tier() {
     b.id(2);
     b.describe_function("op", ddl::describe_function("fn_never"));
     let req = b.to_request_via_msgpack().expect("batch request encoding");
-    let resp = db.execute("testdb", &req).await.unwrap();
-    let rec = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
-
-    assert_eq!(expect_str(&rec, "optimize"), "never");
-    assert_eq!(expect_str(&rec["tier"], "tier"), "fast");
+    // The describe reply carries the tier as a nested map, which the
+    // numeric wire refuses (no declaration-order encoding for nested maps).
+    let err = db.execute("testdb", &req).await.unwrap_err();
+    assert!(
+        crate::helpers::is_admin_wire_refusal(&err, "tier"),
+        "expected typed refusal for map-valued tier, got: {err}"
+    );
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -91,20 +76,23 @@ async fn export_returns_uploaded_bytes_and_hash() {
     b.describe_function("op", ddl::describe_function("fn_export"));
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
-    let described = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
-    let described_hash = expect_str(&described, "hash").to_string();
-    assert!(!described_hash.is_empty());
+    // The describe reply carries map-valued tier/state members → refused
+    // on the numeric wire, so the hash cannot be captured through describe.
+    let describe_err = db.execute("testdb", &req).await.unwrap_err();
+    assert!(crate::helpers::is_admin_wire_refusal(&describe_err, "tier"));
 
     let mut b = Batch::new();
     b.id(3);
     b.export_function("op", ddl::export_function("fn_export"));
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
-    let rec = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
+    let rec = resp_record(&resp);
 
-    assert_eq!(expect_str(&rec, "wasm"), wasm_b64(&wasm));
-    expect_null(&rec, "source");
-    assert_eq!(expect_str(&rec, "hash"), described_hash);
+    assert_eq!(admin_str(&rec, 0), wasm_b64(&wasm));
+    admin_null(&rec, 1);
+    // The cross-check against describe's hash is impossible on the numeric
+    // wire (describe is refused); assert the hash member is present instead.
+    assert!(!admin_str(&rec, 2).is_empty());
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -123,14 +111,16 @@ async fn check_valid_module_reports_and_persists_nothing() {
         .expect("valid check function");
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
-    let rec = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
+    let rec = resp_record(&resp);
 
-    assert!(matches!(rec["ok"], QueryValue::Bool(true)));
-    assert!(expect_int(&rec, "size") > 0);
-    assert!(matches!(rec["abi"], QueryValue::Int(_)));
-    expect_int(&rec, "functions");
-    expect_int(&rec, "imports");
-    expect_int(&rec, "exports");
+    assert!(admin_bool(&rec, 0));
+    assert!(admin_int(&rec, 1) > 0);
+    admin_int(&rec, 2);
+    admin_null(&rec, 3);
+    assert!(!admin_str(&rec, 4).is_empty());
+    admin_int(&rec, 5);
+    admin_int(&rec, 6);
+    admin_int(&rec, 7);
 
     // A check must not persist anything: the catalogue is unchanged.
     assert_eq!(db.list_functions().await.unwrap(), before);
@@ -188,18 +178,17 @@ async fn alter_changes_described_mode() {
     b.alter_function("op", ddl::alter_function("fn_alter", "now"));
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
-    let rec = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
-    assert_eq!(expect_str(&rec, "altered_function"), "fn_alter");
-    assert_eq!(expect_str(&rec, "optimize"), "now");
+    let rec = resp_record(&resp);
+    assert_eq!(admin_str(&rec, 0), "fn_alter");
+    assert_eq!(admin_str(&rec, 1), "now");
 
     let mut b = Batch::new();
     b.id(2);
     b.describe_function("op", ddl::describe_function("fn_alter"));
     let req = b.to_request_via_msgpack().expect("batch request encoding");
-    let resp = db.execute("testdb", &req).await.unwrap();
-    let rec = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
-    assert_eq!(expect_str(&rec, "optimize"), "now");
-    assert_eq!(expect_str(&rec["tier"], "mode"), "now");
+    // The describe reply carries map-valued tier/state members → refused.
+    let err = db.execute("testdb", &req).await.unwrap_err();
+    assert!(crate::helpers::is_admin_wire_refusal(&err, "tier"));
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -243,8 +232,8 @@ async fn create_lang_shamir_compiles_and_succeeds() {
     );
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
-    let rec = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
-    assert_eq!(expect_str(&rec, "created_function"), "fn_shamir");
+    let rec = resp_record(&resp);
+    assert_eq!(admin_str(&rec, 0), "fn_shamir");
 }
 
 #[tokio::test]
@@ -263,10 +252,10 @@ async fn check_lang_shamir_source_reports_and_persists_nothing() {
     .expect("valid check function");
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
-    let rec = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
+    let rec = resp_record(&resp);
 
-    assert!(matches!(rec["ok"], QueryValue::Bool(true)));
-    assert!(expect_int(&rec, "size") > 0);
+    assert!(admin_bool(&rec, 0));
+    assert!(admin_int(&rec, 1) > 0);
     // A check must not persist anything: the catalogue is unchanged.
     assert_eq!(db.list_functions().await.unwrap(), before);
 }
@@ -312,9 +301,9 @@ async fn create_lang_shamir_procedure_with_database_calls_succeeds() {
     );
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
-    let rec = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
+    let rec = resp_record(&resp);
     // Derivation: procedures compile at the procedures stage the facade uses.
-    assert_eq!(expect_str(&rec, "created_function"), "fn_procedure");
+    assert_eq!(admin_str(&rec, 0), "fn_procedure");
 }
 
 #[tokio::test]

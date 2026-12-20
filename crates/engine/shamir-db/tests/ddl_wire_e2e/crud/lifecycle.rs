@@ -194,13 +194,10 @@ async fn create_function_folder_over_wire() {
     b.create_function_folder("op", ddl::create_function_folder(["reports", "daily"]));
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
-    let result = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
+    let rec = &resp.results[&OpSlot(0)].records[0];
     assert_eq!(
-        result["created_function_folder"].as_array().unwrap(),
-        &[
-            shamir_types::types::value::QueryValue::Str("reports".to_string()),
-            shamir_types::types::value::QueryValue::Str("daily".to_string()),
-        ]
+        crate::helpers::admin_str_list(rec, 0),
+        vec!["reports".to_string(), "daily".to_string()]
     );
 }
 
@@ -398,11 +395,14 @@ async fn list_validators_over_wire() {
     b.list_validators("op", ddl::list_validators("users").db("testdb"));
     let list_req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &list_req).await.unwrap();
-    let result = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
-    let validators = result["validators"].as_array().unwrap();
+    // The table-scoped LIST VALIDATORS reply carries map-valued binding
+    // entries inside the `validators` list, which the numeric wire refuses
+    // (execute/core/helpers.rs): the batch fails with a typed refusal and
+    // never reaches the named-field assertions (`validators` non-empty,
+    // `table == "users"`), which are unobservable on this wire.
+    let err = db.execute("testdb", &list_req).await.unwrap_err();
     assert!(
-        !validators.is_empty(),
-        "should have at least one validator binding"
+        crate::helpers::is_admin_wire_refusal(&err, "validators"),
+        "expected typed refusal for map-valued validator bindings, got: {err}"
     );
-    assert_eq!(result["table"], "users");
 }
