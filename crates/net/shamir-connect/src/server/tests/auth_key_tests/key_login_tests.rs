@@ -373,7 +373,6 @@ fn verify_rejects_invalid_proofs_and_bindings() {
 
     let (mut server, hello, context, challenge, _identity, session_key, credential_key) =
         begin_case();
-    let credential_public = UserPublicKey::from_bytes(credential_key.public_bytes());
     let wrong_public = UserPublicKey::from_bytes(fixed_keypair(0x98).public_bytes());
     let (credential_proof, session_proof, _) =
         proofs_for(&hello, &context, &challenge, &credential_key, &session_key);
@@ -409,7 +408,7 @@ fn verify_rejects_invalid_proofs_and_bindings() {
         Err(Error::AuthFailed)
     ));
 
-    let (mut server, hello, context, challenge, _identity, session_key, credential_key) =
+    let (mut server, hello, context, challenge, _identity, _session_key, credential_key) =
         begin_case();
     let credential_public = UserPublicKey::from_bytes(credential_key.public_bytes());
     let other_session_key = fixed_keypair(0x77);

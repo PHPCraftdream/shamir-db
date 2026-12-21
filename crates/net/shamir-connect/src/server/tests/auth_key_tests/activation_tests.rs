@@ -39,12 +39,12 @@ fn profile() -> SessionBindingProfile {
     )
 }
 
-fn activation_binding(
-    identity: &SessionIdentity,
-    audience: &str,
-    origin: Option<&str>,
-    profile: &SessionBindingProfile,
-) -> ActivationBinding<'_> {
+fn activation_binding<'a>(
+    identity: &'a SessionIdentity,
+    audience: &'a str,
+    origin: Option<&'a str>,
+    profile: &'a SessionBindingProfile,
+) -> ActivationBinding<'a> {
     ActivationBinding {
         session_identity: identity,
         audience,

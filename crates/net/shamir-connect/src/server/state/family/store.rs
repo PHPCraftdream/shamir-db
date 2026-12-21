@@ -17,11 +17,11 @@ use super::cell::{AdmissionPermit, SessionFamilyCell, UserFamilies};
 use super::error::FamilyError;
 use super::reconnect::{
     build_reconnect_challenge_transcript, build_reconnect_proof_transcript, ReconnectChallenge,
-    ReconnectOutcome, ReconnectRequest, RECONNECT_CHALLENGE_TTL_NS,
+    ReconnectRequest, RECONNECT_CHALLENGE_TTL_NS,
 };
 use super::snapshot::{
     FamilyGenerationSnapshot, FamilyLimits, GenerationUpdate, NewFamily, OpenedFamily,
-    RotationOutcome,
+    ReconnectOutcome, RotationOutcome,
 };
 
 struct NodeReservation<'a> {
@@ -407,7 +407,8 @@ impl SessionFamilyStore {
         if now_ns > challenge.expires_at_ns {
             return Err(FamilyError::Expired);
         }
-        let (identity, cell, snapshot) = self.lookup_by_digest(&challenge.handle_digest)?;
+        let (identity, cell) = self.lookup_by_digest(&challenge.handle_digest)?;
+        let snapshot = cell.load_snapshot();
         if snapshot.handle_digest != challenge.handle_digest {
             return Err(FamilyError::StaleGeneration);
         }

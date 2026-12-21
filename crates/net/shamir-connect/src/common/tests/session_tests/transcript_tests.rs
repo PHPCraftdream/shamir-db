@@ -476,10 +476,12 @@ fn auth_key_session_vectors_pin_every_transcript_and_domain_tag() {
         let mut t = Transcript::new(SESSION_RECONNECT_CHALLENGE_V1);
         t.bytes(handle.digest().as_bytes())
             .u64(vector.fixed.reconnect_generation)
-            .bytes(&hex_array(&vector.fixed.generation_nonce_hex))
-            .bytes(&hex_array(&vector.fixed.reconnect_client_nonce_hex))
-            .bytes(&hex_array(&vector.fixed.reconnect_server_nonce_hex))
-            .bytes(&hex_array(&vector.fixed.reconnect_new_connection_nonce_hex))
+            .bytes(&hex_array::<32>(&vector.fixed.generation_nonce_hex))
+            .bytes(&hex_array::<32>(&vector.fixed.reconnect_client_nonce_hex))
+            .bytes(&hex_array::<32>(&vector.fixed.reconnect_server_nonce_hex))
+            .bytes(&hex_array::<32>(
+                &vector.fixed.reconnect_new_connection_nonce_hex,
+            ))
             .bytes(b"shamir-db")
             .optional_bytes(Some(b"https://new.example".as_slice()));
         write_binding_profile(&mut t, &reconnect_profile);

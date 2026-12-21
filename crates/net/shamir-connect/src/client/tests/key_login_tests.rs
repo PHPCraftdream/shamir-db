@@ -483,7 +483,6 @@ fn bad_signature_expiry_and_binding_mismatch_rejected() {
 
 #[test]
 fn debug_output_redacts_pin_and_connection_nonce() {
-    let identity = fixed_keypair(0x71);
     let session_key = fixed_keypair(0x72);
     let hello = hello_for(UserPublicKey::from_bytes(session_key.public_bytes()));
     let mut binding = profile();

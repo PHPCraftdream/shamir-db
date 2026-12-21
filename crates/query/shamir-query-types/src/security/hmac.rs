@@ -124,10 +124,6 @@ impl Encoder {
     fn bool(&mut self, b: bool) {
         self.bytes.push(u8::from(b));
     }
-    /// Encodes a discriminant byte.
-    fn u8(&mut self, n: u8) {
-        self.bytes.push(n);
-    }
     fn opt<T>(
         &mut self,
         v: Option<T>,

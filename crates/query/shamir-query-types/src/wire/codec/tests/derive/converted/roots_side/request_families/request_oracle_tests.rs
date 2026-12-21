@@ -481,8 +481,9 @@ fn db_request_numeric_oracle_exhaustive_all_23_variants() {
 #[test]
 fn db_request_refuses_historical_numeric_token_frames_as_invalid_identifiers() {
     for id in 13u8..=16 {
-        for bytes in [[id], [0x81, id, 0xc0]] {
-            let error = wire_decode::<DbRequest>(&bytes)
+        let frames: [&[u8]; 2] = [&[id], &[0x81, id, 0xc0]];
+        for bytes in frames {
+            let error = wire_decode::<DbRequest>(bytes)
                 .expect_err("historical token request frames must be refused");
             assert!(
                 typed_error_contract::matches(&error, Expected::InvalidIdentifier),

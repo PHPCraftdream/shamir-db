@@ -12,10 +12,9 @@ use crate::common::types::{BindingMode, TransportKind};
 use crate::server::family::error::FamilyError;
 use crate::server::family::reconnect::{
     build_reconnect_challenge_transcript, build_reconnect_proof_transcript,
-    verify_reconnect_challenge, ReconnectChallenge, ReconnectOutcome, ReconnectRequest,
-    RECONNECT_CHALLENGE_TTL_NS,
+    verify_reconnect_challenge, ReconnectChallenge, ReconnectRequest, RECONNECT_CHALLENGE_TTL_NS,
 };
-use crate::server::family::snapshot::{FamilyLimits, NewFamily};
+use crate::server::family::snapshot::{FamilyLimits, NewFamily, ReconnectOutcome};
 use crate::server::family::store::SessionFamilyStore;
 
 const NOW: u64 = 1_000_000;
@@ -92,7 +91,7 @@ fn reconnect_happy_path_ed25519_and_mac_holders() {
     let (store, handle, holder_signer, identity) = open_ed_family();
     let challenge = begin_challenge(&store, &handle, &identity, NOW);
     assert!(verify_reconnect_challenge(&challenge));
-    assert!(NOW + 1 <= challenge.expires_at_ns);
+    assert!(NOW < challenge.expires_at_ns);
 
     let proof = holder_proof_for(&challenge, &holder_signer);
     let outcome = store

@@ -269,7 +269,7 @@ fn emit_recursion_enter(env: &EmitEnv, function: &mut Function) -> Result<(), Em
 }
 
 /// Decrements the active recursive-frame count before a normal return.
-pub(super) fn emit_recursion_leave(
+fn emit_recursion_leave(
     env: &EmitEnv,
     function: &mut Function,
 ) -> Result<(), EmitError> {

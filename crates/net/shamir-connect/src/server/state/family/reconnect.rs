@@ -104,7 +104,7 @@ pub fn build_reconnect_challenge_transcript(challenge: &ReconnectChallenge) -> V
     let mut t = Transcript::new(SESSION_RECONNECT_CHALLENGE_V1);
     t.bytes(challenge.handle_digest.as_bytes())
         .u64(challenge.generation)
-        .bytes(challenge.generation_nonce.as_bytes())
+        .bytes(&challenge.generation_nonce)
         .bytes(&challenge.client_nonce)
         .bytes(&challenge.server_nonce)
         .bytes(&challenge.new_connection_nonce)

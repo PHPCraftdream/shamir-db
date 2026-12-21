@@ -520,12 +520,12 @@ fn scan_captures_explicit_ids_and_reserved_exactly() {
         ("AddAuthKey", Some(30)),
         ("RevokeAuthKey", Some(31)),
     ];
-    let got: Vec<(String, Option<u64>)> = req
+    let got: Vec<(&str, Option<u64>)> = req
         .variants
         .iter()
-        .map(|v| (v.name.clone(), v.id))
+        .map(|v| (v.name.as_str(), v.id))
         .collect();
-    assert_eq!(&got, expected);
+    assert_eq!(got.as_slice(), expected);
     let rsp = corpus().scan.get("DbResponse").expect("DbResponse scanned");
     assert_eq!(rsp.variants.len(), 28);
     assert!(

@@ -505,10 +505,11 @@ fn decode_db_request_does_not_retry_under_the_other_codec() {
 #[test]
 fn decode_db_request_refuses_historical_numeric_token_request_frames() {
     for id in 13u8..=16 {
-        for bytes in [[id], [0x81, id, 0xc0]] {
+        let frames: [&[u8]; 2] = [&[id], &[0x81, id, 0xc0]];
+        for bytes in frames {
             assert!(
                 matches!(
-                    decode_db_request(&bytes),
+                    decode_db_request(bytes),
                     Err(RequestDecodeError::NumericDecode(
                         StrictIdsError::InvalidIdentifier
                     ))
