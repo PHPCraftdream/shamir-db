@@ -6,7 +6,7 @@ use shamir_client::builder::write::{delete, insert, update};
 use shamir_client::builder::Query;
 use shamir_client::{BodyCodec, Client};
 use shamir_query_types::batch::TransactionStatus;
-use shamir_query_types::read::{OpSlot, ScopeTable};
+use shamir_query_types::read::{OpSlot, OutputSlot, QueryRecord, ScopeTable};
 use shamir_query_types::write::DVal;
 use shamir_test_diag::FlakeGuard;
 use shamir_types::types::value::QueryValue;
@@ -67,19 +67,38 @@ async fn wire_matrix_public_client_crud_and_typed_values() {
         .expect("filtered projected read succeeds");
     let records = &response.results[&OpSlot(0)].records;
     assert_eq!(records.len(), 1, "filter selects the seeded row");
-    let row = &records[0];
-    assert_eq!(row.get_value_str("sku"), Some("a5-row"));
-    assert_eq!(row.get_value_str("marker"), Some("seeded"));
-    assert_eq!(
-        row.get_value("wide"),
-        Some(&QueryValue::Str(u64::MAX.to_string())),
-        "Big values use their documented decimal-string wire representation"
+    let QueryRecord::Projection(slots, record_id) = &records[0] else {
+        panic!(
+            "filtered projected read returns a slot-keyed numeric Projection row, got {:?}",
+            records[0]
+        );
+    };
+    assert!(
+        record_id.is_some(),
+        "projection row carries its source record id"
     );
-    assert!(matches!(
-        row.get_value("payload"),
-        Some(shamir_types::types::value::QueryValue::Bin(bytes))
-            if bytes == &[0x00, 0x7f, 0xff]
-    ));
+    assert_eq!(
+        slots.get(&OutputSlot(0)),
+        Some(&DVal::String("a5-row".to_owned())),
+        "select slot 0 is the projected 'sku'"
+    );
+    assert_eq!(
+        slots.get(&OutputSlot(1)),
+        Some(&DVal::String("seeded".to_owned())),
+        "select slot 1 is the projected 'marker'"
+    );
+    assert_eq!(
+        slots.get(&OutputSlot(2)),
+        Some(&DVal::Uint(u64::MAX)),
+        "unsigned big values travel as DVal::Uint in the numeric projection"
+    );
+    assert!(
+        matches!(
+            slots.get(&OutputSlot(3)),
+            Some(DVal::Binary(bytes)) if bytes.as_slice() == [0x00, 0x7f, 0xff]
+        ),
+        "select slot 3 is the projected binary 'payload'"
+    );
     let mut big_read = Batch::new();
     big_read.id(3);
     big_read
@@ -334,15 +353,15 @@ fn scope_table(client: &Client, db: &str, repo: &str) -> ScopeTable {
 /// Read a named string field from a cursor-page row: the cursor carries the
 /// numeric id-keyed tag-22 row, resolved through the repo scope dictionary.
 fn cursor_field_str<'a>(
-    record: &'a shamir_query_types::read::QueryRecord,
+    record: &'a QueryRecord,
     dict: &dyn shamir_client::builder::dict::FieldResolver,
     field: &str,
 ) -> Option<&'a str> {
     match record {
-        shamir_query_types::read::QueryRecord::Direct(value) => {
+        QueryRecord::Direct(value) => {
             value.get(field).and_then(|v| v.as_str())
         }
-        shamir_query_types::read::QueryRecord::Full(DVal::Map(fields), _) => {
+        QueryRecord::Full(DVal::Map(fields), _) => {
             let id = shamir_client::builder::dict::FieldResolver::field(dict, field).ok()?;
             match fields.get(&id)? {
                 DVal::String(value) => Some(value.as_str()),

@@ -304,7 +304,7 @@ async fn churn_scenario(guard: FlakeGuard) {
         batch
             .try_insert(
                 "churn-write",
-                write::insert(CHURN_TABLE).row(doc! {
+                write::Insert::with_repo(CHURN_REPO, CHURN_TABLE).row(doc! {
                     "writer" => CHURN_WRITER,
                     "seq" => CHURN_SEQ,
                     "value" => CHURN_VALUE,

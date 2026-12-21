@@ -190,12 +190,12 @@ fn raw_array_elements(span: &[u8]) -> Vec<&[u8]> {
     elements
 }
 
-/// Bytes between the array marker and its element count (0 for fixarray,
-/// 1 for array16, 3 for array32).
+/// Number of length bytes between the array marker and its elements (0 for
+/// fixarray, 2 for array16, 4 for array32).
 fn header_extra(marker: &u8) -> usize {
     match *marker {
-        0xdc => 1,
-        0xdd => 3,
+        0xdc => 2,
+        0xdd => 4,
         _ => 0,
     }
 }
