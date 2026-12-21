@@ -87,9 +87,21 @@ const CLOSED_SET: [(u64, &str, WireFaultCode); 38] = [
         WireFaultCode::AsOfVisibilityTimeout,
     ),
     (34, "cursor_expired", WireFaultCode::CursorExpired),
-    (35, "cursor_limit_exceeded", WireFaultCode::CursorLimitExceeded),
-    (36, "cursor_page_too_large", WireFaultCode::CursorPageTooLarge),
-    (37, "cursor_temporal_not_supported", WireFaultCode::CursorTemporalNotSupported),
+    (
+        35,
+        "cursor_limit_exceeded",
+        WireFaultCode::CursorLimitExceeded,
+    ),
+    (
+        36,
+        "cursor_page_too_large",
+        WireFaultCode::CursorPageTooLarge,
+    ),
+    (
+        37,
+        "cursor_temporal_not_supported",
+        WireFaultCode::CursorTemporalNotSupported,
+    ),
 ];
 
 /// Production labels that are legacy aliases of a canonical code.

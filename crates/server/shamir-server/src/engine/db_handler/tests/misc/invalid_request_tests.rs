@@ -571,7 +571,11 @@ fn fault_code_maps_limit_and_timeout_labels_to_validation() {
         ("cursor_limit_exceeded", WireFaultCode::CursorLimitExceeded),
         ("cursor_page_too_large", WireFaultCode::CursorPageTooLarge),
     ] {
-        assert_eq!(fault_code(label), code, "cursor refusal {label:?} misclassified");
+        assert_eq!(
+            fault_code(label),
+            code,
+            "cursor refusal {label:?} misclassified"
+        );
         assert_eq!(code.label(), label, "label round trip of {label:?}");
     }
 }
