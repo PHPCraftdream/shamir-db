@@ -245,8 +245,11 @@ async fn multi_repo_subscribe_rejected() {
     );
     match resp {
         DbResponse::Error { fault } => {
-            let (code, _) = shamir_server::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "unsupported_operation");
+            assert_eq!(
+                fault.code.label(),
+                "unsupported_operation",
+                "multi-repo Subscribe must refuse with the canonical unsupported-operation wire label"
+            );
         }
         other => panic!("expected multi-repo Error, got {:?}", other),
     }
