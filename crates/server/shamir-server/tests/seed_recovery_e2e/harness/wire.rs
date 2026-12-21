@@ -340,7 +340,14 @@ pub async fn read_rows(client: &Client, table: &str) -> Vec<QueryValue> {
     let mut rows: Vec<QueryValue> = result
         .records
         .iter()
-        .map(|record| record.as_value().into_owned())
+        .map(|record| {
+            let QueryRecord::Direct(value) = record else {
+                panic!(
+                    "leader read must arrive as a name-keyed Direct row after client de-interning, got {record:?}"
+                );
+            };
+            value.clone()
+        })
         .collect();
     sort_rows(&mut rows);
     rows
