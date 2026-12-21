@@ -719,11 +719,11 @@ async fn run_live_cancel() {
     // Keep the requested client error contract strict. Assert after cleanup
     // so a wire error variant mismatch still allows clean server shutdown.
     assert!(
-        matches!(&reply, Err(ClientError::Db { code, .. }) if code == "invalid_request"),
+        matches!(&reply, Err(ClientError::Db { code, .. }) if code == "cancelled"),
         "expected ordinary Db error with code cancelled, got {reply:?}"
     );
     assert!(
-        matches!(&ddl_reply, Err(ClientError::Db { code, .. }) if code == "invalid_request"),
+        matches!(&ddl_reply, Err(ClientError::Db { code, .. }) if code == "cancelled"),
         "expected CreateTable error with code cancelled, got {ddl_reply:?}"
     );
 }

@@ -11,7 +11,7 @@ use crate::db_handler::{db_error_response, db_fault_label, db_fault_parts, fault
 
 /// The entire closed `WireFaultCode` namespace: numeric id, canonical label,
 /// and the code both must agree on.
-const CLOSED_SET: [(u64, &str, WireFaultCode); 34] = [
+const CLOSED_SET: [(u64, &str, WireFaultCode); 38] = [
     (0, "invalid_request", WireFaultCode::InvalidRequest),
     (1, "unknown_field_id", WireFaultCode::UnknownFieldId),
     (2, "dictionary_mismatch", WireFaultCode::DictionaryMismatch),
@@ -86,6 +86,10 @@ const CLOSED_SET: [(u64, &str, WireFaultCode); 34] = [
         "as_of_visibility_timeout",
         WireFaultCode::AsOfVisibilityTimeout,
     ),
+    (34, "cursor_expired", WireFaultCode::CursorExpired),
+    (35, "cursor_limit_exceeded", WireFaultCode::CursorLimitExceeded),
+    (36, "cursor_page_too_large", WireFaultCode::CursorPageTooLarge),
+    (37, "cursor_temporal_not_supported", WireFaultCode::CursorTemporalNotSupported),
 ];
 
 /// Production labels that are legacy aliases of a canonical code.
@@ -107,9 +111,6 @@ const ALIASES: &[(&str, WireFaultCode)] = &[
     ("limits", WireFaultCode::Validation),
     ("timeout", WireFaultCode::Validation),
     ("lock_timeout", WireFaultCode::Validation),
-    ("cursor_expired", WireFaultCode::Validation),
-    ("cursor_limit_exceeded", WireFaultCode::Validation),
-    ("cursor_page_too_large", WireFaultCode::Validation),
     ("invalid_page_size", WireFaultCode::Validation),
     ("fk_restrict", WireFaultCode::FkViolation),
     ("fk_actions", WireFaultCode::FkViolation),
@@ -143,10 +144,6 @@ const ALIASES: &[(&str, WireFaultCode)] = &[
     ),
     (
         "tx_cross_repo_not_supported",
-        WireFaultCode::UnsupportedOperation,
-    ),
-    (
-        "cursor_temporal_not_supported",
         WireFaultCode::UnsupportedOperation,
     ),
     (

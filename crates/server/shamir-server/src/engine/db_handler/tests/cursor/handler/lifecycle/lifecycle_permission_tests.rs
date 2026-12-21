@@ -293,7 +293,7 @@ async fn create_cursor_rejects_past_per_session_cap() {
     match resp {
         DbResponse::Error { fault } => {
             let (code, _) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "validation")
+            assert_eq!(code, "cursor_limit_exceeded")
         }
         other => panic!("expected cursor_limit_exceeded, got {other:?}"),
     }
@@ -365,7 +365,7 @@ async fn idle_timeout_eviction_then_fetch_returns_expired() {
     match resp {
         DbResponse::Error { fault } => {
             let (code, _) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "validation")
+            assert_eq!(code, "cursor_expired")
         }
         other => panic!("expected cursor_expired, got {other:?}"),
     }
@@ -424,7 +424,7 @@ async fn background_reaper_evicts_idle_cursor() {
     match resp {
         DbResponse::Error { fault } => {
             let (code, _) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "validation")
+            assert_eq!(code, "cursor_expired")
         }
         other => panic!("expected cursor_expired, got {other:?}"),
     }
