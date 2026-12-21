@@ -15,7 +15,6 @@
 use super::*;
 
 use crate::query::batch::tests::executor::common::default_repo_scope;
-use shamir_query_types::batch::BatchError;
 use shamir_query_types::filter::{FilterExpr, FilterExprOp};
 use shamir_query_types::read::{FieldTarget, IdPath};
 
