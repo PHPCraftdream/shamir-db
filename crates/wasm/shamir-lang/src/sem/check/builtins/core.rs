@@ -347,8 +347,13 @@ fn check_direct_db(
     let second = args.get(1).copied().unwrap_or(ExprId(u32::MAX));
     let string = primitive_type(c, "string");
     let table_ty = check_arg(c, frame, Some(string), table, depth);
-    if !c.types.is_error(table_ty) && !assignable(c, string, table_ty) {
-        report_mismatch(c, string, table_ty, table, expr_span(c, table), "argument");
+    if !c.types.is_error(table_ty) {
+        if !assignable(c, string, table_ty) {
+            report_mismatch(c, string, table_ty, table, expr_span(c, table), "argument");
+        } else {
+            let message = format!("builtin {name} requires a literal table");
+            super::literal::require_literal(c, table, message);
+        }
     }
     let second_ty = check_db_second(c, frame, second, depth);
     let second_span = expr_span(c, second);
@@ -557,8 +562,13 @@ fn check_batch_family(
         match param {
             Some(want) => {
                 let actual = check_arg(c, frame, Some(*want), arg, depth);
-                if !c.types.is_error(actual) && !assignable(c, *want, actual) {
-                    report_mismatch(c, *want, actual, arg, expr_span(c, arg), "argument");
+                if !c.types.is_error(actual) {
+                    if !assignable(c, *want, actual) {
+                        report_mismatch(c, *want, actual, arg, expr_span(c, arg), "argument");
+                    } else if let Some(label) = literal_label(bid, position) {
+                        let message = format!("builtin {name} requires a literal {label}");
+                        super::literal::require_literal(c, arg, message);
+                    }
                 }
             }
             None => {
@@ -589,6 +599,17 @@ fn check_batch_family(
     match result {
         Some(ty) => ty,
         None => response_projection_result(c, bid, call_span, expected),
+    }
+}
+
+/// Literal position label for a batch builtin argument, if that position is
+/// restricted to a direct string literal.
+fn literal_label(bid: BuiltinId, position: usize) -> Option<&'static str> {
+    match (bid, position) {
+        (BuiltinId::BatchId | BuiltinId::BatchRead | BuiltinId::BatchInsert, 1) => Some("alias"),
+        (BuiltinId::BatchRead | BuiltinId::BatchInsert, 2) => Some("table"),
+        (BuiltinId::ResponseRows | BuiltinId::ResponseInserted, 1) => Some("alias"),
+        _ => None,
     }
 }
 

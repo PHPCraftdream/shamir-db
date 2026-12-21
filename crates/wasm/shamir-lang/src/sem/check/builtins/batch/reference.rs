@@ -8,6 +8,7 @@ use super::super::super::pass::entry::{
     error_type, expr_span, primitive_type, report, Checker, PlanFact, PlanOperation,
 };
 use super::super::super::pass::statement::FunctionFrame;
+use super::super::literal::literal_string;
 
 #[derive(Clone, Debug)]
 pub(in crate::sem::check) struct QueryRefFact {
@@ -187,7 +188,7 @@ pub(in crate::sem::check) fn check_query_ref_field(
     let Some(alias) = literal_string(c, alias_arg) else {
         report(
             c,
-            "T009",
+            "T012",
             "query_ref_field producer alias must be a string literal".to_string(),
             expr_span(c, alias_arg),
         );
@@ -402,12 +403,7 @@ pub(in crate::sem::check) fn check_reference_sink(
         .and_then(|id| literal_string(c, *id))
         .map(|alias| normalize_alias(&alias));
     if sink_alias.is_none() {
-        report(
-            c,
-            "T010",
-            "reference sink alias must be a literal not already in the base batch".to_string(),
-            expr_span(c, call_id),
-        );
+        // The batch argument check reports the literal alias rule as `T012`.
         valid = false;
     }
     if let Some(alias) = sink_alias {
@@ -515,14 +511,6 @@ fn reference_kind(c: &Checker, ty: TypeId) -> Option<ReferenceKind> {
         Some(TypeData::F64) => Some(ReferenceKind::F64),
         Some(TypeData::I32) => Some(ReferenceKind::I32),
         Some(TypeData::I64) => Some(ReferenceKind::I64),
-        _ => None,
-    }
-}
-
-fn literal_string(c: &Checker, id: ExprId) -> Option<String> {
-    match c.module.expression(id).map(|node| node.kind.clone()) {
-        Some(ExprKind::Group(inner)) => literal_string(c, inner),
-        Some(ExprKind::String(value)) => Some(value),
         _ => None,
     }
 }

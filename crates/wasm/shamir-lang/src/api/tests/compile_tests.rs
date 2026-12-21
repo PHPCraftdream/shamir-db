@@ -658,8 +658,29 @@ fn mutation_alias_and_table_must_be_literals_for_both_operations() {
     let update_table = "@entry procedure p(table: string) -> i64 { batch_update(batch(), \"u\", table, { id: 1 }, { name: \"x\" }); return 0; }";
     let delete_table = "@entry procedure p(table: string) -> i64 { batch_delete(batch(), \"d\", table, { id: 1 }); return 0; }";
     for source in [update_alias, delete_alias, update_table, delete_table] {
-        assert_procedure_diagnostic_codes(source, &["T001"]);
+        assert_procedure_diagnostic_codes(source, &["T012"]);
     }
+}
+
+#[test]
+fn parenthesized_identifiers_compile() {
+    let source = r#"
+@entry procedure p(key: i64) -> i64 {
+  const user: { id: i64 }? = db_get(("users"), key);
+  const rows: [{ id: i64 }] = db_query(("users"), null);
+  const stored: { id: i64 } = db_insert(("users"), { id: key });
+  const b0 = batch_id(batch(), ("r"));
+  const b1 = batch_read(b0, ("a"), ("users"), null);
+  const b2 = batch_insert(b1, ("i"), ("users"), { id: key });
+  const b3 = batch_update(b2, ("u"), ("users"), { id: key }, { name: "x" });
+  const b4 = batch_delete(b3, ("d"), ("users"), { id: key });
+  const response = db_execute(request(b4));
+  const inserted: [{ id: i64 }]? = response_inserted(response, ("i"));
+  const affected: i64? = response_affected(response, ("u"));
+  return 0;
+}
+"#;
+    compile(source, &procedure_options()).expect("parenthesized identifiers compile");
 }
 
 #[test]
