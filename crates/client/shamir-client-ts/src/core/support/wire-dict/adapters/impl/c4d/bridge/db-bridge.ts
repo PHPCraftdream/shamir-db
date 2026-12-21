@@ -59,6 +59,7 @@ import {
   type TypeLowerer,
 } from './lower-schema.js';
 import { FILTER_HANDLERS } from './lower-filter.js';
+import { FIELD_PATH_HANDLERS } from '../field-path.js';
 import { VALUE_HANDLERS } from './lower-value.js';
 import { BATCH_HANDLERS, assignBodySlots, baseAlias, type BodySlots } from './lower-batch.js';
 import { projectDbReply } from './project-result.js';
@@ -70,6 +71,7 @@ export { BATCH_OP_DISCRIMINATOR_KEYS } from './lower-batch.js';
 export const BRIDGE_HANDLERS: Readonly<Record<string, TypeLowerer>> = Object.freeze({
   ...VALUE_HANDLERS,
   ...FILTER_HANDLERS,
+  ...FIELD_PATH_HANDLERS,
   ...BATCH_HANDLERS,
 });
 

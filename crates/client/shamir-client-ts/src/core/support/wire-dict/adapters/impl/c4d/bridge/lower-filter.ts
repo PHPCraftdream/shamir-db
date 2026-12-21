@@ -27,6 +27,7 @@ import { WireStrictError } from '../../../../primitives/errors.js';
 import { BridgeUnsupportedError } from './lower-schema.js';
 import { baseAlias } from './lower-batch.js';
 import { isPlainRecord, type BridgeContext, type LowerFn, type TypeLowerer } from './lower-schema.js';
+import { lowerFieldTargetValue } from '../field-path.js';
 
 /** The `$`-sentinel keys of an untagged `FilterValue` object. */
 const SENTINELS = ['$ref', '$query', '$fn', '$expr', '$cond', '$param'] as const;
@@ -35,15 +36,6 @@ type Sentinel = (typeof SENTINELS)[number];
 
 function shapeError(message: string): never {
   throw new WireStrictError('invalid-shape', `FilterValue: ${message}`);
-}
-
-/** The `FieldPath` wire form: a path array, a bare string accepted. */
-function fieldPath(raw: unknown, label: string): string[] {
-  if (typeof raw === 'string') return [raw];
-  if (!Array.isArray(raw) || raw.some((item) => typeof item !== 'string')) {
-    shapeError(`${label} requires a field path array of strings`);
-  }
-  return raw as string[];
 }
 
 /** One untagged `FilterValue`: the scalar/array or a single sentinel object. */
@@ -75,7 +67,7 @@ function lowerFilterValue(raw: unknown, ctx: BridgeContext, lower: LowerFn): unk
   const body = raw[sentinel];
   switch (sentinel) {
     case '$ref':
-      return { variant: 'FieldRef', path: fieldPath(body, '$ref') };
+      return { variant: 'FieldRef', path: lowerFieldTargetValue(body, ctx, 'FilterValue.$ref', 'named') };
     case '$query': {
       if (typeof body !== 'string') shapeError('$query requires the alias string');
       const alias = baseAlias(body);
@@ -212,7 +204,7 @@ export const FILTER_VARIANTS: readonly string[] = Object.freeze(Object.keys(FILT
 function lowerMember(kind: MemberKind, raw: unknown, ctx: BridgeContext, lower: LowerFn): unknown {
   switch (kind) {
     case 'field':
-      return fieldPath(raw, 'Filter.field');
+      return lowerFieldTargetValue(raw, ctx, 'Filter.field', 'filter');
     case 'value':
     case 'from':
     case 'to':

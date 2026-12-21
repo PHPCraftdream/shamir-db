@@ -33,6 +33,7 @@ import { OperandExt } from '../../c4j/query-value.js';
 import { sliceCodec } from '../../../slice-codec.js';
 import { isPlainRecord, type BridgeContext, type LowerFn, type TypeLowerer } from './lower-schema.js';
 import { DictionaryFieldError } from '../../../../../dictionary/dictionary-cache.js';
+import { activeDictionary, resolveFieldNames } from '../field-path.js';
 
 const I64_MAX = 0x7fff_ffff_ffff_ffffn;
 const I64_MIN = -0x8000_0000_0000_0000n;
@@ -120,7 +121,7 @@ function lowerOperandMap(
   if (executable.length !== 1) {
     shapeError(`a reserved operand map must carry exactly one of ${EXECUTABLE_KEYS.join(', ')} (got ${executable.length})`);
   }
-  const operand = lower('FilterValue', raw, {});
+  const operand = lower('FilterValue', raw, ctx);
   validWriteOperand(operand, false, label);
   return new OperandExt(encodeOperand(operand as Record<string, unknown>));
 }
@@ -141,7 +142,7 @@ function lowerEntries(raw: Record<string, unknown>, ctx: BridgeContext, lower: L
  * `field_key`), so the spellings lower through the delivered dictionary
  * exactly like the INSERT row lane (FK1-D SS4) — a missing spelling fails
  * closed with a `DictionaryFieldError` naming it, before any byte is
- * written. Without a delivered scope (the harness `numericRequestForm`
+ * written. Without an active dictionary scope (the harness `numericRequestForm`
  * lowering, which carries no context) the string-keyed data form is kept
  * and the ENCODER refuses it at the write slot (`writeWriteDVal`) —
  * nothing is sent, the same fail-closed boundary the filter lane pins.
@@ -151,13 +152,20 @@ function lowerWriteSlotEntries(
   ctx: BridgeContext,
   lower: LowerFn,
 ): unknown {
-  const dictionary = ctx.dictionary;
-  if (dictionary === undefined) return lowerEntries(raw, ctx, lower);
+  const dictionary = activeDictionary(ctx);
+  if (dictionary === undefined) {
+    if (ctx.dictionary !== undefined || (ctx.dictionaries !== undefined && ctx.dictionaries.size > 0)) {
+      throw new DictionaryFieldError(Object.keys(raw)[0] ?? '');
+    }
+    return lowerEntries(raw, ctx, lower);
+  }
+  const names = Object.keys(raw);
+  const ids = resolveFieldNames(dictionary, names);
   const entries: { key: bigint; value: unknown }[] = [];
-  for (const [key, value] of Object.entries(raw)) {
-    const id = dictionary.field(key);
-    if (id === undefined) throw new DictionaryFieldError(key);
-    entries.push({ key: id, value: value === undefined ? null : lowerQueryValue(value, ctx, lower) });
+  for (let index = 0; index < names.length; index += 1) {
+    const key = names[index] as string;
+    const value = raw[key];
+    entries.push({ key: ids[index] as bigint, value: value === undefined ? null : lowerQueryValue(value, ctx, lower) });
   }
   return { entries };
 }

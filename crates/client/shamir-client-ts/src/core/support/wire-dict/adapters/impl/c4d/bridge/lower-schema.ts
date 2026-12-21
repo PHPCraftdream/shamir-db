@@ -84,6 +84,8 @@ export interface BridgeContext {
   readonly nestedBatch?: true;
   readonly dictionaries?: ReadonlyMap<string, BridgeDictionary>;
   readonly dictionary?: BridgeDictionary;
+  /** The repository of the operation being lowered; field paths resolve through its dictionary scope. */
+  readonly repository?: string;
 }
 
 /** Lower one value of the named slice type. */
