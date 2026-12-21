@@ -748,6 +748,7 @@ async fn metrics_handler(State(s): State<AppState>) -> Response {
             }
             record_functions_metrics();
             record_replication_metrics();
+            export::record_process_budget_metrics();
             // ONE snapshot per scrape for the whole backup family: the
             // counters/active/bytes go through the shared recorder, while the
             // four LAST-VALUE gauges are rendered from this same snapshot

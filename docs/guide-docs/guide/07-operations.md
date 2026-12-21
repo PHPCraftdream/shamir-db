@@ -927,6 +927,12 @@ curl http://127.0.0.1:9090/info       # → msgpack: uptime, bound_addrs, ready
 | `shamir_index_rebuild_seconds_sum{db,repo,kind}` | gauge | `db,repo,kind=regular|sorted|fts` | Сумма времени rebuild, секунды | пропорционально count | Проверить среднее и размер данных |
 | `shamir_interner_names{db,repo}` | gauge | `db,repo` | Число интернированных имён полей | рост с новыми именами | Проверить бесконтрольную генерацию схемы |
 | `shamir_interner_high_water{db,repo}` | gauge | `db,repo` | Персистентный high-water интернера | монотонен | Сопоставить с числом полей |
+| `shamir_interner_process_names` | gauge | нет | Принятые имена полей по всему процессу | рост с новыми именами | Сопоставить с суммой `shamir_interner_names` |
+| `shamir_interner_process_logical_bytes` | gauge | нет | Принятые логические UTF-8 байты имён по процессу | пропорционален числу имён | Сравнить с лимитом `_max_bytes` |
+| `shamir_interner_process_resident_bytes` | gauge | нет | Оценка резидентных байтов принятых имён (только телеметрия, не лимит) | порядка logical bytes | Не алертить как лимит; смотреть `_max_bytes` |
+| `shamir_interner_process_max_names` | gauge | нет | Настроенный процессный лимит на число имён | константа конфигурации | При приближении `_names` к лимиту расширять квоту |
+| `shamir_interner_process_max_bytes` | gauge | нет | Настроенный процессный лимит на логические байты имён | константа конфигурации | При приближении `_logical_bytes` к лимиту расширять квоту |
+| `shamir_interner_process_rejected_total` | counter | нет | Отказы добавления имён по процессному бюджету | 0 | Рост — исчерпание словаря; проверить `_max_*` и генерацию имён |
 | `shamir_export_tables_truncated{db,repo}` | gauge | `db,repo`, значение 0/1 | Усечение метрик по лимиту cardinality | 0 | При 1 использовать агрегат `(other)` |
 | `shamir_export_tables_known{db,repo}` | gauge | `db,repo` | Известные открытые таблицы | соответствует открытым таблицам | Сверить с truncated и open registry |
 
@@ -1059,6 +1065,16 @@ intent для алерта — неограниченный рост без но
 `shamir_export_tables_known{db,repo}` — gauge общего числа открытых таблиц,
 известных репозиторию; вместе с `_truncated` показывает, сколько осталось за
 лимитом (`_known`, не `_total` — суффикс `_total` зарезервирован за counter'ами).
+
+Семейство `shamir_interner_process_*` — немаркированные процессные gauge,
+читаемые при каждом scrape атомарно из `process_interner_budget().usage()`
+(без меток репозиториев и написаний полей). `_names` и `_logical_bytes` —
+принятые имена и их логические UTF-8 байты; `_resident_bytes` — оценка
+резидентных байтов (две копии плюс 128 Б на запись), только телеметрия, не
+лимит; `_max_names` и `_max_bytes` — настроенные процессные лимиты.
+`shamir_interner_process_rejected_total` — монотонный counter отказов
+добавления по бюджету. Значения публикуются абсолютно: каждый scrape читает
+текущее состояние и выставляет его напрямую (для counter'а — absolute).
 
 Версии, ожидающие GC, уже экспортируются как `shamir_gate_pending_versions` —
 отдельная серия `shamir_gc_pending_versions` не создаётся.
