@@ -180,13 +180,13 @@ describe('ShamirClient rid-demux (unit)', () => {
     await Promise.resolve();
 
     // Deliver rid=2 with payload A and rid=1 with payload B.
-    socket.pushFrame(serverSuccessFrame(2, { kind: 'api_token_revoked' }));
+    socket.pushFrame(serverSuccessFrame(2, { kind: 'shape_stats_reset' }));
     socket.pushFrame(serverSuccessFrame(1, { kind: 'change_password_ok' }));
 
     const [r1, r2] = await Promise.all([p1, p2]);
     // r1 came from rid=1 → payload B (sent last but destined for p1)
     expect((r1 as { kind: string }).kind).toBe('change_password_ok');
-    expect((r2 as { kind: string }).kind).toBe('api_token_revoked');
+    expect((r2 as { kind: string }).kind).toBe('shape_stats_reset');
   });
 
   /**

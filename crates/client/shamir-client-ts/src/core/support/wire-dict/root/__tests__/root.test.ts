@@ -95,6 +95,21 @@ const rootVectors = vectors.filter((vector) => vector.family === 'root');
 const rootAccepts = rootVectors.filter((vector) => vector.kind === 'accept');
 const rootRejects = rootVectors.filter((vector) => vector.kind === 'reject');
 
+// The wire-dictionary snapshot (same relative depth one step above the
+// numeric-vectors URL) for snapshot-derived unit variant counts.
+interface SnapshotType {
+  readonly variants?: readonly { readonly shape: string }[];
+}
+const snapshot = JSON.parse(readFileSync(new URL('../../../../../../../../../docs/guide-docs/client-server-protocol-spec/wire-dictionary.json', import.meta.url), 'utf8')) as { readonly types: Record<string, SnapshotType> };
+
+function snapshotUnitCount(root: string): number {
+  const variants = snapshot.types[root]?.variants;
+  if (variants === undefined) {
+    throw new Error(`snapshot root "${root}" has no variants`);
+  }
+  return variants.filter((variant) => variant.shape === 'unit').length;
+}
+
 const UNIT_COUNTS: Readonly<Record<string, number>> = {
   DbRequest: Object.values(REQUEST_TABLE).filter((entry) => entry.unit).length,
   DbResponse: Object.values(RESPONSE_TABLE).filter((entry) => entry.unit).length,
@@ -137,22 +152,10 @@ describe('root codec slice: accept vectors', () => {
       }
     }
     expect(failures).toEqual([]);
-    // 49 root accepts (base): the 43 of round C3 (including the tx_begin
-    // omitted-isolation canonical frame of task #242 continuation 2) plus the
-    // four round C4a frames (wait_for_visibility, tx_commit with None,
-    // tx_commit with Some, visibility_observed) and the two round C4c-2
-    // adapter-riding frames (get_record, tx_committed) and the round C4d
-    // `repl` frame over the `ReplRequest` ext enum. Round C4f adds 5
-    // DbResponse root accepts
-    // (activity_page ×2, ddl_op_status ×2, status): 49 + 5 C4f = 54. The
-    // C4k remainder adds the three cursor roots (create_cursor,
-    // cursor_page, record — each pinned by `cursor_roots_tests.rs`):
-    // 54 + 3 = 57, and round C4m admits the `execute` root (the
-    // `dbrequest-execute-frame-a` golden over the BatchRequest adapter):
-    // 57 + 1 = 58. The fixture's record-root row now carries the CURRENT
-    // wire-mode envelope and round-trips with the rest; the retired
-    // bare-row bytes are refusal-pinned below.
-    expect(tested).toBe(58);
+    // Derived: EVERY root accept vector was tested (the exhaustive test
+    // below already proves none lies outside the slice), so the tested
+    // count equals the full accept inventory of the fixture.
+    expect(tested).toBe(rootAccepts.length);
   });
 
   it('the retired bare-row record accept is refused with the decode class (numeric rows only)', () => {
@@ -202,7 +205,14 @@ describe('root codec slice: accept vectors', () => {
       }
     }
     expect(failures).toEqual([]);
-    expect(tested).toBe(6);
+    // Derived: the exact number of NON-NIL unit root accept vectors in the
+    // fixture, recomputed from rootAccepts and the generated tables.
+    const unitAccepts = rootAccepts.filter(
+      (vector) =>
+        vector.nilForm !== true &&
+        (vector.type === 'DbRequest' ? REQUEST_TABLE : RESPONSE_TABLE)[vector.variant as string]?.unit === true,
+    ).length;
+    expect(tested).toBe(unitAccepts);
   });
 
   it('every known payload variant is supported; encode fails closed on missing members and unknown names', () => {
@@ -333,7 +343,7 @@ describe('root codec slice: exhaustive unit variants', () => {
   it('every unit variant encodes the bare table id and decodes back, per root', () => {
     for (const [type, table] of Object.entries({ DbRequest: REQUEST_TABLE, DbResponse: RESPONSE_TABLE })) {
       const units = Object.entries(table).filter(([, entry]) => entry.unit);
-      expect(units.length).toBe(type === 'DbRequest' ? 2 : 4);
+      expect(units.length).toBe(snapshotUnitCount(type));
       for (const [wire, entry] of units) {
         const bytes = encodeOf(type)({ [type === 'DbRequest' ? 'op' : 'kind']: wire });
         expect(hexOf(bytes)).toBe(hexOf(new Uint8Array([entry.id])));
@@ -344,9 +354,34 @@ describe('root codec slice: exhaustive unit variants', () => {
     }
   });
 
-  it('the unit variant counts match the generated tables', () => {
-    expect(UNIT_COUNTS.DbRequest).toBe(2);
-    expect(UNIT_COUNTS.DbResponse).toBe(4);
+  it('the unit variant counts match the snapshot-derived variant shapes per root', () => {
+    expect(UNIT_COUNTS.DbRequest).toBe(snapshotUnitCount('DbRequest'));
+    expect(UNIT_COUNTS.DbResponse).toBe(snapshotUnitCount('DbResponse'));
+  });
+
+  it('the four key-admin request and response root variants pin their manifest ids and round-trip', () => {
+    const authKeyView = { kid: 'k-1', algorithm: 'ed25519', public_key: new Uint8Array([1, 2, 3]), fingerprint: 'fp', label: 'lab', created_at_ns: 1000, revoked_at_ns: null, credential_version: 4 };
+    const requests: readonly { wire: string; id: number; value: Record<string, unknown> }[] = [
+      { wire: 'list_auth_keys', id: 28, value: { op: 'list_auth_keys', for_user: 'alice' } },
+      { wire: 'begin_auth_key_enrollment', id: 29, value: { op: 'begin_auth_key_enrollment', for_user: null, algorithm: 'ed25519', public_key: new Uint8Array([1, 2, 3]), label: 'lab' } },
+      { wire: 'add_auth_key', id: 30, value: { op: 'add_auth_key', for_user: 'bob', challenge_id: 'ch-1', public_key: new Uint8Array([4, 5]), signature: new Uint8Array([6, 7, 8]) } },
+      { wire: 'revoke_auth_key', id: 31, value: { op: 'revoke_auth_key', for_user: null, kid: 'k-1' } },
+    ];
+    const responses: readonly { wire: string; id: number; value: Record<string, unknown> }[] = [
+      { wire: 'auth_keys_listed', id: 28, value: { kind: 'auth_keys_listed', keys: [authKeyView] } },
+      { wire: 'auth_key_enrollment_challenge', id: 29, value: { kind: 'auth_key_enrollment_challenge', challenge_id: 'ch-1', nonce: new Uint8Array([7, 8, 9]), expires_at_ns: 5000 } },
+      { wire: 'auth_key_added', id: 30, value: { kind: 'auth_key_added', key: { ...authKeyView, revoked_at_ns: 42 } } },
+      { wire: 'auth_key_revoked', id: 31, value: { kind: 'auth_key_revoked', kid: 'k-1' } },
+    ];
+    for (const sample of [...requests, ...responses]) {
+      const type = 'op' in sample.value ? 'DbRequest' : 'DbResponse';
+      const bytes = encodeOf(type)(sample.value);
+      expect(bytes[0]).toBe(0x81);
+      expect(bytes[1]).toBe(sample.id);
+      const decoded = decodeOf(type)(bytes);
+      expect(JSON.stringify(decoded)).toBe(JSON.stringify(sample.value));
+      expect(hexOf(encodeOf(type)(decoded))).toBe(hexOf(bytes));
+    }
   });
 });
 

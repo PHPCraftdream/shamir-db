@@ -105,17 +105,17 @@ describe('hostile: byte substitutions 00/ff/7f/80 at every offset', () => {
     // numeric-fkts20 appends the 7 CreateIndexOp accepts and the wire-fault
     // rows follow, recomputed from the shared Rust JSON).
     // The integration head merges the qtm5 vector rewrite, the mapack
-    // reply-id 16/27 rows and the batch-request-minimal row: 968 vectors
-    // (545 accept / 423 reject), recomputed from the shared Rust JSON.
+    // reply-id 16/27 rows and the batch-request-minimal row: 964 vectors
+    // (530 accept / 434 reject), recomputed from the shared Rust JSON.
     expect(
       corpusSize,
-      `corpus size mismatch: expected 968 vectors, got ${corpusSize}; ` +
+      `corpus size mismatch: expected 964 vectors, got ${corpusSize}; ` +
         `${diagnostic(meta, input)}`,
-    ).toBe(968);
+    ).toBe(964);
     expect(
       accepts.length,
-      `accept seed count mismatch: expected 545, got ${accepts.length}; ` +
+      `accept seed count mismatch: expected 530, got ${accepts.length}; ` +
         `${diagnostic(meta, input)}`,
-    ).toBe(545);
+    ).toBe(530);
   });
 });

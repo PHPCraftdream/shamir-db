@@ -134,9 +134,9 @@ async function clientWithValidPeer(
   return { client, socket };
 }
 
-/** Producer seed: `api_token_revoked` is numeric DbResponse root 9. */
+/** Producer seed: `shape_stats_reset` is numeric DbResponse root 13. */
 function responseSeed(): Uint8Array {
-  return numericResponseEnvelope(1, encodeDbResponse({ kind: 'api_token_revoked' }));
+  return numericResponseEnvelope(1, encodeDbResponse({ kind: 'shape_stats_reset' }));
 }
 
 /**
@@ -178,7 +178,7 @@ function assertCallerRecord(
 
 /**
  * The caller-level oracle with TWO DISTINCT producer-made replies: the clean
- * seed (`rid=1,res=api_token_revoked`) and a distinguishable valid fallback
+ * seed (`rid=1,res=shape_stats_reset`) and a distinguishable valid fallback
  * (`rid=1,res=change_password_ok`). During byte mutations the
  * mutated frame is delivered and then the fallback: a returned value equal
  * to the mutant's own nested `res` (and differing from BOTH the fallback and
@@ -252,7 +252,7 @@ describe('client readLoop dispatch under hostile peer frames', () => {
     socket.pushFrame(seed);
     // Caller-level oracle: the caller sees the DECODED NESTED `res`, never
     // the whole `{rid, res}` envelope — and it is the SEED that routed: the
-    // exact api_token_revoked value, with no extra property, and the fallback frame
+    // exact shape_stats_reset value, with no extra property, and the fallback frame
     // was never even delivered.
     await expect(pending).resolves.toEqual(seedRes);
     const routed = (await pending) as Record<string, unknown>;
@@ -267,11 +267,11 @@ describe('client readLoop dispatch under hostile peer frames', () => {
     const fallbackRes = assertCallerRecord('fallback', fallbackBytes, decodeDbReply(nestedRes(fallbackBytes)));
     expect(sameValue(seedRes, fallbackRes)).toBe(false);
     const mutants = byteMutants(seedBytes);
-    // Source trace: DB_RESPONSE_IDS maps api_token_revoked to unit root 9;
-    // its nested `res` is the final byte 09. Stamping that byte 00 produces
+    // Source trace: DB_RESPONSE_IDS maps shape_stats_reset to unit root 13;
+    // its nested `res` is the final byte 0d. Stamping that byte 00 produces
     // the valid, distinct Pong root 0, so at least this mutation must route.
     const seedResBytes = nestedRes(seedBytes);
-    expect(seedResBytes[seedResBytes.length - 1]).toBe(0x09);
+    expect(seedResBytes[seedResBytes.length - 1]).toBe(0x0d);
     const pongMutation = mutants.find((m) => m.offset === seedBytes.length - 1 && m.byte === 0x00);
     expect(pongMutation).toBeDefined();
     expect(nestedRes(pongMutation!.bytes)).toEqual(Uint8Array.of(0x00));
@@ -446,7 +446,7 @@ describe('client readLoop dispatch under hostile peer frames', () => {
   it('control: unknown numeric response rid leaves the ping pending for rid 1', async () => {
     const { client, socket } = await clientWithValidPeer();
     const pending = client.ping();
-    socket.pushFrame(numericResponseEnvelope(99, encodeDbResponse({ kind: 'api_token_revoked' })));
+    socket.pushFrame(numericResponseEnvelope(99, encodeDbResponse({ kind: 'shape_stats_reset' })));
     socket.pushFrame(numericResponseEnvelope(1, encodeDbResponse({ kind: 'pong' })));
     // Unknown rid carries a different valid body; only the matching-rid Pong
     // is the public result, proving the unknown response was ignored.
