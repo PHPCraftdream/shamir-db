@@ -143,8 +143,16 @@ fn every_code_round_trips_number_label_and_serde() {
             WireFaultCode::AsOfVisibilityTimeout,
         ),
         (34, "cursor_expired", WireFaultCode::CursorExpired),
-        (35, "cursor_limit_exceeded", WireFaultCode::CursorLimitExceeded),
-        (36, "cursor_page_too_large", WireFaultCode::CursorPageTooLarge),
+        (
+            35,
+            "cursor_limit_exceeded",
+            WireFaultCode::CursorLimitExceeded,
+        ),
+        (
+            36,
+            "cursor_page_too_large",
+            WireFaultCode::CursorPageTooLarge,
+        ),
         (
             37,
             "cursor_temporal_not_supported",

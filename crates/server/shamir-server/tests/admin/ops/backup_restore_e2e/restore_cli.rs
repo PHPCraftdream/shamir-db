@@ -144,7 +144,13 @@ async fn login_capture_ticket(
         !ok_wire.resumption_ticket.is_empty(),
         "server must issue a resumption ticket on full auth"
     );
-    (r, w, session_id, ok_wire.resumption_ticket, ok_wire.dictionaries)
+    (
+        r,
+        w,
+        session_id,
+        ok_wire.resumption_ticket,
+        ok_wire.dictionaries,
+    )
 }
 
 /// Attempt to resume a session with `ticket` on a fresh connection. Returns

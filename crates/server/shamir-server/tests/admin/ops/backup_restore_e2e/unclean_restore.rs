@@ -24,8 +24,14 @@ fn backup_unclean_server_restore_certifies_before_serving_pull() {
             let handle = launch(PathBuf::from(path), 0, PASSWORD).await;
             let (mut r, mut w, sid, dicts) =
                 login(handle.first_tls_exporter_addr().unwrap(), PASSWORD).await;
-            let res = roundtrip(&create_table_req("unclean_backup_items"), sid, 1, &mut w, &mut r)
-                .await;
+            let res = roundtrip(
+                &create_table_req("unclean_backup_items"),
+                sid,
+                1,
+                &mut w,
+                &mut r,
+            )
+            .await;
             let DbResponse::Batch { response } = res else {
                 panic!("fixture create_table failed: {res:?}");
             };

@@ -193,7 +193,9 @@ fn projected_int(row: &QueryRecord, field: &str) -> i64 {
         // read_asof_seek.rs / read_index_scan.rs `RowContract::LocalDirect`).
         QueryRecord::Inserted(rec) => match rec.fields.get(field) {
             Some(QueryValue::Int(value)) => *value,
-            other => panic!("expected strict Int at {field:?} in the inserted overlay row, got {other:?}"),
+            other => panic!(
+                "expected strict Int at {field:?} in the inserted overlay row, got {other:?}"
+            ),
         },
         other => panic!("Projection, Direct or Inserted row expected, got {other:?}"),
     }
@@ -214,7 +216,9 @@ fn scores(result: &QueryResult) -> Vec<i64> {
             },
             QueryRecord::Inserted(rec) => match rec.fields.get("score") {
                 Some(QueryValue::Int(score)) => *score,
-                other => panic!("expected strict Int at \"score\" in the inserted overlay row, got {other:?}"),
+                other => panic!(
+                    "expected strict Int at \"score\" in the inserted overlay row, got {other:?}"
+                ),
             },
             other => panic!("Projection, Direct or Inserted row expected, got {other:?}"),
         })

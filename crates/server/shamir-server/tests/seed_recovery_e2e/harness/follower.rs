@@ -158,9 +158,7 @@ pub async fn status_of(home: &ShamirDb, name: &str) -> Option<QueryValue> {
         panic!("replication status reply id mismatch: {dto:?}");
     };
     subscriptions.iter().find_map(|row| match row {
-        SeedStatusRow::Repository(row) if row.name == name => {
-            Some(repository_row_value(row))
-        }
+        SeedStatusRow::Repository(row) if row.name == name => Some(repository_row_value(row)),
         SeedStatusRow::Catalogue(row) => {
             let fields = row.fields();
             if fields.get("name").and_then(QueryValue::as_str) == Some(name) {
@@ -182,7 +180,8 @@ fn opt_str(value: &Option<String>) -> QueryValue {
 }
 
 fn opt_u64(value: &Option<u64>) -> QueryValue {
-    value.map(|v| QueryValue::Int(i64::try_from(v).expect("status u64 fits i64")))
+    value
+        .map(|v| QueryValue::Int(i64::try_from(v).expect("status u64 fits i64")))
         .unwrap_or(QueryValue::Null)
 }
 
@@ -229,10 +228,7 @@ fn repository_row_value(row: &SeedRepositoryLiveStatus) -> QueryValue {
         QueryValue::Str(row.subscription_state.clone()),
     );
     put("status_message", opt_str(&row.status_message));
-    put(
-        "last_terminal_reason",
-        opt_str(&row.last_terminal_reason),
-    );
+    put("last_terminal_reason", opt_str(&row.last_terminal_reason));
     put("recorded_identity", opt_identity(&row.recorded_identity));
     put("observed_identity", opt_identity(&row.observed_identity));
     put("upstream_bookmark", opt_u64(&row.upstream_bookmark));
@@ -242,10 +238,7 @@ fn repository_row_value(row: &SeedRepositoryLiveStatus) -> QueryValue {
         opt_u64(&row.local_consistent_version),
     );
     put("certified_gap_first", opt_u64(&row.certified_gap_first));
-    put(
-        "certified_gap_through",
-        opt_u64(&row.certified_gap_through),
-    );
+    put("certified_gap_through", opt_u64(&row.certified_gap_through));
     put("artifact_digest", opt_str(&row.artifact_digest));
     put("source_db", opt_str(&row.source_db));
     put("source_repo", opt_str(&row.source_repo));

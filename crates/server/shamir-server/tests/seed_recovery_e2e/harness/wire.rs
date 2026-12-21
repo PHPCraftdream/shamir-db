@@ -15,7 +15,9 @@ use shamir_query_builder::query::Query;
 use shamir_query_builder::write;
 use shamir_query_types::admin::CreatePublicationOp;
 use shamir_query_types::durability::{DurabilityOverride, WalCommitTier};
-use shamir_query_types::read::receipts::{DescribeRepoReceipt, RepoReceiptDto, RepoWalCommit, TypedReplyDto};
+use shamir_query_types::read::receipts::{
+    DescribeRepoReceipt, RepoReceiptDto, RepoWalCommit, TypedReplyDto,
+};
 use shamir_query_types::read::{OpSlot, QueryRecord};
 use shamir_query_types::wire::repl::{ReplRepoInfo, ReplRequest, ReplResponse};
 use shamir_types::types::value::QueryValue;
@@ -238,9 +240,7 @@ pub async fn effective_wal_commit(client: &Client) -> WalCommitTier {
     match durability.wal_commit {
         Some(Some(RepoWalCommit::Buffered)) => WalCommitTier::Buffered,
         Some(Some(RepoWalCommit::Synced)) => WalCommitTier::Synced,
-        other => panic!(
-            "describe receipt reports no effective wal_commit tier: {other:?}"
-        ),
+        other => panic!("describe receipt reports no effective wal_commit tier: {other:?}"),
     }
 }
 

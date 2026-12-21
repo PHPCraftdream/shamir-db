@@ -607,12 +607,11 @@ fn executable_uses_field_ref(value: &DVal) -> bool {
 /// Returns `Some(message)` when `value` carries an executable operand whose
 /// args reference a field of the SAME row — unresolvable before staging.
 pub(super) fn same_row_fn_ref_insert_refusal(value: &DVal) -> Option<String> {
-    executable_uses_field_ref(value)
-        .then(|| {
-            "same-row $fn($ref) insert template is refused before staging: no per-row record \
+    executable_uses_field_ref(value).then(|| {
+        "same-row $fn($ref) insert template is refused before staging: no per-row record \
              exists at insert resolution time"
-                .to_string()
-        })
+            .to_string()
+    })
 }
 
 fn field_spelling(
