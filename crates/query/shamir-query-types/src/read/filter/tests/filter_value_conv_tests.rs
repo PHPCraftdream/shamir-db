@@ -101,14 +101,12 @@ fn rv_types_18ac0cfc_filter_value_numeric_wire_parity() {
         ])
     );
     let tagged_float: &[u8] = &[0x81, 0x03, 0xcb, 0x3f, 0xf8, 0, 0, 0, 0, 0, 0];
-    for float_bytes in [tagged_float] {
-        let value: FilterValue = rmp_serde::from_slice(float_bytes).unwrap();
-        match value {
-            FilterValue::Float(decoded) => {
-                assert_eq!(decoded.to_bits(), 1.5f64.to_bits())
-            }
-            other => panic!("expected Float, got {other:?}"),
+    let value: FilterValue = rmp_serde::from_slice(tagged_float).unwrap();
+    match value {
+        FilterValue::Float(decoded) => {
+            assert_eq!(decoded.to_bits(), 1.5f64.to_bits())
         }
+        other => panic!("expected Float, got {other:?}"),
     }
     let tagged_one: &[u8] = &[0x81, 0x02, 0x01];
     assert_eq!(

@@ -395,7 +395,7 @@ impl From<QueryValue> for FilterValue {
         }
         // Tier 2: typed lowering for Map (expression defaults) and exotic
         // types (Dec/Big/Set) via `try_from_query_value_ref`.
-        if let Some(fv) = Self::try_from_query_value_ref(&qv).ok() {
+        if let Ok(fv) = Self::try_from_query_value_ref(&qv) {
             return fv;
         }
         // Tier 3: genuine decode failure — developer error at build time.

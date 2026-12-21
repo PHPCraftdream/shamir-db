@@ -260,7 +260,7 @@ impl<'de> Deserialize<'de> for ProjectionValues {
                 while let Some(key) = map.next_key::<QueryRecordMapKey>()? {
                     let slot = match key {
                         QueryRecordMapKey::ReplyType(slot) => OutputSlot(slot),
-                        QueryRecordMapKey::Field(_) => {
+                        QueryRecordMapKey::Field => {
                             return Err(de::Error::custom("projection slot keys must be unsigned"));
                         }
                     };
@@ -303,7 +303,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for NumericPayload<T> {
                 while let Some(key) = map.next_key::<QueryRecordMapKey>()? {
                     let key = match key {
                         QueryRecordMapKey::ReplyType(key) => key,
-                        QueryRecordMapKey::Field(_) => {
+                        QueryRecordMapKey::Field => {
                             return Err(de::Error::custom(
                                 "numeric row member keys must be unsigned",
                             ));
@@ -442,7 +442,7 @@ impl<'de> Visitor<'de> for QueryRecordVisitor {
 
 #[derive(Debug)]
 enum QueryRecordMapKey {
-    Field(String),
+    Field,
     ReplyType(u64),
 }
 
@@ -461,16 +461,9 @@ impl<'de> Visitor<'de> for QueryRecordMapKeyVisitor {
         f.write_str("a string data key or unsigned reply identifier")
     }
 
-    fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
-        Ok(QueryRecordMapKey::Field(value.to_owned()))
-    }
-
-    fn visit_borrowed_str<E: de::Error>(self, value: &'de str) -> Result<Self::Value, E> {
-        Ok(QueryRecordMapKey::Field(value.to_owned()))
-    }
-
-    fn visit_string<E: de::Error>(self, value: String) -> Result<Self::Value, E> {
-        Ok(QueryRecordMapKey::Field(value))
+    // `visit_borrowed_str` and `visit_string` forward here by default.
+    fn visit_str<E: de::Error>(self, _value: &str) -> Result<Self::Value, E> {
+        Ok(QueryRecordMapKey::Field)
     }
 
     fn visit_u8<E: de::Error>(self, value: u8) -> Result<Self::Value, E> {
