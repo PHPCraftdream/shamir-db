@@ -60,7 +60,7 @@ use tokio::time::timeout;
 
 use super::copy_observation::{active_seal_copy, CopyProgress};
 use super::fixture::{self, paced_execute, DB, REPO, REQUEST_TIMEOUT, TABLE};
-use super::gate_tests::{expect_start_reply, expect_status_reply, STATUS_PACE};
+use super::gate_tests::{expect_start_reply, expect_status_reply, projection_i64, STATUS_PACE};
 
 /// The second, mid-copy repository (Q9's created-after-capture repo).
 const CHURN_REPO: &str = "churn";
@@ -529,9 +529,22 @@ async fn churn_scenario(guard: FlakeGuard) {
         .records
         .pop()
         .expect("exactly one row (just checked)");
-    assert_eq!(row.get_value_i64("writer"), Some(1), "seeded 'writer'");
-    assert_eq!(row.get_value_i64("seq"), Some(1), "seeded 'seq'");
-    assert_eq!(row.get_value_i64("value"), Some(7), "seeded 'value'");
+    // The scan selects ["writer", "seq", "value"], so slots are 0, 1, 2.
+    assert_eq!(
+        projection_i64(&row, 0, "restored 'main' scan", "writer"),
+        1,
+        "seeded 'writer'"
+    );
+    assert_eq!(
+        projection_i64(&row, 1, "restored 'main' scan", "seq"),
+        1,
+        "seeded 'seq'"
+    );
+    assert_eq!(
+        projection_i64(&row, 2, "restored 'main' scan", "value"),
+        7,
+        "seeded 'value'"
+    );
 
     // The created-after-capture repo must NOT be registered by the restored
     // boot: a typed read of its table fails (server 'not found' error).

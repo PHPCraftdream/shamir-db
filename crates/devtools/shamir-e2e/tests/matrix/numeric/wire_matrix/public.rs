@@ -7,6 +7,7 @@ use shamir_client::builder::Query;
 use shamir_client::{BodyCodec, Client};
 use shamir_query_types::batch::TransactionStatus;
 use shamir_query_types::read::{OpSlot, OutputSlot, QueryRecord, ScopeTable};
+use shamir_query_types::wire::WireFaultCode;
 use shamir_query_types::write::DVal;
 use shamir_test_diag::FlakeGuard;
 use shamir_types::types::value::QueryValue;
@@ -295,9 +296,13 @@ async fn wire_matrix_public_client_crud_and_typed_values() {
         .as_ref()
         .expect("transaction outcome is returned");
     assert_eq!(tx.status, TransactionStatus::Aborted);
-    // The plan-level skip_aborted abort carries no numeric abort code in
-    // the current fold (only the fk_restrict path stamps one).
-    assert_eq!(tx.abort_code, None);
+    // The plan-level skip_aborted abort is classified as `SkipAborted`,
+    // so `abort_code` mirrors its numeric code.
+    assert_eq!(
+        tx.abort_code,
+        Some(WireFaultCode::SkipAborted as u64),
+        "plan-level skip_aborted abort carries the SkipAborted numeric code"
+    );
     let after_rollback = client
         .execute_with_touch(db, {
             let mut query = Batch::new();
