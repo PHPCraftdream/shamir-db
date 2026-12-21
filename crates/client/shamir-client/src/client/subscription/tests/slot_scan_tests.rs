@@ -52,12 +52,7 @@ fn truncated_headers_are_malformed() {
 
 #[test]
 fn truncated_map_headers_are_refused() {
-    let cases: &[&[u8]] = &[
-        &[0xc0],
-        &[0xde],
-        &[0xde, 0x00],
-        &[0xdf, 0x00, 0x00, 0x00],
-    ];
+    let cases: &[&[u8]] = &[&[0xc0], &[0xde], &[0xde, 0x00], &[0xdf, 0x00, 0x00, 0x00]];
     for case in cases {
         assert_eq!(
             map_member(case, MemberKey::Id(0)),

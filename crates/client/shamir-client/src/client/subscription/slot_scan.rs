@@ -77,7 +77,9 @@ pub(crate) fn map_member(map: &[u8], key: MemberKey) -> Result<Option<&[u8]>, Sl
         remaining -= 1;
         let rest = map.get(offset..).ok_or(SlotScanError::Malformed)?;
         let key_len = skip_value(rest, 1)?;
-        let key_end = offset.checked_add(key_len).ok_or(SlotScanError::Malformed)?;
+        let key_end = offset
+            .checked_add(key_len)
+            .ok_or(SlotScanError::Malformed)?;
         let key_bytes = map.get(offset..key_end).ok_or(SlotScanError::Malformed)?;
         if key_matches(key_bytes, key) {
             let value = map.get(key_end..).ok_or(SlotScanError::Malformed)?;
@@ -156,49 +158,47 @@ pub(crate) fn skip_value(data: &[u8], level: usize) -> Result<usize, SlotScanErr
     };
     let ext = |head: usize, n: usize, tail: usize| -> Option<usize> {
         let len = usize::try_from(read_be_uint(data, head, n)?).ok()?;
-        let total = head
-            .checked_add(n)?
-            .checked_add(tail)?
-            .checked_add(len)?;
+        let total = head.checked_add(n)?.checked_add(tail)?.checked_add(len)?;
         (data.len() >= total).then_some(total)
     };
-    let total = match marker {
-        0x00..=0x7f | 0xe0..=0xff | 0xc0 | 0xc2..=0xc3 => Some(1),
-        0xcc | 0xd0 => data.get(1).map(|_| 2),
-        0xcd | 0xd1 => data.get(2).map(|_| 3),
-        0xce | 0xd2 => data.get(4).map(|_| 5),
-        0xcf | 0xd3 => data.get(8).map(|_| 9),
-        0xc4 => sized(1, 1),
-        0xc5 => sized(1, 2),
-        0xc6 => sized(1, 4),
-        0xa0..=0xbf => {
-            let len = usize::from(marker & 0x1f);
-            data.get(len).map(|_| len + 1)
-        }
-        0xd9 => sized(1, 1),
-        0xda => sized(1, 2),
-        0xdb => sized(1, 4),
-        0xd4..=0xd8 => {
-            let body = 1usize << usize::from(marker - 0xd4);
-            body.checked_add(2).filter(|total| data.len() >= *total)
-        }
-        0xc7 => ext(1, 1, 1),
-        0xc8 => ext(1, 2, 1),
-        0xc9 => ext(1, 4, 1),
-        0x90..=0x9f => scan_container(data, 1, u64::from(marker & 0x0f), level, false),
-        0x80..=0x8f => scan_container(data, 1, u64::from(marker & 0x0f), level, true),
-        0xca => data.get(4).map(|_| 5),
-        0xcb => data.get(8).map(|_| 9),
-        0xdc => read_be_uint(data, 1, 2)
-            .and_then(|count| scan_container(data, 3, count, level, false)),
-        0xdd => read_be_uint(data, 1, 4)
-            .and_then(|count| scan_container(data, 5, count, level, false)),
-        0xde => read_be_uint(data, 1, 2)
-            .and_then(|count| scan_container(data, 3, count, level, true)),
-        0xdf => read_be_uint(data, 1, 4)
-            .and_then(|count| scan_container(data, 5, count, level, true)),
-        _ => None,
-    };
+    let total =
+        match marker {
+            0x00..=0x7f | 0xe0..=0xff | 0xc0 | 0xc2..=0xc3 => Some(1),
+            0xcc | 0xd0 => data.get(1).map(|_| 2),
+            0xcd | 0xd1 => data.get(2).map(|_| 3),
+            0xce | 0xd2 => data.get(4).map(|_| 5),
+            0xcf | 0xd3 => data.get(8).map(|_| 9),
+            0xc4 => sized(1, 1),
+            0xc5 => sized(1, 2),
+            0xc6 => sized(1, 4),
+            0xa0..=0xbf => {
+                let len = usize::from(marker & 0x1f);
+                data.get(len).map(|_| len + 1)
+            }
+            0xd9 => sized(1, 1),
+            0xda => sized(1, 2),
+            0xdb => sized(1, 4),
+            0xd4..=0xd8 => {
+                let body = 1usize << usize::from(marker - 0xd4);
+                body.checked_add(2).filter(|total| data.len() >= *total)
+            }
+            0xc7 => ext(1, 1, 1),
+            0xc8 => ext(1, 2, 1),
+            0xc9 => ext(1, 4, 1),
+            0x90..=0x9f => scan_container(data, 1, u64::from(marker & 0x0f), level, false),
+            0x80..=0x8f => scan_container(data, 1, u64::from(marker & 0x0f), level, true),
+            0xca => data.get(4).map(|_| 5),
+            0xcb => data.get(8).map(|_| 9),
+            0xdc => read_be_uint(data, 1, 2)
+                .and_then(|count| scan_container(data, 3, count, level, false)),
+            0xdd => read_be_uint(data, 1, 4)
+                .and_then(|count| scan_container(data, 5, count, level, false)),
+            0xde => read_be_uint(data, 1, 2)
+                .and_then(|count| scan_container(data, 3, count, level, true)),
+            0xdf => read_be_uint(data, 1, 4)
+                .and_then(|count| scan_container(data, 5, count, level, true)),
+            _ => None,
+        };
     total.ok_or(SlotScanError::Malformed)
 }
 

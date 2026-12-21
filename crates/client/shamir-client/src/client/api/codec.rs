@@ -177,10 +177,7 @@ fn raw_array_elements(span: &[u8]) -> Result<Vec<&[u8]>, SlotScanError> {
         Some(&marker @ 0x90..=0x9f) => (usize::from(marker & 0x0f), 1usize),
         Some(0xdc) => {
             let bytes = span.get(1..3).ok_or(SlotScanError::Malformed)?;
-            (
-                (usize::from(bytes[0]) << 8) | usize::from(bytes[1]),
-                3usize,
-            )
+            ((usize::from(bytes[0]) << 8) | usize::from(bytes[1]), 3usize)
         }
         Some(0xdd) => {
             let bytes = span.get(1..5).ok_or(SlotScanError::Malformed)?;

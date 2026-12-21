@@ -3,9 +3,7 @@
 use shamir_collections::new_map;
 use shamir_query_builder::batch::Batch;
 use shamir_query_types::batch::{BatchRequest, BatchResponse};
-use shamir_query_types::read::{
-    FieldTarget, OpSlot, QueryRecord, QueryResult, ReadQuery, Select,
-};
+use shamir_query_types::read::{FieldTarget, OpSlot, QueryRecord, QueryResult, ReadQuery, Select};
 use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::DbResponse;
 use shamir_query_types::write::DVal;
