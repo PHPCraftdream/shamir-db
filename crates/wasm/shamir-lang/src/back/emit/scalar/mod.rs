@@ -269,10 +269,7 @@ fn emit_recursion_enter(env: &EmitEnv, function: &mut Function) -> Result<(), Em
 }
 
 /// Decrements the active recursive-frame count before a normal return.
-fn emit_recursion_leave(
-    env: &EmitEnv,
-    function: &mut Function,
-) -> Result<(), EmitError> {
+fn emit_recursion_leave(env: &EmitEnv, function: &mut Function) -> Result<(), EmitError> {
     let addr = recursion_counter_addr(env)?;
     function.instruction(&Instruction::I32Const(addr));
     function.instruction(&Instruction::I32Const(addr));
