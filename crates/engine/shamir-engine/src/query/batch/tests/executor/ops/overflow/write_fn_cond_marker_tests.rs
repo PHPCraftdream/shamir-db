@@ -116,16 +116,14 @@ fn resolve_write_value_still_resolves_fn_call_without_field_ref() {
     );
 }
 
-/// Integration/end-to-end: a `$ref` nested in a `$fn` inside an INSERT
-/// template cannot be resolved at the batch layer (`resolve_insert_dval` in
-/// param_subst.rs — no per-row record exists at batch resolution time), so it
-/// is refused fail-closed with the typed insert-operand error before anything
-/// is staged. The table layer separately resolves `$fn` against the row's
-/// literal sibling fields (`resolve_computed_dval` in write_helpers.rs) but a
-/// `$ref` operand is never resolved there. A sibling `$query` marker in the
-/// same row does not rescue it, and nothing is staged.
+/// Integration/end-to-end: a single INSERT row carries BOTH a `$fn`+`$ref`
+/// field (passed through the batch layer and resolved by the table layer
+/// against the row's own literal sibling fields, `resolve_computed_dval` in
+/// write_helpers.rs) AND a genuine `$query` field (resolved at the batch
+/// level by `resolve_insert_dval`). Both must end up correct after the full
+/// insert pipeline: the two resolution paths coexist in the same row.
 #[tokio::test]
-async fn insert_row_with_fn_ref_and_query_ref_siblings_is_refused_before_staging() {
+async fn insert_row_with_fn_ref_and_query_ref_siblings_both_resolve_correctly() {
     let resolver = setup_resolver().await;
     let wire_scope = default_repo_scope(&resolver.db).await;
     let users_scope = table_scope(&resolver, "users", &["name"]).await;
@@ -161,9 +159,9 @@ async fn insert_row_with_fn_ref_and_query_ref_siblings_is_refused_before_staging
             doc()
                 .set("email", "J@X.COM")
                 .unwrap()
-                // Same-row computed value: `$ref(email)` inside `$fn` has
-                // no per-row record at batch resolution time and is refused
-                // fail-closed by the batch layer (`resolve_insert_dval`).
+                // Table-layer computed value: `$fn`+`$ref` against the SAME
+                // row's sibling `email` field; left untouched by the batch
+                // layer and resolved by the table layer.
                 .set(
                     "email_norm",
                     func(
@@ -172,8 +170,8 @@ async fn insert_row_with_fn_ref_and_query_ref_siblings_is_refused_before_staging
                     ),
                 )
                 .unwrap()
-                // Genuine batch `$query` reference; must not make the
-                // refused insert template succeed.
+                // Batch-level resolution: a genuine `$query` reference to
+                // another query's result in this same batch.
                 .set(
                     "owner",
                     users
@@ -191,19 +189,10 @@ async fn insert_row_with_fn_ref_and_query_ref_siblings_is_refused_before_staging
         b.build()
     };
 
-    let err = execute_batch(&req, &resolver, None, None, Actor::System, "test")
+    execute_batch(&req, &resolver, None, None, Actor::System, "test")
         .await
-        .expect_err("a same-row $fn($ref) insert template must be refused before staging");
-    let message = match err {
-        BatchError::QueryError { message, .. } => message,
-        other => panic!("expected BatchError::QueryError, got {other:?}"),
-    };
-    assert!(
-        message.contains("insert record operand") && message.contains("failed to resolve"),
-        "expected the typed unresolvable insert-operand refusal, got: {message}"
-    );
+        .expect("a same-row $fn($ref) insert template resolves at the table layer");
 
-    // Fail-closed: nothing may have been staged for `orders`.
     let mut verify = Batch::new();
     verify.id(3);
     let verify_check = verify
@@ -220,9 +209,16 @@ async fn insert_row_with_fn_ref_and_query_ref_siblings_is_refused_before_staging
         .await
         .unwrap();
     let rows = &verify_resp.results[&OpSlot(verify_check.slot())].records;
-    assert!(
-        rows.is_empty(),
-        "the refused insert must stage no orders row, got {rows:?}"
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        direct_row_str(&rows[0], &resolver, "orders", "email_norm").await,
+        Some("j@x.com".to_owned()),
+        "the $fn+$ref field must be resolved by the table layer against the \n         row's own literal 'email' field"
+    );
+    assert_eq!(
+        direct_row_str(&rows[0], &resolver, "orders", "owner").await,
+        Some("Judy".to_owned()),
+        "the sibling $query field must still resolve at the batch level"
     );
 }
 

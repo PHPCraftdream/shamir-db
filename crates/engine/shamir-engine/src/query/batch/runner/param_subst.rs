@@ -230,12 +230,16 @@ fn resolve_insert_dval(value: &DVal, ctx: &FilterContext) -> Result<DVal, WriteV
             .collect::<Result<Vec<_>, _>>()
             .map(DVal::Array),
         DVal::Executable(fv) => {
-            // No same-row `$fn($ref)` pass-through here: an INSERT template
-            // has no per-row record at batch resolution time, so a `$fn`
-            // whose args contain a `$ref` cannot resolve against the dummy
-            // record and must be refused fail-closed BEFORE the row is
-            // staged (the table layer's insert path never resolves `$ref`
-            // either). `$fn` calls over literal args still resolve below.
+            // A same-row `$fn($ref)` has no per-row record at batch
+            // resolution time: pass it through UNCHANGED so the table layer
+            // resolves it against the row's own literal sibling fields
+            // (`resolve_computed_dval`). `$fn` over literal args and every
+            // other marker kind still resolve below.
+            if let FilterValue::FnCall { call } = fv {
+                if call.args().iter().any(filter_value_contains_field_ref) {
+                    return Ok(value.clone());
+                }
+            }
             if let FilterValue::Param { slot } = fv {
                 return match ctx.params.get(&slot.0) {
                     Some(v) => query_value_to_dval(v, ctx),
