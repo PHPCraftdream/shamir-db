@@ -84,7 +84,7 @@ fn rotation_never_extends_idle_or_absolute_ttl() {
 
     let store = SessionFamilyStore::new();
     let opened = store.open_family(new_family(0x01), NOW).unwrap();
-    let rotated = store.rotate(&opened.handle, NOW + ns::HOUR).unwrap();
+    let rotated = store.rotate(&opened.handle, NOW + 10 * ns::MINUTE).unwrap();
     assert!(matches!(
         store.admit(&rotated.handle, NOW + SESSION_ABSOLUTE_TTL_NS + 1),
         Err(FamilyError::Expired)

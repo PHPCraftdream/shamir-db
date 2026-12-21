@@ -23,7 +23,7 @@ use shamir_query_builder::write::insert;
 use shamir_query_types::batch::{BatchLimits, BatchResponse, SubBatchOp, TransactionInfo};
 use shamir_query_types::call::CallOp;
 use shamir_query_types::filter::FilterValue;
-use shamir_query_types::read::query_result::QueryResultValue;
+use shamir_query_types::read::query_result::{QueryResultValue, QueryResultValueKind};
 use shamir_query_types::read::{FieldId, OpSlot, QueryRecord, QueryResult, ScopeTable};
 use shamir_query_types::subscription_wire::{decode_subscription_data, SubscriptionData};
 use shamir_query_types::wire::WireFaultCode;
@@ -330,9 +330,16 @@ async fn reactive_call_delivers_sole_result_at_slot_zero_with_inner_metadata() {
         .get(&OpSlot(0))
         .expect("sole result must sit at slot 0");
     assert!(!result.skipped);
+    // The wire value has no discriminator: the request (a Call) directs it.
+    let value = result
+        .value
+        .clone()
+        .expect("the call result carries a value")
+        .resolve(QueryResultValueKind::Call)
+        .expect("resolve as a Call value");
     assert_eq!(
-        result.value,
-        Some(QueryResultValue::Call(DVal::Int(7))),
+        value,
+        QueryResultValue::Call(DVal::Int(7)),
         "the native echo body's value must ride the Call variant"
     );
     assert_eq!(response.id, 0, "the direct batch uses id 0");

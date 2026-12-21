@@ -146,8 +146,6 @@ impl ProcessInternerBudget {
             self.rejections.fetch_add(1, Ordering::Relaxed);
             return Err(rejection);
         }
-        self.logical_bytes
-            .fetch_add(logical_bytes, Ordering::Relaxed);
         self.resident_bytes
             .fetch_add(resident_bytes, Ordering::Relaxed);
         Ok(())
