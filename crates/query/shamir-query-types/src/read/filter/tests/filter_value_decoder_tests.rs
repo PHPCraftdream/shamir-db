@@ -1,7 +1,8 @@
 //! Numeric wire-contract and typed-lowering tests for FilterValue decoding.
 
-use crate::filter::{Cond, Filter, FilterExpr, FilterValue, FnCall};
-use crate::read::{FieldId, IdPath};
+use crate::filter::{Cond, Filter, FilterExpr, FilterExprOp, FilterValue, FnCall};
+use crate::read::{FieldId, FieldTarget, IdPath};
+use crate::wire::codec::{wire_decode, wire_encode};
 use serde::de::{Deserializer, Visitor};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -392,4 +393,64 @@ fn typed_lowering_refuses_conflicting_and_cond_markers() {
         .unwrap_err()
         .to_string();
     assert!(error.contains("invalid $cond"), "{error}");
+}
+
+fn deep_field() -> FieldTarget {
+    FieldTarget::Source(IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap())
+}
+
+fn deep_filter_value(levels: usize) -> FilterValue {
+    let mut value = FilterValue::Int(1);
+    for level in 0..levels {
+        value = match level % 4 {
+            0 => FilterValue::Cond {
+                cond: Box::new(Cond::new(
+                    Filter::Eq {
+                        field: deep_field(),
+                        value,
+                    },
+                    FilterValue::String(format!("then-{level}")),
+                    FilterValue::Null,
+                )),
+            },
+            1 => FilterValue::Expr {
+                expr: FilterExpr::new(FilterExprOp::Add, vec![value, FilterValue::Int(1)]),
+            },
+            2 => FilterValue::FnCall {
+                call: FnCall::complex("COALESCE", vec![value, FilterValue::Null]),
+            },
+            _ => FilterValue::Array(vec![value, FilterValue::Bool(true)]),
+        };
+    }
+    value
+}
+
+#[test]
+fn deep_filter_and_filter_value_cycles_round_trip_numeric_and_direct_at_depth_six() {
+    let value = deep_filter_value(6);
+    let wire_bytes = wire_encode(&value).unwrap();
+    assert_eq!(rmp_serde::to_vec_named(&value).unwrap(), wire_bytes);
+    assert_eq!(wire_decode::<FilterValue>(&wire_bytes).unwrap(), value);
+    assert_eq!(
+        rmp_serde::from_slice::<FilterValue>(&wire_bytes).unwrap(),
+        value
+    );
+
+    let filter = Filter::And {
+        filters: vec![Filter::Or {
+            filters: vec![Filter::Not {
+                filter: Box::new(Filter::Eq {
+                    field: deep_field(),
+                    value,
+                }),
+            }],
+        }],
+    };
+    let filter_bytes = wire_encode(&filter).unwrap();
+    assert_eq!(rmp_serde::to_vec_named(&filter).unwrap(), filter_bytes);
+    assert_eq!(wire_decode::<Filter>(&filter_bytes).unwrap(), filter);
+    assert_eq!(
+        rmp_serde::from_slice::<Filter>(&filter_bytes).unwrap(),
+        filter
+    );
 }

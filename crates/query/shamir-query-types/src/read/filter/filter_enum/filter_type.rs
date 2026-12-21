@@ -193,9 +193,25 @@ macro_rules! filter_payloads {
         $( $(#[$fattr:meta])* $field:ident : $fty:ty ),* $(,)?
     }),* $(,)?) => {
         $(
-            #[derive(Serialize)]
             struct $ref_name<'a> {
                 $( $(#[$fattr])* $field: &'a $fty, )*
+            }
+            impl Serialize for $ref_name<'_> {
+                fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                    let len = [$(stringify!($field)),*].len();
+                    let mut map = serializer.serialize_map(Some(len))?;
+                    let mut index = 0u64;
+                    $(
+                        map.serialize_entry(&index, self.$field)?;
+                        index += 1;
+                    )*
+                    if usize::try_from(index).ok() != Some(len) {
+                        return Err(serde::ser::Error::custom(
+                            "filter payload map length mismatch",
+                        ));
+                    }
+                    map.end()
+                }
             }
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
@@ -293,22 +309,68 @@ filter_payloads!(
         field: FieldTarget,
         value: FilterValue,
     },
-    __WireCodecFilterValueCompareRef / __WireCodecFilterValueComparePayload {
-        left: FilterValue,
-        cmp: ValueCompareOp,
-        right: FilterValue,
-    },
 );
 
-// Deserialize-only attrs (`default`) stay on the owned payloads; the borrowed
-// Ref mirrors keep only `skip_serializing_if`, matching the WireCodec output.
-#[derive(Serialize)]
+struct __WireCodecFilterValueCompareRef<'a> {
+    left: &'a FilterValue,
+    cmp: &'a ValueCompareOp,
+    right: &'a FilterValue,
+}
+
+impl Serialize for __WireCodecFilterValueCompareRef<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(3))?;
+        map.serialize_entry(&0u64, self.left)?;
+        map.serialize_entry(&1u64, &ValueCompareOpWire(self.cmp))?;
+        map.serialize_entry(&2u64, self.right)?;
+        map.end()
+    }
+}
+
+struct ValueCompareOpWire<'a>(&'a ValueCompareOp);
+
+impl Serialize for ValueCompareOpWire<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let index: u32 = match self.0 {
+            ValueCompareOp::Eq => 0,
+            ValueCompareOp::Ne => 1,
+            ValueCompareOp::Gt => 2,
+            ValueCompareOp::Gte => 3,
+            ValueCompareOp::Lt => 4,
+            ValueCompareOp::Lte => 5,
+        };
+        serializer.serialize_u32(index)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct __WireCodecFilterValueComparePayload {
+    left: FilterValue,
+    cmp: ValueCompareOp,
+    right: FilterValue,
+}
+
+// Deserialize-only attrs (`default`) stay on the owned payloads; the Ref
+// mirrors hand-write the declaration-order numeric map instead.
 struct __WireCodecFilterFtsRef<'a> {
     field: &'a FieldTarget,
     query: &'a String,
     mode: &'a String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     limit: &'a Option<u32>,
+}
+impl Serialize for __WireCodecFilterFtsRef<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let len = 3 + usize::from(self.limit.is_some());
+        let mut map = serializer.serialize_map(Some(len))?;
+        map.serialize_entry(&0u64, self.field)?;
+        map.serialize_entry(&1u64, self.query)?;
+        map.serialize_entry(&2u64, self.mode)?;
+        if let Some(v) = self.limit {
+            map.serialize_entry(&3u64, v)?;
+        }
+        map.end()
+    }
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -321,15 +383,29 @@ struct __WireCodecFilterFtsPayload {
     limit: Option<u32>,
 }
 
-#[derive(Serialize)]
 struct __WireCodecFilterVectorSimilarityRef<'a> {
     field: &'a FieldTarget,
     query: &'a Vec<f32>,
     k: &'a u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
     ef_search: &'a Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     oversample: &'a Option<f32>,
+}
+impl Serialize for __WireCodecFilterVectorSimilarityRef<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let len =
+            3 + usize::from(self.ef_search.is_some()) + usize::from(self.oversample.is_some());
+        let mut map = serializer.serialize_map(Some(len))?;
+        map.serialize_entry(&0u64, self.field)?;
+        map.serialize_entry(&1u64, self.query)?;
+        map.serialize_entry(&2u64, self.k)?;
+        if let Some(v) = self.ef_search {
+            map.serialize_entry(&3u64, v)?;
+        }
+        if let Some(v) = self.oversample {
+            map.serialize_entry(&4u64, v)?;
+        }
+        map.end()
+    }
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -343,14 +419,26 @@ struct __WireCodecFilterVectorSimilarityPayload {
     oversample: Option<f32>,
 }
 
-#[derive(Serialize)]
 struct __WireCodecFilterComputedRef<'a> {
     expr_op: &'a String,
     field: &'a FieldTarget,
-    #[serde(skip_serializing_if = "Option::is_none")]
     expr_args: &'a Option<Vec<FilterValue>>,
     cmp: &'a String,
     value: &'a FilterValue,
+}
+impl Serialize for __WireCodecFilterComputedRef<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let len = 4 + usize::from(self.expr_args.is_some());
+        let mut map = serializer.serialize_map(Some(len))?;
+        map.serialize_entry(&0u64, self.expr_op)?;
+        map.serialize_entry(&1u64, self.field)?;
+        if let Some(v) = self.expr_args {
+            map.serialize_entry(&2u64, v)?;
+        }
+        map.serialize_entry(&3u64, self.cmp)?;
+        map.serialize_entry(&4u64, self.value)?;
+        map.end()
+    }
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -398,9 +486,8 @@ fn write_variant<S: Serializer>(
     id: u64,
     payload: &impl Serialize,
 ) -> Result<S::Ok, S::Error> {
-    use super::numeric_serde::NumericValue;
     let mut map = serializer.serialize_map(Some(1))?;
-    map.serialize_entry(&id, &NumericValue(payload))?;
+    map.serialize_entry(&id, payload)?;
     map.end()
 }
 

@@ -47,11 +47,21 @@ struct __WireCodecFnCallComplexPayload {
     args: Vec<FilterValue>,
 }
 
-#[derive(Serialize)]
 struct __WireCodecFnCallComplexRef<'a> {
     name: &'a String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     args: &'a Vec<FilterValue>,
+}
+
+impl Serialize for __WireCodecFnCallComplexRef<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let len = 1 + usize::from(!self.args.is_empty());
+        let mut map = serializer.serialize_map(Some(len))?;
+        map.serialize_entry(&0u64, self.name)?;
+        if !self.args.is_empty() {
+            map.serialize_entry(&1u64, self.args)?;
+        }
+        map.end()
+    }
 }
 
 fn write_variant<S: Serializer>(
@@ -59,9 +69,8 @@ fn write_variant<S: Serializer>(
     id: u64,
     payload: &impl Serialize,
 ) -> Result<S::Ok, S::Error> {
-    use crate::read::filter::filter_enum::numeric_serde::NumericValue;
     let mut map = serializer.serialize_map(Some(1))?;
-    map.serialize_entry(&id, &NumericValue(payload))?;
+    map.serialize_entry(&id, payload)?;
     map.end()
 }
 

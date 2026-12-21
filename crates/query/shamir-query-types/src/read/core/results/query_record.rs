@@ -572,8 +572,10 @@ fn typed_reply_record<'de, A: de::MapAccess<'de>>(
     map: A,
 ) -> Result<QueryRecord, A::Error> {
     let prefixed = ReplyTypeMapAccess { id: Some(id), map };
-    TypedReplyDto::deserialize(de::value::MapAccessDeserializer::new(prefixed))
-        .map(|reply| QueryRecord::TypedReply(Box::new(reply)))
+    TypedReplyDto::deserialize(NumericKeys::new(de::value::MapAccessDeserializer::new(
+        prefixed,
+    )))
+    .map(|reply| QueryRecord::TypedReply(Box::new(reply)))
 }
 
 struct ReplyTypeMapAccess<A> {

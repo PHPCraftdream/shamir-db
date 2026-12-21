@@ -5,7 +5,75 @@
 //! uses instead of a bespoke evaluator.
 
 use crate::filter::{FieldId, FilterExpr, FilterExprOp, FilterValue, IdPath};
-use crate::read::{FieldTarget, SelectExpr, SelectExprValue};
+use crate::read::{
+    FieldTarget, OutputSlot, ReadQuery, Select, SelectExpr, SelectExprValue, SelectItem,
+};
+use crate::wire::codec::{wire_decode, wire_encode};
+
+fn deep_select_expr(levels: usize) -> SelectExpr {
+    let mut expr = SelectExpr::Literal {
+        value: SelectExprValue::Int(1),
+    };
+    for level in 0..levels {
+        expr = match level % 5 {
+            0 => SelectExpr::Add {
+                left: Box::new(expr),
+                right: Box::new(SelectExpr::Literal {
+                    value: SelectExprValue::Int(level as i64),
+                }),
+            },
+            1 => SelectExpr::Sub {
+                left: Box::new(expr),
+                right: Box::new(SelectExpr::Literal {
+                    value: SelectExprValue::Int(level as i64),
+                }),
+            },
+            2 => SelectExpr::Mul {
+                left: Box::new(expr),
+                right: Box::new(SelectExpr::Literal {
+                    value: SelectExprValue::Int(level as i64),
+                }),
+            },
+            3 => SelectExpr::Div {
+                left: Box::new(expr),
+                right: Box::new(SelectExpr::Literal {
+                    value: SelectExprValue::Int(level as i64),
+                }),
+            },
+            _ => SelectExpr::Add {
+                left: Box::new(SelectExpr::Field {
+                    path: FieldTarget::Source(IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap()),
+                }),
+                right: Box::new(expr),
+            },
+        };
+    }
+    expr
+}
+
+#[test]
+fn deep_select_expr_and_read_query_round_trip_at_depth_six() {
+    let expr = deep_select_expr(6);
+    let bytes = wire_encode(&expr).unwrap();
+    assert_eq!(rmp_serde::to_vec_named(&expr).unwrap(), bytes);
+    assert_eq!(wire_decode::<SelectExpr>(&bytes).unwrap(), expr);
+    assert_eq!(rmp_serde::from_slice::<SelectExpr>(&bytes).unwrap(), expr);
+
+    let query = ReadQuery {
+        select: Select {
+            items: vec![SelectItem::Expression {
+                expr,
+                alias: OutputSlot(0),
+            }],
+            distinct: false,
+        },
+        ..ReadQuery::new("users")
+    };
+    let qbytes = wire_encode(&query).unwrap();
+    assert_eq!(rmp_serde::to_vec_named(&query).unwrap(), qbytes);
+    assert_eq!(wire_decode::<ReadQuery>(&qbytes).unwrap(), query);
+    assert_eq!(rmp_serde::from_slice::<ReadQuery>(&qbytes).unwrap(), query);
+}
 
 // ============================================================================
 // Literal variants — all 5 `SelectExprValue` cases map 1:1 to `FilterValue`.

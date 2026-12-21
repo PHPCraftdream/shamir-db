@@ -25,7 +25,9 @@ use crate::admin::{
 };
 use crate::auth::{CreateUserOp, DropUserOp, GrantRoleOp, RevokeRoleOp};
 use crate::call::CallOp;
-use crate::read::filter::filter_enum::numeric_serde::{NumericKeys, NumericValue};
+use crate::read::filter::filter_enum::numeric_serde::{
+    next_numeric_value, NumericKeys, NumericValue,
+};
 use crate::read::ReadQuery;
 use crate::subscribe::{SubscribeOp, UnsubscribeOp};
 use crate::wire::codec::entry::{context_member, context_member_error};
@@ -236,18 +238,40 @@ pub enum BatchOp {
     ResetShapeStats(ResetShapeStatsReq),
 }
 
+/// Numeric-only payload writer for [`BatchOp`] serialize arms: the default
+/// wraps the payload in [`NumericValue`]; `@ raw` / `@ foreach` / `@ subscribe`
+/// instead delegate to the payload's own numeric serializer (recursion
+/// adapters are omitted on cycle edges).
+macro_rules! serialize_numeric_batch_op_payload {
+    ($map:ident, $id:literal, $value:ident @ raw) => {
+        $map.serialize_entry(&$id, $value)?;
+    };
+    ($map:ident, $id:literal, $value:ident @ foreach) => {
+        $map.serialize_entry(&$id, &crate::batch::for_each_op::ForEachOpWire($value))?;
+    };
+    ($map:ident, $id:literal, $value:ident @ subscribe) => {
+        $map.serialize_entry(
+            &$id,
+            &crate::subscribe::subscribe_op::SubscribeOpWire($value),
+        )?;
+    };
+    ($map:ident, $id:literal, $value:ident) => {
+        $map.serialize_entry(&$id, &NumericValue($value))?;
+    };
+}
+
 /// Numeric-only serde for [`BatchOp`]: the single table below fixes the
 /// variant ids, payloads, encode/decode arms and visitor so ids and order
 /// cannot drift (field-id-wire §§3/§14).
 macro_rules! batch_op_table {
-    ($( $id:literal => $variant:ident ( $payload:ty ) ),+ $(,)?) => {
+    ($( $id:literal => $variant:ident ( $payload:ty ) $( @ $wire:ident )? ),+ $(,)?) => {
         impl Serialize for BatchOp {
             fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
                 match self {
                     $(
                         BatchOp::$variant(value) => {
                             let mut map = serializer.serialize_map(Some(1))?;
-                            map.serialize_entry(&$id, &NumericValue(value))?;
+                            serialize_numeric_batch_op_payload!(map, $id, value $( @ $wire )?);
                             map.end()
                         }
                     )+
@@ -391,8 +415,7 @@ macro_rules! batch_op_table {
                 };
                 let op = match id {
                     $(
-                        $id => map
-                            .next_value::<$payload>()
+                        $id => next_numeric_value::<$payload, _>(&mut map)
                             .map(BatchOp::$variant)
                             .map_err(|error| {
                                 context_member("BatchOp", id, Some(stringify!($variant)), error)
@@ -508,7 +531,8 @@ batch_op_table!(
     59 => RenameFunctionFolder(RenameFunctionFolderOp), 60 => InternerDump(InternerDumpOp),
     61 => InternerTouch(InternerTouchOp), 62 => PurgeHistory(PurgeHistoryOp),
     63 => SetRetention(SetRetentionOp), 64 => ChangesSince(ChangesSinceOp), 65 => Call(CallOp),
-    66 => Batch(SubBatchOp), 67 => ForEach(ForEachOp), 68 => Subscribe(SubscribeOp),
+    66 => Batch(SubBatchOp) @ raw, 67 => ForEach(ForEachOp) @ foreach,
+    68 => Subscribe(SubscribeOp) @ subscribe,
     69 => Unsubscribe(UnsubscribeOp), 70 => CreateReplicationProfile(CreateReplicationProfileOp),
     71 => DropReplicationProfile(DropReplicationProfileOp),
     72 => CreatePublication(CreatePublicationOp), 73 => DropPublication(DropPublicationOp),

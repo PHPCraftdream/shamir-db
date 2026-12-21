@@ -4,12 +4,84 @@
 //! payload keys (`where`, `count_total`, `request_id`, …) are the typed
 //! op's business and are NOT rejected at the `BatchOp` layer.
 
+use shamir_collections::TMap;
 use shamir_types::mpack;
 use shamir_types::types::value::QueryValue;
 
 use crate::batch::batch_op::BatchOp;
-use crate::subscribe::DeliverMode;
+use crate::batch::{BatchLimits, BatchRequest, ForEachOp, QueryEntry, SubBatchOp};
+use crate::filter::FilterValue;
+use crate::read::{BindingSlot, OpSlot, ReadQuery};
+use crate::subscribe::{DeliverMode, EventMask, SubscribeOp, SubscriptionSource};
 use crate::wire::codec::{wire_decode, wire_encode};
+use crate::TableRef;
+
+fn deep_batch_op(depth: usize) -> BatchOp {
+    let mut current = BatchOp::Read(ReadQuery::new("users"));
+    for level in 0..depth {
+        let previous = current;
+        let mut queries = TMap::default();
+        queries.insert(
+            OpSlot(0),
+            QueryEntry {
+                op: previous,
+                return_result: true,
+                after: Vec::new(),
+                when: None,
+                abort_on_skip: false,
+            },
+        );
+        let batch = BatchRequest {
+            id: level as u64 + 1,
+            name: None,
+            transactional: false,
+            isolation: None,
+            durability: None,
+            index_visibility: None,
+            visibility_wait: None,
+            queries,
+            return_all: true,
+            return_only: None,
+            limits: BatchLimits::default(),
+            interner_epochs: TMap::default(),
+            scopes: Vec::new(),
+        };
+        current = match level % 3 {
+            0 => BatchOp::Batch(SubBatchOp {
+                batch,
+                bind: TMap::default(),
+            }),
+            1 => BatchOp::ForEach(ForEachOp {
+                over: FilterValue::Int(1),
+                bind_row: BindingSlot(1),
+                batch,
+            }),
+            _ => BatchOp::Subscribe(SubscribeOp {
+                subscribe: vec![SubscriptionSource {
+                    table: TableRef::new("users"),
+                    filter: None,
+                    events: EventMask::Put,
+                }],
+                deliver: DeliverMode::Batch(SubBatchOp {
+                    batch,
+                    bind: TMap::default(),
+                }),
+                initial: false,
+                from_version: Some(level as u64),
+            }),
+        };
+    }
+    current
+}
+
+#[test]
+fn deep_batch_cycle_round_trips_numeric_and_direct_at_depth_six() {
+    let op = deep_batch_op(6);
+    let bytes = wire_encode(&op).unwrap();
+    assert_eq!(rmp_serde::to_vec_named(&op).unwrap(), bytes);
+    assert_eq!(wire_decode::<BatchOp>(&bytes).unwrap(), op);
+    assert_eq!(rmp_serde::from_slice::<BatchOp>(&bytes).unwrap(), op);
+}
 
 // Wire-format regression tests use raw input because a builder would bypass the decoding boundary.
 #[test]
