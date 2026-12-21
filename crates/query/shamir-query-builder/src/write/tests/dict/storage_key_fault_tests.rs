@@ -43,30 +43,15 @@ fn storage_key_id_decodes_canonical_widths_only() {
 
 #[test]
 fn every_wire_fault_code_maps_to_a_guest_kind() {
-    let codes: [(u64, WireFaultCode); 14] = [
-        (0, WireFaultCode::InvalidRequest),
-        (1, WireFaultCode::UnknownFieldId),
-        (2, WireFaultCode::DictionaryMismatch),
-        (3, WireFaultCode::AccessDenied),
-        (4, WireFaultCode::InternerQuotaExceeded),
-        (5, WireFaultCode::BadSlot),
-        (6, WireFaultCode::Validation),
-        (7, WireFaultCode::UniqueViolation),
-        (8, WireFaultCode::FkViolation),
-        (9, WireFaultCode::UnsupportedOperation),
-        (10, WireFaultCode::Internal),
-        (11, WireFaultCode::ConflictingBinding),
-        (12, WireFaultCode::MissingBinding),
-        (13, WireFaultCode::AmbiguousOutput),
-    ];
-    for (raw, code) in codes {
+    for raw in 0..=37u64 {
+        let code = WireFaultCode::from_number(raw).expect("in-range code");
         let kind = guest_fault_from_raw(raw).expect("every in-range code maps");
         assert_eq!(kind, guest_fault_kind(code));
         assert_eq!(kind, GuestFaultKind::DbError(code));
         assert_eq!(kind.kind_id(), 1);
         assert_eq!(kind.fault_code(), Some(raw));
     }
-    assert!(guest_fault_from_raw(14).is_none());
+    assert!(guest_fault_from_raw(38).is_none());
     assert!(guest_fault_from_raw(u64::MAX).is_none());
     assert_eq!(GuestFaultKind::BatchReferenceUnresolved.kind_id(), 2);
     assert_eq!(GuestFaultKind::BatchReferenceUnresolved.fault_code(), None);

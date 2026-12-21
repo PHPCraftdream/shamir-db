@@ -193,52 +193,11 @@ pub fn validation_to_query_value(
     Ok(QueryValue::Map(root))
 }
 
-/// The guest-side string spelling of a typed fault code. Every existing
-/// public classification has one fixed spelling (exhaustive match, no
-/// catch-all); the decoder maps each spelling back to its typed code so the
-/// pair round-trips losslessly. The `AmbiguousOutput` spelling exists only
-/// to keep the match exhaustive — the encoder rejects any such fault as
-/// unrepresentable before spelling, and the decoder never maps the string
-/// back (see `decode.rs`).
+/// The guest-side string spelling of a typed fault code, delegating to the
+/// canonical [`WireFaultCode::label`] so there is one source of truth for
+/// every spelling. The encoder rejects `AmbiguousOutput` as unrepresentable
+/// before spelling, so its label is never emitted; the decoder rejects that
+/// spelling (see `decode.rs`).
 pub(crate) fn guest_code_spelling(code: WireFaultCode) -> &'static str {
-    match code {
-        WireFaultCode::InvalidRequest => "invalid_request",
-        WireFaultCode::UnknownFieldId => "unknown_field_id",
-        WireFaultCode::DictionaryMismatch => "dictionary_mismatch",
-        WireFaultCode::AccessDenied => "access_denied",
-        WireFaultCode::InternerQuotaExceeded => "interner_quota_exceeded",
-        WireFaultCode::BadSlot => "bad_slot",
-        WireFaultCode::Validation => "validation",
-        WireFaultCode::UniqueViolation => "unique_violation",
-        WireFaultCode::FkViolation => "fk_violation",
-        WireFaultCode::UnsupportedOperation => "unsupported_operation",
-        WireFaultCode::Internal => "internal",
-        WireFaultCode::ConflictingBinding => "conflicting_binding",
-        WireFaultCode::MissingBinding => "missing_binding",
-        WireFaultCode::AmbiguousOutput => "ambiguous_output",
-        WireFaultCode::WalDurability => "wal_durability",
-        WireFaultCode::TxConflict => "tx_conflict",
-        WireFaultCode::VersionConflict => "version_conflict",
-        WireFaultCode::WalRequiresReopen => "wal_requires_reopen",
-        WireFaultCode::WalOutcomeUnknown => "wal_outcome_unknown",
-        WireFaultCode::WalRetentionExceeded => "wal_retention_exceeded",
-        WireFaultCode::CommitAdmissionRefused => "commit_admission_refused",
-        WireFaultCode::Cancelled => "cancelled",
-        WireFaultCode::MigrationFrozen => "migration_frozen",
-        WireFaultCode::CallInTxNotSupported => "call_in_tx_not_supported",
-        WireFaultCode::UnboundParam => "unbound_param",
-        WireFaultCode::TxExpired => "tx_expired",
-        WireFaultCode::SkipAborted => "skip_aborted",
-        WireFaultCode::AsOfFutureVersion => "as_of_future_version",
-        WireFaultCode::AsOfReopenRequired => "as_of_reopen_required",
-        WireFaultCode::VisibilityFutureVersion => "visibility_future_version",
-        WireFaultCode::VisibilityWaitInvalid => "visibility_wait_invalid",
-        WireFaultCode::WriteCommittedVisibilityPending => "write_committed_visibility_pending",
-        WireFaultCode::ResyncRequired => "resync_required",
-        WireFaultCode::AsOfVisibilityTimeout => "as_of_visibility_timeout",
-        WireFaultCode::CursorExpired => "cursor_expired",
-        WireFaultCode::CursorLimitExceeded => "cursor_limit_exceeded",
-        WireFaultCode::CursorPageTooLarge => "cursor_page_too_large",
-        WireFaultCode::CursorTemporalNotSupported => "cursor_temporal_not_supported",
-    }
+    code.label()
 }

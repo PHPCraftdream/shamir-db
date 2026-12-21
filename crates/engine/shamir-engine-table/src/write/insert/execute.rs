@@ -499,19 +499,24 @@ impl TableManager {
             let mut records: Vec<InsertedRecord> = Vec::with_capacity(all_ids.len());
             for (i, view) in views.iter().enumerate() {
                 let qv = match view {
-                    Some(view) => record_view_to_query_value(view, interner)?,
+                    Some(_) => {
+                        // Decode the STORED bytes, not the pre-stamp input.
+                        let view = RecordView::new(staged[i].as_ref()).map_err(|e| {
+                            DbError::Validation(format!(
+                                "execute_insert_tx (id-keyed): malformed staged record bytes: {e}"
+                            ))
+                        })?;
+                        record_view_to_query_value(&view, interner)?
+                    }
                     // Non-map row: carry the admitted scalar/array value.
                     None => {
-                        let bytes: &[u8] = match &resolved_rows[i] {
-                            Some(bytes) => bytes.as_ref(),
-                            None => op.records_idmsgpack[i].as_ref(),
-                        };
                         let dval: shamir_query_types::write::DVal =
-                            shamir_query_types::wire::codec::wire_decode(bytes).map_err(|e| {
-                                DbError::Validation(format!(
-                                    "execute_insert_tx (id-keyed): malformed record bytes: {e}"
-                                ))
-                            })?;
+                            shamir_query_types::wire::codec::wire_decode(staged[i].as_ref())
+                                .map_err(|e| {
+                                    DbError::Validation(format!(
+                                        "execute_insert_tx (id-keyed): malformed record bytes: {e}"
+                                    ))
+                                })?;
                         crate::write::write_helpers::dval_to_query_value_named(&dval, interner)
                             .map_err(|e| {
                                 DbError::Validation(format!(
