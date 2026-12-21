@@ -43,7 +43,7 @@ use shamir_connect::common::crypto::derive_session_hmac_key;
 use shamir_query_types::admin::{AddGroupMemberOp, ChmodOp, ChownOp, CreateGroupOp};
 use shamir_query_types::batch::BatchOp;
 use shamir_query_types::hmac;
-use shamir_query_types::read::query_result::QueryResultValue;
+use shamir_query_types::read::query_result::{QueryResultValue, QueryResultValueKind};
 use shamir_query_types::read::OpSlot;
 use shamir_query_types::write::DVal;
 use shamir_types::access::principal64;
@@ -716,8 +716,10 @@ async fn verify(client: &Client, dict: &Rc<dyn FieldResolver>) -> Result<(), Str
         .value
         .as_ref()
         .ok_or("ref_lang_fn returned no scalar value")?;
-    let got_i64 = match value {
-        QueryResultValue::Call(DVal::Int(v)) => Some(*v),
+    // Generic wire decode leaves the value slot unresolved (request-directed
+    // interpretation): resolve it as a call value, as the client does.
+    let got_i64 = match value.clone().resolve(QueryResultValueKind::Call) {
+        Ok(QueryResultValue::Call(DVal::Int(v))) => Some(v),
         _ => None,
     };
     if got_i64 != Some(42) {
