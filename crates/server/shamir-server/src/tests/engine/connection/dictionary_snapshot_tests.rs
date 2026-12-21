@@ -17,13 +17,15 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use shamir_connect::common::wire::RepoDictionarySnapshot;
 use shamir_db::access::{principal64, Actor};
-use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
+use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig, RepoInstance};
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_query_types::admin::ResourceRef;
 use shamir_transport_tcp::MAX_FRAME_SIZE_DEFAULT;
+use shamir_types::core::interner::{InternerQuota, MAX_REGISTRATION_NAME_BYTES};
 
 use crate::db_handler::DictionarySnapshotService;
 
@@ -56,6 +58,39 @@ async fn fixture() -> Arc<ShamirDb> {
         .await
         .expect("add repo must complete within the 120s bound")
         .expect("add repo");
+    Arc::new(shamir)
+}
+
+/// In-memory `ShamirDb` with db `app` owned by alice and repo `main`,
+/// published directly with an explicit interner quota.
+async fn fixture_with_quota(quota: InternerQuota) -> Arc<ShamirDb> {
+    let shamir = tokio::time::timeout(CALL_TIMEOUT, ShamirDb::init_memory())
+        .await
+        .expect("init must complete within the 120s bound")
+        .expect("init shamir");
+    let db = tokio::time::timeout(CALL_TIMEOUT, shamir.create_db_as("app", alice()))
+        .await
+        .expect("create_db must complete within the 120s bound")
+        .expect("create_db");
+    let instance = tokio::time::timeout(
+        CALL_TIMEOUT,
+        RepoInstance::from_factory_with_interner_quota_for_test(
+            "main".to_string(),
+            BoxRepoFactory::in_memory(),
+            Vec::new(),
+            quota,
+        ),
+    )
+    .await
+    .expect("repo construction must complete within the 120s bound")
+    .expect("build repo instance");
+    let permit = tokio::time::timeout(CALL_TIMEOUT, instance.write_domain().admit())
+        .await
+        .expect("admit must complete within the 120s bound")
+        .expect("admit repo");
+    db.publish_repo_admitted(instance, &permit)
+        .expect("publish repo admitted");
+    drop(permit);
     Arc::new(shamir)
 }
 
@@ -250,4 +285,132 @@ async fn mid_session_grant_is_not_pushed_until_next_snapshot_call() {
     assert_eq!(after[0].database, "app");
     assert_eq!(after[0].repo, "main");
     assert!(after[0].complete);
+}
+
+/// Max-length names fill a small repo quota exactly; the complete snapshot
+/// fits the transport frame, encodes to the exact predicted budget, and
+/// one byte less degrades to `complete=false` with accurate watermark.
+#[tokio::test]
+async fn max_length_names_at_repo_limits_snapshot_decodes_and_fits_frame_cap() {
+    let max_name_len = shamir_connect::common::wire::dictionary_caps::MAX_NAME_BYTES;
+    assert_eq!(max_name_len, MAX_REGISTRATION_NAME_BYTES);
+    const COUNT: usize = 32;
+    let shamir = fixture_with_quota(InternerQuota {
+        max_names: COUNT as u64,
+        max_bytes: (COUNT * max_name_len) as u64,
+    })
+    .await;
+    let repo = shamir
+        .get_db("app")
+        .expect("db exists")
+        .get_repo("main")
+        .expect("repo exists");
+    let mgr = repo.repo_interner().await.expect("interner manager");
+    let interner = mgr.get().await.expect("interner");
+    for index in 0..COUNT {
+        let name = format!("{:0width$}", index, width = max_name_len);
+        interner
+            .touch_ind(name.as_str())
+            .expect("max-length name must intern within quota");
+    }
+    let expected_usage = (COUNT as u64, (COUNT * max_name_len) as u64);
+    assert_eq!(interner.quota_usage(), expected_usage);
+    let extra = format!("{:0width$}", COUNT, width = max_name_len);
+    assert!(
+        interner.touch_ind(extra.as_str()).is_err(),
+        "one more name must be refused at the repo quota"
+    );
+    assert_eq!(interner.quota_usage(), expected_usage);
+    drop(interner);
+    drop(mgr);
+
+    let out = snapshots(&shamir, &alice(), LARGE_BUDGET).await;
+    assert_eq!(out.len(), 1);
+    let snap = &out[0];
+    assert!(snap.complete);
+    assert_eq!(snap.entries.len(), COUNT);
+    assert!(
+        snap.entries
+            .iter()
+            .all(|(_, name)| name.len() == max_name_len),
+        "every entry keeps the maximum name length"
+    );
+    assert_eq!(snap.watermark, COUNT as u64);
+    let encoded = rmp_serde::to_vec(snap).expect("encode snapshot");
+    assert!(
+        encoded.len() <= LARGE_BUDGET,
+        "snapshot must fit the real frame budget"
+    );
+    let decoded = RepoDictionarySnapshot::from_msgpack(&encoded).expect("decode snapshot");
+    assert_eq!(&decoded, snap);
+
+    let exact_budget = encoded.len();
+    let exact = snapshots(&shamir, &alice(), exact_budget).await;
+    assert_eq!(exact.len(), 1);
+    assert!(
+        exact[0].complete,
+        "the exact wire budget must carry the complete snapshot"
+    );
+    let exact_encoded = rmp_serde::to_vec(&exact[0]).expect("encode exact snapshot");
+    assert_eq!(exact_encoded.len(), exact_budget);
+    let exact_decoded =
+        RepoDictionarySnapshot::from_msgpack(&exact_encoded).expect("decode exact snapshot");
+    assert_eq!(exact_decoded, exact[0]);
+
+    let small_budget = exact_budget - 1;
+    let incomplete = snapshots(&shamir, &alice(), small_budget).await;
+    assert_eq!(incomplete.len(), 1);
+    assert!(!incomplete[0].complete);
+    assert!(incomplete[0].entries.is_empty());
+    assert_eq!(incomplete[0].watermark, COUNT as u64);
+    let incomplete_encoded = rmp_serde::to_vec(&incomplete[0]).expect("encode incomplete snapshot");
+    assert!(incomplete_encoded.len() <= small_budget);
+    let incomplete_decoded =
+        RepoDictionarySnapshot::from_msgpack(&incomplete_encoded).expect("decode incomplete");
+    assert!(!incomplete_decoded.complete);
+    assert!(incomplete_decoded.entries.is_empty());
+}
+
+/// String/entry header-width boundaries (31/32/255/256-byte names, 16
+/// entries -> array16) track the exact wire budget: equality fits complete,
+/// one byte less yields `complete=false`.
+#[tokio::test]
+async fn header_width_boundaries_track_exact_wire_budget() {
+    let shamir = fixture().await;
+    let mut names: Vec<String> = (0..16).map(|index| format!("field-{index:02}")).collect();
+    names[0] = "a".repeat(31);
+    names[1] = "b".repeat(32);
+    names[2] = "c".repeat(255);
+    names[3] = "d".repeat(256);
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let _ = intern(&shamir, &refs).await;
+
+    let out = snapshots(&shamir, &alice(), LARGE_BUDGET).await;
+    assert_eq!(out.len(), 1);
+    let snap = &out[0];
+    assert!(snap.complete);
+    assert_eq!(snap.entries.len(), 16);
+    let encoded = rmp_serde::to_vec(snap).expect("encode snapshot");
+    let decoded = RepoDictionarySnapshot::from_msgpack(&encoded).expect("decode snapshot");
+    assert_eq!(&decoded, snap);
+
+    let exact_budget = encoded.len();
+    let exact = snapshots(&shamir, &alice(), exact_budget).await;
+    assert_eq!(exact.len(), 1);
+    assert!(exact[0].complete);
+    let exact_encoded = rmp_serde::to_vec(&exact[0]).expect("encode exact snapshot");
+    assert_eq!(exact_encoded.len(), exact_budget);
+    let exact_decoded =
+        RepoDictionarySnapshot::from_msgpack(&exact_encoded).expect("decode exact snapshot");
+    assert_eq!(exact_decoded, exact[0]);
+
+    let small = snapshots(&shamir, &alice(), exact_budget - 1).await;
+    assert_eq!(small.len(), 1);
+    assert!(!small[0].complete);
+    assert!(small[0].entries.is_empty());
+    let small_encoded = rmp_serde::to_vec(&small[0]).expect("encode incomplete snapshot");
+    let small_decoded =
+        RepoDictionarySnapshot::from_msgpack(&small_encoded).expect("decode incomplete snapshot");
+    assert!(!small_decoded.complete);
+    assert!(small_decoded.entries.is_empty());
 }

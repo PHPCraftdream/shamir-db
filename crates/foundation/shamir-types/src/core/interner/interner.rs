@@ -13,7 +13,7 @@ thread_local! {
     static FAIL_NEXT_REVERSE_SET: Cell<bool> = const { Cell::new(false) };
 }
 
-use super::quota::{QuotaCounters, QuotaRejection};
+use super::quota::{QuotaCounters, QuotaRejection, MAX_REGISTRATION_NAME_BYTES};
 use super::{InternerError, InternerKey, InternerQuota, TouchInd, UserKey};
 
 /// Complete reverse-spine dictionary view captured at one snapshot.
@@ -141,6 +141,7 @@ impl Interner {
         let mut ids = shamir_collections::TFxMap::default();
         let mut names = shamir_collections::TFxMap::default();
         for (key, name) in &initial_data {
+            Self::validate_registration_name(name.as_str())?;
             let id = key.id();
             if id == 0 {
                 return Err(InternerError::ReservedId);
@@ -253,6 +254,9 @@ impl Interner {
         }
         if name == "*" {
             return Err(InternerError::ReservedName);
+        }
+        if name.len() > MAX_REGISTRATION_NAME_BYTES {
+            return Err(InternerError::InvalidName);
         }
         Ok(())
     }
@@ -582,6 +586,62 @@ impl Interner {
             entries.retain(|(key, _)| key.id() > since);
         }
         Ok(DictionarySnapshot { entries, watermark })
+    }
+
+    /// Capture the published dictionary at one reverse-spine snapshot. Returns
+    /// entries only when `entry_bytes` summed over entries with id > `since`
+    /// plus `fixed_bytes(watermark, entry_count)` fits `budget_bytes`; on
+    /// overflow returns `(None, watermark)` without cloning any spelling.
+    pub fn dictionary_snapshot_within(
+        &self,
+        since: u64,
+        budget_bytes: usize,
+        entry_bytes: impl Fn(u64, &str) -> usize,
+        fixed_bytes: impl Fn(u64, usize) -> usize,
+    ) -> Result<(Option<DictionarySnapshot>, u64), InternerError> {
+        let _publication_guard = self
+            .reverse_write_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let reverse = self.reverse.load_full();
+        let mut watermark = 0u64;
+        let mut gap = false;
+        let mut entry_count = 0usize;
+        let mut total = 0usize;
+        for (index, slot) in reverse.iter().enumerate().skip(1) {
+            match slot.get() {
+                Some(name) => {
+                    if !gap {
+                        watermark = index as u64;
+                    }
+                    if index as u64 > since {
+                        entry_count += 1;
+                        total = total.saturating_add(entry_bytes(index as u64, name));
+                    }
+                }
+                None => gap = true,
+            }
+        }
+        if since > watermark {
+            return Err(InternerError::IdCollision { id: since });
+        }
+        let fixed = fixed_bytes(watermark, entry_count);
+        if total.checked_add(fixed).is_none_or(|n| n > budget_bytes) {
+            return Ok((None, watermark));
+        }
+        let entries = reverse
+            .iter()
+            .enumerate()
+            .skip(1)
+            .filter_map(|(index, slot)| {
+                if index as u64 <= since {
+                    return None;
+                }
+                slot.get()
+                    .map(|name| (InternerKey::new(index as u64), UserKey::from_str(name)))
+            })
+            .collect();
+        Ok((Some(DictionarySnapshot { entries, watermark }), watermark))
     }
 
     /// Returns all interned entries as (InternerKey, UserKey) pairs.

@@ -139,14 +139,32 @@ fn test_edge_cases_empty_and_unicode() {
 fn test_edge_cases_very_long_keys() {
     let interner = Interner::new();
 
-    // Very long key (10KB)
+    let over_cap = "a".repeat(257);
+    assert_eq!(
+        interner.touch_ind(&over_cap).map(|t| t.key().id()),
+        Err(InternerError::InvalidName)
+    );
+    assert_eq!(interner.get_ind(&over_cap), None);
+    assert_eq!(interner.len(), 0);
+    assert_eq!(interner.generation(), 0);
+
     let long_key = "a".repeat(10_000);
-    let id = interner.touch_ind(&long_key).unwrap();
+    assert_eq!(
+        interner.touch_ind(&long_key).map(|t| t.key().id()),
+        Err(InternerError::InvalidName)
+    );
+    assert_eq!(interner.get_ind(&long_key), None);
+    assert_eq!(interner.len(), 0);
+    assert_eq!(interner.generation(), 0);
+
+    // Exactly at the wire cap (256 bytes) is still accepted.
+    let max_key = "a".repeat(256);
+    let id = interner.touch_ind(&max_key).unwrap();
     assert_eq!(id.key().id(), 1);
-    assert_eq!(interner.get_ind(&long_key), Some(InternerKey::new(1)));
+    assert_eq!(interner.get_ind(&max_key), Some(InternerKey::new(1)));
     assert_eq!(
         interner.get_str(&InternerKey::new(1)),
-        Some(arc_str(&long_key))
+        Some(arc_str(&max_key))
     );
 }
 

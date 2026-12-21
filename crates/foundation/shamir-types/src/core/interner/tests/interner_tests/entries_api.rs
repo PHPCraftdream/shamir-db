@@ -1,6 +1,6 @@
 //! Entry-listing API and lookup-miss tests.
 
-use crate::core::interner::{Interner, InternerKey};
+use crate::core::interner::{Interner, InternerError, InternerKey};
 
 #[test]
 fn dictionary_snapshot_is_single_view_sparse_and_contiguous() {
@@ -34,6 +34,57 @@ fn dictionary_snapshot_is_single_view_sparse_and_contiguous() {
         [3]
     );
     assert!(interner.dictionary_snapshot(2).is_err());
+}
+
+#[test]
+fn dictionary_snapshot_within_budget_exact_and_overflow() {
+    let interner = Interner::new();
+    interner.touch_ind("alpha").unwrap();
+    interner.touch_ind("beta").unwrap();
+    let baseline = interner.dictionary_snapshot(0).unwrap();
+    let entry_bytes = |id: u64, name: &str| id as usize + name.len();
+    let fixed_bytes = |watermark: u64, count: usize| watermark as usize + count * 2;
+    let total = baseline
+        .entries
+        .iter()
+        .map(|(key, name)| entry_bytes(key.id(), name.as_str()))
+        .sum::<usize>()
+        + fixed_bytes(baseline.watermark, baseline.entries.len());
+
+    let exact = interner
+        .dictionary_snapshot_within(0, total, entry_bytes, fixed_bytes)
+        .unwrap();
+    assert_eq!(exact, (Some(baseline.clone()), 2));
+    let tight = interner
+        .dictionary_snapshot_within(0, total - 1, entry_bytes, fixed_bytes)
+        .unwrap();
+    assert_eq!(tight, (None, 2));
+
+    // `since` filters entries and the budget counts only those above it.
+    let since_total = entry_bytes(2, "beta") + fixed_bytes(2, 1);
+    let filtered = interner
+        .dictionary_snapshot_within(1, since_total, entry_bytes, fixed_bytes)
+        .unwrap();
+    let snapshot = filtered.0.expect("exact since budget fits");
+    assert_eq!(filtered.1, 2);
+    assert_eq!(
+        snapshot
+            .entries
+            .iter()
+            .map(|(key, _)| key.id())
+            .collect::<Vec<_>>(),
+        [2]
+    );
+    assert_eq!(
+        interner
+            .dictionary_snapshot_within(1, since_total - 1, entry_bytes, fixed_bytes)
+            .unwrap(),
+        (None, 2)
+    );
+    assert_eq!(
+        interner.dictionary_snapshot_within(3, total, entry_bytes, fixed_bytes),
+        Err(InternerError::IdCollision { id: 3 })
+    );
 }
 
 #[test]
