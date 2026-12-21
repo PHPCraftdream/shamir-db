@@ -263,7 +263,7 @@ describe('numeric dial bridge: reply projection', () => {
   it('a_designated_grant_slot_is_checked_and_projected', () => {
     // Grant union id 9 `{active, sources_count, sub}` at the designated
     // alias: the strict slot reader checks it against the request's
-    // expectation and the projection emits the legacy named map.
+    // expectation and the public result value is the typed numeric grant.
     const grant: WireValue = {
       entries: [
         { key: 9, value: { entries: [{ key: 0, value: true }, { key: 1, value: 1 }, { key: 2, value: 7 }] } },
@@ -274,7 +274,7 @@ describe('numeric dial bridge: reply projection', () => {
     const expectations = deriveGrantExpectations({ queries: { a: { subscribe: [{}] } } });
     const decoded = decodeDbReply(reply, expectations);
     const results = (decoded['response'] as { results: Record<string, { value?: unknown }> }).results;
-    expect(results['a']?.value).toEqual({ subscription_grant: true, sources_count: 1n, sub: 7 });
+    expect(results['a']?.value).toEqual({ subscriptionGrant: true, sourcesCount: 1n, sub: 7 });
     const checked = takeCheckedGrants(decoded['response'] as object);
     expect(checked?.get('a')).toEqual({
       kind: 'subscribe',
