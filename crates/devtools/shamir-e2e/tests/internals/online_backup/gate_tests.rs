@@ -43,7 +43,8 @@ use shamir_query_types::read::query_record::QueryRecord;
 use shamir_query_types::read::receipts::{
     BackupReceiptDto, StartBackupReceipt, StatusBackupReceipt, TypedReplyDto,
 };
-use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::{OpSlot, OutputSlot};
+use shamir_query_types::write::DVal;
 use shamir_test_diag::FlakeGuard;
 use tempfile::TempDir;
 use tokio::task::JoinSet;
@@ -204,22 +205,36 @@ fn single_record(mut response: BatchResponse, slot: OpSlot, what: &'static str) 
         .unwrap_or_else(|| panic!("{what}: op slot {slot:?} returned no records"))
 }
 
+/// Read one integer slot of a slot-keyed numeric projection row.
+///
+/// `select(["writer", "seq", "value"])` projects those fields to
+/// `OutputSlot(0..=2)` in that order.
+pub(super) fn projection_i64(
+    record: &QueryRecord,
+    slot: u64,
+    what: &'static str,
+    field: &'static str,
+) -> i64 {
+    let QueryRecord::Projection(slots, _) = record else {
+        panic!("{what}: expected a slot-keyed numeric Projection row: {record:?}");
+    };
+    match slots.get(&OutputSlot(slot)) {
+        Some(DVal::Int(value)) => *value,
+        other => panic!("{what}: row slot {slot} ('{field}') is not an integer: {other:?}"),
+    }
+}
+
 /// The row field values of one record: `(writer, seq, value)`.
 ///
 /// # Panics
 /// When any field is missing or not an integer (a torn record is a
 /// certification failure, never tolerated).
 fn row_triple(record: &QueryRecord, what: &'static str) -> (i64, i64, i64) {
-    let writer = record
-        .get_value_i64("writer")
-        .unwrap_or_else(|| panic!("{what}: row missing integer 'writer': {record:?}"));
-    let seq = record
-        .get_value_i64("seq")
-        .unwrap_or_else(|| panic!("{what}: row missing integer 'seq': {record:?}"));
-    let stored = record
-        .get_value_i64("value")
-        .unwrap_or_else(|| panic!("{what}: row missing integer 'value': {record:?}"));
-    (writer, seq, stored)
+    (
+        projection_i64(record, 0, what, "writer"),
+        projection_i64(record, 1, what, "seq"),
+        projection_i64(record, 2, what, "value"),
+    )
 }
 
 /// One `BackupStatus` poll: a PACED bounded request via
