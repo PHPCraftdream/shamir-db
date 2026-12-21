@@ -44,7 +44,8 @@ use shamir_query_types::admin::{AddGroupMemberOp, ChmodOp, ChownOp, CreateGroupO
 use shamir_query_types::batch::BatchOp;
 use shamir_query_types::hmac;
 use shamir_query_types::read::query_result::{QueryResultValue, QueryResultValueKind};
-use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::receipts::ListDirectoryReceipt;
+use shamir_query_types::read::{OpSlot, QueryRecord, TypedReplyDto};
 use shamir_query_types::write::DVal;
 use shamir_types::access::principal64;
 use shamir_types::types::value::QueryValue;
@@ -737,14 +738,16 @@ async fn verify(client: &Client, dict: &Rc<dyn FieldResolver>) -> Result<(), Str
         .records
         .first()
         .ok_or("describe_table returned no record")?;
-    let described = record.as_value().into_owned();
-    let indexes = described
-        .get("indexes")
-        .and_then(|v| v.as_array())
-        .ok_or("describe_table response has no 'indexes' section")?;
-    let index_names: Vec<&str> = indexes
+    let QueryRecord::TypedReply(reply) = record else {
+        return Err("describe_table did not answer with a typed reply".to_owned());
+    };
+    let TypedReplyDto::DescribeTable(described) = &**reply else {
+        return Err("describe_table did not answer with a describe-table receipt".to_owned());
+    };
+    let index_names: Vec<&str> = described
+        .indexes
         .iter()
-        .filter_map(|i| i.get("name").and_then(|v| v.as_str()))
+        .map(|index| index.name.as_str())
         .collect();
     for expected in [
         "ref_hash_idx",
@@ -766,11 +769,15 @@ async fn verify(client: &Client, dict: &Rc<dyn FieldResolver>) -> Result<(), Str
         .records
         .first()
         .ok_or("describe_table returned no record for the versioned table")?;
-    let schema_version = versioned_record
-        .as_value()
-        .get("schema_version")
-        .and_then(|v| v.as_i64())
-        .ok_or("describe_table response has no 'schema_version'")?;
+    let QueryRecord::TypedReply(versioned_reply) = versioned_record else {
+        return Err("versioned describe_table did not answer with a typed reply".to_owned());
+    };
+    let TypedReplyDto::DescribeTable(versioned) = &**versioned_reply else {
+        return Err(
+            "versioned describe_table did not answer with a describe-table receipt".to_owned(),
+        );
+    };
+    let schema_version = versioned.schema_version;
     if schema_version != 2 {
         return Err(format!(
             "expected schema_version 2 after the set_table_schema bump, describe reports {schema_version}"
@@ -786,15 +793,14 @@ async fn verify(client: &Client, dict: &Rc<dyn FieldResolver>) -> Result<(), Str
         .records
         .first()
         .ok_or("list_functions returned no record")?;
-    let listed_functions = record.as_value().into_owned();
-    let functions = listed_functions
-        .get("functions")
-        .and_then(|v| v.as_array())
-        .ok_or("list_functions response has no 'functions' section")?;
-    let fn_names: Vec<&str> = functions
-        .iter()
-        .filter_map(|f| f.get("name").and_then(|v| v.as_str()))
-        .collect();
+    let QueryRecord::TypedReply(listed_reply) = record else {
+        return Err("list_functions did not answer with a typed reply".to_owned());
+    };
+    let TypedReplyDto::ListDirectory(ListDirectoryReceipt::Functions(functions)) = &**listed_reply
+    else {
+        return Err("list_functions did not answer with a function directory receipt".to_owned());
+    };
+    let fn_names: Vec<&str> = functions.iter().map(|entry| entry.name.as_str()).collect();
     for expected in [LANG_FN, WASM_FN] {
         if !fn_names.contains(&expected) {
             return Err(format!(
