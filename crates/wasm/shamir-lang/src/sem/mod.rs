@@ -5,7 +5,7 @@ mod tables;
 mod types;
 
 pub(crate) use check::check_scoped_with_catalog;
-pub use check::{check, check_scoped};
+pub use check::{check, check_scoped, check_with_recursion};
 pub use effects::{BuiltinCategory, BuiltinId, Capability, EffectSet};
 pub use tables::{
     Callee, ResolvedCall, ResolvedTarget, TypedFunction, TypedLocal, TypedModule, TypedParameter,

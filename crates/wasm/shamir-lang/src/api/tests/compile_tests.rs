@@ -823,3 +823,92 @@ fn batch_metadata_from_else_arm_does_not_leak_after_if() {
 "#;
     assert_procedure_diagnostic_codes(source, &["T010"]);
 }
+
+fn recursive_fixture() -> &'static str {
+    r"
+fn f(n: i64) -> i64 {
+  if (n <= 0) { return 0; }
+  return 1 + f(n - 1);
+}
+@entry scalar probe() -> i64 { return f(3); }
+"
+}
+
+fn codes_of(error: CompileError) -> Vec<&'static str> {
+    match error {
+        CompileError::Diagnostics(diags) => diags.iter().map(|d| d.code).collect(),
+        other => panic!("expected Diagnostics, got {other:?}"),
+    }
+}
+
+#[test]
+fn default_options_reject_recursion_with_t008() {
+    let source = recursive_fixture();
+    let error = compile(source, &default_options()).expect_err("recursion is gated off");
+    assert!(codes_of(error).contains(&"T008"));
+}
+
+#[test]
+fn gated_recursion_compiles_deterministically() {
+    let source = recursive_fixture();
+    let options = CompileOptions {
+        allow_recursion: true,
+        ..Default::default()
+    };
+    let first = compile(source, &options).expect("gated recursion compiles");
+    let second = compile(source, &options).expect("gated recursion compiles");
+    assert_eq!(first.wasm, second.wasm);
+    assert_eq!(first.signature, second.signature);
+    // The recursion gate adds no globals or imports beyond the fixture's own.
+    assert_eq!(first.report.global_count, 2);
+    assert_eq!(first.report.import_count, 1);
+}
+
+#[test]
+fn gated_mutual_recursion_compiles_without_the_gate_it_fails() {
+    let source = r"
+fn even(n: i64) -> i64 {
+  if (n == 0) { return 1; }
+  return odd(n - 1);
+}
+fn odd(n: i64) -> i64 {
+  if (n == 0) { return 0; }
+  return even(n - 1);
+}
+@entry scalar probe() -> i64 { return even(4); }
+";
+    let options = CompileOptions {
+        allow_recursion: true,
+        ..Default::default()
+    };
+    assert!(compile(source, &options).is_ok());
+    let error = compile(source, &default_options()).expect_err("gate off rejects cycles");
+    assert!(codes_of(error).contains(&"T008"));
+}
+
+#[test]
+fn recursive_frame_cap_rejects_oversized_frames() {
+    let source = recursive_fixture();
+    let options = CompileOptions {
+        allow_recursion: true,
+        limits: CompileLimits {
+            max_recursive_frame_bytes: 16,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let error = compile(source, &options).expect_err("16-byte frame cap is exceeded");
+    match error {
+        CompileError::LimitExceeded { .. } => {}
+        other @ CompileError::Diagnostics(_) => {
+            assert!(codes_of(other).contains(&"B001"));
+        }
+        other => panic!("expected B001, got {other:?}"),
+    }
+    // The same source compiles under the default frame ceiling.
+    let relaxed = CompileOptions {
+        allow_recursion: true,
+        ..Default::default()
+    };
+    assert!(compile(source, &relaxed).is_ok());
+}

@@ -5,7 +5,7 @@ use thiserror::Error;
 use super::abi::{emit_call_wrapper, emit_scalar_wrapper, NullCell, WrapperBases, WrapperInputs};
 use super::helpers::ordered_helper_functions;
 use crate::api::{CompileLimits, Span};
-use crate::back::emit::scalar::emit_user_function;
+use crate::back::emit::scalar::{emit_user_function, CALL_DEPTH_MESSAGE};
 use crate::back::emit::support::assemble::{assemble, intern_type, val_type, ModuleImage};
 use crate::back::emit::support::db::checked::emit_checked_call_helper;
 use crate::back::emit::support::db::{
@@ -68,6 +68,9 @@ pub(crate) struct EmitContext {
     pub range_msg_addr: u32,
     pub bound_msg_addr: u32,
     pub unwrap_msg_addr: u32,
+    /// Static-image address of the kind-2 `call depth exceeded` message
+    /// (0 when the module has no recursive functions).
+    pub(crate) call_depth_msg_addr: u32,
 }
 
 /// Resolved function indices and type indices of one compiled module; also
@@ -286,6 +289,25 @@ pub(crate) fn emit_compiled_module(
         + u32::from(batch_uses.execute)
         + u32::from(checked_import);
     let static_limit = limits.max_static_bytes as u64;
+    let any_recursive = ir.recursive_functions.iter().any(|flag| *flag);
+    let call_depth_msg_addr = if any_recursive {
+        let offset = u64::try_from(static_bytes.len())
+            .map_err(|_| EmitError::Internal("static image length overflow"))?;
+        let observed = offset
+            .checked_add(CALL_DEPTH_MESSAGE.len() as u64)
+            .ok_or(EmitError::Internal("static image length overflow"))?;
+        if observed > static_limit {
+            return Err(EmitError::LimitExceeded {
+                code: "B001",
+                limit: static_limit,
+                observed,
+            });
+        }
+        static_bytes.extend_from_slice(CALL_DEPTH_MESSAGE);
+        static_address(offset)?
+    } else {
+        0
+    };
     // every record node reachable from a projected parameter or a database
     // result gets a descriptor
     let mut descriptor_roots = distinct.clone();
@@ -338,6 +360,7 @@ pub(crate) fn emit_compiled_module(
         range_msg_addr: baked.scalar[2],
         bound_msg_addr: baked.scalar[3],
         unwrap_msg_addr: baked.scalar[4],
+        call_depth_msg_addr,
     };
 
     let workspace = compute_workspace(observed, &caps)?;
@@ -630,7 +653,8 @@ pub(crate) fn emit_compiled_module(
     for (index, func) in ir.functions.iter().enumerate() {
         let fn_index = plan.users_base as usize + index;
         charge_work(budget, 1)?;
-        let function = emit_user_function(&plan, &ctx, fn_index, func, &ir.functions)?;
+        let recursive = ir.recursive_functions.get(index).copied().unwrap_or(false);
+        let function = emit_user_function(&plan, &ctx, fn_index, func, &ir.functions, recursive)?;
         let observed = body_bytes(&function);
         if observed > body_limit {
             return Err(EmitError::LimitExceeded {

@@ -56,6 +56,7 @@ pub fn compile(source: &str, options: &CompileOptions) -> Result<CompiledModule,
         &module,
         &normalized,
         options.stage,
+        options.allow_recursion,
         &options.callable_catalog,
         &mut budget,
     )

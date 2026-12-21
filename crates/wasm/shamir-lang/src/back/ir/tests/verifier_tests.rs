@@ -77,6 +77,7 @@ fn module(functions: Vec<IrFunction>) -> IrModule {
         functions,
         entry: 0,
         entry_is_validator: false,
+        recursive_functions: Vec::new(),
         static_bytes: Vec::new(),
         eq_shapes: Vec::new(),
         type_nodes: Vec::new(),

@@ -328,6 +328,10 @@ impl WasmEngine {
         // linear-memory data segments are mapped from a CoW image
         // instead of being copied byte-by-byte on each instantiation.
         config.memory_init_cow(true);
+
+        // Explicit Wasm execution stack budget shared by both tier engines
+        // (Wasmtime default 512 KiB, below the 2 MiB async-stack ceiling).
+        config.max_wasm_stack(Self::MAX_WASM_STACK_BYTES);
         config
     }
 
@@ -407,6 +411,10 @@ impl WasmEngine {
     pub(crate) fn cache_hits(&self) -> u64 {
         self.store.as_ref().map_or(0, |store| store.hits())
     }
+
+    /// Explicit Wasm execution stack budget shared by both tier engines
+    /// (Wasmtime default 512 KiB, below the 2 MiB async-stack ceiling).
+    pub const MAX_WASM_STACK_BYTES: usize = 512 * 1024;
 
     /// Cadence at which the background task increments the engine epoch.
     /// A Store's epoch deadline is expressed in ticks; wall-clock ÷ this
