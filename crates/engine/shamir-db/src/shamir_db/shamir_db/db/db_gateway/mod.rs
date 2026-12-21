@@ -1,5 +1,6 @@
 mod facade;
 mod guest_insert;
+mod guest_ops;
 mod invoke_failure;
 
 #[cfg(test)]

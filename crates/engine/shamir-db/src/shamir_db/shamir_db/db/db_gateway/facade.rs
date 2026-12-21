@@ -26,13 +26,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use super::guest_insert;
-
-/// Guest `db_execute` operation allowlist (task #2384, design
-/// `guest-gateway-op-allowlist.md` §6.1 option A): the only `BatchOp` kinds a
-/// guest may submit through [`FacadeDbGateway`]'s `execute`; every other kind
-/// (admin/DDL, backup, containers, `Call`, subscribe) is refused before
-/// `execute_as`. Widening or narrowing the guest surface is a one-line edit.
-const GUEST_ALLOWED_OPS: &[&str] = &["Read", "Insert", "Update", "Set", "Delete"];
+use super::guest_ops;
 
 /// [`DbGateway`] implementation that routes through [`ShamirDb::execute`].
 ///
@@ -646,33 +640,6 @@ pub(crate) fn classify_batch_error(e: BatchError) -> DbGatewayError {
     }
 }
 
-/// Guest op-admission walk (task #2384, design §6.1 option A): every entry of
-/// the request tree — containers and nested bodies at any depth — must be a
-/// kind [`GUEST_ALLOWED_OPS`] admits; the first refused kind gets the coded
-/// `gateway_op_disallowed` refusal. The kind name is the leading identifier of
-/// the derived `Debug` output (the ledger's `variant_name` convention): it
-/// names the kind and nothing else.
-fn check_guest_ops(req: &BatchRequest) -> Result<(), DbGatewayError> {
-    for visit in BatchTreeVisitor::new(&req.queries) {
-        let op = &visit.entry.op;
-        let debug = format!("{op:?}");
-        let kind = debug.split('(').next().unwrap_or_default();
-        if !GUEST_ALLOWED_OPS.contains(&kind) {
-            return Err(DbGatewayError::ExecutionSource {
-                message: format!(
-                    "execute: operation kind is not allowed through a function database gateway: {kind}"
-                ),
-                code: Some("gateway_op_disallowed".to_string()),
-                source: Box::new(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    kind.to_owned(),
-                )),
-            });
-        }
-    }
-    Ok(())
-}
-
 #[async_trait]
 impl DbGateway for FacadeDbGateway {
     async fn get(
@@ -845,7 +812,7 @@ impl DbGateway for FacadeDbGateway {
                 code: None,
                 source: Box::new(e),
             })?;
-        check_guest_ops(&req)?;
+        guest_ops::check_guest_ops(&req)?;
         // FK1 §B.6: bind every repo route the guest request targets to its
         // live dictionary incarnation. The engine refuses any write whose
         // repo route is absent from the scope table (`unknown_repo_scope`),
