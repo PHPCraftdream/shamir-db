@@ -197,9 +197,7 @@ where
     let mut entries: Vec<(u64, String)> = dump
         .entries
         .iter()
-        .filter(|entry| {
-            !touch.ids.contains(&entry.0) && !FIELDS.contains(&entry.1.as_str())
-        })
+        .filter(|entry| !touch.ids.contains(&entry.0) && !FIELDS.contains(&entry.1.as_str()))
         .cloned()
         .collect();
     for (name, id) in FIELDS.iter().zip(&touch.ids) {

@@ -115,9 +115,10 @@ pub async fn rows(home: &ShamirDb, table: &str) -> Vec<QueryValue> {
         .records
         .iter()
         .map(|record| {
-            let fields = named_row(record, &names, &SlotLabels::default()).unwrap_or_else(|error| {
-                panic!("home row is not a named numeric row ({error}): {record:?}")
-            });
+            let fields =
+                named_row(record, &names, &SlotLabels::default()).unwrap_or_else(|error| {
+                    panic!("home row is not a named numeric row ({error}): {record:?}")
+                });
             QueryValue::Map(fields)
         })
         .collect();
