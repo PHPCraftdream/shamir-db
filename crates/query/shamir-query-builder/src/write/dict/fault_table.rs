@@ -42,24 +42,52 @@ pub const fn guest_fault_kind(code: WireFaultCode) -> GuestFaultKind {
     GuestFaultKind::DbError(code)
 }
 
+const ALL_CODES: [WireFaultCode; 38] = [
+    WireFaultCode::InvalidRequest,
+    WireFaultCode::UnknownFieldId,
+    WireFaultCode::DictionaryMismatch,
+    WireFaultCode::AccessDenied,
+    WireFaultCode::InternerQuotaExceeded,
+    WireFaultCode::BadSlot,
+    WireFaultCode::Validation,
+    WireFaultCode::UniqueViolation,
+    WireFaultCode::FkViolation,
+    WireFaultCode::UnsupportedOperation,
+    WireFaultCode::Internal,
+    WireFaultCode::ConflictingBinding,
+    WireFaultCode::MissingBinding,
+    WireFaultCode::AmbiguousOutput,
+    WireFaultCode::WalDurability,
+    WireFaultCode::TxConflict,
+    WireFaultCode::VersionConflict,
+    WireFaultCode::WalRequiresReopen,
+    WireFaultCode::WalOutcomeUnknown,
+    WireFaultCode::WalRetentionExceeded,
+    WireFaultCode::CommitAdmissionRefused,
+    WireFaultCode::Cancelled,
+    WireFaultCode::MigrationFrozen,
+    WireFaultCode::CallInTxNotSupported,
+    WireFaultCode::UnboundParam,
+    WireFaultCode::TxExpired,
+    WireFaultCode::SkipAborted,
+    WireFaultCode::AsOfFutureVersion,
+    WireFaultCode::AsOfReopenRequired,
+    WireFaultCode::VisibilityFutureVersion,
+    WireFaultCode::VisibilityWaitInvalid,
+    WireFaultCode::WriteCommittedVisibilityPending,
+    WireFaultCode::ResyncRequired,
+    WireFaultCode::AsOfVisibilityTimeout,
+    WireFaultCode::CursorExpired,
+    WireFaultCode::CursorLimitExceeded,
+    WireFaultCode::CursorPageTooLarge,
+    WireFaultCode::CursorTemporalNotSupported,
+];
+
 /// Map a raw numeric fault code; `None` for a code outside the closed set.
 pub const fn guest_fault_from_raw(raw: u64) -> Option<GuestFaultKind> {
-    let code = match raw {
-        0 => WireFaultCode::InvalidRequest,
-        1 => WireFaultCode::UnknownFieldId,
-        2 => WireFaultCode::DictionaryMismatch,
-        3 => WireFaultCode::AccessDenied,
-        4 => WireFaultCode::InternerQuotaExceeded,
-        5 => WireFaultCode::BadSlot,
-        6 => WireFaultCode::Validation,
-        7 => WireFaultCode::UniqueViolation,
-        8 => WireFaultCode::FkViolation,
-        9 => WireFaultCode::UnsupportedOperation,
-        10 => WireFaultCode::Internal,
-        11 => WireFaultCode::ConflictingBinding,
-        12 => WireFaultCode::MissingBinding,
-        13 => WireFaultCode::AmbiguousOutput,
-        _ => return None,
-    };
-    Some(guest_fault_kind(code))
+    if raw < ALL_CODES.len() as u64 {
+        Some(guest_fault_kind(ALL_CODES[raw as usize]))
+    } else {
+        None
+    }
 }

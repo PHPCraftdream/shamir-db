@@ -1,3 +1,4 @@
+use crate::validator::encode::guest_code_spelling;
 use crate::validator::{
     decode_validation_result, validation_to_query_value, Validation, ValidationEncodeError,
     ValidatorDecodeError,
@@ -333,6 +334,47 @@ fn encode_rejects_repoless_path_fault() {
         validation_to_query_value(&v, REPO, &spell).unwrap_err(),
         ValidationEncodeError::RepoMismatch
     );
+}
+
+/// Every wire fault code (0..=37) spells its canonical label and, except the
+/// unrepresentable `AmbiguousOutput`, round-trips through the guest form.
+#[test]
+fn every_wire_fault_code_round_trips_canonically() {
+    let (interner, _ids) = interner_with(&[]);
+    let spell = |_id: FieldId| -> Option<String> { None };
+    let resolve = resolver_of(&interner);
+    for raw in 0..=37u64 {
+        let code = WireFaultCode::from_number(raw).expect("in-range code");
+        assert_eq!(guest_code_spelling(code), code.label());
+        if code == WireFaultCode::MigrationFrozen {
+            assert_eq!(guest_code_spelling(code), "table_migrating");
+        }
+        if code == WireFaultCode::AmbiguousOutput {
+            let mut v = Validation::accept();
+            v.error(code);
+            assert_eq!(
+                validation_to_query_value(&v, REPO, &spell).unwrap_err(),
+                ValidationEncodeError::UnrepresentableCode
+            );
+            let mut item = shamir_types::types::common::new_map();
+            item.insert(
+                "code".to_string(),
+                QueryValue::Str("ambiguous_output".into()),
+            );
+            let root = QueryValue::List(vec![QueryValue::Map(item)]);
+            assert_eq!(
+                decode_validation_result(&root, REPO, &resolve).unwrap_err(),
+                ValidatorDecodeError::UnrepresentableFault
+            );
+        } else {
+            let mut v = Validation::accept();
+            v.error(code);
+            assert_round_trip(&v, &interner);
+            let encoded = validation_to_query_value(&v, REPO, &spell).unwrap();
+            let decoded = decode_validation_result(&encoded, REPO, &resolve).unwrap();
+            assert_eq!(decoded.errors[0].0.code, code);
+        }
+    }
 }
 
 /// A guest error item carrying the `"ambiguous_output"` code — a code the
