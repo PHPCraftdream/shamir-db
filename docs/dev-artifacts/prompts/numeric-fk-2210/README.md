@@ -21,5 +21,8 @@ prompt-first"); continuation prompts that only pass reviewer findings back are n
 5. Before a full-tier CI round, the candidate head is pushed once without the `[ci full]` marker
    and the quick compile jobs (`reference-datadir`, `package check`) must pass: clippy does not
    instantiate generics, so monomorphization errors appear only in a real build.
-6. Authorization lanes merge into the candidate branch `numeric-fk-auth-2210`, which joins the
-   integration branch only as a whole.
+6. The fork is used only to run CI. As soon as a full-tier run is green, the same commit goes into
+   a pull request to upstream `master` and is merged; work is not accumulated in the fork. Until
+   the integration branch lands, it accepts only fixes for red CI.
+7. Authorization lanes merge into the candidate branch `numeric-fk-auth-2210`, which lands in
+   upstream `master` as its own pull request after the integration branch.
