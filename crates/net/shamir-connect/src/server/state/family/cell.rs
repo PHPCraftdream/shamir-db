@@ -1,0 +1,222 @@
+//! Per-family cell holding the live generation snapshot and admission state.
+
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use arc_swap::ArcSwap;
+use arc_swap::AsRaw as _;
+use smallvec::SmallVec;
+
+use crate::common::handle::{
+    ConnectionNonce, Generation, GenerationNonce, HandleDigest, SessionHandle, SessionIdentity,
+};
+
+use super::error::FamilyError;
+use super::snapshot::{FamilyGenerationSnapshot, FamilyLimits, MAX_FAMILIES_PER_USER};
+
+/// An admitted request permit; dropping it releases the admission slot.
+pub struct AdmissionPermit {
+    counter: Arc<AtomicUsize>,
+    snapshot: Arc<FamilyGenerationSnapshot>,
+}
+
+impl core::fmt::Debug for AdmissionPermit {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("AdmissionPermit")
+            .field("generation", &self.snapshot.generation.as_u64())
+            .field("internal_identity", &"<REDACTED>")
+            .field("handle", &"<REDACTED>")
+            .finish()
+    }
+}
+
+impl AdmissionPermit {
+    /// Generation admitted by this permit.
+    pub fn generation(&self) -> Generation {
+        self.snapshot.generation
+    }
+
+    /// Internal session identity admitted by this permit.
+    pub fn internal_identity(&self) -> SessionIdentity {
+        self.snapshot.internal_identity
+    }
+
+    /// Session handle admitted by this permit.
+    pub fn handle(&self) -> SessionHandle {
+        self.snapshot.handle
+    }
+
+    /// Generation nonce admitted by this permit.
+    pub fn generation_nonce(&self) -> GenerationNonce {
+        self.snapshot.generation_nonce
+    }
+
+    /// Connection nonce admitted by this permit.
+    pub fn connection_nonce(&self) -> ConnectionNonce {
+        self.snapshot.connection_nonce
+    }
+
+    /// Snapshot admitted by this permit.
+    pub fn snapshot(&self) -> &FamilyGenerationSnapshot {
+        &self.snapshot
+    }
+
+    /// Owner user id.
+    pub fn user_id(&self) -> [u8; 16] {
+        self.snapshot.user_id
+    }
+
+    /// Credential key identifier.
+    pub fn credential_id(&self) -> &str {
+        &self.snapshot.credential_id
+    }
+}
+
+impl Drop for AdmissionPermit {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+pub(crate) struct UserFamilies {
+    pub ids: SmallVec<[SessionIdentity; MAX_FAMILIES_PER_USER]>,
+}
+
+impl UserFamilies {
+    pub(crate) fn new(identity: SessionIdentity) -> Self {
+        let mut ids = SmallVec::new();
+        ids.push(identity);
+        Self { ids }
+    }
+}
+
+/// Lock-free state cell for one session family.
+pub(crate) struct SessionFamilyCell {
+    snapshot: ArcSwap<FamilyGenerationSnapshot>,
+    revoked: AtomicBool,
+    active_admissions: Arc<AtomicUsize>,
+    last_activity_ns: AtomicU64,
+}
+
+impl SessionFamilyCell {
+    pub(crate) fn new(snapshot: FamilyGenerationSnapshot, now_ns: u64) -> Self {
+        Self {
+            snapshot: ArcSwap::from_pointee(snapshot),
+            revoked: AtomicBool::new(false),
+            active_admissions: Arc::new(AtomicUsize::new(0)),
+            last_activity_ns: AtomicU64::new(now_ns),
+        }
+    }
+
+    pub(crate) fn load_snapshot(&self) -> Arc<FamilyGenerationSnapshot> {
+        self.snapshot.load_full()
+    }
+
+    pub(crate) fn compare_generation(
+        &self,
+        expect: &Arc<FamilyGenerationSnapshot>,
+        new: Arc<FamilyGenerationSnapshot>,
+    ) -> bool {
+        let guard = self.snapshot.compare_and_swap(expect, new);
+        let swapped = std::ptr::eq(guard.as_raw(), expect.as_raw());
+        drop(guard);
+        swapped
+    }
+
+    pub(crate) fn is_revoked(&self) -> bool {
+        self.revoked.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn revoke(&self) {
+        self.revoked.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn is_expired(
+        &self,
+        snapshot: &FamilyGenerationSnapshot,
+        now_ns: u64,
+        limits: &FamilyLimits,
+    ) -> bool {
+        now_ns
+            > snapshot
+                .created_at_ns
+                .saturating_add(limits.absolute_ttl_ns)
+            || now_ns > self.last_activity_ns().saturating_add(limits.idle_ttl_ns)
+    }
+
+    pub(crate) fn touch_activity(&self, now_ns: u64) {
+        self.last_activity_ns.fetch_max(now_ns, Ordering::Relaxed);
+    }
+
+    pub(crate) fn active_admissions(&self) -> usize {
+        self.active_admissions.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn last_activity_ns(&self) -> u64 {
+        self.last_activity_ns.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn try_acquire(
+        &self,
+        snapshot: Arc<FamilyGenerationSnapshot>,
+        expected_digest: &HandleDigest,
+        now_ns: u64,
+        limits: &FamilyLimits,
+    ) -> Result<AdmissionPermit, FamilyError> {
+        if self.is_revoked() {
+            return Err(FamilyError::Revoked);
+        }
+        if snapshot.handle_digest != *expected_digest {
+            return Err(FamilyError::UnknownHandle);
+        }
+        if self.is_expired(&snapshot, now_ns, limits) {
+            return Err(FamilyError::Expired);
+        }
+        if limits.max_admissions_per_family == 0 {
+            return Err(FamilyError::AdmissionLimitReached);
+        }
+        loop {
+            let current = self.active_admissions.load(Ordering::Acquire);
+            if current >= limits.max_admissions_per_family {
+                return Err(FamilyError::AdmissionLimitReached);
+            }
+            match self.active_admissions.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break,
+                Err(_) => continue,
+            }
+        }
+
+        // Revalidate after the increment and roll back on any failure.
+        if self.is_revoked() {
+            self.release();
+            return Err(FamilyError::Revoked);
+        }
+        if !Arc::ptr_eq(&self.snapshot.load_full(), &snapshot) {
+            self.release();
+            return Err(FamilyError::StaleGeneration);
+        }
+        if self.is_expired(&snapshot, now_ns, limits) {
+            self.release();
+            return Err(FamilyError::Expired);
+        }
+        if snapshot.handle_digest != *expected_digest {
+            self.release();
+            return Err(FamilyError::UnknownHandle);
+        }
+
+        self.touch_activity(now_ns);
+        Ok(AdmissionPermit {
+            counter: Arc::clone(&self.active_admissions),
+            snapshot,
+        })
+    }
+
+    fn release(&self) {
+        self.active_admissions.fetch_sub(1, Ordering::AcqRel);
+    }
+}

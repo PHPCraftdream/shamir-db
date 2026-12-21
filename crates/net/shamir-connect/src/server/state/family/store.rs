@@ -1,0 +1,552 @@
+//! In-memory session family store: open, admit, rotate, reconnect, revoke.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use scc::hash_map::Entry;
+use scc::HashMap;
+use shamir_collections::THasher;
+
+use crate::common::credential::HolderProof;
+use crate::common::crypto::{try_random_array, Ed25519Keypair};
+use crate::common::handle::{
+    ConnectionNonce, Generation, GenerationNonce, HandleDigest, SessionHandle, SessionIdentity,
+};
+
+use super::cell::{AdmissionPermit, SessionFamilyCell, UserFamilies};
+use super::error::FamilyError;
+use super::reconnect::{
+    build_reconnect_challenge_transcript, build_reconnect_proof_transcript, ReconnectChallenge,
+    ReconnectOutcome, ReconnectRequest, RECONNECT_CHALLENGE_TTL_NS,
+};
+use super::snapshot::{
+    FamilyGenerationSnapshot, FamilyLimits, GenerationUpdate, NewFamily, OpenedFamily,
+    RotationOutcome,
+};
+
+struct NodeReservation<'a> {
+    counter: &'a AtomicUsize,
+    committed: bool,
+}
+
+impl NodeReservation<'_> {
+    fn commit(mut self) {
+        self.committed = true;
+    }
+}
+
+impl Drop for NodeReservation<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            self.counter.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
+/// In-memory store of session families keyed by internal identity.
+///
+/// Lock order across the embedded maps is always
+/// `by_user` → `families`/`by_handle`; the store never acquires `by_user`
+/// while holding an entry guard on `families` or `by_handle`.
+pub struct SessionFamilyStore {
+    families: HashMap<SessionIdentity, Arc<SessionFamilyCell>, THasher>,
+    by_handle: HashMap<HandleDigest, SessionIdentity, THasher>,
+    by_user: HashMap<[u8; 16], UserFamilies, THasher>,
+    family_count: AtomicUsize,
+    limits: FamilyLimits,
+}
+
+impl core::fmt::Debug for SessionFamilyStore {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("SessionFamilyStore")
+            .field("families", &"<REDACTED>")
+            .field("by_handle", &"<REDACTED>")
+            .field("by_user", &"<REDACTED>")
+            .field("family_count", &self.family_count())
+            .field("limits", &self.limits)
+            .finish()
+    }
+}
+
+impl Default for SessionFamilyStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SessionFamilyStore {
+    /// Create a store with the default family limits.
+    pub fn new() -> Self {
+        Self::with_limits(FamilyLimits::default())
+    }
+
+    /// Create a store with explicit family limits.
+    pub fn with_limits(limits: FamilyLimits) -> Self {
+        Self {
+            families: HashMap::with_hasher(THasher::default()),
+            by_handle: HashMap::with_hasher(THasher::default()),
+            by_user: HashMap::with_hasher(THasher::default()),
+            family_count: AtomicUsize::new(0),
+            limits,
+        }
+    }
+
+    /// The configured family limits.
+    pub fn limits(&self) -> FamilyLimits {
+        self.limits
+    }
+
+    /// Number of live families (atomic mirror; never `scc::len`).
+    pub fn family_count(&self) -> usize {
+        self.family_count.load(Ordering::Acquire)
+    }
+
+    /// Number of families owned by `user_id`.
+    pub fn user_family_count(&self, user_id: &[u8; 16]) -> usize {
+        self.by_user
+            .read_sync(user_id, |_, slot| slot.ids.len())
+            .unwrap_or(0)
+    }
+
+    /// Active admission count for `identity`.
+    pub fn active_admissions(&self, identity: &SessionIdentity) -> usize {
+        self.families
+            .read_sync(identity, |_, cell| cell.active_admissions())
+            .unwrap_or(0)
+    }
+
+    /// Snapshot for `handle`, rejecting stale/unknown handles.
+    pub fn snapshot_for_handle(
+        &self,
+        handle: &SessionHandle,
+    ) -> Option<Arc<FamilyGenerationSnapshot>> {
+        let (_, _, snapshot) = self.lookup_generation(handle).ok()?;
+        Some(snapshot)
+    }
+
+    /// Open a brand-new session family with `Generation::INITIAL`.
+    pub fn open_family(&self, new: NewFamily, now_ns: u64) -> Result<OpenedFamily, FamilyError> {
+        let identity = SessionIdentity::from_bytes(random_nonzero::<32>()?);
+        let handle = SessionHandle::from_bytes(random_nonzero::<32>()?);
+        let generation_nonce = GenerationNonce::from_bytes(random_nonzero::<32>()?);
+        let connection_nonce = ConnectionNonce::from_bytes(random_nonzero::<32>()?);
+        let handle_digest = handle.digest();
+
+        let snapshot = FamilyGenerationSnapshot {
+            internal_identity: identity,
+            user_id: new.user_id,
+            credential_id: new.credential_id.clone(),
+            credential_epoch: new.credential_epoch,
+            audience: new.audience.clone(),
+            origin: new.origin.clone(),
+            binding: new.binding.clone(),
+            holder: new.holder.clone(),
+            handle,
+            handle_digest,
+            generation: Generation::INITIAL,
+            generation_nonce,
+            connection_nonce,
+            created_at_ns: now_ns,
+        };
+        let cell = Arc::new(SessionFamilyCell::new(snapshot, now_ns));
+        let reservation = self.reserve_node()?;
+
+        match self.by_user.entry_sync(new.user_id) {
+            Entry::Occupied(mut occupied) => {
+                if occupied.get().ids.len() >= self.limits.max_per_user {
+                    return Err(FamilyError::UserLimitReached);
+                }
+                if self
+                    .families
+                    .insert_sync(identity, Arc::clone(&cell))
+                    .is_err()
+                {
+                    return Err(FamilyError::Duplicate);
+                }
+                if self.by_handle.insert_sync(handle_digest, identity).is_err() {
+                    self.families.remove_sync(&identity);
+                    return Err(FamilyError::Duplicate);
+                }
+                occupied.get_mut().ids.push(identity);
+                reservation.commit();
+                Ok(OpenedFamily {
+                    internal_identity: identity,
+                    handle,
+                    generation: Generation::INITIAL,
+                    generation_nonce,
+                })
+            }
+            Entry::Vacant(vacant) => {
+                if self.limits.max_per_user == 0 {
+                    return Err(FamilyError::UserLimitReached);
+                }
+                if self
+                    .families
+                    .insert_sync(identity, Arc::clone(&cell))
+                    .is_err()
+                {
+                    return Err(FamilyError::Duplicate);
+                }
+                if self.by_handle.insert_sync(handle_digest, identity).is_err() {
+                    self.families.remove_sync(&identity);
+                    return Err(FamilyError::Duplicate);
+                }
+                vacant.insert_entry(UserFamilies::new(identity));
+                reservation.commit();
+                Ok(OpenedFamily {
+                    internal_identity: identity,
+                    handle,
+                    generation: Generation::INITIAL,
+                    generation_nonce,
+                })
+            }
+        }
+    }
+
+    /// Admit one concurrent request against the live generation of `handle`.
+    pub fn admit(
+        &self,
+        handle: &SessionHandle,
+        now_ns: u64,
+    ) -> Result<AdmissionPermit, FamilyError> {
+        let (_, cell, snapshot) = self.lookup_generation(handle)?;
+        cell.try_acquire(snapshot, &handle.digest(), now_ns, &self.limits)
+    }
+
+    /// Note user activity for `handle`, rejecting revoked/expired families.
+    pub fn note_user_activity(
+        &self,
+        handle: &SessionHandle,
+        now_ns: u64,
+    ) -> Result<(), FamilyError> {
+        let (_, cell, snapshot) = self.lookup_generation(handle)?;
+        if cell.is_revoked() {
+            return Err(FamilyError::Revoked);
+        }
+        if cell.is_expired(&snapshot, now_ns, &self.limits) {
+            return Err(FamilyError::Expired);
+        }
+        cell.touch_activity(now_ns);
+        Ok(())
+    }
+
+    /// Rotate the family behind `handle` to the next generation.
+    ///
+    /// Rotation never touches activity timestamps and never changes
+    /// `created_at_ns` or the connection nonce.
+    pub fn rotate(
+        &self,
+        handle: &SessionHandle,
+        now_ns: u64,
+    ) -> Result<RotationOutcome, FamilyError> {
+        let (identity, cell, current) = self.lookup_generation(handle)?;
+        if cell.is_revoked() {
+            return Err(FamilyError::Revoked);
+        }
+        if cell.is_expired(&current, now_ns, &self.limits) {
+            return Err(FamilyError::Expired);
+        }
+        let next = current
+            .generation
+            .next()
+            .ok_or(FamilyError::RotationConflict)?;
+        let new_handle = SessionHandle::from_bytes(random_nonzero::<32>()?);
+        let new_digest = new_handle.digest();
+        let new_generation_nonce = GenerationNonce::from_bytes(random_nonzero::<32>()?);
+        let new_snapshot = Arc::new(current.successor(GenerationUpdate {
+            handle: new_handle,
+            handle_digest: new_digest,
+            generation: next,
+            generation_nonce: new_generation_nonce,
+            connection_nonce: current.connection_nonce,
+            binding: current.binding.clone(),
+            origin: current.origin.clone(),
+        }));
+        self.publish_generation(identity, &cell, &current, new_digest, new_snapshot)?;
+        Ok(RotationOutcome {
+            internal_identity: identity,
+            handle: new_handle,
+            generation: next,
+            generation_nonce: new_generation_nonce,
+        })
+    }
+
+    /// Revoke the family identified by `internal_identity`.
+    ///
+    /// Returns `true` when a family was actually removed; a second call
+    /// returns `false` and never underflows the counters.
+    pub fn revoke_family(&self, identity: &SessionIdentity) -> bool {
+        let Some(cell) = self
+            .families
+            .read_sync(identity, |_, cell| Arc::clone(cell))
+        else {
+            return false;
+        };
+        cell.revoke();
+        let snapshot = cell.load_snapshot();
+        let digest = snapshot.handle_digest;
+        let user_id = snapshot.user_id;
+        let _ = self.by_user.remove_if_sync(&user_id, |slot| {
+            slot.ids.retain(|id| id != identity);
+            slot.ids.is_empty()
+        });
+        let _ = self
+            .by_handle
+            .remove_if_sync(&digest, |id| *id == *identity);
+        let removed = self.families.remove_if_sync(identity, |_| true).is_some();
+        if removed {
+            self.family_count.fetch_sub(1, Ordering::AcqRel);
+        }
+        removed
+    }
+
+    /// Revoke the family behind `handle`; returns `true` when removed.
+    pub fn revoke_by_handle(&self, handle: &SessionHandle) -> bool {
+        let digest = handle.digest();
+        let Some(identity) = self.by_handle.read_sync(&digest, |_, id| *id) else {
+            return false;
+        };
+        self.revoke_family(&identity)
+    }
+
+    /// Revoke every family owned by `user_id`; returns the removed count.
+    pub fn revoke_by_user(&self, user_id: &[u8; 16]) -> usize {
+        let ids: Vec<SessionIdentity> = self
+            .by_user
+            .read_sync(user_id, |_, slot| slot.ids.iter().copied().collect())
+            .unwrap_or_default();
+        let mut revoked = 0;
+        for identity in ids {
+            if self.revoke_family(&identity) {
+                revoked += 1;
+            }
+        }
+        revoked
+    }
+
+    /// Revoke revoked/expired families; returns the removed count.
+    pub fn gc_expired(&self, now_ns: u64) -> usize {
+        let mut victims = Vec::new();
+        self.families.iter_sync(|identity, cell| {
+            let snapshot = cell.load_snapshot();
+            if cell.is_revoked() || cell.is_expired(&snapshot, now_ns, &self.limits) {
+                victims.push(*identity);
+            }
+            true
+        });
+        let mut removed = 0;
+        for identity in victims {
+            if self.revoke_family(&identity) {
+                removed += 1;
+            }
+        }
+        removed
+    }
+
+    /// Issue a reconnect challenge bound to the live generation of `request.handle`.
+    ///
+    /// Requires the same audience and the same binding mode as the live
+    /// generation; new exporters/listeners/origins are allowed.
+    pub fn begin_reconnect(
+        &self,
+        request: &ReconnectRequest,
+        identity: &Ed25519Keypair,
+        now_ns: u64,
+    ) -> Result<ReconnectChallenge, FamilyError> {
+        if request.client_nonce.iter().all(|&b| b == 0) {
+            return Err(FamilyError::ProofRejected);
+        }
+        let (_family_identity, cell, current) = self.lookup_generation(&request.handle)?;
+        if cell.is_revoked() {
+            return Err(FamilyError::Revoked);
+        }
+        if cell.is_expired(&current, now_ns, &self.limits) {
+            return Err(FamilyError::Expired);
+        }
+        if request.audience != current.audience {
+            return Err(FamilyError::ProofRejected);
+        }
+        if request.binding.binding_mode != current.binding.binding_mode {
+            return Err(FamilyError::ProofRejected);
+        }
+
+        let server_nonce = random_nonzero::<32>()?;
+        let new_connection_nonce = random_nonzero::<32>()?;
+        let expires_at_ns = now_ns.saturating_add(RECONNECT_CHALLENGE_TTL_NS);
+        let mut challenge = ReconnectChallenge {
+            handle_digest: current.handle_digest,
+            generation: current.generation.as_u64(),
+            generation_nonce: *current.generation_nonce.as_bytes(),
+            client_nonce: request.client_nonce,
+            server_nonce,
+            new_connection_nonce,
+            audience: request.audience.clone(),
+            origin: request.origin.clone(),
+            binding: request.binding.clone(),
+            server_identity_key: identity.public_bytes(),
+            server_identity_version: request.server_identity_version,
+            expires_at_ns,
+            challenge_sig: [0u8; 64],
+        };
+        let transcript = build_reconnect_challenge_transcript(&challenge);
+        challenge.challenge_sig = identity.sign(&transcript);
+        Ok(challenge)
+    }
+
+    /// Complete a reconnect: verify the holder proof and publish the next generation.
+    ///
+    /// Exactly one caller wins the CAS; every other caller fails with
+    /// [`FamilyError::StaleGeneration`] or [`FamilyError::UnknownHandle`]
+    /// (the old handle index is removed by the winner).
+    pub fn complete_reconnect(
+        &self,
+        challenge: &ReconnectChallenge,
+        holder_proof: &HolderProof,
+        now_ns: u64,
+    ) -> Result<ReconnectOutcome, FamilyError> {
+        if now_ns > challenge.expires_at_ns {
+            return Err(FamilyError::Expired);
+        }
+        let (identity, cell, snapshot) = self.lookup_by_digest(&challenge.handle_digest)?;
+        if snapshot.handle_digest != challenge.handle_digest {
+            return Err(FamilyError::StaleGeneration);
+        }
+        if snapshot.generation.as_u64() != challenge.generation {
+            return Err(FamilyError::StaleGeneration);
+        }
+        if snapshot.generation_nonce.as_bytes() != &challenge.generation_nonce {
+            return Err(FamilyError::StaleGeneration);
+        }
+        if cell.is_revoked() {
+            return Err(FamilyError::Revoked);
+        }
+        if cell.is_expired(&snapshot, now_ns, &self.limits) {
+            return Err(FamilyError::Expired);
+        }
+        if challenge.audience != snapshot.audience {
+            return Err(FamilyError::ProofRejected);
+        }
+        if challenge.binding.binding_mode != snapshot.binding.binding_mode {
+            return Err(FamilyError::ProofRejected);
+        }
+        let challenge_transcript = build_reconnect_challenge_transcript(challenge);
+        let proof_transcript = build_reconnect_proof_transcript(&challenge_transcript);
+        if !snapshot.holder.verify(&proof_transcript, holder_proof) {
+            return Err(FamilyError::ProofRejected);
+        }
+
+        let next = snapshot
+            .generation
+            .next()
+            .ok_or(FamilyError::RotationConflict)?;
+        let new_handle = SessionHandle::from_bytes(random_nonzero::<32>()?);
+        let new_digest = new_handle.digest();
+        let new_generation_nonce = GenerationNonce::from_bytes(random_nonzero::<32>()?);
+        let new_connection_nonce = ConnectionNonce::from_bytes(challenge.new_connection_nonce);
+        let new_snapshot = Arc::new(snapshot.successor(GenerationUpdate {
+            handle: new_handle,
+            handle_digest: new_digest,
+            generation: next,
+            generation_nonce: new_generation_nonce,
+            connection_nonce: new_connection_nonce,
+            binding: challenge.binding.clone(),
+            origin: challenge.origin.clone(),
+        }));
+        self.publish_generation(identity, &cell, &snapshot, new_digest, new_snapshot)?;
+        Ok(ReconnectOutcome {
+            internal_identity: identity,
+            handle: new_handle,
+            generation: next,
+            generation_nonce: new_generation_nonce,
+            connection_nonce: new_connection_nonce,
+        })
+    }
+
+    fn lookup_generation(
+        &self,
+        handle: &SessionHandle,
+    ) -> Result<
+        (
+            SessionIdentity,
+            Arc<SessionFamilyCell>,
+            Arc<FamilyGenerationSnapshot>,
+        ),
+        FamilyError,
+    > {
+        let (identity, cell) = self.lookup_by_digest(&handle.digest())?;
+        let snapshot = cell.load_snapshot();
+        if snapshot.handle_digest != handle.digest() {
+            return Err(FamilyError::UnknownHandle);
+        }
+        Ok((identity, cell, snapshot))
+    }
+
+    fn lookup_by_digest(
+        &self,
+        digest: &HandleDigest,
+    ) -> Result<(SessionIdentity, Arc<SessionFamilyCell>), FamilyError> {
+        let Some(identity) = self.by_handle.read_sync(digest, |_, id| *id) else {
+            return Err(FamilyError::UnknownHandle);
+        };
+        let Some(cell) = self
+            .families
+            .read_sync(&identity, |_, cell| Arc::clone(cell))
+        else {
+            self.by_handle.remove_if_sync(digest, |id| *id == identity);
+            return Err(FamilyError::UnknownHandle);
+        };
+        Ok((identity, cell))
+    }
+
+    fn reserve_node(&self) -> Result<NodeReservation<'_>, FamilyError> {
+        self.family_count
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                if n < self.limits.max_per_node {
+                    Some(n + 1)
+                } else {
+                    None
+                }
+            })
+            .map_err(|_| FamilyError::NodeLimitReached)?;
+        Ok(NodeReservation {
+            counter: &self.family_count,
+            committed: false,
+        })
+    }
+
+    fn publish_generation(
+        &self,
+        identity: SessionIdentity,
+        cell: &SessionFamilyCell,
+        expect: &Arc<FamilyGenerationSnapshot>,
+        new_digest: HandleDigest,
+        new_snapshot: Arc<FamilyGenerationSnapshot>,
+    ) -> Result<(), FamilyError> {
+        if self.by_handle.insert_sync(new_digest, identity).is_err() {
+            return Err(FamilyError::RotationConflict);
+        }
+        if !cell.compare_generation(expect, Arc::clone(&new_snapshot)) {
+            self.by_handle
+                .remove_if_sync(&new_digest, |id| *id == identity);
+            return Err(FamilyError::StaleGeneration);
+        }
+        self.by_handle
+            .remove_if_sync(&expect.handle_digest, |id| *id == identity);
+        if cell.is_revoked() {
+            self.by_handle
+                .remove_if_sync(&new_digest, |id| *id == identity);
+            return Err(FamilyError::Revoked);
+        }
+        Ok(())
+    }
+}
+
+fn random_nonzero<const N: usize>() -> Result<[u8; N], FamilyError> {
+    for _ in 0..2 {
+        let bytes = try_random_array::<N>().map_err(|_| FamilyError::Entropy)?;
+        if bytes.iter().any(|&b| b != 0) {
+            return Ok(bytes);
+        }
+    }
+    Err(FamilyError::Entropy)
+}
