@@ -11,6 +11,7 @@ import {
 } from '../../ids/generated/ids.gen.js';
 import { decodeDbRequest, encodeDbRequest } from '../request.js';
 import { decodeDbResponse, encodeDbResponse } from '../response.js';
+import { WIRE_FAULT_CODE_LABELS } from '../../primitives/fault-codes.js';
 import { WireWriter } from '../../primitives/writer.js';
 
 interface VectorRecord {
@@ -461,5 +462,23 @@ describe('root codec slice: struct payload members (Rust parity)', () => {
     const id = (RESPONSE_TABLE.shape_stats_page as RootVariantEntry).id;
     const bytes = new Uint8Array([0x81, id, 0x81, 0x00, 0x00]);
     expect(strictKindOf(() => decodeDbResponse(bytes))).toBe('decode');
+  });
+
+  it('every shared fault-code label round-trips an error reply', () => {
+    for (const label of WIRE_FAULT_CODE_LABELS) {
+      // `ambiguous_output` (code 13) requires an op trace and a column.
+      const payload = label === 'ambiguous_output'
+        ? { kind: 'error', code: label, op_trace: [], column: 0 }
+        : { kind: 'error', code: label };
+      const decoded = decodeDbResponse(encodeDbResponse(payload));
+      expect(decoded).toEqual(payload);
+    }
+    expect(() => encodeDbResponse({ kind: 'error', code: 'unknown_code' })).toThrow();
+    expect(hexOf(encodeDbResponse({ kind: 'error', code: 'cursor_temporal_not_supported' })))
+      .toBe('810e810025');
+    expect(decodeDbResponse(bytesOfHex('810e810025')))
+      .toEqual({ kind: 'error', code: 'cursor_temporal_not_supported' });
+    expect(decodeDbResponse(bytesOfHex('810e810022')))
+      .toEqual({ kind: 'error', code: 'cursor_expired' });
   });
 });

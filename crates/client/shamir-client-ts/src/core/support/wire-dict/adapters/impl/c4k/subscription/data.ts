@@ -10,7 +10,7 @@
  * commit_version:u64, 4 source_ordinal:u64}`, NO value field, 2
  * ReactiveSuccess (the BARE numeric `BatchResponse`, not a DB root), 3
  * ReactiveError `{0 error: WireFault}` — the shared numeric WireFault
- * frame of `wire/scalars/wire_fault.rs`: required code 0..=33, optional
+ * frame of `wire/scalars/wire_fault.rs`: required code 0..=37, optional
  * repo/path/op_trace/row_index/column/iteration_index/grammar_member/
  * numeric_limit and one-level leaf faults, validated like the Rust
  * `WireFault::validate`. Snapshot rows reuse 0/1

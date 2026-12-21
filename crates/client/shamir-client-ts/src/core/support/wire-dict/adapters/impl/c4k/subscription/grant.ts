@@ -19,6 +19,7 @@
  */
 
 import { WireStrictError } from '../../../../primitives/errors.js';
+import { MAX_WIRE_FAULT_CODE } from '../../../../primitives/fault-codes.js';
 import { MAX_SKIP_DEPTH, StrictReader } from '../../../../primitives/reader.js';
 import { WireWriter } from '../../../../primitives/writer.js';
 import { normalizeSubId, normalizeU64, type SubId } from './ids.js';
@@ -57,7 +58,7 @@ function readU64Field(reader: StrictReader, what: string): bigint {
 }
 
 /** One flat numeric `WireFault` (`wire/scalars/wire_fault.rs`): the code
- * (0..=33) plus optional context members; ids 1 and nested member-10
+ * (0..=37) plus optional context members; ids 1 and nested member-10
  * faults inside `faults` are forbidden. */
 export interface GrantWireFault {
   readonly code: number;
@@ -72,7 +73,6 @@ export interface GrantWireFault {
   readonly faults?: GrantWireFault[];
 }
 
-const MAX_WIRE_FAULT_CODE = 33;
 // `MAX_LEAF_FAULTS` (wire/scalars/wire_fault.rs 195): member 10 carries
 // 1..=32 leaf faults, no more.
 const MAX_LEAF_FAULTS = 32;
@@ -174,7 +174,7 @@ export function readWireFault(reader: StrictReader, depth: number): GrantWireFau
 export function writeWireFault(writer: WireWriter, fault: GrantWireFault, depth: number): void {
   if (typeof fault !== 'object' || fault === null || typeof fault.code !== 'number'
     || !Number.isInteger(fault.code) || fault.code < 0 || fault.code > MAX_WIRE_FAULT_CODE) {
-    throw new TypeError('GrantWireFault requires a numeric code 0..=33');
+    throw new TypeError(`GrantWireFault requires a numeric code 0..=${MAX_WIRE_FAULT_CODE}`);
   }
   // `WireFault::validate` (wire/scalars/wire_fault.rs 411-437) plus the
   // path rules (`FieldId::new`/`IdPath::new`, read/core/field_path.rs 65

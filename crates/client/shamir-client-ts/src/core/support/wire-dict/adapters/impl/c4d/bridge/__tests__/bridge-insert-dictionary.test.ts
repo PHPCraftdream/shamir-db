@@ -18,6 +18,10 @@ import { describe, expect, it } from 'vitest';
 
 import { sliceCodec } from '../../../../slice-codec.js';
 import { WireWriter } from '../../../../../primitives/writer.js';
+import { filter } from '../../../../../../../builders/read/filter.js';
+import { insert } from '../../../../../../../builders/write/write.js';
+import { StrictReader } from '../../../../../primitives/reader.js';
+import { readWriteDVal } from '../../../c4e/dval.js';
 import { lowerDbRequest } from '../db-bridge.js';
 import { DictionaryCache, DictionaryFieldError, RepoDictionaryScope } from '../../../../../../dictionary/dictionary-cache.js';
 
@@ -263,5 +267,49 @@ describe('bridge: INSERT lowering through the dictionary', () => {
     const headerSize = fixed ? 2 : frame.length <= 0xff ? 3 : 4;
     const headerStart = row.length - frame.length - headerSize;
     expect([0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xc7, 0xc8, 0xc9]).toContain(row[headerStart]);
+  });
+
+  it('a_row_encodes_a_float_as_f64_and_a_bigint_above_i64_max_as_uint', () => {
+    const lowered = lowerDbRequest(
+      executeRoot({
+        id: 1,
+        queries: {
+          i: insert('users', [{ n: 7, active: 1.5, address: 18446744073709551615n }]),
+        },
+      }),
+      { dictionary: deliveredScope() as unknown as BridgeDictionary },
+    ) as { batch: { queries: Record<string, { op: Record<string, unknown> }> } };
+    const rows = (lowered.batch.queries['0']?.op as Record<string, unknown>)['records_idmsgpack'] as Uint8Array[];
+    expect(hexOfBytes(rows[0] as Uint8Array)).toBe(
+      '83c4010107c40109cb3ff8000000000000c40111' + `cf${'f'.repeat(16)}`,
+    );
+  });
+
+  it('an_executable_operand_in_a_row_keeps_the_enclosing_dictionary_ctx', () => {
+    const lowered = lowerDbRequest(
+      executeRoot({
+        id: 1,
+        queries: {
+          i: insert('users', [{ n: filter.fn('NOW', [filter.ref('address')]) }]),
+        },
+      }),
+      { dictionary: deliveredScope() as unknown as BridgeDictionary },
+    ) as { batch: { queries: Record<string, { op: Record<string, unknown> }> } };
+    const rows = (lowered.batch.queries['0']?.op as Record<string, unknown>)['records_idmsgpack'] as Uint8Array[];
+    const parsed = readWriteDVal(new StrictReader(rows[0] as Uint8Array), 'InsertOp row') as {
+      entries: { key: bigint; value: { extType: number; data: Uint8Array } }[];
+    };
+    expect(parsed.entries).toHaveLength(1);
+    const entry = parsed.entries[0]!;
+    expect(entry.key).toBe(1n);
+    expect(entry.value.extType).toBe(1);
+    expect(entry.value.data).toBeInstanceOf(Uint8Array);
+    const reader = new StrictReader(entry.value.data);
+    const operand = sliceCodec().read(reader, 'FilterValue', 64);
+    reader.finish();
+    expect(operand).toEqual({
+      variant: 'FnCall',
+      call: { variant: 'Complex', name: 'NOW', args: [{ variant: 'FieldRef', path: [17n] }] },
+    });
   });
 });

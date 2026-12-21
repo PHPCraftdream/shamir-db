@@ -42,7 +42,7 @@ function deinternError(detail: string): ShamirDbError {
 /** Decode a minimal-width LE bin key back to a bigint FieldId. */
 function leBytesToId(bytes: Uint8Array): bigint {
   let id = 0n;
-  for (const byte of bytes) id = (id << 8n) | BigInt(byte);
+  for (let i = bytes.length - 1; i >= 0; i -= 1) id = (id << 8n) | BigInt(bytes[i]!);
   return id;
 }
 

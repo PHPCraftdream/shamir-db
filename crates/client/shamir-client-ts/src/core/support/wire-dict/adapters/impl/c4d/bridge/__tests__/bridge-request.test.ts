@@ -22,7 +22,9 @@ import { applicationSchemaStatus } from '../../../../../../../builders/admin/sch
 import { encodeDbRequest } from '../../../../../root/request.js';
 import { sliceCodec } from '../../../../slice-codec.js';
 import { WireWriter } from '../../../../../primitives/writer.js';
+import { StrictReader } from '../../../../../primitives/reader.js';
 import { BATCH_OP_VARIANTS } from '../../../../c4m/batch-op.js';
+import { OperandExt } from '../../../c4j/query-value.js';
 import { BATCH_OP_DISCRIMINATOR_KEYS, lowerDbRequest } from '../db-bridge.js';
 import { DictionaryCache, RepoDictionaryScope } from '../../../../../../dictionary/dictionary-cache.js';
 
@@ -88,6 +90,15 @@ function loweredQueries(lowered: Record<string, unknown>): Record<string, unknow
   const batch = lowered['batch'] as { queries?: Record<string, unknown> } | undefined;
   if (batch?.queries === undefined) throw new Error(`lowered request carries no batch.queries: ${JSON.stringify(lowered)}`);
   return batch.queries;
+}
+
+/** Decode one write-operand `OperandExt` payload as a named `FilterValue`. */
+function decodeOperand(operand: unknown): unknown {
+  expect(operand).toBeInstanceOf(OperandExt);
+  const reader = new StrictReader((operand as OperandExt).data);
+  const decoded = sliceCodec().read(reader, 'FilterValue', 64);
+  reader.finish();
+  return decoded;
 }
 
 describe('numeric dial bridge: request lowering', () => {
@@ -453,6 +464,60 @@ describe('numeric dial bridge: request lowering', () => {
     // silently dropped arm cannot pass.
     expect(BATCH_OP_DISCRIMINATOR_KEYS.size).toBe(93);
     expect(BATCH_OP_DISCRIMINATOR_KEYS.size).toBe(BATCH_OP_VARIANTS.length);
+  });
+
+  it('an_update_operand_keeps_the_enclosing_batch_alias_ctx', () => {
+    // `$query` resolves through the enclosing batch alias map; an empty
+    // ctx throws "unknown alias".
+    const lowered = lowerDbRequest(executeRoot({
+      id: 1,
+      queries: {
+        src: { from: 'users' },
+        u: update('users').set({ ref: filter.fn('NOW', [filter.queryRef('src')]) }).build(),
+      },
+    })) as { batch: { queries: Record<string, { op: Record<string, unknown> }> } };
+    const op = lowered.batch.queries['1']?.op as {
+      set: { entries: { key: string; value: unknown }[] };
+    };
+    const operand = op.set.entries[0]?.value;
+    expect(decodeOperand(operand)).toEqual({
+      variant: 'FnCall',
+      call: { variant: 'Complex', name: 'NOW', args: [{ variant: 'QueryRef', op: 0n, steps: [] }] },
+    });
+  });
+
+  it('a_for_each_update_operand_keeps_the_enclosing_binding_ctx', () => {
+    // `$param` resolves through the enclosing for-each binding map; an
+    // empty ctx throws "unbound binding".
+    const lowered = lowerDbRequest(executeRoot({
+      id: 1,
+      queries: {
+        f: {
+          over: [1],
+          bind_row: 'row',
+          for_each: {
+            id: 2,
+            queries: {
+              u: update('users').set({ copied: filter.fn('NOW', [filter.param('row')]) }).build(),
+            },
+          },
+        },
+      },
+    })) as {
+      batch: {
+        queries: Record<string, {
+          op: { batch: { queries: Record<string, { op: Record<string, unknown> }> } };
+        }>;
+      };
+    };
+    const nestedOp = lowered.batch.queries['0']?.op.batch.queries['0']?.op as {
+      set: { entries: { key: string; value: unknown }[] };
+    };
+    const operand = nestedOp.set.entries[0]?.value;
+    expect(decodeOperand(operand)).toEqual({
+      variant: 'FnCall',
+      call: { variant: 'Complex', name: 'NOW', args: [{ variant: 'Param', slot: 0n }] },
+    });
   });
 });
 

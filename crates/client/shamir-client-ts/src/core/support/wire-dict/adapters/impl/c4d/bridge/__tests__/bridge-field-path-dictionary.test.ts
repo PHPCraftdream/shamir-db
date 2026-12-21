@@ -9,6 +9,8 @@ import { select } from '../../../../../../../builders/read/select.js';
 import { insert, update } from '../../../../../../../builders/write/write.js';
 import { createIndex } from '../../../../../../../builders/ddl/index.js';
 import { encodeDbRequest } from '../../../../../root/request.js';
+import { WireWriter } from '../../../../../primitives/writer.js';
+import { writeWriteDVal } from '../../../c4e/dval.js';
 import { lowerDbRequest } from '../db-bridge.js';
 import {
   DictionaryCache,
@@ -40,6 +42,9 @@ function scope(
 function executeRoot(batch: object): Record<string, unknown> {
   return { op: 'execute', query_version: 4, db: 'app', batch };
 }
+
+const hexOfBytes = (bytes: Uint8Array): string =>
+  [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 
 function lowerWith(
   batch: object,
@@ -239,5 +244,22 @@ describe('bridge: field paths through the dictionary', () => {
       | undefined;
     const nestedOp = nested?.queries?.['0']?.op;
     expect((nestedOp?.['where'] as { field?: unknown } | undefined)?.field).toEqual([5n]);
+  });
+
+  it('update set lowers floats and bigints above i64::MAX and encodes them as DVal', () => {
+    const dictionary = scope([[1n, 'price'], [2n, 'big']]);
+    const query = update('users').set({ price: 1.5, big: 18446744073709551615n }).build();
+    const { op } = lowerWith({ id: 1, queries: { q: query } }, dictionary);
+    expect(op['set']).toEqual({
+      entries: [
+        { key: 1n, value: 1.5 },
+        { key: 2n, value: 18446744073709551615n },
+      ],
+    });
+    const writer = new WireWriter();
+    writeWriteDVal(writer, op['set'], 'UpdateOp.set');
+    expect(hexOfBytes(writer.finish())).toBe(
+      '82c40101cb3ff8000000000000c40102' + `cf${'f'.repeat(16)}`,
+    );
   });
 });

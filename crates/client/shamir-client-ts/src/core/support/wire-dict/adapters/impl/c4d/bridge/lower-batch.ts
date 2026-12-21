@@ -35,7 +35,7 @@ import { SLICE_DEPTH_BUDGET } from '../../../../primitives/reader.js';
 import { WireWriter } from '../../../../primitives/writer.js';
 import { BATCH_OP_ENUM_PAYLOADS, BATCH_OP_VARIANTS } from '../../../c4m/batch-op.js';
 import { sliceCodec } from '../../../slice-codec.js';
-import { fieldIdToKey } from '../../c4e/dval.js';
+import { fieldIdToKey, writeDValNumber } from '../../c4e/dval.js';
 import { OperandExt } from '../../c4j/query-value.js';
 import { DictionaryFieldError } from '../../../../../dictionary/dictionary-cache.js';
 import { dictionaryFor, withRepository } from '../field-path.js';
@@ -688,7 +688,7 @@ function writeRowValue(writer: WireWriter, value: unknown, dictionary: BridgeDic
     return;
   }
   if (typeof value === 'number' || typeof value === 'bigint') {
-    writer.writeSigned(typeof value === 'number' ? BigInt(value) : value);
+    writeDValNumber(writer, value);
     return;
   }
   if (typeof value === 'object' && value !== null && 'f64' in (value as Record<string, unknown>)) {

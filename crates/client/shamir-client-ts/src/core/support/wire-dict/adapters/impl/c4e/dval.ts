@@ -31,6 +31,19 @@ function isMapMarkerByte(marker: number | undefined): boolean {
 /** Rust `DVAL_MAX_DECODE_DEPTH` (operand.rs): a root value is depth zero. */
 const DVAL_MAX_DECODE_DEPTH = 64;
 
+const I64_MAX = 0x7fff_ffff_ffff_ffffn;
+
+/** Encode a JS number/bigint as a DVal Float or Int/Uint scalar. */
+export function writeDValNumber(writer: WireWriter, value: number | bigint): void {
+  if (typeof value === 'number') {
+    if (Number.isInteger(value)) writer.writeSigned(BigInt(value));
+    else writer.writeF64(value);
+    return;
+  }
+  if (value > I64_MAX) writer.writeUnsigned(value);
+  else writer.writeSigned(value);
+}
+
 /** Decode one literal `DVal` value (executable/reflective EXT is refused). */
 export function readDVal(reader: StrictReader, what: string, depth = 0): unknown {
   return readDValImpl(reader, what, depth, false);
@@ -144,8 +157,7 @@ function writeDValImpl(writer: WireWriter, value: unknown, what: string, writeSl
     return;
   }
   if (typeof value === 'number' || typeof value === 'bigint') {
-    const raw = typeof value === 'number' ? BigInt(value) : value;
-    writer.writeSigned(raw);
+    writeDValNumber(writer, value);
     return;
   }
   if (typeof value === 'object' && value !== null && 'f64' in (value as Record<string, unknown>)) {
@@ -365,7 +377,7 @@ export function writeGeneralDVal(writer: WireWriter, value: unknown, what: strin
     return;
   }
   if (typeof value === 'number' || typeof value === 'bigint') {
-    writer.writeSigned(typeof value === 'number' ? BigInt(value) : value);
+    writeDValNumber(writer, value);
     return;
   }
   if (isRecordValue(value) && 'f64' in value) {

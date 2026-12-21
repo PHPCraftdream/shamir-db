@@ -146,6 +146,31 @@ describe('subscription grant union (tags 9/10)', () => {
     // The wide-tag input re-encodes to the canonical narrow literal.
     expect(encodeGrant(value)).toEqual(hex(GRANT_ACTIVE_HEX));
   });
+
+  it('accepts fault codes 34..=37 in a grant refusal and refuses 38', () => {
+    const cases: readonly (readonly [number, string])[] = [
+      [34, '22'], [35, '23'], [36, '24'], [37, '25'],
+    ];
+    for (const [code, byte] of cases) {
+      const frame = hex(`81098300c30101038100${byte}`);
+      const value = decodeGrant(frame);
+      if (value.tag !== 9) throw new Error('expected tag 9');
+      expect(value.grant.error).toEqual({ code });
+      expect(encodeGrant(value)).toEqual(frame);
+    }
+    expect(() => decodeGrant(hex('81098300c3010103810026'))).toThrow(); // code 38 out of range
+  });
+
+  it('writeWireFault/readWireFault cover fault code 37 and refuse 38', () => {
+    const writer = new WireWriter();
+    writeWireFault(writer, { code: 37 }, 0);
+    const bytes = writer.finish();
+    expect(Array.from(bytes).map((byte) => byte.toString(16).padStart(2, '0')).join('')).toBe('810025');
+    expect(() => writeWireFault(new WireWriter(), { code: 38 }, 0)).toThrow(TypeError);
+    const reader = new StrictReader(bytes);
+    expect(readWireFault(reader, 0)).toEqual({ code: 37 });
+    reader.finish();
+  });
 });
 
 describe('named legacy grant projection (namedGrantFromValue)', () => {

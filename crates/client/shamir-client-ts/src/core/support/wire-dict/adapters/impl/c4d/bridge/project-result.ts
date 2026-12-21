@@ -25,6 +25,7 @@
  * these rules — only declared service-owned members are.
  */
 
+import { wireFaultLabel } from '../../../../primitives/fault-codes.js';
 import { structTable } from './lower-schema.js';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -121,7 +122,14 @@ export function projectTransactionInfo(value: unknown): unknown {
   const out: Record<string, unknown> = {};
   for (const [key, item] of Object.entries(value)) {
     if (item === null && TRANSACTION_INFO_OPTIONS.has(key)) continue;
-    out[key] = key === 'visibility' ? projectTaggedEnum('state', item) : item;
+    if (key === 'visibility') {
+      out[key] = projectTaggedEnum('state', item);
+    } else if (key === 'reason' || key === 'error') {
+      // Numeric `WireFault` objects fold to the stable label string.
+      out[key] = wireFaultLabel(item) ?? item;
+    } else {
+      out[key] = item;
+    }
   }
   return out;
 }

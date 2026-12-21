@@ -16,6 +16,7 @@ import {
 import { SLICE_CODEC } from './nested.js';
 import { SLICE_DEPTH_BUDGET } from '../primitives/reader.js';
 import { WireStrictError } from '../primitives/errors.js';
+import { WIRE_FAULT_CODE_LABELS as FAULT_CODE_LABELS } from '../primitives/fault-codes.js';
 import type { StrictReader } from '../primitives/reader.js';
 import type { WireWriter } from '../primitives/writer.js';
 
@@ -24,28 +25,13 @@ import type { WireWriter } from '../primitives/writer.js';
 // `DB_RESPONSE_PAYLOAD_FIELDS['error']` table still carries the retired
 // `{code: string, message: string}` shape; the Rust codec is authoritative:
 // `WireFault` (wire/scalars/wire_fault.rs) is a keyed map with numeric member
-// slots — 0 code (fault code 0..=26), 1 FORBIDDEN, 2 repo, 3 path, 4 op_trace,
+// slots — 0 code (fault code 0..=37), 1 FORBIDDEN, 2 repo, 3 path, 4 op_trace,
 // 5 row_index, 6 column, 7 iteration_index, 8 grammar_member, 9 numeric_limit,
 // 10 faults (leaf faults, top level only). Every malformed frame is the
 // `decode` class (signed markers included); duplicate/unknown/forbidden
 // members and the one-level nesting bound are refused. Because
 // `ids/generated` is read-only, this table is pinned locally here.
 // ---------------------------------------------------------------------------
-
-/** Stable snake-case labels of `WireFaultCode`, indexed by wire code. */
-const FAULT_CODE_LABELS: readonly string[] = Object.freeze([
-  'invalid_request', 'unknown_field_id', 'dictionary_mismatch', 'access_denied',
-  'interner_quota_exceeded', 'bad_slot', 'validation', 'unique_violation',
-  'fk_violation', 'unsupported_operation', 'internal', 'conflicting_binding',
-  'missing_binding', 'ambiguous_output', 'wal_durability', 'tx_conflict',
-  'version_conflict', 'wal_requires_reopen', 'wal_outcome_unknown',
-  'wal_retention_exceeded', 'commit_admission_refused', 'cancelled',
-  'table_migrating', 'call_in_tx_not_supported', 'unbound_param', 'tx_expired',
-  'skip_aborted', 'as_of_future_version', 'as_of_reopen_required',
-  'visibility_future_version', 'visibility_wait_invalid',
-  'write_committed_visibility_pending', 'resync_required',
-  'as_of_visibility_timeout',
-]);
 
 const MAX_LEAF_FAULTS = 32;
 const FAULT_MEMBERS = ['code', 'repo', 'path', 'op_trace', 'row_index', 'column', 'iteration_index', 'grammar_member', 'numeric_limit', 'faults'] as const;
