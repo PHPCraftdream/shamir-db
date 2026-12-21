@@ -236,6 +236,96 @@ fn fault_code_table_pins_numbers_labels_and_rendering() {
             "as_of_visibility_timeout",
             WireFaultCode::AsOfVisibilityTimeout,
         ),
+        (34, "cursor_expired", WireFaultCode::CursorExpired),
+        (
+            35,
+            "cursor_limit_exceeded",
+            WireFaultCode::CursorLimitExceeded,
+        ),
+        (
+            36,
+            "cursor_page_too_large",
+            WireFaultCode::CursorPageTooLarge,
+        ),
+        (
+            37,
+            "cursor_temporal_not_supported",
+            WireFaultCode::CursorTemporalNotSupported,
+        ),
+        (38, "unknown_db", WireFaultCode::UnknownDb),
+        (39, "unknown_repo", WireFaultCode::UnknownRepo),
+        (40, "unknown_table", WireFaultCode::UnknownTable),
+        (41, "cursor_not_found", WireFaultCode::CursorNotFound),
+        (42, "not_found", WireFaultCode::NotFound),
+        (43, "exists", WireFaultCode::AlreadyExists),
+        (44, "still_referenced", WireFaultCode::StillReferenced),
+        (
+            45,
+            "online_export_not_found",
+            WireFaultCode::OnlineExportNotFound,
+        ),
+        (
+            46,
+            "online_export_unavailable",
+            WireFaultCode::OnlineExportUnavailable,
+        ),
+        (
+            47,
+            "online_export_already_running",
+            WireFaultCode::OnlineExportAlreadyRunning,
+        ),
+        (
+            48,
+            "online_export_scope_unavailable",
+            WireFaultCode::OnlineExportScopeUnavailable,
+        ),
+        (
+            49,
+            "backup_already_running",
+            WireFaultCode::BackupAlreadyRunning,
+        ),
+        (50, "backup_unavailable", WireFaultCode::BackupUnavailable),
+        (
+            51,
+            "migration_restart_required",
+            WireFaultCode::MigrationRestartRequired,
+        ),
+        (
+            52,
+            "migration_state_changed",
+            WireFaultCode::MigrationStateChanged,
+        ),
+        (
+            53,
+            "migration_residual_lag",
+            WireFaultCode::MigrationResidualLag,
+        ),
+        (
+            54,
+            "replication_destination_bound",
+            WireFaultCode::ReplicationDestinationBound,
+        ),
+        (
+            55,
+            "replication_destination_quarantined",
+            WireFaultCode::ReplicationDestinationQuarantined,
+        ),
+        (
+            56,
+            "pending_creation_barrier",
+            WireFaultCode::PendingCreationBarrier,
+        ),
+        (
+            57,
+            "index_drain_in_progress",
+            WireFaultCode::IndexDrainInProgress,
+        ),
+        (
+            58,
+            "server_shutting_down",
+            WireFaultCode::ServerShuttingDown,
+        ),
+        (59, "result_too_large", WireFaultCode::ResultTooLarge),
     ];
     for &(n, label, variant) in TABLE {
         assert_eq!(variant as u64, n, "code {label}");

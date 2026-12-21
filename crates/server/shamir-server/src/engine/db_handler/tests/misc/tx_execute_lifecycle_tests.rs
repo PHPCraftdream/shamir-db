@@ -547,7 +547,7 @@ fn tx_execute_quarantine_masks_absent_and_closed_table_equally() {
         );
         assert_eq!(
             existing_fault.code,
-            shamir_query_types::wire::WireFaultCode::InvalidRequest
+            shamir_query_types::wire::WireFaultCode::UnknownTable
         );
         handler.tx_rollback(&session, "app", handle).await;
     });
@@ -600,7 +600,7 @@ fn tx_execute_invalid_pagination_masks_absent_and_closed_and_preserves_handle() 
         );
         assert_eq!(
             absent_fault.code,
-            shamir_query_types::wire::WireFaultCode::InvalidRequest
+            shamir_query_types::wire::WireFaultCode::UnknownTable
         );
 
         let mut reopen = Batch::new();
@@ -641,7 +641,7 @@ fn ordinary_query_error_preserves_handle_for_successful_execute() {
                 let (code, _message) = crate::db_handler::db_fault_parts(&fault);
                 // A missing table on a READ is the same typed, name-hiding
                 // refusal as a closed table (no existence oracle).
-                assert_eq!(code, "invalid_request");
+                assert_eq!(code, "unknown_table");
             }
             other => panic!("expected missing-table query error, got {other:?}"),
         }

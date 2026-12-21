@@ -39,8 +39,8 @@ fn member_ten_and_fault_maps_refuse_invalid_forms() {
         &[0x82, 0x00, 0x0a, 0x00, 0x0e, 0xc0][..],
         &[0x82, 0x00, 0x0a, 0x00, 0x00, 0x06][..],
         &[0x81, 0x00, 0x0a, 0x00][..],
-        // unknown fault code 38 (FK1 §15 pins the closed namespace)
-        &[0x81, 0x00, 0x26][..],
+        // unknown fault code 60 (FK1 §15 pins the closed namespace)
+        &[0x81, 0x00, 0x3c][..],
         &[0x82, 0x00, 0x0a, 0x0a, 0x90][..],
     ] {
         assert!(wire_decode::<WireFault>(bytes).is_err(), "{bytes:02x?}");
@@ -158,6 +158,80 @@ fn every_code_round_trips_number_label_and_serde() {
             "cursor_temporal_not_supported",
             WireFaultCode::CursorTemporalNotSupported,
         ),
+        (38, "unknown_db", WireFaultCode::UnknownDb),
+        (39, "unknown_repo", WireFaultCode::UnknownRepo),
+        (40, "unknown_table", WireFaultCode::UnknownTable),
+        (41, "cursor_not_found", WireFaultCode::CursorNotFound),
+        (42, "not_found", WireFaultCode::NotFound),
+        (43, "exists", WireFaultCode::AlreadyExists),
+        (44, "still_referenced", WireFaultCode::StillReferenced),
+        (
+            45,
+            "online_export_not_found",
+            WireFaultCode::OnlineExportNotFound,
+        ),
+        (
+            46,
+            "online_export_unavailable",
+            WireFaultCode::OnlineExportUnavailable,
+        ),
+        (
+            47,
+            "online_export_already_running",
+            WireFaultCode::OnlineExportAlreadyRunning,
+        ),
+        (
+            48,
+            "online_export_scope_unavailable",
+            WireFaultCode::OnlineExportScopeUnavailable,
+        ),
+        (
+            49,
+            "backup_already_running",
+            WireFaultCode::BackupAlreadyRunning,
+        ),
+        (50, "backup_unavailable", WireFaultCode::BackupUnavailable),
+        (
+            51,
+            "migration_restart_required",
+            WireFaultCode::MigrationRestartRequired,
+        ),
+        (
+            52,
+            "migration_state_changed",
+            WireFaultCode::MigrationStateChanged,
+        ),
+        (
+            53,
+            "migration_residual_lag",
+            WireFaultCode::MigrationResidualLag,
+        ),
+        (
+            54,
+            "replication_destination_bound",
+            WireFaultCode::ReplicationDestinationBound,
+        ),
+        (
+            55,
+            "replication_destination_quarantined",
+            WireFaultCode::ReplicationDestinationQuarantined,
+        ),
+        (
+            56,
+            "pending_creation_barrier",
+            WireFaultCode::PendingCreationBarrier,
+        ),
+        (
+            57,
+            "index_drain_in_progress",
+            WireFaultCode::IndexDrainInProgress,
+        ),
+        (
+            58,
+            "server_shutting_down",
+            WireFaultCode::ServerShuttingDown,
+        ),
+        (59, "result_too_large", WireFaultCode::ResultTooLarge),
     ];
     for &(n, label, code) in TABLE {
         assert_eq!(code as u64, n, "code {label}");
@@ -178,6 +252,6 @@ fn every_code_round_trips_number_label_and_serde() {
         assert_eq!(bytes, expected, "encoding {label}");
         assert_eq!(wire_decode::<WireFault>(&bytes).unwrap(), fault);
     }
-    assert_eq!(WireFaultCode::from_number(38), None);
-    assert!(wire_decode::<WireFault>(&[0x81, 0x00, 38]).is_err());
+    assert_eq!(WireFaultCode::from_number(60), None);
+    assert!(wire_decode::<WireFault>(&[0x81, 0x00, 60]).is_err());
 }

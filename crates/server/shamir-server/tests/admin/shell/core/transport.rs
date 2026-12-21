@@ -457,7 +457,7 @@ fn shell_transport_typed_refusals() {
     let text = pinned("tls-tcp", "nosuchroute");
     overwrite_profile(&fixture, &text);
     seed_catalogue(&fixture);
-    expect_refusal(&fixture, &["db", "list"], "db list", "server_error", 5);
+    expect_refusal(&fixture, &["db", "list"], "db list", "unknown_db", 5);
     ping_ok(&fixture);
 }
 
@@ -791,9 +791,9 @@ fn shell_transport_hygiene_and_reflection() {
         &run,
         &record,
         "table describe",
-        "server_error",
+        "unknown_table",
         5,
-        Some("the operation failed on the server"),
+        Some("table is unavailable"),
     );
 
     assert_profile_clean(&fixture, &path);

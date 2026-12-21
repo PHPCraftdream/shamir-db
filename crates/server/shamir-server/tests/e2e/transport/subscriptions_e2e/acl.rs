@@ -129,7 +129,7 @@ fn assert_table_unavailable_refusal(resp: DbResponse, forbidden: &[&str]) {
         DbResponse::Error { fault } => {
             let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
             assert_eq!(
-                code, "invalid_request",
+                code, "unknown_table",
                 "a refused Subscribe source must answer the layer's one table refusal, got {:?}",
                 message
             );
@@ -270,7 +270,7 @@ async fn crit5_preflight_refusal_precedes_batch_writes_and_is_indistinguishable(
         match &decoded {
             DbResponse::Error { fault } => {
                 let (code, _message) = shamir_server::db_handler::db_fault_parts(fault);
-                assert_eq!(code, "invalid_request");
+                assert_eq!(code, "unknown_table");
             }
             other => panic!("expected fixed table refusal, got {:?}", other),
         }

@@ -89,6 +89,28 @@ pub enum TransactionAbortReason {
     CursorLimitExceeded = 35,
     CursorPageTooLarge = 36,
     CursorTemporalNotSupported = 37,
+    UnknownDb = 38,
+    UnknownRepo = 39,
+    UnknownTable = 40,
+    CursorNotFound = 41,
+    NotFound = 42,
+    AlreadyExists = 43,
+    StillReferenced = 44,
+    OnlineExportNotFound = 45,
+    OnlineExportUnavailable = 46,
+    OnlineExportAlreadyRunning = 47,
+    OnlineExportScopeUnavailable = 48,
+    BackupAlreadyRunning = 49,
+    BackupUnavailable = 50,
+    MigrationRestartRequired = 51,
+    MigrationStateChanged = 52,
+    MigrationResidualLag = 53,
+    ReplicationDestinationBound = 54,
+    ReplicationDestinationQuarantined = 55,
+    PendingCreationBarrier = 56,
+    IndexDrainInProgress = 57,
+    ServerShuttingDown = 58,
+    ResultTooLarge = 59,
 }
 
 impl TransactionAbortReason {
@@ -143,6 +165,30 @@ impl TransactionAbortReason {
             Self::CursorLimitExceeded => WireFaultCode::CursorLimitExceeded,
             Self::CursorPageTooLarge => WireFaultCode::CursorPageTooLarge,
             Self::CursorTemporalNotSupported => WireFaultCode::CursorTemporalNotSupported,
+            Self::UnknownDb => WireFaultCode::UnknownDb,
+            Self::UnknownRepo => WireFaultCode::UnknownRepo,
+            Self::UnknownTable => WireFaultCode::UnknownTable,
+            Self::CursorNotFound => WireFaultCode::CursorNotFound,
+            Self::NotFound => WireFaultCode::NotFound,
+            Self::AlreadyExists => WireFaultCode::AlreadyExists,
+            Self::StillReferenced => WireFaultCode::StillReferenced,
+            Self::OnlineExportNotFound => WireFaultCode::OnlineExportNotFound,
+            Self::OnlineExportUnavailable => WireFaultCode::OnlineExportUnavailable,
+            Self::OnlineExportAlreadyRunning => WireFaultCode::OnlineExportAlreadyRunning,
+            Self::OnlineExportScopeUnavailable => WireFaultCode::OnlineExportScopeUnavailable,
+            Self::BackupAlreadyRunning => WireFaultCode::BackupAlreadyRunning,
+            Self::BackupUnavailable => WireFaultCode::BackupUnavailable,
+            Self::MigrationRestartRequired => WireFaultCode::MigrationRestartRequired,
+            Self::MigrationStateChanged => WireFaultCode::MigrationStateChanged,
+            Self::MigrationResidualLag => WireFaultCode::MigrationResidualLag,
+            Self::ReplicationDestinationBound => WireFaultCode::ReplicationDestinationBound,
+            Self::ReplicationDestinationQuarantined => {
+                WireFaultCode::ReplicationDestinationQuarantined
+            }
+            Self::PendingCreationBarrier => WireFaultCode::PendingCreationBarrier,
+            Self::IndexDrainInProgress => WireFaultCode::IndexDrainInProgress,
+            Self::ServerShuttingDown => WireFaultCode::ServerShuttingDown,
+            Self::ResultTooLarge => WireFaultCode::ResultTooLarge,
         }
     }
 
@@ -187,6 +233,30 @@ impl TransactionAbortReason {
             WireFaultCode::CursorLimitExceeded => Self::CursorLimitExceeded,
             WireFaultCode::CursorPageTooLarge => Self::CursorPageTooLarge,
             WireFaultCode::CursorTemporalNotSupported => Self::CursorTemporalNotSupported,
+            WireFaultCode::UnknownDb => Self::UnknownDb,
+            WireFaultCode::UnknownRepo => Self::UnknownRepo,
+            WireFaultCode::UnknownTable => Self::UnknownTable,
+            WireFaultCode::CursorNotFound => Self::CursorNotFound,
+            WireFaultCode::NotFound => Self::NotFound,
+            WireFaultCode::AlreadyExists => Self::AlreadyExists,
+            WireFaultCode::StillReferenced => Self::StillReferenced,
+            WireFaultCode::OnlineExportNotFound => Self::OnlineExportNotFound,
+            WireFaultCode::OnlineExportUnavailable => Self::OnlineExportUnavailable,
+            WireFaultCode::OnlineExportAlreadyRunning => Self::OnlineExportAlreadyRunning,
+            WireFaultCode::OnlineExportScopeUnavailable => Self::OnlineExportScopeUnavailable,
+            WireFaultCode::BackupAlreadyRunning => Self::BackupAlreadyRunning,
+            WireFaultCode::BackupUnavailable => Self::BackupUnavailable,
+            WireFaultCode::MigrationRestartRequired => Self::MigrationRestartRequired,
+            WireFaultCode::MigrationStateChanged => Self::MigrationStateChanged,
+            WireFaultCode::MigrationResidualLag => Self::MigrationResidualLag,
+            WireFaultCode::ReplicationDestinationBound => Self::ReplicationDestinationBound,
+            WireFaultCode::ReplicationDestinationQuarantined => {
+                Self::ReplicationDestinationQuarantined
+            }
+            WireFaultCode::PendingCreationBarrier => Self::PendingCreationBarrier,
+            WireFaultCode::IndexDrainInProgress => Self::IndexDrainInProgress,
+            WireFaultCode::ServerShuttingDown => Self::ServerShuttingDown,
+            WireFaultCode::ResultTooLarge => Self::ResultTooLarge,
         }
     }
 

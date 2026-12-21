@@ -822,8 +822,9 @@ impl ShamirDbHandler {
 /// When the error carries a structured `code` (DDL / admin errors set one
 /// since §5 error-codes; the engine's implicit-commit receipt mapping sets
 /// the commit-admission codes `wal_requires_reopen` /
-/// `wal_retention_exceeded`), that code is returned verbatim. Unclassified
-/// errors fall back to heuristic string-matching for backward compat.
+/// `wal_retention_exceeded`), that code is returned verbatim. Untagged
+/// errors use the safe generic fallback (`"query"` or `"access_denied"`),
+/// never a new dedicated code inferred from prose.
 pub(in crate::engine::db_handler) fn error_code(e: &BatchError) -> &str {
     match e {
         BatchError::LimitExceeded { kind, .. } => match kind {
@@ -846,19 +847,14 @@ pub(in crate::engine::db_handler) fn error_code(e: &BatchError) -> &str {
         | BatchError::InvalidCondCondition { .. } => "validation",
         BatchError::Timeout { .. } => "timeout",
         BatchError::LockTimeout { .. } => "lock_timeout",
-        BatchError::QueryError {
-            alias,
-            message,
-            code,
-        } => {
+        BatchError::QueryError { message, code, .. } => {
             // Prefer structured code when present.
             if let Some(c) = code {
                 return c.as_str();
             }
-            // Legacy heuristic for untagged errors.
-            if alias.is_empty() && message.contains("not found") {
-                "unknown_db"
-            } else if message.starts_with("access denied:") {
+            // Safe generic fallback for untagged errors; never a dedicated
+            // code inferred from prose.
+            if message.starts_with("access denied:") {
                 "access_denied"
             } else {
                 "query"

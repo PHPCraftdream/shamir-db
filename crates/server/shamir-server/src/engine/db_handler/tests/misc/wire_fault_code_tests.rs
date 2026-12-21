@@ -11,7 +11,7 @@ use crate::db_handler::{db_error_response, db_fault_label, db_fault_parts, fault
 
 /// The entire closed `WireFaultCode` namespace: numeric id, canonical label,
 /// and the code both must agree on.
-const CLOSED_SET: [(u64, &str, WireFaultCode); 38] = [
+const CLOSED_SET: [(u64, &str, WireFaultCode); 60] = [
     (0, "invalid_request", WireFaultCode::InvalidRequest),
     (1, "unknown_field_id", WireFaultCode::UnknownFieldId),
     (2, "dictionary_mismatch", WireFaultCode::DictionaryMismatch),
@@ -102,6 +102,80 @@ const CLOSED_SET: [(u64, &str, WireFaultCode); 38] = [
         "cursor_temporal_not_supported",
         WireFaultCode::CursorTemporalNotSupported,
     ),
+    (38, "unknown_db", WireFaultCode::UnknownDb),
+    (39, "unknown_repo", WireFaultCode::UnknownRepo),
+    (40, "unknown_table", WireFaultCode::UnknownTable),
+    (41, "cursor_not_found", WireFaultCode::CursorNotFound),
+    (42, "not_found", WireFaultCode::NotFound),
+    (43, "exists", WireFaultCode::AlreadyExists),
+    (44, "still_referenced", WireFaultCode::StillReferenced),
+    (
+        45,
+        "online_export_not_found",
+        WireFaultCode::OnlineExportNotFound,
+    ),
+    (
+        46,
+        "online_export_unavailable",
+        WireFaultCode::OnlineExportUnavailable,
+    ),
+    (
+        47,
+        "online_export_already_running",
+        WireFaultCode::OnlineExportAlreadyRunning,
+    ),
+    (
+        48,
+        "online_export_scope_unavailable",
+        WireFaultCode::OnlineExportScopeUnavailable,
+    ),
+    (
+        49,
+        "backup_already_running",
+        WireFaultCode::BackupAlreadyRunning,
+    ),
+    (50, "backup_unavailable", WireFaultCode::BackupUnavailable),
+    (
+        51,
+        "migration_restart_required",
+        WireFaultCode::MigrationRestartRequired,
+    ),
+    (
+        52,
+        "migration_state_changed",
+        WireFaultCode::MigrationStateChanged,
+    ),
+    (
+        53,
+        "migration_residual_lag",
+        WireFaultCode::MigrationResidualLag,
+    ),
+    (
+        54,
+        "replication_destination_bound",
+        WireFaultCode::ReplicationDestinationBound,
+    ),
+    (
+        55,
+        "replication_destination_quarantined",
+        WireFaultCode::ReplicationDestinationQuarantined,
+    ),
+    (
+        56,
+        "pending_creation_barrier",
+        WireFaultCode::PendingCreationBarrier,
+    ),
+    (
+        57,
+        "index_drain_in_progress",
+        WireFaultCode::IndexDrainInProgress,
+    ),
+    (
+        58,
+        "server_shutting_down",
+        WireFaultCode::ServerShuttingDown,
+    ),
+    (59, "result_too_large", WireFaultCode::ResultTooLarge),
 ];
 
 /// Production labels that are legacy aliases of a canonical code.
@@ -203,6 +277,51 @@ const ALIASES: &[(&str, WireFaultCode)] = &[
         "unique_retry_visibility_wait_timeout",
         WireFaultCode::AsOfVisibilityTimeout,
     ),
+    // M1.2 legacy labels that fold onto existing codes (never InvalidRequest).
+    ("already_exists", WireFaultCode::AlreadyExists),
+    ("table_not_found", WireFaultCode::UnknownTable),
+    ("export_scope_denied", WireFaultCode::AccessDenied),
+    ("online_export_invalid_scope", WireFaultCode::Validation),
+    ("online_export_invalid_form", WireFaultCode::Validation),
+    ("backup_invalid_destination", WireFaultCode::Validation),
+    ("binding_destination_mismatch", WireFaultCode::Validation),
+    (
+        "online_export_unsupported",
+        WireFaultCode::UnsupportedOperation,
+    ),
+    ("unsupported_field", WireFaultCode::UnsupportedOperation),
+    (
+        "experimental_feature_disabled",
+        WireFaultCode::UnsupportedOperation,
+    ),
+    ("persist_failed", WireFaultCode::Internal),
+    ("cascade_drop_failed", WireFaultCode::Internal),
+    ("backup_io_error", WireFaultCode::Internal),
+    ("migration_start_error", WireFaultCode::Internal),
+    ("migration_cutover_error", WireFaultCode::Internal),
+    ("subscription_catalogue_invalid", WireFaultCode::Internal),
+    ("seed_upstream_unavailable", WireFaultCode::Internal),
+    ("reopen_required", WireFaultCode::WalRequiresReopen),
+    (
+        "ephemeral_backend_requires_completed_reseed",
+        WireFaultCode::ResyncRequired,
+    ),
+    ("seed_incomplete_install", WireFaultCode::ResyncRequired),
+    ("seed_source_regression", WireFaultCode::ResyncRequired),
+    ("seed_ordinary_repository", WireFaultCode::Validation),
+    ("seed_wrong_scope", WireFaultCode::Validation),
+    ("seed_wrong_publication", WireFaultCode::Validation),
+    ("seed_missing_identity", WireFaultCode::Validation),
+    ("seed_wrong_identity", WireFaultCode::Validation),
+    ("seed_wrong_history_epoch", WireFaultCode::Validation),
+    ("seed_wrong_schema", WireFaultCode::Validation),
+    ("seed_horizon_above_bookmark", WireFaultCode::Validation),
+    ("seed_bookmark_overflow", WireFaultCode::Validation),
+    ("seed_competing_owner", WireFaultCode::ConflictingBinding),
+    (
+        "seed_conflicting_binding",
+        WireFaultCode::ConflictingBinding,
+    ),
 ];
 
 #[test]
@@ -261,16 +380,13 @@ fn unknown_and_unclassified_labels_keep_the_generic_fallback() {
         "",
         "query",
         "totally_unknown_future_label",
-        "unknown_table",
-        "unknown_db",
         "unknown_repo_scope",
+        "batch_table_ref",
         "tx_wrong_repo",
         "tx_not_found",
         "server_busy",
-        "result_too_large",
         "unsupported_query_version",
         "online_backup_follower_read_only",
-        "online_export_invalid_form",
     ] {
         assert_eq!(
             fault_code(label),
@@ -524,4 +640,234 @@ fn newly_separated_label_keeps_the_grammar_member_hint() {
     let (code, message) = db_fault_parts(&fault);
     assert_eq!(code, "version_conflict");
     assert!(message.contains("member 7"), "{message}");
+}
+
+/// M1.2 disposition: EVERY legacy label of the extended closed set lands on
+/// its decided code — including folds onto existing codes (Internal,
+/// Validation, AccessDenied, UnsupportedOperation, ResyncRequired,
+/// WalRequiresReopen, ConflictingBinding) and the explicitly decided
+/// InvalidRequest refusals (`unknown_repo_scope`, `batch_table_ref`).
+#[test]
+fn m1_2_legacy_labels_map_to_their_decided_codes() {
+    const V: WireFaultCode = WireFaultCode::Validation;
+    const I: WireFaultCode = WireFaultCode::Internal;
+    const UO: WireFaultCode = WireFaultCode::UnsupportedOperation;
+    const RESYNC: WireFaultCode = WireFaultCode::ResyncRequired;
+    const SEED_V: [(&str, WireFaultCode); 8] = [
+        ("seed_ordinary_repository", V),
+        ("seed_wrong_scope", V),
+        ("seed_wrong_publication", V),
+        ("seed_missing_identity", V),
+        ("seed_wrong_identity", V),
+        ("seed_wrong_history_epoch", V),
+        ("seed_wrong_schema", V),
+        ("seed_horizon_above_bookmark", V),
+    ];
+    let mut cases: Vec<(&str, WireFaultCode)> = vec![
+        // Dedicated codes 38-59 and their canonical labels.
+        ("unknown_db", WireFaultCode::UnknownDb),
+        ("unknown_repo", WireFaultCode::UnknownRepo),
+        ("unknown_table", WireFaultCode::UnknownTable),
+        ("table_not_found", WireFaultCode::UnknownTable),
+        ("not_found", WireFaultCode::NotFound),
+        ("exists", WireFaultCode::AlreadyExists),
+        ("already_exists", WireFaultCode::AlreadyExists),
+        ("still_referenced", WireFaultCode::StillReferenced),
+        ("cursor_not_found", WireFaultCode::CursorNotFound),
+        ("result_too_large", WireFaultCode::ResultTooLarge),
+        (
+            "online_export_not_found",
+            WireFaultCode::OnlineExportNotFound,
+        ),
+        (
+            "online_export_unavailable",
+            WireFaultCode::OnlineExportUnavailable,
+        ),
+        (
+            "online_export_already_running",
+            WireFaultCode::OnlineExportAlreadyRunning,
+        ),
+        (
+            "online_export_scope_unavailable",
+            WireFaultCode::OnlineExportScopeUnavailable,
+        ),
+        (
+            "backup_already_running",
+            WireFaultCode::BackupAlreadyRunning,
+        ),
+        ("backup_unavailable", WireFaultCode::BackupUnavailable),
+        (
+            "migration_restart_required",
+            WireFaultCode::MigrationRestartRequired,
+        ),
+        (
+            "migration_state_changed",
+            WireFaultCode::MigrationStateChanged,
+        ),
+        (
+            "migration_residual_lag",
+            WireFaultCode::MigrationResidualLag,
+        ),
+        (
+            "replication_destination_bound",
+            WireFaultCode::ReplicationDestinationBound,
+        ),
+        (
+            "replication_destination_quarantined",
+            WireFaultCode::ReplicationDestinationQuarantined,
+        ),
+        (
+            "pending_creation_barrier",
+            WireFaultCode::PendingCreationBarrier,
+        ),
+        (
+            "index_drain_in_progress",
+            WireFaultCode::IndexDrainInProgress,
+        ),
+        ("server_shutting_down", WireFaultCode::ServerShuttingDown),
+        // Folds onto existing codes.
+        ("persist_failed", I),
+        ("cascade_drop_failed", I),
+        ("backup_io_error", I),
+        ("migration_start_error", I),
+        ("migration_cutover_error", I),
+        ("subscription_catalogue_invalid", I),
+        ("seed_upstream_unavailable", I),
+        ("unsupported_field", UO),
+        ("experimental_feature_disabled", UO),
+        ("online_export_unsupported", UO),
+        ("online_export_not_configured", UO),
+        ("atomic_batch_unsupported", UO),
+        ("export_scope_denied", WireFaultCode::AccessDenied),
+        ("online_export_invalid_scope", V),
+        ("online_export_invalid_form", V),
+        ("backup_invalid_destination", V),
+        ("binding_destination_mismatch", V),
+        ("ephemeral_backend_requires_completed_reseed", RESYNC),
+        ("resync_required", RESYNC),
+        ("seed_incomplete_install", RESYNC),
+        ("seed_source_regression", RESYNC),
+        ("reopen_required", WireFaultCode::WalRequiresReopen),
+        ("repo_requires_reopen", WireFaultCode::WalRequiresReopen),
+        ("seed_competing_owner", WireFaultCode::ConflictingBinding),
+        (
+            "seed_conflicting_binding",
+            WireFaultCode::ConflictingBinding,
+        ),
+        ("seed_bookmark_overflow", V),
+        // Explicitly decided generic refusals (same as the fallback).
+        ("unknown_repo_scope", WireFaultCode::InvalidRequest),
+        ("batch_table_ref", WireFaultCode::InvalidRequest),
+    ];
+    cases.extend_from_slice(&SEED_V);
+    for (label, expected) in cases {
+        assert_eq!(
+            fault_code(label),
+            expected,
+            "legacy label {label:?} must land on its decided code"
+        );
+        let response = db_error_response(label, "server-owned cause");
+        let DbResponse::Error { fault } = &response else {
+            panic!("db_error_response({label:?}) must build an Error response");
+        };
+        assert_eq!(fault.code, expected, "wire code of {label:?}");
+        // A clean label fault carries no decoder member and no string/text
+        // member (WireFault has none; only structured numeric/repo/path).
+        assert_eq!(
+            fault.grammar_member, None,
+            "no grammar member for {label:?}"
+        );
+        assert_eq!(fault.repo, None, "no repo member for {label:?}");
+        assert_eq!(fault.path, None, "no path member for {label:?}");
+        let decoded: DbResponse =
+            wire_decode(&wire_encode(&response).expect("encode")).expect("decode");
+        assert!(
+            matches!(&decoded, DbResponse::Error { fault } if fault.code == expected),
+            "round-trip of {label:?} must keep {expected:?}, got {decoded:?}"
+        );
+    }
+}
+
+/// The 22 newly dedicated labels plus the `exists` / `already_exists` /
+/// `table_not_found` aliases must survive the full handler classification
+/// path (`BatchError` code -> `error_code` -> `db_error_response`).
+#[test]
+fn newly_dedicated_labels_reach_the_handler_classification() {
+    for (label, expected) in [
+        ("unknown_db", WireFaultCode::UnknownDb),
+        ("unknown_repo", WireFaultCode::UnknownRepo),
+        ("unknown_table", WireFaultCode::UnknownTable),
+        ("table_not_found", WireFaultCode::UnknownTable),
+        ("cursor_not_found", WireFaultCode::CursorNotFound),
+        ("not_found", WireFaultCode::NotFound),
+        ("exists", WireFaultCode::AlreadyExists),
+        ("already_exists", WireFaultCode::AlreadyExists),
+        ("still_referenced", WireFaultCode::StillReferenced),
+        (
+            "online_export_not_found",
+            WireFaultCode::OnlineExportNotFound,
+        ),
+        (
+            "online_export_unavailable",
+            WireFaultCode::OnlineExportUnavailable,
+        ),
+        (
+            "online_export_already_running",
+            WireFaultCode::OnlineExportAlreadyRunning,
+        ),
+        (
+            "online_export_scope_unavailable",
+            WireFaultCode::OnlineExportScopeUnavailable,
+        ),
+        (
+            "backup_already_running",
+            WireFaultCode::BackupAlreadyRunning,
+        ),
+        ("backup_unavailable", WireFaultCode::BackupUnavailable),
+        (
+            "migration_restart_required",
+            WireFaultCode::MigrationRestartRequired,
+        ),
+        (
+            "migration_state_changed",
+            WireFaultCode::MigrationStateChanged,
+        ),
+        (
+            "migration_residual_lag",
+            WireFaultCode::MigrationResidualLag,
+        ),
+        (
+            "replication_destination_bound",
+            WireFaultCode::ReplicationDestinationBound,
+        ),
+        (
+            "replication_destination_quarantined",
+            WireFaultCode::ReplicationDestinationQuarantined,
+        ),
+        (
+            "pending_creation_barrier",
+            WireFaultCode::PendingCreationBarrier,
+        ),
+        (
+            "index_drain_in_progress",
+            WireFaultCode::IndexDrainInProgress,
+        ),
+        ("server_shutting_down", WireFaultCode::ServerShuttingDown),
+        ("result_too_large", WireFaultCode::ResultTooLarge),
+    ] {
+        let batch_err = BatchError::QueryError {
+            alias: "q".into(),
+            message: "server-owned cause".into(),
+            code: Some(label.to_string()),
+        };
+        let DbResponse::Error { fault } =
+            crate::db_handler::cursor_handlers::error_response(&batch_err)
+        else {
+            panic!("error_response({label:?}) must build an Error response");
+        };
+        assert_eq!(
+            fault.code, expected,
+            "BatchError code {label:?} must reach the wire as {expected:?}"
+        );
+    }
 }

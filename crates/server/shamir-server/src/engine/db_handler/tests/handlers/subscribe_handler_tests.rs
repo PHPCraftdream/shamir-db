@@ -511,7 +511,7 @@ async fn activation_revalidates_source(cap: Option<usize>) {
     let response: DbResponse = wire_decode(&bytes).expect("decode response");
     assert!(matches!(
         response,
-        DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
+        DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::UnknownTable
     ));
     assert!(
         sink.frames.lock().expect("push mutex").is_empty(),

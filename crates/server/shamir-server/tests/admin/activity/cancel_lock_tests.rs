@@ -614,7 +614,7 @@ fn cancel_cursor_admin_releases_pinned_snapshot() {
             };
             let response = fixture.send(&owner, &fetch).await;
             assert!(
-                matches!(&response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest),
+                matches!(&response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::CursorNotFound),
                 "owner's next fetch on cancelled cursor {cursor_id}: {response:?}"
             );
 

@@ -59,7 +59,7 @@ async fn session_cleanup_wins_the_terminal_removal_and_the_fetch_answers_not_fou
         DbResponse::Error { fault } => {
             assert_eq!(
                 fault.code,
-                shamir_query_types::wire::WireFaultCode::InvalidRequest
+                shamir_query_types::wire::WireFaultCode::CursorNotFound
             )
         }
         other => panic!("session-removed cursor must not return terminal data: {other:?}"),
@@ -71,6 +71,6 @@ async fn session_cleanup_wins_the_terminal_removal_and_the_fetch_answers_not_fou
         )
         .await
         .expect("follow-up fetch completes within bound"),
-        DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
+        DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::CursorNotFound
     ));
 }

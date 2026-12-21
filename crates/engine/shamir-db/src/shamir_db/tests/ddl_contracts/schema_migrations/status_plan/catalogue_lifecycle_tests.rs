@@ -866,10 +866,14 @@ fn reserved_system_database_name_is_rejected_and_normal_restart_opens() {
         )
         .await
         .expect_err("wire CREATE DATABASE must refuse the reserved name");
-        assert!(
-            matches!(&create_error, BatchError::QueryError { code: None, .. }),
-            "reserved-name CREATE should be a plain validation query error: {create_error}"
-        );
+        match &create_error {
+            BatchError::QueryError { code, .. } => assert_eq!(
+                code.as_deref(),
+                Some("validation"),
+                "reserved-name CREATE must carry the structured validation code: {create_error}"
+            ),
+            other => panic!("expected QueryError, got {other:?}"),
+        }
         assert!(
             create_error
                 .to_string()

@@ -441,9 +441,10 @@ impl TxError {
                 DbError::DuplicateKey(_)
                 | DbError::KeyExists(_)
                 | DbError::UniqueIndexCreationFailed(..) => WireFaultCode::UniqueViolation,
-                DbError::Conflict(_)
-                | DbError::ImplicitSetSnapshotRace
-                | DbError::IndexDrainInProgress(_) => WireFaultCode::TxConflict,
+                DbError::Conflict(_) | DbError::ImplicitSetSnapshotRace => {
+                    WireFaultCode::TxConflict
+                }
+                DbError::IndexDrainInProgress(_) => WireFaultCode::IndexDrainInProgress,
                 DbError::VersionConflict(_) => WireFaultCode::VersionConflict,
                 DbError::Storage(_) | DbError::Io(_) => WireFaultCode::WalDurability,
                 DbError::RepoRequiresReopen(_) => WireFaultCode::WalRequiresReopen,
@@ -459,15 +460,18 @@ impl TxError {
                     WireFaultCode::WriteCommittedVisibilityPending
                 }
                 DbError::AsOfVisibilityTimeout { .. } => WireFaultCode::AsOfVisibilityTimeout,
-                DbError::ResyncRequired(_)
-                | DbError::FollowerStateRefused { .. }
-                | DbError::ReplicationDestinationQuarantined { .. } => {
+                DbError::ResyncRequired(_) | DbError::FollowerStateRefused { .. } => {
                     WireFaultCode::ResyncRequired
                 }
                 DbError::AtomicBatchUnsupported(_) => WireFaultCode::UnsupportedOperation,
-                DbError::NotFound(_)
-                | DbError::ReplicationDestinationBound { .. }
-                | DbError::SubscriptionCatalogue(_) => WireFaultCode::InvalidRequest,
+                DbError::NotFound(_) => WireFaultCode::NotFound,
+                DbError::ReplicationDestinationBound { .. } => {
+                    WireFaultCode::ReplicationDestinationBound
+                }
+                DbError::ReplicationDestinationQuarantined { .. } => {
+                    WireFaultCode::ReplicationDestinationQuarantined
+                }
+                DbError::SubscriptionCatalogue(_) => WireFaultCode::Internal,
                 DbError::Config(_)
                 | DbError::Codec(_)
                 | DbError::Function(_)

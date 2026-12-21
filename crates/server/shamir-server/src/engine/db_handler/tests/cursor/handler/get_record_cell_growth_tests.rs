@@ -134,8 +134,8 @@ fn expect_batch_unknown_table_refusal(resp: DbResponse, table: &str) {
         DbResponse::Error { fault } => {
             assert_eq!(
                 fault.code,
-                shamir_query_types::wire::WireFaultCode::InvalidRequest,
-                "folded absence refusal for unknown table '{table}'"
+                shamir_query_types::wire::WireFaultCode::UnknownTable,
+                "typed absence refusal for unknown table '{table}'"
             )
         }
         other => panic!("batch read of unknown table '{table}': got {other:?}"),
@@ -149,8 +149,8 @@ fn expect_cursor_unknown_table_refusal(resp: DbResponse, table: &str) {
         DbResponse::Error { fault } => {
             assert_eq!(
                 fault.code,
-                shamir_query_types::wire::WireFaultCode::InvalidRequest,
-                "folded absence refusal for cursor create of unknown table '{table}'"
+                shamir_query_types::wire::WireFaultCode::UnknownTable,
+                "typed absence refusal for cursor create of unknown table '{table}'"
             )
         }
         other => panic!("cursor create of unknown table '{table}': got {other:?}"),
@@ -255,7 +255,7 @@ async fn get_record_absent_and_closed_tables_are_never_server_busy_under_saturat
             other => panic!("{label} table: expected the fixed refusal, got {other:?}"),
         };
         assert_eq!(
-            code, "invalid_request",
+            code, "unknown_table",
             "{label} table under a saturated slot"
         );
     }

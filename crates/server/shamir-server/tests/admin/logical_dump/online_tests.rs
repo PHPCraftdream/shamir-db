@@ -16,11 +16,11 @@
 //!   sentinel (the SCRAM password bytes).
 //! * session-only: a second, independent session never observes the job —
 //!   it gets the typed `ClientError::Db` refusal; the server's
-//!   `online_export_not_found` classification folds onto `InvalidRequest`
-//!   (`invalid_request`), asserted WITHOUT any raw peer-response debug
+//!   `online_export_not_found` classification carries its own wire code
+//!   (45), asserted WITHOUT any raw peer-response debug
 //!   output (this fixture carries a secret sentinel).
-//! * unreadable scope: denied (`export_scope_denied` also folds onto
-//!   `InvalidRequest`); no job or output is visible, and a follow-up write
+//! * unreadable scope: denied (`export_scope_denied` now lands on
+//!   `AccessDenied`); no job or output is visible, and a follow-up write
 //!   still commits.
 //! * restart: the same data directory and export root reopen; one stale
 //!   temp directory matching the job's own stage pattern is removed at
@@ -84,11 +84,10 @@ const ROW_MARKERS: &[&str] = &[
     "online-export-live-row-marker-c",
 ];
 
-/// Folded client-visible code: `online_export_not_found` and
-/// `export_scope_denied` have no dedicated `WireFaultCode`, so the server
-/// folds them onto `InvalidRequest`, whose client label is
-/// `invalid_request`.
-const FOLDED_REFUSAL_CODE: &str = "invalid_request";
+/// Typed client-visible codes: `online_export_not_found` now carries its
+/// own wire code (45); `export_scope_denied` lands on `AccessDenied`.
+const EXPORT_NOT_FOUND_CODE: &str = "online_export_not_found";
+const EXPORT_SCOPE_DENIED_CODE: &str = "access_denied";
 const ROOT_LOCK: &str = ".shamir-export-root.lock";
 
 /// End-to-end hang detector, including launch, offline import and teardown.
@@ -403,13 +402,12 @@ fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
         .any(|window| window == needle)
 }
 
-/// Assert a folded refusal (`InvalidRequest`, label `invalid_request`):
-/// the wire code is exact and the client-rendered text carries no path
-/// separator and no fixture secret.
-fn assert_folded_refusal<T>(result: Result<T, ClientError>, context: &str) {
+/// Assert a typed refusal: the wire code is exact and the client-rendered
+/// text carries no path separator and no fixture secret.
+fn assert_folded_refusal<T>(result: Result<T, ClientError>, code: &str, context: &str) {
     match result {
-        Err(ClientError::Db { code, message }) => {
-            assert_eq!(code, FOLDED_REFUSAL_CODE, "{context}: wrong folded code");
+        Err(ClientError::Db { code: got, message }) => {
+            assert_eq!(got, code, "{context}: wrong folded code");
             assert!(
                 !message.contains('/')
                     && !message.contains('\\')
@@ -417,8 +415,8 @@ fn assert_folded_refusal<T>(result: Result<T, ClientError>, context: &str) {
                 "{context}: refusal text leaked a path or secret: {message}"
             );
         }
-        Err(error) => panic!("{context}: expected Db[{FOLDED_REFUSAL_CODE}], got {error:?}"),
-        Ok(_) => panic!("{context}: expected Db[{FOLDED_REFUSAL_CODE}], got a success"),
+        Err(error) => panic!("{context}: expected Db[{code}], got {error:?}"),
+        Ok(_) => panic!("{context}: expected Db[{code}], got a success"),
     }
 }
 
@@ -526,15 +524,15 @@ async fn roundtrip() {
     assert!(artifact.is_file(), "artifact exists under the export root");
 
     // Session-only: a second, independent session observes NO job — never
-    // this one's receipt. The server's `online_export_not_found` refusal has
-    // no dedicated `WireFaultCode` and folds onto `InvalidRequest`, so the
-    // typed `ClientError::Db` carries `invalid_request`; NEVER the raw peer
+    // this one's receipt. The server's `online_export_not_found` refusal
+    // carries its own wire code (45), so the typed `ClientError::Db`
+    // carries that label; NEVER the raw peer
     // response (this test carries a secret sentinel).
     let second = connect_admin(addr).await;
     let status = tokio::time::timeout(REQUEST_BUDGET, second.export_status(APP_DB))
         .await
         .expect("second session status outer bound");
-    assert_folded_refusal(status, "unowned export_status");
+    assert_folded_refusal(status, EXPORT_NOT_FOUND_CODE, "unowned export_status");
 
     // Exactly one final artifact and NO stage directory left behind: the
     // export root holds only the artifact and the root lock file.
@@ -732,11 +730,19 @@ async fn unreadable_scope() {
     )
     .await
     .expect("denied start outer bound");
-    assert_folded_refusal(start, "StartExport must deny an unreadable included table");
+    assert_folded_refusal(
+        start,
+        EXPORT_SCOPE_DENIED_CODE,
+        "StartExport must deny an unreadable included table",
+    );
     let status = tokio::time::timeout(REQUEST_BUDGET, client.export_status(APP_DB))
         .await
         .expect("same-session status outer bound");
-    assert_folded_refusal(status, "denied start must leave no job visible");
+    assert_folded_refusal(
+        status,
+        EXPORT_SCOPE_DENIED_CODE,
+        "denied start must leave no job visible",
+    );
     assert_eq!(entry_names(&export_root), [ROOT_LOCK.to_string()]);
 
     // This fixture has no acquisition observer. A committed follow-up proves

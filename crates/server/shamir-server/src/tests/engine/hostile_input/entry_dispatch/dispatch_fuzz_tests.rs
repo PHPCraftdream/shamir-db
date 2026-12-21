@@ -16,8 +16,8 @@
 //! answer only the typed `invalid_request` refusal; a body that decodes
 //! to a value whose canonical named re-encoding EQUALS the seed must
 //! dispatch exactly like the seed, i.e. the DB layer's `unknown_db`
-//! refusal, which the closed `WireFaultCode` namespace safe-folds onto
-//! `InvalidRequest` / `invalid_request` (no `unknown_db` code exists) and
+//! refusal, which maps onto the dedicated `WireFaultCode::UnknownDb`
+//! (38) and
 //! which is distinguishable from a decoder refusal only by shape (no
 //! `grammar_member`), since FK1 §15 removed wire message text; a body that
 //! decodes to a DIFFERENT value is a changed VALID request, which the
@@ -60,9 +60,8 @@ fn assert_refused(case: &str, req: &[u8], response: &DbResponse) {
 /// Valid under-gate producer bytes reach the DB layer and stop at its
 /// typed database lookup: the fixture database (`prod`) does not exist,
 /// so `execute_with_admin_options` answers the DB-layer `unknown_db`
-/// refusal (`get_db` refusal, `core.rs` legacy heuristic). The closed
-/// `WireFaultCode` namespace has no `unknown_db` code, so it safe-folds
-/// onto `InvalidRequest` / `invalid_request`. Unlike a decoder refusal,
+/// refusal (`get_db` refusal, typed `code`). It maps onto the dedicated
+/// `WireFaultCode::UnknownDb` (38). Unlike a decoder refusal,
 /// this DB-layer lookup refusal carries no `grammar_member`, and since
 /// FK1 §15 removed wire message text, that shape is the only observable
 /// distinction. No live dictionary incarnation is obtainable for a
@@ -73,10 +72,9 @@ fn assert_db_layer_typed(case: &str, response: &DbResponse) {
         DbResponse::Error { fault } => {
             assert_eq!(
                 fault.code,
-                shamir_query_types::wire::WireFaultCode::InvalidRequest,
-                "case {case}: valid bytes must reach the DB layer's safe-fold \
-                 `invalid_request` refusal (the closed code namespace has no \
-                 `unknown_db` code), got {:?}",
+                shamir_query_types::wire::WireFaultCode::UnknownDb,
+                "case {case}: valid bytes must reach the DB layer's typed \
+                 `unknown_db` refusal (code 38), got {:?}",
                 fault.code
             );
             assert!(
@@ -87,8 +85,8 @@ fn assert_db_layer_typed(case: &str, response: &DbResponse) {
             );
         }
         other => panic!(
-            "case {case}: valid bytes must reach the DB layer's safe-fold \
-             `invalid_request` refusal, got {other:?}"
+            "case {case}: valid bytes must reach the DB layer's typed \
+             `unknown_db` refusal, got {other:?}"
         ),
     }
 }
@@ -128,8 +126,9 @@ async fn empty_every_prefix_and_every_replacement_refuse_typed() {
         // (`invalid_request`). A successful decode is classified by its
         // canonical `rmp_serde` named re-encoding: EQUAL to the seed means
         // the body is the same request and must dispatch exactly like the
-        // seed (the DB layer's `unknown_db` refusal, safe-folded onto
-        // `invalid_request` under the fixture, since `prod` is missing);
+        // seed (the DB layer's `unknown_db` refusal, mapped onto the
+        // dedicated `UnknownDb` code under the fixture, since `prod` is
+        // missing);
         // DIFFERENT means a changed VALID request, which may lawfully be
         // refused with any typed code (e.g. `unsupported_query_version`,
         // `engine/db_handler/repo_admin/execute.rs:84-99`, or
@@ -175,10 +174,10 @@ async fn empty_every_prefix_and_every_replacement_refuse_typed() {
             (DecodeClass::SeedEquivalent, DbResponse::Error { fault }) => {
                 assert_eq!(
                     fault.code,
-                    shamir_query_types::wire::WireFaultCode::InvalidRequest,
+                    shamir_query_types::wire::WireFaultCode::UnknownDb,
                     "case {case}: seed-equivalent decode must dispatch exactly like the \
-                     seed (the DB layer's safe-fold `invalid_request` refusal; the \
-                     closed code namespace has no `unknown_db` code), got {:?}; hex {}",
+                     seed (the DB layer's typed `unknown_db` refusal, code 38), got \
+                     {:?}; hex {}",
                     fault.code,
                     hex_head(body)
                 );
@@ -192,7 +191,7 @@ async fn empty_every_prefix_and_every_replacement_refuse_typed() {
             }
             (DecodeClass::SeedEquivalent, other) => panic!(
                 "case {case}: seed-equivalent decode must dispatch exactly like the seed \
-                 (the DB layer's safe-fold `invalid_request` refusal), got {other:?}; \
+                 (the DB layer's typed `unknown_db` refusal), got {other:?}; \
                  hex {}",
                 hex_head(body)
             ),
@@ -312,8 +311,7 @@ const WORKER_STACK_BYTES: usize = 64 * 1024 * 1024;
 /// `msgpack_extent::DEFAULT_MAX_DEPTH` is deterministically
 /// refused typed at the gate; the recursion never starts. The deep case
 /// therefore ASSERTS the typed `invalid_request` refusal (the DB-layer
-/// `unknown_db` refusal, also safe-folded onto `invalid_request`, is no
-/// longer reachable at this depth). The
+/// `unknown_db` refusal is no longer reachable at this depth). The
 /// decoded-request counter is inaccessible from this subtree (see module
 /// doc) and is NOT asserted; the depth guard remains unreachable through
 /// this fixture and is NOT asserted here.

@@ -427,7 +427,7 @@ async fn set_superuser_unknown_user_returns_not_found() {
     );
     let (code, msg) = expect_error(res);
     assert_eq!(
-        code, "invalid_request",
+        code, "not_found",
         "target user doesn't exist must surface `not_found` (matches GrantRole precedent): {msg}"
     );
 }

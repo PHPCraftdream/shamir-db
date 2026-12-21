@@ -11,7 +11,7 @@ use shamir_query_types::wire::{DbResponse, WireFault, WireFaultCode};
 
 /// Map a stable error classification onto the numeric fault-code namespace.
 ///
-/// The closed set is [`WireFaultCode`] 0..=37: every canonical label (and
+/// The closed set is [`WireFaultCode`] 0..=59: every canonical label (and
 /// every documented legacy alias of it) maps one-to-one onto its own code.
 /// A label the namespace has no code for maps to the fixed safe generic
 /// fallback `InvalidRequest` (0) — a client-visible refusal without detail.
@@ -20,8 +20,15 @@ pub fn fault_code(code: &str) -> WireFaultCode {
         "invalid_request" => WireFaultCode::InvalidRequest,
         "unknown_field_id" => WireFaultCode::UnknownFieldId,
         "dictionary_mismatch" => WireFaultCode::DictionaryMismatch,
-        "access_denied" | "permission_denied" | "auth_failed" | "denied_repo" | "hmac_required"
-        | "hmac_mismatch" | "tx_forbidden" | "read_only_replica" => WireFaultCode::AccessDenied,
+        "access_denied"
+        | "permission_denied"
+        | "auth_failed"
+        | "denied_repo"
+        | "hmac_required"
+        | "hmac_mismatch"
+        | "tx_forbidden"
+        | "read_only_replica"
+        | "export_scope_denied" => WireFaultCode::AccessDenied,
         "interner_quota_exceeded" => WireFaultCode::InternerQuotaExceeded,
         "bad_slot" => WireFaultCode::BadSlot,
         // Caller-shape / limit refusals share `Validation` (the namespace
@@ -38,7 +45,20 @@ pub fn fault_code(code: &str) -> WireFaultCode {
         | "limits"
         | "timeout"
         | "lock_timeout"
-        | "invalid_page_size" => WireFaultCode::Validation,
+        | "invalid_page_size"
+        | "online_export_invalid_scope"
+        | "online_export_invalid_form"
+        | "backup_invalid_destination"
+        | "binding_destination_mismatch"
+        | "seed_ordinary_repository"
+        | "seed_wrong_scope"
+        | "seed_wrong_publication"
+        | "seed_missing_identity"
+        | "seed_wrong_identity"
+        | "seed_wrong_history_epoch"
+        | "seed_wrong_schema"
+        | "seed_horizon_above_bookmark"
+        | "seed_bookmark_overflow" => WireFaultCode::Validation,
         "cursor_expired" => WireFaultCode::CursorExpired,
         "cursor_limit_exceeded" => WireFaultCode::CursorLimitExceeded,
         "cursor_page_too_large" => WireFaultCode::CursorPageTooLarge,
@@ -58,16 +78,30 @@ pub fn fault_code(code: &str) -> WireFaultCode {
         | "fk_nested_path_write_unsupported"
         | "fk_update_unsupported_new_value"
         | "tx_cross_repo_not_supported"
-        | "cursor_with_version_not_supported" => WireFaultCode::UnsupportedOperation,
+        | "cursor_with_version_not_supported"
+        | "unsupported_field"
+        | "experimental_feature_disabled"
+        | "online_export_unsupported" => WireFaultCode::UnsupportedOperation,
         "cursor_temporal_not_supported" => WireFaultCode::CursorTemporalNotSupported,
-        "internal" | "internal_error" | "encode_error" => WireFaultCode::Internal,
+        "internal"
+        | "internal_error"
+        | "encode_error"
+        | "persist_failed"
+        | "cascade_drop_failed"
+        | "seed_upstream_unavailable"
+        | "migration_start_error"
+        | "migration_cutover_error"
+        | "subscription_catalogue_invalid"
+        | "backup_io_error" => WireFaultCode::Internal,
         "conflicting_binding" => WireFaultCode::ConflictingBinding,
         "missing_binding" => WireFaultCode::MissingBinding,
         "ambiguous_output" => WireFaultCode::AmbiguousOutput,
         "wal_durability" => WireFaultCode::WalDurability,
         "tx_conflict" => WireFaultCode::TxConflict,
         "version_conflict" => WireFaultCode::VersionConflict,
-        "wal_requires_reopen" | "repo_requires_reopen" => WireFaultCode::WalRequiresReopen,
+        "wal_requires_reopen" | "repo_requires_reopen" | "reopen_required" => {
+            WireFaultCode::WalRequiresReopen
+        }
         "wal_outcome_unknown" => WireFaultCode::WalOutcomeUnknown,
         "wal_retention_exceeded" => WireFaultCode::WalRetentionExceeded,
         "commit_admission_refused" => WireFaultCode::CommitAdmissionRefused,
@@ -98,8 +132,38 @@ pub fn fault_code(code: &str) -> WireFaultCode {
         "visibility_future_version" => WireFaultCode::VisibilityFutureVersion,
         "visibility_wait_invalid" => WireFaultCode::VisibilityWaitInvalid,
         "write_committed_visibility_pending" => WireFaultCode::WriteCommittedVisibilityPending,
-        "resync_required" => WireFaultCode::ResyncRequired,
+        "resync_required"
+        | "ephemeral_backend_requires_completed_reseed"
+        | "seed_incomplete_install"
+        | "seed_source_regression" => WireFaultCode::ResyncRequired,
         "as_of_visibility_timeout" => WireFaultCode::AsOfVisibilityTimeout,
+        "seed_competing_owner" | "seed_conflicting_binding" => WireFaultCode::ConflictingBinding,
+        // M1.2: newly separated legacy labels with dedicated codes 38-59.
+        "unknown_db" => WireFaultCode::UnknownDb,
+        "unknown_repo" => WireFaultCode::UnknownRepo,
+        "unknown_table" | "table_not_found" => WireFaultCode::UnknownTable,
+        "cursor_not_found" => WireFaultCode::CursorNotFound,
+        "not_found" => WireFaultCode::NotFound,
+        "exists" | "already_exists" => WireFaultCode::AlreadyExists,
+        "still_referenced" => WireFaultCode::StillReferenced,
+        "online_export_not_found" => WireFaultCode::OnlineExportNotFound,
+        "online_export_unavailable" => WireFaultCode::OnlineExportUnavailable,
+        "online_export_already_running" => WireFaultCode::OnlineExportAlreadyRunning,
+        "online_export_scope_unavailable" => WireFaultCode::OnlineExportScopeUnavailable,
+        "backup_already_running" => WireFaultCode::BackupAlreadyRunning,
+        "backup_unavailable" => WireFaultCode::BackupUnavailable,
+        "migration_restart_required" => WireFaultCode::MigrationRestartRequired,
+        "migration_state_changed" => WireFaultCode::MigrationStateChanged,
+        "migration_residual_lag" => WireFaultCode::MigrationResidualLag,
+        "replication_destination_bound" => WireFaultCode::ReplicationDestinationBound,
+        "replication_destination_quarantined" => WireFaultCode::ReplicationDestinationQuarantined,
+        "pending_creation_barrier" => WireFaultCode::PendingCreationBarrier,
+        "index_drain_in_progress" => WireFaultCode::IndexDrainInProgress,
+        "server_shutting_down" => WireFaultCode::ServerShuttingDown,
+        "result_too_large" => WireFaultCode::ResultTooLarge,
+        // Explicitly generic refusals (same as the fallback; listed so the
+        // M1.2 disposition is auditable in one place).
+        "unknown_repo_scope" | "batch_table_ref" => WireFaultCode::InvalidRequest,
         // Labels the closed namespace has no code for (state misses, malformed
         // input, server-state refusals) keep the fixed generic refusal
         // `InvalidRequest`, never `Internal`.
@@ -152,6 +216,32 @@ pub fn db_fault_label(fault: &WireFault) -> String {
         WireFaultCode::CursorLimitExceeded => "cursor_limit_exceeded".to_string(),
         WireFaultCode::CursorPageTooLarge => "cursor_page_too_large".to_string(),
         WireFaultCode::CursorTemporalNotSupported => "cursor_temporal_not_supported".to_string(),
+        WireFaultCode::UnknownDb => "unknown_db".to_string(),
+        WireFaultCode::UnknownRepo => "unknown_repo".to_string(),
+        WireFaultCode::UnknownTable => "unknown_table".to_string(),
+        WireFaultCode::CursorNotFound => "cursor_not_found".to_string(),
+        WireFaultCode::NotFound => "not_found".to_string(),
+        WireFaultCode::AlreadyExists => "exists".to_string(),
+        WireFaultCode::StillReferenced => "still_referenced".to_string(),
+        WireFaultCode::OnlineExportNotFound => "online_export_not_found".to_string(),
+        WireFaultCode::OnlineExportUnavailable => "online_export_unavailable".to_string(),
+        WireFaultCode::OnlineExportAlreadyRunning => "online_export_already_running".to_string(),
+        WireFaultCode::OnlineExportScopeUnavailable => {
+            "online_export_scope_unavailable".to_string()
+        }
+        WireFaultCode::BackupAlreadyRunning => "backup_already_running".to_string(),
+        WireFaultCode::BackupUnavailable => "backup_unavailable".to_string(),
+        WireFaultCode::MigrationRestartRequired => "migration_restart_required".to_string(),
+        WireFaultCode::MigrationStateChanged => "migration_state_changed".to_string(),
+        WireFaultCode::MigrationResidualLag => "migration_residual_lag".to_string(),
+        WireFaultCode::ReplicationDestinationBound => "replication_destination_bound".to_string(),
+        WireFaultCode::ReplicationDestinationQuarantined => {
+            "replication_destination_quarantined".to_string()
+        }
+        WireFaultCode::PendingCreationBarrier => "pending_creation_barrier".to_string(),
+        WireFaultCode::IndexDrainInProgress => "index_drain_in_progress".to_string(),
+        WireFaultCode::ServerShuttingDown => "server_shutting_down".to_string(),
+        WireFaultCode::ResultTooLarge => "result_too_large".to_string(),
     }
 }
 

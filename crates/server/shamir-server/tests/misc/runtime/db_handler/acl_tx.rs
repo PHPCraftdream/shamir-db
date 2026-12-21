@@ -113,7 +113,7 @@ async fn shomer_dac_denies_non_owner_through_handler_wire() {
             // absent table answers (read-refusal parity: no existence
             // oracle).
             assert_eq!(
-                code, "invalid_request",
+                code, "unknown_table",
                 "non-owner should be denied; got code={code}, msg={message}"
             );
         }

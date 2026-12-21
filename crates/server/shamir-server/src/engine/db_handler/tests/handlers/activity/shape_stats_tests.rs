@@ -50,7 +50,7 @@ use shamir_query_types::admin::shape_stats::{ListShapeStatsReq, ResetShapeStatsR
 use shamir_query_types::admin::{ShapeStatsPage, ShapeStatsRow, ShapeStatsTotals};
 use shamir_query_types::read::{FieldId, ScopeTable};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
-use shamir_query_types::wire::{error_code, DbRequest, DbResponse, WireFaultCode};
+use shamir_query_types::wire::{error_code, DbRequest, DbResponse, WireFault, WireFaultCode};
 
 use shamir_types::access::{ResourceMeta, ResourcePath};
 use shamir_types::types::common::new_map;
@@ -632,19 +632,25 @@ fn shape_stats_limits_order_and_typed_refusals() {
             DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(fault) == "invalid_request"
         ));
 
-        // Unknown repository / database fold onto the safe InvalidRequest
-        // code (the fault namespace has no per-cause not-found variant).
-        for req in [
-            list_req(DB, "no-such-repo", None),
-            reset_req(DB, "no-such-repo"),
-            list_req("no-such-db", REPO, None),
-            reset_req("no-such-db", REPO),
+        // Unknown repository / database land on their dedicated structured
+        // codes (`unknown_repo` 39 / `unknown_db` 38).
+        for (req, expected) in [
+            (
+                list_req(DB, "no-such-repo", None),
+                WireFaultCode::UnknownRepo,
+            ),
+            (reset_req(DB, "no-such-repo"), WireFaultCode::UnknownRepo),
+            (list_req("no-such-db", REPO, None), WireFaultCode::UnknownDb),
+            (reset_req("no-such-db", REPO), WireFaultCode::UnknownDb),
         ] {
             match send(&handler, &manager, &req).await {
                 DbResponse::Error { fault } => {
-                    assert_eq!(fault.code, WireFaultCode::InvalidRequest);
+                    assert_eq!(fault.code, expected);
                     let (code, message) = crate::db_handler::db_fault_parts(&fault);
-                    assert_eq!(code, "invalid_request");
+                    assert_eq!(
+                        code,
+                        crate::db_handler::db_fault_label(&WireFault::code(expected))
+                    );
                     assert_refusal_not_path_like(&message);
                 }
                 _ => panic!("expected the stable typed unknown-db/unknown-repo refusal"),

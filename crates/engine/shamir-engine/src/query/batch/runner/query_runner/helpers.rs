@@ -1,6 +1,6 @@
 use shamir_funclib::scalar_resolver::ScalarResolver;
 use shamir_query_types::batch::{
-    BatchLimits, TransactionAbortReason, TransactionInfo, TransactionStatus,
+    BatchLimits, LimitKind, TransactionAbortReason, TransactionInfo, TransactionStatus,
 };
 use shamir_query_types::read::OpSlot;
 use shamir_query_types::wire::WireFault;
@@ -272,6 +272,14 @@ pub(in crate::query::batch) fn plan_abort_reason(error: &BatchError) -> Transact
             TransactionAbortReason::CursorTemporalNotSupported
         }
         BatchError::CursorWithVersionNotSupported => TransactionAbortReason::UnsupportedOperation,
+        BatchError::CursorNotFound { .. } => TransactionAbortReason::CursorNotFound,
+        // Result-bytes ceilings are a distinct wire fault, not a validation
+        // refusal (#FK1 §15): a tiny client `max_result_size` must surface as
+        // `result_too_large`, not collapse into `validation`.
+        BatchError::LimitExceeded {
+            kind: LimitKind::ResultBytes,
+            ..
+        } => TransactionAbortReason::ResultTooLarge,
         BatchError::LimitExceeded { .. }
         | BatchError::TooManyQueries { .. }
         | BatchError::CircularDependency { .. }
@@ -284,7 +292,6 @@ pub(in crate::query::batch) fn plan_abort_reason(error: &BatchError) -> Transact
         | BatchError::InvalidWhenFilter { .. }
         | BatchError::InvalidCondCondition { .. }
         | BatchError::ExecutionTimedOut { .. }
-        | BatchError::CursorNotFound { .. }
         | BatchError::InvalidPageSize { .. } => TransactionAbortReason::Validation,
         BatchError::QueryError { code, .. } => {
             let Some(code) = code.as_deref() else {
@@ -308,7 +315,7 @@ pub(in crate::query::batch) fn plan_abort_reason(error: &BatchError) -> Transact
                 "unbound_param" => Some(TransactionAbortReason::UnboundParam),
                 "access_denied" => Some(TransactionAbortReason::AccessDenied),
                 "wal_durability" => Some(TransactionAbortReason::WalDurability),
-                "wal_requires_reopen" | "repo_requires_reopen" => {
+                "wal_requires_reopen" | "repo_requires_reopen" | "reopen_required" => {
                     Some(TransactionAbortReason::WalRequiresReopen)
                 }
                 "wal_outcome_unknown" => Some(TransactionAbortReason::WalOutcomeUnknown),
@@ -328,20 +335,25 @@ pub(in crate::query::batch) fn plan_abort_reason(error: &BatchError) -> Transact
                 "write_committed_visibility_pending" => {
                     Some(TransactionAbortReason::WriteCommittedVisibilityPending)
                 }
-                "resync_required" => Some(TransactionAbortReason::ResyncRequired),
+                "resync_required"
+                | "ephemeral_backend_requires_completed_reseed"
+                | "seed_incomplete_install"
+                | "seed_source_regression" => Some(TransactionAbortReason::ResyncRequired),
                 "as_of_visibility_timeout" => Some(TransactionAbortReason::AsOfVisibilityTimeout),
                 "unique_retry_visibility_wait_timeout" => {
                     Some(TransactionAbortReason::AsOfVisibilityTimeout)
                 }
                 "invalid_request" => Some(TransactionAbortReason::InvalidRequest),
-                "unknown_repo_scope" | "batch_table_ref" | "table_not_found" => {
+                "unknown_repo_scope" | "batch_table_ref" => {
                     Some(TransactionAbortReason::InvalidRequest)
                 }
                 "unknown_field_id" => Some(TransactionAbortReason::UnknownFieldId),
                 "dictionary_mismatch" => Some(TransactionAbortReason::DictionaryMismatch),
                 "interner_quota_exceeded" => Some(TransactionAbortReason::InternerQuotaExceeded),
                 "bad_slot" => Some(TransactionAbortReason::BadSlot),
-                "conflicting_binding" => Some(TransactionAbortReason::ConflictingBinding),
+                "conflicting_binding" | "seed_competing_owner" | "seed_conflicting_binding" => {
+                    Some(TransactionAbortReason::ConflictingBinding)
+                }
                 "missing_binding" => Some(TransactionAbortReason::MissingBinding),
                 "ambiguous_output" => Some(TransactionAbortReason::AmbiguousOutput),
                 "unsupported_operation" => Some(TransactionAbortReason::UnsupportedOperation),
@@ -358,9 +370,103 @@ pub(in crate::query::batch) fn plan_abort_reason(error: &BatchError) -> Transact
                 "cursor_temporal_not_supported" => {
                     Some(TransactionAbortReason::CursorTemporalNotSupported)
                 }
-                "unknown_table" | "malformed_marker" | "validation" => {
-                    Some(TransactionAbortReason::Validation)
+                "unknown_table" | "table_not_found" => {
+                    // M1.2: only the missing-table label maps to UnknownTable;
+                    // malformed-reference labels above stay InvalidRequest.
+                    Some(TransactionAbortReason::UnknownTable)
                 }
+                "malformed_marker" | "validation" => Some(TransactionAbortReason::Validation),
+                "unknown_db" => Some(TransactionAbortReason::UnknownDb),
+                "unknown_repo" => Some(TransactionAbortReason::UnknownRepo),
+                "cursor_not_found" => Some(TransactionAbortReason::CursorNotFound),
+                "not_found" => Some(TransactionAbortReason::NotFound),
+                "exists" | "already_exists" => Some(TransactionAbortReason::AlreadyExists),
+                "still_referenced" => Some(TransactionAbortReason::StillReferenced),
+                "online_export_not_found" => Some(TransactionAbortReason::OnlineExportNotFound),
+                "online_export_unavailable" => {
+                    Some(TransactionAbortReason::OnlineExportUnavailable)
+                }
+                "online_export_already_running" => {
+                    Some(TransactionAbortReason::OnlineExportAlreadyRunning)
+                }
+                "online_export_scope_unavailable" => {
+                    Some(TransactionAbortReason::OnlineExportScopeUnavailable)
+                }
+                "backup_already_running" => Some(TransactionAbortReason::BackupAlreadyRunning),
+                "backup_unavailable" => Some(TransactionAbortReason::BackupUnavailable),
+                "migration_restart_required" => {
+                    Some(TransactionAbortReason::MigrationRestartRequired)
+                }
+                "migration_state_changed" => Some(TransactionAbortReason::MigrationStateChanged),
+                "migration_residual_lag" => Some(TransactionAbortReason::MigrationResidualLag),
+                "replication_destination_bound" => {
+                    Some(TransactionAbortReason::ReplicationDestinationBound)
+                }
+                "replication_destination_quarantined" => {
+                    Some(TransactionAbortReason::ReplicationDestinationQuarantined)
+                }
+                "pending_creation_barrier" => Some(TransactionAbortReason::PendingCreationBarrier),
+                "index_drain_in_progress" => Some(TransactionAbortReason::IndexDrainInProgress),
+                "permission_denied"
+                | "auth_failed"
+                | "denied_repo"
+                | "hmac_required"
+                | "hmac_mismatch"
+                | "tx_forbidden"
+                | "read_only_replica"
+                | "export_scope_denied" => Some(TransactionAbortReason::AccessDenied),
+                "bad_schema"
+                | "fk_requires_index"
+                | "pagination_too_large"
+                | "work_budget_exceeded"
+                | "nesting_too_deep"
+                | "too_many_iterations"
+                | "limits"
+                | "timeout"
+                | "lock_timeout"
+                | "invalid_page_size"
+                | "online_export_invalid_scope"
+                | "online_export_invalid_form"
+                | "backup_invalid_destination"
+                | "binding_destination_mismatch"
+                | "seed_ordinary_repository"
+                | "seed_wrong_scope"
+                | "seed_wrong_publication"
+                | "seed_missing_identity"
+                | "seed_wrong_identity"
+                | "seed_wrong_history_epoch"
+                | "seed_wrong_schema"
+                | "seed_horizon_above_bookmark"
+                | "seed_bookmark_overflow" => Some(TransactionAbortReason::Validation),
+                "schema_migration_in_progress"
+                | "schema_migration_in_doubt"
+                | "schema_migration_checksum_mismatch"
+                | "schema_migration_gap"
+                | "schema_migration_predecessor_mismatch"
+                | "schema_migration_follower_read_only"
+                | "schema_migration_durability_unavailable"
+                | "schema_migration_postcondition_failed"
+                | "schema_migration_identity_mismatch" => {
+                    Some(TransactionAbortReason::MigrationFrozen)
+                }
+                "not_supported"
+                | "online_export_not_configured"
+                | "atomic_batch_unsupported"
+                | "unsupported_field"
+                | "experimental_feature_disabled"
+                | "online_export_unsupported" => Some(TransactionAbortReason::UnsupportedOperation),
+                "internal"
+                | "internal_error"
+                | "encode_error"
+                | "persist_failed"
+                | "cascade_drop_failed"
+                | "seed_upstream_unavailable"
+                | "migration_start_error"
+                | "migration_cutover_error"
+                | "subscription_catalogue_invalid"
+                | "backup_io_error" => Some(TransactionAbortReason::Internal),
+                "server_shutting_down" => Some(TransactionAbortReason::ServerShuttingDown),
+                "result_too_large" => Some(TransactionAbortReason::ResultTooLarge),
                 _ => None,
             };
             match mapped {
@@ -406,6 +512,15 @@ fn db_error_abort_reason(error: &shamir_storage::error::DbError) -> Option<Trans
             Some(TransactionAbortReason::AsOfVisibilityTimeout)
         }
         DbError::ResyncRequired { .. } => Some(TransactionAbortReason::ResyncRequired),
+        DbError::NotFound(_) => Some(TransactionAbortReason::NotFound),
+        DbError::IndexDrainInProgress(_) => Some(TransactionAbortReason::IndexDrainInProgress),
+        DbError::ReplicationDestinationBound { .. } => {
+            Some(TransactionAbortReason::ReplicationDestinationBound)
+        }
+        DbError::ReplicationDestinationQuarantined { .. } => {
+            Some(TransactionAbortReason::ReplicationDestinationQuarantined)
+        }
+        DbError::AtomicBatchUnsupported(_) => Some(TransactionAbortReason::UnsupportedOperation),
         _ => None,
     }
 }

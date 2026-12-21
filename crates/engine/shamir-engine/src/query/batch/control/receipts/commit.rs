@@ -102,6 +102,10 @@ pub(crate) fn receipt_error_code(error: &CommitError) -> Option<&'static str> {
                 Some("wal_durability")
             }
             shamir_storage::error::DbError::RepoRequiresReopen(_) => Some("wal_requires_reopen"),
+            shamir_storage::error::DbError::NotFound(_) => Some("not_found"),
+            shamir_storage::error::DbError::AtomicBatchUnsupported(_) => {
+                Some("atomic_batch_unsupported")
+            }
             other => other.code(),
         },
         CommitError::Expired { .. } | CommitError::Cancelled => None,

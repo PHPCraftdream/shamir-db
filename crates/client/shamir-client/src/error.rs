@@ -168,6 +168,72 @@ fn code_words(code: WireFaultCode) -> &'static str {
         WireFaultCode::CursorTemporalNotSupported => {
             "temporal (as-of) cursors are not supported here"
         }
+        WireFaultCode::UnknownDb => {
+            "the selected database was not found; correct or refresh the database selection"
+        }
+        WireFaultCode::UnknownRepo => {
+            "the selected repository was not found; correct or refresh the repository selection"
+        }
+        WireFaultCode::UnknownTable => {
+            "the table was not found; refresh schema metadata or correct the table"
+        }
+        WireFaultCode::CursorNotFound => {
+            "the cursor handle was not found; discard it and recreate the query if appropriate"
+        }
+        WireFaultCode::NotFound => {
+            "the requested object was not found; refresh the relevant admin object or operation handle"
+        }
+        WireFaultCode::AlreadyExists => {
+            "the object already exists; inspect it or use the supported idempotent form"
+        }
+        WireFaultCode::StillReferenced => {
+            "the object is still referenced; remove dependencies or explicitly request permitted cascading"
+        }
+        WireFaultCode::OnlineExportNotFound => {
+            "the online export job was not found; discard the stale export handle"
+        }
+        WireFaultCode::OnlineExportUnavailable => {
+            "online export is unavailable; check server configuration, transport or feature availability"
+        }
+        WireFaultCode::OnlineExportAlreadyRunning => {
+            "an online export job is already running; inspect or wait for the existing job"
+        }
+        WireFaultCode::OnlineExportScopeUnavailable => {
+            "the export scope is temporarily unavailable; refresh the scope or retry later with bounded backoff"
+        }
+        WireFaultCode::BackupAlreadyRunning => {
+            "a backup is already running; inspect or wait for the existing backup"
+        }
+        WireFaultCode::BackupUnavailable => {
+            "backup is unavailable; check backup configuration or node capability"
+        }
+        WireFaultCode::MigrationRestartRequired => {
+            "the migration requires a restart through the supported recovery procedure"
+        }
+        WireFaultCode::MigrationStateChanged => {
+            "the migration state changed; refresh migration state before deciding the next action"
+        }
+        WireFaultCode::MigrationResidualLag => {
+            "migration shadow lag remains; retry the migration commit after catch-up"
+        }
+        WireFaultCode::ReplicationDestinationBound => {
+            "the replication destination is bound; resolve the replication binding before lifecycle changes"
+        }
+        WireFaultCode::ReplicationDestinationQuarantined => {
+            "the replication destination is quarantined; perform the required quarantine recovery"
+        }
+        WireFaultCode::PendingCreationBarrier => {
+            "the subscription has an unfinished creation barrier; complete or remove the unfinished creation"
+        }
+        WireFaultCode::IndexDrainInProgress => {
+            "an index lifecycle transition is draining; wait for it before retrying"
+        }
+        WireFaultCode::ServerShuttingDown => {
+            "the server is shutting down; reconnect or select another server and reconcile writes before replay"
+        }
+        WireFaultCode::ResultTooLarge => {
+            "the result is too large; reduce the result size, projection or page size"
+        }
     }
 }
 
