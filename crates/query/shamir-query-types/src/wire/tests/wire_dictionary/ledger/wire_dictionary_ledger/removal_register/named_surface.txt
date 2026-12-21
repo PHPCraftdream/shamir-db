@@ -33,9 +33,9 @@
 # [counters] class<TAB>live rows; must equal the live rows of [identities].
 [counters]
 acceptor	14
-emitter	17
+emitter	15
 fixture	2
-selector	6
+selector	4
 # [identities] the legacy named-network identities, OBSERVED at this baseline.
 [identities]
 acceptor	client-mux	SessionEnvelope	s2c	-	classify_frame	-	rust-mux	crates/client/shamir-client/src/client/session/mux/reader.rs	classify_frame	retired
@@ -105,8 +105,8 @@ emitter	replication-event-interior-inproc	Pull.events.bin	s2c	in_process_events_
 emitter	replication-event-interior-numeric	Pull.events.bin	s2c	wire_encode	-	-	follower-loop	crates/query/shamir-query-types/src/wire/replicated/event.rs	ReplicatedEvent	live
 emitter	replication-transport	ReplRequest	both	prod_factory_named	-	-	follower-dial	crates/server/shamir-sync/src/sync/replication/transport/prod_factory.rs	BodyCodec::Named	retired
 emitter	subscription-ack	DbResponse	s2c	subscribe_handler_encode_reply	-	-	grant-readers	crates/server/shamir-server/src/engine/db_handler/handlers/subscribe_handler.rs	encode_reply	live
-emitter	subscription-bridge	SubscriptionPush.data.bin	s2c	named_encode	-	-	push-readers	crates/server/shamir-server/src/engine/subscriptions/core/payload.rs	named_encode	live
-emitter	subscription-cache	SubscriptionData	s2c	deliver_cache_named	-	-	push-readers	crates/server/shamir-server/src/engine/subscriptions/cache/deliver_cache.rs	BodyCodec	live
+emitter	subscription-bridge	SubscriptionPush.data.bin	s2c	named_encode	-	-	push-readers	crates/server/shamir-server/src/engine/subscriptions/core/payload.rs	named_encode	retired
+emitter	subscription-cache	SubscriptionData	s2c	deliver_cache_named	-	-	push-readers	crates/server/shamir-server/src/engine/subscriptions/cache/deliver_cache.rs	BodyCodec	retired
 emitter	subscription-reactive	QueryResult.value	s2c	reactive_nested_named	-	-	ts-named-grant-scan	crates/server/shamir-server/src/engine/subscriptions/flow/reactive.rs	to_vec_named	retired
 emitter	sync-request-loop	SessionEnvelope	s2c	request_loop_write_numeric	-	-	native-client	crates/server/shamir-sync/src/sync/connection/request_loop.rs	write_named	retired
 emitter	token-ws	SessionEnvelope	s2c	token_loop_write_numeric	-	-	token-ws-client	crates/server/shamir-sync/src/sync/connection/token_ws/token_loop.rs	write_named	retired
@@ -118,10 +118,10 @@ fixture	shell-raw-scram	DbRequest	c2s	raw-named-client	-	-	shell-admin-tests	cra
 fixture	ts-numeric-dial	DbResponse	s2c	-	-	default_named_request_bytes_unchanged	ts-suite	crates/client/shamir-client-ts/src/__tests__/connection/numeric-dial.test.ts	bodyCodec	retired
 selector	body-codec-enum	-	-	BodyCodec	-	-	every-dial	crates/query/shamir-query-types/src/wire/preflight/root_sniff.rs	pub enum BodyCodec	live
 selector	body-codec-header	-	-	parse_body_codec_header	-	-	http-rest	crates/query/shamir-query-types/src/wire/preflight/reply/encode.rs	BodyCodecHeaderError	live
-selector	bridge-profile	-	-	BridgeProfile	-	-	subscription-bridge	crates/server/shamir-server/src/engine/subscriptions/core/bridge.rs	BridgeProfile	live
+selector	bridge-profile	-	-	BridgeProfile	-	-	subscription-bridge	crates/server/shamir-server/src/engine/subscriptions/core/bridge.rs	BridgeProfile	retired
 selector	builder-msgpack-conversion	-	-	to_request_via_msgpack	-	-	builder-callers	crates/query/shamir-query-builder/src/batch/batch_refs.rs	to_request_via_msgpack	retired
 selector	client-dial-option	-	-	with_body_codec	-	-	rust-client	crates/client/shamir-client/src/client/session/options.rs	with_body_codec	retired
-selector	cohort-selector	-	-	CohortSelector::DEFAULT	-	-	subscription-bridge	crates/server/shamir-server/src/engine/db_handler/handlers/subscribe_handler.rs	CohortSelector	live
+selector	cohort-selector	-	-	CohortSelector::DEFAULT	-	-	subscription-bridge	crates/server/shamir-server/src/engine/db_handler/handlers/subscribe_handler.rs	CohortSelector	retired
 selector	http-header-knob	-	-	X-Shamir-Body-Codec	-	-	http-clients	crates/net/shamir-transport-http/src/gate.rs	X-Shamir-Body-Codec	retired
 selector	query-named-aggregate-order-group-returning	Aggregate/OrderBy/GroupBy/Returning	c2s	-	-	-	shamir-query-types	crates/query/shamir-query-types/src/read/clause/agg.rs	Field(Vec<String>)	retired
 selector	query-named-select	SelectItem/SelectExpr	c2s	SelectItem::Serialize	SelectItem::Deserialize	-	shamir-query-types	crates/query/shamir-query-types/src/read/core/select.rs	alias: Option<OutputSlot>	retired
@@ -144,7 +144,7 @@ query/shamir-query-types	BodyCodec::Named	10
 query/shamir-query-types	named_with	2
 query/shamir-query-types	to_vec_named	6
 query/shamir-wire-derive	named_with	41
-server/shamir-server	BodyCodec::Named	3
+server/shamir-server	BodyCodec::Named	2
 server/shamir-server	to_vec_named	12
 server/shamir-server-security	to_vec_named	24
 server/shamir-sync	to_vec_named	8

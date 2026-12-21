@@ -27,7 +27,7 @@ use shamir_db::types::common::new_map;
 use shamir_db::types::value::QueryValue;
 
 use crate::db_handler::subscribe_handler::{
-    activate_subscriptions, with_projected_reply_slot, ActivationRequest, CohortSelector,
+    activate_subscriptions, with_projected_reply_slot, ActivationRequest,
 };
 use crate::db_handler::tests::handlers::scope_helpers::repo_scope_and_dict;
 use crate::db_handler::tests::handlers::subscribe_handler_tests::{hex_bytes, sub_db_with_cap};
@@ -152,8 +152,6 @@ async fn grant_first_subscription(db: &Arc<ShamirDb>, conn: &ConnectionServices)
             db_name: "test_db",
             batch: &batch,
             actor: shamir_db::access::Actor::System,
-            codec: BodyCodec::Numeric,
-            selector: CohortSelector::DEFAULT,
         },
         &mut response,
     )
@@ -168,8 +166,7 @@ async fn numeric_cohort_request_emits_the_projected_reply_and_keeps_the_slot() {
     let (db, registry, conn) = sub_db_with_cap(SubscriptionRegistry::new().cap()).await;
     let handler = crate::db_handler::handler::ShamirDbHandler::new(db.clone());
     let ctx =
-        crate::db_handler::execute::ExecuteCtx::new(&session, &conn, None, BodyCodec::Numeric)
-            .with_cohort(CohortSelector::opted_in());
+        crate::db_handler::execute::ExecuteCtx::new(&session, &conn, None, BodyCodec::Numeric);
     let legacy = hex_bytes(LEGACY_GRANTED_HEX);
     run_with_guard_slot(with_projected_reply_slot(|| async {
         let response = handler
@@ -231,8 +228,7 @@ async fn default_selector_numeric_request_emits_typed_grant_bytes() {
     let (db, registry, conn) = sub_db_with_cap(SubscriptionRegistry::new().cap()).await;
     let handler = crate::db_handler::handler::ShamirDbHandler::new(db.clone());
     let ctx =
-        crate::db_handler::execute::ExecuteCtx::new(&session, &conn, None, BodyCodec::Numeric)
-            .with_cohort(CohortSelector::opted_in());
+        crate::db_handler::execute::ExecuteCtx::new(&session, &conn, None, BodyCodec::Numeric);
     let legacy = hex_bytes(LEGACY_GRANTED_HEX);
     run_with_guard_slot(with_projected_reply_slot(|| async {
         let response = handler
@@ -279,8 +275,7 @@ async fn oversize_ack_removes_all_reservations_and_emits_no_bytes() {
         },
     );
     let ctx =
-        crate::db_handler::execute::ExecuteCtx::new(&session, &conn, None, BodyCodec::Numeric)
-            .with_cohort(CohortSelector::opted_in());
+        crate::db_handler::execute::ExecuteCtx::new(&session, &conn, None, BodyCodec::Numeric);
     run_with_guard_slot(with_projected_reply_slot(|| async {
         let response = handler
             .execute_with_rid(
@@ -327,7 +322,8 @@ async fn mixed_write_and_unsubscribe_keeps_the_independent_write_outcome() {
         )
         .expect("insert registers");
     batch.unsubscribe("u", 1);
-    let ctx = crate::db_handler::execute::ExecuteCtx::new(&session, &conn, None, BodyCodec::Named);
+    let ctx =
+        crate::db_handler::execute::ExecuteCtx::new(&session, &conn, None, BodyCodec::Numeric);
     let response = handler
         .execute_with_rid(&ctx, CURRENT_QUERY_LANG_VERSION, "test_db", batch.build())
         .await;

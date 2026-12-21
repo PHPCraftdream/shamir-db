@@ -17,25 +17,21 @@ use shamir_query_builder::doc;
 use shamir_query_builder::filter::eq;
 use shamir_query_builder::write::insert;
 use shamir_query_types::batch::BatchLimits;
-use shamir_query_types::read::QueryRecord;
+use shamir_query_types::read::{OpSlot, QueryRecord};
 use shamir_query_types::subscribe::deliver_mode::DeliverMode;
 use shamir_query_types::subscription_wire::{
     decode_push, decode_subscription_data, SubscriptionData,
 };
 use shamir_query_types::subscription_wire::{PushKind, SubscriptionPush};
-use shamir_query_types::wire::codec::wire_decode;
-use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_tx::{ChangelogEvent, JournalRead};
 use tokio::sync::{broadcast, mpsc, Notify};
 
 use crate::subscriptions::bridge::bridge_task;
 use crate::subscriptions::journal_drain::JournalDrain;
 use crate::subscriptions::journal_source::JournalSource;
-use crate::subscriptions::payload::hex_encode;
 use crate::subscriptions::push::try_push_event;
 use crate::subscriptions::registry::SubscriptionRegistry;
 use crate::subscriptions::tests::payload::payload_numeric_tests::op_str;
-use crate::subscriptions::BridgeProfile;
 
 // Controllable source, not an ordering implementation: each response and expected
 // range start is supplied by the test. Engine hooks are cfg(test)/pub(crate) in
@@ -401,7 +397,7 @@ async fn clean_idle_repo_does_not_read_or_wait_for_progress_again() {
     assert_eq!(source.waits.load(Ordering::Relaxed), 0);
 }
 
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug)]
 struct RecordsEvent {
     table: String,
     op: String,
@@ -410,10 +406,8 @@ struct RecordsEvent {
     commit_version: u64,
 }
 
-fn decode_records(bytes: &[u8], _codec: BodyCodec) -> RecordsEvent {
-    // The named body codec is removed on the field-id wire: payloads are the
-    // tagged numeric `SubscriptionData` root only.
-    let mut row = match decode_subscription_data(bytes).unwrap() {
+fn decode_records(bytes: &[u8]) -> RecordsEvent {
+    match decode_subscription_data(bytes).unwrap() {
         SubscriptionData::Records(record) => RecordsEvent {
             table: record.table,
             op: op_str(record.op),
@@ -425,19 +419,7 @@ fn decode_records(bytes: &[u8], _codec: BodyCodec) -> RecordsEvent {
             commit_version: record.commit_version,
         },
         other => panic!("records payload must be the tagged Records variant: {other:?}"),
-    };
-    row.key = decode_storage_key(bytes, &row.key);
-    row
-}
-
-fn decode_storage_key(bytes: &[u8], parsed: &QueryValue) -> QueryValue {
-    if !matches!(parsed, QueryValue::Bin(_)) {
-        return parsed.clone();
     }
-    let QueryValue::Map(fields) = wire_decode(bytes).unwrap() else {
-        panic!("record payload must be a map");
-    };
-    fields.get("key").cloned().unwrap_or_else(|| parsed.clone())
 }
 
 fn keys_commit_version(frame: &SubscriptionPush) -> u64 {
@@ -448,7 +430,7 @@ fn keys_commit_version(frame: &SubscriptionPush) -> u64 {
     }
 }
 
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug)]
 struct KeysEvent {
     table: String,
     op: String,
@@ -456,11 +438,9 @@ struct KeysEvent {
     commit_version: u64,
 }
 
-fn decode_keys(frame: &SubscriptionPush, _codec: BodyCodec) -> KeysEvent {
+fn decode_keys(frame: &SubscriptionPush) -> KeysEvent {
     let bytes = frame.data.as_deref().unwrap();
-    // The named body codec is removed on the field-id wire: payloads are the
-    // tagged numeric `SubscriptionData` root only.
-    let mut row = match decode_subscription_data(bytes).unwrap() {
+    match decode_subscription_data(bytes).unwrap() {
         SubscriptionData::Keys(record) => KeysEvent {
             table: record.table,
             op: op_str(record.op),
@@ -468,9 +448,7 @@ fn decode_keys(frame: &SubscriptionPush, _codec: BodyCodec) -> KeysEvent {
             commit_version: record.commit_version,
         },
         other => panic!("keys payload must be the tagged Keys variant: {other:?}"),
-    };
-    row.key = decode_storage_key(bytes, &row.key);
-    row
+    }
 }
 
 struct SnapshotSink {
@@ -491,7 +469,7 @@ impl PushSink for SnapshotSink {
     }
 }
 
-// The numeric subscriber's snapshot pin is released up front; the named one
+// The Keys subscriber's snapshot pin is released up front; the Records one
 // parks its snapshot delivery until the test releases it, proving the shared
 // changefeed cannot reorder one subscriber's snapshot ahead of its Ready.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -511,9 +489,20 @@ async fn snapshot_handoff_uses_pre_query_cut_and_preserves_ready_order() {
         resolver.as_ref(),
     )
     .expect("insert builder");
-    db.execute_as(Actor::System, "test_db", &seed.build())
+    let seed_response = db
+        .execute_as(Actor::System, "test_db", &seed.build())
         .await
         .unwrap();
+    let seed_id = match seed_response.results[&OpSlot(0)].records.first() {
+        Some(QueryRecord::Full(_, Some(id))) => id.as_bytes().to_vec(),
+        Some(QueryRecord::Inserted(record)) => record
+            .id
+            .as_ref()
+            .expect("seed insert reports its record id")
+            .as_bytes()
+            .to_vec(),
+        other => panic!("seed insert returned no inserted record: {other:?}"),
+    };
     let cut = db.changelog_visible_floor("test_db", "main").await.unwrap();
     let registry = Arc::new(SubscriptionRegistry::with_cap(4));
     registry.try_reserve().unwrap();
@@ -539,7 +528,6 @@ async fn snapshot_handoff_uses_pre_query_cut_and_preserves_ready_order() {
         true,
         BatchLimits::default(),
         registry.clone(),
-        BridgeProfile::with_inner(BodyCodec::Numeric),
     ));
     let numeric_snapshot_sink = Arc::new(SnapshotSink {
         entered: Notify::new(),
@@ -558,9 +546,8 @@ async fn snapshot_handoff_uses_pre_query_cut_and_preserves_ready_order() {
         true,
         BatchLimits::default(),
         registry.clone(),
-        BridgeProfile::with_inner(BodyCodec::Numeric),
     ));
-    // Ordering guard: the numeric bridge starts with `initial`, so its snapshot
+    // Ordering guard: the Keys bridge starts with `initial`, so its snapshot
     // event precedes Ready on the same channel; never read past it blindly.
     let records_ready = tokio::select! {
         biased;
@@ -569,10 +556,10 @@ async fn snapshot_handoff_uses_pre_query_cut_and_preserves_ready_order() {
             loop {
                 let frame = numeric_events.recv().await.expect("numeric stream");
                 if frame.kind == PushKind::Event {
-                    let snapshot_keys = decode_keys(&frame, BodyCodec::Numeric);
+                    let snapshot_keys = decode_keys(&frame);
                     assert_eq!(snapshot_keys.table, "users");
-                    // Snapshot rows carry the record `_id` as the key.
-                    assert_eq!(snapshot_keys.key, QueryValue::Str("seed".into()));
+                    // Snapshot rows carry the record's 16-byte storage key.
+                    assert_eq!(snapshot_keys.key, QueryValue::Bin(seed_id.clone()));
                     assert_eq!(snapshot_keys.commit_version, 0);
                     continue;
                 }
@@ -603,17 +590,13 @@ async fn snapshot_handoff_uses_pre_query_cut_and_preserves_ready_order() {
         .execute_as(Actor::System, "test_db", &write.build())
         .await
         .unwrap();
-    // The journal payload key is the hex of the record's 16-byte RecordId,
+    // The journal payload key is the record's actual 16-byte storage key,
     // captured from the write response the test itself performed.
-    let later_hex = match write_response.results[&shamir_query_types::read::OpSlot(0)]
-        .records
-        .first()
-    {
-        // Numeric DML rows arrive as tag-22 map rows carrying the id.
-        Some(QueryRecord::Full(_, Some(id))) => hex_encode(id.as_bytes()),
+    let later_id = match write_response.results[&OpSlot(0)].records.first() {
+        Some(QueryRecord::Full(_, Some(id))) => id.as_bytes().to_vec(),
         Some(QueryRecord::Inserted(record)) => {
             let id = record.id.as_ref().expect("inserted row carries its id");
-            hex_encode(id.as_bytes())
+            id.as_bytes().to_vec()
         }
         other => panic!("later insert returned no inserted record: {other:?}"),
     };
@@ -644,29 +627,33 @@ async fn snapshot_handoff_uses_pre_query_cut_and_preserves_ready_order() {
         frame = numeric_events.recv() => frame.expect("numeric live"),
     };
     assert_eq!(numeric_live.kind, PushKind::Event);
-    let numeric_live_keys = decode_keys(&numeric_live, BodyCodec::Numeric);
+    let numeric_live_keys = decode_keys(&numeric_live);
     assert_eq!(numeric_live_keys.table, "users");
     assert_eq!(numeric_live_keys.op, "put");
-    // Journal rows carry the exact hex of the record's RecordId (captured
-    // from the write response above).
-    assert_eq!(numeric_live_keys.key, QueryValue::Str(later_hex.clone()));
+    // Journal rows carry the record's 16-byte storage key (captured from the
+    // write response above).
+    assert_eq!(numeric_live_keys.key, QueryValue::Bin(later_id.clone()));
     assert!(numeric_live_keys.commit_version > cut);
 
-    let named_record = decode_records(snapshot.data.as_deref().unwrap(), BodyCodec::Numeric);
-    let named_live_record = decode_records(live.data.as_deref().unwrap(), BodyCodec::Numeric);
+    let named_record = decode_records(snapshot.data.as_deref().unwrap());
+    let named_live_record = decode_records(live.data.as_deref().unwrap());
     assert_eq!(named_record.table, "users");
     assert_eq!(named_record.op, "put");
     assert_eq!(named_record.commit_version, 0);
-    // Snapshot rows carry the record `_id` as the key.
-    assert_eq!(named_record.key, QueryValue::Str("seed".into()));
+    // Snapshot rows carry the record's 16-byte storage key.
+    assert_eq!(named_record.key, QueryValue::Bin(seed_id.clone()));
     assert_eq!(
         named_record.value.unwrap().get("_id"),
         Some(&QueryValue::Str("seed".into()))
     );
     assert_eq!(named_live_record.table, "users");
     assert_eq!(named_live_record.op, "put");
-    // Journal rows carry the exact hex of the record's RecordId.
-    assert_eq!(named_live_record.key, QueryValue::Str(later_hex));
+    // Journal rows carry the record's 16-byte storage key.
+    assert_eq!(named_live_record.key, QueryValue::Bin(later_id));
+    assert!(
+        named_live_record.value.is_some(),
+        "live record delivery includes the row"
+    );
     assert!(named_live_record.commit_version > cut);
     assert_eq!((snapshot.seq, named_ready.seq, live.seq), (0, 1, 2));
     assert_eq!((records_ready.seq, numeric_live.seq), (1, 2));
@@ -867,7 +854,6 @@ async fn many_real_bridges_reuse_filters_and_resume_inclusively() {
             true,
             BatchLimits::default(),
             registry.clone(),
-            BridgeProfile::with_inner(BodyCodec::Numeric),
         )));
         assert_eq!(observed.recv().await.unwrap().kind, PushKind::Ready);
         receivers.push(observed);
@@ -930,7 +916,6 @@ async fn many_real_bridges_reuse_filters_and_resume_inclusively() {
             false,
             BatchLimits::default(),
             registry.clone(),
-            BridgeProfile::with_inner(BodyCodec::Numeric),
         )));
         for version in expected {
             let frame = observed.recv().await.unwrap();
