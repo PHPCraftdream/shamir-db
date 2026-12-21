@@ -1,0 +1,8 @@
+//! Lane-4 server-flow tests: pre-auth first-frame rejection, duplex
+//! request-loop sequencing/revocation, key login and reconnect flows.
+
+mod key_login_tests;
+mod pre_auth_rejection_tests;
+mod reconnect_tests;
+mod request_loop_tests;
+mod support;

@@ -15,12 +15,11 @@ use shamir_connect::server::handshake::{AuthInitView, AuthOkView, ServerHandshak
 use shamir_connect::server::rotation::ServerIdentityState;
 
 use crate::connection::auth_ok_hints::auth_ok_hints;
-use crate::connection::wire::ResumeOkWire;
 
 // Shared wire fixtures (L4-RV-SERVER-8999F6B7): committed msgpack bytes under
 // crates/net/shamir-connect/test-vectors/, consumed by the server's production
-// `AuthOk` / `ResumeOkWire` DTOs here and by the client's production
-// `WireAuthOk` / `WireResumeOk` DTOs in
+// `AuthOk` DTO here and by the client's production
+// `WireAuthOk` DTO in
 // crates/client/shamir-client/src/tests/wire/wire_version_tests.rs.
 fn auth_ok_base_fixture() -> &'static [u8] {
     include_bytes!(concat!(
@@ -32,12 +31,6 @@ fn auth_ok_hinted_fixture() -> &'static [u8] {
     include_bytes!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../net/shamir-connect/test-vectors/auth_ok_hinted.msgpack"
-    ))
-}
-fn resume_ok_fixture() -> &'static [u8] {
-    include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../net/shamir-connect/test-vectors/resume_ok.msgpack"
     ))
 }
 
@@ -75,24 +68,6 @@ fn rv_server_8999f6b7_shared_fixtures_decode_production_dtos() {
         assert_eq!(decoded.session_id, vec![4; 32]);
         assert_eq!(decoded.server_query_version, 1);
     }
-    // Resume fixture decodes through the production server ResumeOkWire.
-    let resume: ResumeOkWire =
-        rmp_serde::from_slice(resume_ok_fixture()).expect("decode shared ResumeOk fixture");
-    assert_eq!(resume.session_id, vec![0xAB; 32]);
-    assert_eq!(resume.expires_at_ns, 99);
-    assert!(resume.resumption_ticket.is_empty());
-    assert_eq!(resume.resumption_expires_at_ns, 0);
-    assert_eq!(resume.server_query_version, 2);
-    // The server's own resume encoding is byte-identical to the fixture.
-    let reencoded = rmp_serde::to_vec(&ResumeOkWire {
-        session_id: vec![0xAB; 32],
-        expires_at_ns: 99,
-        resumption_ticket: Vec::new(),
-        resumption_expires_at_ns: 0,
-        server_query_version: 2,
-    })
-    .expect("encode ResumeOkWire");
-    assert_eq!(reencoded, resume_ok_fixture());
 }
 
 #[derive(Deserialize)]

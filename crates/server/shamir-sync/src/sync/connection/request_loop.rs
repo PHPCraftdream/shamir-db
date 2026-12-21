@@ -40,20 +40,24 @@ use tokio::task::JoinSet;
 use shamir_connect::common::envelope::{
     ErrorEnvelope, RequestEnvelopeView, ROLE_ERROR, ROLE_RESPONSE,
 };
+use shamir_connect::common::proof_envelope::ProofRequestFrame;
+use shamir_connect::common::time::UnixNanos;
 use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::dispatch::{dispatch_request_view, DispatchOutcome};
 
+use super::flow::request::{
+    check_family_admission, validate_request_frame, ConnectionSession, RequestSequence,
+};
+use super::in_flight_guard::InFlightGuard;
 use super::session::writer_task::run_writer_task;
 use super::support::push_sink::MpscPushSink;
+use super::ConnectionContext;
 
 use shamir_transport_tcp::framing::MAX_FRAME_SIZE_DEFAULT;
 
 use crate::byte_budget::{self, ByteBudgetGuard};
 use crate::framer::{CloseIntent, FrameReader, FrameWriter};
 use crate::subscriptions::SubscriptionRegistry;
-
-use super::in_flight_guard::InFlightGuard;
-use super::ConnectionContext;
 
 const WRITER_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -120,7 +124,7 @@ impl Drop for CloseSubscriptionsOnDrop {
 ///
 /// # Duplex model
 ///
-/// After a successful SCRAM handshake the connection enters this loop which
+/// After a successful handshake the connection enters this loop which
 /// drives reading and writing from two independent tasks:
 ///
 /// * **Reader loop** (this task): reads frames from the client, acquires a
@@ -134,11 +138,12 @@ impl Drop for CloseSubscriptionsOnDrop {
 ///   `ReplyAndClose` writes the final frame and shuts down.
 ///
 /// * **Dispatch tasks** (one per request, in `JoinSet`): each owns the
-///   frame bytes (fresh `Vec` — no per-connection buffer reuse on this
-///   path), an `Arc<ConnectionContext>`, an `OwnedSemaphorePermit` (released
-///   on task completion), and a clone of the `mpsc::Sender`. Each task
-///   deserialises the envelope, runs `dispatch_request_view`, serialises
-///   the response, and sends it to the writer.
+///   decoded `ProofRequestFrame`, a re-admission permit from the session
+///   family store, an `Arc<ConnectionContext>`, an `OwnedSemaphorePermit`
+///   (released on task completion), and a clone of the `mpsc::Sender`. Each
+///   task validates the frame against the family snapshot, runs
+///   `dispatch_request_view`, serialises the response, and sends it to the
+///   writer.
 ///
 /// # Reply ordering
 ///
@@ -153,14 +158,24 @@ impl Drop for CloseSubscriptionsOnDrop {
 /// 1. `join_set.abort_all()` — cancel in-flight tasks.
 /// 2. Drop `tx` — signal writer task that no more messages are coming.
 /// 3. `writer_handle.await` — wait for the writer to flush and shut down.
-pub async fn request_loop<R, W>(ctx: Arc<ConnectionContext>, reader: R, writer: W, sid: [u8; 32])
-where
+pub async fn request_loop<R, W>(
+    ctx: Arc<ConnectionContext>,
+    reader: R,
+    writer: W,
+    session: Arc<ConnectionSession>,
+) where
     R: FrameReader + 'static,
     W: FrameWriter + 'static,
 {
     let scope = ctx.tasks.scope();
     if let Err(error) = scope
-        .spawn(run_request_loop(ctx, reader, writer, sid, scope.clone()))
+        .spawn(run_request_loop(
+            ctx,
+            reader,
+            writer,
+            Arc::clone(&session),
+            scope.clone(),
+        ))
         .await
     {
         if error.is_panic() {
@@ -173,7 +188,7 @@ async fn run_request_loop<R, W>(
     ctx: Arc<ConnectionContext>,
     mut reader: R,
     writer: W,
-    sid: [u8; 32],
+    session: Arc<ConnectionSession>,
     scope: crate::connection::session::conn_tasks::ConnScope,
 ) where
     R: FrameReader + 'static,
@@ -232,8 +247,11 @@ async fn run_request_loop<R, W>(
     // branch below so teardown does not double-await it.
     let mut writer_done = false;
 
+    // Strict per-connection sequence gate (nonce + gap/replay rejection).
+    let mut sequence = RequestSequence::new(session.connection_nonce);
+
     // --- Reader loop ---------------------------------------------------------
-    // Acquire permit → read frame → spawn dispatch.
+    // Acquire permit → read frame → validate → spawn dispatch.
     //
     // `read_frame_into` is placed inside `tokio::select!` with a branch that
     // watches the writer task handle. Cancel-safety of the read branch is
@@ -329,101 +347,195 @@ async fn run_request_loop<R, W>(
             .as_mut()
             .reset(tokio::time::Instant::now() + ctx.idle_timeout);
 
+        // Strict decode as a request frame; any non-conforming frame is a
+        // protocol violation — drop the permit and close the connection.
+        let frame = match ProofRequestFrame::from_msgpack(&frame_buf) {
+            Ok(frame) => frame,
+            Err(_) => {
+                drop(permit);
+                break;
+            }
+        };
+        let Some(snapshot) = ctx
+            .session
+            .family_store
+            .snapshot_for_handle(&session.handle)
+        else {
+            drop(permit);
+            break;
+        };
+        if validate_request_frame(&session, &snapshot, &frame).is_err() {
+            drop(permit);
+            break;
+        }
+        if sequence
+            .accept(&session.connection_nonce, frame.envelope().sequence)
+            .is_err()
+        {
+            drop(permit);
+            break;
+        }
+
         // Spawn a per-request dispatch task. Each task owns:
-        //   - `frame_buf`: raw msgpack bytes (fresh Vec — no reuse on
-        //     concurrent path)
+        //   - `frame`: decoded request frame
+        //   - `session_clone`: Arc — per-connection session state
         //   - `ctx_clone`: Arc — cheap clone, shared read-only state
         //   - `permit`: OwnedSemaphorePermit — released when task ends
         //   - `tx_clone`: mpsc Sender — pushes reply to writer task
         //   - `close_flag`: signals ReplyAndClose to the reader loop
         let ctx_clone = Arc::clone(&ctx);
+        let session_clone = Arc::clone(&session);
         let tx_clone = tx.clone();
         let close_flag = Arc::clone(&close_requested);
-        let sid_copy = sid;
         let conn_clone = Arc::clone(&conn);
         let dispatch = async move {
             let _guard = InFlightGuard::new();
             let _permit = permit;
 
-            let msg = match RequestEnvelopeView::from_msgpack(&frame_buf) {
-                Ok(v) => {
-                    let lookup_tib = |uid: &[u8; 16]| -> u64 {
-                        ctx_clone.user_dir.tickets_invalid_before_ns_by_user_id(uid)
-                    };
-                    // RI-15 / FB3EC046: `byte_budget::run_with_handoff`
-                    // scopes a fresh task-local slot around the dispatch
-                    // call AND takes the stashed `ByteBudgetGuard` in that
-                    // SAME scoped task the moment the dispatch resolves —
-                    // the guard is then attached to the `WriterMsg` so the
-                    // writer task (not this dispatch task) releases it
-                    // after the socket write completes.
-                    let (dispatch_result, budget_guard) =
-                        byte_budget::run_with_handoff(dispatch_request_view(
-                            &v,
-                            &ctx_clone.session_store,
-                            lookup_tib,
-                            ctx_clone.handler.as_ref(),
-                            &conn_clone,
-                        ))
-                        .await;
-                    match dispatch_result {
-                        Ok(DispatchOutcome::Response(resp)) => {
-                            let rid = v.request_id;
-                            // §3.4: serialize directly into a length-prefixed
-                            // buffer to avoid the memcpy in write_frame_into.
-                            match encode_prereserved(&(
-                                ROLE_RESPONSE,
-                                resp.request_id,
-                                serde_bytes::Bytes::new(&resp.res),
-                            )) {
-                                Ok(b) => Some(WriterMsg::Reply(b, budget_guard)),
-                                Err(_) => {
-                                    // Serialisation failure — best-effort error.
-                                    let err = ErrorEnvelope::new(rid, "internal_error");
-                                    encode_prereserved(&(
-                                        ROLE_ERROR,
-                                        err.request_id,
-                                        err.error.as_str(),
-                                    ))
-                                    .ok()
-                                    .map(|b| WriterMsg::Reply(b, budget_guard))
-                                }
-                            }
-                        }
-                        Ok(DispatchOutcome::Error(err)) => {
-                            let close = err.error == "session_invalidated"
-                                || err.error == "session_expired";
-                            match encode_prereserved(&(
-                                ROLE_ERROR,
-                                err.request_id,
-                                err.error.as_str(),
-                            )) {
-                                Ok(b) => {
-                                    if close {
-                                        // Signal the reader loop to stop.
-                                        close_flag.store(true, Ordering::Relaxed);
-                                        Some(WriterMsg::ReplyAndClose(b, budget_guard))
-                                    } else {
-                                        Some(WriterMsg::Reply(b, budget_guard))
-                                    }
-                                }
-                                Err(_) => None,
-                            }
-                        }
+            let now_ns = match UnixNanos::try_now() {
+                Ok(now) => now.as_u64(),
+                Err(_) => {
+                    let bytes = encode_prereserved(&(ROLE_ERROR, None::<u32>, "internal_error"));
+                    if let Ok(b) = bytes {
+                        let _ = tx_clone.send(WriterMsg::Reply(b, None)).await;
+                    }
+                    return;
+                }
+            };
+
+            // Re-admit the session family at dispatch time: a revoked,
+            // expired or rotated family must not serve this request.
+            let admission = match ctx_clone
+                .session
+                .family_store
+                .admit(&session_clone.handle, now_ns)
+            {
+                Ok(p) => p,
+                Err(_) => {
+                    let rid = frame.envelope().request_id;
+                    let err = ErrorEnvelope::new(rid, "session_invalidated");
+                    let ok = encode_prereserved(&(ROLE_ERROR, err.request_id, err.error.as_str()))
+                        .ok()
+                        .map(|b| WriterMsg::ReplyAndClose(b, None));
+                    close_flag.store(true, Ordering::Relaxed);
+                    if let Some(msg) = ok {
+                        let _ = tx_clone.send(msg).await;
+                    }
+                    return;
+                }
+            };
+
+            // The live generation must still match what the client bound
+            // into the frame (generation, generation nonce and handle).
+            if admission.generation().as_u64() != frame.envelope().generation
+                || admission.generation_nonce().as_bytes() != &frame.envelope().generation_nonce
+                || admission.handle() != session_clone.handle
+            {
+                let rid = frame.envelope().request_id;
+                let err = ErrorEnvelope::new(rid, "session_invalidated");
+                let ok = encode_prereserved(&(ROLE_ERROR, err.request_id, err.error.as_str()))
+                    .ok()
+                    .map(|b| WriterMsg::ReplyAndClose(b, None));
+                close_flag.store(true, Ordering::Relaxed);
+                if let Some(msg) = ok {
+                    let _ = tx_clone.send(msg).await;
+                }
+                return;
+            }
+
+            // Directory recheck: revoked users, quarantined credentials and
+            // stale epochs revoke the whole family immediately.
+            if check_family_admission(&ctx_clone, admission.snapshot()).is_none() {
+                ctx_clone
+                    .session
+                    .family_store
+                    .revoke_family(&admission.internal_identity());
+                let _ = ctx_clone
+                    .session_store
+                    .remove(admission.internal_identity().as_bytes());
+                let rid = frame.envelope().request_id;
+                let err = ErrorEnvelope::new(rid, "session_invalidated");
+                let ok = encode_prereserved(&(ROLE_ERROR, err.request_id, err.error.as_str()))
+                    .ok()
+                    .map(|b| WriterMsg::ReplyAndClose(b, None));
+                close_flag.store(true, Ordering::Relaxed);
+                if let Some(msg) = ok {
+                    let _ = tx_clone.send(msg).await;
+                }
+                return;
+            }
+
+            let internal_identity = admission.internal_identity();
+            let request_id = frame.envelope().request_id;
+            let view = RequestEnvelopeView {
+                session_id: internal_identity.as_bytes().to_vec(),
+                request_id,
+                req: frame.envelope().body.clone(),
+            };
+            let lookup_tib = |uid: &[u8; 16]| -> u64 {
+                ctx_clone.user_dir.tickets_invalid_before_ns_by_user_id(uid)
+            };
+            // RI-15 / FB3EC046: `byte_budget::run_with_handoff`
+            // scopes a fresh task-local slot around the dispatch
+            // call AND takes the stashed `ByteBudgetGuard` in that
+            // SAME scoped task the moment the dispatch resolves —
+            // the guard is then attached to the `WriterMsg` so the
+            // writer task (not this dispatch task) releases it
+            // after the socket write completes. The admission permit
+            // is held for the whole dispatch and released right after
+            // it returns, before the reply send.
+            let (dispatch_result, budget_guard) =
+                byte_budget::run_with_handoff(dispatch_request_view(
+                    &view,
+                    &ctx_clone.session_store,
+                    lookup_tib,
+                    ctx_clone.handler.as_ref(),
+                    &conn_clone,
+                ))
+                .await;
+            drop(admission);
+
+            let msg = match dispatch_result {
+                Ok(DispatchOutcome::Response(resp)) => {
+                    // §3.4: serialize directly into a length-prefixed
+                    // buffer to avoid the memcpy in write_frame_into.
+                    match encode_prereserved(&(
+                        ROLE_RESPONSE,
+                        resp.request_id,
+                        serde_bytes::Bytes::new(&resp.res),
+                    )) {
+                        Ok(b) => Some(WriterMsg::Reply(b, budget_guard)),
                         Err(_) => {
-                            // Internal dispatch error.
-                            let err = ErrorEnvelope::new(v.request_id, "internal_error");
+                            // Serialisation failure — best-effort error.
+                            let err = ErrorEnvelope::new(request_id, "internal_error");
                             encode_prereserved(&(ROLE_ERROR, err.request_id, err.error.as_str()))
                                 .ok()
                                 .map(|b| WriterMsg::Reply(b, budget_guard))
                         }
                     }
                 }
+                Ok(DispatchOutcome::Error(err)) => {
+                    let close =
+                        err.error == "session_invalidated" || err.error == "session_expired";
+                    match encode_prereserved(&(ROLE_ERROR, err.request_id, err.error.as_str())) {
+                        Ok(b) => {
+                            if close {
+                                // Signal the reader loop to stop.
+                                close_flag.store(true, Ordering::Relaxed);
+                                Some(WriterMsg::ReplyAndClose(b, budget_guard))
+                            } else {
+                                Some(WriterMsg::Reply(b, budget_guard))
+                            }
+                        }
+                        Err(_) => None,
+                    }
+                }
                 Err(_) => {
-                    // Malformed envelope.
-                    encode_prereserved(&(ROLE_ERROR, None::<u32>, "invalid_envelope"))
+                    // Internal dispatch error.
+                    let err = ErrorEnvelope::new(request_id, "internal_error");
+                    encode_prereserved(&(ROLE_ERROR, err.request_id, err.error.as_str()))
                         .ok()
-                        .map(|b| WriterMsg::Reply(b, None))
+                        .map(|b| WriterMsg::Reply(b, budget_guard))
                 }
             };
 
@@ -433,8 +545,6 @@ async fn run_request_loop<R, W>(
                 // permits held → semaphore exhausted → reader stalls. §B14.
                 let _ = tx_clone.send(msg).await;
             }
-
-            let _ = sid_copy;
         };
         join_set.spawn(scope.track(dispatch));
     }
@@ -446,8 +556,23 @@ async fn run_request_loop<R, W>(
     drop(_close_subscriptions_on_drop);
     // Cancel all in-flight dispatch tasks (they hold Arc<conn> + tx clones).
     join_set.abort_all();
-    // Drain the JoinSet so aborted tasks drop their Arc<conn>/tx clones.
+    // Drain the JoinSet so aborted tasks drop their Arc<conn>/tx clones
+    // (and their admission permits).
     while join_set.join_next().await.is_some() {}
+    // The session-family slot for this connection is transient: once the
+    // connection is gone the family snapshot (matched by connection nonce)
+    // must not survive a later reconnect with the same handle.
+    if let Some(snapshot) = ctx
+        .session
+        .family_store
+        .snapshot_for_handle(&session.handle)
+    {
+        if snapshot.connection_nonce.as_bytes() == &session.connection_nonce {
+            let _ = ctx
+                .session_store
+                .remove(snapshot.internal_identity.as_bytes());
+        }
+    }
     // Drop conn (holds Arc<MpscPushSink> → tx.clone()) so the writer
     // channel can close once all senders are gone.
     drop(conn);
@@ -464,6 +589,4 @@ async fn run_request_loop<R, W>(
         writer_handle.abort();
         let _ = writer_handle.await;
     }
-
-    let _ = sid;
 }
