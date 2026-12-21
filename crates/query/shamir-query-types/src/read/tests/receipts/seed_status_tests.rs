@@ -1,13 +1,12 @@
 //! Byte-exact oracles for the live replication-status reply (record ID 8).
 //!
-//! The NAMED bytes are the lane-C producer projection: the token grammar of
-//! the wire-close report (`s(x)` = fixstr marker + ASCII), pinned per row
-//! shape — the empty envelope, the ordinary / installing / complete
-//! repository rows, the catalogue fallback (nil versus omitted fields,
-//! full receipt, quarantine additions) and the u64 overflow window.
-//! The NUMERIC bytes pin the contract envelope `{8: {0: [row...]}}`
-//! including the empty frame `81 08 81 00 90`. Every strict negative of
-//! the carrier decode is asserted: ID 3, wrong IDs, string/signed keys,
+//! The numeric bytes pin the contract envelope `{8: {0: [row...]}}`
+//! including the empty frame `81 08 81 00 90`, the ordinary repository row
+//! and the catalogue fallback. The legacy lane-C named frames (empty
+//! envelope, ordinary / installing / complete repository rows, catalogue
+//! fallback, full receipt and u64 overflow) are kept as refusal stimuli:
+//! the typed decode refuses them with a typed error. Every strict negative
+//! of the carrier decode is asserted: ID 3, wrong IDs, string/signed keys,
 //! multiple entries, trailing bytes, bad row variant, bad lineage width,
 //! unknown catalogue index, and a named frame never decoding as a typed
 //! reply.
@@ -65,32 +64,6 @@ fn hex_head(bytes: &[u8], limit: usize) -> String {
         bytes.len(),
         shown.join(" "),
         if bytes.len() > limit { " ..." } else { "" }
-    )
-}
-
-/// Bounded hex of the first differing neighbourhood of `actual` vs
-/// `expected`, for byte-comparison assertion messages.
-fn diff_report(actual: &[u8], expected: &[u8]) -> String {
-    let offset = actual
-        .iter()
-        .zip(expected)
-        .position(|(a, e)| a != e)
-        .unwrap_or_else(|| actual.len().min(expected.len()));
-    let window = |bytes: &[u8]| -> String {
-        let start = offset.saturating_sub(4);
-        let end = (offset + 4).min(bytes.len());
-        bytes[start..end]
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
-    format!(
-        "first diff at offset {offset}: actual [{}] expected [{}] (actual {} / expected {})",
-        window(actual),
-        window(expected),
-        hex_head(actual, 16),
-        hex_head(expected, 16),
     )
 }
 
@@ -381,25 +354,13 @@ fn catalogue_row(record: QueryValue) -> SeedStatusRow {
     SeedStatusRow::Catalogue(SeedCatalogueLiveStatus::from_record(record).expect("modelled row"))
 }
 
-fn assert_named_round_trip(row: SeedStatusRow, expected: &[u8]) {
-    let reply = envelope(vec![row.clone()]);
-    let bytes = named_bytes(&reply);
-    assert_eq!(
-        bytes,
-        expected,
-        "named projection drift: {}",
-        diff_report(&bytes, expected)
-    );
-    let decoded: SeedSubscriptionLiveStatus = rmp_serde::from_slice(&bytes).expect("named decode");
-    assert_eq!(decoded.subscriptions, vec![row]);
-}
-
 #[test]
-fn empty_envelope_named_and_numeric_bytes_are_pinned() {
+fn empty_envelope_numeric_bytes_are_pinned() {
     let reply = envelope(Vec::new());
-    assert_eq!(
-        named_bytes(&reply),
-        joined(&[&[0x81], &s("subscriptions"), &[0x90]])
+    let legacy_named = joined(&[&[0x81], &s("subscriptions"), &[0x90]]);
+    assert!(
+        decode_envelope(&legacy_named).is_err(),
+        "the legacy named envelope is refused"
     );
     assert_eq!(wire_encode(&reply).unwrap(), h("8108810090"));
     assert_eq!(
@@ -409,34 +370,110 @@ fn empty_envelope_named_and_numeric_bytes_are_pinned() {
 }
 
 #[test]
-fn repository_ordinary_row_named_bytes_match_the_lane_capture() {
+fn repository_ordinary_row_refuses_the_legacy_named_form_and_round_trips_numerically() {
     let row = SeedStatusRow::Repository(Box::new(repository_row(SeedInstallationState::Ordinary)));
-    assert_named_round_trip(row, &repository_ordinary_named());
+    let legacy = repository_ordinary_named();
+    assert!(
+        rmp_serde::from_slice::<SeedSubscriptionLiveStatus>(&legacy).is_err(),
+        "the legacy named repository row is refused"
+    );
+    assert!(decode_envelope(&legacy).is_err());
+    let reply = envelope(vec![row]);
+    let bytes = wire_encode(&reply).unwrap();
+    let decoded = decode_envelope(&bytes).expect("numeric repository row decodes");
+    assert_eq!(decoded, reply);
+    let TypedReplyDto::SeedRepositoryStatusLive(envelope) = decoded else {
+        panic!("expected the seed-status typed reply");
+    };
+    let SeedStatusRow::Repository(fields) = envelope.subscriptions.first().unwrap() else {
+        panic!("expected repository row");
+    };
+    assert_eq!(fields.installation_state, SeedInstallationState::Ordinary);
+    assert_eq!(fields.status_message, None);
+    assert_eq!(fields.recorded_identity, None);
+    assert_eq!(fields.upstream_bookmark, Some(0));
+    assert_eq!(fields.next_pull_version, Some(1));
+    assert_eq!(fields.local_consistent_version, Some(0));
+    assert_eq!(fields.source_lineage_id, None);
+    assert_eq!(fields.source_history_epoch, None);
 }
 
 #[test]
 fn repository_installing_row_overwrites_receipt_slots_in_place() {
     let row =
         SeedStatusRow::Repository(Box::new(repository_row(SeedInstallationState::Installing)));
-    assert_named_round_trip(
-        row,
-        &repository_enriched_named(SeedInstallationState::Installing),
+    let legacy = repository_enriched_named(SeedInstallationState::Installing);
+    assert!(
+        rmp_serde::from_slice::<SeedSubscriptionLiveStatus>(&legacy).is_err(),
+        "the legacy named installing row is refused"
     );
+    let reply = envelope(vec![row]);
+    let decoded = decode_envelope(&wire_encode(&reply).unwrap()).expect("numeric row decodes");
+    assert_eq!(decoded, reply);
+    let TypedReplyDto::SeedRepositoryStatusLive(envelope) = decoded else {
+        panic!("expected the seed-status typed reply");
+    };
+    let SeedStatusRow::Repository(fields) = envelope.subscriptions.first().unwrap() else {
+        panic!("expected repository row");
+    };
+    assert_eq!(fields.installation_state, SeedInstallationState::Installing);
+    assert_eq!(fields.status_message.as_deref(), Some("seed in progress"));
+    assert_eq!(fields.recorded_identity, Some(lineage(1, 7)));
+    assert_eq!(fields.upstream_bookmark, Some(5));
+    assert_eq!(fields.next_pull_version, Some(6));
+    assert_eq!(fields.local_consistent_version, Some(4));
+    assert_eq!(fields.artifact_digest.as_deref(), Some("dg"));
+    assert_eq!(fields.source_db.as_deref(), Some("src"));
+    assert_eq!(fields.source_repo.as_deref(), Some("r"));
+    assert_eq!(fields.source_lineage_id, Some([2; 16]));
+    assert_eq!(fields.source_history_epoch, Some(u64::MAX));
+    assert_eq!(fields.seed_source_version, Some(9));
+    assert_eq!(fields.local_baseline_version, Some(3));
+    assert_eq!(fields.schema_digest.as_deref(), Some("sd"));
 }
 
 #[test]
-fn repository_complete_row_named_bytes_are_pinned() {
+fn repository_complete_row_refuses_the_legacy_named_form_and_round_trips_numerically() {
     let row = SeedStatusRow::Repository(Box::new(repository_row(SeedInstallationState::Complete)));
-    assert_named_round_trip(
-        row,
-        &repository_enriched_named(SeedInstallationState::Complete),
+    let legacy = repository_enriched_named(SeedInstallationState::Complete);
+    assert!(
+        rmp_serde::from_slice::<SeedSubscriptionLiveStatus>(&legacy).is_err(),
+        "the legacy named complete row is refused"
     );
+    let reply = envelope(vec![row]);
+    let decoded = decode_envelope(&wire_encode(&reply).unwrap()).expect("numeric row decodes");
+    assert_eq!(decoded, reply);
+    let TypedReplyDto::SeedRepositoryStatusLive(envelope) = decoded else {
+        panic!("expected the seed-status typed reply");
+    };
+    let SeedStatusRow::Repository(fields) = envelope.subscriptions.first().unwrap() else {
+        panic!("expected repository row");
+    };
+    assert_eq!(fields.installation_state, SeedInstallationState::Complete);
+    assert_eq!(fields.status_message.as_deref(), Some("seed complete"));
+    assert_eq!(fields.recorded_identity, Some(lineage(1, 7)));
+    assert_eq!(fields.upstream_bookmark, Some(5));
+    assert_eq!(fields.source_lineage_id, Some([2; 16]));
+    assert_eq!(fields.source_history_epoch, Some(u64::MAX));
+    assert_eq!(fields.schema_digest.as_deref(), Some("sd"));
 }
 
 #[test]
-fn catalogue_fallback_named_bytes_match_the_lane_capture() {
+fn legacy_named_catalogue_fallback_is_refused() {
     let row = catalogue_row(catalogue_fallback_record());
-    assert_named_round_trip(row, &catalogue_fallback_named());
+    let legacy = catalogue_fallback_named();
+    assert!(
+        rmp_serde::from_slice::<SeedSubscriptionLiveStatus>(&legacy).is_err(),
+        "the legacy named catalogue row is refused"
+    );
+    // The envelope prefix is the outer map (1) + the fixstr `subscriptions`
+    // (14) + the list marker (1) = 16 bytes; the row follows.
+    assert!(rmp_serde::from_slice::<SeedCatalogueLiveStatus>(&legacy[16..]).is_err());
+    let reply = envelope(vec![row]);
+    assert_eq!(
+        decode_envelope(&wire_encode(&reply).unwrap()).expect("numeric catalogue decodes"),
+        reply
+    );
 }
 
 #[test]
@@ -444,26 +481,29 @@ fn catalogue_full_receipt_row_keeps_order_and_presence_shapes() {
     for with_status_message in [true, false] {
         let record = catalogue_full_record(with_status_message);
         let row = catalogue_row(record.clone());
-        let bytes = named_bytes(&envelope(vec![row.clone()]));
-        // The named projection is the record itself: the envelope prefix is
-        // the outer map (1) + the fixstr `subscriptions` (14) + the list
-        // marker (1) = 16 bytes, then the record map INCLUDING its header.
-        let record_bytes = named_bytes(&record);
-        assert_eq!(
-            &bytes[16..],
-            &record_bytes[..],
-            "record payload identity: actual {} expected {}",
-            hex_head(&bytes[16..], 16),
-            hex_head(&record_bytes, 16),
-        );
-        let decoded: SeedSubscriptionLiveStatus =
-            rmp_serde::from_slice(&bytes).expect("named decode");
-        assert_eq!(decoded.subscriptions, vec![row.clone()]);
+        let reply = envelope(vec![row]);
+        let bytes = wire_encode(&reply).unwrap();
+        let decoded = decode_envelope(&bytes).expect("numeric full receipt decodes");
+        assert_eq!(decoded, reply);
         // Re-encoding the decoded row is byte-exact (order preserved).
-        assert_eq!(named_bytes(&envelope(vec![row.clone()])), bytes);
-        let SeedStatusRow::Catalogue(fields) = decoded.subscriptions.first().unwrap() else {
+        assert_eq!(wire_encode(&decoded).unwrap(), bytes);
+        let TypedReplyDto::SeedRepositoryStatusLive(envelope) = decoded else {
+            panic!("expected the seed-status typed reply");
+        };
+        let SeedStatusRow::Catalogue(fields) = envelope.subscriptions.first().unwrap() else {
             panic!("expected catalogue row");
         };
+        let QueryValue::Map(map) = fields.fields() else {
+            panic!("expected record map");
+        };
+        let QueryValue::Map(original) = &record else {
+            panic!("expected record map");
+        };
+        assert_eq!(
+            map.keys().collect::<Vec<_>>(),
+            original.keys().collect::<Vec<_>>(),
+            "numeric projection must preserve the record key order"
+        );
         // Present nil is distinct from omitted.
         if with_status_message {
             assert_eq!(
@@ -554,26 +594,6 @@ fn u64_overflow_window_is_exact_numeric_and_refused_named() {
         .position(|window| window == [0x09, 0xcf, 0x80, 0, 0, 0, 0, 0, 0])
         .expect("exact uint64 bookmark at index 9");
     assert_eq!(bytes[bookmark_pos + 2], 0x80);
-    // Named: the TYPED row keeps the exact u64 as a msgpack uint64 — the
-    // decimal-string lowering belongs to the legacy QueryValue producer
-    // record, never to the typed reply. Assert the exact uint64 bytes.
-    let named = named_bytes(&reply);
-    let bookmark_pos = named
-        .windows(9)
-        .position(|window| window == [0xcf, 0x80, 0, 0, 0, 0, 0, 0, 0])
-        .unwrap_or_else(|| {
-            panic!(
-                "typed named bookmark must be the exact uint64 (cf 80 00..): named {}",
-                hex_head(&named, 96)
-            )
-        });
-    assert!(
-        named[..bookmark_pos].ends_with(b"upstream_bookmark"),
-        "the uint64 follows the named key: named {}",
-        hex_head(&named, 96)
-    );
-    let decoded: SeedSubscriptionLiveStatus = rmp_serde::from_slice(&named).expect("named decode");
-    assert_eq!(envelope(decoded.subscriptions), reply);
     // The legacy named producer lowers such a leaf to a decimal STRING;
     // the strict typed decode refuses that shape (never guesses u64).
     let legacy = record(vec![
@@ -595,6 +615,15 @@ fn u64_overflow_window_is_exact_numeric_and_refused_named() {
         "the strict named decode refuses the legacy decimal-string bookmark: {}",
         hex_head(&legacy_envelope, 24)
     );
+    // The typed reply's own named encoding (tagged row, string keys) is
+    // refused by both decoders.
+    let named = named_bytes(&reply);
+    assert!(
+        rmp_serde::from_slice::<SeedSubscriptionLiveStatus>(&named).is_err(),
+        "the typed named encoding is refused: {}",
+        hex_head(&named, 24)
+    );
+    assert!(decode_envelope(&named).is_err());
 }
 
 #[test]
@@ -655,8 +684,9 @@ fn carrier_refuses_unmodelled_catalogue_index_and_named_key() {
         SeedCatalogueLiveStatus::from_record(record).is_none(),
         "an unmodelled catalogue key is refused at construction",
     );
-    // The strict named decode refuses too: a real catalogue writer key that
-    // the model does not carry can never enter the typed form silently.
+    // The numeric decode refuses the named record map too: a real catalogue
+    // writer key that the model does not carry can never enter the typed
+    // form silently.
     let unknown = record_with_unknown_key();
     let bytes = rmp_serde::to_vec_named(&unknown).unwrap();
     assert!(rmp_serde::from_slice::<SeedCatalogueLiveStatus>(&bytes).is_err());
@@ -677,5 +707,7 @@ fn a_named_frame_never_produces_a_typed_reply() {
     // carrier: a named reply never decodes into `TypedReply`.
     let bytes = h("8108810090");
     assert!(rmp_serde::from_slice::<QueryRecord>(&bytes).is_err());
-    assert!(rmp_serde::from_slice::<TypedReplyDto>(&bytes).is_err());
+    let named_envelope = joined(&[&[0x81], &s("subscriptions"), &[0x90]]);
+    assert!(rmp_serde::from_slice::<TypedReplyDto>(&named_envelope).is_err());
+    assert!(decode_envelope(&named_envelope).is_err());
 }

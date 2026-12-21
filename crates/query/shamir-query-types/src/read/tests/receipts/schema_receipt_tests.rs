@@ -20,7 +20,7 @@ fn rule() -> FieldRuleDto {
 }
 
 #[test]
-fn schema_receipt_types_refuse_named_mode() {
+fn schema_receipt_types_refuse_named_input_and_round_trip_numeric() {
     fn named_form() -> Vec<u8> {
         // MessagePack map { "table": "users" }, encoded explicitly so this
         // exercises a real named-key frame without mpack! interpolation.
@@ -71,7 +71,10 @@ fn schema_receipt_types_refuse_named_mode() {
 
     macro_rules! refuses_named {
         ($value:expr, $ty:ty) => {{
-            assert!(rmp_serde::to_vec_named(&$value).is_err());
+            let value = $value;
+            let encoded = wire_encode(&value).expect("numeric encode");
+            let decoded: $ty = wire_decode(&encoded).expect("numeric decode");
+            assert_eq!(decoded, value);
             assert!(rmp_serde::from_slice::<$ty>(&named_form()).is_err());
         }};
     }

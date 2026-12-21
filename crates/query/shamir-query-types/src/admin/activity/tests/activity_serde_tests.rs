@@ -1,7 +1,7 @@
 //! Deterministic serde tests for the `ListActivity` DTOs (R4b step 1).
 //!
 //! Fixed fixtures only — no randomness, no timing: the assertions pin the
-//! exact wire shape (flat `list_activity` tag, `kind`-tagged rows,
+//! exact wire shape (numeric payload member ids, `kind`-tagged rows,
 //! snake_case enums, transparent `RequestExecId`) so a shape change is a
 //! conscious protocol change.
 
@@ -24,12 +24,11 @@ fn full_request() -> ListActivityReq {
 }
 
 #[test]
-fn list_activity_req_wire_shape_is_flat_tagged() {
+fn list_activity_req_wire_shape_is_untagged_payload() {
     let value = serde_json::to_value(full_request()).expect("serialize");
     assert_eq!(
         value,
         json!({
-            "list_activity": true,
             "scope": "own",
             "kind": "requests",
             "limit": 64,
@@ -50,7 +49,6 @@ fn list_activity_req_omits_unset_options() {
     assert_eq!(
         value,
         json!({
-            "list_activity": true,
             "scope": "all",
             "kind": "all",
         })
@@ -68,7 +66,6 @@ fn list_activity_req_msgpack_round_trips() {
 #[test]
 fn list_activity_req_rejects_unknown_fields() {
     let bytes = rmp_serde::to_vec_named(&json!({
-        "list_activity": true,
         "scope": "all",
         "kind": "all",
         "filter_value": "secret-literal",
@@ -81,14 +78,12 @@ fn list_activity_req_rejects_unknown_fields() {
 #[test]
 fn list_activity_req_requires_scope_and_kind() {
     let bytes = rmp_serde::to_vec_named(&json!({
-        "list_activity": true,
         "kind": "all",
     }))
     .expect("encode");
     let result: Result<ListActivityReq, _> = rmp_serde::from_slice(&bytes);
     assert!(result.is_err(), "missing scope must be rejected");
     let bytes = rmp_serde::to_vec_named(&json!({
-        "list_activity": true,
         "scope": "own",
     }))
     .expect("encode");

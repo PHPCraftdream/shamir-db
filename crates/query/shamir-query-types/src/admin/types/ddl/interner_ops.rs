@@ -19,7 +19,6 @@ use serde::de::{self, DeserializeSeed, MapAccess, Visitor};
 use serde::ser::{SerializeMap, SerializeSeq, Serializer};
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::wire::codec::is_wire_mode;
 use shamir_collections::TSet;
 
 /// Admission-side touch caps reused verbatim (field-id-wire §B.5: enforce
@@ -109,11 +108,6 @@ pub struct InternerDumpOp {
 
 impl Serialize for InternerDumpOp {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if !is_wire_mode() {
-            return Err(serde::ser::Error::custom(
-                "InternerDumpOp requires numeric wire encoding",
-            ));
-        }
         let members =
             1 + usize::from(self.since.is_some()) + usize::from(self.incarnation.is_some());
         let mut map = serializer.serialize_map(Some(members))?;
@@ -130,11 +124,6 @@ impl Serialize for InternerDumpOp {
 
 impl<'de> Deserialize<'de> for InternerDumpOp {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        if !is_wire_mode() {
-            return Err(de::Error::custom(
-                "InternerDumpOp requires numeric wire decoding",
-            ));
-        }
         deserializer.deserialize_map(InternerDumpVisitor)
     }
 }
@@ -189,11 +178,6 @@ pub struct InternerTouchOp {
 
 impl Serialize for InternerTouchOp {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if !is_wire_mode() {
-            return Err(serde::ser::Error::custom(
-                "InternerTouchOp requires numeric wire encoding",
-            ));
-        }
         if self.names.len() > MAX_REGISTRATION_NAMES_PER_REQUEST {
             return Err(serde::ser::Error::custom(
                 "interner touch exceeds the per-request name cap (member 1)",
@@ -209,11 +193,6 @@ impl Serialize for InternerTouchOp {
 
 impl<'de> Deserialize<'de> for InternerTouchOp {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        if !is_wire_mode() {
-            return Err(de::Error::custom(
-                "InternerTouchOp requires numeric wire decoding",
-            ));
-        }
         deserializer.deserialize_map(InternerTouchVisitor)
     }
 }
@@ -321,11 +300,6 @@ pub struct DictionaryTouchReceipt {
 
 impl Serialize for DictionaryReceipt {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if !is_wire_mode() {
-            return Err(serde::ser::Error::custom(
-                "DictionaryReceipt requires numeric wire encoding",
-            ));
-        }
         let mut map = serializer.serialize_map(Some(4))?;
         match self {
             Self::Dump(receipt) => {
@@ -371,11 +345,6 @@ impl Serialize for TouchIds<'_> {
 
 impl<'de> Deserialize<'de> for DictionaryReceipt {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        if !is_wire_mode() {
-            return Err(de::Error::custom(
-                "DictionaryReceipt requires numeric wire decoding",
-            ));
-        }
         deserializer.deserialize_map(DictionaryReceiptVisitor {
             kind: None,
             incarnation: None,

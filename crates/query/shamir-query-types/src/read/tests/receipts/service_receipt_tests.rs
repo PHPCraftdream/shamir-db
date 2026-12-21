@@ -364,10 +364,13 @@ fn service_receipt_new_reply_ids_are_frozen() {
 }
 
 #[test]
-fn service_receipt_types_refuse_named_mode() {
+fn service_receipt_types_refuse_named_input_and_round_trip_numeric() {
     macro_rules! refuses_named {
         ($value:expr, $ty:ty) => {{
-            assert!(rmp_serde::to_vec_named(&$value).is_err());
+            let value = $value;
+            let encoded = wire_encode(&value).expect("numeric encode");
+            let decoded: $ty = wire_decode(&encoded).expect("numeric decode");
+            assert_eq!(decoded, value);
             assert!(rmp_serde::from_slice::<$ty>(&named_frame()).is_err());
         }};
     }

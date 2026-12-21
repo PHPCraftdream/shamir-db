@@ -16,7 +16,6 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use crate::admin::ResourceRef;
 use crate::read::receipts::base::numeric_wire::numeric_serde_fields;
 use crate::read::receipts::base::numeric_wire::StrictU8;
-use crate::wire::codec::is_wire_mode;
 
 /// Reply id 16 payload.
 #[derive(Debug, Clone, PartialEq)]
@@ -231,11 +230,6 @@ numeric_serde_fields!(ChgrpAckReceipt, numeric, MirrorChgrpAck, [resource, group
 
 impl Serialize for AccessReceiptDto {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if !is_wire_mode() {
-            return Err(serde::ser::Error::custom(
-                "access receipt requires numeric wire encoding",
-            ));
-        }
         let mut map = serializer.serialize_map(Some(2))?;
         match self {
             Self::AccessTree(payload) => {
@@ -261,11 +255,6 @@ impl Serialize for AccessReceiptDto {
 
 impl<'de> Deserialize<'de> for AccessReceiptDto {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        if !is_wire_mode() {
-            return Err(de::Error::custom(
-                "access receipt requires numeric wire decoding",
-            ));
-        }
         deserializer.deserialize_map(AccessReceiptVisitor)
     }
 }

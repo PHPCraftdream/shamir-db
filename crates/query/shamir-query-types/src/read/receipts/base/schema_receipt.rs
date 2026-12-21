@@ -2,7 +2,6 @@ use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize, Serializer};
 
 use crate::admin::{BufferConfigDto, FieldRuleDto, Retention};
-use crate::wire::codec::is_wire_mode;
 
 fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
@@ -294,22 +293,12 @@ macro_rules! numeric_serde {
     ($ty:ty, $helper:ty, $to:expr, $from:expr) => {
         impl Serialize for $ty {
             fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-                if !is_wire_mode() {
-                    return Err(serde::ser::Error::custom(
-                        "schema receipt requires numeric wire encoding",
-                    ));
-                }
                 let helper: $helper = ($to)(self);
                 helper.serialize(serializer)
             }
         }
         impl<'de> Deserialize<'de> for $ty {
             fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-                if !is_wire_mode() {
-                    return Err(serde::de::Error::custom(
-                        "schema receipt requires numeric wire decoding",
-                    ));
-                }
                 let helper = <$helper>::deserialize(deserializer)?;
                 Ok(($from)(helper))
             }
@@ -478,11 +467,6 @@ pub enum SchemaReceiptDto {
 
 impl Serialize for SchemaReceiptDto {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if !is_wire_mode() {
-            return Err(serde::ser::Error::custom(
-                "schema receipt requires numeric wire encoding",
-            ));
-        }
         let mut map = serializer.serialize_map(Some(2))?;
         match self {
             Self::Get(value) => {
@@ -508,11 +492,6 @@ impl Serialize for SchemaReceiptDto {
 
 impl<'de> Deserialize<'de> for SchemaReceiptDto {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        if !is_wire_mode() {
-            return Err(serde::de::Error::custom(
-                "schema receipt requires numeric wire decoding",
-            ));
-        }
         deserializer.deserialize_map(SchemaReceiptVisitor)
     }
 }
