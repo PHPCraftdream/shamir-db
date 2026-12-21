@@ -4,7 +4,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
 
-use super::ByteBudget;
+use shamir_query_types::wire::preflight::BodyCodec;
+
+use super::{
+    run_with_guard_slot, stash_serialized_response, take_stashed_serialized_response, ByteBudget,
+};
 
 #[derive(Default)]
 struct WakeFlag(AtomicBool);
@@ -71,4 +75,23 @@ fn unbounded_acquires_are_ready_without_accounting() {
     assert_eq!(budget.used(), 0);
     drop((first, second));
     assert_eq!(budget.used(), 0);
+}
+
+#[tokio::test]
+async fn serialized_reply_stash_roundtrips_numeric_bytes_once() {
+    run_with_guard_slot(async {
+        stash_serialized_response(b"numeric-reply".to_vec(), BodyCodec::Numeric);
+        assert_eq!(
+            take_stashed_serialized_response(BodyCodec::Numeric),
+            Some(b"numeric-reply".to_vec()),
+        );
+        assert!(take_stashed_serialized_response(BodyCodec::Numeric).is_none());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn serialized_reply_stash_outside_scope_is_a_noop() {
+    stash_serialized_response(b"dropped".to_vec(), BodyCodec::Numeric);
+    assert!(take_stashed_serialized_response(BodyCodec::Numeric).is_none());
 }
