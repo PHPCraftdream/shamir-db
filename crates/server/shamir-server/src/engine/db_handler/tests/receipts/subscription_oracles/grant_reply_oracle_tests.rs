@@ -25,7 +25,7 @@ use shamir_types::types::value::QueryValue;
 
 use crate::db_handler::subscribe_handler::{
     activate_subscriptions, encode_activation_reply, failed_projection_reply, project_reply_bytes,
-    ActivationRequest, CohortSelector,
+    ActivationRequest,
 };
 use crate::db_handler::tests::handlers::subscribe_handler_tests::sub_db_with_cap;
 use crate::subscriptions::SubscriptionRegistry;
@@ -167,8 +167,7 @@ fn projected_reply_without_grants_equals_the_db_response_batch_encode() {
     mixed.results = rich_results;
 
     for response in [minimal, populated, mixed] {
-        let projected = project_reply_bytes(&response, &[], BodyCodec::Numeric)
-            .expect("the projected reply encodes");
+        let projected = project_reply_bytes(&response, &[]).expect("the projected reply encodes");
         let reference = encode_reply(
             &DbResponse::Batch {
                 response: response.clone(),
@@ -213,8 +212,6 @@ async fn projected_reply_decodes_to_its_full_extent_with_checked_slots() {
             db_name: "test_db",
             batch: &batch,
             actor: Actor::System,
-            codec: BodyCodec::Numeric,
-            selector: CohortSelector::opted_in(),
         },
         &mut response,
     )
@@ -230,11 +227,8 @@ async fn projected_reply_decodes_to_its_full_extent_with_checked_slots() {
             _ => None,
         })
         .expect("one granted subscribe");
-    let (encoded, projected) = encode_activation_reply(
-        &DbResponse::Batch { response },
-        Some(&activation),
-        BodyCodec::Numeric,
-    );
+    let (encoded, projected) =
+        encode_activation_reply(&DbResponse::Batch { response }, Some(&activation));
     assert!(projected, "the numeric cohort projects the reply");
     let bytes = encoded.expect("the projected reply encodes");
 

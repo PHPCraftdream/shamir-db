@@ -18,7 +18,6 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::query::Query;
 use shamir_query_types::batch::{BatchLimits, SubBatchOp};
 use shamir_query_types::subscription_wire::{decode_subscription_data, SubscriptionData};
-use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_tx::changefeed::RecordChange;
 use shamir_tx::ChangeOp;
 
@@ -85,7 +84,6 @@ async fn reactive_batch_honours_restrictive_query_limits() {
         &change,
         1,
         &restrictive,
-        BodyCodec::Numeric,
     )
     .await
     .expect("restrictive reactive batch encode");
@@ -101,7 +99,6 @@ async fn reactive_batch_honours_restrictive_query_limits() {
         &change,
         1,
         &BatchLimits::default(),
-        BodyCodec::Numeric,
     )
     .await
     .expect("default reactive batch encode");

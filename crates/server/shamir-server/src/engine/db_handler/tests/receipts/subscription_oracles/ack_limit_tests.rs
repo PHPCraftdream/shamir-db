@@ -28,7 +28,7 @@ use shamir_query_types::wire::DbResponse;
 use crate::byte_budget::{run_with_guard_slot, take_stashed_serialized_response};
 use crate::db_handler::subscribe_handler::{
     activate_subscriptions, encode_activation_reply, finalize_reply, with_projected_reply_slot,
-    ActivationRequest, CohortSelector,
+    ActivationRequest,
 };
 use crate::db_handler::tests::handlers::scope_helpers::repo_scope_and_dict;
 use crate::db_handler::tests::handlers::subscribe_handler_tests::sub_db_with_cap;
@@ -132,16 +132,13 @@ async fn hold_granted_activation(
             db_name: "test_db",
             batch: &batch,
             actor: Actor::System,
-            codec: BodyCodec::Numeric,
-            selector: CohortSelector::opted_in(),
         },
         &mut response,
     )
     .await;
     assert!(!activation.failed(), "the granted subscribe activates");
     let final_response = DbResponse::Batch { response };
-    let (encoded, projected) =
-        encode_activation_reply(&final_response, Some(&activation), BodyCodec::Numeric);
+    let (encoded, projected) = encode_activation_reply(&final_response, Some(&activation));
     assert!(projected, "the Numeric acknowledgement uses typed grants");
     (final_response, activation, encoded.expect("encode reply"))
 }

@@ -4,13 +4,11 @@ use shamir_db::ShamirDb;
 use shamir_query_types::batch::{
     BatchLimits, BatchOp, BatchRequest, BatchResponse, QueryEntry, SubBatchOp,
 };
-use shamir_query_types::filter::FilterValue;
 use shamir_query_types::read::query_result::QueryResultValue;
-use shamir_query_types::read::{BindingSlot, OpSlot, ScopeTable};
+use shamir_query_types::read::{OpSlot, ScopeTable};
 use shamir_query_types::subscription_wire::{
     encode_subscription_data, SubscriptionData, SubscriptionWireError,
 };
-use shamir_query_types::wire::preflight::{encode_reply, BodyCodec};
 
 use crate::subscriptions::payload::make_reactive_error_data;
 
@@ -37,24 +35,48 @@ pub(crate) async fn live_scope_fence(
     })
 }
 
-fn encode_reactive_success(
-    response: BatchResponse,
-    codec: BodyCodec,
-) -> Result<Vec<u8>, SubscriptionWireError> {
-    if matches!(codec, BodyCodec::Numeric) {
-        encode_subscription_data(&SubscriptionData::ReactiveSuccess(Box::new(response)))
-    } else {
-        encode_reply(&response, codec)
-            .map_err(|error| SubscriptionWireError::Encode(error.to_string()))
-    }
+fn encode_reactive_success(response: BatchResponse) -> Result<Vec<u8>, SubscriptionWireError> {
+    encode_subscription_data(&SubscriptionData::ReactiveSuccess(Box::new(response)))
 }
 
-/// Build a wrapper `BatchRequest` that wraps a sub-batch and execute it,
-/// and return the msgpack-encoded response (or error bytes).
-///
-/// `$event.*` members are carried as `FilterValue::Reactive` selectors
-/// inside the subscribed filters themselves (wire tag 16); no server-side
-/// bind-map injection remains — the bind map is forwarded unchanged.
+fn reactive_failure() -> Result<Vec<u8>, SubscriptionWireError> {
+    make_reactive_error_data()
+}
+
+/// Unwrap the numeric wrapper result into the child `BatchResponse`,
+/// preserving every child slot key verbatim.
+pub(crate) fn unwrap_reactive_wrapper(
+    wrapper: BatchResponse,
+) -> Result<BatchResponse, &'static str> {
+    if wrapper.results.len() != 1 {
+        return Err("reactive wrapper must return exactly one result");
+    }
+    let Some(result) = wrapper.results.get(&OpSlot(0)) else {
+        return Err("reactive wrapper result missing at slot 0");
+    };
+    if result.skipped {
+        return Err("reactive wrapper result was skipped");
+    }
+    let Some(QueryResultValue::SubBatch(children)) = result.value.as_ref() else {
+        return Err("reactive wrapper result was not a sub-batch");
+    };
+    let mut results = new_map();
+    for (slot, child) in children {
+        results.insert(*slot, child.clone());
+    }
+    Ok(BatchResponse {
+        id: wrapper.id,
+        results,
+        execution_plan: wrapper.execution_plan,
+        edge_provenance: wrapper.edge_provenance,
+        execution_time_us: wrapper.execution_time_us,
+        transaction: wrapper.transaction,
+        interner_delta: Default::default(),
+    })
+}
+
+/// Execute a reactive sub-batch under the subscribing actor and return its
+/// encoded `SubscriptionData::ReactiveSuccess` response (or reactive error).
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn execute_reactive_batch(
     db: &ShamirDb,
@@ -65,14 +87,30 @@ pub(crate) async fn execute_reactive_batch(
     _change: &shamir_tx::changefeed::RecordChange,
     _commit_version: u64,
     query_limits: &BatchLimits,
-    codec: BodyCodec,
 ) -> Result<Vec<u8>, SubscriptionWireError> {
+    let scope_fence = live_scope_fence(db, db_name, repo)
+        .await
+        .map(|s| vec![s])
+        .unwrap_or_default();
+    if sub_batch.bind.is_empty() {
+        let mut child = sub_batch.batch.clone();
+        child.scopes = scope_fence;
+        child.limits = query_limits.clone();
+        return match db.execute_as(actor.clone(), db_name, &child).await {
+            Ok(response) => encode_reactive_success(response),
+            Err(_) => reactive_failure(),
+        };
+    }
     let mut queries: TMap<OpSlot, QueryEntry> = new_map();
     queries.insert(
         OpSlot(0),
         QueryEntry {
             op: BatchOp::Batch(SubBatchOp {
-                batch: sub_batch.batch.clone(),
+                batch: {
+                    let mut batch = sub_batch.batch.clone();
+                    batch.limits = query_limits.clone();
+                    batch
+                },
                 bind: sub_batch.bind.clone(),
             }),
             return_result: true,
@@ -81,9 +119,8 @@ pub(crate) async fn execute_reactive_batch(
             abort_on_skip: false,
         },
     );
-
     let wrapper = BatchRequest {
-        id: 0,
+        id: sub_batch.batch.id,
         name: None,
         transactional: false,
         isolation: None,
@@ -93,55 +130,21 @@ pub(crate) async fn execute_reactive_batch(
         queries,
         return_all: true,
         return_only: None,
-        // Finding 2b-ii: honour the operator-configured limits, not the
-        // hardcoded `BatchLimits::default()` — reactive re-queries run under
-        // the subscribing actor and must obey that actor's configured caps.
         limits: query_limits.clone(),
         interner_epochs: Default::default(),
-        // FK1: the source repo's live dictionary fence — the wrapper batch's
-        // scope table must name the repo its ops reference.
-        scopes: live_scope_fence(db, db_name, repo)
-            .await
-            .map(|scope| vec![scope])
-            .unwrap_or_default(),
+        scopes: scope_fence,
     };
-
     match db.execute_as(actor.clone(), db_name, &wrapper).await {
-        Ok(response) => {
-            // The subscriber's payload must carry the SUB-BATCH's own
-            // response (its slots, e.g. `0`), not the internal `_sub`
-            // wrapper: the nested body's result map is delivered under the
-            // wrapper result's `value`.
-            let nested = response
-                .results
-                .get(&OpSlot(0))
-                .and_then(|result| result.value.clone());
-            let payload = match nested {
-                Some(QueryResultValue::SubBatch(map)) => {
-                    let mut results = new_map();
-                    for (slot, result) in map {
-                        results.insert(slot, result);
-                    }
-                    BatchResponse {
-                        id: response.id,
-                        results,
-                        execution_plan: response.execution_plan,
-                        edge_provenance: response.edge_provenance,
-                        execution_time_us: response.execution_time_us,
-                        transaction: response.transaction,
-                        interner_delta: response.interner_delta,
-                    }
-                }
-                _ => response,
-            };
-            encode_reactive_success(payload, codec)
-        }
-        Err(e) => make_reactive_error_data(&e.to_string(), codec),
+        Ok(wrapper_response) => match unwrap_reactive_wrapper(wrapper_response) {
+            Ok(inner) => encode_reactive_success(inner),
+            Err(_) => reactive_failure(),
+        },
+        Err(_) => reactive_failure(),
     }
 }
 
-/// Build a wrapper `BatchRequest` that wraps a Call op with `$event.*`
-/// bindings, execute it, and return the msgpack-encoded response.
+/// Execute a reactive Call directly under the subscribing actor and return its
+/// encoded `SubscriptionData::ReactiveSuccess` response (or reactive error).
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn execute_reactive_call(
     db: &ShamirDb,
@@ -152,16 +155,9 @@ pub(crate) async fn execute_reactive_call(
     _change: &shamir_tx::changefeed::RecordChange,
     _commit_version: u64,
     query_limits: &BatchLimits,
-    codec: BodyCodec,
 ) -> Result<Vec<u8>, SubscriptionWireError> {
-    // Wrap the call inside a sub-batch. `$event.*` members are carried as
-    // `FilterValue::Reactive` selectors (wire tag 16); the bind map stays
-    // empty — no server-side injection remains.
-    let bind: TMap<BindingSlot, FilterValue> = new_map();
-
-    // Inner batch with a single Call op.
-    let mut inner_queries: TMap<OpSlot, QueryEntry> = new_map();
-    inner_queries.insert(
+    let mut queries: TMap<OpSlot, QueryEntry> = new_map();
+    queries.insert(
         OpSlot(0),
         QueryEntry {
             op: BatchOp::Call(call_op.clone()),
@@ -171,7 +167,7 @@ pub(crate) async fn execute_reactive_call(
             abort_on_skip: false,
         },
     );
-    let inner_batch = BatchRequest {
+    let batch = BatchRequest {
         id: 0,
         name: None,
         transactional: false,
@@ -179,56 +175,29 @@ pub(crate) async fn execute_reactive_call(
         visibility_wait: None,
         durability: None,
         index_visibility: None,
-        queries: inner_queries,
+        queries,
         return_all: true,
         return_only: None,
-        // Finding 2b-ii: operator limits, not the hardcoded default.
         limits: query_limits.clone(),
         interner_epochs: Default::default(),
-        // FK1: the source repo's live dictionary fence.
         scopes: live_scope_fence(db, db_name, repo)
             .await
             .map(|scope| vec![scope])
             .unwrap_or_default(),
     };
-
-    let mut outer_queries: TMap<OpSlot, QueryEntry> = new_map();
-    outer_queries.insert(
-        OpSlot(0),
-        QueryEntry {
-            op: BatchOp::Batch(SubBatchOp {
-                batch: inner_batch,
-                bind,
-            }),
-            return_result: true,
-            after: Vec::new(),
-            when: None,
-            abort_on_skip: false,
-        },
-    );
-    let wrapper = BatchRequest {
-        id: 0,
-        name: None,
-        transactional: false,
-        isolation: None,
-        visibility_wait: None,
-        durability: None,
-        index_visibility: None,
-        queries: outer_queries,
-        return_all: true,
-        return_only: None,
-        // Finding 2b-ii: operator limits, not the hardcoded default.
-        limits: query_limits.clone(),
-        interner_epochs: Default::default(),
-        // FK1: the source repo's live dictionary fence.
-        scopes: live_scope_fence(db, db_name, repo)
-            .await
-            .map(|scope| vec![scope])
-            .unwrap_or_default(),
-    };
-
-    match db.execute_as(actor.clone(), db_name, &wrapper).await {
-        Ok(response) => encode_reactive_success(response, codec),
-        Err(e) => make_reactive_error_data(&e.to_string(), codec),
+    match db.execute_as(actor.clone(), db_name, &batch).await {
+        Ok(response) => {
+            if response.results.len() == 1
+                && response
+                    .results
+                    .get(&OpSlot(0))
+                    .is_some_and(|result| !result.skipped)
+            {
+                encode_reactive_success(response)
+            } else {
+                reactive_failure()
+            }
+        }
+        Err(_) => reactive_failure(),
     }
 }

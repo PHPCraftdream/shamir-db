@@ -27,7 +27,7 @@ use super::handlers::backup_handlers;
 use super::operator_state::table_unavailable_response;
 use super::repo_audit;
 use super::subscribe_handler::{
-    self, activate_subscriptions, activation_request, CohortSelector, SubscriptionActivation,
+    self, activate_subscriptions, activation_request, SubscriptionActivation,
 };
 use super::subscribe_prevalidate as subpre;
 use super::ShamirDbHandler;
@@ -78,8 +78,6 @@ pub(super) struct ExecuteCtx<'a> {
     conn: &'a ConnectionServices,
     client_rid: Option<u32>,
     codec: BodyCodec,
-    /// Default-off cohort selector snapshot (report 451 §3.4) — production is always `DEFAULT`.
-    pub(super) cohort: CohortSelector,
 }
 
 impl<'a> ExecuteCtx<'a> {
@@ -94,20 +92,12 @@ impl<'a> ExecuteCtx<'a> {
             conn,
             client_rid,
             codec,
-            cohort: CohortSelector::DEFAULT,
         }
     }
 
     /// The OPTIONAL transport request id.
     pub(super) fn client_rid(&self) -> Option<u32> {
         self.client_rid
-    }
-
-    /// Test seam: the same context with an explicitly opted-in cohort selector.
-    #[cfg(test)]
-    pub(super) fn with_cohort(mut self, cohort: CohortSelector) -> Self {
-        self.cohort = cohort;
-        self
     }
 
     /// The sniffed request body codec (S8: also the additive admin reply
@@ -663,15 +653,7 @@ impl ShamirDbHandler {
                             // Boxed: keeps the (large) activation future off the
                             // worker stack of the debug request path.
                             let activation = Box::pin(activate_subscriptions(
-                                activation_request(
-                                    conn,
-                                    &self.db,
-                                    db_name,
-                                    &batch,
-                                    actor.clone(),
-                                    codec,
-                                    ctx.cohort,
-                                ),
+                                activation_request(conn, &self.db, db_name, &batch, actor.clone()),
                                 &mut response,
                             ))
                             .await;
@@ -907,7 +889,6 @@ impl ShamirDbHandler {
                 conn,
                 client_rid: None,
                 codec: BodyCodec::Named,
-                cohort: CohortSelector::DEFAULT,
             },
             query_version,
             db_name,

@@ -22,20 +22,16 @@ use shamir_query_types::subscribe::DeliverMode;
 use shamir_query_types::subscription_wire::{
     decode_push, decode_subscription_data, PushKind, SubscriptionData, SubscriptionPush,
 };
-use shamir_query_types::wire::codec::wire_decode;
-use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::write::DVal;
 use tokio::sync::{mpsc, Notify};
 
 use crate::subscriptions::bridge::bridge_task;
-use crate::subscriptions::payload::hex_encode;
 use crate::subscriptions::registry::SubscriptionRegistry;
 use crate::subscriptions::tests::payload::payload_numeric_tests::op_str;
-use crate::subscriptions::BridgeProfile;
 
-/// (table, hex of the record's 16-byte RecordId) for every row a helper
-/// write committed — the journal payload key form for that record.
-pub(super) type WrittenKeys = std::collections::BTreeMap<(String, String), String>;
+/// (table, record storage-key bytes) for every row a helper write committed —
+/// the shared snapshot and journal payload key form for that record.
+pub(super) type WrittenKeys = std::collections::BTreeMap<(String, String), Vec<u8>>;
 
 pub(crate) struct Hook {
     pub(crate) stage: u8,
@@ -82,19 +78,16 @@ impl PushSink for Sink {
     }
 }
 
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug)]
 pub(super) struct Row {
     pub(super) table: String,
     pub(super) op: String,
     pub(super) key: QueryValue,
-    // Numeric payloads encode fields in DECLARATION order; this struct must
-    // mirror the payload structs (`EventData` / `SnapshotEvent`: `value`
-    // before `commit_version`) or the numeric decode shifts every field.
     pub(super) value: Option<QueryValue>,
     pub(super) commit_version: u64,
 }
 
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug)]
 pub(super) struct KeysRow {
     pub(super) table: String,
     pub(super) op: String,
@@ -102,24 +95,10 @@ pub(super) struct KeysRow {
     pub(super) commit_version: u64,
 }
 
-fn decode_storage_key(bytes: &[u8], parsed: &QueryValue) -> QueryValue {
-    if !matches!(parsed, QueryValue::Bin(_)) {
-        return parsed.clone();
-    }
-    let QueryValue::Map(fields) = wire_decode(bytes).unwrap() else {
-        panic!("record payload must be a map");
-    };
-    fields.get("key").cloned().unwrap_or_else(|| parsed.clone())
-}
-
 pub(super) fn row(frame: &SubscriptionPush) -> Row {
     assert_eq!(frame.kind, PushKind::Event);
     let bytes = frame.data.as_deref().unwrap();
-    // The named body codec is removed on the field-id wire: payloads are the
-    // tagged numeric `SubscriptionData` root only.
-    let mut row = numeric_row(bytes);
-    row.key = decode_storage_key(bytes, &row.key);
-    row
+    numeric_row(bytes)
 }
 
 #[rustfmt::skip]
@@ -151,42 +130,33 @@ fn numeric_keys_row(bytes: &[u8]) -> KeysRow {
 
 pub(super) fn assert_payload(
     frame: &SubscriptionPush,
-    codec: BodyCodec,
     deliver: &DeliverMode,
     version: u64,
-    expected_key: &str,
+    expected_key_bytes: &[u8],
 ) {
+    let bytes = frame.data.as_deref().unwrap();
     match deliver {
         DeliverMode::Records => {
-            let mut row: Row = match codec {
-                BodyCodec::Named => rmp_serde::from_slice(frame.data.as_deref().unwrap()).unwrap(),
-                BodyCodec::Numeric => numeric_row(frame.data.as_deref().unwrap()),
-            };
-            row.key = decode_storage_key(frame.data.as_deref().unwrap(), &row.key);
+            let row = numeric_row(bytes);
             assert_eq!(row.table, "users");
             assert_eq!(row.commit_version, version);
             // The history frame replays the seed journal change: the key is
-            // the hex of that record's 16-byte RecordId, captured from the
-            // write response the test itself performed.
-            assert_eq!(row.key, QueryValue::Str(expected_key.to_owned()));
+            // the seed record's actual 16-byte storage key as binary.
+            assert_eq!(row.key, QueryValue::Bin(expected_key_bytes.to_vec()));
             assert_eq!(
                 row.value.unwrap().get("_id"),
                 Some(&QueryValue::Str("seed".into()))
             );
         }
         DeliverMode::Keys => {
-            let mut row: KeysRow = match codec {
-                BodyCodec::Named => rmp_serde::from_slice(frame.data.as_deref().unwrap()).unwrap(),
-                BodyCodec::Numeric => numeric_keys_row(frame.data.as_deref().unwrap()),
-            };
-            row.key = decode_storage_key(frame.data.as_deref().unwrap(), &row.key);
+            let row = numeric_keys_row(bytes);
             assert_eq!(row.table, "users");
             assert_eq!(row.op, "put");
-            // Same journal-key form: exact hex of the seed record's id.
-            assert_eq!(row.key, QueryValue::Str(expected_key.to_owned()));
+            // Same storage-key identity: the seed record's 16-byte id bytes.
+            assert_eq!(row.key, QueryValue::Bin(expected_key_bytes.to_vec()));
             assert_eq!(row.commit_version, version);
         }
-        _ => panic!("cache codec test only exercises Records and Keys"),
+        _ => panic!("cache test only exercises Records and Keys"),
     }
 }
 
@@ -354,10 +324,7 @@ fn written_keys(response: &BatchResponse, key: &str) -> WrittenKeys {
             },
             _ => continue,
         };
-        out.insert(
-            (table.to_owned(), key.to_owned()),
-            hex_encode(id.as_bytes()),
-        );
+        out.insert((table.to_owned(), key.to_owned()), id.as_bytes().to_vec());
     }
     out
 }
@@ -458,7 +425,6 @@ async fn interleaving(stage: u8, resume: bool) {
             true,
             BatchLimits::default(),
             registry.clone(),
-            BridgeProfile::with_inner(BodyCodec::Numeric),
         ),
     ));
     tokio::select! {
@@ -551,20 +517,13 @@ async fn interleaving(stage: u8, resume: bool) {
             let Some(QueryValue::Str(key)) = value.get("_id") else {
                 panic!("row must contain its string _id");
             };
-            // Snapshot rows (commit_version 0) carry the record `_id`;
-            // journal rows carry the exact hex of that record's 16-byte
-            // RecordId, captured from the write responses above.
-            let expected_key = if payload.commit_version == 0 {
-                QueryValue::Str(key.clone())
-            } else {
-                let hex = written
-                    .get(&(payload.table.clone(), key.clone()))
-                    .unwrap_or_else(|| {
-                        panic!("journal row for a record the test did not write: {key:?}")
-                    });
-                QueryValue::Str(hex.clone())
-            };
-            assert_eq!(payload.key, expected_key);
+            // Snapshot rows (commit_version 0) and journal rows (cv > 0)
+            // share one identity: the record's actual 16-byte storage key
+            // bytes as binary, captured from the write responses above.
+            let expected_key = written
+                .get(&(payload.table.clone(), key.clone()))
+                .unwrap_or_else(|| panic!("row for a record the test did not write: {key:?}"));
+            assert_eq!(payload.key, QueryValue::Bin(expected_key.clone()));
             (payload.table, key.clone(), payload.commit_version)
         })
         .collect();
@@ -649,7 +608,6 @@ async fn snapshot_failure_closes_without_ready_and_releases_pin() {
             true,
             limits,
             registry.clone(),
-            BridgeProfile::with_inner(BodyCodec::Numeric),
         ));
         let terminal = tokio::select! {
             biased;
@@ -721,7 +679,6 @@ async fn snapshot_preserves_actor_filters_and_authorization() {
         true,
         BatchLimits::default(),
         registry.clone(),
-        BridgeProfile::with_inner(BodyCodec::Numeric),
     ));
     let snapshot = tokio::select! {
         biased;
@@ -747,6 +704,90 @@ async fn snapshot_preserves_actor_filters_and_authorization() {
 }
 
 #[tokio::test]
+async fn snapshot_key_is_storage_key_when_id_is_absent_or_non_string() {
+    for with_id in [false, true] {
+        let db = database().await;
+        let fields: &[&str] = if with_id {
+            &["_id", "group"]
+        } else {
+            &["group"]
+        };
+        let (resolver, scope) = sub_scope(db.as_ref(), "test_db", fields).await;
+        let row = if with_id {
+            doc! { "_id" => 7, "group" => 7 }
+        } else {
+            doc! { "group" => 7 }
+        };
+        let mut batch = Batch::new();
+        batch.scopes([scope]);
+        batch
+            .try_insert("row", insert("users").row(row), resolver.as_ref())
+            .expect("insert builder");
+        let response = db
+            .execute_as(Actor::System, "test_db", &batch.build())
+            .await
+            .unwrap();
+        let record_id = match response.results[&OpSlot(0)].records.first() {
+            Some(QueryRecord::Full(_, Some(id))) => id.as_bytes().to_vec(),
+            Some(QueryRecord::Inserted(record)) => record
+                .id
+                .as_ref()
+                .expect("insert reports its record id")
+                .as_bytes()
+                .to_vec(),
+            other => panic!("insert must report its record id: {other:?}"),
+        };
+        let registry = Arc::new(SubscriptionRegistry::new());
+        registry.try_reserve().unwrap();
+        registry.reserve_pending(1);
+        let (frames, mut observed) = mpsc::channel(8);
+        let mut bridge = Box::pin(bridge_task(
+            1,
+            db.clone(),
+            "test_db".to_owned(),
+            vec![SourceBuilder::table("users").build()],
+            DeliverMode::Records,
+            Actor::System,
+            Arc::new(Sink(frames)),
+            None,
+            true,
+            BatchLimits::default(),
+            registry.clone(),
+        ));
+        let snapshot = tokio::select! {
+            biased;
+            frame = observed.recv() => frame.expect("snapshot event"),
+            () = &mut bridge => panic!("snapshot bridge exited before event"),
+        };
+        assert_eq!(snapshot.kind, PushKind::Event);
+        assert_eq!(snapshot.seq, 0);
+        let bytes = snapshot.data.as_deref().unwrap();
+        let SubscriptionData::Records(record) = decode_subscription_data(bytes).unwrap() else {
+            panic!("snapshot payload must be the tagged Records variant");
+        };
+        assert_eq!(record.table, "users");
+        assert_eq!(op_str(record.op), "put");
+        assert_eq!(record.commit_version, 0);
+        // The snapshot key is the actual 16-byte storage key, never a row
+        // `_id` field (absent or non-string here).
+        assert_eq!(record.key, DVal::Binary(record_id));
+        assert_ne!(record.key, DVal::String("7".into()));
+        assert_ne!(record.key, DVal::Null);
+        let value = record.value.expect("snapshot row carries its value");
+        assert!(matches!(value, DVal::Map(_)));
+        let ready = tokio::select! {
+            biased;
+            frame = observed.recv() => frame.expect("ready frame"),
+            () = &mut bridge => panic!("snapshot bridge exited before ready"),
+        };
+        assert_eq!(ready.kind, PushKind::Ready);
+        assert_eq!(ready.seq, 1);
+        drop(bridge);
+        assert_eq!(registry.count(), 0);
+    }
+}
+
+#[tokio::test]
 async fn missing_source_activation_emits_no_frame_or_grant() {
     let db = database().await;
     write(db.clone(), "allowed", true).await;
@@ -769,7 +810,6 @@ async fn missing_source_activation_emits_no_frame_or_grant() {
         true,
         BatchLimits::default(),
         registry.clone(),
-        BridgeProfile::with_inner(BodyCodec::Numeric),
     ));
     bridge.await;
     assert!(
@@ -815,7 +855,6 @@ async fn snapshot_reauthorizes_reads_as_subscriber() {
             true,
             BatchLimits::default(),
             registry.clone(),
-            BridgeProfile::with_inner(BodyCodec::Numeric),
         ),
     ));
     tokio::select! {
@@ -880,7 +919,6 @@ async fn cancellation_during_snapshot_releases_pin_and_registry() {
             true,
             BatchLimits::default(),
             registry.clone(),
-            BridgeProfile::with_inner(BodyCodec::Numeric),
         ),
     ));
     tokio::select! {

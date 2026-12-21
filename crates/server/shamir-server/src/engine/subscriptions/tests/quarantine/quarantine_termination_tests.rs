@@ -33,13 +33,11 @@ use shamir_query_types::subscribe::deliver_mode::DeliverMode;
 use shamir_query_types::subscription_wire::{
     decode_push, decode_subscription_data, PushKind, SubscriptionData, SubscriptionPush,
 };
-use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::write::DVal;
 use tokio::sync::mpsc;
 
 use super::super::super::bridge::bridge_task;
 use super::super::super::registry::SubscriptionRegistry;
-use crate::subscriptions::BridgeProfile;
 
 /// In-memory `ShamirDb` with db "app" and repo "main" (one "items" table) —
 /// same fixture style as `bridge_snapshot_cut_tests.rs::database`.
@@ -125,18 +123,17 @@ impl PushSink for Sink {
     }
 }
 
-/// The event's wire key is always the row's `_id` as a literal string:
-/// snapshot rows carry the record `_id`, journal rows the exact hex of the
-/// record's 16-byte RecordId (the raw storage key the changefeed stages).
-fn row_id(frame: &SubscriptionPush) -> String {
+/// Snapshot and journal rows both carry the row's actual storage key — the
+/// 16-byte RecordId — as `DVal::Binary` (not the `_id` string, not hex).
+fn row_id(frame: &SubscriptionPush) -> Vec<u8> {
     assert_eq!(frame.kind, PushKind::Event);
     let SubscriptionData::Records(record) =
         decode_subscription_data(frame.data.as_deref().unwrap()).unwrap()
     else {
         panic!("numeric records payload must be the tagged Records variant");
     };
-    let DVal::String(id) = &record.key else {
-        panic!("row key must be the row's string _id");
+    let DVal::Binary(id) = &record.key else {
+        panic!("row key must be the storage key as DVal::Binary");
     };
     id.clone()
 }
@@ -169,9 +166,9 @@ pub(super) async fn bridge_database() -> Arc<ShamirDb> {
     db
 }
 
-/// Insert one `_id`-keyed user row and return the hex of the record's
-/// 16-byte RecordId — the journal payload key form for that row.
-pub(super) async fn write_user(db: &Arc<ShamirDb>, key: &str) -> String {
+/// Insert one `_id`-keyed user row and return the row's 16-byte RecordId
+/// bytes — the storage key the snapshot and journal payloads carry for it.
+pub(super) async fn write_user(db: &Arc<ShamirDb>, key: &str) -> Vec<u8> {
     let database = db.get_db("app").expect("db exists");
     let repo = database.get_repo("main").expect("repo exists");
     let permit = repo.write_domain().admit().await.expect("write admission");
@@ -210,18 +207,13 @@ pub(super) async fn write_user(db: &Arc<ShamirDb>, key: &str) -> String {
     match record {
         // Numeric DML rows arrive as tag-22 map rows carrying the id; the
         // in-memory producer may still carry `Inserted`.
-        shamir_query_types::read::QueryRecord::Full(_, Some(id)) => {
-            crate::subscriptions::payload::hex_encode(id.as_bytes())
-        }
-        shamir_query_types::read::QueryRecord::Inserted(inserted) => {
-            crate::subscriptions::payload::hex_encode(
-                inserted
-                    .id
-                    .as_ref()
-                    .expect("inserted row carries its id")
-                    .as_bytes(),
-            )
-        }
+        shamir_query_types::read::QueryRecord::Full(_, Some(id)) => id.as_bytes().to_vec(),
+        shamir_query_types::read::QueryRecord::Inserted(inserted) => inserted
+            .id
+            .as_ref()
+            .expect("inserted row carries its id")
+            .as_bytes()
+            .to_vec(),
         other => panic!("insert must report its record id: {other:?}"),
     }
 }
@@ -235,7 +227,7 @@ pub(super) async fn write_user(db: &Arc<ShamirDb>, key: &str) -> String {
 #[tokio::test]
 async fn live_bridge_terminates_on_quarantine_and_stops_delivery() {
     let db = bridge_database().await;
-    write_user(&db, "seed").await;
+    let seed_id = write_user(&db, "seed").await;
 
     let registry = Arc::new(SubscriptionRegistry::new());
     registry.try_reserve().unwrap();
@@ -253,7 +245,6 @@ async fn live_bridge_terminates_on_quarantine_and_stops_delivery() {
         true, // initial: run the snapshot
         BatchLimits::default(),
         registry.clone(),
-        BridgeProfile::with_inner(BodyCodec::Numeric),
     ));
 
     // Snapshot seed event, then Ready; the latter must precede the live write.
@@ -262,7 +253,7 @@ async fn live_bridge_terminates_on_quarantine_and_stops_delivery() {
         .expect("snapshot event must arrive")
         .expect("sender alive");
     assert_eq!(first.kind, PushKind::Event);
-    assert_eq!(row_id(&first), "seed");
+    assert_eq!(row_id(&first), seed_id, "snapshot key is the storage key");
     let ready = tokio::time::timeout(std::time::Duration::from_secs(5), observed.recv())
         .await
         .expect("Ready must arrive")
@@ -271,7 +262,7 @@ async fn live_bridge_terminates_on_quarantine_and_stops_delivery() {
 
     // Create the active subscription and wait for the Ready handshake before
     // writing live data, so the test observes a genuinely live event.
-    let live_hex = write_user(&db, "live").await;
+    let live_id = write_user(&db, "live").await;
 
     // Exactly ONE live event (the "live" row) — the bridge is now attached.
     let live = tokio::time::timeout(std::time::Duration::from_secs(5), observed.recv())
@@ -279,10 +270,9 @@ async fn live_bridge_terminates_on_quarantine_and_stops_delivery() {
         .expect("live event must arrive")
         .expect("sender alive");
     assert_eq!(live.kind, PushKind::Event);
-    // Snapshot rows carry the record `_id`; JOURNAL rows carry the exact hex
-    // of the record's 16-byte RecordId (the raw storage key the changefeed
-    // stages for data tables).
-    assert_eq!(row_id(&live), live_hex);
+    // Snapshot and journal rows carry the same identity: the storage key
+    // (record id bytes) as DVal::Binary — the snapshot ignores `_id` text.
+    assert_eq!(row_id(&live), live_id);
 
     // Quarantine through the real persisted path (profile + subscription
     // creation batch as Actor::System, then mark resync_required).

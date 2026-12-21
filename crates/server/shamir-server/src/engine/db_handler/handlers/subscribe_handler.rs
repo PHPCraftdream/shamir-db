@@ -17,7 +17,7 @@ use shamir_query_types::wire::codec::serialize_indexed_struct;
 use shamir_query_types::wire::preflight::{encode_reply, BodyCodec, ReplyEncodeError};
 use shamir_query_types::wire::{DbResponse, WireFault, WireFaultCode};
 
-use crate::subscriptions::{bridge, BridgeProfile, SubscriptionRegistry};
+use crate::subscriptions::{bridge, SubscriptionRegistry};
 
 #[cfg(test)]
 use crate::subscriptions::core::test_hooks as activation_test_hooks;
@@ -50,29 +50,6 @@ impl Drop for RequestActivationGateReleaseGuard {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct CohortSelector;
-
-impl CohortSelector {
-    /// Default selector for the numeric service contract.
-    pub(crate) const DEFAULT: Self = Self;
-
-    /// Compatibility test constructor; numeric requests use typed grants
-    /// regardless of cohort selection.
-    #[cfg(test)]
-    pub(crate) const fn opted_in() -> Self {
-        Self
-    }
-
-    pub(crate) fn profile_for(&self, request_codec: BodyCodec) -> BridgeProfile {
-        BridgeProfile::numeric(request_codec)
-    }
-
-    pub(crate) fn numeric_selected(&self, request_codec: BodyCodec) -> bool {
-        request_codec == BodyCodec::Numeric
-    }
-}
-
 /// Per-request activation parameters, grouped to keep
 /// [`activate_subscriptions`] under the argument-count gate.
 pub(crate) struct ActivationRequest<'a> {
@@ -81,10 +58,6 @@ pub(crate) struct ActivationRequest<'a> {
     pub db_name: &'a str,
     pub batch: &'a BatchRequest,
     pub actor: Actor,
-    /// The sniffed request body codec (the ack body codec).
-    pub codec: BodyCodec,
-    /// The default-off cohort selector snapshot for this request.
-    pub selector: CohortSelector,
 }
 
 /// Outcome of [`activate_subscriptions`] for one request: the request's
@@ -97,7 +70,6 @@ pub(crate) struct ActivationRequest<'a> {
 /// without success and removes nothing.
 pub(crate) struct SubscriptionActivation {
     failed: bool,
-    numeric_selected: bool,
     grants: Vec<(OpSlot, SubscriptionResultValue)>,
     registry: Option<Arc<SubscriptionRegistry>>,
     reserved: Vec<u64>,
@@ -111,12 +83,6 @@ impl SubscriptionActivation {
     /// reservation and closed the gate without success).
     pub(crate) fn failed(&self) -> bool {
         self.failed
-    }
-
-    /// Whether the selector built the typed numeric triple for this
-    /// request (the precondition for the typed grant projection).
-    pub(crate) fn numeric_selected(&self) -> bool {
-        self.numeric_selected
     }
 
     /// The request's typed grant leaves, in request alias order.
@@ -258,7 +224,6 @@ pub(crate) async fn activate_subscriptions(
 ) -> SubscriptionActivation {
     let no_op = || SubscriptionActivation {
         failed: false,
-        numeric_selected: false,
         grants: Vec::new(),
         registry: None,
         reserved: Vec::new(),
@@ -271,8 +236,6 @@ pub(crate) async fn activate_subscriptions(
         db_name,
         batch,
         actor,
-        selector,
-        codec,
     } = request;
     let Some(push) = conn.push.as_ref() else {
         return no_op(); // No push channel — can't activate subscriptions.
@@ -295,12 +258,6 @@ pub(crate) async fn activate_subscriptions(
         return no_op();
     };
 
-    // Cohort selection (report 451 §3.4): decided BEFORE the bridge
-    // spawn from this request's codec and the default-off selector; a
-    // Named request always selects the legacy named triple — nothing
-    // here turns a bridge numeric without the explicit opt-in.
-    let numeric_selected = selector.numeric_selected(codec);
-    let profile = selector.profile_for(codec);
     let request_activation_gate = Arc::new(bridge::RequestActivationGate::new());
     let mut activation_gate_guard =
         RequestActivationGateReleaseGuard::new(Arc::clone(&request_activation_gate));
@@ -379,7 +336,6 @@ pub(crate) async fn activate_subscriptions(
                         initial: op.initial,
                         query_limits: batch.limits.clone(),
                         registry: Arc::clone(&registry),
-                        profile,
                     },
                     Arc::clone(&request_activation_gate),
                 ));
@@ -500,7 +456,6 @@ pub(crate) async fn activate_subscriptions(
     }
     let activation = SubscriptionActivation {
         failed: activation_failed,
-        numeric_selected,
         grants,
         registry: Some(Arc::clone(&registry)),
         reserved: if activation_failed {
@@ -616,8 +571,6 @@ pub(crate) fn activation_request<'a>(
     db_name: &'a str,
     batch: &'a BatchRequest,
     actor: Actor,
-    codec: BodyCodec,
-    selector: CohortSelector,
 ) -> ActivationRequest<'a> {
     ActivationRequest {
         conn,
@@ -625,8 +578,6 @@ pub(crate) fn activation_request<'a>(
         db_name,
         batch,
         actor,
-        codec,
-        selector,
     }
 }
 
@@ -634,14 +585,12 @@ pub(crate) fn activation_request<'a>(
 pub(crate) fn encode_activation_reply(
     final_response: &DbResponse,
     activation: Option<&SubscriptionActivation>,
-    _codec: BodyCodec,
 ) -> (Result<Vec<u8>, ReplyEncodeError>, bool) {
-    let projected = activation
-        .is_some_and(|activation| activation.numeric_selected() && !activation.grants().is_empty());
+    let projected = activation.is_some_and(|activation| !activation.grants().is_empty());
     let encoded = match final_response {
         DbResponse::Batch { response } if projected => {
             let activation = activation.expect("projected implies an activation");
-            project_reply_bytes(response, activation.grants(), BodyCodec::Numeric)
+            project_reply_bytes(response, activation.grants())
         }
         _ => encode_reply(final_response, BodyCodec::Numeric),
     };
@@ -667,8 +616,7 @@ pub(crate) fn finalize_reply(
     size_cap: usize,
     budget_guard: Option<crate::byte_budget::ByteBudgetGuard>,
 ) -> Option<DbResponse> {
-    let (encoded, projected) =
-        encode_activation_reply(final_response, activation.as_deref(), BodyCodec::Numeric);
+    let (encoded, projected) = encode_activation_reply(final_response, activation.as_deref());
     match encoded {
         Ok(bytes) => {
             if !control_op && bytes.len() > size_cap {
@@ -749,13 +697,10 @@ pub(crate) fn failed_projection_reply(error: &ReplyEncodeError) -> DbResponse {
 /// derived field order and skip rules; the whole reply is wrapped in the
 /// full numeric `DbResponse::Batch` envelope (variant id 3, one-field
 /// payload map, field id 0 holding the batch — the `DB_RESPONSE_BATCH_*`
-/// oracle literals), never a bare `BatchResponse`. Under
-/// [`BodyCodec::Named`] this is never called (the named path stays
-/// byte-identical to the legacy producer).
+/// oracle literals), never a bare `BatchResponse`.
 pub(crate) fn project_reply_bytes(
     response: &BatchResponse,
     grants: &[(OpSlot, SubscriptionResultValue)],
-    _codec: BodyCodec,
 ) -> Result<Vec<u8>, ReplyEncodeError> {
     encode_reply(
         &ProjectedBatchReply {
@@ -769,8 +714,8 @@ pub(crate) fn project_reply_bytes(
 /// same externally-tagged shape the `DbResponse` derive emits for
 /// `Batch { response }`. Variant id 3 and the field id 0 follow the
 /// declaration order pinned by the shared oracle literals; serialization
-/// goes through `serialize_struct_variant`, so both codecs reproduce the
-/// derive's bytes for the same payload.
+/// goes through `serialize_struct_variant`, so the numeric codec
+/// reproduces the derive's bytes for the same payload.
 struct ProjectedBatchReply<'a> {
     body: GrantProjectedBatch<'a>,
 }

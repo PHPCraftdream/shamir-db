@@ -6,14 +6,12 @@ use super::super::super::registry::SubscriptionRegistry;
 use super::pausing_sink::PausingSink;
 use super::quarantine_termination_tests::{bridge_database, quarantine, write_user};
 use crate::subscriptions::tests::bridge::bridge_snapshot_cut_tests::{Hook, HOOK};
-use crate::subscriptions::BridgeProfile;
 use shamir_connect::server::conn_services::{PushRejected, PushSink};
 use shamir_db::access::Actor;
 use shamir_query_builder::batch::subscribe::SourceBuilder;
 use shamir_query_types::batch::BatchLimits;
 use shamir_query_types::subscribe::deliver_mode::DeliverMode;
 use shamir_query_types::subscription_wire::{decode_push, PushKind, SubscriptionPush};
-use shamir_query_types::wire::preflight::BodyCodec;
 use tokio::sync::mpsc;
 
 struct RecordingSink(mpsc::Sender<SubscriptionPush>);
@@ -60,7 +58,6 @@ async fn event_page_read_before_flip_is_discarded_after_resume() {
                 true,
                 BatchLimits::default(),
                 registry_task,
-                BridgeProfile::with_inner(BodyCodec::Numeric),
             ),
         )
         .await;
@@ -127,7 +124,6 @@ async fn bridge_is_revoked_while_event_retries_backpressure() {
         true,
         BatchLimits::default(),
         bridge_registry,
-        BridgeProfile::with_inner(BodyCodec::Numeric),
     ));
     let first = tokio::time::timeout(Duration::from_secs(30), observed.recv())
         .await
@@ -193,7 +189,6 @@ async fn materialized_snapshot_read_cannot_deliver_after_flip() {
                 true,
                 BatchLimits::default(),
                 registry_task,
-                BridgeProfile::with_inner(BodyCodec::Numeric),
             ),
         )
         .await;

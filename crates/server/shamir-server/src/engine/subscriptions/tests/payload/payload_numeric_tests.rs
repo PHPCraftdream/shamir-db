@@ -13,7 +13,6 @@ use shamir_query_types::read::FieldId;
 use shamir_query_types::subscription_wire::{
     decode_subscription_data, SubscriptionData, SubscriptionDataOp,
 };
-use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::write::DVal;
 use shamir_tx::ChangeOp;
 
@@ -63,8 +62,8 @@ fn live_records_numeric_bytes_match_frozen_vector() {
     let change = put_change();
     let value = QueryValue::Int(42);
     let cell = interner_with_id_field();
-    let built = make_event_data(&change, Some(&value), Some(&cell), 7, 0, BodyCodec::Numeric)
-        .expect("numeric records encode");
+    let built =
+        make_event_data(&change, Some(&value), Some(&cell), 7, 0).expect("numeric records encode");
     assert_eq!(hex(&built), "81008600a57573657273010002a16b032a04070500");
     match assert_records_shape(&built) {
         SubscriptionData::Records(record) => {
@@ -83,8 +82,7 @@ fn live_records_numeric_bytes_match_frozen_vector() {
 fn omitted_value_is_absent_member_not_nil() {
     let change = put_change();
     let cell = interner_with_id_field();
-    let built = make_event_data(&change, None, Some(&cell), 3, 0, BodyCodec::Numeric)
-        .expect("numeric records encode");
+    let built = make_event_data(&change, None, Some(&cell), 3, 0).expect("numeric records encode");
     assert_eq!(hex(&built), "81008500a57573657273010002a16b04030500");
     match assert_records_shape(&built) {
         SubscriptionData::Records(record) => {
@@ -98,15 +96,8 @@ fn omitted_value_is_absent_member_not_nil() {
 fn present_nil_value_survives_as_present_nil_member() {
     let change = put_change();
     let cell = interner_with_id_field();
-    let built = make_event_data(
-        &change,
-        Some(&QueryValue::Null),
-        Some(&cell),
-        7,
-        0,
-        BodyCodec::Numeric,
-    )
-    .expect("numeric records encode");
+    let built = make_event_data(&change, Some(&QueryValue::Null), Some(&cell), 7, 0)
+        .expect("numeric records encode");
     assert_eq!(hex(&built), "81008600a57573657273010002a16b03c004070500");
     match assert_records_shape(&built) {
         SubscriptionData::Records(record) => {
@@ -119,8 +110,8 @@ fn present_nil_value_survives_as_present_nil_member() {
 #[test]
 fn keys_delete_numeric_bytes_match_frozen_vector() {
     let key = rmp_serde::encode::to_vec("k").unwrap();
-    let built = make_keys_data("users", &ChangeOp::Delete, &key, 9, 0, BodyCodec::Numeric)
-        .expect("numeric keys encode");
+    let built =
+        make_keys_data("users", &ChangeOp::Delete, &key, 9, 0).expect("numeric keys encode");
     assert_eq!(hex(&built), "81018500a57573657273010102a16b03090400");
     match decode_subscription_data(&built).unwrap() {
         SubscriptionData::Keys(record) => {
@@ -133,16 +124,15 @@ fn keys_delete_numeric_bytes_match_frozen_vector() {
 }
 
 #[test]
-fn unparseable_key_falls_back_to_raw_hex_text() {
+fn unparseable_key_falls_back_to_raw_binary() {
     // 0xc1 is the one MessagePack marker that is never used, so it cannot
-    // parse: the stable hex-of-all-raw-bytes form must ride as a string.
+    // parse: the raw bytes must ride as binary, not as hex text.
     let key = [0xc1];
-    let built = make_keys_data("users", &ChangeOp::Put, &key, 1, 0, BodyCodec::Numeric)
-        .expect("numeric keys encode");
-    assert_eq!(hex(&built), "81018500a57573657273010002a2633103010400");
+    let built = make_keys_data("users", &ChangeOp::Put, &key, 1, 0).expect("numeric keys encode");
+    assert_eq!(hex(&built), "81018500a57573657273010002c401c103010400");
     match decode_subscription_data(&built).unwrap() {
         SubscriptionData::Keys(record) => {
-            assert_eq!(record.key, DVal::String("c1".into()));
+            assert_eq!(record.key, DVal::Binary(vec![0xc1]));
         }
         other => panic!("{other:?}"),
     }
@@ -150,13 +140,13 @@ fn unparseable_key_falls_back_to_raw_hex_text() {
 
 #[test]
 fn snapshot_records_numeric_bytes_match_frozen_vector() {
-    let key = QueryValue::Str("k".into());
+    let key = rmp_serde::encode::to_vec("k").unwrap();
     let mut row = shamir_db::types::common::new_map();
     row.insert("_id".to_owned(), QueryValue::Str("k".into()));
     let value = QueryValue::Map(row);
     let cell = interner_with_id_field();
-    let built = make_snapshot_data("users", &key, &value, Some(&cell), BodyCodec::Numeric)
-        .expect("numeric snapshot encode");
+    let built =
+        make_snapshot_data("users", &key, &value, Some(&cell), 0).expect("numeric snapshot encode");
     assert_eq!(
         hex(&built),
         "81008600a57573657273010002a16b0381c40101a16b04000500"
@@ -178,9 +168,8 @@ fn snapshot_records_numeric_bytes_match_frozen_vector() {
 
 #[test]
 fn snapshot_keys_numeric_bytes_match_frozen_vector() {
-    let key = QueryValue::Str("k".into());
-    let built = make_snapshot_keys_data("users", &key, BodyCodec::Numeric)
-        .expect("numeric snapshot keys encode");
+    let key = rmp_serde::encode::to_vec("k").unwrap();
+    let built = make_snapshot_keys_data("users", &key, 0).expect("numeric snapshot keys encode");
     assert_eq!(hex(&built), "81018500a57573657273010002a16b03000400");
     match decode_subscription_data(&built).unwrap() {
         SubscriptionData::Keys(record) => {
@@ -192,8 +181,8 @@ fn snapshot_keys_numeric_bytes_match_frozen_vector() {
 }
 
 #[test]
-fn reactive_failure_numeric_is_tagged_and_named_is_refused() {
-    let numeric = make_reactive_error_data("x", BodyCodec::Numeric).expect("numeric failure");
+fn reactive_failure_numeric_is_tagged() {
+    let numeric = make_reactive_error_data().expect("numeric failure");
     assert_eq!(hex(&numeric), "8103810081000a");
     match decode_subscription_data(&numeric).unwrap() {
         SubscriptionData::ReactiveError(error) => assert_eq!(
@@ -202,10 +191,4 @@ fn reactive_failure_numeric_is_tagged_and_named_is_refused() {
         ),
         other => panic!("numeric failure must be the ReactiveError variant: {other:?}"),
     }
-    // The named body codec is removed on the field-id wire: encoding the
-    // `{error: …}` map must be refused, never silently emitted.
-    assert!(
-        make_reactive_error_data("x", BodyCodec::Named).is_err(),
-        "the named body codec must be refused"
-    );
 }

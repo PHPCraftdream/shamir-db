@@ -30,15 +30,12 @@ use shamir_query_types::TableRef;
 use crate::subscriptions::core::test_hooks::{ActivationHook, ACTIVATION_HOOK};
 use crate::subscriptions::SubscriptionRegistry;
 
-use crate::db_handler::subscribe_handler::{
-    activate_subscriptions, ActivationRequest, CohortSelector,
-};
+use crate::db_handler::subscribe_handler::{activate_subscriptions, ActivationRequest};
 
 fn activation_request<'a>(
     conn: &'a ConnectionServices,
     db: &'a Arc<ShamirDb>,
     batch: &'a shamir_query_types::batch::BatchRequest,
-    codec: shamir_query_types::wire::preflight::BodyCodec,
 ) -> ActivationRequest<'a> {
     ActivationRequest {
         conn,
@@ -46,8 +43,6 @@ fn activation_request<'a>(
         db_name: "test_db",
         batch,
         actor: Actor::System,
-        codec,
-        selector: CohortSelector::DEFAULT,
     }
 }
 
@@ -149,12 +144,8 @@ async fn activate_subscriptions_injects_sub_id_into_response() {
         ))),
     );
 
-    let activation_codec = shamir_query_types::wire::preflight::BodyCodec::Numeric;
-    let activation = activate_subscriptions(
-        activation_request(&conn, &db, &batch, activation_codec),
-        &mut response,
-    )
-    .await;
+    let activation =
+        activate_subscriptions(activation_request(&conn, &db, &batch), &mut response).await;
     assert!(
         !activation.failed(),
         "activation must grant the subscription"
@@ -262,16 +253,8 @@ async fn activate_subscriptions_enforces_per_connection_cap() {
         );
     }
 
-    let activation = activate_subscriptions(
-        activation_request(
-            &conn,
-            &db,
-            &batch,
-            shamir_query_types::wire::preflight::BodyCodec::Numeric,
-        ),
-        &mut response,
-    )
-    .await;
+    let activation =
+        activate_subscriptions(activation_request(&conn, &db, &batch), &mut response).await;
     assert!(
         !activation.failed(),
         "cap-refused aliases still activate the rest"
@@ -370,16 +353,8 @@ async fn bridge_self_exit_releases_registry_slot() {
         ))),
     );
 
-    let mut activation = activate_subscriptions(
-        activation_request(
-            &conn,
-            &db,
-            &batch,
-            shamir_query_types::wire::preflight::BodyCodec::Named,
-        ),
-        &mut response,
-    )
-    .await;
+    let mut activation =
+        activate_subscriptions(activation_request(&conn, &db, &batch), &mut response).await;
     assert!(
         !activation.failed(),
         "self-exit bridge grants the subscription"
@@ -723,11 +698,8 @@ async fn grant_first_subscription(db: &Arc<ShamirDb>, conn: &ConnectionServices)
         Some(legacy_grant_value(vec![("sub", QueryValue::Int(1))])),
         false,
     )]);
-    let mut activation = activate_subscriptions(
-        activation_request(conn, db, &batch, BodyCodec::Named),
-        &mut response,
-    )
-    .await;
+    let mut activation =
+        activate_subscriptions(activation_request(conn, db, &batch), &mut response).await;
     assert!(!activation.failed());
     activation.release_ok();
 }
@@ -783,12 +755,8 @@ fn assert_slot_substitution(
         BodyCodec::Numeric,
     )
     .expect("encode expected");
-    let projected = crate::db_handler::subscribe_handler::project_reply_bytes(
-        response,
-        grants,
-        BodyCodec::Numeric,
-    )
-    .expect("encode projected");
+    let projected = crate::db_handler::subscribe_handler::project_reply_bytes(response, grants)
+        .expect("encode projected");
     assert_eq!(projected, expected, "substitution must be slot-exact");
 }
 
@@ -798,11 +766,7 @@ async fn activate_numeric(
     batch: &BatchRequest,
     response: &mut BatchResponse,
 ) -> crate::db_handler::subscribe_handler::SubscriptionActivation {
-    activate_subscriptions(
-        activation_request(conn, db, batch, BodyCodec::Numeric),
-        response,
-    )
-    .await
+    activate_subscriptions(activation_request(conn, db, batch), response).await
 }
 
 #[tokio::test]
@@ -968,11 +932,8 @@ async fn abort_removes_every_reservation_of_this_request() {
     let granted = Some(legacy_grant_value(vec![("sub", QueryValue::Int(1))]));
     let mut response =
         response_with_results(vec![("a", granted.clone(), false), ("b", granted, false)]);
-    let mut activation = activate_subscriptions(
-        activation_request(&conn, &db, &batch, BodyCodec::Named),
-        &mut response,
-    )
-    .await;
+    let mut activation =
+        activate_subscriptions(activation_request(&conn, &db, &batch), &mut response).await;
     assert_eq!(registry.count(), 2);
     activation.abort();
     assert_eq!(

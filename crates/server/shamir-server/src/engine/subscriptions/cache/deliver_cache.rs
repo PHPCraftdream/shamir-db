@@ -3,7 +3,6 @@ use std::sync::{Arc, LazyLock};
 
 use scc::TreeIndex;
 use shamir_collections::THasher;
-use shamir_query_types::wire::preflight::BodyCodec;
 
 /// Global deliver-data cache shared across ALL bridge tasks.
 ///
@@ -13,20 +12,17 @@ use shamir_query_types::wire::preflight::BodyCodec;
 /// once and shared as `Arc<Vec<u8>>` across N bridges, eliminating redundant
 /// msgpack encode + interned-key decode per subscriber.
 ///
-/// Key shape: `(commit_version, db_id, repo_hash, change_index,
-/// mode_discriminant, codec_discriminant)`.
+/// Key shape: `(commit_version, db_id, repo_hash, change_index, mode_discriminant)`.
 /// **CV-first** so eviction is a `remove_range` over the leading u64, not a
 /// full-map scan. Migrated from `DashMap` to `scc::TreeIndex` — see Stage 2
 /// of the hidden-O(N) sweep (`docs/dev-artifacts/perf/hidden-on-sweep-stage0.md`).
 /// `db_id` is the `Arc<ShamirDb>` pointer address cast to `u64`, uniquely
 /// identifying the database instance (prevents cross-instance cache pollution
 /// in tests where multiple in-memory DBs share repo names and version ranges).
-/// Mode discriminant: 0 = Records, 1 = Keys. Codec component: `BodyCodec`
-/// as `u8` (0 = Named, 1 = Numeric) so Records and Keys payloads built for
-/// different reply codecs never share a slot.
+/// Mode discriminant: 0 = Records, 1 = Keys.
 static GLOBAL: LazyLock<DeliverCache> = LazyLock::new(DeliverCache::new);
 
-type CacheKey = (u64, u64, u64, usize, u8, u8);
+type CacheKey = (u64, u64, u64, usize, u8);
 
 pub(crate) struct DeliverCache {
     inner: TreeIndex<CacheKey, Arc<Vec<u8>>>,
@@ -54,7 +50,6 @@ pub(crate) fn deliver_cache_get(
     commit_version: u64,
     change_idx: usize,
     mode: u8,
-    codec: BodyCodec,
 ) -> Option<Arc<Vec<u8>>> {
     let key = (
         commit_version,
@@ -62,7 +57,6 @@ pub(crate) fn deliver_cache_get(
         DeliverCache::repo_hash(repo),
         change_idx,
         mode,
-        codec as u8,
     );
     GLOBAL.inner.peek_with(&key, |_, v| Arc::clone(v))
 }
@@ -77,7 +71,6 @@ pub(crate) fn deliver_cache_insert(
     commit_version: u64,
     change_idx: usize,
     mode: u8,
-    codec: BodyCodec,
     data: Vec<u8>,
 ) -> Arc<Vec<u8>> {
     let key = (
@@ -86,7 +79,6 @@ pub(crate) fn deliver_cache_insert(
         DeliverCache::repo_hash(repo),
         change_idx,
         mode,
-        codec as u8,
     );
     let arc = Arc::new(data);
     let _ = GLOBAL.inner.insert_sync(key, Arc::clone(&arc));
@@ -104,7 +96,7 @@ pub(crate) fn deliver_cache_evict_up_to(up_to: u64) {
         .compare_exchange(prev, up_to, Ordering::Relaxed, Ordering::Relaxed)
         .is_ok()
     {
-        let hi = (up_to, u64::MAX, u64::MAX, usize::MAX, u8::MAX, u8::MAX);
+        let hi = (up_to, u64::MAX, u64::MAX, usize::MAX, u8::MAX);
         GLOBAL.inner.remove_range_sync(..=hi);
     }
 }

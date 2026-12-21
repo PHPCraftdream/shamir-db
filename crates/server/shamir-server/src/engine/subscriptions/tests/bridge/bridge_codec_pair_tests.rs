@@ -15,32 +15,27 @@ use shamir_query_types::read::query_result::QueryResultValue;
 use shamir_query_types::read::{OpSlot, QueryRecord};
 use shamir_query_types::subscribe::DeliverMode;
 use shamir_query_types::subscription_wire::{decode_subscription_data, PushKind, SubscriptionData};
-use shamir_query_types::wire::preflight::BodyCodec;
+use shamir_query_types::write::DVal;
 use tokio::sync::mpsc;
 
-use crate::db_handler::subscribe_handler::{
-    activate_subscriptions, ActivationRequest, CohortSelector,
-};
+use crate::db_handler::subscribe_handler::{activate_subscriptions, ActivationRequest};
 use crate::subscriptions::bridge::bridge_task;
 use crate::subscriptions::deliver_cache::{deliver_cache_evict_up_to, deliver_cache_get};
-use crate::subscriptions::payload::hex_encode;
 use crate::subscriptions::registry::SubscriptionRegistry;
-use crate::subscriptions::BridgeProfile;
 
 use super::bridge_snapshot_cut_tests::{
     assert_payload, database_named, make_subscribe_batch, write_to, Sink,
 };
 
-// Codec-provenance oracle: two concurrent bridges over one journal version.
-// The named body codec is removed on the field-id wire, so both bridges run
-// the numeric profile; each subscriber must decode its OWN payload from the
-// shared deliver cache, cache reuse must serve identical bytes, and
-// eviction between the two orders must not lose the entry. Grant, ack and
-// live routing are asserted on the handler activation path.
+// Shared-cache provenance oracle: two concurrent numeric bridges over one
+// journal version. Each subscriber must decode its own payload from the
+// shared deliver cache, cache reuse must serve identical bytes, and eviction
+// between the two orders must not lose the entry. Grant, ack and live routing
+// are asserted on the handler activation path.
 async fn bridge_codec_pair(_fill_numeric_first: bool, deliver: DeliverMode, db_name: &str) {
     let db = database_named(db_name).await;
     let written = write_to(&db, db_name, "seed", false).await;
-    let seed_hex = written
+    let seed_id = written
         .get(&("users".to_owned(), "seed".to_owned()))
         .expect("seed insert returned its record id")
         .clone();
@@ -50,11 +45,10 @@ async fn bridge_codec_pair(_fill_numeric_first: bool, deliver: DeliverMode, db_n
     db_id.hash(&mut hasher);
     db_name.hash(&mut hasher);
     let cache_db_id = hasher.finish();
-    // The named profile is removed: both bridges run numeric.
-    let order: Vec<(u64, BodyCodec)> = vec![(1, BodyCodec::Numeric), (2, BodyCodec::Numeric)];
+    let order = [1u64, 2u64];
     let registry = Arc::new(SubscriptionRegistry::with_cap(4));
     let mut cache_receivers = Vec::new();
-    for (id, codec) in order {
+    for id in order {
         registry.try_reserve().unwrap();
         registry.reserve_pending(id);
         let (frames, mut observed) = mpsc::channel(8);
@@ -70,7 +64,6 @@ async fn bridge_codec_pair(_fill_numeric_first: bool, deliver: DeliverMode, db_n
             false,
             shamir_query_types::batch::BatchLimits::default(),
             Arc::clone(&registry),
-            BridgeProfile::with_inner(codec),
         ));
         let event = tokio::time::timeout(Duration::from_secs(5), observed.recv())
             .await
@@ -79,19 +72,19 @@ async fn bridge_codec_pair(_fill_numeric_first: bool, deliver: DeliverMode, db_n
         assert_eq!(event.kind, PushKind::Event);
         assert_eq!(event.sub, id);
         assert_eq!(event.seq, 0);
-        assert_payload(&event, codec, &deliver, version, &seed_hex);
+        assert_payload(&event, &deliver, version, &seed_id);
         let mode = if matches!(deliver, DeliverMode::Records) {
             0
         } else {
             1
         };
-        let cached = deliver_cache_get(cache_db_id, "main", version, 0, mode, codec)
-            .expect("cache stores the codec-specific payload");
+        let cached = deliver_cache_get(cache_db_id, "main", version, 0, mode)
+            .expect("cache stores the numeric payload");
         assert_eq!(cached.as_slice(), event.data.as_deref().unwrap());
         if !cache_receivers.is_empty() {
             // A later subscriber over the same version is served the SAME
             // cached numeric payload — byte-identical cache reuse.
-            let earlier = deliver_cache_get(cache_db_id, "main", version, 0, mode, codec)
+            let earlier = deliver_cache_get(cache_db_id, "main", version, 0, mode)
                 .expect("the cached payload survives for the next subscriber");
             assert_eq!(earlier.as_slice(), cached.as_slice());
         }
@@ -140,8 +133,6 @@ async fn bridge_codec_pair(_fill_numeric_first: bool, deliver: DeliverMode, db_n
             db_name,
             batch: &batch,
             actor: Actor::System,
-            codec: BodyCodec::Numeric,
-            selector: CohortSelector::DEFAULT,
         },
         &mut response,
     )
@@ -180,16 +171,14 @@ async fn bridge_codec_pair(_fill_numeric_first: bool, deliver: DeliverMode, db_n
         .execute_as(Actor::System, db_name, &live_row.build())
         .await
         .unwrap();
-    let live_key_hex = match live_response.results[&OpSlot(0)].records.first() {
-        // Numeric DML rows arrive as tag-22 map rows carrying the id.
-        Some(QueryRecord::Full(_, Some(id))) => hex_encode(id.as_bytes()),
-        Some(QueryRecord::Inserted(record)) => hex_encode(
-            record
-                .id
-                .as_ref()
-                .expect("the live insert reports its record id")
-                .as_bytes(),
-        ),
+    let live_key_bytes = match live_response.results[&OpSlot(0)].records.first() {
+        Some(QueryRecord::Full(_, Some(id))) => id.as_bytes().to_vec(),
+        Some(QueryRecord::Inserted(record)) => record
+            .id
+            .as_ref()
+            .expect("the live insert reports its record id")
+            .as_bytes()
+            .to_vec(),
         other => panic!("the live insert must report an inserted record: {other:?}"),
     };
     let event = tokio::time::timeout(Duration::from_secs(5), observed.recv())
@@ -206,6 +195,7 @@ async fn bridge_codec_pair(_fill_numeric_first: bool, deliver: DeliverMode, db_n
                 panic!("the live event is the tagged Records payload");
             };
             assert_eq!(live.table, "users");
+            assert_eq!(live.key, DVal::Binary(live_key_bytes.clone()));
             assert_eq!(
                 live.value
                     .as_ref()
@@ -224,7 +214,7 @@ async fn bridge_codec_pair(_fill_numeric_first: bool, deliver: DeliverMode, db_n
             assert_eq!(live.table, "users");
             assert_eq!(
                 super::bridge_snapshot_cut_tests::dval_to_qv(&live.key),
-                QueryValue::Str(live_key_hex)
+                QueryValue::Bin(live_key_bytes)
             );
             assert!(live.commit_version > version);
         }
@@ -246,15 +236,15 @@ async fn bridge_codec_pair(_fill_numeric_first: bool, deliver: DeliverMode, db_n
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn concurrent_named_and_numeric_bridges_decode_records_and_keys() {
-    bridge_codec_pair(false, DeliverMode::Records, "codec_named_records").await;
-    bridge_codec_pair(false, DeliverMode::Keys, "codec_named_keys").await;
-    bridge_codec_pair(true, DeliverMode::Records, "codec_numeric_records").await;
-    bridge_codec_pair(true, DeliverMode::Keys, "codec_numeric_keys").await;
+async fn concurrent_bridges_share_numeric_payloads_records_and_keys() {
+    bridge_codec_pair(false, DeliverMode::Records, "codec_records_first").await;
+    bridge_codec_pair(false, DeliverMode::Keys, "codec_keys_first").await;
+    bridge_codec_pair(true, DeliverMode::Records, "codec_records_second").await;
+    bridge_codec_pair(true, DeliverMode::Keys, "codec_keys_second").await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn concurrent_numeric_and_named_bridges_decode_keys_and_records_reverse_order() {
+async fn concurrent_bridges_share_numeric_payloads_keys_and_records_reverse_order() {
     bridge_codec_pair(true, DeliverMode::Records, "codec_reverse_records").await;
     bridge_codec_pair(true, DeliverMode::Keys, "codec_reverse_keys").await;
 }
