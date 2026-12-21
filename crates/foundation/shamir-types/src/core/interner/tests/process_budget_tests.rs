@@ -35,12 +35,12 @@ fn resident_cost_counts_both_copies_and_overhead() {
     assert!(matches!(interner.touch_ind("abc"), Ok(TouchInd::New(_))));
     assert_eq!(budget.names(), 1);
     assert_eq!(budget.logical_bytes(), 3);
-    assert_eq!(budget.bytes(), resident_name_cost(3));
+    assert_eq!(budget.resident_bytes(), resident_name_cost(3));
 }
 
 #[test]
 fn admission_under_at_and_over_budget_refuses_without_partial_state() {
-    let limit_bytes = 2 * resident_name_cost(3);
+    let limit_bytes = 6; // logical UTF-8 bytes of the three 3-byte names
     let budget = Arc::new(ProcessInternerBudget::new(ProcessInternerQuota::new(
         2,
         limit_bytes,
@@ -54,7 +54,7 @@ fn admission_under_at_and_over_budget_refuses_without_partial_state() {
         ProcessBudgetUsage {
             names: 2,
             logical_bytes: 6,
-            bytes: limit_bytes,
+            resident_bytes: 2 * resident_name_cost(3),
             max_names: 2,
             max_bytes: limit_bytes,
             rejections: 0,
@@ -79,7 +79,7 @@ fn admission_under_at_and_over_budget_refuses_without_partial_state() {
         ProcessBudgetUsage {
             names: 2,
             logical_bytes: 6,
-            bytes: limit_bytes,
+            resident_bytes: 2 * resident_name_cost(3),
             max_names: 2,
             max_bytes: limit_bytes,
             rejections: 1,
@@ -97,7 +97,7 @@ fn admission_under_at_and_over_budget_refuses_without_partial_state() {
         ProcessBudgetUsage {
             names: 2,
             logical_bytes: 6,
-            bytes: limit_bytes,
+            resident_bytes: 2 * resident_name_cost(3),
             max_names: 2,
             max_bytes: limit_bytes,
             rejections: 1,
@@ -127,7 +127,7 @@ fn admission_under_at_and_over_budget_refuses_without_partial_state() {
         ProcessBudgetUsage {
             names: 2,
             logical_bytes: 6,
-            bytes: limit_bytes,
+            resident_bytes: 2 * resident_name_cost(3),
             max_names: 10,
             max_bytes: limit_bytes,
             rejections: 1,
@@ -145,13 +145,13 @@ fn every_admission_path_charges_and_rolls_back() {
     assert!(interner.touch_ind_unmetered("seed").is_ok());
     assert_eq!(budget.names(), 1);
     assert_eq!(budget.logical_bytes(), 4);
-    assert_eq!(budget.bytes(), resident_name_cost(4));
+    assert_eq!(budget.resident_bytes(), resident_name_cost(4));
 
     assert_eq!(interner.touch_with_id("explicit", 7), Ok(()));
     assert_eq!(budget.names(), 2);
     assert_eq!(budget.logical_bytes(), 12);
     assert_eq!(
-        budget.bytes(),
+        budget.resident_bytes(),
         resident_name_cost(4) + resident_name_cost(8)
     );
 
@@ -205,7 +205,7 @@ fn every_admission_path_charges_and_rolls_back() {
     assert_eq!(tight.quota_usage(), (1, 5));
     assert_eq!(tight_budget.names(), 1);
     assert_eq!(tight_budget.logical_bytes(), 5);
-    assert_eq!(tight_budget.bytes(), resident_name_cost(5));
+    assert_eq!(tight_budget.resident_bytes(), resident_name_cost(5));
     assert_eq!(tight_budget.rejections(), 1);
 }
 
@@ -213,8 +213,7 @@ fn every_admission_path_charges_and_rolls_back() {
 fn drop_releases_full_charge_for_rebuild() {
     let cost = resident_name_cost(4);
     let budget = Arc::new(ProcessInternerBudget::new(ProcessInternerQuota::new(
-        3,
-        3 * cost,
+        3, 12, // logical bytes: three 4-byte names
     )));
     {
         let interner = Interner::with_process_budget(Arc::clone(&budget));
@@ -227,9 +226,9 @@ fn drop_releases_full_charge_for_rebuild() {
         ProcessBudgetUsage {
             names: 0,
             logical_bytes: 0,
-            bytes: 0,
+            resident_bytes: 0,
             max_names: 3,
-            max_bytes: 3 * cost,
+            max_bytes: 12,
             rejections: 0,
         }
     );
@@ -239,7 +238,7 @@ fn drop_releases_full_charge_for_rebuild() {
         assert!(rebuilt.touch_ind(name).is_ok());
     }
     assert_eq!(budget.names(), 3);
-    assert_eq!(budget.bytes(), 3 * cost);
+    assert_eq!(budget.resident_bytes(), 3 * cost);
 }
 
 #[test]
@@ -284,9 +283,7 @@ fn boot_recovery_charges_distinct_names_and_refuses_over_budget() {
     };
     let resident = process_resident_bytes(2, 9);
 
-    let budget = Arc::new(ProcessInternerBudget::new(ProcessInternerQuota::new(
-        2, resident,
-    )));
+    let budget = Arc::new(ProcessInternerBudget::new(ProcessInternerQuota::new(2, 9)));
     {
         let interner =
             Interner::with_state_and_process_budget(initial(), Arc::clone(&budget)).unwrap();
@@ -296,9 +293,9 @@ fn boot_recovery_charges_distinct_names_and_refuses_over_budget() {
             ProcessBudgetUsage {
                 names: 2,
                 logical_bytes: 9,
-                bytes: resident,
+                resident_bytes: resident,
                 max_names: 2,
-                max_bytes: resident,
+                max_bytes: 9,
                 rejections: 0,
             }
         );
@@ -308,16 +305,14 @@ fn boot_recovery_charges_distinct_names_and_refuses_over_budget() {
         ProcessBudgetUsage {
             names: 0,
             logical_bytes: 0,
-            bytes: 0,
+            resident_bytes: 0,
             max_names: 2,
-            max_bytes: resident,
+            max_bytes: 9,
             rejections: 0,
         }
     );
 
-    let names_budget = Arc::new(ProcessInternerBudget::new(ProcessInternerQuota::new(
-        1, resident,
-    )));
+    let names_budget = Arc::new(ProcessInternerBudget::new(ProcessInternerQuota::new(1, 9)));
     assert_eq!(
         Interner::with_state_and_process_budget(initial(), Arc::clone(&names_budget)).map(|_| ()),
         Err(InternerError::QuotaExceeded {
@@ -331,17 +326,14 @@ fn boot_recovery_charges_distinct_names_and_refuses_over_budget() {
         ProcessBudgetUsage {
             names: 0,
             logical_bytes: 0,
-            bytes: 0,
+            resident_bytes: 0,
             max_names: 1,
-            max_bytes: resident,
+            max_bytes: 9,
             rejections: 1,
         }
     );
 
-    let tighter = resident - 1;
-    let bytes_budget = Arc::new(ProcessInternerBudget::new(ProcessInternerQuota::new(
-        10, tighter,
-    )));
+    let bytes_budget = Arc::new(ProcessInternerBudget::new(ProcessInternerQuota::new(10, 8)));
     assert_eq!(
         Interner::with_labeled_quota_and_process_budget(
             initial(),
@@ -356,7 +348,7 @@ fn boot_recovery_charges_distinct_names_and_refuses_over_budget() {
         Err(InternerError::QuotaExceeded {
             label: "repo-a".to_string(),
             kind: InternerQuotaKind::Bytes,
-            limit: tighter,
+            limit: 8,
         })
     );
     assert_eq!(
@@ -364,9 +356,9 @@ fn boot_recovery_charges_distinct_names_and_refuses_over_budget() {
         ProcessBudgetUsage {
             names: 0,
             logical_bytes: 0,
-            bytes: 0,
+            resident_bytes: 0,
             max_names: 10,
-            max_bytes: tighter,
+            max_bytes: 8,
             rejections: 1,
         }
     );
@@ -378,7 +370,7 @@ fn concurrent_admissions_never_exceed_budget() {
     const LIMIT: u64 = 3;
     let budget = Arc::new(ProcessInternerBudget::new(ProcessInternerQuota::new(
         LIMIT,
-        LIMIT * resident_name_cost(4),
+        LIMIT * 4,
     )));
     let interner = Arc::new(Interner::with_process_budget(Arc::clone(&budget)));
     let barrier = Arc::new(Barrier::new(THREADS));
@@ -408,6 +400,53 @@ fn concurrent_admissions_never_exceed_budget() {
     assert_eq!(interner.len(), LIMIT as usize);
     assert_eq!(budget.names(), LIMIT);
     assert_eq!(budget.logical_bytes(), LIMIT * 4);
-    assert_eq!(budget.bytes(), LIMIT * resident_name_cost(4));
+    assert_eq!(budget.resident_bytes(), LIMIT * resident_name_cost(4));
     assert_eq!(budget.rejections(), THREADS as u64 - LIMIT);
+}
+
+#[test]
+fn filled_repository_leaves_room_for_three_more_under_four_times_budget() {
+    let quota = InternerQuota {
+        max_names: 8,
+        max_bytes: 64,
+    };
+    let budget = Arc::new(ProcessInternerBudget::new(ProcessInternerQuota::new(
+        100,
+        4 * 64,
+    )));
+    let mut repos = Vec::new();
+    for repo in 0..4u64 {
+        let interner = Interner::with_labeled_quota_and_process_budget(
+            Vec::new(),
+            quota,
+            format!("repo-{repo:02}"),
+            Arc::clone(&budget),
+        );
+        for n in 0..8u64 {
+            assert!(matches!(
+                interner.touch_ind(format!("{repo:02}{n:02}xxxx")),
+                Ok(TouchInd::New(_))
+            ));
+        }
+        assert_eq!(interner.quota_usage(), (8, 64));
+        repos.push(interner);
+    }
+    assert_eq!(budget.names(), 32);
+    assert_eq!(budget.logical_bytes(), 256);
+    assert_eq!(budget.resident_bytes(), process_resident_bytes(32, 256));
+
+    let fifth = Interner::with_labeled_quota_and_process_budget(
+        Vec::new(),
+        quota,
+        "repo-04".to_string(),
+        Arc::clone(&budget),
+    );
+    assert_eq!(
+        fifth.touch_ind("0400xxxx"),
+        Err(InternerError::QuotaExceeded {
+            label: "repo-04".to_string(),
+            kind: InternerQuotaKind::Bytes,
+            limit: 256,
+        })
+    );
 }

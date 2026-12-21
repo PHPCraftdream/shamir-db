@@ -189,10 +189,10 @@ pub mod instance_defaults {
     /// interners. Both process limits must admit a new name admission;
     /// exceeding either refuses registration with `interner_quota_exceeded`.
     pub const INTERNER_PROCESS_MAX_NAMES: u64 = 4_000_000;
-    /// Process-wide dictionary budget in bytes. Charges each admitted name's
-    /// resident cost (forward and reverse stored copies plus per-entry
-    /// overhead), not just logical UTF-8 name bytes. Both process limits must
-    /// admit a new name admission; exceeding either refuses registration with
+    /// Process-wide dictionary budget in admitted LOGICAL UTF-8 name bytes —
+    /// the same unit as the per-repository `INTERNER_MAX_NAME_BYTES` quota.
+    /// Each admitted name charges its UTF-8 length. Both process limits must
+    /// admit a new name; exceeding either refuses registration with
     /// `interner_quota_exceeded`.
     pub const INTERNER_PROCESS_MAX_NAME_BYTES: u64 = 256 * 1024 * 1024;
     pub const INTERNER_PROCESS_MAX_NAMES_ENV: &str = "SHAMIR_INTERNER_PROCESS_MAX_NAMES";

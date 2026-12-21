@@ -10,8 +10,8 @@ use shamir_storage::types::{RecordKey, Store};
 // file has in common, and it is what the loaders refuse.
 use shamir_types::codecs::basic::postcard;
 use shamir_types::core::interner::{
-    process_resident_bytes, resident_name_cost, InternerError, InternerKey, InternerQuota,
-    InternerQuotaKind, ProcessBudgetUsage, ProcessInternerBudget, ProcessInternerQuota, UserKey,
+    process_resident_bytes, InternerError, InternerKey, InternerQuota, InternerQuotaKind,
+    ProcessBudgetUsage, ProcessInternerBudget, ProcessInternerQuota, UserKey,
 };
 use shamir_types::types::record_id::RecordId;
 use std::sync::Arc;
@@ -670,11 +670,7 @@ async fn process_budget_charges_persisted_dictionary_at_boot_and_releases_on_dro
     )
     .await;
 
-    let resident = process_resident_bytes(3, 14);
-    let max_bytes = resident + resident_name_cost(2);
-    let budget = Arc::new(ProcessInternerBudget::new(ProcessInternerQuota::new(
-        4, max_bytes,
-    )));
+    let budget = Arc::new(ProcessInternerBudget::new(ProcessInternerQuota::new(4, 16)));
 
     {
         let manager = InternerManager::new(Arc::clone(&store))
@@ -685,9 +681,9 @@ async fn process_budget_charges_persisted_dictionary_at_boot_and_releases_on_dro
             ProcessBudgetUsage {
                 names: 3,
                 logical_bytes: 14,
-                bytes: resident,
+                resident_bytes: process_resident_bytes(3, 14),
                 max_names: 4,
-                max_bytes,
+                max_bytes: 16,
                 rejections: 0,
             }
         );
@@ -698,9 +694,9 @@ async fn process_budget_charges_persisted_dictionary_at_boot_and_releases_on_dro
             ProcessBudgetUsage {
                 names: 4,
                 logical_bytes: 16,
-                bytes: max_bytes,
+                resident_bytes: process_resident_bytes(4, 16),
                 max_names: 4,
-                max_bytes,
+                max_bytes: 16,
                 rejections: 0,
             }
         );
@@ -720,9 +716,9 @@ async fn process_budget_charges_persisted_dictionary_at_boot_and_releases_on_dro
             ProcessBudgetUsage {
                 names: 4,
                 logical_bytes: 16,
-                bytes: max_bytes,
+                resident_bytes: process_resident_bytes(4, 16),
                 max_names: 4,
-                max_bytes,
+                max_bytes: 16,
                 rejections: 1,
             }
         );
@@ -732,9 +728,9 @@ async fn process_budget_charges_persisted_dictionary_at_boot_and_releases_on_dro
         ProcessBudgetUsage {
             names: 0,
             logical_bytes: 0,
-            bytes: 0,
+            resident_bytes: 0,
             max_names: 4,
-            max_bytes,
+            max_bytes: 16,
             rejections: 1,
         }
     );
@@ -750,9 +746,9 @@ async fn process_budget_charges_persisted_dictionary_at_boot_and_releases_on_dro
             ProcessBudgetUsage {
                 names: 3,
                 logical_bytes: 14,
-                bytes: resident,
+                resident_bytes: process_resident_bytes(3, 14),
                 max_names: 4,
-                max_bytes,
+                max_bytes: 16,
                 rejections: 1,
             }
         );
@@ -762,9 +758,9 @@ async fn process_budget_charges_persisted_dictionary_at_boot_and_releases_on_dro
         ProcessBudgetUsage {
             names: 0,
             logical_bytes: 0,
-            bytes: 0,
+            resident_bytes: 0,
             max_names: 4,
-            max_bytes,
+            max_bytes: 16,
             rejections: 1,
         }
     );
@@ -782,12 +778,8 @@ async fn process_budget_refusal_at_boot_is_quota_error_and_leaves_cell_empty() {
     )
     .await;
 
-    let resident = process_resident_bytes(2, 9);
-
     // Case A: names limit refuses hydration.
-    let budget = Arc::new(ProcessInternerBudget::new(ProcessInternerQuota::new(
-        1, resident,
-    )));
+    let budget = Arc::new(ProcessInternerBudget::new(ProcessInternerQuota::new(1, 9)));
     let manager = InternerManager::new_labeled(Arc::clone(&store), "repo-a".to_string())
         .with_process_budget_for_test(Arc::clone(&budget));
     match manager.get().await {
@@ -807,25 +799,22 @@ async fn process_budget_refusal_at_boot_is_quota_error_and_leaves_cell_empty() {
         ProcessBudgetUsage {
             names: 0,
             logical_bytes: 0,
-            bytes: 0,
+            resident_bytes: 0,
             max_names: 1,
-            max_bytes: resident,
+            max_bytes: 9,
             rejections: 1,
         }
     );
 
-    // Case B: byte limit refuses hydration.
-    let budget = Arc::new(ProcessInternerBudget::new(ProcessInternerQuota::new(
-        10,
-        resident - 1,
-    )));
+    // Case B: byte limit refuses hydration (9 logical > 8).
+    let budget = Arc::new(ProcessInternerBudget::new(ProcessInternerQuota::new(10, 8)));
     let manager = InternerManager::new_labeled(Arc::clone(&store), "repo-a".to_string())
         .with_process_budget_for_test(Arc::clone(&budget));
     match manager.get().await {
         Err(DbError::InternerQuotaExceeded { repo, kind, limit }) => {
             assert_eq!(repo, "repo-a");
             assert_eq!(kind, InternerQuotaKind::Bytes);
-            assert_eq!(limit, resident - 1);
+            assert_eq!(limit, 8);
         }
         other => panic!(
             "expected InternerQuotaExceeded, got: {:?}",
@@ -838,9 +827,9 @@ async fn process_budget_refusal_at_boot_is_quota_error_and_leaves_cell_empty() {
         ProcessBudgetUsage {
             names: 0,
             logical_bytes: 0,
-            bytes: 0,
+            resident_bytes: 0,
             max_names: 10,
-            max_bytes: resident - 1,
+            max_bytes: 8,
             rejections: 1,
         }
     );

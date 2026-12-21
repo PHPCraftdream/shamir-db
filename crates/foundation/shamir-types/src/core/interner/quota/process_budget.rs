@@ -12,8 +12,11 @@ pub const INTERNER_PER_NAME_OVERHEAD_BYTES: u64 = 128;
 
 /// Finite fallback process budget until the engine configures the tunables.
 pub const DEFAULT_PROCESS_MAX_NAMES: u64 = 4_000_000;
+/// Fallback process budget limit in admitted logical UTF-8 name bytes (the
+/// same unit as the per-repository byte quota).
 pub const DEFAULT_PROCESS_MAX_NAME_BYTES: u64 = 256 * 1024 * 1024;
-
+/// Upper bounds: `max_names` bounds admitted names; `max_bytes` bounds the
+/// sum of admitted logical UTF-8 name bytes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ProcessInternerQuota {
     pub max_names: u64,
@@ -29,26 +32,28 @@ impl ProcessInternerQuota {
     }
 }
 
-/// Resident cost of `names` admitted entries whose logical names total
-/// `logical_bytes` UTF-8 bytes.
+/// ESTIMATE of the resident cost of `names` admitted entries whose logical
+/// names total `logical_bytes` UTF-8 bytes. Telemetry only, not a limit.
 pub fn process_resident_bytes(names: u64, logical_bytes: u64) -> u64 {
     logical_bytes
         .saturating_mul(INTERNER_NAME_COPIES)
         .saturating_add(names.saturating_mul(INTERNER_PER_NAME_OVERHEAD_BYTES))
 }
 
-/// Resident cost charged for one admitted name of `name_len` UTF-8 bytes.
+/// ESTIMATE of the resident cost charged for one admitted name of `name_len`
+/// UTF-8 bytes (`2*len + 128`). Telemetry only, not a limit.
 pub fn resident_name_cost(name_len: usize) -> u64 {
     process_resident_bytes(1, u64::try_from(name_len).unwrap_or(u64::MAX))
 }
 
-/// Process-wide admission usage and limits. `bytes` is the charged resident
-/// cost; `logical_bytes` is the sum of admitted UTF-8 name lengths.
+/// Process-wide admission usage and limits. `max_bytes` bounds
+/// `logical_bytes` (sum of admitted UTF-8 name lengths); `resident_bytes`
+/// is the estimated resident cost with no limit attached.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ProcessBudgetUsage {
     pub names: u64,
     pub logical_bytes: u64,
-    pub bytes: u64,
+    pub resident_bytes: u64,
     pub max_names: u64,
     pub max_bytes: u64,
     pub rejections: u64,
@@ -61,7 +66,7 @@ pub struct ProcessInternerBudget {
     max_bytes: AtomicU64,
     names: AtomicU64,
     logical_bytes: AtomicU64,
-    bytes: AtomicU64,
+    resident_bytes: AtomicU64,
     rejections: AtomicU64,
 }
 
@@ -72,7 +77,7 @@ impl ProcessInternerBudget {
             max_bytes: AtomicU64::new(quota.max_bytes),
             names: AtomicU64::new(0),
             logical_bytes: AtomicU64::new(0),
-            bytes: AtomicU64::new(0),
+            resident_bytes: AtomicU64::new(0),
             rejections: AtomicU64::new(0),
         }
     }
@@ -97,8 +102,9 @@ impl ProcessInternerBudget {
         self.logical_bytes.load(Ordering::Relaxed)
     }
 
-    pub fn bytes(&self) -> u64 {
-        self.bytes.load(Ordering::Relaxed)
+    /// Estimated resident cost; telemetry only, no limit attached.
+    pub fn resident_bytes(&self) -> u64 {
+        self.resident_bytes.load(Ordering::Relaxed)
     }
 
     pub fn rejections(&self) -> u64 {
@@ -109,7 +115,7 @@ impl ProcessInternerBudget {
         ProcessBudgetUsage {
             names: self.names(),
             logical_bytes: self.logical_bytes(),
-            bytes: self.bytes(),
+            resident_bytes: self.resident_bytes(),
             max_names: self.max_names.load(Ordering::Relaxed),
             max_bytes: self.max_bytes.load(Ordering::Relaxed),
             rejections: self.rejections(),
@@ -131,9 +137,9 @@ impl ProcessInternerBudget {
         }
         let max_bytes = self.max_bytes.load(Ordering::Relaxed);
         if let Err(rejection) = reserve_counter(
-            &self.bytes,
+            &self.logical_bytes,
             max_bytes,
-            resident_bytes,
+            logical_bytes,
             InternerQuotaKind::Bytes,
         ) {
             self.names.fetch_sub(names, Ordering::Relaxed);
@@ -142,6 +148,8 @@ impl ProcessInternerBudget {
         }
         self.logical_bytes
             .fetch_add(logical_bytes, Ordering::Relaxed);
+        self.resident_bytes
+            .fetch_add(resident_bytes, Ordering::Relaxed);
         Ok(())
     }
 
@@ -149,7 +157,8 @@ impl ProcessInternerBudget {
         self.names.fetch_sub(names, Ordering::Relaxed);
         self.logical_bytes
             .fetch_sub(logical_bytes, Ordering::Relaxed);
-        self.bytes.fetch_sub(resident_bytes, Ordering::Relaxed);
+        self.resident_bytes
+            .fetch_sub(resident_bytes, Ordering::Relaxed);
     }
 }
 

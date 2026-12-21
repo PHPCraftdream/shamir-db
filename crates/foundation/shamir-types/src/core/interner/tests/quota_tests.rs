@@ -71,6 +71,14 @@ fn rv_types_2eb39dfd_quota_error_display_names_env_and_label() {
         msg.contains("repo-a"),
         "labeled interner must name the repo: {msg}"
     );
+    assert!(
+        msg.contains("SHAMIR_INTERNER_PROCESS_MAX_NAMES"),
+        "message must name the process-wide env knobs: {msg}"
+    );
+    assert!(
+        msg.contains("SHAMIR_INTERNER_PROCESS_MAX_NAME_BYTES"),
+        "message must name the process-wide env knobs: {msg}"
+    );
 }
 
 #[test]
