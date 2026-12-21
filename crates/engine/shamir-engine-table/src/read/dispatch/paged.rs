@@ -76,6 +76,12 @@ impl TableManager {
         tx: Option<&shamir_tx::TxContext>,
         contract: RowContract,
     ) -> DbResult<QueryResult> {
+        if query.pagination.keyset().is_some() {
+            return Err(DbError::Validation(
+                "Pagination::After (keyset pagination) is not supported on the counting read path"
+                    .to_string(),
+            ));
+        }
         let (skip, take) = query.pagination.resolve();
         let skip = skip as usize;
         let limit = take.map(|t| t as usize);
@@ -270,6 +276,12 @@ impl TableManager {
         tx: Option<&shamir_tx::TxContext>,
         contract: RowContract,
     ) -> DbResult<QueryResult> {
+        if query.pagination.keyset().is_some() {
+            return Err(DbError::Validation(
+                "Pagination::After (keyset pagination) is not supported on the streaming read path"
+                    .to_string(),
+            ));
+        }
         let (skip, take) = query.pagination.resolve();
         let skip = skip as usize;
         let limit = take.map(|t| t as usize);

@@ -8,7 +8,7 @@
 //! with a brand-new field errors out instead of emitting the row.
 
 use crate::read::numeric_row::{query_value_to_dval, query_value_to_dval_ctx};
-use crate::read::planning::read_planner::encode_dval_for_sort;
+use crate::read::planning::read_planner::{encode_dval_for_sort, encode_query_value_for_sort};
 use shamir_collections::THasher;
 use shamir_engine_query::query::filter::eval_context::FilterContext;
 use shamir_query_types::read::FieldId;
@@ -122,4 +122,19 @@ fn encode_dval_for_sort_orders_uint_after_int() {
     let mut expected = Vec::new();
     sort_codec::encode_u64(&mut expected, first_uint);
     assert_eq!(above, expected, "canonical unsigned sort encoding");
+}
+
+/// QueryValue::Big above i64::MAX encodes with the same unsigned sort codec
+/// as DVal::Uint, so it sorts after every signed Int.
+#[test]
+fn encode_query_value_for_sort_big_matches_uint_codec() {
+    let big = encode_query_value_for_sort(&QueryValue::from(u64::MAX)).expect("big encodes");
+    let uint = encode_dval_for_sort(&DVal::Uint(u64::MAX)).expect("uint encodes");
+    assert_eq!(big, uint, "unsigned Big must match the u64 sort encoding");
+
+    let max_int = encode_query_value_for_sort(&QueryValue::Int(i64::MAX)).expect("int encodes");
+    assert!(
+        max_int < big,
+        "signed i64::MAX must sort before unsigned Big"
+    );
 }

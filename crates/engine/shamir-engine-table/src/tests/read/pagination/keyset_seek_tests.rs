@@ -11,8 +11,11 @@
 use crate::support::test_seams::test_support::filter_field_target::field_target;
 use crate::TableManager;
 use shamir_engine_query::query::filter::eval_context::FilterContext;
-use shamir_query_types::read::{FieldId, OrderBy, Pagination, QueryRecord, ReadQuery};
+use shamir_query_types::filter::{Filter, FilterValue};
+use shamir_query_types::read::select::Select;
+use shamir_query_types::read::{FieldId, OrderBy, OrderByItem, Pagination, QueryRecord, ReadQuery};
 use shamir_query_types::write::DVal;
+use shamir_storage::error::DbError;
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::Store;
 use shamir_types::types::common::new_map;
@@ -800,4 +803,154 @@ async fn keyset_seek_tiebreaker_survives_stale_posting_in_same_request() {
          and b3 must NOT be silently dropped by a re-seek that forgot the \
          tie-breaker on the internal retry"
     );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Keyset After on collecting / fallback paths must be refused
+// ─────────────────────────────────────────────────────────────────────────────
+
+fn assert_keyset_after_refused(err: DbError) {
+    match err {
+        DbError::Validation(msg) => assert!(
+            msg.contains("Pagination::After"),
+            "expected refusal naming Pagination::After, got {msg:?}"
+        ),
+        other => panic!("expected DbError::Validation, got {other:?}"),
+    }
+}
+
+/// `Pagination::After` with a WHERE + ORDER BY falls back to the collecting
+/// path (no keyset plan), which must refuse it rather than silently page 1.
+#[tokio::test]
+async fn keyset_after_on_where_order_by_is_refused() {
+    let tbl = make_table().await;
+    insert_record(&tbl, 10, "a").await;
+    insert_record(&tbl, 20, "b").await;
+
+    let interner = tbl.interner().get().await.unwrap();
+    let refs = new_map();
+    let ctx = FilterContext::new(interner, &refs);
+
+    let query = ReadQuery::new("t")
+        .select(Select::fields([field_target(interner, "score")]))
+        .filter(Filter::Eq {
+            field: field_target(interner, "label"),
+            value: FilterValue::String("a".into()),
+        })
+        .order_by(OrderBy::asc(field_target(interner, "score")))
+        .pagination(Pagination::after(vec![DVal::Int(10)], Some(2)));
+
+    let err = tbl.read(&query, &ctx).await.unwrap_err();
+    assert_keyset_after_refused(err);
+}
+
+/// Unindexed and multi-column ORDER BY shapes are outside the single-column
+/// keyset fast path, so they reach the collecting path and must also refuse.
+#[tokio::test]
+async fn keyset_after_on_unindexed_or_multicolumn_order_by_is_refused() {
+    let tbl = make_table().await;
+    insert_record(&tbl, 10, "a").await;
+    insert_record(&tbl, 20, "b").await;
+
+    let interner = tbl.interner().get().await.unwrap();
+    let refs = new_map();
+    let ctx = FilterContext::new(interner, &refs);
+
+    let unindexed = ReadQuery::new("t")
+        .select(Select::fields([field_target(interner, "score")]))
+        .order_by(OrderBy::asc(field_target(interner, "label")))
+        .pagination(Pagination::after(vec![DVal::String("a".into())], Some(2)));
+    let err = tbl.read(&unindexed, &ctx).await.unwrap_err();
+    assert_keyset_after_refused(err);
+
+    let multicolumn = ReadQuery::new("t")
+        .select(Select::fields([field_target(interner, "score")]))
+        .order_by(OrderBy::new(vec![
+            OrderByItem::asc(field_target(interner, "score")),
+            OrderByItem::asc(field_target(interner, "label")),
+        ]))
+        .pagination(Pagination::after(vec![DVal::Int(10)], Some(2)));
+    let err = tbl.read(&multicolumn, &ctx).await.unwrap_err();
+    assert_keyset_after_refused(err);
+}
+
+/// `count_total` disables the keyset fast path; ordered queries hit the
+/// collecting guard and unordered ones hit the counting-path guard.
+#[tokio::test]
+async fn keyset_after_with_count_total_and_unordered_is_refused() {
+    let tbl = make_table().await;
+    insert_record(&tbl, 10, "a").await;
+    insert_record(&tbl, 20, "b").await;
+
+    let interner = tbl.interner().get().await.unwrap();
+    let refs = new_map();
+    let ctx = FilterContext::new(interner, &refs);
+
+    let ordered = ReadQuery::new("t")
+        .select(Select::fields([field_target(interner, "score")]))
+        .order_by(OrderBy::asc(field_target(interner, "score")))
+        .count_total(true)
+        .pagination(Pagination::after(vec![DVal::Int(10)], Some(2)));
+    let err = tbl.read(&ordered, &ctx).await.unwrap_err();
+    assert_keyset_after_refused(err);
+
+    let unordered = ReadQuery::new("t")
+        .select(Select::fields([field_target(interner, "score")]))
+        .count_total(true)
+        .pagination(Pagination::after(vec![DVal::Int(10)], Some(2)));
+    let err = tbl.read(&unordered, &ctx).await.unwrap_err();
+    assert_keyset_after_refused(err);
+
+    let unordered_streaming = ReadQuery::new("t")
+        .select(Select::fields([field_target(interner, "score")]))
+        .pagination(Pagination::after(vec![DVal::Int(10)], Some(2)));
+    let err = tbl.read(&unordered_streaming, &ctx).await.unwrap_err();
+    assert_keyset_after_refused(err);
+}
+
+/// `Pagination::After` reaching the index-scan path is refused.
+#[tokio::test]
+async fn keyset_after_index_scan_fallback_is_refused() {
+    let tbl = make_table().await;
+    insert_record(&tbl, 10, "a").await;
+    insert_record(&tbl, 20, "b").await;
+    tbl.create_index("label_idx", &["label"]).await.unwrap();
+
+    let interner = tbl.interner().get().await.unwrap();
+    let refs = new_map();
+    let ctx = FilterContext::new(interner, &refs);
+
+    let query = ReadQuery::new("t")
+        .select(Select::fields([field_target(interner, "score")]))
+        .filter(Filter::Eq {
+            field: field_target(interner, "label"),
+            value: FilterValue::String("a".into()),
+        })
+        .order_by(OrderBy::asc(field_target(interner, "score")))
+        .pagination(Pagination::after(vec![DVal::Int(10)], Some(2)));
+    let err = tbl.read(&query, &ctx).await.unwrap_err();
+    assert_keyset_after_refused(err);
+}
+
+/// `Pagination::After` reaching the sorted-range path is refused.
+#[tokio::test]
+async fn keyset_after_sorted_range_fallback_is_refused() {
+    let tbl = make_table().await;
+    insert_record(&tbl, 10, "a").await;
+    insert_record(&tbl, 20, "b").await;
+
+    let interner = tbl.interner().get().await.unwrap();
+    let refs = new_map();
+    let ctx = FilterContext::new(interner, &refs);
+
+    let query = ReadQuery::new("t")
+        .select(Select::fields([field_target(interner, "score")]))
+        .filter(Filter::Gte {
+            field: field_target(interner, "score"),
+            value: FilterValue::Int(0),
+        })
+        .order_by(OrderBy::asc(field_target(interner, "score")))
+        .pagination(Pagination::after(vec![DVal::Int(10)], Some(2)));
+    let err = tbl.read(&query, &ctx).await.unwrap_err();
+    assert_keyset_after_refused(err);
 }
