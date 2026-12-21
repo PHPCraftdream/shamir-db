@@ -71,9 +71,9 @@ use shamir_query_types::subscription_wire::{
     decode_push, decode_subscription_data, PushKind, SubscriptionData, SubscriptionDataOp,
     SubscriptionResultValue,
 };
-use shamir_query_types::TableRef;
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::write::DVal;
+use shamir_query_types::TableRef;
 
 use shamir_server::db_handler::{DbRequest, DbResponse, ShamirDbHandler};
 use shamir_server::subscriptions::SubscriptionRegistry;

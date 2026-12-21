@@ -42,11 +42,9 @@ use shamir_query_types::batch::BatchRequest;
 use shamir_query_types::filter::{Filter, FilterValue};
 use shamir_query_types::read::query_result::{QueryResultValue, QueryResultValueKind};
 use shamir_query_types::read::{FieldId, FieldTarget, IdPath, OpSlot, ScopeTable};
-use shamir_query_types::subscription_wire::{
-    decode_push, PushKind, SubscriptionResultValue,
-};
-use shamir_query_types::TableRef;
+use shamir_query_types::subscription_wire::{decode_push, PushKind, SubscriptionResultValue};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
+use shamir_query_types::TableRef;
 
 use shamir_server::db_handler::{DbRequest, DbResponse, ShamirDbHandler};
 use shamir_server::subscriptions::SubscriptionRegistry;
