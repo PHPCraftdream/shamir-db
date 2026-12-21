@@ -4,7 +4,7 @@
 
 ## Migration note
 
-For query protocol v4 changes and required client/server upgrades, see [PR1c migration](./PR1C-MIGRATION.md).
+For the current query protocol version and required client/server upgrades, see [PR1c migration](./PR1C-MIGRATION.md).
 
 На этажах 0–1 мы не касались durability — всё работало из коробки.
 По умолчанию `buffered` подтверждает запись после локального write в WAL

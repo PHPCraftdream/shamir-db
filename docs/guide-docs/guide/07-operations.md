@@ -4300,7 +4300,7 @@ The budget excludes inner commit (including asynchronous index-visibility durabi
 awaits), admission and network backpressure; post-ack soft pressure is not a
 hard memory admission guarantee. Reconcile Pending with WaitForVisibility and
 open a new snapshot for reads. Materialization is independent of visibility.
-Protocol v4 gating is current; query-v3 requests are rejected. See [PR1c migration](./PR1C-MIGRATION.md). Supported SDK adoption remains VIS-5 work.
+Query protocol v5 gating is current; v4 and older requests are rejected. See [PR1c migration](./PR1C-MIGRATION.md). Supported SDK adoption remains VIS-5 work.
 Ktav uses `transactions: { visibility_ack_mode: strict ... }` with the same keys.
 
 VIS-4c exposes this policy as metrics: acknowledgement duration histograms

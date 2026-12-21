@@ -34,7 +34,7 @@
 - **[SESSION_RESUMPTION.md](SESSION_RESUMPTION.md)** — fast reconnect, anti-downgrade rules.
 - **[SUBSCRIPTIONS.md](SUBSCRIPTIONS.md)** — live subscriptions v1.1: SubscribeOp/UnsubscribeOp, PushEnvelope, grant rejection codes, filter contract, early-buffer rule.
 - **[CURSORS.md](CURSORS.md)** — server-side result cursors v1: CreateCursor/FetchNext/CancelCursor, CursorPage/CursorClosed, error codes. Backed by real MVCC-snapshot-pinned engine/session state (not wire-only scaffolding).
-- **[WIRE_BODY_CODEC.md](WIRE_BODY_CODEC.md)** — DB body codec: named (string-keyed) and numeric (declaration-index) forms of the `DbRequest`/`DbResponse` bodies, root sniffing, per-transport reply codec and failure behaviour, `x-shamir-body-codec` header, rollout state. Numeric value semantics (integer widths) are in [NUMERIC_WIRE_SEMANTICS.md](NUMERIC_WIRE_SEMANTICS.md).
+- **[WIRE_BODY_CODEC.md](WIRE_BODY_CODEC.md)** — numeric (declaration-index) DB request/reply wire: the single `DbRequest`/`DbResponse` grammar, refusal of named bodies, and the boundary with non-database interfaces. Numeric value semantics (integer widths) are in [NUMERIC_WIRE_SEMANTICS.md](NUMERIC_WIRE_SEMANTICS.md).
 
 ### Reference (informative)
 - **[TRANSACTION_OUTCOMES.md](TRANSACTION_OUTCOMES.md)** — transaction status/reason/error, WAL durability warnings, materialization, `invalid_request` and other batch error codes, interactive handle cleanup and retry decisions.

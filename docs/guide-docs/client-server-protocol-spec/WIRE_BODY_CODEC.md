@@ -1,6 +1,6 @@
 # Numeric-only Database Wire
 
-The compact numeric MessagePack wire is the only supported database request/reply wire. Named request and reply bodies do not exist on this branch. The SDK presents named APIs to consumers and maps names to numeric ids through the dictionary; consumers do not handle wire numbers. The binding source of truth for numeric ids, field positions, and wire types is [wire-dictionary.json](wire-dictionary.json); numeric value semantics are specified in [NUMERIC_WIRE_SEMANTICS.md](NUMERIC_WIRE_SEMANTICS.md).
+The compact numeric MessagePack wire is the only supported database request/reply wire. Only the numeric grammar is decoded; a string-keyed request or reply body is refused. The SDK presents named APIs to consumers and maps names to numeric ids through the dictionary; consumers do not handle wire numbers. The binding source of truth for numeric ids, field positions, and wire types is [wire-dictionary.json](wire-dictionary.json); numeric value semantics are specified in [NUMERIC_WIRE_SEMANTICS.md](NUMERIC_WIRE_SEMANTICS.md).
 
 ## Scope
 
@@ -14,6 +14,8 @@ The dictionary defines declaration-index variant ids and positional field ids. U
 
 Legacy bincode file families are rejected; the active durable formats use postcard. Readers do not fall back to bincode when postcard decoding fails. This concerns persisted files, not the MessagePack network wire.
 
-## Owner questions
+## Protocol boundary
 
-Outer envelope headers, authentication, observability details, addon Buffer ABI, shell output, replication event metadata, and local contracts remain subject to owner decision. Where a page depends on them, document current branch behavior verified against production code and mark that statement: "Status: subject to owner decision, see open questions."
+The database OQL/DDL exchange is numeric only: there is no named request or reply grammar, no fallback decode path, no body-codec negotiation header and no named-versus-numeric rollout switch.
+
+Non-database interfaces and stored contracts keep their own representations: SCRAM authentication messages remain unchanged until the separate authentication migration; health/readiness text responses, Prometheus exposition, and shell output remain readable text; `/info` keeps its current MessagePack representation; durable and interchange artifacts (logical dumps, seed artifacts, backups) and local persistent contracts keep their existing bytes.

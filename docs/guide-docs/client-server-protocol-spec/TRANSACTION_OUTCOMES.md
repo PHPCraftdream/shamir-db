@@ -81,7 +81,7 @@ the drainer truncates the WAL back under the cap; a retried commit then
 succeeds. Nothing was published — retry the same writes (new transaction)
 after the retention gate releases.
 
-## Typed batch options (query v4)
+## Typed batch options (query v5)
 
 The current wire options are typed fields: `durability` accepts `buffered` or
 `synced`; `index_visibility` accepts `sync` or `async`; `isolation` accepts
@@ -95,7 +95,7 @@ nested entry) and interactive `TxExecute` are refused before operations run with
 code `validation` and message
 `abort_on_skip requires a single-call transactional batch`.
 
-The query v4 option key `abort_on_skip` is omitted when false and present only
+The `abort_on_skip` option key is omitted when false and present only
 when true. If such an entry would be skipped, the transaction aborts with
 `reason: "skip_aborted"` records the literal plan-level skip-abort outcome; it is
 not a commit-classification diagnostic. `abort_code` is the machine-readable
@@ -110,11 +110,11 @@ malformed request payloads are reported with
 `DbResponse::Error { code: "invalid_request", message: <detail> }`. No request
 is executed after this validation failure.
 
-Query version **4** requires explicit opt-in on `Execute`, `TxBegin`,
-`TxExecute`, and `TxCommit`. The server supports query v4 only; query v3 and
-other omitted/older/future versions return `DbResponse::Error { code:
-"unsupported_query_version", message: ... }` before database execution or
-interactive commit consumes a handle. The auth handshake version is unchanged.
+Query version **5** is the only accepted query-language version on `Execute`,
+`TxBegin`, `TxExecute`, and `TxCommit`. Omitted, v4-and-older, and future
+versions return `DbResponse::Error { code: "unsupported_query_version", message:
+... }` before database execution or an interactive commit consumes a handle.
+The auth handshake version is unchanged.
 
 `BatchRequest.visibility_wait` and `TxCommit.visibility_wait` are optional:
 
@@ -130,7 +130,7 @@ interactive commit consumes a handle. The auth handshake version is unchanged.
 
 Bounded is supported on TxCommit, explicit Execute, and implicit DML batches,
 including nested Batch/ForEach bodies and multi-repository execution. Startup
-accepts `visibility_ack_mode = "bounded"`; the default remains Strict. Query v4
+accepts `visibility_ack_mode = "bounded"`; the default remains Strict. Query v5
 gating and recursive caps/Strict permissions still apply before writes.
 Receipt-less Call/admin write paths reject Bounded with validation. Nested
 commit-only overrides inside an already transactional outer batch remain rejected;
@@ -152,7 +152,7 @@ pending positions: only dependent reads are suppressed, not unrelated contained
 operations. Reconcile the write, then issue the read in a new snapshot.
 Same-connection completion order is not a visibility fence.
 
-Every committed `TransactionInfo` in v4 includes `visibility`; aborted metadata
+Every committed `TransactionInfo` includes `visibility`; aborted metadata
 omits it. Missing/null committed visibility, visibility on an abort, invalid
 state/reason tags, and invalid sampled-prefix arithmetic are malformed, never
 inferred to be visible. `is_committed()` remains a commit-decision predicate;
@@ -418,9 +418,9 @@ fences the write lock; transactional commit checks the bit too
 (`crates/engine/shamir-engine/src/table/table_manager.rs::begin_migration_freeze`,
 `crates/engine/shamir-engine/src/tx/pre_commit.rs`).
 
-## Read-only visibility reconciliation (protocol v4)
+## Read-only visibility reconciliation (protocol v5)
 
-`WaitForVisibility { query_version: 4, db, repo, version, visibility_wait }`
+`WaitForVisibility { query_version: 5, db, repo, version, visibility_wait }`
 returns `VisibilityObserved { version, visibility }`. Repository READ access is
 required. `visibility_wait` is `{ mode: "strict" }` or
 `{ mode: "bounded", timeout_ms: N }`. Zero is an immediate status check,

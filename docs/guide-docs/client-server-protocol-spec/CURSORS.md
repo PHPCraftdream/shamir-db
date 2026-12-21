@@ -231,7 +231,7 @@ server replies with the same `CursorClosed` envelope either way (mirrors
 
 ## 5. Responses
 
-The response variants described here are encoded on the numeric-only database wire. Variant ids and field positions are defined by [wire-dictionary.json](wire-dictionary.json); the SDK maps these to named APIs for consumers. Current branch cursor response handling and the exact response-envelope metadata should not be read as a settled owner contract. Status: subject to owner decision, see open questions.
+The response variants described here are encoded on the numeric-only database wire. Variant ids and field positions are defined by [wire-dictionary.json](wire-dictionary.json); the SDK maps these to named APIs for consumers.
 
 ### 5.1. `CursorPage`
 
