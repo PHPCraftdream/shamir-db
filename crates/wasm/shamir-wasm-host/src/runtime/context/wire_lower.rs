@@ -136,9 +136,23 @@ impl RequestLowerer {
                 self.repo
             )));
         }
+        if snapshot.pairs.len() != missing.len() {
+            return Err(DbGatewayError::Execution(format!(
+                "field touch reply for repo {:?} cardinality mismatch: {} pairs for {} requested names",
+                self.repo,
+                snapshot.pairs.len(),
+                missing.len()
+            )));
+        }
         let mut merged = self.dictionary.clone();
-        for (id, spelling) in &snapshot.pairs {
-            let id = FieldId::new(*id).ok_or_else(|| {
+        for ((raw_id, spelling), requested) in snapshot.pairs.iter().zip(&missing) {
+            if spelling != requested {
+                return Err(DbGatewayError::Execution(format!(
+                    "field touch reply for repo {:?} does not preserve request order",
+                    self.repo
+                )));
+            }
+            let id = FieldId::new(*raw_id).ok_or_else(|| {
                 DbGatewayError::Execution(format!(
                     "field touch reply for repo {:?} carries field id 0",
                     self.repo

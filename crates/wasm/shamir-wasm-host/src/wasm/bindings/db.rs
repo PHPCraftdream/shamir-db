@@ -523,8 +523,8 @@ fn write_mp_uint(out: &mut Vec<u8>, value: u64) {
 }
 
 /// Flat numeric `WireFault` reply payload `{0: code}` — the closed
-/// `WireFaultCode` numbers (AccessDenied = 3, Internal = 10), no text
-/// members.
+/// `WireFaultCode` numbers (AccessDenied = 3, InternerQuotaExceeded = 4,
+/// Internal = 10), no text members.
 fn wire_fault_reply(code: u64) -> Vec<u8> {
     let mut out = Vec::with_capacity(11);
     out.push(0x81); // fixmap 1
@@ -534,12 +534,16 @@ fn wire_fault_reply(code: u64) -> Vec<u8> {
 }
 
 /// Map a gateway failure to its numeric `WireFaultCode`: a permission
-/// refusal is AccessDenied (3); every other dictionary-path failure folds
-/// to Internal (10).
+/// refusal is AccessDenied (3); a structured interner quota refusal is
+/// InternerQuotaExceeded (4); every other dictionary-path failure folds to
+/// Internal (10).
 fn dictionary_fault_code(error: &DbGatewayError) -> u64 {
     match error {
-        DbGatewayError::Permission { .. } => 3, // WireFaultCode::AccessDenied
-        _ => 10,                                // WireFaultCode::Internal
+        DbGatewayError::Permission { .. } => WireFaultCode::AccessDenied as u64,
+        _ if error.code() == Some(WireFaultCode::InternerQuotaExceeded.label()) => {
+            WireFaultCode::InternerQuotaExceeded as u64
+        }
+        _ => WireFaultCode::Internal as u64,
     }
 }
 
