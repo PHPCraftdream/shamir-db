@@ -6,7 +6,7 @@ use shamir_query_types::read::query_record::{ProducerRole, QueryRecord};
 use shamir_query_types::read::select::SelectItem;
 use shamir_query_types::read::{OpSlot, TypedReplyDto};
 use shamir_query_types::wire::codec::wire_encode;
-use shamir_query_types::wire::{DbRequest, DbResponse};
+use shamir_query_types::wire::DbResponse;
 
 use crate::client::api::request::grant_projection::project_checked_grants;
 use crate::client::subscription::{

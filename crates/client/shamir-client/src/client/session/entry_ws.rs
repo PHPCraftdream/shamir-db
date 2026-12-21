@@ -247,7 +247,7 @@ impl Client {
         )
         .await?;
 
-        Self::assemble(
+        Ok(Self::assemble(
             dialed.read,
             dialed.write,
             SessionMeta {
@@ -265,7 +265,7 @@ impl Client {
                 dictionaries: Vec::new(),
             },
             LifecycleHooks::default(),
-        )
+        ))
     }
 
     /// [`Client::resume`] over the plain loopback TCP listener (`kind: tcp`,
