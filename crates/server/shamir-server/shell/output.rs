@@ -29,6 +29,9 @@ const HUMAN_LABEL_MAX_CHARS: usize = 32;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ShellError {
     Usage,
+    /// A refused obsolete profile field, named by a fixed Copy enum
+    /// (never carries input text).
+    ObsoleteProfileField(ObsoleteProfileField),
     OutputVersion,
     MissingTty,
     Connection,
@@ -128,6 +131,79 @@ pub(crate) enum ShellError {
     ExportSessionOnly,
     /// No export job is visible to this session.
     ExportNotFound,
+    /// The session is no longer valid; a fresh login is required.
+    PrimaryLoginRequired,
+    /// The private key material is invalid.
+    InvalidCredential,
+    /// A private key is accepted only from --key-file or the no-echo
+    /// prompt; any other secret source is refused.
+    KeySourceRequired,
+}
+
+/// Obsolete profile field recognised by name; no value is ever echoed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ObsoleteProfileField {
+    CaPath,
+    Token,
+    TokenPath,
+    TokenFile,
+    TokenEnv,
+    Ticket,
+    ResumeTicket,
+    Password,
+    Secret,
+    PrivateKey,
+    KeyHex,
+    Seed,
+}
+
+impl ObsoleteProfileField {
+    pub(super) const fn name(self) -> &'static str {
+        match self {
+            Self::CaPath => "ca_path",
+            Self::Token => "token",
+            Self::TokenPath => "token_path",
+            Self::TokenFile => "token_file",
+            Self::TokenEnv => "token_env",
+            Self::Ticket => "ticket",
+            Self::ResumeTicket => "resume_ticket",
+            Self::Password => "password",
+            Self::Secret => "secret",
+            Self::PrivateKey => "private_key",
+            Self::KeyHex => "key_hex",
+            Self::Seed => "seed",
+        }
+    }
+
+    pub(super) const fn message(self) -> &'static str {
+        match self {
+            Self::CaPath => "the profile field `ca_path` is no longer supported; remove it",
+            Self::Token => "the profile field `token` is no longer supported; remove it",
+            Self::TokenPath => "the profile field `token_path` is no longer supported; remove it",
+            Self::TokenFile => "the profile field `token_file` is no longer supported; remove it",
+            Self::TokenEnv => "the profile field `token_env` is no longer supported; remove it",
+            Self::Ticket => "the profile field `ticket` is no longer supported; remove it",
+            Self::ResumeTicket => {
+                "the profile field `resume_ticket` is no longer supported; remove it"
+            }
+            Self::Password => {
+                "the profile field `password` is no longer supported; store no secret in a profile"
+            }
+            Self::Secret => {
+                "the profile field `secret` is no longer supported; store no secret in a profile"
+            }
+            Self::PrivateKey => {
+                "the profile field `private_key` is no longer supported; \
+                 store no secret in a profile"
+            }
+            Self::KeyHex => {
+                "the profile field `key_hex` is no longer supported; store no secret in a profile"
+            }
+            Self::Seed => {
+                "the profile field `seed` is no longer supported; store no secret in a profile"
+            }
+        }
+    }
 }
 
 impl ShellError {
@@ -135,6 +211,10 @@ impl ShellError {
     pub(super) fn code(self) -> &'static str {
         match self {
             ShellError::Usage => "usage",
+            ShellError::ObsoleteProfileField(_) => "obsolete_profile_field",
+            ShellError::PrimaryLoginRequired => "primary_login_required",
+            ShellError::InvalidCredential => "invalid_credential",
+            ShellError::KeySourceRequired => "key_source_required",
             ShellError::OutputVersion => "unsupported_output_version",
             ShellError::MissingTty => "interactive_mode_unavailable",
             ShellError::Connection => "connection_failed",
@@ -196,6 +276,13 @@ impl ShellError {
     pub(super) fn message(self) -> &'static str {
         match self {
             ShellError::Usage => "invalid command usage",
+            ShellError::ObsoleteProfileField(field) => field.message(),
+            ShellError::PrimaryLoginRequired => "the session is no longer valid; log in again",
+            ShellError::InvalidCredential => "the private key is invalid",
+            ShellError::KeySourceRequired => {
+                "a private key is read only from --key-file or the no-echo prompt; an argument \
+                 or other secret source is refused"
+            }
             ShellError::OutputVersion => "unsupported --output-version value; only 1 is supported",
             ShellError::MissingTty => {
                 "interactive mode requires a terminal on stdin and stdout; use the single-command batch form after --"
@@ -320,7 +407,9 @@ impl ShellError {
             | ShellError::InvalidMode => 1,
             ShellError::ExportSessionOnly => 1,
             ShellError::Connection => 2,
-            ShellError::Authentication | ShellError::ChallengeLayout => 3,
+            ShellError::Authentication
+            | ShellError::ChallengeLayout
+            | ShellError::PrimaryLoginRequired => 3,
             ShellError::Denied => 4,
             ShellError::Server
             | ShellError::ProjectionLimit
@@ -360,7 +449,10 @@ impl ShellError {
             | ShellError::SecretTooLong
             | ShellError::SecretSourceConflict
             | ShellError::RootMutation
-            | ShellError::ConfirmationRequired => 6,
+            | ShellError::ConfirmationRequired
+            | ShellError::ObsoleteProfileField(_)
+            | ShellError::InvalidCredential
+            | ShellError::KeySourceRequired => 6,
             #[cfg(windows)]
             ShellError::SecretFdWindows => 6,
             ShellError::Timeout | ShellError::HeadWallTime => 7,

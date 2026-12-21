@@ -4,13 +4,23 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use zeroize::Zeroizing;
 
 use shamir_connect::client::handshake::{HandshakeBuilder, ServerChallenge, ServerChallengeV2};
+use shamir_connect::common::activation::{
+    activation_transcript_hash, derive_activation_holder_key, ActivationClient,
+};
+use shamir_connect::common::credential::HolderSigner;
 use shamir_connect::common::kdf_params::KdfParams;
+use shamir_connect::common::time::UnixNanos;
+use shamir_connect::common::transcript::SessionBindingProfile;
 use shamir_connect::common::types::limits::MAX_PRE_AUTH_FRAME;
 use shamir_connect::common::types::ProtocolVersion;
 use shamir_connect::common::username::NormalizedUsername;
 use shamir_connect::common::wire::ChallengeRotationWire;
+use shamir_connect::frames::activation::{
+    ActivationChallengeFrame, ActivationConfirmFrame, ActivationGrantFrame,
+};
+use shamir_connect::frames::session::{listener_profile_name, SESSION_AUDIENCE};
 
-use shamir_transport_tcp::framing::{read_frame, write_frame};
+use shamir_transport_tcp::framing::{read_frame, write_frame, MAX_FRAME_SIZE_DEFAULT};
 
 use super::auth_ok::{verify_auth_ok, VerifiedAuthOk};
 use super::wire::{decode_auth_ok_envelope, WireAuthInit, WireChallenge, WireClientProof};
@@ -27,11 +37,14 @@ pub(crate) struct ScramRequest<'a> {
     pub(crate) protocol_version: ProtocolVersion,
     pub(crate) accept_new_host: bool,
     pub(crate) password: &'a [u8],
+    pub(crate) origin: Option<&'a str>,
     pub(crate) phase: Option<&'a AtomicU8>,
 }
 
 pub(crate) struct ScramOutcome {
     pub(crate) verified: VerifiedAuthOk,
+    pub(crate) grant: shamir_connect::frames::session::SessionGrant,
+    pub(crate) holder: HolderSigner,
     pub(crate) server_query_version: u8,
     pub(crate) kdf_upgrade_required: bool,
 }
@@ -358,9 +371,78 @@ where
         },
     )?;
 
+    // Step 6: mandatory activation exchange.
+    let ac_bytes = read_frame(&mut *r, MAX_PRE_AUTH_FRAME)
+        .await
+        .map_err(|e| ClientError::transport("read activation challenge", e))?;
+    let ac_frame = match ActivationChallengeFrame::decode(&ac_bytes) {
+        Ok(frame) => frame,
+        Err(error) => return Err(ClientError::handshake_with(error.to_string(), error)),
+    };
+    if ac_frame.session_identity.as_bytes() != &verified.success.session_id {
+        return Err(ClientError::handshake_with(
+            "activation session identity mismatch",
+            shamir_connect::Error::AuthFailed,
+        ));
+    }
+    let now_ns = UnixNanos::try_now()
+        .map_err(|e| {
+            ClientError::handshake_with("clock unavailable", shamir_connect::Error::Environment(e))
+        })?
+        .as_u64();
+    if now_ns > ac_frame.challenge.expires_at_ns {
+        return Err(ClientError::handshake_with(
+            "activation challenge expired",
+            shamir_connect::Error::AuthFailed,
+        ));
+    }
+    let profile = SessionBindingProfile::new(
+        listener_profile_name(req.binding.transport).to_owned(),
+        req.binding.transport,
+        req.binding.mode,
+        req.binding.exporter,
+    );
+    let transcript_hash = activation_transcript_hash(auth_message.as_bytes());
+    let activation =
+        match ActivationClient::from_auth_message(&derived.client_key, auth_message.as_bytes()) {
+            Ok(client) => client,
+            Err(error) => return Err(ClientError::handshake_with(error.to_string(), error)),
+        };
+    let mac = activation.confirm(
+        &ac_frame.challenge.challenge,
+        &ac_frame.session_identity,
+        SESSION_AUDIENCE,
+        req.origin,
+        &profile,
+    );
+    let confirm = ActivationConfirmFrame {
+        challenge: ac_frame.challenge.challenge,
+        mac,
+    };
+    let confirm_bytes = confirm
+        .encode()
+        .map_err(|e| ClientError::Protocol(format!("activation confirm encode: {e}")))?;
+    write_frame(&mut *w, &confirm_bytes)
+        .await
+        .map_err(|e| ClientError::transport("send activation confirm", e))?;
+    let grant_bytes = read_frame(&mut *r, MAX_FRAME_SIZE_DEFAULT)
+        .await
+        .map_err(|e| ClientError::transport("read activation grant", e))?;
+    let grant_frame = match ActivationGrantFrame::decode(&grant_bytes) {
+        Ok(frame) => frame,
+        Err(error) => return Err(ClientError::handshake_with(error.to_string(), error)),
+    };
+    let server_query_version = grant_frame.session.server_query_version;
+    let holder_key = match derive_activation_holder_key(&derived.client_key, &transcript_hash) {
+        Ok(key) => key,
+        Err(error) => return Err(ClientError::handshake_with(error.to_string(), error)),
+    };
+
     Ok(ScramOutcome {
         verified,
-        server_query_version: ok_wire.server_query_version,
+        grant: grant_frame.session,
+        holder: HolderSigner::Mac(holder_key),
+        server_query_version,
         kdf_upgrade_required: ok_wire.kdf_upgrade_required.unwrap_or(false),
     })
 }

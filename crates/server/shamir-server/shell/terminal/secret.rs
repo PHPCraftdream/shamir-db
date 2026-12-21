@@ -146,11 +146,17 @@ fn prompt_secret(
     terminal: &dyn Terminal,
     stderr: &mut dyn Write,
 ) -> Result<Zeroizing<Vec<u8>>, ShellError> {
+    prompt_secret_labeled(terminal, stderr, b"password: ")
+}
+
+fn prompt_secret_labeled(
+    terminal: &dyn Terminal,
+    stderr: &mut dyn Write,
+    prompt: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, ShellError> {
     // Echo is off before any prompt byte is written or flushed.
     let mut session = terminal.begin_hidden_read()?;
-    let prompt_result = stderr
-        .write_all(b"password: ")
-        .and_then(|()| stderr.flush());
+    let prompt_result = stderr.write_all(prompt).and_then(|()| stderr.flush());
     if prompt_result.is_err() {
         // Prompt failure after disable: restore, then report — restore
         // failure outranks the prompt failure (same precedence rule as
@@ -183,6 +189,15 @@ fn read_stdin_secret() -> Result<Zeroizing<Vec<u8>>, ShellError> {
         return Err(ShellError::InsecureSecret);
     }
     read_line_bounded(read_stdin_byte)
+}
+
+/// Hidden-TTY read for a private key (same orchestration as the password
+/// prompt).
+pub(crate) fn read_key_prompt_with_writer(
+    terminal: &dyn Terminal,
+    stderr: &mut dyn Write,
+) -> Result<Zeroizing<Vec<u8>>, ShellError> {
+    prompt_secret_labeled(terminal, stderr, b"private key: ")
 }
 
 /// One unbuffered byte from fd 0 through the bounded reader (no `BufReader`

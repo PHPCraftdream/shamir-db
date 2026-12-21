@@ -12,18 +12,30 @@
 use std::sync::mpsc;
 use std::time::Duration;
 
+use shamir_connect::common::credential::HolderKind;
 use shamir_connect::common::crypto::Ed25519Keypair;
+use shamir_connect::common::handle::{
+    ConnectionNonce, Generation, GenerationNonce, SessionHandle, SessionIdentity,
+};
 use shamir_connect::common::kdf_params::KdfParams;
 use shamir_connect::common::scram::DerivedKeys;
+use shamir_connect::common::time::UnixNanos;
+use shamir_connect::common::transcript::SessionBindingProfile;
 use shamir_connect::common::types::{BindingMode, ProtocolVersion, TransportKind};
 use shamir_connect::common::username::NormalizedUsername;
+use shamir_connect::common::wire::RotationInProgressWire;
+use shamir_connect::frames::activation::{
+    ActivationChallengeFrame, ActivationConfirmFrame, ActivationGrantFrame,
+};
+use shamir_connect::frames::session::{listener_profile_name, SessionGrant, SESSION_AUDIENCE};
+use shamir_connect::server::activation::{ActivationBinding, ActivationServer};
 use shamir_connect::server::{
     AuthInitView, AuthOkView, IdentitySnapshot, ListenerPolicy, ProofOutcome, ServerHandshake,
     ServerSecrets, UserRecord,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 
-use crate::client::handshake::wire::{WireAuthInit, WireAuthOk, WireChallenge, WireClientProof};
+use crate::client::handshake::wire::{WireAuthInit, WireChallenge, WireClientProof};
 use crate::client::handshake::{run_scram, ScramOutcome, ScramRequest};
 use crate::client::transport::ChannelBinding;
 use crate::error::ClientError;
@@ -78,8 +90,30 @@ async fn write_frame(writer: &mut (impl AsyncWrite + Unpin), bytes: &[u8]) -> bo
         .is_ok()
 }
 
-fn auth_ok_wire(auth_ok: &AuthOkView) -> WireAuthOk {
-    WireAuthOk {
+/// Client-side positional mirror of the auth_ok wire shape (the production
+/// `WireAuthOk` cannot be struct-literalized from tests).
+#[derive(serde::Serialize)]
+struct AuthOkWire {
+    #[serde(with = "serde_bytes")]
+    server_signature: Vec<u8>,
+    #[serde(with = "serde_bytes")]
+    server_pub_key: Vec<u8>,
+    #[serde(with = "serde_bytes")]
+    identity_sig: Vec<u8>,
+    #[serde(with = "serde_bytes")]
+    session_id: Vec<u8>,
+    expires_at_ns: u64,
+    #[serde(with = "serde_bytes")]
+    resumption_ticket: Vec<u8>,
+    resumption_expires_at_ns: u64,
+    server_query_version: u8,
+    rotation_in_progress: Option<RotationInProgressWire>,
+    kdf_upgrade_required: Option<bool>,
+    dictionaries: Vec<shamir_connect::common::wire::RepoDictionarySnapshot>,
+}
+
+fn auth_ok_wire(auth_ok: &AuthOkView) -> AuthOkWire {
+    AuthOkWire {
         server_signature: auth_ok.server_signature.to_vec(),
         server_pub_key: auth_ok.server_pub_key.to_vec(),
         identity_sig: auth_ok.identity_sig.to_vec(),
@@ -140,7 +174,7 @@ where
         TransportKind::Tcp,
         &secrets,
         AuthInitView {
-            user: username,
+            user: username.clone(),
             client_nonce,
             binding_mode: BindingMode::TlsExporter,
             version: init.version,
@@ -205,8 +239,8 @@ where
         return None;
     }
     // Auth-message correctness (nonce binding, channel binding, proof) is
-    // verified server-side by `verify_proof` below; the peer derives no
-    // separate auth message.
+    // verified server-side by `verify_proof` below; the accepted path
+    // rebuilds the same auth message only to bind the activation exchange.
     let proof_bytes = read_frame(&mut r).await?;
     let Ok(wire_proof) = rmp_serde::from_slice::<WireClientProof>(&proof_bytes) else {
         return None;
@@ -221,6 +255,87 @@ where
         (ProofOutcome::Accepted(auth_ok), Finish::Accept) => {
             let typed = auth_ok_wire(&auth_ok);
             if !write_frame(&mut w, &rmp_serde::to_vec(&typed).expect("auth_ok")).await {
+                return None;
+            }
+            // Lane-2 activation exchange: challenge → confirm → grant.
+            let activation_identity = SessionIdentity::from_bytes(auth_ok.session_id);
+            let profile = SessionBindingProfile::new(
+                listener_profile_name(TransportKind::Tcp).to_owned(),
+                TransportKind::Tcp,
+                BindingMode::TlsExporter,
+                EXPORTER,
+            );
+            let Ok(keys) = DerivedKeys::derive(PASSWORD, &challenge.salt, &challenge.kdf_params)
+            else {
+                return None;
+            };
+            let Ok(auth_message) = shamir_connect::common::AuthMessage::build(
+                shamir_connect::common::auth_message::AuthMessageInputs {
+                    username: &username,
+                    client_nonce: &client_nonce,
+                    server_nonce: &challenge.server_nonce,
+                    salt: &challenge.salt,
+                    kdf_params: challenge.kdf_params,
+                    transport_kind: TransportKind::Tcp,
+                    binding_mode: BindingMode::TlsExporter,
+                    tls_exporter_or_zeros: &EXPORTER,
+                    supported_version: ProtocolVersion(2),
+                },
+            ) else {
+                return None;
+            };
+            let now_ns = match UnixNanos::try_now() {
+                Ok(now) => now.as_u64(),
+                Err(_) => return None,
+            };
+            let mut activation = ActivationServer::new();
+            let Ok(activation_challenge) = activation.begin(
+                &keys.client_key,
+                auth_message.as_bytes(),
+                &ActivationBinding {
+                    session_identity: &activation_identity,
+                    audience: SESSION_AUDIENCE,
+                    origin: None,
+                    profile: &profile,
+                },
+                now_ns,
+            ) else {
+                return None;
+            };
+            let challenge_frame = ActivationChallengeFrame {
+                challenge: activation_challenge,
+                session_identity: activation_identity,
+            };
+            let Ok(bytes) = challenge_frame.encode() else {
+                return None;
+            };
+            if !write_frame(&mut w, &bytes).await {
+                return None;
+            }
+            let confirm_bytes = read_frame(&mut r).await?;
+            let Ok(confirm) = ActivationConfirmFrame::decode(&confirm_bytes) else {
+                return None;
+            };
+            if activation
+                .confirm(&confirm.challenge, &confirm.mac, now_ns)
+                .is_err()
+            {
+                return None;
+            }
+            let grant = SessionGrant {
+                internal_identity: SessionIdentity::try_generate().ok()?,
+                handle: SessionHandle::try_generate().ok()?,
+                generation: Generation::INITIAL,
+                generation_nonce: GenerationNonce::try_generate().ok()?,
+                connection_nonce: ConnectionNonce::try_generate().ok()?,
+                expires_at_ns: now_ns.saturating_add(3_600_000_000_000),
+                server_query_version: SERVER_QUERY_VERSION,
+                dictionaries: Vec::new(),
+            };
+            let Ok(bytes) = ActivationGrantFrame { session: grant }.encode() else {
+                return None;
+            };
+            if !write_frame(&mut w, &bytes).await {
                 return None;
             }
             let _ = issued.send(auth_ok.session_id);
@@ -270,6 +385,7 @@ async fn exchange(
                 protocol_version: ProtocolVersion(2),
                 accept_new_host: true,
                 password: PASSWORD,
+                origin: None,
                 phase: None,
             },
         )
@@ -296,6 +412,8 @@ async fn valid_exchange_yields_the_server_issued_session() {
         "client session id must equal the server-issued one"
     );
     assert_eq!(outcome.server_query_version, SERVER_QUERY_VERSION);
+    assert_eq!(outcome.holder.kind(), HolderKind::Mac);
+    assert_eq!(outcome.grant.server_query_version, SERVER_QUERY_VERSION);
     assert!(!outcome.kdf_upgrade_required);
 }
 

@@ -437,6 +437,12 @@ pub enum ClientError {
     #[error("write committed; never resend: {message}")]
     WriteCommittedVisibilityPending { message: String },
 
+    #[error("primary login required")]
+    PrimaryLoginRequired,
+
+    #[error("invalid credential key: {0}")]
+    InvalidCredential(&'static str),
+
     /// Reserved for compatibility; this variant is not currently emitted.
     /// Its fields describe the sent and received request IDs.
     #[error("request_id mismatch: sent {sent:?}, got {got:?}")]
@@ -527,6 +533,8 @@ pub enum CloseCause {
     /// The background reader task was aborted/cancelled before its loop ran
     /// to completion.
     ReaderCancelled,
+    /// The request sequence claimer overflowed its allocated space.
+    SequenceExhausted,
 }
 
 impl std::fmt::Display for CloseCause {
@@ -539,6 +547,7 @@ impl std::fmt::Display for CloseCause {
             CloseCause::LocalClose => write!(f, "local close"),
             CloseCause::ClientDropped => write!(f, "client dropped"),
             CloseCause::ReaderCancelled => write!(f, "reader cancelled"),
+            CloseCause::SequenceExhausted => write!(f, "sequence exhausted"),
         }
     }
 }

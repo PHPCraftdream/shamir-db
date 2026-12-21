@@ -7,6 +7,9 @@ use std::sync::Arc;
 use tokio::task::JoinHandle;
 use zeroize::Zeroizing;
 
+use shamir_connect::common::credential::HolderSigner;
+use shamir_connect::common::handle::{HandleDigest, SessionHandle};
+use shamir_connect::common::proof_envelope::SequenceClaimer;
 use shamir_connect::common::wire::RotationInProgressPayload;
 
 use crate::client::transport::{reader_task, Lifecycle, LifecycleHooks, ShutdownGuard, WriteSink};
@@ -15,18 +18,22 @@ use crate::interner_cache::{DictionaryCache, InternerCacheRegistry};
 /// Session metadata shared by every client-construction path; consumed by
 /// [`Client::assemble`].
 pub(crate) struct SessionMeta {
-    pub(crate) session_id: [u8; 32],
+    pub(crate) internal_identity: [u8; 32],
+    pub(crate) handle: [u8; 32],
+    pub(crate) generation: u64,
+    pub(crate) generation_nonce: [u8; 32],
+    pub(crate) connection_nonce: [u8; 32],
+    pub(crate) holder: Arc<HolderSigner>,
     pub(crate) pinned_hash: [u8; 32],
     pub(crate) expires_at_ns: u64,
-    pub(crate) resumption_ticket: Option<Zeroizing<Vec<u8>>>,
-    pub(crate) resumption_expires_at_ns: Option<u64>,
     pub(crate) server_query_version: u8,
     pub(crate) request_timeout: Option<std::time::Duration>,
     pub(crate) rotation_in_progress: Option<RotationInProgressPayload>,
     pub(crate) kdf_upgrade_required: bool,
-    /// FK1-D §4: repo dictionaries delivered at this authorization. Empty
-    /// on resume (a resumed session does NOT redeliver dictionaries).
+    /// FK1-D §4: repo dictionaries delivered at this authorization.
     pub(crate) dictionaries: Vec<shamir_connect::common::wire::RepoDictionarySnapshot>,
+    pub(crate) server_identity_version: u64,
+    pub(crate) origin: Option<String>,
 }
 
 /// Connected, authenticated client.
@@ -42,13 +49,16 @@ pub(crate) struct SessionMeta {
 /// then awaits its own channel independently.
 pub struct Client {
     pub(in crate::client) write: tokio::sync::Mutex<WriteSink>,
-    pub(in crate::client) session_id: [u8; 32],
+    pub(in crate::client) internal_identity: Zeroizing<[u8; 32]>,
+    pub(in crate::client) handle: Zeroizing<[u8; 32]>,
+    pub(in crate::client) handle_digest: HandleDigest,
+    pub(in crate::client) generation: u64,
+    pub(in crate::client) generation_nonce: Zeroizing<[u8; 32]>,
+    pub(in crate::client) connection_nonce: Zeroizing<[u8; 32]>,
+    pub(in crate::client) holder: Arc<HolderSigner>,
+    pub(in crate::client) sequence: SequenceClaimer,
     pub(in crate::client) pinned_hash: [u8; 32],
     pub(in crate::client) expires_at_ns: u64,
-    /// Bearer credential — held in `Zeroizing` so it is wiped when the
-    /// client drops rather than lingering in freed heap.
-    pub(in crate::client) resumption_ticket: Option<Zeroizing<Vec<u8>>>,
-    pub(in crate::client) resumption_expires_at_ns: Option<u64>,
     pub(in crate::client) next_request_id: AtomicU32,
     /// The ONE closeable lifecycle state: pending-request registry,
     /// subscription registry (+ early buffer) and the `closed_hint` fast
@@ -63,9 +73,9 @@ pub struct Client {
     /// FK1-D §4: dictionaries delivered at authorization, keyed
     /// `(database, repo)`. Built once in [`Self::assemble`]; never mutated.
     pub(in crate::client) dictionary_cache: Arc<DictionaryCache>,
-    /// Max query-language version advertised by the server in `auth_ok` /
-    /// `resume_ok`. `0` when the server did not send the field (pre-v2 server).
-    /// Set once on connect/resume; never mutated afterward.
+    /// Max query-language version advertised by the server in `auth_ok`. `0`
+    /// when the server did not send the field (pre-v2 server). Set once on
+    /// connect; never mutated afterward.
     pub(in crate::client) server_query_version: AtomicU8,
     /// Per-request response deadline carried over from
     /// [`crate::client::ConnectOptions::request_timeout`]. `None` = unbounded wait
@@ -77,6 +87,8 @@ pub struct Client {
     pub(in crate::client) rotation_in_progress: Option<RotationInProgressPayload>,
     /// `auth_ok` KDF-upgrade request (spec §13).
     pub(in crate::client) kdf_upgrade_required: bool,
+    pub(in crate::client) server_identity_version: u64,
+    pub(in crate::client) origin: Option<String>,
     /// Test-only lifecycle hooks (P0 C1). The type is zero-sized in
     /// production; the fields (and this field's readers) are test-only.
     #[cfg(test)]
@@ -84,9 +96,9 @@ pub struct Client {
 }
 
 impl Client {
-    /// Shared finalisation for every construction path (TCP, IPC, resume,
-    /// tests): builds the lifecycle state, spawns the reader task with its
-    /// shutdown guard, and assembles the [`Client`].
+    /// Shared finalisation for every construction path (TCP, IPC, tests):
+    /// builds the lifecycle state, spawns the reader task with its shutdown
+    /// guard, and assembles the [`Client`].
     pub(crate) fn assemble<R>(
         reader: R,
         write_sink: WriteSink,
@@ -114,13 +126,20 @@ impl Client {
             Arc::new(cache)
         };
 
+        let handle = Zeroizing::new(meta.handle);
+        let handle_digest = SessionHandle::from_bytes(*handle).digest();
         Self {
             write: tokio::sync::Mutex::new(write_sink),
-            session_id: meta.session_id,
+            internal_identity: Zeroizing::new(meta.internal_identity),
+            handle,
+            handle_digest,
+            generation: meta.generation,
+            generation_nonce: Zeroizing::new(meta.generation_nonce),
+            connection_nonce: Zeroizing::new(meta.connection_nonce),
+            holder: meta.holder,
+            sequence: SequenceClaimer::new(),
             pinned_hash: meta.pinned_hash,
             expires_at_ns: meta.expires_at_ns,
-            resumption_ticket: meta.resumption_ticket,
-            resumption_expires_at_ns: meta.resumption_expires_at_ns,
             next_request_id: AtomicU32::new(1),
             state,
             reader_handle: Some(reader_handle),
@@ -130,6 +149,8 @@ impl Client {
             request_timeout: meta.request_timeout,
             rotation_in_progress: meta.rotation_in_progress,
             kdf_upgrade_required: meta.kdf_upgrade_required,
+            server_identity_version: meta.server_identity_version,
+            origin: meta.origin,
             #[cfg(test)]
             hooks,
         }
@@ -154,6 +175,26 @@ impl Client {
 }
 
 #[cfg(test)]
+pub(crate) const TEST_INTERNAL_IDENTITY: [u8; 32] = [0x41; 32];
+#[cfg(test)]
+pub(crate) const TEST_HANDLE: [u8; 32] = [0x42; 32];
+#[cfg(test)]
+pub(crate) const TEST_GENERATION: u64 = 1;
+#[cfg(test)]
+pub(crate) const TEST_GENERATION_NONCE: [u8; 32] = [0x43; 32];
+#[cfg(test)]
+pub(crate) const TEST_CONNECTION_NONCE: [u8; 32] = [0x44; 32];
+#[cfg(test)]
+pub(crate) const TEST_HOLDER_KEY: [u8; 32] = [0x45; 32];
+#[cfg(test)]
+pub(crate) const TEST_PINNED_HASH: [u8; 32] = [0x47; 32];
+
+#[cfg(test)]
+pub(crate) fn test_holder_verifier() -> shamir_connect::common::credential::HolderVerifier {
+    shamir_connect::common::credential::HolderVerifier::Mac(Zeroizing::new(TEST_HOLDER_KEY))
+}
+
+#[cfg(test)]
 impl Client {
     /// Test-only constructor (P0 C1): build a client over injected
     /// simplex/duplex pipe halves, going through the SAME
@@ -164,22 +205,108 @@ impl Client {
         R: tokio::io::AsyncRead + Unpin + Send + 'static,
         W: tokio::io::AsyncWrite + Send + Unpin + 'static,
     {
+        Self::for_test_with_timeout(reader, writer, hooks, None)
+    }
+
+    /// Like [`Self::for_test`] with an explicit per-request timeout.
+    pub(crate) fn for_test_with_timeout<R, W>(
+        reader: R,
+        writer: W,
+        hooks: LifecycleHooks,
+        request_timeout: Option<std::time::Duration>,
+    ) -> Self
+    where
+        R: tokio::io::AsyncRead + Unpin + Send + 'static,
+        W: tokio::io::AsyncWrite + Send + Unpin + 'static,
+    {
+        Self::for_test_parts(
+            reader,
+            writer,
+            hooks,
+            request_timeout,
+            TEST_PINNED_HASH,
+            0,
+            None,
+        )
+    }
+
+    /// Shared test-construction path: assemble a client over injected pipes
+    /// from explicit lifecycle hooks, request timeout, pinned server identity
+    /// hash, identity version and origin.
+    fn for_test_parts<R, W>(
+        reader: R,
+        writer: W,
+        hooks: LifecycleHooks,
+        request_timeout: Option<std::time::Duration>,
+        pinned_hash: [u8; 32],
+        server_identity_version: u64,
+        origin: Option<String>,
+    ) -> Self
+    where
+        R: tokio::io::AsyncRead + Unpin + Send + 'static,
+        W: tokio::io::AsyncWrite + Send + Unpin + 'static,
+    {
         Self::assemble(
             reader,
             WriteSink::Test(Box::new(writer)),
             SessionMeta {
-                session_id: [0u8; 32],
-                pinned_hash: [0u8; 32],
+                internal_identity: TEST_INTERNAL_IDENTITY,
+                handle: TEST_HANDLE,
+                generation: TEST_GENERATION,
+                generation_nonce: TEST_GENERATION_NONCE,
+                connection_nonce: TEST_CONNECTION_NONCE,
+                holder: Arc::new(HolderSigner::Mac(Zeroizing::new(TEST_HOLDER_KEY))),
+                pinned_hash,
                 expires_at_ns: 0,
-                resumption_ticket: None,
-                resumption_expires_at_ns: None,
                 server_query_version: 0,
-                request_timeout: None,
+                request_timeout,
                 rotation_in_progress: None,
                 kdf_upgrade_required: false,
                 dictionaries: Vec::new(),
+                server_identity_version,
+                origin,
             },
             hooks,
+        )
+    }
+
+    /// Like [`Self::for_test_with_timeout`] with an explicit pinned server
+    /// identity hash, identity version and origin.
+    pub(crate) fn for_test_with_pin<R, W>(
+        reader: R,
+        writer: W,
+        hooks: LifecycleHooks,
+        pinned_hash: [u8; 32],
+        server_identity_version: u64,
+        origin: Option<String>,
+    ) -> Self
+    where
+        R: tokio::io::AsyncRead + Unpin + Send + 'static,
+        W: tokio::io::AsyncWrite + Send + Unpin + 'static,
+    {
+        Self::for_test_parts(
+            reader,
+            writer,
+            hooks,
+            None,
+            pinned_hash,
+            server_identity_version,
+            origin,
+        )
+    }
+
+    /// Assemble a client over injected pipes from a `SessionMeta` returned
+    /// by `reconnect_exchange`.
+    pub(crate) fn assemble_for_test<R, W>(reader: R, writer: W, meta: SessionMeta) -> Self
+    where
+        R: tokio::io::AsyncRead + Unpin + Send + 'static,
+        W: tokio::io::AsyncWrite + Send + Unpin + 'static,
+    {
+        Self::assemble(
+            reader,
+            WriteSink::Test(Box::new(writer)),
+            meta,
+            LifecycleHooks::default(),
         )
     }
 

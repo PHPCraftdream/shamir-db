@@ -51,8 +51,9 @@ pub use client::subscription;
 pub use client::subscription::SubscriptionHandle;
 pub use client::WssTrust;
 pub use client::{
-    bound_until, resolve_host, BrowserResumeOptions, BrowserWsOptions, Client, ConnectLocalOptions,
-    ConnectOptions, ResumeLocalOptions, ResumeOptions, SecureResumeOptions,
+    bound_until, resolve_host, BrowserWsOptions, Client, ConnectLocalOptions, ConnectOptions,
+    CredentialKey, KeyConnectOptions, KeyEnrollmentChallenge, KeyLocalOptions,
+    ReconnectLocalOptions, ReconnectOptions,
 };
 pub mod visibility;
 pub use error::{ClientError, CloseCause};
@@ -94,7 +95,9 @@ pub use shamir_query_types::read::receipts::{
     StartBackupReceipt, StatusBackupReceipt, SubscriptionCatalogueRow, UserDirectoryEntry,
     ValidatorBindingRow, ValidatorDirectoryEntry,
 };
-pub use shamir_query_types::wire::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
+pub use shamir_query_types::wire::{
+    AuthKeyAlgorithm, AuthKeyView, DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION,
+};
 pub use shamir_query_types::write::DVal;
 pub use shamir_types::types::value::QueryValue;
 

@@ -18,7 +18,7 @@ impl Client {
     /// stable 16-byte `user_id`.
     ///
     /// The HMAC confirmation tag required by the server (task #604) is
-    /// computed automatically from `self.session_id` — callers don't need
+    /// computed automatically from `self.internal_identity` — callers don't need
     /// to know about the HMAC plumbing.
     pub async fn create_scram_user(
         &self,
@@ -33,7 +33,8 @@ impl Client {
             hmac: None,
         };
         let tag = {
-            let key = shamir_connect::common::crypto::derive_session_hmac_key(&self.session_id);
+            let key =
+                shamir_connect::common::crypto::derive_session_hmac_key(&self.internal_identity);
             let canonical =
                 shamir_query_types::hmac::canonical_db_request(&req).map_err(|error| {
                     ClientError::Protocol(format!("canonical request failed: {error:?}"))
@@ -69,7 +70,7 @@ impl Client {
     ///
     /// Requires the current session to belong to a superuser (server enforces,
     /// checked before the HMAC gate). The confirmation tag is computed from
-    /// `self.session_id` — callers don't need to know about the HMAC plumbing.
+    /// `self.internal_identity` — callers don't need to know about the HMAC plumbing.
     pub async fn set_replicator(&self, user: &str, on: bool) -> Result<(), ClientError> {
         let mut req = DbRequest::SetReplicator {
             user: user.to_string(),
@@ -77,7 +78,8 @@ impl Client {
             hmac: None,
         };
         let tag = {
-            let key = shamir_connect::common::crypto::derive_session_hmac_key(&self.session_id);
+            let key =
+                shamir_connect::common::crypto::derive_session_hmac_key(&self.internal_identity);
             let canonical =
                 shamir_query_types::hmac::canonical_db_request(&req).map_err(|error| {
                     ClientError::Protocol(format!("canonical request failed: {error:?}"))
@@ -190,5 +192,113 @@ fn backup_receipt_kind(receipt: &BackupReceiptDto) -> &'static str {
         BackupReceiptDto::Start(_) => "Start (op-kind 0)",
         BackupReceiptDto::Status(_) => "Status (op-kind 1)",
         BackupReceiptDto::Cancel(_) => "Cancel (op-kind 2)",
+    }
+}
+
+/// Enrollment challenge returned by [`Client::begin_auth_key_enrollment`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyEnrollmentChallenge {
+    /// Identifier of the pending enrollment challenge.
+    pub challenge_id: String,
+    /// Challenge bytes to sign with the new key.
+    pub nonce: Vec<u8>,
+    /// Expiry timestamp in Unix nanoseconds.
+    pub expires_at_ns: u64,
+}
+
+impl Client {
+    /// List the authentication keys administerable by this session (reply to
+    /// `ListAuthKeys`, id 28). Pass `for_user` to scope a superuser-class
+    /// session's listing to one target username.
+    pub async fn list_auth_keys(
+        &self,
+        for_user: Option<&str>,
+    ) -> Result<Vec<shamir_query_types::wire::AuthKeyView>, ClientError> {
+        let mut builder = shamir_query_builder::wire::admin::auth_key::list_auth_keys();
+        if let Some(user) = for_user {
+            builder = builder.for_user(user);
+        }
+        match self.roundtrip(&builder.build()).await? {
+            DbResponse::AuthKeysListed { keys } => Ok(keys),
+            other => Err(ClientError::Protocol(format!(
+                "expected AuthKeysListed, got {other:?}"
+            ))),
+        }
+    }
+
+    /// Begin enrolling a new authentication key: the server replies with a
+    /// challenge the caller must sign with `credential`'s private key and
+    /// submit via [`Client::add_auth_key`].
+    pub async fn begin_auth_key_enrollment(
+        &self,
+        for_user: Option<&str>,
+        credential: &crate::client::handshake::CredentialKey,
+        label: &str,
+    ) -> Result<KeyEnrollmentChallenge, ClientError> {
+        let mut builder = shamir_query_builder::wire::admin::auth_key::begin_auth_key_enrollment(
+            shamir_query_types::wire::AuthKeyAlgorithm::Ed25519,
+            credential.public_key().as_bytes().to_vec(),
+            label,
+        );
+        if let Some(user) = for_user {
+            builder = builder.for_user(user);
+        }
+        match self.roundtrip(&builder.build()).await? {
+            DbResponse::AuthKeyEnrollmentChallenge {
+                challenge_id,
+                nonce,
+                expires_at_ns,
+            } => Ok(KeyEnrollmentChallenge {
+                challenge_id,
+                nonce,
+                expires_at_ns,
+            }),
+            other => Err(ClientError::Protocol(format!(
+                "expected AuthKeyEnrollmentChallenge, got {other:?}"
+            ))),
+        }
+    }
+
+    /// Complete an enrollment started by [`Client::begin_auth_key_enrollment`]
+    /// by submitting the challenge signature.
+    pub async fn add_auth_key(
+        &self,
+        for_user: Option<&str>,
+        challenge_id: &str,
+        credential: &crate::client::handshake::CredentialKey,
+        signature: Vec<u8>,
+    ) -> Result<shamir_query_types::wire::AuthKeyView, ClientError> {
+        let mut builder = shamir_query_builder::wire::admin::auth_key::add_auth_key(
+            challenge_id,
+            credential.public_key().as_bytes().to_vec(),
+            signature,
+        );
+        if let Some(user) = for_user {
+            builder = builder.for_user(user);
+        }
+        match self.roundtrip(&builder.build()).await? {
+            DbResponse::AuthKeyAdded { key } => Ok(key),
+            other => Err(ClientError::Protocol(format!(
+                "expected AuthKeyAdded, got {other:?}"
+            ))),
+        }
+    }
+
+    /// Revoke an authentication key by its identifier.
+    pub async fn revoke_auth_key(
+        &self,
+        for_user: Option<&str>,
+        kid: &str,
+    ) -> Result<String, ClientError> {
+        let mut builder = shamir_query_builder::wire::admin::auth_key::revoke_auth_key(kid);
+        if let Some(user) = for_user {
+            builder = builder.for_user(user);
+        }
+        match self.roundtrip(&builder.build()).await? {
+            DbResponse::AuthKeyRevoked { kid } => Ok(kid),
+            other => Err(ClientError::Protocol(format!(
+                "expected AuthKeyRevoked, got {other:?}"
+            ))),
+        }
     }
 }

@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use futures::StreamExt;
 use shamir_collections::{new_map, TMap};
-use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope};
+use shamir_connect::common::envelope::ResponseEnvelope;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::dict::{DictError, FieldResolver};
 use shamir_query_builder::query::Query;
@@ -27,6 +27,7 @@ use shamir_types::types::value::Value;
 use tokio::io::{duplex, split};
 
 use crate::client::LifecycleHooks;
+use crate::client::TestRequestFrame;
 use crate::error::ClientError;
 use crate::Client;
 
@@ -135,7 +136,7 @@ async fn unknown_id_triggers_exactly_one_refresh_and_succeeds() {
     let server_dumps = Arc::clone(&dumps);
     let server = tokio::spawn(async move {
         while let Ok(frame) = read_frame(&mut c2s_server, MAX_FRAME_SIZE_DEFAULT).await {
-            let env = RequestEnvelope::from_msgpack(&frame).expect("request envelope");
+            let env = TestRequestFrame::from_msgpack(&frame).expect("request envelope");
             let req: DbRequest = wire_decode(&env.req).expect("decode request");
             let DbRequest::Execute { batch, .. } = req else {
                 panic!("expected Execute request");
@@ -184,7 +185,7 @@ async fn still_unknown_id_after_refresh_is_refused_naming_the_id() {
     let server_dumps = Arc::clone(&dumps);
     let server = tokio::spawn(async move {
         while let Ok(frame) = read_frame(&mut c2s_server, MAX_FRAME_SIZE_DEFAULT).await {
-            let env = RequestEnvelope::from_msgpack(&frame).expect("request envelope");
+            let env = TestRequestFrame::from_msgpack(&frame).expect("request envelope");
             let req: DbRequest = wire_decode(&env.req).expect("decode request");
             let DbRequest::Execute { batch, .. } = req else {
                 panic!("expected Execute request");
@@ -232,7 +233,7 @@ async fn cursor_pages_deintern_through_the_repo_dictionary() {
     let server_dumps = Arc::clone(&dumps);
     let server = tokio::spawn(async move {
         while let Ok(frame) = read_frame(&mut c2s_server, MAX_FRAME_SIZE_DEFAULT).await {
-            let env = RequestEnvelope::from_msgpack(&frame).expect("request envelope");
+            let env = TestRequestFrame::from_msgpack(&frame).expect("request envelope");
             let req: DbRequest = wire_decode(&env.req).expect("decode request");
             let response = match req {
                 DbRequest::CreateCursor { .. } => DbResponse::CursorPage {
@@ -298,7 +299,7 @@ async fn cursor_page_after_dictionary_growth_refreshes_once() {
     let server_dumps = Arc::clone(&dumps);
     let server = tokio::spawn(async move {
         while let Ok(frame) = read_frame(&mut c2s_server, MAX_FRAME_SIZE_DEFAULT).await {
-            let env = RequestEnvelope::from_msgpack(&frame).expect("request envelope");
+            let env = TestRequestFrame::from_msgpack(&frame).expect("request envelope");
             let req: DbRequest = wire_decode(&env.req).expect("decode request");
             let response = match req {
                 DbRequest::CreateCursor { .. } => DbResponse::CursorPage {

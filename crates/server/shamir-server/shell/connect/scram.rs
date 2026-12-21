@@ -25,11 +25,15 @@
 //! fallback, no unbounded wait: `accept_new_host` is always `false` and the
 //! trusted pin is always `Some`.
 
+use std::io::Read;
 use std::time::Duration;
 
 use zeroize::Zeroizing;
 
-use shamir_client::{Client, ClientError, ConnectLocalOptions, ConnectOptions};
+use shamir_client::{
+    Client, ClientError, ConnectLocalOptions, ConnectOptions, CredentialKey, KeyConnectOptions,
+    KeyLocalOptions,
+};
 use shamir_connect::Error as ConnectError;
 use shamir_transport_ipc::validate_endpoint;
 use shamir_transport_tcp::framing::FrameError;
@@ -37,6 +41,7 @@ use tokio_tungstenite::tungstenite::Error as WsError;
 
 use super::profile::{Profile, Transport as ProfileTransport};
 use crate::shell::output::ShellError;
+use crate::shell::terminal::secret::Terminal;
 
 /// Outer per-command deadline: 60 s per command including send and wait,
 /// configured as the SDK `request_timeout` AND applied by the runner around
@@ -77,6 +82,9 @@ pub(in crate::shell) struct Connection {
     /// IPC only: raw platform endpoint, already `validate_endpoint`-checked.
     endpoint: String,
     username: String,
+    /// Canonical authority bound into the challenge transcript: `host:port`
+    /// for TLS/WSS, the platform endpoint for IPC.
+    authority: String,
     /// Verified `SHA256(server_pub_key)` pin from the profile; `prepare`
     /// refuses with [`ShellError::MissingPin`] when absent.
     pin: [u8; 32],
@@ -111,6 +119,7 @@ impl Connection {
                     Some(sni) if !sni.trim().is_empty() => sni.trim().to_string(),
                     _ => host.clone(),
                 };
+                let authority = format!("{host}:{port}");
                 Ok(Connection {
                     transport,
                     host,
@@ -118,6 +127,7 @@ impl Connection {
                     sni,
                     endpoint: String::new(),
                     username,
+                    authority,
                     pin,
                 })
             }
@@ -129,15 +139,16 @@ impl Connection {
                 }
                 // The existing platform endpoint validator runs before any
                 // dial; its diagnostics are local, never peer text.
-                validate_endpoint(profile.address.trim())
-                    .map_err(|_| ShellError::InvalidProfile)?;
+                let endpoint = profile.address.trim().to_string();
+                validate_endpoint(&endpoint).map_err(|_| ShellError::InvalidProfile)?;
                 Ok(Connection {
                     transport,
                     host: String::new(),
                     port: 0,
                     sni: String::new(),
-                    endpoint: profile.address.trim().to_string(),
+                    endpoint: endpoint.clone(),
                     username,
+                    authority: endpoint,
                     pin,
                 })
             }
@@ -236,6 +247,128 @@ pub(in crate::shell) fn prepare(profile: &Profile) -> Result<Connection, ShellEr
     Connection::prepare(profile)
 }
 
+/// Validated key-login target built from a profile before any secret read
+/// or dial. Carries the key id only; the credential enters separately in
+/// [`KeyConnection::connect_key`].
+#[derive(Debug, Clone)]
+pub(in crate::shell) struct KeyConnection {
+    inner: Connection,
+    kid: String,
+}
+
+pub(in crate::shell) fn prepare_key(profile: &Profile) -> Result<KeyConnection, ShellError> {
+    let inner = Connection::prepare(profile)?;
+    let kid = profile.kid.clone().ok_or(ShellError::InvalidProfile)?;
+    Ok(KeyConnection { inner, kid })
+}
+
+impl KeyConnection {
+    /// Dial and run the fresh key-login handshake. Same absolute deadline
+    /// discipline as [`Connection::connect`]: 10 s dial, 30 s whole auth,
+    /// one resolved address, no fallback, no retry.
+    pub(in crate::shell) async fn connect_key(
+        self,
+        credential: CredentialKey,
+    ) -> Result<Client, ClientError> {
+        match self.inner.transport {
+            Transport::TlsTcp | Transport::NativeWss => self.connect_key_network(credential).await,
+            Transport::Ipc => self.connect_key_ipc(credential).await,
+        }
+    }
+
+    /// TLS TCP / native WSS key login; mirrors `Connection::connect_network`.
+    async fn connect_key_network(self, credential: CredentialKey) -> Result<Client, ClientError> {
+        let native_wss = self.inner.transport == Transport::NativeWss;
+        let start = tokio::time::Instant::now();
+        let dial_deadline = start + DIAL_TIMEOUT;
+        let auth_deadline = start + CONNECT_TOTAL;
+        let lookup = tokio::net::lookup_host((self.inner.host.as_str(), self.inner.port));
+        let addr = tokio::time::timeout_at(dial_deadline, lookup)
+            .await
+            .map_err(|_| ClientError::ConnectTimeout(DIAL_TIMEOUT))?
+            .map_err(ClientError::from)?
+            .next()
+            .ok_or_else(|| {
+                ClientError::Io(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "host resolved to no addresses",
+                ))
+            })?;
+        let opts = KeyConnectOptions {
+            addr,
+            server_name: self.inner.sni,
+            username: self.inner.username,
+            kid: self.kid,
+            credential,
+            trusted_pin: self.inner.pin,
+            canonical_authority: self.inner.authority,
+            origin: None,
+            connect_timeout: Some(
+                dial_deadline.saturating_duration_since(tokio::time::Instant::now()),
+            ),
+            handshake_timeout: Some(CONNECT_TOTAL),
+            request_timeout: Some(REQUEST_TIMEOUT),
+        };
+        tokio::time::timeout_at(auth_deadline, async {
+            if native_wss {
+                Client::connect_key_ws(opts).await
+            } else {
+                Client::connect_key(opts).await
+            }
+        })
+        .await
+        .map_err(|_| ClientError::HandshakeTimeout(CONNECT_TOTAL, "key_login".into()))?
+    }
+
+    /// IPC key login; mirrors `Connection::connect_ipc`.
+    async fn connect_key_ipc(self, credential: CredentialKey) -> Result<Client, ClientError> {
+        let auth_deadline = tokio::time::Instant::now() + CONNECT_TOTAL;
+        let opts = KeyLocalOptions {
+            addr: self.inner.endpoint,
+            username: self.inner.username,
+            kid: self.kid,
+            credential,
+            trusted_pin: self.inner.pin,
+            canonical_authority: self.inner.authority,
+            origin: None,
+            connect_timeout: Some(DIAL_TIMEOUT),
+            request_timeout: Some(REQUEST_TIMEOUT),
+        };
+        tokio::time::timeout_at(auth_deadline, Client::connect_key_local(opts))
+            .await
+            .map_err(|_| ClientError::HandshakeTimeout(CONNECT_TOTAL, "key_login".into()))?
+    }
+}
+
+/// Hard cap for a hex credential file; a longer file is refused, never
+/// truncated.
+const MAX_KEY_FILE_BYTES: usize = 4096;
+
+pub(in crate::shell) fn read_credential_file(path: &str) -> Result<CredentialKey, ShellError> {
+    let file = std::fs::File::open(path).map_err(|_| ShellError::InvalidSecret)?;
+    let mut bytes = Zeroizing::new(Vec::with_capacity(MAX_KEY_FILE_BYTES + 1));
+    file.take((MAX_KEY_FILE_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| ShellError::InvalidSecret)?;
+    if bytes.is_empty() || bytes.len() > MAX_KEY_FILE_BYTES {
+        return Err(ShellError::InvalidCredential);
+    }
+    parse_credential(&bytes)
+}
+
+pub(in crate::shell) fn read_credential_prompt(
+    terminal: &dyn Terminal,
+    stderr: &mut dyn std::io::Write,
+) -> Result<CredentialKey, ShellError> {
+    let bytes = crate::shell::terminal::secret::read_key_prompt_with_writer(terminal, stderr)?;
+    parse_credential(&bytes)
+}
+
+fn parse_credential(bytes: &[u8]) -> Result<CredentialKey, ShellError> {
+    let text = std::str::from_utf8(bytes).map_err(|_| ShellError::InvalidCredential)?;
+    CredentialKey::from_hex(text).map_err(|_| ShellError::InvalidCredential)
+}
+
 /// Map a completed-request or handshake [`ClientError`] onto the bounded
 /// typed [`ShellError`] set for `ping` and the catalogue commands (and for
 /// connect outcomes). Only stable, allowlisted server codes are recognised —
@@ -252,9 +385,15 @@ pub(in crate::shell) fn request_error(error: ClientError) -> ShellError {
         // IS the credentials outcome — Authentication, not a transport
         // outage. Any other transport phase stays a connection failure.
         ClientError::Transport {
-            context: "read auth_ok",
+            context: "read auth_ok" | "read key login challenge" | "read key login grant",
             source: FrameError::PeerEof | FrameError::PeerClose,
         } => ShellError::Authentication,
+        // Session-level invalidation after a successful connect (typed
+        // server code): the authenticated session is gone; re-login.
+        ClientError::PrimaryLoginRequired => ShellError::PrimaryLoginRequired,
+        // Malformed private key material (64 ASCII hex digits expected);
+        // the detail string is dropped, never reproduced.
+        ClientError::InvalidCredential(_) => ShellError::InvalidCredential,
         // Identity rotation pending: hard shell-policy refusal (§3.2/§6).
         ClientError::IdentityRotationPending { .. } => ShellError::PinMismatch,
         // Native WSS upgrade rejected BEFORE SCRAM: dial_ws.rs wraps the

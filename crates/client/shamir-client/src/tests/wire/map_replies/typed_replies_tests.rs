@@ -6,7 +6,7 @@
 use std::future::Future;
 use std::time::Duration;
 
-use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope};
+use shamir_connect::common::envelope::ResponseEnvelope;
 use shamir_query_types::admin::{BufferConfigDto, BufferConfigPatch, ListOp, ResourceRef};
 use shamir_query_types::batch::{BatchOp, BatchResponse};
 use shamir_query_types::read::receipts::{
@@ -29,6 +29,7 @@ use shamir_query_types::write::DVal;
 use shamir_transport_tcp::framing::{read_frame, write_frame, MAX_FRAME_SIZE_DEFAULT};
 
 use crate::client::LifecycleHooks;
+use crate::client::TestRequestFrame;
 use crate::{Client, ClientError};
 
 async fn await_bounded<F: Future>(future: F) -> F::Output {
@@ -48,7 +49,7 @@ async fn read_execute(reader: &mut tokio::io::DuplexStream) -> (Option<u32>, OpS
     let frame = read_frame(reader, MAX_FRAME_SIZE_DEFAULT)
         .await
         .expect("request frame");
-    let env = RequestEnvelope::from_msgpack(&frame).expect("request envelope");
+    let env = TestRequestFrame::from_msgpack(&frame).expect("request envelope");
     let request: DbRequest = wire_decode(&env.req).expect("numeric DbRequest");
     let DbRequest::Execute { batch, .. } = request else {
         panic!("expected DbRequest::Execute");

@@ -3,11 +3,12 @@
 
 use shamir_client::ClientError;
 use shamir_connect::Error as ConnectError;
+use shamir_transport_tcp::framing::FrameError;
 use tokio_tungstenite::tungstenite::http::Response;
 use tokio_tungstenite::tungstenite::Error as WsError;
 
 use super::{request_error, server_code};
-use crate::shell::output::ShellError;
+use crate::shell::output::{ObsoleteProfileField, ShellError};
 
 /// Native WSS upgrade rejected before SCRAM (404 from a listener on
 /// another path): connection failure, not authentication — the exact wrap
@@ -216,4 +217,54 @@ fn backup_io_error_maps_to_the_typed_io_refusal() {
         mapped.message(),
         "the online copy failed on an I/O error on the server node; its own message text is never reproduced"
     );
+}
+
+/// The two new key-login typed outcomes keep their own shell error, stable
+/// code and exit class (session-invalidation is exit 3, a bad private key
+/// is a local input refusal, exit 6).
+#[test]
+fn primary_login_required_and_invalid_credential_are_typed() {
+    let mapped = request_error(ClientError::PrimaryLoginRequired);
+    assert_eq!(mapped, ShellError::PrimaryLoginRequired);
+    assert_eq!(mapped.code(), "primary_login_required");
+    assert_eq!(mapped.exit(), 3);
+    let mapped = request_error(ClientError::InvalidCredential("expected 64 hex digits"));
+    assert_eq!(mapped, ShellError::InvalidCredential);
+    assert_eq!(mapped.code(), "invalid_credential");
+    assert_eq!(mapped.exit(), 6);
+    // The SDK detail string is dropped, never reproduced.
+    assert!(!mapped.message().contains("64 hex digits"));
+}
+
+/// A key-login rejection (bad key, unknown kid, refused policy) makes the
+/// server close without a frame: the client's typed peer EOF/close at the
+/// key-login read phases maps to Authentication, exactly like `read auth_ok`.
+#[test]
+fn key_login_peer_eof_is_authentication() {
+    let challenge = request_error(ClientError::Transport {
+        context: "read key login challenge",
+        source: FrameError::PeerClose,
+    });
+    assert_eq!(challenge, ShellError::Authentication);
+    let grant = request_error(ClientError::Transport {
+        context: "read key login grant",
+        source: FrameError::PeerEof,
+    });
+    assert_eq!(grant, ShellError::Authentication);
+    assert_eq!(challenge.code(), "authentication_failed");
+}
+
+/// The obsolete-profile-field refusal carries only the fixed field enum:
+/// stable code, exit 6, and a message naming the field — never any value.
+#[test]
+fn obsolete_profile_field_refusal_names_field_without_values() {
+    for (field, name) in [
+        (ObsoleteProfileField::CaPath, "ca_path"),
+        (ObsoleteProfileField::Password, "password"),
+    ] {
+        let err = ShellError::ObsoleteProfileField(field);
+        assert_eq!(err.code(), "obsolete_profile_field");
+        assert_eq!(err.exit(), 6);
+        assert!(err.message().contains(name));
+    }
 }

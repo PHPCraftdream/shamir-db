@@ -21,6 +21,7 @@ pub(super) type Outcome = (&'static str, Option<&'static str>, Result<Json, Shel
 #[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub(super) enum AuthKind {
     Scram,
+    Key,
     Browser,
     Resume,
 }
@@ -28,7 +29,7 @@ pub(super) enum AuthKind {
 impl AuthKind {
     pub(super) fn check(self) -> Result<(), ShellError> {
         match self {
-            Self::Scram => Ok(()),
+            Self::Scram | Self::Key => Ok(()),
             Self::Browser => Err(ShellError::Deferred),
             Self::Resume => Err(ShellError::Resume),
         }
@@ -71,6 +72,10 @@ pub(super) struct ShellArgs {
     /// must always name the source).
     #[arg(long)]
     pub(super) secret_prompt: bool,
+
+    /// Read the private key from PATH for key login (never from an argument).
+    #[arg(long, value_name = "PATH")]
+    pub(super) key_file: Option<String>,
 
     /// Quiet: suppress interactive diagnostics on stderr.
     #[arg(short = 'q', conflicts_with = "verbose")]
@@ -169,6 +174,11 @@ pub(super) enum Command {
     Rights {
         #[command(subcommand)]
         action: RightsCommand,
+    },
+    /// Authentication-key administration (list, enroll, revoke).
+    Key {
+        #[command(subcommand)]
+        action: KeyCli,
     },
     /// Operator activity view and cooperative cancellation (activity §4.5).
     Activity {
@@ -369,6 +379,35 @@ pub(super) enum RightsCommand {
     Show { path: String },
 }
 
+/// `key` grammar: authentication-key administration.
+#[derive(clap::Subcommand)]
+pub(super) enum KeyCli {
+    /// List the account's authentication keys.
+    List {
+        #[arg(long, value_name = "USER")]
+        user: Option<String>,
+    },
+    /// Enroll a new authentication key (fingerprint confirmed before commit).
+    Enroll {
+        #[arg(long, value_name = "USER")]
+        user: Option<String>,
+        #[arg(long, value_name = "LABEL", default_value = "")]
+        label: String,
+        #[arg(long, value_name = "PATH")]
+        key_file: Option<String>,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Revoke one authentication key by its key id.
+    Revoke {
+        kid: String,
+        #[arg(long, value_name = "USER")]
+        user: Option<String>,
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
 #[derive(clap::Subcommand)]
 pub(super) enum ProfileCommand {
     /// List the profile names in the profile directory.
@@ -464,6 +503,11 @@ pub(super) fn command_id(command: &Command) -> &'static str {
         Command::Rights {
             action: RightsCommand::Show { .. },
         } => "rights show",
+        Command::Key { action } => match action {
+            KeyCli::List { .. } => "key list",
+            KeyCli::Enroll { .. } => "key enroll",
+            KeyCli::Revoke { .. } => "key revoke",
+        },
         Command::Activity { action } => match action {
             ActivityCli::Sessions { .. } => "activity sessions",
             ActivityCli::Requests { .. } => "activity requests",

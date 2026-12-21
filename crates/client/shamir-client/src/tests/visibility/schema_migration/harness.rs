@@ -11,7 +11,7 @@
 use std::future::Future;
 use std::time::Duration;
 
-use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope};
+use shamir_connect::common::envelope::ResponseEnvelope;
 use shamir_query_builder::ddl;
 use shamir_query_builder::wire::schema_migration::SchemaMigration;
 use shamir_query_types::admin::types::schema_migration::{
@@ -31,6 +31,7 @@ use shamir_types::types::record_id::RecordId;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::client::LifecycleHooks;
+use crate::client::TestRequestFrame;
 use crate::schema_migration::ApplicationMigrationSet;
 use crate::Client;
 
@@ -55,7 +56,7 @@ pub(crate) async fn bound<F: Future>(fut: F) -> F::Output {
         .expect("bounded await must resolve, not hang")
 }
 
-/// Read exactly one framed [`RequestEnvelope`] and decode the typed
+/// Read exactly one framed [`TestRequestFrame`] and decode the typed
 /// [`DbRequest`]. `None` means the peer hit EOF (deterministic
 /// response-drop / no-replay probe), never a poll.
 pub(crate) async fn read_request<R: AsyncReadExt + Unpin>(
@@ -70,7 +71,7 @@ pub(crate) async fn read_request<R: AsyncReadExt + Unpin>(
         .read_exact(&mut frame)
         .await
         .expect("request frame body");
-    let envelope = RequestEnvelope::from_msgpack(&frame).expect("request envelope");
+    let envelope = TestRequestFrame::from_msgpack(&frame).expect("request envelope");
     let request = decode_db_request(&envelope.req)
         .map(|decoded| decoded.request)
         .expect("typed DbRequest");

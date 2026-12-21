@@ -1,10 +1,8 @@
 //! WebSocket and plain-TCP entry points: [`Client::connect_ws`],
-//! [`Client::resume_ws`] / [`Client::resume_ws_secure`],
-//! [`Client::connect_ws_browser`] / [`Client::resume_ws_browser`] and
-//! [`Client::connect_plain`] / [`Client::resume_plain`] and
-//! [`Client::resume_local`]. Same three steps as
-//! the TCP twins in `entry.rs` — dial, `run_scram` / `resume_wire_exchange`,
-//! `assemble`.
+//! [`Client::connect_plain`], [`Client::connect_ws_browser`],
+//! [`Client::connect_key_ws`] and [`Client::reconnect_ws`]. Same three steps
+//! as the TCP twins in `entry.rs` — dial, `run_scram` / key login /
+//! reconnect exchange, `assemble`.
 
 use std::future::Future;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -13,23 +11,18 @@ use std::time::Duration;
 
 use rustls::crypto::aws_lc_rs::default_provider;
 use tokio::io::AsyncRead;
-use zeroize::Zeroizing;
 
-use shamir_connect::common::types::{BindingMode, ProtocolVersion};
+use shamir_connect::common::types::ProtocolVersion;
 use shamir_connect::common::username::NormalizedUsername;
 
-use crate::client::handshake::{
-    resume_wire_exchange, resume_wire_exchange_unbound, run_scram, ScramRequest,
-};
-use crate::client::session::client::{Client, SessionMeta};
-use crate::client::session::entry::resume_security::ProtectedResumeBuffer;
-use crate::client::session::entry::{phase_name, session_meta, PHASE_TCP};
+use crate::client::handshake::{run_scram, ScramRequest};
+use crate::client::session::client::Client;
+use crate::client::session::entry::{phase_name, session_meta, KeyLoginInputs, PHASE_TCP};
 use crate::client::session::options::{
-    BrowserResumeOptions, BrowserWsOptions, ConnectOptions, ResumeLocalOptions, ResumeOptions,
-    SecureResumeOptions,
+    BrowserWsOptions, ConnectOptions, KeyConnectOptions, ReconnectOptions,
 };
 use crate::client::transport::{
-    dial_ipc, dial_tcp_plain, dial_ws_browser, dial_ws_native, Dialed, LifecycleHooks,
+    dial_tcp_plain, dial_ws_browser, dial_ws_native, Dialed, LifecycleHooks,
 };
 use crate::error::ClientError;
 
@@ -77,7 +70,7 @@ impl Client {
             Some(phase.as_ref()),
         )
         .await?;
-        Self::scram_and_assemble(dialed, opts, username, phase.as_ref()).await
+        Self::scram_and_assemble(dialed, opts, username, phase.as_ref(), None).await
     }
 
     /// Open a session over plain TCP (`kind: tcp`, `profile: plain`, binding
@@ -102,7 +95,7 @@ impl Client {
         phase: Arc<AtomicU8>,
     ) -> Result<Self, ClientError> {
         let dialed = dial_tcp_plain(opts.addr, opts.connect_timeout).await?;
-        Self::scram_and_assemble(dialed, opts, username, phase.as_ref()).await
+        Self::scram_and_assemble(dialed, opts, username, phase.as_ref(), None).await
     }
 
     async fn scram_and_assemble<R>(
@@ -110,6 +103,7 @@ impl Client {
         opts: ConnectOptions,
         username: NormalizedUsername,
         phase: &AtomicU8,
+        origin: Option<&str>,
     ) -> Result<Self, ClientError>
     where
         R: AsyncRead + Unpin + Send + 'static,
@@ -124,6 +118,7 @@ impl Client {
                 protocol_version: ProtocolVersion(2),
                 accept_new_host: opts.accept_new_host,
                 password: &opts.password,
+                origin,
                 phase: Some(phase),
             },
         )
@@ -132,52 +127,80 @@ impl Client {
         Ok(Self::assemble(
             dialed.read,
             dialed.write,
-            session_meta(outcome, opts.request_timeout),
+            session_meta(outcome, opts.request_timeout, origin.map(str::to_owned)),
             LifecycleHooks::default(),
         ))
     }
 
-    /// [`Client::resume`] over the native WebSocket listener: the ticket moves
-    /// freely between TCP and WebSocket because the TLS exporter label and
-    /// value are identical on both.
-    pub async fn resume_ws(opts: ResumeOptions) -> Result<Self, ClientError> {
-        Self::resume_ws_secure(opts.into()).await
-    }
-
-    /// [`Client::resume_secure`] over the native WebSocket listener.
-    pub async fn resume_ws_secure(opts: SecureResumeOptions) -> Result<Self, ClientError> {
-        let ticket = ProtectedResumeBuffer(opts.ticket);
+    /// Run the full TCP→TLS→WebSocket upgrade→key-login handshake against a
+    /// native WebSocket listener. Same transport and trust model as
+    /// [`Client::connect_ws`]; the credential is an enrolled signing key
+    /// instead of a password.
+    pub async fn connect_key_ws(opts: KeyConnectOptions) -> Result<Self, ClientError> {
         let _ = default_provider().install_default();
-        let mut dialed = dial_ws_native(opts.addr, &opts.server_name, None, None).await?;
+        let username = NormalizedUsername::from_raw(&opts.username)
+            .map_err(|e| ClientError::InvalidUsername(e.to_string()))?;
+        let phase = Arc::new(AtomicU8::new(PHASE_TCP));
+        let handshake_timeout = opts.handshake_timeout;
+        let fut = async {
+            let dialed = dial_ws_native(
+                opts.addr,
+                &opts.server_name,
+                opts.connect_timeout,
+                Some(phase.as_ref()),
+            )
+            .await?;
+            Self::key_and_assemble(
+                dialed,
+                KeyLoginInputs {
+                    username,
+                    kid: opts.kid,
+                    credential: opts.credential,
+                    trusted_pin: opts.trusted_pin,
+                    canonical_authority: opts.canonical_authority,
+                    origin: opts.origin,
+                    request_timeout: opts.request_timeout,
+                },
+                Some(phase.as_ref()),
+            )
+            .await
+        };
+        bound_handshake(handshake_timeout, &phase, fut).await
+    }
 
-        let resumed = resume_wire_exchange(
-            &mut dialed.read,
-            &mut dialed.write,
-            ticket,
-            opts.pinned_hash,
-            dialed.binding.exporter,
-        )
-        .await?;
-
-        Ok(Self::assemble(
-            dialed.read,
-            dialed.write,
-            SessionMeta {
-                session_id: resumed.session_id,
-                pinned_hash: opts.pinned_hash,
-                expires_at_ns: resumed.expires_at_ns,
-                resumption_ticket: resumed.resumption_ticket,
-                resumption_expires_at_ns: resumed.resumption_expires_at_ns,
-                server_query_version: resumed.server_query_version,
-                request_timeout: None,
-                rotation_in_progress: None,
-                kdf_upgrade_required: false,
-                // FK1-D §4: a resumed session does NOT redeliver
-                // dictionaries; only a fresh authorization does.
-                dictionaries: Vec::new(),
-            },
-            LifecycleHooks::default(),
-        ))
+    /// Resume a live session family over the native WebSocket listener via
+    /// the reconnect handshake. Any divergence from the live session
+    /// (expiry, restart, changed pin or binding) fails with
+    /// [`ClientError::PrimaryLoginRequired`].
+    pub async fn reconnect_ws(&self, opts: ReconnectOptions) -> Result<Self, ClientError> {
+        let _ = default_provider().install_default();
+        let phase = Arc::new(AtomicU8::new(PHASE_TCP));
+        let handshake_timeout = opts.handshake_timeout;
+        let fut = async {
+            let mut dialed = dial_ws_native(
+                opts.addr,
+                &opts.server_name,
+                opts.connect_timeout,
+                Some(phase.as_ref()),
+            )
+            .await?;
+            let mut meta = self
+                .reconnect_exchange(
+                    &mut dialed.read,
+                    &mut dialed.write,
+                    dialed.binding,
+                    Some(phase.as_ref()),
+                )
+                .await?;
+            meta.request_timeout = opts.request_timeout.or(self.request_timeout);
+            Ok::<Self, ClientError>(Self::assemble(
+                dialed.read,
+                dialed.write,
+                meta,
+                LifecycleHooks::default(),
+            ))
+        };
+        bound_handshake(handshake_timeout, &phase, fut).await
     }
 
     /// Run the full TCP→TLS→WebSocket upgrade→SCRAM handshake against a
@@ -217,136 +240,13 @@ impl Client {
             Some(phase.as_ref()),
         )
         .await?;
-        Self::scram_and_assemble(dialed, inner, username, phase.as_ref()).await
-    }
-
-    /// [`Client::resume`] over the browser-profile WebSocket listener
-    /// (binding mode 0x02). There is no `resume_proof` preamble on this
-    /// binding (the profile has no TLS exporter, so the ticket is the first
-    /// frame — as on the plain and local-IPC paths); the server is
-    /// authenticated by the TLS certificate check against `opts.trust`, and
-    /// the pinned hash is carried onto the resumed session unchanged.
-    pub async fn resume_ws_browser(opts: BrowserResumeOptions) -> Result<Self, ClientError> {
-        let ticket = ProtectedResumeBuffer(Zeroizing::new(opts.inner.ticket));
-        let _ = default_provider().install_default();
-        let mut dialed = dial_ws_browser(
-            opts.inner.addr,
-            &opts.inner.server_name,
-            &opts.origin,
-            &opts.trust,
-            None,
-            None,
+        Self::scram_and_assemble(
+            dialed,
+            inner,
+            username,
+            phase.as_ref(),
+            Some(origin.as_str()),
         )
-        .await?;
-
-        let resumed = resume_wire_exchange_unbound(
-            &mut dialed.read,
-            &mut dialed.write,
-            ticket,
-            BindingMode::TlsNoExport,
-        )
-        .await?;
-
-        Ok(Self::assemble(
-            dialed.read,
-            dialed.write,
-            SessionMeta {
-                session_id: resumed.session_id,
-                pinned_hash: opts.inner.pinned_hash,
-                expires_at_ns: resumed.expires_at_ns,
-                resumption_ticket: resumed.resumption_ticket,
-                resumption_expires_at_ns: resumed.resumption_expires_at_ns,
-                server_query_version: resumed.server_query_version,
-                request_timeout: None,
-                rotation_in_progress: None,
-                kdf_upgrade_required: false,
-                // FK1-D §4: a resumed session does NOT redeliver
-                // dictionaries; only a fresh authorization does.
-                dictionaries: Vec::new(),
-            },
-            LifecycleHooks::default(),
-        ))
-    }
-
-    /// [`Client::resume`] over the plain loopback TCP listener (`kind: tcp`,
-    /// `profile: plain`, binding mode 0x00). Same loopback-only refusal as
-    /// [`Client::connect_plain`], before any socket is opened. There is no
-    /// identity-proof preamble on this binding (as on the local-IPC path):
-    /// the ticket is the first frame, and the pinned hash rides on the
-    /// resumed session.
-    pub async fn resume_plain(opts: ResumeOptions) -> Result<Self, ClientError> {
-        // Take ownership of the ticket first so a refusal below still wipes it.
-        let ticket = ProtectedResumeBuffer(Zeroizing::new(opts.ticket));
-        if !opts.addr.ip().to_canonical().is_loopback() {
-            return Err(ClientError::handshake("plain TCP is loopback-only"));
-        }
-        let mut dialed = dial_tcp_plain(opts.addr, None).await?;
-
-        let resumed = resume_wire_exchange_unbound(
-            &mut dialed.read,
-            &mut dialed.write,
-            ticket,
-            BindingMode::None,
-        )
-        .await?;
-
-        Ok(Self::assemble(
-            dialed.read,
-            dialed.write,
-            SessionMeta {
-                session_id: resumed.session_id,
-                pinned_hash: opts.pinned_hash,
-                expires_at_ns: resumed.expires_at_ns,
-                resumption_ticket: resumed.resumption_ticket,
-                resumption_expires_at_ns: resumed.resumption_expires_at_ns,
-                server_query_version: resumed.server_query_version,
-                request_timeout: None,
-                rotation_in_progress: None,
-                kdf_upgrade_required: false,
-                // FK1-D §4: a resumed session does NOT redeliver
-                // dictionaries; only a fresh authorization does.
-                dictionaries: Vec::new(),
-            },
-            LifecycleHooks::default(),
-        ))
-    }
-
-    /// [`Client::resume`] over the local-IPC transport (Unix domain socket /
-    /// Windows Named Pipe, binding mode 0x00). No identity-proof preamble on
-    /// this binding: the ticket is the first frame, and the pinned hash rides
-    /// on the resumed session. The server refuses a ticket issued under a
-    /// stronger binding (anti-downgrade); a ticket from a local session
-    /// resumes here and on every stronger listener.
-    pub async fn resume_local(opts: ResumeLocalOptions) -> Result<Self, ClientError> {
-        let ticket = ProtectedResumeBuffer(opts.ticket);
-        let mut dialed = dial_ipc(&opts.addr, opts.connect_timeout).await?;
-
-        let resumed = resume_wire_exchange_unbound(
-            &mut dialed.read,
-            &mut dialed.write,
-            ticket,
-            BindingMode::None,
-        )
-        .await?;
-
-        Ok(Self::assemble(
-            dialed.read,
-            dialed.write,
-            SessionMeta {
-                session_id: resumed.session_id,
-                pinned_hash: opts.pinned_hash,
-                expires_at_ns: resumed.expires_at_ns,
-                resumption_ticket: resumed.resumption_ticket,
-                resumption_expires_at_ns: resumed.resumption_expires_at_ns,
-                server_query_version: resumed.server_query_version,
-                request_timeout: None,
-                rotation_in_progress: None,
-                kdf_upgrade_required: false,
-                // FK1-D §4: a resumed session does NOT redeliver
-                // dictionaries; only a fresh authorization does.
-                dictionaries: Vec::new(),
-            },
-            LifecycleHooks::default(),
-        ))
+        .await
     }
 }
