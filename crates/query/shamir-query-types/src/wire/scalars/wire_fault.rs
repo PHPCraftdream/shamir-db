@@ -45,6 +45,10 @@ pub enum WireFaultCode {
     WriteCommittedVisibilityPending = 31,
     ResyncRequired = 32,
     AsOfVisibilityTimeout = 33,
+    CursorExpired = 34,
+    CursorLimitExceeded = 35,
+    CursorPageTooLarge = 36,
+    CursorTemporalNotSupported = 37,
 }
 
 impl WireFaultCode {
@@ -85,6 +89,10 @@ impl WireFaultCode {
             31 => Some(Self::WriteCommittedVisibilityPending),
             32 => Some(Self::ResyncRequired),
             33 => Some(Self::AsOfVisibilityTimeout),
+            34 => Some(Self::CursorExpired),
+            35 => Some(Self::CursorLimitExceeded),
+            36 => Some(Self::CursorPageTooLarge),
+            37 => Some(Self::CursorTemporalNotSupported),
             _ => None,
         }
     }
@@ -126,6 +134,10 @@ impl WireFaultCode {
             Self::WriteCommittedVisibilityPending => "write_committed_visibility_pending",
             Self::ResyncRequired => "resync_required",
             Self::AsOfVisibilityTimeout => "as_of_visibility_timeout",
+            Self::CursorExpired => "cursor_expired",
+            Self::CursorLimitExceeded => "cursor_limit_exceeded",
+            Self::CursorPageTooLarge => "cursor_page_too_large",
+            Self::CursorTemporalNotSupported => "cursor_temporal_not_supported",
         }
     }
 }
@@ -141,7 +153,7 @@ impl<'de> Deserialize<'de> for WireFaultCode {
         impl<'de> Visitor<'de> for V {
             type Value = WireFaultCode;
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("fault code 0..=33")
+                f.write_str("fault code 0..=37")
             }
             fn visit_u64<E: de::Error>(self, n: u64) -> Result<Self::Value, E> {
                 match n {
@@ -179,6 +191,10 @@ impl<'de> Deserialize<'de> for WireFaultCode {
                     31 => Ok(WireFaultCode::WriteCommittedVisibilityPending),
                     32 => Ok(WireFaultCode::ResyncRequired),
                     33 => Ok(WireFaultCode::AsOfVisibilityTimeout),
+                    34 => Ok(WireFaultCode::CursorExpired),
+                    35 => Ok(WireFaultCode::CursorLimitExceeded),
+                    36 => Ok(WireFaultCode::CursorPageTooLarge),
+                    37 => Ok(WireFaultCode::CursorTemporalNotSupported),
                     _ => Err(E::custom("unknown fault code")),
                 }
             }

@@ -328,11 +328,18 @@ fn id_slot_batch_response_is_the_local_ffi_buffer_twin() {
             .any(|window| window == granted_twin),
         "local buffer carries the numeric grant bytes"
     );
+    // Exact numeric unsubscribe-grant bytes inside the buffer: the value
+    // wrapper {10: {0:true, 1:sub_id}} with sub_id = u64::MAX in its
+    // SHORTEST MessagePack form (uint64 marker 0xcf + eight 0xff bytes).
+    let unsubscribe_twin = [
+        0x0a, 0x82, 0x00, 0xc3, 0x01, 0xcf, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    ];
     assert!(
-        !input
-            .windows(9)
-            .any(|window| window[0] == 0xcf && window[1..].iter().all(|&byte| byte == 0xff)),
-        "max sub id must stay the shortest unsigned form, not a padded uint64 marker"
+        input
+            .windows(unsubscribe_twin.len())
+            .any(|window| window == unsubscribe_twin),
+        "local buffer carries the exact numeric unsubscribe-grant bytes with \
+         the max id in its shortest unsigned form"
     );
     assert!(
         !input
