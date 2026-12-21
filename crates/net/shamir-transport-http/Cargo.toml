@@ -1,0 +1,28 @@
+[package]
+name = "shamir-transport-http"
+version = "0.1.0-alpha.1"
+publish = false
+edition = "2021"
+description = "ShamirDB session-authenticated HTTPS REST transport — ping and stateless request."
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/PHPCraftdream/shamir-db"
+
+[dependencies]
+shamir-connect = { path = "../shamir-connect", default-features = false, features = ["server"] }
+
+tokio = { version = "1", features = ["net", "io-util", "time", "rt", "sync", "macros"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+tokio-rustls = "0.26"
+rustls = "0.23"
+
+thiserror = "2.0"
+
+[dev-dependencies]
+shamir-transport-tcp = { path = "../shamir-transport-tcp" }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "test-util"] }
+
+[lints]
+workspace = true
+
+[lib]
+doctest = false
