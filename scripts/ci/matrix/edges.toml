@@ -36,6 +36,16 @@ flags = ["ts"]
 reason = "the TypeScript numeric-dial test pins its BatchOp discriminator table against the Rust op_kind list; an op_kind-only change must run ts-unit"
 
 [[edge]]
+paths = [
+  "crates/query/shamir-query-types/src/wire/scalars/wire_fault.rs",
+  "crates/client/shamir-client-node/js/wrapper.js",
+]
+crates = []
+propagate = "tests"
+flags = ["ts"]
+reason = "the TypeScript fault-code test pins the shared WireFaultCode table against the Rust enum source and the Node wrapper's table; a change to either file must run ts-unit"
+
+[[edge]]
 paths = ["crates/query/shamir-query-builder/tests/fixtures/wire_ops_matrix.json"]
 crates = []
 propagate = "tests"
