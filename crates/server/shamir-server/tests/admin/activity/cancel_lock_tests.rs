@@ -1,6 +1,7 @@
 //! End-to-end lock wakes, rollback, and permissions for CancelRequest,
 //! plus the R4b step 3 registry cancels (CancelTx / CancelCursorAdmin).
 
+use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
@@ -9,6 +10,7 @@ use shamir_connect::server::session::Session;
 use shamir_db::access::{principal64, Actor};
 use shamir_db::storage::types::RecordKey;
 use shamir_query_builder::batch::{Batch, Isolation};
+use shamir_query_builder::dict::FieldResolver;
 use shamir_query_builder::{doc, filter, val, write, Query};
 use shamir_query_types::admin::activity::{
     ActivityRequestState, ActivityRow, ActivityTxState, CancelOutcome,
@@ -41,8 +43,10 @@ fn tx_begin_pessimistic_req() -> DbRequest {
 
 /// Stage one pessimistically-locked update of the row whose `n` is `n`.
 async fn tx_update_req(fixture: &Fixture, tx_handle: u64, n: i64) -> DbRequest {
+    let (resolver, scope) = super::common::repo_scope(fixture.handler.db(), &["n"]).await;
     let mut batch = Batch::new();
-    batch.update("staged", update(fixture, n).await);
+    batch.update("staged", update_op(&resolver, n));
+    batch.scopes([scope]);
     DbRequest::TxExecute {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: DB.into(),
@@ -106,29 +110,31 @@ async fn hold(mvcc: &MvccStore, gate: &RepoTxGate, keys: &[RecordKey]) -> u64 {
     older
 }
 
-async fn update(fixture: &Fixture, n: i64) -> shamir_query_types::write::UpdateOp {
-    let (resolver, _) = super::common::repo_scope(fixture.handler.db(), &["n"]).await;
+/// Build a fixture update of the row whose `n` is `n` against `resolver`.
+fn update_op(resolver: &Rc<dyn FieldResolver>, n: i64) -> shamir_query_types::write::UpdateOp {
     write::Update::with_repo(REPO, TABLE)
         .where_(filter::eq(resolver.as_ref(), "n", n).expect("resolve fixture field n"))
         .set(doc! { "n" => -n })
-        .scoped(resolver)
+        .scoped(Rc::clone(resolver))
         .build()
         .expect("build fixture update")
 }
 
 async fn blocked_update(fixture: &Fixture, n: i64, iterate: bool) -> DbRequest {
+    let (resolver, scope) = super::common::repo_scope(fixture.handler.db(), &["n"]).await;
     let mut batch = Batch::new();
     batch.transactional().isolation(Isolation::Pessimistic);
     if iterate {
         let mut body = Batch::new();
         // Stage a write on a different, unblocked existing key before
         // this iteration attempts to update the held key.
-        let staged = body.update("staged", update(fixture, 100 + n).await);
-        body.update_after("blocked", update(fixture, n).await, &[&staged]);
+        let staged = body.update("staged", update_op(&resolver, 100 + n));
+        body.update_after("blocked", update_op(&resolver, n), &[&staged]);
         batch.for_each("loop", vec![val::lit(1)], 0, body.build());
     } else {
-        batch.update("blocked", update(fixture, n).await);
+        batch.update("blocked", update_op(&resolver, n));
     }
+    batch.scopes([scope]);
     execute(batch.build())
 }
 
