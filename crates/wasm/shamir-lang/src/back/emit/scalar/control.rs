@@ -30,6 +30,9 @@ pub(super) struct EmitEnv<'a> {
     pub(super) inst_local: Vec<Option<u32>>,
     /// Highest emitted local index seen so far (binding invariant).
     pub(super) max_local: std::cell::Cell<u32>,
+    /// True when the function belongs to a recursive component (the enter/
+    /// leave depth counter is emitted around the body and at returns).
+    pub(super) recursive: bool,
 }
 
 impl EmitEnv<'_> {
@@ -215,11 +218,17 @@ fn emit_chain(
         emit_block_insts(env, function, block)?;
         match terminator {
             Terminator::Return(Some(value)) => {
+                if env.recursive {
+                    super::emit_recursion_leave(env, function)?;
+                }
                 function.instruction(&Instruction::LocalGet(env.local_of(*value)?));
                 function.instruction(&Instruction::Return);
                 return Ok(());
             }
             Terminator::Return(None) => {
+                if env.recursive {
+                    super::emit_recursion_leave(env, function)?;
+                }
                 function.instruction(&Instruction::Return);
                 return Ok(());
             }
@@ -363,10 +372,16 @@ fn emit_arm(
     emit_block_insts(env, function, block)?;
     match terminator {
         Terminator::Return(Some(value)) => {
+            if env.recursive {
+                super::emit_recursion_leave(env, function)?;
+            }
             function.instruction(&Instruction::LocalGet(env.local_of(*value)?));
             function.instruction(&Instruction::Return);
         }
         Terminator::Return(None) => {
+            if env.recursive {
+                super::emit_recursion_leave(env, function)?;
+            }
             function.instruction(&Instruction::Return);
         }
         Terminator::TrapCell(message) => {

@@ -46,6 +46,8 @@ pub(in crate::sem::check) struct Checker<'a> {
     pub(in crate::sem::check) module: &'a front::Module,
     pub(in crate::sem::check) limits: &'a CompileLimits,
     pub(in crate::sem::check) stage: Stage,
+    pub(in crate::sem::check) allow_recursion: bool,
+    pub(in crate::sem::check) recursive: Vec<bool>,
     pub(in crate::sem::check) callable_catalog: &'a std::collections::BTreeMap<String, Vec<u8>>,
     pub(in crate::sem::check) types: TypeInterner,
     pub(in crate::sem::check) diags: Vec<Diagnostic>,
@@ -107,6 +109,16 @@ pub fn check(
     limits: &CompileLimits,
     stage: Stage,
 ) -> Result<TypedModule, Vec<Diagnostic>> {
+    check_with_recursion(module, limits, stage, false)
+}
+
+/// Runs the semantic check with the recursion gate explicitly controlled.
+pub fn check_with_recursion(
+    module: &front::Module,
+    limits: &CompileLimits,
+    stage: Stage,
+    allow_recursion: bool,
+) -> Result<TypedModule, Vec<Diagnostic>> {
     let normalized = match limits.clamped() {
         Ok(normalized) => normalized,
         Err(error) => {
@@ -131,6 +143,7 @@ pub fn check(
         module,
         &normalized,
         stage,
+        allow_recursion,
         &std::collections::BTreeMap::new(),
         &mut budget,
     )
@@ -146,6 +159,7 @@ pub fn check_scoped(
         module,
         limits,
         stage,
+        false,
         &std::collections::BTreeMap::new(),
         budget,
     )
@@ -156,6 +170,7 @@ pub(crate) fn check_scoped_with_catalog(
     module: &front::Module,
     limits: &CompileLimits,
     stage: Stage,
+    allow_recursion: bool,
     callable_catalog: &std::collections::BTreeMap<String, Vec<u8>>,
     budget: &mut CompileBudget,
 ) -> Result<TypedModule, Vec<Diagnostic>> {
@@ -168,6 +183,8 @@ pub(crate) fn check_scoped_with_catalog(
         module,
         limits: normalized,
         stage,
+        allow_recursion,
+        recursive: vec![false; module.functions.len()],
         callable_catalog,
         types: TypeInterner::new(),
         diags: Vec::new(),
@@ -213,6 +230,7 @@ pub(crate) fn check_scoped_with_catalog(
         }
     }
     let entry_index = checker.entry_kinds.iter().position(|kind| kind.is_some());
+    let recursive = checker.recursive.clone();
     let Some(entry_index) = entry_index else {
         report(
             &mut checker,
@@ -257,6 +275,7 @@ pub(crate) fn check_scoped_with_catalog(
         types,
         functions,
         call_order,
+        recursive,
         entry,
         entry_kind,
         expr_types,

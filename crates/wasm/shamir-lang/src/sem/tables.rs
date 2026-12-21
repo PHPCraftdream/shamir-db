@@ -61,6 +61,9 @@ pub struct TypedModule {
     pub functions: Vec<TypedFunction>,
     /// Topological call order; callees before callers.
     pub call_order: Vec<FunctionId>,
+    /// Parallel to `functions` (indexed by `FunctionId`); true for functions
+    /// in recursive call components.
+    pub recursive: Vec<bool>,
     /// The module entry function.
     pub entry: FunctionId,
     /// Source-level entry kind of the entry function.

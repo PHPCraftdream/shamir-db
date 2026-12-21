@@ -7,11 +7,12 @@
 //! compiled by `control::drive` through an explicit worklist (no recursion),
 //! and this module emits the closing final `End` of the function body.
 
-use wasm_encoder::{Function, Instruction, MemArg, ValType};
+use wasm_encoder::{BlockType, Function, Instruction, MemArg, ValType};
 
 use crate::back::emit::core::module::{EmissionPlan, EmitContext, EmitError};
 use crate::back::ir::inst_result_kind;
 use crate::back::ir::{BlockId, IrFunction, ValueKind};
+use crate::back::runtime::CONTEXT_RECURSION_DEPTH_OFFSET;
 
 use control::EmitEnv;
 
@@ -21,6 +22,11 @@ mod insts;
 
 /// Maximum wasm nesting depth (loops + ifs) allowed per function body.
 const MAX_WASM_DEPTH: usize = 256;
+
+/// Guest recursion cap: 128 active recursive frames allowed.
+const RECURSION_DEPTH_LIMIT: i32 = 128;
+/// Kind-2 error message raised when entering recursive frame 129.
+pub(crate) const CALL_DEPTH_MESSAGE: &[u8] = b"call depth exceeded";
 
 /// Fixed scratch locals appended after the declared locals, before the dense
 /// instruction locals. Relative to the slot base (`params + locals`): s0/s1
@@ -176,6 +182,7 @@ pub(crate) fn emit_user_function(
     _fn_index: usize,
     func: &IrFunction,
     functions: &[IrFunction],
+    recursive: bool,
 ) -> Result<Function, EmitError> {
     let base = slot_base(func);
     let (inst_local, inst_decls) = value_local_map(func, functions, base)?;
@@ -190,7 +197,11 @@ pub(crate) fn emit_user_function(
         base,
         inst_local,
         max_local: std::cell::Cell::new(0),
+        recursive,
     };
+    if recursive {
+        emit_recursion_enter(&env, &mut function)?;
+    }
     control::drive(&env, &mut function)?;
     // Binding invariant: every emitted local index must stay inside the
     // declared locals (params + locals + 6 scratch + one dense per value inst).
@@ -217,5 +228,57 @@ pub(super) fn check_depth(labels: &[LabelFrame]) -> Result<(), EmitError> {
             observed: labels.len() as u64,
         });
     }
+    Ok(())
+}
+
+fn recursion_counter_addr(env: &EmitEnv) -> Result<i32, EmitError> {
+    let addr = env
+        .plan
+        .wrapper_bases()
+        .context
+        .checked_add(CONTEXT_RECURSION_DEPTH_OFFSET)
+        .ok_or(EmitError::Internal("recursion counter address overflow"))?;
+    i32::try_from(addr).map_err(|_| EmitError::Internal("recursion counter address exceeds i32"))
+}
+
+/// Increments the active recursive-frame count; entering frame 129 raises
+/// kind 2 `call depth exceeded`.
+fn emit_recursion_enter(env: &EmitEnv, function: &mut Function) -> Result<(), EmitError> {
+    let addr = recursion_counter_addr(env)?;
+    let s0 = env.s0();
+    function.instruction(&Instruction::I32Const(addr));
+    function.instruction(&Instruction::I32Const(addr));
+    function.instruction(&Instruction::I32Load(mem32(0)));
+    function.instruction(&Instruction::I32Const(1));
+    function.instruction(&Instruction::I32Add);
+    function.instruction(&Instruction::LocalTee(s0));
+    function.instruction(&Instruction::I32Store(mem32(0)));
+    function.instruction(&Instruction::LocalGet(s0));
+    function.instruction(&Instruction::I32Const(RECURSION_DEPTH_LIMIT));
+    function.instruction(&Instruction::I32GtS);
+    function.instruction(&Instruction::If(BlockType::Empty));
+    raise_static(
+        env.plan,
+        function,
+        2,
+        env.ctx.call_depth_msg_addr,
+        CALL_DEPTH_MESSAGE,
+    )?;
+    function.instruction(&Instruction::End);
+    Ok(())
+}
+
+/// Decrements the active recursive-frame count before a normal return.
+pub(super) fn emit_recursion_leave(
+    env: &EmitEnv,
+    function: &mut Function,
+) -> Result<(), EmitError> {
+    let addr = recursion_counter_addr(env)?;
+    function.instruction(&Instruction::I32Const(addr));
+    function.instruction(&Instruction::I32Const(addr));
+    function.instruction(&Instruction::I32Load(mem32(0)));
+    function.instruction(&Instruction::I32Const(1));
+    function.instruction(&Instruction::I32Sub);
+    function.instruction(&Instruction::I32Store(mem32(0)));
     Ok(())
 }

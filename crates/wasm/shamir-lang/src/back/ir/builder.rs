@@ -551,6 +551,7 @@ impl<'b> IrBuilder<'b> {
             functions: self.functions,
             entry: 0,
             entry_is_validator: false,
+            recursive_functions: Vec::new(),
             static_bytes: self.static_bytes,
             eq_shapes: shape_values,
             type_nodes: Vec::new(),
