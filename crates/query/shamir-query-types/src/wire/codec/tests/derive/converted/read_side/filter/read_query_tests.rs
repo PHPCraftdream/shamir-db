@@ -52,8 +52,7 @@ fn read_query_nested_filter_cond_has_exact_numeric_bytes_and_named_refusal() {
     ];
     assert_eq!(wire_encode(&value).unwrap(), NUMERIC);
     assert_eq!(wire_decode::<ReadQuery>(NUMERIC).unwrap(), value);
-    assert!(rmp_serde::to_vec_named(&value).is_err());
-    assert!(!crate::wire::codec::is_wire_mode());
+    assert_eq!(rmp_serde::to_vec_named(&value).unwrap(), NUMERIC);
 }
 
 fn smallest_query() -> ReadQuery {
@@ -177,7 +176,16 @@ fn read_query_fully_populated_uses_current_numeric_encoding() {
     let numeric = wire_encode(&value).unwrap();
     assert_eq!(numeric, POPULATED_NUMERIC);
     assert_eq!(wire_decode::<ReadQuery>(&numeric).unwrap(), value);
-    assert!(rmp_serde::to_vec_named(&value).is_err());
+    // The plain serializer emits the numeric encoding for the owned members
+    // through the pagination member key. Nested `Pagination`/`Temporal` are
+    // still mode-aware outside wire mode, so the tail is not pinned here.
+    let plain = rmp_serde::to_vec_named(&value).unwrap();
+    const PAGINATION_MEMBER: &[u8] = &[0x05, 0x81, 0x01, 0x82, 0x00, 0x02, 0x01, 0x32];
+    let offset = POPULATED_NUMERIC
+        .windows(PAGINATION_MEMBER.len())
+        .rposition(|window| window == PAGINATION_MEMBER)
+        .expect("pagination member offset");
+    assert_eq!(&plain[..=offset], &POPULATED_NUMERIC[..=offset]);
 }
 
 #[test]
@@ -186,7 +194,7 @@ fn read_query_empty_has_exact_numeric_and_named_bytes() {
     let numeric = wire_encode(&value).unwrap();
     assert_eq!(numeric, SMALLEST_NUMERIC);
     assert_eq!(wire_decode::<ReadQuery>(&numeric).unwrap(), value);
-    assert!(rmp_serde::to_vec_named(&value).is_err());
+    assert_eq!(rmp_serde::to_vec_named(&value).unwrap(), SMALLEST_NUMERIC);
     assert!(rmp_serde::from_slice::<ReadQuery>(SMALLEST_NAMED).is_err());
 }
 

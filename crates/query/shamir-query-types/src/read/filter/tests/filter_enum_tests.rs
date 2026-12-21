@@ -22,7 +22,7 @@ fn nested_filter_unknown_key_is_rejected() {
 }
 
 #[test]
-fn filter_named_grammar_is_refused_on_serialize_and_deserialize() {
+fn filter_named_grammar_is_refused_on_deserialize_and_numeric_is_pinned() {
     let filters = [
         Filter::IsNull {
             field: crate::read::FieldTarget::Source(
@@ -47,7 +47,7 @@ fn filter_named_grammar_is_refused_on_serialize_and_deserialize() {
             crate::wire::codec::wire_decode::<Filter>(&numeric).unwrap(),
             filter
         );
-        assert!(rmp_serde::to_vec_named(&filter).is_err());
+        assert_eq!(rmp_serde::to_vec_named(&filter).unwrap(), numeric);
     }
 
     // A direct no-wire named map, not a WireCodec encode, must be rejected.
@@ -56,7 +56,6 @@ fn filter_named_grammar_is_refused_on_serialize_and_deserialize() {
         b'e', b'l', b'd', 0x91, 0x01,
     ];
     assert!(rmp_serde::from_slice::<Filter>(&named_is_null).is_err());
-    assert!(!crate::wire::codec::is_wire_mode());
 }
 
 #[test]

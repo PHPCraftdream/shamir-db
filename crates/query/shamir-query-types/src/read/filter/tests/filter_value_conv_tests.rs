@@ -1,12 +1,13 @@
-//! Unit tests for `query_value_to_filter_value` and `filter_value_to_query_value`.
+//! Unit tests for `query_value_to_filter_value`, `filter_value_to_query_value`,
+//! and the typed QueryValue lowering.
 //!
 //! Verifies:
-//! - Literal variants convert directly (no msgpack).
+//! - Literal variants convert directly (no lowering).
 //! - `List` converts recursively.
-//! - Exotic variants (`Map`, `Set`, `Dec`, `Big`) → `None`.
+//! - Exotic variants (`Map`, `Set`, `Dec`, `Big`) → `None` for the literal helper.
 //! - Symmetric round-trip: `query_value_to_filter_value(filter_value_to_query_value(lit)) == lit`.
 //! - `From<QueryValue> for FilterValue` uses the direct path for literals
-//!   (no silent Null) and falls back to msgpack for Map/expression defaults.
+//!   (no silent Null) and typed lowering for Map/expression defaults.
 
 // `shamir_types::mpack!` expands to unqualified recursive `mpack!` calls.
 use shamir_types::mpack;
@@ -18,21 +19,35 @@ use crate::filter::FilterValue;
 use crate::filter::{filter_enum::Filter, FieldId, IdPath};
 
 #[test]
-fn filter_value_msgpack_wire_shapes_and_rejections() {
+fn filter_value_numeric_wire_shapes_and_rejections() {
+    // Canonical numeric shapes: Null is a bare 0; every other variant is a
+    // one-entry map {tag: payload}.
     let cases: &[(&[u8], FilterValue)] = &[
-        (&[0xc0], FilterValue::Null),
-        (&[0xc3], FilterValue::Bool(true)),
-        (&[0xff], FilterValue::Int(-1)),
-        (&[0x01], FilterValue::Int(1)),
-        (&[0xca, 0x3f, 0xc0, 0x00, 0x00], FilterValue::Float(1.5)),
-        (&[0xa1, b'a'], FilterValue::String("a".into())),
-        (&[0xc4, 0x01, b'a'], FilterValue::Binary(vec![b'a'])),
-        (&[0x91, 0x01], FilterValue::Array(vec![FilterValue::Int(1)])),
+        (&[0x00], FilterValue::Null),
+        (&[0x81, 0x01, 0xc3], FilterValue::Bool(true)),
+        (&[0x81, 0x02, 0x01], FilterValue::Int(1)),
+        (&[0x81, 0x02, 0xff], FilterValue::Int(-1)),
+        (
+            &[
+                0x81, 0x03, 0xcb, 0x3f, 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            ],
+            FilterValue::Float(1.5),
+        ),
+        (&[0x81, 0x05, 0xa1, b'a'], FilterValue::String("a".into())),
+        (
+            &[0x81, 0x04, 0xc4, 0x01, b'a'],
+            FilterValue::Binary(vec![b'a']),
+        ),
+        (
+            &[0x81, 0x06, 0x91, 0x81, 0x02, 0x01],
+            FilterValue::Array(vec![FilterValue::Int(1)]),
+        ),
     ];
     for (wire, expected) in cases {
         let decoded: FilterValue = rmp_serde::from_slice(wire).unwrap();
         assert_eq!(&decoded, expected);
         let encoded = rmp_serde::to_vec_named(expected).unwrap();
+        assert_eq!(encoded, *wire, "direct numeric encode for {expected:?}");
         assert_eq!(
             rmp_serde::from_slice::<FilterValue>(&encoded).unwrap(),
             *expected
@@ -45,42 +60,59 @@ fn filter_value_msgpack_wire_shapes_and_rejections() {
 #[test]
 fn rv_types_18ac0cfc_filter_value_numeric_wire_parity() {
     // Magnitudes beyond the signed 64-bit range are no longer integers on
-    // the filter wire: raw msgpack uint64 is refused, and the decimal-string
-    // carrier is exercised on the JSON channel (see the decoder tests).
-    let large = u64::MAX;
+    // the filter wire: raw msgpack integers are invalid identifiers/shapes
+    // on the numeric wire, and the decimal-string carrier is produced by the
+    // typed QueryValue lowering (see
+    // `fallible_conversion_preserves_numeric_and_set_wire_projection` below).
     let bytes = [0xcf, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff];
     let error = rmp_serde::from_slice::<FilterValue>(&bytes)
         .unwrap_err()
         .to_string();
-    assert!(error.contains("exceeds signed 64-bit range"), "{error}");
-    let error =
-        rmp_serde::from_slice::<Vec<FilterValue>>(&rmp_serde::to_vec(&vec![large]).unwrap())
-            .unwrap_err()
-            .to_string();
-    assert!(error.contains("exceeds signed 64-bit range"), "{error}");
+    assert!(
+        error.contains("EXTERNAL_ENUM_INVALID_IDENTIFIER"),
+        "{error}"
+    );
+    let mut nested = vec![0x81, 0x06, 0x91];
+    nested.extend_from_slice(&bytes);
+    let error = rmp_serde::from_slice::<FilterValue>(&nested)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("EXTERNAL_ENUM_INVALID_IDENTIFIER"),
+        "{error}"
+    );
+    // Even in-range integers travel as tagged numeric payloads, not raw scalars.
+    let tagged_i64_max: &[u8] = &[
+        0x81, 0x02, 0xcf, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    ];
     assert_eq!(
-        rmp_serde::from_slice::<FilterValue>(&rmp_serde::to_vec(&i64::MAX).unwrap()).unwrap(),
+        rmp_serde::from_slice::<FilterValue>(tagged_i64_max).unwrap(),
         FilterValue::Int(i64::MAX)
     );
-    let array = vec![FilterValue::Int(1), FilterValue::String("x".to_string())];
+    assert!(rmp_serde::from_slice::<FilterValue>(&rmp_serde::to_vec(&i64::MAX).unwrap()).is_err());
+    let array: Vec<u64> = vec![1];
+    assert!(rmp_serde::from_slice::<FilterValue>(&rmp_serde::to_vec(&array).unwrap()).is_err());
+    let tagged_array: &[u8] = &[0x81, 0x06, 0x92, 0x81, 0x02, 0x01, 0x81, 0x05, 0xa1, b'x'];
     assert_eq!(
-        rmp_serde::from_slice::<FilterValue>(&rmp_serde::to_vec(&array).unwrap()).unwrap(),
+        rmp_serde::from_slice::<FilterValue>(tagged_array).unwrap(),
         FilterValue::Array(vec![
             FilterValue::Int(1),
             FilterValue::String("x".to_string())
         ])
     );
-    for float in [1.5, -0.0, f64::NAN] {
-        let value: FilterValue =
-            rmp_serde::from_slice(&rmp_serde::to_vec(&float).unwrap()).unwrap();
+    let tagged_float: &[u8] = &[0x81, 0x03, 0xcb, 0x3f, 0xf8, 0, 0, 0, 0, 0, 0];
+    for float_bytes in [tagged_float] {
+        let value: FilterValue = rmp_serde::from_slice(float_bytes).unwrap();
         match value {
-            FilterValue::Float(decoded) if float.is_nan() => assert!(decoded.is_nan()),
-            FilterValue::Float(decoded) => assert_eq!(decoded.to_bits(), float.to_bits()),
+            FilterValue::Float(decoded) => {
+                assert_eq!(decoded.to_bits(), 1.5f64.to_bits())
+            }
             other => panic!("expected Float, got {other:?}"),
         }
     }
+    let tagged_one: &[u8] = &[0x81, 0x02, 0x01];
     assert_eq!(
-        rmp_serde::from_slice::<FilterValue>(&rmp_serde::to_vec(&1u64).unwrap()).unwrap(),
+        rmp_serde::from_slice::<FilterValue>(tagged_one).unwrap(),
         FilterValue::Int(1)
     );
 }
@@ -182,13 +214,13 @@ fn qv_to_fv_map_returns_none() {
     let mut m = new_map();
     m.insert("$fn".to_string(), QueryValue::Str("now".to_string()));
     let qv = QueryValue::Map(m);
-    // Map has no direct FilterValue equivalent → None (use msgpack fallback).
+    // Map has no direct FilterValue equivalent → None (use typed lowering).
     assert!(query_value_to_filter_value(&qv).is_none());
 }
 
 #[test]
 fn qv_to_fv_set_returns_none() {
-    // Set has no direct FilterValue equivalent → None.
+    // Set has no direct FilterValue equivalent → None (typed lowering handles it).
     let qv = QueryValue::Set(TSet::default());
     assert!(query_value_to_filter_value(&qv).is_none());
 }
@@ -267,14 +299,21 @@ fn fallible_conversion_preserves_numeric_and_set_wire_projection() {
     set.insert(QueryValue::Int(7));
     set.insert(QueryValue::Str("x".to_owned()));
     let set = QueryValue::Set(set);
-    for value in [big, decimal, set] {
-        let expected: FilterValue =
-            rmp_serde::from_slice(&rmp_serde::to_vec_named(&value).unwrap()).unwrap();
-        assert_eq!(
-            FilterValue::try_from_query_value_ref(&value).unwrap(),
-            expected
-        );
-    }
+    assert_eq!(
+        FilterValue::try_from_query_value_ref(&big).unwrap(),
+        FilterValue::String(u64::MAX.to_string())
+    );
+    assert_eq!(
+        FilterValue::try_from_query_value_ref(&decimal).unwrap(),
+        FilterValue::String("123.4500".to_string())
+    );
+    assert_eq!(
+        FilterValue::try_from_query_value_ref(&set).unwrap(),
+        FilterValue::Array(vec![
+            FilterValue::Int(7),
+            FilterValue::String("x".to_string())
+        ])
+    );
     assert_eq!(
         FilterValue::try_from_query_value(QueryValue::Big(num_bigint::BigInt::from(u64::MAX)))
             .unwrap(),
@@ -284,12 +323,12 @@ fn fallible_conversion_preserves_numeric_and_set_wire_projection() {
 
 #[test]
 fn fallible_conversion_rejects_maps_even_inside_lists() {
-    let unsupported = shamir_types::mpack!({
+    let unsupported = mpack!({
         "ordinary": 1
     });
     assert!(FilterValue::try_from_query_value(unsupported.clone()).is_err());
     assert!(FilterValue::try_from_query_value(QueryValue::List(vec![unsupported])).is_err());
-    let conflicting = shamir_types::mpack!({
+    let conflicting = mpack!({
         "$query": "a",
         "$ref": "b"
     });
@@ -300,22 +339,83 @@ fn fallible_conversion_rejects_maps_even_inside_lists() {
         ])]))
         .is_err()
     );
-    let valid = shamir_types::mpack!({
+    let valid = mpack!({
         "$query": "a"
     });
     assert!(FilterValue::try_from_query_value(valid).is_err());
 }
 
-/// Filter uses numeric-only encoding; its named refusal is tested alongside numeric round trips.
+/// Filter is numeric-only on every channel: direct serialization matches the
+/// wire bytes, and legacy named MessagePack frames stay refused.
 #[test]
-fn filter_rejects_named_serde_forms() {
+fn filter_serializes_numerically_and_rejects_named_serde_forms() {
     let filter = Filter::IsNull {
         field: crate::read::FieldTarget::Source(
             IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap(),
         ),
     };
-    assert!(rmp_serde::to_vec_named(&filter).is_err());
+    assert_eq!(
+        rmp_serde::to_vec_named(&filter).unwrap(),
+        crate::wire::codec::wire_encode(&filter).unwrap()
+    );
     assert!(rmp_serde::from_slice::<Filter>(b"\x81\xa7is_null\x80").is_err());
+}
+
+/// Typed lowering accepts `$fn` (simple and complex) and `$expr` markers,
+/// including nested list arguments, and refuses malformed shapes.
+#[test]
+fn typed_lowering_accepts_fn_and_expr_markers() {
+    let simple = mpack!({ "$fn": "NOW" });
+    assert_eq!(
+        FilterValue::try_from_query_value(simple).unwrap(),
+        FilterValue::FnCall {
+            call: crate::filter::FnCall::simple("NOW")
+        }
+    );
+    let complex = mpack!({
+        "$fn": {"name": "COALESCE", "args": [1, "d"]}
+    });
+    assert_eq!(
+        FilterValue::try_from_query_value(complex).unwrap(),
+        FilterValue::FnCall {
+            call: crate::filter::FnCall::complex(
+                "COALESCE",
+                vec![FilterValue::Int(1), FilterValue::String("d".into())]
+            )
+        }
+    );
+    let expr = mpack!({
+        "$expr": {"op": "lower", "args": [{"$fn": "NOW"}]}
+    });
+    assert_eq!(
+        FilterValue::try_from_query_value(expr).unwrap(),
+        FilterValue::Expr {
+            expr: crate::filter::FilterExpr::new(
+                crate::filter::FilterExprOp::Lower,
+                vec![FilterValue::FnCall {
+                    call: crate::filter::FnCall::simple("NOW")
+                }]
+            )
+        }
+    );
+    for (marker, key) in [
+        (mpack!({"$fn": 42}), "invalid $fn"),
+        (mpack!({"$fn": {"args": []}}), "invalid $fn"),
+        (
+            mpack!({"$fn": {"name": "NOW", "extra": 1}}),
+            "unexpected key extra",
+        ),
+        (mpack!({"$expr": 42}), "invalid $expr"),
+        (
+            mpack!({"$expr": {"op": "bogus", "args": []}}),
+            "invalid $expr",
+        ),
+    ] {
+        let error = FilterValue::try_from_query_value(marker)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(key), "{error}");
+    }
 }
 
 // ── #983 round 2: FilterValue::Binary misclassified as String on real wire
@@ -489,10 +589,15 @@ fn array_value_still_decodes_as_array_not_binary() {
 
 #[test]
 fn rv_types_18ac0cfc_oversized_array_element_is_refused() {
-    let mut bytes = vec![0x91];
+    // Raw oversized integers are refused by the numeric decoder as invalid
+    // identifiers; the tagged carrier form stays exact.
+    let mut bytes = vec![0x81, 0x06, 0x91];
     bytes.extend_from_slice(&[0xcf, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);
     let error = rmp_serde::from_slice::<FilterValue>(&bytes)
         .unwrap_err()
         .to_string();
-    assert!(error.contains("exceeds signed 64-bit range"), "{error}");
+    assert!(
+        error.contains("EXTERNAL_ENUM_INVALID_IDENTIFIER"),
+        "{error}"
+    );
 }

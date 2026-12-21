@@ -56,10 +56,7 @@ fn select_expr_supported_variants_have_exact_numeric_bytes() {
     ];
 
     for (value, numeric) in cases {
-        assert!(
-            rmp_serde::to_vec_named(&value).is_err(),
-            "SelectExpr named output must be refused"
-        );
+        assert_eq!(rmp_serde::to_vec_named(&value).unwrap(), numeric);
         assert_eq!(wire_encode(&value).unwrap(), numeric);
         assert_eq!(wire_decode::<SelectExpr>(&numeric).unwrap(), value);
     }
@@ -100,10 +97,7 @@ fn select_expr_supported_variants_have_exact_numeric_bytes() {
         ),
     ];
     for (value, numeric) in literal_cases {
-        assert!(
-            rmp_serde::to_vec_named(&value).is_err(),
-            "SelectExpr named output must be refused"
-        );
+        assert_eq!(rmp_serde::to_vec_named(&value).unwrap(), numeric);
         assert_eq!(wire_encode(&value).unwrap(), numeric);
         assert_eq!(wire_decode::<SelectExpr>(&numeric).unwrap(), value);
     }

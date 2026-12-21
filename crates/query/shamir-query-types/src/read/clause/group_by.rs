@@ -5,8 +5,9 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 
 use crate::filter::Filter;
+use crate::read::filter::filter_enum::numeric_serde::NumericKeys;
 use crate::read::{IdPath, OutputSlot};
-use crate::wire::codec::{is_wire_mode, serialize_indexed};
+use crate::wire::codec::serialize_indexed;
 
 /// GROUP BY clause
 #[derive(Debug, Clone, PartialEq)]
@@ -21,11 +22,6 @@ pub struct GroupBy {
 
 impl Serialize for GroupBy {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if !is_wire_mode() {
-            return Err(serde::ser::Error::custom(
-                "GroupBy requires numeric wire encoding",
-            ));
-        }
         // Design row 6 (encode side mirrors the decode side): refuse
         // misaligned `fields`/`output_slots` and ANY duplicate output slot.
         // `GroupBy::new` leaves `output_slots` empty because it has
@@ -151,7 +147,7 @@ impl<'de> Visitor<'de> for GroupByVisitor {
 
 impl<'de> Deserialize<'de> for GroupBy {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_struct(
+        NumericKeys::new(deserializer).deserialize_struct(
             "GroupBy",
             &["fields", "having", "output_slots"],
             GroupByVisitor,

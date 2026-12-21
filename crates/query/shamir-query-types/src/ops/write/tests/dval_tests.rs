@@ -25,13 +25,15 @@ fn dval_decode_rejects_nesting_over_depth_cap() {
 }
 
 #[test]
-fn dval_requires_numeric_wire_mode() {
-    assert!(
-        rmp_serde::to_vec_named(&DVal::Executable(FilterValue::Param {
-            slot: crate::read::BindingSlot(1),
-        }))
-        .is_err()
-    );
+fn dval_executable_serializes_numeric_bytes_on_a_plain_serializer() {
+    // The numeric wire encoding is the plain serializer encoding: both
+    // `wire_encode` and `rmp_serde::to_vec_named` emit the same EXT frame.
+    let value = DVal::Executable(FilterValue::Param {
+        slot: crate::read::BindingSlot(1),
+    });
+    let expected = [0xc7, 0x05, 0x01, 0x81, 0x0c, 0x81, 0x00, 0x01];
+    assert_eq!(wire_encode(&value).unwrap(), expected);
+    assert_eq!(rmp_serde::to_vec_named(&value).unwrap(), expected);
 }
 
 #[test]

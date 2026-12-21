@@ -5,8 +5,10 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 
 use crate::filter::FilterValue;
+use crate::read::filter::filter_enum::numeric_serde::NumericKeys;
 use crate::read::{AggFunc, AggregateField, FieldTarget, OutputSlot, SelectExpr};
-use crate::wire::codec::{is_wire_mode, serialize_indexed};
+use crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_IDENTIFIER;
+use crate::wire::codec::serialize_indexed;
 
 /// Called only for a present field; absent input remains None.
 /// Deserialize FilterValue directly so JSON null / MessagePack nil become
@@ -20,11 +22,6 @@ where
 
 impl Serialize for SelectItem {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if !is_wire_mode() {
-            return Err(serde::ser::Error::custom(
-                "SelectItem requires numeric wire encoding",
-            ));
-        }
         #[derive(Serialize)]
         enum Repr<'a> {
             All,
@@ -175,6 +172,45 @@ impl<'de> Deserialize<'de> for SelectItemVariantId {
             }
             fn visit_u128<E: serde::de::Error>(self, v: u128) -> Result<Self::Value, E> {
                 u64::try_from(v).map(SelectItemVariantId).map_err(E::custom)
+            }
+            fn visit_i8<E: serde::de::Error>(self, _: i8) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_i16<E: serde::de::Error>(self, _: i16) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_i32<E: serde::de::Error>(self, _: i32) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_i128<E: serde::de::Error>(self, _: i128) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_borrowed_str<E: serde::de::Error>(
+                self,
+                _: &'de str,
+            ) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_string<E: serde::de::Error>(self, _: String) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_bytes<E: serde::de::Error>(self, _: &[u8]) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_borrowed_bytes<E: serde::de::Error>(
+                self,
+                _: &'de [u8],
+            ) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_byte_buf<E: serde::de::Error>(self, _: Vec<u8>) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
             }
         }
         deserializer.deserialize_identifier(IdVisitor)
@@ -328,7 +364,7 @@ impl<'de> Visitor<'de> for SelectItemVisitor {
 }
 impl<'de> Deserialize<'de> for SelectItem {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_any(SelectItemVisitor)
+        NumericKeys::new(deserializer).deserialize_any(SelectItemVisitor)
     }
 }
 
@@ -342,11 +378,6 @@ pub struct Select {
 
 impl Serialize for Select {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if !is_wire_mode() {
-            return Err(serde::ser::Error::custom(
-                "Select requires numeric wire encoding",
-            ));
-        }
         validate_select_items(&self.items).map_err(serde::ser::Error::custom)?;
         #[derive(Serialize)]
         struct Repr<'a> {
@@ -366,11 +397,6 @@ impl Serialize for Select {
 
 impl<'de> Deserialize<'de> for Select {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        if !is_wire_mode() {
-            return Err(serde::de::Error::custom(
-                "Select requires numeric wire encoding",
-            ));
-        }
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Repr {
@@ -378,7 +404,7 @@ impl<'de> Deserialize<'de> for Select {
             #[serde(default)]
             distinct: bool,
         }
-        let repr = Repr::deserialize(deserializer)?;
+        let repr = Repr::deserialize(NumericKeys::new(deserializer))?;
         validate_select_items(&repr.items).map_err(serde::de::Error::custom)?;
         Ok(Select {
             items: repr.items,

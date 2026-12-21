@@ -13,7 +13,7 @@ fn table_ref() -> TableRef {
 }
 
 #[test]
-fn insert_select_fields_roundtrip_as_numeric_field_targets_and_refuse_named_form() {
+fn insert_select_fields_roundtrip_as_numeric_field_targets_and_refuse_legacy_map() {
     // Design row 5: RETURNING projections carry ONE-SEGMENT source paths or
     // supported record identity — never dotted traversal or output aliases.
     let projection = InsertSelect {
@@ -44,7 +44,7 @@ fn insert_select_fields_roundtrip_as_numeric_field_targets_and_refuse_named_form
     }))
     .unwrap();
     assert!(wire_decode::<InsertSelect>(&named).is_err());
-    assert!(rmp_serde::to_vec_named(&projection).is_err());
+    assert_eq!(rmp_serde::to_vec_named(&projection).unwrap(), golden);
 }
 
 #[test]
@@ -188,6 +188,7 @@ fn insert_op_named_wire_is_not_a_strict_entry_point() {
     }))
     .unwrap();
     assert!(wire_decode::<InsertOp>(&named).is_err());
+    assert!(rmp_serde::from_slice::<InsertOp>(&named).is_err());
 }
 
 #[test]

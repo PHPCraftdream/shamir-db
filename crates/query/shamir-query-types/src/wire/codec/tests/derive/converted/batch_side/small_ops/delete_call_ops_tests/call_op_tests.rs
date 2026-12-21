@@ -14,7 +14,7 @@ const CALL_FULL: &[u8] = &[
 ];
 
 #[test]
-fn call_op_full_frame_exact_bytes_round_trip_and_named_form() {
+fn call_op_full_frame_exact_bytes_round_trip_and_plain_serde() {
     let value = CallOp {
         call: "fn".into(),
         params: vec![FilterValue::Int(7)],

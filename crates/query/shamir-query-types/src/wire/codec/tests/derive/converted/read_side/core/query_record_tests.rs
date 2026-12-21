@@ -32,16 +32,13 @@ fn query_record_direct_values_have_exact_numeric_only_refusals() {
         ),
     ];
     for (value, golden) in cases {
-        // The named form exists in serde terms but is an unsupported fallback:
-        // the wire codec must refuse it in both directions (design §14).
-        let named_bytes = rmp_serde::to_vec_named(&value).unwrap();
-        assert!(wire_encode(&value).is_err(), "Direct encoded on wire");
-        let error = wire_decode::<QueryRecord>(&named_bytes)
-            .expect_err("named Direct fallback was accepted by the wire codec");
+        // Direct rows are local-only: both serializers refuse them, and the
+        // legacy bare payload is refused by the numeric decoder.
         assert!(
-            typed_error_contract::matches(&error, Expected::Decode),
-            "{error:?}"
+            rmp_serde::to_vec_named(&value).is_err(),
+            "Direct encoded through plain serde"
         );
+        assert!(wire_encode(&value).is_err(), "Direct encoded on wire");
         let error = wire_decode::<QueryRecord>(golden)
             .expect_err("legacy direct payload was accepted by the wire codec");
         assert!(
@@ -55,7 +52,7 @@ fn query_record_direct_values_have_exact_numeric_only_refusals() {
 fn query_record_bin_slots_distinguish_id_bytes_from_direct_bin() {
     let id_bytes = QueryRecord::IdBytes(ByteBuf::from(vec![1, 2]));
     let golden = [0xc4, 0x02, 0x01, 0x02];
-    assert_eq!(rmp_serde::to_vec_named(&id_bytes).unwrap(), golden);
+    assert!(rmp_serde::to_vec_named(&id_bytes).is_err());
     assert!(wire_encode(&id_bytes).is_err(), "IdBytes encoded on wire");
     let error = wire_decode::<QueryRecord>(&golden)
         .expect_err("legacy binary fallback was accepted by the wire codec");
@@ -65,7 +62,7 @@ fn query_record_bin_slots_distinguish_id_bytes_from_direct_bin() {
     );
 
     let direct_bin = QueryRecord::Direct(QueryValue::Bin(vec![1, 2]));
-    assert_eq!(rmp_serde::to_vec_named(&direct_bin).unwrap(), golden);
+    assert!(rmp_serde::to_vec_named(&direct_bin).is_err());
     assert!(
         wire_encode(&direct_bin).is_err(),
         "Direct BIN encoded on wire"
@@ -73,7 +70,7 @@ fn query_record_bin_slots_distinguish_id_bytes_from_direct_bin() {
 }
 
 #[test]
-fn query_record_inserted_records_named_forms_are_refused() {
+fn query_record_inserted_records_legacy_string_frames_are_refused() {
     // Named frame of an Inserted row without an id: `{"b": 7}`.
     let no_id_bytes = [0x81, 0xa1, b'b', 0x07];
     assert!(wire_decode::<QueryRecord>(&no_id_bytes).is_err());

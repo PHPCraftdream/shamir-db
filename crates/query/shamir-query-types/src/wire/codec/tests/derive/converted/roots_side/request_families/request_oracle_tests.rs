@@ -460,11 +460,6 @@ fn db_request_numeric_oracle_exhaustive_all_23_variants() {
                 )),
             }
         }
-
-        // Wire mode must not leak between samples.
-        if crate::wire::codec::is_wire_mode() {
-            failures.push(format!("[{name}/mode-leak] wire mode left installed"));
-        }
     }
 
     assert!(

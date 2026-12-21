@@ -6,9 +6,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::admin::types::db_ops::is_false;
 use crate::filter::{Cond, Filter, FilterExpr, FilterValue, FnCall};
+use crate::read::filter::filter_enum::numeric_serde::NumericKeys;
 use crate::read::{
     FieldTarget, GroupBy, OrderBy, OutputSlot, Pagination, Select, SelectExpr, SelectItem, Temporal,
 };
+use crate::wire::codec::serialize_indexed;
 use crate::TableRef;
 
 /// Complete read query definition
@@ -84,7 +86,7 @@ impl<'de> Deserialize<'de> for ReadQuery {
             #[serde(default)]
             explain: bool,
         }
-        let repr = Repr::deserialize(deserializer)?;
+        let repr = Repr::deserialize(NumericKeys::new(deserializer))?;
         let query = ReadQuery {
             from: repr.from,
             select: repr.select,
@@ -143,7 +145,7 @@ impl Serialize for ReadQuery {
             with_version: self.with_version,
             explain: self.explain,
         };
-        repr.serialize(serializer)
+        serialize_indexed(&repr, serializer)
     }
 }
 

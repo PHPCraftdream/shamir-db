@@ -34,9 +34,13 @@ fn assert_item(value: OrderByItem, twin: OrderByItemTwin, golden: &[u8]) {
     assert_eq!(wire_encode(&value).unwrap(), golden);
     assert_eq!(wire_decode::<OrderByItem>(golden).unwrap(), value);
 
-    // Both the DTO and its FieldTarget-based twin refuse named serialization.
-    assert!(rmp_serde::to_vec_named(&value).is_err());
-    assert!(rmp_serde::to_vec_named(&twin).is_err());
+    // The DTO always emits the numeric frame. The FieldTarget-based twin now
+    // serializes too (numeric fields under string keys), and that legacy
+    // string-keyed map is refused by both decoders.
+    assert_eq!(rmp_serde::to_vec_named(&value).unwrap(), golden);
+    let twin_named = rmp_serde::to_vec_named(&twin).unwrap();
+    assert!(rmp_serde::from_slice::<OrderByItem>(&twin_named).is_err());
+    assert!(wire_decode::<OrderByItem>(&twin_named).is_err());
 }
 
 #[test]

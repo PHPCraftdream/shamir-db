@@ -1,5 +1,6 @@
 //! [`BatchRequest`] — the wire DTO for a batch of operations.
 
+use crate::read::filter::filter_enum::numeric_serde::{NumericKeys, NumericValue};
 use crate::read::{OpSlot, ScopeTable};
 use serde::ser::{SerializeMap, SerializeSeq, SerializeTuple};
 use serde::{Deserialize, Serialize, Serializer};
@@ -147,15 +148,7 @@ impl<'de> Deserialize<'de> for BatchRequest {
     where
         D: serde::Deserializer<'de>,
     {
-        // The manual `Serialize` emits only the numeric grammar; the named
-        // request DTO must never be accepted back through this wire decoder.
-        // Gate before parsing so nonnumeric/named input fails statically.
-        if !crate::wire::codec::is_wire_mode() {
-            return Err(serde::de::Error::custom(
-                "BatchRequest wire decoding requires numeric wire mode; the named request DTO is not accepted",
-            ));
-        }
-        BatchRequestWire::deserialize(deserializer).map(BatchRequest::from_wire)
+        BatchRequestWire::deserialize(NumericKeys::new(deserializer)).map(BatchRequest::from_wire)
     }
 }
 
@@ -290,7 +283,7 @@ impl BatchRequest {
     }
 
     /// Crate-private nested-batch decoder used by [`SubBatchOp`] and
-    /// [`ForEachOp`](crate::batch::ops::ForEachOp): identical numeric gating
+    /// [`ForEachOp`](crate::batch::ops::ForEachOp): identical numeric decoding
     /// to the top-level wire decoder, plus a §B.6 refusal of any member 13
     /// presence — even an empty scopes array — because a nested batch always
     /// inherits the outer scope table.
@@ -298,12 +291,7 @@ impl BatchRequest {
     where
         D: serde::Deserializer<'de>,
     {
-        if !crate::wire::codec::is_wire_mode() {
-            return Err(serde::de::Error::custom(
-                "BatchRequest wire decoding requires numeric wire mode; the named request DTO is not accepted",
-            ));
-        }
-        let wire = BatchRequestWire::deserialize(deserializer)?;
+        let wire = BatchRequestWire::deserialize(NumericKeys::new(deserializer))?;
         if wire.scopes.is_some() {
             return Err(serde::de::Error::custom(NESTED_SCOPES));
         }
@@ -326,13 +314,13 @@ impl Serialize for BatchRequest {
         // Member 1 is the retired debug `name` tombstone: never emitted.
         map.serialize_entry(&2u64, &self.transactional)?;
         if let Some(value) = self.isolation.as_ref() {
-            map.serialize_entry(&3u64, &value)?;
+            map.serialize_entry(&3u64, &NumericValue(value))?;
         }
         if let Some(value) = self.durability.as_ref() {
-            map.serialize_entry(&4u64, &value)?;
+            map.serialize_entry(&4u64, &NumericValue(value))?;
         }
         if let Some(value) = self.index_visibility.as_ref() {
-            map.serialize_entry(&5u64, &value)?;
+            map.serialize_entry(&5u64, &NumericValue(value))?;
         }
         if let Some(value) = self.visibility_wait.as_ref() {
             map.serialize_entry(&6u64, value)?;
@@ -342,7 +330,7 @@ impl Serialize for BatchRequest {
         if let Some(value) = self.return_only.as_ref() {
             map.serialize_entry(&9u64, value)?;
         }
-        map.serialize_entry(&10u64, &self.limits)?;
+        map.serialize_entry(&10u64, &NumericValue(&self.limits))?;
         // Members 11 (`interner_epochs`) and 12 (`result_encoding`) are
         // retired tombstones and are never emitted.
         if !self.scopes.is_empty() {

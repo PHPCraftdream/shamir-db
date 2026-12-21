@@ -7,8 +7,9 @@ use shamir_collections::{TFxSet, TMap};
 use shamir_types::access::{Action, ResourcePath};
 
 use crate::filter::Filter;
+use crate::read::filter::filter_enum::numeric_serde::NumericKeys;
 use crate::read::{OpSlot, ReadQuery};
-use crate::wire::codec::is_wire_mode;
+use crate::wire::codec::serialize_indexed;
 use crate::write::{DeleteOp, InsertOp, SetOp, UpdateOp};
 
 use crate::batch::batch_op::BatchOp;
@@ -60,34 +61,6 @@ pub struct QueryEntry {
 
     /// Abort the enclosing transactional batch if this entry would be skipped.
     pub abort_on_skip: bool,
-}
-
-#[derive(Serialize)]
-struct NamedEntryRef<'a> {
-    #[serde(flatten)]
-    op: &'a BatchOp,
-    #[serde(default = "default_return")]
-    return_result: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    after: &'a Vec<OpSlot>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    when: Option<&'a Filter>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    abort_on_skip: bool,
-}
-
-#[derive(Deserialize)]
-struct NamedEntryOwned {
-    #[serde(flatten)]
-    op: BatchOp,
-    #[serde(default = "default_return")]
-    return_result: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    after: Vec<OpSlot>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    when: Option<Filter>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    abort_on_skip: bool,
 }
 
 #[derive(Serialize)]
@@ -184,50 +157,29 @@ impl<'de> Deserialize<'de> for StrictSlot {
 
 impl Serialize for QueryEntry {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if is_wire_mode() {
-            WireEntryRef {
+        serialize_indexed(
+            &WireEntryRef {
                 op: &self.op,
                 return_result: self.return_result,
                 after: &self.after,
                 when: self.when.as_ref(),
                 abort_on_skip: self.abort_on_skip,
-            }
-            .serialize(serializer)
-        } else {
-            NamedEntryRef {
-                op: &self.op,
-                return_result: self.return_result,
-                after: &self.after,
-                when: self.when.as_ref(),
-                abort_on_skip: self.abort_on_skip,
-            }
-            .serialize(serializer)
-        }
+            },
+            serializer,
+        )
     }
 }
 
 impl<'de> Deserialize<'de> for QueryEntry {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let entry = if is_wire_mode() {
-            let entry = WireEntryOwned::deserialize(deserializer)?;
-            QueryEntry {
-                op: entry.op,
-                return_result: entry.return_result,
-                after: entry.after,
-                when: entry.when,
-                abort_on_skip: entry.abort_on_skip,
-            }
-        } else {
-            let entry = NamedEntryOwned::deserialize(deserializer)?;
-            QueryEntry {
-                op: entry.op,
-                return_result: entry.return_result,
-                after: entry.after,
-                when: entry.when,
-                abort_on_skip: entry.abort_on_skip,
-            }
-        };
-        Ok(entry)
+        let entry = WireEntryOwned::deserialize(NumericKeys::new(deserializer))?;
+        Ok(QueryEntry {
+            op: entry.op,
+            return_result: entry.return_result,
+            after: entry.after,
+            when: entry.when,
+            abort_on_skip: entry.abort_on_skip,
+        })
     }
 }
 

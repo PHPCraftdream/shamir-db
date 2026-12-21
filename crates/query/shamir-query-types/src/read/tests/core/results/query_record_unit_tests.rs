@@ -23,34 +23,32 @@ use crate::read::{QueryRecord, ReplyTypeId, TypedReplyDto};
 use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 use crate::write::InsertedRecord;
 
-/// `Direct` and a freshly-deserialized copy of the same msgpack payload
-/// must produce byte-identical re-serialization.
+/// `Direct` records are local-only: serialization is refused and legacy bare
+/// map frames no longer decode as rows.
 #[test]
-fn direct_round_trips_via_msgpack() {
+fn direct_record_refuses_serialization_and_bare_maps_are_refused() {
     let mut map = new_map_wc(3);
     map.insert("name".to_string(), QueryValue::Str("alice".to_string()));
     map.insert("age".to_string(), QueryValue::Int(30));
     map.insert("active".to_string(), QueryValue::Bool(true));
     let direct = QueryRecord::Direct(QueryValue::Map(map));
 
-    let bytes = rmp_serde::to_vec_named(&direct).unwrap();
-    let back: QueryRecord = rmp_serde::from_slice(&bytes).unwrap();
+    assert!(rmp_serde::to_vec_named(&direct).is_err());
+    assert!(wire_encode(&direct).is_err());
 
-    // Must be Direct after round-trip (not any legacy variant).
-    assert!(
-        matches!(&back, QueryRecord::Direct(_)),
-        "round-trip must yield Direct, got {back:?}"
-    );
-
-    // Re-serialize and compare bytes.
-    let bytes2 = rmp_serde::to_vec_named(&back).unwrap();
-    assert_eq!(bytes, bytes2, "re-serialized bytes must be identical");
+    let legacy = rmp_serde::to_vec_named(&mpack!({
+        "name": "alice",
+        "age": 30,
+        "active": true
+    }))
+    .unwrap();
+    assert!(rmp_serde::from_slice::<QueryRecord>(&legacy).is_err());
 }
 
-/// C1: `QueryRecord::Inserted(rec)` must serialise to non-empty msgpack
-/// bytes, and its `as_value()` must expose the fields correctly.
+/// C1: `QueryRecord::Inserted(rec)` must refuse serialization, while its
+/// `as_value()` still exposes the fields correctly.
 #[test]
-fn inserted_variant_serializes_and_exposes_fields() {
+fn inserted_variant_refuses_serialization_and_exposes_fields() {
     let mut map = new_map_wc(3);
     map.insert("name".to_string(), QueryValue::Str("widget".to_string()));
     map.insert("qty".to_string(), QueryValue::Int(42));
@@ -61,75 +59,47 @@ fn inserted_variant_serializes_and_exposes_fields() {
         fields: QueryValue::Map(map.clone()),
     };
 
-    // Inserted path (server-side, never reaches a deserializer in this test).
     let inserted = QueryRecord::Inserted(rec.clone());
 
-    let ins_mp = rmp_serde::to_vec_named(&inserted).unwrap();
+    assert!(rmp_serde::to_vec_named(&inserted).is_err());
+    assert!(wire_encode(&inserted).is_err());
 
-    // Must round-trip as QueryValue via as_value().
+    // Must still round-trip as QueryValue via as_value().
     let v = inserted.as_value();
     assert_eq!(v.get("qty").and_then(QueryValue::as_i64), Some(42));
     assert_eq!(v.get("name").and_then(QueryValue::as_str), Some("widget"));
-
-    // Sanity: non-empty wire bytes produced.
-    assert!(!ins_mp.is_empty());
 }
 
-// ── IdBytes round-trip (msgpack wire codec) ───────────────────────────────
+// ── IdBytes (numeric rows refuse opaque id bytes) ─────────────────────────
 
-/// `QueryRecord::IdBytes` must survive a msgpack serialize → deserialize
-/// cycle unchanged. Serialization must emit msgpack `bin` (0xc4/0xc5/0xc6),
-/// and deserialization of the `bin` token must reconstruct `IdBytes`.
+/// `QueryRecord::IdBytes` is no longer a serializable numeric row record.
 #[test]
-fn id_bytes_roundtrip_via_msgpack() {
+fn id_bytes_record_is_refused_by_numeric_rows() {
     // A tiny fake id-keyed msgpack map payload.
     let payload: Vec<u8> = vec![0x82, 0x01, 0xa5, 0x61, 0x6c, 0x69, 0x63, 0x65];
     let record = QueryRecord::IdBytes(ByteBuf::from(payload.clone()));
 
-    // Serialize to msgpack.
-    let bytes = rmp_serde::to_vec_named(&record).unwrap();
+    assert!(rmp_serde::to_vec_named(&record).is_err());
+    assert!(wire_encode(&record).is_err());
 
-    // Must contain a bin marker (0xc4 = bin8, 0xc5 = bin16, 0xc6 = bin32).
-    let has_bin_marker = bytes.contains(&0xc4) || bytes.contains(&0xc5) || bytes.contains(&0xc6);
-    assert!(
-        has_bin_marker,
-        "IdBytes must serialize as msgpack bin, not as an array: bytes={bytes:x?}"
-    );
-
-    // Full round-trip: deserialize must produce IdBytes with identical bytes.
-    let back: QueryRecord = rmp_serde::from_slice(&bytes).unwrap();
-    match back {
-        QueryRecord::IdBytes(b) => {
-            assert_eq!(
-                b.as_ref(),
-                payload.as_slice(),
-                "deserialized bytes must match"
-            );
-        }
-        other => panic!("expected IdBytes, got {other:?}"),
-    }
+    // A raw bin frame no longer decodes as a record either.
+    let bin_bytes = rmp_serde::to_vec_named(&serde_bytes::Bytes::new(&payload)).unwrap();
+    assert!(rmp_serde::from_slice::<QueryRecord>(&bin_bytes).is_err());
 }
 
-/// A msgpack map payload must deserialize to `Direct(QueryValue::Map)`.
+/// A msgpack map payload is no longer a numeric row record.
 #[test]
-fn map_payload_deserializes_as_direct() {
+fn map_payload_is_refused_by_the_numeric_row_decoder() {
     let mut map = new_map_wc(2);
     map.insert("name".to_string(), QueryValue::Str("alice".to_string()));
     map.insert("age".to_string(), QueryValue::Int(30));
-    let original = QueryRecord::Direct(QueryValue::Map(map));
+    let original = QueryRecord::Direct(QueryValue::Map(map.clone()));
 
-    // Serialize via the existing path (produces a msgpack map, not bin).
-    let bytes = rmp_serde::to_vec_named(&original).unwrap();
+    assert!(rmp_serde::to_vec_named(&original).is_err());
+    assert!(wire_encode(&original).is_err());
 
-    // Deserializer must route a map token to Direct.
-    let back: QueryRecord = rmp_serde::from_slice(&bytes).unwrap();
-    match &back {
-        QueryRecord::Direct(qv) => {
-            assert_eq!(qv.get("name").and_then(QueryValue::as_str), Some("alice"));
-            assert_eq!(qv.get("age").and_then(QueryValue::as_i64), Some(30));
-        }
-        other => panic!("expected Direct variant for a map payload, got {other:?}"),
-    }
+    let legacy = rmp_serde::to_vec_named(&QueryValue::Map(map)).unwrap();
+    assert!(rmp_serde::from_slice::<QueryRecord>(&legacy).is_err());
 }
 
 /// PartialEq normalises via QueryValue — Direct and Inserted holding the
@@ -161,7 +131,7 @@ fn reply_type_ids_pin_export_and_reserved_slots() {
 }
 
 #[test]
-fn typed_export_records_keep_legacy_named_projection_bytes() {
+fn typed_export_records_wrap_plain_payloads_in_the_record_envelope() {
     let records = [
         QueryRecord::TypedReply(Box::new(TypedReplyDto::ExportStartReceipt(
             ExportStartReceipt {
@@ -196,11 +166,11 @@ fn typed_export_records_keep_legacy_named_projection_bytes() {
         }),
         mpack!({ "cancelled": true }),
     ];
-    for (record, projection) in records.iter().zip(projections.iter()) {
-        assert_eq!(
-            rmp_serde::to_vec_named(record).unwrap(),
-            rmp_serde::to_vec_named(projection).unwrap()
-        );
+    for ((record, tag), projection) in records.iter().zip([0u8, 1, 2]).zip(projections.iter()) {
+        let named_payload = rmp_serde::to_vec_named(projection).unwrap();
+        let mut expected = vec![0x81, tag];
+        expected.extend_from_slice(&named_payload);
+        assert_eq!(rmp_serde::to_vec_named(record).unwrap(), expected);
     }
 }
 

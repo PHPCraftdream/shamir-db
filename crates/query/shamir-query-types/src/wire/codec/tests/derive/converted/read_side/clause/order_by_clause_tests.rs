@@ -34,7 +34,7 @@ fn order_by_empty_and_two_items_have_exact_numeric_and_named_bytes() {
     let empty_twin = OrderByTwin { items: vec![] };
     assert_eq!(wire_encode(&empty).unwrap(), ORDER_EMPTY);
     assert_eq!(wire_decode::<OrderBy>(ORDER_EMPTY).unwrap(), empty);
-    assert!(rmp_serde::to_vec_named(&empty).is_err());
+    assert_eq!(rmp_serde::to_vec_named(&empty).unwrap(), ORDER_EMPTY);
     let empty_named = rmp_serde::to_vec_named(&empty_twin).unwrap();
     assert!(rmp_serde::from_slice::<OrderBy>(&empty_named).is_err());
 
@@ -68,7 +68,7 @@ fn order_by_empty_and_two_items_have_exact_numeric_and_named_bytes() {
         wire_decode::<OrderBy>(&[0x81, 0x00, 0x91, 0x81, 0x00, 0x91, 0xa1, b'x', 0x01, 0x00,])
             .is_err()
     );
-    assert!(rmp_serde::to_vec_named(&two).is_err());
+    assert_eq!(rmp_serde::to_vec_named(&two).unwrap(), ORDER_TWO_ITEMS);
     let two_named = rmp_serde::to_vec_named(&two_twin).unwrap();
     assert!(rmp_serde::from_slice::<OrderBy>(&two_named).is_err());
 }

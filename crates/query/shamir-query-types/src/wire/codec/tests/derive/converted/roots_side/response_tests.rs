@@ -14,7 +14,7 @@ use crate::batch::EdgeKind;
 use crate::batch::{BatchResponse, TransactionInfo, VisibilityState};
 use crate::read::{DdlOpKind, DdlOpState, DdlOpStatus, FieldId, QueryRecord, QueryResult};
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
-use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode};
+use crate::wire::codec::{wire_decode, wire_encode};
 use crate::wire::{
     CursorId, DbResponse, OperatorStatus, ReplResponse, StatusReplication, StatusRepository,
     StatusRole, StatusStampOutcome, StatusWal,
@@ -459,11 +459,6 @@ fn db_response_numeric_oracle_exhaustive_all_28_variants() {
                 )),
             }
         }
-
-        // Wire mode must not leak between samples.
-        if is_wire_mode() {
-            failures.push(format!("[{name}/mode-leak] wire mode left installed"));
-        }
     }
 
     assert!(
@@ -588,7 +583,6 @@ fn batch_response_retired_member6_delta_is_refused() {
         typed_error_contract::matches(&error, Expected::Decode),
         "member-6 delta frame gave {error:?}, expected Decode"
     );
-    assert!(!is_wire_mode(), "wire mode must be restored after errors");
 }
 
 // QueryResult::default(): 10 bytes; numeric slot-key maps carry numeric 0. Named golden follows DTO serialization.
@@ -692,8 +686,6 @@ fn db_response_batch_and_tx_batch_have_exact_numeric_bytes_and_refuse_named() {
         }
         Err(error) => panic!("decode error: {error:?}"),
     }
-
-    assert!(!is_wire_mode());
 }
 
 #[test]
@@ -743,7 +735,6 @@ fn db_response_batch_minimal_frame_and_typed_rejects() {
             typed_error_contract::matches(&error, expected),
             "{bytes:02x?} gave {error:?}, expected {expected:?}"
         );
-        assert!(!is_wire_mode(), "wire mode must be restored after errors");
     }
     // QueryResult inside `results` missing the REQUIRED `records` field.
     assert_eq!(
@@ -760,7 +751,6 @@ fn db_response_batch_minimal_frame_and_typed_rejects() {
         wire_decode::<DbResponse>(&positional),
         Err(crate::wire::codec::StrictIdsError::PositionalStruct)
     ));
-    assert!(!is_wire_mode());
 }
 
 /// The token response ids 7-10 are permanent tombstones: historical numeric

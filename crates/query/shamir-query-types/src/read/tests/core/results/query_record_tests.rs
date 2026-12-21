@@ -7,8 +7,6 @@ use shamir_types::mpack;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
 
-use num_bigint::BigInt;
-
 use crate::read::QueryRecord;
 use crate::write::InsertedRecord;
 
@@ -55,13 +53,6 @@ fn inserted_direct_row() -> QueryRecord {
     QueryRecord::Inserted(rec)
 }
 
-fn deserialized_row() -> QueryRecord {
-    // Build via msgpack round-trip so we get a deserialized Direct variant.
-    let qv = mpack!({ "name": "bob", "age": 25 });
-    let bytes = rmp_serde::to_vec_named(&qv).unwrap();
-    rmp_serde::from_slice(&bytes).unwrap()
-}
-
 // ── as_value ──────────────────────────────────────────────────────────────────
 
 #[test]
@@ -75,14 +66,12 @@ fn as_value_direct_borrows() {
 }
 
 #[test]
-fn as_value_deserialized_direct_borrows() {
-    // After Stage C the deserializer produces Direct; as_value() borrows.
-    let row = deserialized_row();
-    let v = row.as_value();
-    // Direct path borrows — no allocation.
-    assert!(matches!(v, std::borrow::Cow::Borrowed(_)));
-    assert_eq!(v.get("name").and_then(QueryValue::as_str), Some("bob"));
-    assert_eq!(v.get("age").and_then(QueryValue::as_i64), Some(25));
+fn legacy_named_direct_map_frame_is_refused() {
+    // A bare named map no longer decodes as Direct; numeric rows only.
+    let qv = mpack!({ "name": "bob", "age": 25 });
+    let bytes = rmp_serde::to_vec_named(&qv).unwrap();
+    assert!(rmp_serde::from_slice::<QueryRecord>(&bytes).is_err());
+    assert!(crate::wire::codec::wire_decode::<QueryRecord>(&bytes).is_err());
 }
 
 #[test]
@@ -135,9 +124,9 @@ fn get_value_owned_direct() {
 }
 
 #[test]
-fn get_value_owned_deserialized() {
-    // deserialized_row() now produces a Direct via msgpack round-trip.
-    let row = deserialized_row();
+fn get_value_owned_direct_nested() {
+    // Direct is local-only now; owned lookup still works on a built record.
+    let row = QueryRecord::Direct(mpack!({ "name": "bob", "age": 25 }));
     let v = row.get_value_owned("age").expect("age present in row");
     assert_eq!(v.as_i64(), Some(25));
 }
@@ -259,12 +248,10 @@ fn query_value_is_map_is_list() {
     assert!(!mpack!({}).is_list());
 }
 
-// ── FG-1: unified u64 contract (QueryRecord::visit_u64, fix site 4) ─────────
+// ── FG-1: unified u64 contract (fix site 4) ─────────────────────────────────
 //
-// A bare msgpack `uint64` payload deserialised as a `QueryRecord` must route
-// through `QueryRecordVisitor::visit_u64`: values that fit in `i64` stay
-// `QueryValue::Int`; values above `i64::MAX` promote losslessly to
-// `QueryValue::Big` (NOT the old silent clamp to `i64::MAX`).
+// A bare msgpack `uint64` payload is not a numeric row record: decoding it
+// as a `QueryRecord` must be refused for every u64 value.
 
 /// Encode a raw msgpack `uint64` payload (`0xcf` + 8 big-endian bytes).
 fn raw_uint64(v: u64) -> Vec<u8> {
@@ -274,43 +261,23 @@ fn raw_uint64(v: u64) -> Vec<u8> {
 }
 
 #[test]
-fn fg1_query_record_visit_u64_i64_max_stays_int() {
+fn raw_uint64_i64_max_is_not_a_numeric_row_record() {
     let bytes = raw_uint64(i64::MAX as u64);
-    let qr: QueryRecord = rmp_serde::from_slice(&bytes).unwrap();
-    match qr {
-        QueryRecord::Direct(QueryValue::Int(i)) => assert_eq!(i, i64::MAX),
-        other => panic!("expected Direct(Int(i64::MAX)), got {other:?}"),
-    }
+    assert!(rmp_serde::from_slice::<QueryRecord>(&bytes).is_err());
 }
 
 #[test]
-fn fg1_query_record_visit_u64_i64_max_plus_one_becomes_big() {
+fn raw_uint64_over_i64_max_is_refused() {
     let overflow: u64 = i64::MAX as u64 + 1;
     let bytes = raw_uint64(overflow);
-    let qr: QueryRecord = rmp_serde::from_slice(&bytes).unwrap();
-    match qr {
-        QueryRecord::Direct(QueryValue::Big(b)) => assert_eq!(b, BigInt::from(overflow)),
-        other => panic!("expected Direct(Big), got {other:?}"),
-    }
+    assert!(rmp_serde::from_slice::<QueryRecord>(&bytes).is_err());
 }
 
 #[test]
-fn fg1_query_record_visit_u64_u64_max_becomes_big_exact() {
-    // u64::MAX must decode losslessly — NOT the old clamped i64::MAX.
+fn raw_uint64_u64_max_is_refused() {
     let bytes = raw_uint64(u64::MAX);
-    let qr: QueryRecord = rmp_serde::from_slice(&bytes).unwrap();
-    match qr {
-        QueryRecord::Direct(QueryValue::Big(b)) => {
-            assert_eq!(b, BigInt::from(u64::MAX));
-            assert_eq!(b.to_string(), "18446744073709551615");
-            assert_ne!(
-                b.to_string(),
-                i64::MAX.to_string(),
-                "must not be clamped to i64::MAX"
-            );
-        }
-        other => panic!("expected Direct(Big(u64::MAX)), got {other:?}"),
-    }
+    assert!(rmp_serde::from_slice::<QueryRecord>(&bytes).is_err());
+    assert!(crate::wire::codec::wire_decode::<QueryRecord>(&bytes).is_err());
 }
 
 #[test]
