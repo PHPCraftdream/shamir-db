@@ -265,6 +265,13 @@ pub(in crate::query::batch) fn plan_abort_reason(error: &BatchError) -> Transact
         BatchError::AsOfVisibilityTimeout { .. } => TransactionAbortReason::AsOfVisibilityTimeout,
         BatchError::ResyncRequired { .. } => TransactionAbortReason::ResyncRequired,
         BatchError::CrossRepoNotSupported { .. } => TransactionAbortReason::UnsupportedOperation,
+        BatchError::CursorExpired { .. } => TransactionAbortReason::CursorExpired,
+        BatchError::CursorLimitExceeded { .. } => TransactionAbortReason::CursorLimitExceeded,
+        BatchError::CursorPageTooLarge { .. } => TransactionAbortReason::CursorPageTooLarge,
+        BatchError::CursorTemporalNotSupported => {
+            TransactionAbortReason::CursorTemporalNotSupported
+        }
+        BatchError::CursorWithVersionNotSupported => TransactionAbortReason::UnsupportedOperation,
         BatchError::LimitExceeded { .. }
         | BatchError::TooManyQueries { .. }
         | BatchError::CircularDependency { .. }
@@ -278,12 +285,7 @@ pub(in crate::query::batch) fn plan_abort_reason(error: &BatchError) -> Transact
         | BatchError::InvalidCondCondition { .. }
         | BatchError::ExecutionTimedOut { .. }
         | BatchError::CursorNotFound { .. }
-        | BatchError::CursorExpired { .. }
-        | BatchError::CursorLimitExceeded { .. }
-        | BatchError::CursorTemporalNotSupported
-        | BatchError::CursorWithVersionNotSupported
-        | BatchError::InvalidPageSize { .. }
-        | BatchError::CursorPageTooLarge { .. } => TransactionAbortReason::Validation,
+        | BatchError::InvalidPageSize { .. } => TransactionAbortReason::Validation,
         BatchError::QueryError { code, .. } => {
             let Some(code) = code.as_deref() else {
                 log::warn!(
@@ -293,9 +295,12 @@ pub(in crate::query::batch) fn plan_abort_reason(error: &BatchError) -> Transact
             };
             let mapped = match code {
                 "skip_aborted" => Some(TransactionAbortReason::SkipAborted),
-                "fk_restrict" | "fk_actions" | "fk_on_update" | "fk_violation" => {
-                    Some(TransactionAbortReason::FkViolation)
-                }
+                "fk_restrict"
+                | "fk_actions"
+                | "fk_on_update"
+                | "fk_violation"
+                | "fk_cascade_depth"
+                | "set_null_requires_nullable" => Some(TransactionAbortReason::FkViolation),
                 "call_in_tx_not_supported" | "nested_tx_not_supported" => {
                     Some(TransactionAbortReason::CallInTxNotSupported)
                 }
@@ -325,7 +330,13 @@ pub(in crate::query::batch) fn plan_abort_reason(error: &BatchError) -> Transact
                 }
                 "resync_required" => Some(TransactionAbortReason::ResyncRequired),
                 "as_of_visibility_timeout" => Some(TransactionAbortReason::AsOfVisibilityTimeout),
+                "unique_retry_visibility_wait_timeout" => {
+                    Some(TransactionAbortReason::AsOfVisibilityTimeout)
+                }
                 "invalid_request" => Some(TransactionAbortReason::InvalidRequest),
+                "unknown_repo_scope" | "batch_table_ref" | "table_not_found" => {
+                    Some(TransactionAbortReason::InvalidRequest)
+                }
                 "unknown_field_id" => Some(TransactionAbortReason::UnknownFieldId),
                 "dictionary_mismatch" => Some(TransactionAbortReason::DictionaryMismatch),
                 "interner_quota_exceeded" => Some(TransactionAbortReason::InternerQuotaExceeded),
@@ -334,6 +345,19 @@ pub(in crate::query::batch) fn plan_abort_reason(error: &BatchError) -> Transact
                 "missing_binding" => Some(TransactionAbortReason::MissingBinding),
                 "ambiguous_output" => Some(TransactionAbortReason::AmbiguousOutput),
                 "unsupported_operation" => Some(TransactionAbortReason::UnsupportedOperation),
+                "multi_repo_subscriptions_not_supported"
+                | "subscription_filter_unsupported_operator"
+                | "fk_nested_path_write_unsupported"
+                | "fk_update_unsupported_new_value"
+                | "cursor_with_version_not_supported" => {
+                    Some(TransactionAbortReason::UnsupportedOperation)
+                }
+                "cursor_expired" => Some(TransactionAbortReason::CursorExpired),
+                "cursor_limit_exceeded" => Some(TransactionAbortReason::CursorLimitExceeded),
+                "cursor_page_too_large" => Some(TransactionAbortReason::CursorPageTooLarge),
+                "cursor_temporal_not_supported" => {
+                    Some(TransactionAbortReason::CursorTemporalNotSupported)
+                }
                 "unknown_table" | "malformed_marker" | "validation" => {
                     Some(TransactionAbortReason::Validation)
                 }
