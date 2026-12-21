@@ -579,3 +579,81 @@ async fn numeric_history_select_star_does_not_require_synthetic_interner_keys() 
         "n values follow _version ascending order"
     );
 }
+
+/// Numeric History SELECT * must carry the timeline metadata (`_version` /
+/// `_ts`) keyed by their resolved field ids when the dictionary has them.
+#[tokio::test]
+async fn numeric_history_select_star_carries_timeline_fields_by_id() {
+    let (tbl, mvcc) = make_mvcc_table().await;
+    intern_fields(&tbl).await;
+
+    {
+        let interner = tbl.interner().get().await.unwrap();
+        let _ = interner.touch_ind("name").unwrap();
+        let _ = interner.touch_ind("n").unwrap();
+        let _ = interner.touch_ind("_version").unwrap();
+        let _ = interner.touch_ind("_ts").unwrap();
+    }
+    tbl.interner().persist().await.unwrap();
+
+    let interner = tbl.interner().get().await.unwrap();
+    let name_key = interner.touch_ind("name").unwrap().into_key();
+    let n_key = interner.touch_ind("n").unwrap().into_key();
+
+    let id = insert_first(&tbl, &build_record(&name_key, &n_key, "alice", 1)).await;
+    overwrite(&mvcc, id, &build_record(&name_key, &n_key, "alice", 2)).await;
+    overwrite(&mvcc, id, &build_record(&name_key, &n_key, "alice", 3)).await;
+
+    let interner = tbl.interner().get().await.unwrap();
+    let refs = new_map();
+    let ctx = FilterContext::new(interner, &refs);
+
+    let mut q = ReadQuery::new("t");
+    q.r#where = Some(eq_name(interner, "alice"));
+    q.temporal = Temporal::History {
+        from: None,
+        to: None,
+        limit: None,
+        order: OrderDirection::Asc,
+    };
+
+    let result = tbl
+        .read_with_encoding(&q, &ctx, ResultEncoding::Id)
+        .await
+        .expect("numeric History SELECT * with resolved timeline keys");
+
+    assert_eq!(
+        result.records.len(),
+        3,
+        "three writes → three timeline rows"
+    );
+    let version_field =
+        FieldId::new(interner.get_ind("_version").unwrap().id()).expect("nonzero field id");
+    let ts_field = FieldId::new(interner.get_ind("_ts").unwrap().id()).expect("nonzero field id");
+    let n_field = FieldId::new(interner.get_ind("n").unwrap().id()).expect("nonzero field id");
+    let mut versions = Vec::new();
+    let mut ts_seen = false;
+    let mut ns = Vec::new();
+    for record in &result.records {
+        match record {
+            QueryRecord::Full(DVal::Map(map), _) => {
+                match map.get(&version_field) {
+                    Some(DVal::Int(v)) => versions.push(*v),
+                    other => panic!("expected _version field as Int in Full map, got {other:?}"),
+                }
+                match map.get(&ts_field) {
+                    Some(DVal::Int(_)) | Some(DVal::Null) => ts_seen = true,
+                    other => panic!("expected _ts field as Int/Null in Full map, got {other:?}"),
+                }
+                match map.get(&n_field) {
+                    Some(DVal::Int(value)) => ns.push(*value),
+                    other => panic!("expected n field as Int in Full map, got {other:?}"),
+                }
+            }
+            other => panic!("expected QueryRecord::Full(DVal::Map(_), _), got {other:?}"),
+        }
+    }
+    assert!(ts_seen, "_ts must be present under its resolved field id");
+    assert_eq!(versions, vec![1, 2, 3], "_version ascending per write");
+    assert_eq!(ns, vec![1, 2, 3], "n values follow _version order");
+}

@@ -20,6 +20,7 @@ use shamir_types::types::value::{InnerValue, QueryValue};
 use crate::read::dispatch::explain::apply_select_value_bytes;
 use crate::read::execution::dispatch::{collect_versions, is_select_simple};
 use crate::read::numeric_row::RowContract;
+use crate::support::storage::record_cow::RecordCow;
 use shamir_query_types::write::DVal;
 
 use crate::read::planning::read_planner::{encode_dval_for_sort, encode_query_value_for_sort};
@@ -222,14 +223,24 @@ impl TableManager {
                 meter.viewed(batch.len() as u64);
             }
             'rows: for (id, cow) in batch {
-                let record = match cow.into_inner() {
-                    Ok(record) => record,
-                    Err(_) => {
-                        corrupt.push(CorruptRecordRef {
-                            table: self.name().to_string(),
-                            id,
-                        });
-                        continue;
+                // Keep the stored bytes as-is: re-encoding InnerValue would
+                // serialize an unsigned Big value back as a decimal string.
+                let (record, raw) = match cow {
+                    RecordCow::Borrowed(bytes) => match InnerValue::from_bytes(bytes.as_ref()) {
+                        Ok(record) => (record, bytes),
+                        Err(_) => {
+                            corrupt.push(CorruptRecordRef {
+                                table: self.name().to_string(),
+                                id,
+                            });
+                            continue;
+                        }
+                    },
+                    RecordCow::Owned(record) => {
+                        let bytes = record
+                            .to_bytes()
+                            .map_err(|e| DbError::Codec(format!("Failed to encode record: {e}")))?;
+                        (record, bytes)
                     }
                 };
                 if filter.as_ref().is_some_and(|f| !f.matches(&record, ctx)) {
@@ -280,10 +291,7 @@ impl TableManager {
                             .after_id()
                             .is_some_and(|after| compare_ids(&id, after).is_gt()))
                 {
-                    let bytes = record
-                        .to_bytes()
-                        .map_err(|e| DbError::Codec(format!("Failed to encode record: {e}")))?;
-                    rows.push((values, id, bytes));
+                    rows.push((values, id, raw));
                 }
             }
         }
