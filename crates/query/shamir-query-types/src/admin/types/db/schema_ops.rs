@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::filter::FilterValue;
 use crate::ops::write::operand::DVal;
 use crate::read::IdPath;
-use crate::wire::codec::WireCodec;
+use crate::wire::codec::{serialize_indexed, WireCodec};
 
 use super::fk_action::FkAction;
 
@@ -143,17 +143,8 @@ struct FieldRuleWireRepr<'a> {
     auto_now_add: &'a bool,
 }
 
-fn is_wire_mode() -> bool {
-    crate::wire::codec::is_wire_mode()
-}
-
 impl Serialize for FieldRuleDto {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if !is_wire_mode() {
-            return Err(serde::ser::Error::custom(
-                "FieldRuleDto requires numeric wire encoding",
-            ));
-        }
         let c = &self.constraints;
         let wire = FieldRuleWireRepr {
             path: &self.path,
@@ -178,17 +169,12 @@ impl Serialize for FieldRuleDto {
             auto_now: &c.auto_now,
             auto_now_add: &c.auto_now_add,
         };
-        wire.serialize(serializer)
+        serialize_indexed(&wire, serializer)
     }
 }
 
 impl<'de> Deserialize<'de> for FieldRuleDto {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        if !is_wire_mode() {
-            return Err(serde::de::Error::custom(
-                "FieldRuleDto requires numeric wire decoding",
-            ));
-        }
         FieldRuleWire::deserialize(deserializer).map(Self::from)
     }
 }
@@ -374,11 +360,6 @@ pub struct CompareDto {
 
 impl Serialize for ForeignKeyDto {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if !crate::wire::codec::is_wire_mode() {
-            return Err(serde::ser::Error::custom(
-                "ForeignKeyDto requires numeric wire encoding",
-            ));
-        }
         if self.ref_field.segments().len() != 1 {
             return Err(serde::ser::Error::custom(
                 "foreign key reference path must contain exactly one segment",
@@ -393,23 +374,20 @@ impl Serialize for ForeignKeyDto {
             #[serde(skip_serializing_if = "FkAction::is_no_action")]
             on_update: FkAction,
         }
-        Wire {
-            ref_table: &self.ref_table,
-            ref_field: &self.ref_field,
-            on_delete: self.on_delete,
-            on_update: self.on_update,
-        }
-        .serialize(serializer)
+        serialize_indexed(
+            &Wire {
+                ref_table: &self.ref_table,
+                ref_field: &self.ref_field,
+                on_delete: self.on_delete,
+                on_update: self.on_update,
+            },
+            serializer,
+        )
     }
 }
 
 impl<'de> Deserialize<'de> for ForeignKeyDto {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        if !crate::wire::codec::is_wire_mode() {
-            return Err(serde::de::Error::custom(
-                "ForeignKeyDto requires numeric wire decoding",
-            ));
-        }
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Wire {
@@ -437,31 +415,23 @@ impl<'de> Deserialize<'de> for ForeignKeyDto {
 
 impl Serialize for CompareDto {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if !crate::wire::codec::is_wire_mode() {
-            return Err(serde::ser::Error::custom(
-                "CompareDto requires numeric wire encoding",
-            ));
-        }
         #[derive(Serialize)]
         struct Wire<'a> {
             other: &'a IdPath,
             op: &'a String,
         }
-        Wire {
-            other: &self.other,
-            op: &self.op,
-        }
-        .serialize(serializer)
+        serialize_indexed(
+            &Wire {
+                other: &self.other,
+                op: &self.op,
+            },
+            serializer,
+        )
     }
 }
 
 impl<'de> Deserialize<'de> for CompareDto {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        if !crate::wire::codec::is_wire_mode() {
-            return Err(serde::de::Error::custom(
-                "CompareDto requires numeric wire decoding",
-            ));
-        }
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Wire {

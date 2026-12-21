@@ -32,8 +32,8 @@
 #
 # [counters] class<TAB>live rows; must equal the live rows of [identities].
 [counters]
-acceptor	17
-emitter	18
+acceptor	12
+emitter	13
 fixture	2
 selector	8
 # [identities] the legacy named-network identities, OBSERVED at this baseline.
@@ -43,15 +43,15 @@ acceptor	db-body	DbRequest	c2s	-	decode_db_request_named	-	server-db-handler	cra
 acceptor	db-rest	DbRequest	c2s	-	named_body_is_one_value	-	http-rest-executor	crates/server/shamir-server-security/src/security/perimeter/http_rest/executor.rs	named_body_is_one_value	retired
 acceptor	ddl-check-function-source	CheckFunctionSpec.source	c2s	-	Deserialize	-	query-types	crates/query/shamir-query-types/src/admin/types/ddl/function_ops.rs	deserialize_artifact_refusal	live
 acceptor	ddl-check-function-wasm	CheckFunctionSpec.wasm	c2s	-	Deserialize	-	query-types	crates/query/shamir-query-types/src/admin/types/ddl/function_ops.rs	deserialize_artifact_refusal	live
-acceptor	ddl-compare-other	CompareDto.other	c2s	-	Deserialize	-	query-types	crates/query/shamir-query-types/src/admin/types/db/schema_ops.rs	CompareDto requires numeric wire decoding	live
+acceptor	ddl-compare-other	CompareDto.other	c2s	-	Deserialize	-	query-types	crates/query/shamir-query-types/src/admin/types/db/schema_ops.rs	CompareDto requires numeric wire decoding	retired
 acceptor	ddl-create-function-source	CreateFunctionOp.source	c2s	-	Deserialize	-	query-types	crates/query/shamir-query-types/src/admin/types/ddl/function_ops.rs	deserialize_artifact_refusal	live
 acceptor	ddl-create-function-wasm	CreateFunctionOp.wasm	c2s	-	Deserialize	-	query-types	crates/query/shamir-query-types/src/admin/types/ddl/function_ops.rs	deserialize_artifact_refusal	live
-acceptor	ddl-create-index-fields	CreateIndexOp.fields	c2s	-	Deserialize	-	query-types	crates/query/shamir-query-types/src/admin/types/ddl/index_ops.rs	CreateIndexOp requires numeric wire decoding	live
-acceptor	ddl-create-index-include	CreateIndexOp.include	c2s	-	Deserialize	-	query-types	crates/query/shamir-query-types/src/admin/types/ddl/index_ops.rs	CreateIndexOp requires numeric wire decoding	live
+acceptor	ddl-create-index-fields	CreateIndexOp.fields	c2s	-	Deserialize	-	query-types	crates/query/shamir-query-types/src/admin/types/ddl/index_ops.rs	CreateIndexOp requires numeric wire decoding	retired
+acceptor	ddl-create-index-include	CreateIndexOp.include	c2s	-	Deserialize	-	query-types	crates/query/shamir-query-types/src/admin/types/ddl/index_ops.rs	CreateIndexOp requires numeric wire decoding	retired
 acceptor	ddl-create-validator-source	CreateValidatorOp.source	c2s	-	Deserialize	-	query-types	crates/query/shamir-query-types/src/admin/types/ddl/validator_ops.rs	deserialize_artifact_refusal	live
 acceptor	ddl-create-validator-wasm	CreateValidatorOp.wasm	c2s	-	Deserialize	-	query-types	crates/query/shamir-query-types/src/admin/types/ddl/validator_ops.rs	deserialize_artifact_refusal	live
-acceptor	ddl-field-rule-path	FieldRuleWire.0	c2s	-	Deserialize	-	query-types	crates/query/shamir-query-types/src/admin/types/db/schema_ops.rs	FieldRuleDto requires numeric wire decoding	live
-acceptor	ddl-foreign-key-ref-field	ForeignKeyDto.ref_field	c2s	-	Deserialize	-	query-types	crates/query/shamir-query-types/src/admin/types/db/schema_ops.rs	ForeignKeyDto requires numeric wire decoding	live
+acceptor	ddl-field-rule-path	FieldRuleWire.0	c2s	-	Deserialize	-	query-types	crates/query/shamir-query-types/src/admin/types/db/schema_ops.rs	FieldRuleDto requires numeric wire decoding	retired
+acceptor	ddl-foreign-key-ref-field	ForeignKeyDto.ref_field	c2s	-	Deserialize	-	query-types	crates/query/shamir-query-types/src/admin/types/db/schema_ops.rs	ForeignKeyDto requires numeric wire decoding	retired
 acceptor	ddl-remove-schema-rule-path	RemoveSchemaRuleOp.path	c2s	-	Deserialize	-	query-types	crates/query/shamir-query-types/src/admin/types/db/schema_ops.rs	IdPath	live
 acceptor	error-message	DbResponse.Error	s2c	-	DbResponse::Error	-	shamir-query-types	crates/query/shamir-query-types/src/wire/db_message.rs	message: String	retired
 acceptor	filter-field-path	Filter.field	-	-	de_field_path	-	filter-named-reader	crates/query/shamir-query-types/src/read/filter/filter_enum/filter_deserialize.rs	#[serde(deserialize_with = "de_field_path")]	retired
@@ -78,15 +78,15 @@ emitter	db-rest	DbResponse	s2c	http_rest_encode_reply	-	-	rest-client	crates/ser
 emitter	db-rest-ping	DbResponse.Pong	s2c	launcher_named_ping	-	-	python-reference-datadir	crates/server/shamir-server/src/engine/server/server_launcher/http/launcher.rs	to_vec_named	retired
 emitter	ddl-check-function-source	CheckFunctionSpec.source	c2s	Serialize	-	-	query-types	crates/query/shamir-query-types/src/admin/types/ddl/function_ops.rs	serialize_artifact_refusal	live
 emitter	ddl-check-function-wasm	CheckFunctionSpec.wasm	c2s	Serialize	-	-	query-types	crates/query/shamir-query-types/src/admin/types/ddl/function_ops.rs	serialize_artifact_refusal	live
-emitter	ddl-compare-other	CompareDto.other	c2s	Serialize	-	-	query-types	crates/query/shamir-query-types/src/admin/types/db/schema_ops.rs	CompareDto requires numeric wire encoding	live
+emitter	ddl-compare-other	CompareDto.other	c2s	Serialize	-	-	query-types	crates/query/shamir-query-types/src/admin/types/db/schema_ops.rs	CompareDto requires numeric wire encoding	retired
 emitter	ddl-create-function-source	CreateFunctionOp.source	c2s	Serialize	-	-	query-types	crates/query/shamir-query-types/src/admin/types/ddl/function_ops.rs	serialize_artifact_refusal	live
 emitter	ddl-create-function-wasm	CreateFunctionOp.wasm	c2s	Serialize	-	-	query-types	crates/query/shamir-query-types/src/admin/types/ddl/function_ops.rs	serialize_artifact_refusal	live
-emitter	ddl-create-index-fields	CreateIndexOp.fields	c2s	Serialize	-	-	query-types	crates/query/shamir-query-types/src/admin/types/ddl/index_ops.rs	CreateIndexOp requires numeric wire encoding	live
-emitter	ddl-create-index-include	CreateIndexOp.include	c2s	Serialize	-	-	query-types	crates/query/shamir-query-types/src/admin/types/ddl/index_ops.rs	CreateIndexOp requires numeric wire encoding	live
+emitter	ddl-create-index-fields	CreateIndexOp.fields	c2s	Serialize	-	-	query-types	crates/query/shamir-query-types/src/admin/types/ddl/index_ops.rs	CreateIndexOp requires numeric wire encoding	retired
+emitter	ddl-create-index-include	CreateIndexOp.include	c2s	Serialize	-	-	query-types	crates/query/shamir-query-types/src/admin/types/ddl/index_ops.rs	CreateIndexOp requires numeric wire encoding	retired
 emitter	ddl-create-validator-source	CreateValidatorOp.source	c2s	Serialize	-	-	query-types	crates/query/shamir-query-types/src/admin/types/ddl/validator_ops.rs	serialize_artifact_refusal	live
 emitter	ddl-create-validator-wasm	CreateValidatorOp.wasm	c2s	Serialize	-	-	query-types	crates/query/shamir-query-types/src/admin/types/ddl/validator_ops.rs	serialize_artifact_refusal	live
-emitter	ddl-field-rule-path	FieldRuleWire.0	c2s	Serialize	-	-	query-types	crates/query/shamir-query-types/src/admin/types/db/schema_ops.rs	FieldRuleDto requires numeric wire encoding	live
-emitter	ddl-foreign-key-ref-field	ForeignKeyDto.ref_field	c2s	Serialize	-	-	query-types	crates/query/shamir-query-types/src/admin/types/db/schema_ops.rs	ForeignKeyDto requires numeric wire encoding	live
+emitter	ddl-field-rule-path	FieldRuleWire.0	c2s	Serialize	-	-	query-types	crates/query/shamir-query-types/src/admin/types/db/schema_ops.rs	FieldRuleDto requires numeric wire encoding	retired
+emitter	ddl-foreign-key-ref-field	ForeignKeyDto.ref_field	c2s	Serialize	-	-	query-types	crates/query/shamir-query-types/src/admin/types/db/schema_ops.rs	ForeignKeyDto requires numeric wire encoding	retired
 emitter	ddl-remove-schema-rule-path	RemoveSchemaRuleOp.path	c2s	Serialize	-	-	query-types	crates/query/shamir-query-types/src/admin/types/db/schema_ops.rs	IdPath	live
 emitter	filter-field-path	Filter.field	-	-	Filter::Serialize	-	filter-named-writer	crates/query/shamir-query-types/src/read/filter/filter_enum/filter_serialize.rs	field: FieldPath	retired
 emitter	filtervalue-fieldref	FilterValue.FieldRef	-	-	named::serialize	-	filter-value-named-writer	crates/query/shamir-query-types/src/read/filter/filter_value.rs	NamedFilterValue::FieldRef { path }	retired

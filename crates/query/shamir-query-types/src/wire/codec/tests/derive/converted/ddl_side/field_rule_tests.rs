@@ -3,8 +3,9 @@
 //! The DTO (`crates/query/shamir-query-types/src/admin/types/db/schema_ops.rs`)
 //! emits and accepts only the flat numeric dictionary, whose ids follow the
 //! `FieldRuleWire` declaration order (0..20). Named flattened encodings are
-//! refused. Every golden byte sequence below is hand-derived from the
-//! declarations and serde attrs; nothing is generated from the encoder.
+//! refused by the numeric decoder (string identifiers are rejected). Every
+//! golden byte sequence below is hand-derived from the declarations and serde
+//! attrs; nothing is generated from the encoder.
 //!
 //! Effective `FieldRuleWire` id order (verified from the definition):
 //! path=0, type=1, keyset_safe=2, required=3, nullable=4, unsigned=5,
@@ -123,7 +124,7 @@ const MINIMAL_NUMERIC: &[u8] = &[
 ];
 
 /// Hand-derived named bytes of [`full_rule`] with a numeric one-segment
-/// foreign-key path. Named DTO serialization and decoding are refused.
+/// foreign-key path. Named DTO decoding is refused.
 const FULL_NAMED: &[u8] = &[
     0xde, 0x00, 0x15, // map16, 21 entries
     // id — named key: value
@@ -197,30 +198,32 @@ const FULL_NUMERIC: &[u8] = &[
 
 // ── A. named refusal ────────────────────────────────────────────────────────
 
-/// Named field names with a numeric one-segment FK path are refused.
+/// Named field names are refused by the numeric wire decoder.
 #[test]
 fn field_rule_named_fixture_is_refused() {
-    let rule = simple_rule();
-    let mut failures: Vec<String> = Vec::new();
-
-    assert!(rmp_serde::to_vec_named(&rule).is_err());
-    if is_wire_mode() {
-        failures.push("wire mode must be false in named tests".to_string());
-    }
-
+    let named = rmp_serde::to_vec_named(&shamir_types::mpack!({
+        "path": [1],
+        "type": "string",
+        "required": true,
+        "min_len": 2
+    }))
+    .unwrap();
+    let error = wire_decode::<FieldRuleDto>(&named).expect_err("named form refused");
     assert!(
-        failures.is_empty(),
-        "named fixture failures:\n{}",
-        failures.join("\n")
+        typed_error_contract::matches(&error, Expected::InvalidIdentifier),
+        "unexpected error: {error:?}"
     );
+    assert!(!is_wire_mode());
 }
 
-/// Fully populated rule: named serialization and named payload decoding are refused.
+/// Fully populated rule: named payload decoding is refused.
 #[test]
 fn field_rule_named_full_literal_is_refused() {
-    let rule = full_rule();
-    assert!(rmp_serde::to_vec_named(&rule).is_err());
-    assert!(rmp_serde::from_slice::<FieldRuleDto>(FULL_NAMED).is_err());
+    let error = wire_decode::<FieldRuleDto>(FULL_NAMED).expect_err("named form refused");
+    assert!(
+        typed_error_contract::matches(&error, Expected::InvalidIdentifier),
+        "unexpected error: {error:?}"
+    );
     assert!(!is_wire_mode());
 }
 
@@ -392,7 +395,11 @@ fn field_rule_numeric_full_round_trip_and_absence() {
 fn field_rule_numeric_decode_succeeds_and_named_decode_is_refused() {
     let rule = full_rule();
     assert_eq!(wire_decode::<FieldRuleDto>(FULL_NUMERIC).unwrap(), rule);
-    assert!(rmp_serde::from_slice::<FieldRuleDto>(FULL_NAMED).is_err());
+    let error = wire_decode::<FieldRuleDto>(FULL_NAMED).expect_err("named form refused");
+    assert!(
+        typed_error_contract::matches(&error, Expected::InvalidIdentifier),
+        "unexpected error: {error:?}"
+    );
     assert!(!is_wire_mode());
 }
 

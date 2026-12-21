@@ -126,7 +126,10 @@ fn fk_numeric_omitted_actions_round_trip_and_named_form_is_refused() {
 
     let named = mpack!({"ref_table": "parent", "ref_field": [1]});
     let named_bytes = rmp_serde::to_vec_named(&named).unwrap();
-    assert!(rmp_serde::from_slice::<ForeignKeyDto>(&named_bytes).is_err());
+    assert!(
+        crate::wire::codec::wire_decode::<ForeignKeyDto>(&named_bytes).is_err(),
+        "named form is refused by the numeric wire decoder"
+    );
 }
 
 /// `FkAction::default() == NoAction` — the conservative wire default.

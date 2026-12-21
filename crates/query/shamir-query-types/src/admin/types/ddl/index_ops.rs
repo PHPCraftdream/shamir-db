@@ -6,6 +6,7 @@ use shamir_types::types::record_id::RecordId;
 use crate::admin::types::db_ops::is_false;
 use crate::ops::write::operand::DVal;
 use crate::read::IdPath;
+use crate::wire::codec::serialize_indexed;
 
 fn default_repo() -> String {
     "main".to_string()
@@ -171,11 +172,6 @@ pub struct CreateIndexOp {
 
 impl Serialize for CreateIndexOp {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if !crate::wire::codec::is_wire_mode() {
-            return Err(serde::ser::Error::custom(
-                "CreateIndexOp requires numeric wire encoding",
-            ));
-        }
         #[derive(Serialize)]
         struct Wire<'a> {
             create_index: &'a String,
@@ -208,35 +204,32 @@ impl Serialize for CreateIndexOp {
             #[serde(skip_serializing_if = "is_false")]
             if_not_exists: bool,
         }
-        Wire {
-            create_index: &self.create_index,
-            table: &self.table,
-            fields: &self.fields,
-            unique: self.unique,
-            sorted: self.sorted,
-            repo: &self.repo,
-            index_type: &self.index_type,
-            fts_tokenizer: &self.fts_tokenizer,
-            fts_language: &self.fts_language,
-            functional_op: &self.functional_op,
-            functional_args: &self.functional_args,
-            vector_dim: &self.vector_dim,
-            vector_metric: &self.vector_metric,
-            vector_quantization: &self.vector_quantization,
-            include: &self.include,
-            if_not_exists: self.if_not_exists,
-        }
-        .serialize(serializer)
+        serialize_indexed(
+            &Wire {
+                create_index: &self.create_index,
+                table: &self.table,
+                fields: &self.fields,
+                unique: self.unique,
+                sorted: self.sorted,
+                repo: &self.repo,
+                index_type: &self.index_type,
+                fts_tokenizer: &self.fts_tokenizer,
+                fts_language: &self.fts_language,
+                functional_op: &self.functional_op,
+                functional_args: &self.functional_args,
+                vector_dim: &self.vector_dim,
+                vector_metric: &self.vector_metric,
+                vector_quantization: &self.vector_quantization,
+                include: &self.include,
+                if_not_exists: self.if_not_exists,
+            },
+            serializer,
+        )
     }
 }
 
 impl<'de> Deserialize<'de> for CreateIndexOp {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        if !crate::wire::codec::is_wire_mode() {
-            return Err(serde::de::Error::custom(
-                "CreateIndexOp requires numeric wire decoding",
-            ));
-        }
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Wire {
